@@ -213,7 +213,8 @@ impl<F: Application> System<F> {
     /// 4. A step that `check_step` accepts: [`Self::modify_geometries`], λ = λ + μ, and the merit of the trial. A
     ///    merit not more than 100.0 or not more than 10 times v238 (`comisd` and `jbe`) is accepted:
     ///    `move_parameters_over_discontinuities` (slot 552, empty), then [`Self::post_iteration_check`] with the flag
-    ///    gives new values, else v238 is the merit. Else x gets −0.5 at the first trial and 0.5 after that.
+    ///    gives new values, else v238 is the merit. Else x gets −0.5 at the first trial and 0.5 after that. The fifth
+    ///    rejected trial ends the function as at the limit of 60 iterations (the step 8).
     /// 5. A step that `check_step` rejects: `post_iteration_check(x, false, false)` can ask for new values.
     /// 6. The sentinel `DCM2_iteration_clean_up_sentinel` calls slot 560 of each row (empty).
     /// 7. A last chance calls its slot 4 (`update_last_chance_cost(2)`, 0x67d240): the cost +26064 gets `2·n·m·m`.
@@ -230,7 +231,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a subdiagram with no row (the limit −1), for an abort, for more than 200 unknowns (the reduced system),
-    /// for a new parameter equation, for a fifth rejected trial, and for the panics of the steps.
+    /// for a new parameter equation, and for the panics of the steps.
     pub fn minimise(&mut self, p: Id<Partition>, s: &mut Subdiagram) -> MinimiseResult {
         let (processed, _) = self.process_for_compute(p, s, false, false, false);
         assert!(
@@ -305,7 +306,16 @@ impl<F: Application> System<F> {
                 scale_step(&mut x, &limits);
                 if self.check_step(s, &mut x, false) {
                     let vectors = (&mut r[..], &mut j, &mut limits[..], &mut g[..]);
-                    merit = self.minimise_trial_steps(s, &mut x, &mut lambda, vectors, merit);
+                    match self.minimise_trial_steps(s, &mut x, &mut lambda, vectors, merit) {
+                        Ok(value) => merit = value,
+                        Err(last) => {
+                            // The fifth rejected trial (0x6f525a): v231 = 60, thus LABEL_124 goes to LABEL_73 as at the
+                            // limit. The residual is `minsd(v53, v238)` (0x6f447b), with v53 the merit of the last
+                            // trial.
+                            let residual = if last < merit { last } else { merit };
+                            return self.minimise_end(s, (&r, &g, &x), last_distance, residual, true);
+                        }
+                    }
                 } else if self.post_iteration_check(s, &x, false, false) {
                     let residual = self.residuals(s, &mut r);
                     self.subdiagram_derivatives(s, &mut j, &mut limits);
@@ -337,9 +347,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The end of `minimise` (0x6f3730) with no result 3: at the limit of 60 iterations (`at_limit`, 0x6f43f8,
-    /// LABEL_124, and LABEL_73), or after a failed solve in an iteration after the first one (LABEL_89 and
-    /// LABEL_122). The residual is the merit v238, because v53 = v238. O(n + m + members).
+    /// The end of `minimise` (0x6f3730) with no result 3: at the limit of 60 iterations or after the fifth rejected
+    /// trial (`at_limit`, 0x6f43f8, LABEL_124, and LABEL_73), or after a failed solve in an iteration after the first
+    /// one (LABEL_89 and LABEL_122). The residual is `minsd(v53, v238)`: the merit v238 (v53 = v238), or after the
+    /// fifth rejected trial the smaller of the merit of the last trial and v238. O(n + m + members).
     ///
     /// 1. Slot 4 ([`Self::minimise_last_chance_cost`]). The original calls it after the strict tests of a failed
     ///    solve, but the tests do not read the cost.
@@ -359,7 +370,7 @@ impl<F: Application> System<F> {
         s: &mut Subdiagram,
         (r, g, x): (&[f64], &[f64], &[f64]),
         last_distance: f64,
-        merit: f64,
+        residual: f64,
         at_limit: bool,
     ) -> MinimiseResult {
         Self::minimise_last_chance_cost(s);
@@ -382,23 +393,28 @@ impl<F: Application> System<F> {
         self.delete_rows(s);
         MinimiseResult {
             status,
-            residual: merit,
+            residual,
             done: true,
         }
     }
 
-    /// The trial steps of `minimise` (0x6f41a8 to 0x6f43b1) after `check_step` accepts the step. The result is the
-    /// new merit v238. O(trials · (n + m·k)).
+    /// The trial steps of `minimise` (0x6f41a8 to 0x6f43b1) after `check_step` accepts the step. The result is `Ok`
+    /// with the new merit v238, or `Err` with the merit v53 of the fifth rejected trial. O(trials · (n + m·k)).
     ///
     /// Each trial: [`Self::modify_geometries`] with x, λ_i = λ_i + x_(n+i), the residuals, the derivatives, and the
     /// merit `minimum_derivatives + Σr²`. A merit that is not more than 100.0, or not more than 10 times the last merit
     /// (`comisd` and `jbe`, thus a NaN is accepted), ends the trials. Then `post_iteration_check(x, false, true)` can
-    /// ask for new values. Else x gets −0.5 at the first trial and 0.5 after that.
+    /// ask for new values. Else x gets −0.5 at the first trial and 0.5 after that. After the fifth rejected trial (x
+    /// has the factor 0.5 again), `minimise` ends as at the limit of 60 iterations (0x6f525a), with r, J, g, and λ of
+    /// the last trial.
+    ///
+    /// Measured with `gdb` in the CAD models 19497 and 11724: the fifth rejected trial ends 10 calls of `minimise`,
+    /// each with the result 0. The result and the bits of the residual of each of the 26 calls of the two models agree
+    /// with the original.
     ///
     /// # Panics
     ///
-    /// For a new parameter equation (the step data of `modify_geometries`), and for the fifth rejected trial, which
-    /// ends `minimise` with the result 0.
+    /// For a new parameter equation (the step data of `modify_geometries`).
     fn minimise_trial_steps(
         &mut self,
         s: &mut Subdiagram,
@@ -406,7 +422,7 @@ impl<F: Application> System<F> {
         lambda: &mut [f64],
         (r, j, limits, g): (&mut [f64], &mut Matrix, &mut [f64], &mut [f64]),
         merit: f64,
-    ) -> f64 {
+    ) -> Result<f64, f64> {
         let n = g.len();
         let mut trial = 1;
         loop {
@@ -421,18 +437,17 @@ impl<F: Application> System<F> {
                 if self.post_iteration_check(s, x, false, true) {
                     let residual = self.residuals(s, r);
                     self.subdiagram_derivatives(s, j, limits);
-                    return self.minimum_derivatives(s, g, j, lambda) + residual;
+                    return Ok(self.minimum_derivatives(s, g, j, lambda) + residual);
                 }
-                return value;
+                return Ok(value);
             }
             let factor = if trial == 1 { -0.5 } else { 0.5 };
             for xi in x.iter_mut() {
                 *xi *= factor;
             }
-            assert!(
-                trial != LAST_TRIAL,
-                "the fifth rejected trial of minimise (0x6f3730, the result 0) is not in the slice"
-            );
+            if trial == LAST_TRIAL {
+                return Err(value);
+            }
             trial += 1;
         }
     }

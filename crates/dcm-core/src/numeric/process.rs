@@ -1340,12 +1340,10 @@ impl<F: Application> System<F> {
             return true;
         }
         // Path B (decompiled lines 168 to 313): the component `offset_1_component`, or the component 4 of the types 3
-        // and 9. TODO(task N.3): path B of a circle (the component 2: a bond that is not to the centre, or an active
-        // radius bond, gives `true`) is not in the port. Measured with `gdb` in the COMSOL model of the seed 839
-        // (step 144, the fifth `resolvable`): the circle 2 with two active radius bonds gets an unknown for its
-        // radius. With path B of a circle, the COMSOL models 11572 and 16468 of the baseline 2088bd45, which agree,
-        // diverge: in 16468 (step 373), the original asks the components of the circle 27 only for its radius, and
-        // the port also for its centre. Thus a circle goes to the loop of the other components.
+        // and 9.
+        if let Some(constrained) = self.circle_component_constrained(g, c) {
+            return constrained;
+        }
         if let Some(constrained) = self.pattern_component_constrained(g, c) {
             return constrained;
         }
@@ -1373,6 +1371,30 @@ impl<F: Application> System<F> {
             }
         }
         false
+    }
+
+    /// Path B of `component_constrained(record, c, flag)` (0xab5fc0, decompiled lines 168 to 313) for a circle (type
+    /// 2, or type 12 with "use best code") and its component `offset_1_component` (0xab44d0), the radius 2. The result
+    /// is `None` for each other node and component. O(b + r) in the bonds and the r nodes of the node.
+    ///
+    /// 1. An active bond (the count +16 of the list +168, from the head) that is not to the centre
+    ///    ([`Self::to_circle_centre`], 0x61dce0) gives `true`. Thus a CONCENTRIC does not constrain the radius.
+    /// 2. An active radius bond (the count +16 of the list +176 is more than 0) gives `true`.
+    /// 3. LABEL_91: the node has no active constraint frame (`n_active_cf`) in the port, thus the result is `false`.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 15301 (the first `minimise` of the step 44): the internal
+    /// circle of the drag, with only a CONCENTRIC to the internal point, gets the column −5 and the fixed type 3 for
+    /// its radius, thus n = 9.
+    fn circle_component_constrained(&self, g: Id<GNode>, c: i32) -> Option<bool> {
+        let kind = self.geometry(g).kind.0;
+        if !matches!(kind, 2 | 12) || c != self.subdiagram_offset_1_component(g) {
+            return None;
+        }
+        if self.active_bonds(g).into_iter().any(|h| !self.to_circle_centre(h)) {
+            return Some(true);
+        }
+        let node = &self.g_nodes[g];
+        Some(node.radius_bonds.is_some() && node.radius_bond_counts.0[0] > 0)
     }
 
     /// Path B of `component_constrained(record, c, flag)` (0xab5fc0, decompiled lines 168 to 313) for an ellipse (type
