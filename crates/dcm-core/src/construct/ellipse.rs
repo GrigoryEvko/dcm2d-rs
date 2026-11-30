@@ -990,8 +990,10 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
 ///    function is not read, and the discontinuity of the `nr_info` is null for an ellipse. The other sides give
 ///    `current_parameter` (0x2be2d0), that is [`current_parameter_f`] of the end of the ellipse.
 /// 2. s = −1.0 if the root ([`BondData::kept_root`]) is 2, else 1.0. Then sv = s·v, with v = +64.
-/// 3. `DCM2_parametric_derivatives` (0x77cdb0, then 0x77c850): P and P′ at t (slot 61 with `true` and the side), and
-///    u = P′/w with w = √(P′·P′). If w < ε (`cmpltsd` and `blendvpd`, thus a NaN stays), w is 1.0.
+/// 3. `DCM2_parametric_derivatives` (0x77cdb0, then 0x77c850, [`super::spline_root::parametric_derivatives`]): P and P′ at t (slot 61
+///    with `true` and the side), and u = P′/w with w = √(P′·P′). If w < ε (`cmpltsd` and `blendvpd`, thus a NaN
+///    stays), w is 1.0. The ellipse of a rigid compute is a copy, thus slot 61 is the evaluator of a copy
+///    ([`BondGeometry::copy_ellipse_evaluator`]). Measured with `gdb` in the CAD seed 6383.
 /// 4. The translation is q − (P + sv·(u.y, −u.x)).
 /// 5. [`dm_set_help_parameter`] of the ellipse with t, then `then_translate`, and the result 2.
 ///
@@ -1016,17 +1018,17 @@ pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
         .dimension
         .expect("DCM2_t_pa_p (0x789930) of a bond with no dimension data comes with task B.3");
     let moving_first = b.order;
-    let parameter = if pn_discon_side_f(b) == 2 {
+    let side = pn_discon_side_f(b);
+    let parameter = if side == 2 {
         dm_get_parameter(&data, moving_first, &curve, b.fixed(), &globals).1
     } else {
         current_parameter_f(&data, moving_first, &ctx)
     };
     let sign = if b.kept_root() == 2 { -1.0 } else { 1.0 };
     let sv = sign * b.value;
-    let e = curve.ellipse_evaluator(&ctx, parameter, true);
-    let w = d3u::maths::sqrt(e.first.dot(e.first));
-    let w = if w < globals.epsilon { 1.0 } else { w };
-    let u = div(e.first, w);
+    // The ellipse of a rigid compute is a copy: slot 61 of a copy is the copy evaluator (0x775fe0).
+    let e = super::spline_root::parametric_derivatives(&curve, parameter, side, &globals);
+    let u = e.tangent;
     let translation = q - (e.point + Vec2::new(u.y, -u.x) * sv);
     if let Some(d) = b.dimension.as_mut() {
         dm_set_help_parameter(d, moving_first, curve.kind, parameter, ctx.state);

@@ -10,6 +10,7 @@ use d3u::geom::Vec2;
 
 use super::bond::BondData;
 use super::dispatch::GeometrySolver;
+use super::geometry::BondGeometry;
 use super::points_lines::r_l_p;
 use crate::branch::jbe;
 use crate::model::kinds::GeometryKind;
@@ -218,7 +219,8 @@ pub fn t_l_pp_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
     let root = b.dimension.map_or(0, |d| d.dword_108);
     let mut r = Transform2d::IDENTITY;
     axis_angle_sym_pp(line, p, q, root, &mut r, &g);
-    let mut copy = *line;
+    // A `DCM2_copy_geometry` normalises the direction of the line before and after its own turn.
+    let mut copy = BondGeometry { copy: true, ..*line };
     copy.slots
         .apply(view.state, &r, false, view.angular, view.epsilon, view.renorm);
     r.compose_onto(t, g.angular, g.epsilon, false);
@@ -286,7 +288,10 @@ pub fn t_l_ll_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
     }
     let mut r = Transform2d::IDENTITY;
     axis_angle_sym_ll(b.moving(), partner, &third, root, order, &mut r, &g);
-    let mut copy = *b.moving();
+    let mut copy = BondGeometry {
+        copy: true,
+        ..*b.moving()
+    };
     copy.slots
         .apply(view.state, &r, false, view.angular, view.epsilon, view.renorm);
     r.compose_onto(t, g.angular, g.epsilon, false);
