@@ -24,6 +24,8 @@ use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
+use crate::system::type_classes::make::n_sub_classes;
+use crate::system::type_classes::sub_class;
 
 /// A `DCM2_two_point_marker` (0x240 bytes, constructor 0x9b2740): a g node of the type `NOT_GEOMETRY` in the
 /// resolved list (split +128) that records one split of `split_off_two_point`.
@@ -1124,6 +1126,7 @@ impl<F: Application> System<F> {
             node.s_index = s_index;
             node.s_index_case = case;
         }
+        self.add_split_child_type_nodes(g, child);
         // `being_dragged_directly(false)` of the parent: `ensure_drag_data`, the drag status of the parent (4 becomes
         // 3), and the drag type (+0 of the drag data).
         if let Some(drag) = self.g_nodes[g].drag.filter(|d| d.status != 0) {
@@ -1132,6 +1135,44 @@ impl<F: Application> System<F> {
             data.kind = drag.kind;
         }
         child
+    }
+
+    /// The type nodes of `DCM2_split_child_data` (0x9ae470) for the parent `g` that is not a set (decompiled lines 73
+    /// thru 94). O(s·m) in the sub classes of `g` and the members of their classes.
+    ///
+    /// For the tt 0, then 1, and for each sub class c of `g` (`n_sub_classes`, 0xb35f70, and `sub_class(i)`,
+    /// 0xb35fa0, both of the type of `g`): if `type_class(c, tt)` (0xb39290) of `g` is not null, a `DCM2_type_node` of
+    /// the child goes into that class ([`Self::new_type_node`]).
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 18860 (size 30): `split_off_two_point` makes the split children
+    /// cn 13 and cn 14 of two circles, and each gets two type nodes. The position class of each child is the class
+    /// that `point_class` (0xb37380) gives to `common_line_for_pp_pp_translate`.
+    ///
+    /// No state in the port: the `DCM2_direction_alignment_node` of each tt (the port has no direction alignment
+    /// class: the make of the classes of a line marks the types tables).
+    ///
+    /// # Panics
+    ///
+    /// For a sub class that [`sub_class`] does not give, if `g` has a type node in the tt (task B.5, part t), and as
+    /// [`Self::new_type_node`].
+    fn add_split_child_type_nodes(&mut self, g: Id<GNode>, child: Id<GNode>) {
+        let kind = self.geometry(g).kind;
+        for tt in [0, 1] {
+            for i in 0..n_sub_classes(kind) {
+                let Some(comp) = sub_class(kind, i) else {
+                    assert!(
+                        !self.type_classes.type_nodes.keys().any(|&(n, t, _)| n == g && t == tt),
+                        "the sub class {i} of the type {} in DCM2_split_child_data (0x9ae470) comes with task B.5, \
+                         part t",
+                        kind.0
+                    );
+                    continue;
+                };
+                if let Some(class) = self.type_classes.type_class_unchecked(g, comp, tt) {
+                    self.new_type_node(class, child, "a split child");
+                }
+            }
+        }
     }
 
     /// `DCM2_split::split_all_equivalent(g, flag, null)` (0x9c0cd0): the split child of `g` and of each node that a
@@ -2364,8 +2405,9 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::erase()` (slot 21, 0x5fb5b0) of a split child or a marker with no bond: the node leaves its
-    /// list, and the erase frees the bond list, the geometry (a copy, which does not touch the original), and the
-    /// node. Slot 55 gives 1 for these nodes, thus no `erasing` notice and no `erased_node` callback occur. O(1).
+    /// list, its type nodes leave their classes ([`Self::remove_type_nodes`]), and the erase frees the bond list, the
+    /// geometry (a copy, which does not touch the original), and the node. Slot 55 gives 1 for these nodes, thus no
+    /// `erasing` notice and no `erased_node` callback occur. O(t·m) in the type nodes and their classes.
     ///
     /// # Panics
     ///
@@ -2376,6 +2418,7 @@ impl<F: Application> System<F> {
             self.bond_lists[list].is_empty(),
             "the erase of a split child or a marker with a bond (0x5fb5b0) comes with task B.5"
         );
+        self.remove_type_nodes(g);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the node is in the arena");
         self.bond_lists.remove(list);

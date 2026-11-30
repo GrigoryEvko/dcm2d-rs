@@ -274,6 +274,33 @@ pub fn t_l_p(b: &BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
+/// Move a line to a signed distance from a fixed point, with no turn: `DCM2_t_l_p_translate(DCM2_bond_data *,
+/// DCM2_transform_2d *)` (0xb22f20). O(1).
+///
+/// 1. With a specified alignment, the target is |v|, negated when the alignment byte (+240) is set. Else the target
+///    is v for the kept root 1, and −v for the other roots.
+/// 2. With d the direction of the line that moves and n = (d.y, −d.x), c = `(pf − pm) × d`. The translation is
+///    `(c − target)·n`.
+///
+/// The result is [`TStatus::Exact`].
+pub fn t_l_p_translate(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let mut v = b.value;
+    if b.alignment_specified() {
+        v = v.abs();
+        if b.alignment {
+            v = -v;
+        }
+    } else if b.kept_root() != 1 {
+        v = -v;
+    }
+    let d = b.gm_direction();
+    let pf = b.gm_value_f();
+    let n = Vec2::new(d.y, -d.x);
+    let c = (pf - b.gm_value()).cross(d);
+    t.then_translate(n * (c - v));
+    TStatus::Exact
+}
+
 /// Turn a line to an angle from a fixed line: `DCM2_t_l_l_a(DCM2_bond_data *, DCM2_transform_2d *, DCM2_vec_2d
 /// *)` (0xb23330).
 ///

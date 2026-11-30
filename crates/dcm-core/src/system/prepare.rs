@@ -902,6 +902,13 @@ impl<F: Application> System<F> {
             if self.clean_up_split_node(g) {
                 continue;
             }
+            // Slot 55 of a radius, position, or angular child (0x35c7b0) gives 1 and reads no geometry. The copy
+            // geometry of a radius child of a split child reads the geometry of that split child, which
+            // `clean_up_split_node` can erase first (the CAD model of the seed 35659, size 30).
+            if self.g_nodes[g].original.is_some() {
+                self.erase_split_child(g);
+                continue;
+            }
             // `system(true)` (0x5e4610): bit 0 of +492 selects bit 1 of +492, else slot 6 of the geometry.
             let flags = self.g_nodes[g].flags_492;
             let system = if flags & 1 != 0 {
@@ -910,9 +917,7 @@ impl<F: Application> System<F> {
                 self.geometry_internal(g)
             };
             let node = &self.g_nodes[g];
-            if node.original.is_some() {
-                self.erase_split_child(g);
-            } else if node.chain.is_some() || node.variable.is_some() {
+            if node.chain.is_some() || node.variable.is_some() {
                 self.erase_chain_node(g);
             } else if node.subdiagram.is_some() || node.part_od.is_some() {
                 self.erase_numerical_g_node(g);

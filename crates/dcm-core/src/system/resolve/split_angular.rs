@@ -138,9 +138,8 @@ impl<F: Application> System<F> {
     /// classes.
     ///
     /// If `direction_class()` (0xb37320) of the parent in the active tt is not null, for the tt 0 and 1: a
-    /// `DCM2_type_node` (0xb32440) of the child in `direction_class(tt)` of the parent, if it is not null. The type node
-    /// goes to the head of the member list of the class. Then `effective_fixed_state` of the child selects: 2 moves the
-    /// type node to the tail.
+    /// `DCM2_type_node` (0xb32440, [`Self::new_type_node`]) of the child in `direction_class(tt)` of the parent, if it
+    /// is not null.
     ///
     /// Measured in the three COMSOL scenarios: the direction class of the parent is not null.
     ///
@@ -153,8 +152,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the effective fixed states 0 and 1 of the child: slot 44 or slot 45 of the class (the excitation) comes with
-    /// task G.7.
+    /// As [`Self::new_type_node`].
     fn add_angular_type_nodes(&mut self, p: Id<Partition>, parent: Id<GNode>, child: Id<GNode>) {
         let tt = self.active_tt(p);
         if self
@@ -165,23 +163,8 @@ impl<F: Application> System<F> {
             return;
         }
         for tt in [0, 1] {
-            let Some(class) = self.type_classes.type_class_unchecked(parent, GComp::DIRECTION, tt) else {
-                continue;
-            };
-            let index = self.type_classes.classes[class].index;
-            self.type_classes.classes[class].members.insert(0, child);
-            self.type_classes.type_nodes.insert((child, tt, index), class);
-            match self.effective_fixed_state(child) {
-                2 => {
-                    let members = &mut self.type_classes.classes[class].members;
-                    members.retain(|&g| g != child);
-                    members.push(child);
-                }
-                state => not_in_slice(
-                    &format!("the excitation of the type node of an angular child with the fixed state {state}"),
-                    0xb3_2440,
-                    "G.7",
-                ),
+            if let Some(class) = self.type_classes.type_class_unchecked(parent, GComp::DIRECTION, tt) {
+                self.new_type_node(class, child, "an angular child");
             }
         }
     }
