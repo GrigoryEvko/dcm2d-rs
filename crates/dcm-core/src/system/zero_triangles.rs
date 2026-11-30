@@ -17,6 +17,7 @@ use super::type_classes::merge::IDENTICAL_GEOMETRIES_MARK;
 use super::type_classes::{GComp, sub_class};
 use super::{Partition, System};
 use crate::branch::jbe;
+use crate::measure::dimension_points::{HelpVector, gm_projected_point};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -659,37 +660,39 @@ impl<F: Application> System<F> {
     }
 
     /// `strip_zero_circle_line_point_triangle(system)` (0xa3d260, static), the last step of
-    /// `DCM2_strip_zero_triangles`. The result is `false` with no change in the cases of the port. O(c·m) for c
-    /// circle classes and m items.
+    /// `DCM2_strip_zero_triangles`. The result is `true` if a call of `prune_excess_intersection_points` makes an
+    /// IDENTICAL. O(c·m·k) for c circle classes, m items, and k points of each item, plus the makes.
     ///
     /// The function returns `false` at once without `use_type_classes` (the manager globals byte +16, option 1038100,
     /// or option 10510 more than 0). With an object at the manager globals +344 and its slot 5 `true`, it also
     /// returns `false`. The port has no such object. Then it walks the classes of the circles (the table +40) of the
-    /// active types tables. A class that is not empty and has no contradiction, with a position class (512) with no
-    /// contradiction, walks the bond items of that class to the first passive item. A COINCIDENT item whose other end
-    /// is in a line class (1025) with no contradiction is a point of a line L on the centre of a circle. For such an
-    /// item ([`Self::circle_line_intersections`]):
+    /// active types tables, from the head. A class that is not empty and has no contradiction, with a position class
+    /// (512) with no contradiction, walks the bond items of that class to the first passive item. A COINCIDENT item
+    /// whose other end is in a line class (1025) with no contradiction is a point of a line L on the centre of a
+    /// circle. For such an item:
     ///
-    /// 1. Slot 47 of the circle class (`mutual_coincident(line class, 512, stack, true)`, 0xa3d422,
-    ///    [`Self::mutual_coincident_classes`]) gives the points that are COINCIDENT to the circle and to L.
-    /// 2. For each point from the top of the stack, the function reads the centre and the point (slot 169), the
-    ///    direction of L (slot 172), and the help point of the COINCIDENT. The sign of the product of the radial vector
-    ///    and the direction pushes the two bonds of the point on one of two stacks.
-    /// 3. `prune_excess_intersection_points` (0xa24080) of each stack can make an IDENTICAL of two points of one side,
-    ///    which is the result. A stack of two entries or less returns 0 with no change (0xa24080 goes to the pop of the
-    ///    two entries, and they are the same pair).
+    /// 1. The two stacks of the points of the circle and of L: refer to [`Self::circle_line_point_stacks`]. With no
+    ///    point, the walk goes to the next item.
+    /// 2. [`Self::prune_excess_intersection_points`] of the stack of the negative side, then of the stack of the
+    ///    positive side. The result becomes `true` if one of the two calls gives `true`.
+    /// 3. The walk reads the next item and the next class from the lists at that time, because a make can change the
+    ///    classes.
     ///
     /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
-    /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
-    /// reads of the classes have no side effect. With types tables that are not complete (a mark of the make), the
-    /// result is `false` after the guard [`Self::guard_circle_line_points_of_graph`], with no walk. Measured with a
-    /// local panic at this test in the port scenarios: only `x2_comsol_points` (the mark of `DCM2_geo_2d::identical`)
-    /// needs it.
+    /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. With
+    /// types tables that are not complete (a mark of the make), the result is `false` after the guard
+    /// [`Self::guard_circle_line_points_of_graph`], with no walk. Measured with a local panic at this test in the port
+    /// scenarios: only `x2_comsol_points` (the mark of `DCM2_geo_2d::identical`) needs it.
+    ///
+    /// Measured with `gdb` (0xa24080, 0xa242bf, 0xa3d6fd, and 0xa3d7b5) in the generated CAD models of the seeds 4058
+    /// and 7620 (size 30): the negative stack is empty, the positive stack has two points, and the function makes one
+    /// IDENTICAL of the two points in each pass of the rules. `dm_help_point` gives 1 for most of the points.
     ///
     /// # Panics
     ///
-    /// Refer to [`Self::circle_line_intersections`].
-    fn strip_zero_circle_line_point_triangle(&self, p: Id<Partition>) -> bool {
+    /// For a class or an item that a make erases, and for the panics of [`Self::circle_line_point_stacks`] and of
+    /// [`Self::prune_excess_intersection_points`].
+    fn strip_zero_circle_line_point_triangle(&mut self, p: Id<Partition>) -> bool {
         if !self.use_type_classes() || !self.centre_point_on_line(p) {
             return false;
         }
@@ -698,96 +701,288 @@ impl<F: Application> System<F> {
             self.guard_circle_line_points_of_graph(p);
             return false;
         }
-        let classes = &self.type_classes;
-        for c in classes.classes_of(p, tt, CIRCLE_TABLE) {
-            let class = classes.class(c);
-            let Some(&first) = class.members.first() else {
-                continue;
-            };
-            if class.includes_contradiction() {
-                continue;
-            }
-            let Some(position) = classes.type_class(first, GComp::POSITION, class.tt) else {
-                continue;
-            };
-            let position = classes.class(position);
-            if position.includes_contradiction() {
-                continue;
-            }
-            for &t in &position.items {
-                let item = classes.item(t).expect("an item of a class exists");
-                if item.passive {
-                    break;
-                }
-                if self.d_nodes[self.bonds[item.bond].d_node].kind != ConstraintKind::COINCIDENT {
-                    continue;
-                }
-                let Some(line) = item.partner.and_then(|o| classes.item(o)).map(|o| o.class) else {
-                    continue;
-                };
-                if classes.class(line).kind() == GComp::LINE && !classes.class(line).includes_contradiction() {
-                    let _ = self.circle_line_intersections(c, line, item.bond);
+        let mut result = false;
+        let mut next_class = self.type_classes.classes_of(p, tt, CIRCLE_TABLE).first().copied();
+        while let Some(c) = next_class {
+            if let Some(position) = self.circle_position_class(c) {
+                let mut next_item = self.type_classes.class(position).items.first().copied();
+                while let Some(t) = next_item {
+                    let item = self.type_classes.item(t).expect("an item of a class exists").clone();
+                    if item.passive {
+                        break;
+                    }
+                    let line = item.partner.and_then(|o| self.type_classes.item(o)).map(|o| o.class);
+                    let coincident = self.d_nodes[self.bonds[item.bond].d_node].kind == ConstraintKind::COINCIDENT;
+                    let line = line.filter(|&l| {
+                        let class = self.type_classes.class(l);
+                        coincident && class.kind() == GComp::LINE && !class.includes_contradiction()
+                    });
+                    if let Some(stacks) = line.and_then(|line| self.circle_line_point_stacks(c, line, item.bond)) {
+                        let negative = self.prune_excess_intersection_points(&stacks[0], item.bond);
+                        let positive = self.prune_excess_intersection_points(&stacks[1], item.bond);
+                        result |= negative || positive;
+                    }
+                    let items = &self.type_classes.class(position).items;
+                    let at = items.iter().position(|&x| x == t).unwrap_or_else(|| {
+                        panic!("strip_zero_circle_line_point_triangle (0xa3d260) after a make that erases its item")
+                    });
+                    next_item = items.get(at + 1).copied();
                 }
             }
+            let classes = self.type_classes.classes_of(p, tt, CIRCLE_TABLE);
+            let at = classes.iter().position(|&x| x == c).unwrap_or_else(|| {
+                panic!("strip_zero_circle_line_point_triangle (0xa3d260) after a make that erases its circle class")
+            });
+            next_class = classes.get(at + 1).copied();
         }
-        false
+        result
     }
 
-    /// The steps 1 thru 3 of [`Self::strip_zero_circle_line_point_triangle`] for the circle class `circle`, the line
-    /// class `line`, and the bond `h` of the COINCIDENT item of the position class. The result is 0 (`false`). O(b·k)
-    /// for b items and k points.
+    /// The position class (512) of the circle class `c` of [`Self::strip_zero_circle_line_point_triangle`], or `None`
+    /// if `c` is empty, if `c` or the position class has a contradiction, or if the position class has no item. O(1).
+    fn circle_position_class(
+        &self,
+        c: Id<super::type_classes::TypeClass>,
+    ) -> Option<Id<super::type_classes::TypeClass>> {
+        let classes = &self.type_classes;
+        let class = classes.class(c);
+        let &first = class.members.first()?;
+        if class.includes_contradiction() {
+            return None;
+        }
+        let position = classes.type_class(first, GComp::POSITION, class.tt)?;
+        let position_class = classes.class(position);
+        (!position_class.includes_contradiction() && !position_class.items.is_empty()).then_some(position)
+    }
+
+    /// The two stacks of [`Self::strip_zero_circle_line_point_triangle`] (decompiled lines 161 thru 386) for the
+    /// circle class `circle`, the line class `line`, and the bond `h` of the COINCIDENT item of the position class:
+    /// the stack of the negative side and the stack of the positive side, each in the sequence of its pushes. `None`
+    /// if slot 47 gives no point. O(k) for k points.
     ///
-    /// Measured with `gdb` (0xa3d428, 0xa3d7b0, 0xa3d7b5, and 0xa3d366) in the six COMSOL scenarios with circles and
-    /// in `c8_fillet`: slot 47 gives one point (`x2_comsol_model1`) or two points (`x2_comsol_circles`, `mirror`,
-    /// `points`, and `pattern`). With two points, each stack gets one point, and `prune_excess_intersection_points`
-    /// and the function give 0 at each call.
-    ///
-    /// The port counts the points of each side ([`intersection_side`]): the sign of the scalar product
-    /// (`D3U_vec2::operator%`) of the unit vector from the centre to the point (slot 169 of the circle of
-    /// `h_from_mutual1`, the bond +8, and of the other end of that bond) and the direction of L (slot 172) selects the
-    /// stack. The tests of the linear resolution, of the angular resolution, and of the help point only remove a point
-    /// from its stack. Thus a side with one point or less gives a stack of two entries or less, and the result 0 is the
-    /// result of the original. The result is the count of the points of the two sides, before these tests.
+    /// 1. Slot 47 of the circle class (`mutual_coincident(line class, 512, stack, true)`, 0xa3d422,
+    ///    [`Self::mutual_coincident_classes`]) gives the points that are COINCIDENT to the circle and to L.
+    /// 2. For each entry from the top: h1 is `h_from_mutual1` (the pair of the bond +8, thus its g node is the point P
+    ///    and its pair is the bond of the circle C), and h2 is `h_from_mutual2` (the pair of the bond +16, the bond of a
+    ///    point of P to L).
+    /// 3. r is the value of C minus the value of the point (slot 169 with `true`, `D3U_vec2::operator-`). If the
+    ///    linear resolution (manager globals +88) is more than |r|, the point goes on no stack. Else r becomes its unit
+    ///    vector (`D3U_vec2::normalise`), and s is r % the direction of L (slot 172, the g node at the other end of
+    ///    `h`). If the angular resolution (manager globals +96) is more than |s|, the point goes on no stack.
+    /// 4. With a help point of the COINCIDENT of C ([`Self::circle_end_help_point`]): q is the value of C minus the
+    ///    help point. If |q| is more than the linear resolution, q becomes its unit vector, and the point goes on no
+    ///    stack if −A is more than (q % the direction) · s.
+    /// 5. With s less than 0 (`comisd` with `ja`, thus a NaN is positive), h1 and then h2 go on the negative stack.
+    ///    Else they go on the positive stack.
     ///
     /// # Panics
     ///
-    /// For a side with two points or more: `prune_excess_intersection_points` (0xa24080) can then make an IDENTICAL
-    /// (task B.5, part t). For a point with no bond of the circle (+8), for a geometry with no value, and for a
-    /// geometry with no cache (a part child), whose reads send callbacks (task K.3).
-    fn circle_line_intersections(
+    /// For an entry with no bond of the circle (+8, the original reads a null pointer), for a geometry with no cache (a
+    /// part child), whose reads send callbacks (task K.3), and for the panics of [`Self::circle_end_help_point`].
+    fn circle_line_point_stacks(
         &self,
         circle: Id<super::type_classes::TypeClass>,
         line: Id<super::type_classes::TypeClass>,
         h: Id<Bond>,
-    ) -> [usize; 2] {
+    ) -> Option<[Vec<Id<Bond>>; 2]> {
         let points = self.mutual_coincident_classes(circle, line, GComp::POSITION, true);
+        if points.is_empty() {
+            return None;
+        }
         let line_node = self.other_node(h);
-        let GeometryValue::Line { direction, .. } = self.zero_triangle_value(line_node) else {
-            panic!("the line of strip_zero_circle_line_point_triangle (0xa3d260) is not a line: task B.5, part t");
-        };
-        let mut sides = [0; 2];
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let (linear, angular) = (globals.linear, globals.angular);
+        let pair = |b: Id<Bond>| self.bonds[b].pair.expect("a bond of a d node has a pair");
+        let mut stacks: [Vec<Id<Bond>>; 2] = Default::default();
         for entry in &points {
-            let b = entry.this_bond.unwrap_or_else(|| {
+            let to_circle = entry.this_bond.unwrap_or_else(|| {
                 panic!(
                     "h_from_mutual1 of a point with no COINCIDENT bond of the circle in \
-                     strip_zero_circle_line_point_triangle (0xa3d260) comes with task B.5, part t"
+                     strip_zero_circle_line_point_triangle (0xa3d260) reads a null pointer"
                 )
             });
-            let (centre, point) = (self.bonds[b].g_node, self.other_node(b));
-            let read = [line_node, self.bonds[entry.other_bond].g_node, centre, point];
+            let (h1, h2) = (pair(to_circle), pair(entry.other_bond));
+            let (point, centre) = (self.bonds[h1].g_node, self.bonds[to_circle].g_node);
             assert!(
-                read.iter().all(|&g| !self.geometry(g).frustum_reads),
+                [line_node, centre, point]
+                    .iter()
+                    .all(|&g| !self.geometry(g).frustum_reads),
                 "the reads of strip_zero_circle_line_point_triangle (0xa3d260) of a part child come with task K.3"
             );
-            let side = intersection_side(self.position_value(centre), self.position_value(point), direction);
-            sides[side] += 1;
+            let centre_value = self.bond_geometry(centre).value(view);
+            let r = centre_value - self.bond_geometry(point).value(view);
+            if linear > r.length() {
+                continue;
+            }
+            let direction = self.bond_geometry(line_node).direction(view);
+            let s = r.normalised().dot(direction);
+            if angular > s.abs() {
+                continue;
+            }
+            if let Some(help) = self.circle_end_help_point(to_circle) {
+                let q = centre_value - help;
+                if !jbe(q.length(), linear) {
+                    let direction = self.bond_geometry(line_node).direction(view);
+                    if !jbe(-angular, q.normalised().dot(direction) * s) {
+                        continue;
+                    }
+                }
+            }
+            let side = usize::from(0.0 <= s || s.is_nan());
+            stacks[side].extend([h1, h2]);
         }
-        assert!(
-            sides.iter().all(|&n| n < 2),
-            "prune_excess_intersection_points (0xa24080) of two points or more on one side of the centre of a circle \
-             in strip_zero_circle_line_point_triangle (0xa3d260) comes with task B.5, part t"
-        );
-        sides
+        Some(stacks)
+    }
+
+    /// `DCM2_dim_end::dm_help_point(hp)` (0x38c0c0) of the end (`DCM2_h_node::dim_end`, 0x61dc70: end 0 for the bond
+    /// +120 of the d node, else end 1) of the bond `h` of a circle, then `DCM2_help_point::vector(true)` (0x6198e0) of
+    /// `hp`. `None` if the end has no help object (the function gives 0). O(1).
+    ///
+    /// With a help vector: v is `vector(true)` (slot 3) of the help object. The manager globals byte +34 is 0. In a
+    /// state that is not 0, `DCM2_geometry::transform` (the composition) applies to v if it is not the identity to E
+    /// and Lg (`am_i_identity`). Then the projection of v onto the circle (`DCM2_gm_projected_point`) replaces v,
+    /// unless it fails. `hp` is a new help vector of the circle (`DCM2_help_point(g, false)`) with the base v, thus
+    /// its `vector(true)` is v plus zero slot vectors.
+    ///
+    /// # Panics
+    ///
+    /// For a help parameter (an end of an ellipse or a curve, task B.3), and for the panics of `gm_projected_point`.
+    fn circle_end_help_point(&self, h: Id<Bond>) -> Option<Vec2> {
+        let d = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[d].bonds[0] != h);
+        let data = &self.d_nodes[d].data;
+        if !data.help_points[end] {
+            return None;
+        }
+        let geometry = self.bond_geometry(self.bonds[h].g_node);
+        let Some(vector_end) = data.vectors[end]
+            .as_ref()
+            .filter(|_| geometry.kind != GeometryKind::ELLIPSE)
+        else {
+            panic!("the help parameter of DCM2_dim_end::dm_help_point (0x38c0c0) comes with task B.3");
+        };
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let mut v = vector_end.vector(view.state, true);
+        if view.state.0 != 0 {
+            let t = geometry.transform(view);
+            if !t.am_i_identity(view.epsilon, globals.accuracy) {
+                v = t.apply_with_tolerance(v, view.epsilon);
+            }
+        }
+        let (projected, failed) = gm_projected_point(v, &geometry, view);
+        if !failed {
+            v = projected;
+        }
+        let mut hp = HelpVector::new(geometry.kind).expect("a circle has a help vector");
+        hp.new_vector(v);
+        Some(hp.vector(view.state, true))
+    }
+
+    /// `prune_excess_intersection_points(stack, a2)` (0xa24080, static): of the points of one side of the centre of a
+    /// circle on a line, one point K stays, and each other point becomes identical to K. `stack` holds the bonds in the
+    /// sequence of their pushes (h1 to the circle, then h2 to the line, for each point), and `a2` is the bond of the
+    /// COINCIDENT item of the centre to the line. The result is `true` if the function makes an IDENTICAL. O(k) for k
+    /// points, plus the makes.
+    ///
+    /// The function reads the stack from the top. Thus the entry 2i is the h2 of a point, and the entry 2i + 1 its h1.
+    ///
+    /// 1. With a count of 1 or less (`cmp eax, 1` with `jle`), the result is `false`.
+    /// 2. K is the first point i, from 1 while 2i is less than the count − 1, whose h1 or h2 has a d node between fixed
+    ///    geometries (+296 bit 1) or in parallel with a dependence (in the sequence h1 then h2). With no such point, K
+    ///    is the point 0. G is the g node of the h1 of K.
+    /// 3. The function pops two entries for each point: h2, then h1 (with a count of 1, only h2 and the last h1). The
+    ///    h1 of K, or an h1 whose d node is between fixed geometries, goes to the next point. An h1 or an h2 whose d
+    ///    node is in parallel with a dependence, or an h2 whose d node is between fixed geometries, also goes. Then
+    ///    [`Self::allowed_implication`] of the g node Q of h1 and G must be `true`, and `causes_tc_contradiction(Q, G,
+    ///    IDENTICAL)` ([`Self::causes_identical_contradiction`]) `false`.
+    /// 4. `make_constraint(Q, IDENTICAL, G, system_dimension_list, null, null, NOT_SPECIFIED, false, true)`
+    ///    ([`Self::make_identical`]) of the partition of G, then slot 58 (`prune(14)`) of the d nodes of h1 and h2.
+    /// 5. With `collect_constraint_loops(0)`: a `DCM2_constraint_loop` ("strip_zero_circle_line_point_triangle")
+    ///    of the d nodes of `a2` and of the two bonds of K and of the point, with the paths of the line (1025) from the
+    ///    other end of `a2` to the lines of the two h2, and of the position (512) from the g node of `a2` to the circles
+    ///    of the two h1 and between the two points of each point. The new d node is the implied d node.
+    ///
+    /// # Panics
+    ///
+    /// For a d node of step 4 with a helper object (+288), and for the panics of the callees.
+    fn prune_excess_intersection_points(&mut self, stack: &[Id<Bond>], a2: Id<Bond>) -> bool {
+        let top: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
+        let count = top.len();
+        if i64::try_from(count).unwrap_or(i64::MAX) <= 1 {
+            return false;
+        }
+        let between_fixed = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].flags & D_BETWEEN_FIXED != 0;
+        let quiet = |s: &Self, h: Id<Bond>| !between_fixed(s, h) && !s.in_parallel_with_dependence(s.bonds[h].d_node);
+        let (mut kept_line, mut kept_circle) = (top[0], top[1]);
+        let mut i = 2;
+        while count - 1 > i {
+            if !quiet(self, top[i + 1]) || !quiet(self, top[i]) {
+                (kept_line, kept_circle) = (top[i], top[i + 1]);
+                break;
+            }
+            i += 2;
+        }
+        let target = self.bonds[kept_circle].g_node;
+        let p = self.partition_of(target);
+        let tt = self.active_tt(p);
+        let mut made = false;
+        let mut circle_bond: Option<Id<Bond>> = None;
+        let mut next = 0;
+        while next < count {
+            let line_bond = top[next];
+            next += 1;
+            if next < count {
+                circle_bond = Some(top[next]);
+                next += 1;
+            }
+            let h1 = circle_bond.expect("a stack of two entries or more gives an h1 before its last pop");
+            if h1 == kept_circle || between_fixed(self, h1) {
+                continue;
+            }
+            if self.in_parallel_with_dependence(self.bonds[h1].d_node) || !quiet(self, line_bond) {
+                continue;
+            }
+            let other = self.bonds[h1].g_node;
+            if !self.allowed_implication(other, target) || self.causes_identical_contradiction(other, target, tt) {
+                continue;
+            }
+            let list = self.partitions[p].system_dimensions;
+            let new = self.make_identical(p, other, target, list);
+            for h in [h1, line_bond] {
+                let d = self.bonds[h].d_node;
+                assert!(
+                    self.d_nodes[d].equal.is_none(),
+                    "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) in \
+                     prune_excess_intersection_points (0xa24080) comes with task B.5"
+                );
+                let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+            }
+            made = true;
+            if self.collect_constraint_loops(p, 0) {
+                let d = |h: Id<Bond>| self.bonds[h].d_node;
+                let mut members = vec![d(a2), d(kept_circle), d(kept_line)];
+                members.extend(self.intersection_loop_paths(a2, kept_circle, kept_line));
+                members.extend([new, d(h1), d(line_bond)]);
+                members.extend(self.intersection_loop_paths(a2, h1, line_bond));
+                self.partitions[p].plan.zero_triangle_loops.push(members);
+            }
+        }
+        made
+    }
+
+    /// The three `add_path` calls (0x318e10) of the loop of [`Self::prune_excess_intersection_points`] for the point
+    /// with the bond `circle` (h1) and the bond `line` (h2), in their sequence: the line (1025) from the other end of
+    /// `a2` to the line of h2, the position (512) from the g node of `a2` to the circle of h1, and the position from
+    /// the point of h2 to the point of h1. O(n + b) for each path.
+    fn intersection_loop_paths(&self, a2: Id<Bond>, circle: Id<Bond>, line: Id<Bond>) -> Vec<Id<DNode>> {
+        let g = |h: Id<Bond>| self.bonds[h].g_node;
+        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let mut path = self.equivalence_path(g(pair(a2)), g(pair(line)), GComp::LINE);
+        path.extend(self.equivalence_path(g(a2), g(pair(circle)), GComp::POSITION));
+        path.extend(self.equivalence_path(g(line), g(circle), GComp::POSITION));
+        path
     }
 
     /// The guard of [`Self::strip_zero_circle_line_point_triangle`] with types tables that are not complete: the port
@@ -1013,8 +1208,53 @@ mod tests {
             })
             .expect("the COINCIDENT of the centre point and the line");
         let bond = tc.item(item).expect("an item").bond;
-        assert_eq!(s.circle_line_intersections(circle, line, bond), [1, 1]);
+        let stacks = s.circle_line_point_stacks(circle, line, bond).expect("two points");
+        assert_eq!(stacks.each_ref().map(Vec::len), [2, 2], "one point on each side");
+        let circle_bond = stacks[0][0];
+        assert_eq!(s.other_node(circle_bond), g[0], "h1 goes to the circle");
+        assert_eq!(
+            s.bonds[circle_bond].g_node, g[3],
+            "the point (1, 0) is on the negative side"
+        );
+        assert_eq!(s.other_node(stacks[0][1]), g[1], "h2 goes to the line");
         assert!(!s.strip_zero_circle_line_point_triangle(main));
+    }
+
+    #[test]
+    fn two_points_on_one_side_of_the_centre_become_identical() {
+        let mut s = two_points_on_a_circle_and_a_line_of_its_centre([1.0, 0.0]);
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
+        let system = s.partitions[main].system_dimensions;
+        assert!(s.d_lists[system].head().is_none());
+        assert!(
+            s.strip_zero_circle_line_point_triangle(main),
+            "the function makes an IDENTICAL"
+        );
+        let new = s.d_lists[system].head().expect("the new d node");
+        let ends = s.d_nodes[new].bonds.map(|h| s.geometry(s.bonds[h].g_node).kind);
+        assert_eq!(s.d_nodes[new].kind, ConstraintKind::COINCIDENT);
+        assert_eq!(ends, [crate::model::kinds::GeometryKind::POINT; 2]);
+        let pruned = s
+            .d_nodes
+            .iter()
+            .filter(|(_, d)| d.s_status.contains(&(crate::model::status::NodeStatus::Pruned as i32)))
+            .count();
+        assert_eq!(
+            pruned, 2,
+            "the COINCIDENT of the other point to the circle and to the line"
+        );
+    }
+
+    #[test]
+    fn a_stack_of_one_point_makes_no_identical() {
+        let mut s = two_points_on_a_circle_and_a_line_of_its_centre([-1.0, 0.0]);
+        let bond = s.bonds.iter().next().map(|(h, _)| h).expect("a bond");
+        assert!(!s.prune_excess_intersection_points(&[bond], bond));
+        assert!(!s.prune_excess_intersection_points(&[], bond));
     }
 
     /// A circle (application pointer 1) with a TANGENT (10 and 11) to each of two lines (2 and 3). Return the system
