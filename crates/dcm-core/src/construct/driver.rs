@@ -214,7 +214,7 @@ impl GeometrySolver<'_> {
     /// | 53 | `DCM2_t_pa_l_a(b1, T)`, then the result of `DCM2_t_p_p_dd(b0, T)` |
     /// | 18 | `DCM2_t_1gp_1a(b1, b0, T)` ([`t_1gp_1a`](super::pattern_star::t_1gp_1a)) |
     /// | 66 | `DCM2_t_1gp_1a(b0, b1, T)` |
-    /// | 4, 52 | `DCM2_t_e_conp_1dx` or `DCM2_t_e_conp_1d`, by the dword +224 of the DISTANCE bond and the internal freedoms (+1660) |
+    /// | 4, 52 | `DCM2_t_e_conp_1dx` or `DCM2_t_e_conp_1d`, by the dword +224 of the DISTANCE bond and the internal freedoms (+1660): [`Self::ellipse_concentric_distance`] |
     /// | 15, 27 | `DCM2_t_pa_l_a`, then `DCM2_t_make_centre_symmetric` |
     /// | 30, 54 | `DCM2_t_make_angle_symmetric`, then `DCM2_t_p_p_dd` |
     /// | 57, 69 | `DCM2_t_make_angle_cpatterned`, then `DCM2_t_p_p_dd` |
@@ -224,7 +224,7 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For the cases 4, 15, 27, 30, 52, 54, 57, and 69 (task B.3), and for the panics of the constructions.
+    /// For the cases 15, 27, 30, 54, 57, and 69 (task B.3), and for the panics of the constructions.
     fn ellipse_compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
         use super::line_curve::t_pa_l_a;
         use super::points_lines::t_p_p_dd;
@@ -243,11 +243,46 @@ impl GeometrySolver<'_> {
             }
             18 => super::pattern_star::t_1gp_1a(b1, b0, t),
             66 => super::pattern_star::t_1gp_1a(b0, b1, t),
-            4 | 15 | 27 | 30 | 52 | 54 | 57 | 69 => {
+            // The DISTANCE bond is bond 0 for the case 4 and bond 1 for the case 52.
+            4 => self.ellipse_concentric_distance(1, 0, t),
+            52 => self.ellipse_concentric_distance(0, 1, t),
+            15 | 27 | 30 | 54 | 57 | 69 => {
                 not_ported(&format!("the case {k} of ellipse_compute_from_two"), 0x58_f350, "B.3")
             }
             _ => TStatus::Failed,
         }
+    }
+
+    /// The cases 4 and 52 of `ellipse_compute_from_two` (0x58f350): the CONCENTRIC bond `concentric` and the DISTANCE
+    /// bond `distance`. O(k) in the iterations of the solve.
+    ///
+    /// With m the dword +224 of the DISTANCE bond and f the internal freedoms (+1660): if m ≠ 0 and f & m ≠ 0,
+    /// `DCM2_t_e_conp_1dx`. Else if f = 3, `DCM2_t_e_conp_1d` ([`t_e_conp_1d`](super::ellipse_scale::t_e_conp_1d)),
+    /// else `Failed`. Only a bond with a line partner gets an m other than 0 (`ellipse_set_g_g_compute`), and the port
+    /// does not keep m. Thus a line partner stops before the selection, and the other partners have m = 0.
+    ///
+    /// # Panics
+    ///
+    /// For a DISTANCE bond with a line partner (`DCM2_t_e_conp_1dx` with `t_er_l`, or `DCM2_t_e_conp_1d` with
+    /// `t_e_l_scale`, task B.3), and for the panics of [`t_e_conp_1d`](super::ellipse_scale::t_e_conp_1d).
+    fn ellipse_concentric_distance(&mut self, concentric: usize, distance: usize, t: &mut Transform2d) -> TStatus {
+        if self.bonds[distance].gm_alias_f() == GeometryKind::LINE {
+            not_ported(
+                "DCM2_t_e_conp_1dx or DCM2_t_e_conp_1d of a line partner (the dword +224 of the bond)",
+                0x58_f350,
+                "B.3",
+            );
+        }
+        if self.internal_freedoms != 3 {
+            return TStatus::Failed;
+        }
+        let (first, second) = self.bonds.split_at_mut(1);
+        let (a1, a2) = if concentric == 0 {
+            (&first[0], &mut second[0])
+        } else {
+            (&second[0], &mut first[0])
+        };
+        super::ellipse_scale::t_e_conp_1d(a1, a2, t)
     }
 
     /// The root of an ellipse with two bonds: `DCM2_geometry_solver::ellipse_root_from_two()` (0x58ca90). O(1).

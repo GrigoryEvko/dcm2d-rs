@@ -68,6 +68,7 @@ pub mod model_satisfied;
 pub mod move_evaluate;
 pub mod multi_add;
 pub mod newton_1d;
+pub mod newton_2d;
 pub mod nl_equation;
 pub mod no_cache;
 pub mod nodes;

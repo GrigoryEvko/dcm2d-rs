@@ -397,7 +397,11 @@ pub struct ParametricDerivatives {
 #[must_use]
 pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: &BondGlobals) -> ParametricDerivatives {
     let e = if curve.kind == GeometryKind::ELLIPSE {
-        let d = curve.ellipse_evaluator(&globals.view, t, true);
+        let d = if curve.copy {
+            curve.copy_ellipse_evaluator(&globals.view, t, true, globals.accuracy)
+        } else {
+            curve.ellipse_evaluator(&globals.view, t, true)
+        };
         CurveDerivatives {
             point: d.point,
             first: d.first,

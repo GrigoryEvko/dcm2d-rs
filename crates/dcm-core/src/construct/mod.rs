@@ -24,6 +24,7 @@ pub mod circle_three;
 pub mod dispatch;
 pub mod driver;
 pub mod ellipse;
+pub mod ellipse_scale;
 pub mod geometry;
 pub mod identical;
 pub mod line_curve;
