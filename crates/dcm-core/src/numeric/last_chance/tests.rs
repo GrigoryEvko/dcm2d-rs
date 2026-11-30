@@ -793,15 +793,12 @@ fn process_keeps_a_defining_renormalised_d_node_off_the_v_stack() {
     assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
 }
 
+/// A renormalised d node that is not defining, whose partner is not on the d stack, goes onto the v stack (0x67acf0).
 #[test]
-#[should_panic(
-    expected = "process of a renormalised d node that is not defining, with no partner on the d stack \
-                           (0x67acf0) comes with task N.6 (part b)"
-)]
-fn process_of_a_renormalised_d_node_for_the_v_stack_stops() {
+fn process_puts_a_renormalised_d_node_with_no_partner_on_the_d_stack_onto_the_v_stack() {
     let (mut s, stacks, other) = renormalised_on_the_d_stack();
     set_renormalised(&mut s, &stacks, other, false);
-    let _ = s.lc_process(&stacks, &LcFlags::default());
+    assert_eq!(s.lc_process(&stacks, &LcFlags::default()).v, [vd(stacks.d[0])]);
 }
 
 /// The split square with its renormalised d node on the d stack, and a second d node of the system.
