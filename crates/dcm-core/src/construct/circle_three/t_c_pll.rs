@@ -137,3 +137,47 @@ pub fn t_c_pll(a1: &BondData, a2: &BondData, a3: &BondData, root: i32, t: &mut T
     then_offset_1(t, radius - a1.radius());
     status
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::{circle, data, globals, line, point};
+    use crate::construct::geometry::BondGeometry;
+    use crate::model::kinds::ConstraintKind;
+
+    /// A bond of the circle (1, 1) with the radius 1, the partner `fixed`, and the type `kind` with the value 0.
+    fn bond(fixed: BondGeometry<'static>, kind: ConstraintKind) -> BondData<'static> {
+        BondData::new(
+            Some(circle(1.0, 1.0, 1.0)),
+            Some(fixed),
+            Some(data(kind, 0.0)),
+            true,
+            0.0,
+            None,
+            globals(),
+        )
+    }
+
+    #[test]
+    fn the_two_roots_give_the_two_circles_through_the_point() {
+        // The circles tangent to y = 0 and x = 0 through (2, 1) have the centres (1, 1) and (5, 5).
+        let a1 = bond(point(2.0, 1.0), ConstraintKind::COINCIDENT);
+        let a2 = bond(line((0.0, 0.0), (-1.0, 0.0)), ConstraintKind::TANGENT);
+        let a3 = bond(line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::TANGENT);
+        let mut radii = Vec::new();
+        for root in [1, 2] {
+            let mut t = Transform2d::IDENTITY;
+            assert_eq!(t_c_pll(&a1, &a2, &a3, root, &mut t), TStatus::Exact);
+            let (x, y, r) = (1.0 + t.tx, 1.0 + t.ty, 1.0 + t.offset_1);
+            assert!((x - r).abs() < 1.0e-12 && (y - r).abs() < 1.0e-12, "({x}, {y}), {r}");
+            let through = (Vec2::new(2.0, 1.0) - Vec2::new(x, y)).length();
+            assert!((through - r).abs() < 1.0e-12, "({x}, {y}), {r}");
+            radii.push(r);
+        }
+        radii.sort_by(f64::total_cmp);
+        assert!(
+            (radii[0] - 1.0).abs() < 1.0e-12 && (radii[1] - 5.0).abs() < 1.0e-12,
+            "{radii:?}"
+        );
+    }
+}

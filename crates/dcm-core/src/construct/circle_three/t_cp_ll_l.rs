@@ -138,3 +138,54 @@ pub fn t_cp_ll_l(a1: &BondData, a2: &BondData, a3: &BondData, t: &mut Transform2
     then_offset_1(t, radius - r);
     status
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::{circle, data, globals, line};
+    use crate::construct::geometry::BondGeometry;
+
+    /// A bond of the circle (1, 1) with the radius 1, the line partner `fixed`, the type `kind`, and the value `v`.
+    fn bond(fixed: BondGeometry<'static>, kind: ConstraintKind, v: f64) -> BondData<'static> {
+        BondData::new(
+            Some(circle(1.0, 1.0, 1.0)),
+            Some(fixed),
+            Some(data(kind, v)),
+            true,
+            v,
+            None,
+            globals(),
+        )
+    }
+
+    #[test]
+    fn the_circle_touches_the_two_lines_at_the_distance_from_the_third_line() {
+        // The direction of the line y = 0 puts the circle at its left side: the centre (3, 3) with the radius 3.
+        let a1 = bond(line((0.0, 0.0), (-1.0, 0.0)), ConstraintKind::TANGENT, 0.0);
+        let a2 = bond(line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::TANGENT, 0.0);
+        let a3 = bond(line((0.0, 5.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 2.0);
+        let mut t = Transform2d::IDENTITY;
+        let status = t_cp_ll_l(&a1, &a2, &a3, &mut t);
+        assert_eq!(status, TStatus::Exact);
+        let (x, y, r) = (1.0 + t.tx, 1.0 + t.ty, 1.0 + t.offset_1);
+        assert!(
+            (x.abs() - r).abs() < 1.0e-12,
+            "the circle touches x = 0: ({x}, {y}), {r}"
+        );
+        assert!(
+            (y.abs() - r).abs() < 1.0e-12,
+            "the circle touches y = 0: ({x}, {y}), {r}"
+        );
+        assert!(
+            ((y - 5.0).abs() - 2.0).abs() < 1.0e-12,
+            "the centre is at 2 from y = 5: ({x}, {y})"
+        );
+        assert_eq!((x, y, r), (3.0, 3.0, 3.0));
+    }
+
+    #[test]
+    fn the_projection_onto_a_ray_removes_the_normal_part() {
+        let p = projected_vec(Vec2::new(0.0, 5.0), Vec2::new(1.0, 0.0), Vec2::new(3.0, 1.0));
+        assert_eq!(p, Vec2::new(3.0, 5.0));
+    }
+}
