@@ -1033,7 +1033,8 @@ impl<F: Application> System<F> {
     /// 156, with the circle root at +244, `row_effective_value`), because the circle root is a
     /// minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
-    /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`].
+    /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`]. The reads of a part child in `dm_residual`
+    /// go into the read log in the sequence of the original (`System::dm_residual_reads`).
     ///
     /// Measured with `gdb` in the generated CAD model of seed 344 (the stores at 0x719f54): the 12 residuals of the
     /// renormalised d nodes (vtable 0xdbbea0) have the target 0x3ff90b410d07f01d and the residuals 0x3f80517b658a2480,
@@ -1094,9 +1095,7 @@ impl<F: Application> System<F> {
                 continue;
             };
             let k = i32::try_from(k).unwrap_or(i32::MAX);
-            if matches!(v1, GeometryValue::Ellipse { .. }) || matches!(v2, GeometryValue::Ellipse { .. }) {
-                self.assert_no_part_child_reads(s);
-            }
+            self.dm_residual_reads(d.data.kind, g1, g2);
             let curve = |first| self.curve_end_point(d_id, [g1, g2], first);
             let measure = dm_residual_with_curve(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative, curve);
             let (measure, target) = if internal {
@@ -1110,28 +1109,6 @@ impl<F: Application> System<F> {
             };
             r[number] = row_residual(measure, target, s.scales.scales[0]);
         }
-    }
-
-    /// The guard of the reads of a part child with no cache in the numeric solve of `s`, for a row with an ellipse end.
-    /// O(n) in the records.
-    ///
-    /// A part child (the copy constructor 0x5b4110) has no cache, thus the original calls the application at each read
-    /// of slots 51 and 52. `dm_residual` (0x3d3320) and `dm_derivatives` (0x3f48e0) read the part child in each Newton
-    /// iteration. The numeric geometries of the port record no reads. Measured with `gdb` in the CAD model of the seed
-    /// 10880 (size 30, step 580): 324 reads of the base point and 324 reads of the direction in `dm_residual`, and 72
-    /// reads in `dm_derivatives`. Without the guard, the port sends the reads of `process_for_compute` in the place
-    /// of these reads.
-    ///
-    /// # Panics
-    ///
-    /// If a record of `s` is a geometry with no cache (task K.3).
-    fn assert_no_part_child_reads(&self, s: &Subdiagram) {
-        let part_child = s.g.iter().chain(&s.fixed).any(|r| self.geometry(r.node).frustum_reads);
-        assert!(
-            !part_child,
-            "the reads of a part child with no cache (0x5b4110) in the numeric solve of a subdiagram with an ellipse \
-             (dm_residual, 0x3d3320) are not ported: task K.3"
-        );
     }
 
     /// The point P(t) and P′(t) of the curve end of the d node `d` at its help parameter t, for `dm_residual` (0x3d3320)
