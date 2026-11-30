@@ -218,23 +218,17 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a node of a type other than a point, a line, a circle, or an ellipse (the tasks B.2, B.3, B.4, B.5, and
-    /// G.7). Also for a support with no cached value (option 10000 off). For a stack with an ellipse, after the result:
-    /// the port has the functions of the result of an ellipse (`DCM2_ellipse::is_rigid`, `DCM2_ellipse::rigid_body`,
-    /// and `rigid_set(S, node)`), but the paths of the callers after it are not measured. In the CAD models, the move
-    /// of a rigid set with an ellipse misses the help-parameter updates of the ellipse (seed 11811), and a result
-    /// `false` gives other statuses (task B.3).
+    /// G.7). Also for a support with no cached value (option 10000 off).
+    ///
+    /// An ellipse uses `DCM2_ellipse::is_rigid`, `DCM2_ellipse::rigid_body`, and `rigid_set(S, node)`. In the CAD
+    /// models of the seeds 11811, 7469, and 2287, the statuses after the results `true` and `false` agree with the
+    /// original. `gdb` measured the results of 0x92f6c0 (`finish`, `al`) in the seeds 12361 (1, 1, 1), 7469 (0), and
+    /// 11811 (1): the port gives the same results in the same sequence. The port sends the help-parameter update of entry 348 of seed 11811 after the write-back of the help
+    /// parameters in `ellipse_set_g_g_compute`.
     pub fn rigid_set(&mut self, nodes: &[Id<GNode>]) -> bool {
         // The slot 84 loop stops at the first `false`: the nodes after it are not read.
         let first_false = nodes.iter().position(|&n| !self.internally_rigid(n));
-        let read = first_false.map_or(nodes, |i| &nodes[..=i]);
-        let rigid = self.rigid_set_of_stack(nodes, first_false.is_none());
-        let ellipse = read.iter().any(|&n| self.geometry(n).kind == GeometryKind::ELLIPSE);
-        assert!(
-            !ellipse,
-            "the rigid set with an ellipse of DCM2_rig::rigid_set (0x92f6c0) gives {rigid}: the paths after it are not \
-             measured (task B.3)"
-        );
-        rigid
+        self.rigid_set_of_stack(nodes, first_false.is_none())
     }
 
     /// The result of `DCM2_rig::rigid_set(stack)` (0x92f6c0), with `internal` the result of the slot 84 loop of
@@ -630,7 +624,12 @@ mod tests {
                 direction: v(d),
             },
             Shape::Circle(c, radius) => GeometryValue::Circle { centre: v(c), radius },
-            Shape::Ellipse(..) => unreachable!("the rig tests add no ellipse"),
+            Shape::Ellipse(c, d, major_radius, minor_radius) => GeometryValue::Ellipse {
+                centre: v(c),
+                direction: v(d),
+                major_radius,
+                minor_radius,
+            },
         };
         s.app.shapes.insert(app, shape);
         let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");
@@ -735,13 +734,22 @@ mod tests {
         assert!(!s.rigid_set(&[a, b]));
     }
 
+    /// A point and an ellipse that move together are a rigid set. A translation of the point only is not, and a change
+    /// of a radius of the ellipse makes the ellipse not internally rigid.
     #[test]
-    #[should_panic(expected = "comes with task B.3")]
-    fn an_ellipse_stops_at_its_task() {
-        let (mut s, a, b) = two_points();
-        s.geometry_mut(b).kind = GeometryKind::ELLIPSE;
-        s.geometry_mut(b).type_bit = GeometryKind::ELLIPSE.type_bit();
-        s.rigid_set(&[a, b]);
+    fn a_point_and_an_ellipse_go_to_the_rigid_set_of_the_ellipse() {
+        let mut s = system();
+        let p = add(&mut s, 1, Shape::Point([4.0, 1.0]));
+        let e = add(&mut s, 2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 1.5));
+        assert!(s.rigid_set(&[p, e]));
+        move_in_state_2(&mut s, p, [1.0, 0.5]);
+        move_in_state_2(&mut s, e, [1.0, 0.5]);
+        assert!(s.rigid_set(&[p, e]));
+        move_in_state_2(&mut s, p, [2.0, 0.5]);
+        assert!(!s.rigid_set(&[p, e]));
+        s.geometry_mut(e).slots.slots[STATE_2_SLOT].offset_1 = 0.5;
+        assert!(!s.internally_rigid(e));
+        assert!(!s.rigid_set(&[p, e]));
     }
 
     #[test]
