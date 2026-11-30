@@ -894,8 +894,11 @@ impl<F: Application> System<F> {
             // Slot 82 of a renormalised DISTANCE sends `satisfied` to 0x41141e: `DCM2_dm_measured_value` of the
             // effective type, then `specified_half_spaces_satisfied` (0x4122d7), which asks slot 95 again. Measured
             // with `gdb` in the CAD model of the seed 125. The port measures the type of the d node.
+            // The test at 0x40f5c5 takes this path only for the type 0 (+236).
+            let renormalised_distance =
+                self.d_nodes[d].kind == ConstraintKind::DISTANCE && self.split_nodes.renormalised.contains_key(&d);
             assert!(
-                !(part_child && self.split_nodes.renormalised.contains_key(&d)),
+                !(part_child && renormalised_distance),
                 "satisfied (0x40f150) of a renormalised d node with a part child (0x41141e) in failing_constraints \
                  comes with task S.3"
             );
