@@ -214,7 +214,8 @@ impl<F: Application> System<F> {
     ///
     /// Slot 72 of a resolved set (0x911690) calls this function on the member of its first support
     /// ([`Self::set_first_member`]). Slot 72 of a numeric node (0x35d940) calls it on the first member that is not an
-    /// equal size (`numerical_first_member`).
+    /// equal size (`numerical_first_member`). Slot 72 of a symmetric pair (0xae25b0) marks the two ends of its star
+    /// and the star, and calls it on `gact` of the star.
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -235,6 +236,21 @@ impl<F: Application> System<F> {
             for x in targets {
                 self.not_changed(x, a1, other, a3, flag.as_deref_mut());
             }
+            return;
+        }
+        if let Some(pair) = self.g_nodes[g].symmetric_pair.as_deref() {
+            // `DCM2_symmetric_pair::not_changed` (slot 72, 0xae25b0): slot 69 (`set_not_changed`) of `gact` and then
+            // of `goth` of the star (+544), with `reset` if no flag object is given. Then slot 30
+            // (`set_worse_status`) of the star with 10, and slot 72 of `gact` with the same arguments. The symmetry
+            // star has the base slots 30, 69, and 72 (read in the vtable 0xe1e4e8).
+            let star = pair.star;
+            let reset = flag.is_none();
+            let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+            self.set_not_changed(gact, reset);
+            self.set_not_changed(goth, reset);
+            self.set_worse_g_status(star, NOT_CHANGED);
+            let gact = self.gact_node(star);
+            self.not_changed(gact, a1, other, a3, flag);
             return;
         }
         self.stop_at_pair_slot(g, 72);
@@ -297,6 +313,12 @@ impl<F: Application> System<F> {
             }
             return;
         }
+        if let Some(pair) = self.g_nodes[g].symmetric_pair.as_deref() {
+            // `DCM2_symmetric_pair::reset_not_changed_transforms` (slot 73, 0xae2580): slot 73 of `gact` of the star.
+            let gact = self.gact_node(pair.star);
+            self.reset_not_changed_transforms(gact, flag);
+            return;
+        }
         self.stop_at_pair_slot(g, 73);
         let g = if self.g_nodes[g].set.is_some() {
             self.set_first_member(g)
@@ -328,7 +350,8 @@ impl<F: Application> System<F> {
     /// panics of [`Self::set_not_consistent`].
     ///
     /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40). Slot 74 of a numeric node is
-    /// `numerical_not_consistent` (0x35dde0).
+    /// `numerical_not_consistent` (0x35dde0). Slot 74 of a symmetric pair (0xae3090) propagates from its supports and
+    /// marks the two ends of its star and the star.
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
         if self.g_nodes[g].subdiagram.is_some() {
             self.numerical_not_consistent(g, s);
@@ -361,6 +384,21 @@ impl<F: Application> System<F> {
             };
             let visits = self.large_all_connected(WalkNode::G(g), &mut walk);
             walk.unmark(&visits);
+            return;
+        }
+        if let Some(pair) = self.g_nodes[g].symmetric_pair.as_deref() {
+            // `DCM2_symmetric_pair::not_consistent(s)` (slot 74, 0xae3090): the supports (+528, the count +536) go on
+            // a stack from the index 0, thus the top holds the last support. Then `not_consistent_propagation(stack,
+            // s)` with the pair as `this`, slot 70 (`set_not_consistent(s)`) of `gact` and then of `goth` of the star
+            // (+544), and slot 29 (`DCM2_g_node::set_status(s, false)`, 0x930f20) of the star.
+            let star = pair.star;
+            let stack: Vec<Id<Bond>> = pair.supports.iter().rev().copied().collect();
+            self.not_consistent_propagation(&stack, s);
+            let gact = self.gact_node(star);
+            self.set_not_consistent(gact, s);
+            let goth = self.goth_node(star);
+            self.set_not_consistent(goth, s);
+            self.set_node_status(star, s);
             return;
         }
         self.stop_at_pair_slot(g, 74);
