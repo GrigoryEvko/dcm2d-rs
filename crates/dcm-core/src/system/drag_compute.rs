@@ -809,8 +809,19 @@ impl<F: Application> System<F> {
             // of a DIRECTED_DISTANCE (the case 43) is not ported, and the port measures `false` where the original
             // measures 1 (`gdb` in the CAD model of the seed 1269: the DISTANCE of a circle).
             // TODO(task S.3): port slot 107 of a renormalised d node and of the case 43, then ask these bonds.
+            //
+            // A plain node asks the d nodes with a part child at an end (a geometry with no cache): their measures read
+            // the part child, thus each read calls the application. Measured with `gdb` in the CAD model of the seed
+            // 4984: `failing_constraints` (0x435a7d) of a drag asks the PERPENDICULAR of two part children, and the
+            // original reads the direction of each end in `measure_dimension` (0x415ebf, 0x415ed8), then in
+            // `pp_alignment_satisfied` (0x85bea4, 0x85bed1).
             let plain = matches!(self.geometry(g).kind.0, 0..=3);
-            if (!plain && self.failing_bond_constraints(g)) || self.failing_support_constraints(g) {
+            let failing_bonds = if plain {
+                self.failing_part_child_bond_constraints(g)
+            } else {
+                self.failing_bond_constraints(g)
+            };
+            if failing_bonds || self.failing_support_constraints(g) {
                 return true;
             }
             // Slot 55 (`system(false)`) and slot 309 (`variable_g`): only a `DCM2_variable_g_node` has a variable. The
@@ -866,6 +877,33 @@ impl<F: Application> System<F> {
         self.active_bonds(g)
             .into_iter()
             .any(|h| !self.bond_d_node_satisfied(self.bonds[h].d_node))
+    }
+
+    /// Step 1 of [`Self::failing_constraints`] for a point, a line, a circle, or an ellipse `g`: as
+    /// [`Self::failing_bond_constraints`], but only for the d nodes with an end that has no cache (a part child or its
+    /// copy). The port assumes that the other d nodes are satisfied. O(b) in the active bonds.
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node, and for the panics of [`Self::bond_d_node_satisfied`].
+    #[must_use]
+    pub fn failing_part_child_bond_constraints(&self, g: Id<GNode>) -> bool {
+        self.active_bonds(g).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            let part_child = (self.d_nodes[d].bonds.iter()).any(|&e| self.geometry(self.bonds[e].g_node).frustum_reads);
+            // Slot 82 of a renormalised DISTANCE sends `satisfied` to 0x41141e: `DCM2_dm_measured_value` of the
+            // effective type, then `specified_half_spaces_satisfied` (0x4122d7), which asks slot 95 again. Measured
+            // with `gdb` in the CAD model of the seed 125. The port measures the type of the d node.
+            // The test at 0x40f5c5 takes this path only for the type 0 (+236).
+            let renormalised_distance =
+                self.d_nodes[d].kind == ConstraintKind::DISTANCE && self.split_nodes.renormalised.contains_key(&d);
+            assert!(
+                !(part_child && renormalised_distance),
+                "satisfied (0x40f150) of a renormalised d node with a part child (0x41141e) in failing_constraints \
+                 comes with task S.3"
+            );
+            part_child && !self.bond_d_node_satisfied(d)
+        })
     }
 
     /// Step 2 of [`Self::failing_constraints`] for the node `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d node

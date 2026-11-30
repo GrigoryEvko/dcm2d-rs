@@ -20,7 +20,8 @@ use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::construct::dispatch::{GeometrySolver, ZeroRadius};
 use crate::construct::geometry::{
-    FrustumRead, frustum_read_count, frustum_reads_of, record_frustum_read, remove_frustum_reads, take_frustum_reads,
+    BondGeometry, FrustumRead, frustum_read_count, frustum_reads_of, record_frustum_read, remove_frustum_reads,
+    take_frustum_reads,
 };
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
@@ -269,6 +270,68 @@ impl<F: Application> System<F> {
                     kind.0
                 ),
             }
+        }
+    }
+
+    /// Record the reads of a part child (or of a copy of a part child) in `DCM2_dm_measured_value(kind, &m, g1, g2)`
+    /// (0x38aaa0), in the sequence of the original. A measure of two geometries with a cache records nothing. The
+    /// caller measures with values that record no read. O(1).
+    ///
+    /// The branches follow the aliases (slot 3) of the two geometries:
+    ///
+    /// - A point (or a circle) and a line: slot 52 (`line_direction`), then slot 51 (`line_base_point`) of the line,
+    ///   then the position (slot 169) of the point. The return addresses are 0x38ad24 and 0x38ad47 for a point g1, and
+    ///   0x38ab89 and 0x38aba3 for a line g1.
+    /// - Two lines and the type ANGLE: slot 172 (`direction`) of g1, then of g2.
+    /// - Two lines and a different type: slot 172 of g1, then of g2. If |d1 × d2| is not more than the angular
+    ///   resolution A (globals +96 of g1), slot 51 of g2 and then of g1.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 1651: `best_depth_index` (0x930ee9) of `set_depth` reads the
+    /// direction, then the base point of each part child.
+    ///
+    /// # Panics
+    ///
+    /// For a part child in a different branch (the parametric types, and `DCM2_gm_near_point`), whose reads are not
+    /// measured (task K.3).
+    pub(crate) fn measured_value_reads(&self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) {
+        use LineRead::{Direction, Point};
+        if !self.geometry(g1).frustum_reads && !self.geometry(g2).frustum_reads {
+            return;
+        }
+        let (a1, a2) = (
+            self.geometry(g1).kind.class_alias(),
+            self.geometry(g2).kind.class_alias(),
+        );
+        match (a1, a2) {
+            (GeometryKind::POINT, GeometryKind::LINE) => self.record_line_reads(g2, &[Direction, Point]),
+            (GeometryKind::LINE, GeometryKind::POINT) => self.record_line_reads(g1, &[Direction, Point]),
+            (GeometryKind::LINE, GeometryKind::LINE) => {
+                self.record_line_reads(g1, &[Direction]);
+                self.record_line_reads(g2, &[Direction]);
+                if kind == ConstraintKind::ANGLE {
+                    return;
+                }
+                let view = self.bond_globals().view;
+                let direction = |g| {
+                    let b = BondGeometry {
+                        frustum: None,
+                        ..self.bond_geometry(g)
+                    };
+                    b.direction(&view)
+                };
+                // `D3U_vec2::operator*` is the cross product.
+                let cross = direction(g1).cross(direction(g2));
+                // `fabs(c) > A` is false also for a NaN: `jbe` gives the reads.
+                if crate::branch::jbe(cross.abs(), self.globals.resolutions.angular) {
+                    self.record_line_reads(g2, &[Point]);
+                    self.record_line_reads(g1, &[Point]);
+                }
+            }
+            (a1, a2) => panic!(
+                "the reads of DCM2_dm_measured_value (0x38aaa0) of a geometry with no cache and the aliases {} and {} \
+                 are not measured: task K.3",
+                a1.0, a2.0
+            ),
         }
     }
 
@@ -523,6 +586,54 @@ mod tests {
         // The refresh reads the line one time (two callbacks), and the solve of P1 reads the part child 39 times.
         assert_eq!(reads, 2 + 39, "{log:?}");
         s.assert_no_frustum_reads();
+    }
+
+    /// A system with the lines 1 and 2, the point 3, and the part child of the line 1 (no cache).
+    fn lines_and_part_child(d2: [f64; 2]) -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], d2));
+        app.shapes.insert(3, Shape::Point([2.0, 3.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let child = s.insert_g_node(Geometry::part_copy_of(s.geometry(g[0])), bonds);
+        s.g_nodes[child].part_parent = Some(g[0]);
+        s.g_nodes[g[0]].part_children.push(child);
+        s.app.take_log();
+        (s, [child, g[1], g[2]])
+    }
+
+    #[test]
+    fn the_measured_value_reads_of_a_part_child_follow_the_branches() {
+        let (mut s, [child, line, point]) = lines_and_part_child([1.0, 0.0]);
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        // A point and a line: the direction, then the base point of the line.
+        s.measured_value_reads(ConstraintKind::DISTANCE, point, child);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d, p]);
+        // Two parallel lines: the two directions, then the base points of g2 and of g1.
+        s.measured_value_reads(ConstraintKind::DISTANCE, child, line);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d, p]);
+        // An angle reads only the directions.
+        s.measured_value_reads(ConstraintKind::ANGLE, line, child);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d]);
+        // Two geometries with a cache: nothing.
+        s.measured_value_reads(ConstraintKind::DISTANCE, line, point);
+        s.send_frustum_reads();
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn two_lines_that_are_not_parallel_read_no_base_point() {
+        let (mut s, [child, line, _]) = lines_and_part_child([0.0, 1.0]);
+        s.measured_value_reads(ConstraintKind::DISTANCE, child, line);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), ["line_direction(1)"]);
     }
 
     #[test]
