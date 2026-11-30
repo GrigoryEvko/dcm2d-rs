@@ -255,8 +255,9 @@ impl<F: Application> System<F> {
         // read the classes, and it does the other tests only. The original reads the classes. With complete tables (for
         // example `x2_comsol_model2` and the six COMSOL scenarios with circles), the port reads each class as the
         // original. Measured with a local panic at this point in the port scenarios: eight scenarios need this test,
-        // with the marks of a drag (`a_trans_only_line_bond`, for example in `c8_fillet` after its step 26), of a fixed
-        // circle (`k7_lines_and_circle_abort`), and of `DCM2_geo_2d::identical` (`x2_comsol_points`).
+        // with the marks of a drag (`a_trans_only_line_bond`, for example in `c8_fillet` after its step 26) and of
+        // `DCM2_geo_2d::identical` (`x2_comsol_points`). The fixed circle of `k7_lines_and_circle_abort` gives complete
+        // tables (its measured radius, `DCM2_internal_freedom::add`).
         //
         // A class test can only reject a rule, thus the port differs only if it acts. Measured with a local panic at
         // the act (a lower bound: the run stopped at the first failure, with no `_with_queries` variant):
