@@ -15,10 +15,14 @@
 use d3u::geom::Vec2;
 use d3u::maths;
 
+use crate::branch::jbe;
 use crate::construct::bond::{BondData, BondGlobals};
-use crate::construct::ellipse::{dm_get_parameter, dm_set_help_parameter, pn_discon_side_f};
+use crate::construct::ellipse::{current_parameter_checked, dm_get_parameter, dm_set_help_parameter, pn_discon_side_f};
 use crate::construct::geometry::BondGeometry;
-use crate::construct::spline_root::{PN_DEFAULT, improve_curve_solution, parametric_derivatives, parametric_point};
+use crate::construct::spline_root::{
+    PN_DEFAULT, improve_curve_solution, parametric_derivatives, parametric_point, parametric_projected_point,
+};
+use crate::measure::geometries::gm_distance_to_point_in;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
@@ -256,7 +260,8 @@ fn pp_ppa_constraints_solved(
 /// 5. The point at the result t (slot 61 with `true` and the side of `pn_discon_side_f(B)`). If ε₁₀ > |P′|
 ///    (`comisd` with `ja`), the result is 0. Else u = P′/|P′|, q = P + v·(u.y, −u.x), and the move m = q − pB.
 /// 6. The root of `pp_ppa_root(pA + m, F, u, A, L)` (0x785440). If it and the root argument are 1 or 2 and are
-///    different (0x78e24b thru 0x78e8c6), the original looks for the other solution.
+///    different (0x78e24b thru 0x78e8c6), the search of the other solution (the private `other_solution`) can
+///    replace t and m.
 /// 7. `then_translate(m)`, and `DCM2_dm_set_help_parameter` of the curve end of B with t. The result is s.
 ///
 /// A failed first solve with no byte gives `pp_ppa_constraints_solved` (0x785e70) at the last x of the solve: 0 fails the
@@ -264,10 +269,8 @@ fn pp_ppa_constraints_solved(
 ///
 /// # Panics
 ///
-/// For the byte +113 (the start at the point,
-/// slot 199 of the curve with its bound handler), for the search of the other solution of step 6
-/// (`DCM2_parametric_projected_point`, `DCM2_gm_distance_to_point`, and `current_parameter_f`), and for the panics of
-/// `run_solver`, of `dm_get_parameter`, and of the evaluator.
+/// For the byte +113 (the start at the point, slot 199 of the curve with its bound handler), and for the panics of
+/// `run_solver`, of `dm_get_parameter`, of `DCM2_parametric_projected_point`, and of the evaluator.
 pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
     let ctx = globals.view;
@@ -367,14 +370,19 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
     }
     let u = Vec2::new(first.x / len, first.y / len);
     let q = point + normal(u) * value;
-    let m = q - pb;
+    let mut m = q - pb;
     let found = pp_ppa_root(pa + m, f, u, a.globals.angular, a.globals.linear);
     if ((found - 1) | (root - 1)) & 2 == 0 && found != root {
-        stop(
-            "the search for the other solution (DCM2_parametric_projected_point, DCM2_gm_distance_to_point, and \
-             current_parameter_f)",
-            0x78_e8cc,
-        );
+        // 0x78e24b thru 0x78e8c6: the other solution. A failure of the search keeps the first solution, and the
+        // status does not change. Only a point of the second solution with |P′| < E fails the function.
+        match other_solution(&data, a, b, f, t0, parameter, discon_side, pb) {
+            OtherSolution::Keep => {}
+            OtherSolution::Found(other, move_to) => {
+                parameter = other;
+                m = move_to;
+            }
+            OtherSolution::Failed => return TStatus::Failed,
+        }
     }
     t.then_translate(m);
     if let Some(d) = b.dimension.as_mut() {
@@ -385,6 +393,89 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
         1 => TStatus::Resolution,
         _ => TStatus::Failed,
     }
+}
+
+/// The result of the search of the other solution of [`t_pp_ppa`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OtherSolution {
+    /// The search gives no other solution, and the first solution stays (`goto LABEL_14`)
+    Keep,
+    /// The parameter and the move of the other solution
+    Found(f64, Vec2),
+    /// The point of the other solution has |P′| < E, and the function fails (`LABEL_36`)
+    Failed,
+}
+
+/// The search of the other solution of [`t_pp_ppa`] (0x78e24b thru 0x78e8c6), when the root of the first solution is
+/// 1 or 2 and is not the requested root. `first` is the data of the first solve, `f` the point F, `t0` the start
+/// parameter of the first solve, `t1` its result, and `side` the side of B. O(k) in the iterations of the solves.
+///
+/// 1. `DCM2_parametric_projected_point(F, t0, C, &Q, &tq, null)` (0x77dc90). If it succeeds, F is on the curve (L >
+///    |Q − F|, `DCM2_gm_distance_to_point` of the geometry of A, 0x5c2ec0, with `comisd` and `jbe`), and the reflected
+///    parameter t′ = tq + tq − t1 is in the limits of the curve (slot 66 gives no limits, or hi > t′ > lo), the second
+///    solve starts at t′. Else it starts at `current_parameter_f` of B (0x2be300). With no help parameter there, the
+///    first solution stays.
+/// 2. A new `DCM2_pp_ppa_data` with the fields of the first one and clear bytes, and a new solver (`run_solver` with
+///    the option 10120 and the mode 0). A failure or the byte +112 keeps the first solution.
+/// 3. The point at the result: slot 61 with `true` and the side of B. If E ≤ |P′|, the result is that parameter and
+///    the move q − pB, with q = P + v·(u.y, −u.x) and u = P′/|P′|. Else the function fails.
+///
+/// The original does not test the root of the second solution, and the status of the first solve stays.
+#[allow(clippy::too_many_arguments)]
+fn other_solution(
+    first: &PpPpaData,
+    a: &BondData,
+    b: &BondData,
+    f: Vec2,
+    t0: f64,
+    t1: f64,
+    side: i32,
+    pb: Vec2,
+) -> OtherSolution {
+    let curve = first.curve;
+    let globals = first.globals;
+    let (projected, q, tq) = parametric_projected_point(f, t0, &curve, &globals);
+    // 0x78e93f, 0x78e98b, and 0x78e995: `comisd` with `jbe` to the fallback, thus a NaN takes the fallback.
+    let reflected = if projected && !jbe(a.globals.linear, gm_distance_to_point_in(q, a.fixed(), &a.globals)) {
+        let t = tq + tq - t1;
+        let limits = curve.spline_limits();
+        if limits.limited && (jbe(limits.hi, t) || jbe(t, limits.lo)) {
+            None
+        } else {
+            Some(t)
+        }
+    } else {
+        None
+    };
+    let start = match reflected {
+        Some(t) => t,
+        None => match current_parameter_checked(b.dimension.as_ref(), !b.order, &globals.view) {
+            Some(t) => t,
+            None => return OtherSolution::Keep,
+        },
+    };
+    let mut data = PpPpaData {
+        turning: false,
+        at_point: false,
+        kept: 0.0,
+        ..*first
+    };
+    let mut solver = Newton1d::default();
+    let option = globals.minimize_help_parameter_change;
+    let (ok, solved) = solver.run_solver(&mut data, start, option, 0, globals.angular, globals.epsilon);
+    if !ok || data.turning {
+        return OtherSolution::Keep;
+    }
+    let parameter = solved.unwrap_or(start);
+    let (point, derivative) = parametric_point(&curve, &globals.view, parameter, side);
+    let len = derivative.length();
+    // 0x78eb7d: `comisd E, |P′|` with `ja` to the failure, thus a NaN length goes on.
+    if a.globals.epsilon > len {
+        return OtherSolution::Failed;
+    }
+    let u = Vec2::new(derivative.x / len, derivative.y / len);
+    let q = point + normal(u) * first.value;
+    OtherSolution::Found(parameter, q - pb)
 }
 
 /// `pp_ppa_root(p, q, P′, A, L)` (0x785440, static): refer to [`super::two_bonds`]. The result is 1 to 4. O(1).

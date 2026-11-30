@@ -852,10 +852,17 @@ pub fn pn_discon_side_f(b: &BondData) -> i32 {
 /// For an end with no help parameter. The original then writes no t (task G.7).
 #[must_use]
 pub fn current_parameter_f(data: &DimensionData, first: bool, ctx: &ViewContext) -> f64 {
-    data.parameters[end_index(first)]
+    current_parameter_checked(Some(data), first, ctx)
         .expect("current_parameter_f (0x2be300) of an end with no help parameter comes with task G.7")
-        .help
-        .parameter(ctx.state, true)
+}
+
+/// `DCM2_bond_data::current_parameter_f(&t)` (0x2be300) with its result. The original returns 0 and writes no t if
+/// the bond has no dimension end (+24) or the other end has no help object (its +24): that gives `None` here. Else
+/// `parameter_value` of that end, `parameter(true)` of its help parameter. O(1).
+#[must_use]
+pub fn current_parameter_checked(data: Option<&DimensionData>, first: bool, ctx: &ViewContext) -> Option<f64> {
+    let end = data?.parameters[end_index(first)]?;
+    Some(end.help.parameter(ctx.state, true))
 }
 
 /// `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0) for the end `first` of the dimension data, with `kind`
