@@ -1258,13 +1258,16 @@ impl<F: Application> System<F> {
     /// 1. The first loop reads the active bonds of `g` from the head. A bond to a fixed partner (+140 is 0) with an
     ///    equivalence (`equivalence_constraining(d, true)`, 0x27b420) goes into the slot of its sub class
     ///    (`index_of_equiv_sub_class`, 0xb367c0) if the slot is empty. A second bond of a sub class sets the flag of
-    ///    the second loop.
-    /// 2. The second loop reads the active bonds again. F is the partner of the bond in the slot, and P is the partner
-    ///    of the bond h. If P is F (`graph_node` gives the node itself, because the port has no set), nothing occurs.
-    ///    Else the PARALLEL (F, P) if `DCM2_geometries_parallel(F, P)` (0x5c00e0) is true, or the PERPENDICULAR (F, P)
-    ///    if `DCM2_geometries_perpendicular(F, P)` (0x5c0160) is true. Then h goes onto a stack.
-    /// 3. The stack gives the bonds back, the last bond first. The d node of each bond is a system node (slot 129,
-    ///    `system(false)`), thus slot 21 (`DCM2_d_node::erase`, 0x414e70) erases it.
+    ///    the second loop. With no flag, the function returns (0x903f93). Other bonds have no effect.
+    /// 2. The second loop reads the active bonds again, and it also ignores a bond to a partner that is not fixed or
+    ///    with no equivalence. F is the partner of the bond in the slot, and P is the partner of the bond h. If P is F
+    ///    (`graph_node` gives the node itself, because the port has no set), nothing occurs. Else the PARALLEL (F, P)
+    ///    if `DCM2_geometries_parallel(F, P)` (0x5c00e0) is true, or the PERPENDICULAR (F, P) if
+    ///    `DCM2_geometries_perpendicular(F, P)` (0x5c0160) is true. Then h goes onto a stack. Two geometries that are
+    ///    not parallel and not perpendicular give no make, and h does not go onto the stack (0x9043c1).
+    /// 3. The stack gives the bonds back, the last bond first. Slot 21 (`DCM2_d_node::erase`, 0x414e70) erases the d
+    ///    node of a bond if it is a system node (slot 129, `system(false)`). Else `DCM2_d_node::make_passive`
+    ///    (0x9041db) makes it passive.
     ///
     /// The make is `make_constraint(F, P, kind, system_dimension_list, null, 1, null, 1, NOT_SPECIFIED, 3, 0)`
     /// (0x5f0ff0, the calls at 0x90423a and 0x9043f6), then bit 2 (the value 2) of +296. Then `set_circle_root(r,
@@ -1294,11 +1297,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the paths that no measure has (task K.3): a `g` that is not a line (`n_equiv_sub_classes`, 0xb36bb0), an
-    /// active bond to a partner that is not fixed (0x903f46), a bond with no equivalence (0x903f5a), an equivalence
-    /// other than the direction 1 (the sub class at 0x903ef1, and `DCM2_geometry::equivalent` at 0x904109), no second
-    /// bond in a sub class (the return at 0x903f93), two geometries that are not parallel and not perpendicular
-    /// (0x9043c1), a new d node that counts as alignment specified (`process_new_constraint`, 0x85d640), and a d node
-    /// of the stack that is not a system node (`make_passive` at 0x9041db) or not between fixed.
+    /// equivalence other than the direction 1 (the sub class at 0x903ef1, and `DCM2_geometry::equivalent` at
+    /// 0x904109), a new d node that counts as alignment specified (`process_new_constraint`, 0x85d640), and a system
+    /// d node of the stack that is not between fixed.
     pub(crate) fn rearrange_bf_equivalences(&mut self, g: Id<GNode>) {
         let kind = self.geometry(g).kind;
         assert!(
@@ -1308,20 +1309,30 @@ impl<F: Application> System<F> {
             kind.0
         );
         let active = self.active_bonds(g);
-        // The first loop. Each bond goes into the sub class 0 of the line, thus the first bond fills the slot.
+        // The first loop. Each bond of the port goes into the sub class 0 of the line.
+        let mut slot = None;
+        let mut second = false;
         for &h in &active {
-            self.bf_direction_equivalence(h);
+            if !self.bf_direction_equivalence(h) {
+                continue;
+            }
+            if slot.is_some() {
+                second = true;
+            } else {
+                slot = Some(h);
+            }
         }
-        assert!(
-            active.len() >= 2,
-            "the return of rearrange_bf_equivalences (0x903f93) with no second bond in a sub class comes with task K.3"
-        );
-        let first = active[0];
+        let Some(first) = slot.filter(|_| second) else {
+            return;
+        };
         let target = self.partner(first);
         let p = self.partition_of(g);
         let list = self.partitions[p].system_dimensions;
         let mut stack = Vec::new();
         for &h in &active {
+            if !self.bf_direction_equivalence(h) {
+                continue;
+            }
             let other = self.partner(h);
             if other == target {
                 continue;
@@ -1334,10 +1345,8 @@ impl<F: Application> System<F> {
             } else if geometries_perpendicular(&gf, &gp, angular, &view) {
                 ConstraintKind::PERPENDICULAR
             } else {
-                panic!(
-                    "two geometries that are not parallel and not perpendicular in rearrange_bf_equivalences \
-                     (0x9043c1) come with task K.3"
-                );
+                // The jump to the label 23 at 0x9043c1: no make, and the bond stays.
+                continue;
             };
             let d = self.make_constraint(target, other, kind, list);
             self.set_alignment(d);
@@ -1356,11 +1365,11 @@ impl<F: Application> System<F> {
         }
         while let Some(h) = stack.pop() {
             let d = self.bonds[h].d_node;
-            assert!(
-                self.d_system(d),
-                "make_passive (0x9041db) of a d node that is not a system node in rearrange_bf_equivalences \
-                 (0x903e20) comes with task K.3"
-            );
+            if !self.d_system(d) {
+                // `DCM2_d_node::make_passive` (0x9041db).
+                self.make_passive(d);
+                continue;
+            }
             assert!(
                 self.d_nodes[d].flags & BETWEEN_FIXED != 0,
                 "slot 21 of a system d node that is not between fixed in rearrange_bf_equivalences (0x903e20) comes \
@@ -1374,27 +1383,25 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The test of a bond of the first loop of [`Self::rearrange_bf_equivalences`] (0x903e20, decompiled lines 98 to
-    /// 127): the partner is fixed (+140 is 0), and `equivalence_constraining(d, true)` (0x27b420) gives the direction
-    /// (1), which `index_of_equiv_sub_class` (0xb367c0) of a line puts into the sub class 0. The second loop reads the
-    /// same values. O(1).
+    /// The test of a bond in the two loops of [`Self::rearrange_bf_equivalences`] (0x903e20, decompiled lines 98 to
+    /// 127 and 145 to 156). The result is `true` if the partner is fixed (+140 is 0) and `equivalence_constraining(d,
+    /// true)` (0x27b420) gives the direction (1), which `index_of_equiv_sub_class` (0xb367c0) of a line puts into the
+    /// sub class 0. A partner that is not fixed (0x903f46) or a d node with no equivalence (0x903f5a) gives `false`:
+    /// the loops go to the next bond. The function reads the partner first. O(1).
     ///
     /// # Panics
     ///
-    /// For a partner that is not fixed (0x903f46), a d node with no equivalence (0x903f5a), and an equivalence other
-    /// than 1 (the offset 1024 of a line is the sub class 1, 0x903ef1): task K.3.
-    fn bf_direction_equivalence(&self, h: Id<Bond>) {
+    /// For an equivalence other than 1 (the offset 1024 of a line is the sub class 1, 0x903ef1, and the second loop
+    /// calls `DCM2_geometry::equivalent` at 0x904109): task K.3.
+    fn bf_direction_equivalence(&self, h: Id<Bond>) -> bool {
         let other = self.partner(h);
-        assert!(
-            self.g_nodes[other].fixed == FixedState::FIXED,
-            "an active bond to a node that is not fixed in rearrange_bf_equivalences (0x903f46) comes with task K.3"
-        );
+        if self.g_nodes[other].fixed != FixedState::FIXED {
+            return false;
+        }
         let d = self.bonds[h].d_node;
         match self.equivalence_constraining(d, true) {
-            None => {
-                panic!("an active bond with no equivalence in rearrange_bf_equivalences (0x903f5a) comes with task K.3")
-            }
-            Some(GComp::DIRECTION) => {}
+            None => false,
+            Some(GComp::DIRECTION) => true,
             Some(comp) => panic!(
                 "the equivalence {} in rearrange_bf_equivalences (0x903ef1, DCM2_geometry::equivalent at 0x904109) \
                  comes with task K.3",
@@ -1700,13 +1707,34 @@ mod tests {
     }
 
     /// With no identity bond, `rearrange_between_fixed` goes to `rearrange_bf_equivalences`. The lines 2 and 3 of the
-    /// model are free, thus the first loop stops at the free partner.
+    /// model are free, thus the two loops ignore their bonds, and the function returns at 0x903f93.
     #[test]
-    #[should_panic(expected = "an active bond to a node that is not fixed in rearrange_bf_equivalences (0x903f46)")]
-    fn a_fixed_line_with_no_identity_bond_and_a_free_partner_stops() {
+    fn a_fixed_line_with_no_identity_bond_and_free_partners_has_no_change() {
         let (mut s, [l1, ..], [.., identity]) = fixed_line_with_an_identical();
         s.d_nodes[identity].flags &= !IDENTITY;
+        let before = s.active_bonds(l1);
+        let count = s.d_nodes.len();
         s.rearrange_between_fixed(l1);
+        assert_eq!(s.active_bonds(l1), before);
+        assert_eq!(s.d_nodes.len(), count);
+    }
+
+    /// A bond to a free line between two bonds to fixed lines: the two loops ignore it, and the PARALLEL of the other
+    /// two partners replaces the second bond to a fixed line.
+    #[test]
+    fn a_bond_to_a_free_partner_is_ignored() {
+        // Three classes: the line 4 is not fixed.
+        let (mut s, l, b) = fixed_lines(&[[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &[1, 1, 1]);
+        assert_ne!(s.g_nodes[l[3]].fixed, FixedState::FIXED);
+        let second = s.make_between_fixed(b, l[0], l[2], ConstraintKind::PARALLEL);
+        let free = s.make_between_fixed(b, l[0], l[3], ConstraintKind::PERPENDICULAR);
+        let first = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        s.rearrange_between_fixed(l[0]);
+        assert!(!s.d_nodes.contains(second));
+        assert!(s.d_nodes.contains(free) && s.d_nodes.contains(first));
+        let made = nodes_of(&s.d_nodes, &s.d_lists, b.list)[0];
+        assert_eq!(s.d_nodes[made].kind, ConstraintKind::PARALLEL);
+        assert_eq!(s.d_nodes[made].bonds.map(|h| s.bonds[h].g_node), [l[1], l[2]]);
     }
 
     /// The fixed line 1 (the `g` of the rearrange) and the fixed lines of `directions`, with the parallel classes
@@ -1814,26 +1842,32 @@ mod tests {
         assert_eq!(s.g_nodes[l[0]].bond_counts.0, [1, 1]);
     }
 
+    /// Two partners with an angle of 45 degrees: no make, and the two d nodes stay.
     #[test]
-    #[should_panic(
-        expected = "two geometries that are not parallel and not perpendicular in rearrange_bf_equivalences"
-    )]
-    fn two_partners_with_a_different_angle_stop() {
+    fn two_partners_with_a_different_angle_have_no_make() {
         let (mut s, l, b) = fixed_lines(&[[1.0, 0.0], [1.0, 1.0]], &[1, 1, 1]);
-        let _ = s.make_between_fixed(b, l[0], l[2], ConstraintKind::PARALLEL);
-        let _ = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        let second = s.make_between_fixed(b, l[0], l[2], ConstraintKind::PARALLEL);
+        let first = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        let count = s.d_nodes.len();
         s.rearrange_between_fixed(l[0]);
+        assert_eq!(s.d_nodes.len(), count);
+        assert!(s.d_nodes.contains(second) && s.d_nodes.contains(first));
     }
 
+    /// A d node of the stack that is not a system node becomes passive (0x9041db).
     #[test]
-    #[should_panic(expected = "make_passive (0x9041db) of a d node that is not a system node")]
-    fn an_application_d_node_of_the_stack_stops() {
+    fn an_application_d_node_of_the_stack_becomes_passive() {
         let (mut s, l, b) = fixed_lines(&[[1.0, 0.0], [1.0, 0.0]], &[1, 1, 1]);
         let dimensions = s.partitions[s.main].dimensions;
         let application = s.make_constraint(l[0], l[2], ConstraintKind::PARALLEL, dimensions);
+        s.activate(application);
         s.d_nodes[application].flags |= BETWEEN_FIXED;
         let _ = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        let h = s.d_nodes[application].bonds[0];
+        assert!(s.active_bonds(l[0]).contains(&h));
         s.rearrange_between_fixed(l[0]);
+        assert!(s.d_nodes.contains(application));
+        assert!(!s.active_bonds(l[0]).contains(&h));
     }
 
     #[test]
@@ -1856,13 +1890,17 @@ mod tests {
         s.rearrange_bf_equivalences(l[0]);
     }
 
+    /// A DISTANCE has no equivalence (0x903f5a): the loops ignore it, thus the sub class has one bond and the
+    /// function returns.
     #[test]
-    #[should_panic(expected = "an active bond with no equivalence in rearrange_bf_equivalences (0x903f5a)")]
-    fn a_bond_with_no_equivalence_stops() {
+    fn a_bond_with_no_equivalence_is_ignored() {
         let (mut s, l, b) = fixed_lines(&[[1.0, 0.0], [1.0, 0.0]], &[1, 1, 1]);
-        let _ = s.make_between_fixed(b, l[0], l[2], ConstraintKind::DISTANCE);
-        let _ = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        let distance = s.make_between_fixed(b, l[0], l[2], ConstraintKind::DISTANCE);
+        let parallel = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        let count = s.d_nodes.len();
         s.rearrange_between_fixed(l[0]);
+        assert_eq!(s.d_nodes.len(), count);
+        assert!(s.d_nodes.contains(distance) && s.d_nodes.contains(parallel));
     }
 
     #[test]

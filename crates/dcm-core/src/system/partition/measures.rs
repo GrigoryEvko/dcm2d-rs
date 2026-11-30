@@ -11,7 +11,7 @@ use crate::branch::jbe;
 use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::ellipse_projected_point_of;
 use crate::construct::geometry::BondGeometry;
-use crate::measure::dimension_points::gm_near_point;
+use crate::measure::dimension_points::gm_near_point_with_globals;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 
@@ -62,7 +62,7 @@ pub fn ellipse_coincident_to_point(p: Vec2, g: &BondGeometry, linear: f64, globa
 ///
 /// # Panics
 ///
-/// Where [`gm_near_point`] panics: the near points of an ellipse come with task B.3.
+/// Where [`gm_near_point_with_globals`] panics.
 #[must_use]
 pub fn tangent_with_ellipse(g1: &BondGeometry, g2: &BondGeometry, linear: f64, globals: &BondGlobals) -> bool {
     let ctx = &globals.view;
@@ -93,7 +93,7 @@ pub fn tangent_with_ellipse(g1: &BondGeometry, g2: &BondGeometry, linear: f64, g
     if far {
         return false;
     }
-    let (r, q, failed) = gm_near_point(g2, g1, ctx, linear);
+    let (r, q, failed) = gm_near_point_with_globals(g2, g1, linear, globals);
     !failed && !jbe(linear, (r - q).length())
 }
 

@@ -302,8 +302,33 @@ impl<F: Application> System<F> {
     /// [`Self::t_make_parallel`] with the geometry `gb` of `b` in the present view. The geometry can be a
     /// `DCM2_copy_geometry` that no g node has, for example the copy of `solve_geometry` (0x9eabd0). O(1).
     pub fn t_make_parallel_to(&self, a: Id<GNode>, gb: &BondGeometry<'_>, mode: ParallelMode, t: &mut Transform2d) {
+        let type_bit = self.geometry(a).type_bit;
+        self.parallel_rotation(&self.bond_geometry(a), type_bit, gb, mode, t);
+    }
+
+    /// [`Self::t_make_parallel`] with the geometries `ga` and `gb` in the present view, for a caller with no node of
+    /// `a`: `DCM2_gm_align` (0x5c7260) of a split child. The type bit of `a` is the type bit of its type. O(1).
+    pub fn t_make_parallel_geometries(
+        &self,
+        ga: &BondGeometry<'_>,
+        gb: &BondGeometry<'_>,
+        mode: ParallelMode,
+        t: &mut Transform2d,
+    ) {
+        self.parallel_rotation(ga, ga.type_bit(), gb, mode, t);
+    }
+
+    /// The body of [`Self::t_make_parallel_to`] and [`Self::t_make_parallel_geometries`], with `type_bit` the type bit
+    /// of `a` (+28). O(1).
+    fn parallel_rotation(
+        &self,
+        ga: &BondGeometry<'_>,
+        type_bit: u32,
+        gb: &BondGeometry<'_>,
+        mode: ParallelMode,
+        t: &mut Transform2d,
+    ) {
         let view = self.bond_globals().view;
-        let ga = self.bond_geometry(a);
         let mut d2 = gb.direction(&view);
         let d1 = ga.direction(&view);
         let reverse = match mode {
@@ -314,7 +339,7 @@ impl<F: Application> System<F> {
         if reverse {
             d2 = -d2;
         }
-        let centre = if self.geometry(a).type_bit & POSITION_TYPE_BITS != 0 {
+        let centre = if type_bit & POSITION_TYPE_BITS != 0 {
             ga.value(&view)
         } else {
             Vec2::ZERO

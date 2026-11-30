@@ -13,7 +13,9 @@
 use d3u::geom::Vec2;
 
 use crate::branch::jbe;
+use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::help_point_available_at;
+use crate::construct::ellipse_near::gm_ellipse_near_point;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::{PointTolerances, correct_dimension_points, find_help_points};
 use crate::measure::help_root::help_turning_point;
@@ -157,22 +159,72 @@ pub fn gm_projected_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> (Vec
 /// - A type with no near point (the types 4 to 16 and more than 21): p is (1, 0), q stays (0, 0), and the flag is
 ///   `true`.
 ///
+/// This form has no globals for an ellipse. [`gm_near_point_with_globals`] has the case 3.
+///
 /// # Panics
 ///
-/// For the pattern type 17 (task B.4) and the curves 3 and 18 to 21 (task B.3). Also for the panics of
-/// [`gm_projected_point`].
+/// For the pattern type 17 (task B.4), an ellipse (the case 3 needs the globals), and the offset curves 18 to 21
+/// (task B.3). Also for the panics of [`gm_projected_point`].
 #[must_use]
 pub fn gm_near_point(g: &BondGeometry, other: &BondGeometry, view: &ViewContext, linear: f64) -> (Vec2, Vec2, bool) {
+    near_point(g, other, view, linear, None)
+}
+
+/// [`gm_near_point`] with the globals of the ellipse functions: `DCM2_gm_near_point(&q, g, other, &failed)`
+/// (0x5ccef0). The view is the view of `globals`. O(k) in the iterations of the projections or of the solve for an
+/// ellipse, else O(1).
+///
+/// The case 3 (an ellipse `other`): `DCM2_help_point(other, false)` and `DCM2_help_point(g, false)` (0x61c740), then
+/// `DCM2_ellipse_near_point(other, g, h_other, h_g, null)` (0x446980, [`gm_ellipse_near_point`]). The result 0 gives
+/// the point (1, 0), q = (0, 1), and the flag `true`. Else q is `h_g.vector(true)` (slot 3, read first) and the point
+/// is `h_other.vector(true)`.
+///
+/// # Panics
+///
+/// For the pattern type 17 (task B.4) and the offset curves 18 to 21 (`DCM2_offset_curve`, slot 114, task B.3). Also
+/// for the panics of [`gm_projected_point`] and [`gm_ellipse_near_point`].
+#[must_use]
+pub fn gm_near_point_with_globals(
+    g: &BondGeometry,
+    other: &BondGeometry,
+    linear: f64,
+    globals: &BondGlobals,
+) -> (Vec2, Vec2, bool) {
+    near_point(g, other, &globals.view, linear, Some(globals))
+}
+
+/// The body of [`gm_near_point`] and [`gm_near_point_with_globals`]. `globals` is `None` for a caller with no globals
+/// of the ellipse functions. O(1), plus [`gm_ellipse_near_point`].
+///
+/// # Panics
+///
+/// As [`gm_near_point_with_globals`], and for an ellipse with no globals.
+fn near_point(
+    g: &BondGeometry,
+    other: &BondGeometry,
+    view: &ViewContext,
+    linear: f64,
+    globals: Option<&BondGlobals>,
+) -> (Vec2, Vec2, bool) {
     match other.kind {
         GeometryKind::POINT => {
             let p = other.value(view);
             let (q, _) = gm_projected_point(p, g, view);
             (p, q, false)
         }
-        GeometryKind::LINE => line_near_point(g, other, view, linear),
-        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => circle_near_point(g, other, view, linear),
+        GeometryKind::LINE => line_near(g, other, view, linear, globals),
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => circle_near(g, other, view, linear, globals),
         GeometryKind(17) => not_ported("the type 17 of DCM2_gm_near_point", 0x5c_cef0, "B.4"),
-        GeometryKind(3 | 18..=21) => not_ported("the curves of DCM2_gm_near_point", 0x5c_cef0, "B.3"),
+        GeometryKind::ELLIPSE => {
+            let Some(globals) = globals else {
+                not_ported("the ellipse of DCM2_gm_near_point with no globals", 0x5c_cef0, "B.3");
+            };
+            match gm_ellipse_near_point(g, other, globals) {
+                Some((p, q)) => (p, q, false),
+                None => (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), true),
+            }
+        }
+        GeometryKind(18..=21) => not_ported("the offset curves of DCM2_gm_near_point", 0x5c_cef0, "B.3"),
         _ => (Vec2::new(1.0, 0.0), Vec2::ZERO, true),
     }
 }
@@ -189,12 +241,23 @@ pub fn gm_near_point(g: &BondGeometry, other: &BondGeometry, view: &ViewContext,
 /// For the type 17 (task B.4), and for the panics of [`gm_near_point`].
 #[must_use]
 pub fn line_near_point(g: &BondGeometry, line: &BondGeometry, view: &ViewContext, linear: f64) -> (Vec2, Vec2, bool) {
+    line_near(g, line, view, linear, None)
+}
+
+/// The body of [`line_near_point`], with the globals of the ellipse functions for [`near_point`]. O(1).
+fn line_near(
+    g: &BondGeometry,
+    line: &BondGeometry,
+    view: &ViewContext,
+    linear: f64,
+    globals: Option<&BondGlobals>,
+) -> (Vec2, Vec2, bool) {
     let q = match g.kind {
         GeometryKind::LINE => g.line_base_point(view),
         GeometryKind::POINT => g.value(view),
         GeometryKind(17) => not_ported("the type 17 of line_near_point", 0x5c_dba0, "B.4"),
         _ => {
-            let (q, p, failed) = gm_near_point(line, g, view, linear);
+            let (q, p, failed) = near_point(line, g, view, linear, globals);
             return (p, q, failed);
         }
     };
@@ -226,6 +289,17 @@ pub fn circle_near_point(
     circle: &BondGeometry,
     view: &ViewContext,
     linear: f64,
+) -> (Vec2, Vec2, bool) {
+    circle_near(g, circle, view, linear, None)
+}
+
+/// The body of [`circle_near_point`], with the globals of the ellipse functions for [`near_point`]. O(1).
+fn circle_near(
+    g: &BondGeometry,
+    circle: &BondGeometry,
+    view: &ViewContext,
+    linear: f64,
+    globals: Option<&BondGlobals>,
 ) -> (Vec2, Vec2, bool) {
     let on = |c: Vec2, r: f64, v: Vec2| c + v.normalised() * r;
     let c = circle.value(view);
@@ -260,7 +334,7 @@ pub fn circle_near_point(
         }
         GeometryKind(17) => not_ported("the type 17 of circle_near_point", 0x5c_dca0, "B.4"),
         _ => {
-            let (q, p, failed) = gm_near_point(circle, g, view, linear);
+            let (q, p, failed) = near_point(circle, g, view, linear, globals);
             (p, q, failed)
         }
     }
