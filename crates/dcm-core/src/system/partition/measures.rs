@@ -7,7 +7,95 @@
 
 use d3u::geom::Vec2;
 
+use crate::branch::jbe;
+use crate::construct::bond::BondGlobals;
+use crate::construct::ellipse::ellipse_projected_point_of;
+use crate::construct::geometry::BondGeometry;
+use crate::measure::dimension_points::gm_near_point;
 use crate::model::geometry::GeometryValue;
+use crate::model::kinds::GeometryKind;
+
+/// `DCM2_ellipse_coincident_to_point(p, g, L)` (0x445eb0), the case of an ellipse in `DCM2_geometries_coincident`
+/// (0x5c4ab0). O(k) in the k iterations of the projection.
+///
+/// 1. Slots 108 and 109 (the extensions) of an ellipse give null, thus the test with the radii comes first.
+/// 2. M is the major radius (slot 57 with `true`, read first) and m the minor radius (slot 58). If m > M
+///    (`comisd` with `jbe` not taken), the two change places. r is |p − c|, with c the centre (slot 55).
+/// 3. If r − M > L (`ja`), the result is `false`. Else, if not m − r <= L (`jbe` not taken), the result is
+///    `false`. Thus a NaN goes to step 4.
+/// 4. The point P of the ellipse nearest to p ([`ellipse_projected_point_of`]: `DCM2_ellipse_parameter` of
+///    p − c, the static `ellipse_projected_point` with `false`, and `DCM2_ellipse_point`). The result is
+///    L > |P − p| (`setnbe`).
+///
+/// # Panics
+///
+/// As [`ellipse_projected_point_of`].
+#[must_use]
+pub fn ellipse_coincident_to_point(p: Vec2, g: &BondGeometry, linear: f64, globals: &BondGlobals) -> bool {
+    let ctx = &globals.view;
+    let (major, minor) = (g.ellipse_major_radius(ctx, true), g.ellipse_minor_radius(ctx, true));
+    let (large, small) = if jbe(minor, major) {
+        (major, minor)
+    } else {
+        (minor, major)
+    };
+    let r = (p - g.ellipse_centre(ctx, true)).length();
+    if !jbe(r - large, linear) || !jbe(small - r, linear) {
+        return false;
+    }
+    let (q, _) = ellipse_projected_point_of(p, g, globals);
+    !jbe(linear, (q - p).length())
+}
+
+/// `DCM2_geometries_tangent(g1, g2, L)` (0x5cd530) for a pair with an ellipse (the type 3). O(1) for a rejected
+/// pair, else the cost of `DCM2_gm_near_point`.
+///
+/// E is the ellipse (g1 if g1 is an ellipse, else g2), and O is the other geometry. With c the centre of E (slot 55
+/// with `true`) and a its major radius (slot 57), K is L + a. The first tests reject a pair that is too far away:
+///
+/// - O is an ellipse: (c − c2) · (c − c2) > (K + a2)², with a2 the major radius of O (read first) and c2 its centre.
+/// - O is a circle (2 or 12): | |c − c2| − r2 | > K, with the centre c2 (slot 53) and the radius r2 (slot 54).
+/// - O is a line: |(c − b) × d| > K, with the direction d (slot 52, read first) and the base point b (slot 51).
+///
+/// Each compare is `comisd` with `ja`. Else `DCM2_gm_near_point(&R, &Q, g2, g1, &failed)` (0x5ccef0) gives the near
+/// points, and the result is L > |R − Q| if `failed` is false.
+///
+/// # Panics
+///
+/// Where [`gm_near_point`] panics: the near points of an ellipse come with task B.3.
+#[must_use]
+pub fn tangent_with_ellipse(g1: &BondGeometry, g2: &BondGeometry, linear: f64, globals: &BondGlobals) -> bool {
+    let ctx = &globals.view;
+    let (e, o) = if g1.kind == GeometryKind::ELLIPSE {
+        (g1, g2)
+    } else {
+        (g2, g1)
+    };
+    let c = e.ellipse_centre(ctx, true);
+    let k = linear + e.ellipse_major_radius(ctx, true);
+    let far = match o.kind {
+        GeometryKind::ELLIPSE => {
+            let a2 = o.ellipse_major_radius(ctx, true);
+            let v = c - o.ellipse_centre(ctx, true);
+            !jbe(v.dot(v), (k + a2) * (k + a2))
+        }
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            let length = (c - o.value(ctx)).length();
+            !jbe((length - o.radius(ctx)).abs(), k)
+        }
+        GeometryKind::LINE => {
+            let d = o.line_direction(ctx, true, true);
+            let b = o.line_base_point(ctx);
+            !jbe((c - b).cross(d).abs(), k)
+        }
+        _ => false,
+    };
+    if far {
+        return false;
+    }
+    let (r, q, failed) = gm_near_point(g2, g1, ctx, linear);
+    !failed && !jbe(linear, (r - q).length())
+}
 
 /// `DCM2_gm_distance_to_point(p, g)` (0x5c2ec0) for a line or a circle: `|(p − q) × d̂|` for the line through `q`
 /// with the unit direction `d̂` (slot 52 of the geometry), and `| |p − c| − r |` for the circle. `None` for a point.
