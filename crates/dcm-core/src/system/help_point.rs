@@ -83,7 +83,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an end with a help parameter (task T.4).
-    fn dimension_vector(&self, d: Id<DNode>, g: Id<GNode>, ends: [Id<GNode>; 2]) -> Option<Vec2> {
+    pub(crate) fn dimension_vector(&self, d: Id<DNode>, g: Id<GNode>, ends: [Id<GNode>; 2]) -> Option<Vec2> {
         let kind = self.geometry(g).kind;
         let in_mask = u32::try_from(kind.0)
             .ok()

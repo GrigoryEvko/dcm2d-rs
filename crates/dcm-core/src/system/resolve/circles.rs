@@ -4,9 +4,14 @@
 use dcm_frustum::app::Application;
 
 use super::{AMBIGUOUS_ROOT, RESOLVED, is_circle};
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
+use crate::measure::dimension_points::gm_near_point_with_globals;
+use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 use crate::system::edit::status_slot;
 use crate::system::failure::FlaggedNodes;
 use crate::system::nodes::{Bond, DNode, GNode};
@@ -32,6 +37,9 @@ const CONCENTRIC_BONDS: u32 = 1;
 /// The type bits of `DCM2_d_node::general_concentric` (0x405f20): a clear bit of 0xBFFFFCBFFFFFFFFE for the type
 /// t − 2 (`sar` with the bit test), thus the types 2, 40, 42, 43, and 64.
 const NOT_GENERAL_CONCENTRIC: u64 = 0xBFFF_FCBF_FFFF_FFFE;
+/// The type bits (+28) of a geometry whose transform `undesirable_circle_resolve` keeps (slot 341) before its
+/// geometry solver moves the geometry (the `test` at 0x913f4a)
+const SAVED_TRANSFORM_TYPES: u32 = 0x058F_C7FF;
 
 /// `DCM2_d_node::general_concentric()` (0x405f20): `true` for the types 2 (`CONCENTRIC`), 40, 42, 43, and 64. The
 /// compare of t − 2 with 0x3E is unsigned, thus the types less than 2 give `false`. O(1).
@@ -58,7 +66,7 @@ impl<F: Application> System<F> {
     ///
     /// Measured in `c8_radius_drag`: the circle with a CONCENTRIC (d1, 2 rows) to the fixed centre and a COINCIDENT
     /// (d2, 1 row) to the point gives c1 = 1, c2 = 0, and `undesirable_circle_resolve` 0. Thus GEN follows.
-    pub(super) fn circle_level(&self, g: Id<GNode>, e1: super::End, e2: super::End) -> Option<i32> {
+    pub(super) fn circle_level(&mut self, g: Id<GNode>, e1: super::End, e2: super::End) -> Option<i32> {
         let (h1, h2) = (self.stack_bond(e1), self.stack_bond(e2));
         let c1 = self.would_be_to_circle_centre(h1, g);
         let c2 = self.would_be_to_circle_centre(h2, g);
@@ -68,7 +76,7 @@ impl<F: Application> System<F> {
         }
         let same = c1 == c2;
         let (g1, g2) = (e1.other, e2.other);
-        if self.equivalent(g1, g2) && same && (c1 || !self.circle_resolvable_to_2_equivalent(e1.d, e2.d)) {
+        if self.equivalent(g1, g2) && same && (c1 || !self.circle_resolvable_to_2_equivalent(e1, e2)) {
             return Some(0);
         }
         if !self.equivalent(g1, g2)
@@ -120,14 +128,14 @@ impl<F: Application> System<F> {
         if eq12 && self.equivalent(o[0], o[2]) {
             return 0;
         }
-        if eq12 && !w[0] && !w[1] && !self.circle_resolvable_to_2_equivalent(e[0].d, e[1].d) {
+        if eq12 && !w[0] && !w[1] && !self.circle_resolvable_to_2_equivalent(e[0], e[1]) {
             return 0;
         }
-        if self.equivalent(o[1], o[2]) && !w[1] && !w[2] && !self.circle_resolvable_to_2_equivalent(e[1].d, e[2].d) {
+        if self.equivalent(o[1], o[2]) && !w[1] && !w[2] && !self.circle_resolvable_to_2_equivalent(e[1], e[2]) {
             return 0;
         }
         if self.equivalent(o[2], o[0]) && !w[0] && !w[2] {
-            if !self.circle_resolvable_to_2_equivalent(e[2].d, e[0].d) {
+            if !self.circle_resolvable_to_2_equivalent(e[2], e[0]) {
                 return 0;
             }
         } else if w.iter().all(|&x| x) {
@@ -290,21 +298,71 @@ impl<F: Application> System<F> {
         if self.bonds[h1].g_node == e.other { h2 } else { h1 }
     }
 
-    /// `circle_resolvable_to_2_equivalent(h1, h2)` (0x913a20) of the d nodes `d1` and `d2`: `true` if one d node has
-    /// the type 12 (`EQUAL_RADIUS`). O(1).
+    /// `circle_resolvable_to_2_equivalent(h1, h2)` (0x913a20) of the ends `e1` and `e2`, with h1 and h2 the bonds of
+    /// the stack ([`Self::stack_bond`]) and d1 and d2 their d nodes. O(1).
+    ///
+    /// 1. `true` if d1 or d2 has the type 12 (`EQUAL_RADIUS`).
+    /// 2. If d1 and d2 are minimum-distance bonds (`DCM2_d_node::min_dist_bond`, 0x4077a0: bit 6 of the root +244 is
+    ///    clear): with k the identity class (+144) of the partner of h1, `true` if k is 0 or less, else `true` if the
+    ///    partner of h2 has a different class.
+    /// 3. Else `false` if [`Self::dm_to_same_side`] of the node of h1, the two partners, and the dimension data (slot
+    ///    40) of d1 and d2 gives `true`, else `true`.
     ///
     /// # Panics
     ///
-    /// For two d nodes of other types: `DCM2_d_node::min_dist_bond` and `DCM2_dm_to_same_side` (task G.7).
-    fn circle_resolvable_to_2_equivalent(
-        &self,
-        d1: Id<crate::system::nodes::DNode>,
-        d2: Id<crate::system::nodes::DNode>,
-    ) -> bool {
+    /// As [`Self::dm_to_same_side`].
+    fn circle_resolvable_to_2_equivalent(&self, e1: super::End, e2: super::End) -> bool {
+        let (d1, d2) = (e1.d, e2.d);
         if self.d_nodes[d1].kind.0 == 12 || self.d_nodes[d2].kind.0 == 12 {
             return true;
         }
-        panic!("min_dist_bond of circle_resolvable_to_2_equivalent (0x913a20) comes with task G.7")
+        let min_dist = |d: Id<DNode>| CircleRoot(self.d_nodes[d].circle_roots[1]).is_minimum_distance();
+        if min_dist(d1) && min_dist(d2) {
+            let class = self.g_nodes[e1.other].identity_class;
+            return class <= 0 || self.g_nodes[e2.other].identity_class != class;
+        }
+        let c = self.bonds[self.stack_bond(e1)].g_node;
+        !self.dm_to_same_side(c, [e1, e2])
+    }
+
+    /// `DCM2_dm_to_same_side(C, P1, P2, D1, D2)` (0x38d150) for the circle C and the ends `e` (the partners P1 and P2,
+    /// the dimension data D1 and D2 of their d nodes): `true` if the two touch points are at the same side of the
+    /// centre of C. O(1).
+    ///
+    /// 1. s1 is the help vector of D1 for C (`help_point_available(C)` and `help_vector(C)`,
+    ///    [`Self::dimension_vector`]). Without one, s1 is the point on C of `DCM2_gm_near_point(&q, P1, C, null)`
+    ///    (0x5ccef0).
+    /// 2. s2 is the same for D2 and P2.
+    /// 3. With c the centre of C (slot 53 with `true`), the result is `(s1 − c) · (s2 − c) > 0.0`
+    ///    (`D3U_vec2::operator%`). A NaN gives `false`.
+    ///
+    /// `help_point_available(C)` finds the end of the data with the frustum pointer of C (`matches_fp`). The port finds
+    /// the first end whose g node is C.
+    ///
+    /// # Panics
+    ///
+    /// If C is not a circle (slot 53 of another type, task G.7). For a help parameter (task T.4), and as
+    /// [`gm_near_point_with_globals`].
+    fn dm_to_same_side(&self, c: Id<GNode>, e: [super::End; 2]) -> bool {
+        assert!(
+            is_circle(self.geometry(c).kind),
+            "DCM2_dm_to_same_side (0x38d150) of circle_resolvable_to_2_equivalent with a geometry of the type {} \
+             comes with task G.7",
+            self.geometry(c).kind.0
+        );
+        let globals = self.bond_globals();
+        let circle = self.bond_geometry(c);
+        let touch = |x: super::End| {
+            let ends = self.d_nodes[x.d].bonds.map(|b| self.bonds[b].g_node);
+            self.dimension_vector(x.d, c, ends).unwrap_or_else(|| {
+                let partner = self.bond_geometry(x.other);
+                gm_near_point_with_globals(&partner, &circle, globals.linear, &globals).0
+            })
+        };
+        let s1 = touch(e[0]);
+        let s2 = touch(e[1]);
+        let centre = circle.value(&globals.view);
+        (s1 - centre).dot(s2 - centre) > 0.0
     }
 
     /// `point_resolvable_to_2_identical(h1, h2)` (0x9136f0) of the partners `p1` and `p2`: `false` unless the two
@@ -337,7 +395,7 @@ impl<F: Application> System<F> {
     ///    and F1 gives `false`.
     /// 5. F2 = `fixed_set(1, false)` of the partner of the second end. The result is `false` without F2.
     /// 6. The result is `false` if slot 340 of that partner with the component of its bond and F2 gives `true`.
-    /// 7. Else `transform_to_coincide` and the geometry solver of the two bonds.
+    /// 7. Else [`Self::undesirable_concentric_compute`] (0x913f2f) gives the result.
     ///
     /// Measured with `gdb`: in `x2_comsol_model1`, the third of the three calls (step 762) passes the step 2, and
     /// F1 and F2 are null. In `x2_comsol_circles`, the calls 4, 5, and 6 of 14 pass the step 2, and F1 and F2 are
@@ -346,9 +404,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the step 7 (0x913f2f): `transform_to_coincide` (slots 341 and 342) and the geometry solver (task G.7).
-    /// As [`Self::geometrically_equivalent`].
-    fn undesirable_circle_resolve(&self, e1: super::End, e2: super::End) -> bool {
+    /// As [`Self::geometrically_equivalent`] and [`Self::undesirable_concentric_compute`].
+    fn undesirable_circle_resolve(&mut self, e1: super::End, e2: super::End) -> bool {
         let (mut a, mut b) = (e1, e2);
         if self.d_rows(a.d) == 2 && self.d_rows(b.d) == 1 {
             (a, b) = (b, a);
@@ -374,10 +431,67 @@ impl<F: Application> System<F> {
         if self.geometrically_equivalent(b.other, self.applies_to(self.partner_bond(b)), f2) {
             return false;
         }
-        panic!(
-            "transform_to_coincide (slots 341 and 342) and the geometry solver of the fixed concentric partner of \
-             undesirable_circle_resolve (0x913f2f) come with task G.7"
-        )
+        self.undesirable_concentric_compute(a, b, f2)
+    }
+
+    /// The step 7 of [`Self::undesirable_circle_resolve`] (0x913f2f thru 0x91405d) for the TANGENT end `a`, the
+    /// CONCENTRIC end `b`, and the fixed set `f2` of the CONCENTRIC partner P (`b.other`): `true` if the geometry
+    /// solver cannot construct the circle after P moves onto `f2`. O(1) plus the construction.
+    ///
+    /// With h1 and h2 the bonds of the stack of `a` and `b`, and C the node of h1 (h1 +8, then +24):
+    ///
+    /// 1. If the type bits (+28) of the geometry of C have a bit of 0x58FC7FF, slot 341 (`save_transform`) of C.
+    /// 2. The solver `(2, geometry of C)` (0x58a920): +1656 = 0, +1657 = 1, and the root 0.
+    /// 3. Slot 326 (`load_into_bond`) of the d node of h1 with the node C and the value, then the same for h2 with its
+    ///    own node ([`Self::load_into_bond_of_node`]). The original ignores the two results.
+    /// 4. `DCM2_g_node::transform_to_coincide(P, f2, 512)` (0x591bc0): the component 512 does not read the root of
+    ///    `relative_alignment_root`, and `DCM2_geometry::make_equivalent` (0x5c7fe0) calls
+    ///    `DCM2_gm_make_concentric(P, f2)` ([`Self::gm_make_concentric`]). The move of P stays after the function.
+    /// 5. `compute()` (0x590e60) of the solver. The result is `true` if the status is 0 (`Failed`).
+    /// 6. Slot 342 (`restore_transform`) of C after the step 1.
+    ///
+    /// The bonds of the original point to the geometries. Thus the bond of h2 reads P after its move, and the port
+    /// loads P into that bond again. The solver of the port moves a copy of the geometry of C, which the step 6 of
+    /// the original makes equal to the geometry before the step 2. The construction writes the help parameters of
+    /// the d nodes, and the cache of the inversion answer (+372) of C stays, as in the original.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry of C with no bit of 0x58FC7FF: the construction then moves C (task G.7). For a question of the
+    /// construction to the frustum about a node that is not C (task G.7). As the loader and the construction.
+    fn undesirable_concentric_compute(&mut self, a: super::End, b: super::End, f2: Id<GNode>) -> bool {
+        const FUNCTION: &str = "undesirable_circle_resolve";
+        const ADDRESS: u32 = 0x91_3f2f;
+        let (h1, h2) = (self.stack_bond(a), self.stack_bond(b));
+        let c = self.bonds[h1].g_node;
+        assert!(
+            self.geometry(c).type_bit & SAVED_TRANSFORM_TYPES != 0,
+            "the solver of undesirable_circle_resolve (0x913f2f) moves a geometry with no saved transform: task G.7"
+        );
+        let (b1, _) = self.load_into_bond_of_node(h1, true);
+        let b1 = b1.detached(FUNCTION, ADDRESS, "B.3");
+        let (b2, _) = self.load_into_bond_of_node(h2, true);
+        let mut b2 = b2.detached(FUNCTION, ADDRESS, "B.3");
+        self.gm_make_concentric(b.other, f2);
+        b2.fixed = Some(self.bond_geometry(b.other).detached(FUNCTION, ADDRESS, "B.3"));
+        let own = [h1, h2].map(|h| self.bonds[h].g_node);
+        let mut solver = GeometrySolver::new(vec![b1, b2]);
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(c))));
+        solver.geometry_inversion = self.geometry(c).inversion_376;
+        let mut t = Transform2d::IDENTITY;
+        let (status, cache) = if own == [c, c] {
+            self.compute_answering(&mut solver, &mut t, c)
+        } else {
+            (solver.compute(&mut t), None)
+        };
+        let data = [0, 1].map(|i| solver.bonds[i].dimension);
+        drop(solver);
+        if let Some(word) = cache {
+            self.geometry_mut(c).flags_372 = word;
+        }
+        self.store_bond_help_parameters(h1, data[0]);
+        self.store_bond_help_parameters(h2, data[1]);
+        status == TStatus::Failed
     }
 
     /// The other bond (h +64) of the bond of the stack of the end `e`: the bond of the d node on the partner. O(1).
@@ -880,16 +994,58 @@ mod tests {
         s.app.dimensions.insert(11, (DType::Distance, 1.0));
         let equal = s.add_d(AppPtr::from_addr(10), a, b).expect("add_d gives a node");
         let distance = s.add_d(AppPtr::from_addr(11), a, b).expect("add_d gives a node");
-        assert!(s.circle_resolvable_to_2_equivalent(equal, distance));
-        assert!(s.circle_resolvable_to_2_equivalent(distance, equal));
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.circle_resolvable_to_2_equivalent(distance, distance)
-        }));
-        let text = *stop.expect_err("a panic").downcast::<&str>().expect("a text");
+        let end = |d, other| super::super::End { d, other };
+        assert!(s.circle_resolvable_to_2_equivalent(end(equal, b), end(distance, b)));
+        assert!(s.circle_resolvable_to_2_equivalent(end(distance, b), end(equal, b)));
+    }
+
+    /// A circle C at the origin with the radius 1, with a DISTANCE to each of the points (3, 0), (−3, 0), and
+    /// (3, 0.5). The result is the system, C, the three points, and the three ends of C.
+    fn circle_with_three_distances() -> (System<TestApp>, Id<GNode>, [Id<GNode>; 3], [super::super::End; 3]) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        s.app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([-3.0, 0.0]));
+        s.app.shapes.insert(4, Shape::Point([3.0, 0.5]));
+        let [c, p1, p2, p3] = [1, 2, 3, 4].map(|i| s.add_g(AppPtr::from_addr(i)).expect("add_g gives a node"));
+        let points = [p1, p2, p3];
+        let ends = [10, 11, 12].map(|app| {
+            s.app.dimensions.insert(app, (DType::Distance, 2.0));
+            let p = points[app - 10];
+            let d = s.add_d(AppPtr::from_addr(app), c, p).expect("add_d gives a node");
+            super::super::End { d, other: p }
+        });
+        (s, c, points, ends)
+    }
+
+    #[test]
+    fn two_minimum_distances_compare_the_identity_classes_of_the_partners() {
+        let (mut s, _, p, e) = circle_with_three_distances();
+        for x in e {
+            s.d_nodes[x.d].circle_roots[1] = 1;
+        }
         assert!(
-            text.contains("min_dist_bond of circle_resolvable_to_2_equivalent (0x913a20)"),
-            "{text}"
+            s.circle_resolvable_to_2_equivalent(e[0], e[1]),
+            "the class 0 is not a class"
         );
+        s.g_nodes[p[0]].identity_class = 3;
+        s.g_nodes[p[1]].identity_class = 3;
+        assert!(!s.circle_resolvable_to_2_equivalent(e[0], e[1]));
+        s.g_nodes[p[1]].identity_class = 4;
+        assert!(s.circle_resolvable_to_2_equivalent(e[0], e[1]));
+    }
+
+    #[test]
+    fn a_distance_that_is_not_a_minimum_compares_the_sides_of_the_near_points() {
+        let (mut s, c, _, e) = circle_with_three_distances();
+        // The bit 6 of the root +244 of the first d node: not a minimum-distance bond.
+        s.d_nodes[e[0].d].circle_roots[1] = 0x41;
+        // The near points (1, 0) and (−1, 0) are at opposite sides of the centre.
+        assert!(s.circle_resolvable_to_2_equivalent(e[0], e[1]));
+        assert!(!s.dm_to_same_side(c, [e[0], e[1]]));
+        // The near points (1, 0) and approximately (0.99, 0.16) are at the same side.
+        assert!(!s.circle_resolvable_to_2_equivalent(e[0], e[2]));
+        assert!(s.dm_to_same_side(c, [e[2], e[0]]));
     }
 
     /// A circle with a CONCENTRIC (2 rows) to a point and a TANGENT (1 row) to a line, as in `x2_comsol_model1`
@@ -913,7 +1069,7 @@ mod tests {
 
     #[test]
     fn a_tangent_to_a_line_with_a_concentric_and_no_fixed_set_is_not_undesirable() {
-        let (s, o, l, [e1, e2]) = tangent_and_concentric();
+        let (mut s, o, l, [e1, e2]) = tangent_and_concentric();
         assert_eq!(s.fixed_set_along(o, super::CONCENTRIC_BONDS), None);
         assert_eq!(s.fixed_set_along(l, super::CONCENTRIC_BONDS), None);
         assert!(!s.undesirable_circle_resolve(e1, e2));
@@ -940,6 +1096,38 @@ mod tests {
             !s.undesirable_circle_resolve(e1, e2),
             "the concentric partner has no fixed set"
         );
+    }
+
+    #[test]
+    fn a_concentric_partner_away_from_its_fixed_set_moves_onto_it_before_the_solver() {
+        let (mut s, o, _, [e1, e2]) = tangent_and_concentric();
+        // A fixed point F at (0.5, 0) with a COINCIDENT to the concentric partner o at (0, 0).
+        s.app.shapes.insert(5, Shape::Point([0.5, 0.0]));
+        let f = s.add_g(AppPtr::from_addr(5)).expect("add_g gives a node");
+        s.g_nodes[f].fixed = crate::system::nodes::FixedState::FIXED;
+        s.app.dimensions.insert(13, (DType::Coincident, 0.0));
+        s.add_d(AppPtr::from_addr(13), o, f).expect("add_d gives a node");
+        let fixed = s
+            .fixed_set_along(o, super::CONCENTRIC_BONDS)
+            .expect("the COINCIDENT gives the fixed set of o");
+        assert!(!s.geometrically_equivalent(o, GComp::POSITION, fixed));
+        let c = s.bonds[s.stack_bond(e1)].g_node;
+        let view = s.bond_globals().view;
+        let circle = |s: &System<TestApp>| {
+            let g = s.bond_geometry(c);
+            (g.value(&view), g.radius(&view))
+        };
+        let before = circle(&s);
+        // With no identity class, the two bonds go to the centre (+129): the rigid table of two bonds fails.
+        assert!(s.undesirable_circle_resolve(e1, e2));
+        let moved = s.bond_geometry(o).value(&view);
+        assert_eq!(moved, d3u::geom::Vec2::new(0.5, 0.0), "o stays on F");
+        assert_eq!(circle(&s), before, "the circle does not move");
+        // With an identity class, only the CONCENTRIC goes to the centre: `variable_circle_compute_from_two` finds the
+        // circle at (0.5, 0) that touches the line y = 3.
+        s.g_nodes[c].identity_class = 1;
+        assert!(!s.undesirable_circle_resolve(e1, e2));
+        assert_eq!(circle(&s), before, "the circle does not move");
     }
 
     #[test]
