@@ -355,6 +355,9 @@ impl StatusOutput for TestApp {
     fn d_status(&self, old: DNodeStatus, new: DNodeStatus, d: AppPtr) {
         self.record(format!("d_status({}, {}, {})", old as i32, new as i32, d.addr()));
     }
+    fn d_satisfied_status(&self, status: dcm_types::enums::SatisfiedStatus, d: AppPtr) {
+        self.record(format!("d_satisfied_status({}, {})", status as i32, d.addr()));
+    }
 }
 
 impl Control for TestApp {
