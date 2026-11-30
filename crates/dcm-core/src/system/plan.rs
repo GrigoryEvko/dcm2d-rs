@@ -72,7 +72,9 @@ pub struct PlanState {
     /// The `DCM2_constraint_loop` objects (kind 4, "prune_zero_triangle") that `zero_triangle` (0xa261c0) puts into the
     /// loop list of the partition (+256): the d nodes of the adds in their sequence. They are the COINCIDENT d node of
     /// the rule, the d nodes of `add_path(L, M, 1)` (0x318e10) before the make, the pruned COINCIDENT, and the new
-    /// COINCIDENT of the two lines (the implied d node). `clean_up_nodes` (0x640850) empties the loop list.
+    /// COINCIDENT of the two lines (the implied d node). `prune_excess_intersection_points` (0xa24080) and
+    /// `zero_tangent_triangle` (0xa27cf0, the loops "zero_tangent_triangle" and "make_status_dependences") also put
+    /// their loops here. `clean_up_nodes` (0x640850) empties the loop list.
     pub zero_triangle_loops: Vec<Vec<Id<super::nodes::DNode>>>,
     /// The `DCM2_constraint_loop` objects that `DCM2_directed_distance_constructor::construct` (0x3bd930) puts into
     /// the loop list of the partition (+256): the original DISTANCE and the d nodes of the d stack of the

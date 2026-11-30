@@ -147,6 +147,7 @@ pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;
 pub mod versions;
+pub mod zero_tangent_triangle;
 pub mod zero_triangles;
 
 use dcm_frustum::app::Application;

@@ -109,7 +109,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::help_point_available(h)` (0x407650): `false` for a geometry of the bond `h` with a type bit of
     /// 0xA703800, else `true` if the end of `h` has a help object (end 0 for the bond +120). O(1).
-    fn d_help_point_available(&self, d: Id<DNode>, h: Id<super::nodes::Bond>) -> bool {
+    pub(crate) fn d_help_point_available(&self, d: Id<DNode>, h: Id<super::nodes::Bond>) -> bool {
         let g = self.bonds[h].g_node;
         if self.geometry(g).type_bit & NO_HELP_POINT_BITS != 0 {
             return false;
