@@ -15,7 +15,7 @@ use d3u::maths;
 use super::bond::{BondData, RADIUS_TYPE_BITS};
 use super::circle_centre::valid_radius;
 use super::circle_centre::{t_c_cp_1d, then_offset_1};
-use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_cp_pp_l};
+use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_cp_pl_l, t_cp_pp_l};
 use super::dispatch::{FrustumQuestion, GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::{r_2d, t_2d};
@@ -1160,8 +1160,9 @@ impl GeometrySolver<'_> {
     /// 3. The rows with one bond to the centre or none go to the `DCM2_t_c_*` and `DCM2_t_cp_*` constructions of the
     ///    table at 0x5902a0 (each with the bonds in its sequence and the root +1644). After `DCM2_t_c_ppp` (the row 0)
     ///    and `DCM2_t_cp_pp_l` (the rows 65, 260, and 1040, [`t_cp_pp_l`]), `circle_inverted` with the root function
-    ///    can set T to the identity and give 0 ([`Self::circle_inverted`]). The port has `DCM2_t_cp_pp_p` and
-    ///    `DCM2_t_cp_pp_l`. A construction that asks the frustum gives 0 and the question
+    ///    can set T to the identity and give 0 ([`Self::circle_inverted`]). The port has `DCM2_t_cp_pp_p`,
+    ///    `DCM2_t_cp_pp_l`, and `DCM2_t_cp_pl_l` ([`t_cp_pl_l`]). A construction that asks the frustum gives 0 and the
+    ///    question
     ///    ([`FrustumAnswers`](super::dispatch::FrustumAnswers)).
     /// 4. Two bonds to the centre (the rows 320, 1088, and 1280 plus the bits of 0x330033): `compute_from_two_rigid` of
     ///    the two bonds to the centre ([`GeometrySolver::compute_from_two_rigid`]). After a success, T moves a copy of
@@ -1206,6 +1207,12 @@ impl GeometrySolver<'_> {
                 65 => return self.cp_pp_l(t, [0, 1, 2]),
                 260 => return self.cp_pp_l(t, [0, 2, 1]),
                 1040 => return self.cp_pp_l(t, [1, 2, 0]),
+                69 => return self.cp_pl_l(t, [0, 1, 2]),
+                81 => return self.cp_pl_l(t, [1, 0, 2]),
+                261 => return self.cp_pl_l(t, [0, 2, 1]),
+                276 => return self.cp_pl_l(t, [2, 0, 1]),
+                1041 => return self.cp_pl_l(t, [1, 2, 0]),
+                1044 => return self.cp_pl_l(t, [2, 1, 0]),
                 _ => {}
             }
             let function = match row {
@@ -1265,6 +1272,22 @@ impl GeometrySolver<'_> {
             return TStatus::Failed;
         }
         self.after_inversion_test(status, t, InversionRoot::CpPpL, order)
+    }
+
+    /// The rows 69, 81, 261, 276, 1041, and 1044 of [`Self::variable_circle_compute_from_three`]: [`t_cp_pl_l`] of
+    /// the bonds in the sequence `order`, with the inversion flag word of the geometry of the solver. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`t_cp_pl_l`].
+    fn cp_pl_l(&mut self, t: &mut Transform2d, order: [usize; 3]) -> TStatus {
+        let (root, inversion) = (self.root, self.geometry_inversion);
+        let (a1, a2, a3) = three_bonds(&mut self.bonds, order);
+        let status = t_cp_pl_l(a1, a2, a3, root, t, (&mut self.answers, order[0], inversion));
+        if self.answers.asked.is_some() {
+            return TStatus::Failed;
+        }
+        status
     }
 
     /// The end of a row of `DCM2_t_c_ppp` or `DCM2_t_cp_pp_l` (LABEL_47 at 0x5906f0): `circle_inverted`

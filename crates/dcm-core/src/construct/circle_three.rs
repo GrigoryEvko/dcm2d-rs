@@ -7,13 +7,17 @@
 //! is tangent to the circle ("pl"), and a line through the centre ("l"). The solver gives the bonds in this order
 //! for the code 22764.
 
+mod r_c_pll;
 mod roots;
 mod s_c;
+mod t_cp_pl_l;
 mod t_cp_pp_l;
 
 use d3u::geom::Vec2;
+pub use r_c_pll::r_c_pll;
 pub use roots::{r_c_ppl, r_c_ppp, r_cp_pl_p, r_cp_pp_l, r_cp_pp_p};
-pub use s_c::{s_c_lll, s_c_ppl, s_c_ppp};
+pub use s_c::{s_c_lll, s_c_pll, s_c_ppl, s_c_ppp};
+pub use t_cp_pl_l::t_cp_pl_l;
 pub use t_cp_pp_l::{dm_circle_radius, solve_quadratic, t_cp_pp_l, valid_radius_answered};
 
 use super::bond::BondData;
@@ -64,7 +68,7 @@ impl GeometrySolver<'_> {
     /// | 0 | [`r_c_ppp`] | 0, 1, 2 |
     /// | 1, 28, 784 | [`r_c_ppl`] | (0, 1, 2), (1, 2, 0), (0, 2, 1) |
     /// | 3, 84, 2352 | `DCM2_r_c_pppa` (0x2e0190): 1 | |
-    /// | 29, 785, 812 | `DCM2_r_c_pll` (0x2f21e0) | (1, 0, 2), (0, 1, 2), (2, 0, 1) |
+    /// | 29, 785, 812 | [`r_c_pll`] | (1, 0, 2), (0, 1, 2), (2, 0, 1) |
     /// | 813 | `DCM2_r_c_lll` (0x2f3690): 0 | |
     /// | 21952, 43904, 87808 | [`r_cp_pp_p`] | (1, 2, 0), (0, 2, 1), (0, 1, 2) |
     /// | 21953, 22736, 43905, 43932, 87836, 88592 | [`r_cp_pl_p`] | (1, 2, 0), (2, 1, 0), (0, 2, 1), (2, 0, 1), (1, 0, 2), (0, 1, 2) |
@@ -83,7 +87,7 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For `DCM2_r_c_pll` and `DCM2_r_cp_ll_p` (task K.5), and as the root functions.
+    /// For `DCM2_r_cp_ll_p` (task K.5), and as the root functions.
     pub fn variable_circle_root_from_three(&mut self) -> i32 {
         for b in &mut self.bonds[..3] {
             b.convert_from_midpoint();
@@ -113,7 +117,6 @@ impl GeometrySolver<'_> {
             }
             _ => {}
         }
-        let pll = || -> i32 { not_ported_root("DCM2_r_c_pll of variable_circle_root_from_three", 0x2f_21e0, "K.5") };
         let ll_p = || -> i32 { not_ported_root("DCM2_r_cp_ll_p of variable_circle_root_from_three", 0x2e_a250, "K.5") };
         let [b0, b1, b2] = [&self.bonds[0], &self.bonds[1], &self.bonds[2]];
         match code {
@@ -122,7 +125,9 @@ impl GeometrySolver<'_> {
             28 => r_c_ppl(b1, b2, b0, flag),
             784 => r_c_ppl(b0, b2, b1, flag),
             3 | 84 | 2352 => 1,
-            29 | 785 | 812 => pll(),
+            29 => r_c_pll(b1, b0, b2),
+            785 => r_c_pll(b0, b1, b2),
+            812 => r_c_pll(b2, b0, b1),
             813 | 22765 | 44717 | 88621 => 0,
             21952 => r_cp_pp_p(b1, b2, b0),
             43904 => r_cp_pp_p(b0, b2, b1),
@@ -211,7 +216,7 @@ impl GeometrySolver<'_> {
     /// | 44689, 44716, 87837, 88593 | `DCM2_s_cp_pl_l` ([`s_cp_pp_l`]) | (0, 2, 1), (2, 0, 1), (1, 0, 2), (0, 1, 2) |
     /// | 0 | `DCM2_s_c_ppp` ([`s_c_ppp`]) | (0, 1, 2) |
     /// | 1, 28, 784 | `DCM2_s_c_ppl` ([`s_c_ppl`]) | (0, 1, 2), (1, 2, 0), (0, 2, 1) |
-    /// | 29, 785, 812 | `DCM2_s_c_pll` | (1, 0, 2), (0, 1, 2), (2, 0, 1) |
+    /// | 29, 785, 812 | `DCM2_s_c_pll` ([`s_c_pll`]) | (1, 0, 2), (0, 1, 2), (2, 0, 1) |
     /// | 813 | `DCM2_s_c_lll` ([`s_c_lll`]) | (0, 1, 2) |
     /// | other | the case 1 | |
     ///
@@ -221,8 +226,7 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For the codes of `DCM2_s_c_pll` (task K.5), and as [`Self::variable_circle_root_from_three`], [`s_cp_pp_l`],
-    /// and [`s_c_lll`].
+    /// As [`Self::variable_circle_root_from_three`], [`s_cp_pp_l`], [`s_c_pll`], and [`s_c_lll`].
     pub fn circle_s_index_from_three(&mut self) -> SIndex {
         if self.apply || self.variable_circle_root_from_three() < 0 {
             return SIndex::new(SIndexCase::NOT_RESOLVABLE);
@@ -244,11 +248,9 @@ impl GeometrySolver<'_> {
             28 => s_c_ppl(b1, b2, b0),
             784 => s_c_ppl(b0, b2, b1),
             813 => s_c_lll(b0, b1, b2),
-            29 | 785 | 812 => not_ported_root(
-                &format!("DCM2_s_c_pll (the code {code}) of circle_s_index_from_three"),
-                0x2f_2860,
-                "K.5",
-            ),
+            29 => s_c_pll(b1, b0, b2),
+            785 => s_c_pll(b0, b1, b2),
+            812 => s_c_pll(b2, b0, b1),
             _ => SIndex::new(SIndexCase::NO_VALUE),
         }
     }
@@ -612,12 +614,6 @@ mod tests {
         assert_eq!(solver.variable_circle_root_from_three(), 14);
     }
 
-    /// The text of the panic of `f`.
-    fn panic_text(f: impl FnOnce()) -> String {
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        *stop.expect_err("a panic").downcast::<String>().expect("a text")
-    }
-
     #[test]
     fn s_cp_pp_l_of_model1_stops_at_the_dot_product_of_the_two_lines() {
         // Measured with `gdb` at 0x2e9063 in step 762: u2 and u3 (rsp+0x50 and rsp+0x60) and u2 · u3. The port gives
@@ -706,10 +702,9 @@ mod tests {
         let mut solver = GeometrySolver::new(vec![b0, b2, b1]);
         solver.bonds[0].to_centre = false;
         assert_eq!(solver.three_bond_code(), 29);
-        let text = panic_text(|| {
-            let _ = solver.variable_circle_root_from_three();
-        });
-        assert!(text.contains("DCM2_r_c_pll"), "{text}");
+        // `DCM2_r_c_pll` of the bonds (1, 0, 2): the circle moves in each bond of the solver.
+        solver.bonds[0].moving = solver.bonds[1].moving;
+        assert!([-1, 1, 2].contains(&solver.variable_circle_root_from_three()));
         // A code that the switch does not have gives −1: the three bonds to the centre.
         let mut solver = GeometrySolver::new(vec![b0, b2, b1]);
         solver.bonds[1].to_centre = true;
