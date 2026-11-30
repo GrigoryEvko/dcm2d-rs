@@ -216,7 +216,8 @@ impl<F: Application> System<F> {
     /// ([`Self::set_first_member`]). Slot 72 of a numeric node (0x35d940) calls it on the first member that is not an
     /// equal size (`numerical_first_member`). Slot 72 of a symmetric pair (0xae25b0) marks the two ends of its star
     /// and the star, and calls it on `gact` of the star. Slot 72 of a scalable g node (0x35c920) calls slot 72 of the
-    /// first end of its scale d node (the bond +120), with the second end as `other`.
+    /// first end of its scale d node (the bond +120), with the second end as `other`. Slot 72 of a ladder resolved set
+    /// (0xae4df0) is [`Self::ladder_set_not_changed`].
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -258,6 +259,10 @@ impl<F: Application> System<F> {
             self.set_worse_g_status(star, NOT_CHANGED);
             let gact = self.gact_node(star);
             self.not_changed(gact, a1, other, a3, flag);
+            return;
+        }
+        if self.g_nodes[g].ladder_set.is_some() {
+            self.ladder_set_not_changed(g, a1, other, a3, flag);
             return;
         }
         self.stop_at_pair_slot(g, 72);
@@ -361,7 +366,7 @@ impl<F: Application> System<F> {
     /// `numerical_not_consistent` (0x35dde0). Slot 74 of a symmetric pair (0xae3090) propagates from its supports and
     /// marks the two ends of its star and the star. Slot 74 of a scalable g node (0x35d380) gives the status `s` to its
     /// scale d node (slot 30, `set_worse_status`), then calls `not_consistent_between` with the two ends of that d
-    /// node.
+    /// node. Slot 74 of a ladder resolved set (0xae5c80) is [`Self::ladder_set_not_consistent`].
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
         if let Some(data) = self.g_nodes[g].scalable {
             let d = data.d_node;
@@ -419,6 +424,10 @@ impl<F: Application> System<F> {
             self.set_node_status(star, s);
             return;
         }
+        if self.g_nodes[g].ladder_set.is_some() {
+            self.ladder_set_not_consistent(g, s);
+            return;
+        }
         self.stop_at_pair_slot(g, 74);
         if self.g_nodes[g].set.is_some() {
             self.set_not_consistent_supports(g, s);
@@ -451,8 +460,9 @@ impl<F: Application> System<F> {
     /// - 4 or more: no step.
     ///
     /// Then, for each bond of the stack, the blocked nodes get the flag of the data, and a walk starts from the g node
-    /// of the bond. After each walk, the function removes the flag of the data from each visit. Each bond of the stack
-    /// is on the same g node, thus the k walks are equal.
+    /// of the bond. After each walk, the function removes the flag of the data from each visit. In `not_consistent` of
+    /// a g node, each bond of the stack is on that node, thus the k walks are equal. The stack of a ladder resolved set
+    /// ([`Self::ladder_set_not_consistent`]) holds bonds on different nodes.
     ///
     /// In each walk, a g node gets slot 310 (0x60e5f0), which gives a null value for a plain node. Thus
     /// the walk writes no status into a g node. The walk goes through each g node, also a fixed one. An active bond
