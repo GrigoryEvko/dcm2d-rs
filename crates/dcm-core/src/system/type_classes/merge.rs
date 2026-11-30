@@ -15,8 +15,11 @@ use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::system::no_cache::LineRead;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
+
+/// Bit 0 of the flag word +296 of a d node: an identity
+const D_IDENTITY: u32 = 1;
 
 /// The constraint type PERPENDICULAR
 const PERPENDICULAR: i32 = 5;
@@ -706,24 +709,50 @@ impl<F: Application> System<F> {
     /// from the head (up to the first passive item) for an item to `a1` with a d node of the type `kind`. O(b·n) for
     /// b items and n g nodes (the variable test of slot 145).
     ///
-    /// For such an item, slot 77 (`equal_size`, [`Self::equal_size_of_d`]) of the d node selects the step (from
-    /// reading). With an equal size, the walk of its hes nodes (`DCM2_equal_size_util::get_next_hes`) and the recursion
-    /// with `a3` false follow. With no equal size, slot 145 ([`Self::non_rigid_value`]) `true` gives the bond of the
-    /// item, and `false` goes to the next item. The result is `None` after the last active item.
+    /// For such an item, slot 77 (`equal_size`, [`Self::equal_size_of_d`]) of the d node selects the step:
+    ///
+    /// - With no equal size, slot 145 ([`Self::non_rigid_value`]) `true` gives the bond of the item, and `false` goes
+    ///   to the next item.
+    /// - With an equal size and `a3` true: the walk of the active hes nodes of the equal size from the head
+    ///   (`DCM2_equal_size_util::get_next_hes`, 0x488c80). The hes node of the d node (slot 76) goes to the next hes
+    ///   node. For each other hes node, its d node (`DCM2_hes_node::dimension_node`, 0x486490) gives its first bond
+    ///   (+120) and the pair of that bond. If the two bonds have a type class (`DCM2_h_node::type_class`, 0x61ef70,
+    ///   [`Self::bond_type_class`]) and `non_rigidly_constrained(kind, false)` of the two classes gives a bond, the
+    ///   result is the bond of the item. Else the walk goes to the next item.
+    /// - With an equal size and `a3` false: the walk goes to the next item.
+    ///
+    /// The result is `None` after the last active item.
     ///
     /// Measured with `gdb` (a census of the return sites of `analyse_diamond`, 0x378ce0) in 12 generated COMSOL models
     /// of the seeds 290 thru 16445: a DISTANCE item to the other class with no equal size and slot 145 `true` occurs in
     /// slot 36 of two pos classes (the points of a zero diamond, and two lines), and slot 36 gives 0 each time. Thus
     /// the bond of the item is the result, as the reading tells. The item with slot 145 `false` is not measured.
     ///
+    /// The walk of the hes nodes is measured with `gdb` (the sites 0xb34e86, 0xb34ec4, 0xb34f0c, and 0xb34f38) in the
+    /// CAD seeds 16299, 465, and 930 and the COMSOL seeds 1300 and 1087 (size 30): 11 walks, each with one other hes
+    /// node. The recursion gives a bond in the COMSOL seed 1300, and no bond in the 10 other walks.
+    ///
     /// # Errors
     ///
-    /// For such an item with an equal size: the walk of the hes nodes is not measured.
+    /// For an equal size with identicals: the util collects the hes nodes of the identicals too
+    /// (`stack_all_identicals`), which the port does not have.
     pub(crate) fn non_rigidly_constrained(
         &self,
         this: Id<TypeClass>,
         a1: Id<TypeClass>,
         kind: i32,
+    ) -> Result<Option<Id<Bond>>, String> {
+        self.non_rigidly_constrained_by(this, a1, kind, true)
+    }
+
+    /// [`Self::non_rigidly_constrained`] with the argument `a3` (the walk of the hes nodes). O(b·h) for b items and
+    /// h hes nodes, plus the recursion.
+    fn non_rigidly_constrained_by(
+        &self,
+        this: Id<TypeClass>,
+        a1: Id<TypeClass>,
+        kind: i32,
+        hes: bool,
     ) -> Result<Option<Id<Bond>>, String> {
         for &t in &self.type_classes.classes[this].items {
             if self.type_classes.items[t].passive {
@@ -734,17 +763,53 @@ impl<F: Application> System<F> {
             }
             let h = self.type_classes.items[t].bond;
             let d = self.bonds[h].d_node;
-            if self.equal_size_of_d(d).is_some() {
-                return Err(format!(
-                    "DCM2_type_class::non_rigidly_constrained (0xb34dc0) of an item of the type {kind} with an equal \
-                     size to the other class is not measured (task B.5, part u)"
-                ));
-            }
-            if self.non_rigid_value(d) {
+            let Some(size) = self.equal_size_of_d(d) else {
+                if self.non_rigid_value(d) {
+                    return Ok(Some(h));
+                }
+                continue;
+            };
+            if hes && self.hes_non_rigidly_constrained(size, d, kind)? {
                 return Ok(Some(h));
             }
         }
         Ok(None)
+    }
+
+    /// The walk of the hes nodes of [`Self::non_rigidly_constrained`] for the equal size `size` of the d node `d`:
+    /// `true` if the two type classes of the bonds of an other active hes node give a bond with `a3` false. O(h·b).
+    ///
+    /// # Errors
+    ///
+    /// For an equal size with identicals (`DCM2_equal_size_util`, 0x486770, with `stack_all_identicals`).
+    fn hes_non_rigidly_constrained(&self, size: Id<GNode>, d: Id<DNode>, kind: i32) -> Result<bool, String> {
+        let identical = self
+            .active_bonds(size)
+            .iter()
+            .any(|&h| self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0);
+        if identical {
+            return Err("DCM2_equal_size_util (0x486770) of an equal size with identicals in \
+                 DCM2_type_class::non_rigidly_constrained (0xb34dc0) (task B.5, part u)"
+                .to_owned());
+        }
+        let es = self.equal_size(size);
+        for &other in &es.hes[..es.active] {
+            if other == d {
+                continue;
+            }
+            let [h1, h2] = self.d_nodes[other].bonds;
+            let class = |h: Id<Bond>| {
+                let tt = self.active_tt(self.partition_of(self.bonds[h].g_node));
+                self.bond_type_class(h, tt)
+            };
+            let (Some(c1), Some(c2)) = (class(h1), class(h2)) else {
+                continue;
+            };
+            if self.non_rigidly_constrained_by(c1, c2, kind, false)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Slot 43 (`satisfied(true)`) of a class: `DCM2_dir_type_class::satisfied` (0xb30e40). O(m) for m members.
@@ -1754,12 +1819,23 @@ mod tests {
             direction: Vec2::new(-2.0, 0.0),
         });
         assert_eq!(s.copies_identical(a, b), Ok(false), "two parallel lines");
+        let answer = GeometryValue::Line {
+            point: Vec2::new(0.0, 2.0),
+            direction: Vec2::new(-2.0, 0.0),
+        };
         s.geometry_mut(g[1]).frustum_reads = true;
-        assert_eq!(
-            s.copies_identical(a, b),
-            Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
-            "a part child"
+        s.geometry_mut(g[1]).answers = Some(answer);
+        let _ = crate::construct::geometry::take_frustum_reads();
+        assert_eq!(s.copies_identical(a, b), Ok(false), "the answers of a part child");
+        assert!(
+            crate::construct::geometry::take_frustum_reads().is_empty(),
+            "the copy of a part child sends no callback"
         );
+        s.geometry_mut(g[1]).answers = Some(GeometryValue::Line {
+            point: Vec2::new(3.0, 0.0),
+            direction: Vec2::new(-2.0, 0.0),
+        });
+        assert_eq!(s.copies_identical(a, b), Ok(true), "a part child on the line");
     }
 
     #[test]

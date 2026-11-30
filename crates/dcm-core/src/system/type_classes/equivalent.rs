@@ -428,9 +428,14 @@ impl<F: Application> System<F> {
     /// `set_fixed_excitation`. The port makes the view again from the geometry of the g node. Refer to the assumption
     /// of [`System::copy_direction`]. O(1).
     ///
+    /// The geometry of a part child has no cache. The constructor read it when it made the copy
+    /// ([`Self::fixed_excitation_reads`] sends those callbacks), and a read of the copy sends no callback. Thus the port
+    /// makes the view of such a geometry from the last answers of the application, with no record of the reads.
+    ///
     /// # Errors
     ///
-    /// For a class with no constrained geometry, for an apply state that is not 1, and as [`Self::geo_2d`].
+    /// For a class with no constrained geometry, for an apply state that is not 1, and as
+    /// [`GeoView::make_from`].
     pub(crate) fn class_copy(&self, class: Id<TypeClass>) -> Result<GeoView, String> {
         let c = &self.type_classes.classes[class];
         let g = c.constrained_geometry.ok_or_else(|| {
@@ -443,7 +448,12 @@ impl<F: Application> System<F> {
                 self.globals.apply_state.0
             ));
         }
-        self.geo_2d(g, c.kind())
+        let geometry = self.geometry(g);
+        let copy = BondGeometry {
+            frustum: None,
+            ..self.bond_geometry(g)
+        };
+        GeoView::make_from(c.kind(), &copy, &self.bond_globals().view, geometry.inverted())
     }
 
     /// `DCM2_g_node::transform_to_coincide(view, c, root)` (0x591c80): `false` for a component with the bit 0 (a
