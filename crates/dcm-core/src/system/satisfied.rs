@@ -844,10 +844,8 @@ impl<F: Application> System<F> {
     /// Slot 82 (0x93dd40) and slot 170 (0x287b50) of the base class give 0. Slot 82 of a renormalise r node (0x93dec0)
     /// gives 1, thus such a node is satisfied without the manager globals byte +19. A drag construction (+248 bit 1,
     /// slot 88) gives `true` at once for the type 61, and for the types 3, 10, and 11 with a passive radius bond. The
-    /// option
-    /// of slot 107 goes only into slot 82 and slot 170, thus the port has no option argument. For RADIUS, t is the
-    /// value of
-    /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
+    /// option of slot 107 goes only into slot 82 and slot 170, thus the port has no option argument. For RADIUS, t is
+    /// the value of the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
     /// L > |t − m| (`comisd` with `seta`). For MAJOR_RADIUS (10) and MINOR_RADIUS (11), slot 92 calls
     /// `DCM2_dm_measured_radius` (0x38a9a0): m is slot 57 or slot 58 of the ellipse with `true`. For the types 28 and
     /// 29 (decompiled lines 94 to 102), m is the first or the
@@ -856,13 +854,6 @@ impl<F: Application> System<F> {
     /// linear pattern node is the base `circular_pattern_node` (0x2773a0, the result null). Slot 105 (`an_angle`) of
     /// the base class gives `false` for these types (the type 27 gives `true` only for a circular pattern), thus the
     /// tolerance is L.
-    ///
-    /// TODO(task N.6, part b): the first test of 0x93fc50 is not ported. Without the manager globals byte +19, slot 82
-    /// of a `DCM2_renormalise_r_node` (0x93dec0) gives 1, and the result is `true` with no measure. That test makes 8
-    /// generated COMSOL models of task C.1di agree (for example seed 1779), but the CAD seed 5514 then leaves "agree":
-    /// in its last chance the original has the line app#18 as a second fixed support, and the port collects it as a
-    /// free member (13 rows and 15 unknowns, against 13 and 13). The measure of the port fails there by chance, as
-    /// the solve of the original does.
     ///
     /// # Panics
     ///
