@@ -91,6 +91,52 @@ pub fn ellipse_circle_near_point(
     1
 }
 
+/// `DCM2_ellipse_near_point(e, g, he, hg, null)` (0x446980) of an ellipse with no extension, for a caller that reads
+/// only `he`. The result is the result of the case of the type of `g`: the status of the projection for a point, 1
+/// for a line, [`ellipse_circle_near_point`] for a circle, and [`ellipses_near_point`] for an ellipse. Each other type
+/// gives 0. O(k) in the iterations of the projections or of the solve.
+///
+/// - The case 0 (a point): [`ellipse_near_projected_point`] of p = `value(true)` of the point gives
+///   t and the status. A status that is not 0 gives `he.new_parameter(t)` (slot 8), and `hg` gets p.
+/// - The case 1 (a line): d = `line_direction(true, true)` (slot 52), b = `line_base_point(true)` (slot 51), and
+///   `he.new_parameter(ellipse_parameter_line(b, d))`. `hg` gets the projection of `he.vector(true)` onto the line.
+///
+/// # Panics
+///
+/// For the type 17 (task B.4), and for the panics of the projections, of [`ellipse_circle_near_point`], and of
+/// [`ellipses_near_point`].
+pub fn ellipse_near_point(
+    ellipse: &BondGeometry,
+    g: &BondGeometry,
+    he: &mut HelpParameter,
+    globals: &BondGlobals,
+) -> i32 {
+    use crate::model::kinds::GeometryKind;
+    let ctx = &globals.view;
+    match g.kind {
+        GeometryKind::POINT => {
+            let (t, status) = ellipse_near_projected_point(g.value(ctx), ellipse, globals);
+            if status != 0 {
+                he.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+            }
+            status
+        }
+        GeometryKind::LINE => {
+            let d = g.line_direction(ctx, true, true);
+            let base = g.line_base_point(ctx);
+            let t = super::ellipse::ellipse_parameter_line(base, d, ellipse, ctx);
+            he.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+            1
+        }
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            ellipse_circle_near_point(ellipse, g, he, &mut HelpVector::default(), globals)
+        }
+        GeometryKind::ELLIPSE => ellipses_near_point(ellipse, g, he, &mut HelpParameter::new(false), globals),
+        GeometryKind(17) => panic!("DCM2_ellipse_near_point (0x446980) of the type 17 comes with task B.4"),
+        _ => 0,
+    }
+}
+
 /// `estimate_near_point(e1, e2, &t1, &t2)` (0x440000, static): the start parameters of the near points of two
 /// ellipses with no extension, from a grid of 16 × 16 parameters. O(1): 256 pairs.
 ///
