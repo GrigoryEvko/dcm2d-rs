@@ -400,6 +400,13 @@ impl BondGeometry<'_> {
     /// The axis (+408). With `transformed` and a state other than 0, the rotation of the present state turns it
     /// (`apply_tr_rotation_to`). With `normalise`, `D3U_normalise` (0xb5f8e0) runs on the result.
     ///
+    /// A copy uses `DCM2_copy_geometry::pattern_direction` (0x5bcf40). It gets the direction of the geometry of the
+    /// node with `(false, true)`, thus the axis after `D3U_normalise`. With `transformed`, it turns that direction with
+    /// its own transforms (if the state is not 0) and calls `D3U_normalise` again, also without `normalise`. Slot 172
+    /// of a copy (`DCM2_copy_geometry::direction`, 0x5bcff0) gives the same result for `(true, true)`. The two calls of
+    /// `D3U_normalise` can give a result that is 1 ULP from the result of one call (the CAD seed 6729, measured with
+    /// `gdb` at 0x2faa39: (`bfe47c63fe7efc98`, `bfe89544cafec8b8`), and one call gives (`…fc97`, `…c8b7`)).
+    ///
     /// # Panics
     ///
     /// If the geometry is not a pattern.
@@ -411,12 +418,17 @@ impl BondGeometry<'_> {
                 self.value
             );
         };
+        let axis = if self.copy { axis.normalised() } else { axis };
         let d = if transformed && ctx.state.0 != 0 {
             self.apply_rotation_to(axis, ctx)
         } else {
             axis
         };
-        if normalise { d.normalised() } else { d }
+        if normalise || (self.copy && transformed) {
+            d.normalised()
+        } else {
+            d
+        }
     }
 
     /// The direction in the present view: slot 172, `direction(true, true)` (`DCM2_geometry::direction`, 0x5b0bd0).
