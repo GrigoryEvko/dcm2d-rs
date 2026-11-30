@@ -358,10 +358,11 @@ impl<F: Application> System<F> {
     /// - One pair of points (`one_pair_points`, 0xb20110): the translation `pa − a`.
     /// - One pair of lines (`one_pair_lines`, 0xb204b0 and 0xb1f900): with `rotate`, a rotation about the base point of
     ///   `a`. Then the translation of that base point onto the line `pa` along its normal.
+    /// - An ellipse `a` (the case 3): the parallel, the concentric, and the equal radii (`align_ellipses`).
     ///
     /// # Panics
     ///
-    /// For a circle, two pairs of lines, and the other types (task B.5).
+    /// For the types 4 to 10 and 18 to 21 (the parametric curves and the sets, task B.5).
     #[must_use]
     pub fn gm_align(
         &self,
@@ -399,7 +400,8 @@ impl<F: Application> System<F> {
         let family = match ga.kind.0 {
             0 | 2 | 12 => GeometryKind::POINT,
             1 => GeometryKind::LINE,
-            3..=10 | 18..=21 => not_ported(
+            3 => return self.align_ellipses(ga, gpa, rotate),
+            4..=10 | 18..=21 => not_ported(
                 &format!(
                     "DCM2_gm_align of the type {} (the concentric, parallel, and set helpers)",
                     ga.kind
@@ -501,6 +503,50 @@ impl<F: Application> System<F> {
             }
             _ => unreachable!("the family of a and of the pair is a point or a line"),
         }
+    }
+
+    /// The case 3 of `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260, the label 4) for an ellipse `a`, from the
+    /// identity. The second pair has no effect. O(1).
+    ///
+    /// 1. With `rotate`: `DCM2_t_make_parallel(a, pa, 1, T)` (0xb1ed50), and the result is `true`. Else the result is
+    ///    A > |da × dpa| (`comisd` with `setnbe`), with dpa the direction of `pa` (slot 172 with `(true, true)`, read
+    ///    first) and da the direction of `a`.
+    /// 2. `DCM2_t_make_concentric(a, pa, T)` (0xb1f370): the translation `value(pa) − value(a)` (slot 169 with
+    ///    `true`, `a` first).
+    /// 3. `DCM2_equal_radii(a, pa, L)` (0x5c0600) false gives the result `false`. For an ellipse: `false` if L ≤
+    ///    |Ma − Mpa| (`comisd` with `jbe`, thus a NaN gives `false`), with M the major radius (slot 57 with `true`).
+    ///    Else L > |ma − mpa| (`setnbe`) with m the minor radius (slot 58).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the slots of `pa`.
+    fn align_ellipses(&self, ga: &BondGeometry, gpa: &BondGeometry, rotate: bool) -> (Transform2d, bool) {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let mut t = Transform2d::IDENTITY;
+        let mut aligned = true;
+        if rotate {
+            self.t_make_parallel_geometries(ga, gpa, crate::numeric::identity::ParallelMode::Root(1), &mut t);
+        } else {
+            let dpa = gpa.direction(&view);
+            let da = ga.direction(&view);
+            aligned = r.angular > da.cross(dpa).abs();
+        }
+        let p = ga.value(&view);
+        let q = gpa.value(&view);
+        t.then_translate(q - p);
+        let (major, other_major) = (
+            ga.ellipse_major_radius(&view, true),
+            gpa.ellipse_major_radius(&view, true),
+        );
+        let equal = !jbe(r.linear, (major - other_major).abs()) && {
+            let (minor, other_minor) = (
+                ga.ellipse_minor_radius(&view, true),
+                gpa.ellipse_minor_radius(&view, true),
+            );
+            r.linear > (minor - other_minor).abs()
+        };
+        (t, aligned && equal)
     }
 
     /// `two_pairs_lines(T, a, pa, b, pb, tolerances, rotate)` of `DCM2_gm_align` (the wrapper 0xb20580 and the aligner
@@ -942,6 +988,28 @@ mod tests {
         assert!(s.prepare(main, 6, false));
         assert!(s.prepare_for_resolve(main, &[]));
         (s, g)
+    }
+
+    /// The case 3 of `DCM2_gm_align`: with `rotate`, a rotation about the centre of `a` makes the two directions
+    /// parallel, then the translation of the centres. Without `rotate`, only the translation, and the result tests the
+    /// directions. Different radii give the result `false`.
+    #[test]
+    fn an_ellipse_is_turned_and_moved_onto_its_partner() {
+        let (s, g) = free_shapes(&[
+            Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 1.0),
+            Shape::Ellipse([2.0, 1.0], [0.0, 1.0], 3.0, 1.0),
+            Shape::Ellipse([2.0, 1.0], [1.0, 0.0], 3.0, 2.0),
+        ]);
+        let (t, aligned) = s.gm_align(g[0], g[1], None, true);
+        assert!(aligned);
+        let moved = t.apply_with_tolerance(Vec2::new(1.0, 0.0), 0.0);
+        assert!((moved - Vec2::new(2.0, 2.0)).length() < 1.0e-12, "{moved:?}");
+        let (t, aligned) = s.gm_align(g[0], g[1], None, false);
+        assert!(!aligned, "the directions are not parallel");
+        assert_eq!(t, translation(2.0, 1.0));
+        let (t, aligned) = s.gm_align(g[0], g[2], None, false);
+        assert!(!aligned, "the minor radii are different");
+        assert_eq!(t, translation(2.0, 1.0));
     }
 
     #[test]
