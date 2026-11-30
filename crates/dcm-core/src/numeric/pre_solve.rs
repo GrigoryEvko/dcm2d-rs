@@ -643,20 +643,58 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_subdiagram_pre_solve::pre_solve_case_4()` (0x86eee0): one ellipse member (type 3) and five v records.
-    /// Else the result is `false`. O(1).
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_4()` (0x86eee0): one ellipse member E (type 3, no extension) and
+    /// five v records. Else the result is `false`. O(v·b) in the v records and the bonds.
+    ///
+    /// The v array of the original (+64) holds the d, r, and e records, and the port keeps the e records in
+    /// [`Subdiagram::equations`]. Each record from index 0 must be a d node (slot 3, `a_d_node`) with the type
+    /// (+236 of `actual_d_node`) DISTANCE (0), COINCIDENT (6), or TANGENT (7). Else the result is `false`. With the
+    /// bond h of the d node (+120), or its pair if the identity class of the end of h is 0 or less or not the class
+    /// of E, the end G at the other end of h:
+    ///
+    /// - A point G: the record goes into the list.
+    /// - A line or a circle G (the types 1, 2, and 12): the record goes into the list, but not for a DISTANCE.
+    /// - Each other type: the result is `false`.
+    ///
+    /// A list of five records goes to `DCM2_t_e_5g` (0x8faec0), the ellipse through five conditions. Else the result
+    /// is `false`. `gdb` measured 26 calls in the CAD seeds 4891, 1418, and 8056: each gave 0 and did not call
+    /// `DCM2_t_e_5g`.
     ///
     /// # Panics
     ///
-    /// For a subdiagram of that shape.
+    /// For a list of five records: `DCM2_t_e_5g` and its `DCM2_quadratic_curve_solver` are not in the slice.
     #[must_use]
     pub fn pre_solve_case_4(&self, s: &Subdiagram) -> bool {
-        if s.g.len() != 1 || s.v.len() != 5 {
+        if s.g.len() != 1 || s.v.len() + s.equations.len() != 5 || !s.equations.is_empty() {
             return false;
         }
+        let e = s.g[0].node;
+        if self.geometry(e).kind != GeometryKind::ELLIPSE {
+            return false;
+        }
+        let class = self.g_nodes[e].identity_class;
+        let mut listed = 0;
+        for v in &s.v {
+            let VNode::D(d) = v.node else {
+                return false;
+            };
+            let kind = self.d_nodes[d].kind;
+            if !matches!(kind.0, 0 | 6 | 7) {
+                return false;
+            }
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let end_class = self.g_nodes[self.bonds[h1].g_node].identity_class;
+            let h = if end_class <= 0 || class != end_class { h2 } else { h1 };
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            match self.geometry(self.bonds[pair].g_node).kind.0 {
+                0 => listed += 1,
+                1 | 2 | 12 => listed += i32::from(kind != ConstraintKind::DISTANCE),
+                _ => return false,
+            }
+        }
         assert!(
-            self.geometry(s.g[0].node).kind.0 != 3,
-            "pre_solve_case_4 (0x86eee0) of an ellipse is not in the slice"
+            listed != 5,
+            "DCM2_t_e_5g (0x8faec0) of pre_solve_case_4 (0x86eee0) is not in the slice"
         );
         false
     }
