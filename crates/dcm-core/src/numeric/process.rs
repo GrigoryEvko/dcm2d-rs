@@ -147,6 +147,7 @@ impl MatrixRow {
             pattern: None,
             star_records: Vec::new(),
             parametric: None,
+            midstar: None,
             occ: false,
         }
     }
