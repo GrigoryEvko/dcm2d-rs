@@ -62,9 +62,6 @@ const CURVE_LENGTH: i32 = 25;
 /// The constraint type 46: `v_hit` (0x26f0e0) does not push such a d node.
 const TYPE_46: i32 = 46;
 
-/// The type of the three star d nodes of a pattern star (`DCM2_pattern_d_node`)
-const PATTERN_STAR_D: i32 = 42;
-
 /// `DCM2_numeric_g` (144 bytes): a g record of a subdiagram. The arrays at +56 (the members) and at +88 (the fixed
 /// neighbours) hold these records.
 ///
@@ -593,8 +590,6 @@ struct MemberWalk {
     renormalised: Vec<Id<DNode>>,
     /// The flag of the flagged nodes at +3248
     renormalised_flagged: HashSet<Id<DNode>>,
-    /// The walk skips the renormalised steps of `all_connected` ([`System::renormalised_numerics_held`])
-    no_renormalised: bool,
 }
 
 impl MemberWalk {
@@ -638,7 +633,6 @@ impl<F: Application> System<F> {
             single: s.single,
             ..MemberWalk::default()
         };
-        walk.no_renormalised = self.renormalised_numerics_held();
         self.member_next(&mut walk, s.seed, None);
         s.g = walk.members.iter().rev().map(|&node| NumericG::new(node)).collect();
         (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
@@ -653,22 +647,6 @@ impl<F: Application> System<F> {
         }
         s.fixed = walk.fixed.iter().rev().map(|&node| NumericG::new(node)).collect();
         s.renormalised = walk.renormalised.iter().rev().copied().collect();
-    }
-
-    /// `true` if the port keeps the walk of `collect_members` without the renormalised steps of `all_connected` (the
-    /// bonds of the renormalised d nodes and the next renormalise r node of the hren list) and makes a radius row for each renormalise r record ([`Self::init_numerics`]):
-    /// a system with a d node of the type 42 (a star d node of a pattern). O(d) in the d nodes.
-    ///
-    /// TODO(task N.7): the two steps of the original, and then the steps that follow them in the generated CAD models
-    /// 904 and 7208 of the baseline f1d2c4d6. Measured with `gdb`: with the two steps, the port gives the same counts
-    /// of members, v records, and fixed neighbours as the original in each `collect_members` (8 calls in 7208, 14 in
-    /// 904). Then the model 7208 goes to the mode 3 of `remove_overconstraining_equation` (the original calls
-    /// `DCM2_dimension_row::mark_occ_row`, 0x6d62f0, with k = −1), and the model 904 makes a partly over-defined node
-    /// in the step 80 (the original makes two nodes, and erases each before the next). Without the two steps the two
-    /// models agree.
-    #[must_use]
-    pub fn renormalised_numerics_held(&self) -> bool {
-        self.d_nodes.iter().any(|(_, d)| d.kind.0 == PATTERN_STAR_D)
     }
 
     /// `DCM2_depth_first_recursive_search::next(g, ap)` (0x26b490) with `DCM2_g_node_data::all_connected` (0x5df9b0):
@@ -706,9 +684,7 @@ impl<F: Application> System<F> {
             }
         }
         self.member_radius_bonds(g);
-        if !walk.no_renormalised {
-            self.member_renormalised(walk, g);
-        }
+        self.member_renormalised(walk, g);
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
         }
