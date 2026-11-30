@@ -882,6 +882,12 @@ impl<F: Application> System<F> {
                 self.erase_resolved_set(g);
                 continue;
             }
+            // Slot 55 of a scalable g node (0x35c7b0, `DCM2_part_od_sub_g_node::system`) gives 1, thus slot 37 erases
+            // it with the base `DCM2_g_node::erase` (0x5fb5b0).
+            if self.g_nodes[g].scalable.is_some() {
+                self.erase_scalable_node(g);
+                continue;
+            }
             let node = &self.g_nodes[g];
             if !self.geometries[node.geometry].is_not_geometry() {
                 let slots = &mut self.geometries[node.geometry].slots;

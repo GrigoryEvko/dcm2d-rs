@@ -924,7 +924,8 @@ impl<F: Application> System<F> {
     /// The slot 213 of each node of the resolved list: `DCM2_g_node_list::passify_transient_bonds` (0x72ad10). O(n · b)
     /// in the nodes and their bonds.
     ///
-    /// A resolved set and a symmetric pair have their own slot. A variable g node has its own slot (0xb7d540): refer
+    /// A resolved set, a symmetric pair, a ladder resolved set, and a scalable g node
+    /// ([`Self::scalable_passify_transient_bonds`]) have their own slot. A variable g node has its own slot (0xb7d540): refer
     /// to [`Self::public_variable_passify_transient_bonds`] and [`Self::chain_variable_passify_transient_bonds`]. Each
     /// other node gets the slot of a plain node ([`Self::g_passify_transient_bonds`]), which changes only the bonds of
     /// an internal equal distance. The nodes of the slice have no sub-list (slot 26).
@@ -943,6 +944,8 @@ impl<F: Application> System<F> {
             self.pair_passify_transient_bonds(g);
         } else if self.g_nodes[g].ladder_set.is_some() {
             self.ladder_set_passify_transient_bonds(g);
+        } else if self.g_nodes[g].scalable.is_some() {
+            self.scalable_passify_transient_bonds(g);
         } else if self.is_public_variable(g) {
             self.public_variable_passify_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {
@@ -971,6 +974,8 @@ impl<F: Application> System<F> {
             self.pair_activate_transient_bonds(g);
         } else if self.g_nodes[g].ladder_set.is_some() {
             self.ladder_set_activate_transient_bonds(g);
+        } else if self.g_nodes[g].scalable.is_some() {
+            self.scalable_activate_transient_bonds(g);
         } else if self.is_public_variable(g) {
             self.public_variable_activate_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {

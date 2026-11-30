@@ -729,12 +729,17 @@ impl<F: Application> System<F> {
     ///
     /// The walk starts at the head of the bond list of `g`. Each bond gives its d node to [`Self::restore_subgraph`].
     /// Then the walk goes to the next bond. The walk stops after k bonds, with k the active count (+16), which the
-    /// original reads again after each bond.
+    /// original reads again after each bond. Slot 187 of a scalable g node is its own
+    /// ([`Self::scalable_restore_subgraphs`], 0x35c910).
     ///
     /// # Panics
     ///
     /// If the list has fewer bonds than its active count.
     pub fn restore_subgraphs(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].scalable.is_some() {
+            self.scalable_restore_subgraphs(g);
+            return;
+        }
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
         let mut i = 0;

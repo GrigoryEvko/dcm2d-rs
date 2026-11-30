@@ -345,7 +345,7 @@ impl<F: Application> System<F> {
     pub fn resolve_chain_members(&mut self, p: Id<Partition>, chain: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         let members = self.chain_data(chain).members.clone();
         for &m in members.iter().take(members.len().saturating_sub(1)).skip(1) {
-            for x in self.stack_identicals(m) {
+            for x in self.stack_identicals(m).into_iter().rev() {
                 self.resolve_node(p, x, unknown);
                 self.g_nodes[x].root_number = -1;
                 self.g_nodes[x].computing_object = Some(chain);

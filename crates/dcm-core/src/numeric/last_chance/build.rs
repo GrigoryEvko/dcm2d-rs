@@ -294,13 +294,12 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_util::computed_already(g)` (0x603ad0): `g` if it has the flag of the computed nodes (the flag of
-    /// +3112 of the system of slot 28, [`crate::system::Partition::computed`]). Else the first node of
-    /// `stack_identicals(g, null, 0)` (0x606310) with the flag, or `None`. O(n + b) in the identicals.
+    /// +3112 of the system of slot 28, [`crate::system::Partition::computed`]). Else the first node with the flag of
+    /// `stack_identicals(g, null, 0)` (0x5fc540), from the top of the stack, or `None`. O(n + b) in the identicals.
     ///
     /// # Panics
     ///
-    /// Out of the two walks that make the flag: the original reads the null flag. Also where `stack_identicals`
-    /// panics (a node with identicals).
+    /// Out of the two walks that make the flag: the original reads the null flag.
     fn lc_computed_already(&self, lc: &LastChance, g: Id<GNode>) -> Option<Id<GNode>> {
         let p = lc.sub.partition.expect("the last chance has its partition");
         let computed = self.partitions[p]
@@ -310,7 +309,10 @@ impl<F: Application> System<F> {
         if computed.contains(&g) {
             return Some(g);
         }
-        self.stack_identicals(g).into_iter().find(|n| computed.contains(n))
+        self.stack_identicals(g)
+            .into_iter()
+            .rev()
+            .find(|n| computed.contains(n))
     }
 
     /// Slot 149 (`external_equal_dist`) of a g node: the base (0x277400) gives null, also for `DCM2_equal_dist`

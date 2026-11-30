@@ -201,7 +201,7 @@ impl<F: Application> System<F> {
                     *own = depth;
                 }
             } else {
-                for x in self.stack_identicals(m) {
+                for x in self.stack_identicals(m).into_iter().rev() {
                     self.g_nodes[x].flags |= CHAIN_INNER;
                     self.g_nodes[x].chains.push(chain);
                 }
@@ -215,16 +215,34 @@ impl<F: Application> System<F> {
         data.d_nodes = d_nodes.to_vec();
     }
 
-    /// `DCM2_g_node::stack_identicals(stack, null, 0)` (0x606310): the node and each node that active identity bonds
-    /// (bit 0 of d +296) connect to it, in the order of the walk. O(n + b) in the identicals.
+    /// `DCM2_g_node::stack_identicals(stack, null, false)` (0x5fc540) with `DCM2_g_node_util::stack_identicals(g,
+    /// flag, stack, null, false, false, false, false)` (0x606310). O(n + b) in the identicals.
+    ///
+    /// The walk pushes `g`, then goes depth first through each node that an identity bond (bit 0 of d +296) connects.
+    /// The bond loop of a node stops at its first passive bond (+52 is 1), thus it reads only the active bonds. A node
+    /// with the flag of the walk (a new `DCM2_auto_reset_flag`) is not pushed again. The result is the stack in its
+    /// push sequence: `g` is at the bottom. The callers in the chains and in `computed_already` read the stack from
+    /// its top, thus from the last item of the result.
     pub(crate) fn stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut stack = Vec::new();
         let mut flagged = HashSet::new();
-        self.flag_active_identicals(g, &mut flagged);
-        assert!(
-            flagged.len() == 1,
-            "stack_identicals (0x606310) of a member with identicals comes with task K.6b"
-        );
-        vec![g]
+        self.stack_identicals_from(g, &mut flagged, &mut stack);
+        stack
+    }
+
+    /// The recursion of [`Self::stack_identicals`]. O(n + b) in the identicals.
+    fn stack_identicals_from(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, stack: &mut Vec<Id<GNode>>) {
+        stack.push(g);
+        flagged.insert(g);
+        for h in self.active_bonds(g) {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            if !flagged.contains(&other) {
+                self.stack_identicals_from(other, flagged, stack);
+            }
+        }
     }
 
     /// The erase of a chain g node or of its variable g node in `DCM2_g_node::clean_up` (0x5fb440). `system(true)` is

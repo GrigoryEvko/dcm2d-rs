@@ -290,7 +290,8 @@ impl<F: Application> System<F> {
     /// [`Self::marker_restore_graph`] (0x9b1b00 and 0x9b19a0). Slot 186 of a variable g node is
     /// `DCM2_variable_g_node::restore_graph` (0xb7bd80): slot 214 (`activate_transient_bonds`, 0xb7d5d0), then the
     /// status 11 becomes 13 (`set_status(13, 0)`), with no p node status. Slot 186 of a partly over-defined node is
-    /// [`Self::part_od_restore_graph`] (0x35d720).
+    /// [`Self::part_od_restore_graph`] (0x35d720), and of a scalable g node [`Self::scalable_restore_graph`]
+    /// (0x35cde0).
     ///
     /// # Panics
     ///
@@ -329,6 +330,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].part_od.is_some() {
             self.part_od_restore_graph(g);
+            return;
+        }
+        if self.g_nodes[g].scalable.is_some() {
+            self.scalable_restore_graph(g);
             return;
         }
         if self.s_status(g) == RESOLVED {
@@ -973,7 +978,9 @@ impl<F: Application> System<F> {
     /// 6. An ellipse partner with `k` = 2 and radii nearer than L (`comisd` with `ja`): a `p` that is not
     ///    translation-only to E ([`Transform2d::am_i_translation_only`]) becomes the translation of `p`.
     /// 7. A point with a line partner: the correction of a COINCIDENT bond (`point_on_line_correction`, 0x2f9320 thru
-    ///    0x2f94cb). It moves the point along the line by 10·L when the transform does not move its projection.
+    ///    0x2f94cb). It moves the point along the line by 10·L when the transform does not move its projection. For a
+    ///    partner with the computing object type 1 and a translation along the line, `p` becomes the identity and the
+    ///    result is `false`.
     /// 8. The symmetric axis: [`Self::symmetric_axis_propagation`] keeps only the part of the translation along the
     ///    axis of a symmetry of the node whose star partner is identical to the partner.
     /// 9. The two offsets of `p` become 0.0, and the result is `true`.
@@ -1018,8 +1025,11 @@ impl<F: Application> System<F> {
                 p.set_translation(p.translation());
             }
         }
-        if self.geometry(me).kind == GeometryKind::POINT && self.geometry(partner).kind == GeometryKind::LINE {
-            self.point_on_line_correction(h, p);
+        if self.geometry(me).kind == GeometryKind::POINT
+            && self.geometry(partner).kind == GeometryKind::LINE
+            && self.point_on_line_correction(h, p)
+        {
+            return false;
         }
         self.symmetric_axis_propagation(me, partner, p);
         p.offset_1 = 0.0;
@@ -1031,33 +1041,30 @@ impl<F: Application> System<F> {
     /// (0x2f9320 thru 0x2f94cb). It moves the point along the line when the transform does not move its projection.
     ///
     /// `computing_object_type` (slot 58, 0x5e5380) of the partner reads +304, which is null for a plain node. Only the
-    /// type 1 runs the test of a translation along the line (0x2f94e8, `cmp eax, 1` at 0x2f9336). Each other type
-    /// (also the 5 of a resolved set) continues as the type 0 does. The correction runs for a
-    /// COINCIDENT bond (type 6), when the node has one bond (+168, its +16), in the states 2, 5, 6, 12, 13
-    /// (`CSWTCH_270` at 0xb89e60), and 7 to 9:
+    /// type 1 (the members of a scalable g node, 0x361120) runs the test of a translation along the line (0x2f94e8,
+    /// `cmp eax, 1` at 0x2f9336): if L > |t × d| (`D3U_vec2::operator*`, 0xb5f1a0, is the cross product), with t the
+    /// translation of `p` and d the direction of the line (slot 52 with `(true, true)`), `p` becomes the identity and
+    /// the result is `true`: `support_propagation_transform` then gives `false`. Each other type (also the 5 of a
+    /// resolved set) continues as the type 0 does. The correction runs for a COINCIDENT bond (type 6), when the node
+    /// has one bond (+168, its +16), in the states 2, 5, 6, 12, 13 (`CSWTCH_270` at 0xb89e60), and 7 to 9:
     ///
     /// 1. In the state 0 (`DCM2_apply_transforms`): `a` = the projection of the point onto the line
     ///    (`DCM2_gm_projected_point`, which calls [`ln_projected_point`] for a line).
     /// 2. In the present state: `b` = the projection of `p.apply(point, E)` onto the line.
     /// 3. If L > |a − b| (`comisd` with `jbe` at 0x2f9464): `p.then_translate((10.0·L)·d)`, with d the direction of
     ///    the line (slot 52 with `(true, true)`).
-    fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) {
-        // 0x2f9336 (`cmp eax, 1`): only the type 1 jumps to the translation test at 0x2f94e8. The classes of the
-        // port give 3 (a numerical node), 4 (a partly over-defined node), 5 (a resolved set), 6 (a symmetric pair), 7 (a ladder resolved set), and 10
-        // (a chain). The type 1 comes from a scalable g node (0x361120) or an equal distance chain (0x474ee0).
-        if let Some(o) = self.g_nodes[self.partner(h)].computing_object {
-            let n = &self.g_nodes[o];
-            let not_type_1 = n.subdiagram.is_some()
-                || n.part_od.is_some()
-                || n.set.is_some()
-                || n.symmetric_pair.is_some()
-                || n.ladder_set.is_some()
-                || n.chain.is_some();
-            assert!(
-                not_type_1,
-                "the computing object type 1 (a scalable g node or an equal distance chain) in \
-                 support_propagation_transform (0x2f94e8) comes with task B.5"
-            );
+    ///
+    /// The equal distance chains (0x474ee0) also give the type 1, and the port does not make them.
+    fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) -> bool {
+        let partner = self.partner(h);
+        if self.lc_computing_object_type(partner) == 1 {
+            let view = self.bond_globals().view;
+            let d = self.bond_geometry(partner).line_direction(&view, true, true);
+            // `comisd` with `jbe` at 0x2f9536: a NaN continues as the type 0.
+            if !crate::branch::jbe(self.globals.resolutions.linear, p.translation().cross(d).abs()) {
+                p.set_identity();
+                return true;
+            }
         }
         let state = self.globals.apply_state;
         let me = self.bonds[h].g_node;
@@ -1065,7 +1072,7 @@ impl<F: Application> System<F> {
         let one_bond = self.g_nodes[me].bond_counts.0[0] == 1;
         let in_states = state.slot() == 2 || matches!(state.0, 7..=9);
         if !(coincident && one_bond && in_states) {
-            return;
+            return false;
         }
         let view = self.bond_globals().view;
         let zero = ViewContext {
@@ -1081,6 +1088,7 @@ impl<F: Application> System<F> {
             let d = line.line_direction(&view, true, true);
             p.then_translate(d * (10.0 * l));
         }
+        false
     }
 
     /// The transform of a partner for the propagation onto a geometry: `DCM2_geometry::transform_for_propagation_onto`
@@ -1630,6 +1638,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_resolved_set` is its own compute (0x913370).
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
+        }
+        // Slot 185 of a `DCM2_d_scalable_g_node` is `DCM2_scalable_g_node::compute` (0x360a60).
+        if self.g_nodes[g].scalable.is_some() {
+            return self.scalable_compute(g, args);
         }
         // Slot 185 of a 2D pattern node (0x7a9080) and of a 2D pattern star (0x7a5bc0).
         if let Some(done) = self.pattern_2d_compute(g, args) {

@@ -40,6 +40,7 @@
 //! globals byte +251, `resolve_level` 0x637bb0): a hit of a marked node makes the search not valid.
 
 mod possible;
+pub mod scalable_node;
 mod walk;
 
 use std::collections::BTreeSet;
@@ -56,7 +57,7 @@ use crate::measure::residual::r_node_an_angle;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::numeric::cache::a_dimension;
 use crate::numeric::params::SubResolvabilityParameters;
 
@@ -215,14 +216,15 @@ impl<F: Application> System<F> {
     ///    heap (+232): `add_to_level_undesirable` stops the port (task K.5).
     /// 2. The result is `false` if `unresolved_list` is empty or holds a node of the geometry type 22.
     /// 3. In the mode 2, or with the manager globals byte +239 clear: slot 257 on each set node, then the numeric step.
-    /// 4. Else, in a mode that is not 0, 4, or 5: [`Self::scalable`]. Then slot 257 and slot 258 (`split_out_fixed`)
-    ///    on each set node. Then, if no system dimension of the type 43 is unresolved, [`Self::split_reducible`].
-    /// 5. In the modes 0, 4, and 5: `DCM2_scalable` after the split (0x649f43). Then the numeric step
-    ///    ([`Self::decomposition_numeric_step`]).
+    /// 4. Else, in a mode that is not 0, 4, or 5: [`Self::scalable`]. A success gives `remove_depth` (0x35c000) and the
+    ///    result `true`. Then slot 257 and slot 258 (`split_out_fixed`) on each set node. Then, if no system dimension
+    ///    of the type 43 is unresolved, [`Self::split_reducible`].
+    /// 5. In the modes 0, 4, and 5: `DCM2_scalable` after the split (0x649f43), with the same success path. Then the
+    ///    numeric step ([`Self::decomposition_numeric_step`]).
     ///
     /// # Panics
     ///
-    /// For a set node (task B.5), for a success of `DCM2_scalable` (`remove_depth`, tasks N.3 and K.5), and where
+    /// For a set node (task B.5), for `remove_depth` with the byte +24 of the depth manager (task K.5), and where
     /// [`Self::scalable`] and [`Self::split_reducible`] panic.
     pub fn subdiagram_decomposition(&mut self, p: Id<Partition>, a1: bool) -> (bool, bool) {
         let plan = &mut self.partitions[p].plan;
@@ -245,11 +247,10 @@ impl<F: Application> System<F> {
         // after the split (line 263), with the byte +239 as the result of a success.
         let late_scalable = matches!(mode, 0 | 4 | 5);
         if !late_scalable && self.scalable(p) {
-            not_in_slice(
-                "remove_depth after DCM2_scalable in subdiagram_decomposition",
-                0x64_9f53,
-                "N.3",
-            );
+            // LABEL_65 (the decompiled lines 164 to 166): `remove_depth`, and the result is the byte +239, which is
+            // set on this path. The abort output does not change.
+            self.remove_depth(p);
+            return (true, false);
         }
         self.prepare_set_nodes(p);
         self.split_out_fixed(p);
@@ -268,14 +269,27 @@ impl<F: Application> System<F> {
                 return (true, false);
             }
         }
+        // The decompiled line 263: the late `DCM2_scalable` (0x649f43) with the byte +239 set (`v62`), and its success
+        // goes to LABEL_65 as above.
         if late_scalable && self.scalable(p) {
-            not_in_slice(
-                "remove_depth after the late DCM2_scalable in subdiagram_decomposition",
-                0x64_9f43,
-                "K.5",
-            );
+            self.remove_depth(p);
+            return (true, false);
         }
         self.decomposition_numeric_step(p, a1)
+    }
+
+    /// `DCM2_idimension_system::remove_depth()` (0x35c000): `DCM2_depth_manager::seed_now_resolved` (+2608), and the
+    /// dword +2656 becomes 2 for a result `true`. `seed_now_resolved` gives `false` at once when the byte +24 of the
+    /// depth manager is clear. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the byte +24 set: the depths come with the localised modes (task K.5).
+    fn remove_depth(&self, p: Id<Partition>) {
+        assert!(
+            !self.partitions[p].plan.depth_manager.byte_24,
+            "DCM2_depth_manager::seed_now_resolved (remove_depth, 0x35c000) with the byte +24 comes with task K.5"
+        );
     }
 
     /// Slot 257 of each node of `unresolved_list` with a set type bit (0x4000380), from the head. O(n).
@@ -350,69 +364,113 @@ impl<F: Application> System<F> {
     /// nodes and the bonds.
     ///
     /// 1. For each node of `unresolved_list` from the head, with no flag of the searches and no type bit of
-    ///    0xE703B80: a scalable search walks from the node. If `progress` gives `true`, `perform` runs.
-    /// 2. The flags go. In a mode that is not localised, the same loop with an affine search. Its test of the counts
-    ///    gives `possible` and `perform`.
+    ///    0xE703B80: a scalable search walks from the node. If `progress` gives `true`, `perform` runs
+    ///    (`scalable_searches`).
+    /// 2. After a `perform`, the ends of the scale d nodes go back to the lists (`scalable_release_ds_list`), and the
+    ///    result is `true` with no affine search.
+    /// 3. Else the flags go. In a mode that is not localised, the same loop with an affine search. Its test of the
+    ///    counts gives `possible` and `perform`.
+    ///
+    /// Measured with `gdb` in `gen_14581_30` (step 53): `perform` makes a `DCM2_d_scalable_g_node`, and
+    /// `subdiagram_decomposition` calls `remove_depth()`. The compute of the plan calls `DCM2_scalable_g_node::compute`,
+    /// which scales 7 geometries (`DCM2_gm_scale`).
     ///
     /// # Panics
     ///
-    /// In the localised modes 4 and 5 (task K.5), for `perform` (the constructors of `DCM2_d_scalable_g_node`,
-    /// `DCM2_r_scalable_g_node`, and `DCM2_affine_g_node`, task N.3), and where the hits and `possible` panic.
+    /// In the localised modes 4 and 5 (task K.5), for the `perform` of an r node and of an affine search (the
+    /// constructors of `DCM2_r_scalable_g_node` and `DCM2_affine_g_node`, task N.3), and where the hits, `possible`,
+    /// and `perform` panic.
     pub fn scalable(&mut self, p: Id<Partition>) -> bool {
         let unresolved = self.partitions[p].unresolved;
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
-        if nodes.is_empty() {
+        let Some(head) = self.g_lists[unresolved].head() else {
             return false;
-        }
+        };
         // `a_localised_solving_mode`, and option 1038300 in the localised modes.
         assert!(
             !matches!(self.partitions[p].mode, 4 | 5),
             "DCM2_scalable (0x95b740) in a localised mode comes with task K.5"
         );
-        for kind in [SearchKind::Scalable, SearchKind::Affine] {
-            let mut flags = WalkFlags::default();
-            for &g in &nodes {
-                if flags.g.contains(&g) || self.geometry(g).type_bit & SEARCH_SKIP_BITS != 0 {
-                    continue;
-                }
-                let mut search = Search::new(kind, false);
-                search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
-                self.search_walk(g, &mut search, &mut flags);
-                match kind {
-                    SearchKind::Scalable if self.search_progress(&search) => Self::scalable_perform(&search),
-                    SearchKind::Affine if search.affine_candidate() && self.affine_possible(&search) => {
-                        Self::affine_perform()
-                    }
-                    _ => {}
-                }
+        let ds = self.g_lists.insert(NodeList::new());
+        let performed = self.scalable_searches(p, head, ds);
+        if performed {
+            self.scalable_release_ds_list(p, ds);
+        }
+        self.g_lists.remove(ds);
+        if performed {
+            return true;
+        }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
+        let mut flags = WalkFlags::default();
+        for &g in &nodes {
+            if flags.g.contains(&g) || self.geometry(g).type_bit & SEARCH_SKIP_BITS != 0 {
+                continue;
+            }
+            let mut search = Search::new(SearchKind::Affine, false);
+            search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
+            self.search_walk(g, &mut search, &mut flags);
+            if search.affine_candidate() && self.affine_possible(&search) {
+                Self::affine_perform();
             }
         }
         false
     }
 
-    /// `DCM2_scalable_search::perform(g, a2, a3, a4)` (0x95b360) after a `progress` of 1. O(1).
+    /// The loop of the scalable searches of `DCM2_scalable` (0x95b740, decompiled lines 105 to 147), from `head`.
+    /// The result is `true` if a search gives `perform`. O(n²) in the nodes and the bonds.
     ///
-    /// With one counted d node (+112 is 1), the first step makes a `DCM2_d_scalable_g_node` (0x238 bytes) of the d
-    /// node +96. Else it makes a `DCM2_r_scalable_g_node` (0x230 bytes) of the r node +104. Measured with `gdb` in
-    /// `gen_246_30`: `DCM2_scalable` (from `subdiagram_decomposition`) calls `perform` after a valid search with
-    /// one counted d node.
+    /// The loop reads the next node of a node before its search. After a `perform`
+    /// ([`Self::scalable_perform`]), the loop starts again at the node after the head of `unresolved_list`, because
+    /// the code reads the head again and then its next node. In each pass, the loop stops when the next node is the
+    /// head. The flags of the searches stay for the full loop. The ends of each scale d node go into the list `ds`.
     ///
     /// # Panics
     ///
-    /// Always: the port has no scalable g node (task N.3).
-    fn scalable_perform(search: &Search) -> ! {
-        if search.d_count == 1 {
-            not_in_slice(
-                "the constructor of DCM2_d_scalable_g_node in DCM2_scalable_search::perform",
-                0x36_0940,
-                "N.3",
-            )
+    /// Where the searches and `perform` panic.
+    fn scalable_searches(&mut self, p: Id<Partition>, head: Id<GNode>, ds: Id<NodeList<GNode>>) -> bool {
+        let unresolved = self.partitions[p].unresolved;
+        let mut flags = WalkFlags::default();
+        let mut performed = false;
+        let mut g = head;
+        loop {
+            let next = self.g_nodes[g].links.next().expect("a node of a list has a next node");
+            if !flags.g.contains(&g) && self.geometry(g).type_bit & SEARCH_SKIP_BITS == 0 {
+                let mut search = Search::new(SearchKind::Scalable, false);
+                search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
+                self.search_walk(g, &mut search, &mut flags);
+                if self.search_progress(&search) {
+                    performed |= self.scalable_perform(p, &search, g, ds);
+                    let Some(head) = self.g_lists[unresolved].head() else {
+                        return performed;
+                    };
+                    g = self.g_nodes[head]
+                        .links
+                        .next()
+                        .expect("a node of a list has a next node");
+                    if g == head {
+                        return performed;
+                    }
+                    continue;
+                }
+            }
+            let head = self.g_lists[unresolved].head().expect("the list has a node");
+            if next == head {
+                return performed;
+            }
+            g = next;
         }
-        not_in_slice(
-            "the constructor of DCM2_r_scalable_g_node in DCM2_scalable_search::perform",
-            0x36_0760,
-            "N.3",
-        )
+    }
+
+    /// The end of `DCM2_scalable` (0x95b740, decompiled lines 168 to 180) after a `perform`: each node of the list
+    /// `ds`, from the head, gets slot 177 (`move_now_resolvable_to_unknown_list(U)`, with the unknown list U). If the
+    /// result is not the node, the node goes to the head of `unresolved_list` (slot 20). The loop ends when `ds` is
+    /// empty. O(n) calls of `resolvable`.
+    fn scalable_release_ds_list(&mut self, p: Id<Partition>, ds: Id<NodeList<GNode>>) {
+        let (unknown, unresolved) = (self.partitions[p].unknown, self.partitions[p].unresolved);
+        while let Some(g) = self.g_lists[ds].head() {
+            if self.move_now_resolvable_to_unknown_list(p, g, unknown) != Some(g) {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unresolved), None);
+            }
+        }
     }
 
     /// `DCM2_affine_search::perform(a2, a3, a4, gd, mg)` (0x95b510) after a `possible` that is not −1. O(1).

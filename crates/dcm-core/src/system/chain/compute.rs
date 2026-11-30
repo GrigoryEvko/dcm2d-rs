@@ -111,16 +111,16 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_g_node::stack_all_identicals(stack)` of a member in the chain compute: the member and its identicals.
+    /// `DCM2_g_node::stack_all_identicals(stack)` (0x5fc4c0) of a member in the chain compute: the member and its
+    /// identicals. The walk also goes through the passive identity bonds, and the resolve of the chain makes the
+    /// bonds of its members passive. Thus a test of the active bonds only does not find the identicals. O(k·b).
     ///
     /// # Panics
     ///
     /// For a member with identicals: task K.6c.
     fn chain_all_identicals(&self, m: Id<GNode>) -> Vec<Id<GNode>> {
-        let mut flagged = std::collections::HashSet::new();
-        self.flag_active_identicals(m, &mut flagged);
         assert!(
-            flagged.len() == 1,
+            self.prg_stack_all_identicals(m).len() == 1,
             "stack_all_identicals of a chain member with identicals (0x2d7810) comes with task K.6c"
         );
         vec![m]

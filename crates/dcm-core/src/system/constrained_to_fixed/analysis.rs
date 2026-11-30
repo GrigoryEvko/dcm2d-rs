@@ -61,7 +61,7 @@ impl<F: Application> System<F> {
             if flag.contains(&g) {
                 continue;
             }
-            let identicals = self.ctf_stack_identicals(g);
+            let identicals = self.stack_identicals(g);
             self.ctf_filter_out_unsolvable(&identicals);
             let geometry = self.geometry(g);
             let kind = geometry.kind;
@@ -150,31 +150,6 @@ impl<F: Application> System<F> {
             }
         }
         stack
-    }
-
-    /// `DCM2_g_node::stack_identicals(stack, null, false)` (0x5fc540, with `DCM2_g_node_util::stack_identicals`,
-    /// 0x606310): `g`, then in depth first sequence each node that an identity bond (bit 0 of d +296) with an active
-    /// bond connects. The result is the stack in its push sequence: `g` is at the bottom. O(n + b) in the identicals.
-    pub(crate) fn ctf_stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
-        let mut stack = Vec::new();
-        let mut flagged = HashSet::new();
-        self.ctf_stack_identicals_from(g, &mut flagged, &mut stack);
-        stack
-    }
-
-    /// The recursion of [`Self::ctf_stack_identicals`]. O(n + b) in the identicals.
-    fn ctf_stack_identicals_from(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, stack: &mut Vec<Id<GNode>>) {
-        stack.push(g);
-        flagged.insert(g);
-        for h in self.active_bonds(g) {
-            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
-                continue;
-            }
-            let other = self.other_node(h);
-            if !flagged.contains(&other) {
-                self.ctf_stack_identicals_from(other, flagged, stack);
-            }
-        }
     }
 
     /// `filter_out_unsolvable(stack)` (0x4d1030): the stack keeps each node whose set (`my_set`) is null, free, or
@@ -346,7 +321,7 @@ impl<F: Application> System<F> {
     fn ctf_identical_to_fixed(&self, g: Id<GNode>) -> bool {
         self.g_nodes[g].fixed == FixedState::FIXED
             || self
-                .ctf_stack_identicals(g)
+                .stack_identicals(g)
                 .iter()
                 .any(|&n| self.g_nodes[n].fixed == FixedState::FIXED)
     }
@@ -408,8 +383,8 @@ mod tests {
         let (s, ctf, [a, b], _) = coincident_points();
         assert_eq!(s.ctf_stack_nodes_to_analyse(&ctf), [b]);
         // The COINCIDENT of the fixture is an identity: the walk goes from the free point to the fixed point.
-        assert_eq!(s.ctf_stack_identicals(b), [b, a]);
-        assert_eq!(s.ctf_stack_identicals(a), [a, b]);
+        assert_eq!(s.stack_identicals(b), [b, a]);
+        assert_eq!(s.stack_identicals(a), [a, b]);
         assert!(s.ctf_identical_to_fixed(b));
         let mut flag = HashSet::new();
         s.ctf_set_flag_on_identicals(b, None, true, &mut flag);
