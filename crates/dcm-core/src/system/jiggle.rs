@@ -643,12 +643,14 @@ impl<F: Application> System<F> {
     /// - In the generated models of the seeds 4558 and 8447 (the profile `comsol`), the two ends are points with the
     ///   same integer and one active bond each, and no jiggle follows (the identity classes of the partners).
     ///
+    /// The other parts of the condition 5 come from the disassembly: an active count that is not 1 on an end, while
+    /// the other end has one or more, jumps to 0x6651c8 (0x6655c7 and 0x6655d0). Partners of one identity class more
+    /// than 0 jump to `LABEL_29` (0x665613). The conditions 1 thru 4 jump to 0x6651c8 (the disassembly 0x66551f thru
+    /// 0x66559c), which gives no jiggle, as a null `defining`.
+    ///
     /// # Panics
     ///
-    /// For each part that no scenario measured (task B.4): an end with more than one active bond while the other end
-    /// has one or more, the jiggle after the test of the identity classes (the condition 5), and the stops of
-    /// [`Self::equal_size_defining`]. The conditions 1 thru 4 jump to 0x6651c8 (the disassembly 0x66551f thru
-    /// 0x66559c), which gives no jiggle, as a null `defining`.
+    /// For the stops of [`Self::equal_size_defining`].
     fn jiggle_misc_equal_size(&mut self, g: Id<GNode>, jiggler: &Jiggler, size: f64) {
         let Some(d) = self.equal_size_defining(g) else {
             return;
@@ -671,12 +673,12 @@ impl<F: Application> System<F> {
         }
         let counts = [a, b].map(|x| self.g_nodes[x].bond_counts.0[0]);
         if !counts.contains(&0) {
-            assert!(
-                counts == [1, 1],
-                "two ends with active bonds and a count that is not 1 in the equal size branch of DCM2_jiggle_misc \
-                 (0x6655c7) come with task B.4"
-            );
-            // The identity class (+144) of the partner of the head bond of each end (0x6655d9 thru 0x665610).
+            // 0x6655c7 and 0x6655d0: an active count that is not 1 jumps to 0x6651c8.
+            if counts != [1, 1] {
+                return;
+            }
+            // The identity class (+144) of the partner of the head bond of each end (0x6655d9 thru 0x665610). A
+            // class of 0 or less (`jle`), or two different classes, jump to 0x6651c8. Else `LABEL_29` follows.
             let class = [a, b].map(|x| {
                 let head = *nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds)
                     .first()
@@ -686,10 +688,6 @@ impl<F: Application> System<F> {
             if class[0] <= 0 || class[0] != class[1] {
                 return;
             }
-            panic!(
-                "the jiggle of two ends with partners of one identity class in the equal size branch of \
-                 DCM2_jiggle_misc (0x665610) comes with task B.4"
-            );
         }
         // `LABEL_29` (0x66516f): the copy of the jiggler, and slot 244 of the second end (0x6651bb).
         let mut copy = *jiggler;
@@ -1520,7 +1518,8 @@ mod tests {
     }
 
     /// The two ends with one active bond each: the partners of the head bonds (the identity classes 0 of the model)
-    /// stop the branch, as in the measured generated models. One identity class more than 0 stops the port by name.
+    /// stop the branch, as in the measured generated models. With one identity class more than 0 (0x665613), the
+    /// second end gets the numerator 1 of the copy of the jiggler (the integer 2 is not the numerator).
     #[test]
     fn the_equal_size_branch_reads_the_identity_classes_of_the_partners() {
         let (mut s, size) = resolved_with_numbers([2, 2]);
@@ -1534,23 +1533,23 @@ mod tests {
             let head = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[x].bonds)[0];
             s.other_node(head)
         });
-        for x in partners {
-            s.g_nodes[x].identity_class = 3;
-        }
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
-        }));
-        assert!(stop.is_err(), "the jiggle after the identity classes stops by name");
+        s.g_nodes[partners[0]].identity_class = 3;
+        s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
+        assert_eq!(s.g_nodes[ends[1]].number, 2, "two different classes give no jiggle");
+        s.g_nodes[partners[1]].identity_class = 3;
+        s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
+        assert_eq!(s.g_nodes[ends[1]].number, 1, "the jiggle of LABEL_29");
     }
 
+    /// An end with two active bonds while the other end has one jumps to 0x6651c8 (0x6655c7): no jiggle.
     #[test]
-    #[should_panic(expected = "two ends with active bonds and a count that is not 1 in the equal size branch")]
-    fn the_equal_size_branch_stops_by_name_at_two_active_bonds_of_one_end() {
+    fn the_equal_size_branch_gives_no_jiggle_for_two_active_bonds_of_one_end() {
         let (mut s, size) = resolved_with_numbers([2, 2]);
         let [a, b] = defining_ends(&s, size);
         s.g_nodes[a].bond_counts.0[0] = 2;
         s.g_nodes[b].bond_counts.0[0] = 1;
         s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
+        assert_eq!(s.g_nodes[b].number, 2);
     }
 
     /// The integer 0 of the first end jumps to 0x6651c8: no jiggle, also with the same integer on the second end.

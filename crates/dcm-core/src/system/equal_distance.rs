@@ -41,7 +41,7 @@ const FOUR_ENDS: usize = 4;
 /// The number of different ends of an equal size of two pairs with one shared end, in the guard of the prune.
 const SHARED_ENDS: usize = 3;
 /// The maximum number of equal sizes of a partition in the measured configurations of the guard of the prune.
-const MEASURED_SIZES: usize = 3;
+const MEASURED_SIZES: usize = 5;
 /// The type bits of a geometry with a radius, which `DCM2_equal_distance_handler::effective_value` tests (0x46eeaf).
 const RADIUS_BITS: u32 = 0x404;
 
@@ -1022,7 +1022,7 @@ impl<F: Application> System<F> {
     /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(s·h) in the equal
     /// sizes of the partition and their hes nodes.
     ///
-    /// The measured family: a partition has one, two, or three equal sizes, each equal size has two hes nodes, each
+    /// The measured family: a partition has one to five equal sizes, each equal size has two hes nodes, each
     /// hes node is a DISTANCE of two points, and the two pairs have three or four different ends (no pair of the same
     /// two points). The rules that act in this family have their own ports: refer to the crate function
     /// `imply_ed_constraints_case_1`.
@@ -1040,6 +1040,18 @@ impl<F: Application> System<F> {
     /// `imply_ed_constraints_case_1` in 10 models. A last probe of all the solves of the 3525 models, with breakpoints
     /// on the 13 equal distance rules that 0x644410 calls and on the graph functions, finds 107 models where a rule
     /// acts. The port stops by name in each of them, in that solve or before it.
+    ///
+    /// The four and five equal sizes: the 35 `comsol` models of the 20000 seeds that stopped here with four equal sizes
+    /// (each with two DISTANCE hes nodes of two points, and three or four different ends) get a probe of all their
+    /// solves with `gdb`. Two of them (the seeds 13110 and 13267) have a later prune with five equal sizes. It reads the result of each of the 24 equal distance rules at its return site in 0x644410, and the
+    /// stack of each graph change (the d node and g node constructors and destructors, `make_passive`, `make_active`,
+    /// `DCM2_d_node::prune`, `DCM2_g_node::set_status`, `DCM2_h_node::passify`, the three `make_constraint`
+    /// functions, `merge_type_classes`, `merge_equal_size_classes`, `new_equal_size_class`, and `mark_unresolvable`)
+    /// under 0x644410 with an equal distance frame. In 32 models no rule gives a result that is not 0, and the only
+    /// graph changes come from `mark_unresolvable_equal_distances`. In the models of the seeds 5981, 9843, and 13267,
+    /// `imply_ed_constraints_case_1` (in `DCM2_constraints_implied_by_equal_distances`) makes a constraint and
+    /// `DCM2_prune_equal_distance_case_1` (in `DCM2_prune_equal_distance_consistencies`) prunes a d node, with the
+    /// result 1. The two rules have ports.
     ///
     /// The configurations of the earlier measures follow. Each measured configuration has two hes nodes for each equal
     /// size, and each hes node is a DISTANCE of two points. A partition with one equal size has one of these
@@ -1159,14 +1171,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a configuration that is not in the measured family, for example four equal sizes in a partition, or a hes
+    /// For a configuration that is not in the measured family, for example six equal sizes in a partition, or a hes
     /// node that is not a DISTANCE of two points: the rules of the prune for it come with task B.4.
     pub fn assert_measured_equal_size(&self, g: Id<GNode>) {
         let p = self.equal_size(g).hes.first().map(|&d| self.partition_of_d(d));
         assert!(
             p.is_some_and(|p| self.measured_equal_size(p, g)),
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (more \
-             than three equal sizes in a partition, or an equal size that does not have two DISTANCE hes nodes of two \
+             than five equal sizes in a partition, or an equal size that does not have two DISTANCE hes nodes of two \
              points with three or four different ends) come with task B.4"
         );
     }
@@ -1299,9 +1311,10 @@ impl<F: Application> System<F> {
     /// result is `true` if a member left (the original then clears +357). O(n·h·v).
     ///
     /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400, thus no node goes on the
-    /// stack of the external equal distances. Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the walk of
-    /// the points 4, 8, and 16 gives two members (the equal size and the point), and `process_members` keeps only the
-    /// point.
+    /// stack of the external equal distances, and the fixed records do not change. The port has no
+    /// `DCM2_external_equal_dist`: the add of its partition stops with task B.5. Measured with `gdb` in the step 362
+    /// of `x2_comsol_polygon`: the walk of the points 4, 8, and 16 gives two members (the equal size and the point),
+    /// and `process_members` keeps only the point.
     pub fn remove_partial_equal_size_members(&self, s: &mut crate::numeric::subdiagram::Subdiagram) -> bool {
         let partial: Vec<Id<GNode>> = (s.g.iter())
             .map(|r| r.node)
@@ -1651,6 +1664,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// Five equal sizes of point pairs in a partition are in the measured family, and a sixth equal size stops.
+    #[test]
+    fn the_guard_takes_five_equal_sizes_and_stops_at_six() {
+        let (mut s, g, _, d) = model(B4, &[]);
+        let main = s.main;
+        let mut sizes = Vec::new();
+        for class in 9..15 {
+            let size = s.new_equal_dist(main, class);
+            for [a, b] in [[0, 1], [2, 3]] {
+                s.new_internal_distance(main, g[a], g[b], size, d);
+            }
+            sizes.push(size);
+            if sizes.len() == super::MEASURED_SIZES {
+                s.assert_measured_equal_size(size);
+            }
+        }
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.assert_measured_equal_size(sizes[0])));
+        assert!(stop.is_err(), "six equal sizes stop by name");
+    }
+
     #[test]
     #[should_panic(expected = "a configuration that is not measured")]
     fn the_guard_stops_at_an_equal_size_with_three_hes_nodes() {
@@ -1927,9 +1960,15 @@ pub(crate) mod tests {
         sub.v = vec![NumericV::new(crate::system::nodes::VNode::D(internal[0]))];
         assert!(!s.all_active_in_subdiagram(size, &sub));
         let mut full = sub.clone();
+        let mut partial = sub.clone();
         assert!(s.remove_partial_equal_size_members(&mut sub));
         assert_eq!(sub.g.iter().map(|r| r.node).collect::<Vec<_>>(), [g[1]]);
         assert!(s.process_members(&mut sub));
+        // `process_members` itself removes the equal size, and with the constructor flag (+176) the byte +357 stays 0.
+        assert!(!s.process_members(&mut partial));
+        assert_eq!(partial.g.iter().map(|r| r.node).collect::<Vec<_>>(), [g[1]]);
+        partial.single = false;
+        assert!(s.process_members(&mut partial));
         full.v.push(NumericV::new(crate::system::nodes::VNode::D(internal[1])));
         assert!(s.all_active_in_subdiagram(size, &full));
         assert!(!s.remove_partial_equal_size_members(&mut full));
