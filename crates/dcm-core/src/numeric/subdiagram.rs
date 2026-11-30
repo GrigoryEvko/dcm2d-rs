@@ -430,6 +430,11 @@ pub struct Subdiagram {
     /// pushes the dependent v nodes of the second-order diagnostics onto it. The vector holds the list from its
     /// front. No function clears it.
     pub singular_list: Vec<VNode>,
+    /// The drag mode of a last chance (`DCM2_last_chance_subdiag` +26056). Slot 8
+    /// (`is_last_chance_with_created_min_dist`, 0x67d280) gives `true` for the mode 2, and `minimise` (0x6f3730)
+    /// writes that result to the byte +359. The base slot 8 is not called, thus the field stays 0 for each other
+    /// subdiagram.
+    pub last_chance_drag_mode: i32,
 }
 
 impl Subdiagram {
@@ -510,6 +515,7 @@ impl Subdiagram {
             flag_377: false,
             singular_count: 0,
             singular_list: Vec::new(),
+            last_chance_drag_mode: 0,
         }
     }
 

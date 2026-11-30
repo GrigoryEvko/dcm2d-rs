@@ -219,6 +219,12 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn d_node_satisfied_with(&self, d: Id<DNode>, option: i32, internal: bool) -> bool {
         let node = &self.d_nodes[d];
+        // Decompiled lines 324 thru 328: after the handler +288 and the transforms of the two ends, slot 122
+        // (`is_a_minimum`, 0x6f2670 of a `DCM2_minimum_d_node`) goes to LABEL_20, the result `true`. Measured with `gdb`
+        // in the CAD model 1168: the minimum d node of a last chance after `minimise` gives 1.
+        if node.equal.is_none() && self.is_a_minimum(d) {
+            return true;
+        }
         match node.kind.0 {
             9 | 13 | 46 => {
                 self.assert_no_satisfied_reads(d);

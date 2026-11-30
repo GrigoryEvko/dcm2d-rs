@@ -177,11 +177,6 @@ impl<F: Application> System<F> {
             "the linear inequalities (+372) of compute (0x762f50) are not in the slice"
         );
         if s.minimum {
-            assert!(
-                !s.last_chance,
-                "minimise (0x6f3730) of a last chance (is_last_chance, is_last_chance_with_created_min_dist, and \
-                 update_last_chance_cost) comes with task N.6 (part b)"
-            );
             // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 6), each with +356 set
             // and +372 clear, call `minimise` one time, and each `minimise` gives 3.
             s.flag_373 = true;
