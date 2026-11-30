@@ -1415,6 +1415,7 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::model::dimension::flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED, MEASURED_SIDE};
+    use crate::model::status::NodeStatus;
     use crate::system::test_app::{Shape, TestApp};
 
     #[test]
@@ -1641,14 +1642,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the prune of a redundant identity in prune_identity_class (0x48d470)")]
-    fn an_identity_to_a_node_of_the_new_class_needs_the_prune() {
+    fn an_identity_to_a_node_of_the_new_class_gets_the_prune() {
         let (mut s, g, list) = two_points(1, 2);
         s.app.shapes.insert(3, Shape::Point([0.0, 0.0]));
         let third = s.add_g(AppPtr::from_addr(3)).expect("a point");
         s.g_nodes[third].identity_class = 2;
-        let _ = s.make_unpruned_constraint(g[0], third, ConstraintKind::COINCIDENT, list);
-        let _ = s.make_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+        let identity = s.make_unpruned_constraint(g[0], third, ConstraintKind::COINCIDENT, list);
+        let d = s.make_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+        // The walk from the point 1 with the class 2 finds the point 3 with the class 2: slot 58 (`prune(14)`) of the
+        // identity of the points 1 and 3.
+        assert_eq!(s.d_status(identity), NodeStatus::Pruned as i32);
+        assert!(s.d_nodes[identity].bonds.iter().all(|&h| s.bonds[h].passive));
+        assert!(s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive));
+        assert_eq!([g[0], g[1], third].map(|x| s.g_nodes[x].identity_class), [2, 2, 2]);
     }
 
     #[test]

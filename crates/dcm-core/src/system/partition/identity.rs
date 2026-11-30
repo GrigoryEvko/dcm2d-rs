@@ -5,6 +5,7 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
+use crate::model::status::NodeStatus;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
 
@@ -72,7 +73,7 @@ impl<F: Application> System<F> {
     /// 3. If the global data has a fixed or a frozen node (+0 or +4 more than 0), the first pass: each fixed or frozen
     ///    node (+140 is 0 or 1) of the list, from the head, gets `partition_identities(g, n, true)`. That pass follows
     ///    only the between-fixed identities (the bits 1 and 2 of d +296), and its classes go at the second reset. Its
-    ///    only other effect is `make_passive` of a redundant between-fixed identity, which stops the port.
+    ///    only other effect is `make_passive` of a redundant between-fixed identity.
     /// 4. Each node of the list, from the head: `partition_identities(g, n, false)` (0x48d7e0) with the case of its
     ///    type ([`identity_case`]). For the walk, a node with the class 0 gets the next number from 1, and
     ///    `prune_identity_class` (0x48d470, [`Self::prune_identity_class`]) gives the same number to each node that an
@@ -178,18 +179,16 @@ impl<F: Application> System<F> {
     ///    of the first c bonds to the first passive one (+52) with a between-fixed d node, whose other node has the
     ///    class m, gets `prune_identity_class(other, a1, false, d)`.
     ///
-    /// With `a2` true, g gets `a1` and steps 1 and 2 do not occur. Then the walk (both values): each of the first c
-    /// bonds (the original reads c again after each recursion) whose d node is not `from`, is an identity, and is
-    /// between fixed if and only if `a2` is true. If the class of the other node is not `a1` and not m,
-    /// `prune_identity_class(other, a1, a2, d)`. Else the d node is redundant: `make_passive` with `a2`, or slot 58
-    /// (`prune(14)`) without it.
+    /// With `a2` true, g gets `a1` and steps 1 and 2 do not occur. Then the walk of [`Self::identity_bonds`] (both
+    /// values).
     ///
     /// Measured with `gdb` in `x2_comsol_pattern`: the two fixed lines of the IDENTICAL of `add_identicals` (the flags
     /// 0x103) get one class in the first `prune_identity` of `prune_overconstrained`.
     ///
     /// # Panics
     ///
-    /// For a redundant identity: the prune (slot 58) and `make_passive` in this walk are not ported (task K.3).
+    /// For a redundant star d node or a redundant d node with a helper object ([`Self::prune_redundant_identity`],
+    /// task K.3).
     pub(crate) fn prune_identity_class(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let own = self.g_nodes[g].identity_class;
         let stop = match from {
@@ -239,23 +238,77 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        for h in self.active_bonds(g) {
+        self.identity_bonds(g, a1, mark, a2, from);
+        true
+    }
+
+    /// The walk of `prune_identity_class` (0x48d470, decompiled lines 167 thru 224) over the active bonds of `g` from
+    /// the head. O(b) for b bonds, plus the recursion.
+    ///
+    /// The walk takes each bond whose d node is not `from`, is an identity, and is between fixed if and only if `a2`
+    /// is true. If the class of the other node is not `a1` and not `mark`, the other node gets
+    /// `prune_identity_class(other, a1, a2, d)`. Else the d node is redundant: the walk keeps the next bond, and the d
+    /// node gets `DCM2_d_node::make_passive` (0x4077b0) with `a2`, or slot 58 (`prune(14)`,
+    /// [`Self::prune_redundant_identity`]) without it. Then the walk continues from the bond before the kept one,
+    /// because the passive bond goes to the tail of the list.
+    ///
+    /// The walk counts the visited bonds against the active count (+16), as `partition_concentrics` does. It reads the
+    /// count again after each recursion and each redundant bond. A recursion counts the bond. A redundant bond counts
+    /// only if the prune gives `false`.
+    fn identity_bonds(&mut self, g: Id<GNode>, a1: i32, mark: i32, a2: bool, from: Option<Id<DNode>>) {
+        let list = self.g_nodes[g].bonds;
+        let mut active = self.g_nodes[g].bond_counts.0[0];
+        let mut visited = 0;
+        let mut cursor = self.bond_lists[list].head().filter(|_| active > 0);
+        while let Some(mut h) = cursor {
             let d = self.bonds[h].d_node;
             let node = &self.d_nodes[d];
             let identity = node.kind.0 == IDENTITY_TYPE || node.flags & D_IDENTITY != 0;
             if Some(d) == from || !identity || a2 != (node.flags & D_FLAG_2 != 0) {
-                continue;
+                visited += 1;
+            } else {
+                let o = self.other_node(h);
+                let class = self.g_nodes[o].identity_class;
+                if class != a1 && class != mark {
+                    visited += 1;
+                    self.prune_identity_class(o, a1, a2, Some(d));
+                } else {
+                    let next = self.next_bond(h);
+                    if a2 {
+                        self.make_passive(d);
+                    } else {
+                        visited += i32::from(!self.prune_redundant_identity(d));
+                    }
+                    h = self.bonds[next]
+                        .links
+                        .prev()
+                        .expect("a bond of a circular list has a previous bond");
+                }
+                active = self.g_nodes[g].bond_counts.0[0];
             }
-            let o = self.other_node(h);
-            let class = self.g_nodes[o].identity_class;
-            assert!(
-                class != a1 && class != mark,
-                "the prune of a redundant identity in prune_identity_class (0x48d470), with make_passive or slot 58, \
-                 comes with task K.3"
-            );
-            self.prune_identity_class(o, a1, a2, Some(d));
+            cursor = (visited < active).then(|| self.next_bond(h));
         }
-        true
+    }
+
+    /// Slot 58 of a redundant identity of `prune_identity_class` (0x48d470, decompiled line 207):
+    /// `DCM2_d_node::prune(14)` (0x4145f0). With no helper object (+288) and no t node, that function is
+    /// `prune_without_t_nodes(14)` (0x4144f0), and its result is the result. O(1), plus the moves of the bonds.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node (`DCM2_star_d_node::prune`, 0x9caf90) or a d node with a helper object (slot 13 of the
+    /// helper): task K.3.
+    fn prune_redundant_identity(&mut self, d: Id<DNode>) -> bool {
+        assert!(
+            self.star_of_d(d).is_none(),
+            "slot 58 of a redundant star d node in prune_identity_class (0x48d470) comes with task K.3"
+        );
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a redundant identity with a helper object (+288) in \
+             prune_identity_class (0x48d470) comes with task K.3"
+        );
+        self.prune_without_t_nodes(d, NodeStatus::Pruned)
     }
 
     /// `true` if the d node of the bond `h` is an unbreakable identity: the bits 0 and 1 of d +296 (an identity
@@ -293,8 +346,9 @@ mod tests {
     use crate::model::arena::Id;
     use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::nodes_of;
+    use crate::model::status::NodeStatus;
     use crate::system::System;
-    use crate::system::nodes::GNode;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::partition::BetweenFixed;
     use crate::system::test_app::{Shape, TestApp};
 
@@ -423,14 +477,67 @@ mod tests {
         assert_eq!(classes, [5, 5, 5]);
     }
 
+    /// The d nodes of `s` in the sequence of their creation, and `true` for each d node with two passive bonds.
+    fn passive_d_nodes(s: &System<TestApp>) -> Vec<(Id<DNode>, bool)> {
+        s.d_nodes
+            .iter()
+            .map(|(d, node)| (d, node.bonds.iter().all(|&h| s.bonds[h].passive)))
+            .collect()
+    }
+
     #[test]
-    #[should_panic(
-        expected = "the prune of a redundant identity in prune_identity_class (0x48d470), with make_passive"
-    )]
-    fn a_cycle_of_unbreakable_identities_stops_in_the_first_pass() {
-        let (mut s, _) = lines_with_identities(&[(1, 2), (2, 3), (1, 3)]);
+    fn the_first_pass_makes_the_identity_that_closes_a_cycle_of_unbreakable_identities_passive() {
+        // Main holds [3, 2, 1], and the head of a bond list is its newest bond. The walk from the line 3 goes through
+        // (1, 3) to the line 1, and through (1, 2) to the line 2. Then the identity (2, 3) of the line 2 goes to the
+        // line 3, which has the class: make_passive.
+        let (mut s, g) = lines_with_identities(&[(1, 2), (2, 3), (1, 3)]);
         let main = s.main;
         s.partitions[main].global_data.fixed = 3;
-        s.prune_identity(main);
+        let next = s.prune_identity(main);
+        let passive: Vec<bool> = passive_d_nodes(&s).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(passive, [false, true, false]);
+        let classes: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].identity_class).collect();
+        assert_eq!(classes, [1, 1, 1]);
+        assert_eq!(next, 2);
+    }
+
+    /// The free points 1, 2, and 3 at the origin in main, with a COINCIDENT identity (bit 0 of +296) for each pair
+    /// of `pairs`. Return the system, the g nodes, and the d nodes.
+    fn points_with_identities(pairs: &[(usize, usize)]) -> (System<TestApp>, Vec<Id<GNode>>, Vec<Id<DNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for a in 1..=3 {
+            s.app.shapes.insert(a, Shape::Point([0.0, 0.0]));
+        }
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = (10..)
+            .zip(pairs)
+            .map(|(a, &(i, j))| {
+                s.app.dimensions.insert(a, (DType::Coincident, 0.0));
+                let d = s.add_d(AppPtr::from_addr(a), g[i - 1], g[j - 1]).expect("a COINCIDENT");
+                s.activate(d);
+                s.d_nodes[d].flags |= super::D_IDENTITY;
+                d
+            })
+            .collect();
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_second_pass_prunes_the_identity_that_closes_a_cycle() {
+        let (mut s, g, d) = points_with_identities(&[(1, 2), (2, 3), (1, 3)]);
+        let main = s.main;
+        let head = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown)[0];
+        assert_eq!(head, g[2], "main holds [3, 2, 1]");
+        // As in the first pass: the walk from the point 3 goes through (1, 3) and (1, 2), and (2, 3) closes the cycle.
+        let next = s.prune_identity(main);
+        let passive: Vec<bool> = passive_d_nodes(&s).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(passive, [false, true, false]);
+        assert_eq!(s.d_status(d[1]), NodeStatus::Pruned as i32);
+        let classes: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].identity_class).collect();
+        assert_eq!(classes, [1, 1, 1]);
+        assert_eq!(next, 2);
+        // A second call finds no cycle: the pruned identity has no active bond.
+        assert_eq!(s.prune_identity(main), 2);
+        assert_eq!(passive_d_nodes(&s).iter().filter(|(_, p)| *p).count(), 1);
     }
 }
