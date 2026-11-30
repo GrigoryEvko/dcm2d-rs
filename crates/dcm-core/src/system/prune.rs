@@ -286,7 +286,11 @@ impl<F: Application> System<F> {
             return false;
         }
         self.free_stage(p, &mut handler);
-        if self.abort_tests(5) {
+        if self.abort_tests(4) {
+            return false;
+        }
+        self.mark_miscellaneous_unresolvable(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.mark_unresolvable_directed_distances(p);

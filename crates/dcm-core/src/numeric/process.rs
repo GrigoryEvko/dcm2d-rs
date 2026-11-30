@@ -105,7 +105,9 @@ pub struct MatrixRow {
     pub parametric: Option<Box<ParametricRow>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
-    /// The constructors write 0.
+    /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
+    /// writes `false`: the occurrence path of `solve_constraints` (0x766e70, decompiled line 457) clears the byte of
+    /// each row before the first call of `remove_overconstraining_equation`, which is its only caller.
     pub occ: bool,
 }
 

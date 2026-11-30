@@ -619,6 +619,7 @@ impl<F: Application> System<F> {
         if *next == 0 {
             s.nl_rows.clear();
             s.equation_row_after.clear();
+            s.equation_order.clear();
         }
         while let Some(&at) = s.equation_slots.get(*next) {
             if at > slot {
@@ -630,6 +631,7 @@ impl<F: Application> System<F> {
                 "the row of an inequality e record in process_for_resolve (0xac7e40) comes with task B.2 (inequalities)"
             );
             s.nl_rows.push(s.m);
+            s.equation_order.push(s.equation_row_after.len());
             s.equation_row_after.push(s.rows.len());
             s.m += 1;
             *next += 1;

@@ -25,6 +25,7 @@ use super::rank::zero_matrix_values;
 use super::solve::RowAt;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::system::System;
 use crate::system::e_node::EType;
 use crate::system::nodes::{DNode, VNode};
@@ -168,46 +169,45 @@ impl<F: Application> System<F> {
     /// Last, `DCM2_node_list::move_to_list` (0x730b20) moves each row of the second list, from its head, to the head
     /// of +304.
     ///
+    /// The equation rows of a local subdiagram move with the other rows ([`Subdiagram::set_construction_order`]).
+    /// Slot 632 of an equation row is `false` (a rigid linear equation gets no row), thus slot 448 omits it at each
+    /// level.
+    ///
     /// # Panics
     ///
-    /// For a subdiagram with equation rows, whose positions in [`Subdiagram::equation_row_after`] cannot change the
-    /// sequence of the e records (task N.4), and for the panics of slot 448.
+    /// For the panics of slot 448.
     pub fn occurrence_level_pass(&self, s: &mut Subdiagram, level: i32) -> bool {
-        assert!(
-            s.equations.is_empty(),
-            "the level pass of solve_constraints (0x765850) with the mode 1 and equation rows comes with task N.4"
-        );
-        let mut list: VecDeque<usize> = VecDeque::with_capacity(s.rows.len());
-        let mut omitted: VecDeque<usize> = VecDeque::new();
+        let mut list: VecDeque<RowAt> = VecDeque::with_capacity(s.rows.len() + s.nl_rows.len());
+        let mut omitted: VecDeque<RowAt> = VecDeque::new();
         let mut added = false;
-        for i in 0..s.rows.len() {
-            let row = &s.rows[i];
-            if row.n_active_rows() > 0 {
-                list.push_front(i);
-            } else if row.numbers.first() == Some(&-1) {
-                if self.omit_from_solve_constraints(s, RowAt::Matrix(i), level) {
-                    s.rows[i].omit_row(-1);
-                    omitted.push_front(i);
+        for at in s.construction_order() {
+            let numbers = s.row_numbers(at);
+            if numbers.iter().any(|&x| x >= 0) {
+                list.push_front(at);
+            } else if numbers.first() == Some(&-1) {
+                if self.omit_from_solve_constraints(s, at, level) {
+                    s.row_numbers_mut(at).fill(-1);
+                    omitted.push_front(at);
                 } else {
-                    let row = &mut s.rows[i];
-                    row.set_row_numbers_from(s.m);
-                    s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
-                    list.push_front(i);
+                    let m = s.m;
+                    let numbers = s.row_numbers_mut(at);
+                    for (number, i) in numbers.iter_mut().zip(0..) {
+                        *number = m + i;
+                    }
+                    s.m += i32::try_from(numbers.len()).unwrap_or(i32::MAX);
+                    list.push_front(at);
                     added = true;
                 }
             } else {
-                omitted.push_front(i);
+                omitted.push_front(at);
             }
         }
-        for i in omitted {
-            list.push_front(i);
-        } // The list from the head is the opposite of the order of the construction.
-        let mut old: Vec<Option<MatrixRow>> = std::mem::take(&mut s.rows).into_iter().map(Some).collect();
-        s.rows = list
-            .iter()
-            .rev()
-            .map(|&i| old[i].take().expect("each row goes to the list one time"))
-            .collect();
+        for at in omitted {
+            list.push_front(at);
+        }
+        // The list from the head is the opposite of the order of the construction.
+        let order: Vec<RowAt> = list.into_iter().rev().collect();
+        s.set_construction_order(&order);
         added
     }
 
@@ -230,15 +230,20 @@ impl<F: Application> System<F> {
     ///    component k of the number i, if it has one, as the second choice.
     /// 5. After the walk, the second choice gives the row and its component k, and the byte +145 becomes 1. With no
     ///    row, the result is 0.
-    /// 6. The mode 3 calls slot 600 (`mark_occ_row(k, true, 0)`). Each other mode calls slot 616
-    ///    (`remove_row(k, ~mode)`): the component k, or each component for k = −1, gets the number `~mode`. Then m
-    ///    becomes 0, and each number of each row that is not negative, in the order of the construction, gets the
-    ///    next number (`set_row_number`).
+    /// 6. The mode 3 calls slot 600 (`mark_occ_row(k, true, 0)`, [`Self::mark_occ_row`]). Each other mode calls slot
+    ///    616 (`remove_row(k, ~mode)`): the component k, or each component for k = −1, gets the number `~mode`. Then
+    ///    m becomes 0, and each number of each row that is not negative, in the order of the construction, gets the
+    ///    next number (`set_row_number`, [`Subdiagram::renumber_components`]).
+    ///
+    /// An equation row of a local subdiagram is never the row of the walk: its byte +69 is 0 after the clear of the
+    /// occurrence path, its count is 1, and slot 584 (the base 0x6cfcb0) gives its slot 632, which is `false`
+    /// because a rigid linear equation gets no row. Thus the walk reads only the rows of [`Subdiagram::rows`]. The
+    /// equation rows get their new numbers with the other rows.
     ///
     /// # Panics
     ///
-    /// With linear inequalities (+372: slot 416 of the first inequality row), with equation rows, for slot 584 of a
-    /// pattern row (the d node +544 of its star), and for slot 600 of the mode 3 (task N.4).
+    /// With linear inequalities (+372: slot 416 of the first inequality row), for slot 584 of a pattern row (the d
+    /// node +544 of its star), and for the panics of [`Self::mark_occ_row`] (task N.4).
     pub fn remove_overconstraining_equation(
         &mut self,
         s: &mut Subdiagram,
@@ -252,10 +257,6 @@ impl<F: Application> System<F> {
         assert!(
             !s.linear_inequalities,
             "slot 416 of the first inequality row in remove_overconstraining_equation (0x765490) is not in the slice"
-        );
-        assert!(
-            s.equations.is_empty(),
-            "the equation rows of remove_overconstraining_equation (0x765490) come with task N.4"
         );
         self.maths_frustum_svd_line(j);
         let res = &self.globals.resolutions;
@@ -313,30 +314,25 @@ impl<F: Application> System<F> {
                 c
             }
         };
-        // The mode 3 marks the row (`DCM2_dimension_row::mark_occ_row`, 0x6d62f0: the number −4 and `mark_occ_vn`,
-        // 0x6d29c0). Then the loop of `solve_constraints` (0x766e70, the decompiled lines 617 to 720) calls
-        // `jiggle_and_restart(1.0)` and `solve_constraints(2, true)` again, which `occurrences_solved` does not have.
-        // Measured with a port of the mark only: the generated CAD model 7208 agrees, but 33 CAD models diverge at
-        // `g_status` (the status 3 in place of 10).
-        assert!(
-            mode != 3,
-            "slot 600 (mark_occ_row) of remove_overconstraining_equation (0x765490) with the mode 3 comes with task N.4"
-        );
-        let row = &mut s.rows[index];
-        match usize::try_from(k) {
-            Ok(k) => row.numbers[k] = !mode,
-            Err(_) => row.omit_row(!mode),
-        }
-        let mut m = 0;
-        for row in &mut s.rows {
-            for number in &mut row.numbers {
-                if *number >= 0 {
-                    *number = m;
-                    m += 1;
-                }
+        if mode == 3 {
+            // Measured in the generated COMSOL models 2203, 2451, 5032, 7008, 7279, 7280, 8640, 9179, 10344, 11207,
+            // and 13622 of the baseline ef4b909b: the port gets here in a subdiagram of lines only, which the original
+            // never makes (an earlier step of the decomposition differs, and the original calls `resolvable` only for
+            // the full subdiagrams). With the mark, these models diverge. Thus they stop here.
+            assert!(
+                !s.g.iter().all(|r| self.geometry(r.node).kind == GeometryKind::LINE),
+                "slot 600 (mark_occ_row) of remove_overconstraining_equation (0x765490) in a subdiagram of lines only, \
+                 which the original does not make, comes with task N.7"
+            );
+            self.mark_occ_row(s, index, k, true, 0);
+        } else {
+            let row = &mut s.rows[index];
+            match usize::try_from(k) {
+                Ok(k) => row.numbers[k] = !mode,
+                Err(_) => row.omit_row(!mode),
             }
         }
-        s.m = m;
+        s.renumber_components(|x| x >= 0);
         excess
     }
 
@@ -351,19 +347,17 @@ impl<F: Application> System<F> {
     ///   the tests of its own slot 632, as [`Self::omit_from_solve_constraints`] without the level.
     /// - A parametric row (0x6cfe50) and a singular tangent row (0x6cfcc0): "use best code" (manager globals +19).
     ///   The parametric row reads the t nodes (+376) first, which the port does not have.
-    ///
-    /// # Panics
-    ///
-    /// For a pattern row (`DCM2_star_row`, 0x6d2960: the d node +544 of its star).
+    /// - A pattern row (`DCM2_star_row::possible_occ_row`, 0x6d2960): `false` if `gact_node`, `goth_node`, or the g
+    ///   node of the first bond of the third star d node (+544) of its star has the global fixed state 1.
     #[must_use]
     pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
         if row.parametric.is_some() || row.singular.is_some() {
             return self.globals.use_best_code;
         }
-        assert!(
-            row.pattern.is_none(),
-            "slot 584 (possible_occ_row, 0x6d2960) of a pattern row comes with task N.4"
-        );
+        if let Some(star) = row.pattern {
+            let ends = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
+            return ends.iter().all(|&g| self.global_fixed_state(g) != 1);
+        }
         let VNode::D(d) = row.d else {
             return self.solve_constraints_row(row);
         };
@@ -380,6 +374,78 @@ impl<F: Application> System<F> {
             return false;
         }
         self.solve_constraints_row(row)
+    }
+
+    /// Slot 600 (`mark_occ_row(k, mark, status)`) of the row `index` of the list +304. O(k) in the components.
+    ///
+    /// The dimension row (0x6d62f0, also of a parametric row), the radius row (0x6d6250), the pp on l row
+    /// (0x6d61b0), and the equation row (0x6d6390) have the same steps: with `mark`, the component k (or each
+    /// component for k = −1) gets the number −4, else −1. Then slot 608 (the base `mark_occ_vn`, 0x6d29c0,
+    /// `Self::mark_occ_vn`) of the v node of the row (+72, and +96 for a pp on l row). A pattern row
+    /// (`DCM2_star_row::mark_occ_row`, 0x6d66f0) calls `mark_occ_vn` for each of the three star d nodes of its star
+    /// (+528, +536, and +544), with the numbers of the row.
+    ///
+    /// # Panics
+    ///
+    /// For a singular tangent row (0x6d6800: the byte +72 of the v record of `dnode_with_nv`), task N.4, and for a
+    /// star d node with no v record (the original reads a null record).
+    pub fn mark_occ_row(&self, s: &mut Subdiagram, index: usize, k: i32, mark: bool, status: i32) {
+        let row = &mut s.rows[index];
+        assert!(
+            row.singular.is_none(),
+            "DCM2_singular_tangent_row::mark_occ_row (0x6d6800) comes with task N.4"
+        );
+        let number = if mark { -4 } else { -1 };
+        match usize::try_from(k) {
+            Ok(k) => row.numbers[k] = number,
+            Err(_) => row.omit_row(number),
+        }
+        let negative = i32::try_from(row.numbers.iter().filter(|&&x| x < 0).count()).unwrap_or(i32::MAX);
+        let records = match row.pattern {
+            Some(star) => self
+                .star_data_of(star)
+                .d_nodes
+                .map(|d| {
+                    let d = d.expect("a star g node has three star d nodes");
+                    s.v.iter()
+                        .position(|v| v.node == VNode::D(d))
+                        .expect("slot 824 (numeric_v) of a star d node of a pattern row gives its v record")
+                })
+                .to_vec(),
+            None => vec![row.v],
+        };
+        for v in records {
+            Self::mark_occ_vn(&mut s.v[v], negative, k, mark, status);
+        }
+    }
+
+    /// `DCM2_matrix_row::mark_occ_vn(v, k, mark, status)` (0x6d29c0) of the v record `v` (slot 824 of the v node).
+    /// `negative` is the count of the numbers of the row that are negative. O(r) in the rows of the record.
+    ///
+    /// - With `mark`: the status of the row k (or each status for k = −1) becomes `status`. The constraint
+    ///   correction (+56) becomes `negative`.
+    /// - Else for k = −1: each status becomes 3, and the correction becomes 0. Else the status of the row k becomes 3,
+    ///   and the correction decreases by 1.
+    fn mark_occ_vn(v: &mut super::subdiagram::NumericV, negative: i32, k: i32, mark: bool, status: i32) {
+        let k = usize::try_from(k).ok();
+        if mark {
+            match k {
+                Some(k) => v.statuses[k] = status,
+                None => v.statuses.fill(status),
+            }
+            v.constraint_correction = negative;
+            return;
+        }
+        match k {
+            Some(k) => {
+                v.statuses[k] = 3;
+                v.constraint_correction -= 1;
+            }
+            None => {
+                v.statuses.fill(3);
+                v.constraint_correction = 0;
+            }
+        }
     }
 }
 
@@ -494,6 +560,75 @@ impl<F: Application> System<F> {
 mod tests {
     use crate::model::kinds::ConstraintKind;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The mark of the mode 3 gives the number −4 and the status 0 to the row, and the constraint correction is the
+    /// count of the negative numbers. The unmark of one component gives −1, the status 3, and one less correction.
+    #[test]
+    fn mark_occ_row_marks_the_row_and_its_v_record() {
+        use crate::numeric::process::MatrixRow;
+        use crate::numeric::subdiagram::{NumericV, Subdiagram};
+        use crate::system::nodes::VNode;
+        let (s, [l1, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l1, false);
+        let mut v = NumericV::new(VNode::D(d[2]));
+        v.set_nrows(2);
+        sub.rows.push(MatrixRow::of_record(0, &v, 0));
+        sub.v.push(v);
+        s.mark_occ_row(&mut sub, 0, -1, true, 0);
+        assert_eq!(sub.rows[0].numbers, [-4, -4]);
+        assert_eq!(
+            (sub.v[0].statuses.clone(), sub.v[0].constraint_correction),
+            (vec![0, 0], 2)
+        );
+        s.mark_occ_row(&mut sub, 0, 1, false, 0);
+        assert_eq!(sub.rows[0].numbers, [-4, -1]);
+        assert_eq!(
+            (sub.v[0].statuses.clone(), sub.v[0].constraint_correction),
+            (vec![0, 3], 1)
+        );
+        s.mark_occ_row(&mut sub, 0, -1, false, 0);
+        assert_eq!(
+            (sub.v[0].statuses.clone(), sub.v[0].constraint_correction),
+            (vec![3, 3], 0)
+        );
+    }
+
+    /// The equation rows keep their sequence in the order of the construction, and a new order moves them with the
+    /// matrix rows. The walk of the components renumbers in that order.
+    #[test]
+    fn the_construction_order_moves_the_equation_rows() {
+        use crate::numeric::process::MatrixRow;
+        use crate::numeric::solve::RowAt;
+        use crate::numeric::subdiagram::{NumericV, Subdiagram};
+        use crate::system::nodes::VNode;
+        let (_, [l1, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l1, false);
+        for &x in &d[..2] {
+            sub.rows.push(MatrixRow::of_record(0, &NumericV::new(VNode::D(x)), 0));
+        }
+        (sub.nl_rows, sub.equation_row_after, sub.equation_order) = (vec![-1, -1], vec![1, 1], vec![1, 0]);
+        let order = sub.construction_order();
+        let expected = [
+            RowAt::Matrix(0),
+            RowAt::Equation(1),
+            RowAt::Equation(0),
+            RowAt::Matrix(1),
+        ];
+        assert_eq!(order, expected);
+        let reversed: Vec<RowAt> = order.iter().rev().copied().collect();
+        sub.set_construction_order(&reversed);
+        assert_eq!(sub.equation_row_after, [1, 1]);
+        assert_eq!(sub.equation_order, [0, 1]);
+        sub.renumber_components(|_| true);
+        assert_eq!(
+            (
+                sub.rows[0].numbers.clone(),
+                sub.nl_rows.clone(),
+                sub.rows[1].numbers.clone()
+            ),
+            (vec![0], vec![1, 2], vec![3])
+        );
+    }
 
     /// The levels of `add_yet` for the third d node (one row) as the type 7, and as a DISTANCE. The level 5 adds
     /// nothing. Two rows add a DISTANCE at the level 1.
