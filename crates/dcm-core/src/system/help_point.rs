@@ -10,9 +10,10 @@
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 
 use super::System;
-use super::nodes::{DNode, GNode};
+use super::nodes::{DNode, GNode, Geometry};
 use crate::measure::dimension_points::{gm_near_point, gm_projected_point};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -49,7 +50,7 @@ impl<F: Application> System<F> {
     ///    node, thus the base is the original of a split child ([`Self::split_original`]). The recompute flag of
     ///    step 4 is then 1.
     /// 3. `DCM2_dimension_data::dimension_vector(geometry of g, point)` (0x384700): for a type of the mask 0x3C107C,
-    ///    the help object of the end with the g node `g` (the first such end) gives slot 3 (`vector(true)`). A
+    ///    the help object of the first end with the geometry of `g` (`matches_fp`) gives slot 3 (`vector(true)`). A
     ///    single-geometry dimension data gives no vector.
     /// 4. Else a point gives its position (slot 50, `point_value(true)`). Each other type calls slot 153 of the d node
     ///    ([`Self::calculate_enquired_help_point`]).
@@ -80,6 +81,14 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension_data::dimension_vector(geometry, &v)` (0x384700) of the data of `d` for the geometry of the g
     /// node `g`. `ends` are the g nodes of the two ends. `None` if the data has no help point for the geometry. O(1).
     ///
+    /// `enquire_help_point(geometry)` (slot 16, 0x382d00) selects the end: the geometry of each end of the data is the
+    /// geometry of the g node of the bond, and [`Self::matches_fp`] compares it with the geometry of `g`, end 0 first.
+    /// Thus `g` can be the original g node of a split child at an end: the two geometries have one application
+    /// pointer. Measured with `gdb` in `cad_27886_30` (CAD profile): `DCM_help_point` of the circle 10 and the
+    /// distance 19 gets the original g node of the circle, and end 1 of the d node is its split child (a
+    /// `DCM2_copy_geometry` with the same application pointer). The help vector of end 1 gives the point, and
+    /// slot 153 does not run.
+    ///
     /// # Panics
     ///
     /// For an end with a help parameter (task T.4).
@@ -92,8 +101,10 @@ impl<F: Application> System<F> {
         if !in_mask {
             return None;
         }
-        // `enquire_help_point(g)` (slot 16, 0x382d00): `matches_fp` finds the first end with the geometry of `g`.
-        let end = ends.iter().position(|&e| e == g)?;
+        let geometry = self.g_nodes[g].geometry;
+        let end = ends
+            .iter()
+            .position(|&e| self.matches_fp(self.g_nodes[e].geometry, geometry))?;
         let data = &self.d_nodes[d].data;
         if !data.help_points[end] {
             return None;
@@ -107,6 +118,38 @@ impl<F: Application> System<F> {
              with task T.4"
         );
         None
+    }
+
+    /// `matches_fp(a, b)` (0x380470): `true` if the geometries `a` and `b` are one geometry for the application. O(1).
+    ///
+    /// The original first compares the types of slot 115 (`offset_base`) of the two geometries, and `a == b` gives
+    /// `true`. Then:
+    ///
+    /// 1. If `a` has an application pointer (+40), the result is the compare of that pointer with the pointer of `b`.
+    ///    If the two are different, the original compares the pointer of `offset_base(a)` again.
+    /// 2. Else, if `b` has an application pointer, the result is the compare of the pgm frustum pointers (+48) of `a`
+    ///    and `b`, then of `offset_base(a)` and `b`.
+    /// 3. Else the result is the compare of slot 177 (`original`) of `a` and `b`, then of `offset_base(a)` and `b`.
+    ///
+    /// In the port, `offset_base` (0x5da4c0, and 0x5d6d50 of a `DCM2_copy_geometry`) gives the geometry itself: a copy
+    /// has an offset base (+400) or an original offset curve (the type bits 0xF0000) only for an offset curve, which
+    /// the port does not have. Thus each second compare is the same as the first. The port has no PGM geometry, thus
+    /// each pgm frustum pointer is null, and step 2 gives `true`.
+    pub(crate) fn matches_fp(&self, a: Id<Geometry>, b: Id<Geometry>) -> bool {
+        let (ga, gb) = (&self.geometries[a], &self.geometries[b]);
+        if ga.kind != gb.kind {
+            return false;
+        }
+        if a == b {
+            return true;
+        }
+        if ga.app != AppPtr::NULL {
+            return ga.app == gb.app;
+        }
+        if gb.app != AppPtr::NULL {
+            return true;
+        }
+        ga.original.unwrap_or(a) == gb.original.unwrap_or(b)
     }
 
     /// `DCM2_d_node::calculate_enquired_help_point(g, point, recompute)` (slot 153, 0x404da0) for a geometry that is
@@ -166,5 +209,71 @@ impl<F: Application> System<F> {
         } else {
             Some(q)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::list::NodeList;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::enums::DType;
+
+    /// Put a new g node with the geometry `geometry` into `s`, and give its id and the id of its geometry.
+    fn insert(s: &mut System<TestApp>, geometry: Geometry) -> (Id<GNode>, Id<Geometry>) {
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let g = s.insert_g_node(geometry, bonds);
+        (g, s.g_nodes[g].geometry)
+    }
+
+    #[test]
+    fn matches_fp_compares_the_application_pointers_then_the_originals() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let circle = |app: usize| Geometry::new(GeometryKind::CIRCLE, AppPtr::from_addr(app), true);
+        let (_, c7) = insert(&mut s, circle(7));
+        let (_, c8) = insert(&mut s, circle(8));
+        let (_, p7) = insert(&mut s, Geometry::new(GeometryKind::POINT, AppPtr::from_addr(7), true));
+        let copy = Geometry::copy_of(&s.geometries[c7], c7);
+        let (_, child) = insert(&mut s, copy);
+        assert!(s.matches_fp(c7, c7));
+        // A split child has the application pointer of its parent.
+        assert!(s.matches_fp(child, c7) && s.matches_fp(c7, child));
+        assert!(!s.matches_fp(c7, c8));
+        // The types must be the same.
+        assert!(!s.matches_fp(p7, c7));
+        // With no application pointer at `a`, an application geometry `b` matches: the pgm frustum pointers are null.
+        let (_, none_1) = insert(&mut s, circle(0));
+        assert!(s.matches_fp(none_1, c8));
+        assert!(!s.matches_fp(c8, none_1));
+        // With no application pointer at the two geometries, slot 177 (the original) decides.
+        let (_, none_2) = insert(&mut s, circle(0));
+        assert!(!s.matches_fp(none_1, none_2));
+        let copy = Geometry::copy_of(&s.geometries[none_1], none_1);
+        let (_, none_copy) = insert(&mut s, copy);
+        assert!(s.matches_fp(none_copy, none_1) && s.matches_fp(none_1, none_copy));
+    }
+
+    /// `cad_27886_30` (CAD profile): the end 1 of the DISTANCE between a point and a circle is a split child of the
+    /// circle. `DCM_help_point` of the circle gives the help vector of end 1, and does not ask slot 153.
+    #[test]
+    fn the_help_point_of_the_original_of_a_split_child_is_the_help_vector_of_the_child() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.4, 0.5]));
+        app.shapes.insert(2, Shape::Circle([1.2, 1.8], 0.25));
+        app.dimensions.insert(10, (DType::Distance, 0.5));
+        app.dimension_points.borrow_mut().insert((10, 2), [0.5, -0.5]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let d = s.add_d(AppPtr::from_addr(10), p, c).expect("a distance");
+        let vector = s.d_nodes[d].data.vectors[1].expect("a help vector on the circle");
+        let expected = vector.vector(s.globals.apply_state, true);
+        let id = s.g_nodes[c].geometry;
+        let copy = Geometry::copy_of(&s.geometries[id], id);
+        let (child, _) = insert(&mut s, copy);
+        s.g_nodes[child].original = Some(c);
+        let h2 = s.d_nodes[d].bonds[1];
+        s.bonds[h2].g_node = child;
+        assert_eq!(s.help_point(c, d), Some(expected));
     }
 }
