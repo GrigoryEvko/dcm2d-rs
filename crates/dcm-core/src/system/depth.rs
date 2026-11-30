@@ -495,9 +495,10 @@ impl<F: Application> System<F> {
                 "the depth key (set_depth, 0x431690) of the geometry type {} comes with task K.5",
                 kind.0
             );
-            self.view_value(g)
+            self.quiet_view_value(g)
         };
         let angular = self.globals.resolutions.angular;
+        self.measured_value_reads(ConstraintKind::DISTANCE, origin, g);
         dm_measured_value(ConstraintKind::DISTANCE, &value(origin), &value(g), angular).unwrap_or(0.0)
     }
 

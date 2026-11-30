@@ -41,6 +41,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::partition::measures::point_on_curve;
 use crate::system::{Partition, System};
@@ -1250,11 +1251,21 @@ impl<F: Application> System<F> {
     ///   `L > |p0 − p1|`, with the difference `p0 − p1`.
     /// - A point and a line: the point goes first, and the result is [`point_on_curve`].
     ///
+    /// A geometry with no cache (a part child) calls the application at each read, in the sequence of the original:
+    /// `identical` reads g1, then g0 (decompiled lines 144 and 145 of 0x5c35e0). For a point and a line, the point
+    /// (slot 169), then `DCM2_gm_distance_to_point` reads the direction (0x5c2ff8) and the base point (0x5c3012) of
+    /// the line. Measured with `gdb` in the CAD model of the seed 12172.
+    ///
     /// # Panics
     ///
     /// For two records that are not two points, or a point and a line.
     fn fixed_pair_coincident(&self, r0: &NumericG, r1: &NumericG) -> bool {
         let linear = self.globals.resolutions.linear;
+        for g in [r0.node, r1.node] {
+            if self.geometry(g).kind == GeometryKind::LINE {
+                self.record_line_reads(g, &[LineRead::Direction, LineRead::Point]);
+            }
+        }
         match (self.numeric_geometry(r0).value, self.numeric_geometry(r1).value) {
             (GeometryValue::Point { position: p0 }, GeometryValue::Point { position: p1 }) => {
                 linear > (p0 - p1).length()

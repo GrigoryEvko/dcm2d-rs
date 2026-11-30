@@ -274,7 +274,7 @@ impl<F: Application> System<F> {
                 && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
             "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
         );
-        if node.kind.0 != 0 && !matches!(node.kind.0, 4..=7) {
+        if !matches!(node.kind.0, 0 | 1 | 4..=7) {
             self.assert_no_satisfied_reads(d);
         }
         if node.flags & 1 != 0 {
@@ -306,7 +306,11 @@ impl<F: Application> System<F> {
         let t = self.solved_value(d);
         match node.kind.0 {
             1 => {
-                let [v1, v2] = self.satisfied_ends(d).map(|g| self.quiet_value(g));
+                // Slot 93 (`measure_dimension`, the case 1 at 0x415fe0) calls `DCM2_dm_measured_value(ANGLE, g1, g2)`:
+                // the direction of g1, then of g2 ([`Self::measured_value_reads`]).
+                let [e1, e2] = self.satisfied_ends(d);
+                self.measured_value_reads(ConstraintKind::ANGLE, e1, e2);
+                let [v1, v2] = [e1, e2].map(|g| self.quiet_value(g));
                 let m = dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, angular)
                     .expect("DCM2_dm_measured_value of two lines with ANGLE has a value");
                 let r = (m - t).abs();
