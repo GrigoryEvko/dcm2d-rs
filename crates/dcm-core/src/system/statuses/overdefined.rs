@@ -4,7 +4,7 @@
 //! Each constructor of `DCM2_constraint_loop` (0x316480, 0x3163b0, 0x317620) puts the loop into the loop list of its
 //! partition (+256). The port keeps no loop list: each rule that makes a loop keeps its members in a field of
 //! `PlanState` (for example `copy_bond_loops`), and `old_algorithm` reads these fields. The loop that slot 89 of a
-//! SYMMETRIC d node (0x413700) makes when `collect_constraint_loops(0)` is true stops the port. `gdb` measured no call
+//! SYMMETRIC d node (0x413700) makes is in `symmetry_star_loops`. `gdb` measured no call
 //! of the three constructors in `x2_comsol_spline` and in `b3_comsol_spline`: the `InterpolationCurve` of x2 makes no
 //! constraint loop.
 //!
@@ -125,17 +125,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of a symmetry star and of
-    /// an equal relative transform star (task B.4).
+    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of an equal relative
+    /// transform star (task B.4).
     pub fn set_loop_statuses(&mut self, p: Id<Partition>) -> LoopAlgorithm {
         let algorithm = self.select_loop_algorithm(p);
         assert!(
             algorithm == LoopAlgorithm::Old,
             "{algorithm:?} of DCM2_constraint_loop_list::set_statuses (0x31bf10) comes with task K.2"
-        );
-        assert!(
-            !self.symmetry_star_loop(p),
-            "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );
         self.stop_at_ert_star_loop(p);
         self.old_algorithm(p);
@@ -156,6 +152,10 @@ impl<F: Application> System<F> {
     ///    not in the loop flag goes into it, and `propagate_overdefined` (0x315650) gives slot 44 with 3 to each of its
     ///    members (one time for each top call, the v node flag). The walk continues through the loops of each member
     ///    (the v node list +176) that are not in the loop flag.
+    ///
+    /// Measured with `gdb` in `cad_348_30` and `cad_4552_30`: each loop of a symmetry star (the kind 2 of
+    /// `prepare_for_resolve`, and the kind 3 of `split_angular`) has the SYMMETRIC d node itself (slot 324 of its class
+    /// gives no rigid star) and the third d node of a star. Only slot 44 writes the statuses, with the value 3.
     ///
     /// Thus the result does not depend on the sequence of the loops: the `OVER_DEF` loops are the loops that share a
     /// member, directly or through other loops, with a loop of step 1 or with a loop that has a member with the public
@@ -285,7 +285,12 @@ impl<F: Application> System<F> {
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
-        for members in plan.zero_triangle_loops.iter().chain(&plan.symmetry_identical_loops) {
+        for members in plan
+            .zero_triangle_loops
+            .iter()
+            .chain(&plan.symmetry_identical_loops)
+            .chain(&plan.symmetry_star_loops)
+        {
             push(self, ds(members));
         }
         // The rules resolve each `add_path` at the time of the call ([`Self::add_path_steps`]), thus a record has no
@@ -503,6 +508,17 @@ mod tests {
         s.d_nodes[d[3]].status = D_OVER_DEFINED;
         s.set_loop_statuses(main);
         assert_eq!(s.d_nodes[d[4]].status, D_OVER_DEFINED);
+        // The loop of a symmetry star (a SYMMETRIC d node and the third d node of its star): the internal status 1
+        // (UNRESOLVED) of one member gives the public status 3 to the two, as in `cad_348_30`.
+        let (mut s, d1) = two_points();
+        let ends = s.d_nodes[d1].bonds.map(|h| s.bonds[h].g_node);
+        s.app.dimensions.insert(10, (dcm_types::enums::DType::Distance, 1.0));
+        let d2 = s.add_d(AppPtr::from_addr(10), ends[0], ends[1]).expect("a distance");
+        s.d_nodes[d1].s_status = [11; 3];
+        s.d_nodes[d2].s_status = [1; 3];
+        s.partitions[main].plan.symmetry_star_loops.push(vec![d1, d2]);
+        s.set_loop_statuses(main);
+        assert_eq!([d1, d2].map(|x| s.d_nodes[x].status), [D_OVER_DEFINED; 2]);
     }
 
     #[test]

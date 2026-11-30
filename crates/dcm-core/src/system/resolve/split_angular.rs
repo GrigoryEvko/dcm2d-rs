@@ -284,10 +284,9 @@ impl<F: Application> System<F> {
     /// 2. `make_constraint(g, partner, SYMMETRIC, D, axis, ...)` (0x5f0ff0, [`Self::make_symmetric_constraint`]).
     /// 3. `prune_angle_component` (0x931c70) of the star of the new d node (slot 288, `symmetry_star`): the new star
     ///    keeps the position of `g`, and the old star keeps the direction of the child.
-    /// 4. If `collect_constraint_loops(0)` (0x316130) is true, a `DCM2_constraint_loop` of the type 3 with the new d
-    ///    node and the third star d node (+544) of the old star, and `loop_complete`. The port keeps no constraint
-    ///    loop: the SYMMETRIC d node of the old star is in the dimension list with its star, thus
-    ///    `set_loop_statuses` stops for the loop of a symmetry star before the loop of this step can change a status.
+    /// 4. If `collect_constraint_loops(0)` (0x316130) of the partition of `g` is true, a `DCM2_constraint_loop` of the
+    ///    type 3 with the new d node and the third star d node (+544) of the old star, and `loop_complete`
+    ///    ([`Self::split_symmetry_loop`]).
     ///
     /// # Panics
     ///
@@ -305,6 +304,22 @@ impl<F: Application> System<F> {
             .star
             .expect("the activate of a SYMMETRIC d node makes its star");
         self.prune_rigid_star_angle_component(new);
+        self.split_symmetry_loop(g, d, star);
+    }
+
+    /// The `DCM2_constraint_loop` of the type 3 (0x3163b0) of the two symmetry branches of `split_angular`
+    /// (0x902220): if `collect_constraint_loops(0)` of the partition of `g` (slot 28) is true, `add` of the new
+    /// SYMMETRIC d node `d` and of the third star d node (+544) of the old star `star`, then `loop_complete`. The port
+    /// keeps the two d nodes in [`crate::system::plan::PlanState::symmetry_star_loops`]. O(1).
+    ///
+    /// Measured with `gdb` in `cad_4552_30` (the first `old_algorithm`): the loop of the type 3 with the new
+    /// SYMMETRIC d node (the internal status 15) and the third star d node of the old star.
+    fn split_symmetry_loop(&mut self, g: Id<GNode>, d: Id<DNode>, star: Id<GNode>) {
+        let p = self.partition_of(g);
+        if self.collect_constraint_loops(p, 0) {
+            let third = self.star_d_nodes(star)[2];
+            self.partitions[p].plan.symmetry_star_loops.push(vec![d, third]);
+        }
     }
 
     /// The type 41 branch of `split_angular` (0x902220, decompiled lines 182 thru 216): the line `g` is the axis of the
@@ -314,8 +329,8 @@ impl<F: Application> System<F> {
     ///    `gact_node` and `goth_node` of `star`.
     /// 2. `prune_angle_component` (0x931c70) of the star of the new d node.
     /// 3. `erase_equal_radii` (0x40e330) of the new d node: two circles lose the EQUAL_RADIUS of its prepare.
-    /// 4. The constraint loop of the type 3 with the new d node and the third star d node (+544) of `star`, as in
-    ///    [`Self::split_symmetry_end`].
+    /// 4. The constraint loop of the type 3 with the new d node and the third star d node (+544) of `star`
+    ///    ([`Self::split_symmetry_loop`]).
     ///
     /// # Panics
     ///
@@ -328,6 +343,7 @@ impl<F: Application> System<F> {
             .expect("the activate of a SYMMETRIC d node makes its star");
         self.prune_rigid_star_angle_component(new);
         self.erase_symmetric_equal_radii(d);
+        self.split_symmetry_loop(g, d, star);
     }
 
     /// `DCM2_g_node::position_only_partner()` (slot 59): the parent for an angular child (0x35c7e0) and for a position

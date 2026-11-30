@@ -176,9 +176,10 @@ impl<F: Application> System<F> {
     /// 2. Slot 51 (`DCM2_rigid_star_d_node::initialise(false, a1, false)`, 0x9ccbf0) of d1, d2, and d3: refer to
     ///    [`Self::initialise_rigid_star_d_node`].
     /// 3. `collect_constraint_loops(0)` (0x316130): it is true with the default options. Then the original makes a
-    ///    `DCM2_constraint_loop` (0x3163b0) with d3 and calls `loop_complete` (0x316910). The loop goes into the loop
-    ///    list of the partition (+256), and it changes only the over-defined statuses (`process_statuses`). The
-    ///    port keeps no constraint loop (refer to `statuses/overdefined.rs`).
+    ///    `DCM2_constraint_loop(this, ...)` (0x317620, the kind 2) with this SYMMETRIC d node and adds d3. Step 8 adds
+    ///    the new equal radius d nodes, then `loop_complete` (0x316910). The loop goes into the loop list of the
+    ///    partition (+256), and it changes only the over-defined statuses (`process_statuses`): the port keeps the
+    ///    members in [`super::plan::PlanState::symmetry_star_loops`].
     /// 4. `DCM2_h_node::passify` (0x61dbb0) of the two bonds, then slot 29 `set_status(REDUNDANT, 0)`.
     /// 5. The bit 0x800000 of the dimension flags (slot 40, `dimension_data`) goes.
     /// 6. Slot 258 (`DCM2_d_node::set_alignment(null)`, 0x3ff6b0).
@@ -193,14 +194,22 @@ impl<F: Application> System<F> {
     /// two ellipses: task B.4.
     pub fn prepare_symmetric_for_resolve(&mut self, d: Id<DNode>, a1: bool) {
         let star = self.make_symmetry_star(d, true);
-        for x in self.star_d_nodes(star) {
+        let star_d_nodes = self.star_d_nodes(star);
+        for x in star_d_nodes {
             self.initialise_rigid_star_d_node(x, a1);
         }
+        let p = self.partition_of_d(d);
+        let looped = self.collect_constraint_loops(p, 0);
         self.make_passive(d);
         self.set_d_status(d, REDUNDANT);
         self.d_nodes[d].data.flags &= !FLAG_800000;
         self.set_alignment(d);
-        self.make_symmetric_equal_radii(d, a1);
+        let radius = self.make_symmetric_equal_radii(d, a1);
+        if looped {
+            let mut members = vec![d, star_d_nodes[2]];
+            members.extend(radius);
+            self.partitions[p].plan.symmetry_star_loops.push(members);
+        }
     }
 
     /// Step 8 of [`Self::prepare_symmetric_for_resolve`] (0x413850 thru 0x413a80): the internal equal radius d nodes
@@ -218,8 +227,7 @@ impl<F: Application> System<F> {
     ///    `make_unpruned_constraint`. Two ellipses get EQUAL_MAJOR_RADIUS (44) at +328 and EQUAL_MINOR_RADIUS
     ///    (45) at +336.
     /// 4. If the constraint loop of step 3 of [`Self::prepare_symmetric_for_resolve`] exists, the new d nodes go into
-    ///    it, then `loop_complete` (0x316910). The port keeps no loop. `set_loop_statuses` stops for each loop of a
-    ///    symmetry star, thus the members of the loop change no result.
+    ///    it, then `loop_complete` (0x316910). The result is the new d node, which the caller adds to the loop.
     ///
     /// The argument a1 goes to slot 51 of the new d node (`initialise(0, a1, 0)`, 0x414740). There, a1 lets slot 210
     /// (`update_type_classes`) run, and that slot returns at once because `modify_type_classes` is false (measured).
@@ -233,12 +241,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a1 false, for a state other than 4, and for two ellipses: task B.4. No scenario gives them.
-    fn make_symmetric_equal_radii(&mut self, d: Id<DNode>, a1: bool) {
+    fn make_symmetric_equal_radii(&mut self, d: Id<DNode>, a1: bool) -> Option<Id<DNode>> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let kind = self.geometry(g1).kind.0;
         if !matches!(kind, 2 | 3 | 12) {
-            return;
+            return None;
         }
         match self.ends_solvability_state(d, 0) {
             4 => {}
@@ -267,6 +275,7 @@ impl<F: Application> System<F> {
         let list = self.partitions[self.partition_of_d(d)].system_dimensions;
         let radius = self.make_unpruned_constraint(g1, g2, ConstraintKind::EQUAL_RADIUS, list);
         self.symmetric_equal_radii.insert(d, [Some(radius), None]);
+        Some(radius)
     }
 
     /// `DCM2_d_node::constraint_solvability_state(1, graph, false)` (slot 276, 0x3ffe90) with the bond members 1: the
