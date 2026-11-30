@@ -772,9 +772,8 @@ impl<F: Application> System<F> {
                 let Ok(number) = usize::try_from(number) else {
                     continue;
                 };
-                let _ = k;
                 m.as_column_major_mut().fill(0.0);
-                self.write_row_2nd_derivatives(s, row, &mut m, limits);
+                self.write_row_2nd_derivatives(s, row, k, &mut m, limits);
                 let l = lambda[number];
                 for (hv, mv) in h.as_column_major_mut().iter_mut().zip(m.as_column_major_mut().iter()) {
                     *hv -= mv * l;
@@ -783,9 +782,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Slot 288 (`write_2nd_derivatives(M, limits, k, &flag)`) of a row of the list +304 for a component k. The
-    /// functions of the slice do not read k, thus each component writes the same terms. The flag of the original
-    /// has no reader in `second_derivatives`. O(k²).
+    /// Slot 288 (`write_2nd_derivatives(M, limits, k, &flag)`) of a row of the list +304 for a component k. Only the
+    /// star rows read k. The flag of the original has no reader in `second_derivatives`. O(k²).
     ///
     /// - A radius row: the base `DCM2_matrix_row::write_2nd_derivatives` (0x703930, slot 288 of the vtable
     ///   0xde9250), which does nothing.
@@ -797,22 +795,30 @@ impl<F: Application> System<F> {
     ///   `write_2nd_derivative_terms` (0x703550) for (g1, g1), (g2, g2), and (g1, g2). The step limits of the
     ///   two numeric geometries are those of the `zero_derivatives` of `dm_2nd_derivatives`.
     /// - A `DCM2_pp_on_l_row`: [`Self::write_pp_on_l_2nd_derivatives`].
+    /// - A singular tangent row or a star row: the six blocks of [`Self::second_row_blocks`] in their order, with
+    ///   `write_2nd_derivative_terms` and the step limits of `zero_derivatives` of the three numeric geometries.
     ///
     /// # Panics
     ///
-    /// For an end in a numerical set (a record of the types 7 to 10: `dm_derivatives` and the set conversions), and
-    /// for the rows of the singular tangents, the stars, and the parametric curves.
-    pub fn write_row_2nd_derivatives(&self, s: &Subdiagram, row: &MatrixRow, m: &mut Matrix, limits: &mut [f64]) {
+    /// For an end in a numerical set (a record of the types 7 to 10: `dm_derivatives` and the set conversions), for
+    /// the parametric rows, and for the panics of [`Self::second_row_blocks`].
+    pub fn write_row_2nd_derivatives(
+        &self,
+        s: &Subdiagram,
+        row: &MatrixRow,
+        k: usize,
+        m: &mut Matrix,
+        limits: &mut [f64],
+    ) {
         assert!(
             row.parametric.is_none(),
             "DCM2_parametric_row::write_2nd_derivatives (0x706f30, dm_parametric_2nd_derivatives 0x3c5a70) of \
              second_derivatives (0x6f2fb0) is not in the slice"
         );
-        assert!(
-            row.singular.is_none() && row.pattern.is_none(),
-            "write_2nd_derivatives of a singular tangent row (0x706630) or a star row (0x705a60, 0x705490) of \
-             second_derivatives (0x6f2fb0) is not in the slice"
-        );
+        if let Some((g, blocks)) = self.second_row_blocks(s, row, k) {
+            self.write_second_row_blocks(s, g, &blocks, m, limits);
+            return;
+        }
         let crate::system::nodes::VNode::D(d) = row.d else {
             return;
         };
@@ -828,12 +834,13 @@ impl<F: Application> System<F> {
             !in_set(r1) && !in_set(r2),
             "the numerical set of DCM2_dimension_row::write_2nd_derivatives (0x704f80) is not in the slice"
         );
-        let (ng1, ng2) = (self.numeric_geometry(r1), self.numeric_geometry(r2));
-        let circle = |t: i32| t == 2 || t == 12;
-        let skipped = self.an_internal_equal_dimension(d)
-            && circle(ng1.kind())
-            && circle(ng2.kind())
-            && self.concentric_classes(g1, g2);
+        // `dm_2nd_derivatives` writes terms only for the points, the circles, and the lines. The other types (a
+        // pattern node, for example) give zero blocks, and their numeric geometries can have no value in the port.
+        let valued = |g: Id<crate::system::nodes::GNode>| matches!(self.geometry(g).kind.0, 0 | 1 | 2 | 12);
+        let circle = |g: Id<crate::system::nodes::GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let skipped = !valued(g1)
+            || !valued(g2)
+            || (self.an_internal_equal_dimension(d) && circle(g1) && circle(g2) && self.concentric_classes(g1, g2));
         let [a, b, c] = if skipped {
             [
                 Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
@@ -841,6 +848,7 @@ impl<F: Application> System<F> {
                 Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
             ]
         } else {
+            let (ng1, ng2) = (self.numeric_geometry(r1), self.numeric_geometry(r2));
             let data = &self.d_nodes[d].data;
             let res = &self.globals.resolutions;
             let row_data = SecondRow {
@@ -862,9 +870,7 @@ impl<F: Application> System<F> {
             }
             dm_2nd_derivatives(&ng1, &ng2, &row_data, res.relative)
         };
-        let res = &self.globals.resolutions;
-        let l1 = zero_derivatives(&ng1, res.linear, res.angular).step_limits;
-        let l2 = zero_derivatives(&ng2, res.linear, res.angular).step_limits;
+        let (l1, l2) = (self.record_step_limits(r1), self.record_step_limits(r2));
         self.write_2nd_derivative_terms((r1, &l1), (r1, &l1), true, &a, m, limits);
         self.write_2nd_derivative_terms((r2, &l2), (r2, &l2), true, &b, m, limits);
         self.write_2nd_derivative_terms((r1, &l1), (r2, &l2), false, &c, m, limits);
@@ -953,6 +959,41 @@ impl<F: Application> System<F> {
         self.write_2nd_derivative_terms((r1, &l1), (r1, &l1), true, &a, h, limits);
         self.write_2nd_derivative_terms((r2, &l2), (r2, &l2), true, &b, h, limits);
         self.write_2nd_derivative_terms((r1, &l1), (r2, &l2), false, &c, h, limits);
+    }
+
+    /// The six `write_2nd_derivative_terms` (0x703550) of a singular tangent row or a star row: (g1, g1), (g2, g2),
+    /// (g3, g3), (g1, g2), (g1, g3), and (g2, g3), in this order. The step limits of each numeric geometry (+104) are
+    /// those of `zero_derivatives` (0x74f260), as for the dimension rows: L/A, and π/8 · L for the angle of a line
+    /// or a linear pattern (the type of the numeric geometry of a pattern is the type of a line). O(k²).
+    pub fn write_second_row_blocks(
+        &self,
+        s: &Subdiagram,
+        g: [Id<crate::system::nodes::GNode>; 3],
+        blocks: &[Matrix; 6],
+        h: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        let records = g.map(|x| Self::numeric_record(s, x).expect("each geometry of the row has a record"));
+        let l = records.map(|r| self.record_step_limits(r));
+        for ((a, b), block) in [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)].into_iter().zip(blocks) {
+            self.write_2nd_derivative_terms((records[a], &l[a]), (records[b], &l[b]), a == b, block, h, limits);
+        }
+    }
+
+    /// The step limits of `zero_derivatives(L, A)` (0x74f260) of the numeric geometry of a record: L/A, and π/8 · L
+    /// (the angle scale +40) for the component 1 of a line and of a linear pattern, and for the component 2 of an
+    /// ellipse. The type is the type of the geometry (+24, `DCM2_numeric_geometry::type`), thus the function does not
+    /// read the values. O(1).
+    pub(super) fn record_step_limits(&self, r: &NumericG) -> [f64; COMPONENTS] {
+        use crate::model::kinds::GeometryKind;
+        let res = &self.globals.resolutions;
+        let mut l = [res.linear / res.angular; COMPONENTS];
+        match self.geometry(r.node).kind {
+            GeometryKind::LINE | GeometryKind::LINEAR_PATTERN => l[1] = core::f64::consts::FRAC_PI_8 * r.angle_scale,
+            GeometryKind::ELLIPSE => l[2] = core::f64::consts::FRAC_PI_8 * r.angle_scale,
+            _ => {}
+        }
+        l
     }
 
     /// `DCM2_matrix_row::write_2nd_derivative_terms(H, limits, g1, g2, ng1, ng2, M)` (0x703550). O(k1·k2).

@@ -19,7 +19,6 @@ use super::process::MatrixRow;
 use super::rank::{RowDependence, zero_matrix_values};
 use super::solve::RowAt;
 use super::subdiagram::{NumericG, Subdiagram};
-use crate::measure::derivative::zero_derivatives;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, flags};
@@ -588,30 +587,25 @@ impl<F: Application> System<F> {
     /// - A dimension row: [`Self::dimension_write_2nd_derivatives`] (0x704f80).
     /// - A `DCM2_pp_on_l_row`: [`Self::pp_on_l_write_2nd_derivatives`] (0x706b90).
     /// - A radius row: the empty base function (0x703930).
+    /// - A singular tangent row (0x706630) or a star row (0x705a60, 0x705490): the six blocks of
+    ///   [`Self::second_row_blocks`] for the component, which set no failure.
     ///
     /// The step limits of the original are a local vector of the caller, which reads no limit. Thus the port does
-    /// not write them.
+    /// not keep them.
     ///
     /// # Panics
     ///
-    /// For a singular tangent row (0x706630), a pattern or a symmetry row (0x705a60, 0x705490), and a parametric row
-    /// (0x706f30).
+    /// For a parametric row (0x706f30), and for the panics of [`Self::second_row_blocks`].
     fn write_2nd_derivatives(&self, s: &Subdiagram, row: &MatrixRow, component: usize, h: &mut Matrix) -> bool {
-        let _ = component;
-        assert!(
-            row.singular.is_none(),
-            "DCM2_singular_tangent_row::write_2nd_derivatives (0x706630) is not in the slice"
-        );
-        if let Some(star) = row.pattern {
-            if self.is_symmetry_star(star) {
-                panic!("DCM2_symmetry_row::write_2nd_derivatives (0x705490) is not in the slice");
-            }
-            panic!("DCM2_pattern_row::write_2nd_derivatives (0x705a60) is not in the slice");
-        }
         assert!(
             row.parametric.is_none(),
             "DCM2_parametric_row::write_2nd_derivatives (0x706f30) is not in the slice"
         );
+        if let Some((g, blocks)) = self.second_row_blocks(s, row, component) {
+            let mut limits = vec![0.0; h.cols()];
+            self.write_second_row_blocks(s, g, &blocks, h, &mut limits);
+            return false;
+        }
         match (row.d, &row.pp_on_l) {
             (VNode::R(_), _) => false,
             (VNode::D(d), Some(pp)) => self.pp_on_l_write_2nd_derivatives(s, d, pp, h),
@@ -624,12 +618,14 @@ impl<F: Application> System<F> {
     ///
     /// A dimension row (0x703a20) adds the two ends of the d node, and a `DCM2_pp_on_l_row` (0x704410) its two points
     /// and its line, with `more_non_zero_2nd_derivatives` (0x703950): each component with the fixed type 0 and a
-    /// column of 0 or more.
+    /// column of 0 or more. A singular tangent row (0x7043b0) and a star row (0x704280, 0x7041e0) add their three
+    /// geometries ([`Self::second_row_geometries`]).
     fn non_zero_2nd_derivative_entries(&self, s: &Subdiagram, row: &MatrixRow, n: usize) -> Vec<usize> {
-        let ends: Vec<Id<GNode>> = match (row.d, &row.pp_on_l) {
-            (VNode::R(_), _) => Vec::new(),
-            (VNode::D(_), Some(pp)) => vec![pp.p1, pp.p2, pp.line],
-            (VNode::D(d), None) => self.d_ends(d).to_vec(),
+        let ends: Vec<Id<GNode>> = match (row.d, &row.pp_on_l, self.second_row_geometries(row)) {
+            (_, _, Some(g)) => g.to_vec(),
+            (VNode::R(_), _, None) => Vec::new(),
+            (VNode::D(_), Some(pp), None) => vec![pp.p1, pp.p2, pp.line],
+            (VNode::D(d), None, None) => self.d_ends(d).to_vec(),
         };
         let mut marks = vec![false; n];
         for g in ends {
@@ -912,9 +908,7 @@ impl<F: Application> System<F> {
         let (Some(ra), Some(rb)) = (Self::numeric_record(s, g[0]), Self::numeric_record(s, g[1])) else {
             return;
         };
-        let res = &self.globals.resolutions;
-        let la = zero_derivatives(&self.numeric_geometry(ra), res.linear, res.angular).step_limits;
-        let lb = zero_derivatives(&self.numeric_geometry(rb), res.linear, res.angular).step_limits;
+        let (la, lb) = (self.record_step_limits(ra), self.record_step_limits(rb));
         let mut limits = vec![0.0; h.cols()];
         self.write_2nd_derivative_terms((ra, &la), (rb, &lb), g[0] == g[1], block, h, &mut limits);
     }
