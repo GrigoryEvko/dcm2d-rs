@@ -885,12 +885,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::bond_d_node_satisfied`].
+    /// For a renormalised d node, and for the panics of [`Self::bond_d_node_satisfied`].
     #[must_use]
     pub fn failing_part_child_bond_constraints(&self, g: Id<GNode>) -> bool {
         self.active_bonds(g).into_iter().any(|h| {
             let d = self.bonds[h].d_node;
             let part_child = (self.d_nodes[d].bonds.iter()).any(|&e| self.geometry(self.bonds[e].g_node).frustum_reads);
+            // Slot 82 of a renormalised DISTANCE sends `satisfied` to 0x41141e: `DCM2_dm_measured_value` of the
+            // effective type, then `specified_half_spaces_satisfied` (0x4122d7), which asks slot 95 again. Measured
+            // with `gdb` in the CAD model of the seed 125. The port measures the type of the d node.
+            assert!(
+                !(part_child && self.split_nodes.renormalised.contains_key(&d)),
+                "satisfied (0x40f150) of a renormalised d node with a part child (0x41141e) in failing_constraints \
+                 comes with task S.3"
+            );
             part_child && !self.bond_d_node_satisfied(d)
         })
     }
