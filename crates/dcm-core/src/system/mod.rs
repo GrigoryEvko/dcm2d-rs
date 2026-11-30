@@ -106,6 +106,7 @@ pub mod singular;
 pub mod soft_reference;
 pub mod spline;
 pub mod spline_balance;
+pub mod spline_enquiry;
 pub mod spline_erase;
 pub mod spline_fast;
 pub mod spline_interp;

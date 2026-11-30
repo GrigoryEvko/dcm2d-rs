@@ -71,12 +71,12 @@ fn name(text: &str) -> EnumValue {
 }
 
 /// Return the transform of a move by `step`.
-const fn translation(step: Vec2) -> [[f64; 3]; 3] {
+pub(super) const fn translation(step: Vec2) -> [[f64; 3]; 3] {
     [[1.0, 0.0, step[0]], [0.0, 1.0, step[1]], [0.0, 0.0, 1.0]]
 }
 
 /// Return the transform of a turn by `angle` radians around the point `c`.
-fn rotation(c: Vec2, angle: f64) -> [[f64; 3]; 3] {
+pub(super) fn rotation(c: Vec2, angle: f64) -> [[f64; 3]; 3] {
     let [cos, sin] = direction_at(angle);
     [
         [cos, -sin, c[0] - cos * c[0] + sin * c[1]],
@@ -1243,6 +1243,18 @@ impl Sketch {
 /// Make the CAD session of a seed: the knobs of the COMSOL profile, the options, a frame, the growth of the sketch,
 /// the constraints of the style, and the events. O(n³) in the geometries.
 pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
+    session(seed, size, exact, false)
+}
+
+/// Make the session of the profile `api` of a seed: the CAD session of [`make`] up to its events, then the calls of
+/// task C.1ek (refer to [`super::api`]) in place of the calls of task T.4. Thus each step before the calls is a step of
+/// the CAD session of the same seed and size. O(n³) in the geometries.
+pub(super) fn make_api(seed: u64, size: usize, exact: bool) -> Scenario {
+    session(seed, size, exact, true)
+}
+
+/// The work of [`make`] and of [`make_api`] (with `api`).
+fn session(seed: u64, size: usize, exact: bool, api: bool) -> Scenario {
     let mut rng = Rng::new(seed);
     let knobs = knobs(&mut rng, size, exact);
     let mut sketch = Sketch::new(rng, knobs);
@@ -1258,11 +1270,16 @@ pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         sketch.solve();
     }
     sketch.cad_events();
-    sketch.cad_calls();
+    if api {
+        sketch.api_calls();
+    } else {
+        sketch.cad_calls();
+    }
+    let (start, module) = if api { ("api", "api") } else { ("cad", "cad") };
     let description = format!(
-        "A generated sketch in the calls of a CAD application (dcm_oracle::generate::cad, seed {seed}, size {size}): \
-         {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid {:?}, {} \
-         solves{}.",
+        "A generated sketch in the calls of a CAD application (dcm_oracle::generate::{module}, seed {seed}, size \
+         {size}): {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid \
+         {:?}, {} solves{}.",
         sketch.geometry.len(),
         sketch.dimensions.len(),
         sketch.cad.patterns.len(),
@@ -1275,7 +1292,7 @@ pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         if exact { ", exact" } else { "" }
     );
     Scenario {
-        name: format!("cad_{seed}_{size}{}", if exact { "_exact" } else { "" }),
+        name: format!("{start}_{seed}_{size}{}", if exact { "_exact" } else { "" }),
         description,
         resolutions: None,
         profile: Profile::Oracle,

@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
 
+pub mod api;
 pub mod cad;
 pub mod host;
 pub mod run;
@@ -48,11 +49,14 @@ pub enum GeneratorProfile {
     Comsol,
     /// The calls of a CAD sketcher (refer to [`cad`])
     Cad,
+    /// The CAD session of [`GeneratorProfile::Cad`], with the calls of the smaller C functions of task C.1ek at the end
+    /// in place of the calls of task T.4 (refer to [`api`])
+    Api,
 }
 
 impl GeneratorProfile {
     /// The profiles, in the sequence of their names.
-    pub const ALL: [Self; 2] = [Self::Comsol, Self::Cad];
+    pub const ALL: [Self; 3] = [Self::Comsol, Self::Cad, Self::Api];
 
     /// Return the name of the profile, as the JSON and the driver give it.
     #[must_use]
@@ -60,6 +64,7 @@ impl GeneratorProfile {
         match self {
             Self::Comsol => "comsol",
             Self::Cad => "cad",
+            Self::Api => "api",
         }
     }
 
@@ -74,7 +79,7 @@ impl GeneratorProfile {
     pub const fn application(self) -> Profile {
         match self {
             Self::Comsol => Profile::ComsolBatch,
-            Self::Cad => Profile::Oracle,
+            Self::Cad | Self::Api => Profile::Oracle,
         }
     }
 }
@@ -1209,7 +1214,7 @@ impl Sketch {
     fn solve(&mut self) {
         match self.profile {
             GeneratorProfile::Comsol => self.build(),
-            GeneratorProfile::Cad => self.cad_solve(),
+            GeneratorProfile::Cad | GeneratorProfile::Api => self.cad_solve(),
         }
     }
 
@@ -2484,6 +2489,7 @@ pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scena
     match profile {
         GeneratorProfile::Comsol => make(seed, size, false),
         GeneratorProfile::Cad => cad::make(seed, size, false),
+        GeneratorProfile::Api => cad::make_api(seed, size, false),
     }
 }
 
@@ -2494,6 +2500,7 @@ pub fn generate_exact_with(profile: GeneratorProfile, seed: u64, size: usize) ->
     match profile {
         GeneratorProfile::Comsol => make(seed, size, true),
         GeneratorProfile::Cad => cad::make(seed, size, true),
+        GeneratorProfile::Api => cad::make_api(seed, size, true),
     }
 }
 

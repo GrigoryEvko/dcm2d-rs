@@ -62,6 +62,10 @@ const STUB_MARK: &str = "crate::not_implemented(\"";
 /// them gives an error entry, because the size of the output in [`CALLS`] is too small.
 pub const GUARD: usize = 8;
 
+/// The number of values of the output buffer of `DCM_spline_discontinuities`: more than the number of the distinct
+/// inner knots of each generated spline.
+pub const DISCONTINUITY_BUFFER: usize = 32;
+
 /// Return the names of the C functions that are stubs of `dcm-capi`: each function of `generated/stubs.rs` that calls
 /// `not_implemented`. A stub stops the process. O(n) in the text at the first call.
 #[must_use]
@@ -541,6 +545,10 @@ calls! {
     DCM_set_non_algebraic(n: i = Param::Int) -> Void;
     /// `DCM_transform_spline(ds, g, mat)`: apply a transform to a spline (a `DCM_bs_status`)
     DCM_transform_spline(g: p = N('g'), matrix: p = Param::Matrix) -> Int;
+    /// `DCM_spline_discontinuities(ds, g, n, &count, values)` (0x39a740): the parameters of the discontinuities of the
+    /// derivative `n` of a spline (a `DCM_bs_status`). The buffer has room for [`DISCONTINUITY_BUFFER`] values
+    DCM_spline_discontinuities(g: p = N('g'), n: i = Param::Int, count: p = OutInt,
+        values: p = OutDoubles(DISCONTINUITY_BUFFER)) -> Int;
     /// `DCM_update_extensions(ds, g)`
     DCM_update_extensions(g: p = N('g')) -> Unsigned;
     /// `DCM_move_to_set(ds, g, set)` (0x39a8c0): put the geometry `g` into the set `set` (the geometry types 7 thru 10)

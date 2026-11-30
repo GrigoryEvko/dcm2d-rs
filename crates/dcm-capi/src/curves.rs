@@ -1,5 +1,6 @@
 //! The C functions of the splines and of the help parameters: `DCM_add_spline_g`, `DCM_replace_spline`,
-//! `DCM_update_spline`, `DCM_help_parameter`, `DCM_help_parameters`, and `DCM_spline_evaluator`.
+//! `DCM_update_spline`, `DCM_help_parameter`, `DCM_help_parameters`, `DCM_spline_evaluator`, `DCM_transform_spline`,
+//! `DCM_spline_discontinuities`, and `DCM_update_extensions`.
 //!
 //! `DCM_help_parameter` gives the help parameter of a d node on an ellipse or a spline. The core has no
 //! `help_parameters` (task B.3): this core entry panics. [`with_system`] catches the panic, the system becomes failed,
@@ -9,7 +10,7 @@
 //! The lifetime rule of the arrays of a `DCM_bs_data`: `DCM_add_spline_g` reads them only during the call, and the
 //! core keeps a copy (`dcm_core::system::spline`). The caller can free them after the call.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_int, c_uint, c_void};
 use core::ptr::null_mut;
 
 use dcm_core::model::arena::Id;
@@ -467,4 +468,90 @@ pub unsafe extern "C" fn DCM_spline_evaluator(
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
+}
+
+/// `DCM_transform_spline(ds, gn, mat)` (0x39a710): apply the transform `mat` to the control points of the spline `gn`.
+/// Refer to `System::transform_spline` of the core. A null g node gives `BAD_DATA` (the manager, 0x68de40), and a null
+/// matrix also gives `BAD_DATA`. A failed system gives `BAD_DATA`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. `mat` must be null or
+/// point to three readable rows of three values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_transform_spline(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    mat: *mut [f64; 3],
+) -> ffi::DCM_bs_status {
+    const NAME: &str = "DCM_transform_spline";
+    let work = |system: &mut System<CApp>| -> ffi::DCM_bs_status {
+        if gn.is_null() {
+            return BsStatus::BadData.into();
+        }
+        let g = g_node(system, NAME, gn);
+        // SAFETY: the caller gives a null matrix or three readable rows of three values.
+        let matrix = (!mat.is_null()).then(|| unsafe { mat.cast::<[[f64; 3]; 3]>().read_unaligned() });
+        system.transform_spline(g, matrix.as_ref()).into()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
+}
+
+/// `DCM_spline_discontinuities(ds, gn, n, &count, values)` (0x39a740): the discontinuities of the derivative `n` of the
+/// spline `gn`. Refer to `System::spline_discontinuities` of the core. A null g node gives `BAD_DATA` (the manager,
+/// 0x68df30). For `OK`, the function writes the count and the values for each pointer that is not null. A failed system
+/// gives `BAD_DATA`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. `counts` must be null
+/// or writable, and `values` must be null or have room for each discontinuity.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_spline_discontinuities(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    n: c_int,
+    counts: *mut c_int,
+    values: *mut f64,
+) -> ffi::DCM_bs_status {
+    const NAME: &str = "DCM_spline_discontinuities";
+    let work = |system: &mut System<CApp>| -> ffi::DCM_bs_status {
+        if gn.is_null() {
+            return BsStatus::BadData.into();
+        }
+        let (status, found) = system.spline_discontinuities(g_node(system, NAME, gn), n);
+        if let Some(found) = found {
+            // SAFETY: the caller gives a null or writable count.
+            if let Some(count) = unsafe { counts.as_mut() } {
+                *count = c_int::try_from(found.len()).unwrap_or(c_int::MAX);
+            }
+            if !values.is_null() {
+                // SAFETY: the caller gives room for each discontinuity at `values`.
+                unsafe { core::ptr::copy_nonoverlapping(found.as_ptr(), values, found.len()) };
+            }
+        }
+        status.into()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
+}
+
+/// `DCM_update_extensions(ds, gn)` (0x39a8d0): the update of the extensions of the geometry `gn`. Refer to
+/// `System::update_extensions` of the core. A null g node gives 1 (the manager, 0x690480). A failed system gives 1.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_update_extensions(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) -> c_uint {
+    const NAME: &str = "DCM_update_extensions";
+    let work = |system: &mut System<CApp>| -> c_uint {
+        if gn.is_null() {
+            return 1;
+        }
+        system.update_extensions(g_node(system, NAME, gn))
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 1, work) }
 }
