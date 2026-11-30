@@ -866,7 +866,7 @@ impl<F: Application> System<F> {
     ///
     /// A star d node (of a pattern, a symmetry, or a midpoint star) uses [`Self::star_satisfied`]. Each other d node,
     /// for example the internal PARALLEL or CONCENTRIC of a pattern node and its reference, uses
-    /// [`Self::d_node_satisfied_with`] with the option 1. The second argument 1 acts only in the cases 6 (the
+    /// [`Self::d_node_satisfied_option`] with the option 1. The second argument 1 acts only in the cases 6 (the
     /// parametric coincident) and 54 of `satisfied`, which the port does not have.
     ///
     /// # Panics
@@ -885,23 +885,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a renormalised d node, and for the panics of [`Self::bond_d_node_satisfied`].
+    /// For the panics of [`Self::bond_d_node_satisfied`].
     #[must_use]
     pub fn failing_part_child_bond_constraints(&self, g: Id<GNode>) -> bool {
         self.active_bonds(g).into_iter().any(|h| {
             let d = self.bonds[h].d_node;
             let part_child = (self.d_nodes[d].bonds.iter()).any(|&e| self.geometry(self.bonds[e].g_node).frustum_reads);
-            // Slot 82 of a renormalised DISTANCE sends `satisfied` to 0x41141e: `DCM2_dm_measured_value` of the
-            // effective type, then `specified_half_spaces_satisfied` (0x4122d7), which asks slot 95 again. Measured
-            // with `gdb` in the CAD model of the seed 125. The port measures the type of the d node.
-            // The test at 0x40f5c5 takes this path only for the type 0 (+236).
-            let renormalised_distance =
-                self.d_nodes[d].kind == ConstraintKind::DISTANCE && self.split_nodes.renormalised.contains_key(&d);
-            assert!(
-                !(part_child && renormalised_distance),
-                "satisfied (0x40f150) of a renormalised d node with a part child (0x41141e) in failing_constraints \
-                 comes with task S.3"
-            );
             part_child && !self.bond_d_node_satisfied(d)
         })
     }
@@ -928,7 +917,7 @@ impl<F: Application> System<F> {
 
     /// Slot 107 (`satisfied(1, 1, 0)`) of the d node `d` of a bond, as `failing_constraints` (0x4359f0) calls it. A
     /// star d node (of a pattern, a symmetry, or a midpoint star) uses [`Self::star_satisfied`]. Each other d node uses
-    /// [`Self::d_node_satisfied_with`] with the option 1 and the internal distances. O(1), plus the measure.
+    /// [`Self::d_node_satisfied_option`] with the option 1. O(1), plus the measure.
     ///
     /// # Panics
     ///
@@ -941,7 +930,7 @@ impl<F: Application> System<F> {
             return self.star_satisfied(d);
         }
         self.stop_at_override(d, 107);
-        self.d_node_satisfied_with(d, 1, true)
+        self.d_node_satisfied_option(d, 1)
     }
 
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
