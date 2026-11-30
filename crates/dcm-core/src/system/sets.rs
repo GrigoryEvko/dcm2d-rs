@@ -588,6 +588,11 @@ impl<F: Application> System<F> {
     /// must be `g`. With alt, the head goes into the alt. For the code 6, the head and `g` get the kind at +292. Else
     /// `g` gets +292 = 5. The caller makes the stack from the bonds of the util (`enquire_bonds`).
     ///
+    /// A util with coupled constraints (two or more internal equal distances of one equal size) gives 0, unless it
+    /// has three bonds and `two_equal_d_plus_one_set_resolvable` is `true`. Measured with `gdb` in the COMSOL model
+    /// of the seed 3281 (size 30): after the s index of three bonds, a node with two internal equal distances gets 0
+    /// here, then the code 23 from `locally_numerical_resolvable` (V = 2).
+    ///
     /// # Panics
     ///
     /// For the kind 4 (the types 3 to 6 and 18 to 21, task B.3), and for the panics of [`Self::variable_radius_set`]
@@ -641,8 +646,13 @@ impl<F: Application> System<F> {
         if self.util_a_minimum(u) && self.geometry(set).kind != GeometryKind::POINT {
             return 0;
         }
-        // `coupled_constraints` is false in the port.
+        // Decompiled lines 133 to 146: the head itself, or a different head with an alt. Coupled constraints
+        // (`coupled_constraints`, 0x9237e0: two or more internal equal distances of one equal size) then need three
+        // bonds in the util (the count +1048) and `two_equal_d_plus_one_set_resolvable` (0x9246e0).
         if set != g && !alt {
+            return 0;
+        }
+        if self.coupled_constraints(u) && !(u.bonds.len() == 3 && self.two_equal_d_plus_one_set_resolvable(u)) {
             return 0;
         }
         if alt {
