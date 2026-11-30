@@ -38,6 +38,17 @@ impl TempMoveTransforms {
         Self::default()
     }
 
+    /// The object of an inline constructor that writes 1 into the byte +1088 (`reapply`), as
+    /// `analyse_ambiguous_by_dcm` (0x3691b0) does: each node gets slot 241 at once, and its move transform again in
+    /// the destructor. O(1).
+    #[must_use]
+    pub fn reapplying() -> Self {
+        Self {
+            reapply: true,
+            ..Self::default()
+        }
+    }
+
     /// The nodes on the stack, from the first push. O(1).
     #[must_use]
     pub fn nodes(&self) -> &[Id<GNode>] {
@@ -210,6 +221,19 @@ mod tests {
         s.temp_move_release(temp);
         assert_eq!(s.geometry(g[0]).slots.slots[k], Transform2d::IDENTITY);
         assert!(s.g_nodes[g[0]].flags & G_MOVE_TRANSFORM != 0);
+    }
+
+    #[test]
+    fn a_reapplying_object_takes_the_move_transform_away_until_the_release() {
+        let (mut s, g, t) = moved_points(512);
+        s.g_nodes[g[0]].flags |= G_MOVE_TRANSFORM | G_MOVED;
+        let k = s.globals.apply_state.slot();
+        s.set_move_transform(g[0], &t);
+        let mut temp = TempMoveTransforms::reapplying();
+        assert!(s.temp_move_apply_to(&mut temp, [Some(g[0]), None, None, None]));
+        assert_eq!(s.geometry(g[0]).slots.slots[k], Transform2d::IDENTITY);
+        s.temp_move_release(temp);
+        assert_eq!(s.geometry(g[0]).slots.slots[k], t);
     }
 
     #[test]

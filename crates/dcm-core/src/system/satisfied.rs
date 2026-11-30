@@ -853,6 +853,11 @@ impl<F: Application> System<F> {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
         }
+        // TODO(SKIP_DEFINING_RENORMALISED of lc_being_dragged): without the manager globals byte +19, slot 82 of a
+        // renormalise r node (`DCM2_renormalise_r_node::renormalised`, 0x93dec0) gives 1, thus the original gives
+        // `true` with no measure (measured with `gdb` in the COMSOL model 9244). The port measures such a node. With
+        // the early `true`, the last chance of the CAD model 5514 solves where the original does not, because
+        // `lc_being_dragged` does not skip the defining renormalised d nodes yet. Thus the model leaves "agree".
         // A `DCM2_directed_r_node` has its own slot 170 (`from_directed`).
         self.stop_at_directed_r_override(r, 170);
         // LABEL_6 (0x93fc50): a drag construction (+248 bit 1, slot 88) of the type 61, or of the type 3, 10, or 11

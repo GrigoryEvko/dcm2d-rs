@@ -123,7 +123,9 @@ impl<F: Application> System<F> {
     /// 7. After the solve: [`Self::try_again_with_safe_equations`] can set +373 and do the pass again. `tidy_up`
     ///    (0x75bd90) deletes the rows, and `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes nothing. With a conic in
     ///    the global data, a failed pass gets [`Self::fix_conic_rho_values`] one time. A result 2 or 3 with
-    ///    [`Self::numerical_occs_solved`] ends the loop. After a failed pass, a pass with f3 = 1 saves its state into
+    ///    [`Self::numerical_occs_solved`] ends the loop. Else a record whose removed rows are not satisfied and whose
+    ///    correction is more than 0 marks its rows as broken, and the pass runs again after the restore. A result 2
+    ///    or 3 with no such correction is a failed pass. After a failed pass, a pass with f3 = 1 saves its state into
     ///    the second cache, and the first cache gives back the start state (the detail 0).
     /// 8. After all the passes fail, [`Self::try_homotopy_solving`].
     /// 9. The tail ([`Self::compute_tail`]).
@@ -282,11 +284,21 @@ impl<F: Application> System<F> {
             }
             if solved {
                 // LABEL_47: the port makes no occurrence row (+312), thus LABEL_108.
-                assert!(
-                    self.numerical_occs_solved(s),
-                    "the broken occurrence rows of compute (0x762f50) are not in the slice"
-                );
-                break;
+                let Some(v) = self.numerical_occ_not_solved(s) else {
+                    break;
+                };
+                // LABEL_108: a record whose removed rows are not satisfied, with a correction more than 0, marks its
+                // rows as broken, and the same pass runs again (`--v22`). The constraints of the dimension system
+                // (+2452) get the change of `n_constraints_correction`. A record with no correction changes nothing.
+                // Then the failed pass continues at LABEL_95 or LABEL_52.
+                if s.v[v].constraint_correction > 0 {
+                    let before = self.n_constraints_correction(s);
+                    s.v[v].mark_occ_rows_as_broken();
+                    pass = pass.wrapping_sub(1);
+                    let after = self.n_constraints_correction(s);
+                    let counts = &mut self.partitions[p].balance_counts;
+                    counts[1] = counts[1].wrapping_add(before.wrapping_sub(after));
+                }
             }
             // LABEL_95 and LABEL_52: a pass with f3 = 1 saves its failed state into the second cache. Then the first
             // cache gives back the state of the start.
