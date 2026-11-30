@@ -388,8 +388,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a split marker partner
-    /// (slot 112, `a_midstar_node`), for two supports with an internal equal distance and three support rows in a set
-    /// of the kind 0 (`two_equal_d_plus_one_set_resolvable`, task B.4), and for the panics of
+    /// (slot 112, `a_midstar_node`), for the panics of `two_equal_d_plus_one_set_resolvable` (two supports with an
+    /// internal equal distance and three support rows in a set of the kind 0), and for the panics of
     /// [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
         &self,
@@ -528,14 +528,18 @@ impl<F: Application> System<F> {
                 None
             };
             let Some(ok) = checked else { continue };
-            // `LABEL_77` (0x900b5b): `two_equal_d_plus_one_set_resolvable` (0x9246e0) runs for v60 = 2, v78 = 3, and
-            // v55. If it is true, the walk goes on to the next member (`LABEL_138`).
+            // `LABEL_77` (0x900b5b): a util from the bond stack (constructor 0x9227f0, which copies the stack from its
+            // top, thus the first support is the top of the util) goes to `two_equal_d_plus_one_set_resolvable`
+            // (0x9246e0) for v60 = 2, v78 = 3, and v55. If it is true, the walk goes on to the next member
+            // (`LABEL_138`), and the head stays.
             if equal_supports == 2 && rows == 3 && equal_distances {
-                not_in_slice(
-                    "two_equal_d_plus_one_set_resolvable of check_set_resolvable",
-                    0x92_46e0,
-                    "B.4",
-                );
+                let stacked = ResolvingUtil {
+                    bonds: supports.iter().rev().copied().collect(),
+                    ..ResolvingUtil::default()
+                };
+                if self.two_equal_d_plus_one_set_resolvable(&stacked) {
+                    continue;
+                }
             }
             if variable_ok || variable.is_none() {
                 variable = None;

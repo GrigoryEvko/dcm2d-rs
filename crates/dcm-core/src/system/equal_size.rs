@@ -470,26 +470,6 @@ impl<F: Application> System<F> {
         es.size
     }
 
-    /// `DCM2_g_node::resolve_coupled_equal_distances(stack, R, U)` (0x902fd0) in the full resolve of a node: the
-    /// bonds of `stack` whose d nodes are internal equal distances. With one such bond or none, the function does
-    /// nothing. With more, an equal size whose hes nodes are all in the stack resolves (`i_am_resolved` 0x482bc0 and
-    /// slot 174). O(s) in the stack.
-    ///
-    /// # Panics
-    ///
-    /// For more than one internal equal distance in the stack (task B.4).
-    pub fn resolve_coupled_equal_distances(&self, stack: &[Id<super::nodes::Bond>]) {
-        let coupled = stack
-            .iter()
-            .filter(|&&h| self.an_internal_equal_distance(self.bonds[h].d_node))
-            .count();
-        assert!(
-            coupled <= 1,
-            "resolve_coupled_equal_distances (0x902fd0) with two or more internal equal distances in the stack comes \
-             with task B.4"
-        );
-    }
-
     /// `DCM2_g_node::resolve_coupled_equal_distances(stack, R, U)` (0x902fd0) with the resolve of the equal sizes, for
     /// the stack of `resolvable` in the sequence of the pushes. O(s²) in the stack, plus the resolves.
     ///
@@ -1014,15 +994,6 @@ pub(crate) mod tests {
         s.equal_size_mut_for_resolve(size).set_value_in(state_13, 4.0);
         s.equal_scalar_set_solved_status(size, false, state_13);
         assert_eq!((s.s_status(size), s.g_nodes[size].underdefined), (12, 0));
-    }
-
-    #[test]
-    #[should_panic(expected = "resolve_coupled_equal_distances (0x902fd0) with two or more")]
-    fn the_coupled_equal_distances_stop_at_two_in_the_stack() {
-        let (s, _, internal, _) = prepared();
-        let stack = [s.d_nodes[internal[0]].bonds[0], s.d_nodes[internal[1]].bonds[0]];
-        s.resolve_coupled_equal_distances(&stack[..1]);
-        s.resolve_coupled_equal_distances(&stack);
     }
 
     /// The measured family of the guard of the prune takes a pair with no fixed end.

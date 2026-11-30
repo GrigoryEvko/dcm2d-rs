@@ -28,7 +28,7 @@ use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::system::nodes::{Bond, GNode, Geometry};
-use crate::system::resolve::RESOLVED;
+use crate::system::resolve::{RESOLVED, ResolvingUtil};
 use crate::system::{Partition, System};
 
 /// The internal status 13 (`UNDER_DEF`) that a set gets after its compute.
@@ -109,8 +109,8 @@ impl<F: Application> System<F> {
     /// node `g` with the code 6, and resolve it. The result is `true` if the set resolves. O(n) in the supports, with a
     /// `resolvable` call for each partner.
     ///
-    /// `resolve_coupled_equal_distances` is [`Self::resolve_coupled_equal_distances`]. The set gets the kind of the set bond
-    /// type of `g` (+292). If the set resolves, it gets the next sequence number of the plan. Else slot 21 erases the
+    /// `resolve_coupled_equal_distances(stack, R, U)` (0x902fd0) runs first ([`Self::resolve_coupled_equal_distances_in`]).
+    /// The set gets the kind of the set bond type of `g` (+292). If the set resolves, it gets the next sequence number of the plan. Else slot 21 erases the
     /// set ([`Self::erase_resolved_set`]). With an empty stack, the original does not resolve the set and does not
     /// erase it: the set stays at the head of the resolved list.
     pub fn resolve_set(
@@ -120,7 +120,7 @@ impl<F: Application> System<F> {
         stack: &[Id<Bond>],
         unknown: Id<NodeList<GNode>>,
     ) -> bool {
-        self.resolve_coupled_equal_distances(stack);
+        self.resolve_coupled_equal_distances_in(p, stack, unknown);
         let kind = self.g_nodes[g].set_bond_type;
         let set = self.make_resolved_set(p, stack, kind);
         if stack.is_empty() {
@@ -148,8 +148,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As `construct_set_type`: for the kind 4 (task B.3), and for three supports with the set type 1
-    /// (`two_equal_d_plus_one_set_resolvable`, 0x9246e0, task B.5).
+    /// As `construct_set_type`.
     pub fn make_resolved_set(&mut self, p: Id<Partition>, stack: &[Id<Bond>], kind: i32) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, false);
         geometry.internal = true;
@@ -184,13 +183,12 @@ impl<F: Application> System<F> {
     ///    whose partner is `concentric` with M, gives the type 1 again.
     ///
     /// The type 2 ends the function. For the type 1, a util of three bonds goes to
-    /// `two_equal_d_plus_one_set_resolvable`. More than two supports then give the type 0, and two supports or less
-    /// clear +552.
+    /// `two_equal_d_plus_one_set_resolvable` (0x9246e0). If it gives `true`, the type 1 and +552 stay. Else more than
+    /// two supports give the type 0, and two supports or less clear +552.
     ///
     /// # Panics
     ///
-    /// For the kind 4 (task B.3), and for three supports with the type 1 (`two_equal_d_plus_one_set_resolvable`,
-    /// 0x9246e0, task B.5).
+    /// For the kind 4 (task B.3), and for the panics of `two_equal_d_plus_one_set_resolvable`.
     fn construct_set_type(&self, supports: &[Id<Bond>], kind: i32) -> (i32, Option<Id<GNode>>) {
         let mut set_type = 1;
         let mut variable = None;
@@ -226,11 +224,18 @@ impl<F: Application> System<F> {
         if set_type != 1 {
             return (set_type, variable);
         }
-        match supports.len() {
-            3 => not_in_slice("two_equal_d_plus_one_set_resolvable of construct_set", 0x92_46e0, "B.5"),
-            n if n > 2 => (0, variable),
-            _ => (1, None),
+        // The util of `construct_set` copies the stack from its top (constructor 0x9227f0), thus its top is the last
+        // support.
+        if supports.len() == 3 {
+            let stacked = ResolvingUtil {
+                bonds: supports.to_vec(),
+                ..ResolvingUtil::default()
+            };
+            if self.two_equal_d_plus_one_set_resolvable(&stacked) {
+                return (1, variable);
+            }
         }
+        if supports.len() > 2 { (0, variable) } else { (1, None) }
     }
 
     /// `DCM2_resolved_set::support_h_nodes()` (slot 38, 0x912bf0): the supports in their sequence, without the types
