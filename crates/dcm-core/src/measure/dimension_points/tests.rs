@@ -587,3 +587,48 @@ fn a_measure_with_a_half_space_needs_the_corrected_dimension_points() {
         RESOLUTIONS,
     );
 }
+
+fn spline_kind_geometry() -> BondGeometry<'static> {
+    let mut g = point(0.0, 0.0);
+    g.kind = GeometryKind::SPLINE;
+    g
+}
+
+#[test]
+fn the_measurable_dimensions_follow_the_masks_of_the_types() {
+    let (p, c, l) = (point(0.0, 0.0), circle(0.0, 0.0, 1.0), line(0.0, 0.0, 1.0, 0.0));
+    // The mask 0x300000041036 gives `true` for each pair, and a type outside the masks or more than 45 gives `false`.
+    for kind in [1, 2, 4, 5, 12, 18, 44, 45] {
+        assert!(dm_measurable_dimension(&p, &spline_kind_geometry(), kind));
+    }
+    for kind in [3, 8, 43, 46, -1] {
+        assert!(!dm_measurable_dimension(&p, &c, kind));
+    }
+    // The types 0, 6, and 7: a spline (type bit 0x20 of the mask 0xD0070) or a pattern 17 gives `false`.
+    for kind in [0, 6, 7] {
+        assert!(dm_measurable_dimension(&l, &c, kind));
+        assert!(!dm_measurable_dimension(&c, &spline_kind_geometry(), kind));
+        let mut pattern = p;
+        pattern.kind = GeometryKind(17);
+        assert!(!dm_measurable_dimension(&pattern, &c, kind));
+    }
+}
+
+#[test]
+fn the_measure_of_a_tangent_is_the_distance_of_the_near_points() {
+    let globals = crate::construct::bond::tests::globals();
+    // A line and a circle: the near point on the circle is (0, 1.25), on the line (0, 0).
+    let (l, c) = (line(-1.0, 0.0, 1.0, 0.0), circle(0.0, 2.0, 0.75));
+    assert_eq!(dm_measure_dimension(&l, &c, 7, &globals), 1.25);
+    assert_eq!(dm_measure_dimension(&c, &l, 0, &globals), 1.25);
+    // The type 6 with two circles: |c1 − c2| + (r1 − r2).
+    let c2 = circle(3.0, 6.0, 2.0);
+    assert_eq!(dm_measure_dimension(&c, &c2, 6, &globals), 5.0 - 1.25);
+}
+
+#[test]
+#[should_panic(expected = "the dimension type 2 of DCM2_dm_measure_dimension (0x38cd10) comes with task G.7")]
+fn the_measure_of_a_radius_is_not_ported() {
+    let globals = crate::construct::bond::tests::globals();
+    let _ = dm_measure_dimension(&point(0.0, 0.0), &point(1.0, 0.0), 2, &globals);
+}

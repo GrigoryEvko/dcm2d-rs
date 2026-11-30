@@ -34,6 +34,7 @@ use crate::branch;
 use crate::construct::bond::{BondData, BondGlobals, RADIUS_TYPE_BITS};
 use crate::construct::geometry::BondGeometry;
 use crate::construct::points_lines::{r_l_p, r_p_l};
+use crate::measure::dimension_points::{dm_measurable_dimension, dm_measure_dimension};
 use crate::measure::roots::{CircleRoot, pair_half_spaces};
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, flags};
@@ -318,8 +319,9 @@ fn changed_root_function(t1: GeometryKind, t2: GeometryKind) -> Option<ChangedRo
 /// configuration is not `dd.root(chirality)`. O(1).
 ///
 /// 1. The dimension type 6 gives `false`.
-/// 2. For a tangent (7) with a circle end: if `L > |r|` (`comisd` with `jbe`, thus a NaN radius continues), the
-///    original measures the tangent (`DCM2_dm_measurable_dimension` and `DCM2_dm_measure_dimension`).
+/// 2. For a tangent (7) with a circle end (g1 if it is a circle, else g2) and `L > |r|`: if
+///    [`dm_measurable_dimension`] is true for the type 7 and `L > |m|` with m = [`dm_measure_dimension`], the result
+///    is `false`. Each compare is `comisd` with `jbe`, thus a NaN continues to step 3.
 /// 3. A bond `DCM2_bond_data(g1, g2, dd +32, 0.0)` (0x2bb7c0) gets a copy of the dimension data. The end at dd +32
 ///    is the first end, and the root argument is 0.
 /// 4. The root function of `changed_root_function` writes the measured root into the copy. `DCM2_r_p_l` can also
@@ -333,8 +335,8 @@ fn changed_root_function(t1: GeometryKind, t2: GeometryKind) -> Option<ChangedRo
 ///
 /// # Panics
 ///
-/// For the tangent of step 2 (the measure of a dimension, an open item of task G.7), and for a root function with
-/// a curve end (task B.3). `DCM2_r_p_l` and `DCM2_r_l_p` also stop when the centre of the circle is nearer than A
+/// For the panics of [`dm_measurable_dimension`] and [`dm_measure_dimension`] in step 2, and for a root function
+/// with a curve end (task B.3). `DCM2_r_p_l` and `DCM2_r_l_p` also stop when the centre of the circle is nearer than A
 /// to the line (`|c| < A`): that branch reads the dimension point of a dimension end (task G.7).
 #[must_use]
 pub fn dimension_root_changed(
@@ -350,11 +352,12 @@ pub fn dimension_root_changed(
     }
     if kind == 7 && (g1.type_bit() | g2.type_bit()) & RADIUS_TYPE_BITS != 0 {
         let circle = if g1.type_bit() & RADIUS_TYPE_BITS != 0 { g1 } else { g2 };
-        assert!(
-            branch::jbe(globals.linear, circle.radius(&globals.view).abs()),
-            "DCM2_dimension_root_changed (0x38d540) of a tangent with a radius less than L measures the tangent \
-             (DCM2_dm_measure_dimension): an open item of task G.7"
-        );
+        if !branch::jbe(globals.linear, circle.radius(&globals.view).abs())
+            && dm_measurable_dimension(g1, g2, 7)
+            && !branch::jbe(globals.linear, dm_measure_dimension(g1, g2, 7, &globals).abs())
+        {
+            return false;
+        }
     }
     let stored = data.root(chirality);
     let mut bond = BondData::with_root(Some(*g1), Some(*g2), Some(*data), true, 0, 0.0, globals);

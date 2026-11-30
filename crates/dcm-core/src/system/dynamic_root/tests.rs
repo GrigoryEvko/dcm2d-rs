@@ -300,15 +300,35 @@ fn the_changed_root_compares_the_side_of_the_centre() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_dm_measure_dimension")]
-fn the_changed_root_of_a_tangent_with_a_zero_radius_stops() {
-    let (s, d, [g1, g2]) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
-    let mut circle = s.bond_geometry(g1);
-    circle.value = crate::model::geometry::GeometryValue::Circle {
-        centre: d3u::geom::Vec2::new(0.0, 1.2),
-        radius: 0.0,
+fn the_changed_root_of_a_tangent_with_a_zero_radius_measures_the_tangent() {
+    let (mut s, d, [g1, g2]) = constrained(Shape::Circle([0.0, 1.2], 1.0), X_AXIS, DType::Tangent);
+    s.d_nodes[d].data.roots = [2, 1];
+    let globals = s.bond_globals();
+    let zero_circle = |y: f64| {
+        let mut circle = s.bond_geometry(g1);
+        circle.value = crate::model::geometry::GeometryValue::Circle {
+            centre: d3u::geom::Vec2::new(0.0, y),
+            radius: 0.0,
+        };
+        circle
     };
-    let _ = dimension_root_changed(&circle, &s.bond_geometry(g2), &s.d_nodes[d].data, 1, s.bond_globals());
+    let line = s.bond_geometry(g2);
+    // The near points are 1.2 apart, thus L ≤ 1.2 and the root function measures the root 2.
+    assert!(dimension_root_changed(
+        &zero_circle(1.2),
+        &line,
+        &s.d_nodes[d].data,
+        1,
+        globals
+    ));
+    // The centre is on the line: L > 0, thus the result is `false` before the root function.
+    assert!(!dimension_root_changed(
+        &zero_circle(0.0),
+        &line,
+        &s.d_nodes[d].data,
+        1,
+        globals
+    ));
 }
 
 #[test]
