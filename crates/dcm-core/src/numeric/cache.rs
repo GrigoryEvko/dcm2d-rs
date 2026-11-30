@@ -7,6 +7,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::regeneration_cache::RegenerationCache;
 use super::subdiagram::Subdiagram;
 use crate::construct::geometry::BondGeometry;
 use crate::measure::dimension_points::HelpVector;
@@ -105,11 +106,10 @@ pub struct StateCache {
     /// fixed neighbours and their five transform slots in the reverse order of the records (`save_supports`,
     /// 0xaa0a10)
     pub support_geometries: Vec<(Id<GNode>, TransformSlots)>,
-    /// The g nodes of the regeneration caches (+40 is the count, +48 the array of `DCM2_regeneration_cache`, 0x1D8
-    /// bytes): each spline member that is a regenerated parametric, in the reverse order of the records
-    /// (`save_splines`, 0xaa0180). The cache keeps the curve only for an interpolation dependent, thus the port keeps
-    /// only the node.
-    pub splines: Vec<Id<GNode>>,
+    /// The regeneration caches (+40 is the count, +48 the array of `DCM2_regeneration_cache`, 0x1D8 bytes): one for
+    /// each spline member that is a regenerated parametric, in the reverse order of the records (`save_splines`,
+    /// 0xaa0180). A cache keeps the curve only for an interpolation dependent.
+    pub splines: Vec<RegenerationCache>,
 }
 
 impl<F: Application> System<F> {
@@ -191,19 +191,18 @@ impl<F: Application> System<F> {
     /// O(n·b) in the members and their bonds.
     ///
     /// Slot 26 of a spline g node gives null, thus the loop over the children of a set member does not run.
-    fn save_splines(&self, s: &Subdiagram) -> Vec<Id<GNode>> {
-        let mut stack: Vec<Id<GNode>> =
-            s.g.iter()
-                .map(|r| r.node)
-                .filter(|&g| {
-                    let geometry = self.geometry(g);
-                    geometry.type_bit & NOT_GEOMETRY_BITS == 0
-                        && geometry.kind == crate::model::kinds::GeometryKind::SPLINE
-                        && self.a_regenerated_parametric(g, false)
-                })
-                .collect();
-        stack.reverse();
-        stack
+    fn save_splines(&self, s: &Subdiagram) -> Vec<RegenerationCache> {
+        s.g.iter()
+            .rev()
+            .map(|r| r.node)
+            .filter(|&g| {
+                let geometry = self.geometry(g);
+                geometry.type_bit & NOT_GEOMETRY_BITS == 0
+                    && geometry.kind == crate::model::kinds::GeometryKind::SPLINE
+                    && self.a_regenerated_parametric(g, false)
+            })
+            .map(|g| self.regeneration_cache(g))
+            .collect()
     }
 
     /// The copies of `save_geometries` (0xa9fc60) for the members, or of `save_supports` (0xaa0a10) for the fixed
@@ -369,8 +368,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a detail other than 0 and 1, for the panics of [`Self::t_make_identical_to`], for the panics of
-    /// `regenerate_during_compute`, for the regeneration cache of an interpolation dependent, for
-    /// the supports, and for a locked numeric parameter (`reset_locked_dcon`, task N.3).
+    /// `regenerate_during_compute` and [`Self::restore_regeneration_cache`], for the supports, and for a locked
+    /// numeric parameter (`reset_locked_dcon`, task N.3).
     pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &mut Subdiagram, detail: i32) {
         assert!(
             matches!(detail, RESTORE_DETAIL_0 | RESTORE_DETAIL_1),
@@ -385,12 +384,9 @@ impl<F: Application> System<F> {
                 let _ = self.regenerate_during_compute(g, false, false);
             }
         }
-        // `DCM2_regeneration_cache::restore` (0x8fbf50) gives `false` with no change for a spline that is not an
-        // interpolation dependent (slot 52 of the node data).
-        assert!(
-            !cache.splines.iter().any(|&g| self.interp_dependent(g)),
-            "DCM2_regeneration_cache::restore (0x8fbf50) of an interpolation dependent comes with task N.3"
-        );
+        for spline in &cache.splines {
+            let _ = self.restore_regeneration_cache(spline);
+        }
         for &(index, i, value) in &cache.parameters {
             let parameter = &mut s.rows[index]
                 .parametric

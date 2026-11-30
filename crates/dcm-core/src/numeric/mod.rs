@@ -103,6 +103,7 @@ pub mod process;
 mod prune;
 mod rank;
 mod regenerate;
+pub mod regeneration_cache;
 mod resolvable;
 pub mod scale_row;
 pub mod scales;

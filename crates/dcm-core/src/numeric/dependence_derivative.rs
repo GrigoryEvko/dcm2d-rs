@@ -76,10 +76,12 @@ impl<F: Application> System<F> {
     ///    component and add h to c. If `update_curve` (0x713780) succeeds, R+ = the residuals of the children, and
     ///    `calculate_derivatives` (0x714110) writes (R+ − R0)/h. Only if the update fails or a child has the byte
     ///    +72, the step −h follows (the increment −2h) with its derivatives.
-    /// 7. `set_allow_move_off_dcon(true)`. The increments become −(the offsets). The cache does not restore, thus
-    ///    `update_curve` moves the dependee back and regenerates the dependent. If it succeeds and no child
-    ///    has the byte +72, each child with an active row and the byte +73 writes its derivatives: for each active row
-    ///    i, the derivatives of the dependee get the entries (i, 0) thru (i, 5) of the matrix of the child, and
+    /// 7. `set_allow_move_off_dcon(true)`. The increments become −(the offsets). If the stacks A and D have not more
+    ///    than one node each and the cache restores the curve (an interpolation dependent), `canonical_modify` moves
+    ///    the dependee and each identical dependee back with no regeneration. Else `update_curve` moves the dependee
+    ///    back and regenerates the dependent, and a failure or a child with the byte +72 stops here. Then, if a
+    ///    component was free, each child with an active row and the byte +73 writes its derivatives: for each active
+    ///    row i, the derivatives of the dependee get the entries (i, 0) thru (i, 5) of the matrix of the child, and
     ///    `write_derivative_terms(J, limits, row, dependee, ng)` adds them.
     ///
     /// The port does not keep the byte +72 of the numeric parameters (`set_allow_move_off_dcon`), because no function
@@ -87,9 +89,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an interpolation dependent (the cache), for a set dependee or record, for a regenerated parametric
-    /// dependee of the dependent (the stack A), for a dependee in a numerical set (`convert_to_set_derivatives`), and
-    /// for the panics of the callees. All are task N.3 (dependence row).
+    /// For a set dependee or record, for a regenerated parametric dependee of the dependent (the stack A), for a
+    /// dependee in a numerical set (`convert_to_set_derivatives`), and for the panics of the callees. All are task
+    /// N.3 (dependence row).
     pub fn dependence_write_derivative(&mut self, s: &Subdiagram, k: usize, j: &mut Matrix, limits: &mut [f64]) {
         // The matrices of the children stay in the row of `s` after the call: the entries that a call does not write
         // keep the values of the last call.
@@ -97,11 +99,7 @@ impl<F: Application> System<F> {
         if !self.dependee_has_influence(s, row) {
             return;
         }
-        assert!(
-            !self.interp_dependent(row.dependent),
-            "DCM2_regeneration_cache (0x8fba80) of an interpolation dependent in DCM2_dependence_row::write_derivative \
-             (0x718cb0) comes with task N.3 (dependence row)"
-        );
+        let cache = self.regeneration_cache(row.dependent);
         let record = Self::numeric_record(s, row.dependee)
             .expect("the dependee of a dependence row has a record")
             .clone();
@@ -177,7 +175,13 @@ impl<F: Application> System<F> {
         for (x, o) in increments.iter_mut().zip(&offsets).take(n) {
             *x = -o;
         }
-        if !self.update_curve(s, row, &dependents, &increments, &mut flags) || flags.any_outside() || first {
+        // The stack A is empty (refer to the test above), thus its count is not more than 1.
+        if dependents.len() <= 1 && self.restore_regeneration_cache(&cache) {
+            self.move_dependees(s, row, &increments);
+        } else if !self.update_curve(s, row, &dependents, &increments, &mut flags) || flags.any_outside() {
+            return;
+        }
+        if first {
             return;
         }
         assert!(
@@ -313,13 +317,14 @@ impl<F: Application> System<F> {
     /// 1. Each child loses the byte +72.
     /// 2. `canonical_modify(increments, n)` of the dependee and of each identical dependee (+112), with n =
     ///    `n_freedoms(dependee)`.
-    /// 3. An interpolation dependent (slot 52) calls `regenerate_interp_dependent` (0x7134b0).
+    /// 3. An interpolation dependent (slot 52) calls [`Self::regenerate_interp_dependent`] (0x7134b0): the result 0
+    ///    gives `true` and the result 1 gives `false` at once. The result 2 continues.
     /// 4. The stack A (empty in the port) regenerates the regenerated parametric dependees.
     /// 5. Each node of the stack D from its top that is not a rigid copy (slot 304) gets [`Self::dependence_regenerate`].
     ///
     /// # Panics
     ///
-    /// For an interpolation dependent (task N.3, dependence row), and for the panics of the callees.
+    /// For the panics of the callees.
     fn update_curve(
         &mut self,
         s: &Subdiagram,
@@ -329,16 +334,14 @@ impl<F: Application> System<F> {
         flags: &mut ChildFlags,
     ) -> bool {
         flags.outside.fill(false);
-        for &g in std::iter::once(&row.dependee).chain(&row.identical) {
-            let record = Self::numeric_record(s, g)
-                .expect("a dependee of a dependence row has a record")
-                .clone();
-            self.canonical_modify(&record, increments);
+        self.move_dependees(s, row, increments);
+        if self.interp_dependent(row.dependent) {
+            match self.regenerate_interp_dependent(row) {
+                0 => return true,
+                1 => return false,
+                _ => {}
+            }
         }
-        assert!(
-            !self.interp_dependent(row.dependent),
-            "regenerate_interp_dependent (0x7134b0) of update_curve (0x713780) comes with task N.3 (dependence row)"
-        );
         let mut ok = true;
         for &g in dependents.iter().rev() {
             if !self.dependence_regenerate(s, row, g, flags) {
@@ -346,6 +349,43 @@ impl<F: Application> System<F> {
             }
         }
         ok
+    }
+
+    /// `canonical_modify(increments, n)` of the dependee of `row` and of each identical dependee (+112), with n =
+    /// `n_freedoms(dependee)`. O(k) in the identical dependees.
+    fn move_dependees(&mut self, s: &Subdiagram, row: &DependenceRow, increments: &[f64; MAX_COMPONENTS]) {
+        for &g in std::iter::once(&row.dependee).chain(&row.identical) {
+            let record = Self::numeric_record(s, g)
+                .expect("a dependee of a dependence row has a record")
+                .clone();
+            self.canonical_modify(&record, increments);
+        }
+    }
+
+    /// `DCM2_dependence_row::regenerate_interp_dependent()` (0x7134b0) of the interpolation dependent of `row`: 0 if
+    /// the fast solve moved the curve, 1 if it failed, and 2 if the function did not act. O(1) for the result 2.
+    ///
+    /// The result is 2 if the node data (slot 58) has no `DCM2_spline_solver` (+376) or the solver has no factored
+    /// matrix (+8), if the dependent is in a set (`my_set(false)`), or if the parameterisation (+48) is not 0. These
+    /// tests change nothing, thus a parameterisation that is not 0 gives 2 for each solver. Else, for the first
+    /// condition (`ic_node(i, false)`, not of the type 6) on the dependee, `DCM2_spline_solver::fast_solve`
+    /// (0x2cc410) moves the control points with the factored matrix of the last solve.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 13592: each of the 30 calls finds a solver with a
+    /// factored matrix, no set, and the parameterisation 2, and gives 2.
+    ///
+    /// # Panics
+    ///
+    /// For the parameterisation 0 (the solver of the node data and `fast_solve`, task N.3, dependence row).
+    fn regenerate_interp_dependent(&self, row: &DependenceRow) -> u32 {
+        let g = row.dependent;
+        if self.my_set(g).is_some() || self.spline(g).parameterisation != 0 {
+            return 2;
+        }
+        panic!(
+            "the fast_solve (0x2cc410) of DCM2_dependence_row::regenerate_interp_dependent (0x7134b0) comes with task \
+             N.3 (dependence row)"
+        )
     }
 
     /// `DCM2_dependence_row::regenerate(g)` (0x713190): the regeneration of a dependent `g` with a smaller linear

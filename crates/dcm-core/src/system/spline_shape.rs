@@ -270,7 +270,8 @@ impl<F: Application> System<F> {
     /// [`Self::solve_interp_shape`].
     ///
     /// 1. [`Self::new_parameterisation`]: its result `false` returns `false`.
-    /// 2. With `a4` and a fast spline solver (+384): `DCM2_fast_spline_solver::solve` (0x9ac5f0).
+    /// 2. With `a4` and a fast spline solver (+384): [`Self::fast_spline_solve`] (0x9ac5f0). The result 4 returns
+    ///    `false`, and each other result `true`.
     /// 3. Else [`Self::solve_interp_shape`] with `linear` = `a4`. The result `NOT_SOLVED` (4) returns `false` with no
     ///    write. Else slot 145 ([`Self::spline_update_control_point`]) writes each solved control point into the curve.
     ///
@@ -283,16 +284,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the fast solver (task B.3), and for the stops of the called functions.
+    /// For the stops of the called functions.
     fn interp_shape_change(&mut self, g: Id<GNode>, a4: bool) -> bool {
         if !self.new_parameterisation(g) {
             return false;
         }
         if a4 && self.spline(g).fast_solver.is_some() {
-            not_ported(
-                "DCM2_fast_spline_solver::solve (0x9ac5f0) in apply_shape_change",
-                0x99_bc0c,
-            );
+            return self.fast_spline_solve(g) != super::spline_fast::FAST_NOT_SOLVED;
         }
         let (result, points) = self.solve_interp_shape(g, a4);
         if result == spline_solver::NOT_SOLVED {
