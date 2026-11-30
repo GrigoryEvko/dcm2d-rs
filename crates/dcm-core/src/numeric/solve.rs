@@ -1743,8 +1743,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 46 (`parameter_bond_satisfied`), for a renormalise r node (its slot 82 gives `true` at once, which
-    /// [`Self::r_node_satisfied`] does not port yet), and for the panics of [`Self::d_node_satisfied`] and
+    /// For the type 46 (`parameter_bond_satisfied`), and for the panics of [`Self::d_node_satisfied`] and
     /// [`Self::r_node_satisfied`].
     #[must_use]
     pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
@@ -1766,12 +1765,6 @@ impl<F: Application> System<F> {
                 // each r node class is `DCM2_r_node::actual_r_node` (0x93de10), which gives the node itself. Then
                 // slot 107 of the r node decides (measured in the vtables of the seven r node classes).
                 VNode::R(r) => {
-                    assert!(
-                        !self.r_renormalised(r),
-                        "slot 107 of a renormalise r node (renormalised, 0x93dec0) in numerical_occs_solved \
-                         (0x75fbe0) comes with the skip of the defining renormalised d nodes in lc_being_dragged \
-                         (task N.6, part b)"
-                    );
                     if !self.r_node_satisfied(r) {
                         return Some(i);
                     }
