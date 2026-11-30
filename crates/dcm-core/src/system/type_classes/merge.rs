@@ -1805,6 +1805,29 @@ mod tests {
     }
 
     #[test]
+    fn make_equivalent_of_a_part_child_reads_its_ray_before_and_after_the_move() {
+        use crate::construct::geometry::{FrustumRead, take_frustum_reads};
+        let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(1);
+        fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
+        fixed_line(&mut s, b, g[1], Vec2::new(1.0, 0.0));
+        s.type_classes.classes[a].index = 2;
+        let copy = s.class_copy(a).expect("the copy of A");
+        assert_eq!(copy.comp, GComp::LINE);
+        let (point, direction) = (Vec2::new(0.0, 3.0), Vec2::new(2.0, 0.0));
+        let app = s.geometry(g[1]).app;
+        s.geometry_mut(g[1]).frustum_reads = true;
+        s.geometry_mut(g[1]).answers = Some(GeometryValue::Line { point, direction });
+        let _ = take_frustum_reads();
+        assert_eq!(s.make_equivalent(g[1], &copy, GComp::LINE, 1), Ok(true));
+        let (p, d) = (
+            FrustumRead::LinePoint(app, point),
+            FrustumRead::LineDirection(app, direction),
+        );
+        assert_eq!(take_frustum_reads(), [p, d, p, d], "the view before and after the move");
+    }
+
+    #[test]
     fn the_copies_of_two_fixed_line_classes_compare_their_rays() {
         let (mut s, g, [a, b, _], _) = with_dir_classes();
         s.globals.apply_state = ApplyState(1);

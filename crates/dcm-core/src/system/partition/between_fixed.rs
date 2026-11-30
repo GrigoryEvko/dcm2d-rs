@@ -129,17 +129,54 @@ impl<F: Application> System<F> {
         self.g_lists.remove(list);
     }
 
-    /// The value of a geometry: the cached value, or the last answers of the application for a part child with no
-    /// cache ([`System::read_value`]). This function records no read: each caller records the reads of the original
-    /// for a part child ([`System::record_line_reads`]). The measures normalise the direction of a line, as the reads
-    /// `direction(true, true)` of the original do, thus the raw direction of a part child gives the same bits.
+    /// The value of a geometry in the present view: the cached value, or the last answers of the application for a
+    /// part child with no cache ([`System::read_value`]), with the transform of the present state. O(1).
+    ///
+    /// The measures of the original read with `transformed` true: slot 169 (`value(true)`) of a point, slots 51
+    /// (`line_base_point(true)`) and 52 (`line_direction(true, true)`) of a line, and slots 53 and 54 of a circle. Thus
+    /// a point and a base point get `apply_transform_to`, a direction gets `apply_tr_rotation_to`, and a radius gets
+    /// offset 1. The direction stays not normalised here: the measures normalise it, as the reads with `normalise` do,
+    /// thus the raw direction of a part child gives the same bits. The other types give the cached value.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 13887 (size 30): in a drag, `DCM2_geometries_coincident`
+    /// (0x5c4ab0) of `add_point_curve_coincidents` reads a fixed line with no application pointer and the translation
+    /// (0x3f4030df8d2ea62b, 0x3f5541169492b47c) in slot 0 (the apply state 1). The moved line does not go through the
+    /// point, thus the original makes no coincident and calls no `valid_intersection_point`.
+    ///
+    /// This function records no read: each caller records the reads of the original for a part child
+    /// ([`System::record_line_reads`]).
     ///
     /// # Panics
     ///
     /// If the geometry has no value: the cache refresh reads each geometry before `partition()`.
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.read_value(g)
-            .unwrap_or_else(|| panic!("a fixed geometry with no value in the between-fixed steps"))
+        let raw = self
+            .read_value(g)
+            .unwrap_or_else(|| panic!("a fixed geometry with no value in the between-fixed steps"));
+        if !matches!(
+            raw,
+            GeometryValue::Point { .. } | GeometryValue::Line { .. } | GeometryValue::Circle { .. }
+        ) {
+            return raw;
+        }
+        let geometry = crate::construct::geometry::BondGeometry {
+            frustum: None,
+            ..self.bond_geometry(g)
+        };
+        let view = self.bond_globals().view;
+        match raw {
+            GeometryValue::Point { .. } => GeometryValue::Point {
+                position: geometry.value(&view),
+            },
+            GeometryValue::Line { .. } => GeometryValue::Line {
+                point: geometry.line_base_point(&view),
+                direction: geometry.line_direction(&view, true, false),
+            },
+            _ => GeometryValue::Circle {
+                centre: geometry.value(&view),
+                radius: geometry.radius(&view),
+            },
+        }
     }
 
     /// Make sure that the pair `(a, b)` of a measure with no port of its reads has no part child with no cache.
@@ -1598,6 +1635,40 @@ mod tests {
         assert!(ends.contains(&p) && ends.contains(&l));
         s.erase_d_list(b.list);
         s.drop_d_list(b.list);
+    }
+
+    /// The seed 13887 (`cad`, size 30): a fixed line through a fixed point, with a translation in slot 0. In the apply
+    /// state 1 the moved line does not go through the point, thus no coincident occurs. In the state 0 the transform
+    /// has no effect.
+    #[test]
+    fn the_coincident_test_reads_the_line_in_the_present_view() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [-0.632, 0.775]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let l = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        for g in [p, l] {
+            s.fix(g);
+        }
+        let slot = &mut s.geometry_mut(l).slots.slots[0];
+        slot.tx = f64::from_bits(0x3f40_30df_8d2e_a62b);
+        slot.ty = f64::from_bits(0x3f55_4116_9492_b47c);
+        let made = |s: &mut System<TestApp>, state: i32| {
+            s.globals.apply_state = crate::model::view::ApplyState(state);
+            let b = BetweenFixed {
+                system: s.main,
+                list: s.temporary_d_list(s.main),
+                in_partition: true,
+            };
+            s.add_simple_constraints(b);
+            let n = nodes_of(&s.d_nodes, &s.d_lists, b.list).len();
+            s.erase_d_list(b.list);
+            s.drop_d_list(b.list);
+            n
+        };
+        assert_eq!(made(&mut s, 1), 0, "the moved line");
+        assert_eq!(made(&mut s, 0), 1, "the cached line");
     }
 
     /// Two points with the identity classes `a` and `b`, and the system dimension list of the main partition.
