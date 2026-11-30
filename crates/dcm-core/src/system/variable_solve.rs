@@ -82,7 +82,7 @@ impl<F: Application> System<F> {
             return;
         };
         if self.d_status(d) == RESOLVED {
-            self.public_variable_mut(v).dimension_passive = true;
+            self.set_dimension_cf_passive(v, true);
         }
     }
 
@@ -281,7 +281,7 @@ impl<F: Application> System<F> {
                     self.set_e_status(e, RESOLVED);
                     continue;
                 }
-                self.e_nodes[e].terms[index].passive = true;
+                self.set_term_cf_passive(e, index, true);
                 self.move_now_resolvable_to_unknown_list(p, other, unknown);
                 if !self.is_public_variable(other) {
                     continue;
@@ -560,10 +560,10 @@ impl<F: Application> System<F> {
         let iteration = self.solve_iteration;
         if let Some(list) = self.partitions[p].equations {
             for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
-                let node = &mut self.e_nodes[e];
-                for term in &mut node.terms {
-                    term.passive = false;
+                for index in 0..self.e_nodes[e].terms.len() {
+                    self.set_term_cf_passive(e, index, false);
                 }
+                let node = &mut self.e_nodes[e];
                 node.stored_status = [node.s_status[k]; 2];
                 node.s_status = [UNRESOLVED; 3];
                 if iteration == 1 {
@@ -573,7 +573,7 @@ impl<F: Application> System<F> {
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
             if let Some(&v) = self.dimension_variables.get(&d) {
-                self.public_variable_mut(v).dimension_passive = false;
+                self.set_dimension_cf_passive(v, false);
             }
         }
     }

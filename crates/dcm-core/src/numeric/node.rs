@@ -332,7 +332,7 @@ impl<F: Application> System<F> {
         for index in 0..self.e_nodes[e].terms.len() {
             let g = self.e_nodes[e].terms[index].variable;
             if self.s_status(g) != RESOLVED {
-                self.e_nodes[e].terms[index].passive = true;
+                self.set_term_cf_passive(e, index, true);
             }
         }
     }
