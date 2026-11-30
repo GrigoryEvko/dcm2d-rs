@@ -347,7 +347,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an axis that is not a line, and for ends that are not points, lines, or circles (the equation 4, task B.4).
-    fn symmetry_row_values(&self, star: Id<GNode>) -> (SymmetryInputs, [Id<GNode>; 3], i32, i32) {
+    pub(super) fn symmetry_row_values(&self, star: Id<GNode>) -> (SymmetryInputs, [Id<GNode>; 3], i32, i32) {
         let g = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
         let view = self.bond_globals().view;
         assert!(
@@ -385,7 +385,7 @@ impl<F: Application> System<F> {
     }
 
     /// The projected point of the centre `p` onto the axis of a symmetry row: `DCM2_gm_projected_point` (0x5c4bb0).
-    fn symmetry_projected(&self, axis: Id<GNode>, p: Vec2) -> Vec2 {
+    pub(super) fn symmetry_projected(&self, axis: Id<GNode>, p: Vec2) -> Vec2 {
         let view = self.bond_globals().view;
         gm_projected_point(p, &self.bond_geometry(axis), &view).0
     }

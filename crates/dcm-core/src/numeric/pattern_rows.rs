@@ -43,21 +43,21 @@ use crate::system::nodes::{DNode, GNode, RNode, VNode};
 
 /// The values that the residual and the derivatives of a pattern row read.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct PatternRowValues {
+pub(super) struct PatternRowValues {
     /// gact, goth, and the pattern node (the ends of the star d nodes +528, +536, and +544)
-    g: [Id<GNode>; 3],
+    pub(super) g: [Id<GNode>; 3],
     /// The positions of gact and goth (slot 169, `value(true)`)
-    p: [Vec2; 2],
+    pub(super) p: [Vec2; 2],
     /// The unit direction of the pattern (slot 94, `pattern_direction(true, true)`)
-    direction: Vec2,
+    pub(super) direction: Vec2,
     /// The value of the pattern (slot 86, `pattern_value(true)`)
     value: f64,
     /// The multiplier of the dimension data of the PATTERNED d node (slot 23, `pattern_multiplier`)
     multiplier: i32,
     /// The star component (+552 of the star)
-    component: i32,
+    pub(super) component: i32,
     /// The alias of gact (slot 3 of its geometry)
-    alias: i32,
+    pub(super) alias: i32,
 }
 
 /// The effective types from 40 that give 1 at once in path A of `component_constrained` (0xab5fc0): the mask
@@ -436,7 +436,7 @@ impl<F: Application> System<F> {
     /// For a row that is not a pattern row, for a circular pattern (`dm_cpattern_residual`, 0x3dab10, of
     /// `write_residual`, and `dm_cpattern_derivatives`, 0x3d8280, of `write_derivative`: task B.4), and for ends that
     /// are not two points (the equations 2 and 4, task B.4, part u).
-    fn pattern_row_values(&self, row: &MatrixRow) -> PatternRowValues {
+    pub(super) fn pattern_row_values(&self, row: &MatrixRow) -> PatternRowValues {
         let star = row.pattern.expect("a pattern row has its pattern star");
         let g = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
         assert!(

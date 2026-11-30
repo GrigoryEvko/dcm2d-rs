@@ -108,6 +108,7 @@ mod resolvable;
 pub mod scale_row;
 pub mod scales;
 pub mod scaling;
+pub mod second_rows;
 mod seek;
 mod shared_angles;
 pub mod singular_tangent;
