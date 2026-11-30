@@ -328,8 +328,8 @@ impl<F: Application> System<F> {
     /// 36 to 81 follow (`split_geometries_splittable`). Then the types decide:
     ///
     /// - Two lines: with `translation` or two parallel lines (+148), `false`. Two lines with two fixed directions
-    ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 give `false` (no scenario measures
-    ///   it). Each other pair of lines goes to `LABEL_13`. Measured with `gdb` in `gen_6502_30`: the fixed directions (1, 0) and
+    ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 give `false`. Each other pair of
+    ///   lines goes to `LABEL_13`. Measured with `gdb` in `gen_6502_30`: the fixed directions (1, 0) and
     ///   (0, 1) give |u × v| = 1, thus the result of `LABEL_13`, 1. In `gen_3425_30` the first line has no fixed
     ///   direction.
     /// - A line with a type that is more than 2 and not 12, or a point or circle with such a type: `false`.
@@ -338,8 +338,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two lines with fixed directions that are almost parallel (task B.5), and where
-    /// `split_geometries_splittable` panics (a geometry with no cache, task B.6).
+    /// Where `split_geometries_splittable` panics (a geometry with no cache, task B.6).
     #[must_use]
     pub fn split_splittable_with(&self, a: Id<GNode>, b: Id<GNode>, translation: bool, a3: bool) -> bool {
         if self.split_splitting_equivalent(a, b) || self.split_never_splittable(a) || self.split_never_splittable(b) {
@@ -359,15 +358,13 @@ impl<F: Application> System<F> {
                     return false;
                 }
                 // `comisd 0.2, |u × v|` with `jbe` (0x9b3659, `D3U_vec2::operator*` is the cross product): an
-                // absolute cross product that is not less than 0.2, or a NaN, goes to `LABEL_13`.
+                // absolute cross product that is not less than 0.2, or a NaN, goes to `LABEL_13`. Else the `jmp` to
+                // 0x9b3445 gives r12d, the result 0 of `never_splittable(b)`.
                 if let Some(u) = self.g_fixed_direction(a)
                     && let Some(v) = self.g_fixed_direction(b)
                     && !jbe(0.2, u.cross(v).abs())
                 {
-                    not_ported(
-                        "splittable_with of two lines with fixed directions that are almost parallel",
-                        0x9b_3420,
-                    );
+                    return false;
                 }
                 label_13()
             }
@@ -2082,18 +2079,17 @@ impl<F: Application> System<F> {
     ///    `x2_comsol_polygon`, step 538: the child cn 42 of cn 29 goes back into cn 45, a child of cn 29).
     /// 2. The child is free (+140 is 2), thus the fixed state of `parent` does not change.
     /// 3. The two classes (`get_splitting_equivalent`, [`Self::split_equivalent_class`]) are two stacks with the
-    ///    last node at the top. The top node c of the class of the child and the top node p of the class of `parent`
-    ///    go off the stacks, and c goes back into p ([`Self::unsplit_member`]). The walk stops when one stack is
-    ///    empty.
+    ///    last node at the top. The top node c of the class of the child and the top node of the class of `parent`
+    ///    go off the stacks. [`Self::unsplit_partner`] gives the node p for c, and c goes back into p
+    ///    ([`Self::unsplit_member`]). The walk stops when one stack is empty.
     /// 4. The flood of `flood_equivalence_angles(flag, false, null)` (0x5edbc0) from the last p, then the same flood
     ///    with `true`, which removes the flags. A loop of angles in the flood gives `check_line_set_parallels(p,
     ///    list, false)`.
     ///
     /// # Panics
     ///
-    /// For a child of a set, a frozen child (`set_fixed_state`), a node p with an original that is not the original
-    /// of c (the search in the stack of `parent`), a loop of angles in the flood (`check_line_set_parallels` with
-    /// `false`), and where [`Self::unsplit_member`] panics: task B.5.
+    /// For a child of a set, a frozen child (`set_fixed_state`), a loop of angles in the flood
+    /// (`check_line_set_parallels` with `false`), and where [`Self::unsplit_member`] panics: task B.5.
     fn unsplit_child(&mut self, child: Id<GNode>, parent: Id<GNode>) {
         let direct = *self
             .split_nodes
@@ -2112,19 +2108,39 @@ impl<F: Application> System<F> {
         let mut children = self.split_equivalent_class(child);
         let mut parents = self.split_equivalent_class(parent);
         let mut last = parent;
-        while let (Some(c), Some(p)) = (children.pop(), parents.pop()) {
-            if self.split_original(c) != self.split_original(p) {
-                not_ported(
-                    "DCM2_split_child_data::unsplit with a node of a different original",
-                    0x9a_f9e0,
-                );
-            }
+        while let Some(c) = children.pop() {
+            let Some(top) = parents.pop() else {
+                break;
+            };
+            let p = self.unsplit_partner(c, top, &mut parents);
             self.unsplit_member(c, p);
             last = p;
         }
         if self.flood_equivalence_angles(last) {
             not_ported("check_line_set_parallels with false after an unsplit", 0x5f_edd0);
         }
+    }
+
+    /// The node p of the class of the parent for the node c of the class of the child in
+    /// `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 328 to 375). `top` is the node that the walk
+    /// took off the top of `parents`. O(n) in the stack.
+    ///
+    /// If the original (slot 62) of `top` is the original of c, the result is `top`. Else `top` goes back on the
+    /// stack, and the search goes down the stack from the top (the index 0 is `top`) to the first node with the
+    /// original of c. That node stays on the stack. If no node has the original of c, the result is the bottom node
+    /// of the stack.
+    fn unsplit_partner(&self, c: Id<GNode>, top: Id<GNode>, parents: &mut Vec<Id<GNode>>) -> Id<GNode> {
+        let original = self.split_original(c);
+        if self.split_original(top) == original {
+            return top;
+        }
+        parents.push(top);
+        parents
+            .iter()
+            .rev()
+            .copied()
+            .find(|&p| self.split_original(p) == original)
+            .unwrap_or(parents[0])
     }
 
     /// The step of `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 376 to 551) for one node c of the
@@ -2753,6 +2769,28 @@ pub(crate) mod tests {
         }
         assert_eq!(sorted[0], sorted[1]);
         s.g_lists.remove(g_new);
+    }
+
+    #[test]
+    fn the_unsplit_partner_is_the_first_node_with_the_original_from_the_top() {
+        let (mut s, p) = square();
+        // The corner 4 is a split child of the corner 2, thus its original is the corner 2.
+        s.split_nodes.parent.insert(p[3], p[1]);
+        // The top node has the original of c: it goes off the stack.
+        let mut parents = vec![p[0], p[2]];
+        assert_eq!(s.unsplit_partner(p[3], p[1], &mut parents), p[1]);
+        assert_eq!(parents, [p[0], p[2]]);
+        // The top node goes back on the stack, and the node with the original stays on the stack.
+        let mut parents = vec![p[0], p[1], p[2]];
+        let top = parents.pop().expect("a node");
+        assert_eq!(s.unsplit_partner(p[3], top, &mut parents), p[1]);
+        assert_eq!(parents, [p[0], p[1], p[2]]);
+        // With no node of the original, the result is the bottom node of the stack.
+        let mut parents = vec![p[0], p[2]];
+        let top = parents.pop().expect("a node");
+        assert_eq!(s.unsplit_partner(p[3], top, &mut parents), p[0]);
+        assert_eq!(parents, [p[0], p[2]]);
+        s.split_nodes.parent.clear();
     }
 
     #[test]
