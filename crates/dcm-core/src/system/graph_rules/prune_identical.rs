@@ -389,21 +389,33 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_d_node::in_parallel_with_dependence(false)` (0x408ab0) of `d`: `false` if no end of `d` has the type 4,
-    /// 5, or 6. O(1).
+    /// `DCM2_d_node::in_parallel_with_dependence(false)` (0x408ab0) of `d`: `true` if a different d node of the type
+    /// 15 or 24 joins the two ends of `d`. O(b) for b active bonds of one end.
     ///
-    /// # Panics
-    ///
-    /// For an end of the types 4 to 6: the walk of the dependences is not measured (task B.5).
-    fn in_parallel_with_dependence(&self, d: Id<DNode>) -> bool {
+    /// The ends are the g node E1 of the bond +120 and the g node E2 at its other end. If no end has the geometry type
+    /// 4, 5, or 6, the result is `false`. Else the walk takes the active bonds (the count +16) of E1 from the head if
+    /// the count of E2 is not less than the count of E1 (a signed compare), and the other end E2. Else it takes the
+    /// active bonds of E2 and the other end E1. A bond whose d node is not `d`, has the type 15 or 24, and goes to the
+    /// other end gives `true`.
+    pub(crate) fn in_parallel_with_dependence(&self, d: Id<DNode>) -> bool {
         let h = self.d_nodes[d].bonds[0];
-        let ends = [self.bonds[h].g_node, self.other_node(h)];
-        assert!(
-            ends.iter().all(|&g| !matches!(self.geometry(g).kind.0, 4..=6)),
-            "DCM2_d_node::in_parallel_with_dependence (0x408ab0) with an end of the types 4 to 6 in \
-             DCM2_prune_identical comes with task B.5"
-        );
-        false
+        let (first, second) = (self.bonds[h].g_node, self.other_node(h));
+        if ![first, second]
+            .iter()
+            .any(|&g| matches!(self.geometry(g).kind.0, 4..=6))
+        {
+            return false;
+        }
+        let count = |g: Id<GNode>| self.g_nodes[g].bond_counts.0[0];
+        let (walk, other) = if count(second) >= count(first) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        self.active_bonds(walk).into_iter().any(|b| {
+            let e = self.bonds[b].d_node;
+            e != d && matches!(self.d_nodes[e].kind.0, 15 | 24) && self.other_node(b) == other
+        })
     }
 
     /// `requires_move(d)` (0xa269b0, the part of the COINCIDENT) of `d`. O(1).

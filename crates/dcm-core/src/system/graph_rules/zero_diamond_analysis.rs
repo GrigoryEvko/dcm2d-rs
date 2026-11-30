@@ -176,7 +176,9 @@ impl<F: Application> System<F> {
     /// 1. If the d nodes of A and B are not DISTANCE bonds (the type 0), M1 and M2 become
     ///    [`Self::find_directly_constrained_line`] of (M1, M2, S, E) and of (M2, the new M1, S, E), and the flag
     ///    `not_direct` (`v82`) becomes `false`.
-    /// 2. [`Self::analyse_diamond`]. With the result `false`, the diamond gives no constraint.
+    /// 2. [`Self::analyse_diamond`]. With the result `false`, the diamond gives no constraint. If the output `a10` is
+    ///    `true`, the nodes of the diamond and of the path are not resolvable: refer to
+    ///    [`Self::mark_over_defined_diamond`].
     /// 3. The diamond type: refer to [`Self::diamond_type_of_impose`]. The type 1 (`DCM_ZD_LINES`) makes M1 and M2 one
     ///    line, and the type 2 makes S and E one point.
     /// 4. `allowed_implication` of the two nodes. Then `collect_constraint_loops(0)` and the make: refer to
@@ -184,8 +186,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the output `a10` of `analyse_diamond` (the constraint loop of kind 2 and slot 232), and for the panics of
-    /// the steps.
+    /// For the panics of the steps.
     pub(super) fn impose_point_diamond(
         &mut self,
         p: Id<Partition>,
@@ -209,11 +210,7 @@ impl<F: Application> System<F> {
         let analysis = self.analyse_diamond(bonds, [m1, s, m2, e]);
         if !analysis.result {
             if analysis.over_defined {
-                not_ported(
-                    "the constraint loop of kind 2 and slot 232 of an over-defined zero diamond (a10 of \
-                     analyse_diamond) in impose_coincidents_from_stacks",
-                    0x37_bbf0,
-                );
+                self.mark_over_defined_diamond(p, bonds, [m1, s, m2, e], &analysis.path);
             }
             return 0;
         }
@@ -235,6 +232,49 @@ impl<F: Application> System<F> {
         }
         self.make_diamond_constraint(p, bonds, [g1, g2], [first, second], kind, not_direct && parallel);
         1
+    }
+
+    /// The over-defined diamond of the impose (decompiled lines 323 thru 392): the output `a10` of
+    /// [`Self::analyse_diamond`] is `true` and its result is `false`. O(n) in the bonds of `path`.
+    ///
+    /// 1. `collect_constraint_loops(2)`: with `true`, a `DCM2_constraint_loop` of the kind 1. Without option 1038700
+    ///    (`FX2D_CONSTRAINT_LOOPS_PHASE_2`) the result is `false`.
+    /// 2. Slot 232 (`set_status(NOT_RESOLVABLE, false)`) of M1, the d node of A, S, the d node of B, M2, the d node of
+    ///    C, E, and the d node of D, in this sequence.
+    /// 3. Each bond h of `path` from the top (the last push first): slot 232 of the g node of h, of the g node of its
+    ///    pair, and of its d node.
+    ///
+    /// The manager slot 42 (`evaluation_exit_opportunity`) of the d node status `NOT_RESOLVABLE` is the base
+    /// function, thus it has no effect.
+    ///
+    /// # Panics
+    ///
+    /// For the constraint loop of step 1.
+    fn mark_over_defined_diamond(
+        &mut self,
+        p: Id<Partition>,
+        bonds: [Id<Bond>; 4],
+        [m1, s, m2, e]: [Id<GNode>; 4],
+        path: &[Id<Bond>],
+    ) {
+        if self.collect_constraint_loops(p, 2) {
+            not_ported(
+                "the constraint loop of kind 1 of an over-defined zero diamond (a10 of analyse_diamond) in \
+                 impose_coincidents_from_stacks",
+                0x37_bbf0,
+            );
+        }
+        let status = NodeStatus::NotResolvable as i32;
+        for (g, h) in [m1, s, m2, e].into_iter().zip(bonds) {
+            self.set_node_status(g, status);
+            self.set_d_status(self.bonds[h].d_node, status);
+        }
+        for &h in path.iter().rev() {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            self.set_node_status(self.bonds[h].g_node, status);
+            self.set_node_status(self.bonds[pair].g_node, status);
+            self.set_d_status(self.bonds[h].d_node, status);
+        }
     }
 
     /// The diamond type of the impose (decompiled lines 399 thru 446) after `analyse_diamond` with the result `true`:
@@ -1699,6 +1739,26 @@ mod tests {
         assert!(analysis.result);
         assert_eq!(analysis.kind, 0);
         assert!(!analysis.over_defined && analysis.path.is_empty());
+    }
+
+    #[test]
+    fn an_over_defined_diamond_makes_its_nodes_and_its_path_not_resolvable() {
+        use crate::model::status::NodeStatus;
+        let (mut s, g) = points();
+        let (bonds, nodes) = diamond(&s, &g);
+        let main = s.main;
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        let path = [bonds[0]];
+        s.mark_over_defined_diamond(main, bonds, nodes, &path);
+        let status = NodeStatus::NotResolvable as i32;
+        for x in nodes {
+            assert_eq!(s.g_nodes[x].s_status[k], status);
+        }
+        for h in bonds {
+            assert_eq!(s.d_nodes[s.bonds[h].d_node].s_status[k], status);
+        }
+        let other = s.other_node(bonds[0]);
+        assert_eq!(s.g_nodes[other].s_status[k], status, "the pair of a bond of the path");
     }
 
     /// The four bonds and the four nodes of the one diamond of the model [`points`], as the impose gives them to
