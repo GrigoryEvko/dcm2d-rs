@@ -79,7 +79,7 @@ impl Nr1Geometry {
     /// # Panics
     ///
     /// For a geometry that is not an ellipse or a spline (the discontinuity maps of the curves, task B.3).
-    fn snapped_parameter(&self, t: f64) -> f64 {
+    pub(crate) fn snapped_parameter(&self, t: f64) -> f64 {
         assert!(
             self.kind == GeometryKind::ELLIPSE || self.kind == GeometryKind::SPLINE,
             "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
@@ -105,6 +105,72 @@ impl Nr1Geometry {
         );
         false
     }
+}
+
+/// The result of [`bracket_limits`]: the success, the parameter, and the values of the two bounds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Bracketed {
+    /// The result of `BH_bracket_parameter`
+    pub ok: bool,
+    /// The parameter after the bracket
+    pub x: f64,
+    /// The value of the lower bound
+    pub lower: f64,
+    /// The value of the upper bound
+    pub upper: f64,
+}
+
+/// `BH_bracket_parameter` (slot 7) of a limit handler that is not [`Nr1Limits::Curve`]: the bounds of the handler,
+/// and the parameter `x` in the bounds. `lower` and `upper` are the values of the bounds of [`Nr1Limits::Default`].
+/// O(1), and O(k) in the periods of an ellipse parameter.
+///
+/// - [`Nr1Limits::Ellipse`] (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) sets the bounds ±10π and gives
+///   `true`. Unless the parameter is unmapped, an x more than 2π decreases by 2π until it is not more than 2π, then an
+///   x less than −ε₁₀ increases by 2π until it is not less (a NaN does not change).
+/// - The other handlers (`DCM2_limit_handler::BH_bracket_parameter`, 0x2b9b00, with the accuracy
+///   `BH_parameter_accuracy(relative)`, which gives its argument): an x more than the upper value plus the accuracy
+///   becomes the upper value, and an x less than the lower value minus the accuracy becomes the lower value. Both
+///   give `false`. The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds.
+///
+/// # Panics
+///
+/// For [`Nr1Limits::Curve`], which has its own function ([`crate::construct::spline_root::bracket_parameter`]).
+pub(crate) fn bracket_limits(limits: Nr1Limits, x: f64, lower: f64, upper: f64, relative: f64) -> Bracketed {
+    let (lower, upper) = match limits {
+        Nr1Limits::Curve { .. } => {
+            panic!("bracket_limits of the limits of a curve: use spline_root::bracket_parameter")
+        }
+        Nr1Limits::Ellipse { unmapped } => {
+            let mut v = x;
+            if !unmapped {
+                if v > TAU {
+                    v -= TAU;
+                    while v > TAU {
+                        v -= TAU;
+                    }
+                }
+                while -relative > v {
+                    v += TAU;
+                }
+            }
+            return Bracketed {
+                ok: true,
+                x: v,
+                lower: -ELLIPSE_BOUND,
+                upper: ELLIPSE_BOUND,
+            };
+        }
+        Nr1Limits::Bounds { lo, hi } => (f64::from_bits(lo), f64::from_bits(hi)),
+        Nr1Limits::Default => (lower, upper),
+    };
+    let (ok, x) = if !crate::branch::jbe(x, upper + relative) {
+        (false, upper)
+    } else if !crate::branch::jbe(lower - relative, x) {
+        (false, lower)
+    } else {
+        (true, x)
+    };
+    Bracketed { ok, x, lower, upper }
 }
 
 /// The bound of the default limit handler (`DCM2_newtraph_1D::initialise`, 0x7468e0): the value 1e10 of the upper
@@ -754,36 +820,9 @@ impl Newton1d {
         if let Nr1Limits::Curve { lo, hi } = limits {
             return crate::construct::spline_root::bracket_parameter(self, f64::from_bits(lo), f64::from_bits(hi));
         }
-        if let Nr1Limits::Ellipse { unmapped } = limits {
-            (self.lower, self.upper) = (-ELLIPSE_BOUND, ELLIPSE_BOUND);
-            if !unmapped {
-                let mut v = self.x;
-                if v > TAU {
-                    v -= TAU;
-                    while v > TAU {
-                        v -= TAU;
-                    }
-                    self.x = v;
-                }
-                while -relative > v {
-                    v += TAU;
-                    self.x = v;
-                }
-            }
-            return true;
-        }
-        if let Nr1Limits::Bounds { lo, hi } = limits {
-            (self.lower, self.upper) = (f64::from_bits(lo), f64::from_bits(hi));
-        }
-        if crate::branch::jbe(self.x, self.upper + relative) {
-            if !crate::branch::jbe(self.lower - relative, self.x) {
-                self.x = self.lower;
-                return false;
-            }
-            return true;
-        }
-        self.x = self.upper;
-        false
+        let b = bracket_limits(limits, self.x, self.lower, self.upper, relative);
+        (self.x, self.lower, self.upper) = (b.x, b.lower, b.upper);
+        b.ok
     }
 
     /// `DCM2_newtraph_1D::check_parameters(x, &out, angular, relative)` (0x7476b0): nothing for an x that is in the

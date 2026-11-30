@@ -99,6 +99,11 @@ impl BondGeometry<'_> {
     /// The direction: slot 56, `DCM2_ellipse::ellipse_direction(transformed, normalise)` (0x43eca0). The cached
     /// direction (+552), turned by the rotation of the state when `transformed` is set and the state is not 0, then
     /// `D3U_normalise` with `normalise`. O(1).
+    ///
+    /// The decompiled `DCM2_copy_geometry::ellipse_direction` (0x43f920) normalises the direction of the parent
+    /// before the rotation. A port of that order moved the CAD seeds 1411, 9483, and 16673 from "agree" to
+    /// "difference" (the bits of a transform callback), thus the port keeps one form for a copy and for an ellipse
+    /// (not measured with `gdb`).
     #[must_use]
     pub fn ellipse_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
         let (_, direction, ..) = self.ellipse_value();
@@ -156,6 +161,47 @@ impl BondGeometry<'_> {
         let major = if a < ctx.epsilon { Vec2::ZERO } else { d * a };
         let b = self.ellipse_minor_radius(ctx, transformed);
         let centre = self.ellipse_centre(ctx, transformed);
+        let minor = if b < ctx.epsilon {
+            Vec2::ZERO
+        } else {
+            Vec2::new(d.y, -d.x) * -b
+        };
+        EllipseDerivatives {
+            point: (centre + major * c) + minor * s,
+            first: (-major) * s + minor * c,
+            second: (-major) * c - minor * s,
+            third: major * s - minor * c,
+        }
+    }
+
+    /// The evaluator of a copy of an ellipse: slot 61, `DCM2_copy_geometry::parametric_evaluator` (0x775fe0) with
+    /// `transformed`, the side 2, and the manager globals byte +19 clear, which calls `copy_evaluator` (0x76e1f0) with
+    /// the parent and the transform T of the present state of the copy (the identity without `transformed` or in the
+    /// state 0). `lg` is Lg (g2 globals +88). O(1).
+    ///
+    /// The parent gives c (slot 55 with `false`), d (slot 56 with `(false, true)`, thus normalised), a, and b (slots 57
+    /// and 58 with `false`). Unless `am_i_offset_identity(E, Lg)` of T, a becomes a + o1, b becomes b + o2, d turns by
+    /// the rotation of T (`(d.y·s) + (d.x·c)`, `(d.y·c) + (d.x·(−s))`), and c becomes `apply(T, c, E)`. Then A, B, and
+    /// the derivatives as in [`Self::ellipse_evaluator`].
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an ellipse.
+    #[must_use]
+    pub fn copy_ellipse_evaluator(&self, ctx: &ViewContext, t: f64, transformed: bool, lg: f64) -> EllipseDerivatives {
+        let (s, c) = d3u::maths::sincos(t);
+        let (mut centre, direction, mut a, mut b) = self.ellipse_value();
+        let mut d = direction.normalised();
+        if transformed && ctx.state.0 != 0 {
+            let tr = self.transform(ctx);
+            if !tr.am_i_offset_identity(ctx.epsilon, lg) {
+                a += tr.offset_1;
+                b += tr.offset_2;
+                d = Vec2::new((d.y * tr.s) + (d.x * tr.c), (d.y * tr.c) + (d.x * (-tr.s)));
+                centre = tr.apply_with_tolerance(centre, ctx.epsilon);
+            }
+        }
+        let major = if a < ctx.epsilon { Vec2::ZERO } else { d * a };
         let minor = if b < ctx.epsilon {
             Vec2::ZERO
         } else {
