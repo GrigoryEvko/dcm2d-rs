@@ -164,6 +164,8 @@ impl<F: Application> System<F> {
     /// 1. A node of the type 3 (an ellipse) gives the case 4 (2.0).
     /// 2. The three loads `load_into_bond(b, h, g, true)` (d node slot 326, 0x682450) with the node `g`
     ///    ([`Self::load_into_bond_with_node`]). The code does not load the geometries again (refer to the case 2).
+    ///    As in the case 2, the port does the writes of the three loaders first ([`Self::load_into_bond_writes`]: a
+    ///    renormalised d node or an internal equal distance), then the three loads.
     /// 3. With the correct s indices: `add_support_relationships` of the three pairs (task K.5).
     /// 4. The solver of the three bonds ([`GeometrySolver::from_three`]) with the geometry of `g` (+208,
     ///    [`GeometrySolver::set_geometry`]), and [`GeometrySolver::s_index`] with `true`. The s index runs first on a
@@ -193,7 +195,8 @@ impl<F: Application> System<F> {
         if self.geometry(g).kind == GeometryKind::ELLIPSE {
             return SIndex::new(SIndexCase::LARGE);
         }
-        let bonds = h.map(|x| self.load_into_bond_with_node(x, g, true).0);
+        let writes = h.map(|x| self.load_into_bond_writes(x, true));
+        let bonds = [0, 1, 2].map(|i| self.load_written_into_bond_with_node(h[i], g, true, &writes[i]).0);
         if self.globals.correct_s_indices_required {
             not_in_slice(
                 "add_support_relationships of the s index of three bonds",
@@ -480,6 +483,32 @@ mod tests {
             s.load_into_bond_with_node(point, p, true),
             s.load_into_bond(point, true)
         );
+    }
+
+    #[test]
+    fn the_three_bonds_with_a_renormalised_d_node_use_the_writes_of_the_loader() {
+        // The TANGENT becomes a renormalised d node in a ring of one: its loader writes the system (slot 170), thus
+        // the load with no writes stops.
+        let (mut s, c, h) = arc(model1_tangent());
+        let d = s.bonds[h[2]].d_node;
+        let ring = crate::system::split_off::Renormalised {
+            partner: d,
+            marker: None,
+            active: true,
+        };
+        s.split_nodes.renormalised.insert(d, ring);
+        assert!(s.loader_writes(d));
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = s.load_into_bond_with_node(h[2], c, true);
+        }));
+        let text = *stop.expect_err("a panic").downcast::<&str>().expect("a text");
+        assert!(text.contains("the caller must use load_into_bond_writes"), "{text}");
+        // The s index does the writes first. Slot 156 of the renormalised d node gives the measure of its ends, not the
+        // value 0 of its data, thus the value is not the value of the plain TANGENT.
+        let index = s.three_bond_s_index(c, h);
+        assert_eq!(index.case, SIndexCase::VALUE);
+        let (mut plain, _, _) = arc(model1_tangent());
+        assert_ne!(index, plain.three_bond_s_index(c, h));
     }
 
     #[test]
