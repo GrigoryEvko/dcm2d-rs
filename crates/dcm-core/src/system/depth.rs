@@ -15,6 +15,7 @@ use super::{Partition, System};
 use crate::construct::ellipse::{
     ellipse_near_projected_point, ellipse_parameter_line, ellipse_projected_point_of, help_parameter_point,
 };
+use crate::construct::ellipse_near::{ellipse_circle_near_point, ellipses_near_point};
 use crate::measure::allowed::DISTANCE_MASK;
 use crate::measure::dimension_points::HelpVector;
 use crate::measure::residual::dm_measured_value;
@@ -523,17 +524,25 @@ impl<F: Application> System<F> {
     ///
     /// The result is 1, thus m = |q − P| with q the vector of the help vector (slot 3 with `true`).
     ///
+    /// An ellipse `origin` with a point `g` takes [`Self::point_ellipse_origin_distance`]. An ellipse `origin` with a
+    /// line `g` takes the case 3 of `DCM2_gm_near_point` directly, which the line `origin` reaches through
+    /// `line_near_point`: the same steps with the two ends in the other sequence. m is the length of the opposite
+    /// vector, which has the same bits. A circle and an ellipse, and two ellipses, take
+    /// [`Self::curve_ellipse_distance`].
+    ///
     /// # Panics
     ///
-    /// For an `origin` that is not a point or a line (the other cases of `DCM2_ellipse_near_point`), and for a `g`
-    /// that is not an ellipse: task K.5. An ellipse `origin` with a point `g` takes
-    /// [`Self::point_ellipse_origin_distance`]. An ellipse `origin` with a line `g` takes the case 3 of
-    /// `DCM2_gm_near_point` directly, which the line `origin` reaches through `line_near_point`: the same steps with
-    /// the two ends in the other sequence. m is the length of the opposite vector, which has the same bits.
+    /// For an `origin` that is not a point, a line, a circle, or an ellipse, and for a `g` that is not an ellipse
+    /// (task K.5).
     fn ellipse_depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
         let (origin_kind, kind) = (self.geometry(origin).kind, self.geometry(g).kind);
         if origin_kind == GeometryKind::ELLIPSE && kind == GeometryKind::POINT {
             return self.point_ellipse_origin_distance(origin, g);
+        }
+        let circle = |k: GeometryKind| matches!(k, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+        let curve = |k: GeometryKind| circle(k) || k == GeometryKind::ELLIPSE;
+        if curve(origin_kind) && curve(kind) {
+            return self.curve_ellipse_distance(origin, g);
         }
         let (origin, g, origin_kind, kind) = if origin_kind == GeometryKind::ELLIPSE && kind == GeometryKind::LINE {
             (g, origin, kind, origin_kind)
@@ -564,6 +573,44 @@ impl<F: Application> System<F> {
         let mut vector = HelpVector::default();
         vector.new_vector(super::compute::ln_projected_point(on_ellipse, &start, ctx));
         (vector.vector(ctx.state, true) - on_ellipse).length()
+    }
+
+    /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) of a circle and an ellipse, or of two ellipses.
+    /// O(k) in the iterations of the projections or of the solve.
+    ///
+    /// `DCM2_gm_near_point(&q, &p, g, origin, &failed)` (0x5ccef0) of a circle `origin` calls `circle_near_point`
+    /// (0x5cdca0), which calls `DCM2_gm_near_point` again with the ellipse `g` as the third argument. Thus each pair
+    /// takes the case 3: the help points of the two geometries, and `DCM2_ellipse_near_point(e, x, he, hx, null)`
+    /// (0x446980) with the ellipse e first, or with the ellipse `origin` first for two ellipses.
+    /// [`ellipse_circle_near_point`] is its case 2, and [`ellipses_near_point`] its case 3. The result 0 sets
+    /// `failed`, thus the key stays 0.0. Else m = |p − q|, with the vectors of the two help points (slot 3 with
+    /// `true`). The two sequences give opposite vectors with the same length bits.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`ellipse_circle_near_point`] and [`ellipses_near_point`].
+    fn curve_ellipse_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+        let globals = self.bond_globals();
+        let ctx = &globals.view;
+        let (a, b) = (self.bond_geometry(origin), self.bond_geometry(g));
+        let mut he = HelpParameter::new(false);
+        if a.kind == GeometryKind::ELLIPSE && b.kind == GeometryKind::ELLIPSE {
+            let mut hg = HelpParameter::new(false);
+            if ellipses_near_point(&a, &b, &mut he, &mut hg, &globals) == 0 {
+                return 0.0;
+            }
+            return (help_parameter_point(&b, &hg, ctx) - help_parameter_point(&a, &he, ctx)).length();
+        }
+        let (ellipse, circle) = if a.kind == GeometryKind::ELLIPSE {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let mut hc = HelpVector::default();
+        if ellipse_circle_near_point(&ellipse, &circle, &mut he, &mut hc, &globals) == 0 {
+            return 0.0;
+        }
+        (hc.vector(ctx.state, true) - help_parameter_point(&ellipse, &he, ctx)).length()
     }
 
     /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) with an ellipse `origin` and a point `g`. O(k)

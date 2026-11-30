@@ -1,0 +1,391 @@
+//! The near points of an ellipse and a circle or a second ellipse: the cases 2 and 3 of
+//! `DCM2_ellipse_near_point(e, g, he, hg, null)` (0x446980), task B.3.
+//!
+//! `DCM2_gm_near_point` (0x5ccef0) calls this function in its case 3 (an ellipse), after the help points of the two
+//! geometries (`DCM2_help_point(x, false)`, 0x61c740): a help parameter for an ellipse and a help vector for a
+//! circle. `circle_near_point` (0x5cdca0) asks `DCM2_gm_near_point` again with the two geometries in the opposite
+//! sequence for an ellipse, thus a circle and an ellipse always come here with the ellipse first.
+//!
+//! An ellipse of the port has no extension (slots 108 and 109 give null), thus the branches of an extension do not
+//! occur. `gdb` measured the two cases in `set_depth` (0x431690) of the CAD seeds 11241, 8063 (a circle), and 7060
+//! (two ellipses).
+
+use d3u::geom::Vec2;
+
+use super::bond::BondGlobals;
+use super::ellipse::{
+    div, ellipse_near_projected_point, ellipse_point, ellipse_projected_point, ellipse_tangent, help_parameter_point,
+};
+use super::geometry::{BondGeometry, ViewContext};
+use crate::measure::dimension_points::{HelpVector, gm_projected_point};
+use crate::measure::geometries::gm_distance_to_point;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
+use crate::system::newton_1d::{Nr1Geometry, Nr1Limits};
+use crate::system::newton_2d::{Newton2d, Nr2Derivs, Nr2Interface};
+
+/// The step of the grid of `estimate_near_point` (the double 0.4 at 0xb89f30).
+const GRID_STEP: f64 = 0.4;
+/// The number of the grid values of each ellipse in `estimate_near_point` (`mov [rsp+…], 10h`).
+const GRID_COUNT: i32 = 16;
+/// The limit of |n1 × n2| of the two unit tangents of a grid pair in `estimate_near_point` (0.7 at 0xb90ce0).
+const TANGENT_CROSS_LIMIT: f64 = 0.7;
+/// The end n of the starts of the case 2 for the g2 globals byte +137 clear (`sbb`, `and 4`, `add 4`): 8. The byte
+/// set gives 4.
+const STARTS_END: i32 = 8;
+
+/// The case 2 of `DCM2_ellipse_near_point(e, c, he, hc, null)` (0x446980): the near points of an ellipse with no
+/// extension and a circle. The result is 0 for a failed projection, else 1. O(k) in the iterations of the eight
+/// projections.
+///
+/// 1. q is the centre of the circle (slot 53 with `true`). [`ellipse_near_projected_point`] of q gives t and the
+///    status. The status 0 gives the result 0, and `he` and `hc` do not change.
+/// 2. The best parameter b is t, and the best distance D is `DCM2_gm_distance_to_point(P(t), circle)` with P of
+///    [`ellipse_point`].
+/// 3. For i of 1 thru 3, the start sᵢ = `fmod(((i·0.5)·π) + t, 2π)`. Then, for i of 4 thru n − 1, sᵢ =
+///    `fmod((i·0.5)·π, 2π)`, with no t. n is 8 if the g2 globals byte +137 is 0, else 4. The port keeps no byte +137:
+///    it is 0 outside the pass of the old near point of `compute` (0x762f50), and `set_depth` runs before `compute`.
+/// 4. For each start: [`ellipse_projected_point`] of q from sᵢ (mapped) gives the parameter u. A failed projection
+///    sets the status 0, but the result stays 1. Else, with d = `DCM2_gm_distance_to_point(P(u), circle)`, D > d
+///    (`comisd` with `jbe`, thus a NaN does not change b) gives b = u and D = d.
+/// 5. `he` gets `new_parameter(b)` (slot 8), and `hc` gets `new_vector` (slot 7) of
+///    `DCM2_gm_projected_point(he.vector(true), circle)`.
+///
+/// `gdb` measured the CAD seed 11241: t = 0x400c60e493e3262c (the status 1), the eight distances, and the best
+/// parameter t. The key of `set_depth` was 0x3fedd3fbe023f1cf, the same as the port.
+///
+/// # Panics
+///
+/// For the panics of [`ellipse_projected_point`] and of [`help_parameter_point`].
+pub fn ellipse_circle_near_point(
+    ellipse: &BondGeometry,
+    circle: &BondGeometry,
+    he: &mut HelpParameter,
+    hc: &mut HelpVector,
+    globals: &BondGlobals,
+) -> i32 {
+    use core::f64::consts::{PI, TAU};
+    let ctx = &globals.view;
+    let q = circle.value(ctx);
+    let (t, status) = ellipse_near_projected_point(q, ellipse, globals);
+    if status == 0 {
+        return 0;
+    }
+    let mut best = t;
+    let mut distance = gm_distance_to_point(ellipse_point(ellipse, t, ctx), circle, ctx);
+    let starts = (1..4)
+        .map(|i| d3u::maths::fmod(((f64::from(i) * 0.5) * PI) + t, TAU))
+        .chain((4..STARTS_END).map(|i| d3u::maths::fmod((f64::from(i) * 0.5) * PI, TAU)));
+    for start in starts {
+        let (u, failed) = ellipse_projected_point(q, start, ellipse, false, globals);
+        if failed {
+            continue;
+        }
+        let d = gm_distance_to_point(ellipse_point(ellipse, u, ctx), circle, ctx);
+        if distance > d {
+            (best, distance) = (u, d);
+        }
+    }
+    he.new_parameter(best, ParametricLimits::ELLIPSE, globals.epsilon);
+    let (p, _) = gm_projected_point(help_parameter_point(ellipse, he, ctx), circle, ctx);
+    hc.new_vector(p);
+    1
+}
+
+/// `estimate_near_point(e1, e2, &t1, &t2)` (0x440000, static): the start parameters of the near points of two
+/// ellipses with no extension, from a grid of 16 × 16 parameters. O(1): 256 pairs.
+///
+/// The parameter t1 of `e1` (the outer loop) and t2 of `e2` (the inner loop) start at 0.0, and each adds 0.4 after
+/// each pass (`addsd`, not a product). For each pair: d = |P1(t1) − P2(t2)| ([`ellipse_point`]), and n1 and n2 are
+/// the normalised tangents ([`ellipse_tangent`], `D3U_normalise`). A pair with |n1 × n2| > 0.7 (`comisd` with `ja`,
+/// thus a NaN continues) is not used. The first pair that is used, and each pair after it with B > d (`comisd` with
+/// `jbe`), gives the outputs and B = d. With no pair, the outputs are 0.0.
+fn estimate_near_point(e1: &BondGeometry, e2: &BondGeometry, ctx: &ViewContext) -> (f64, f64) {
+    let mut outputs = (0.0, 0.0);
+    let mut best = 0.0;
+    let mut first = true;
+    let mut t1 = 0.0;
+    for _ in 0..GRID_COUNT {
+        let mut t2 = 0.0;
+        for _ in 0..GRID_COUNT {
+            let p2 = ellipse_point(e2, t2, ctx);
+            let p1 = ellipse_point(e1, t1, ctx);
+            let d = (p1 - p2).length();
+            let n2 = ellipse_tangent(e2, t2, ctx).normalised();
+            let n1 = ellipse_tangent(e1, t1, ctx).normalised();
+            let parallel_enough = crate::branch::jbe(n1.cross(n2).abs(), TANGENT_CROSS_LIMIT);
+            if parallel_enough && (first || best > d) {
+                first = false;
+                outputs = (t1, t2);
+                best = d;
+            }
+            t2 += GRID_STEP;
+        }
+        t1 += GRID_STEP;
+    }
+    outputs
+}
+
+/// The data of the turning points of two ellipses: `DCM2_ell_ell_turn_pt_data` (constructor 0x442b40, vtable
+/// 0xd8f120), the interface of the 2-D Newton solve of `ellipse_ellipse_tp`. u is the parameter of `e1`, v the
+/// parameter of `e2`. The solution has parallel tangents and P1 − P2 on the normal of `e2`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EllEllTurnPtData<'a> {
+    /// The first ellipse (+8)
+    pub e1: BondGeometry<'a>,
+    /// The second ellipse (+16)
+    pub e2: BondGeometry<'a>,
+    /// A1 and B1 of `DCM2_ellipse_vectors` of `e1` (+24, +40)
+    pub vectors_1: (Vec2, Vec2),
+    /// A2 and B2 of `DCM2_ellipse_vectors` of `e2` (+56, +72)
+    pub vectors_2: (Vec2, Vec2),
+    /// A1·A1 − B1·B1 (+88)
+    pub k1: f64,
+    /// A2·A2 − B2·B2 (+96)
+    pub k2: f64,
+    /// The globals of `e1`: ε₁₀ (manager +104), A (manager +96), L (manager +88), and Lg (g2 +88)
+    pub globals: BondGlobals,
+}
+
+impl<'a> EllEllTurnPtData<'a> {
+    /// `DCM2_ell_ell_turn_pt_data(e1, e2)` (0x442b40). The limit handlers of u (+104) and v (+232) are
+    /// `DCM2_ellipse_limits` (vtable 0xd8c938) with the curve limits ±10π and the byte `unmapped` clear. O(1).
+    #[must_use]
+    pub fn new(e1: BondGeometry<'a>, e2: BondGeometry<'a>, globals: &BondGlobals) -> Self {
+        let ctx = &globals.view;
+        let vectors_1 = e1.ellipse_vectors(ctx);
+        let vectors_2 = e2.ellipse_vectors(ctx);
+        let k = |(a, b): (Vec2, Vec2)| a.dot(a) - b.dot(b);
+        Self {
+            e1,
+            e2,
+            vectors_1,
+            vectors_2,
+            k1: k(vectors_1),
+            k2: k(vectors_2),
+            globals: *globals,
+        }
+    }
+
+    /// The unit tangent u, its derivative u′, the tangent T, and the length |T| of one ellipse at the parameter with
+    /// the sine s and the cosine c: the two blocks of `NR2_data`. O(1).
+    ///
+    /// T = ((−A)·s) + (B·c). If ε₁₀ is more than |T| (`D3U_vec2::length`), T = (1, 0). Then with q = T·T and
+    /// r = √q: u = T/r and u′ = ((r·(((−A)·c) − (B·s))) − (((u·k)·s)·c))/q.
+    fn unit_tangent(&self, (a, b): (Vec2, Vec2), k: f64, s: f64, c: f64) -> (Vec2, Vec2, Vec2, f64) {
+        let mut t = (-a) * s + b * c;
+        if self.globals.epsilon > t.length().abs() {
+            t = Vec2::new(1.0, 0.0);
+        }
+        let q = t.dot(t);
+        let r = d3u::maths::sqrt(q);
+        let u = div(t, r);
+        let curve = ((u * k) * s) * c;
+        let du = div((((-a) * c) - (b * s)) * r - curve, q);
+        (u, du, t, r)
+    }
+}
+
+impl Nr2Interface for EllEllTurnPtData<'_> {
+    /// `DCM2_ell_ell_turn_pt_data::NR2_data(derivs, u, v)` (0x43cd10). O(1).
+    ///
+    /// With (s2, c2) = `sincos(v)` first, then (s1, c1) = `sincos(u)`: P1 = (centre1 + A1·c1) + B1·s1 and P2 =
+    /// (centre2 + A2·c2) + B2·s2 (slot 55 with `true`), and the unit tangents of `unit_tangent`. With
+    /// w = P1 − P2: r1 = u1 × u2, r2 = w·u2, ∂r1/∂u = u1′ × u2, ∂r1/∂v = u1 × u2′, ∂r2/∂u = T1·u2, and ∂r2/∂v =
+    /// w·u2′ − |T2|. The result is `true`.
+    fn data(&mut self, derivs: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+        let ctx = self.globals.view;
+        let (s2, c2) = d3u::maths::sincos(v);
+        let (s1, c1) = d3u::maths::sincos(u);
+        let (a1, b1) = self.vectors_1;
+        let (a2, b2) = self.vectors_2;
+        let p1 = (self.e1.ellipse_centre(&ctx, true) + a1 * c1) + b1 * s1;
+        let p2 = (self.e2.ellipse_centre(&ctx, true) + a2 * c2) + b2 * s2;
+        let (u1, du1, t1, _) = self.unit_tangent(self.vectors_1, self.k1, s1, c1);
+        let (u2, du2, _, r2) = self.unit_tangent(self.vectors_2, self.k2, s2, c2);
+        let w = p1 - p2;
+        derivs.r1 = u1.cross(u2);
+        derivs.r2 = w.dot(u2);
+        derivs.r1_u = du1.cross(u2);
+        derivs.r1_v = u1.cross(du2);
+        derivs.r2_u = t1.dot(u2);
+        derivs.r2_v = w.dot(du2) - r2;
+        true
+    }
+
+    /// `NR2_solved(r1, r2)` (0x44a1a0): ε₁₀ > |r1| and Lg > |r2|.
+    fn solved(&self, r1: f64, r2: f64) -> bool {
+        self.globals.epsilon > r1.abs() && self.globals.accuracy > r2.abs()
+    }
+
+    /// `NR2_solved_low(r1, r2)` (0x44a1e0): A > |r1| and L > |r2|.
+    fn solved_low(&self, r1: f64, r2: f64) -> bool {
+        self.globals.angular > r1.abs() && self.globals.linear > r2.abs()
+    }
+
+    /// Slot 1 (0x43c340): the `DCM2_ellipse_limits` at +104.
+    fn bounds_u(&self) -> Option<Nr1Limits> {
+        Some(Nr1Limits::Ellipse { unmapped: false })
+    }
+
+    /// Slot 2 (0x43c350): the `DCM2_ellipse_limits` at +232.
+    fn bounds_v(&self) -> Option<Nr1Limits> {
+        Some(Nr1Limits::Ellipse { unmapped: false })
+    }
+
+    /// `u_geom` (0x44a220): `e1`, which does not snap a parameter.
+    fn u_geometry(&self) -> Option<Nr1Geometry> {
+        Some(Nr1Geometry {
+            kind: self.e1.kind,
+            accuracy: ParametricLimits::ELLIPSE.accuracy(self.globals.epsilon),
+        })
+    }
+
+    /// `v_geom` (0x44a230): `e2`.
+    fn v_geometry(&self) -> Option<Nr1Geometry> {
+        Some(Nr1Geometry {
+            kind: self.e2.kind,
+            accuracy: ParametricLimits::ELLIPSE.accuracy(self.globals.epsilon),
+        })
+    }
+}
+
+/// `ellipse_ellipse_tp(e1, e2, t1, t2, &o1, &o2, null)` (0x446720, static): the 2-D Newton solve of
+/// [`EllEllTurnPtData`] from (t1, t2) (`DCM2_newtraph_2D::run_solver` with the manager and g2 globals of `e1`). The
+/// result is the solution (o1, o2). O(k) in the iterations of the solve, a maximum of 40.
+///
+/// # Panics
+///
+/// For a failed solve: the original then calls `DCM2_geometry::identical(e1, e2)` (0x5c49f0), which is not ported
+/// for two ellipses (task B.3). Identical ellipses give o1 = t1 and o2 = `DCM2_ellipse_parameter` of P1(t1) −
+/// `value(true)` of `e2`, and the result `true`. Else o1 = t1, o2 = t2, and the result `false`, which makes the near
+/// point fail. Also for the panics of [`Newton2d::run_solver`].
+fn ellipse_ellipse_tp(e1: &BondGeometry, e2: &BondGeometry, t1: f64, t2: f64, globals: &BondGlobals) -> (f64, f64) {
+    let mut si = EllEllTurnPtData::new(*e1, *e2, globals);
+    let mut solver = Newton2d::default();
+    match solver.run_solver(&mut si, [t1, t2], globals.angular, globals.epsilon) {
+        Some([o1, o2]) => (o1, o2),
+        None => panic!(
+            "DCM2_geometry::identical (0x5c49f0) of two ellipses after a failed solve of ellipse_ellipse_tp \
+             (0x446720) comes with task B.3"
+        ),
+    }
+}
+
+/// The case 3 of `DCM2_ellipse_near_point(e1, e2, h1, h2, null)` (0x446980): the near points of two ellipses with no
+/// extension. The result is 1. O(k) in the iterations of the solve.
+///
+/// `estimate_near_point` gives the start (t1, t2), and `ellipse_ellipse_tp` the solution (o1, o2). Then `h1` gets
+/// `new_parameter(o1)` and `h2` gets `new_parameter(o2)` (slot 8).
+///
+/// `gdb` measured the CAD seed 7060: the start (0x3ff999999999999a, 0x3fd999999999999a), six evaluations, the
+/// solution (0x3ff930a758cb3dce, 0xbf5d8df4e36a2f6b), and the key 0x3fea38c584580a98 of `set_depth`, the same as the
+/// port.
+///
+/// # Panics
+///
+/// For the panics of `ellipse_ellipse_tp`.
+pub fn ellipses_near_point(
+    e1: &BondGeometry,
+    e2: &BondGeometry,
+    h1: &mut HelpParameter,
+    h2: &mut HelpParameter,
+    globals: &BondGlobals,
+) -> i32 {
+    let (t1, t2) = estimate_near_point(e1, e2, &globals.view);
+    let (o1, o2) = ellipse_ellipse_tp(e1, e2, t1, t2, globals);
+    h1.new_parameter(o1, ParametricLimits::ELLIPSE, globals.epsilon);
+    h2.new_parameter(o2, ParametricLimits::ELLIPSE, globals.epsilon);
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::globals;
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::GeometryKind;
+
+    fn ellipse(centre: Vec2, direction: Vec2, a: f64, b: f64) -> BondGeometry<'static> {
+        BondGeometry {
+            copy: true,
+            ..BondGeometry::new(
+                GeometryKind::ELLIPSE,
+                GeometryValue::Ellipse {
+                    centre,
+                    direction,
+                    major_radius: a,
+                    minor_radius: b,
+                },
+            )
+        }
+    }
+
+    fn circle(centre: Vec2, radius: f64) -> BondGeometry<'static> {
+        BondGeometry {
+            copy: true,
+            ..BondGeometry::new(GeometryKind::CIRCLE, GeometryValue::Circle { centre, radius })
+        }
+    }
+
+    /// A circle outside an ellipse: the near point of the ellipse is the minimum of a fine scan of the distance to
+    /// the circle, and the point of the circle is on the line from the centre of the circle to that point.
+    #[test]
+    fn the_near_point_of_a_circle_is_the_minimum_of_the_distance() {
+        let g = globals();
+        let e = ellipse(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 3.0, 1.0);
+        let c = circle(Vec2::new(5.0, 2.0), 0.5);
+        let (mut he, mut hc) = (HelpParameter::new(false), HelpVector::default());
+        assert_eq!(ellipse_circle_near_point(&e, &c, &mut he, &mut hc, &g), 1);
+        let p = help_parameter_point(&e, &he, &g.view);
+        let distance = gm_distance_to_point(p, &c, &g.view);
+        let scan = (0..10_000)
+            .map(|i| gm_distance_to_point(ellipse_point(&e, f64::from(i) * 0.000_628_3, &g.view), &c, &g.view))
+            .fold(f64::INFINITY, f64::min);
+        assert!(distance <= scan + 1.0e-9, "{distance} {scan}");
+        let q = hc.vector(g.view.state, true);
+        assert!(((q - Vec2::new(5.0, 2.0)).length() - 0.5).abs() < 1.0e-12);
+        assert!((q - Vec2::new(5.0, 2.0)).normalised().cross((p - q).normalised()).abs() < 1.0e-9);
+    }
+
+    /// Two ellipses with a gap: the solution has parallel tangents, and the gap vector is on the normal of the second
+    /// ellipse.
+    #[test]
+    fn the_near_points_of_two_ellipses_have_parallel_tangents() {
+        let g = globals();
+        let e1 = ellipse(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 3.0, 1.0);
+        let e2 = ellipse(Vec2::new(1.0, 4.0), Vec2::new(0.6, 0.8), 2.0, 0.5);
+        let (t1, t2) = estimate_near_point(&e1, &e2, &g.view);
+        assert!(t1 >= 0.0 && t2 >= 0.0 && t1 < 6.5 && t2 < 6.5);
+        let (mut h1, mut h2) = (HelpParameter::new(false), HelpParameter::new(false));
+        assert_eq!(ellipses_near_point(&e1, &e2, &mut h1, &mut h2, &g), 1);
+        let mut si = EllEllTurnPtData::new(e1, e2, &g);
+        let mut d = Nr2Derivs::default();
+        let state = g.view.state;
+        assert!(si.data(&mut d, h1.parameter(state, true), h2.parameter(state, true)));
+        assert!(si.solved_low(d.r1, d.r2), "{d:?}");
+    }
+
+    /// The derivatives of `NR2_data` agree with the central differences of the residuals.
+    #[test]
+    fn the_derivatives_of_the_turning_point_data_agree_with_the_differences() {
+        let g = globals();
+        let e1 = ellipse(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 3.0, 1.0);
+        let e2 = ellipse(Vec2::new(1.0, 4.0), Vec2::new(0.6, 0.8), 2.0, 0.5);
+        let mut si = EllEllTurnPtData::new(e1, e2, &g);
+        let at = |si: &mut EllEllTurnPtData, u: f64, v: f64| {
+            let mut d = Nr2Derivs::default();
+            assert!(si.data(&mut d, u, v));
+            d
+        };
+        let (u, v, h) = (0.7, 2.1, 1.0e-6);
+        let d = at(&mut si, u, v);
+        let (pu, mu) = (at(&mut si, u + h, v), at(&mut si, u - h, v));
+        let (pv, mv) = (at(&mut si, u, v + h), at(&mut si, u, v - h));
+        let close = |x: f64, y: f64| (x - y).abs() < 1.0e-6;
+        assert!(close(d.r1_u, (pu.r1 - mu.r1) / (2.0 * h)));
+        assert!(close(d.r1_v, (pv.r1 - mv.r1) / (2.0 * h)));
+        assert!(close(d.r2_u, (pu.r2 - mu.r2) / (2.0 * h)));
+        // The original gives w·u2′ − |T2|: the exact derivative of w·u2 is w·u2′ − T2·u2, the same value.
+        assert!(close(d.r2_v, (pv.r2 - mv.r2) / (2.0 * h)));
+    }
+}

@@ -36,7 +36,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 }
 
 /// Divide each component by `s`: `D3U_vec2::operator/(double)` (`divpd`).
-fn div(v: Vec2, s: f64) -> Vec2 {
+pub(super) fn div(v: Vec2, s: f64) -> Vec2 {
     Vec2::new(v.x / s, v.y / s)
 }
 
@@ -389,7 +389,7 @@ pub(crate) fn ellipse_point_turning_point(
 
 /// `ellipse_tangent(g, t)` (0x43fc90, static) of an ellipse with no extension: (−A)·s + B·c, with (s, c) =
 /// `sincos(t)` and (A, B) of [`BondGeometry::ellipse_vectors`]. O(1).
-fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
+pub(super) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
     let (s, c) = d3u::maths::sincos(t);
     let (major, minor) = g.ellipse_vectors(ctx);
     (-major) * s + minor * c
