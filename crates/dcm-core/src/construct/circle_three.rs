@@ -10,6 +10,7 @@
 mod r_c_pll;
 mod roots;
 mod s_c;
+mod t_c_ppp;
 mod t_cp_pl_l;
 mod t_cp_pp_l;
 
@@ -17,6 +18,7 @@ use d3u::geom::Vec2;
 pub use r_c_pll::r_c_pll;
 pub use roots::{r_c_ppl, r_c_ppp, r_cp_pl_p, r_cp_pp_l, r_cp_pp_p};
 pub use s_c::{s_c_lll, s_c_pll, s_c_ppl, s_c_ppp};
+pub use t_c_ppp::t_c_ppp;
 pub use t_cp_pl_l::t_cp_pl_l;
 pub use t_cp_pp_l::{dm_circle_radius, solve_quadratic, t_cp_pp_l, valid_radius_answered};
 

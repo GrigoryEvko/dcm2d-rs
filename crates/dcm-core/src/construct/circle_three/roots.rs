@@ -65,37 +65,46 @@ pub fn r_cp_pl_p(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
 
 /// The values of the linear system of `DCM2_r_c_ppp` (0x2ef23d thru 0x2ef5d5) for the three positions `p` relative
 /// to the centre and the three signed distances `d`. The names are the names of the decompiled code.
+/// `DCM2_circle_from_three_points` (0x2ed880) calculates the same values in the same sequence of operations.
 #[derive(Clone, Copy, Debug)]
-struct PppSystem {
+pub(super) struct PppSystem {
     /// v66 = p1.x − p3.x
-    v66: f64,
+    pub(super) v66: f64,
     /// v67 = p1.y − p3.y
-    v67: f64,
+    pub(super) v67: f64,
     /// v68 = d3 − d1
-    v68: f64,
+    pub(super) v68: f64,
     /// v69 = ((d3² − d1²) + p1 · p1 − p3 · p3)·0.5
-    v69: f64,
+    pub(super) v69: f64,
     /// v73 = p2.x − p3.x
-    v73: f64,
+    pub(super) v73: f64,
     /// v75 = p2.y − p3.y
-    v75: f64,
+    pub(super) v75: f64,
     /// v76 = ((d3² − d2²) + p2 · p2 − p3 · p3)·0.5
-    v76: f64,
+    pub(super) v76: f64,
     /// v78 = d3 − d2
-    v78: f64,
+    pub(super) v78: f64,
+    /// v15 = v66·v75 − v67·v73, the determinant of the linear system
+    pub(super) v15: f64,
+    /// v17 = v73² + v75²
+    pub(super) v17: f64,
+    /// v18 = (v68·v75 − v67·v78)/v15
+    pub(super) v18: f64,
     /// v58, the coefficient of r² of the quadratic of the radius
-    v58: f64,
+    pub(super) v58: f64,
     /// v63, the coefficient of r
-    v63: f64,
-    /// v72, the product of the coefficient of r² and the constant term (times 4)
-    v72: f64,
+    pub(super) v63: f64,
+    /// The constant term of the quadratic of the radius: (p3 · p3 − d3²)·v75² + v71
+    pub(super) constant: f64,
+    /// v72 = constant·(v58·4), the product of the coefficient of r² and the constant term (times 4)
+    pub(super) v72: f64,
     /// v74 = v63²
-    v74: f64,
+    pub(super) v74: f64,
 }
 
 impl PppSystem {
     /// Make the system of the positions `p` and the signed distances `d`. O(1).
-    fn new(p: [Vec2; 3], d: [f64; 3]) -> Self {
+    pub(super) fn new(p: [Vec2; 3], d: [f64; 3]) -> Self {
         let [p1, p2, p3] = p;
         let [d1, d2, d3] = d;
         let v75 = p2.y - p3.y;
@@ -119,7 +128,8 @@ impl PppSystem {
         let v71 = ((v17 * v16 * v16 + v76 * v76) - twice * v76 * v16)
             - (p3.x * v75 * v16 + p3.y * (v76 - v73 * v16)) * (v75 + v75);
         let v74 = v63 * v63;
-        let v72 = ((p3.dot(p3) - square3) * (v75 * v75) + v71) * (v58 * 4.0);
+        let constant = (p3.dot(p3) - square3) * (v75 * v75) + v71;
+        let v72 = constant * (v58 * 4.0);
         Self {
             v66,
             v67,
@@ -129,8 +139,12 @@ impl PppSystem {
             v75,
             v76,
             v78,
+            v15,
+            v17,
+            v18,
             v58,
             v63,
+            constant,
             v72,
             v74,
         }
@@ -251,7 +265,7 @@ pub fn r_c_ppp(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
 ///
 /// The function has its own sequence of the operations. For example e8 is u + u with one difference u, and the
 /// factors −2 and 2 of the cross terms multiply first.
-fn c_ppp_estimate_errors(p: [Vec2; 3], d: [f64; 3], lg: f64) -> [f64; 3] {
+pub(super) fn c_ppp_estimate_errors(p: [Vec2; 3], d: [f64; 3], lg: f64) -> [f64; 3] {
     let [q1, q2, q3] = [0, 1, 2].map(|i| p[i] + PERTURBATIONS[i] * lg);
     let [d1, d2, d3] = d;
     let v36 = q2.x - q3.x;
@@ -289,7 +303,7 @@ fn c_ppp_estimate_errors(p: [Vec2; 3], d: [f64; 3], lg: f64) -> [f64; 3] {
 /// With k = v68·r + v69 and m = v78·r + v76, the centre is
 /// ((k·v75 − m·v67)/(v75·v66 − v67·v73), (v73·k − v66·m)/(v67·v73 − v75·v66)). The tangent points are the centre plus
 /// r·unit(q − centre), and the result is (q3 − t1) × unit(t2 − t1).
-fn distance_from_tangent_line(q: [Vec2; 3], r: f64, s: &PppSystem) -> f64 {
+pub(super) fn distance_from_tangent_line(q: [Vec2; 3], r: f64, s: &PppSystem) -> f64 {
     let k = s.v68 * r + s.v69;
     let m = s.v78 * r + s.v76;
     let centre = Vec2::new(

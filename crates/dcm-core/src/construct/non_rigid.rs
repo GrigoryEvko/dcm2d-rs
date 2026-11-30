@@ -15,7 +15,7 @@ use d3u::maths;
 use super::bond::{BondData, RADIUS_TYPE_BITS};
 use super::circle_centre::valid_radius;
 use super::circle_centre::{t_c_cp_1d, then_offset_1};
-use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_cp_pl_l, t_cp_pp_l};
+use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_ppp, t_cp_pl_l, t_cp_pp_l};
 use super::dispatch::{FrustumQuestion, GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::{r_2d, t_2d};
@@ -1160,10 +1160,9 @@ impl GeometrySolver<'_> {
     /// 3. The rows with one bond to the centre or none go to the `DCM2_t_c_*` and `DCM2_t_cp_*` constructions of the
     ///    table at 0x5902a0 (each with the bonds in its sequence and the root +1644). After `DCM2_t_c_ppp` (the row 0)
     ///    and `DCM2_t_cp_pp_l` (the rows 65, 260, and 1040, [`t_cp_pp_l`]), `circle_inverted` with the root function
-    ///    can set T to the identity and give 0 ([`Self::circle_inverted`]). The port has `DCM2_t_cp_pp_p`,
-    ///    `DCM2_t_cp_pp_l`, and `DCM2_t_cp_pl_l` ([`t_cp_pl_l`]). A construction that asks the frustum gives 0 and the
-    ///    question
-    ///    ([`FrustumAnswers`](super::dispatch::FrustumAnswers)).
+    ///    can set T to the identity and give 0 ([`Self::circle_inverted`]). The port has `DCM2_t_c_ppp`
+    ///    ([`t_c_ppp`]), `DCM2_t_cp_pp_p`, `DCM2_t_cp_pp_l`, and `DCM2_t_cp_pl_l` ([`t_cp_pl_l`]). A construction that
+    ///    asks the frustum gives 0 and the question ([`FrustumAnswers`](super::dispatch::FrustumAnswers)).
     /// 4. Two bonds to the centre (the rows 320, 1088, and 1280 plus the bits of 0x330033): `compute_from_two_rigid` of
     ///    the two bonds to the centre ([`GeometrySolver::compute_from_two_rigid`]). After a success, T moves a copy of
     ///    the geometry of the solver (+1672). A copy of the third bond gets it (`load_geom`), and the result is
@@ -1201,6 +1200,10 @@ impl GeometrySolver<'_> {
             let root = self.root;
             let b = &self.bonds;
             match row {
+                0 => {
+                    let status = t_c_ppp(&b[0], &b[1], &b[2], root, t);
+                    return self.after_inversion_test(status, t, InversionRoot::CPpp, [0, 1, 2]);
+                }
                 64 => return t_cp_pp_p(&b[0], &b[1], &b[2], root, t),
                 256 => return t_cp_pp_p(&b[0], &b[2], &b[1], root, t),
                 1024 => return t_cp_pp_p(&b[1], &b[2], &b[0], root, t),
@@ -1216,7 +1219,6 @@ impl GeometrySolver<'_> {
                 _ => {}
             }
             let function = match row {
-                0 => "DCM2_t_c_ppp",
                 1 | 4 | 16 => "DCM2_t_c_ppl",
                 3 | 12 | 48 => "DCM2_t_c_pppa",
                 5 | 17 | 20 => "DCM2_t_c_pll",
