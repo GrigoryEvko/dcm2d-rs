@@ -271,7 +271,7 @@ impl<F: Application> System<F> {
     }
 
     /// The star of a ladder bond and the star partner of the bond (`DCM2_h_node::star_partner`). O(1).
-    fn ladder_star_and_partner(&self, h: Id<Bond>) -> (Id<GNode>, Id<GNode>) {
+    pub(super) fn ladder_star_and_partner(&self, h: Id<Bond>) -> (Id<GNode>, Id<GNode>) {
         let star = self.ladder_star(h);
         let partner = self
             .star_partner_of(star, self.bonds[h].g_node)
