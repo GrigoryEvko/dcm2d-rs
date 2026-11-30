@@ -444,6 +444,9 @@ pub struct GNode {
     /// `get_subdiagram` (slot 125) and the base `numerical_g_node` (slot 124), thus the port keeps the subdiagram
     /// apart from [`Self::subdiagram`]. Refer to [`crate::numeric::part_od`].
     pub part_od: Option<Box<crate::numeric::subdiagram::Subdiagram>>,
+    /// The data of a `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98), or `None` for each other node. Refer to
+    /// [`super::decomposition::scalable_node`].
+    pub scalable: Option<super::decomposition::scalable_node::ScalableData>,
 }
 
 impl GNode {
@@ -517,6 +520,7 @@ impl GNode {
             ladder_set: None,
             position: None,
             part_od: None,
+            scalable: None,
         }
     }
 

@@ -1055,14 +1055,17 @@ impl<F: Application> System<F> {
     ///
     /// The classes with their own slot 58 (read from the vtables of the file, each one `mov eax, N`): a resolved set
     /// (`DCM2_resolved_set`, 0x9136c0) gives 5, a ladder resolved set (0xae7ee0) 7, a numeric node
-    /// (`DCM2_numerical_g_node`, 0x361190) 3, a partly over-defined node (`DCM2_part_od_sub_g_node`, 0x361200) 4, a chain (`DCM2_chain_g_node`, 0x2d9f20) 10, and a symmetric pair
-    /// (`DCM2_symmetric_pair`, 0xae4d50) 6. The other classes with their own slot 58 (the scalable, affine, part,
-    /// min dist, and arc height nodes, the equally local pairs, the spline and equal t resolved sets, and the equal
+    /// (`DCM2_numerical_g_node`, 0x361190) 3, a partly over-defined node (`DCM2_part_od_sub_g_node`, 0x361200) 4, a
+    /// chain (`DCM2_chain_g_node`, 0x2d9f20) 10, a symmetric pair (`DCM2_symmetric_pair`, 0xae4d50) 6, and a scalable g
+    /// node (`DCM2_scalable_g_node`, 0x361120) 1. The other classes with their own slot 58 (the affine, part, min
+    /// dist, and arc height nodes, the equally local pairs, the spline and equal t resolved sets, and the equal
     /// distance chains) are not made in the port. Each other class has the base (0x5e5380): slot 58 of the
     /// computing object (+304), or 0 with no computing object.
     pub(crate) fn lc_computing_object_type(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
-        if node.set.is_some() {
+        if node.scalable.is_some() {
+            1
+        } else if node.set.is_some() {
             5
         } else if node.ladder_set.is_some() {
             7

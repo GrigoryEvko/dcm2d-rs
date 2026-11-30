@@ -214,7 +214,8 @@ impl<F: Application> System<F> {
     ///
     /// Slot 72 of a resolved set (0x911690) calls this function on the member of its first support
     /// ([`Self::set_first_member`]). Slot 72 of a numeric node (0x35d940) calls it on the first member that is not an
-    /// equal size (`numerical_first_member`).
+    /// equal size (`numerical_first_member`). Slot 72 of a scalable g node (0x35c920) calls slot 72 of the first end
+    /// of its scale d node (the bond +120), with the second end as `other`.
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -223,6 +224,12 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
+        if let Some(data) = self.g_nodes[g].scalable {
+            let [h1, h2] = self.d_nodes[data.d_node].bonds;
+            let (first, second) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            self.not_changed(first, a1, Some(second), a3, flag);
+            return;
+        }
         if let Some(member) = self.numerical_first_member(g) {
             // `DCM2_numerical_g_node::not_changed` (slot 72, 0x35d940): slot 72 of the member with the same arguments.
             if let Some(member) = member {
@@ -284,6 +291,7 @@ impl<F: Application> System<F> {
     /// ([`Self::set_first_member`]). Slot 73 of a numeric node (0x35d8a0) calls it on the first member that is not an
     /// equal size (`numerical_first_member`).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
+        self.stop_at_scalable_slot(g, 73, "reset_not_changed_transforms", 0x35_d230);
         if let Some(member) = self.numerical_first_member(g) {
             // `DCM2_numerical_g_node::reset_not_changed_transforms` (slot 73, 0x35d8a0): slot 73 of the member.
             if let Some(member) = member {
@@ -328,8 +336,17 @@ impl<F: Application> System<F> {
     /// panics of [`Self::set_not_consistent`].
     ///
     /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40). Slot 74 of a numeric node is
-    /// `numerical_not_consistent` (0x35dde0).
+    /// `numerical_not_consistent` (0x35dde0). Slot 74 of a scalable g node (0x35d380) gives the status `s` to its scale
+    /// d node (slot 30, `set_worse_status`), then calls `not_consistent_between` with the two ends of that d node.
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
+        if let Some(data) = self.g_nodes[g].scalable {
+            let d = data.d_node;
+            self.set_worse_d_status(d, s);
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            self.not_consistent_between(a, Some(b), s);
+            return;
+        }
         if self.g_nodes[g].subdiagram.is_some() {
             self.numerical_not_consistent(g, s);
             return;
@@ -1535,7 +1552,12 @@ impl<F: Application> System<F> {
     ///    bonds (+176), with n the active count (+16).
     ///
     /// A variable g node has its own slot 69 ([`Self::variable_g_set_not_changed`]).
+    ///
+    /// # Panics
+    ///
+    /// For a scalable g node (0x35d550, task N.3).
     fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
+        self.stop_at_scalable_slot(g, 69, "set_not_changed", 0x35_d550);
         if self.is_variable_g(g) {
             self.variable_g_set_not_changed(g, reset);
             return;

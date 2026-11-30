@@ -327,11 +327,10 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 58 (`DCM2_g_node::computing_object_type`, 0x5e5380) of `g` is 1: the computing object (+304) is a
-    /// `DCM2_equal_dist_chain_g_node` (0x474ee0). The port makes no such computing object, and the other computing
-    /// objects (a chain 10, a symmetric pair 6, a ladder resolved set 7) give other types. O(1).
+    /// scalable g node or a `DCM2_equal_dist_chain_g_node` (0x474ee0, not made in the port). O(k) in the chain of
+    /// the computing objects.
     fn computing_object_type_1(&self, g: Id<GNode>) -> bool {
-        let _ = self.g_nodes[g].computing_object;
-        false
+        self.lc_computing_object_type(g) == 1
     }
 }
 
