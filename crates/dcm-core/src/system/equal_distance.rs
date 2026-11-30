@@ -1228,7 +1228,9 @@ impl<F: Application> System<F> {
     /// 3. `DCM2_constraint_loop_list::tidy_equal_distances` (0x31a1b0): for each loop of the type 8 (an equal
     ///    distance loop), it erases the other loops of its d nodes if all their loops have the type 7 or 8. The port
     ///    keeps only the equal distance loops, and each internal distance is in one loop, thus nothing changes.
-    /// 4. `mark_zero_valued_equal_sizes` (0x483470): refer to [`Self::mark_zero_valued_equal_size`].
+    /// 4. `reset_move_transforms(null)` (line 2307) if the last command is 4 or 7 and the byte +2537 is set: refer to
+    ///    [`Self::reset_move_transforms`].
+    /// 5. `mark_zero_valued_equal_sizes` (0x483470): refer to [`Self::mark_zero_valued_equal_size`].
     ///
     /// The resolve levels of the four free segment ends of the step 362 of `x2_comsol_polygon` agree with the original
     /// (measured with `gdb` at 0x6402fa in `empty_unknown_list`: each level, the code +288, and the sequence).
@@ -1236,6 +1238,11 @@ impl<F: Application> System<F> {
         self.mark_unresolvable_equal_distances(p);
         self.mark_not_resolvable_parallelograms(p);
         self.unify_statuses_after_preprocessing(p);
+        // The line 2307: `reset_move_transforms(null)` with the last command 4 or 7 and the byte +2537 set (by the
+        // `apply_move_transforms` of `post_process_bf_bonds`).
+        if self.partitions[p].move_transforms_applied {
+            self.reset_move_transforms(p);
+        }
         for g in self.equal_sizes_of(p) {
             self.mark_zero_valued_equal_size(g);
         }

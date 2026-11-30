@@ -12,7 +12,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{GNode, Geometry};
 use super::{Partition, System};
-use crate::construct::geometry::{FrustumRead, record_frustum_read};
+use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::heap::Heap;
@@ -185,24 +185,23 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
 }
 
 /// The rank facts of one g node of the slice: a geometry node or a variable g node, not an external equal distance,
-/// and not a t node. The values come from the cache: the geometry and the value of `System::read_value`. In the
-/// apply-transforms state of the resolve, the transform slots are the identity, thus the cache is the value. A part
-/// child has no cache: each read of its line records a read of the application (`record_frustum_read`). The third
-/// value is the value of a variable g node in the present apply state (`variable_g_value_of`), or `None`.
-struct RankFacts<'a>(&'a Geometry, Option<GeometryValue>, Option<f64>);
+/// and not a t node. The second value is the geometry with its cached value and its transform slots (`None` with no
+/// cached value), and the fourth value is the view of the present apply-transforms state. The third value is the
+/// value of a variable g node in the present apply state (`variable_g_value_of`), or `None`.
+///
+/// `DCM2_gm_relative_rank` (0x5c2250) reads each value with the transform of the present state (the argument 1 of
+/// the slots 51, 54, 57, 58, 169, and 172). In a drag, the dragged point and its split copies have the transform to
+/// the target (`set_drag_transform`). Thus the rank compares the target positions (measured with `gdb` in the CAD seed
+/// 16445: the copy 50 of the dragged point 9 at its target ranks before the point 6). A part child has no cache: each
+/// read of its line records a read of the application (`record_frustum_read`).
+struct RankFacts<'a>(&'a Geometry, Option<BondGeometry<'a>>, Option<f64>, ViewContext);
 
 impl<'a> RankFacts<'a> {
     /// Make the rank facts of a g node. O(k) in the copies.
-    fn of<F>(system: &'a System<F>, g: Id<GNode>) -> Self {
+    fn of<F: Application>(system: &'a System<F>, g: Id<GNode>) -> Self {
         let variable = super::variables::variable_g_value_of(&system.g_nodes[g], system.globals.apply_state);
-        Self(system.geometry(g), system.read_value(g), variable)
-    }
-
-    /// Record a read of a part child (0x5b71c0 or 0x5b99e0). A geometry with a cache records nothing.
-    fn record(&self, read: impl FnOnce(dcm_types::AppPtr) -> FrustumRead) {
-        if self.0.frustum_reads {
-            record_frustum_read(read(self.0.app));
-        }
+        let bond = system.read_value(g).is_some().then(|| system.bond_geometry(g));
+        Self(system.geometry(g), bond, variable, system.bond_globals().view)
     }
 }
 
@@ -213,50 +212,75 @@ impl RankGeometry for RankFacts<'_> {
     fn creation_number(&self) -> i32 {
         self.0.creation_number
     }
+    /// Slot 51, `line_base_point(true)`.
     fn line_base_point(&self) -> d3u::geom::Vec2 {
-        match self.1 {
-            Some(GeometryValue::Line { point, .. }) => {
-                self.record(|app| FrustumRead::LinePoint(app, point));
-                point
-            }
+        match &self.1 {
+            Some(
+                bond @ BondGeometry {
+                    value: GeometryValue::Line { .. },
+                    ..
+                },
+            ) => bond.line_base_point(&self.3),
             _ => d3u::geom::Vec2::ZERO,
         }
     }
+    /// Slot 169, `value(true)`: the position of a point, or the centre of a circle or of an ellipse.
     fn position(&self) -> d3u::geom::Vec2 {
-        match self.1 {
-            Some(GeometryValue::Point { position }) => position,
-            Some(GeometryValue::Circle { centre, .. } | GeometryValue::Ellipse { centre, .. }) => centre,
+        match &self.1 {
+            Some(
+                bond @ BondGeometry {
+                    value: GeometryValue::Point { .. } | GeometryValue::Circle { .. } | GeometryValue::Ellipse { .. },
+                    ..
+                },
+            ) => bond.value(&self.3),
             _ => d3u::geom::Vec2::ZERO,
         }
     }
+    /// Slot 54, `circle_radius(true)`.
     fn radius(&self) -> f64 {
-        match self.1 {
-            Some(GeometryValue::Circle { radius, .. }) => radius,
+        match &self.1 {
+            Some(
+                bond @ BondGeometry {
+                    value: GeometryValue::Circle { .. },
+                    ..
+                },
+            ) => bond.radius(&self.3),
             _ => 0.0,
         }
     }
-    /// Slot 57 of an ellipse: the major radius (+568).
+    /// Slot 57 of an ellipse, `ellipse_major_radius(true)`.
     fn major_radius(&self) -> f64 {
-        match self.1 {
-            Some(GeometryValue::Ellipse { major_radius, .. }) => major_radius,
+        match &self.1 {
+            Some(
+                bond @ BondGeometry {
+                    value: GeometryValue::Ellipse { .. },
+                    ..
+                },
+            ) => bond.ellipse_major_radius(&self.3, true),
             _ => 0.0,
         }
     }
-    /// Slot 58 of an ellipse: the minor radius (+576).
+    /// Slot 58 of an ellipse, `ellipse_minor_radius(true)`.
     fn minor_radius(&self) -> f64 {
-        match self.1 {
-            Some(GeometryValue::Ellipse { minor_radius, .. }) => minor_radius,
+        match &self.1 {
+            Some(
+                bond @ BondGeometry {
+                    value: GeometryValue::Ellipse { .. },
+                    ..
+                },
+            ) => bond.ellipse_minor_radius(&self.3, true),
             _ => 0.0,
         }
     }
+    /// Slot 172, `direction(true, true)` of a line or of an ellipse.
     fn direction(&self) -> d3u::geom::Vec2 {
-        match self.1 {
-            Some(GeometryValue::Line { direction, .. }) => {
-                self.record(|app| FrustumRead::LineDirection(app, direction));
-                direction.normalised()
-            }
-            // The major direction (+552) of an ellipse: the cache keeps it normalised.
-            Some(GeometryValue::Ellipse { direction, .. }) => direction,
+        match &self.1 {
+            Some(
+                bond @ BondGeometry {
+                    value: GeometryValue::Line { .. } | GeometryValue::Ellipse { .. },
+                    ..
+                },
+            ) => bond.direction(&self.3),
             _ => d3u::geom::Vec2::ZERO,
         }
     }
