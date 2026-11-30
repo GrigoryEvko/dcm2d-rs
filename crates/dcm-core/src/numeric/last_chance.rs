@@ -1498,11 +1498,12 @@ impl<F: Application> System<F> {
     /// renormalised d node gives 1, and `d_towards_this` does not occur.
     ///
     /// The port does not skip the defining renormalised d nodes yet (`SKIP_DEFINING_RENORMALISED`). With the skip,
-    /// 15 generated CAD models that agree go to the drag mode 2 of `execute` (`change_drag_configuration`, a named
-    /// stop), as the original does (measured with `gdb` in the seed 10915). Thus the skip waits for the port of the
-    /// drag mode 2.
+    /// the generated CAD models of the seeds 10915, 5445, and 10749 go to the drag mode 2 of `execute`, as the
+    /// original does (measured with `gdb`). But there the minimise of the drag mode 2 needs the second derivatives
+    /// of a parametric row (10915, 0x706f30) or a star row (5445 and 10749, 0x705a60 and 0x705490), which are named
+    /// stops. Thus models that agree would stop.
     fn lc_being_dragged(&self, g: Id<GNode>) -> bool {
-        /// TODO(drag mode 2 of `execute`, 0x67cca0): set to `true` with the port of `change_drag_configuration`
+        /// TODO(second derivatives of the parametric and star rows, 0x706f30 and 0x705a60): set to `true`
         const SKIP_DEFINING_RENORMALISED: bool = false;
         if self.split_parent(g).is_some() || self.drag_status(g) == 0 {
             return false;
