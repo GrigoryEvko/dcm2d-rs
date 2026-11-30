@@ -1,5 +1,5 @@
 //! The s indices of a variable circle with three bonds and no bond to its centre (task K.5): `DCM2_s_c_ppp`
-//! (0x2efd60), `DCM2_s_c_ppl` (0x2f1340), and `DCM2_s_c_lll` (0x2f36a0).
+//! (0x2efd60), `DCM2_s_c_ppl` (0x2f1340), `DCM2_s_c_pll` (0x2f2860), and `DCM2_s_c_lll` (0x2f36a0).
 //!
 //! The kind 6 of a bond (+92) is a COINCIDENT, and the kind 7 is a TANGENT. `D3U_vec2::operator%` is the dot product,
 //! and `D3U_vec2::operator*` is the cross product. `D3U_vec2::normalised` (0xb5f7f0) and `D3U_vec2::normalise`
@@ -173,6 +173,48 @@ pub fn s_c_ppl(a1: &BondData, a2: &BondData, a3: &BondData) -> SIndex {
     result
 }
 
+/// The s index of a circle through or tangent to a point or a circle and tangent to two lines:
+/// `DCM2_s_c_pll(a1, a2, a3)` (0x2f2860). O(1).
+///
+/// The result starts as the case 1, and the direction u as (0, 0).
+///
+/// 1. A COINCIDENT `a1` with a TANGENT `a2` and a support relationship (type 6) from `a1` to `a2` selects the line
+///    bond `a2` and the other bond `a3`. Else a TANGENT `a3` with a relationship (type 6) from `a1` to `a3` selects
+///    the line bond `a3` and the other bond `a2`.
+/// 2. A TANGENT `a1` does the same with the relationships of the type 7.
+/// 3. Each other `a1`, or no selection: the case 1.
+/// 4. u = (d.y, −d.x), with d the direction of the partner of the line bond. With x = dimension point − value of
+///    `a1` and v = normalised(dimension point − value) of the other bond: the value is |u × v| if x · v > 0 (`comisd`
+///    with `ja`), else 1.0 (`define_from_single_double`). The original reads the dimension point of a bond before
+///    its value.
+#[must_use]
+pub fn s_c_pll(a1: &BondData, a2: &BondData, a3: &BondData) -> SIndex {
+    let relationship = if coincident(a1) {
+        ConstraintKind::COINCIDENT
+    } else if tangent(a1) {
+        ConstraintKind::TANGENT
+    } else {
+        return SIndex::new(SIndexCase::NO_VALUE);
+    };
+    let (line, other) = if tangent(a2) && a1.support_relationship(a2, relationship) {
+        (a2, a3)
+    } else if tangent(a3) && a1.support_relationship(a3, relationship) {
+        (a3, a2)
+    } else {
+        return SIndex::new(SIndexCase::NO_VALUE);
+    };
+    let d = line.gm_direction_f();
+    let u = Vec2::new(d.y, -d.x);
+    let from_value = |b: &BondData| {
+        let point = b.dimension_point();
+        point - b.gm_value()
+    };
+    let x = from_value(a1);
+    let v = from_value(other).normalised();
+    let value = if x.dot(v) > 0.0 { u.cross(v).abs() } else { 1.0 };
+    defined(value)
+}
+
 /// The s index of a circle tangent to three lines: `DCM2_s_c_lll(a1, a2, a3)` (0x2f36a0). O(1).
 ///
 /// With d1, d2, and d3 the directions of the three partners (slot 52, `line_direction(true, true)`, in this
@@ -274,5 +316,19 @@ mod tests {
         );
         let a3 = make(3.0, (0.0, 1.0));
         assert_eq!(s_c_lll(&a1, &a2, &a3), SIndex::new(SIndexCase::NO_VALUE));
+    }
+
+    #[test]
+    fn a_point_and_two_lines_with_no_support_relationship_give_the_case_1() {
+        // The bonds have no support relationship in the port: each kind of `a1` gives the case 1.
+        let t = ConstraintKind::TANGENT;
+        let (l1, l2) = (
+            bond(line((0.0, 1.0), (1.0, 0.0)), t, false),
+            bond(line((1.0, 0.0), (0.0, 1.0)), t, false),
+        );
+        for kind in [ConstraintKind::COINCIDENT, t, ConstraintKind::DISTANCE] {
+            let p = bond(point(0.0, 0.0), kind, false);
+            assert_eq!(s_c_pll(&p, &l1, &l2), SIndex::new(SIndexCase::NO_VALUE));
+        }
     }
 }
