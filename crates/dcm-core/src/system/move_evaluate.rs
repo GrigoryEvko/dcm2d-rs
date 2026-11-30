@@ -586,15 +586,25 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// For the component 512 (a point or a circle), the result is L > length(p − q) of the two positions (slot 169,
-    /// `value(true)`).
+    /// `value(true)`). For the full component of the type (`DCM2_g_component(type)`, 1025 for a line), and for a
+    /// component more than 512 of the full component that is not 519, 4353, 8193, or 16385 (513 for an ellipse), the
+    /// result is `DCM2_geometry::identical(copy, geometry, L, A, false)` ([`crate::construct::identical::identical`]).
     ///
     /// # Panics
     ///
-    /// For the other components (the ray of a line, an ellipse): `DCM2_geometry::equivalent` (0x5cab40) comes with task
-    /// K.5.
+    /// For the other components (for example 1 and 1024): `DCM2_geometry::equivalent` (0x5cab40 and 0x5c46d0) of
+    /// these components comes with task K.5. For the panics of [`crate::construct::identical::identical`].
     pub fn rigid_transform_is_within_symmetry(&self, g: Id<GNode>, t: &Transform2d) -> bool {
-        let comp = super::type_classes::GComp::of_kind(self.geometry(g).kind).rigid();
-        if comp.0 != 512 {
+        let kind = self.geometry(g).kind;
+        let comp = super::type_classes::GComp::of_kind(kind).rigid();
+        let full = super::type_classes::equivalent::full_component(kind);
+        // `LABEL_5` of 0x5cab40: the full component gives `identical` at once. Another component of the full
+        // component goes to `DCM2_geometry::equivalent(c, other)` (0x5c46d0), where a component more than 512 that
+        // is not 519, 4353, 8193, or 16385 also gives `identical` (for example 513, an ellipse).
+        let to_identical = !matches!(comp.0, 1 | 512 | 1024)
+            && (comp == full
+                || (comp.0 > 512 && comp.0 & full.0 == comp.0 && !matches!(comp.0, 519 | 4353 | 8193 | 16385)));
+        if comp.0 != 512 && !to_identical {
             not_ported(
                 &format!(
                     "DCM2_geometry::equivalent of the component {} in rigid_transform_is_within_symmetry",
@@ -612,8 +622,12 @@ impl<F: Application> System<F> {
         let mut copy = geometry;
         copy.copy = true;
         copy.apply_transform(t, &view);
+        let r = &self.globals.resolutions;
+        if comp.0 != 512 {
+            return crate::construct::identical::identical(&copy, &geometry, r.linear, r.angular, false, &view);
+        }
         let (p, q) = (copy.value(&view), geometry.value(&view));
-        self.globals.resolutions.linear > (p - q).length()
+        r.linear > (p - q).length()
     }
 
     /// `true` if `DCM2_temp_move_transforms::apply_to(g)` (0x6ff650) of a type class with the byte +2537 clear changes
@@ -805,13 +819,14 @@ impl<F: Application> System<F> {
     ///
     /// The result is `false` with the byte +2538. Else each entry of the model changes that is not a shape change and
     /// not a regenerated parametric: a copy of the geometry gets the inverse of its transform and then the move
-    /// transform, and it must be identical to the geometry (`DCM2_geometry::identical` with L and A). A line or an
-    /// offset of a line also needs the same direction (A more than the cross product). The first entry that is not
+    /// transform, and it must be identical to the geometry (`DCM2_geometry::identical(geometry, copy, L, A, false)`,
+    /// [`crate::construct::identical::identical`]). A line, and a node whose offset base has the alias 3 (an
+    /// ellipse), also need the same sense of the direction: `A > d · e` gives `false`. The first entry that is not
     /// identical ends the walk with `false`.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, or a circle (task B.3).
+    /// For a geometry that is not a point, a line, a circle, or an ellipse (task B.3).
     pub fn solved_exactly(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         if q.move_inexact {
@@ -827,31 +842,27 @@ impl<F: Application> System<F> {
                 continue;
             }
             let kind = self.geometry(g).kind;
-            if !matches!(kind.0, 0 | 1 | 2 | 12) {
+            if !matches!(kind.0, 0..=3 | 12) {
                 not_ported("DCM2_geometry::identical of solved_exactly", 0x70_0550, "B.3");
             }
-            let inverted = self.geometry(g).inverted();
             let geometry = self.bond_geometry(g);
             let inverse = geometry.transform(&view).inverse(r.relative);
             let mut copy = geometry;
             copy.copy = true;
             copy.apply_transform(&inverse, &view);
             copy.apply_transform(&changes.transforms[i], &view);
-            let comp = super::type_classes::equivalent::full_component(kind);
-            let this = super::type_classes::equivalent::GeoView::make_from(comp, &geometry, &view, inverted);
-            let other = super::type_classes::equivalent::GeoView::make_from(comp, &copy, &view, inverted);
-            let identical = match (this, other) {
-                (Ok(a), Ok(b)) => a.identical(&b, r.linear, r.angular),
-                (Err(e), _) | (_, Err(e)) => Err(e),
+            if !crate::construct::identical::identical(&geometry, &copy, r.linear, r.angular, false, &view) {
+                return false;
             }
-            .unwrap_or_else(|e| panic!("{e}"));
-            // A line also needs the same sense: A > d · e gives `false` (a NaN gives `true`).
-            let same_sense = kind != GeometryKind::LINE || {
+            // A line, and a node whose offset base (slot 13 of the node data, the node itself for these types) has
+            // the alias 3 (an ellipse), also need the same sense: A > d · e gives `false` (a NaN gives `true`). The
+            // direction of the geometry (slot 172) is read first, then the direction of the copy.
+            let same_sense = !matches!(kind, GeometryKind::LINE | GeometryKind::ELLIPSE) || {
                 let d = geometry.direction(&view);
                 let e = copy.direction(&view);
                 crate::branch::jbe(r.angular, d.dot(e))
             };
-            if !(identical && same_sense) {
+            if !same_sense {
                 return false;
             }
         }
