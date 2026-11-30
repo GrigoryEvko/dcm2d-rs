@@ -208,7 +208,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `step_data` (the step data of `is_last_chance`, task N.4), for linear inequalities, and for a member with
+    /// For linear inequalities, and for a member with
     /// bounds of a type other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
         if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
@@ -255,10 +255,10 @@ impl<F: Application> System<F> {
                 v[column] = jiggle_away_from_minimum(v[column], minimum);
             }
         }
-        assert!(
-            !step_data,
-            "the step data of jiggle_and_restart (0x761b90) come with task N.4"
-        );
+        // With `step_data`, the step data (NaN, −1, slot 14 of the subdiagram) go to `modify_geometries`, which gives
+        // them only to slot 2000 of a member. Slot 2000 is the base `corrected_increment_on_freedom` except for the
+        // scalable sets (0x731d40 and 0x275280), which the port does not make. Thus the step data change nothing.
+        let _ = step_data;
         self.modify_geometries(s, &v);
         true
     }

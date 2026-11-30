@@ -25,7 +25,7 @@
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
-use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
+use dcm_matrix::{Matrix, maths_frustum_solve_general_linear, solve_degenerate_linear};
 
 use super::dependence_row::ChildRow;
 use super::process::MatrixRow;
@@ -197,31 +197,40 @@ impl<F: Application> System<F> {
     /// 2. `lock_parameters` (slot 488 of each row, empty). λ = 0. The merit v238 is
     ///    [`Self::minimum_derivatives`] plus the sum of [`Self::residuals`], after [`Self::subdiagram_derivatives`].
     ///    The step x has the value 1.0 in each of its n + m entries. The byte +359 gets the byte +245 of the
-    ///    manager globals (0 in the port), because slot 64 of the subdiagram is the base function.
+    ///    manager globals (0 in the port), or else slot 64 of the subdiagram if it is not the base function: for a
+    ///    last chance, `is_last_chance_with_created_min_dist` (0x67d280), the drag mode 2.
     /// 3. Each iteration: the abort test of the application. Then [`Self::check_convergence`] (not strict) and
     ///    [`Self::check_minimised`] with the last distance end the loop with the result 3. Else the last distance
     ///    becomes [`Self::minimum_distance`], and `unlock_parameters` (slot 496, empty) runs. A
     ///    `pre_iteration_check` or a `new_parameter_equation` gives new residuals and derivatives.
     ///    [`Self::second_derivatives`], [`form_l2_lhs`], [`form_l2_rhs`], and the solve of K x = −rhs
-    ///    (`DCM2_internal_maths_frustum::solve_general_linear`, 0x55b6a0). Then [`scale_step`] and
-    ///    [`Self::check_step`].
+    ///    (`DCM2_internal_maths_frustum::solve_general_linear`, 0x55b6a0). The byte +359 or a failed solve goes to
+    ///    `DCM2_solve_degenerate_linear` (0x681e60). If that also fails (LABEL_89), the first iteration calls
+    ///    [`Self::jiggle_and_restart`] with the factor 1.0 and the step data, λ becomes 1.0, the last distance
+    ///    becomes −100.0, and the residuals, the derivatives, and the merit are new. In a later iteration, the
+    ///    function ends as at the limit of 60 iterations, but with no `update_inequalities` and no test of m > n.
+    ///    Else [`scale_step`] and [`Self::check_step`].
     /// 4. A step that `check_step` accepts: [`Self::modify_geometries`], λ = λ + μ, and the merit of the trial. A
     ///    merit not more than 100.0 or not more than 10 times v238 (`comisd` and `jbe`) is accepted:
     ///    `move_parameters_over_discontinuities` (slot 552, empty), then [`Self::post_iteration_check`] with the flag
     ///    gives new values, else v238 is the merit. Else x gets −0.5 at the first trial and 0.5 after that.
     /// 5. A step that `check_step` rejects: `post_iteration_check(x, false, false)` can ask for new values.
     /// 6. The sentinel `DCM2_iteration_clean_up_sentinel` calls slot 560 of each row (empty).
-    /// 7. The result 3 gives `compute_succeeded(false)`. The rows of the list +304 go. `reset_flags` (0xabb690)
-    ///    clears the record pointers (+296) of the g nodes, which the port does not keep. The residual is
+    /// 7. A last chance calls its slot 4 (`update_last_chance_cost(2)`, 0x67d240): the cost +26064 gets `2·n·m·m`.
+    ///    The trial loop also calls slot 14 (`is_last_chance`, 0x67d270) of a last chance before each trial, which
+    ///    only gives 1. The result 3 gives `compute_succeeded(false)`. The rows of the list +304 go. `reset_flags`
+    ///    (0xabb690) clears the record pointers (+296) of the g nodes, which the port does not keep. The residual is
     ///    `minsd(v53, v238)`.
+    /// 8. At the limit of 60 iterations (LABEL_73): slot 4, `update_inequalities`, and then m not more than n, the
+    ///    strict [`Self::check_convergence`], and the strict [`Self::check_minimised`] give `compute_succeeded(true)`
+    ///    and the result 2. Else each member gets slot 241 (`reset_geometry_transform(true)`), and the result is 0.
     ///
     /// The arguments `normal` and `propagate` have no reader in the function.
     ///
     /// # Panics
     ///
     /// For a subdiagram with no row (the limit −1), for an abort, for more than 200 unknowns (the reduced system),
-    /// for a failed solve (`DCM2_solve_degenerate_linear` and `jiggle_and_restart`), for a new parameter equation,
-    /// for a fifth rejected trial, for the limit of 60 iterations, and for the panics of the steps.
+    /// for a new parameter equation, for a fifth rejected trial, and for the panics of the steps.
     pub fn minimise(&mut self, p: Id<Partition>, s: &mut Subdiagram) -> MinimiseResult {
         let (processed, _) = self.process_for_compute(p, s, false, false, false);
         assert!(
@@ -243,8 +252,9 @@ impl<F: Application> System<F> {
         let residual = self.residuals(s, &mut r);
         self.subdiagram_derivatives(s, &mut j, &mut limits);
         let mut merit = self.minimum_derivatives(s, &mut g, &j, &lambda) + residual;
-        // Byte +245 of the manager globals is 0 (the defaults at 0xb98680), and slot 64 is the base function.
-        s.flag_359 = false;
+        // Byte +245 of the manager globals is 0 (the defaults at 0xb98680). Slot 64 (slot 8) is the base function, or
+        // `is_last_chance_with_created_min_dist` (0x67d280) of a last chance: the drag mode +26056 is 2.
+        s.flag_359 = s.last_chance && s.last_chance_drag_mode == 2;
         assert!(
             limit > 0,
             "minimise (0x6f3730) of a subdiagram with no row (the slot 1928 of the members) is not in the slice"
@@ -273,30 +283,105 @@ impl<F: Application> System<F> {
             );
             let k = form_l2_lhs(&j, &h, n);
             let rhs = form_l2_rhs(&g, &r);
-            let solved = !s.flag_359 && maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None).solved;
-            assert!(
-                solved,
-                "DCM2_solve_degenerate_linear and jiggle_and_restart of minimise (0x6f3730) are not in the slice"
-            );
-            scale_step(&mut x, &limits);
-            if self.check_step(s, &mut x, false) {
-                merit = self.minimise_trial_steps(s, &mut x, &mut lambda, (&mut r, &mut j, &mut limits, &mut g), merit);
-            } else if self.post_iteration_check(s, &x, false, false) {
+            // The copy v307 of K goes to `DCM2_solve_degenerate_linear` (0x681e60) with the globals +96 and +104. A
+            // failed solve does not change x.
+            let res = self.globals.resolutions;
+            // Measured with `gdb` in the CAD model 1168: the x of each degenerate solve (7 solves of two last chances,
+            // 24 and 16 values) agrees in bits with the original.
+            let solved = (!s.flag_359 && maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None).solved)
+                || solve_degenerate_linear(&k, &rhs, &mut x, res.angular, res.relative, None, None).solved;
+            if !solved {
+                // LABEL_89: `jiggle_and_restart(1.0, true)` at the first iteration, else the end of `minimise`.
+                if iteration != 0 {
+                    return self.minimise_end(s, (&r, &g, &x), last_distance, merit, false);
+                }
+                let _ = self.jiggle_and_restart(s, 1.0, true);
+                lambda.fill(1.0);
                 let residual = self.residuals(s, &mut r);
                 self.subdiagram_derivatives(s, &mut j, &mut limits);
-                merit = residual + self.minimum_derivatives(s, &mut g, &j, &lambda);
+                last_distance = NO_DISTANCE;
+                merit = self.minimum_derivatives(s, &mut g, &j, &lambda) + residual;
+            } else {
+                scale_step(&mut x, &limits);
+                if self.check_step(s, &mut x, false) {
+                    let vectors = (&mut r[..], &mut j, &mut limits[..], &mut g[..]);
+                    merit = self.minimise_trial_steps(s, &mut x, &mut lambda, vectors, merit);
+                } else if self.post_iteration_check(s, &x, false, false) {
+                    let residual = self.residuals(s, &mut r);
+                    self.subdiagram_derivatives(s, &mut j, &mut limits);
+                    merit = residual + self.minimum_derivatives(s, &mut g, &j, &lambda);
+                }
             }
             iteration += 1;
-            assert!(
-                iteration != limit,
-                "the limit of 60 iterations of minimise (0x6f3730) is not in the slice"
-            );
+            if iteration == limit {
+                return self.minimise_end(s, (&r, &g, &x), last_distance, merit, true);
+            }
         }
+        Self::minimise_last_chance_cost(s);
         self.compute_succeeded(s, false);
         self.delete_rows(s);
         // The result 3 writes v53 = v238 (0x6f4192), thus `minsd(v53, v238)` is the merit.
         MinimiseResult {
             status: 3,
+            residual: merit,
+            done: true,
+        }
+    }
+
+    /// Slot 4 of a last chance at LABEL_123 and LABEL_328 of `minimise` (0x6f54c2): `update_last_chance_cost(2)`
+    /// (0x67d240) adds `2·n·m·m` (`imul` of dwords) to the cost +26064. The base slot 4 does nothing. O(1).
+    fn minimise_last_chance_cost(s: &mut Subdiagram) {
+        if s.last_chance {
+            let cost = 2_i32.wrapping_mul(s.n).wrapping_mul(s.m).wrapping_mul(s.m);
+            s.last_chance_cost = s.last_chance_cost.wrapping_add(cost);
+        }
+    }
+
+    /// The end of `minimise` (0x6f3730) with no result 3: at the limit of 60 iterations (`at_limit`, 0x6f43f8,
+    /// LABEL_124, and LABEL_73), or after a failed solve in an iteration after the first one (LABEL_89 and
+    /// LABEL_122). The residual is the merit v238, because v53 = v238. O(n + m + members).
+    ///
+    /// 1. Slot 4 ([`Self::minimise_last_chance_cost`]). The original calls it after the strict tests of a failed
+    ///    solve, but the tests do not read the cost.
+    /// 2. At the limit only: `update_inequalities(r, false)` writes m and gives 2 for m > n, else 0 with no
+    ///    inequality row (refer to [`Self::post_process_result`]). The result 2 goes to LABEL_75.
+    /// 3. The strict [`Self::check_convergence`] and the strict [`Self::check_minimised`] with the last distance give
+    ///    `compute_succeeded(true)` and the result 2 (LABEL_324).
+    /// 4. Else LABEL_75: slot 241 (`reset_geometry_transform(true)`) of each member from the record 0, and the result
+    ///    0.
+    ///
+    /// Then the rows go, as for the result 3.
+    ///
+    /// Measured with `gdb` in the CAD model 5395 (step 22): the `minimise` of a last chance (drag mode 1) gets to the
+    /// limit and gives 0.
+    fn minimise_end(
+        &mut self,
+        s: &mut Subdiagram,
+        (r, g, x): (&[f64], &[f64], &[f64]),
+        last_distance: f64,
+        merit: f64,
+        at_limit: bool,
+    ) -> MinimiseResult {
+        Self::minimise_last_chance_cost(s);
+        if at_limit {
+            self.update_inequalities(s);
+        }
+        let converged = (!at_limit || s.m <= s.n)
+            && self.check_convergence(s, r, true)
+            && self.check_minimised(s, g, x, last_distance, true);
+        let status = if converged {
+            self.compute_succeeded(s, true);
+            2
+        } else {
+            let members: Vec<_> = s.g.iter().map(|record| record.node).collect();
+            for node in members {
+                self.reset_geometry_transform(node);
+            }
+            0
+        };
+        self.delete_rows(s);
+        MinimiseResult {
+            status,
             residual: merit,
             done: true,
         }
@@ -355,8 +440,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::update_inequalities(v, flag)` (0x75a240) with no inequality row: m (+152) becomes +156 plus
     /// the count of the inequality tracker, which is 0. O(1).
     ///
-    /// The result of the original is 2 for m > n, and else a value of the tracker. `minimise` does not read it after
-    /// its first call, and the port has no path to its second call (the limit of 60 iterations).
+    /// The result of the original is 2 for m > n, and else the dword +24 of the tracker, 0 with no inequality row.
+    /// The callers test `m > n` after the call.
     ///
     /// # Panics
     ///
@@ -756,6 +841,28 @@ mod tests {
         assert!((s.minimum_distance(&sub) - 1.5).abs() < 1e-9);
         let q = position(&s.numeric_geometry(&NumericG::new(p3)).value);
         assert_eq!((q.x, q.y), (3.0, 3.0));
+    }
+
+    /// Slot 4 of a last chance (`update_last_chance_cost(2)`) adds `2·n·m·m` to the cost, and the base slot 4 adds
+    /// nothing. A minimum d node is satisfied also far from its value (slot 122 goes to LABEL_20 of 0x40f150).
+    #[test]
+    fn a_last_chance_minimise_adds_its_cost_and_a_minimum_is_satisfied() {
+        let (s, mut sub, [_, p2, _], [d10, d11]) = dragged_point();
+        (sub.n, sub.m) = (13, 11);
+        System::<TestApp>::minimise_last_chance_cost(&mut sub);
+        assert_eq!(sub.last_chance_cost, 0);
+        let mut lc = Subdiagram::new_last_chance(p2);
+        (lc.n, lc.m, lc.last_chance_cost) = (13, 11, 1620);
+        System::<TestApp>::minimise_last_chance_cost(&mut lc);
+        assert_eq!(lc.last_chance_cost, 1620 + 3146);
+        assert!(
+            s.d_node_satisfied(d11),
+            "the minimum d node of 0.0 joins (1, 2) and (3, 3)"
+        );
+        assert!(
+            !s.d_node_satisfied(d10),
+            "the point is at the distance 2 from the line, not 1.5"
+        );
     }
 
     /// The gradient of the Lagrangian and the Hessian of the objective at the start: g = 2(p2 − p3) − Jᵀλ with λ = 0,
