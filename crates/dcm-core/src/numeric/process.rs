@@ -41,7 +41,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
-use crate::system::nodes::{DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::partition::measures::point_on_curve;
 use crate::system::{Partition, System};
 
@@ -96,9 +96,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_singular_tangent_row` (vtable 0xdea860), or `None` for the other rows. The row has no
     /// d node of its own (slot 656 gives null). `d` and `v` give the v record that the row attaches to.
     pub singular: Option<SingularTangentRow>,
-    /// The pattern star (+72) of a `DCM2_pattern_row` (vtable 0xdea2e0), or `None` for the other rows. The row has no
-    /// d node of its own (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v
-    /// record.
+    /// The star (+72) of a `DCM2_star_row`, or `None` for the other rows: a pattern star for a `DCM2_pattern_row`
+    /// (vtable 0xdea2e0), a symmetry star for a `DCM2_symmetry_row` (vtable 0xdea020). The row has no d node of its own
+    /// (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v record.
     pub pattern: Option<Id<GNode>>,
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
@@ -368,8 +368,8 @@ impl<F: Application> System<F> {
     ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
-    /// 7. `update_number_size` (0xabd160) acts only for the last commands 4 and 7. The angle scale of each member with
-    ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272
+    /// 7. [`Self::update_number_size`] (0xabd160) acts only for the last commands 4 and 7. The angle scale of each
+    ///    member with an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272
     ///    ([`Self::allocate_row_variables`]) gives the unknowns of the help parameters of a parametric row.
     /// 8. The scale row is not necessary if the scaling freedom is fixed, if m ≥ n, or if
     ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
@@ -380,8 +380,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
-    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a
+    /// dimension with the bit 4 of +296, a scale row, and the panics of the steps.
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -459,10 +459,7 @@ impl<F: Application> System<F> {
         s.m_156 = s.m;
         s.m_160 = 0;
         s.size_256 = self.largest_dimension_value(s);
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "update_number_size (process_for_compute, 0xac8e20) is not in the slice"
-        );
+        self.update_number_size(p, s);
         self.copy_angle_scales(s, &angle_scales);
         // Decompiled lines 736 thru 780: slot 432 of each row gives 1, and slot 272 (`allocate_variables`) of each row
         // gives the help parameters of a parametric row their unknowns after the unknowns of the members. The list
@@ -526,6 +523,48 @@ impl<F: Application> System<F> {
             let old = self.public_variable(v).value_in(self.globals.apply_state);
             let value = self.d_required_value(d).unwrap_or(old);
             self.public_variable_set_value(v, value);
+        }
+    }
+
+    /// `DCM2_subdiagram::update_number_size()` (0xabd160): for the last commands 4 and 7 of the partition (+2800), a
+    /// subdiagram of parametric members can get a larger size S_o (+248). O(n + b) in the records and the bonds of
+    /// the parametric members.
+    ///
+    /// 1. Each member goes to `box_geometry_except_lines` with the two counts: the boxed geometries and the
+    ///    parametric geometries. The flagged d nodes are the d nodes of the v records, as in the other callers.
+    /// 2. The step 3 occurs only if a member has none of the type bits 0xA703800, the first count is 0, and the
+    ///    second count is more than 0, and the box is set (+32).
+    /// 3. The origin goes into the box. With m its largest side, S_o becomes m if m > 2·S_o and (0.5·L)/A > m, with
+    ///    the linear resolution L and the angular resolution A of the manager globals (+88 and +96). The two tests
+    ///    are `comisd` with `jbe` (0xabd326 and 0xabd342), thus a NaN keeps S_o.
+    ///
+    /// # Panics
+    ///
+    /// Before `estimate_size`, and for the panics of `box_geometry_except_lines`.
+    pub fn update_number_size(&self, p: Id<Partition>, s: &mut Subdiagram) {
+        if !matches!(self.partitions[p].last_command, 4 | 7) {
+            return;
+        }
+        let mut bbox = crate::system::prepare::Box2::UNSET;
+        let (mut boxed, mut parametric) = (0, 0);
+        let mut geometry = false;
+        for r in &s.g {
+            self.box_except_lines(s, r.node, &mut bbox, &mut boxed, Some(&mut parametric));
+            if self.geometry(r.node).type_bit & NOT_GEOMETRY_BITS == 0 {
+                geometry = true;
+            }
+        }
+        if !geometry || boxed != 0 || parametric <= 0 || !bbox.set {
+            return;
+        }
+        bbox.add(Vec2::new(0.0, 0.0));
+        let side = bbox.max_side();
+        let r = &self.globals.resolutions;
+        let size = s.size.as_mut().expect("estimate_size runs before update_number_size");
+        if !crate::branch::jbe(side, size.size_origin + size.size_origin)
+            && !crate::branch::jbe((0.5 * r.linear) / r.angular, side)
+        {
+            size.size_origin = side;
         }
     }
 
@@ -683,15 +722,15 @@ impl<F: Application> System<F> {
     /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern. A
     /// minimum d node record (slot 976, `is_a_minimum`, 0xacca7d) sets +356.
     ///
-    /// An r node record (vtable offset 56, `an_r_node`, is true) changes nothing. The first loop of the v records
-    /// writes the status 0 into all its rows only if vtable offset 512 (`n_constraints`, 0x93dd30) or vtable offset
-    /// 1352 (`allocate_matrix_row`, [`Self::r_allocate_matrix_row`]) of the r node gives 0. The two give 1 for a plain
-    /// r node. TODO(task N.7): a renormalise r node of a subdiagram that is not single gives 0 for
-    /// `allocate_matrix_row` (measured with `gdb` in the CAD models of the seeds 16617 and 3960), thus the original
-    /// makes no radius row for it. With the status 0, ten CAD models of the baseline 62001e16 that agree stop or
-    /// diverge later (the satisfied test of slot 82 in `DCM2_r_node::satisfied`, 0x93fc50, and the occurrence rows of
-    /// `numerical_occs_solved`), thus the port keeps the row. `new_part_od_g_node` stops at such a record. The g node
-    /// of the r node has a record (+296), because it is a member. The last loop acts only if that g node is in a set.
+    /// The first loop of the v records writes the status 0 into all the rows of an r record (vtable offset 56,
+    /// `an_r_node`, is true) if the subdiagram is not a last chance (slot 14) and vtable offset 512 (`n_constraints`)
+    /// or vtable offset 1352 (`allocate_matrix_row`, [`Self::r_allocate_matrix_row`]) of the r node gives 0. The two
+    /// give 1 for a plain r node. A renormalise r node of a subdiagram that is not single gives 0 for
+    /// `allocate_matrix_row` (measured with `gdb` in the CAD models of the seeds 16617 and 3960, and in the COMSOL
+    /// model of the seed 839: the sixth `resolvable` of the step 144 has two renormalise r records with the status 0),
+    /// thus the original makes no radius row for it. The port keeps the row in a system with a pattern
+    /// ([`Self::renormalised_numerics_held`]). The g node of the radius bond of the r node has a record (+296),
+    /// because it is a member. The last loop acts only if that g node is in a set.
     ///
     /// # Panics
     ///
@@ -744,6 +783,25 @@ impl<F: Application> System<F> {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
+        }
+        // The first loop of the v records (the decompiled lines 223 to 260): in a subdiagram that is not a last chance
+        // (slot 14), an r record whose slot 64 or slot 169 gives 0 gets the status 0 in all its rows.
+        // A system with a pattern keeps the rows (`renormalised_numerics_held`, task N.7).
+        if !s.last_chance && !self.renormalised_numerics_held() {
+            let no_row: Vec<bool> =
+                s.v.iter()
+                    .map(|v| match v.node {
+                        VNode::R(r) if self.r_renormalised(r) => {
+                            self.renormalise_n_constraints(r) == Some(0) || !self.r_allocate_matrix_row(r, s)
+                        }
+                        _ => false,
+                    })
+                    .collect();
+            for (v, no_row) in s.v.iter_mut().zip(no_row) {
+                if no_row {
+                    v.statuses.fill(0);
+                }
+            }
         }
         // The loop of the v records (decompiled line 405) clears the duplicate mark of each record.
         for r in &mut s.v {
@@ -1234,10 +1292,12 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0) for a point and a line. O(b) in the bonds.
+    /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0). O(b) in the bonds.
     ///
-    /// The angle component gives `true`. A pattern node goes to path B for the component `offset_1_component`
-    /// ([`Self::pattern_component_constrained`]). For the other components, a bond of the node with a d node of the
+    /// The angle component gives `true`. Path B: a pattern node for the component `offset_1_component`
+    /// ([`Self::pattern_component_constrained`]), and an ellipse for its radii
+    /// ([`Self::ellipse_component_constrained`]). For the other components, an active bond of the node with a d node of
+    /// the
     /// effective type 0, 2, or 15 (the mask 0x8005) gives `true`, and the effective types from 40 go to
     /// [`Self::star_bond_component_constrained`]. The node has no active constraint frame.
     ///
@@ -1245,6 +1305,19 @@ impl<F: Application> System<F> {
     ///
     /// For the effective types 16 to 39, which have their own tests, and for a set.
     fn record_component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
+        self.record_component_constrained_flagged(s, g, c, &mut Vec::new())
+    }
+
+    /// [`Self::record_component_constrained`] with the nodes that have the flag of the walk (`flagged`): the
+    /// recursion of the ellipse radii gives the flag to each node that it visits. O(b) in the bonds of each node.
+    fn record_component_constrained_flagged(
+        &self,
+        s: &Subdiagram,
+        g: Id<GNode>,
+        c: i32,
+        flagged: &mut Vec<Id<GNode>>,
+    ) -> bool {
+        flagged.push(g);
         let geometry = self.geometry(g);
         assert!(
             geometry.type_bit & SET_TYPE_BITS == 0,
@@ -1253,10 +1326,23 @@ impl<F: Application> System<F> {
         if c == self.subdiagram_angle_component(s, g) {
             return true;
         }
+        // Path B (decompiled lines 168 to 313): the component `offset_1_component`, or the component 4 of the types 3
+        // and 9. TODO(task N.3): path B of a circle (the component 2: a bond that is not to the centre, or an active
+        // radius bond, gives `true`) is not in the port. Measured with `gdb` in the COMSOL model of the seed 839
+        // (step 144, the fifth `resolvable`): the circle 2 with two active radius bonds gets an unknown for its
+        // radius. With path B of a circle, the COMSOL models 11572 and 16468 of the baseline 2088bd45, which agree,
+        // diverge: in 16468 (step 373), the original asks the components of the circle 27 only for its radius, and
+        // the port also for its centre. Thus a circle goes to the loop of the other components.
         if let Some(constrained) = self.pattern_component_constrained(g, c) {
             return constrained;
         }
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        if geometry.kind.0 == 3 && matches!(c, 3 | 4) {
+            return self.ellipse_component_constrained(s, g, c, flagged);
+        }
+        // The loop reads only the active bonds (the count +16 of the list +168). Measured with `gdb` in the CAD model
+        // of the seed 1458 (step 45): the line 2 with an inactive COINCIDENT to a point gets the fixed type 3 for its
+        // component 0.
+        for h in self.active_bonds(g) {
             let kind = effective_type(self.d_nodes[self.bonds[h].d_node].kind).0;
             let kind = u32::try_from(kind).unwrap_or(u32::MAX);
             if kind >= 40 {
@@ -1274,6 +1360,101 @@ impl<F: Application> System<F> {
             }
         }
         false
+    }
+
+    /// Path B of `component_constrained(record, c, flag)` (0xab5fc0, decompiled lines 168 to 313) for an ellipse (type
+    /// 3) and a radius component: 3 (the major radius) or 4 (the minor radius). O(b) in the active bonds, plus the
+    /// recursion.
+    ///
+    /// For each active bond (the count +16 of the list +168, from the head) whose d node is not a CONCENTRIC (type 2)
+    /// and not an angle (slot 204, `angle(false)`):
+    ///
+    /// 1. The types 40, 45 with the component 3, 44 with the component 4, and a COINCIDENT with
+    ///    [`Self::point_on_other_ellipse_axis`] give nothing.
+    /// 2. Else a d node that is not the equal radius of the component (44 for 3, 45 for 4) gives `true`.
+    /// 3. Else the other end gives `true` if it has no record (+296), or if its record is not a member (+64 ≤ 0), or if
+    ///    it has no flag and its record constrains the component (the recursion with the same flag).
+    ///
+    /// Then an active radius bond (the count +16 of the list +176) of an r node of the type 10 (the component 3) or 11
+    /// (the component 4) gives `true`. The node has no active constraint frame, thus the result is `false`.
+    fn ellipse_component_constrained(
+        &self,
+        s: &Subdiagram,
+        g: Id<GNode>,
+        c: i32,
+        flagged: &mut Vec<Id<GNode>>,
+    ) -> bool {
+        let equal_radius = if c == 3 { 44 } else { 45 };
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind.0;
+            if kind == 2 || self.slot_204_angle(d) {
+                continue;
+            }
+            let skip = kind == 40
+                || (kind == 45 && c == 3)
+                || (kind == 44 && c == 4)
+                || (kind == 6 && self.point_on_other_ellipse_axis(h, c));
+            if skip {
+                continue;
+            }
+            if !matches!(c, 3 | 4) || kind != equal_radius {
+                return true;
+            }
+            let other = self.other_node(h);
+            let Some(record) = s.record_of(other) else {
+                return true;
+            };
+            if s.record(record).index <= 0 {
+                return true;
+            }
+            if !flagged.contains(&other) && self.record_component_constrained_flagged(s, other, c, flagged) {
+                return true;
+            }
+        }
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return false;
+        };
+        let active = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        let radius_type = if c == 3 { 10 } else { 11 };
+        matches!(c, 3 | 4)
+            && nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .take(active)
+                .any(|h| self.r_nodes[self.radius_bonds[h].r_node].kind.0 == radius_type)
+    }
+
+    /// The static `point_on_other_ellipse_axis(h, c)` (0xaa3780): `true` if the point at the other end of the bond
+    /// `h` of an ellipse is on a line that is an axis of the ellipse, and the line has a point at the centre. O(b²) in
+    /// the COINCIDENT bonds.
+    ///
+    /// For each COINCIDENT bond of the point (`store_all_bonds(6)`, 0x5ecc80) to a line: the line must be
+    /// perpendicular (the component 3) or parallel (else) to the ellipse (the parallel classes +148). Then a
+    /// COINCIDENT bond of the line to a point that is concentric to the ellipse (the class +152) gives `true`.
+    fn point_on_other_ellipse_axis(&self, h: Id<Bond>, c: i32) -> bool {
+        let ellipse = self.bonds[h].g_node;
+        let point = self.other_node(h);
+        let coincident = |g: Id<GNode>| {
+            let mut stack = Vec::new();
+            self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+            stack
+        };
+        coincident(point).into_iter().any(|b| {
+            let line = self.other_node(b);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                return false;
+            }
+            let axis = if c == 3 {
+                self.perpendicular_classes(line, ellipse)
+            } else {
+                self.g_parallel(line, ellipse)
+            };
+            axis && coincident(line).into_iter().any(|b2| {
+                let centre = self.other_node(b2);
+                self.geometry(centre).kind == GeometryKind::POINT && self.concentric_classes(centre, ellipse)
+            })
+        })
     }
 
     /// The rows of `process_for_resolve` (0xac7e40): each v record that is `required` gets a row. O(m).
@@ -1349,6 +1530,13 @@ impl<F: Application> System<F> {
             if let Some(made) = state.made.take() {
                 let row = self.singular_matrix_row(s, made, s.m);
                 self.store_singular_iq(s, row.singular.as_ref().expect("a singular tangent row"));
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
+            if let Some(star) = state.symmetry.take() {
+                // The star row has no `DCM2_dimension_row` part, thus no regenerate.
+                let row = self.make_star_row(s, star);
                 s.m += row.n_active_rows();
                 s.rows.push(row);
                 continue;
@@ -1518,9 +1706,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types of the switch with a row of a different class: the curve length (25), the
-    /// symmetries (40 and 41), the pattern (42), the parameter rows (46 to 59), the ERT (65), the t value (71), the
-    /// equal t (72), and the ted rows (73 to 77, 80).
+    /// For the types of the switch with a row of a different class: the curve length (25), the pattern (42), the
+    /// parameter rows (46 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77, 80).
+    /// The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]).
     fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let rows = usize::try_from(node.rows).unwrap_or(0);
@@ -1540,7 +1728,22 @@ impl<F: Application> System<F> {
                 state.dependence = self.make_dependence_row(s, d);
                 state.dependence.as_ref().map(|_| 1)
             }
-            25 | 40..=42 | 46..=59 | 65 | 71..=77 | 80 => {
+            // Cases 40 and 41 (LABEL_66): with `n_constraints` and the row list +304, a `DCM2_symmetry_row(first,
+            // symmetry_star(d), list, flag)` (0x6da8a0) with the star of slot 288.
+            40 | 41 => {
+                if rows == 0 {
+                    return None;
+                }
+                let star = self.symmetry_star_of_d(d).unwrap_or_else(|| {
+                    panic!(
+                        "d_node_row (0xab1720) of the type {}: the d node {d:?} has no symmetry star",
+                        node.kind.0
+                    )
+                });
+                state.symmetry = Some(star);
+                Some(rows)
+            }
+            25 | 42 | 46..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),

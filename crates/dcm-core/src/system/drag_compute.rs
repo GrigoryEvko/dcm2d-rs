@@ -19,7 +19,7 @@ use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
-use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 
@@ -373,7 +373,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the offset, scale, and other drag types, a set, and a point with a radius drag (task K.5). Also where
-    /// [`Self::set_forward_transform`] and [`Self::set_drag_radius_value`] panic.
+    /// [`Self::set_drag_radius_value`] panics.
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         if self.split_parent(g).is_some() && self.s_status(g) == 1 {
             return;
@@ -462,29 +462,17 @@ impl<F: Application> System<F> {
     /// or 2, the slot of the present state becomes T (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, with the
     /// manager globals byte +33 clear). O(1).
     ///
-    /// `computing_object_type` is 0 for a plain node (no computing object at +304).
-    ///
-    /// # Panics
-    ///
-    /// For a node that a chain (the type 10, task K.6c), a symmetric pair (6, task B.4), or a ladder resolved set (7,
-    /// task B.4) computes.
+    /// `computing_object_type` is 0 for a plain node (no computing object at +304), else slot 58 of the computing
+    /// object (`lc_computing_object_type`). The classes of the port give 3 thru 7 and 10, thus the slot of each node
+    /// changes. `sub eax, 1` and `cmp eax, 1` with `jbe` (0x430644) give an unsigned test. `gdb` measured the
+    /// CAD models of the seeds 6338, 3612, and 3100: a point that a ladder resolved set computes gives the type 7, and
+    /// the write (0x43064c) occurs. The classes with the types 1 and 2 are not made in the port.
     pub fn set_forward_transform(&mut self, x: Id<GNode>, t: &Transform2d) {
-        let computing = self.g_nodes[x].computing_object;
-        assert!(
-            computing.is_none_or(|c| self.g_nodes[c].chain.is_none()),
-            "set_forward_transform (0x430630) of a node that a chain computes (computing_object_type 10) comes with \
-             task K.6c"
-        );
-        assert!(
-            computing.is_none_or(|c| self.g_nodes[c].symmetric_pair.is_none()),
-            "set_forward_transform (0x430630) of a node that a symmetric pair computes (computing_object_type 6) comes \
-             with task B.4"
-        );
-        assert!(
-            computing.is_none_or(|c| self.g_nodes[c].ladder_set.is_none()),
-            "set_forward_transform (0x430630) of a node that a ladder resolved set computes (computing_object_type 7) \
-             comes with task B.4"
-        );
+        let kind = self.lc_computing_object_type(x);
+        // The unsigned test of `kind - 1 <= 1` gives the types 1 and 2.
+        if matches!(kind, 1 | 2) {
+            return;
+        }
         let k = self.globals.apply_state.slot();
         self.geometry_mut(x).slots.slots[k] = *t;
     }
@@ -497,10 +485,6 @@ impl<F: Application> System<F> {
     /// with n the active count +16, [`Self::active_bonds`]) with a CONCENTRIC d node (the type 2) to a pattern node
     /// (the types 16 and 17) with the drag status 0 gives the pattern node [`Self::set_forward_transform`] and
     /// `mark_incremental`. The CONCENTRIC is the internal constraint of a circular pattern node and its reference.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of [`Self::set_forward_transform`].
     fn drag_concentric_patterns(&mut self, g: Id<GNode>, t: &Transform2d) {
         let kind = self.geometry(g).kind.0;
         let concentric = u32::try_from(kind).is_ok_and(|k| k <= 17 && (0x2100D >> k) & 1 != 0);
@@ -780,61 +764,98 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::failing_non_incremental_constraints()` (0x437cc0): with the incremental status 1,
-    /// `failing_constraints` (0x4359f0) on the resolved list. Else `false`. O(n + b).
-    ///
-    /// `failing_constraints` asks slot 107 (`satisfied(1, 1, 0)`) of each active bond of each node with no
-    /// incremental bit. For a point, a line, a circle, an ellipse, and a public variable, the port assumes that a
-    /// solve with no failure leaves each constraint satisfied, as `post_solve_satisfied` does. A star node and a
-    /// pattern node get the measure of [`Self::failing_bond_constraints`] (refer to the loop of the original). A node of
-    /// the type 23 (`NOT_GEOMETRY`) gets [`Self::failing_bond_constraints`] and then
-    /// [`Self::failing_support_constraints`].
-    ///
-    /// # Panics
-    ///
-    /// For a variable node or a numerical node with no incremental bit (task K.5), and for the panics of the measures.
+    /// [`Self::failing_constraints`] on the resolved list. Else `false`. O(n + b).
     #[must_use]
     pub fn failing_non_incremental_constraints(&self, p: Id<Partition>) -> bool {
         if self.partitions[p].incremental_status != incremental::COMPLETE {
             return false;
         }
-        let resolved = self.partitions[p].resolved;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
-            if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
+        self.failing_constraints(self.partitions[p].resolved)
+    }
+
+    /// `failing_constraints(list)` (0x4359f0): `true` if a constraint of a node of `list` (from the head) is not
+    /// satisfied. A node whose graph node (`DCM2_g_node::graph_node`, 0x5e52e0: [`Self::my_set`], else the node) has
+    /// the incremental bit (bit 0 of +488) is not asked. Each other node asks, in this sequence:
+    ///
+    /// 1. Slot 107 (`satisfied(1, 1, 0)`) of the d node of each active bond ([`Self::failing_bond_constraints`]). The
+    ///    port does not ask the bonds of a point, a line, a circle, or an ellipse (refer to the comment in the code).
+    /// 2. With slot 120 (`a_resolved_set`), the d node of each support ([`Self::failing_support_constraints`]).
+    /// 3. With slot 55 (`system(false)`) false, slot 309 (`variable_g`) and `cf_of_variable_v` (0xb7c300): the v node
+    ///    of the cf node of a variable. The port does not measure it (refer to the comment in the code).
+    /// 4. Slot 26 (`glist`): the base function (0x5f0fd0) gives null, and the port has no class with a list.
+    /// 5. Slot 124 (`numerical_g_node`): only `DCM2_numerical_g_node` gives itself. Then each record of the v array
+    ///    (+64, +72) of its subdiagram (slot 125, `get_subdiagram`: +528) asks slot 107 of its v node
+    ///    ([`Self::failing_numerical_constraints`]).
+    ///
+    /// `gdb` measured the CAD models of the seeds 1031, 3646, 4330, and 6361 (the census of 612 lines, task DC.1): the
+    /// graph node is the node, only the bonds give calls of slot 107, each call gives 1, and each numerical node has the
+    /// incremental bit. A spline (the type 5) asks its DEPENDENCE d nodes (the type 15) and the COINCIDENT of a point
+    /// with a help parameter (the type 6, with the option 1). The calls give no callback.
+    ///
+    /// # Panics
+    ///
+    /// For a chain variable (task K.6c), and for the panics of the measures.
+    #[must_use]
+    pub fn failing_constraints(&self, list: Id<crate::model::list::NodeList<GNode>>) -> bool {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let graph = self.my_set(g).unwrap_or(g);
+            if self.g_nodes[graph].flags & G_INCREMENTAL != 0 {
                 continue;
             }
-            // A public variable (the type 13) has no bond, `a_resolved_set` (slot 120) and `system(false)` (slot 55)
-            // are false, and `glist` (slot 26) and `numerical_g_node` (slot 124) are null. Thus only the d node of the
-            // cf node of a dimension variable (`cf_of_variable_v`) is asked, with the same assumption.
-            let kind = self.geometry(g).kind.0;
-            if matches!(kind, 15..=17) {
-                if self.failing_bond_constraints(g) {
-                    return true;
-                }
-                continue;
+            // A point, a line, a circle, and an ellipse (the types 0 thru 3) do not ask their bonds in the port: the
+            // port assumes that a compute with no failure leaves their constraints satisfied, as
+            // `post_solve_satisfied` does. With the measure, 85 CAD models of the baseline ef4b909b diverge and 221
+            // stop: slot 107 of a renormalised d node (`DCM2_renormalise_d_node`, the effective type of slot 156) and
+            // of a DIRECTED_DISTANCE (the case 43) is not ported, and the port measures `false` where the original
+            // measures 1 (`gdb` in the CAD model of the seed 1269: the DISTANCE of a circle).
+            // TODO(task S.3): port slot 107 of a renormalised d node and of the case 43, then ask these bonds.
+            let plain = matches!(self.geometry(g).kind.0, 0..=3);
+            if (!plain && self.failing_bond_constraints(g)) || self.failing_support_constraints(g) {
+                return true;
             }
-            if kind == GeometryKind::NOT_GEOMETRY.0 {
-                if self.failing_bond_constraints(g) || self.failing_support_constraints(g) {
-                    return true;
-                }
-                continue;
-            }
+            // Slot 55 (`system(false)`) and slot 309 (`variable_g`): only a `DCM2_variable_g_node` has a variable. The
+            // v node of its cf node (`variable_v`, 0xb7c0c0) is not ported, thus the port assumes that it is satisfied
+            // after the compute, as before the port of this function.
+            // TODO(task K.6c): port `DCM2_variable_g_node::variable_v` and ask slot 107 of its cf node.
             assert!(
-                matches!(kind, 0..=3) || (kind == 13 && self.is_public_variable(g)),
-                "failing_constraints (0x4359f0) of the geometry type {kind} comes with task K.5"
+                !self.is_variable_g(g) || self.is_public_variable(g),
+                "failing_constraints (0x4359f0) of the variable of a chain comes with task K.6c"
             );
+            if self.failing_numerical_constraints(g) {
+                return true;
+            }
         }
         false
     }
 
-    /// The loop of `failing_constraints` (0x4359f0) for a star node (the type 15) or a pattern node (the types 16 and
-    /// 17) `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d node of an active bond (the first n of the list
-    /// +168, from the head) is false. O(b) in the active bonds.
+    /// Step 5 of [`Self::failing_constraints`]: `true` if slot 107 (`satisfied(1, 1, 0)`) of the v node of a record of
+    /// the v array of the subdiagram of the numerical node `g` is false. A node that is not numerical gives `false`.
+    /// O(m) in the records, plus the measures.
     ///
-    /// The star node classes and the pattern node classes have the base slots 120 (`a_resolved_set`, 0x277290, false),
-    /// 309 (`variable_g`, 0x60e5f0, null), 26 (`glist`, 0x5f0fd0, null), and 124 (`numerical_g_node`, 0x2772d0, null),
-    /// thus only the bonds are asked. A star d node (of a pattern, a symmetry, or a midpoint star) uses
-    /// [`Self::star_satisfied`]. Each other d node, for example the internal PARALLEL or CONCENTRIC of a pattern node
-    /// and its reference, uses [`Self::d_node_satisfied`]. The second argument 1 acts only in the cases 6 (the
+    /// A d node uses [`Self::bond_d_node_satisfied`], an r node [`Self::r_node_satisfied`], and an e node
+    /// [`Self::e_node_satisfied`]: `DCM2_e_node::satisfied` (0x45b5f0) reads its second argument only for the value 2.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the measures.
+    #[must_use]
+    pub fn failing_numerical_constraints(&self, g: Id<GNode>) -> bool {
+        let Some(s) = self.g_nodes[g].subdiagram.as_deref() else {
+            return false;
+        };
+        s.v_array().into_iter().any(|record| match record {
+            crate::numeric::subdiagram::VRecord::V(super::nodes::VNode::D(d)) => !self.bond_d_node_satisfied(d),
+            crate::numeric::subdiagram::VRecord::V(super::nodes::VNode::R(r)) => !self.r_node_satisfied(r),
+            crate::numeric::subdiagram::VRecord::E(e) => !self.e_node_satisfied(e),
+        })
+    }
+
+    /// Step 1 of [`Self::failing_constraints`] for the node `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d
+    /// node of an active bond (the first n of the list +168, from the head) is false. O(b) in the active bonds.
+    ///
+    /// A star d node (of a pattern, a symmetry, or a midpoint star) uses [`Self::star_satisfied`]. Each other d node,
+    /// for example the internal PARALLEL or CONCENTRIC of a pattern node and its reference, uses
+    /// [`Self::d_node_satisfied_with`] with the option 1. The second argument 1 acts only in the cases 6 (the
     /// parametric coincident) and 54 of `satisfied`, which the port does not have.
     ///
     /// # Panics
@@ -847,15 +868,12 @@ impl<F: Application> System<F> {
             .any(|h| !self.bond_d_node_satisfied(self.bonds[h].d_node))
     }
 
-    /// The support loop of `failing_constraints` (0x4359f0) for a node of the type 23 (`NOT_GEOMETRY`) `g`: `true` if
-    /// slot 107 (`satisfied(1, 1, 0)`) of the d node (+56) of a support (the array +528 and its count +536) is false.
-    /// O(s) in the supports.
+    /// Step 2 of [`Self::failing_constraints`] for the node `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d node
+    /// (+56) of a support (the array +528 and its count +536) is false. O(s) in the supports.
     ///
-    /// Only `DCM2_resolved_set` has its own slot 120 (`a_resolved_set`, 0x9136b0, true). Each other class of the type
-    /// 23 of the port (the ladder set, the symmetric pair, the markers, the chains, and the equally local pairs) has
-    /// the base slot 120 (0x277290, false), thus the result is `false`. Each of these classes has the base slots 309,
-    /// 26, and 124 (null), and their slot 55 (`system(false)`) has no side effect, thus only the bonds and the
-    /// supports are asked.
+    /// Only `DCM2_resolved_set` has its own slot 120 (`a_resolved_set`, 0x9136b0, true). Each other class of the port
+    /// (the ladder set, the symmetric pair, the markers, the chains, the numerical node, and the plain node) has the
+    /// base slot 120 (0x277290, false), thus the result is `false`.
     ///
     /// # Panics
     ///
@@ -872,7 +890,7 @@ impl<F: Application> System<F> {
 
     /// Slot 107 (`satisfied(1, 1, 0)`) of the d node `d` of a bond, as `failing_constraints` (0x4359f0) calls it. A
     /// star d node (of a pattern, a symmetry, or a midpoint star) uses [`Self::star_satisfied`]. Each other d node uses
-    /// [`Self::d_node_satisfied`]. O(1), plus the measure.
+    /// [`Self::d_node_satisfied_with`] with the option 1 and the internal distances. O(1), plus the measure.
     ///
     /// # Panics
     ///
@@ -885,7 +903,7 @@ impl<F: Application> System<F> {
             return self.star_satisfied(d);
         }
         self.stop_at_override(d, 107);
-        self.d_node_satisfied(d)
+        self.d_node_satisfied_with(d, 1, true)
     }
 
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the

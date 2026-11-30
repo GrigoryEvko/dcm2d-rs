@@ -175,7 +175,7 @@ impl<F: Application> System<F> {
         let mut boxed = 0;
         let mut geometry = false;
         for f in &s.fixed {
-            self.box_except_lines(s, f.node, &mut bbox, &mut boxed);
+            self.box_except_lines(s, f.node, &mut bbox, &mut boxed, None);
             if self.geometry(f.node).type_bit & 0x0A70_3800 == 0 {
                 geometry = true;
             }
@@ -282,9 +282,10 @@ impl<F: Application> System<F> {
     ///
     /// For an r node of a type other than 3, 27, or 28, and for a record of the types 7 to 10 (a numerical set).
     pub fn write_radius_derivative(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, j: &mut Matrix) {
-        let node = &self.r_nodes[n];
         let c = self.internal_freedom_component(n);
-        let record = Self::numeric_record(s, node.g_node).expect("the geometry of a radius row has a record");
+        // The g node of the radius bond (+120, then +8 and +24): a split child after `split_position`.
+        let record =
+            Self::numeric_record(s, self.radius_bond_owner(n)).expect("the geometry of a radius row has a record");
         assert!(
             !(7..=10).contains(&self.geometry(record.node).kind.0),
             "the numerical set of DCM2_radius_row::write_derivative (0x70a290) is not in the slice"
@@ -610,9 +611,8 @@ impl<F: Application> System<F> {
     ///    is `false`.
     /// 2. The geometry of the first bond (+120) and of its pair (+64) must be a point (type 0) and a circle (type 2 or
     ///    12), in one of the two orders.
-    /// 3. The type (+236) must be 6 (a COINCIDENT), and the byte +377 of the subdiagram must be clear. The port has no
-    ///    field for +377: only the second `minimise` of `compute` writes 1 (refer to `numeric/compute.rs`). Thus the
-    ///    port can give `true` where the original gives `false`, but not the opposite.
+    /// 3. The type (+236) must be 6 (a COINCIDENT), and the byte +377 of the subdiagram ([`Subdiagram::flag_377`])
+    ///    must be clear.
     /// 4. The result is slot 104 of the subdiagram: `contains_pp_symmetry` (0xaa34b0, 0) for a plain subdiagram, and
     ///    `local_subdiagram()` (0x683300, 1) for a local subdiagram.
     ///
@@ -630,7 +630,7 @@ impl<F: Application> System<F> {
             2 | 12 => t2 == 0,
             _ => false,
         };
-        point_and_circle && node.kind.0 == 6 && s.local
+        point_and_circle && node.kind.0 == 6 && !s.flag_377 && s.local
     }
 
     /// `DCM2_matrix_row::write_variable_derivative(v, J, row)` (0x7098d0) with v = `DCM2_v_node::variable_g` of the

@@ -125,6 +125,11 @@ pub struct PlanState {
     /// The `DCM2_constraint_loop` objects ("DCM2_repeating_constraint::prune_symmetric") of the prune of a symmetric
     /// repeat (0x8e6530). Each loop has `add_path` steps. `clean_up_nodes` (0x640850) empties the loop list.
     pub repeating_symmetric_loops: Vec<super::graph_rules::RepeatingSymmetricLoop>,
+    /// The `DCM2_constraint_loop` objects ("DCM2_imply_symmetry_identicals" and
+    /// "DCM2_self_symmetry_identical::process") of the rules of a symmetry star d node in `strip_zero_triangles`
+    /// (0xa288e0): the star d node (its `add` gives the star), the d nodes of the `add_path` after the make, and the
+    /// new d node. `clean_up_nodes` (0x640850) empties the loop list.
+    pub symmetry_identical_loops: Vec<Vec<Id<super::nodes::DNode>>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

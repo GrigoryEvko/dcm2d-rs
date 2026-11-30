@@ -794,13 +794,13 @@ impl<F: Application> System<F> {
     /// rung bonds in the sequence of the pushes. O(i) for i bond items of the class of `s1`.
     ///
     /// With no contradiction in the two classes, each active bond item of the class of `s1` whose other item is in
-    /// the class of `s2`, with the type and the class number of the ladder, goes onto the stack. Then
-    /// `equivalent(s1, s2)` gives 0, and the result is the stack.
+    /// the class of `s2`, with the type and the class number of the ladder, goes onto the stack. Then, if
+    /// `equivalent(s1, s2)` is `true`, the bond of `DCM2_g_node_util::constrained_by_type(s1, type, s2, class)`
+    /// (0x608980) also goes onto the stack. The result is the stack.
     ///
     /// # Panics
     ///
-    /// For a contradiction (the state 5) in a class, and for equivalent sides: the `constrained_by_type` of LABEL_16
-    /// (0xa995b7) comes with task B.4.
+    /// For a contradiction (the state 5) in a class: task B.4.
     fn find_rung_bonds(&self, ladder: &Ladder, s1: Id<GNode>, s2: Id<GNode>) -> Option<Vec<Id<Bond>>> {
         let tt = self.active_tt(ladder.p);
         let t1 = self
@@ -831,10 +831,13 @@ impl<F: Application> System<F> {
                 stack.push(item.bond);
             }
         }
-        assert!(
-            !self.equivalent(s1, s2),
-            "the constrained_by_type of find_rung_bonds (0xa995b7) for equivalent sides comes with task B.4"
-        );
+        // `LABEL_16` (0xa995b7): for equivalent sides, the bond of `constrained_by_type(s1, type, s2, class)` goes
+        // onto the stack after the bonds of the class.
+        if self.equivalent(s1, s2)
+            && let Some(h) = self.constrained_by_type(s1, ladder.kind, s2, ladder.class)
+        {
+            stack.push(h);
+        }
         Some(stack)
     }
 }

@@ -611,7 +611,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a pattern that is not linear, and for ends that are not points, lines, or circles (task S.3).
-    fn geometries_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> (bool, bool) {
+    pub(crate) fn geometries_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> (bool, bool) {
         let (ga, gb) = (self.geometry(a), self.geometry(b));
         let circles = ga.type_bit & CIRCLE_BITS != 0 && gb.type_bit & CIRCLE_BITS != 0;
         if (ga.kind != gb.kind && !circles) || m == 0 {

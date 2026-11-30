@@ -60,36 +60,31 @@ impl<F: Application> System<F> {
     /// Unlike `DCM2_numerical_g_node`, the constructor writes no status, no undo flag, and no plan counter (+320).
     /// Slot 55 (`system`) of the node gives 1, thus the port gives the geometry the flag `internal`.
     ///
-    /// The port stops by name at the second node of a system ([`System::part_od_nodes`]). In the generated models of
-    /// the baseline 62001e16 that make a node, most sessions with more nodes diverge (47 CAD and 3 COMSOL models)
-    /// and few agree (10 and 12). The measured causes are before the node (a member with the status 2 in the original,
-    /// and the jiggled row dependence of `store_part_od_set`) and in the solves after the node (the public statuses of
-    /// the members, and the transforms of a drag). The port also stops at a renormalise r record of a subdiagram that
-    /// is not single, because the port makes a radius row for it ([`Self::r_allocate_matrix_row`]).
+    /// A system can have more than one node. In a system with a pattern, the port stops at a renormalise r record of
+    /// a subdiagram that is not single, because the port makes a radius row for it there
+    /// ([`Self::renormalised_numerics_held`], [`Self::r_allocate_matrix_row`]). That row also changes the rank tests
+    /// of `resolvable` before the node: `gdb` measured in the CAD model of the seed 7909 that the original does not
+    /// call `store_part_od_set`, but the port does and makes a node.
     ///
     /// # Panics
     ///
-    /// For the second node of a system and for a renormalise r record with a row (task N.7), if the partition has no
-    /// unresolvable list, and for the panics of [`Self::set_od_statuses_from_row_dependence`].
+    /// For a renormalise r record with a row (task N.7), if the partition has no unresolvable list, and for the
+    /// panics of [`Self::set_od_statuses_from_row_dependence`].
     pub fn new_part_od_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
-        assert!(
-            self.part_od_nodes == 0,
-            "a second DCM2_part_od_sub_g_node (0x3605f0) of a system comes with task N.7: the solves after a partly \
-             over-defined subdiagram diverge"
-        );
         // The original makes no row for a renormalise r node of a subdiagram that is not single
         // (`r_allocate_matrix_row`), thus the statuses of `set_od_statuses_from_row_dependence` differ (measured with
-        // `gdb` in the CAD model of the seed 16617: the record keeps 10, and the port gives 3).
+        // `gdb` in the CAD model of the seed 16617: the record keeps 10, and the port gives 3). Only a system with a
+        // pattern keeps the row (`renormalised_numerics_held`).
         let renormalised_row = !subdiagram.single
+            && self.renormalised_numerics_held()
             && subdiagram.v.iter().any(
                 |v| matches!(v.node, crate::system::nodes::VNode::R(r) if !self.r_allocate_matrix_row(r, &subdiagram)),
             );
         assert!(
             !renormalised_row,
             "the radius row of a renormalise r node (allocate_matrix_row, 0x940ed0, gives 0) in a partly over-defined \
-             subdiagram comes with task N.7"
+             subdiagram of a system with a pattern comes with task N.7"
         );
-        self.part_od_nodes += 1;
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::<Bond>::new());
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching);
@@ -131,8 +126,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dependent equation row (`DCM2_equation_row::set_overdefined`, 0x6d1dd0, task N.7), for a subdiagram of
-    /// the last chance, and for the panics of [`Self::row_set_overdefined`].
+    /// For a subdiagram of the last chance, and for the panics of [`Self::row_set_overdefined`].
     pub fn set_od_statuses_from_row_dependence(&mut self, s: &Subdiagram, propagate: bool) {
         assert!(
             !s.last_chance,
@@ -140,12 +134,11 @@ impl<F: Application> System<F> {
         );
         self.subdiagram_set_status(s, NOT_CHANGED);
         let dependent = |k: &i32| usize::try_from(*k).is_ok_and(|k| !s.dependence.independent(k));
+        // Each write of slot 408 is the status 3 with no callback, thus the e records can go before the other rows.
         for (i, &number) in s.nl_rows.iter().enumerate() {
-            assert!(
-                !dependent(&number),
-                "DCM2_equation_row::set_overdefined (0x6d1dd0) of the e record {i} in \
-                 set_od_statuses_from_row_dependence (0xac3570) comes with task N.7"
-            );
+            if dependent(&number) {
+                self.equation_row_set_overdefined(s, s.equations[i]);
+            }
         }
         for row in s.rows.iter().rev() {
             if row.numbers.iter().any(dependent) {
@@ -218,7 +211,8 @@ mod tests {
 
     /// The subdiagram of the call 3 of `o4_tangent_circles`, after `resolvable` marked its four rows, goes into a
     /// partly over-defined node: the node is at the head of `resolved_list` with the status 16, the circle goes to
-    /// the unresolvable list with the status 3, and the compute writes 13 over the status 11. A second node stops.
+    /// the unresolvable list with the status 3, and the compute writes 13 over the status 11. A second node goes to
+    /// the head of `resolved_list` before the first node.
     #[test]
     fn the_partly_over_defined_node_takes_the_members_out_of_the_plan() {
         let (mut s, mut sub, _) = circle_2_alone();
@@ -253,7 +247,8 @@ mod tests {
         s.set_g_status(node, RESOLVED);
         assert!(s.part_od_compute(node, &args));
         assert_eq!(s.s_status(node), UNDER_DEF);
-        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.new_part_od_g_node(main, sub)));
-        assert!(second.is_err(), "the second node stops by name");
+        let second = s.new_part_od_g_node(main, sub);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, resolved)[..2], [second, node]);
+        assert_eq!(s.g_nodes[c2].computing_object, Some(second));
     }
 }

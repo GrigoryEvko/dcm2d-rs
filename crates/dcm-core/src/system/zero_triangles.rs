@@ -81,12 +81,12 @@ impl<F: Application> System<F> {
     /// |---|---|---|
     /// | 6 (COINCIDENT) | a point and a line | [`Self::zero_triangle`] on the bond of the point |
     /// | 7 (TANGENT) | a line and a circle | `zero_tangent_triangle` (0xa27cf0) on the bond of the circle |
-    /// | 40 | | `DCM2_imply_symmetry_identicals` and `DCM2_symmetry_triangle` |
+    /// | 40 | | `DCM2_imply_symmetry_identicals` and `DCM2_symmetry_triangle`: refer to [`Self::symmetry_star_zero_triangles`] |
     /// | 42 | | `DCM2_pattern_identical`: refer to [`Self::guard_pattern_identical`] |
     ///
     /// # Panics
     ///
-    /// For a TANGENT of a line and a circle, and for the type 40: task B.5.
+    /// For a TANGENT of a line and a circle (task B.5), and as [`Self::symmetry_star_zero_triangles`].
     pub(crate) fn strip_zero_triangles_of(&mut self, list: Id<NodeList<DNode>>, system: Id<NodeList<DNode>>) -> bool {
         let Some(mut d) = self.d_lists[list].head() else {
             return false;
@@ -131,9 +131,7 @@ impl<F: Application> System<F> {
             6 if ka == 1 && kb == 0 => self.zero_triangle(b.bond, system),
             7 if ka == 1 && matches!(kb, 2 | 12) => self.guard_zero_tangent_triangle(b.bond),
             7 if matches!(ka, 2 | 12) && kb == 1 => self.guard_zero_tangent_triangle(a.bond),
-            // `DCM2_imply_symmetry_identicals` and `DCM2_symmetry_triangle` of the type 40 are a part of the symmetry
-            // rules, which the port does not have: the result is 0.
-            SYMMETRY_STAR_D => 0,
+            SYMMETRY_STAR_D => self.symmetry_star_zero_triangles(d, system),
             _ => {
                 self.guard_pattern_identical(d);
                 0
