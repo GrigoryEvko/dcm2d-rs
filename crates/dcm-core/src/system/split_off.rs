@@ -1480,8 +1480,9 @@ impl<F: Application> System<F> {
     ///    and the flood starts from x.
     /// 4. For each new PARALLEL: `collection_of_partial_resolving_allowed` (0x798520) gives `false` (measured), thus no
     ///    d node seed. The last command (+2800) is 1 (measured), thus the circle root comes from the pp alignment
-    ///    classes (+164) of the two ends, or of their split parents (slot 48, `parent`). The classes are 0 (measured),
-    ///    thus `set_circle_root` does not occur.
+    ///    classes (+164) of the two ends, or of their split parents (slot 48, `parent`). If the two classes are not 0
+    ///    and are equal without the bits 0 and 1, `set_circle_root(r, 1, 0)` (0x405b40, the calls at 0x5febde and
+    ///    0x5fed14) writes r = 1 for equal bits 0 and 1, else r = 2.
     /// 5. With a new PARALLEL, `collect_constraint_loops(2)` gives `false` (measured), thus no loop
     ///    ("add_required_parallels") and no `collect_line_line_cois`.
     ///
@@ -1489,11 +1490,14 @@ impl<F: Application> System<F> {
     /// from cn 1 gets to cn 22. Its child cn 30 gives the PARALLEL cn 76 between cn 30 and cn 31 (the child of cn 1).
     /// The second split of cn 22 gives the PARALLEL cn 78 between cn 22 and cn 1.
     ///
+    /// Measured with `gdb` in `cad_17969_30` (step 44 and later): the ends are split children with the class 0, and
+    /// their parents have classes with different bits 0 and 1. Thus each new PARALLEL gets the root 2 (its roots +240
+    /// and +244 were 2 before the call).
+    ///
     /// # Panics
     ///
     /// For the steps that no scenario of the port measured: the last commands 4 and 7 (the angle paths to the fixed
-    /// lines), two equal pp alignment classes that are not 0 (`set_circle_root`), an end that is an angular child, and
-    /// `collect_constraint_loops(2)` with a new PARALLEL.
+    /// lines), an end that is an angular child, and `collect_constraint_loops(2)` with a new PARALLEL.
     pub(crate) fn add_required_parallels(&mut self, p: Id<Partition>, g: Id<GNode>, list: Id<NodeList<DNode>>) {
         let mut stack = self.split_equivalent_class(g);
         if stack.len() == 1 {
@@ -1523,7 +1527,8 @@ impl<F: Application> System<F> {
                 self.g_nodes[parent].pp_class
             });
             if classes[0] != 0 && classes[1] != 0 && classes[0] & !3 == classes[1] & !3 {
-                not_ported("set_circle_root of a required PARALLEL", 0x5f_dd30);
+                let root = if classes[0] & 3 == classes[1] & 3 { 1 } else { 2 };
+                self.set_circle_root_to(d, root, true, 0);
             }
             made += 1;
             flagged.push(x);
