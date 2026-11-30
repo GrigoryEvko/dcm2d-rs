@@ -92,6 +92,11 @@ pub struct GeometrySolver<'a> {
     /// The inversion flag word +376 of the geometry of the solver (+1672): `DCM2_geometry::inverted` reads bit 2,
     /// and `inverted_through_infinity` reads bit 3. The caller copies it from the geometry. The constructors write 0.
     pub geometry_inversion: u32,
+    /// The inversion flag words +376 of the geometry that moves and of the fixed geometry of bond 0, in this
+    /// sequence, which `DCM2_c_circle_circle` (0x2ed6f0) reads, and whose first word it can change. The caller copies
+    /// them from the two geometries and copies the first word back. `None` (the constructors): the caller did not
+    /// copy them.
+    pub circle_inversions: Option<[u32; 2]>,
 }
 
 /// A question of a construction of [`GeometrySolver`] to the frustum.
@@ -294,6 +299,7 @@ impl<'a> GeometrySolver<'a> {
             inversion_tested: false,
             inversion_strict: false,
             geometry_inversion: 0,
+            circle_inversions: None,
         }
     }
 
@@ -444,7 +450,7 @@ impl<'a> GeometrySolver<'a> {
     ///
     /// | Index | Construction |
     /// |---|---|
-    /// | 0 (P, P) | +124 = 2 and COINCIDENT (6): `DCM2_t_p_p` into a new identity transform, then applied to the geometry or copied over T. +124 = 2 and other types: `DCM2_t_p_p_dd(T)`. +124 = 3: two circles (task G.7) or a circular pattern (task B.4). Other counts: `DCM2_t_p_p(T)` |
+    /// | 0 (P, P) | +124 = 2 and COINCIDENT (6): `DCM2_t_p_p` into a new identity transform, then applied to the geometry or copied over T. +124 = 2 and other types: `DCM2_t_p_p_dd(T)`. +124 = 3: two circles (`DCM2_c_circle_circle`, which reads [`Self::circle_inversions`]) or a circular pattern (task B.4). Other counts: `DCM2_t_p_p(T)` |
     /// | 1 (P, L) | `DCM2_t_p_l(T)` |
     /// | 28 (L, P) | `DCM2_t_l_p(T)` |
     /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
@@ -485,7 +491,7 @@ impl<'a> GeometrySolver<'a> {
                 3 if b.moving_kind == GeometryKind::CIRCULAR_PATTERN => {
                     not_ported("DCM2_t_make_identical of a circular pattern", 0xb2_1190, "B.4")
                 }
-                3 => not_ported("DCM2_c_circle_circle", 0x2e_d6f0, "G.7"),
+                3 => self.c_circle_circle(),
                 2 if b.kind == ConstraintKind::COINCIDENT => self.coincident_points(t),
                 2 => t_p_p_dd(b, t),
                 _ => t_p_p(b, t),
@@ -541,6 +547,72 @@ impl<'a> GeometrySolver<'a> {
             t.copy_from(&local);
         }
         status
+    }
+
+    /// `DCM2_c_circle_circle(bond)` (0x2ed6f0) for bond 0 (+124 = 3): the circle that moves becomes identical to the
+    /// fixed circle. T does not change, and the result is `Exact`. O(1).
+    ///
+    /// 1. The slot of the present state of the circle that moves gets the translation `f − m`, with m and f the
+    ///    centres of the two circles (`gm_value`, then `gm_value_f`). This is `DCM2_geometry::then_translate(v,
+    ///    false)` (0x5ba830).
+    /// 2. The same slot gets the offset 1 `r_f − r_m` (`DCM2_geometry::then_offset_1(delta, false)`, 0x5bad50), with
+    ///    r_f and r_m the radii of the fixed circle and of the moved circle (slot 54 with `true`, in this sequence).
+    /// 3. If the bits 2 (`inverted`) and 1 (`inter_inverted`) of the word +376 of the fixed circle are different, and
+    ///    the circle that moves has a type bit of 0x404, its bit 2 becomes the opposite of its bit 1
+    ///    (`set_current_inverted(!inter_inverted)`, 0x663880).
+    ///
+    /// The words +376 are [`Self::circle_inversions`]. Measured with `gdb` in the CAD models of the seeds 12334,
+    /// 10848, 34228, 4162, 33378, 2882, 6615, and 9401 (size 30): 110 calls, each with two circles (the type bits
+    /// 0x4) and the words +376 both 0. In the model 12334, the two calls come from `DCM2_g_g_compute`.
+    ///
+    /// # Panics
+    ///
+    /// Without [`Self::circle_inversions`] (a caller other than the identity path of `DCM2_g_g_compute`), and for an
+    /// inverted fixed circle: `DCM2_geometry::can_be_inverted` (0x5bbb40) of the circle that moves can ask the frustum,
+    /// and a `false` reads the options 1038100 and 1000300 (task G.7).
+    fn c_circle_circle(&mut self) -> TStatus {
+        let Some([moving_word, fixed_word]) = self.circle_inversions else {
+            not_ported(
+                "DCM2_c_circle_circle with no inversion words of its circles (a caller other than the identity path \
+                 of DCM2_g_g_compute)",
+                0x2e_d6f0,
+                "G.7",
+            )
+        };
+        let fixed_inverted = fixed_word & 4 != 0;
+        if fixed_inverted {
+            not_ported(
+                "DCM2_c_circle_circle of an inverted fixed circle (DCM2_geometry::can_be_inverted, 0x5bbb40)",
+                0x2e_d6f0,
+                "G.7",
+            );
+        }
+        let b = &mut self.bonds[0];
+        let view = *b.view();
+        let m = b.gm_value();
+        let f = b.gm_value_f();
+        let k = view.state.slot();
+        let moving = b
+            .moving
+            .as_mut()
+            .expect("DCM2_c_circle_circle moves the geometry of bond 0");
+        moving.slots.slots[k].then_translate(f - m);
+        let r_f = b
+            .fixed
+            .as_ref()
+            .expect("DCM2_c_circle_circle reads the fixed circle of bond 0")
+            .radius(&view);
+        let moving = b.moving.as_mut().expect("the geometry of bond 0");
+        let r_m = moving.radius(&view);
+        super::circle_centre::then_offset_1(&mut moving.slots.slots[k], r_f - r_m);
+        let fixed_inter = fixed_word & 2 != 0;
+        let mut moving_word = moving_word;
+        if fixed_inverted != fixed_inter && moving.type_bit() & 0x404 != 0 {
+            let current = moving_word & 2 == 0;
+            moving_word = if current { moving_word | 4 } else { moving_word & !4 };
+        }
+        self.circle_inversions = Some([moving_word, fixed_word]);
+        TStatus::Exact
     }
 
     /// The root of two bonds: `DCM2_geometry_solver::root_from_two_rigid(int a, int b)` (0x58c450, notes section
@@ -1019,5 +1091,51 @@ mod tests {
         s.flag = Some(true);
         let root = s.root_from_one();
         assert!((-1..=8).contains(&root), "{root}");
+    }
+
+    /// A circle with the centre `(x, y)` and the radius `r`.
+    fn circle(x: f64, y: f64, r: f64) -> BondGeometry<'static> {
+        BondGeometry::new(
+            GeometryKind::CIRCLE,
+            crate::model::geometry::GeometryValue::Circle {
+                centre: Vec2::new(x, y),
+                radius: r,
+            },
+        )
+    }
+
+    #[test]
+    fn two_identical_circles_move_the_circle_and_its_inversion_bit() {
+        let mut s = solver(
+            circle(1.0, 2.0, 3.0),
+            circle(-1.0, 4.0, 5.0),
+            ConstraintKind::COINCIDENT,
+            0.0,
+        );
+        s.bonds[0].n_constraints = 3;
+        s.circle_inversions = Some([0, 2]);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.compute_from_one(&mut t), TStatus::Exact);
+        assert_eq!(t, Transform2d::IDENTITY);
+        let slot = &s.bonds[0].moving().slots.slots[0];
+        assert_eq!(slot.translation(), Vec2::new(-2.0, 2.0));
+        assert_eq!(slot.offset_1, 2.0);
+        // The fixed circle has the bit 1 (inter_inverted) and not the bit 2, thus the bit 2 of the circle that moves
+        // becomes the opposite of its bit 1.
+        assert_eq!(s.circle_inversions, Some([4, 2]));
+    }
+
+    #[test]
+    #[should_panic(expected = "no inversion words")]
+    fn two_identical_circles_need_the_inversion_words() {
+        let mut s = solver(
+            circle(1.0, 2.0, 3.0),
+            circle(-1.0, 4.0, 5.0),
+            ConstraintKind::COINCIDENT,
+            0.0,
+        );
+        s.bonds[0].n_constraints = 3;
+        let mut t = Transform2d::IDENTITY;
+        s.compute_from_one(&mut t);
     }
 }

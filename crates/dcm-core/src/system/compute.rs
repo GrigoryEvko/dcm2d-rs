@@ -1390,7 +1390,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. With bit 0 of d node +296 (a coincidence of two points or two lines): the geometry solver
     ///    `(1, geometry)` loads the bond and runs `compute()`. The geometry of the solver is the geometry of the
-    ///    node, thus a construction that writes the geometry writes the node.
+    ///    node, thus a construction that writes the geometry writes the node. The solver gets the inversion words
+    ///    (+376) of the node and of its partner, and the node gets the first word back
+    ///    ([`GeometrySolver::circle_inversions`], which `DCM2_c_circle_circle` changes).
     /// 2. An offset node (slot 12 of the node data) uses the solver too. A plain node is not one.
     /// 3. Else the rigid path: no propagation for `DIRECTED_DISTANCE` (43) and `CONCENTRIC` (2), then
     ///    `DCM2_rigid_set_g_compute`, and slot 236 applies T on a success.
@@ -1404,10 +1406,16 @@ impl<F: Application> System<F> {
             let (bond, _) = self.load_written_into_bond(h, true, &w);
             let mut solver = GeometrySolver::new(vec![bond]);
             solver.geometry = SolverGeometry::Moving;
+            let partner = self.partner(h);
+            solver.circle_inversions = Some([n, partner].map(|g| self.geometry(g).inversion_376));
             let r = solver.compute_geometry();
             let (slots, dimension) = (solver.bonds[0].moving.map(|g| g.slots), solver.bonds[0].dimension);
+            let word = solver.circle_inversions.map(|[word, _]| word);
             if let Some(slots) = slots {
                 self.geometry_mut(n).slots = slots;
+            }
+            if let Some(word) = word {
+                self.geometry_mut(n).inversion_376 = word;
             }
             self.store_bond_help_parameters(h, dimension);
             return r;
