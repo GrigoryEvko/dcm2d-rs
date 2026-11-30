@@ -291,14 +291,16 @@ impl<F: Application> System<F> {
     ///
     /// 1. A geometry with a type bit of 0xA703800 calls slot 309 (`variable_g`, 0x60e5f0). That slot gives null for a
     ///    plain g node, thus the result is `false`.
-    /// 2. The types 4 thru 6 call `a_regenerated_parametric` (0x7953c0) first.
+    /// 2. The types 4 thru 6 call `a_regenerated_parametric(false)` (0x7953c0) first. A regenerated parametric gives
+    ///    [`Self::parametric_supports_rigid`] of its dependees.
     /// 3. Else the result is geometry slot 12. `DCM2_geometry_base::internal` (0x5b0400) gives `true` for a point and
     ///    a line. A circle uses `DCM2_circle::is_rigid` (0x5b1cb0), and an ellipse `DCM2_ellipse::is_rigid` (0x43da30).
     ///
     /// # Panics
     ///
-    /// For the types 13 and 14 (a `DCM2_variable_g_node` has its own slot 84, task B.2), the types 4 thru 6 (task
-    /// B.3), and the other types that step 1 does not stop.
+    /// For the types 13 and 14 (a `DCM2_variable_g_node` has its own slot 84, task B.2), the types 4 thru 6 that are
+    /// not a regenerated parametric (geometry slot 12 of a spline or a conic, task B.3), and the other types that step
+    /// 1 does not stop.
     fn internally_rigid(&self, g: Id<GNode>) -> bool {
         let geometry = self.geometry(g);
         let kind = geometry.kind;
@@ -314,13 +316,56 @@ impl<F: Application> System<F> {
             GeometryKind::CIRCLE => self.circle_is_rigid(g),
             GeometryKind::ELLIPSE => self.ellipse_is_rigid(g),
             _ if matches!(kind.0, 4..=6) => {
-                panic!("DCM2_g_node::a_regenerated_parametric (0x7953c0) comes with task B.3")
+                assert!(
+                    self.a_regenerated_parametric(g, false),
+                    "the geometry slot 12 of the type {kind} that is not a regenerated parametric in \
+                     DCM2_g_node::internally_rigid (0x930720) comes with task B.3"
+                );
+                self.parametric_supports_rigid(g)
             }
             _ => panic!(
                 "the geometry slot 12 of the type {kind} in DCM2_g_node::internally_rigid (0x930720) comes with task {}",
                 owner_task(kind)
             ),
         }
+    }
+
+    /// The regenerated parametric arm of `internally_rigid` (0x930720) for `g`, and `DCM2_rig::parametric_supports_rigid
+    /// (stack, variables, g2)` (0x92fca0). O(b + n²) in the bonds of `g` and its dependees.
+    ///
+    /// 1. Each bond of `g` (the list +168, from the head) whose d node has the type 15 or 24 and has `g` as its
+    ///    dependent (`DCM2_d_node::dependent`) gives the g node of its other bond. Slot 309 (`variable_g`) of that
+    ///    node selects the stack of the variables, else the node goes onto the stack of the supports.
+    /// 2. `DCM2_rig::rigid_set` of the supports ([`Self::rigid_set`]).
+    /// 3. If the supports are a rigid set, each variable whose value (`DCM2_variable_g_node::value`) in the apply
+    ///    state 1 differs from its value in the state 2 by more than its resolution (+88 for a distance variable, else
+    ///    +96 of its globals) gives `false`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 16821: the five calls for a spline (the type 5) find a
+    /// regenerated parametric, call `parametric_supports_rigid`, and give 0.
+    ///
+    /// # Panics
+    ///
+    /// For a dependee that is a variable (the apply transforms of step 3, task B.2), and for the panics of
+    /// [`Self::rigid_set`].
+    fn parametric_supports_rigid(&self, g: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            if !matches!(self.d_nodes[d].kind.0, 15 | 24) || self.bonds[self.d_nodes[d].bonds[0]].g_node != g {
+                continue;
+            }
+            let dependee = self.partner(h);
+            assert!(
+                self.g_nodes[dependee].variable.is_none() && self.g_nodes[dependee].public_variable.is_none(),
+                "the variable dependee of DCM2_rig::parametric_supports_rigid (0x92fca0) comes with task B.2"
+            );
+            stack.push(dependee);
+        }
+        // The stack from its top: the last push first.
+        stack.reverse();
+        let internal = stack.iter().all(|&n| self.internally_rigid(n));
+        self.rigid_set_of_stack(&stack, internal)
     }
 
     /// `DCM2_circle::is_rigid` (0x5b1cb0): L > |o1 − o2|, with o1 and o2 offset 1 (the radius change) of the slots 0
