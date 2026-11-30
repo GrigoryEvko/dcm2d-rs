@@ -31,7 +31,6 @@ use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
-use crate::model::view::{ViewModelMode, view_state};
 
 /// The type of the two star d nodes on the two geometries: `EQUAL_RELATIVE_TRANSFORM_END` (64).
 pub const ERT_END: ConstraintKind = ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END;
@@ -182,15 +181,9 @@ impl<F: Application> System<F> {
     }
 
     /// The base `DCM2_d_node::set_root_number(0)` (slot 60, 0x4013c0) of a star d node of an equal relative transform
-    /// star. O(1).
-    ///
-    /// 1. The types 64 and 65 are not in the skip mask of the function.
-    /// 2. `DCM2_temp_view_model_mode` with the mode 0 and the reference 0: the state 11.
-    /// 3. `DCM2_g_g_root(h1, false, null)` ([`Self::g_g_root`]): the types 64 and 65 are in its mask, thus
-    ///    `DCM2_rigid_set_g_root` with the star loader (0x682c30). The root function writes the data of the
-    ///    EQUAL_RELATIVE_TRANSFORM d node.
-    /// 4. Slot 279 (`star_node`) is not null: the data (slot 40) of each star d node gets `set_root(root(1), g2 +138,
-    ///    0)`.
+    /// star: refer to [`Self::set_star_branch_root_number`]. The types 64 and 65 are not in the skip mask of the
+    /// function, and they are in the mask of `DCM2_g_g_root`, thus `DCM2_rigid_set_g_root` uses the star loader
+    /// (0x682c30). The root function writes the data of the EQUAL_RELATIVE_TRANSFORM d node. O(1).
     ///
     /// # Panics
     ///
@@ -199,17 +192,7 @@ impl<F: Application> System<F> {
         let star = self
             .ert_star_of_d(d)
             .expect("the star branch of set_root_number (0x4013c0) needs an equal relative transform star");
-        let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let h1 = self.d_nodes[d].bonds[0];
-        self.g_g_root(h1);
-        let root_writes = self.globals.root_writes;
-        for x in self.star_d_nodes(star) {
-            let data = &mut self.d_nodes[x].data;
-            let root = data.root(1);
-            data.set_root(root, root_writes, 0);
-        }
-        self.globals.apply_state = old;
+        self.set_star_branch_root_number(d, star, 0);
     }
 
     /// `DCM2_star_d_node::load_into_bond(b, h, null, with_value)` (slot 326, 0x682c30) of a star d node of an equal

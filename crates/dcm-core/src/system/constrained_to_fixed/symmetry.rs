@@ -685,7 +685,7 @@ impl<F: Application> System<F> {
 
     /// Root 1 of the dimension data of slot 299 (`symmetric_dimension_data`, the data of the SYMMETRIC d node for a
     /// star d node of a symmetry star): `DCM2_dimension_data::root(1)` (0x2c3e60), the integer +104. O(1).
-    fn ctf_symmetric_root(&self, d: Id<DNode>) -> i32 {
+    pub(crate) fn ctf_symmetric_root(&self, d: Id<DNode>) -> i32 {
         self.d_nodes[self.original_data_owner(d)].data.roots[1]
     }
 
@@ -763,7 +763,7 @@ impl<F: Application> System<F> {
     /// `b` (slot 169) in the axis (`DCM2_gm_reflect`). A line `a` moves by `r − DCM2_gm_projected_point(r, a)`, and a
     /// point, a circle, an ellipse, and a fixed radius circle (the types 0, 2, 3, and 12, an unsigned compare) by `r −
     /// p` with p the position of `a`. Each other type gives the identity. O(1).
-    fn ctf_t_make_centre_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> Transform2d {
+    pub(crate) fn ctf_t_make_centre_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> Transform2d {
         let mut t = Transform2d::IDENTITY;
         let view = self.bond_globals().view;
         let kind = u32::try_from(self.geometry(a).kind.0).unwrap_or(u32::MAX);

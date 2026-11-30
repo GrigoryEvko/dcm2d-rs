@@ -21,7 +21,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::e_node::{ENode, EType};
-use crate::system::nodes::{DNode, VNode};
+use crate::system::nodes::{DNode, RNode, VNode};
 
 /// `FSOLVE_ALL_OVER_RIGID`: the option of `solve_over_rigid_sets_not_as_pre_v48` (0x68ba40)
 const SOLVE_ALL_OVER_RIGID: i32 = 10170;
@@ -205,9 +205,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. The result is `false` if S (+240) is not less than `(L / A) · 10`.
     /// 2. m becomes 0. The walk of the rows starts at the tail of the list +304 and follows +24, thus it has the
-    ///    order of the construction. A row that [`Self::solve_constraints_row`] keeps gets the next row numbers
-    ///    (`set_row_numbers_from`, 0x6dbff0), and m increases. Each other row gets −1 (`omit_row`, 0x6dbf50), and its
-    ///    node goes onto a stack with a flag.
+    ///    order of the construction. A row stays if its node (`my_rnode`, slot 83, else `my_dnode`, slot 82) is
+    ///    null, if slot 82 of the node is true ([`Self::v_renormalised`]), if the node has a variable (+128,
+    ///    [`Self::v_has_variable`]), or if [`Self::solve_constraints_row`] keeps it. A row that stays gets the next
+    ///    row numbers (`set_row_numbers_from`, 0x6dbff0), and m increases. Each other row gets −1 (`omit_row`,
+    ///    0x6dbf50), and its node goes onto a stack with a flag.
     /// 3. s (+164) becomes max(m, n). With no removed node, the result is `false`.
     /// 4. The restore of `cache` with the detail 1, [`Self::jiggle_dimension_values`], `solve_constraints(0, true)`,
     ///    and [`Subdiagram::restore_rows`].
@@ -233,7 +235,7 @@ impl<F: Application> System<F> {
         // An equation row has no node (slots 83 and 82 give null), thus it stays.
         let _ = s.renumber_rows(|row| match row {
             RowRef::Matrix(row) => {
-                let keep = self.v_has_variable(row.d) || self.solve_constraints_row(row);
+                let keep = self.v_renormalised(row.d) || self.v_has_variable(row.d) || self.solve_constraints_row(row);
                 if !keep {
                     removed.push(row.d);
                 }
@@ -381,12 +383,12 @@ impl<F: Application> System<F> {
     ///   continue. Then an internal equal dimension (+288,
     ///   an equal handler) gives true. Then [`Self::numerical_occ_rigid_renormalised_distance`] and
     ///   [`Self::numerical_occ_rigid_renormalised_angle`]. Last, the rigid bit (+232 bit 0).
-    /// - A radius row (0x6d3200): `rigid_renormalised_radius` (slot 656 of the r node, or 0), then the rigid bit.
+    /// - A radius row (0x6d3200): [`Self::rigid_renormalised_radius`], then the rigid bit. An r node of the port has
+    ///   no variable (+128), thus the last test (`rigid_equation_variable`) does not occur.
     ///
-    /// `presolve_without_dimensions` (0x870d70) also keeps a row if its node (`my_rnode`, slot 664, else
-    /// `my_dnode`, slot 656) is null, if slot 656 of the node is true (0 for a d node, and `defining` for an r
-    /// node), or if the node has a variable (+128, [`Self::v_has_variable`]). The first two tests give `false` in
-    /// the port.
+    /// `presolve_without_dimensions` (0x870d70) also keeps a row if its node (`my_rnode`, slot 83, else `my_dnode`,
+    /// slot 82) is null, if slot 82 of the node is true ([`Self::v_renormalised`]), or if the node has a variable
+    /// (+128, [`Self::v_has_variable`]). Each matrix row of the port has a node, thus the first test gives `false`.
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         // Slot 632 of a singular tangent row and of a pattern row (0x6cf2e0) gives 1.
@@ -394,7 +396,7 @@ impl<F: Application> System<F> {
             return true;
         }
         match row.d {
-            VNode::R(n) => self.r_nodes[n].rigid,
+            VNode::R(n) => self.rigid_renormalised_radius(n) || self.r_nodes[n].rigid,
             VNode::D(d) => {
                 let node = &self.d_nodes[d];
                 if !a_dimension(node.kind) {
@@ -415,6 +417,25 @@ impl<F: Application> System<F> {
                 node.rigid
             }
         }
+    }
+
+    /// Slot 82 (+656) of the node of a row: [`Self::d_renormalised`] for a d node, and [`Self::r_renormalised`] for
+    /// an r node. Slot 82 of a `DCM2_renormalise_r_node` (0x93dec0) gives 1, and the base function of a
+    /// `DCM2_r_node` (0x93dd40, `defining`) gives 0. O(log n) in the renormalised d nodes.
+    #[must_use]
+    pub fn v_renormalised(&self, v: VNode) -> bool {
+        match v {
+            VNode::D(d) => self.d_renormalised(d),
+            VNode::R(r) => self.r_renormalised(r),
+        }
+    }
+
+    /// `DCM2_r_node::rigid_renormalised_radius()` (0x940400): with option 10170 (`FSOLVE_ALL_OVER_RIGID`,
+    /// `solve_over_rigid_sets_not_as_pre_v48`, 0x68ba40), slot 82 of the r node ([`Self::r_renormalised`]). Else
+    /// `false`. O(1).
+    #[must_use]
+    pub fn rigid_renormalised_radius(&self, r: Id<RNode>) -> bool {
+        self.globals.options.flag(SOLVE_ALL_OVER_RIGID) && self.r_renormalised(r)
     }
 
     /// Slot 82 (+656) of the d node `d`: `DCM2_renormalise_d_node::renormalised` (0x3fe3a0, the function of
@@ -494,8 +515,9 @@ impl<F: Application> System<F> {
     ///   with an actual node (slot 536) that is not `defining` (slot 656 of that node). Then, if the increment is
     ///   more than `0.1 · v · f`, and `(0.1 · v · f) / 250` is more than L, the value becomes `v + 0.1 · v · f`.
     ///   Slot 536 of a `DCM2_d_node` is `actual_d_node` (0xb85430), which gives null. Slot 536 of an r node is
-    ///   `actual_r_node` (0x93de10), which gives the r node, and its slot 656 (`defining`, 0x93dd40) gives 0. Thus
-    ///   the limit applies only to an r node.
+    ///   `actual_r_node` (0x93de10), which gives the r node. Its slot 656 is `defining` (0x93dd40), which gives 0, for
+    ///   a plain r node, and `renormalised` (0x93dec0), which gives 1, for a `DCM2_renormalise_r_node`
+    ///   ([`Self::r_renormalised`]). Thus the limit applies only to an r node that is not renormalised.
     ///
     /// `set_fvalue` writes the value (+48) with no other change. The first loop of the original calls slot 2480
     /// (`variable_g`, 0x60e5f0) of each member and ignores the result. The last loop changes the variable of each
@@ -526,10 +548,15 @@ impl<F: Application> System<F> {
                     let d = &self.d_nodes[d];
                     (d.rigid, d.kind, d_node_angle(d.kind, false), false)
                 }
-                VNode::R(n) => {
-                    let n = &self.r_nodes[n];
+                VNode::R(r) => {
+                    let n = &self.r_nodes[r];
                     let circular = self.geometry(n.g_node).kind.0 == CIRCULAR_PATTERN;
-                    (n.rigid, n.kind, r_node_an_angle(n.kind, circular), true)
+                    (
+                        n.rigid,
+                        n.kind,
+                        r_node_an_angle(n.kind, circular),
+                        !self.r_renormalised(r),
+                    )
                 }
             };
             if rigid || !a_dimension(kind) {
@@ -864,6 +891,32 @@ mod tests {
         s.jiggle_dimension_values(&sub);
         let f = 1.0_f64 / 249.0 + 1.0;
         assert_eq!(s.data(r11).value.to_bits(), (0.001 + 0.1 * 0.001 * f).to_bits());
+    }
+
+    /// A renormalised radius (slot 656 of a `DCM2_renormalise_r_node` gives 1) gets the full jiggle with no limit of
+    /// `0.1 · v · f`. Slot 82 of its node keeps its row in the pre-solve without the dimensions. With option 10170,
+    /// `rigid_renormalised_radius` also keeps the row through slot 632.
+    #[test]
+    fn a_renormalised_radius_has_no_jiggle_limit_and_keeps_its_row() {
+        let (mut s, sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let r11 = sub.v[2].node;
+        let VNode::R(r) = r11 else {
+            panic!("the third v record is the radius 11")
+        };
+        let _ = s.globals.options.set_key(SOLVE_ALL_OVER_RIGID, 0, || false);
+        assert!(!s.v_renormalised(r11) && !s.rigid_renormalised_radius(r));
+        s.r_nodes[r].renormalise = Some(crate::system::radius_freedom::Renormalise {
+            freedom: sub.g[0].node,
+            dword_264: 0,
+        });
+        s.data_mut(r11).value = 0.001;
+        s.jiggle_dimension_values(&sub);
+        let f = 1.0_f64 / 249.0 + 1.0;
+        let size = sub.size.expect("a size").size;
+        assert_eq!(s.data(r11).value.to_bits(), ((size / 1000.0) * f + 0.001).to_bits());
+        assert!(s.v_renormalised(r11) && !s.rigid_renormalised_radius(r));
+        let _ = s.globals.options.set_key(SOLVE_ALL_OVER_RIGID, 1, || false);
+        assert!(s.rigid_renormalised_radius(r));
     }
 
     /// The rows of the dimensions 10, 12, and 14 of the free angle lines are not rigid, thus they go out of the solve.

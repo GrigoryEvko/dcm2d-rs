@@ -468,6 +468,10 @@ pub fn dm_distance(
 /// [`crate::construct::ellipse::point_ellipse_dm_distance`]). The other ends go to [`dm_distance`] with the view of
 /// `globals`. O(1), plus the projection.
 ///
+/// The root 0 with no help point, and two lines, take `DCM2_m_1d` first (the decompiled line 50 of 0x395570,
+/// [`crate::measure::m_1d::dm_distance_m_1d`]). The CAD model of the seed 19959 (size 30) gets there with slot 107 of a
+/// d node with a circle end and the root 0 in a drag.
+///
 /// # Panics
 ///
 /// As [`dm_distance`] and [`crate::construct::ellipse::point_ellipse_dm_distance`].
@@ -483,6 +487,9 @@ pub fn dm_distance_with_globals(
     globals: &BondGlobals,
     tol: PointTolerances,
 ) -> (bool, f64) {
+    if crate::measure::m_1d::takes_m_1d(g1, g2, data, root) {
+        return crate::measure::m_1d::dm_distance_m_1d(g1, g2, data, root, *globals);
+    }
     if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
         return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, globals);
     }
