@@ -38,6 +38,7 @@ use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario,
 pub mod cad;
 pub mod host;
 pub mod run;
+pub mod wide;
 
 /// The kind of session that the generator makes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -48,11 +49,13 @@ pub enum GeneratorProfile {
     Comsol,
     /// The calls of a CAD sketcher (refer to [`cad`])
     Cad,
+    /// The CAD sessions with more options, dimension types, and geometry types (refer to [`wide`])
+    Wide,
 }
 
 impl GeneratorProfile {
     /// The profiles, in the sequence of their names.
-    pub const ALL: [Self; 2] = [Self::Comsol, Self::Cad];
+    pub const ALL: [Self; 3] = [Self::Comsol, Self::Cad, Self::Wide];
 
     /// Return the name of the profile, as the JSON and the driver give it.
     #[must_use]
@@ -60,7 +63,14 @@ impl GeneratorProfile {
         match self {
             Self::Comsol => "comsol",
             Self::Cad => "cad",
+            Self::Wide => "wide",
         }
+    }
+
+    /// Return `true` for a profile that makes the sessions of a CAD sketcher: [`Self::Cad`] and [`Self::Wide`].
+    #[must_use]
+    pub const fn is_cad(self) -> bool {
+        matches!(self, Self::Cad | Self::Wide)
     }
 
     /// Return the profile of a name, or `None` for a name that is not known.
@@ -74,7 +84,7 @@ impl GeneratorProfile {
     pub const fn application(self) -> Profile {
         match self {
             Self::Comsol => Profile::ComsolBatch,
-            Self::Cad => Profile::Oracle,
+            Self::Cad | Self::Wide => Profile::Oracle,
         }
     }
 }
@@ -416,8 +426,9 @@ impl Rank {
                     .extend_from_slice(&[center[0], center[1], theta, *major_radius, *minor_radius]);
                 Parameters::Ellipse
             }
-            // The generator makes no parametric curve, no offset curve, no conic, no set, and no size: they have no
-            // parameters of the rank, as a spline.
+            // A parametric curve, an offset curve, a conic, a set, and a size have no parameters of the rank, as a
+            // spline. The generator makes no parametric curve, no offset curve, and no conic. The sets of the profile
+            // `wide` have no members, and its sizes are free values.
             Shape::Spline(_)
             | Shape::Parametric(_)
             | Shape::Offset(_)
@@ -483,8 +494,10 @@ impl Rank {
 
     /// Return the residuals of a constraint for the parameter values `x`. An angle uses the value `angle`, and the
     /// internal relation `GEN_RATIO` (the length of the first two points, minus `angle` times the length of the last
-    /// two points) uses it as the ratio. A type or a combination of geometries that the generator does not make, or a
-    /// node with no parameters, gives no residual.
+    /// two points) uses it as the ratio. The internal relation `GEN_DIRECTED` is the projection of the vector from the
+    /// first point to the second point on the direction at the angle `angle`, and `GEN_ARC` is the length of the arc
+    /// of the circle from the first point to the second point. A type or a combination of geometries that the
+    /// generator does not make, or a node with no parameters, gives no residual.
     fn residuals(&self, x: &[f64], kind: &str, geometry: &[u32], angle: f64) -> Vec<f64> {
         let point = |id: u32| {
             let (o, ..) = self.of(id);
@@ -595,6 +608,14 @@ impl Rank {
                 vec![d[0], d[1]]
             }
             ("DCM_LOCK_DIRECTION", _) => vec![x[self.of(geometry[0]).0 + 2]],
+            ("GEN_DIRECTED", [Point, Point]) => {
+                vec![dot(sub(point(geometry[1]), point(geometry[0])), direction_at(angle))]
+            }
+            ("GEN_ARC", [Point, Point, Circle]) => {
+                let c = point(geometry[2]);
+                let (a, b) = (sub(point(geometry[0]), c), sub(point(geometry[1]), c));
+                vec![radius(geometry[2]) * maths::atan2(cross(a, b), dot(a, b))]
+            }
             _ => Vec::new(),
         }
     }
@@ -776,6 +797,8 @@ enum Feature {
     Angle(usize, usize),
     /// A feature of the CAD profile only
     Cad(cad::CadFeature),
+    /// A feature of the profile `wide` only
+    Wide(wide::WideFeature),
 }
 
 /// How many constraints a model gets.
@@ -872,6 +895,8 @@ struct Sketch {
     profile: GeneratorProfile,
     /// The nodes and the state of the CAD profile
     cad: cad::State,
+    /// The nodes and the state of the profile `wide`
+    wide: wide::State,
 }
 
 /// Return the kind of a feature as a number, for the set of used features.
@@ -898,6 +923,7 @@ const fn tag(feature: &Feature) -> u8 {
         Feature::Radius(_) => 18,
         Feature::Angle(..) => 19,
         Feature::Cad(feature) => 20 + feature.tag(),
+        Feature::Wide(feature) => 40 + feature.tag(),
     }
 }
 
@@ -940,6 +966,7 @@ impl Sketch {
             solves: 0,
             profile: GeneratorProfile::Comsol,
             cad: cad::State::default(),
+            wide: wide::State::default(),
         }
     }
 
@@ -1209,7 +1236,7 @@ impl Sketch {
     fn solve(&mut self) {
         match self.profile {
             GeneratorProfile::Comsol => self.build(),
-            GeneratorProfile::Cad => self.cad_solve(),
+            GeneratorProfile::Cad | GeneratorProfile::Wide => self.cad_solve(),
         }
     }
 
@@ -1294,7 +1321,7 @@ impl Sketch {
         let center = self.point(c, dc);
         let circle = self.circle((c, r), (dc, dr));
         self.dimension("DCM_CONCENTRIC", &[center, circle], 0.0, &[], &[]);
-        if self.profile == GeneratorProfile::Cad {
+        if self.profile.is_cad() {
             self.rounds.push(Round { circle, center });
             return;
         }
@@ -1346,7 +1373,7 @@ impl Sketch {
         self.coincident(circle, end);
         let center = self.point(c, dc);
         self.dimension("DCM_CONCENTRIC", &[circle, center], 0.0, &[], &[]);
-        if self.profile == GeneratorProfile::Cad {
+        if self.profile.is_cad() {
             self.rounds.push(Round { circle, center });
             return;
         }
@@ -1820,8 +1847,11 @@ impl Sketch {
             }
             group(&mut list, mirrors, 0.6);
         }
-        if self.profile == GeneratorProfile::Cad {
+        if self.profile.is_cad() {
             self.cad_candidates(&mut list, strict, room);
+        }
+        if self.profile == GeneratorProfile::Wide {
+            self.wide_candidates(&mut list, strict, room);
         }
         list
     }
@@ -1833,7 +1863,7 @@ impl Sketch {
             dimensions: Vec::new(),
         };
         let key = match feature {
-            Feature::Position(p) if self.profile == GeneratorProfile::Cad => {
+            Feature::Position(p) if self.profile.is_cad() => {
                 self.fix(p);
                 (p, p)
             }
@@ -1847,6 +1877,7 @@ impl Sketch {
                 (line, line)
             }
             Feature::Cad(cad) => self.apply_cad(cad, &mut record),
+            Feature::Wide(feature) => self.apply_wide(feature, &mut record),
             Feature::Position(p) => {
                 let at = self.design_point(p);
                 let fixed = self.geometry(Shape::Point(at), Shape::Point(at));
@@ -2155,6 +2186,7 @@ impl Sketch {
             Feature::TangentLine(s, r) => (line(s), circle(r)),
             Feature::Radius(r) => (circle(r), circle(r)),
             Feature::Cad(cad) => self.cad_key(cad),
+            Feature::Wide(feature) => self.wide_key(feature),
         };
         let (a, b) = pair(a, b);
         (tag(&feature), a, b)
@@ -2168,6 +2200,7 @@ impl Sketch {
         let circle = |r: usize| self.rounds[r].circle;
         let (kind, geometry): (&str, Vec<u32>) = match feature {
             Feature::Cad(cad) => return self.cad_rows(cad),
+            Feature::Wide(feature) => return self.wide_rows(feature),
             Feature::Position(p) => return Some(self.rank.unit_rows(p, 0)),
             Feature::Horizontal(s) | Feature::Vertical(s) => return Some(self.rank.unit_rows(line(s), 2)),
             Feature::Midpoint(_) | Feature::Mirror(..) => return None,
@@ -2476,14 +2509,15 @@ pub fn generate_exact(seed: u64, size: usize) -> Scenario {
     make(seed, size, true)
 }
 
-/// Return the generated model of a seed in a profile. [`GeneratorProfile::Comsol`] gives [`generate`], and
-/// [`GeneratorProfile::Cad`] gives a CAD session (refer to [`cad`]). The same profile, seed, and size give the same
-/// scenario. O(n³) in the geometries.
+/// Return the generated model of a seed in a profile. [`GeneratorProfile::Comsol`] gives [`generate`],
+/// [`GeneratorProfile::Cad`] gives a CAD session (refer to [`cad`]), and [`GeneratorProfile::Wide`] gives a CAD
+/// session with more options and types (refer to [`wide`]). The same profile, seed, and size give the same scenario.
+/// O(n³) in the geometries.
 #[must_use]
 pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scenario {
     match profile {
         GeneratorProfile::Comsol => make(seed, size, false),
-        GeneratorProfile::Cad => cad::make(seed, size, false),
+        GeneratorProfile::Cad | GeneratorProfile::Wide => cad::make(profile, seed, size, false),
     }
 }
 
@@ -2493,17 +2527,40 @@ pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scena
 pub fn generate_exact_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scenario {
     match profile {
         GeneratorProfile::Comsol => make(seed, size, true),
-        GeneratorProfile::Cad => cad::make(seed, size, true),
+        GeneratorProfile::Cad | GeneratorProfile::Wide => cad::make(profile, seed, size, true),
     }
 }
 
 /// Return the number of geometries that a dimension refers to, for its type.
 fn arity(kind: &str) -> Option<usize> {
     Some(match kind {
-        "DCM_RADIUS" | "DCM_LOCK_DIRECTION" | "DCM_MAJOR_RADIUS" | "DCM_MINOR_RADIUS" | "DCM_PATTERN_VALUE" => 1,
-        "DCM_COINCIDENT" | "DCM_CONCENTRIC" | "DCM_PARALLEL" | "DCM_PERPENDICULAR" | "DCM_TANGENT" | "DCM_DISTANCE"
-        | "DCM_ANGLE" | "DCM_EQUAL_RADIUS" => 2,
-        "DCM_SYMMETRIC" | "DCM_MIDPOINT" | "DCM_PATTERNED" => 3,
+        "DCM_RADIUS"
+        | "DCM_LOCK_DIRECTION"
+        | "DCM_MAJOR_RADIUS"
+        | "DCM_MINOR_RADIUS"
+        | "DCM_PATTERN_VALUE"
+        | "DCM_LOCK_WHOLE"
+        | "DCM_LOCK_CENTRE"
+        | "DCM_CURVE_LENGTH"
+        | "DCM_DISTANCE_SIZE_VALUE" => 1,
+        "DCM_COINCIDENT"
+        | "DCM_CONCENTRIC"
+        | "DCM_PARALLEL"
+        | "DCM_PERPENDICULAR"
+        | "DCM_TANGENT"
+        | "DCM_DISTANCE"
+        | "DCM_ANGLE"
+        | "DCM_EQUAL_RADIUS"
+        | "DCM_NORMAL"
+        | "DCM_EQUAL_DIRECTION"
+        | "DCM_EQUAL_FIRST_DERIVATIVE"
+        | "DCM_EQUAL_SECOND_DERIVATIVE"
+        | "DCM_EQUAL_CURVATURE"
+        | "DCM_EQUAL_CURVATURE_DERIVATIVE"
+        | "DCM_DEPENDENCE"
+        | "DCM_SIMPLE_DEPENDENCE"
+        | "DCM_EQUAL_PARAMETER" => 2,
+        "DCM_SYMMETRIC" | "DCM_MIDPOINT" | "DCM_PATTERNED" | "DCM_ARC_LENGTH" | "DCM_EQUAL" => 3,
         "DCM_EQUAL_DISTANCE" => 4,
         _ => return None,
     })
@@ -2511,7 +2568,8 @@ fn arity(kind: &str) -> Option<usize> {
 
 /// Return the ids that a node needs in the system when a step adds it: the geometries of a dimension, the control
 /// nodes and the interpolation nodes of a spline, the reference geometries of a pattern node, the dimension of a
-/// variable, and the equation and the node of a term. O(n) in the nodes of the scenario.
+/// variable, the dimension and the geometry of a p node, and the equation and the node of a term. O(n) in the nodes
+/// of the scenario.
 fn needs(scenario: &Scenario, id: u32) -> Vec<u32> {
     if let Some(spec) = scenario.dimensions.iter().find(|d| d.id == id) {
         return spec.geometry.clone();
@@ -2529,6 +2587,9 @@ fn needs(scenario: &Scenario, id: u32) -> Vec<u32> {
     }
     if let Some(spec) = scenario.variables.iter().find(|v| v.id == id) {
         return spec.dimension.into_iter().collect();
+    }
+    if let Some(spec) = scenario.parameters.iter().find(|p| p.id == id) {
+        return std::iter::once(spec.dimension).chain(spec.geometry).collect();
     }
     for equation in &scenario.equations {
         if let Some(term) = equation.terms.iter().find(|t| t.id == id) {
@@ -2622,7 +2683,12 @@ pub fn validate(scenario: &Scenario) -> Result<(), String> {
             return Err(format!("the dimension {} has a value that is not finite", spec.id));
         }
         let pattern = |g: &u32| scenario.patterns.iter().any(|p| p.id == *g);
-        if let Some(g) = spec.geometry.iter().find(|g| !geometry.contains_key(g) && !pattern(g)) {
+        let parameter = |g: &u32| scenario.parameters.iter().any(|p| p.id == *g);
+        if let Some(g) = spec
+            .geometry
+            .iter()
+            .find(|g| !geometry.contains_key(g) && !pattern(g) && !parameter(g))
+        {
             return Err(format!(
                 "the dimension {} refers to {g}, which is not a geometry",
                 spec.id
@@ -3000,6 +3066,25 @@ mod tests {
             }
         }
         assert_eq!(hash, 0x33c4_0aae_736d_eaa3, "the hash is {hash:#018x}");
+    }
+
+    /// The JSON of the CAD sessions of 100 seeds in 3 sizes, and of their exact variants, has the hash of the
+    /// generator of main 7e9c15b8. Thus the profile `wide`, which shares the code of the CAD profile, does not change
+    /// a CAD session.
+    #[test]
+    fn the_cad_sessions_are_the_sessions_of_main() {
+        let mut hash = 0xcbf2_9ce4_8422_2325;
+        for seed in 0..100 {
+            for size in [3, 8, 30] {
+                for scenario in [
+                    generate_with(GeneratorProfile::Cad, seed, size),
+                    generate_exact_with(GeneratorProfile::Cad, seed, size),
+                ] {
+                    hash = fnv1a(hash, &serde_json::to_string(&scenario).unwrap());
+                }
+            }
+        }
+        assert_eq!(hash, 0xf056_a246_6f49_19c3, "the hash is {hash:#018x}");
     }
 
     #[test]

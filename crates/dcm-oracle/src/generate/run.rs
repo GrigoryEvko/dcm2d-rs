@@ -1141,6 +1141,7 @@ mod tests {
             let start = match group.smallest.profile {
                 GeneratorProfile::Comsol => "gen",
                 GeneratorProfile::Cad => "cad",
+                GeneratorProfile::Wide => "wide",
             };
             let prefix = format!("\"name\": \"{start}_{}_", group.smallest.seed);
             assert!(
