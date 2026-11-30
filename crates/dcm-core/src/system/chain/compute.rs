@@ -111,19 +111,27 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_g_node::stack_all_identicals(stack)` (0x5fc4c0) of a member in the chain compute: the member and its
-    /// identicals. The walk also goes through the passive identity bonds, and the resolve of the chain makes the
-    /// bonds of its members passive. Thus a test of the active bonds only does not find the identicals. O(k·b).
+    /// `DCM2_g_node::stack_all_identicals(stack)` (0x5fc4c0, [`Self::prg_stack_all_identicals`]) of a member in the
+    /// chain compute: the member and its identicals, in the sequence of the pops. O(k·b).
     ///
-    /// # Panics
+    /// The walk also goes through the passive identity bonds, and the resolve of the chain makes the bonds of its
+    /// members passive. Thus a test of the active bonds only does not find the identicals. The two loops of the
+    /// compute take the items from the top of the stack, thus the last push first and the member last.
     ///
-    /// For a member with identicals: task K.6c.
+    /// Measured with `gdb` in the generated CAD model of seed 4849: the stack of the second member has its identical
+    /// at the top and the member at the bottom.
     fn chain_all_identicals(&self, m: Id<GNode>) -> Vec<Id<GNode>> {
-        assert!(
-            self.prg_stack_all_identicals(m).len() == 1,
-            "stack_all_identicals of a chain member with identicals (0x2d7810) comes with task K.6c"
-        );
-        vec![m]
+        let mut stack = self.prg_stack_all_identicals(m);
+        stack.reverse();
+        stack
+    }
+
+    /// `DCM2_g_node::graph_node()` (0x5e52e0) of an identical in the chain compute: slots 10 and 7 of the list of the
+    /// node (+8) give the set that owns the list, else the node. The port has no set lists ([`Self::my_set`]). O(1).
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 4849: the member and its identical are in the same list.
+    fn chain_graph_node(&self, x: Id<GNode>) -> Id<GNode> {
+        self.my_set(x).unwrap_or(x)
     }
 
     /// `DCM2_chain_g_node::compute(args)` (slot 185, 0x2d7810). The result is `true` for a success. O(n²) in the
@@ -180,7 +188,7 @@ impl<F: Application> System<F> {
             for x in self.chain_all_identicals(m) {
                 let mut t = Transform2d::IDENTITY;
                 t.set_translation(p - self.chain_position(x));
-                self.transform_geometry(x, &t);
+                self.transform_geometry(self.chain_graph_node(x), &t);
             }
         }
         let k = self.chain_anchor(&data.members, &data.d_nodes, p_last);
@@ -335,7 +343,7 @@ impl<F: Application> System<F> {
                 t.set_translation(v);
             }
             for x in self.chain_all_identicals(members[i]) {
-                self.transform_geometry(x, &t);
+                self.transform_geometry(self.chain_graph_node(x), &t);
                 self.restore_graph(x);
             }
         }

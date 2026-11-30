@@ -1113,18 +1113,14 @@ impl<F: Application> System<F> {
     ///
     /// - `DCM2_not_changed_data` and `DCM2_reset_transforms_data` (0x269ae0): `true`.
     /// - `DCM2_not_consistent_data` (0x269c80): `true` for a passive cf node (+52 is 1). The cf node of a dimension
-    ///   variable is passive after `DCM2_d_node::free_subgraph` (0x400cc0). The cf node of the variable of a chain is
-    ///   active.
+    ///   variable, and of the variable of a chain, is passive after `DCM2_d_node::free_subgraph` (0x400cc0).
     /// - `DCM2_seek_fixed_data` and `DCM2_transform_unresolved_data` (0x269b00): `false`.
     /// - The soft reference, `DCM2_reset_int_data`, and `DCM2_transform_all_data` (0x269e60): slot 309 of `v` gives
     ///   `v`, thus `false`.
     fn walk_variable_v_hit(&self, v: Id<GNode>, walk: &Walk<'_>) -> bool {
         match walk.hits {
             Hits::NotChanged { .. } | Hits::ResetTransforms(_) => true,
-            Hits::NotConsistent(_) => self.g_nodes[v]
-                .public_variable
-                .as_ref()
-                .is_some_and(|p| p.dimension_passive),
+            Hits::NotConsistent(_) => self.dimension_cf_passive(v),
             Hits::SeekFixed { .. }
             | Hits::TransformUnresolved(_)
             | Hits::SoftReference { .. }
@@ -1630,7 +1626,7 @@ impl<F: Application> System<F> {
                 None => None,
             };
         }
-        node.variable.as_ref().map(|chain| (chain.d_node, false))
+        node.variable.as_ref().map(|chain| (chain.d_node, chain.cf_passive))
     }
 
     /// `DCM2_variable_g_node::set_not_changed(reset)` (slot 69, 0xb7d660). O(1).

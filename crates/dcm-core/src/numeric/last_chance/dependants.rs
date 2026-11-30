@@ -651,14 +651,6 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// The passive dword (+52) of the cf node (+128) of the d node of the variable `v`. O(1).
-    pub(super) fn lc_dimension_cf_passive(&self, v: Id<GNode>) -> bool {
-        self.g_nodes[v]
-            .public_variable
-            .as_ref()
-            .is_some_and(|p| p.dimension_passive)
-    }
-
     /// `DCM2_last_chance_data::variable_v_hit(cf)` (0x66e9f0) of the cf node of the d node `d`, whose variable g node
     /// (slot 309 of the g node of the cf node) is `v`. O(1).
     ///
@@ -672,7 +664,7 @@ impl<F: Application> System<F> {
         if self.g_nodes[v].flags & NO_LC_BOND != 0 {
             return false;
         }
-        if self.lc_dimension_cf_passive(v) && !w.towards {
+        if self.dimension_cf_passive(v) && !w.towards {
             return false;
         }
         self.lc_support_like(v)

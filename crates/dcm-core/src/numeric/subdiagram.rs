@@ -999,16 +999,6 @@ impl<F: Application> System<F> {
         self.member_radius_bonds(size);
     }
 
-    /// The passive dword (+52) of the cf node of the d node of the variable `v` (the cf node +128 of the d node). The
-    /// port keeps the dword for a public variable ([`crate::system::variables::PublicVariable::dimension_passive`]).
-    /// The cf node of the variable of a chain has the dword 0. O(1).
-    fn dimension_cf_passive(&self, v: Id<GNode>) -> bool {
-        self.g_nodes[v]
-            .public_variable
-            .as_ref()
-            .is_some_and(|p| p.dimension_passive)
-    }
-
     /// `DCM2_subdiagram_data::d_hit(h)` (0x26c900). The result is `true` if the walk continues to the other node of
     /// the bond. O(1).
     ///
