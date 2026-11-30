@@ -44,6 +44,7 @@ use crate::options::keys;
 use crate::system::e_node::ENode;
 use crate::system::failure::rig::geometries_parallel;
 use crate::system::nodes::{Bond, DNode, GNode, Geometry, VNode};
+use crate::system::p_node::PNode;
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
@@ -561,7 +562,8 @@ impl<F: Application> System<F> {
     ///   star d node: the rows if the two nodes of the type have the status 12, else 0. The type 40 reads O (or A if O
     ///   has the identity class of `g`) and Z, the type 47 reads A (or O if A has the class of `g`) and Z, and the
     ///   types 41 and 48 read A and O.
-    /// - The type 46 (the p nodes): a stop.
+    /// - The type 46 (PARAMETER_VALUE): the number of p nodes of the d node that remove a freedom
+    ///   ([`Self::parameter_value_freedoms_removed`]) if E has the status 12, else 0.
     /// - The types 15 and 24: the value v is 0 if `g` is the dependee (`DCM2_d_node::dependee`, 0x7952b0), 1 for a
     ///   line `g` and a spline E (the type 5), else the freedoms of `g` (+136). E with the status 12 gives v, else 0.
     /// - The other types: E with the status 12 gives the rows. Else a type that is not CONCENTRIC gives 0. A
@@ -630,9 +632,10 @@ impl<F: Application> System<F> {
                     0
                 }
             }
-            46 => panic!(
-                "the p node d node of the type 46 in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task G.7"
-            ),
+            46 => {
+                let removed = self.parameter_value_freedoms_removed(g, d);
+                if removed != 0 && status == 12 { removed } else { 0 }
+            }
             15 | 24 => {
                 if status != 12 {
                     return 0;
@@ -663,6 +666,44 @@ impl<F: Application> System<F> {
                 i32::from(found)
             }
         }
+    }
+
+    /// The p node part of `DCM2_ud_wd::freedoms_removed` (0xb49020, the decompiled lines 215 thru 268) for the
+    /// PARAMETER_VALUE `d` on `g`: the number of the p nodes of `DCM2_d_node::find_pnodes` (0x8564b0) that remove a
+    /// freedom. O(n) in the p nodes of the two g nodes.
+    ///
+    /// A p node P does not remove a freedom if it is null or its internal status is not 12. Then, if the side of P
+    /// (`DCM2_p_node::discon_side`, 0x8543a0) is 2, `DCM2_geometry::is_discon` of the parametric at the parameter of P
+    /// decides. Last, an internal equal parameter value (`an_internal_equal_parameter_value`, 0x40caa0) does not
+    /// remove a freedom if the parametric of P has the identity class (+144, more than 0) of `g`.
+    ///
+    /// Measured with `gdb` in the CAD seeds 7843 and 26243: `find_pnodes` gives 1, and the walk calls no
+    /// `discon_side`. Thus the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For a p node with the status 12 and the side 2: `DCM2_geometry::is_discon` (0x774ae0) has no port.
+    fn parameter_value_freedoms_removed(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
+        let class = self.g_nodes[g].identity_class;
+        let internal = self.d_nodes[d].kind.0 == 46 && self.an_internal_equal_dimension(d);
+        let removes = |p: Option<Id<PNode>>| {
+            let Some(p) = p else {
+                return false;
+            };
+            if self.p_s_status(p) != 12 {
+                return false;
+            }
+            if self.p_node_discon_side(p) == 2 {
+                panic!(
+                    "DCM2_geometry::is_discon (0x774ae0) of a p node in DCM2_ud_wd::freedoms_removed (0xb49020) comes \
+                     with task G.7"
+                );
+            }
+            let c = self.g_nodes[self.parametric(p)].identity_class;
+            !(internal && c > 0 && c == class)
+        };
+        let [p1, p2] = self.find_pnodes(d);
+        i32::from(removes(p1)) + i32::from(removes(p2))
     }
 
     /// The internal equal distance part of `DCM2_ud_wd::freedoms_removed` (0xb49020, the decompiled lines 297 thru
