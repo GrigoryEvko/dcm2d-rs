@@ -327,10 +327,9 @@ impl<F: Application> System<F> {
                 crate::construct::spline_root::point_spline_correct_dimension_points(&bg1, &bg2, &data, a2, &globals);
             (1, result, help)
         } else if point_ellipse {
-            let view = self.bond_globals().view;
-            let linear = self.globals.resolutions.linear;
+            let globals = self.bond_globals();
             let (result, help) =
-                crate::construct::ellipse::point_ellipse_correct_dimension_points(&bg1, &bg2, &data, a2, &view, linear);
+                crate::construct::ellipse::point_ellipse_correct_dimension_points(&bg1, &bg2, &data, a2, &globals);
             (1, result, help)
         } else if spline_point {
             let globals = self.bond_globals();

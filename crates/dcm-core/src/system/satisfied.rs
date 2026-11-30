@@ -24,7 +24,9 @@ use super::no_cache::LineRead;
 use super::nodes::{DNode, GNode, RNode};
 use crate::branch::{jb, jbe};
 use crate::construct::geometry::BondGeometry;
-use crate::measure::correct_points::{PointTolerances, dm_distance};
+#[cfg(doc)]
+use crate::measure::correct_points::dm_distance;
+use crate::measure::correct_points::{PointTolerances, dm_distance_with_globals};
 use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::geometries::geometries_midpoint;
 use crate::measure::residual::dm_measured_value;
@@ -561,7 +563,7 @@ impl<F: Application> System<F> {
                 circle_help_points: globals.circle_help_points,
             };
             let target = if distance { t } else { 0.0 };
-            let (measured, m) = dm_distance(&g1, &g2, &node.data, root, correct, target, &view, tol);
+            let (measured, m) = dm_distance_with_globals(&g1, &g2, &node.data, root, correct, target, &globals, tol);
             if !measured {
                 return false;
             }

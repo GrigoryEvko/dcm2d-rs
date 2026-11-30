@@ -118,12 +118,23 @@ fn the_ends_of_points_lines_and_circles_give_0() {
     assert!(!gm_has_two_sides(GeometryKind::FIXED_RADIUS_CIRCLE));
     assert!(!gm_has_two_sides(GeometryKind::POINT));
     assert!(gm_has_two_sides(GeometryKind(20)));
+    // An ellipse with no extension has no parametric limits.
+    let ellipse = BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        GeometryValue::Ellipse {
+            centre: Vec2::ZERO,
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 2.0,
+            minor_radius: 1.0,
+        },
+    );
+    assert_eq!(check_ends(&point(0.0, 0.0), &ellipse, 0.0, TOL.linear), 0);
 }
 
 #[test]
 #[should_panic(expected = "the ends of a curve of the type")]
 fn the_ends_of_a_curve_stop() {
-    let curve = BondGeometry::new(GeometryKind(3), GeometryValue::Point { position: Vec2::ZERO });
+    let curve = BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Point { position: Vec2::ZERO });
     let _ = check_ends(&point(0.0, 0.0), &curve, 0.0, TOL.linear);
 }
 
