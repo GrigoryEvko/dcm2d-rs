@@ -1718,13 +1718,15 @@ impl<F: Application> System<F> {
     /// The subdiagram has no occurrence row (+312), thus the part 0x75fbe0 runs. For each v record from the record
     /// 0: in the diagnostic mode (+177), a record whose row has a number below −1 (`contains_occ`, 0x6d5320) asks
     /// its d node. Out of the diagnostic mode, a record with no singular tangent iq (+64) and a row with the status 0
-    /// asks it. The d node (slot 24, then slot 65) is not solved if slot 107 (`satisfied(0, 0, 0)`,
-    /// [`Self::d_node_satisfied`]) is `false`.
+    /// asks it. The d node (slot 3, then slot 65) is not solved if slot 107 (`satisfied(0, 0, 0)`,
+    /// [`Self::d_node_satisfied`]) is `false`. An r node (slot 7, then slot 67, which gives the node itself) is not
+    /// solved if its slot 107 ([`Self::r_node_satisfied`]) is `false`.
     ///
     /// # Panics
     ///
-    /// For an r node (slots 7, 4, 69, and 67 of the v node), for the type 46 (`parameter_bond_satisfied`), and for
-    /// the panics of [`Self::d_node_satisfied`].
+    /// For the type 46 (`parameter_bond_satisfied`), for a renormalise r node (its slot 82 gives `true` at once, which
+    /// [`Self::r_node_satisfied`] does not port yet), and for the panics of [`Self::d_node_satisfied`] and
+    /// [`Self::r_node_satisfied`].
     #[must_use]
     pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
         for (i, v) in s.v.iter().enumerate() {
@@ -1739,8 +1741,23 @@ impl<F: Application> System<F> {
             if !asks {
                 continue;
             }
-            let VNode::D(d) = v.node else {
-                panic!("the r node of numerical_occs_solved (0x75fbe0) comes with task N.4");
+            let d = match v.node {
+                VNode::D(d) => d,
+                // Slot 3 (`a_d_node`) of an r node is false and slot 7 (`an_r_node`, 0xb85550) is true. Slot 67 of
+                // each r node class is `DCM2_r_node::actual_r_node` (0x93de10), which gives the node itself. Then
+                // slot 107 of the r node decides (measured in the vtables of the seven r node classes).
+                VNode::R(r) => {
+                    assert!(
+                        !self.r_renormalised(r),
+                        "slot 107 of a renormalise r node (renormalised, 0x93dec0) in numerical_occs_solved \
+                         (0x75fbe0) comes with the skip of the defining renormalised d nodes in lc_being_dragged \
+                         (task N.6, part b)"
+                    );
+                    if !self.r_node_satisfied(r) {
+                        return Some(i);
+                    }
+                    continue;
+                }
             };
             assert!(
                 self.d_nodes[d].kind.0 != 46,

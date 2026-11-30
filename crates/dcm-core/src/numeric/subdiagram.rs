@@ -175,9 +175,12 @@ pub struct NumericV {
     /// The status of each row (`DCM2_numeric_v_status`, the count at +16 and the vector at +24)
     pub statuses: Vec<i32>,
     /// The constraint correction (+56) that `DCM2_numeric_v::constraint_correction` (0x74e500) reads. The probes of
-    /// `tests/subdiagram_steps.rs` measure 0 after `resolve_more` in the numeric scenarios, and no step of the port
-    /// writes it.
+    /// `tests/subdiagram_steps.rs` measure 0 after `resolve_more` in the numeric scenarios. The mark of the mode 3
+    /// of `remove_overconstraining_equation` writes it.
     pub constraint_correction: i32,
+    /// The cached constraint correction (+60): [`Self::mark_occ_rows_as_broken`] writes it, and
+    /// [`Subdiagram::restore_num_occ_statuses`] gives it back to +56
+    pub cached_correction: i32,
     /// The common line (+80) that `DCM2_subdiagram::pp_on_l_row` (0x85e260) writes for a `DCM2_pp_on_l_row`, or
     /// `None`. A new record has no line.
     pub common_line: Option<Id<GNode>>,
@@ -205,6 +208,7 @@ impl NumericV {
             node,
             statuses: vec![Self::NEW_ROW],
             constraint_correction: 0,
+            cached_correction: 0,
             common_line: None,
             singular_iq: None,
             duplicate: false,
@@ -217,6 +221,18 @@ impl NumericV {
     pub const fn set_duplicate(&mut self, mark: bool, of: i32) {
         self.duplicate = mark;
         self.duplicate_of = if mark { of } else { -1 };
+    }
+
+    /// `DCM2_numeric_v::mark_occ_rows_as_broken()` (0x74e310): each row with the status 0 gets the status 2, the
+    /// cached correction (+60) gets the correction (+56), and the correction becomes 0. O(k) in the rows.
+    pub fn mark_occ_rows_as_broken(&mut self) {
+        for status in &mut self.statuses {
+            if *status == 0 {
+                *status = 2;
+            }
+        }
+        self.cached_correction = self.constraint_correction;
+        self.constraint_correction = 0;
     }
 
     /// The d node of the record. O(1).
@@ -544,25 +560,23 @@ impl Subdiagram {
     /// result is `true` if a row changed. O(m) in the rows of the v records.
     ///
     /// A v record with a changed row gets `restore_cached_constraint_correction` (0x74e370): the qword +56 becomes
-    /// the dword +60, the cached correction. The port does not keep the cached correction.
-    ///
-    /// # Panics
-    ///
-    /// For a row with the status 2: the cached constraint correction comes with task N.7.
+    /// the dword +60, the cached correction. Thus +56 gets the cached correction, and +60 becomes 0.
     pub fn restore_num_occ_statuses(&mut self) -> bool {
         let mut changed = false;
         for v in &mut self.v {
+            let mut row_changed = false;
             for status in &mut v.statuses {
                 if *status == 2 {
                     *status = 0;
-                    changed = true;
+                    row_changed = true;
                 }
             }
+            if row_changed {
+                v.constraint_correction = v.cached_correction;
+                v.cached_correction = 0;
+                changed = true;
+            }
         }
-        assert!(
-            !changed,
-            "restore_cached_constraint_correction (0x74e370) in restore_num_occ_statuses (0x761570) comes with task N.7"
-        );
         changed
     }
 }
@@ -1773,12 +1787,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "restore_num_occ_statuses (0x761570) comes with task N.7")]
-    fn restore_num_occ_statuses_stops_at_a_row_with_the_status_2() {
+    fn mark_occ_rows_as_broken_and_restore_num_occ_statuses_give_back_the_correction() {
         let (s, [_, l2, _, _], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
-        sub.v[1].statuses = vec![2];
-        sub.restore_num_occ_statuses();
+        sub.v[1].statuses = vec![0, 3, 0];
+        sub.v[1].constraint_correction = 2;
+        sub.v[1].mark_occ_rows_as_broken();
+        assert_eq!(sub.v[1].statuses, [2, 3, 2]);
+        assert_eq!((sub.v[1].constraint_correction, sub.v[1].cached_correction), (0, 2));
+        assert!(sub.restore_num_occ_statuses());
+        assert_eq!(sub.v[1].statuses, [0, 3, 0]);
+        assert_eq!((sub.v[1].constraint_correction, sub.v[1].cached_correction), (2, 0));
     }
 }
