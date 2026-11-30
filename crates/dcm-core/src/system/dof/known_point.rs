@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::DofInfo;
@@ -44,7 +45,8 @@ impl<F: Application> System<F> {
             self.partitions[p].dof_calculator.get_or_insert_default().valid = Some(valid);
             valid
         });
-        if !valid || !self.geometry_can_move(g) || !self.find_trans_dir(g).found {
+        // The centre of `find_trans_dir` is (0, 0) (`v81`). Only a line reads it.
+        if !valid || !self.geometry_can_move(g) || !self.find_trans_dir(g, Vec2::ZERO).found {
             return false;
         }
         let mut flagged = BTreeSet::new();

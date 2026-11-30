@@ -289,6 +289,19 @@ impl Transform2d {
         Vec2 { x: self.tx, y: self.ty }
     }
 
+    /// The displacement of the point `p`: `translation(const DCM2_vec_2d &)` (0xb1a740). O(1).
+    ///
+    /// The scale (slot 24) applies to `p` first. Then the rotation, with the packed instructions of the original:
+    /// `x' = (s·y) + (c·x)` and `y' = (c·y) + (−(s·x))`. The result is `(tx, ty) + ((x', y') − p)`.
+    #[must_use]
+    pub fn translation_at(&self, p: Vec2) -> Vec2 {
+        let (x, y) = self.scale.apply(p.x, p.y);
+        let x1 = (self.s * y) + (self.c * x);
+        let y1 = (self.c * y) + (-(self.s * x));
+        let moved = Vec2::new(x1 - p.x, y1 - p.y);
+        Vec2::new(self.tx + moved.x, self.ty + moved.y)
+    }
+
     /// Apply the transform to a point with a tolerance for the scale: `apply(DCM2_vec_2d *, const double &)`
     /// (0xb18cd0) and `apply(double &, double &, const double &)` (0xb192d0).
     ///

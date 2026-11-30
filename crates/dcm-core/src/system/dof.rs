@@ -7,13 +7,14 @@
 //! the partition of `g`, which calls `DCM2_dof_calculator::calculate` (0x41da80).
 //!
 //! A single geometry that can move goes to `DCM2_calc_single_geom_dof` (0x41d4f0): the known case of a point
-//! (submodule `known_point`), the support searches (submodule `supports`), and the directions and centres that agree
-//! with the jiggle (submodule `matching`). The calculator and the partition keep caches of the results (submodule
-//! `cache`).
+//! (submodule `known_point`), the support searches (submodule `supports`), the rotation (submodule `rotation`), and
+//! the directions and centres that agree with the jiggle (submodule `matching`). The calculator and the partition keep
+//! caches of the results (submodule `cache`).
 
 pub mod cache;
 mod known_point;
 mod matching;
+mod rotation;
 pub mod supports;
 
 use d3u::geom::Vec2;
@@ -110,6 +111,22 @@ impl DofInfo {
         self.translations = 1;
         self.types[0] = kind;
         self.values[0] = value;
+    }
+
+    /// `DCM2_dof_info::set_rot_centre(centre)` (0x41bcc0): one rotational freedom, the first type 1, and the first
+    /// vector. O(1).
+    const fn set_rot_centre(&mut self, centre: Vec2) {
+        self.rotations = 1;
+        self.types[0] = 1;
+        self.values[0] = centre;
+    }
+
+    /// `DCM2_dof_info::set_rot_secret_centre()` (0x41bce0): one rotational freedom, no translational freedom, and the
+    /// two types 0. The vectors do not change. O(1).
+    const fn set_rot_secret_centre(&mut self) {
+        self.rotations = 1;
+        self.translations = 0;
+        self.types = [0, 0];
     }
 
     /// `DCM2_dof_info::rot_centre_set()` (0x41bd00): the first type is 1. O(1).
@@ -278,9 +295,13 @@ impl<F: Application> System<F> {
     /// 1. A geometry that cannot move is well defined. A cached result of the calculator (`DCM2_cached_dof_info::
     ///    lookup`, the creation number of `g`) is copied into `info`.
     /// 2. Else a `DCM2_dof_auto_cacher` puts `info` into the cache at the end (`add` does not replace an entry).
-    /// 3. A geometry with a type bit of 0xF047F tries the known case of a point ([`Self::known_dof_point`]).
-    /// 4. Else the three support searches ([`Self::dof_find_supports`], the types 0, 1, and 2). A geometry with a
-    ///    rotational freedom stops (step 5). A translational freedom: the centre of a rotation, or else the jiggled
+    /// 3. A geometry with a type bit of 0xF047F tries the known case of a point ([`Self::known_dof_point`]). Each other
+    ///    geometry stops here, and `info` does not change.
+    /// 4. Else the three support searches ([`Self::dof_find_supports`], the types 0, 1, and 2). A rotational freedom:
+    ///    if the geometry does not rotate ([`Self::check_if_rotating`]), the rotation is well defined. Else a matching
+    ///    centre ([`Self::find_matching_rot_centre`]) gives `set_rot_centre` and no translational freedom, and else a
+    ///    line that rotates about a parametric support ([`Self::line_rotates_about_para`]) gives
+    ///    `set_rot_secret_centre`. A translational freedom: the centre of a rotation, or else the jiggled
     ///    centre ([`Self::find_jiggled_centre`]). With a jiggle ([`Self::find_trans_dir`]), the first of
     ///    [`Self::find_matching_trans_dir`] (`set_trans_dir`), [`Self::find_matching_trans_centre`]
     ///    (`set_trans_centre`), and [`Self::find_matching_inst_dir`] (`set_trans_inst_dir`) that matches gives the
@@ -290,8 +311,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a rotational freedom: `DCM2_check_if_rotating` (0x42a070), `DCM2_find_matching_rot_centre` (0x41dd70),
-    /// and `line_rotates_about_para` (0x41c9e0) come with task T.4. For the panics of the callees.
+    /// For the panics of the callees.
     fn calc_single_geom_dof(&mut self, g: Id<GNode>, info: &mut DofInfo) {
         if !self.geometry_can_move(g) {
             info.set_well_defined();
@@ -307,8 +327,8 @@ impl<F: Application> System<F> {
             *info = *cached;
             return;
         }
-        let known = self.geometry(g).type_bit & DOF_GEOMETRY_TYPES != 0 && self.known_dof_point(g, info);
-        if !known {
+        // A type bit outside 0xF047F (for example the type 10) gives no search and no change of `info`.
+        if self.geometry(g).type_bit & DOF_GEOMETRY_TYPES != 0 && !self.known_dof_point(g, info) {
             self.single_geom_dof_search(g, info);
         }
         self.partitions[p]
@@ -325,19 +345,24 @@ impl<F: Application> System<F> {
         let singles = self.dof_find_supports(g, SupportType::Single, None);
         let fulls = self.dof_find_supports(g, SupportType::PairwiseFull, None);
         let angles = self.dof_find_supports(g, SupportType::PairwiseAngle, None);
-        assert!(
-            info.rotations == 0,
-            "DCM2_check_if_rotating (0x42a070) and the rotation centre of DCM2_calc_single_geom_dof (0x41d4f0) come \
-             with task T.4"
-        );
+        if info.rotations != 0 {
+            if !self.check_if_rotating(g) {
+                info.set_rot_well_defined();
+            } else if let Some(centre) = self.find_matching_rot_centre(g, &singles) {
+                info.set_rot_centre(centre);
+                info.set_trans_well_defined();
+            } else if self.line_rotates_about_para(g, &singles) {
+                info.set_rot_secret_centre();
+            }
+        }
         if info.translations != 0 {
             // `extra_info` of a rotation centre, or the jiggled centre: only the line case of `find_trans_dir` reads it.
-            let _centre = if info.rot_centre_set() {
+            let centre = if info.rot_centre_set() {
                 info.values[0]
             } else {
                 self.find_jiggled_centre(g)
             };
-            let trans = self.find_trans_dir(g);
+            let trans = self.find_trans_dir(g, centre);
             if !trans.found {
                 info.set_trans_well_defined();
             } else if let Some(direction) = self.find_matching_trans_dir(&trans, &singles, &fulls, &angles) {

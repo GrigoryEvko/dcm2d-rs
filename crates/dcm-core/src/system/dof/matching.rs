@@ -32,15 +32,13 @@ pub(super) struct TransDir {
     pub found: bool,
     /// The direction of the translation (`*a3`)
     pub direction: Vec2,
-    /// The position in the normal state (`*a4`)
-    pub normal: Vec2,
-    /// The position in the jiggled state (`*a5`)
-    pub jiggled: Vec2,
+    /// The positions in the normal state (`*a4`) and in the jiggled state (`*a5`). A line writes null pointers.
+    pub positions: Option<(Vec2, Vec2)>,
 }
 
 /// `D3U_vec2::normalised()` (0xb5f7f0): the vector divided by its length ([`Vec2::length`]). A zero larger coordinate,
 /// or a length of [`NORMALISED_LIMIT`] or less, gives (1, 0). A NaN length divides. O(1).
-fn normalised(v: Vec2) -> Vec2 {
+pub(super) fn normalised(v: Vec2) -> Vec2 {
     let len = v.length();
     if len <= NORMALISED_LIMIT {
         return Vec2::new(1.0, 0.0);
@@ -48,8 +46,8 @@ fn normalised(v: Vec2) -> Vec2 {
     Vec2::new(v.x / len, v.y / len)
 }
 
-/// `D3U_vec2(y, −x)`: the direction perpendicular to `v`. O(1).
-fn perpendicular(v: Vec2) -> Vec2 {
+/// `D3U_vec2(y, −x)` (`D3U_vec2::operator!`, 0xb5f1e0): the direction perpendicular to `v`. O(1).
+pub(super) fn perpendicular(v: Vec2) -> Vec2 {
     Vec2::new(v.y, -v.x)
 }
 
@@ -121,25 +119,26 @@ impl<F: Application> System<F> {
 
     /// `DCM2_find_trans_dir(geometry, centre, &dir, &normal, &jiggled)` (0x429cf0) of the geometry of `g`. O(1).
     ///
-    /// The position (slot 169) in the normal state and in the jiggled state gives the direction `jiggled − normal`.
-    /// The result is `found` if `|length| >= L`, with L the linear resolution of the manager globals (+88).
+    /// A line gives no positions, and its direction is [`Self::find_line_trans_dir`] of `centre`. Each other type
+    /// reads the position (slot 169) in the normal state and in the jiggled state, and the direction is
+    /// `jiggled − normal`. The result is `found` if `|length| >= L`, with L the linear resolution of the manager
+    /// globals (+88).
     ///
     /// # Panics
     ///
-    /// For a line: `DCM2_find_line_trans_dir` (0x429780) with the centre comes with task T.4.
-    pub(super) fn find_trans_dir(&self, g: Id<GNode>) -> TransDir {
-        assert!(
-            self.geometry(g).kind != GeometryKind::LINE,
-            "DCM2_find_line_trans_dir (0x429780) of a line in DCM2_find_trans_dir (0x429cf0) comes with task T.4"
-        );
-        let normal = self.dof_value(g, self.at_normal_dof());
-        let jiggled = self.dof_value(g, self.at_jiggled_dof());
-        let direction = jiggled - normal;
+    /// For the panics of [`Self::find_line_trans_dir`].
+    pub(super) fn find_trans_dir(&self, g: Id<GNode>, centre: Vec2) -> TransDir {
+        let (direction, positions) = if self.geometry(g).kind == GeometryKind::LINE {
+            (self.find_line_trans_dir(g, centre), None)
+        } else {
+            let normal = self.dof_value(g, self.at_normal_dof());
+            let jiggled = self.dof_value(g, self.at_jiggled_dof());
+            (jiggled - normal, Some((normal, jiggled)))
+        };
         TransDir {
             found: direction.length().abs() >= self.globals.resolutions.linear,
             direction,
-            normal,
-            jiggled,
+            positions,
         }
     }
 
@@ -181,14 +180,9 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         for &s in singles {
             if self.geometry(s).kind.0 & !2 == 1 {
-                let direction = self.bond_geometry(s).line_direction(&view, true, true);
-                if let Some(out) = parallel_or_perp(
-                    trans.direction,
-                    direction,
-                    r.angular,
-                    r.relative,
-                    Some((trans.normal, trans.jiggled)),
-                ) {
+                let direction = self.bond_geometry(s).direction(&view);
+                if let Some(out) = parallel_or_perp(trans.direction, direction, r.angular, r.relative, trans.positions)
+                {
                     return Some(out);
                 }
             }
