@@ -10,30 +10,19 @@
 //! is made, erased, or pruned in them (the calls include the returns at the entry tests). `DCM2_pattern_diamonds`
 //! (0x7e2030) has its port in `diamonds.rs`, `DCM2_identical_pattern_diamonds` (0x7dfe80) in `identical.rs`,
 //! `DCM2_pattern_implies_coincident` (0x7efb70) in `implies_coincident.rs`, `DCM2_imply_identical_patterns`
-//! (0x7ea9a0) in `identical_patterns.rs`, `DCM2_simplify_2d_patterns` (0x7df3d0) in `simplify_2d.rs`, and
-//! `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) in `equal_radius.rs`.
+//! (0x7ea9a0) in `identical_patterns.rs`, `DCM2_simplify_2d_patterns` (0x7df3d0) in `simplify_2d.rs`,
+//! `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) in `equal_radius.rs`, and `DCM2_symmetry_implies_pattern`
+//! (0x7fbde0) in `symmetry_implies_pattern.rs`.
 
 use dcm_frustum::app::Application;
 
+use super::super::System;
 use super::super::nodes::{DNode, GNode};
 use super::super::pattern_star::PATTERN_STAR_D;
-use super::super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
-
-/// The internal type 40: the d node of a symmetry star.
-const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
+use crate::model::kinds::GeometryKind;
 
 impl<F: Application> System<F> {
-    /// The count of the active bonds of `g` of the type `kind` (`store_all_active(kind, stack, null)`, 0x5ea880).
-    /// O(n + b) in the identicals of `g`.
-    fn active_count_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> usize {
-        let mut bonds = Vec::new();
-        self.store_active_bonds_of_kind(g, kind, None, &mut bonds);
-        bonds.len()
-    }
-
     /// `DCM2_g_node::self_patterned(pattern)` (0x7befe0). O(1).
     ///
     /// For a linear pattern, `g` is a line with the parallel class of the pattern node. For a circular pattern, `g`
@@ -50,30 +39,6 @@ impl<F: Application> System<F> {
             }
             _ => false,
         }
-    }
-
-    /// The guard of `DCM2_symmetry_implies_pattern(unknown_list, system_dimension_list, patterned)` (0x7fbde0,
-    /// decompiled line 1277 of `prune_overconstrained`). O(n + b).
-    ///
-    /// The rule returns 0 at once if the count of the PATTERNED constraints is 0. Else it takes each point of
-    /// `unknown_list` with no flag, with active bonds of the type 42 (a pattern star) and of the type 40 (a symmetry
-    /// star).
-    ///
-    /// # Panics
-    ///
-    /// For a point with the two types of star bonds: task B.4.
-    pub(crate) fn guard_symmetry_implies_pattern(&self, p: Id<Partition>) {
-        let partition = &self.partitions[p];
-        if partition.global_data.patterned == 0 {
-            return;
-        }
-        let both = nodes_of(&self.g_nodes, &self.g_lists, partition.unknown)
-            .into_iter()
-            .filter(|&g| self.geometry(g).kind == GeometryKind::POINT)
-            .any(|g| {
-                self.active_count_of_kind(g, PATTERN_STAR_D) > 0 && self.active_count_of_kind(g, SYMMETRY_STAR_D) > 0
-            });
-        assert!(!both, "DCM2_symmetry_implies_pattern (0x7fbde0) comes with task B.4");
     }
 
     /// The guard of `DCM2_pattern_identical(d, g, partner, list)` (0x7d72b0) in the static `strip_zero_triangles`
@@ -116,6 +81,7 @@ pub(super) mod tests {
     use dcm_types::enums::DType;
 
     use super::*;
+    use crate::model::kinds::ConstraintKind;
     use crate::system::test_app::{Shape, TestApp};
 
     /// A system with the line 1, the points 2 and 3, a linear pattern of the line, and a PATTERNED d node of the points
@@ -173,20 +139,11 @@ pub(super) mod tests {
         let main = s.main;
         assert!(!s.identical_pattern_diamonds(main));
         assert!(!s.imply_identical_patterns(main));
-        s.guard_symmetry_implies_pattern(main);
+        assert!(!s.symmetry_implies_pattern(main));
         assert!(!s.imply_equal_radius_pattern_diamonds(main));
         for x in star_d_nodes(&s, d) {
             s.guard_pattern_identical(x);
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_symmetry_implies_pattern (0x7fbde0)")]
-    fn the_symmetry_implies_pattern_stops_at_a_point_with_two_types_of_stars() {
-        let (mut s, g, _) = points();
-        s.guard_symmetry_implies_pattern(s.main);
-        constrain(&mut s, g[1], g[0], SYMMETRY_STAR_D);
-        s.guard_symmetry_implies_pattern(s.main);
     }
 
     #[test]

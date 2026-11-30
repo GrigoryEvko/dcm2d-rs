@@ -220,7 +220,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a circular pattern node with a count that is not 0: task B.4. No scenario gives it.
-    pub(super) fn equal_multipliers(&self, hub: Id<GNode>, a: i32, b: i32) -> bool {
+    pub(crate) fn equal_multipliers(&self, hub: Id<GNode>, a: i32, b: i32) -> bool {
         if self.geometry(hub).kind == GeometryKind::CIRCULAR_PATTERN {
             let count = self.g_nodes[hub].pattern.as_ref().map_or(0, |data| data.int_540);
             assert!(

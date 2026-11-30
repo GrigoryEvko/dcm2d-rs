@@ -30,6 +30,7 @@ mod prune_guards;
 mod simplify_2d;
 mod slots;
 mod solve;
+mod symmetry_implies_pattern;
 mod tree;
 mod value;
 
