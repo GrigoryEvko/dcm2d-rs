@@ -23,7 +23,6 @@ use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::move_to_list;
-use crate::model::view::{ViewModelMode, view_state};
 
 /// The slots of the primary d node vtable (2 to 331) that `DCM2_symmetry_d_node` (0xe1da40) overrides: the slot, the
 /// function, and its address. The base is the vtable of `DCM2_d_node` (0xdb7590). Slot 60 is not in the table: the
@@ -379,30 +378,17 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The base `DCM2_d_node::set_root_number(0)` (slot 60, 0x4013c0) of a star d node of a symmetry star. O(1).
+    /// The base `DCM2_d_node::set_root_number(0)` (slot 60, 0x4013c0) of a star d node of a symmetry star: refer to
+    /// [`Self::set_star_branch_root_number`]. The root function writes the data of the SYMMETRIC d node. O(1).
     ///
-    /// 1. The types 40 and 41 are not in the skip mask of the function.
-    /// 2. `DCM2_temp_view_model_mode` with the mode 0 and the reference 0: the state 11.
-    /// 3. `DCM2_g_g_root(h1, false, null)` ([`Self::g_g_root`]): the types 40 and 41 are in its mask, thus
-    ///    `DCM2_rigid_set_g_root` with the star loader (0x682c30). The root function writes the data of the
-    ///    SYMMETRIC d node.
-    /// 4. Slot 279 (`star_node`) is not null: the data (slot 40) of each star d node (d1, d2, d3) gets
-    ///    `set_root(root(1), g2 +138, 0)`. Slot 138 of the axis (`circular_pattern_node`) is null for a plain g node.
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a symmetry star.
     pub fn set_star_root_number(&mut self, d: Id<DNode>) {
         let star = self
             .symmetry_star_of_d(d)
             .expect("the star branch of set_root_number (0x4013c0) needs a star");
-        let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let h1 = self.d_nodes[d].bonds[0];
-        self.g_g_root(h1);
-        let root_writes = self.globals.root_writes;
-        for x in self.star_d_nodes(star) {
-            let data = &mut self.d_nodes[x].data;
-            let root = data.root(1);
-            data.set_root(root, root_writes, 0);
-        }
-        self.globals.apply_state = old;
+        self.set_star_branch_root_number(d, star, 0);
     }
 
     /// `DCM2_star_d_node::load_into_bond(b, h, null, with_value)` (slot 326, 0x682c30) of a star d node of a symmetry

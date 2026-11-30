@@ -212,7 +212,13 @@ impl<F: Application> System<F> {
     ///
     /// The corrections for two concentric geometries (0x4074e0 to 0x40760f and 0x4073a0 to 0x407456) need the type
     /// 0 and an equal handler at +288. The port makes no equal handler (`make_equal`, 0x405250), thus they do not
-    /// apply. Slot 82 (`prune_angle_component`, 0x3fe240) gives `false` for a plain d node.
+    /// apply.
+    ///
+    /// Slot 82 (`renormalised`) comes before the type test of step 4: it is `false` for a plain d node (the base
+    /// function 0x3fe240), and `true` for a `DCM2_renormalise_d_node` (0x3fe3a0, read from its vtable with `gdb`). Thus
+    /// a renormalised d node that is not on the line root path keeps the +244 of step 1 (`LABEL_28`), and step 5
+    /// writes it. Measured with `gdb` in the CAD model of the seed 17506 (size 30): the renormalised DISTANCE of a line
+    /// and a circle that `activate` makes in a drag keeps +240 = +244 = 0.
     pub fn set_circle_root(&mut self, d: Id<DNode>) {
         let node = &self.d_nodes[d];
         let locked = node.data.root_locked();
@@ -255,6 +261,9 @@ impl<F: Application> System<F> {
         let node = &self.d_nodes[d];
         let two_lines = kind1 == GeometryKind::LINE && kind2 == GeometryKind::LINE;
         let mut line_root = line_bit || (two_lines && effective_type(node.data.kind) == ConstraintKind::DISTANCE);
+        if !line_root && self.split_nodes.renormalised.contains_key(&d) {
+            return Some(node.circle_roots[1]);
+        }
         if !line_root {
             match node.kind.0 {
                 0 | 7 => {}

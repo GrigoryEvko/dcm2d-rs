@@ -446,7 +446,7 @@ impl<F: Application> System<F> {
     ///    product), and L the linear resolution: if (L > u and L > v) or (u > −L and v > −L), the IDENTICAL of X and Y
     ///    (`make_constraint(IDENTICAL)`). Else the SYMMETRIC of X and Y about `l`, and `count_dimension(9)`.
     /// 5. With `collect_constraint_loops(0)`: the constraint loop "imply_symmetries_from_self_syms" of the d nodes of
-    ///    the paths of the walk, and the new d node.
+    ///    the bonds and the paths of the walk (with the d node of the matched bond of the step 3), and the new d node.
     ///
     /// After a make, the walk goes to the next COINCIDENT of M.
     ///
@@ -556,6 +556,10 @@ impl<F: Application> System<F> {
         let mut members = vec![self.bonds[c0].d_node];
         members.extend(self.equivalence_path(point, circle, POSITION));
         members.push(self.bonds[h4].d_node);
+        // The d node of the matched bond (0xa603b0, decompiled line 497): measured with `gdb` in the CAD model of the
+        // seed 2964 (size 30), where the over-defined loop gives the status 3 to this COINCIDENT of a point and a
+        // circle.
+        members.push(self.bonds[h103].d_node);
         members.extend(self.equivalence_path(circle, circle2, CIRCLE_COMP));
         members.extend(self.equivalence_path(x, self.bonds[h9].g_node, POSITION));
         members.push(self.bonds[h9].d_node);
