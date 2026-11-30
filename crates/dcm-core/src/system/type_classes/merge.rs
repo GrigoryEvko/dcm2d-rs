@@ -536,7 +536,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. An item whose other end is in F, or in a class that is not fixed, goes to the next item. Else F2 is the
     ///    class of the other end.
-    /// 2. A d node with a star (slot 279, `star_node`): refer to the errors.
+    /// 2. A d node with a star (slot 279, `star_node`): T3 is the type class of the first bond (+120) of the third star
+    ///    d node (+544) of the star (`DCM2_h_node::type_class`, [`Self::bond_type_class`]). With no T3, or a T3 that is
+    ///    not fixed, the item goes to the next item. For a fixed T3, refer to the errors. Measured with `gdb` at
+    ///    0xb32ba9 in the CAD models of the seeds 406, 1707, and 6035 (size 30): each of the 15 calls has a T3 with the
+    ///    state 0.
     /// 3. A d node with a variable (`variable_g`, the v node +128) or an equal size (slot 77) goes to the next item.
     /// 4. Slot 144 (`exciting(true)`, [`Self::exciting_for_merge`]) `true` gives `false`.
     /// 5. `DCM2_save_transforms` (0x5f8a10, [`Self::save_transforms`]) of the g node g1 of the item and the g node g2
@@ -562,8 +566,8 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// For the star path of step 2 (the type class of the third bond, slots 341 and 342 of its g node, and slot 332 of
-    /// the d node), for an item with no partner, and for the errors of [`Self::save_transforms`] and of
+    /// For the star path of step 2 with a fixed T3 (slots 341 and 342 of the g node of the third bond, and slot 332,
+    /// `g_comp_satisfied`, of the star d node), for an item with no partner, and for the errors of [`Self::save_transforms`] and of
     /// [`Self::move_onto_fixed_classes`]. These last errors start with [`MAKE_EQUIVALENT_MARK`], thus the make of the
     /// type classes marks the tables for them.
     pub(crate) fn between_fixed_consistent(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
@@ -586,9 +590,22 @@ impl<F: Application> System<F> {
             }
             let bond = self.type_classes.items[t].bond;
             let d = self.bonds[bond].d_node;
-            if self.star_of_d(d).is_some() {
+            if let Some(star) = self.star_of_d(d) {
+                let third = self.star_data_of(star).d_nodes[2].ok_or_else(|| {
+                    "a star with no third star d node (+544) in DCM2_type_class::between_fixed_consistent (0xb32ac0) \
+                     (task B.5, part u)"
+                        .to_owned()
+                })?;
+                let h3 = self.d_nodes[third].bonds[0];
+                let tt = self.type_classes.classes[free].tt;
+                let t3 = self.bond_type_class(h3, tt);
+                if t3.is_none_or(|c| self.type_classes.classes[c].state != FcState::Fixed) {
+                    continue;
+                }
                 return Err(
-                    "the star path (slot 279) of DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
+                    "the star path (slot 279) of DCM2_type_class::between_fixed_consistent (0xb32ac0) with a fixed \
+                     class of the third bond (slots 341 and 342 of its g node, and g_comp_satisfied, slot 332 of the \
+                     star d node) (task B.5, part u)"
                         .to_owned(),
                 );
             }
