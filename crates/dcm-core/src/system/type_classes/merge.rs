@@ -362,7 +362,7 @@ impl<F: Application> System<F> {
     ///
     /// For the reasons of `copy_geometry`, and for a geometry that is not a line or an ellipse with a value (slot 172
     /// of a spline).
-    fn copy_direction(&self, class: Id<TypeClass>) -> Vec2 {
+    pub(super) fn copy_direction(&self, class: Id<TypeClass>) -> Vec2 {
         let g = self.copy_geometry(class);
         match self.read_value(g) {
             // `DCM2_ellipse::direction` (slot 172, then slot 56 `ellipse_direction`) turns and normalises the major
@@ -1211,13 +1211,13 @@ impl<F: Application> System<F> {
     }
 
     /// The class at the other end of the bond item `t` (+80 → +8 → +24), or `None` if the partner is erased. O(1).
-    fn other_end_class(&self, t: Id<TcItem>) -> Option<Id<TypeClass>> {
+    pub(super) fn other_end_class(&self, t: Id<TcItem>) -> Option<Id<TypeClass>> {
         let partner = self.type_classes.items[t].partner?;
         self.type_classes.items.get(partner).map(|x| x.class)
     }
 
     /// The type (+236) of the d node of the bond item `t` (+64 → +56). O(1).
-    fn item_d_type(&self, t: Id<TcItem>) -> i32 {
+    pub(super) fn item_d_type(&self, t: Id<TcItem>) -> i32 {
         self.d_nodes[self.bonds[self.type_classes.items[t].bond].d_node].kind.0
     }
 

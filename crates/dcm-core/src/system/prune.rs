@@ -492,7 +492,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         again(self.equal_para_imply(p))?;
         self.aborts(2)?;
-        abort_if(self.self_symmetry_triangles(p, true))?;
+        self.self_symmetry_triangles(p, true)?;
         again(self.symmetry_ladder_implies(p))?;
         self.aborts(1)?;
         again(self.constraints_implied_by_pin(p))?;
@@ -513,7 +513,7 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         abort_if(self.symmetry_diamond_tests(p))?;
         self.aborts(1)?;
-        abort_if(self.self_symmetry_triangles(p, false))?;
+        self.self_symmetry_triangles(p, false)?;
         self.aborts(1)?;
         // The pattern rules of the lines 1219 to 1261, each after its abort test.
         assert!(
@@ -569,8 +569,8 @@ impl<F: Application> System<F> {
         (0..n).any(|_| self.user_abort(false))
     }
 
-    /// The abort tests of `self_symmetry_triangles(system_dimension_list, system_dimension_list, a3)` (0xa7c860). The
-    /// result is `true` at an abort. O(d) in the d nodes of `system_dimension_list`.
+    /// `self_symmetry_triangles(system_dimension_list, system_dimension_list, a3)` (0xa7c860) with its abort tests.
+    /// The result is [`PassStop::Abort`] at an abort. O(d) in the d nodes of `system_dimension_list`, plus the rules.
     ///
     /// `DCM2_constraints_implied_by_symmetry(system, list, a3)` (0xa7ca30) calls it, at the decompiled line 1026 of
     /// `prune_overconstrained` with `a3` true and at the line 1210 with `a3` false. With `a3`, the function first walks
@@ -579,44 +579,38 @@ impl<F: Application> System<F> {
     /// does the rules of the symmetry stars (lines 291 to 713), which have no abort test.
     ///
     /// After the abort test of a d node of the type 41 (a symmetry star) with an active first bond, the first walk
-    /// runs [`Self::guard_parallel_geometry_symmetry`] (`parallel_geometry_symmetry` is not ported, task B.4), and
-    /// the second walk runs [`Self::self_symmetry_triangle`]. The original adds the results of the second walk, and
-    /// gives `true` (a start again of the rules) if the sum is more than 0. The paths of the port make no constraint,
-    /// thus the sum is 0. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for the 8 d nodes of its list,
-    /// and no change of the rules in the prune.
+    /// runs [`Self::parallel_geometry_symmetry_of`], and the second walk runs [`Self::self_symmetry_triangle`], with
+    /// `system_dimension_list` as the list of the new d nodes. The original adds the results of the two walks, and gives `true` (a start again of the rules,
+    /// [`PassStop::Again`]) if the sum is more than 0. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for
+    /// the 8 d nodes of its list, and no change of the rules in the prune.
+    ///
+    /// The new d nodes go to the head of the list. Each walk stops when it gets to the head again, thus a walk does
+    /// not visit its own new d nodes. The second walk starts at the head after the first walk, thus it visits the new
+    /// d nodes of the first walk (and does an abort test for each one).
     ///
     /// # Panics
     ///
-    /// If the sum is more than 0: the start again comes with task B.4. Also as the two rules.
-    fn self_symmetry_triangles(&mut self, p: Id<Partition>, a3: bool) -> bool {
+    /// As the two rules.
+    fn self_symmetry_triangles(&mut self, p: Id<Partition>, a3: bool) -> Pass {
         let system = self.partitions[p].system_dimensions;
-        let nodes = nodes_of(&self.d_nodes, &self.d_lists, system);
         let star =
             |s: &Self, d: Id<DNode>| s.d_nodes[d].kind.0 == SYMMETRY_STAR && !s.bonds[s.d_nodes[d].bonds[0]].passive;
-        if a3 {
-            for &d in &nodes {
-                if self.user_abort(false) {
-                    return true;
-                }
-                if star(self, d) {
-                    self.guard_parallel_geometry_symmetry(d);
-                }
-            }
-        }
         let mut made = 0;
-        for &d in &nodes {
-            if self.user_abort(false) {
-                return true;
-            }
-            if star(self, d) {
-                made += self.self_symmetry_triangle(d, a3);
+        if a3 {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
+                self.aborts(1)?;
+                if star(self, d) {
+                    made += self.parallel_geometry_symmetry_of(d, system);
+                }
             }
         }
-        assert!(
-            made == 0,
-            "the start again of the rules after self_symmetry_triangles (0xa7c860) made a constraint comes with task B.4"
-        );
-        false
+        for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
+            self.aborts(1)?;
+            if star(self, d) {
+                made += self.self_symmetry_triangle(d, a3, system);
+            }
+        }
+        again(made > 0)
     }
 
     /// The abort tests of `DCM2_symmetry_diamonds(unknown_list, dimension_list, system_dimension_list, global data)`
@@ -1669,15 +1663,15 @@ mod tests {
         s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
         s.app.take_log();
         // The two internal distances of the equal distance are in `system_dimension_list`.
-        assert!(!s.self_symmetry_triangles(main, true));
+        assert_eq!(s.self_symmetry_triangles(main, true), Ok(()));
         assert_eq!(s.app.take_log().len(), 4);
-        assert!(!s.self_symmetry_triangles(main, false));
+        assert_eq!(s.self_symmetry_triangles(main, false), Ok(()));
         assert_eq!(s.app.take_log().len(), 2);
         // With no SYMMETRIC, `DCM2_symmetry_diamonds` returns at once.
         assert!(!s.symmetry_diamond_tests(main));
         assert!(s.app.take_log().is_empty());
         s.app.abort_answer = true;
-        assert!(s.self_symmetry_triangles(main, true));
+        assert_eq!(s.self_symmetry_triangles(main, true), Err(PassStop::Abort));
         assert_eq!(s.app.take_log(), ["abort_dcm(0)"], "an abort stops the walk");
     }
 

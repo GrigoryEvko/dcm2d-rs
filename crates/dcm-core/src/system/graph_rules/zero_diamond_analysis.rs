@@ -1019,7 +1019,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a node that is not a line: the points, the circles, and the ellipses get the fixed set (task G.7).
-    fn solve_line_to_fixed(&self, g: Id<GNode>) -> Option<BondGeometry<'static>> {
+    pub(super) fn solve_line_to_fixed(&self, g: Id<GNode>) -> Option<BondGeometry<'static>> {
         let own = self
             .bond_geometry(g)
             .detached("DCM2_g_node_util::solve_to_fixed", 0x60_afb0, "G.7");

@@ -38,6 +38,10 @@
 //!   `DCM2_imply_symmetry_identicals` (0xa63980) and `DCM2_symmetry_triangle` (0xa63fd0).
 //! - `part_symmetries`: `DCM2_prune_part_symmetries` (0xa9b8d0, decompiled line 1915) with its sub-rules on the
 //!   symmetry stars.
+//! - `self_symmetry_triangle`: the rules of `self_symmetry_triangle` (0xa65070) for one pair of a type 41 star d node
+//!   in `self_symmetry_triangles` (0xa7c860, decompiled lines 1026 and 1210).
+//! - `parallel_geometry_symmetry`: `parallel_geometry_symmetry` (0xa7c090) in the first walk of
+//!   `self_symmetry_triangles`.
 //! - `pseudo_fixed_lines`: `DCM2_imply_constraints_to_pseudo_fixed_lines` (0x9e3900, decompiled line 918) with
 //!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
 
@@ -49,6 +53,7 @@ mod identical_ellipses;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
+mod parallel_geometry_symmetry;
 mod parameter_bonds;
 mod part_pins;
 mod part_symmetries;
@@ -57,6 +62,7 @@ mod pin_prune;
 mod pins;
 mod prune_identical;
 mod pseudo_fixed_lines;
+mod self_symmetry_triangle;
 mod spline_controls;
 mod symmetry_diamonds;
 mod symmetry_identicals;
@@ -77,4 +83,5 @@ pub use concentric_points::ConcentricPointLoop;
 pub use identical_circles::{CircleLoopStep, IdenticalCircleLoop};
 pub use pin_prune::RepeatingSymmetricLoop;
 pub use pseudo_fixed_lines::PseudoFixedLineLoop;
+pub(crate) use self_symmetry_triangle::TrianglePair;
 pub use zero_diamond_analysis::ZeroDiamondLoop;
