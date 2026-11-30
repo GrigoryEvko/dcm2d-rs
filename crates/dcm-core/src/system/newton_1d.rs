@@ -14,7 +14,8 @@
 //!
 //! A step past a function bound, an ellipse limit, or a parametric limit goes to the bound (`DCM2_step_action::get_step`),
 //! and a second step past the same bound ends the solve with the status 7 or 8. A zero derivative with no bound takes
-//! a fake derivative (`fake_derivative`). The brackets and the solving mode 2 stop with a named panic. The field
+//! a fake derivative (`fake_derivative`). A failed solve with a sign change goes to the bracketed solve
+//! (`bracketed_solve`). The solving mode 2 stops with a named panic. The field
 //! documentation gives the offset of each field in `DCM2_newtraph_1D`.
 //!
 //! `ellipse_projected_point` (0x4451b0) uses the same solver with a `DCM2_ell_proj_point_data` (vtable 0xd8f0a8). That
@@ -379,7 +380,8 @@ impl Newton1d {
     ///
     /// The solving mode (+120) is 2 if `a3` (option 10120) is set, else `mode`. The start pass (slot 11) and
     /// `use_solution` (slot 12) of the interfaces of the port are the base functions, which do nothing. Then
-    /// `nr_solve`. A failed solve with the two sign brackets (+226 and +227) calls `bracketed_solve` (0x74a700).
+    /// `nr_solve`. A failed solve with the two sign brackets (+226 and +227) calls `bracketed_solve` (0x74a700,
+    /// the private `bracketed_solve` of the port), and its result is the result of the solve.
     ///
     /// - The mode 0 goes to `LABEL_24` with the result of the solve: the value is the output of `nr_solve`.
     /// - The mode 1 with a solve that succeeds goes to `LABEL_24` in the same way (`cmp ebx, 1` at 0x74a7da, then the
@@ -389,9 +391,8 @@ impl Newton1d {
     ///
     /// # Panics
     ///
-    /// For the mode 2 (`find_nearest_to`, 0x7477e0), for a failed solve with the two sign brackets
-    /// (`bracketed_solve`, 0x74a700): task B.2 (the bracketed 1-D solve), and in the walk past a turning point, for
-    /// the limits of an ellipse and a failed `determine_initial_step_size` (0x7489d0).
+    /// For the mode 2 (`find_nearest_to`, 0x7477e0, task B.2), and in the walk past a turning point, for the limits of
+    /// an ellipse and a failed `determine_initial_step_size` (0x7489d0).
     pub fn run_solver(
         &mut self,
         si: &mut impl Nr1Interface,
@@ -408,11 +409,13 @@ impl Newton1d {
             "DCM2_newtraph_1D::step_over_turning_pt (0x748ad0) of the solving mode {mode} of run_solver (0x74a730) \
              comes with task B.2 (the bracketed 1-D solve)"
         );
-        let (ok, value) = self.nr_solve(si, x, angular, relative);
-        assert!(
-            ok || !(self.sign_found[0] && self.sign_found[1]),
-            "DCM2_newtraph_1D::bracketed_solve (0x74a700) comes with task B.2 (the bracketed 1-D solve)"
-        );
+        let (mut ok, mut value) = self.nr_solve(si, x, angular, relative);
+        if !ok && self.sign_found[0] && self.sign_found[1] {
+            // `bracketed_solve` writes the output (`v66`) only through its `nr_solve`.
+            let (bracketed, output) = self.bracketed_solve(si, angular, relative);
+            ok = bracketed;
+            value = output.or(value);
+        }
         if ok || mode == 0 {
             return (ok, value);
         }
@@ -481,6 +484,54 @@ impl Newton1d {
         }
         saved.restore(self);
         (false, value)
+    }
+
+    /// `DCM2_newtraph_1D::bracketed_solve(&out, mg, g2)` (0x74a700, with the body 0x74a4e0) after a failed
+    /// `nr_solve` with the two sign points (+226 and +227). The result is the success and the value that its
+    /// `nr_solve` wrote into `out`. O(k): a maximum of 21 evaluations, then one `nr_solve`.
+    ///
+    /// The bracket is a = x of the negative point (+232) and b = x of the positive point (+248). The two ends do not
+    /// change in the loop. x starts at (a + b)·0.5. A failed call of the function (`NR1_data`) gives `false`, and
+    /// `out` does not change. Each step, with (r, d) the values at x and e the step of two steps before (b − a at the
+    /// start):
+    ///
+    /// 1. If `((x − b)·d − r)·((x − a)·d − r) > 0`, or `|r + r| > |e·d|` (`comisd` with `ja`, thus a NaN does not
+    ///    take this path), the step is (b − a)·0.5 and x = a + (b − a)·0.5.
+    /// 2. Else the step is r/d and x = x − r/d.
+    ///
+    /// Then the function at x. A residual that `NR1_solved` accepts, and the 20th evaluation of the loop, give
+    /// `nr_solve` from x.
+    fn bracketed_solve(&mut self, si: &mut impl Nr1Interface, angular: f64, relative: f64) -> (bool, Option<f64>) {
+        let (a, b) = (self.negative.0, self.positive.0);
+        let range = b - a;
+        let mut x = (a + b) * 0.5;
+        let (mut r, mut d) = (0.0, 0.0);
+        if !si.data(&mut r, &mut d, x) {
+            return (false, None);
+        }
+        // `rbp` and `xmm5` of the loop: the step of the last iteration, and the step before it.
+        let (mut last, mut before) = (range, range);
+        for count in (1..=20).rev() {
+            let bisect = ((x - b) * d - r) * ((x - a) * d - r) > 0.0 || (r + r).abs() > (before * d).abs();
+            let step = if bisect {
+                let half = 0.5 * range;
+                x = a + half;
+                half
+            } else {
+                let newton = r / d;
+                x -= newton;
+                newton
+            };
+            if !si.data(&mut r, &mut d, x) {
+                return (false, None);
+            }
+            if si.solved(r) || count == 1 {
+                break;
+            }
+            before = last;
+            last = step;
+        }
+        self.nr_solve(si, x, angular, relative)
     }
 
     /// `BH_parameter_accuracy(relative)` (slot 11) of the limit handler: the parametric accuracy of the curve (slot
@@ -692,10 +743,13 @@ impl Newton1d {
     /// `DCM2_solve_1_var::geom` (0x45bf10) gives null, thus the steps of the geometry do not apply. The two counters of
     /// `DCM2_solve_statuses` (24 and 25) and the worst counter 2 are not in the port.
     ///
+    /// `check_parameters` (0x7476b0) gives 0 for each limit handler of the port: the bound action of the check is not
+    /// accepted (refer to the private `check_parameters` of the port). The limit
+    /// statuses 7 and 8 (`DCM2_find_limit_parameter`) give `false` and the start value.
+    ///
     /// # Panics
     ///
-    /// For an x at a bound (`check_parameters`, 0x7476b0), task B.2 (the bounds of the 1-D solve). The limit statuses
-    /// 7 and 8 (`DCM2_find_limit_parameter`) give `false` and the start value.
+    /// For the panics of the steps (`generate_step`, `reduce_residual`, and `update_bounds`).
     pub fn nr_solve(&mut self, si: &mut impl Nr1Interface, x: f64, angular: f64, relative: f64) -> (bool, Option<f64>) {
         self.x = x;
         let geometry = si.geometry();
@@ -825,31 +879,25 @@ impl Newton1d {
         b.ok
     }
 
-    /// `DCM2_newtraph_1D::check_parameters(x, &out, angular, relative)` (0x7476b0): nothing for an x that is in the
-    /// bounds by more than the accuracy. O(1).
+    /// `DCM2_newtraph_1D::check_parameters(x, &out, angular, relative)` (0x7476b0): nothing for each limit handler of
+    /// the port. O(1).
     ///
-    /// # Panics
+    /// The accuracy a is `BH_parameter_accuracy(relative)` (slot 11 of the handler). An x below the lower value plus a
+    /// gives `accept_action(&action, angular, relative)` (slot 9) of the lower bound, and an x above the upper value
+    /// minus a the same call of the upper bound. The two compares are `comisd` with `jbe` (0x747711 and 0x74776c),
+    /// thus a NaN x is in the bounds. Only an action whose byte +8 is set writes `out` (the value of the bound), the
+    /// status 5 (+64), +72, and the failure kind 0 (+56).
     ///
-    /// For an x at a bound: the bound actions (`DCM2_bound::accept_action`) come with task B.2 (the bounds of the 1-D
-    /// solve).
-    ///
-    /// The two compares are `comisd` with `jbe` (0x747711 and 0x74776c), thus a NaN x is in the bounds.
-    ///
-    /// The bounds of a curve ([`Nr1Limits::Curve`]) do not accept the action of the check: the byte +8 of the action
-    /// stays 0. The relocations of its vtable 0xd97328 (`DCM2_check_discontinuity`) give the base functions
-    /// `handle_bnd`, `handle_c_bnd`, `handle_plim`, `handle_periodic`, and `handle_dcon`, and only `handle_g1_dcon` is
-    /// different. `accept_action` of a curve limit, a curve bound, and a parametric limit calls no base function.
-    /// `gdb` measured the byte 0 at the two limits of the spline of `b3_comsol_spline`. Thus the function changes
-    /// nothing.
-    fn check_parameters(&self, relative: f64, limits: Nr1Limits) {
-        if matches!(limits, Nr1Limits::Curve { .. }) {
-            return;
-        }
-        assert!(
-            crate::branch::jbe(self.lower + relative, self.x) && crate::branch::jbe(self.x, self.upper - relative),
-            "the bound action of DCM2_newtraph_1D::check_parameters (0x7476b0) comes with task B.2 (the bounds of the \
-             1-D solve)"
-        );
+    /// The action is a `DCM2_check_discontinuity` (vtable 0xd97328). `gdb` read its slots: `handle_bnd` (slot 0),
+    /// `handle_c_bnd`, `handle_plim`, `handle_periodic`, `handle_dcon`, and `handle_elim` (slot 6) are the base
+    /// functions of `DCM2_bound_action` (0x2c2080 thru 0x2c20e0), each a `ret`. Only `handle_g1_dcon` (0x744f40) is
+    /// different. `DCM2_function_bound::accept_action` (0x2bf9d0, the bounds of [`Nr1Limits::Default`] and
+    /// [`Nr1Limits::Bounds`]) and `DCM2_ellipse_limit::accept_action` (0x2bf910, the bounds of
+    /// [`Nr1Limits::Ellipse`]) call no base function. The bounds of a curve ([`Nr1Limits::Curve`]) do not accept the
+    /// action either: `gdb` measured the byte 0 at the two limits of the spline of `b3_comsol_spline`. Thus the byte
+    /// +8 stays 0, and the function changes nothing.
+    const fn check_parameters(&self, relative: f64, limits: Nr1Limits) {
+        let _ = (self, relative, limits);
     }
 
     /// `DCM2_newtraph_1D::find_brackets_around_solution(mg)` (0x7491c0) for the solving modes 0 and 1: the two bracket
@@ -1320,6 +1368,60 @@ mod tests {
 
     const ANGULAR: f64 = 1.0e-11;
     const RELATIVE: f64 = 2.220_446_049_250_313e-15;
+
+    /// The bracketed solve starts at the middle of the two sign points. For an affine function, the Newton step from
+    /// the middle is the root, and the solve that follows converges at once.
+    #[test]
+    fn the_bracketed_solve_starts_at_the_middle_of_the_sign_points() {
+        let mut f = Affine {
+            c: -1.0,
+            k: 2.0,
+            xs: Vec::new(),
+            max: None,
+        };
+        let mut solver = Newton1d {
+            sign_found: [true, true],
+            negative: (0.0, -1.0),
+            positive: (2.0, 3.0),
+            ..Newton1d::default()
+        };
+        let (ok, value) = solver.bracketed_solve(&mut f, ANGULAR, RELATIVE);
+        assert_eq!((ok, value), (true, Some(0.5)));
+        assert_eq!(f.xs[..2], [1.0, 0.5]);
+    }
+
+    /// A step out of the bracket (the Newton step of a large residual) gives the bisection a + (b − a)·0.5. A failed
+    /// evaluation gives `false` and no output.
+    #[test]
+    fn the_bracketed_solve_bisects_and_stops_at_a_failed_evaluation() {
+        struct Steep(Vec<f64>);
+        impl Nr1Interface for Steep {
+            fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+                self.0.push(x);
+                *r = x * x * x - 1.0;
+                *d = 1.0e-3;
+                self.0.len() < 3
+            }
+            fn solved(&self, r: f64) -> bool {
+                1.0e-12 > r.abs()
+            }
+            fn solved_low(&self, r: f64) -> bool {
+                1.0e-12 > r.abs()
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+        }
+        let mut f = Steep(Vec::new());
+        let mut solver = Newton1d {
+            sign_found: [true, true],
+            negative: (0.0, -1.0),
+            positive: (4.0, 63.0),
+            ..Newton1d::default()
+        };
+        assert_eq!(solver.bracketed_solve(&mut f, ANGULAR, RELATIVE), (false, None));
+        assert_eq!(f.0, vec![2.0, 2.0, 2.0]);
+    }
 
     #[test]
     fn the_solve_of_e2_comsol_probes_x_minus_10_epsilon_then_steps_to_the_root() {

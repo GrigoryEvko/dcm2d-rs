@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an equal size with identicals (the stack of `DCM2_equal_size_util`, task B.4).
-    pub(super) fn two_equal_d_plus_one_resolvable(&self, u: &ResolvingUtil) -> bool {
+    pub(crate) fn two_equal_d_plus_one_resolvable(&self, u: &ResolvingUtil) -> bool {
         let [h3, h2, h1] = u.bonds[..] else {
             return false;
         };
@@ -117,6 +117,25 @@ impl<F: Application> System<F> {
         };
         let counts = self.equal_size_util_counts(size);
         counts.active_hes == 2 && counts.active_radius == 0 && self.g_nodes[size].bond_counts.0[0] == 0 && counts.free
+    }
+
+    /// `DCM2_resolving_util::two_equal_d_plus_one_set_resolvable()` (0x9246e0): `false` if the g node of a bond of
+    /// the util `u` (h +8 → +24) is not a point (the raw type at geometry +24), else
+    /// [`Self::two_equal_d_plus_one_resolvable`]. O(n) in the bonds, plus the callee.
+    ///
+    /// The original walks the array from the index 0 (the top of the stack) and stops at the first bond that is not
+    /// on a point. The test has no other effect, thus the sequence of the walk does not change the result.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::two_equal_d_plus_one_resolvable`].
+    pub(crate) fn two_equal_d_plus_one_set_resolvable(&self, u: &ResolvingUtil) -> bool {
+        let all_points = u
+            .bonds
+            .iter()
+            .rev()
+            .all(|&h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::POINT);
+        all_points && self.two_equal_d_plus_one_resolvable(u)
     }
 
     /// The counts of `DCM2_equal_size_util(e)` (0x486770) that `two_equal_d_plus_one_resolvable` reads, for the equal
@@ -626,6 +645,19 @@ mod tests {
         assert!(s.two_equal_d_plus_one_resolvable(&u));
         u.bonds.pop();
         assert!(!s.two_equal_d_plus_one_resolvable(&u));
+    }
+
+    /// The set test (0x9246e0) gives the result of the util test if each bond is on a point. A bond on a line in the
+    /// util gives `false` before the util test.
+    #[test]
+    fn the_set_test_needs_each_bond_on_a_point() {
+        let (s, [m, _, _, l, _], _) = midpoint(false);
+        let mut u = s.resolving_util(m);
+        assert!(s.two_equal_d_plus_one_set_resolvable(&u));
+        let on_line = s.active_bonds(l)[0];
+        u.bonds[0] = on_line;
+        assert!(!s.two_equal_d_plus_one_set_resolvable(&u));
+        assert!(!s.two_equal_d_plus_one_set_resolvable(&crate::system::resolve::ResolvingUtil::default()));
     }
 
     /// A fixed equal size is not free (+140 is 0), thus the test is `false`.
