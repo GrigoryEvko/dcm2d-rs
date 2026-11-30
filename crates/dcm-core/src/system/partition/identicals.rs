@@ -71,7 +71,7 @@ fn index_sort(a: &FinderEntry, b: &FinderEntry) -> i32 {
 /// The entries of a `DCM2_identity_finder` after `initialise(list, null)` (0x48b140 and 0x48ac20), sorted by
 /// their measures (`D3U_heapsort` with [`value_sort`]).
 #[derive(Debug)]
-struct IdentityFinder {
+pub(super) struct IdentityFinder {
     /// The sorted entries (+16)
     entries: Vec<FinderEntry>,
 }
@@ -100,8 +100,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an identical pair in `partition()` (the byte +32 of the object is 1: not measured), and for the panics of [`Self::identity_finder`], [`Self::stack_identical`],
-    /// and [`Self::make_fixed_identical`].
+    /// For the panics of [`Self::identity_finder`], [`Self::stack_identical`], and [`Self::make_fixed_identical`].
     pub(super) fn add_identicals_of_list(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() <= 1 {
@@ -119,11 +118,6 @@ impl<F: Application> System<F> {
                 if !flagged.insert(x) {
                     continue;
                 }
-                assert!(
-                    !b.in_partition,
-                    "two identical fixed geometries in add_identicals (0x259230) of partition() (0x6ac5a0) are not \
-                     measured: task K.3"
-                );
                 self.make_fixed_identical(b, g, x);
                 pushed.push(x);
             }
@@ -152,19 +146,29 @@ impl<F: Application> System<F> {
     /// PARALLEL has the flags 2, the properties 8, and the alignment 2 (`ALIGN`). The identity classes (+144) of the
     /// two lines stay 0.
     ///
+    /// For two points or two circles, the IDENTICAL is the only d node. Measured with `gdb` in the generated CAD
+    /// models of the seeds 5111 and 3128 (the size 30): `make_constraint` gives the flags 0x101 and the properties 7
+    /// for two fixed points with the classes 0. The identity bit puts a2 into "gfil" of `add_equivalents`, thus
+    /// `add_concentrics` does not test it (seed 5111: A1 is [point 1], A2 is [circle 2], and the CONCENTRIC of point 1
+    /// and circle 2 has the flags 0x100 and the properties 2).
+    ///
     /// # Panics
     ///
-    /// For two geometries that are not lines: the between-fixed steps after `add_identicals` with an identical pair of
-    /// points or circles (`add_concentrics`, 0x25ce40) are not read (task K.3).
+    /// For a part child with no cache (`frustum_reads`): the reads of `make_constraint` (slot 326
+    /// `load_into_bond`, `DCM2_rigid_set_g_root`, and `DCM2_pos_type_class::satisfied` with
+    /// `DCM2_geometry::identical`) are not ported (measured with `gdb` in the generated CAD model of the seed 6391:
+    /// the original reads the base points of the two lines in the opposite order, and reads the two lines again in
+    /// `DCM2_pos_type_class::satisfied`).
     fn make_fixed_identical(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
         assert!(
-            self.geometry(a1).kind == GeometryKind::LINE,
-            "make_identical (0x258d00) of two fixed geometries of the type {} is not measured: the between-fixed steps \
-             after it are not read (task K.3)",
-            self.geometry(a1).kind.0
+            !self.geometry(a1).frustum_reads && !self.geometry(a2).frustum_reads,
+            "the reads of a part child with no cache in make_constraint of make_identical (0x258d00) are not ported: \
+             task K.3"
         );
         self.make_between_fixed(b, a1, a2, ConstraintKind::COINCIDENT);
-        self.make_between_fixed(b, a1, a2, ConstraintKind::PARALLEL);
+        if self.geometry(a1).kind == GeometryKind::LINE {
+            self.make_between_fixed(b, a1, a2, ConstraintKind::PARALLEL);
+        }
     }
 
     /// `DCM2_identity_finder::equivalence_measure(g, &m)` (0x48a0f0) with the reference point (0, 0): the distance
@@ -212,7 +216,7 @@ impl<F: Application> System<F> {
     ///
     /// For two splines, for a NaN measure in a list with a spline, and for the panics of
     /// [`Self::equivalence_measure`].
-    fn identity_finder(&self, nodes: &[Id<GNode>]) -> IdentityFinder {
+    pub(super) fn identity_finder(&self, nodes: &[Id<GNode>]) -> IdentityFinder {
         let held: Vec<Id<GNode>> = nodes
             .iter()
             .copied()
@@ -272,7 +276,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a spline g, and where `identical` panics.
-    fn stack_identical(&self, finder: &IdentityFinder, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(super) fn stack_identical(&self, finder: &IdentityFinder, g: Id<GNode>) -> Vec<Id<GNode>> {
         let entries = &finder.entries;
         if entries.is_empty() || self.geometry(g).kind == GeometryKind::SPLINE {
             // A spline query finds no partner: the other spline of a list stops in `identity_finder`.
@@ -512,15 +516,35 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "make_identical (0x258d00) of two fixed geometries of the type 0 is not measured")]
-    fn two_identical_fixed_points_stop_at_their_task() {
-        let (mut s, _, list, b) = fixed(&[Shape::Point([1.0, 2.0]), Shape::Point([1.0, 2.0])]);
+    fn two_identical_fixed_points_get_only_the_identical() {
+        // The measured shape of the generated CAD model of the seed 5111: two fixed points at one position, and a
+        // fixed circle with its centre there. The circle is not identical to a point.
+        let (mut s, g, list, b) = fixed(&[
+            Shape::Point([1.9, 1.6]),
+            Shape::Circle([1.9, 1.6], 0.4),
+            Shape::Point([1.9, 1.6]),
+        ]);
+        s.add_identicals_of_list(b, list);
+        assert_eq!(pointers(&s, list), [1, 3, 2]);
+        assert_eq!(d_list(&s, b.list), [(6, 0x103, [1, 3])]);
+        let identical = s.d_lists[b.list].head().expect("the identical");
+        assert_eq!(s.d_nodes[identical].properties, 7);
+        assert_eq!(s.g_nodes[g[0]].identity_class, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reads of a part child with no cache in make_constraint of make_identical")]
+    fn an_identical_part_child_stops_at_its_task() {
+        let (mut s, g, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([3.0, 1.0], [1.0, 0.0])]);
+        s.geometry_mut(g[1]).frustum_reads = true;
         s.add_identicals_of_list(b, list);
     }
 
     #[test]
-    #[should_panic(expected = "two identical fixed geometries in add_identicals (0x259230) of partition() (0x6ac5a0)")]
-    fn two_identical_fixed_lines_in_partition_stop_at_their_task() {
+    fn the_identical_of_partition_goes_at_the_erase_of_add_simple_constraints() {
+        // `partition()` gives one list to `add_identicals(D)` and `add_simple_constraints(D)`: the second erases the
+        // IDENTICAL and the PARALLEL of the first (measured in the generated COMSOL model of the seed 13707). Then
+        // `add_equivalents` makes the PARALLEL of the two lines again.
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Line([0.0, 1.0], [1.0, 0.0]));
         app.shapes.insert(2, Shape::Line([3.0, 1.0], [1.0, 0.0]));
@@ -529,6 +553,8 @@ mod tests {
             let g = s.add_g(AppPtr::from_addr(a)).expect("a line");
             s.fix(g);
         }
-        s.partition();
+        assert!(s.partition());
+        assert_eq!(s.globals.node_counter, 3);
+        assert!(s.d_lists[s.partitions[s.main].system_dimensions].is_empty());
     }
 }

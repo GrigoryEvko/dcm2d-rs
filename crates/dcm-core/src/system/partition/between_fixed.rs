@@ -28,15 +28,16 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::measures::{lines_intersect, point_on_curve, tangent};
+use super::measures::{ellipse_coincident_to_point, lines_intersect, point_on_curve, tangent, tangent_with_ellipse};
 use crate::branch::jbe;
+use crate::construct::identical::identical;
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::dimension::flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_all, move_to_list, move_to_tail, nodes_of};
-use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
+use crate::system::failure::rig::{geometries_concentric, geometries_parallel, geometries_perpendicular};
 use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::type_classes::GComp;
@@ -154,15 +155,22 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// `DCM2_g_node::set_flag_on_identicals` (0x5efc50): flag `g`, and through each identity d node (bit 0 at d +296)
-    /// of its bonds, flag the other g node in the same way. The walk goes also through free nodes. O(nodes + bonds).
+    /// `DCM2_g_node::set_flag_on_identicals(flag, null, null, false)` (0x5efc50): flag `g`, and through each identity d
+    /// node (bit 0 at d +296) of its active bonds, flag the other g node in the same way. The walk reads only the
+    /// first c bonds from the head, with c the active count (+16 of the bond list), and it goes also through free
+    /// nodes. Only the membership of the flag changes the result, thus the sequence of the walk has no effect.
+    /// O(nodes + bonds).
+    ///
+    /// Measured with `gdb` in the generated COMSOL model of the seed 13707 (the size 30): in `add_equivalents` of
+    /// `partition()`, the two identical fixed points 13 and 27 both go to `add_concentrics`, because the walk does
+    /// not read the passive bonds.
     fn flag_identicals(&self, g: Id<GNode>, flags: &mut HashSet<Id<GNode>>) {
         let mut stack = vec![g];
         while let Some(x) = stack.pop() {
             if !flags.insert(x) {
                 continue;
             }
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+            for h in self.active_bonds(x) {
                 if self.d_nodes[self.bonds[h].d_node].flags & IDENTITY == 0 {
                     continue;
                 }
@@ -210,13 +218,17 @@ impl<F: Application> System<F> {
         self.bulk(temp, unknown);
         let g_fixed = nodes_of(&self.g_nodes, &self.g_lists, fixed);
         if g_fixed.len() >= 2 {
-            // One fixed geometry gives no pair, thus its type has no effect (for example a fixed ellipse).
+            // One fixed geometry gives no pair, thus its type has no effect.
             for &g in &g_fixed {
                 let kind = self.geometry(g).kind;
                 assert!(
                     matches!(
                         kind,
-                        GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE | GeometryKind::SPLINE
+                        GeometryKind::POINT
+                            | GeometryKind::LINE
+                            | GeometryKind::CIRCLE
+                            | GeometryKind::ELLIPSE
+                            | GeometryKind::SPLINE
                     ),
                     "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
                     kind.0
@@ -306,7 +318,14 @@ impl<F: Application> System<F> {
                 }
                 // `DCM2_gm_distance_to_point` (0x5c2ec0) reads the direction of a line, then its base point.
                 self.record_line_reads(c, &[LineRead::Direction, LineRead::Point]);
-                if point_on_curve(position, self.value(c), linear) && self.valid_intersection_point(p, position, c) {
+                let on = if self.geometry(c).kind == GeometryKind::ELLIPSE {
+                    self.assert_no_part_child([p, c], "DCM2_ellipse_coincident_to_point", 0x445eb0);
+                    let globals = self.bond_globals();
+                    ellipse_coincident_to_point(position, &self.bond_geometry(c), linear, &globals)
+                } else {
+                    point_on_curve(position, self.value(c), linear)
+                };
+                if on && self.valid_intersection_point(p, position, c) {
                     self.make_between_fixed(b, p, c, ConstraintKind::COINCIDENT);
                     self.flag_active_identicals(c, &mut flagged_curves);
                     open = true;
@@ -369,11 +388,14 @@ impl<F: Application> System<F> {
     /// that have only between-fixed bonds are not a pair (the flag FA). The last node is never i. O(f²).
     ///
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
-    /// lines and the circles of the slice are simple tangents.
+    /// lines, the circles, and the ellipses are simple tangents. A j in the identity class of i (g +144 more than 0)
+    /// gets no test. A pair with an ellipse gets [`tangent_with_ellipse`].
     ///
     /// # Panics
     ///
-    /// For a pair with a spline (a tangent type, mask 0x3C107E of `DCM2_tangent_geometry_type`, 0x5c15d0): task B.3.
+    /// For a pair that is not a simple tangent (for example a spline, a tangent type of the mask 0x3C107E of
+    /// `DCM2_tangent_geometry_type`, 0x5c15d0) with the type classes and the byte +32 equal to 0: the tangents at a
+    /// point (decompiled lines 159 to 204) come with task B.3. Also where [`tangent_with_ellipse`] panics.
     fn add_tangents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
         let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
         let (mut n, mut lines) = (0, 0);
@@ -391,11 +413,11 @@ impl<F: Application> System<F> {
         if !run {
             return;
         }
-        // The slice has only the types 1 and 2 in {1, 2, 3, 12}.
+        // Decompiled line 42: the flag FA is only for the types 1 thru 3 and 12.
         let alone: HashSet<_> = g_fixed
             .iter()
             .copied()
-            .filter(|&g| has_type(TANGENT_TYPES, kind(self, g)) && self.no_really_active(g))
+            .filter(|&g| matches!(kind(self, g).0, 1..=3 | 12) && self.no_really_active(g))
             .collect();
         let linear = self.globals.resolutions.linear;
         let mut done = HashSet::new();
@@ -406,18 +428,38 @@ impl<F: Application> System<F> {
             self.flag_identicals(i, &mut done);
             let mut partners = HashSet::new();
             for &j in &g_fixed[index + 1..] {
+                // Decompiled line 87: j in the identity class of i (g +144 more than 0) gets no test.
+                let class = self.g_nodes[i].identity_class;
+                let same_class = class > 0 && self.g_nodes[j].identity_class == class;
                 let both_curves = has_type(TANGENT_TYPES, kind(self, j))
                     && !(kind(self, i) == GeometryKind::LINE && kind(self, j) == GeometryKind::LINE);
-                if partners.contains(&j) || !both_curves || (alone.contains(&i) && alone.contains(&j)) {
+                if same_class || partners.contains(&j) || !both_curves || (alone.contains(&i) && alone.contains(&j)) {
                     continue;
                 }
-                assert!(
-                    kind(self, i) != GeometryKind::SPLINE && kind(self, j) != GeometryKind::SPLINE,
-                    "DCM2_can_be_tangent and DCM2_geometries_tangent (0x5cd530) of a spline in \
-                     DCM2_between_fixed::add_tangents (0x261000) come with task B.3"
-                );
+                // `DCM2_can_be_simple_tangent` (0x5c15f0): the types 1 thru 3 and 12, and not two lines. The manager
+                // globals byte +16 (the t nodes) is 0, thus a pair that is not simple goes to decompiled line 107.
+                let simple_type = |k: GeometryKind| matches!(k.0, 1..=3 | 12);
+                if !(simple_type(kind(self, i)) && simple_type(kind(self, j))) {
+                    // Lines 107 to 121 (`use_type_classes`, options 1038100 and 10510), then line 156 (the byte +32).
+                    if !self.use_type_classes() || b.in_partition {
+                        continue;
+                    }
+                    panic!(
+                        "the tangents at a point (slot 376 of the type class and make_tangent_at_point, 0x260bb0) of \
+                         DCM2_between_fixed::add_tangents (0x261000) for the types {} and {} come with task B.3",
+                        kind(self, i).0,
+                        kind(self, j).0
+                    );
+                }
                 self.assert_no_part_child([i, j], "DCM2_geometries_tangent", 0x5cd530);
-                if tangent(self.value(i), self.value(j), linear) {
+                let ellipse = kind(self, i) == GeometryKind::ELLIPSE || kind(self, j) == GeometryKind::ELLIPSE;
+                let touch = if ellipse {
+                    let globals = self.bond_globals();
+                    tangent_with_ellipse(&self.bond_geometry(i), &self.bond_geometry(j), linear, &globals)
+                } else {
+                    tangent(self.value(i), self.value(j), linear)
+                };
+                if touch {
                     self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
                 }
@@ -476,9 +518,11 @@ impl<F: Application> System<F> {
     /// The first test of the loop (decompiled lines 29 to 36) moves a node that is not fixed and has no active bond
     /// to "g_done". L holds only fixed nodes, thus the test is always false.
     fn add_concentrics(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
-        if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+        if nodes.len() < 2 {
             return;
         }
+        let set = self.my_set(nodes[0]);
         let (done, temp, points) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
             let kind = self.geometry(g).kind;
@@ -492,8 +536,8 @@ impl<F: Application> System<F> {
             }
         }
         self.bulk(temp, list);
-        self.pair_concentrics(b, points, list, done);
-        self.pair_concentrics(b, list, list, done);
+        self.pair_concentrics(b, points, list, done, set);
+        self.pair_concentrics(b, list, list, done, set);
         self.bulk(done, list);
         for l in [done, temp, points] {
             self.drop_list(l);
@@ -502,38 +546,59 @@ impl<F: Application> System<F> {
 
     /// `DCM2_between_fixed::add_concentrics(A1, A2, A3, set)` (0x25ce40): each g of A1 goes to A3, then each h of A2
     /// that is concentric with g (`DCM2_geometries_concentric`, 0x5c0580) gets a concentric (type 2) and goes to A3
-    /// just after g. The other nodes of A2 keep their order. O(|A1|·|A2|).
+    /// just after g. The other nodes of A2 keep their order. O(|A1|·|A2|), plus the reads of the identity finder.
     ///
-    /// Two identical fixed points or circles stop before this function (`make_fixed_identical` permits only two
-    /// lines), thus the identity finder (`stack_identical`) and the test `identical` (0x5c35e0) find nothing.
+    /// The steps of the original:
+    ///
+    /// 1. The identity finder of A1 (`initialise(A1, null)`, [`Self::identity_finder`]) and a new flag.
+    /// 2. The head g of A1. A point (type 0) with the flag goes to A3 with no test. A point with no flag gets
+    ///    `stack_identical(g, false, stack, true)` ([`Self::stack_identical`]), and each node of the stack gets the
+    ///    flag. The other types get no flag test.
+    /// 3. g goes to A3. Then each head h of A2: if the global fixed state of g or h is 1 (frozen, with no original set),
+    ///    or if g and h are fixed and `set` is not null, or if `DCM2_geometry::identical(g, h, L, A, false)`
+    ///    (0x5c35e0), h goes to A3 with no d node. Else, if g and h are concentric, h gets the d node and goes to A3.
+    ///    Else h goes to "g_temp", which then goes back to A2.
+    ///
+    /// The slice has no set, thus the set argument (`my_set` of the head of L) is null and
+    /// `add_to_local_type_classes` does not occur. An identical pair of `add_identicals` has an identity d node, thus
+    /// `add_equivalents` puts the second node into "gfil": the flag and the test `identical` act only on a pair that
+    /// `add_identicals` did not join.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::identity_finder`], [`crate::construct::identical::identical`], and the value of a geometry
+    /// ([`crate::construct::geometry::BondGeometry::value`]) panic.
     fn pair_concentrics(
         &mut self,
         b: BetweenFixed,
         a1: Id<NodeList<GNode>>,
         a2: Id<NodeList<GNode>>,
         a3: Id<NodeList<GNode>>,
+        set: Option<Id<GNode>>,
     ) {
-        let linear = self.globals.resolutions.linear;
         let tmp = self.temporary_list();
-        // `value()` (slot 169): the point, or the centre of a circle.
-        let centre = |v: GeometryValue| match v {
-            GeometryValue::Point { position } => position,
-            GeometryValue::Circle { centre, .. } => centre,
-            GeometryValue::Line { .. } => unreachable!("add_concentrics keeps the lines in g_done"),
-            GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
-                unreachable!("a cached pattern value (task B.4)")
-            }
-            GeometryValue::Ellipse { .. } => panic!("the centre of an ellipse in add_concentrics comes with task B.3"),
-            GeometryValue::Spline => panic!("the centre of a spline in add_concentrics comes with task B.3"),
-            GeometryValue::RelativeTransform { .. } => {
-                panic!("the centre of a relative transform in add_concentrics comes with task B.4")
-            }
-        };
+        let finder = self.identity_finder(&nodes_of(&self.g_nodes, &self.g_lists, a1));
+        let mut flagged = HashSet::new();
         while let Some(g) = self.g_lists[a1].head() {
+            if self.geometry(g).kind == GeometryKind::POINT {
+                if flagged.contains(&g) {
+                    self.ph(g, a3);
+                    continue;
+                }
+                flagged.extend(self.stack_identical(&finder, g));
+            }
             self.ph(g, a3);
-            let c = centre(self.value(g));
             while let Some(h) = self.g_lists[a2].head() {
-                if linear > (c - centre(self.value(h))).length() {
+                let globals = self.bond_globals();
+                let (linear, angular) = (globals.linear, globals.angular);
+                let frozen = self.global_fixed_state(h) == 1 || self.global_fixed_state(g) == 1;
+                let fixed_in_set = self.g_nodes[h].fixed == FixedState::FIXED
+                    && self.g_nodes[g].fixed == FixedState::FIXED
+                    && set.is_some();
+                let (gg, hg) = (self.bond_geometry(g), self.bond_geometry(h));
+                if frozen || fixed_in_set || identical(&gg, &hg, linear, angular, false, &globals.view) {
+                    self.ph(h, a3);
+                } else if geometries_concentric(&gg, &hg, linear, &globals.view) {
                     self.make_between_fixed(b, g, h, ConstraintKind::CONCENTRIC);
                     self.ph(h, a3);
                 } else {
@@ -561,8 +626,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a pair of angular geometries with one that is not a line: slot 172 (`direction(true, true)`) of an
-    /// ellipse or a spline in `DCM2_geometries_parallel` (0x5c00e0) comes with task B.3.
+    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), and where
+    /// [`crate::construct::geometry::BondGeometry::direction`] panics.
     fn add_angular_constraints(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
             return;
@@ -574,15 +639,11 @@ impl<F: Application> System<F> {
             self.ph(g, target);
         }
         self.bulk(temp, list);
-        // The original reads the directions only in `DCM2_geometries_parallel` (0x5c00e0) of a pair, thus a single
-        // ellipse or spline in the list needs no direction.
+        // The original reads the directions only in `DCM2_geometries_parallel` (0x5c00e0) of a pair. Slot 172
+        // (`direction(true, true)`) of an ellipse is slot 56 with `(true, true)`, and of a spline slot 65.
         let direction = |s: &Self, g: Id<GNode>| match s.value(g) {
             GeometryValue::Line { direction, .. } => direction.normalised(),
-            _ => panic!(
-                "slot 172 (direction) of a fixed geometry of type {} in DCM2_geometries_parallel (0x5c00e0) of \
-                 add_angular_constraints (0x259ec0) comes with task B.3",
-                s.geometry(g).kind.0
-            ),
+            _ => s.bond_geometry(g).direction(&s.bond_globals().view),
         };
         let mut perpendicular_done = HashSet::new();
         while let Some(g) = self.g_lists[list].head() {

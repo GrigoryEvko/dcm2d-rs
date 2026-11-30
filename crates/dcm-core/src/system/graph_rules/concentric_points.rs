@@ -180,7 +180,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a fixed node with no value, or with a value that is not a point or a circle.
+    /// For a fixed node with no value, or with a value that is not a point, a circle, or an ellipse.
     fn concentric_component_is_small(&self, g: Id<GNode>) -> bool {
         let linear = self.globals.resolutions.linear;
         let mut area = Box2::UNSET;
@@ -207,15 +207,16 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The position (slot 169, `value(true)`) of a free node of a component: the point, or the centre of a circle.
+    /// The position (slot 169, `value(true)`) of a free node of a component: the point, or the centre of a circle or
+    /// of an ellipse (`DCM2_ellipse::value`, 0x43eb00, is the centre).
     ///
     /// # Panics
     ///
-    /// For a node with no value, or with a value that is not a point or a circle.
+    /// For a node with no value, or with a value that is not a point, a circle, or an ellipse.
     fn component_position(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
         match self.read_value(g) {
             Some(GeometryValue::Point { position }) => position,
-            Some(GeometryValue::Circle { centre, .. }) => centre,
+            Some(GeometryValue::Circle { centre, .. } | GeometryValue::Ellipse { centre, .. }) => centre,
             other => panic!(
                 "slot 169 of a node with the value {other:?} in DCM2_imply_identical_concentric_points (0xa3ed10) comes \
                  with task G.7"

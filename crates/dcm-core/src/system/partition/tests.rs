@@ -630,6 +630,76 @@ fn an_identical_of_a_fixed_point_gets_no_second_coincident() {
     s.drop_d_list(list);
 }
 
+/// The between-fixed d nodes that `add_simple_constraints` and `add_equivalents` (the byte +32 equal to 1) make for
+/// the fixed geometries `shapes` (the pointers 1, 2, …): the type and the two pointers, from the head.
+fn between_fixed_of(shapes: &[Shape]) -> Vec<(ConstraintKind, [usize; 2])> {
+    let mut app = TestApp::default();
+    for (i, &shape) in shapes.iter().enumerate() {
+        app.shapes.insert(i + 1, shape);
+    }
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    for a in 1..=shapes.len() {
+        let g = s.add_g(AppPtr::from_addr(a)).expect("a geometry");
+        s.fix(g);
+    }
+    let main = s.main;
+    let list = s.temporary_d_list(main);
+    let b = BetweenFixed {
+        system: main,
+        list,
+        in_partition: true,
+    };
+    s.add_simple_constraints(b);
+    s.add_equivalents(b);
+    let made = nodes_of(&s.d_nodes, &s.d_lists, list)
+        .into_iter()
+        .map(|d| {
+            let n = &s.d_nodes[d];
+            (n.kind, n.bonds.map(|h| s.geometry(s.bonds[h].g_node).app.addr()))
+        })
+        .collect();
+    s.erase_d_list(list);
+    s.drop_d_list(list);
+    made
+}
+
+#[test]
+fn a_fixed_point_on_a_fixed_ellipse_is_coincident() {
+    // DCM2_ellipse_coincident_to_point (0x445eb0): |p − c| = 3 is in the band of the radii, and the projection gives
+    // the point (3, 0) of the ellipse. Out of the band (5 > 3 + L, or 1 < 2 − L), the result is `false`.
+    use super::measures::ellipse_coincident_to_point;
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+    let (e, globals) = (s.bond_geometry(g), s.bond_globals());
+    let on = |x: f64, y: f64| ellipse_coincident_to_point(d3u::geom::Vec2::new(x, y), &e, 1.0e-8, &globals);
+    assert!(on(3.0, 0.0));
+    assert!(on(0.0, -2.0));
+    assert!(!on(5.0, 0.0));
+    assert!(!on(1.0, 0.0));
+    assert!(!on(2.5, 0.0));
+}
+
+#[test]
+fn a_fixed_point_at_the_centre_of_a_fixed_ellipse_gets_a_concentric() {
+    // Out of the band of the radii: no projection and no coincident. The centre gives a CONCENTRIC (measured: the
+    // generated CAD models of the seeds 12769 and 963 give r = 0 and a CONCENTRIC with the properties 2).
+    let ellipse = Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0);
+    assert!(between_fixed_of(&[Shape::Point([5.0, 0.0]), ellipse]).is_empty());
+    assert_eq!(
+        between_fixed_of(&[Shape::Point([0.0, 0.0]), ellipse]),
+        [(ConstraintKind::CONCENTRIC, [1, 2])]
+    );
+}
+
+#[test]
+fn a_fixed_circle_far_from_a_fixed_ellipse_is_not_tangent() {
+    // DCM2_geometries_tangent (0x5cd530): | |c − c2| − r2 | = 8 is more than L + a, thus no near point.
+    let ellipse = Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0);
+    assert!(between_fixed_of(&[ellipse, Shape::Circle([10.0, 0.0], 2.0)]).is_empty());
+}
+
 #[test]
 fn add_symmetries_adds_nothing_without_the_byte_19() {
     let mut app = TestApp::default();
@@ -754,8 +824,10 @@ fn a_fixed_line_with_a_between_fixed_bond_to_a_later_group_gets_a_part_child() {
 }
 
 #[test]
-#[should_panic(expected = "two identical fixed geometries")]
-fn two_identical_fixed_points_stop() {
+fn two_identical_fixed_points_are_one_group_with_no_between_fixed_d_node() {
+    // The IDENTICAL of add_identicals (creation number 1) goes at the erase of add_simple_constraints. Then the two
+    // points have no identity bond, thus the two go to add_concentrics: the identity finder flags the second point,
+    // and the first point gets no CONCENTRIC (measured in the generated COMSOL model of the seed 13707).
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Point([1.0, 2.0]));
     app.shapes.insert(2, Shape::Point([1.0, 2.0]));
@@ -765,7 +837,9 @@ fn two_identical_fixed_points_stop() {
         .collect();
     s.fix(g[0]);
     s.fix(g[1]);
-    s.partition();
+    assert!(s.partition());
+    assert_eq!(s.globals.node_counter, 1);
+    assert_eq!(bond_counts(&s), [0, 0]);
 }
 
 /// The model of the scenario `k3b_shared_fixed_line`: the fixed line 1, the points 2 and 3, and the distances 10 (1, 2)
