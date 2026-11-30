@@ -176,6 +176,8 @@ impl<F: Application> System<F> {
             list: self.temporary_d_list(p),
             ..fixed_eq
         };
+        // The decompiled line 402.
+        self.apply_prune_move_transforms(p);
         self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
         self.add_identicals(fixed_eq);
         // Decompiled lines 434 thru 444: the new `DCM2_effectively_fixed` object of the partition (+2680).
@@ -258,12 +260,14 @@ impl<F: Application> System<F> {
                 Err(PassStop::Again) => flags.start_again(),
             }
         };
-        // The test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the rules of the lines 1577 to
-        // 1579, and the test of the line 1583.
+        // The reset of the line 1562, the test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the
+        // apply of the line 1575, the rules of the lines 1577 to 1579, and the test of the line 1583.
+        self.reset_prune_move_transforms(p);
         if self.abort_tests(1) {
             return false;
         }
         self.erase_empty_type_classes(p);
+        self.apply_prune_move_transforms(p);
         // `DCM2_prune_identical(unknown_list, true)` (line 1577).
         self.prune_identical(p, true);
         self.guard_occ_circle_radius_distances(p);
@@ -372,9 +376,14 @@ impl<F: Application> System<F> {
             return false;
         }
         self.prune_constrained_to_fixed(p, [fixed_eq.list, fixed_ne.list]);
+        // The tests of the lines 2028 and 2043, the reset of the line 2049, and the tests of the lines 2051 to 2064.
         // `DCM2_some_preprocessing::prune_between_parametric_bonds` on the dimension list (line 2071) comes after the
         // test of the line 2064, and on the system dimension list (line 2075) after the test of the line 2073.
-        if self.abort_tests(4 + usize::from(!best) + 1) {
+        if self.abort_tests(2) {
+            return false;
+        }
+        self.reset_prune_move_transforms(p);
+        if self.abort_tests(2 + usize::from(!best) + 1) {
             return false;
         }
         let _ = self.prune_between_parametric_bonds(self.partitions[p].dimensions);
@@ -414,10 +423,12 @@ impl<F: Application> System<F> {
         handler: &mut PpAlignmentHandler,
     ) -> Pass<EquivalenceCounts> {
         let best = self.globals.use_best_code;
-        // The walk of `unknown_list` with slot 375 at the start of the rules (0x6447d0 thru 0x644821), then the test
-        // of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to 576, the rules of the lines 578
-        // to 589, and the test of the line 594. The guards and the rows with no guard are in the module `prune_rules`.
+        // The walk of `unknown_list` with slot 375 at the start of the rules (0x6447d0 thru 0x644821), the apply of
+        // the line 527, then the test of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to
+        // 576, the rules of the lines 578 to 589, and the test of the line 594. The guards and the rows with no guard
+        // are in the module `prune_rules`.
         self.equal_sizes_at_prune_start(p);
+        self.apply_prune_move_transforms(p);
         self.aborts(1)?;
         // The original writes the result into +2508 (0x64488f), and the constructor of a split child reads it.
         self.partitions[p].plan.identity_count = self.prune_identity(p);
@@ -481,6 +492,7 @@ impl<F: Application> System<F> {
         self.aborts(7)?;
         again(self.imply_constraints_to_pseudo_fixed_lines(p))?;
         self.aborts(1)?;
+        self.reset_roots_of_the_prune(p);
         again(self.strip_zero_triangles(p, fixed_ne.list))?;
         // The tests of the lines 976 to 1020 with `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (line 983)
         // after the first and `DCM2_equal_para_imply::imply` (line 1003) after the third,
@@ -501,15 +513,19 @@ impl<F: Application> System<F> {
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         again(self.imply_spline_control_constraints(unknown, system, false))?;
         self.aborts(6)?;
+        // The apply of the line 1139.
+        self.apply_prune_move_transforms(p);
         if best {
             again(self.strip_zero_diamonds(p, true))?;
             self.aborts(1)?;
             self.aborts(2)?;
         }
         again(self.strip_zero_diamonds(p, false))?;
-        // The test of the line 1193, `DCM2_symmetry_diamonds` (line 1199), the test of the line 1208,
-        // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1265.
+        // The test of the line 1193, the reset of the line 1197, `DCM2_symmetry_diamonds` (line 1199), the test of the
+        // line 1208, `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to
+        // 1265.
         self.aborts(1)?;
+        self.reset_prune_move_transforms(p);
         abort_if(self.symmetry_diamond_tests(p))?;
         self.aborts(1)?;
         self.self_symmetry_triangles(p, false)?;
@@ -552,7 +568,46 @@ impl<F: Application> System<F> {
         self.aborts(5)?;
         again(self.add_offset_equal_parameters(p))?;
         self.aborts(2)?;
+        // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
+        self.apply_prune_move_transforms(p);
         Ok(counts)
+    }
+
+    /// `apply_move_transforms(null)` ([`Self::apply_move_transforms`]) if the last command of `p` is 4 or 7 and the
+    /// byte +2537 is clear: the decompiled lines 402, 527, 1139, 1508, and 1575 of `prune_overconstrained` (0x644410).
+    /// O(n·m) in the moves and the circular pattern nodes.
+    fn apply_prune_move_transforms(&mut self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        if matches!(q.last_command, 4 | 7) && !q.move_transforms_applied {
+            self.apply_move_transforms(p);
+        }
+    }
+
+    /// `reset_move_transforms(null)` ([`Self::reset_move_transforms`]) if the last command of `p` is 4 or 7 and the
+    /// byte +2537 is set: the decompiled lines 1197, 1562, and 2049 of `prune_overconstrained` (0x644410). The result
+    /// is `true` if the reset occurs. O(n·m) in the moves and the circular pattern nodes.
+    fn reset_prune_move_transforms(&mut self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        matches!(q.last_command, 4 | 7) && q.move_transforms_applied && self.reset_move_transforms(p)
+    }
+
+    /// The decompiled lines 941 to 962 of `prune_overconstrained` (0x644410), before `DCM2_strip_zero_triangles`. If
+    /// the last command of `p` is 4 or 7 and the byte +2537 is set: `reset_move_transforms(null)`, then for each d
+    /// node of `system_dimension_list` from the head, slot 60 (`set_root_number(1)`, [`Self::set_root_number_ref`])
+    /// and `set_circle_root()` ([`Self::set_circle_root`]). The two functions read the fixed geometries with no cache.
+    /// O(d) in the d nodes of the list, plus the root functions.
+    ///
+    /// Measured with `gdb` in the CAD seed 11625 (size 30): in `DCM_move_and_evaluate`, the reset comes from 0x647f4b,
+    /// and the calls of the loop from 0x647f70 and 0x647f78. The PARALLEL and COINCIDENT d nodes of a fixed line read
+    /// its direction and its base point there.
+    fn reset_roots_of_the_prune(&mut self, p: Id<Partition>) {
+        if !self.reset_prune_move_transforms(p) {
+            return;
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
+            self.set_root_number_ref(d, 1);
+            self.set_circle_root(d);
+        }
     }
 
     /// Do `n` abort tests ([`Self::abort_tests`]) in a pass of the rules: the stop [`PassStop::Abort`] at the first

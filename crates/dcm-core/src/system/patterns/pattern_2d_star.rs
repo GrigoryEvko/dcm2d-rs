@@ -11,7 +11,6 @@ use dcm_types::AppPtr;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
-use crate::model::view::{ViewModelMode, view_state};
 use crate::system::nodes::{DNode, FixedState, GNode, Geometry};
 use crate::system::rigid_star::RigidStarData;
 use crate::system::star::{StarData, StarKind};
@@ -164,12 +163,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The base `DCM2_d_node::set_root_number(0)` (slot 60, 0x4013c0) of a star d node of a 2D pattern star. O(1).
-    ///
-    /// 1. `DCM2_temp_view_model_mode` with the mode 0 and the reference 0: the state 11.
-    /// 2. `DCM2_g_g_root(h1, false, null)`: the type 62 is not in its masks, thus the root is 0 and nothing changes.
-    /// 3. Slot 279 (`star_node`) is not null: the data (slot 40) of each star d node gets `set_root(root(1), g2 +138,
-    ///    0)`.
+    /// The base `DCM2_d_node::set_root_number(0)` (slot 60, 0x4013c0) of a star d node of a 2D pattern star: refer to
+    /// [`Self::set_star_branch_root_number`]. The type 62 is not in the masks of `DCM2_g_g_root`, thus the root is 0
+    /// and nothing changes. O(1).
     ///
     /// # Panics
     ///
@@ -178,17 +174,7 @@ impl<F: Application> System<F> {
         let star = self
             .pattern_2d_star_of_d(d)
             .expect("the star branch of set_root_number (0x4013c0) needs a 2D pattern star");
-        let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let h1 = self.d_nodes[d].bonds[0];
-        self.g_g_root(h1);
-        let root_writes = self.globals.root_writes;
-        for x in self.star_d_nodes(star) {
-            let data = &mut self.d_nodes[x].data;
-            let root = data.root(1);
-            data.set_root(root, root_writes, 0);
-        }
-        self.globals.apply_state = old;
+        self.set_star_branch_root_number(d, star, 0);
     }
 
     /// The case 4 of `passify_unusable_dimensions` with `a3` (0x6305b0, decompiled lines 266 to 305) for a

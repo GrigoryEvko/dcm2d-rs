@@ -574,20 +574,28 @@ impl<F: Application> System<F> {
     /// nothing. A star d node of a symmetry star uses this function with its star branch
     /// ([`Self::set_star_root_number`]).
     pub fn set_root_number(&mut self, d: Id<DNode>) {
-        if self.symmetry_star_of_d(d).is_some() {
-            self.set_star_root_number(d);
-            return;
-        }
-        if self.pattern_star_of_d(d).is_some() {
-            self.set_pattern_star_root_number(d);
-            return;
-        }
-        if self.pattern_2d_star_of_d(d).is_some() {
-            self.set_pattern_2d_star_root_number(d);
-            return;
-        }
-        if self.ert_star_of_d(d).is_some() {
-            self.set_ert_star_root_number(d);
+        self.set_root_number_ref(d, 0);
+    }
+
+    /// Slot 60 of a d node with the position reference `reference`: [`Self::set_root_number`] for the reference 0.
+    /// O(1).
+    ///
+    /// The base function (0x4013c0) gives `reference == 0` to `DCM2_temp_view_model_mode`. Thus only the reference 0
+    /// sets the state 11, and a different reference keeps the apply state of the caller. The same is true for
+    /// `DCM2_symmetric_d_node::set_root_number` (0x401a30) and for the star branch of the base function.
+    /// `prune_overconstrained` (0x644410, decompiled line 955) gives the reference 1.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node of a star kind that has no port (task B.4).
+    pub fn set_root_number_ref(&mut self, d: Id<DNode>, reference: i32) {
+        let star = self
+            .symmetry_star_of_d(d)
+            .or_else(|| self.pattern_star_of_d(d))
+            .or_else(|| self.pattern_2d_star_of_d(d))
+            .or_else(|| self.ert_star_of_d(d));
+        if let Some(star) = star {
+            self.set_star_branch_root_number(d, star, reference);
             return;
         }
         if let Some(star) = self.star_of_d(d) {
@@ -599,7 +607,7 @@ impl<F: Application> System<F> {
             return;
         }
         if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
-            self.set_symmetric_root_number(d, 0);
+            self.set_symmetric_root_number(d, reference);
             return;
         }
         let kind = self.d_nodes[d].kind.0;
@@ -609,13 +617,42 @@ impl<F: Application> System<F> {
             return;
         }
         let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        if reference == 0 {
+            self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        }
         let h1 = self.d_nodes[d].bonds[0];
         self.g_g_root(h1);
         let root_writes = self.globals.root_writes;
         let data = &mut self.d_nodes[d].data;
         let root = data.root(1);
         data.set_root(root, root_writes, 0);
+        self.globals.apply_state = old;
+    }
+
+    /// The star branch of the base `DCM2_d_node::set_root_number(reference)` (slot 60, 0x4013c0) for the star d node
+    /// `d` of the star `star` (a symmetry star, a pattern star, a 2D pattern star, or an equal relative transform
+    /// star). O(1).
+    ///
+    /// 1. The types 40 and 41 are not in the skip mask of the function.
+    /// 2. `DCM2_temp_view_model_mode` with the mode 0: the state 11 for the reference 0. A different reference keeps
+    ///    the apply state.
+    /// 3. `DCM2_g_g_root(h1, false, null)` ([`Self::g_g_root`]): the star types are in its mask, thus
+    ///    `DCM2_rigid_set_g_root` with the star loader (0x682c30).
+    /// 4. Slot 279 (`star_node`) is not null: the data (slot 40) of each star d node (d1, d2, d3) gets
+    ///    `set_root(root(1), g2 +138, 0)`. Slot 138 of the axis (`circular_pattern_node`) is null for a plain g node.
+    pub fn set_star_branch_root_number(&mut self, d: Id<DNode>, star: Id<GNode>, reference: i32) {
+        let old = self.globals.apply_state;
+        if reference == 0 {
+            self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        }
+        let h1 = self.d_nodes[d].bonds[0];
+        self.g_g_root(h1);
+        let root_writes = self.globals.root_writes;
+        for x in self.star_d_nodes(star) {
+            let data = &mut self.d_nodes[x].data;
+            let root = data.root(1);
+            data.set_root(root, root_writes, 0);
+        }
         self.globals.apply_state = old;
     }
 
