@@ -45,11 +45,11 @@ const FLIP_ALIGNMENT: u32 = 0x1000;
 const TANGENT_ALIGNED_BITS: u32 = 0x404;
 
 /// The slots of `DCM2_ladder_resolved_set` (0xe208b8) that differ from the g node vtable and that the port does not
-/// have: the slot, the name, and the address.
-const LADDER_SET_G_SLOTS: [(u16, &str, u32); 6] = [
+/// have: the slot, the name, and the address. Slot 221 (`enter_lc_subdiag`, 0x670bd0) is in
+/// `numeric/last_chance.rs`.
+const LADDER_SET_G_SLOTS: [(u16, &str, u32); 5] = [
     (72, "DCM2_ladder_resolved_set::not_changed", 0xae_4df0),
     (74, "DCM2_ladder_resolved_set::not_consistent", 0xae_5c80),
-    (221, "DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0),
     (318, "DCM2_ladder_resolved_set::generate_foa_data", 0x53_3640),
     (358, "DCM2_ladder_resolved_set::export_class", 0x59_35b0),
     (362, "DCM2_ladder_resolved_set::export_class_pass_two", 0x59_6c00),

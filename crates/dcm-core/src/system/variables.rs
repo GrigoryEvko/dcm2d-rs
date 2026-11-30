@@ -54,6 +54,12 @@ pub struct PublicVariable {
     /// The byte +128 of the scalar freedom: the constructor (0x59a3b0) writes 1, and `set_undo_for_dynamic` (0x59a8c0)
     /// writes its argument. `reset_transform` (0x599a60) and `reset_for_compute` (0x599f50) read it.
     pub undo_for_dynamic: bool,
+    /// The clock of the cf list (+344): each move of a cf node of the list to its head (the constructor of the cf
+    /// node and `DCM2_ap_node::activate`, 0x61dab0) or to its tail (`DCM2_ap_node::passify`, 0x61da80) takes the
+    /// next value
+    pub cf_clock: u64,
+    /// The clock value of the last move of the cf node of the dimension (+528) in the cf list
+    pub dimension_stamp: u64,
 }
 
 impl PublicVariable {
@@ -219,8 +225,45 @@ impl<F: Application> System<F> {
             start: 0.0,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
+            cf_clock: 1,
+            dimension_stamp: 1,
         }));
         v
+    }
+
+    /// The next value of the clock of the cf list of `v` ([`PublicVariable::cf_clock`]), or 0 if `v` is not a public
+    /// variable. O(1).
+    pub(crate) fn next_cf_stamp(&mut self, v: Id<GNode>) -> u64 {
+        self.g_nodes[v].public_variable.as_deref_mut().map_or(0, |public| {
+            public.cf_clock += 1;
+            public.cf_clock
+        })
+    }
+
+    /// The cf node of the term `index` of `e` becomes passive (`DCM2_ap_node::passify`, 0x61da80, which moves it to
+    /// the tail of its cf list) or active (`DCM2_ap_node::activate`, 0x61dab0, which moves it to the head). A cf node
+    /// that has the state already does not move. O(1).
+    pub fn set_term_cf_passive(&mut self, e: Id<super::e_node::ENode>, index: usize, passive: bool) {
+        let term = &self.e_nodes[e].terms[index];
+        if term.passive == passive {
+            return;
+        }
+        let stamp = self.next_cf_stamp(term.variable);
+        let term = &mut self.e_nodes[e].terms[index];
+        term.passive = passive;
+        term.cf_stamp = stamp;
+    }
+
+    /// The cf node of the dimension (+528) of the public variable `v` becomes passive or active, as
+    /// [`Self::set_term_cf_passive`]. O(1).
+    pub fn set_dimension_cf_passive(&mut self, v: Id<GNode>, passive: bool) {
+        if self.public_variable(v).dimension_passive == passive {
+            return;
+        }
+        let stamp = self.next_cf_stamp(v);
+        let public = self.public_variable_mut(v);
+        public.dimension_passive = passive;
+        public.dimension_stamp = stamp;
     }
 
     /// `DCM2_variable_g_node::initialise_value()` (0xb7d8d0) for a public variable of the d node `d`. O(1).

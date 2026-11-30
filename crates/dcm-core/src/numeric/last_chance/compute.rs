@@ -286,19 +286,19 @@ impl<F: Application> System<F> {
     fn lc_set_cf_passive(&mut self, g: Id<GNode>, cf: LcCf, passive: bool) {
         match cf.owner {
             Cf::Equation(e) => {
-                let term = self.e_nodes[e]
+                let index = self.e_nodes[e]
                     .terms
-                    .iter_mut()
-                    .find(|t| t.variable == g)
+                    .iter()
+                    .position(|t| t.variable == g)
                     .expect("the g node of a cf node of an e node is a term of the e node");
-                term.passive = passive;
+                self.set_term_cf_passive(e, index, passive);
             }
             Cf::Dimension(_) => {
                 assert!(
                     self.is_public_variable(g),
                     "the activation of the cf node of a chain variable (0x66f030) comes with task N.6 (part b)"
                 );
-                self.public_variable_mut(g).dimension_passive = passive;
+                self.set_dimension_cf_passive(g, passive);
             }
         }
     }

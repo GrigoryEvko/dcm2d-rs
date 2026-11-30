@@ -49,9 +49,6 @@ const CHAINS_BIT: u32 = 0x2000;
 
 /// The visitor `DCM2_lc_query_dep_data` of one query walk of `build` (decompiled lines 435 thru 448). Each field
 /// gives its offset in the object.
-///
-/// The visitor also has a copy of the flag C (+32, the flag +20680 of the subdiagram), which `d_hit` gives to
-/// `direction_irrelevant`. `flag_sympatt_res_sets` gives that flag to no d node in the port.
 struct QueryWalk<'a> {
     /// The g nodes with the flag of the walk (+8)
     walked: BTreeSet<Id<GNode>>,
@@ -61,6 +58,9 @@ struct QueryWalk<'a> {
     found: bool,
     /// The e nodes with the flag of the walk (+8)
     walked_e: BTreeSet<Id<ENode>>,
+    /// The d nodes with the flag C (the copy at +32 of the flag +20680 of the subdiagram), which `d_hit` gives to
+    /// `direction_irrelevant`
+    sympatt: &'a BTreeSet<Id<DNode>>,
 }
 
 impl QueryWalk<'_> {
@@ -217,7 +217,7 @@ impl<F: Application> System<F> {
             } else if self.lc_equal_size_slot(g).is_some() && !self.lc_external_equal_dist(g) {
                 sizes.push(g);
                 continue;
-            } else if self.lc_query(g, &flag) {
+            } else if self.lc_query(g, &flag, &lc.sympatt) {
                 flag.insert(g);
                 true
             } else {
@@ -277,9 +277,10 @@ impl<F: Application> System<F> {
     /// (0x603ad0, [`Self::lc_computed_already`]) gives a node also goes onto the stack with the flag. The original
     /// pushes the object, not the result of `computed_already`.
     ///
-    /// # Panics
-    ///
-    /// For the push of a computing object: the sub-dependant compute after it (task N.6, part b).
+    /// Measured with `gdb` in the CAD sessions 10967 and 11604: `computed_already` gives the object (a split marker,
+    /// the type 23) in the original and in the port, and the records of each `compute` agree. In the CAD session
+    /// 4201, the object is a numeric node (vtable 0xdb3f90), and the records of the seven `compute` entries and the
+    /// code 3 of each `execute` agree.
     fn lc_push_sub_dependant(&self, lc: &mut LastChance, g: Id<GNode>) {
         if !lc.sub_dependants.contains(&g) {
             lc.sub_dependants.push(g);
@@ -288,15 +289,7 @@ impl<F: Application> System<F> {
             && !lc.sub_dependants.contains(&object)
             && self.lc_computed_already(lc, object).is_some()
         {
-            // Measured with `gdb` in the CAD sessions 10967 and 11604: `computed_already` gives the object (a split
-            // marker, the type 23) in the original and in the port, and the records of each `compute` agree. But 7 of
-            // the 11 CAD sessions with this push then differ (the first ones: 11604 at the entry 1918, 10967 at 417).
-            // The cause is after the push, possibly in the compute of the marker by `lc_compute_flagged`.
-            not_ported(
-                "the sub-dependant compute of a computing object that computed_already gives (0x67272b)",
-                0x67_3760,
-                "N.6 (part b)",
-            );
+            lc.sub_dependants.push(object);
         }
     }
 
@@ -332,12 +325,13 @@ impl<F: Application> System<F> {
     /// visitor, null, true, true)` with a new `DCM2_lc_query_dep_data`. The result is the byte +80 of the visitor:
     /// `true` if the walk found a node with the flag F (`flag`). The flag of the walk is local to the walk. O(n + b)
     /// in the nodes and the bonds of the walk.
-    pub(super) fn lc_query(&self, g: Id<GNode>, flag: &BTreeSet<Id<GNode>>) -> bool {
+    pub(super) fn lc_query(&self, g: Id<GNode>, flag: &BTreeSet<Id<GNode>>, sympatt: &BTreeSet<Id<DNode>>) -> bool {
         let mut w = QueryWalk {
             walked: BTreeSet::new(),
             flag,
             found: false,
             walked_e: BTreeSet::new(),
+            sympatt,
         };
         self.lc_next(&mut w, g, None);
         w.found
@@ -378,7 +372,7 @@ impl<F: Application> System<F> {
                     return false;
                 }
             } else if (p1 || p2 || self.v_variable_g(VNode::D(d)).is_none())
-                && !self.lc_direction_irrelevant(h, true)
+                && !self.lc_direction_irrelevant(h, w.sympatt, true)
                 && self.d_towards_this(h) != -1
             {
                 return false;

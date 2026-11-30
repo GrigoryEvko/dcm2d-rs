@@ -69,6 +69,9 @@ pub struct Term {
     /// The component (+80) of a g node term (`DCM2_gcf_node`, 0x58 bytes): a geometry term has one cf node for each
     /// freedom. `None` for the term of a variable (`DCM2_cf_node`).
     pub component: Option<usize>,
+    /// The clock value of the last move of the cf node in the cf list (+344) of a public variable
+    /// ([`super::variables::PublicVariable::cf_clock`]). 0 for the term of a geometry.
+    pub cf_stamp: u64,
 }
 
 /// An equation node: `DCM2_e_node` (0x128 bytes, constructor 0x459360, vtable 0xdbea40).
@@ -382,6 +385,8 @@ impl<F: Application> System<F> {
                 .collect()
         };
         for component in components {
+            // The constructor of a cf node puts it at the head of the cf list of the g node.
+            let cf_stamp = self.next_cf_stamp(g);
             self.e_nodes[e].terms.insert(
                 0,
                 Term {
@@ -392,6 +397,7 @@ impl<F: Application> System<F> {
                     fixed: false,
                     passive: false,
                     component,
+                    cf_stamp,
                 },
             );
         }

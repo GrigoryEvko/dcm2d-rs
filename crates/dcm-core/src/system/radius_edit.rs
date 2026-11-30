@@ -109,7 +109,7 @@ impl<F: Application> System<F> {
     /// The r node constructor `DCM2_r_node(dimension, g, list, t, ar)` (0x9401d0) with its radius bond: the body of
     /// [`Self::new_r_node`] for a list. `internal_source` is the value of the `DCM2_dimension` argument (`None` for a
     /// null argument). The application pointer `ar` is null for an internal r node. O(1).
-    pub(super) fn insert_r_node(
+    pub(crate) fn insert_r_node(
         &mut self,
         list: Id<NodeList<RNode>>,
         ar: AppPtr,

@@ -4,9 +4,9 @@
 //! calls `execute`. `execute` collects the failed node (the root, +3680) and its neighbourhood into stacks, and then
 //! solves the stacks numerically. The port has the path up to `compute` (0x678490) of the first collect:
 //!
-//! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, they do nothing
-//!    (measured: the stacks +8936 and +12104 stay empty, also for the renormalised d nodes and the split markers of
-//!    `x2_comsol_polygon`).
+//! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, `add_internal_bonds`
+//!    does nothing (measured: the stack +8936 stays empty, also for the renormalised d nodes and the split markers of
+//!    `x2_comsol_polygon`). `flag_sympatt_res_sets` gives the flag C to the support d nodes of the ladder resolved sets.
 //! 2. `collect` (0x67b480): `enter_lc_subdiag` (g node slot 221) of the root, then `add_supports` (0x66f690).
 //! 3. `add_supports`: `lc_stack_immediate_supports` (g node slot 219) of each new member, then `wont_solve` (0x66f2f0)
 //!    in the first collect. A `wont_solve` that gives `true` stops the collect, and `execute` gives the code 3.
@@ -33,13 +33,16 @@
 use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 
 pub use self::dependants::{LcCf, LcFlags, LcStacks};
 pub use self::process::LcRecords;
 use super::subdiagram::{NumericG, NumericV, Subdiagram, VRecord};
+use crate::construct::geometry::ViewContext;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
+use crate::model::view::ApplyState;
 use crate::system::directed::DirectedClass;
 use crate::system::e_node::ENode;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
@@ -175,6 +178,12 @@ pub struct LastChance {
     pub cf_stack: Vec<(Id<GNode>, LcCf)>,
     /// The e nodes with the flag of the auto-reset flag +17416
     pub flagged_e: Vec<Id<ENode>>,
+    /// The d nodes with the flag C (the auto-reset flag +20680): `flag_sympatt_res_sets` (0x677500) gives it to the
+    /// d nodes of the supports of each ladder resolved set. `direction_irrelevant` (0x675540) reads it.
+    pub sympatt: BTreeSet<Id<DNode>>,
+    /// The r node +3672: `constrain_circle_radii` (0x67af30) makes it for the one circle whose radius is free, and
+    /// `erase_radius_garbage` (0x66ed90) deletes it. The constructor writes null.
+    pub radius: Option<Id<RNode>>,
 }
 
 impl LastChance {
@@ -212,6 +221,8 @@ impl LastChance {
             circle_roots: Vec::new(),
             cf_stack: Vec::new(),
             flagged_e: Vec::new(),
+            sympatt: BTreeSet::new(),
+            radius: None,
         }
     }
 
@@ -438,7 +449,7 @@ impl<F: Application> System<F> {
         let mut lc = LastChance::new(root);
         lc.sub.partition = Some(p);
         self.lc_add_internal_bonds(p);
-        self.lc_flag_sympatt_res_sets(p);
+        self.lc_flag_sympatt_res_sets(p, &mut lc);
         let start = result.count;
         lc.cost = 0;
         if lc.cost_limit < 0 {
@@ -460,10 +471,10 @@ impl<F: Application> System<F> {
             if quiet {
                 if !self.lc_quiet_pass(&mut lc) {
                     result.code = 3;
-                    self.lc_erase_radius_garbage(&lc);
+                    self.lc_erase_radius_garbage(&mut lc);
                     return;
                 }
-                self.lc_erase_radius_garbage(&lc);
+                self.lc_erase_radius_garbage(&mut lc);
                 if lc.cost_limit < lc.cost {
                     result.code = 3;
                     return;
@@ -474,7 +485,7 @@ impl<F: Application> System<F> {
             }
             if self.lc_identical_members(&lc) > 250 {
                 result.code = 3;
-                self.lc_erase_radius_garbage(&lc);
+                self.lc_erase_radius_garbage(&mut lc);
                 return;
             }
             let counts = (
@@ -495,7 +506,7 @@ impl<F: Application> System<F> {
                     );
                 }
                 // LABEL_72
-                self.lc_erase_radius_garbage(&lc);
+                self.lc_erase_radius_garbage(&mut lc);
                 if lc.cost_limit < lc.cost {
                     result.code = 3;
                     return;
@@ -512,11 +523,11 @@ impl<F: Application> System<F> {
                 let computed = self.lc_compute(p, &mut lc, normal, propagate, incremental);
                 if computed == 2 {
                     result.code = 3;
-                    self.lc_erase_radius_garbage(&lc);
+                    self.lc_erase_radius_garbage(&mut lc);
                     return;
                 }
                 if computed != 1 {
-                    self.lc_erase_radius_garbage(&lc);
+                    self.lc_erase_radius_garbage(&mut lc);
                     if computed == 0 {
                         self.lc_execute_solved(p, &mut lc, [normal, incremental], pass, result);
                         return;
@@ -535,7 +546,7 @@ impl<F: Application> System<F> {
             if lc.drag_mode == 2 {
                 not_ported("the drag mode 2 of execute (LABEL_64)", 0x67_cbf0, "N.6 (part b)");
             }
-            self.lc_erase_radius_garbage(&lc);
+            self.lc_erase_radius_garbage(&mut lc);
             if lc.cost_limit < lc.cost {
                 result.code = 3;
                 return;
@@ -728,32 +739,29 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_last_chance_subdiag::flag_sympatt_res_sets()` (0x677500): the d nodes of each ladder resolved set
-    /// (g node slot 122, [`Self::lc_ladder_resolved_set`]) of `resolved_list` get the flag +20680. O(n).
+    /// (g node slot 122, [`Self::lc_ladder_resolved_set`]) of `resolved_list`, from the head, get the flag C (+20680,
+    /// [`LastChance::sympatt`]). O(n + s) in the nodes of the list and the supports.
     ///
-    /// # Panics
-    ///
-    /// For a ladder resolved set (task N.6, part b).
-    fn lc_flag_sympatt_res_sets(&self, p: Id<Partition>) {
+    /// The d node (+56) of each support bond (the array +544, the count +536), from the index 0, gets the flag
+    /// (slot 18, the base `DCM2_node::set_flag` for each d node class) and goes onto the stack +12104. Only the
+    /// destructor reads that stack (it frees the array), thus the port does not keep it.
+    fn lc_flag_sympatt_res_sets(&self, p: Id<Partition>, lc: &mut LastChance) {
         let list = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.lc_ladder_resolved_set(g) {
-                not_ported(
-                    "flag_sympatt_res_sets of a ladder resolved set",
-                    0x67_7500,
-                    "N.6 (part b)",
-                );
+            if !self.lc_ladder_resolved_set(g) {
+                continue;
+            }
+            for &h in &self.ladder_set_data(g).supports {
+                lc.sympatt.insert(self.bonds[h].d_node);
             }
         }
     }
 
     /// `DCM2_g_node::my_ladder_resolved_set()` (slot 122): the base (0x2772b0) gives null, and only
-    /// `DCM2_ladder_resolved_set` (0xae7ef0) gives a set. The port makes no ladder resolved set: its resolvable test
-    /// (`ladder_resolved_set_resolvable`, 0x91fc90, in `system/sets/ladder.rs`) stops by name before the set is made.
-    /// Thus the result is `false`. O(1).
+    /// `DCM2_ladder_resolved_set` (0xae7ef0) gives the set itself. O(1).
     #[must_use]
-    pub(crate) const fn lc_ladder_resolved_set(&self, g: Id<GNode>) -> bool {
-        let _ = g;
-        false
+    pub(crate) fn lc_ladder_resolved_set(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].ladder_set.is_some()
     }
 
     /// `DCM2_last_chance_subdiag::collect(arg)` (0x67b480), up to the end of `add_supports`. O(n·b) in the members
@@ -818,7 +826,7 @@ impl<F: Application> System<F> {
         if !self.lc_collect_dependants(p, lc, &mut stacks, &mut flags) {
             return false;
         }
-        if lc.collects == 1 && self.lc_constrain_circle_radii(&stacks) {
+        if lc.collects == 1 && self.lc_constrain_circle_radii(lc, &mut stacks) {
             lc.repeat = true;
         }
         let chained = |g: &Id<GNode>| !self.g_nodes[*g].chains.is_empty() || self.geometry(*g).kind.0 == CHAIN;
@@ -1026,12 +1034,22 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the stack has no circle, and the result is 0.
     ///
-    /// # Panics
+    /// For one candidate, the result is `true`:
     ///
-    /// For one candidate: the radius of the candidate (geometry slot 54, or the copy geometry with the inverse
-    /// transform), the new `DCM2_r_node` of the type 3 (+3672) with its readout, and its push onto the v stack come
-    /// with task N.6, part b.
-    fn lc_constrain_circle_radii(&self, stacks: &LcStacks) -> bool {
+    /// 1. The radius r of the candidate. With `main_compute` (0x634bc0: the apply state is 1 or 4), no bit 5 of +488,
+    ///    and no `being_dragged_directly(false)`: the transform T of the geometry in the apply state 1, its inverse
+    ///    (`set_inverse` with the tolerance of the manager globals +104), and the radius of a `DCM2_copy_geometry`
+    ///    with that inverse (`circle_radius(true)`, 0x5b8a20: slot 54 of the geometry with no transform, then the
+    ///    offset 1 of the inverse if it is not 0.0). Else slot 54 (`circle_radius(true)`) of the geometry.
+    /// 2. A new `DCM2_dimension(3, 0.0, NON_RIGID)` with the value r, and a new `DCM2_r_node` of the type 3 (RADIUS)
+    ///    with a null application pointer at the head of the system radius list (+152) of the partition of the
+    ///    candidate ([`LastChance::radius`]).
+    /// 3. `make_readout` (0xb853f0, empty) and slot 51 (`DCM2_r_node::initialise(false, true, false)`, 0x943780).
+    /// 4. The r node goes onto the v stack of `collect`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 15709: the two branches of the radius occur, and the
+    /// new r node is the v record 0 of the `compute` (0x678490) entry.
+    fn lc_constrain_circle_radii(&mut self, lc: &mut LastChance, stacks: &mut LcStacks) -> bool {
         let mut candidate = None;
         for &g in stacks.g.iter().rev() {
             let kind = self.geometry(g).kind.0;
@@ -1061,14 +1079,33 @@ impl<F: Application> System<F> {
             }
             candidate = Some(g);
         }
-        if candidate.is_some() {
-            not_ported(
-                "the radius r node of DCM2_last_chance_subdiag::constrain_circle_radii",
-                0x67_af9c,
-                "N.6 (part b)",
-            );
-        }
-        false
+        let Some(g) = candidate else {
+            return false;
+        };
+        let state = self.globals.apply_state.0;
+        let main_compute = state == 1 || state == 4;
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let radius = if !main_compute || self.g_nodes[g].flags & 0x20 != 0 || self.being_dragged_directly(g, false) {
+            geometry.radius(&view)
+        } else {
+            let t = geometry.transform(&ViewContext {
+                state: ApplyState(1),
+                ..view
+            });
+            let base = geometry.radius(&ViewContext {
+                state: ApplyState(0),
+                ..view
+            });
+            let o1 = t.inverse(view.epsilon).offset_1;
+            if o1 != 0.0 { o1 + base } else { base }
+        };
+        let list = self.system_radius_list(self.partition_of(g));
+        let r = self.insert_r_node(list, AppPtr::NULL, g, ConstraintKind::RADIUS, Some(radius));
+        self.initialise_r_node(r);
+        lc.radius = Some(r);
+        stacks.v.push(VRecord::V(VNode::R(r)));
+        true
     }
 
     /// `DCM2_g_node_util::effectively_fixed_radius(g, equal)` (0x6058b0): `true` if the radius of the circle `g` is
@@ -1408,22 +1445,37 @@ impl<F: Application> System<F> {
     /// 2. `being_dragged_directly(false)` (0x42ecb0: the drag status is not 0) that gives `false` gives `false`.
     /// 3. Bit 23 of +488 (the byte +490 is negative, 0x673a11) or a drag partner (0x673a25) gives `false`.
     /// 4. Each bond of the list +168 from the head, also the passive bonds: a d node that is renormalised (slot 82)
-    ///    and whose slot 164 is `true`, or a minimum d node (slot 122), goes to the next bond. Slot 164 is the base
-    ///    `DCM2_d_node::positioned` (0x3fe240, `xor eax, eax`) for each d node class (read from the vtables of the
-    ///    file). The d node of the object at +72 of the drag data (+328, then +32) also goes to the next bond: only
+    ///    and `defining` (slot 164), or a minimum d node (slot 122), goes to the next bond. Slot 164 is the base
+    ///    (0x3fe240, `xor eax, eax`) for each d node class except the renormalised d node, whose slot 164 is
+    ///    `DCM2_renormalise_d_node::defining` (0x3fe4e0, the byte +320, read with `gdb` in the vtable 0xdbbea0). The
+    ///    d node of the object at +72 of the drag data (+328, then +32) also goes to the next bond: only
     ///    `change_drag_configuration` (0x66d1a0, the drag mode 2, a named stop of the port) writes that object, thus
     ///    it is null. A bond for which `d_towards_this` gives 1 gives `false`.
     /// 5. Else the result is `true`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 5445: a dragged point whose only bond has a defining
+    /// renormalised d node gives 1, and `d_towards_this` does not occur.
+    ///
+    /// The port does not skip the defining renormalised d nodes yet (`SKIP_DEFINING_RENORMALISED`). With the skip,
+    /// 15 generated CAD models that agree go to the drag mode 2 of `execute` (`change_drag_configuration`, a named
+    /// stop), as the original does (measured with `gdb` in the seed 10915). Thus the skip waits for the port of the
+    /// drag mode 2.
     fn lc_being_dragged(&self, g: Id<GNode>) -> bool {
+        /// TODO(drag mode 2 of `execute`, 0x67cca0): set to `true` with the port of `change_drag_configuration`
+        const SKIP_DEFINING_RENORMALISED: bool = false;
         if self.split_parent(g).is_some() || self.drag_status(g) == 0 {
             return false;
         }
         if self.g_nodes[g].flags & 0x80_0000 != 0 || self.drag_partner(g).is_some() {
             return false;
         }
+        let skipped = |d: Id<DNode>| {
+            let defining = self.split_nodes.renormalised.get(&d).is_some_and(|r| r.active);
+            (SKIP_DEFINING_RENORMALISED && defining) || self.is_a_minimum(d)
+        };
         !nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
             .into_iter()
-            .any(|h| !self.is_a_minimum(self.bonds[h].d_node) && self.d_towards_this(h) == 1)
+            .any(|h| !skipped(self.bonds[h].d_node) && self.d_towards_this(h) == 1)
     }
 
     /// `DCM2_lc_util::illegal_lc_support(g)` (0x6742e0): `true` for a free node with the status 11 that is not a rim
@@ -1458,9 +1510,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), a two-point marker, and a ladder resolved
-    /// set, which have their own slot 221 (read from the vtables 0xe18f58 and 0xe208a8 of the file): task N.6 (part
-    /// b). The symmetric pair (0xe1f0d0) and the chain have their own slot 221 too, which the port has.
+    /// For an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0) and a two-point marker, which have their own
+    /// slot 221 (read from the vtable 0xe18f58 of the file): task N.6 (part b). The symmetric pair (0xe1f0d0), the
+    /// ladder resolved set (0xe208a8), and the chain have their own slot 221 too, which the port has.
     pub(crate) fn enter_lc_subdiag(&mut self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
@@ -1485,11 +1537,10 @@ impl<F: Application> System<F> {
             let supports = pair.supports.clone();
             return self.lc_enter_supports(&supports, lc);
         }
-        if node.ladder_set.is_some() {
-            // `DCM2_ladder_resolved_set::enter_lc_subdiag` (0x670bd0) is the loop of `lc_enter_supports` over the
-            // supports +544 (the count +536). With that port, the CAD session 11333 moved to "difference" (the entry
-            // 2324) and no session to "agree", thus the stop stays until the cause is known.
-            not_ported("DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0, "N.6 (part b)");
+        if let Some(set) = node.ladder_set.as_deref() {
+            // `DCM2_ladder_resolved_set::enter_lc_subdiag` (0x670bd0): the supports +544 (the count +536).
+            let supports = set.supports.clone();
+            return self.lc_enter_supports(&supports, lc);
         }
         if node.chain.is_some() {
             return self.lc_enter_chain(g, lc, seed);
