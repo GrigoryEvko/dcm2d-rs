@@ -441,8 +441,11 @@ impl<F: Application> System<F> {
     /// 1. `DCM2_g_node_util::stack_identicals(g, stack, null, true, false, false, true)` (0x60b6c0): `g` and the nodes
     ///    of its active identity bonds, depth first. The sum does not depend on the sequence.
     /// 2. For each identical I: its bonds from the head, up to the first passive bond. A d node with the internal
-    ///    status 14 or 15, slot 82 (`prune_angle_component`, the base gives 0), slot 109 (`a_scaling_bond`, the base
-    ///    gives 0), or [`Self::ud_wd_ignore_bond`] gives nothing. Each other d node adds `freedoms_removed(I, d)`.
+    ///    status 14 or 15, slot 82 (`renormalised`), slot 109 (`a_scaling_bond`, the base gives 0), or
+    ///    [`Self::ud_wd_ignore_bond`] gives nothing. Each other d node adds `freedoms_removed(I, d)`. Slot 82 is
+    ///    0x3fe240 (the result 0) in the vtables of `DCM2_d_node` and `DCM2_directed_d_node`, and it is 0x3fe3a0 (the
+    ///    result 1) in the vtable of `DCM2_renormalise_d_node` (read in the relocations). The renormalised bonds of a
+    ///    split child are active after `set_failing_statuses_post_evaluate`, thus this test has an effect.
     /// 3. The radius bonds of I (+176), up to the first passive bond: an r node with the status 14 or 15 gives
     ///    nothing. Each other r node adds 1, or with a variable (`variable_g`) 1 only if the variable has the status 12.
     /// 4. The cf list of I (+344): a stop for a geometry with a cf node.
@@ -463,7 +466,10 @@ impl<F: Application> System<F> {
                     break;
                 }
                 let d = self.bonds[h].d_node;
-                if matches!(self.d_status(d), 14 | 15) || self.ud_wd_ignore_bond(d) {
+                if matches!(self.d_status(d), 14 | 15)
+                    || self.split_nodes.renormalised.contains_key(&d)
+                    || self.ud_wd_ignore_bond(d)
+                {
                     continue;
                 }
                 total += self.freedoms_removed(x, d);

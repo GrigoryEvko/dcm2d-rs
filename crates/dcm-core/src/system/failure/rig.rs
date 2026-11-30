@@ -298,12 +298,22 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 13 and 14 (a `DCM2_variable_g_node` has its own slot 84, task B.2), the types 4 thru 6 that are
+    /// An equal size of an internal distance (`DCM2_equal_dist`) has its own slot 84 (0x930b10): refer to the code. The
+    /// walk of `stack_computed_supports` pushes it after an internal equal distance.
+    ///
+    /// For the other types 13 and 14 (a `DCM2_variable_g_node` has its own slot 84, task B.2), the types 4 thru 6 that are
     /// not a regenerated parametric (geometry slot 12 of a spline or a conic, task B.3), and the other types that step
     /// 1 does not stop.
     fn internally_rigid(&self, g: Id<GNode>) -> bool {
         let geometry = self.geometry(g);
         let kind = geometry.kind;
+        if let Some(size) = self.g_nodes[g].equal_size.as_deref() {
+            // `DCM2_equal_dist::internally_rigid` (slot 84, 0x930b10): `normal_and_jiggled_within_tolerance` (0x59a8f0)
+            // of the scalar freedom with the linear accuracy (+64, then +88). The values are those of the apply states
+            // 1 and 2, and the compare is `a1 > fabs(v1 − v2)`: a NaN gives `false`.
+            let (normal, jiggled) = (size.value_in(ApplyState(1)), size.value_in(ApplyState(2)));
+            return self.globals.linear_accuracy > (normal - jiggled).abs();
+        }
         if geometry.is_not_geometry() {
             assert!(
                 !matches!(kind.0, 13 | 14),
