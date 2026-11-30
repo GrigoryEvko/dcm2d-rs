@@ -721,7 +721,7 @@ impl<F: Application> System<F> {
     /// The status steps of `DCM2_v_node::initialise` (0xb85c00) for one r node: the stored statuses get the status of
     /// the state, the status 1 goes into the slot of the state and then into each slot, and with manager +2224 = 1 the
     /// two previous statuses get the current status. O(1).
-    pub(super) fn initialise_r_node(&mut self, r: Id<RNode>) {
+    pub(crate) fn initialise_r_node(&mut self, r: Id<RNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
         let node = &mut self.r_nodes[r];

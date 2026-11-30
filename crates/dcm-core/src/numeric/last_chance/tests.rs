@@ -511,43 +511,57 @@ fn a_walk_to_a_not_consistent_child_stops() {
 
 #[test]
 fn constrain_circle_radii_of_points_gives_false() {
-    let (s, [a, b, c], _) = o4();
-    let stacks = LcStacks {
+    let (mut s, [a, b, c], _) = o4();
+    let mut stacks = LcStacks {
         g: vec![a, b, c],
         ..LcStacks::default()
     };
-    assert!(!s.lc_constrain_circle_radii(&stacks));
+    let mut lc = LastChance::new(a);
+    assert!(!s.lc_constrain_circle_radii(&mut lc, &mut stacks));
+    assert!(lc.radius.is_none());
 }
 
-/// One free circle with no radius is the candidate, and the new r node stops by name.
+/// One free circle with no radius is the candidate: a new internal RADIUS r node with the radius of the circle goes
+/// onto the v stack, and `erase_radius_garbage` deletes it.
 #[test]
-#[should_panic(expected = "the radius r node of DCM2_last_chance_subdiag::constrain_circle_radii (0x67af9c)")]
-fn constrain_circle_radii_of_a_free_circle_stops() {
+fn constrain_circle_radii_of_a_free_circle_adds_a_radius() {
     let mut s = system();
     let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
-    let stacks = LcStacks {
+    let mut stacks = LcStacks {
         g: vec![c],
         ..LcStacks::default()
     };
-    let _ = s.lc_constrain_circle_radii(&stacks);
+    let mut lc = LastChance::new(c);
+    assert!(s.lc_constrain_circle_radii(&mut lc, &mut stacks));
+    let r = lc.radius.expect("the new r node is at +3672");
+    assert_eq!(stacks.v, [VRecord::V(VNode::R(r))]);
+    assert_eq!(s.r_nodes[r].kind, ConstraintKind::RADIUS);
+    assert!(s.r_nodes[r].app.is_null());
+    s.lc_erase_radius_garbage(&mut lc);
+    assert!(lc.radius.is_none());
+    assert!(!s.r_nodes.contains(r));
 }
 
 /// A circle with a radius, a fixed circle, and two free circles give no candidate, or two, thus `false`.
 #[test]
 fn constrain_circle_radii_without_one_candidate_gives_false() {
     let (mut s, c, _) = circle_with_radius();
-    let one = |s: &System<TestApp>, g: Vec<Id<GNode>>| {
-        s.lc_constrain_circle_radii(&LcStacks {
-            g,
-            ..LcStacks::default()
-        })
+    let one = |s: &mut System<TestApp>, g: Vec<Id<GNode>>| {
+        let mut lc = LastChance::new(g[0]);
+        s.lc_constrain_circle_radii(
+            &mut lc,
+            &mut LcStacks {
+                g,
+                ..LcStacks::default()
+            },
+        )
     };
-    assert!(!one(&s, vec![c]));
+    assert!(!one(&mut s, vec![c]));
     let fixed = add(&mut s, 20, Shape::Circle([5.0, 0.0], 1.0));
     fix(&mut s, fixed);
-    assert!(!one(&s, vec![c, fixed]));
+    assert!(!one(&mut s, vec![c, fixed]));
     let free = [21, 22].map(|app| add(&mut s, app, Shape::Circle([0.0, 5.0], 1.0)));
-    assert!(!one(&s, free.to_vec()));
+    assert!(!one(&mut s, free.to_vec()));
 }
 
 /// The r node of a circle in the radius list of its partition (`system(false)` gives `false`) fixes the radius. An

@@ -9,7 +9,8 @@ use dcm_frustum::app::Application;
 use super::{LastChance, LcReturn, not_ported};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
-use crate::system::nodes::GNode;
+use crate::numeric::subdiagram::VRecord;
+use crate::system::nodes::{GNode, VNode};
 use crate::system::{Partition, System};
 
 /// The internal status `RESOLVED` (11)
@@ -20,14 +21,33 @@ const UNDER_DEF: i32 = 13;
 const CHAIN: i32 = 22;
 
 impl<F: Application> System<F> {
-    /// `DCM2_last_chance_subdiag::erase_radius_garbage()` (0x66ed90). O(1) in the port.
+    /// `DCM2_last_chance_subdiag::erase_radius_garbage()` (0x66ed90). O(v) in the v records.
     ///
-    /// The function acts only on the r node +3672, which `constrain_circle_radii` makes for the one circle whose
-    /// radius is free. It removes the r node from the v records and from the stack +5800 with its flag +17416, and
-    /// deletes it (slot 21). The port stops by name in `constrain_circle_radii` before it makes the r node
-    /// ([`Self::lc_constrain_circle_radii`]), thus +3672 is null and the function does nothing.
-    pub(super) const fn lc_erase_radius_garbage(&self, lc: &LastChance) {
-        let _ = lc;
+    /// The function acts only on the r node +3672 ([`LastChance::radius`]), which `constrain_circle_radii` makes for
+    /// the one circle whose radius is free. Each v record of the r node gets the null v node (`set_v_node(null)`).
+    /// The r node leaves the stack +5800 with its flag +17416, if it is on the stack. Then slot 21 deletes it
+    /// (`DCM2_r_node::erase`, [`Self::erase_r_node`]), and +3672 becomes null.
+    ///
+    /// The port removes the v records of the r node: the next `collect` makes new arrays before a reader of the v
+    /// records, and the record counts of `execute` come after that `collect`.
+    pub(super) fn lc_erase_radius_garbage(&mut self, lc: &mut LastChance) {
+        let Some(r) = lc.radius.take() else {
+            return;
+        };
+        let s = &mut lc.sub;
+        while let Some(at) = s.v.iter().position(|v| v.node == VNode::R(r)) {
+            s.v.remove(at);
+            for slot in &mut s.equation_slots {
+                if *slot > at {
+                    *slot -= 1;
+                }
+            }
+        }
+        if let Some(at) = lc.dimensions.iter().position(|&v| v == VRecord::V(VNode::R(r))) {
+            lc.dimensions.remove(at);
+            lc.flagged_r.retain(|&f| f != r);
+        }
+        self.erase_r_node(r);
     }
 
     /// The end of `execute` (0x67c830, LABEL_30, decompiled lines 311 thru 445) after a `compute` with the result 0.

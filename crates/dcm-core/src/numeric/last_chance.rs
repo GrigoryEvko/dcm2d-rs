@@ -33,13 +33,16 @@
 use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 
 pub use self::dependants::{LcCf, LcFlags, LcStacks};
 pub use self::process::LcRecords;
 use super::subdiagram::{NumericG, NumericV, Subdiagram, VRecord};
+use crate::construct::geometry::ViewContext;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
+use crate::model::view::ApplyState;
 use crate::system::directed::DirectedClass;
 use crate::system::e_node::ENode;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
@@ -178,6 +181,9 @@ pub struct LastChance {
     /// The d nodes with the flag C (the auto-reset flag +20680): `flag_sympatt_res_sets` (0x677500) gives it to the
     /// d nodes of the supports of each ladder resolved set. `direction_irrelevant` (0x675540) reads it.
     pub sympatt: BTreeSet<Id<DNode>>,
+    /// The r node +3672: `constrain_circle_radii` (0x67af30) makes it for the one circle whose radius is free, and
+    /// `erase_radius_garbage` (0x66ed90) deletes it. The constructor writes null.
+    pub radius: Option<Id<RNode>>,
 }
 
 impl LastChance {
@@ -216,6 +222,7 @@ impl LastChance {
             cf_stack: Vec::new(),
             flagged_e: Vec::new(),
             sympatt: BTreeSet::new(),
+            radius: None,
         }
     }
 
@@ -464,10 +471,10 @@ impl<F: Application> System<F> {
             if quiet {
                 if !self.lc_quiet_pass(&mut lc) {
                     result.code = 3;
-                    self.lc_erase_radius_garbage(&lc);
+                    self.lc_erase_radius_garbage(&mut lc);
                     return;
                 }
-                self.lc_erase_radius_garbage(&lc);
+                self.lc_erase_radius_garbage(&mut lc);
                 if lc.cost_limit < lc.cost {
                     result.code = 3;
                     return;
@@ -478,7 +485,7 @@ impl<F: Application> System<F> {
             }
             if self.lc_identical_members(&lc) > 250 {
                 result.code = 3;
-                self.lc_erase_radius_garbage(&lc);
+                self.lc_erase_radius_garbage(&mut lc);
                 return;
             }
             let counts = (
@@ -499,7 +506,7 @@ impl<F: Application> System<F> {
                     );
                 }
                 // LABEL_72
-                self.lc_erase_radius_garbage(&lc);
+                self.lc_erase_radius_garbage(&mut lc);
                 if lc.cost_limit < lc.cost {
                     result.code = 3;
                     return;
@@ -516,11 +523,11 @@ impl<F: Application> System<F> {
                 let computed = self.lc_compute(p, &mut lc, normal, propagate, incremental);
                 if computed == 2 {
                     result.code = 3;
-                    self.lc_erase_radius_garbage(&lc);
+                    self.lc_erase_radius_garbage(&mut lc);
                     return;
                 }
                 if computed != 1 {
-                    self.lc_erase_radius_garbage(&lc);
+                    self.lc_erase_radius_garbage(&mut lc);
                     if computed == 0 {
                         self.lc_execute_solved(p, &mut lc, [normal, incremental], pass, result);
                         return;
@@ -539,7 +546,7 @@ impl<F: Application> System<F> {
             if lc.drag_mode == 2 {
                 not_ported("the drag mode 2 of execute (LABEL_64)", 0x67_cbf0, "N.6 (part b)");
             }
-            self.lc_erase_radius_garbage(&lc);
+            self.lc_erase_radius_garbage(&mut lc);
             if lc.cost_limit < lc.cost {
                 result.code = 3;
                 return;
@@ -819,7 +826,7 @@ impl<F: Application> System<F> {
         if !self.lc_collect_dependants(p, lc, &mut stacks, &mut flags) {
             return false;
         }
-        if lc.collects == 1 && self.lc_constrain_circle_radii(&stacks) {
+        if lc.collects == 1 && self.lc_constrain_circle_radii(lc, &mut stacks) {
             lc.repeat = true;
         }
         let chained = |g: &Id<GNode>| !self.g_nodes[*g].chains.is_empty() || self.geometry(*g).kind.0 == CHAIN;
@@ -1027,12 +1034,22 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the stack has no circle, and the result is 0.
     ///
-    /// # Panics
+    /// For one candidate, the result is `true`:
     ///
-    /// For one candidate: the radius of the candidate (geometry slot 54, or the copy geometry with the inverse
-    /// transform), the new `DCM2_r_node` of the type 3 (+3672) with its readout, and its push onto the v stack come
-    /// with task N.6, part b.
-    fn lc_constrain_circle_radii(&self, stacks: &LcStacks) -> bool {
+    /// 1. The radius r of the candidate. With `main_compute` (0x634bc0: the apply state is 1 or 4), no bit 5 of +488,
+    ///    and no `being_dragged_directly(false)`: the transform T of the geometry in the apply state 1, its inverse
+    ///    (`set_inverse` with the tolerance of the manager globals +104), and the radius of a `DCM2_copy_geometry`
+    ///    with that inverse (`circle_radius(true)`, 0x5b8a20: slot 54 of the geometry with no transform, then the
+    ///    offset 1 of the inverse if it is not 0.0). Else slot 54 (`circle_radius(true)`) of the geometry.
+    /// 2. A new `DCM2_dimension(3, 0.0, NON_RIGID)` with the value r, and a new `DCM2_r_node` of the type 3 (RADIUS)
+    ///    with a null application pointer at the head of the system radius list (+152) of the partition of the
+    ///    candidate ([`LastChance::radius`]).
+    /// 3. `make_readout` (0xb853f0, empty) and slot 51 (`DCM2_r_node::initialise(false, true, false)`, 0x943780).
+    /// 4. The r node goes onto the v stack of `collect`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 15709: the two branches of the radius occur, and the
+    /// new r node is the v record 0 of the `compute` (0x678490) entry.
+    fn lc_constrain_circle_radii(&mut self, lc: &mut LastChance, stacks: &mut LcStacks) -> bool {
         let mut candidate = None;
         for &g in stacks.g.iter().rev() {
             let kind = self.geometry(g).kind.0;
@@ -1062,14 +1079,33 @@ impl<F: Application> System<F> {
             }
             candidate = Some(g);
         }
-        if candidate.is_some() {
-            not_ported(
-                "the radius r node of DCM2_last_chance_subdiag::constrain_circle_radii",
-                0x67_af9c,
-                "N.6 (part b)",
-            );
-        }
-        false
+        let Some(g) = candidate else {
+            return false;
+        };
+        let state = self.globals.apply_state.0;
+        let main_compute = state == 1 || state == 4;
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let radius = if !main_compute || self.g_nodes[g].flags & 0x20 != 0 || self.being_dragged_directly(g, false) {
+            geometry.radius(&view)
+        } else {
+            let t = geometry.transform(&ViewContext {
+                state: ApplyState(1),
+                ..view
+            });
+            let base = geometry.radius(&ViewContext {
+                state: ApplyState(0),
+                ..view
+            });
+            let o1 = t.inverse(view.epsilon).offset_1;
+            if o1 != 0.0 { o1 + base } else { base }
+        };
+        let list = self.system_radius_list(self.partition_of(g));
+        let r = self.insert_r_node(list, AppPtr::NULL, g, ConstraintKind::RADIUS, Some(radius));
+        self.initialise_r_node(r);
+        lc.radius = Some(r);
+        stacks.v.push(VRecord::V(VNode::R(r)));
+        true
     }
 
     /// `DCM2_g_node_util::effectively_fixed_radius(g, equal)` (0x6058b0): `true` if the radius of the circle `g` is
