@@ -10,7 +10,7 @@
 //! - `DCM2_self_symmetry_identical::process` (0xa637e0) for a geometry that is symmetric to itself about the axis
 //!   (11 models): the IDENTICAL of the two ends, then the prune of the whole star (`DCM2_rigid_star_node::prune_whole`,
 //!   0x931c50) with the status 15. Nearly each call goes to `DCM2_self_symmetry_alignment::alignment` (0xa635d0),
-//!   which has no port.
+//!   which gives NOT_SPECIFIED without sets.
 //! - The PARALLEL of an end and the axis (9 models), then `DCM2_imply_symmetry_identicals_alignments` (0x267810).
 //!   In the measured calls the SYMMETRIC d node has no specified alignment, thus that function returns 0.
 //! - `DCM2_symmetry_triangle` (one model, the seed 2426): an IDENTICAL of two lines perpendicular to the axis.
@@ -33,6 +33,8 @@ use crate::system::{Partition, System};
 
 /// The type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
+/// `DCM_ALIGNMENT_NOT_SPECIFIED`
+const NOT_SPECIFIED: i32 = 0;
 
 impl<F: Application> System<F> {
     /// The case 40 of `strip_zero_triangles` (0xa288e0, decompiled lines 62 to 67) for the symmetry star d node `d`
@@ -42,7 +44,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::imply_symmetry_identicals`] and [`Self::guard_symmetry_triangle`].
+    /// As [`Self::imply_symmetry_identicals`] and [`Self::symmetry_triangle`].
     pub(crate) fn symmetry_star_zero_triangles(&mut self, d: Id<DNode>, system: Id<NodeList<DNode>>) -> i32 {
         debug_assert_eq!(self.d_nodes[d].kind, SYMMETRY_STAR_D);
         let h1 = self.d_nodes[d].bonds[0];
@@ -50,7 +52,7 @@ impl<F: Application> System<F> {
         let partner = self.star_partner(h1);
         let mut count = i32::from(self.imply_symmetry_identicals(d, g, partner, system));
         if !self.bonds[h1].passive {
-            count += self.guard_symmetry_triangle(d);
+            count += self.symmetry_triangle(d, system);
         }
         count
     }
@@ -189,14 +191,16 @@ impl<F: Application> System<F> {
     /// 4. The prune of the star with the status 15.
     ///
     /// The aligner exists for two lines with one of them parallel or perpendicular to the axis. For a directed `a2`
-    /// with an aligner, `relative_alignment_sign(a2, a3)` (0x3b98b0) 0 gives the alignment of
-    /// `DCM2_self_symmetry_alignment::alignment` (0xa635d0).
+    /// with an aligner, `relative_alignment_sign(a2, a3)` (0x3b98b0, [`Self::relative_alignment_sign`]) 0 gives the
+    /// alignment of `DCM2_self_symmetry_alignment::alignment` (0xa635d0, [`Self::self_symmetry_alignment`]) to the
+    /// IDENTICAL. That alignment is NOT_SPECIFIED in each path of the port. `gdb` measured 128 calls in the CAD models
+    /// 1237, 1399, 1599, 2701, 2886, 7438, 9431, 11719, 11794, and 19201: each `relative_alignment_sign` and each
+    /// alignment gives 0.
     ///
     /// # Panics
     ///
-    /// For a directed `a2` with an aligner: `relative_alignment_sign` and `DCM2_self_symmetry_alignment::alignment`
-    /// come with task B.4. Also as [`Self::prune_symmetry_star_d`], and for the type classes of a partition with
-    /// types tables that are not complete.
+    /// As [`Self::relative_alignment_sign`], [`Self::self_symmetry_alignment`], and [`Self::prune_symmetry_star_d`],
+    /// and for the type classes of a partition with types tables that are not complete.
     fn self_symmetry_identical(
         &mut self,
         d: Id<DNode>,
@@ -222,10 +226,15 @@ impl<F: Application> System<F> {
             return false;
         }
         if self.allowed_implication(a2, a3) {
-            assert!(
-                !(self.directed(a2) && aligner),
-                "relative_alignment_sign (0x3b98b0) and DCM2_self_symmetry_alignment::alignment (0xa635d0) of \
-                 DCM2_self_symmetry_identical::process come with task B.4"
+            let alignment = if self.directed(a2) && self.relative_alignment_sign(p, a2, a3) == 0 && aligner {
+                self.self_symmetry_alignment(d, a2, a3)
+            } else {
+                NOT_SPECIFIED
+            };
+            // `make_identical` gives the IDENTICAL the alignment NOT_SPECIFIED (0).
+            assert_eq!(
+                alignment, NOT_SPECIFIED,
+                "the alignment of the IDENTICAL of process (0xa637e0)"
             );
             let new = self.make_identical(p, a2, a3, system);
             if self.collect_constraint_loops(p, 0) {
@@ -234,6 +243,60 @@ impl<F: Application> System<F> {
         }
         self.prune_symmetry_star_d(d);
         true
+    }
+
+    /// `DCM2_g_node::relative_alignment_sign(a1)` (0x3b98b0) of `g` in the active types table of `p` (the partition
+    /// +216). O(1).
+    ///
+    /// The result is 0 if one of the two nodes has no alignment node, or if the two nodes are in different classes.
+    /// Else the difference d of the offsets (`a1` minus `g`, the C remainder by 4) gives 1 for 0, −1 for 2 or −2 (the
+    /// value 3 of `CSWTCH_146`), and 0 for the other values. Thus the result is the sign of
+    /// [`Self::relative_alignment`]: 1 for ALIGN (2), −1 for ANTI_ALIGN (3), else 0.
+    ///
+    /// # Panics
+    ///
+    /// For an alignment table with a case that the port does not have (refer to [`Self::relative_alignment`]).
+    pub(crate) fn relative_alignment_sign(&self, p: Id<Partition>, g: Id<GNode>, a1: Id<GNode>) -> i32 {
+        let tt = self.active_tt(p);
+        match self.relative_alignment(p, tt, g, a1) {
+            Ok(2) => 1,
+            Ok(3) => -1,
+            Ok(_) => 0,
+            Err(e) => panic!("{e} in relative_alignment_sign (0x3b98b0) comes with task B.4"),
+        }
+    }
+
+    /// `DCM2_self_symmetry_alignment::alignment(d, a2, a3)` (0xa635d0) of the aligner of
+    /// `DCM2_self_symmetry_identical::create_aligner` (0xa62d40): a `DCM_alignment`. O(1) in the port.
+    ///
+    /// 1. The axis A is slot 287 of `d`. The result is 0 (NOT_SPECIFIED) if `a2` or `a3` is not a line, or if neither
+    ///    `a2` nor `a3` is symmetric to itself about A (`self_symmetric(A, false, null)`, slot 261).
+    /// 2. `gather_symmetric_pairs_in_sets(A, a2, a3)` (0xa63050) gives 0 if `a2` or `a3` has no set
+    ///    (`DCM2_g_node::my_set(false)`, 0x5f3c90). Then the result is 0.
+    /// 3. Else the pairs of the symmetry stars of the active bonds of A with one end in each of the two sets go to
+    ///    `determine_alignment` (0xa632b0): the near-point vectors between the ends of two pairs and the directions of
+    ///    `a2` and `a3` vote for ALIGN (2) or ANTI_ALIGN (3) with slot 0 of the aligner (`calculate_alignment` of the
+    ///    parallel aligner 0xa48070 or of the perpendicular aligner 0xa47fd0).
+    ///
+    /// # Panics
+    ///
+    /// For two nodes with sets (the step 3): the port has no `DCM2_set_g_node`.
+    pub(crate) fn self_symmetry_alignment(&self, d: Id<DNode>, a2: Id<GNode>, a3: Id<GNode>) -> i32 {
+        let axis = self.star_axis(d);
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(a2) || !line(a3) {
+            return NOT_SPECIFIED;
+        }
+        if !self.self_symmetric_with(a2, axis, false) && !self.self_symmetric_with(a3, axis, false) {
+            return NOT_SPECIFIED;
+        }
+        let (Some(_), Some(_)) = (self.my_set(a2), self.my_set(a3)) else {
+            return NOT_SPECIFIED;
+        };
+        panic!(
+            "gather_symmetric_pairs_in_sets (0xa63050) and determine_alignment (0xa632b0) of two lines in sets come \
+             with task B.4"
+        )
     }
 
     /// `DCM2_imply_symmetry_identicals_alignments(d)` (0x267810) of the symmetry star d node `d`. S is the SYMMETRIC
@@ -272,60 +335,90 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The guard of `DCM2_symmetry_triangle(d, list)` (0xa63fd0) of the symmetry star d node `d` with the axis A and
-    /// the ends g (the first bond) and its partner G. The result is 0. O(b²) in the bonds of the two ends.
+    /// `DCM2_symmetry_triangle(d, list)` (0xa63fd0) of the symmetry star d node `d` with the axis A and the ends g
+    /// (the first bond) and its partner G. The result is the count of the new IDENTICAL d nodes. O(b²) in the bonds of
+    /// the two ends.
     ///
     /// The function returns 0 if g and G have one identity class. Else for each active bond of g
-    /// (`store_all_active`) of the types 2, 6, or 7 to a line X with no identity class of G, and each active bond of G
-    /// of the same type to a line Y: if X and Y are not in the identity class of A, not in one identity class, and
-    /// `allowed_implication(X, Y)` is `true`, `distanced(X, Y)` is `false`, X and Y are perpendicular to A, and
-    /// `DCM2_sym_top_triangle` gives `true`, the function makes the IDENTICAL of X and Y.
+    /// (`store_all_active`, from the top) of the types 2, 6, or 7 to a line X with no identity class of G, and each
+    /// active bond of G (from the top) of the same type to a line Y: if X and Y are not in the identity class of A,
+    /// not in one identity class, `allowed_implication(X, Y)` is `true`, `distanced(X, Y)` (0x48d2f0, the distance
+    /// class +160) is `false`, X and Y are perpendicular to A, and `DCM2_sym_top_triangle(X, Y, g, G, A)` (0xaea670)
+    /// gives `true`, then the IDENTICAL of X and Y (`make_constraint`, 0x5f12d0, with NOT_SPECIFIED) goes into
+    /// `system`. With `collect_constraint_loops(0)`, the constraint loop "DCM2_symmetry_triangle" has the d nodes of
+    /// the two bonds, the star, and the new d node. The tests read the identity classes after each make.
+    ///
+    /// `DCM2_sym_top_triangle` gives `true` for a point g, and `false` for a type other than a point or a circle.
     ///
     /// # Panics
     ///
-    /// For X and Y that pass the tests other than `distanced` and `DCM2_sym_top_triangle` (task B.4). The tests do not
-    /// change the graph, thus the guard stops for each pair where the original can act.
-    fn guard_symmetry_triangle(&self, d: Id<DNode>) -> i32 {
+    /// For a circle g (`std_c_l` of `DCM2_sym_top_triangle`): task B.4. Also for the type classes of a partition with
+    /// types tables that are not complete.
+    fn symmetry_triangle(&mut self, d: Id<DNode>, system: Id<NodeList<DNode>>) -> i32 {
         let axis = self.star_axis(d);
         let h1 = self.d_nodes[d].bonds[0];
         let g = self.bonds[h1].g_node;
         let partner = self.star_partner(h1);
-        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
-        if class(g) > 0 && class(partner) == class(g) {
+        let class = |s: &Self, x: Id<GNode>| s.g_nodes[x].identity_class;
+        if class(self, g) > 0 && class(self, partner) == class(self, g) {
             return 0;
         }
-        let line = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE;
+        let line = |s: &Self, x: Id<GNode>| s.geometry(x).kind == GeometryKind::LINE;
         let (mut first, mut second) = (Vec::new(), Vec::new());
         self.store_active_bonds(g, None, &mut first);
         self.store_active_bonds(partner, None, &mut second);
-        for &h in &first {
+        let p = self.partition_of_d(d);
+        let mut count = 0;
+        for &h in first.iter().rev() {
             let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
             if !matches!(kind, 2 | 6 | 7) {
                 continue;
             }
             let x = self.other_node(h);
-            if (class(x) > 0 && class(partner) == class(x)) || !line(x) {
+            if (class(self, x) > 0 && class(self, partner) == class(self, x)) || !line(self, x) {
                 continue;
             }
-            for &k in &second {
+            for &k in second.iter().rev() {
                 if self.d_nodes[self.bonds[k].d_node].kind.0 != kind {
                     continue;
                 }
                 let y = self.other_node(k);
-                if !line(y) || (class(x) > 0 && class(x) == class(axis)) {
+                let (cx, cy, ca) = (class(self, x), class(self, y), class(self, axis));
+                if !line(self, y) || (cx > 0 && cx == ca) || (cy > 0 && (ca == cy || cx == cy)) {
                     continue;
                 }
-                if class(y) > 0 && (class(axis) == class(y) || class(x) == class(y)) {
+                let distanced = self.equivalent_by_bond_type(x, y, 3);
+                if !self.allowed_implication(x, y)
+                    || distanced
+                    || !self.perpendicular(axis, x)
+                    || !self.perpendicular(axis, y)
+                    || !self.sym_top_triangle(g)
+                {
                     continue;
                 }
-                assert!(
-                    !(self.allowed_implication(x, y) && self.perpendicular(axis, x) && self.perpendicular(axis, y)),
-                    "DCM2_g_node::distanced and DCM2_sym_top_triangle of DCM2_symmetry_triangle (0xa63fd0) come with \
-                     task B.4"
-                );
+                let new = self.make_identical(p, x, y, system);
+                if self.collect_constraint_loops(p, 0) {
+                    let members = vec![self.bonds[h].d_node, self.bonds[k].d_node, d, new];
+                    self.partitions[p].plan.symmetry_identical_loops.push(members);
+                }
+                count += 1;
             }
         }
-        0
+        count
+    }
+
+    /// `DCM2_sym_top_triangle(X, Y, g, G, A)` (0xaea670) with the geometry type of g: `true` for a point (0), and
+    /// `false` for each type other than a circle. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a circle (2): `std_c_l` of the bond data (X, g) and (Y, G) about A comes with task B.4.
+    fn sym_top_triangle(&self, g: Id<GNode>) -> bool {
+        match self.geometry(g).kind.0 {
+            0 => true,
+            2 => panic!("std_c_l of DCM2_sym_top_triangle (0xaea670) for a circle comes with task B.4"),
+            _ => false,
+        }
     }
 
     /// Slot 58 of the symmetry star d node `d` with the status 15: `DCM2_star_d_node::prune` (0x9caf90) calls slot
@@ -442,7 +535,7 @@ mod tests {
         let system = s.partitions[main].system_dimensions;
         let count = s.d_nodes.len();
         assert!(!s.imply_symmetry_identicals(star_d, g[0], g[1], system));
-        assert_eq!(s.guard_symmetry_triangle(star_d), 0);
+        assert_eq!(s.symmetry_triangle(star_d, system), 0);
         assert!(!s.imply_symmetry_identicals_alignments(star_d));
         assert_eq!(s.d_nodes.len(), count);
         assert!(!s.bonds[s.d_nodes[star_d].bonds[0]].passive);
@@ -481,5 +574,26 @@ mod tests {
         assert!(!s.imply_symmetry_identicals(star_d, g[0], g[1], system));
         assert_eq!(s.d_nodes.len(), count);
         assert_eq!(status(&s, star_d), NodeStatus::Redundant as i32);
+    }
+
+    /// Two points give the alignment NOT_SPECIFIED, and two nodes with no alignment node give the sign 0.
+    #[test]
+    fn the_self_symmetry_alignment_of_two_points_is_not_specified() {
+        let (s, g, star_d) = mirror();
+        assert_eq!(s.self_symmetry_alignment(star_d, g[0], g[1]), 0);
+        assert_eq!(s.relative_alignment_sign(s.main, g[0], g[1]), 0);
+    }
+
+    /// Two lines symmetric to themselves about the axis have no set, thus the alignment is NOT_SPECIFIED.
+    #[test]
+    fn two_self_symmetric_lines_with_no_set_give_no_alignment() {
+        let (mut s, g, star_d) = mirror();
+        s.app.shapes.insert(1, Shape::Line([1.0, 0.0], [0.0, 1.0]));
+        s.app.shapes.insert(2, Shape::Line([2.0, 0.0], [0.0, 1.0]));
+        let lines: Vec<_> = (1..=2).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.g_nodes[lines[0]].classes[0] = -2;
+        s.g_nodes[lines[1]].classes[0] = -2;
+        s.g_nodes[g[2]].classes[0] = 2;
+        assert_eq!(s.self_symmetry_alignment(star_d, lines[0], lines[1]), 0);
     }
 }
