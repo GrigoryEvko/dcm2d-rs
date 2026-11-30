@@ -21,7 +21,9 @@ use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 
 use super::subdiagram::Subdiagram;
 use crate::branch;
+use crate::model::arena::Id;
 use crate::system::System;
+use crate::system::nodes::{DNode, VNode};
 
 /// The start factor of the uniform scale of `take_valid_step` (0xad2d20): 1.1.
 const SCALE_START: f64 = 1.1;
@@ -587,7 +589,15 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::compute_succeeded(loose)` (0x75e170). O(n + m).
     ///
-    /// Slot 392 of each row is empty (0x6cf370), and the subdiagram has no row in the list +320 and no inequality
+    /// Slot 49 (`variables_at_compute_success`, the offset 392) of each row of the list +304, from the head. The slot of
+    /// a `DCM2_dimension_row` (0x6d30b0) and of a `DCM2_pp_on_l_row` (0x6d30f0) acts only for an internal equal distance
+    /// (`an_internal_equal_distance`): its equal size (slot 274) gets `update_internal_values(true)`
+    /// (`equal_scalar_update_internal_values`), and each internal distance of the size with a v record in the
+    /// subdiagram gets the size as its value. The slot of the radius, singular tangent, pattern, and symmetry rows is
+    /// empty (0x6cf370, read in the vtables of the loaded library). The slot of a `DCM2_parametric_row` (0x6cf810) calls
+    /// slot 10 of its two help parameters (+80, +88), which the port does not have.
+    ///
+    /// The subdiagram has no row in the list +320 and no inequality
     /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
     /// worst t status 1. The probe `the_numeric_compute_steps_agree` measures 0 at +360 after `resolve_more`. A point and
     /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 11 and 13 call slot
@@ -600,6 +610,20 @@ impl<F: Application> System<F> {
     ///
     /// For a member of the types 7 to 9, 11, 13, or 27 that is not an equal size or a variable g node.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
+        // TODO(task N.4): port slot 10 of the help parameters of `DCM2_parametric_row::variables_at_compute_success`.
+        let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
+        for row in s.rows.iter().rev() {
+            let dimension_row = row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none();
+            if let VNode::D(d) = row.d
+                && dimension_row
+                && self.an_internal_equal_distance(d)
+            {
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal distance has its equal size (slot 274)");
+                self.equal_scalar_update_internal_values(size, true, &in_subdiagram);
+            }
+        }
         if loose || s.inaccurate || s.state == 3 {
             for r in &s.g {
                 self.set_worst_t_status(r.node, crate::model::status::TStatus::Resolution);
