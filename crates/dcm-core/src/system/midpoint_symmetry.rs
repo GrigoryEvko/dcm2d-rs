@@ -231,7 +231,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a bond to a circular pattern with +540 not 0: `DCM2_g_node::patterned` (0x7c0470) comes with task B.4.
-    fn circular_closed_patterned(&self, g: Id<GNode>, a: Id<GNode>) -> bool {
+    pub(crate) fn circular_closed_patterned(&self, g: Id<GNode>, a: Id<GNode>) -> bool {
         for h in self.active_stack(g, ConstraintKind(PATTERN_STAR_BOND)) {
             let Some(pattern) = self.bond_pattern_node(h) else {
                 continue;

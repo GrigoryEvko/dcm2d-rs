@@ -133,7 +133,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::sym_sym_class_tests`], [`Self::self_symmetric`], and [`Self::symmetric_with`].
-    fn sym_sym_ladder(
+    pub(super) fn sym_sym_ladder(
         &self,
         axis: Id<GNode>,
         gact: Id<GNode>,

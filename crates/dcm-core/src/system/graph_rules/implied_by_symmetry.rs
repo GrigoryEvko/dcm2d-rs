@@ -1,0 +1,866 @@
+//! `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30, the decompiled line 1026 of
+//! `prune_overconstrained`): the rules of the symmetry stars, in the sequence of the original.
+//!
+//! The function calls these rules (the decompiled lines of 0xa7ca30). A rule that gives `true` before the step 6 stops
+//! the function with `true`. From the step 6, each rule runs, and the result is the OR of the results:
+//!
+//! 1. "circle_coincident_due_to_symmetry" (lines 291 to 605, inline): a guard.
+//! 2. `impose_symmetry_zero_diamond` (0xa57cd0, lines 609 to 713): a guard.
+//! 3. `self_symmetry_triangles(list, list, true)` (0xa7c860, line 718): a port (refer to `System::self_symmetry_triangles`
+//!    in the module `prune`).
+//! 4. For each type 41 d node: `imply_sym_from_self_sym` (0xa520d0) two times, `check_and_make_case_1` (0xa48ca0),
+//!    `imply_symmetries_on_dependencies_from_splines` (0xa5aff0), the conic rule (lines 879 to 993), and
+//!    `DCM2_sym_sym_ladder` (0xa99c50, lines 738 to 1041): guards.
+//! 5. `imply_symmetric_splines_from_deps` (0xa5a100, line 1043): a guard.
+//! 6. `imply_symmetries_from_self_syms` (0xa603b0, lines 1052 to 1101): a port.
+//! 7. If the count of the SYMMETRIC constraints (global data +52) is 0, the function returns.
+//! 8. `imply_concentric_symmetries` (0xa5e650, line 1119): a guard.
+//! 9. `sym_lad_imply_simple_constraints` (0xa507a0, lines 1152 to 1165): a port (the module `symmetry_ladder`).
+//! 10. `imply_extra_symmetries` (0xa79110) two times, `imply_equivalences` (0xa6ed80) two times,
+//!     `DCM2_directions_across_axes` (0xa99d60), "imply_ellipse_self_symmetries" (lines 1229 to 1528, inline),
+//!     `midpoint_occs` (0xa6f8c0) two times, `midpoint_circle_lines` (0xa6fbb0), the rectangles
+//!     (`create_coi_to_side_midpoint`, 0xa4bdf0), `imply_equal_distance_symmetries` (0xa6b2d0),
+//!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
+//!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860): guards.
+//!
+//! A guard reads the conditions of the decompiled code up to a test that the port does not have. Then it stops with
+//! a named panic. A guard can stop where the original does not act, because it does not do the last tests.
+//!
+//! Measured with `gdb` (a breakpoint on the entry and the return of each rule) in the generated models of the class
+//! "difference" of the baseline at 0ffcf4b6: in the COMSOL profile, `imply_symmetries_from_self_syms` gives 1 in 28
+//! of the 167 models, `imply_equivalences` in one (4905), and `self_symmetry_triangles` in five. No other rule gives
+//! 1.
+
+use std::collections::HashSet;
+
+use dcm_frustum::app::Application;
+
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
+use crate::system::effectively_fixed::a_concentric_geometry;
+use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::type_classes::GComp;
+use crate::system::{Partition, System};
+
+/// The type 42: the d node of a pattern star
+const PATTERN_STAR_D: ConstraintKind = ConstraintKind(42);
+/// The type bits (geometry +28) of the nodes that the zero diamond loop of 0xa7ca30 (line 625) skips
+const ZERO_DIAMOND_SKIP_BITS: u32 = 0x0A70_3800;
+/// The bond type 1 of `store_active_along` (0xa604df): the bit 1 of the d node properties (+284)
+const ALONG_CONCENTRIC: u32 = 1;
+/// The component 512 (a position) of `stack_equivalence_path`
+const POSITION: GComp = GComp(512);
+/// The component 514 (a circle) of `stack_equivalence_path`
+const CIRCLE_COMP: GComp = GComp(514);
+/// The component 1025 (a ray) of `stack_equivalence_path`
+const RAY: GComp = GComp(1025);
+
+/// `true` for a circle (the type 2) or the type 12.
+const fn is_circle(kind: GeometryKind) -> bool {
+    matches!(kind.0, 2 | 12)
+}
+
+impl<F: Application> System<F> {
+    /// The class (+144) of `g`. O(1).
+    fn ibs_class(&self, g: Id<GNode>) -> i32 {
+        self.g_nodes[g].identity_class
+    }
+
+    /// `true` if `a` and `b` have one identity class (+144, more than 0). O(1).
+    fn ibs_one_class(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let c = self.ibs_class(a);
+        c > 0 && c == self.ibs_class(b)
+    }
+
+    /// The type 41 d nodes of `list` with an active first bond (`+52 != 1` of the first h node), in the sequence of
+    /// the list. O(d).
+    fn ibs_axis_stars(&self, list: Id<NodeList<DNode>>) -> Vec<Id<DNode>> {
+        nodes_of(&self.d_nodes, &self.d_lists, list)
+            .into_iter()
+            .filter(|&d| {
+                self.d_nodes[d].kind == ConstraintKind::AXIS_SYMMETRY && !self.bonds[self.d_nodes[d].bonds[0]].passive
+            })
+            .collect()
+    }
+
+    /// The rules of `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30) before
+    /// `self_symmetry_triangles`: the steps 1 and 2 of the module doc. O(d·b²) plus the walks.
+    ///
+    /// # Panics
+    ///
+    /// As the guards.
+    pub(in crate::system) fn implied_by_symmetry_before_triangles(&self, p: Id<Partition>) {
+        self.guard_circle_coincident_due_to_symmetry(p);
+        self.guard_impose_symmetry_zero_diamond(p);
+    }
+
+    /// The rules of `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30) after
+    /// `self_symmetry_triangles`: the steps 4 to 10 of the module doc. The result is `true` if a rule made a d node.
+    /// O(d·b²) plus the rules.
+    ///
+    /// # Panics
+    ///
+    /// As the guards and the ported rules.
+    pub(in crate::system) fn implied_by_symmetry_after_triangles(&mut self, p: Id<Partition>) -> bool {
+        self.guard_symmetry_star_rules(p);
+        self.guard_symmetric_splines_from_deps(p);
+        let mut made = self.imply_symmetries_from_self_syms_all(p);
+        if self.partitions[p].global_data.symmetric == 0 {
+            return made;
+        }
+        self.guard_concentric_symmetries(p);
+        made |= self.symmetry_ladder_implies(p);
+        self.guard_rules_after_ladders(p);
+        made
+    }
+
+    /// The guard of the rule "circle_coincident_due_to_symmetry" (lines 291 to 605 of 0xa7ca30). O(d·b²).
+    ///
+    /// For each type 41 d node of the system dimension list with an active first bond, with the ends A (slot 282) and
+    /// O (slot 283) and the axis X: if A is a point and A and O are not in one identity class, each COINCIDENT of A to
+    /// a circle C (the type 2 or 12) and each COINCIDENT of O to a node with the class of C (more than 0) make a pair.
+    /// A pair whose concentric point of C (`concentric_point(C, 0)`) is coincident to X goes to the next bond.
+    ///
+    /// # Panics
+    ///
+    /// For another pair: the fixed tests and the distance tests before the CONCENTRIC of the rule come with task B.4.
+    fn guard_circle_coincident_due_to_symmetry(&self, p: Id<Partition>) {
+        for d in self.ibs_axis_stars(self.partitions[p].system_dimensions) {
+            let (a, o, axis) = self.symmetry_star_nodes(d);
+            if self.geometry(a).kind != GeometryKind::POINT || self.ibs_one_class(a, o) {
+                continue;
+            }
+            let o_bonds = self.active_stack(o, ConstraintKind::COINCIDENT);
+            for h in self.active_stack(a, ConstraintKind::COINCIDENT) {
+                let c = self.other_node(h);
+                if !is_circle(self.geometry(c).kind) {
+                    continue;
+                }
+                for &k in &o_bonds {
+                    if !self.ibs_one_class(self.other_node(k), c) {
+                        continue;
+                    }
+                    let centre = self.concentric_point(c, false);
+                    if centre.is_some_and(|q| self.coincident_to(q, axis)) {
+                        continue;
+                    }
+                    panic!(
+                        "circle_coincident_due_to_symmetry in DCM2_constraints_implied_by_symmetry (0xa7ca30) comes \
+                         with task B.4"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The guard of `impose_symmetry_zero_diamond` (0xa57cd0, lines 609 to 713 of 0xa7ca30). O(n·s²).
+    ///
+    /// With SYMMETRIC constraints (global data +52 not 0): each g node G of `unknown_list` with two or more active
+    /// SYMMETRY bonds (the type 40). For two bonds i < j whose star partners have one identity class (not the class of
+    /// G), with G not self symmetric about the axis of i (`self_symmetric(axis, false)`), the axes of i and j not in
+    /// one class, and `allowed_implication` of the two axes, the rule calls `impose_symmetry_zero_diamond`.
+    ///
+    /// # Panics
+    ///
+    /// For such a pair: `impose_symmetry_zero_diamond` comes with task B.4.
+    fn guard_impose_symmetry_zero_diamond(&self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        if partition.global_data.symmetric == 0 {
+            return;
+        }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, partition.unknown) {
+            // The type bits of the geometry (+28): the original skips the nodes with a bit of 0xA703800 (line 625).
+            if self.geometry(g).type_bit & ZERO_DIAMOND_SKIP_BITS != 0 {
+                continue;
+            }
+            let bonds = self.active_stack(g, ConstraintKind::SYMMETRY);
+            if bonds.len() <= 1 {
+                continue;
+            }
+            let mut identicals = Vec::new();
+            self.flag_identicals_in_order(g, &mut identicals);
+            for (i, &hi) in bonds.iter().enumerate() {
+                let partner = self.star_partner(hi);
+                if identicals.contains(&partner) {
+                    continue;
+                }
+                let axis_i = self.star_axis(self.bonds[hi].d_node);
+                if self.self_symmetric_with(g, axis_i, false) {
+                    continue;
+                }
+                for &hj in &bonds[i + 1..] {
+                    if !self.ibs_one_class(self.star_partner(hj), partner) {
+                        continue;
+                    }
+                    let axis_j = self.star_axis(self.bonds[hj].d_node);
+                    assert!(
+                        self.ibs_one_class(axis_j, axis_i) || !self.allowed_implication(axis_i, axis_j),
+                        "impose_symmetry_zero_diamond (0xa57cd0) in DCM2_constraints_implied_by_symmetry (0xa7ca30) \
+                         comes with task B.4"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The guards of the loop of the type 41 d nodes (lines 738 to 1041 of 0xa7ca30). O(d·b²).
+    ///
+    /// For each type 41 d node of the system dimension list with an active first bond, with the axis X (the node of
+    /// the first bond) and the ends A (slot 282) and O (slot 283):
+    ///
+    /// 1. `imply_sym_from_self_sym(star, false)` and `(star, true)` (0xa520d0) with the active SYMMETRY bonds of X:
+    ///    [`Self::guard_imply_sym_from_self_sym`].
+    /// 2. If X, A, and O are lines: `check_and_make_case_1` (0xa48ca0) after the tests of the TANGENT circles of A.
+    /// 3. Two splines (the type 5): `imply_symmetries_on_dependencies_from_splines` (0xa5aff0). Two conics (the type 6):
+    ///    the rule of the control points.
+    /// 4. `DCM2_sym_sym_ladder(X, A, O, null, flag, &stop, list, d)` (0xa99c50) for each star with no flag: the star
+    ///    gets the flag of the loop. The port of the read paths is [`Self::sym_sym_ladder`].
+    ///
+    /// # Panics
+    ///
+    /// Where a rule can act: task B.4.
+    fn guard_symmetry_star_rules(&self, p: Id<Partition>) {
+        let mut flagged = HashSet::new();
+        for d in self.ibs_axis_stars(self.partitions[p].system_dimensions) {
+            let (a, o, _) = self.symmetry_star_nodes(d);
+            let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            let axis_bonds = self.active_stack(axis, ConstraintKind::SYMMETRY);
+            self.guard_imply_sym_from_self_sym(a, o, axis, &axis_bonds);
+            self.guard_imply_sym_from_self_sym(o, a, axis, &axis_bonds);
+            let (ka, ko) = (self.geometry(a).kind, self.geometry(o).kind);
+            if self.geometry(axis).kind == GeometryKind::LINE && ka == GeometryKind::LINE && ko == GeometryKind::LINE {
+                self.guard_check_and_make_case_1(a, o, axis);
+            }
+            assert!(
+                !(ka == GeometryKind::SPLINE && ko == GeometryKind::SPLINE),
+                "imply_symmetries_on_dependencies_from_splines (0xa5aff0) comes with task B.4"
+            );
+            assert!(
+                !(ka == GeometryKind::CONIC && ko == GeometryKind::CONIC),
+                "the conic rule of DCM2_constraints_implied_by_symmetry (0xa7ca30, line 879) comes with task B.4"
+            );
+            let star = self
+                .symmetry_star_of_d(d)
+                .expect("a type 41 d node is a star d node of a symmetry star (slot 288)");
+            if flagged.insert(star) {
+                self.sym_sym_ladder(axis, a, o, &mut flagged);
+            }
+        }
+    }
+
+    /// The guard of `imply_sym_from_self_sym(star, a2, stack, list)` (0xa520d0) for the end `e` (gact with `a2`
+    /// false, goth with `a2` true) and the other end `f`. `axis_bonds` are the active SYMMETRY bonds of the axis
+    /// `axis`. O(s·b).
+    ///
+    /// For each bond with the axis Y (slot 287): if `e` is self symmetric about Y (`self_symmetric(Y, false)`), the
+    /// partner P of the bond is not in the class of `axis`, and `symmetric_to(e, P)` gives S that is not in the class
+    /// of `f` or of `e`, and `f` and S are not symmetric about Y, the rule can make the SYMMETRIC of `f` and S.
+    ///
+    /// # Panics
+    ///
+    /// For such a bond: the 4-argument `allowed_implication` and the SYMMETRIC come with task B.4.
+    fn guard_imply_sym_from_self_sym(&self, e: Id<GNode>, f: Id<GNode>, axis: Id<GNode>, axis_bonds: &[Id<Bond>]) {
+        for &h in axis_bonds {
+            let y = self.star_axis(self.bonds[h].d_node);
+            assert!(
+                !matches!(self.geometry(e).kind.0, 3 | 5 | 6),
+                "self_symmetric of an ellipse, a spline, or a conic in imply_sym_from_self_sym (0xa520d0) comes with \
+                 task B.4"
+            );
+            if !self.self_symmetric_with(e, y, false) {
+                continue;
+            }
+            let partner = self.star_partner(h);
+            if self.ibs_one_class(partner, axis) {
+                continue;
+            }
+            let Some((s, _)) = self.symmetric_to(e, partner) else {
+                continue;
+            };
+            let cs = self.ibs_class(s);
+            if (cs <= 0 || (cs != self.ibs_class(f) && cs != self.ibs_class(e))) && !self.symmetric_with(f, s, y) {
+                panic!("the SYMMETRIC of imply_sym_from_self_sym (0xa520d0) comes with task B.4");
+            }
+        }
+    }
+
+    /// The guard of the TANGENT block of the lines 759 to 866 of 0xa7ca30, with the lines `a`, `o`, and `axis`.
+    /// O(b²).
+    ///
+    /// For each active TANGENT of `a` to a circle C (the type 2 or 12) with more than two active TANGENT bonds, if C
+    /// is tangent to `o`, the concentric point Q of C is coincident to `axis`, and Q has an active COINCIDENT to a line
+    /// perpendicular to `axis`: each TANGENT line T of C not in the class of `o` or `a` and parallel to `a` or `o` gives
+    /// `check_and_make_case_1`.
+    ///
+    /// # Panics
+    ///
+    /// For such a line T: `check_and_make_case_1` (0xa48ca0) comes with task B.4.
+    fn guard_check_and_make_case_1(&self, a: Id<GNode>, o: Id<GNode>, axis: Id<GNode>) {
+        for h in self.active_stack(a, ConstraintKind::TANGENT) {
+            let c = self.other_node(h);
+            if !is_circle(self.geometry(c).kind) {
+                continue;
+            }
+            let tangents = self.active_stack(c, ConstraintKind::TANGENT);
+            if tangents.len() <= 2 || !self.tangent_to(c, o) {
+                continue;
+            }
+            let Some(q) = self.concentric_point(c, false) else {
+                continue;
+            };
+            if !self.coincident_to(q, axis) {
+                continue;
+            }
+            let normal = self.active_stack(q, ConstraintKind::COINCIDENT).into_iter().any(|k| {
+                let line = self.other_node(k);
+                self.geometry(line).kind == GeometryKind::LINE && self.perpendicular(line, axis)
+            });
+            if !normal {
+                continue;
+            }
+            for &t in &tangents {
+                let line = self.other_node(t);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                let ct = self.ibs_class(line);
+                if ct > 0 && (ct == self.ibs_class(o) || ct == self.ibs_class(a)) {
+                    continue;
+                }
+                assert!(
+                    !(self.g_parallel(line, a) || self.g_parallel(line, o)),
+                    "check_and_make_case_1 (0xa48ca0) in DCM2_constraints_implied_by_symmetry (0xa7ca30) comes with \
+                     task B.4"
+                );
+            }
+        }
+    }
+
+    /// The guard of `imply_symmetric_splines_from_deps(unknown_list, list, global data)` (0xa5a100, line 1043). O(n).
+    ///
+    /// The rule collects the splines (the type 5) of `unknown_list` and returns 0 if it finds none. Then it reads the
+    /// active SYMMETRY bonds (the type 40) of a dependency of each spline. With no SYMMETRIC constraint (global data
+    /// +52), no node has such a bond, and the rule makes nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with SYMMETRIC constraints: task B.4.
+    fn guard_symmetric_splines_from_deps(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.symmetric == 0 {
+            return;
+        }
+        // A dependency N of a spline S (a bond of the type 15) with an active SYMMETRY to P, and a bond of the type 15
+        // of P to a spline S2 that is not in the class of S. The original reads one dependency of S (slot 264, or the
+        // ic node of slot 440): the guard reads each.
+        let dependence = ConstraintKind(15);
+        let spline = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .filter(|&s| self.geometry(s).kind == GeometryKind::SPLINE)
+            .any(|s| {
+                self.active_bonds(s)
+                    .into_iter()
+                    .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == dependence)
+                    .any(|h| {
+                        let n = self.other_node(h);
+                        self.active_stack(n, ConstraintKind::SYMMETRY).into_iter().any(|k| {
+                            self.active_stack(self.star_partner(k), dependence)
+                                .into_iter()
+                                .any(|m| {
+                                    let s2 = self.other_node(m);
+                                    self.geometry(s2).kind == GeometryKind::SPLINE && !self.ibs_one_class(s, s2)
+                                })
+                        })
+                    })
+            });
+        assert!(
+            !spline,
+            "imply_symmetric_splines_from_deps (0xa5a100) of a spline comes with task B.4"
+        );
+    }
+
+    /// The two loops of `imply_symmetries_from_self_syms` (lines 1047 to 1101 of 0xa7ca30) with a
+    /// `DCM2_auto_reset_flag`. The result is the OR of the results. O(n·b³) in the worst case.
+    ///
+    /// 1. Each type 41 d node of the system dimension list (also with a passive first bond) whose first bond has a
+    ///    line L with no flag: the identicals of L get the flag (`set_flag_on_identicals`), then
+    ///    [`Self::imply_symmetries_from_self_syms`] of L.
+    /// 2. Each line L of `unknown_list` with no flag and the fixed state 0 (+140): the same.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::imply_symmetries_from_self_syms`].
+    fn imply_symmetries_from_self_syms_all(&mut self, p: Id<Partition>) -> bool {
+        let (system, unknown) = (self.partitions[p].system_dimensions, self.partitions[p].unknown);
+        let mut flagged = Vec::new();
+        let mut result = false;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
+            if self.d_nodes[d].kind != ConstraintKind::AXIS_SYMMETRY {
+                continue;
+            }
+            let line = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            if self.geometry(line).kind == GeometryKind::LINE && !flagged.contains(&line) {
+                self.flag_identicals_in_order(line, &mut flagged);
+                result |= self.imply_symmetries_from_self_syms(line, system);
+            }
+        }
+        for line in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.geometry(line).kind == GeometryKind::LINE
+                && !flagged.contains(&line)
+                && self.g_nodes[line].fixed.0 == 0
+            {
+                self.flag_identicals_in_order(line, &mut flagged);
+                result |= self.imply_symmetries_from_self_syms(line, system);
+            }
+        }
+        result
+    }
+
+    /// The static `imply_symmetries_from_self_syms(l, list)` (0xa603b0) of the line `l`. The result is `true` if the
+    /// rule made a d node. O(b⁴) in the COINCIDENT bonds of the walk.
+    ///
+    /// A circle C with its centre P on `l`, and a line M perpendicular to `l` with two points X and Y on C, give X and
+    /// Y symmetric about `l`, or one point if X and Y are on one side of the centre along M:
+    ///
+    /// 1. For each active COINCIDENT of `l` (`store_all_active(6)`, from the top) to a node P: the active COINCIDENT
+    ///    bonds of P along the CONCENTRIC bonds (`store_active_along(1, 6)`, from the top). For each such bond of a
+    ///    circle C (the type 2 or 12) to X:
+    /// 2. For each active COINCIDENT of X to a line M perpendicular to `l` (`DCM2_g_node::perpendicular`), and each
+    ///    active COINCIDENT of M to Y: if X and Y are not in one identity class, X or Y is not fixed (+140), and X and
+    ///    Y are not symmetric about `l` (`symmetric_with`):
+    /// 3. The first bond of the walk of the step 1 whose circle C' has the class of C and whose other node Y' has the
+    ///    class of Y (each more than 0), with no circular closed pattern of X and Y
+    ///    (`DCM2_g_node::circular_closed_patterned`) and no pattern test that rejects it, gives the make.
+    /// 4. With the values x, y', c, c' (slot 169) of X, Y', C, and C', and the base point b (slot 51) and the
+    ///    direction m (slot 172) of M: with u = (x − b)·m − (c − b)·m and v = (y' − b)·m − (c' − b)·m (`%` is the dot
+    ///    product), and L the linear resolution: if (L > u and L > v) or (u > −L and v > −L), the IDENTICAL of X and Y
+    ///    (`make_constraint(IDENTICAL)`). Else the SYMMETRIC of X and Y about `l`, and `count_dimension(9)`.
+    /// 5. With `collect_constraint_loops(0)`: the constraint loop "imply_symmetries_from_self_syms" of the d nodes of
+    ///    the paths of the walk, and the new d node.
+    ///
+    /// After a make, the walk goes to the next COINCIDENT of M.
+    ///
+    /// # Panics
+    ///
+    /// For a pattern star bond (the type 42) of X in the step 3: the pattern tests (slot 290 of the pattern d node,
+    /// `pattern_reference`, `fixed_set`, `concentric`, and `line_through_points` of the pattern centre) come with task
+    /// B.4. Also as the makes.
+    fn imply_symmetries_from_self_syms(&mut self, l: Id<GNode>, list: Id<NodeList<DNode>>) -> bool {
+        let mut result = false;
+        for c0 in self.active_stack(l, ConstraintKind::COINCIDENT) {
+            let point = self.other_node(c0);
+            let mut along: Vec<Id<Bond>> = self
+                .store_active_along(point, ALONG_CONCENTRIC, false)
+                .into_iter()
+                .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT)
+                .collect();
+            along.reverse();
+            for &h4 in &along {
+                let circle = self.bonds[h4].g_node;
+                let x = self.other_node(h4);
+                if !is_circle(self.geometry(circle).kind) {
+                    continue;
+                }
+                for h9 in self.active_stack(x, ConstraintKind::COINCIDENT) {
+                    let m = self.other_node(h9);
+                    if !self.perpendicular(m, l) || self.geometry(m).kind != GeometryKind::LINE {
+                        continue;
+                    }
+                    for h105 in self.active_stack(m, ConstraintKind::COINCIDENT) {
+                        let y = self.other_node(h105);
+                        let cy = self.ibs_class(y);
+                        let free = self.g_nodes[x].fixed.0 != 0 || self.g_nodes[y].fixed.0 != 0;
+                        if !((cy <= 0 || self.ibs_class(x) != cy) && free) || self.symmetric_with(x, y, l) {
+                            continue;
+                        }
+                        let Some(h103) = self.self_sym_match(&along, circle, x, y, m) else {
+                            continue;
+                        };
+                        let walk = SelfSymWalk {
+                            l,
+                            c0,
+                            h4,
+                            h9,
+                            h105,
+                            h103,
+                        };
+                        self.make_self_sym_constraint(walk, list);
+                        result = true;
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// The step 3 of [`Self::imply_symmetries_from_self_syms`]: the first bond of `along` whose circle has the class
+    /// of `circle` and whose other node has the class of `y`, with no test that rejects it. O(s·b).
+    ///
+    /// # Panics
+    ///
+    /// For a pattern star bond of `x`: task B.4.
+    fn self_sym_match(
+        &self,
+        along: &[Id<Bond>],
+        circle: Id<GNode>,
+        x: Id<GNode>,
+        y: Id<GNode>,
+        _m: Id<GNode>,
+    ) -> Option<Id<Bond>> {
+        along.iter().copied().find(|&h103| {
+            if !self.ibs_one_class(self.bonds[h103].g_node, circle) || !self.ibs_one_class(self.other_node(h103), y) {
+                return false;
+            }
+            if self.circular_closed_patterned(x, y) {
+                return false;
+            }
+            let pattern = self
+                .active_bonds(x)
+                .into_iter()
+                .any(|h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_D);
+            assert!(
+                !pattern,
+                "the pattern tests of imply_symmetries_from_self_syms (0xa603b0) come with task B.4"
+            );
+            true
+        })
+    }
+
+    /// The steps 4 and 5 of [`Self::imply_symmetries_from_self_syms`] for the bonds of `walk`. O(b) plus the make.
+    ///
+    /// # Panics
+    ///
+    /// As the makes.
+    fn make_self_sym_constraint(&mut self, walk: SelfSymWalk, list: Id<NodeList<DNode>>) {
+        let SelfSymWalk {
+            l,
+            c0,
+            h4,
+            h9,
+            h105,
+            h103,
+        } = walk;
+        let (point, circle, x) = (self.other_node(c0), self.bonds[h4].g_node, self.other_node(h4));
+        let (m, y) = (self.other_node(h9), self.other_node(h105));
+        let (circle2, y2) = (self.bonds[h103].g_node, self.other_node(h103));
+        let mut members = vec![self.bonds[c0].d_node];
+        members.extend(self.equivalence_path(point, circle, POSITION));
+        members.push(self.bonds[h4].d_node);
+        members.extend(self.equivalence_path(circle, circle2, CIRCLE_COMP));
+        members.extend(self.equivalence_path(x, self.bonds[h9].g_node, POSITION));
+        members.push(self.bonds[h9].d_node);
+        members.extend(self.equivalence_path(m, self.bonds[h105].g_node, RAY));
+        members.push(self.bonds[h105].d_node);
+        members.extend(self.equivalence_path(y, y2, POSITION));
+        members.extend(self.equivalence_path(point, circle2, POSITION));
+        let view = self.bond_globals().view;
+        let px = self.bond_geometry(x).value(&view);
+        let py = self.bond_geometry(y2).value(&view);
+        let line = self.bond_geometry(m);
+        let base = line.line_base_point(&view);
+        let dir = line.direction(&view);
+        let pc = self.bond_geometry(circle).value(&view);
+        let pc2 = self.bond_geometry(circle2).value(&view);
+        let u = (px - base).dot(dir) - (pc - base).dot(dir);
+        let v = (py - base).dot(dir) - (pc2 - base).dot(dir);
+        let tolerance = self.globals.resolutions.linear;
+        let identical = (tolerance > u && tolerance > v) || (u > -tolerance && v > -tolerance);
+        let make = if identical { "IDENTICAL" } else { "SYMMETRIC" };
+        let _ = (list, members);
+        panic!("the {make} of imply_symmetries_from_self_syms (0xa603b0) comes with task B.4 ({x:?}, {y:?}, {l:?})");
+    }
+
+    /// The guard of `imply_concentric_symmetries(d, list)` (0xa5e650, line 1119 of 0xa7ca30). O(d·b²).
+    ///
+    /// The rule runs for each type 41 d node of the system dimension list that is not ignored
+    /// (`DCM2_d_node::ignore`), with an active first bond and an end A (slot 282) of a concentric geometry (a point, a
+    /// circle, the type 12, or an ellipse). With the other end O and the axis X (slot 287):
+    ///
+    /// 1. The active bonds along the CONCENTRIC bonds of A and of O (`store_active_along(1)`, each read from the top).
+    ///    The identicals of A and O get the flag.
+    /// 2. For each bond of A, the node G of the bond with no flag and not of the type 3 or 17 gets the flag on its
+    ///    identicals. For each bond of O whose node H has no flag and the type of G: if G and H are not symmetric about
+    ///    X (`DCM2_g_node::symmetric`), a G that is not a circle, a circle G with the radius class (+156) of H, or a
+    ///    circle G with a TANGENT block can make the SYMMETRIC of G and H.
+    ///
+    /// # Panics
+    ///
+    /// For such a pair: the 4-argument `allowed_implication`, the TANGENT block, and the SYMMETRIC come with task B.4.
+    fn guard_concentric_symmetries(&self, p: Id<Partition>) {
+        for d in self.ibs_axis_stars(self.partitions[p].system_dimensions) {
+            let (a, o, _) = self.symmetry_star_nodes(d);
+            if self.d_ignore(d) || !a_concentric_geometry(self.geometry(a).kind) {
+                continue;
+            }
+            let axis = self.star_axis(d);
+            let along = |g: Id<GNode>| -> Vec<Id<GNode>> {
+                let mut nodes: Vec<_> = self
+                    .store_active_along(g, ALONG_CONCENTRIC, false)
+                    .into_iter()
+                    .map(|h| self.bonds[h].g_node)
+                    .collect();
+                nodes.reverse();
+                nodes
+            };
+            let o_nodes = along(o);
+            let mut flagged = Vec::new();
+            self.flag_identicals_in_order(a, &mut flagged);
+            self.flag_identicals_in_order(o, &mut flagged);
+            for g in along(a) {
+                let kind = self.geometry(g).kind;
+                if flagged.contains(&g) || matches!(kind.0, 3 | 17) {
+                    continue;
+                }
+                self.flag_identicals_in_order(g, &mut flagged);
+                for &h in &o_nodes {
+                    if flagged.contains(&h) || self.geometry(h).kind != kind || self.g_symmetric(g, h, axis) {
+                        continue;
+                    }
+                    let radius = self.g_nodes[g].classes[2];
+                    let acts = !is_circle(kind)
+                        || (radius != 0 && radius == self.g_nodes[h].classes[2])
+                        || (!self.active_stack(g, ConstraintKind::TANGENT).is_empty()
+                            && !self.active_stack(h, ConstraintKind::TANGENT).is_empty());
+                    assert!(!acts, "imply_concentric_symmetries (0xa5e650) comes with task B.4");
+                }
+            }
+        }
+    }
+
+    /// The guards of the rules after the ladders (the step 10 of the module doc). O(d·b²).
+    ///
+    /// # Panics
+    ///
+    /// Where a rule can act: task B.4.
+    fn guard_rules_after_ladders(&self, p: Id<Partition>) {
+        let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        for list in [dimensions, system] {
+            self.guard_imply_extra_symmetries(list);
+        }
+        self.guard_imply_equivalences(system);
+        self.guard_symmetric_rectangles(p);
+    }
+
+    /// The guard of `imply_equivalences(list, list, a3)` (0xa6ed80) with `a3` false and true. O(d·s²).
+    ///
+    /// For each type 41 d node of `list` that is not ignored, with an active first bond and an axis X (slot 287) with
+    /// no flag: the identicals of X get the flag. Each active type 41 bond of X gives two entries, (A, O) and (O, A),
+    /// of its star. An end of a concentric geometry has the key 2·c (c the concentric class +152), and the
+    /// concentric points (`concentric_point(0)`) replace the two nodes. An angular end (a line) has the key 2·c (c
+    /// the parallel class +148), or 1 − 2·c with the bit 0x40000000 of c. A key 0 gives no entry. Two entries whose
+    /// keys have one half pair the two other ends.
+    ///
+    /// # Panics
+    ///
+    /// For a pair of other ends that are not in one identity class, and not concentric (for the concentric
+    /// geometries) or not parallel (for the lines): `my_set`, `relative_alignment`, `causes_tc_contradiction`,
+    /// `non_coi_fixed_points`, and the make come with task B.4.
+    fn guard_imply_equivalences(&self, list: Id<NodeList<DNode>>) {
+        for ellipses in [false, true] {
+            let mut flagged = Vec::new();
+            for d in self.ibs_axis_stars(list) {
+                let axis = self.star_axis(d);
+                if self.d_ignore(d) || flagged.contains(&axis) {
+                    continue;
+                }
+                self.flag_identicals_in_order(axis, &mut flagged);
+                let mut entries = self.equivalence_entries(axis, ellipses);
+                entries.sort_by_key(|entry| entry.key);
+                self.guard_equivalence_groups(&entries, ellipses);
+            }
+        }
+    }
+
+    /// The entries of `imply_equivalences` (0xa6ed80, decompiled lines 133 to 203) of the axis `axis`: two entries for
+    /// each active type 41 bond of the axis, (A, O) and (O, A) of its star. With `ellipses` (the argument `a3`), only
+    /// the ellipse ends (the type 3) give an entry, and they use the angular key. O(s).
+    fn equivalence_entries(&self, axis: Id<GNode>, ellipses: bool) -> Vec<EquivalenceEntry> {
+        let mut entries = Vec::new();
+        for h in self.active_stack(axis, ConstraintKind::AXIS_SYMMETRY) {
+            let d = self.bonds[h].d_node;
+            let (ga, go, _) = self.symmetry_star_nodes(d);
+            for (e, f) in [(ga, go), (go, ga)] {
+                if ellipses && self.geometry(e).kind != GeometryKind::ELLIPSE {
+                    continue;
+                }
+                let (mut end, mut partner) = (e, f);
+                let key = if a_concentric_geometry(self.geometry(e).kind) && !ellipses {
+                    end = self.concentric_point(e, false).unwrap_or(e);
+                    partner = self.concentric_point(f, false).unwrap_or(f);
+                    2 * self.g_nodes[e].classes[1]
+                } else if self.an_angular_geometry_strict(e) {
+                    let c = self.g_nodes[e].classes[0];
+                    if c & 0x4000_0000 != 0 { 1 - 2 * c } else { 2 * c }
+                } else {
+                    continue;
+                };
+                if key != 0 {
+                    let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                    entries.push(EquivalenceEntry {
+                        key,
+                        end,
+                        partner,
+                        axis,
+                    });
+                }
+            }
+        }
+        entries
+    }
+
+    /// The pairs of `imply_equivalences` (0xa6ed80, decompiled lines 207 to 339) of the sorted `entries`: the first
+    /// entry of each group of keys with one half pairs with each other entry of the group. O(s).
+    ///
+    /// For the leader i and the entry j, with the axes of their stars: `my_set` (null in the port) passes, and
+    /// `relative_alignment` of the two axes must not be 0. A concentric leader (not with `ellipses`) makes the
+    /// IDENTICAL (two points) or the CONCENTRIC of the partners if they are not in one class, not concentric, and
+    /// `allowed_implication` passes. An angular leader makes the PARALLEL or the PERPENDICULAR of the partners if
+    /// they are not parallel and not perpendicular.
+    ///
+    /// # Panics
+    ///
+    /// Where the rule can make a d node: `causes_tc_contradiction`, `non_coi_fixed_points`, and the makes come with
+    /// task B.4. Also for an alignment table that the port does not have.
+    fn guard_equivalence_groups(&self, entries: &[EquivalenceEntry], ellipses: bool) {
+        let mut i = 0;
+        while i < entries.len() {
+            let leader = entries[i];
+            let concentric = !ellipses && a_concentric_geometry(self.geometry(leader.end).kind);
+            let mut j = i + 1;
+            while j < entries.len() && entries[j].key / 2 == leader.key / 2 {
+                let other = entries[j];
+                j += 1;
+                let p = self.partition_of(leader.axis);
+                let aligned = self
+                    .relative_alignment(p, self.active_tt(p), leader.axis, other.axis)
+                    .unwrap_or_else(|e| panic!("relative_alignment in imply_equivalences (0xa6ed80): {e}"));
+                if aligned == 0 {
+                    continue;
+                }
+                let (fi, fj) = (leader.partner, other.partner);
+                let acts = if concentric {
+                    !self.ibs_one_class(fj, fi) && !self.concentric(fj, fi) && self.allowed_implication(fj, fi)
+                } else {
+                    !self.g_parallel(fj, fi) && !self.perpendicular(fj, fi)
+                };
+                assert!(!acts, "the make of imply_equivalences (0xa6ed80) comes with task B.4");
+            }
+            i = j;
+        }
+    }
+
+    /// The guard of `imply_extra_symmetries(list, system)` (0xa79110): `imply_extra_symmetries_case_1` (0xa55900) for
+    /// each type 41 d node of `list` that is not ignored, with an active first bond and a point A (slot 282). The
+    /// other cases have the guards of [`Self::guard_rules_after_ladders`]. O(d·b³).
+    ///
+    /// The case 1 with the ends A and O and the axis X: each COINCIDENT (`store_all_bonds(6)`) of A to a line L1 not in
+    /// the class of X and not self symmetric about X, and each COINCIDENT of O to a line L2 not in the class of L1 and
+    /// not self symmetric about X, with L1 and L2 not symmetric about X (`DCM2_g_node::symmetric`), and a point Q of
+    /// L1 (not in the class of A or O) coincident to X and to L2 (`all_coincident_to`): the SYMMETRIC of L1 and L2.
+    ///
+    /// # Panics
+    ///
+    /// For such a point Q: the 4-argument `allowed_implication` and the SYMMETRIC come with task B.4.
+    fn guard_imply_extra_symmetries(&self, list: Id<NodeList<DNode>>) {
+        for d in self.ibs_axis_stars(list) {
+            if self.d_ignore(d) {
+                continue;
+            }
+            let (a, o, _) = self.symmetry_star_nodes(d);
+            if self.geometry(a).kind != GeometryKind::POINT {
+                continue;
+            }
+            let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            let lines_of = |g: Id<GNode>| -> Vec<Id<GNode>> {
+                self.all_bonds_stack(g, ConstraintKind::COINCIDENT)
+                    .into_iter()
+                    .map(|h| self.other_node(h))
+                    .filter(|&n| self.geometry(n).kind == GeometryKind::LINE)
+                    .collect()
+            };
+            let o_lines = lines_of(o);
+            for l1 in lines_of(a) {
+                if self.ibs_one_class(l1, axis) || self.self_symmetric(l1, axis) {
+                    continue;
+                }
+                for &l2 in &o_lines {
+                    if self.ibs_one_class(l2, l1) || self.self_symmetric(l2, axis) || self.g_symmetric(l1, l2, axis) {
+                        continue;
+                    }
+                    let meet = self
+                        .all_bonds_stack(l1, ConstraintKind::COINCIDENT)
+                        .into_iter()
+                        .any(|h| {
+                            let q = self.other_node(h);
+                            let cq = self.ibs_class(q);
+                            self.geometry(q).kind == GeometryKind::POINT
+                                && (cq <= 0 || (cq != self.ibs_class(o) && cq != self.ibs_class(a)))
+                                && self.all_coincident_to(q, axis)
+                                && self.all_coincident_to(q, l2)
+                        });
+                    assert!(
+                        !meet,
+                        "the SYMMETRIC of imply_extra_symmetries_case_1 (0xa55900) comes with task B.4"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The guard of the rectangles of lines 1548 to 1684 of 0xa7ca30 (`DCM2_rectangle::collect_rectangles` and
+    /// `create_coi_to_side_midpoint`, 0xa4bdf0). O(n·b).
+    ///
+    /// A point of `unknown_list` with two or more active SYMMETRY bonds and more than two active COINCIDENT bonds to
+    /// lines goes to `collect_rectangles`.
+    ///
+    /// # Panics
+    ///
+    /// For such a point: task B.4.
+    fn guard_symmetric_rectangles(&self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(g).kind != GeometryKind::POINT || self.active_stack(g, ConstraintKind::SYMMETRY).len() <= 1
+            {
+                continue;
+            }
+            let lines = self
+                .active_stack(g, ConstraintKind::COINCIDENT)
+                .into_iter()
+                .filter(|&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE)
+                .count();
+            assert!(
+                lines <= 2,
+                "DCM2_rectangle::collect_rectangles and create_coi_to_side_midpoint (0xa4bdf0) come with task B.4"
+            );
+        }
+    }
+}
+
+/// One entry of `imply_equivalences` (0xa6ed80): the arrays v72, v76, v78, and v80 of the original.
+#[derive(Clone, Copy, Debug)]
+struct EquivalenceEntry {
+    /// The key: 2·c for a concentric class c, or the parallel key of an angular end
+    key: i32,
+    /// The end (or its concentric point)
+    end: Id<GNode>,
+    /// The other end of the star (or its concentric point)
+    partner: Id<GNode>,
+    /// The axis of the star (the node of the first bond of the type 41 d node)
+    axis: Id<GNode>,
+}
+
+/// The bonds of one make of `imply_symmetries_from_self_syms` (0xa603b0).
+#[derive(Clone, Copy, Debug)]
+struct SelfSymWalk {
+    /// The line `l` (the axis)
+    l: Id<GNode>,
+    /// The COINCIDENT of `l` to the point P (v108)
+    c0: Id<Bond>,
+    /// The COINCIDENT of the circle C to X, along the CONCENTRIC bonds of P (v4)
+    h4: Id<Bond>,
+    /// The COINCIDENT of X to the line M (v9)
+    h9: Id<Bond>,
+    /// The COINCIDENT of M to Y (v105)
+    h105: Id<Bond>,
+    /// The COINCIDENT of the circle C' to Y' of the walk of P (v103)
+    h103: Id<Bond>,
+}
