@@ -18,7 +18,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{GNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -264,10 +264,71 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::set_singular_vs` (0x97cfb0), which sets the bit 0x10 of +228 of each v node of the singular
     /// list (+3648) and the byte +3092 of its partition. O(1).
     ///
-    /// Only `start_point_singularity_analysis` (0x97ec20) writes the singular count and the singular list, and the
-    /// port stops there (`numeric/resolvable.rs`). Thus each count is 0 and each list is empty, and the degree is 0.
+    /// Only `start_point_singularity_analysis` (0x97ec20, `numeric/singularity.rs`) writes the singular count and the
+    /// singular list. The walk goes from the head of the resolved list (+72). A node with a subdiagram is a
+    /// numerical node (slot 992, then slot 1000 `get_subdiagram`, +528). The sum wraps as the `add` of the original.
+    /// O(n) in the resolved nodes and the singular lists.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::set_singular_vs`].
     pub fn update_degree_of_singularity(&mut self, p: Id<Partition>) {
-        self.partitions[p].singularity_degree = 0;
+        let mut degree = 0_i32;
+        let resolved = self.partitions[p].resolved;
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            let Some(s) = self.g_nodes[g].subdiagram.as_deref() else {
+                continue;
+            };
+            degree = degree.wrapping_add(s.singular_count);
+            let list = s.singular_list.clone();
+            self.set_singular_vs(&list);
+        }
+        self.partitions[p].singularity_degree = degree;
+    }
+
+    /// `DCM2_subdiagram::set_singular_vs()` (0x97cfb0): each v node of the singular list, from its front, gets the
+    /// bit 0x10 of +228, and its partition (slot 224, `idim_sys`) gets the byte +3092. O(k) in the list and the
+    /// singular nodes of the partition.
+    ///
+    /// Slot 1032 (`DCM2_d_node::system(false)`) of a system node gives the node of the application (slot 1040,
+    /// `application_partner`) the bit in place of the node. The port stops for a v node with no application
+    /// pointer.
+    ///
+    /// # Panics
+    ///
+    /// For a v node with no application pointer (`application_partner`, 0x97cfb0).
+    pub fn set_singular_vs(&mut self, list: &[VNode]) {
+        for &v in list {
+            let app = match v {
+                VNode::D(d) => self.d_nodes[d].app,
+                VNode::R(r) => self.r_nodes[r].app,
+            };
+            assert!(
+                !app.is_null(),
+                "application_partner of a system v node in set_singular_vs (0x97cfb0) is not in the slice"
+            );
+            // Slot 224 (`idim_sys`): the owner of the list of the node. An r node can be in the radius list (+160) or
+            // in the system radius list of its partition.
+            let p = match v {
+                VNode::D(d) => self.partition_of_d(d),
+                VNode::R(r) => {
+                    let list = self.r_nodes[r].links.list_field();
+                    self.partition_list
+                        .iter()
+                        .copied()
+                        .find(|&p| {
+                            let partition = &self.partitions[p];
+                            list.is_some() && (partition.radii == list || partition.system_radii == list)
+                        })
+                        .expect("an r node of a singular list is in a radius list of a partition")
+                }
+            };
+            let partition = &mut self.partitions[p];
+            if !partition.singular_vs.contains(&v) {
+                partition.singular_vs.push(v);
+            }
+            partition.singular_set = true;
+        }
     }
 }
 

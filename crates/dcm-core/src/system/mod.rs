@@ -156,7 +156,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
-use nodes::{Bond, DNode, GNode, Geometry, RNode, RadiusBond};
+use nodes::{Bond, DNode, GNode, Geometry, RNode, RadiusBond, VNode};
 
 /// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
 /// reads. Each field gives its offset.
@@ -428,6 +428,12 @@ pub struct Partition {
     /// The twelve `DCM2_dof_cache` objects (+3120 thru +3208) of the support searches: `reset` (0x641bd0) makes new
     /// ones if `e_status` is not 0 or `a2` is set
     pub dof_caches: dof::cache::SupportCaches,
+    /// The v nodes of the partition with the bit 0x10 of their flag word +228 (the singular bit), in the order of
+    /// the first set. Only `DCM2_subdiagram::set_singular_vs` (0x97cfb0) sets the bit. The port keeps the bit here,
+    /// and no step of the port clears it.
+    pub singular_vs: Vec<VNode>,
+    /// The byte +3092: `set_singular_vs` writes 1 for each singular v node of the partition
+    pub singular_set: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -509,6 +515,8 @@ impl Partition {
             second_jiggle_start: 0,
             dof_calculator: None,
             dof_caches: Default::default(),
+            singular_vs: Vec::new(),
+            singular_set: false,
         }
     }
 }

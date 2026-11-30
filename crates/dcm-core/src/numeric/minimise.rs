@@ -562,7 +562,7 @@ impl<F: Application> System<F> {
     /// M(i, j)`, and also `H(c_j, c_i)` if the two numeric geometries are different (`same` clear). If `|M(i, j)|` is
     /// more than A, the limit `c_j` becomes the step limit j of ng2 if it is more, and then the limit `c_i` the step
     /// limit i of ng1. The nodes have no offset base (slot 96).
-    fn write_2nd_derivative_terms(
+    pub(super) fn write_2nd_derivative_terms(
         &self,
         (r1, l1): (&NumericG, &[f64; COMPONENTS]),
         (r2, l2): (&NumericG, &[f64; COMPONENTS]),
