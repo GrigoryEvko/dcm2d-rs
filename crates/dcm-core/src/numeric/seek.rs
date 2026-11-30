@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_numerical_gives_the_fixed_nodes_back_and_the_pre_solve_of_this_model_stops() {
+    fn seek_numerical_gives_the_fixed_nodes_back_and_the_occurrence_solve_of_this_model_resolves() {
         let (mut s, [l1, _, _, p4]) = angle_lines();
         let main = s.main;
         s.globals.all_numerical = true;
@@ -361,15 +361,9 @@ mod tests {
         // The free nodes reach `resolvable`. In this model, the trial path goes through `full_pre_solve` (0x871240)
         // to the outer solve `solve_constraints` (0x766e70). After a failed solve, the occurrence solve of the mode 1
         // removes a row in its Newton loop (`remove_overconstraining_equation`, 0x765490), adds it again, and then
-        // stops at slot 600 (`mark_occ_row`) of the mode 3 of the same function. The cause is open (task N.7): the
-        // model of the oracle scenario gives the state 1 with no such step.
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
-        let payload = stop.expect_err("slot 600 of the mode 3 is not ported");
-        let text = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
-            .unwrap_or_default();
-        assert!(text.contains("mark_occ_row"), "{text}");
+        // marks a row in the mode 3 of the same function (slot 600, `mark_occ_row`), before the solve of the mode 2.
+        // The cause of the occurrence path is open (task N.7): the model of the oracle scenario gives the state 1
+        // with no such step.
+        assert!(s.resolve_all_numerically(main, true));
     }
 }

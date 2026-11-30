@@ -191,7 +191,7 @@ impl<F: Application> System<F> {
     /// `from`, with an identity d node (bit 0 of +296), and with `active` only if the two bonds of the d node are
     /// active: the other node with no flag gets the same walk, with the pair of the bond as `from` and `active`
     /// false. O(n + b) in the identicals.
-    pub(super) fn ctf_set_flag_on_identicals(
+    pub(crate) fn ctf_set_flag_on_identicals(
         &self,
         g: Id<GNode>,
         from: Option<Id<crate::system::nodes::Bond>>,

@@ -420,6 +420,10 @@ pub struct Subdiagram {
     /// help-point root takes the residual of a minimum-distance root (`write_residual`, 0x719da0), and
     /// `use_hp_for_deriv_and_residual` (0x709b90) gives `false`.
     pub flag_377: bool,
+    /// The e record indices of the equation rows in the order of the construction of the list +304. The level pass
+    /// of `solve_constraints(1, check_occs)` (0x765850) moves the rows, thus this order can differ from the order of
+    /// [`Self::equations`]. An empty vector is the order of the e records.
+    pub equation_order: Vec<usize>,
 }
 
 impl Subdiagram {
@@ -498,6 +502,7 @@ impl Subdiagram {
             inaccurate: false,
             removed_occ_component: false,
             flag_377: false,
+            equation_order: Vec::new(),
         }
     }
 

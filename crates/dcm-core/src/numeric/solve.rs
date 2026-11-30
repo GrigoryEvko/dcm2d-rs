@@ -120,23 +120,95 @@ pub enum RowAt {
 }
 
 impl Subdiagram {
-    /// The rows of the list +304 from its head (the walk with +16): the reverse of the order of the construction.
-    /// The equation row of each e record is at its position ([`Self::equation_row_after`]). O(m).
+    /// The rows of the list +304 in the order of the construction (the walk from the tail with +24). The equation
+    /// row of each e record is at its position ([`Self::equation_row_after`]), and the equation rows at one position
+    /// are in the sequence of [`Self::equation_order`]. O(m).
     #[must_use]
-    pub fn rows_from_head(&self) -> Vec<RowAt> {
-        let mut order = Vec::with_capacity(self.rows.len() + self.equation_row_after.len());
+    pub fn construction_order(&self) -> Vec<RowAt> {
+        let count = self.equation_row_after.len();
+        let sequence: Vec<usize> = if self.equation_order.len() == count {
+            self.equation_order.clone()
+        } else {
+            (0..count).collect()
+        };
+        let mut order = Vec::with_capacity(self.rows.len() + count);
         let mut next = 0;
         for i in 0..=self.rows.len() {
-            while self.equation_row_after.get(next).is_some_and(|&at| at <= i) {
-                order.push(RowAt::Equation(next));
+            while let Some(&e) = sequence.get(next)
+                && self.equation_row_after[e] <= i
+            {
+                order.push(RowAt::Equation(e));
                 next += 1;
             }
             if i < self.rows.len() {
                 order.push(RowAt::Matrix(i));
             }
         }
+        order
+    }
+
+    /// The rows of the list +304 from its head (the walk with +16): the reverse of
+    /// [`Self::construction_order`]. O(m).
+    #[must_use]
+    pub fn rows_from_head(&self) -> Vec<RowAt> {
+        let mut order = self.construction_order();
         order.reverse();
         order
+    }
+
+    /// Put the rows of the list +304 into a new order of the construction. `order` holds each row one time: the
+    /// matrix rows go into [`Self::rows`] in the new order, and the equation rows get their new positions. O(m).
+    ///
+    /// # Panics
+    ///
+    /// If `order` does not hold each matrix row one time.
+    pub fn set_construction_order(&mut self, order: &[RowAt]) {
+        let mut old: Vec<Option<MatrixRow>> = std::mem::take(&mut self.rows).into_iter().map(Some).collect();
+        self.equation_order.clear();
+        for &at in order {
+            match at {
+                RowAt::Matrix(i) => self
+                    .rows
+                    .push(old[i].take().expect("each row goes to the list one time")),
+                RowAt::Equation(e) => {
+                    self.equation_order.push(e);
+                    self.equation_row_after[e] = self.rows.len();
+                }
+            }
+        }
+    }
+
+    /// The row numbers of the row `at` of the list +304: the numbers of a matrix row, or the one number of an
+    /// equation row. O(1).
+    #[must_use]
+    pub fn row_numbers(&self, at: RowAt) -> &[i32] {
+        match at {
+            RowAt::Matrix(i) => &self.rows[i].numbers,
+            RowAt::Equation(e) => std::slice::from_ref(&self.nl_rows[e]),
+        }
+    }
+
+    /// The row numbers of the row `at`, for a change. O(1).
+    pub fn row_numbers_mut(&mut self, at: RowAt) -> &mut [i32] {
+        match at {
+            RowAt::Matrix(i) => &mut self.rows[i].numbers,
+            RowAt::Equation(e) => std::slice::from_mut(&mut self.nl_rows[e]),
+        }
+    }
+
+    /// m becomes 0, and each component of each row of the list +304, in the order of the construction, whose number
+    /// `keep` keeps gets the next number (`DCM2_matrix_row::set_row_number`). The other numbers do not change. O(m).
+    pub fn renumber_components(&mut self, keep: impl Fn(i32) -> bool) {
+        let mut m = 0;
+        for at in self.construction_order() {
+            for number in self.row_numbers_mut(at) {
+                if keep(*number) {
+                    *number = m;
+                    m += 1;
+                }
+            }
+        }
+        self.m = m;
     }
 
     /// `DCM2_subdiagram::restore_rows()` (0x75f500): m becomes 0, and each row of the list +304, in the order of
@@ -154,27 +226,20 @@ impl Subdiagram {
     /// The equation rows of a local subdiagram are in the list at their positions ([`Self::equation_row_after`]),
     /// and each one has one row.
     pub fn renumber_rows(&mut self, mut keep: impl FnMut(RowRef<'_>) -> bool) -> i32 {
-        let (mut m, mut removed, mut next) = (0, 0, 0);
-        let count = self.rows.len();
-        for i in 0..=count {
-            while self.equation_row_after.get(next).is_some_and(|&at| at <= i) {
-                if keep(RowRef::Equation(next)) {
-                    self.nl_rows[next] = m;
-                    m += 1;
-                } else {
-                    self.nl_rows[next] = -1;
-                    removed += 1;
+        let (mut m, mut removed) = (0, 0);
+        for at in self.construction_order() {
+            let kept = match at {
+                RowAt::Equation(e) => keep(RowRef::Equation(e)),
+                RowAt::Matrix(i) => keep(RowRef::Matrix(&self.rows[i])),
+            };
+            let numbers = self.row_numbers_mut(at);
+            if kept {
+                for (number, i) in numbers.iter_mut().zip(0..) {
+                    *number = m + i;
                 }
-                next += 1;
-            }
-            if i == count {
-                break;
-            }
-            if keep(RowRef::Matrix(&self.rows[i])) {
-                self.rows[i].set_row_numbers_from(m);
-                m += i32::try_from(self.rows[i].numbers.len()).unwrap_or(i32::MAX);
+                m += i32::try_from(numbers.len()).unwrap_or(i32::MAX);
             } else {
-                self.rows[i].omit_row(-1);
+                numbers.fill(-1);
                 removed += 1;
             }
         }
@@ -389,65 +454,189 @@ impl<F: Application> System<F> {
     }
 
     /// The path of LABEL_29 of `solve_constraints(check, rank, count)` (0x766e70) after a successful
-    /// `solve_constraints(1, true)` (the decompiled lines 525 to 838 and 874 to 900). The result is 0, 1, or 3. O(s³)
-    /// for the ranks.
+    /// `solve_constraints(1, true)` (the decompiled lines 525 to 900). The result is 0, 1, 2, or 3. O(s³) for each
+    /// rank, and the cost of the solves.
     ///
-    /// 1. Without the byte +145 (the Newton loop of the mode 1 removed no row), each row from the head with the first
-    ///    row number −2 gets the next row numbers from m, and the byte +69 = 0. s = max(m, n).
-    /// 2. The Jacobian of s × s (`derivatives`, [`Self::subdiagram_derivatives`]) goes to
-    ///    `remove_overconstraining_equation(J, 3, false, &row, &k)` ([`Self::remove_overconstraining_equation`]). A
-    ///    result of 0 or less stops the loop of the removals.
-    /// 3. Let m₁ = m and r₁ the rank of the rows (`matrix_rank`). Each component of each row, in the order of the
+    /// 1. Each row gets the byte +69 = 0. With the byte +145 (the Newton loop of the mode 1 removed one component),
+    ///    m becomes 0, and each component that is not −1, in the order of the construction, gets the next number.
+    ///    Else each row from the head with the first row number −2 gets the next row numbers from m. s = max(m, n).
+    /// 2. The Jacobian of s × s (`derivatives`, [`Self::subdiagram_derivatives`]). The byte +145 becomes 0.
+    /// 3. The loop of the removals ([`Self::occurrence_removals`]).
+    /// 4. Let m₁ = m and r₁ the rank of the rows (`matrix_rank`). Each component of each row, in the order of the
     ///    construction, whose row number is not −4 gets the next number (`set_row_number`). s = max(m, n). Let r₂
     ///    be the new rank, and m₂ = m.
-    /// 4. m₂ > n gives 0 after the rows get back their numbers (LABEL_126). With the fixed components (+168) equal to
-    ///    the non-rigid components (+172) and n ≤ m₂ + 2, `globally_overconstrained`.
-    /// 5. If m₂ − m₁ ≠ r₂ − r₁, the result is 1 (LABEL_155). Else 3 (LABEL_142).
+    /// 5. With no removal, or after a failed solve of the mode 2 (v136): m₂ > n gives 0 after the rows get back
+    ///    their numbers (LABEL_126). With the fixed components (+168) equal to the non-rigid components (+172) and
+    ///    n ≤ m₂ + 2, `globally_overconstrained` can also give 0. If m₂ − m₁ ≠ r₂ − r₁, the result is 1 (LABEL_155).
+    ///    Else 3: with no removal at once (LABEL_142), and after a failed solve through LABEL_180.
+    /// 6. After a successful removal: if m₂ = r₂, the result is 2 through LABEL_180. Else 0 after the rows get back
+    ///    their numbers.
+    /// 7. LABEL_180 ([`Self::occurrence_move_transforms`]).
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 7115 (the first call of 0x766e70, m = 8, n = 6): the
+    /// mode 1 solve gives m = 4 and one row with −2. The removal of the mode 3 gives 1 and marks that row
+    /// (`DCM2_dimension_row::mark_occ_row(-1, true, 0)` and `mark_occ_vn` of its `DCM2_renormalise_d_node`). Then
+    /// `solve_constraints(2, true)` gives 1 with m = 4, and the result is 0.
+    ///
+    /// The equation rows of a local subdiagram keep the number −1 through the levels of the mode 1, and the last
+    /// walk gives them numbers in the order of the construction ([`Subdiagram::renumber_components`]).
     ///
     /// # Panics
     ///
-    /// For the byte +145, for the equation rows, for a removal of a row, and for `globally_overconstrained` (task
-    /// N.4).
+    /// For the panics of the steps.
     fn occurrences_solved(&mut self, s: &mut Subdiagram) -> i32 {
-        assert!(
-            s.equations.is_empty(),
-            "the equation rows after the occurrence solve (solve_constraints, 0x766e70) come with task N.4"
-        );
-        for i in (0..s.rows.len()).rev() {
-            if s.rows[i].numbers.first() == Some(&-2) {
-                s.rows[i].set_row_numbers_from(s.m);
-                s.m += i32::try_from(s.rows[i].numbers.len()).unwrap_or(i32::MAX);
+        for row in &mut s.rows {
+            row.occ = false;
+        }
+        if s.removed_occ_component {
+            s.renumber_components(|x| x != -1);
+        } else {
+            for i in (0..s.rows.len()).rev() {
+                s.rows[i].occ = false;
+                if s.rows[i].numbers.first() == Some(&-2) {
+                    s.rows[i].set_row_numbers_from(s.m);
+                    s.m += i32::try_from(s.rows[i].numbers.len()).unwrap_or(i32::MAX);
+                }
             }
         }
         s.side = s.m.max(s.n);
+        s.removed_occ_component = false;
+        let removals = self.occurrence_removals(s);
+        let Some((removed, failed)) = removals else {
+            return 1;
+        };
+        let (m1, r1) = (s.m, self.subdiagram_matrix_rank(s, false, 0).rank);
+        s.renumber_components(|x| x != -4);
+        s.side = s.m.max(s.n);
+        let r2 = self.subdiagram_matrix_rank(s, false, 0).rank;
+        let result = if !removed || failed {
+            if s.m > s.n
+                || (s.fixed_components == s.non_rigid && s.n <= s.m + 2 && self.subdiagram_globally_overconstrained(s))
+            {
+                s.restore_rows();
+                return 0;
+            }
+            if s.m - m1 != r2 - r1 {
+                return 1;
+            }
+            if !removed {
+                return 3;
+            }
+            3
+        } else {
+            if s.m != r2 {
+                s.restore_rows();
+                return 0;
+            }
+            2
+        };
+        if self.occurrence_move_transforms(s) {
+            result
+        } else {
+            s.restore_rows();
+            0
+        }
+    }
+
+    /// The loop of the removals of `solve_constraints(check, rank, count)` (0x766e70, the decompiled lines 590 to
+    /// 769). The result is `None` after a user abort (LABEL_155, the result 1 of the caller). Else it is `(removed,
+    /// failed)`: v44 = 1 and v136. O(r · (s³ + solve)) for r removals.
+    ///
+    /// The Jacobian J of s × s and the step limits come from `derivatives`. Then for each pass:
+    ///
+    /// 1. `remove_overconstraining_equation(J, 3, false, &row, &k)` ([`Self::remove_overconstraining_equation`])
+    ///    marks one row (−4). A result of 0 or less stops the loop with no change of v44 (0 in the first pass).
+    /// 2. `jiggle_and_restart(1.0, false)` and `solve_constraints(2, true)`. v44 is the failure of the solve.
+    /// 3. With the byte +145, m becomes 0, and each component that is not −1, in the order of the construction, gets
+    ///    the next number, except a −4 after a successful solve. After a failed solve, a −4 first gets slot 600
+    ///    (`mark_occ_row(k, false, 0)`).
+    /// 4. Else each row from the head with the first number −3 gets the next row numbers from m. After a failed
+    ///    solve, a row with the first number −4 also gets `mark_occ_row(-1, false, 0)` and the next numbers. Then
+    ///    s = max(m, n), and the loop stops with v136 = 1.
+    /// 5. s = max(m, n). A failed solve or a result of 1 stops the loop. Else J gets the new side and the new
+    ///    derivatives, and the user abort test (option 10040) can stop the function. The manager globals +132 is
+    ///    never 2 in the port, thus the sticky abort flag does not change here.
+    fn occurrence_removals(&mut self, s: &mut Subdiagram) -> Option<(bool, bool)> {
         let side = usize::try_from(s.side).expect("the side is not negative");
         let n = usize::try_from(s.n).expect("n is not negative");
         let mut j = Matrix::zeros(side, side);
         let mut limits = vec![0.0; n];
         self.subdiagram_derivatives(s, &mut j, &mut limits);
-        let _ = self.remove_overconstraining_equation(s, &j, 3, false);
-        let (m1, r1) = (s.m, self.subdiagram_matrix_rank(s, false, 0).rank);
-        let mut m = 0;
-        for row in &mut s.rows {
-            for number in &mut row.numbers {
-                if *number != -4 {
-                    *number = m;
-                    m += 1;
+        let mut removed = false;
+        loop {
+            let excess = self.remove_overconstraining_equation(s, &j, 3, false);
+            if excess <= 0 {
+                return Some((removed, false));
+            }
+            let _ = self.jiggle_and_restart(s, 1.0, false);
+            let failed = !self.solve_constraints(s, 2, true);
+            if s.removed_occ_component {
+                let mut m = 0;
+                for at in s.construction_order() {
+                    for k in 0..s.row_numbers(at).len() {
+                        let x = s.row_numbers(at)[k];
+                        if x == -1 || (x == -4 && !failed) {
+                            continue;
+                        }
+                        if let (-4, RowAt::Matrix(index)) = (x, at) {
+                            self.mark_occ_row(s, index, i32::try_from(k).unwrap_or(i32::MAX), false, 0);
+                        }
+                        s.row_numbers_mut(at)[k] = m;
+                        m += 1;
+                    }
+                }
+                s.m = m;
+            } else {
+                for index in (0..s.rows.len()).rev() {
+                    let first = s.rows[index].numbers.first().copied();
+                    if first == Some(-3) {
+                        s.rows[index].set_row_numbers_from(s.m);
+                        s.m += i32::try_from(s.rows[index].numbers.len()).unwrap_or(i32::MAX);
+                    }
+                    if failed && s.rows[index].numbers.first() == Some(&-4) {
+                        self.mark_occ_row(s, index, -1, false, 0);
+                        s.rows[index].set_row_numbers_from(s.m);
+                        s.m += i32::try_from(s.rows[index].numbers.len()).unwrap_or(i32::MAX);
+                    }
+                }
+                if failed {
+                    s.side = s.m.max(s.n);
+                    return Some((true, true));
                 }
             }
+            s.side = s.m.max(s.n);
+            if failed || excess == 1 {
+                return Some((true, failed));
+            }
+            let side = usize::try_from(s.side).expect("the side is not negative");
+            j = Matrix::zeros(side, side);
+            self.subdiagram_derivatives(s, &mut j, &mut limits);
+            if self.user_abort(false) {
+                return None;
+            }
+            removed = true;
         }
-        s.m = m;
-        s.side = s.m.max(s.n);
-        let r2 = self.subdiagram_matrix_rank(s, false, 0).rank;
-        if s.m > s.n {
-            s.restore_rows();
-            return 0;
-        }
-        if s.fixed_components == s.non_rigid && s.n <= s.m + 2 && self.subdiagram_globally_overconstrained(s) {
-            s.restore_rows();
-            return 0;
-        }
-        if s.m - m1 != r2 - r1 { 1 } else { 3 }
+    }
+
+    /// LABEL_180 of `solve_constraints(check, rank, count)` (0x766e70): `true` if the result of the caller stays.
+    /// O(1) without the last command 4 or 7.
+    ///
+    /// `DCM2_idimension_system::apply_move_transforms(subdiagram)` (0x763ca0) acts only with the last command 4 or 7
+    /// (+2800) and without t nodes. Else it gives `false`, and the result stays. With a transform of a member, the
+    /// original solves again (`solve_constraints(0, false)`), asks `numerical_occs_solved`, and calls
+    /// `reset_move_transforms` (0x702120).
+    ///
+    /// # Panics
+    ///
+    /// For the last command 4 or 7: the move transforms of the system (+2664) come with task K.5.
+    fn occurrence_move_transforms(&self, s: &Subdiagram) -> bool {
+        let last = s.partition.map(|p| self.partitions[p].last_command);
+        assert!(
+            !matches!(last, Some(4 | 7)),
+            "DCM2_idimension_system::apply_move_transforms (0x763ca0) of the occurrence path of solve_constraints \
+             (0x766e70) with the last command 4 or 7 comes with task K.5"
+        );
+        true
     }
 
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
@@ -524,12 +713,13 @@ impl<F: Application> System<F> {
         (false, removed)
     }
 
-    /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the modes 0 and 1. The result is 1 if
-    /// the loop converged with the resolutions. O(levels · iterations · (m·k + n³)).
+    /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the modes 0, 1, and 2. The result is 1
+    /// if the loop converged with the resolutions. O(levels · iterations · (m·k + n³)).
     ///
     /// 1. A subdiagram with no row gives 1. Else [`Self::initialise_accuracies_inline`]. Slot 2072 of each member is
     ///    empty.
-    /// 2. With the mode 0, the Newton loop (`solve_constraints_newton`) runs one time. With the mode 1, the
+    /// 2. With the modes 0 and 2, the Newton loop (`solve_constraints_newton`) runs one time, and again after a row
+    ///    comes back. The mode 2 removes the rows with the number −3 (`~2`). With the mode 1, the
     ///    levels 0 thru 4 (the decompiled lines 320 to 390 and 1093 to 1096): each level adds its rows
     ///    ([`Self::occurrence_level_pass`]). A level that adds no row gives 1 with no solve. Else the Newton loop
     ///    solves the rows that are active, and a failure stops the levels with 0. The count of the small scales
@@ -548,7 +738,7 @@ impl<F: Application> System<F> {
         // The decompiled lines 212 to 222: slot 259 (`initialise_variable`) of each member, as `initialise_variables`.
         self.initialise_variables(s);
         assert!(
-            mode == 0 || mode == 1,
+            (0..=2).contains(&mode),
             "solve_constraints (0x765850) with the mode {mode} comes with task N.4"
         );
         assert!(
@@ -556,9 +746,9 @@ impl<F: Application> System<F> {
             "the regenerated parametrics of solve_constraints (0x765850) are not in the slice"
         );
         let mut small_scales = 0;
-        let result = if mode == 0 {
-            // A pass stops the loop at LABEL_101 (v157 is 0). A row that comes again (LABEL_231) jiggles, and the
-            // do-while loop (v156 stays 0) solves again.
+        let result = if mode != 1 {
+            // A pass stops the loop at LABEL_101 (v157 = mode & ~2 is 0). A row that comes again (LABEL_231) jiggles,
+            // and the do-while loop (v156 stays 0) solves again. The mode 2 also gives its mode to the removals.
             loop {
                 match self.solve_constraints_newton(s, mode, check_occs, &mut small_scales) {
                     NewtonLevel::Solved => break true,

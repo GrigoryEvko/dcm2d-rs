@@ -116,8 +116,9 @@ impl<F: Application> System<F> {
     ///    +344 has no item in the port.
     /// 8. `estimate_size` and `re_order_nodes` again.
     /// 9. The manager adds the degree of singularity (dword 652, +2608) and [`Self::n_constraints_correction`] to its
-    ///    +2376 and +2384. The port keeps no such fields. The test `resolve_more_with_the_numeric_node_agrees` measures
-    ///    the degree 0 and the corrections 0 in the two scenarios.
+    ///    +2376 and +2384. The port keeps no such fields, because no function of the decompiled text reads them. The
+    ///    test `resolve_more_with_the_numeric_node_agrees` measures the degree 0 and the corrections 0 in the two
+    ///    scenarios. The mark of the mode 3 of `remove_overconstraining_equation` gives a correction that is not 0.
     ///
     /// # Panics
     ///
@@ -187,11 +188,8 @@ impl<F: Application> System<F> {
         s.rows.clear();
         self.estimate_size(&mut s);
         self.re_order_nodes(&mut s);
-        assert_eq!(
-            self.n_constraints_correction(&s),
-            0,
-            "a constraint correction in DCM2_subdiagram::resolve (0x75ea10) comes with task N.7"
-        );
+        // The manager adds the correction to its +2384. No reader of +2376 or +2384 is in the decompiled text.
+        let _ = self.n_constraints_correction(&s);
         self.g_nodes[node].subdiagram = Some(Box::new(s));
     }
 
@@ -505,22 +503,35 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::n_constraints_correction()` (0xac3720): the sum of the constraint corrections (+56) of the
     /// v records. O(m) in the v records.
     ///
-    /// A record with a row of the status 0 subtracts its correction again if its d node has the bit 0x4000 of +296
-    /// or if its node of slot 279 is already in the flagged set. The slice has no node of slot 279, and each
-    /// correction is 0.
+    /// A record of a d node (slot 3 of the v node, then slot 65) with a row of the status 0 subtracts its correction
+    /// again if the d node has the bit 0x4000 of +296, or if its star (slot 279, [`Self::star_of_d`]) is already in
+    /// the flagged set (`DCM2_flagged_nodes_base::push` gives `false`). A correction comes from the mark of the mode 3
+    /// of `remove_overconstraining_equation` (`mark_occ_vn`, 0x6d29c0).
     ///
     /// # Panics
     ///
-    /// For a record with a row of the status 0 and a correction that is not 0 (task N.7).
+    /// For an r node record with a row of the status 0 and a correction that is not 0 (task N.7).
     #[must_use]
     pub fn n_constraints_correction(&self, s: &Subdiagram) -> i32 {
         let mut sum = 0;
+        let mut flagged = std::collections::HashSet::new();
         for v in &s.v {
             sum += v.constraint_correction;
-            assert!(
-                !(v.any_status_equal(0) && v.constraint_correction != 0),
-                "the correction of a row with the status 0 in n_constraints_correction (0xac3720) comes with task N.7"
-            );
+            if !v.any_status_equal(0) {
+                continue;
+            }
+            let VNode::D(d) = v.node else {
+                assert!(
+                    v.constraint_correction == 0,
+                    "the correction of an r node row with the status 0 in n_constraints_correction (0xac3720) comes \
+                     with task N.7"
+                );
+                continue;
+            };
+            let again = self.d_nodes[d].flags & 0x4000 != 0 || self.star_of_d(d).is_some_and(|g| !flagged.insert(g));
+            if again {
+                sum -= v.constraint_correction;
+            }
         }
         sum
     }

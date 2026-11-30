@@ -258,7 +258,8 @@
 //! `DCM2_restore_rigid_dimensions_from_equal_distances` (0x8a21e0), `tidy_sets_drag_construct` (0x437ce0),
 //! `DCM2_constraint_loop_list::tidy_equal_distances` (0x31a1b0), and `modify_type_classes` (0xb32240), which only
 //! reads the type classes and whose result the caller does not read. These rules have no port: each call gives no
-//! change, and their bodies are not measured one by one. The state test (`tests/state.rs` of `dcm-oracle`) also shows
+//! change, and their bodies are not measured one by one. Only the case 2 of `DCM2_mark_miscellaneous_unresolvable`
+//! has a port ([`System::mark_miscellaneous_unresolvable`]). The state test (`tests/state.rs` of `dcm-oracle`) also shows
 //! no difference of the flags, the statuses, or the creation numbers after these steps.
 //!
 //! The handler has a port (the module `pp_alignment`). The type 41 loop has none: it prunes a symmetry star only if
@@ -646,6 +647,95 @@ impl<F: Application> System<F> {
                 }
             }
         }
+    }
+
+    /// The case 2 of `DCM2_mark_miscellaneous_unresolvable(unknown_list, global data)` (0x6b3b90, decompiled lines
+    /// 280 to 372, line 1633 of `prune_overconstrained`). O(n · (n + b)) in the nodes and bonds of the walks.
+    ///
+    /// For each g node of the unknown list (+56) from the head without the flag of the function: the node and its
+    /// identicals get the flag (`set_flag_on_identicals(F, null, null, false)`, 0x5efc50). A line (the type 1) with
+    /// the fixed state 1 (+140) asks `angle_to_fixed_case_2` (0x6b0560). If the walk gets to a node G that is not
+    /// parallel and not perpendicular to the line (`DCM2_g_node::parallel` and `perpendicular` of G, the classes
+    /// +148), each ANGLE (the type 1) of the walk, from the top of its stack, with an end of the fixed state more than
+    /// 1 gets the status 2 (slot 29), and its two ends get the status 2. `my_set` of an end is null in the port, thus
+    /// the test of the same set gives no change.
+    ///
+    /// Measured with `gdb` in the generated CAD models of the seeds 2646, 5185, 17677, 4617, 16082, 9165, 11127,
+    /// 13055, 18365, and 7496 of the baseline ef4b909b: each status 2 of the function comes from this case (the
+    /// return addresses 0x6b4d3a, 0x6b4d4e, and 0x6b4d63). Then `not_resolvable` (0xab9bb0) of a subdiagram with
+    /// these nodes is true. The other cases of the function (the lines 373 to 1748: `mark_misc_unresolvable_case_3`,
+    /// `find_unres_case_12`, `mark_misc_unresolvable_case_8`, and others) are not read.
+    pub fn mark_miscellaneous_unresolvable(&mut self, p: Id<Partition>) {
+        const NOT_RESOLVABLE: i32 = 2;
+        let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        let mut flag = HashSet::new();
+        for g in list {
+            if flag.contains(&g) {
+                continue;
+            }
+            self.ctf_set_flag_on_identicals(g, None, false, &mut flag);
+            if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].fixed.0 != 1 {
+                continue;
+            }
+            let (mut walked, mut path) = (HashSet::new(), Vec::new());
+            let Some(fixed) = self.angle_to_fixed_case_2(g, &mut walked, &mut path) else {
+                continue;
+            };
+            if self.g_parallel(fixed, g) || self.g_perpendicular(fixed, g) {
+                continue;
+            }
+            for &d in path.iter().rev() {
+                if self.d_nodes[d].kind != ConstraintKind::ANGLE {
+                    continue;
+                }
+                let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+                if ends.iter().any(|&e| self.g_nodes[e].fixed.0 > 1) {
+                    self.set_d_status(d, NOT_RESOLVABLE);
+                    for e in ends {
+                        self.set_node_status(e, NOT_RESOLVABLE);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `angle_to_fixed_case_2(g, F, &nodes, &path)` (0x6b0560): the first node with the fixed state 0 (+140) of a
+    /// depth-first walk from `g`, or `None`. `path` holds the d nodes from `g` to that node. O(n + b) in the nodes and
+    /// bonds of the walk.
+    ///
+    /// A node with the fixed state 0 is the result. Else the node gets the flag F (`walked`, the stack `nodes`). For
+    /// each active bond of the node from the head: a d node without the status 2 that is an angle (slot 204,
+    /// `angle(false)`: the types 1, 4, 5, and 63) or an identity (+296 bit 0) goes to the other end if that end has
+    /// no flag and is not a line with the fixed state 1. The d node goes onto `path` for the walk below the end, and
+    /// it goes off `path` if the walk gives no result.
+    fn angle_to_fixed_case_2(
+        &self,
+        g: Id<GNode>,
+        walked: &mut HashSet<Id<GNode>>,
+        path: &mut Vec<Id<DNode>>,
+    ) -> Option<Id<GNode>> {
+        if self.g_nodes[g].fixed.0 == 0 {
+            return Some(g);
+        }
+        walked.insert(g);
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if self.d_status(d) == 2 || !(self.d_angle(d) || self.d_nodes[d].flags & 1 != 0) {
+                continue;
+            }
+            let other = self.other_node(h);
+            if walked.contains(&other)
+                || (self.geometry(other).kind == GeometryKind::LINE && self.g_nodes[other].fixed.0 == 1)
+            {
+                continue;
+            }
+            path.push(d);
+            if let Some(found) = self.angle_to_fixed_case_2(other, walked, path) {
+                return Some(found);
+            }
+            path.pop();
+        }
+        None
     }
 
     /// `DCM2_some_preprocessing::mark_not_resolvable_parallelograms(a, b)` (0x85ee80) for two DISTANCE d nodes
