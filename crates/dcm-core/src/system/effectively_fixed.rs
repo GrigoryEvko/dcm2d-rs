@@ -44,7 +44,6 @@ use dcm_frustum::app::Application;
 use super::compute::ln_projected_point;
 use super::failure::rig;
 use super::nodes::GNode;
-use super::star::gm_distance_to_point;
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::construct::bond::{BondGlobals, POSITION_TYPE_BITS};
@@ -184,8 +183,7 @@ fn new_point(position: Vec2) -> BondGeometry<'static> {
 ///
 /// # Panics
 ///
-/// For an ellipse or an offset ellipse (the types 3 and 19) at a point, and for a circle at a point
-/// (`gm_distance_to_point` of the port takes only a point and a line).
+/// For an ellipse or an offset ellipse (the types 3 and 19) at a point.
 #[must_use]
 pub fn geometries_coincident(
     g1: &BondGeometry,
@@ -203,7 +201,7 @@ pub fn geometries_coincident(
     }
     let p = point.value(ctx);
     let distance = match other.kind.0 {
-        1 | 2 | 12 => gm_distance_to_point(p, other, ctx),
+        1 | 2 | 12 => crate::measure::geometries::gm_distance_to_point(p, other, ctx),
         3 | 19 => panic!(
             "DCM2_geometries_coincident (0x5c4ab0) of an ellipse and a point in DCM2_effectively_fixed comes with task \
              B.5"

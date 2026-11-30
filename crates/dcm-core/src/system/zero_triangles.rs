@@ -25,9 +25,9 @@ use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
 
 /// The bit 0 of d node +296: an identity.
-const D_IDENTITY: u32 = 1;
+pub(super) const D_IDENTITY: u32 = 1;
 /// The bit 1 of d node +296: a d node between two fixed geometries.
-const D_BETWEEN_FIXED: u32 = 2;
+pub(super) const D_BETWEEN_FIXED: u32 = 2;
 /// The internal type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: i32 = 40;
 /// The index of the types table of the circles (the mask 514): the list +40 of `DCM2_types_tables`.
@@ -81,13 +81,13 @@ impl<F: Application> System<F> {
     /// | Type | Ends | Rule |
     /// |---|---|---|
     /// | 6 (COINCIDENT) | a point and a line | [`Self::zero_triangle`] on the bond of the point |
-    /// | 7 (TANGENT) | a line and a circle | `zero_tangent_triangle` (0xa27cf0) on the bond of the circle |
+    /// | 7 (TANGENT) | a line and a circle | [`Self::zero_tangent_triangle`] on the bond of the circle |
     /// | 40 | | `DCM2_imply_symmetry_identicals` and `DCM2_symmetry_triangle`: refer to [`Self::symmetry_star_zero_triangles`] |
     /// | 42 | | `DCM2_pattern_identical`: refer to [`Self::guard_pattern_identical`] |
     ///
     /// # Panics
     ///
-    /// For a TANGENT of a line and a circle (task B.5), and as [`Self::symmetry_star_zero_triangles`].
+    /// As [`Self::zero_triangle`], [`Self::zero_tangent_triangle`], and [`Self::symmetry_star_zero_triangles`].
     pub(crate) fn strip_zero_triangles_of(&mut self, list: Id<NodeList<DNode>>, system: Id<NodeList<DNode>>) -> bool {
         let Some(mut d) = self.d_lists[list].head() else {
             return false;
@@ -130,8 +130,8 @@ impl<F: Application> System<F> {
         match self.d_nodes[d].kind.0 {
             6 if ka == 0 && kb == 1 => self.zero_triangle(a.bond, system),
             6 if ka == 1 && kb == 0 => self.zero_triangle(b.bond, system),
-            7 if ka == 1 && matches!(kb, 2 | 12) => self.guard_zero_tangent_triangle(b.bond),
-            7 if matches!(ka, 2 | 12) && kb == 1 => self.guard_zero_tangent_triangle(a.bond),
+            7 if ka == 1 && matches!(kb, 2 | 12) => self.zero_tangent_triangle(b.bond, system),
+            7 if matches!(ka, 2 | 12) && kb == 1 => self.zero_tangent_triangle(a.bond, system),
             SYMMETRY_STAR_D => self.symmetry_star_zero_triangles(d, system),
             _ => {
                 self.guard_pattern_identical(d);
@@ -178,35 +178,6 @@ impl<F: Application> System<F> {
             }
         }
         false
-    }
-
-    /// The guard of `zero_tangent_triangle(h, system_dimension_list)` (0xa27cf0, static): `h` is the bond of the
-    /// circle C of a TANGENT to the line L. The result is 0. O(b) for b bonds of C.
-    ///
-    /// The rule reads `store_all_active(7)` of C, `fixed_set(C)`, `coincident_fixed_point_on_circle`, and `my_set(L)`.
-    /// Then, for each bond of the stack that is not `h`, to a line M that is parallel to L (the class +148), with an
-    /// identity class (+144) of M that is 0 or less or not the class of L, it reads the fixed states and can act.
-    /// Each other bond goes to the next bond with no change.
-    ///
-    /// # Panics
-    ///
-    /// For such a line M: the rule comes with task B.5.
-    fn guard_zero_tangent_triangle(&self, h: Id<Bond>) -> i32 {
-        let (circle, line) = (self.bonds[h].g_node, self.other_node(h));
-        let mut stack = Vec::new();
-        self.store_active_bonds_of_kind(circle, ConstraintKind::TANGENT, None, &mut stack);
-        let acts = stack.into_iter().filter(|&t| t != h).any(|t| {
-            let other = self.other_node(t);
-            let class = self.g_nodes[other].identity_class;
-            self.geometry(other).kind == GeometryKind::LINE
-                && self.g_parallel(other, line)
-                && !(class > 0 && self.g_nodes[line].identity_class == class)
-        });
-        assert!(
-            !acts,
-            "zero_tangent_triangle (0xa27cf0) of two parallel lines with a TANGENT to one circle comes with task B.5"
-        );
-        0
     }
 
     /// `zero_triangle(h, system_dimension_list)` (0xa261c0, static): the point P of the bond `h` has a COINCIDENT to
@@ -377,7 +348,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::constraint_not_of_type(a1, kind)` (0x5e7590) of `g`: the d node of the first bond of `g` from the
     /// head, also a passive bond, to `a1` with a type that is not `kind`, or `None`. O(b) for b bonds of `g`.
-    fn constraint_not_of_type(&self, g: Id<GNode>, a1: Id<GNode>, kind: ConstraintKind) -> Option<Id<DNode>> {
+    pub(crate) fn constraint_not_of_type(
+        &self,
+        g: Id<GNode>,
+        a1: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> Option<Id<DNode>> {
         nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
             .into_iter()
             .map(|h| (self.other_node(h), self.bonds[h].d_node))
@@ -1263,16 +1239,27 @@ mod tests {
         assert!(!s.prune_excess_intersection_points(&[], bond));
     }
 
-    /// A circle (application pointer 1) with a TANGENT (10 and 11) to each of two lines (2 and 3). Return the system
-    /// and the two lines.
+    /// A circle (application pointer 1) with a TANGENT (10 and 11) to each of two lines (2 and 3) on the two sides of
+    /// the circle. Return the system and the two lines.
     fn circle_and_two_tangent_lines() -> (
+        System<TestApp>,
+        [crate::model::arena::Id<crate::system::nodes::GNode>; 2],
+    ) {
+        circle_and_two_tangent_lines_at(-1.0)
+    }
+
+    /// The unit circle (application pointer 1) at the origin with a TANGENT (10 and 11) to each of two horizontal
+    /// lines: the line 2 at y = 1 and the line 3 at y = `y`. Return the system and the two lines.
+    fn circle_and_two_tangent_lines_at(
+        y: f64,
+    ) -> (
         System<TestApp>,
         [crate::model::arena::Id<crate::system::nodes::GNode>; 2],
     ) {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
         app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
-        app.shapes.insert(3, Shape::Line([0.0, -1.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Line([0.0, y], [1.0, 0.0]));
         app.dimensions.insert(10, (DType::Tangent, 0.0));
         app.dimensions.insert(11, (DType::Tangent, 0.0));
         let mut s = System::new(app, 1.0e-8, 1000.0);
@@ -1459,27 +1446,97 @@ mod tests {
         s.guard_tan_tan_par_alignments(s.main);
     }
 
-    #[test]
-    fn the_tangent_triangle_of_two_lines_in_different_parallel_classes_gives_0() {
-        let (mut s, [a, b]) = circle_and_two_tangent_lines();
-        let main = s.main;
-        assert!(!s.centre_point_on_line(main), "no point joins the centre of the circle");
-        let bond =
-            |s: &System<TestApp>, line| crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[line].bonds)[0];
-        let h = s.bonds[bond(&s, a)].pair.expect("a pair");
-        s.g_nodes[a].classes[0] = 1;
-        s.g_nodes[b].classes[0] = 2;
-        assert_eq!(s.guard_zero_tangent_triangle(h), 0);
+    /// The bond of the circle of the TANGENT of the line `line` in the model of [`circle_and_two_tangent_lines_at`].
+    fn circle_bond(s: &System<TestApp>, line: Id<GNode>) -> crate::model::arena::Id<crate::system::nodes::Bond> {
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[line].bonds)[0];
+        s.bonds[h].pair.expect("a pair")
     }
 
     #[test]
-    #[should_panic(expected = "zero_tangent_triangle (0xa27cf0) of two parallel lines")]
-    fn the_tangent_triangle_of_two_parallel_lines_stops() {
+    fn the_tangent_triangle_of_two_lines_in_different_parallel_classes_gives_0() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines_at(1.0);
+        let main = s.main;
+        assert!(!s.centre_point_on_line(main), "no point joins the centre of the circle");
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 2;
+        let (h, system) = (circle_bond(&s, a), s.partitions[main].system_dimensions);
+        assert_eq!(s.zero_tangent_triangle(h, system), 0);
+    }
+
+    #[test]
+    fn two_parallel_lines_on_the_two_sides_of_a_circle_stay_two_lines() {
         let (mut s, [a, b]) = circle_and_two_tangent_lines();
-        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[a].bonds)[0];
-        let h = s.bonds[h].pair.expect("a pair");
         s.g_nodes[a].classes[0] = 1;
         s.g_nodes[b].classes[0] = 1;
-        let _ = s.guard_zero_tangent_triangle(h);
+        let (h, system) = (circle_bond(&s, a), s.partitions[s.main].system_dimensions);
+        assert_eq!(
+            s.zero_tangent_triangle(h, system),
+            0,
+            "the two touch points are opposite"
+        );
+        assert!(s.d_lists[system].head().is_none());
+    }
+
+    #[test]
+    fn two_parallel_lines_that_touch_a_circle_at_one_point_become_one_line() {
+        use crate::model::status::NodeStatus;
+        let (mut s, [a, b]) = circle_and_two_tangent_lines_at(1.0);
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 1;
+        let (h, system) = (circle_bond(&s, a), s.partitions[s.main].system_dimensions);
+        let tangent = s.bonds[circle_bond(&s, b)].d_node;
+        assert_eq!(s.zero_tangent_triangle(h, system), 1);
+        let new = s.d_lists[system].head().expect("the new d node is at the head");
+        assert_eq!(s.d_nodes[new].kind, ConstraintKind::COINCIDENT);
+        assert_eq!(
+            s.d_nodes[new].bonds.map(|x| s.bonds[x].g_node),
+            [a, b],
+            "make_constraint(L, IDENTICAL, M)"
+        );
+        assert!(s.d_nodes[tangent].s_status.contains(&(NodeStatus::Pruned as i32)));
+        assert_eq!(
+            s.zero_tangent_triangle(h, system),
+            0,
+            "the pruned TANGENT is not active"
+        );
+    }
+
+    #[test]
+    fn two_fixed_lines_give_the_tangent_triangle_no_work() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines_at(1.0);
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 1;
+        s.fix(a);
+        s.fix(b);
+        let (h, system) = (circle_bond(&s, a), s.partitions[s.main].system_dimensions);
+        assert_eq!(s.zero_tangent_triangle(h, system), 0);
+    }
+
+    #[test]
+    fn a_line_with_two_fixed_points_of_different_classes_is_pinned() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.dimensions.insert(11, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a COINCIDENT");
+        s.add_d(AppPtr::from_addr(11), g[0], g[2]).expect("a COINCIDENT");
+        assert!(!s.line_coi_to_two_fixed_points(g[0]), "no fixed point");
+        s.fix(g[1]);
+        assert!(!s.line_coi_to_two_fixed_points(g[0]), "one fixed point");
+        s.fix(g[2]);
+        assert!(
+            s.line_coi_to_two_fixed_points(g[0]),
+            "two fixed points with the class 0"
+        );
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 5;
+        assert!(!s.line_coi_to_two_fixed_points(g[0]), "two fixed points of one class");
+        assert!(!s.line_coi_to_two_fixed_points(g[1]), "a point is not a line");
     }
 }
