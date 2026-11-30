@@ -50,6 +50,7 @@ mod concentric_points;
 mod ellipse_cases;
 mod identical_circles;
 mod identical_ellipses;
+mod implied_by_symmetry;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;

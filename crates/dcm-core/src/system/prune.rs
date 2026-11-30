@@ -492,8 +492,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         again(self.equal_para_imply(p))?;
         self.aborts(2)?;
-        self.self_symmetry_triangles(p, true)?;
-        again(self.symmetry_ladder_implies(p))?;
+        self.constraints_implied_by_symmetry(p)?;
         self.aborts(1)?;
         again(self.constraints_implied_by_pin(p))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
@@ -567,6 +566,20 @@ impl<F: Application> System<F> {
     /// tests after it do not occur. O(n).
     fn abort_tests(&mut self, n: usize) -> bool {
         (0..n).any(|_| self.user_abort(false))
+    }
+
+    /// `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30, decompiled line 1026 of
+    /// `prune_overconstrained`): the rules before `self_symmetry_triangles`, [`Self::self_symmetry_triangles`], and the
+    /// rules after it (the module `graph_rules::implied_by_symmetry`). The result is [`PassStop::Again`] if a rule
+    /// made a d node, and [`PassStop::Abort`] at an abort. O(d·b²) plus the rules.
+    ///
+    /// # Panics
+    ///
+    /// As the rules and their guards.
+    fn constraints_implied_by_symmetry(&mut self, p: Id<Partition>) -> Pass {
+        self.implied_by_symmetry_before_triangles(p);
+        self.self_symmetry_triangles(p, true)?;
+        again(self.implied_by_symmetry_after_triangles(p))
     }
 
     /// `self_symmetry_triangles(system_dimension_list, system_dimension_list, a3)` (0xa7c860) with its abort tests.
