@@ -884,6 +884,29 @@ impl<F: Application> System<F> {
         &self.spline(g).conditions[self.ic_index(g, i)]
     }
 
+    /// `DCM2_spline_g_node_data::n_interp_conditions()` (slot 54, 0x988d30) and `ic_node(i, false)` (slot 55,
+    /// 0x988d60) of the spline `g`: the parameter (+72) of each condition, from the index 0. O(m²) in the m
+    /// conditions.
+    ///
+    /// # Panics
+    ///
+    /// For a spline that is a split child (`DCM2_split_child_data::ic_node`, task B.3).
+    pub(crate) fn ic_parameters(&self, g: Id<GNode>) -> Vec<f64> {
+        self.assert_no_split_conditions(g, "n_interp_conditions (0x988d30)");
+        (0..self.spline(g).conditions.len())
+            .map(|i| self.ic_node(g, i).parameter)
+            .collect()
+    }
+
+    /// `DCM2_ic_node::set_parameter(t)` (0x6227b0) of the condition with the index i of the spline `g`: +72 becomes
+    /// t. The original then calls slot 378 of the node at +184 if it is not null. The port does not have that node:
+    /// `gdb` measured it null in each call of `DCM2_regeneration_cache::restore` (0x8fbf50) of the generated CAD model
+    /// of seed 13592. O(m) in the m conditions.
+    pub(crate) fn set_ic_parameter(&mut self, g: Id<GNode>, i: usize, t: f64) {
+        let k = self.ic_index(g, i);
+        self.spline_mut(g).conditions[k].parameter = t;
+    }
+
     /// The position in the list of the condition with the index i of the spline `g`. O(m) in the m conditions.
     ///
     /// # Panics
@@ -942,7 +965,7 @@ impl<F: Application> System<F> {
     ///
     /// For `compute_vector` with a DEPENDENCE and a type that is not `COI` or `G_COI` (the variable values of the
     /// derivative types, task B.3).
-    fn interp_vector(&self, c: &InterpCondition, compute: bool) -> [f64; 2] {
+    pub(crate) fn interp_vector(&self, c: &InterpCondition, compute: bool) -> [f64; 2] {
         let depg = c.dependence.map(|h| self.other_node(h));
         let slot_50 = |g: Id<GNode>| {
             let [x, y] = self.control_point_position(g);
@@ -1908,12 +1931,15 @@ mod tests {
         }
     }
 
+    /// The fast solver of four `G_COI` conditions at four parameters keeps the curve through the points: the band
+    /// of the cubic Bezier is (3, 3), and each residual is not more than the linear resolution.
     #[test]
-    #[should_panic(expected = "DCM2_fast_spline_solver::solve (0x9ac5f0) in apply_shape_change")]
-    fn the_shape_change_with_the_fast_solver_stops() {
+    fn the_shape_change_with_the_fast_solver_solves() {
         let (mut s, g) = processed();
         assert!(s.spline(g).fast_solver.is_some());
-        let _ = s.apply_shape_change(g, true, 0, true, true);
+        assert!(s.apply_shape_change(g, true, 0, true, true));
+        let solver = s.spline(g).fast_solver.as_ref().expect("a fast solver");
+        assert_eq!((solver.band, solver.matrix_rows), ((3, 3), 4));
     }
 
     #[test]
