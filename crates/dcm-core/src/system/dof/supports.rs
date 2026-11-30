@@ -37,6 +37,9 @@ const STAR_NODE: i32 = 15;
 /// The constraint type 25 (`CURVE_LENGTH`): a d node with its two ends on one g node has a solve object.
 const CURVE_LENGTH: i32 = 25;
 
+/// The allowed pattern types 1 of `collect_patterned_set` (0x7c0db0): the linear patterns only.
+const LINEAR_PATTERNS: i32 = 1;
+
 /// `DCM2_dof_support_type`: the search of [`System::dof_find_supports`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SupportType {
@@ -605,23 +608,25 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_slist_gn_remove_lin_patt_lines(list, out, globals)` (0x4201f0): the list with one line of each linear
-    /// pattern. A line with no flag goes into the result, and `collect_patterned_set` (0x7c0db0) gives the flag to
-    /// its patterned set. The other types go into the result. O(n).
+    /// pattern, in the sequence of the list. A line with no flag goes into the result, and
+    /// `collect_patterned_set(line, stack, null, flag, 1, 0, null)` (0x7c0db0) gives the flag to its patterned set:
+    /// the line, its identicals, and the star partners of the linear patterns. A line with the flag does not go into
+    /// the result. The other types go into the result. O(n + b) for the n nodes and the b bonds of the sets.
     ///
-    /// # Panics
-    ///
-    /// For two lines in the list: the patterned sets (task T.4).
+    /// Measured with `gdb` in the CAD seed 13804: 4 calls of `collect_patterned_set`.
     fn slist_remove_lin_patt_lines(&self, list: &[Id<GNode>]) -> Vec<Id<GNode>> {
-        let lines = list
-            .iter()
-            .filter(|&&n| self.geometry(n).kind == GeometryKind::LINE)
-            .count();
-        assert!(
-            lines < 2,
-            "collect_patterned_set (0x7c0db0) of two lines in DCM2_slist_gn_remove_lin_patt_lines (0x4201f0) comes \
-             with task T.4"
-        );
-        list.to_vec()
+        let mut flagged = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(list.len());
+        for &n in list {
+            if self.geometry(n).kind != GeometryKind::LINE {
+                out.push(n);
+            } else if !flagged.contains(&n) {
+                out.push(n);
+                let mut set = Vec::new();
+                self.collect_patterned_set(n, (None, LINEAR_PATTERNS), None, &mut flagged, &mut set);
+            }
+        }
+        out
     }
 }
 
