@@ -27,6 +27,7 @@ use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
+use crate::system::midpoint::PathWalk;
 use crate::system::nodes::{Bond, GNode, Geometry};
 use crate::system::resolve::{RESOLVED, ResolvingUtil};
 use crate::system::{Partition, System};
@@ -800,13 +801,15 @@ impl<F: Application> System<F> {
     ///
     /// For the argument 16, the function is the base function (0x9303a0), refer to [`Self::set_not_consistent`].
     /// Else, m is the member of the first support, and the bond type is 1 if m is not a line (the type 1), else 0.
-    /// For each other support, in the array +528: if its member is not m, [`Self::stack_d_nodes_on_path_active`] from
-    /// m to the member gives the d nodes between them. Each d node gets slot 30 (`set_worse_status`) with `s`, from
-    /// the top of the stack (the d node at m first). Then m becomes the member of that support. O(k (n + b) log n) in
-    /// the supports and the paths.
+    /// For each other support, in the array +528: if its member is not m, `stack_d_nodes_on_path(member, bond type,
+    /// stack, F, null, false, false)` (the eight-argument function 0x5f3650, called at 0x93105c, in `midpoint.rs`)
+    /// from m, with a new flag F, gives the d nodes between them: the walk reads the passive bonds also. Each d node gets slot 30 (`set_worse_status`) with `s`, from the top of the stack (the d
+    /// node at m first). Then m becomes the member of that support. O(k (n + b) log n) in the supports and the paths.
     ///
     /// Measured with `gdb` in the generated CAD model 8466 (step 42): the walk of `set_failing_statuses_post_evaluate`
-    /// gives this slot to the resolved set of the circle app#1 with the status 6.
+    /// gives this slot to the resolved set of the circle app#1 with the status 6. In the CAD model of the seed 6303
+    /// (size 30), the path of the walk at 0x93105c goes through a CONCENTRIC (`DCM2_d_node::set_status` 8 from
+    /// 0x9310a2), and the walk of the active bonds (0x5f3900) does not find that path.
     pub fn set_set_not_consistent(&mut self, set: Id<GNode>, s: i32) -> i32 {
         let members: Vec<Id<GNode>> = self
             .set_data(set)
@@ -823,7 +826,13 @@ impl<F: Application> System<F> {
             if member != m {
                 let mut stack = Vec::new();
                 let mut flagged = HashSet::new();
-                if self.stack_d_nodes_on_path_active(m, member, bond_type, &mut stack, &mut flagged, None) {
+                let walk = PathWalk {
+                    target: member,
+                    bond_type,
+                    a6: false,
+                    a7: false,
+                };
+                if self.stack_d_nodes_on_path(m, walk, &mut stack, &mut flagged, None) {
                     for d in stack.into_iter().rev() {
                         self.set_worse_d_status(d, s);
                     }

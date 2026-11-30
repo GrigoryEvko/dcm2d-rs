@@ -55,6 +55,11 @@ const LADDER_SET_G_SLOTS: [(u16, &str, u32); 3] = [
     (362, "DCM2_ladder_resolved_set::export_class_pass_two", 0x59_6c00),
 ];
 
+/// Return `true` for a circle or a fixed-radius circle (the types 2 and 12).
+const fn is_circle(kind: GeometryKind) -> bool {
+    matches!(kind.0, 2 | 12)
+}
+
 /// Panic for a path of the original that no scenario reaches.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
@@ -679,9 +684,13 @@ impl<F: Application> System<F> {
     ///    the status 2.
     /// 3. T starts as the identity. The status S is `DCM2_star_set_base_g_g_compute(set, G, Y, X, root, T, false)`
     ///    (0x2fd370), that is [`Self::ladder_rigid_set_g_g_compute`].
-    /// 4. S = 0 for a circle G with no radius (`radius_defined`, 0xae69e0) runs the compute again with the variable
-    ///    circle (task B.4). Else S = 0 gives 0.
+    /// 4. S = 0 gives 0 if G is not a circle (the type 2 or 12), or if a circle of the set has its radius defined
+    ///    ([`Self::ladder_radius_defined`]). Else the original runs the compute again with the variable circle
+    ///    (task B.4).
     /// 5. The walk of the set moves G by T with the status S. Then step 2 runs again with the status S.
+    ///
+    /// Measured with `gdb` in the CAD seeds 2095, 36222, 326, 28437, 17755, and 15 other seeds: each status 0 of step
+    /// 3 with a circle G has `radius_defined` 1, thus the result 0.
     ///
     /// # Panics
     ///
@@ -714,10 +723,11 @@ impl<F: Application> System<F> {
         let root = self.g_nodes[set].root_number;
         let status = self.ladder_rigid_set_g_g_compute(set, y, x, root, &mut t);
         if status == TStatus::Failed {
-            if matches!(self.geometry(g).kind.0, 2 | 12) {
+            if is_circle(self.geometry(g).kind) && !self.ladder_radius_defined(set) {
                 not_ported(
-                    "radius_defined and the variable circle compute of DCM2_ladder_resolved_set::compute_root",
-                    0xae_69e0,
+                    "the variable circle compute (DCM2_star_set_base_g_g_compute with true) of \
+                     DCM2_ladder_resolved_set::compute_root",
+                    0xae_7e1b,
                     "B.4",
                 );
             }
@@ -726,6 +736,82 @@ impl<F: Application> System<F> {
         self.ladder_move_set(g, &t, data.kind, status);
         self.ladder_solve_links(set, &data.links, status);
         status
+    }
+
+    /// `DCM2_ladder_resolved_set::collect_circles(nodes)` (0xae6870): the circles (the types 2 and 12) of the set, in
+    /// the sequence of the pushes. A node goes on the list one time only (the flag of `DCM2_flagged_nodes_base::push`).
+    /// O(l) in the support objects.
+    ///
+    /// 1. G, the own node of the support 1 (Y), then X0, the own node of the support 0 (X), if they are circles.
+    /// 2. The own node of the ladder bond of the last support object must have an identity class (+144) more than 0
+    ///    and equal to the class of G. Else the star partner (`DCM2_h_node::star_partner`) of the ladder bond of the
+    ///    first support object must have a class more than 0 and equal to the class of X0. Else the list stays.
+    /// 3. The star partner of the ladder bond of each support object, from the last, if it is a circle.
+    ///
+    /// # Panics
+    ///
+    /// For a set with no support object or with a null support object (the original reads a null pointer), and for a
+    /// ladder bond with no star partner.
+    #[must_use]
+    pub fn ladder_collect_circles(&self, set: Id<GNode>) -> Vec<Id<GNode>> {
+        let data = self.ladder_set_data(set);
+        let link = |i: usize| data.links[i].expect("a ladder resolved set reads a null support object");
+        let g = self.bonds[data.supports[1]].g_node;
+        let x0 = self.bonds[data.supports[0]].g_node;
+        let mut circles = Vec::new();
+        let push = |circles: &mut Vec<Id<GNode>>, n: Id<GNode>| {
+            if is_circle(self.geometry(n).kind) && !circles.contains(&n) {
+                circles.push(n);
+            }
+        };
+        push(&mut circles, g);
+        push(&mut circles, x0);
+        let last = data
+            .links
+            .len()
+            .checked_sub(1)
+            .expect("collect_circles (0xae6870) reads the last support object of a ladder resolved set");
+        let class = |n: Id<GNode>| self.g_nodes[n].identity_class;
+        let same = |c: i32, n: Id<GNode>| c > 0 && c == class(n);
+        let own = self.bonds[link(last).h].g_node;
+        if !same(class(own), g) {
+            let (_, partner) = self.ladder_star_and_partner(link(0).h);
+            if !same(class(partner), x0) {
+                return circles;
+            }
+        }
+        for i in (0..=last).rev() {
+            let (_, partner) = self.ladder_star_and_partner(link(i).h);
+            push(&mut circles, partner);
+        }
+        circles
+    }
+
+    /// `DCM2_ladder_resolved_set::radius_defined()` (0xae69e0): `true` if a circle of [`Self::ladder_collect_circles`]
+    /// has a radius bond, or an `EQUAL_RADIUS` bond to a node that is not on the list. O(c · b) in the circles and their
+    /// bonds.
+    ///
+    /// For each circle: a list of the radius bonds (+176) with an active count (+16) that is not 0 gives `true`. Then
+    /// each active bond of the bond list (+168) with a d node of the type 12 (+236) and a node at the other end
+    /// (`graph_node(h +64)`) that does not have the flag of the list gives `true`. The original reads the circles from
+    /// the top of the stack: the result is the same.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_collect_circles`].
+    #[must_use]
+    pub fn ladder_radius_defined(&self, set: Id<GNode>) -> bool {
+        let circles = self.ladder_collect_circles(set);
+        circles.iter().rev().any(|&c| {
+            let node = &self.g_nodes[c];
+            if node.radius_bonds.is_some() && node.radius_bond_counts.0[0] != 0 {
+                return true;
+            }
+            self.active_bonds(c).into_iter().any(|h| {
+                self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::EQUAL_RADIUS
+                    && !circles.contains(&self.other_node(h))
+            })
+        })
     }
 
     /// The loops of `solve_internal` in [`Self::ladder_set_compute_root`]: each support object, from the last, moves

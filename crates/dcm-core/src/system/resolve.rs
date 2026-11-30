@@ -346,9 +346,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_h_node::would_be_to_circle_centre(h, a1)` (0x61dd10): `a1` is a circle, and the node of `h` is an alias
-    /// point ([`Self::a_alias_point`]), or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives
-    /// `true`. That function gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task
-    /// B.4).
+    /// point ([`Self::a_alias_point`]), or slot 209 (`to_circle_centre`) of the d node with the node of `h` gives
+    /// `true`:
+    ///
+    /// - `DCM2_d_node::to_circle_centre` (0x400d40): `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use
+    ///   a table (task B.4).
+    /// - `DCM2_renormalise_d_node::to_circle_centre` (0x3fe3d0): `true` for each bond to a circle (the types 2 and 12).
+    ///
+    /// Measured with `gdb` in the COMSOL seed 31168: the circle with a renormalised DISTANCE (vtable of
+    /// `DCM2_renormalise_d_node`) to a line gives `true`, also with no radius dimension.
     pub(crate) fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
         if !is_circle(self.geometry(a1).kind) {
             return false;
@@ -358,8 +364,14 @@ impl<F: Application> System<F> {
             return true;
         }
         let d = self.bonds[h].d_node;
+        if !is_circle(self.geometry(own).kind) {
+            return false;
+        }
+        if self.split_nodes.renormalised.contains_key(&d) {
+            return true;
+        }
         match self.d_nodes[d].kind.0 {
-            2 => is_circle(self.geometry(own).kind),
+            2 => true,
             40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),
             _ => false,
         }
@@ -709,7 +721,7 @@ impl<F: Application> System<F> {
     /// starts at the top of the stack of `stack_active`, thus the walk reads `u.bonds` from the last bond. Refer to
     /// [`Self::coupled_constraints_of`]. In the step 538 of `x2_comsol_polygon`, the original gives `false` in each
     /// call (measured with `gdb`).
-    fn coupled_constraints(&self, u: &ResolvingUtil) -> bool {
+    pub(crate) fn coupled_constraints(&self, u: &ResolvingUtil) -> bool {
         self.coupled_constraints_of(u.bonds.iter().rev().copied())
     }
 

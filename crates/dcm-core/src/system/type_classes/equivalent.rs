@@ -407,18 +407,16 @@ impl<F: Application> System<F> {
     /// The view of the component `comp` of the geometry of `g` in the present view, with the reads of the
     /// application: [`GeoView::make_from`]. O(1).
     ///
+    /// A part child with no cache records each read of `make_from` (for a line: slot 51, then slot 52). Measured with
+    /// `gdb` in the CAD model of the seed 13887 (size 30): each `make_equivalent` (0x5c0ab0) of a part-child line in
+    /// `between_fixed_consistent` calls `DCM_line_point`, then `DCM_line_direction`, for the view before the move and
+    /// again for the view after the move.
+    ///
     /// # Errors
     ///
-    /// For the geometry of a part child (its reads call the application, and the sequence of those calls is not
-    /// measured), and for the errors of [`GeoView::make_from`].
+    /// For the errors of [`GeoView::make_from`].
     pub(crate) fn geo_2d(&self, g: Id<GNode>, comp: GComp) -> Result<GeoView, String> {
         let geometry = self.geometry(g);
-        if geometry.frustum_reads {
-            return Err(format!(
-                "DCM2_geo_2d::make_from (0x56b4c0) of the component {} of a part child (task B.5, part u)",
-                comp.0
-            ));
-        }
         let inverted = geometry.inverted();
         GeoView::make_from(comp, &self.bond_geometry(g), &self.bond_globals().view, inverted)
     }

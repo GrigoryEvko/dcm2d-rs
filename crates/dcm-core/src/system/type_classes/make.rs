@@ -288,12 +288,7 @@ impl<F: Application> System<F> {
     /// class that the port does not have. O(k) for k components.
     fn create_new_type_classes_of_data(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) -> bool {
         let kind = self.geometry(g).kind;
-        let count = usize::try_from(kind.0)
-            .ok()
-            .and_then(|k| SUB_CLASS_COUNTS.get(k))
-            .copied()
-            .unwrap_or(0);
-        for i in 0..count {
+        for i in 0..n_sub_classes(kind) {
             match sub_class(kind, i) {
                 // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40.
                 Some(comp) if self.is_variable_g(g) => self.make_new_scalar_type_class(p, g, comp, tt),
@@ -402,6 +397,40 @@ impl<F: Application> System<F> {
                 "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a \
                  fixed variable (task B.5, part t)",
             );
+        }
+    }
+
+    /// The constructor of `DCM2_type_node(globals, class, g)` (0xb32440) for the node `g` of a split child that joins
+    /// the class `class` of its parent. `owner` names the constructor of the child for the stop. O(m) in the members of
+    /// the class.
+    ///
+    /// The type node goes to the head of the member list of the class (`DCM2_node` with the list +72 of the class),
+    /// and puts itself into the record of `g` with the tt (+24) and the mask (+44) of the class (slot 331,
+    /// `set_type_node`). Then `effective_fixed_state(g)` selects: 2 moves the type node to the tail. Each other state
+    /// than 0, 1, and 2 does nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the effective fixed states 0 and 1: slot 44 (`set_fixed_excitation`) or slot 45 (`set_frozen_excitation`)
+    /// of a class that can have other members comes with task G.7.
+    pub(crate) fn new_type_node(&mut self, class: Id<TypeClass>, g: Id<GNode>, owner: &str) {
+        let (tt, index) = {
+            let c = &self.type_classes.classes[class];
+            (c.tt, c.index)
+        };
+        self.type_classes.classes[class].members.insert(0, g);
+        self.type_classes.type_nodes.insert((g, tt, index), class);
+        match self.effective_fixed_state(g) {
+            state @ (0 | 1) => panic!(
+                "the excitation of the type node (0xb32440) of {owner} with the fixed state {state} comes with task \
+                 G.7"
+            ),
+            2 => {
+                let members = &mut self.type_classes.classes[class].members;
+                let node = members.remove(0);
+                members.push(node);
+            }
+            _ => {}
         }
     }
 
@@ -649,12 +678,7 @@ impl<F: Application> System<F> {
         let (gact, goth) = (self.gact_node(star), self.goth_node(star));
         let (h1, h2) = (self.d_nodes[d1].bonds[0], self.d_nodes[d2].bonds[0]);
         let kind = self.geometry(gact).kind;
-        let count = usize::try_from(kind.0)
-            .ok()
-            .and_then(|k| SUB_CLASS_COUNTS.get(k))
-            .copied()
-            .unwrap_or(0);
-        for i in 0..count {
+        for i in 0..n_sub_classes(kind) {
             let Some(s) = sub_class(kind, i) else {
                 self.mark_type_classes_unported(
                     p,
@@ -1063,8 +1087,19 @@ impl<F: Application> System<F> {
     }
 }
 
+/// `DCM2_g_node::n_sub_classes()` (0xb35f70): the count of the sub classes of the geometry type `kind`
+/// ([`SUB_CLASS_COUNTS`]), 0 for a type more than 27. O(1).
+#[must_use]
+pub(crate) fn n_sub_classes(kind: GeometryKind) -> usize {
+    usize::try_from(kind.0)
+        .ok()
+        .and_then(|k| SUB_CLASS_COUNTS.get(k))
+        .copied()
+        .unwrap_or(0)
+}
+
 /// `DCM2_g_node::g_comp_centre()` (0x27b2d0): 512 for a mask with the position bit, else the mask. O(1).
-const fn centre(comp: GComp) -> GComp {
+pub(crate) const fn centre(comp: GComp) -> GComp {
     if comp.0 & 0x200 != 0 { GComp::POSITION } else { comp }
 }
 

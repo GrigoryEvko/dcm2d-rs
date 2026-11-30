@@ -92,6 +92,9 @@ pub struct SingularRowState {
     /// The star of the last d node, if `d_node_row` (0xab1720) made a `DCM2_symmetry_row` for it (the types 40 and
     /// 41). `make_rows` calls the constructor of the star row.
     pub symmetry: Option<Id<GNode>>,
+    /// The star of the last d node, if `d_node_row` (0xab1720) made a `DCM2_midstar_row` for it (the types 47 and
+    /// 48). `make_rows` calls the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
+    pub midstar: Option<Id<GNode>>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
@@ -285,7 +288,9 @@ impl<F: Application> System<F> {
             pp_on_l: None,
             singular: Some(row),
             pattern: None,
+            star_records: Vec::new(),
             parametric: None,
+            midstar: None,
             occ: false,
         }
     }

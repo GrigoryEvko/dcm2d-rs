@@ -25,14 +25,12 @@ use dcm_frustum::app::Application;
 use super::CircleLoopStep;
 use super::zero_diamonds::ZeroDiamonds;
 use crate::construct::geometry::BondGeometry;
-use crate::construct::pattern_star::{ParallelRoot, make_parallel};
+use crate::construct::pattern_star::gm_make_line_identical;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::NodeStatus;
-use crate::model::transform::Transform2d;
 use crate::model::view::TransformSlots;
-use crate::system::compute::ln_projected_point;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::temp_move_transforms::TempMoveTransforms;
 use crate::system::type_classes::{FcState, GComp, TypeClass};
@@ -982,27 +980,9 @@ impl<F: Application> System<F> {
         crate::system::failure::rig::geometries_parallel(&c5, &c7, self.globals.resolutions.angular, &view)
     }
 
-    /// `DCM2_gm_make_identical(copy, b, 1, false)` (0x5c75b0) of a line: `DCM2_gm_make_parallel(copy, b, 1)`
-    /// (0x5c6800) turns the copy, then the copy moves by `proj(p) − p`, with p the base point of the turned copy (slot
-    /// 51, read two times) and proj the projection onto `b` (`DCM2_gm_projected_point`). O(1).
-    ///
-    /// A copy of a part child reads the application at each read, thus the order of the reads is that of the original.
-    fn make_line_identical(&self, copy: &mut BondGeometry<'_>, b: &BondGeometry<'_>) {
-        let globals = self.bond_globals();
-        let view = globals.view;
-        let mut turn = Transform2d::IDENTITY;
-        make_parallel(copy, b, ParallelRoot::Root(1), &mut turn, &globals);
-        copy.apply_transform(&turn, &view);
-        let p = copy.line_base_point(&view);
-        let base = copy.line_base_point(&view);
-        let mut shift = Transform2d::IDENTITY;
-        shift.then_translate(ln_projected_point(base, b, &view) - p);
-        copy.apply_transform(&shift, &view);
-    }
-
     /// `DCM2_g_node_util::solve_to_fixed(g, copy, null, null)` (0x60afb0) for a line `g`: the copy of the geometry of
     /// `g` (`DCM2_copy_geometry`, identity transforms) made identical to the line that the fixed nodes give to `g`
-    /// ([`Self::make_line_identical`]), or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
+    /// ([`gm_make_line_identical`]), or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
     /// `angle_to_fixed`.
     ///
     /// 1. A fixed line (+140 is 0) that is not dragged directly: the line is the geometry of `g`.
@@ -1052,8 +1032,9 @@ impl<F: Application> System<F> {
         let own = self
             .bond_geometry(g)
             .detached("DCM2_g_node_util::solve_to_fixed", 0x60_afb0, "G.7");
+        let globals = self.bond_globals();
         let mut solved = |line: &BondGeometry<'_>| {
-            self.make_line_identical(&mut copy, line);
+            gm_make_line_identical(&mut copy, line, &globals);
             Some(copy)
         };
         if self.g_nodes[g].fixed.0 == 0 && !self.being_dragged_directly(g, false) {

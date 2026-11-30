@@ -99,11 +99,19 @@ pub struct MatrixRow {
     pub singular: Option<SingularTangentRow>,
     /// The star (+72) of a `DCM2_star_row`, or `None` for the other rows: a pattern star for a `DCM2_pattern_row`
     /// (vtable 0xdea2e0), a symmetry star for a `DCM2_symmetry_row` (vtable 0xdea020). The row has no d node of its own
-    /// (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v record.
+    /// (slot 656 gives null). `d` gives the first star d node (+528 of the star), and `v` its v record. If +528 has no
+    /// v record, `v` gives the first record of +536 and +544 (refer to `System::make_star_row`).
     pub pattern: Option<Id<GNode>>,
+    /// The v records of the three star d nodes of a star row, or none for the other rows. The constructor of the
+    /// star row (0x6da650) calls `set_matrix_row` (0x74e510) on each of these records, thus the matrix row (+8) of
+    /// each record is the star row (refer to [`Self::attaches`]).
+    pub star_records: Vec<usize>,
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
     pub parametric: Option<Box<ParametricRow>>,
+    /// The star of a `DCM2_midstar_row` (vtable 0xdee000), or `None` for the other rows. The row is a dimension row of
+    /// its d node `d` with its own slots: refer to `numeric/midstar_row.rs`.
+    pub midstar: Option<Id<GNode>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -137,7 +145,42 @@ impl MatrixRow {
             pp_on_l: None,
             singular: None,
             pattern: None,
+            star_records: Vec::new(),
             parametric: None,
+            midstar: None,
+            occ: false,
+        }
+    }
+
+    /// `true` if the matrix row of the v record `i` (+8 of the record, which `set_matrix_row` writes) is this row:
+    /// `i` is the record of the row, or a record of a star d node of a star row. O(1).
+    #[must_use]
+    pub fn attaches(&self, i: usize) -> bool {
+        self.v == i || self.star_records.contains(&i)
+    }
+
+    /// `DCM2_matrix_row::DCM2_matrix_row(null, first, list, flags, k)` (0x6da2b0) with no v record: the k rows get
+    /// the numbers `first` to `first + k − 1`, and no record gets `set_nrows`. `index` and `node` give the fields `v`
+    /// and `d` of the port. O(k).
+    #[must_use]
+    pub fn without_record(index: usize, node: VNode, k: usize, first: i32) -> Self {
+        let mut next = first;
+        let numbers = (0..k)
+            .map(|_| {
+                next += 1;
+                next - 1
+            })
+            .collect();
+        Self {
+            v: index,
+            d: node,
+            numbers,
+            pp_on_l: None,
+            singular: None,
+            pattern: None,
+            star_records: Vec::new(),
+            parametric: None,
+            midstar: None,
             occ: false,
         }
     }
@@ -691,15 +734,17 @@ impl<F: Application> System<F> {
     /// of the v records. O(m).
     ///
     /// A v record counts if it is a d node (slot 24), a dimension (`a_dimension`), has no variable g node, and its
-    /// dimension data (slot 320) has a value (bit 0 of +120). The value is `DCM2_d_node::value` (slot 760,
-    /// `solved_value`, 0x400f60). With no equal size, no variable, and no interpolation, that value is the value of
-    /// the dimension data. The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds nothing,
-    /// because no v record is an e node. An r node record does not count: slot 24 and slot 32 of an r node are the
-    /// base functions `DCM2_node::a_d_node` (0x277030) and `an_e_node`, which give false.
+    /// dimension data (slot 320) has a value (bit 0 of +120). The value is `DCM2_d_node::value` (0x409e00), that is
+    /// slot 95 (`solved_value`, [`Self::solved_value`]). A renormalised d node measures its value there, and a part
+    /// child at an end records the reads of that measure (measured with `gdb` in the CAD model of the seed 722: after
+    /// `set_anti_coi`, `DCM2_d_node::value` of a renormalised d node calls `DCM_line_direction` through
+    /// `DCM2_dm_measured_value`). The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds
+    /// nothing, because no v record is an e node. An r node record does not count: slot 24 and slot 32 of an r node
+    /// are the base functions `DCM2_node::a_d_node` (0x277030) and `an_e_node`, which give false.
     ///
     /// # Panics
     ///
-    /// For a d node with the bit 4 of +296, whose value can change its sign.
+    /// For the panics of [`Self::solved_value`].
     #[must_use]
     pub fn largest_dimension_value(&self, s: &Subdiagram) -> f64 {
         let mut largest = 0.0;
@@ -710,11 +755,7 @@ impl<F: Application> System<F> {
             if !super::cache::a_dimension(d.kind) || self.v_variable_g(v.node).is_some() || !d.data.has_value() {
                 continue;
             }
-            assert!(
-                d.flags & 4 == 0,
-                "the root sign of solved_value (0x400f60) is not in the slice"
-            );
-            largest = crate::system::prepare::maxsd(d.data.value().abs(), largest);
+            largest = crate::system::prepare::maxsd(self.solved_value(id).abs(), largest);
         }
         largest
     }
@@ -1506,7 +1547,9 @@ impl<F: Application> System<F> {
     /// after the angle scales of `process_for_resolve`.
     ///
     /// A d node with an alias parametric end and the effective type DISTANCE gets a `DCM2_parametric_row`
-    /// ([`Self::make_parametric_row`], [`Self::parametric_matrix_row`]).
+    /// ([`Self::make_parametric_row`], [`Self::parametric_matrix_row`]). The first required star d node of a midpoint
+    /// star gets a `DCM2_midstar_row` with one row (refer to `numeric/midstar_row.rs`), and the flag of its constructor
+    /// skips the two other star d nodes ([`Self::pattern_row_flagged`]).
     ///
     /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
     /// each row.
@@ -1570,6 +1613,20 @@ impl<F: Application> System<F> {
             if let Some(star) = state.symmetry.take() {
                 // The star row has no `DCM2_dimension_row` part, thus no regenerate.
                 let row = self.make_star_row(s, star);
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
+            if let Some(star) = state.midstar.take() {
+                // The constructor (0x6e0a70): the base `DCM2_matrix_row` with the v record of the d node and one row,
+                // then the regenerate of the two ends. The flag of the three star d nodes is
+                // `pattern_row_flagged`.
+                if let VNode::D(d) = s.v[j].node {
+                    self.regenerate_row_ends(s, d, &mut regenerated);
+                }
+                s.v[j].set_nrows(1);
+                let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+                row.midstar = Some(star);
                 s.m += row.n_active_rows();
                 s.rows.push(row);
                 continue;
@@ -1740,8 +1797,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types of the switch with a row of a different class: the curve length (25), the pattern (42), the
-    /// parameter rows (46 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77, 80).
-    /// The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]).
+    /// parameter rows (46 and 49 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77,
+    /// 80). The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]), and the midstar
+    /// d nodes (47 and 48) give their midpoint star (refer to `numeric/midstar_row.rs`).
     fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let rows = usize::try_from(node.rows).unwrap_or(0);
@@ -1776,7 +1834,19 @@ impl<F: Application> System<F> {
                 state.symmetry = Some(star);
                 Some(rows)
             }
-            25 | 42 | 46..=59 | 65 | 71..=77 | 80 => {
+            // Cases 47 and 48 (LABEL_34): with the row list +304, a `DCM2_midstar_row(first, d, list, flag)` (0x6e0a70)
+            // with one row. Refer to `numeric/midstar_row.rs`.
+            47 | 48 => {
+                let star = self.midstar_star_of_d(d).unwrap_or_else(|| {
+                    panic!(
+                        "d_node_row (0xab1720) of the type {}: the d node {d:?} has no midpoint star",
+                        node.kind.0
+                    )
+                });
+                state.midstar = Some(star);
+                Some(1)
+            }
+            25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),

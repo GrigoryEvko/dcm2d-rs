@@ -4,15 +4,21 @@
 //! bonds of the effective type 0 (DISTANCE). A result that is not null goes to the third end (+48) of the two bonds.
 //! Then `r_pp_pp_translate` and `t_pp_pp_translate` use the direction of that line.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 use dcm_types::enums::AllowCircleInversion;
 
-use super::not_ported;
+use crate::construct::bond::BondData;
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{Bond, GNode};
 use crate::system::type_classes::{GComp, TypeClass};
+
+/// The bit 0 of the d node flags (+296): an identity d node.
+const D_IDENTITY: u32 = 1;
 
 impl<F: Application> System<F> {
     /// The entry tests of `common_line_for_pp_pp_translate` (0x946750), which call nothing: `true` if the function
@@ -57,13 +63,12 @@ impl<F: Application> System<F> {
     ///    that are COINCIDENT to the two centres. The first entry from the top of the stack whose class has the kind
     ///    1025 (the class +8 → +44) gives the node of the first type node of that class (+80 → +56). No such entry
     ///    gives `None`.
-    /// 4. Else (LABEL_26) the walk of `concentric_point`, `store_all_bonds`, `stack_concentric`,
-    ///    `all_coincident_to`, and `stack_identicals`.
+    /// 4. Else (LABEL_26) the concentric walk ([`Self::common_line_by_concentric_walk`]).
     ///
     /// # Panics
     ///
-    /// For the walk of step 4 (task G.7), for a node with no partition (`point_class`), and where
-    /// [`Self::can_be_inverted`] and `mutual_coincident` panic.
+    /// For a node with no partition (`point_class`), and where [`Self::can_be_inverted`], `mutual_coincident`, and
+    /// the concentric walk panic.
     pub(in crate::system) fn common_line_for_pp_pp_translate(
         &mut self,
         g1: Id<GNode>,
@@ -84,11 +89,7 @@ impl<F: Application> System<F> {
             None
         };
         let Some((c1, c2)) = classes else {
-            not_ported(
-                "the concentric walk (LABEL_26) of common_line_for_pp_pp_translate with no point class",
-                0x94_6750,
-                "G.7",
-            );
+            return self.common_line_by_concentric_walk(p1, p2);
         };
         if c1 == c2 {
             return None;
@@ -104,6 +105,153 @@ impl<F: Application> System<F> {
                 .first()
                 .expect("a line class of mutual_coincident has a type node (+80)"),
         )
+    }
+
+    /// The concentric walk of `common_line_for_pp_pp_translate` (0x946750, LABEL_26): the line through the centres of
+    /// the two circles `p1` and `p2`. O(n·b) in the nodes and bonds of the walk.
+    ///
+    /// 1. c1 and c2 are `concentric_point(p1, false)` and `concentric_point(p2, false)` ([`Self::concentric_point`]).
+    ///    A null c1 or c2 gives `None`.
+    /// 2. S1 = `store_all_bonds(c1, COINCIDENT, stack, null)` ([`Self::store_all_bonds_of_kind`]), and S2 =
+    ///    `DCM2_g_node_util::stack_concentric(c2, false, stack)` ([`Self::stack_concentric`]).
+    /// 3. For each bond of S1 from the top whose other node L is a line: the first point of S2 from the top that is
+    ///    `all_coincident_to(L)` ([`Self::all_coincident_to`]) adds `stack_identicals` of `original(L)` (slot 62,
+    ///    [`Self::stack_identicals_of_family`]) to the stack S3.
+    /// 4. The result is the node of S3 with the smallest creation number (slot 22), with the first such node from
+    ///    the top for equal numbers. The search starts from the creation counter of the manager (slot 28 of the node
+    ///    of the first bond, then +2696 → +36) plus 1. An empty S3 gives `None`.
+    ///
+    /// The original returns the geometry (+208) of the node. The port returns the node.
+    ///
+    /// # Panics
+    ///
+    /// For a node in S3 whose creation number has no port (slot 310), and if no node of S3 has a creation number less
+    /// than the start (the original reads a null node).
+    fn common_line_by_concentric_walk(&self, p1: Id<GNode>, p2: Id<GNode>) -> Option<Id<GNode>> {
+        let c1 = self.concentric_point(p1, false)?;
+        let c2 = self.concentric_point(p2, false)?;
+        let mut bonds = Vec::new();
+        self.store_all_bonds_of_kind(c1, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let concentric = self.stack_concentric(c2);
+        let mut lines = Vec::new();
+        for &h in bonds.iter().rev() {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            let on_line = concentric
+                .iter()
+                .rev()
+                .any(|&n| self.geometry(n).kind == GeometryKind::POINT && self.all_coincident_to(n, line));
+            if on_line {
+                let original = self.split_original(line);
+                lines.extend(self.stack_identicals_of_family(original));
+            }
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        let mut best = None;
+        let mut least = self.globals.geometry_counter.wrapping_add(1);
+        for &n in lines.iter().rev() {
+            let number = self.creation_number(n).unwrap_or_else(|e| panic!("{e}"));
+            if number < least {
+                best = Some(n);
+                least = number;
+            }
+        }
+        Some(best.expect("a node of the common line walk has a creation number less than the counter plus 1"))
+    }
+
+    /// `DCM2_g_node_util::stack_concentric(g, false, stack)` (0x60b630) with the static `stack_concentric` (0x602eb0):
+    /// the nodes that a chain of `CONCENTRIC` bonds connects to `g`, in the push sequence (`g` is at the bottom). O(n·b)
+    /// in the nodes and bonds of the walk.
+    ///
+    /// Each step flags its node and the identicals of the node (`set_flag_on_identicals(F, null, null, false)`,
+    /// [`Self::ctf_set_flag_on_identicals`]), and pushes the node. Then the `CONCENTRIC` bonds of the node
+    /// (`store_all_bonds(2)` into a shared stack, passive bonds also) are popped one at a time from the top: the
+    /// other node of each bond gets the same step if it has no flag at the pop.
+    pub(in crate::system) fn stack_concentric(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flag = HashSet::new();
+        let mut out = Vec::new();
+        self.stack_concentric_step(g, &mut flag, &mut out);
+        out
+    }
+
+    /// One step of [`Self::stack_concentric`]. O(n·b).
+    fn stack_concentric_step(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+        self.ctf_set_flag_on_identicals(g, None, false, flag);
+        out.push(g);
+        let mut bonds = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::CONCENTRIC, None, &mut bonds);
+        while let Some(h) = bonds.pop() {
+            let other = self.other_node(h);
+            if !flag.contains(&other) {
+                self.stack_concentric_step(other, flag, out);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_util::stack_identicals(g, F, stack, null, true, true, false, true)` (0x606310) with a new flag F:
+    /// `g`, then depth first each node that an identity bond (bit 0 of d +296) of the bond list (+168) connects, all
+    /// bonds from the head (passive bonds also), then each split child (`DCM2_g_node::child(i)` from the index 0). A
+    /// node with the flag is not pushed again. The result is in the push sequence. O(n + b) in the family.
+    fn stack_identicals_of_family(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flag = HashSet::new();
+        let mut out = Vec::new();
+        self.stack_identicals_of_family_step(g, &mut flag, &mut out);
+        out
+    }
+
+    /// One step of [`Self::stack_identicals_of_family`]. O(n + b).
+    fn stack_identicals_of_family_step(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+        out.push(g);
+        flag.insert(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            if !flag.contains(&other) {
+                self.stack_identicals_of_family_step(other, flag, out);
+            }
+        }
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for child in children {
+            if child != g && !flag.contains(&child) {
+                self.stack_identicals_of_family_step(child, flag, out);
+            }
+        }
+    }
+
+    /// The common line step of `DCM2_rigid_set_g_g_root` (0x946e30) and `DCM2_rigid_set_g_g_compute` (0x2fad50) for
+    /// the bonds `h` with their bond data `b`, after [`Self::common_line_entry`] gave `true`. O(c·b), as
+    /// [`Self::common_line_for_pp_pp_translate`].
+    ///
+    /// If `common_line_for_pp_pp_translate` gives a line, the geometry of the line (+208 of the node) goes to the
+    /// third end (+48) of the two bonds. Then `DCM2_r_pp_pp_translate` and `DCM2_t_pp_pp_translate` read its
+    /// direction. The bonds must borrow no spline ([`BondData::detached`]), because `can_be_inverted` can write the
+    /// cache of a geometry while the bonds stay. `function` and `address` name the caller in the stop of a spline.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::common_line_for_pp_pp_translate`].
+    pub(in crate::system) fn load_common_line(
+        &mut self,
+        h: [Id<Bond>; 2],
+        mut b: [BondData<'static>; 2],
+        function: &str,
+        address: u32,
+    ) -> [BondData<'static>; 2] {
+        let [g1, g2] = h.map(|x| self.bonds[x].g_node);
+        let [p1, p2] = h.map(|x| self.partner(x));
+        if let Some(line) = self.common_line_for_pp_pp_translate(g1, g2, p1, p2) {
+            let third = self.bond_geometry(line).detached(function, address, "B.3");
+            for x in &mut b {
+                x.third = Some(third);
+            }
+        }
+        b
     }
 
     /// `DCM2_g_node::point_class()` (0xb37380) for `GComp::POSITION`, and `line_class()` (0xb373e0) for
@@ -161,6 +309,7 @@ mod tests {
     use crate::system::System;
     use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::enums::DType;
     use dcm_types::enums::Option as DcmOption;
 
     /// A system with the nodes of `shapes`, in this order.
@@ -253,10 +402,53 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the concentric walk (LABEL_26) of common_line_for_pp_pp_translate with no point class")]
-    fn no_type_classes_stop_at_the_concentric_walk() {
+    fn circles_with_no_concentric_point_have_no_common_line_without_type_classes() {
         let (mut s, g) = point_and_circles();
         s.globals.options.set_key(10510, 0, || false);
-        let _ = s.common_line_for_pp_pp_translate(g[0], g[0], g[1], g[2]);
+        assert_eq!(s.common_line_for_pp_pp_translate(g[0], g[0], g[1], g[2]), None);
+    }
+
+    /// The point, the two circles, their two centres with a `CONCENTRIC` each, and the line through the two centres
+    /// with a `COINCIDENT` to each, with no type classes. Each node gets its own identity class, from 1. The result is
+    /// the system and the point, the two circles, the two centres, and the line.
+    fn centres_on_a_line() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let (mut s, g) = nodes(&[
+            Shape::Point([0.0, 1.0]),
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Circle([3.0, 0.0], 1.0),
+            Shape::Point([0.0, 0.0]),
+            Shape::Point([3.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+        ]);
+        for (app, kind, x, y) in [
+            (10, DType::Concentric, g[1], g[3]),
+            (11, DType::Concentric, g[2], g[4]),
+            (12, DType::Coincident, g[5], g[3]),
+            (13, DType::Coincident, g[5], g[4]),
+        ] {
+            s.app.dimensions.insert(app, (kind, 0.0));
+            s.add_d(AppPtr::from_addr(app), x, y).expect("add_d gives a node");
+        }
+        for (class, &node) in (1..).zip(&g) {
+            s.g_nodes[node].identity_class = class;
+        }
+        s.globals.options.set_key(10510, 0, || false);
+        (s, g)
+    }
+
+    #[test]
+    fn the_concentric_walk_gives_the_line_through_the_two_centres() {
+        let (mut s, g) = centres_on_a_line();
+        assert_eq!(s.stack_concentric(g[4]), vec![g[4], g[2]]);
+        assert_eq!(s.common_line_for_pp_pp_translate(g[0], g[0], g[1], g[2]), Some(g[5]));
+        assert_eq!(s.common_line_for_pp_pp_translate(g[0], g[0], g[2], g[1]), Some(g[5]));
+    }
+
+    #[test]
+    fn the_concentric_walk_needs_a_line_on_the_two_centres() {
+        let (mut s, g) = centres_on_a_line();
+        // With the identity class 0, the second centre is not coincident to the class of the line.
+        s.g_nodes[g[5]].identity_class = 0;
+        assert_eq!(s.common_line_for_pp_pp_translate(g[0], g[0], g[1], g[2]), None);
     }
 }

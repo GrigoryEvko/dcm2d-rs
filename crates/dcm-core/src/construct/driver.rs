@@ -35,7 +35,7 @@ impl GeometrySolver<'_> {
     /// | Count | Table |
     /// |---|---|
     /// | 1 | `compute_from_one(T)` |
-    /// | 2 | `compute_from_two(T)` (0x58ff30), not the rigid table |
+    /// | 2 | `compute_from_two(T)` (0x58ff30): the steps of `compute(T)` for two bonds ([`Self::compute`]) |
     /// | 3 | a variable circle (type 2): `variable_circle_compute_from_three`, 0 if the three bytes +129 are set. An ellipse (type 3): `ellipse_compute_from_three`. Else 0 |
     /// | 4 | an ellipse: `ellipse_compute_from_four`. Else 0 |
     /// | other | 0 |
@@ -52,7 +52,7 @@ impl GeometrySolver<'_> {
         let mut t = Transform2d::IDENTITY;
         let status = match self.bonds.len() {
             1 => self.compute_from_one(&mut t),
-            2 => not_ported("DCM2_geometry_solver::compute_from_two", 0x58_ff30, "G.7"),
+            2 => self.compute_from_two(&mut t),
             3 => match self.geometry_kind() {
                 Some(GeometryKind::CIRCLE) => {
                     if self.bonds[..3].iter().all(|b| b.to_centre) {
@@ -108,22 +108,7 @@ impl GeometrySolver<'_> {
     pub fn compute(&mut self, t: &mut Transform2d) -> TStatus {
         match self.bonds.len() {
             1 => self.compute_from_one(t),
-            2 => match self.geometry_kind() {
-                None => self.compute_from_two_rigid(t, 0, 1),
-                Some(GeometryKind::ELLIPSE) => self.ellipse_compute_from_two(t),
-                Some(kind) => {
-                    let (a, b) = (&self.bonds[0], &self.bonds[1]);
-                    let curve = GeometryKind(3);
-                    let excluded = self.apply
-                        || (a.to_centre && b.to_centre)
-                        || ((a.gm_alias_f() == curve || b.gm_alias_f() == curve)
-                            && a.n_constraints.wrapping_add(b.n_constraints) != 3);
-                    if kind == GeometryKind::CIRCLE && !excluded {
-                        return self.variable_circle_compute_from_two(t);
-                    }
-                    self.compute_values_then_two_rigid(t)
-                }
-            },
+            2 => self.compute_from_two(t),
             3 => match self.geometry_kind() {
                 Some(GeometryKind::CIRCLE) => {
                     if self.bonds[..3].iter().all(|b| b.to_centre) {
@@ -140,6 +125,38 @@ impl GeometrySolver<'_> {
             }
             _ => TStatus::Failed,
         }
+    }
+
+    /// The construction of two bonds into T: `DCM2_geometry_solver::compute_from_two(T)` (0x58ff30). `compute(T)`
+    /// (0x590cc0) has the same steps inline for two bonds. O(1) plus the construction.
+    ///
+    /// | Geometry of the solver (+1672) | Table |
+    /// |---|---|
+    /// | none | `compute_from_two_rigid(T, 0, 1)` |
+    /// | an ellipse | `ellipse_compute_from_two` |
+    /// | a circle | [`Self::variable_circle_compute_from_two`], unless +1656 is set, or the two bytes +129 are set, or a partner is a curve (alias 3) and the two counts +124 do not add to 3 |
+    /// | other geometries, and the circle cases that the last row excludes | [`Self::compute_values_then_two_rigid`] |
+    ///
+    /// # Panics
+    ///
+    /// For the tables of other tasks.
+    fn compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
+        let Some(kind) = self.geometry_kind() else {
+            return self.compute_from_two_rigid(t, 0, 1);
+        };
+        if kind == GeometryKind::ELLIPSE {
+            return self.ellipse_compute_from_two(t);
+        }
+        let (a, b) = (&self.bonds[0], &self.bonds[1]);
+        let curve = GeometryKind(3);
+        let excluded = self.apply
+            || (a.to_centre && b.to_centre)
+            || ((a.gm_alias_f() == curve || b.gm_alias_f() == curve)
+                && a.n_constraints.wrapping_add(b.n_constraints) != 3);
+        if kind == GeometryKind::CIRCLE && !excluded {
+            return self.variable_circle_compute_from_two(t);
+        }
+        self.compute_values_then_two_rigid(t)
     }
 
     /// The tail of `compute(T)` for two bonds and a geometry (`LABEL_19` of 0x590cc0): the values of

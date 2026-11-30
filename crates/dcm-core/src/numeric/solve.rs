@@ -1090,7 +1090,8 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
     ///
     /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), a pattern row to
-    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a parametric row to its slot 304 (0x71b0d0,
+    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a midstar row to its slot 304 (0x71ceb0,
+    /// [`Self::write_midstar_residual`]), a parametric row to its slot 304 (0x71b0d0,
     /// [`Self::parametric_write_residual`]), and a radius row to
     /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
     /// 156, with the circle root at +244, `row_effective_value`), because the circle root is a
@@ -1114,6 +1115,10 @@ impl<F: Application> System<F> {
         }
         if row.pattern.is_some() {
             self.write_pattern_residual(s, row, r);
+            return;
+        }
+        if row.midstar.is_some() {
+            self.write_midstar_residual(row, r);
             return;
         }
         if let VNode::R(n) = row.d {
@@ -1394,7 +1399,8 @@ impl<F: Application> System<F> {
     ///
     /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
     /// with an active row number must be solved (slot 384, [`Self::row_solved`], [`Self::singular_row_solved`] for
-    /// a singular tangent row, or [`Self::pattern_row_solved`] for a pattern row). The slice has no inequality row,
+    /// a singular tangent row, [`Self::pattern_row_solved`] for a pattern row, or [`Self::midstar_row_solved`] for a
+    /// midstar row). The slice has no inequality row,
     /// and slot 480 (`check_parameters`) gives 1 for the other row classes (0x6cf260) and
     /// [`Self::parametric_check_parameters`] for a parametric row (0x6d0470). With `strict`, each row of a
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
@@ -1420,6 +1426,8 @@ impl<F: Application> System<F> {
                 self.singular_row_solved(s, row, r, tol1, tol2)
             } else if row.pattern.is_some() {
                 self.pattern_row_solved(s, row, r, tol1, tol2)
+            } else if row.midstar.is_some() {
+                Self::midstar_row_solved(row, r, tol1)
             } else {
                 self.row_solved(row, r, tol1, tol2)
             };
@@ -1749,10 +1757,8 @@ impl<F: Application> System<F> {
     pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
         for (i, v) in s.v.iter().enumerate() {
             let asks = if s.diagnostic {
-                s.rows
-                    .iter()
-                    .find(|row| row.v == i)
-                    .is_some_and(|row| row.numbers.iter().any(|&x| x < -1))
+                s.row_of_record(i)
+                    .is_some_and(|row| s.rows[row].numbers.iter().any(|&x| x < -1))
             } else {
                 v.singular_iq.is_none() && v.any_status_equal(0)
             };
@@ -1797,9 +1803,7 @@ impl<F: Application> System<F> {
     /// For a record with no row.
     pub fn numerical_occ_add_again(&self, s: &mut Subdiagram, v: usize, mode: i32) -> bool {
         let index = s
-            .rows
-            .iter()
-            .position(|row| row.v == v)
+            .row_of_record(v)
             .expect("the v record of an occurrence of numerical_occs_solved (0x75fbe0) has a matrix row");
         // `(x + 3)` as unsigned not more than 1 (the decompiled line 1016): the numbers −3 and −2.
         if !s.rows[index].numbers.iter().any(|&x| matches!(x, -3 | -2)) {

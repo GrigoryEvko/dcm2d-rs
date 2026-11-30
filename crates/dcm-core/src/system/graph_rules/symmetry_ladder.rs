@@ -773,13 +773,27 @@ impl<F: Application> System<F> {
     /// `fixed_and_moved` compares the copy of the geometry (+72) with the geometry of the node. The type classes of
     /// the port and that copy come from the same prune, which moves no geometry, thus the port takes 0. For the
     /// states 2 and 4 the function gives 0.
+    ///
+    /// For the state 3, `fixed_and_moved` makes the view of the class component of the constrained geometry with
+    /// `DCM2_geo_2d::make_from(c, g, false)`: for a line, slot 51 and then slot 52 with no transform. A part child
+    /// sends `DCM_line_point`, then `DCM_line_direction` (measured with `gdb` in the CAD model of the seed 23595, size
+    /// 30: `DCM2_constrained_geometry::fixed_and_moved` reads the part child at each call from
+    /// `DCM2_symmetry_ladder::propagate_ladder`). The port records these reads.
     fn axis_supported_for_laddering(&self, axis: Id<GNode>) -> bool {
+        use crate::system::no_cache::LineRead;
+        use crate::system::type_classes::FcState;
         let p = self.partition_of(axis);
         let Some(c) = self.type_classes.type_class(axis, GComp::LINE, self.active_tt(p)) else {
             return true;
         };
+        let class = &self.type_classes.classes[c];
+        if class.state == FcState::Fixed
+            && let Some(g) = class.constrained_geometry
+            && self.geometry(g).kind == GeometryKind::LINE
+        {
+            self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
+        }
         // `fixed_and_moved` gives 0 in each state (refer to the doc), thus the direction test does not occur.
-        let _ = self.type_classes.classes[c].state;
         true
     }
 
