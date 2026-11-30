@@ -640,7 +640,7 @@ mod tests {
         let list = s.partitions[p1].system_dimensions;
         let d = s.make_unpruned_constraint(child, x, ConstraintKind::COINCIDENT, list);
         assert_eq!(s.d_nodes[d].flags & 1, 1, "an identity d node");
-        assert_eq!(s.ctf_stack_identicals(child), [child, x]);
+        assert_eq!(s.stack_identicals(child), [child, x]);
         s.send_frustum_reads();
         s.app.take_log();
         s.new_effectively_fixed(p1);

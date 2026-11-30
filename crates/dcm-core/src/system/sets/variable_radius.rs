@@ -32,8 +32,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with identicals (`stack_identicals`, task K.6b), and for the panics of
-    /// [`Self::to_circle_centre`].
+    /// For the panics of [`Self::to_circle_centre`].
     #[must_use]
     pub fn variable_radius_set(&self, g: Id<GNode>, kind: i32) -> bool {
         if !self.a_variable_circle(g) || kind == KIND_2 {

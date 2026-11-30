@@ -770,7 +770,7 @@ impl<F: Application> System<F> {
         let circle = matches!(self.geometry(g).kind.0, 2 | 12);
         let identity = from.is_some_and(|d| self.d_nodes[d].flags & 1 != 0);
         if circle && !identity {
-            let identicals = self.ctf_stack_identicals(g);
+            let identicals = self.stack_identicals(g);
             if identicals.len() > 1 {
                 self.erase_unnecessary_radii(&identicals);
             }

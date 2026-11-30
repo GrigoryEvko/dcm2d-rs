@@ -521,7 +521,7 @@ impl<F: Application> System<F> {
     /// - Else the info of the node: for a concentric geometry it must have +16, else +16 and +17. G is the private
     ///   geometry of the info, and i its byte +18. A node with no such info gives nothing.
     ///
-    /// Then `DCM2_g_node::stack_identicals` (0x5fc540, [`Self::ctf_stack_identicals`]) of the node, and for each node
+    /// Then `DCM2_g_node::stack_identicals` (0x5fc540, [`Self::stack_identicals`]) of the node, and for each node
     /// of the stack from the top: the flag, and `update_freedom(node, G, true, true, false, i)`.
     fn process_identities(&mut self, p: Id<Partition>) -> bool {
         let mut flagged = HashSet::new();
@@ -543,7 +543,7 @@ impl<F: Application> System<F> {
                 }
                 (*info.geometry(), info.inconsistent)
             };
-            for x in self.ctf_stack_identicals(g).into_iter().rev() {
+            for x in self.stack_identicals(g).into_iter().rev() {
                 flagged.insert(x);
                 if self.ef_update_freedom(p, x, &geometry, [true, true, false, inconsistent]) {
                     result = true;
