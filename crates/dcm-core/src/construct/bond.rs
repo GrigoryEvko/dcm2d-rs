@@ -740,6 +740,23 @@ impl<'a> BondData<'a> {
         }
     }
 
+    /// Load the direction of the geometry that moves: `DCM2_bond_data::load_gm_direction(d)` (0x2be850). O(1).
+    ///
+    /// +0 becomes null, thus the bond has no geometry that moves, and the stored direction (+176) gets `d`.
+    pub fn load_gm_direction(&mut self, d: Vec2) {
+        self.moving = None;
+        self.stored_direction = d;
+    }
+
+    /// Load the position of the geometry that moves: `DCM2_bond_data::load_gm_value(v, g)` (0x2be830). O(1).
+    ///
+    /// +0 becomes null and the stored value (+160) gets `v`. The original also writes the geometry `g` into +32,
+    /// which the port does not keep.
+    pub fn load_gm_value(&mut self, v: Vec2) {
+        self.moving = None;
+        self.stored_value = v;
+    }
+
     /// Load a new partner: `DCM2_bond_data::load_geom_f(DCM2_geometry *f)` (0x2be8d0).
     ///
     /// The geometry goes to +8. A geometry with no position (no bit of 0xF847F) sets the stored value of the

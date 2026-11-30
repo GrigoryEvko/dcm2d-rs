@@ -1224,11 +1224,37 @@ impl<F: Application> System<F> {
                 p.compose_onto(t, view.angular, view.epsilon, false);
             }
         }
+        let n = self.bonds[h].g_node;
+        if self.geometry(n).kind == GeometryKind::LINEAR_PATTERN && self.d_nodes[d].kind == ConstraintKind::PARALLEL {
+            Self::load_pattern_position_and_direction(&mut b);
+        }
         let mut solver = GeometrySolver::new(vec![b]);
         let r = solver.compute(t);
         self.store_bond_help_parameters(h, solver.bonds[0].dimension);
         self.root_update_after_flag_0x1000(d);
         r.worse(st)
+    }
+
+    /// The step of `DCM2_rigid_set_g_compute` (0x2fa020) at LABEL_17 (0x2fa988 thru 0x2faa56) for a linear pattern
+    /// (geometry type 16) with a PARALLEL d node (type 4). O(1).
+    ///
+    /// 1. p is the transform of the present state of the geometry that moves (`DCM2_geometry::transform`), applied
+    ///    to (0, 0) with no tolerance (`DCM2_transform_2d::apply(DCM2_vec_2d *)`, 0xb18e00).
+    /// 2. d is slot 172 of that geometry with `(true, true)`. For the copy, `DCM2_copy_geometry::direction`
+    ///    (0x5bcff0).
+    /// 3. `load_gm_direction(d)` and `load_gm_value(p, geometry of the node)`. Thus the bond has no geometry that
+    ///    moves, and the construction (`DCM2_t_l_l_a` through `DCM2_t_l_pa_a`) reads the stored p and d.
+    ///
+    /// # Panics
+    ///
+    /// If the bond has no geometry that moves. The original reads a null pointer there.
+    fn load_pattern_position_and_direction(b: &mut BondData<'_>) {
+        let view = *b.view();
+        let g = b.moving();
+        let p = g.transform(&view).apply(Vec2::ZERO);
+        let d = g.direction(&view);
+        b.load_gm_direction(d);
+        b.load_gm_value(p);
     }
 
     /// Move a node with two bonds as a rigid body: `DCM2_rigid_set_g_g_compute(h1, h2, root, prop, tr, T, null,
