@@ -357,8 +357,9 @@ impl<F: Application> System<F> {
 
     /// The flag test of the row loop of `process_for_resolve` (0xac7e40, decompiled line 382) and of
     /// `process_for_compute` (0xac8e20): the constructor of a star row (0x6da650) sets the first flag of the loop on
-    /// the three star d nodes, and the loop skips a v record with the flag. The result is `true` if the v record `j`
-    /// is a star d node of a star (a pattern star or a symmetry star) with a row in `s`. O(m) in the rows.
+    /// the three star d nodes, and the loop skips a v record with the flag. The constructor of a `DCM2_midstar_row`
+    /// (0x6e0a70) does the same. The result is `true` if the v record `j` is a star d node of a star (a pattern star, a
+    /// symmetry star, or a midpoint star) with a row in `s`. O(m) in the rows.
     #[must_use]
     pub fn pattern_row_flagged(&self, s: &Subdiagram, j: usize) -> bool {
         let VNode::D(d) = s.v[j].node else {
@@ -367,7 +368,9 @@ impl<F: Application> System<F> {
         let Some(star) = self.star_of_d(d) else {
             return false;
         };
-        s.rows.iter().any(|row| row.pattern == Some(star))
+        s.rows
+            .iter()
+            .any(|row| row.pattern == Some(star) || row.midstar == Some(star))
     }
 
     /// Case 42 of `DCM2_subdiagram::d_node_row(d, first, flag, flag)` (0xab1720, decompiled lines 440 to 452): the

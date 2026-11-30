@@ -962,7 +962,8 @@ impl<F: Application> System<F> {
     }
 
     /// The six `write_2nd_derivative_terms` (0x703550) of a singular tangent row or a star row: (g1, g1), (g2, g2),
-    /// (g3, g3), (g1, g2), (g1, g3), and (g2, g3), in this order. The step limits of each numeric geometry (+104) are
+    /// (g3, g3), (g1, g2), (g1, g3), and (g2, g3), in this order. A block with no rows is not written (the block (g3,
+    /// g3) of a midstar row). The step limits of each numeric geometry (+104) are
     /// those of `zero_derivatives` (0x74f260), as for the dimension rows: L/A, and π/8 · L for the angle of a line
     /// or a linear pattern (the type of the numeric geometry of a pattern is the type of a line). O(k²).
     pub fn write_second_row_blocks(
@@ -976,6 +977,10 @@ impl<F: Application> System<F> {
         let records = g.map(|x| Self::numeric_record(s, x).expect("each geometry of the row has a record"));
         let l = records.map(|r| self.record_step_limits(r));
         for ((a, b), block) in [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)].into_iter().zip(blocks) {
+            // A midstar row (0x708670) writes no block (g3, g3): its block has no rows.
+            if block.rows() == 0 {
+                continue;
+            }
             self.write_2nd_derivative_terms((records[a], &l[a]), (records[b], &l[b]), a == b, block, h, limits);
         }
     }

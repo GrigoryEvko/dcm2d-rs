@@ -104,6 +104,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
     pub parametric: Option<Box<ParametricRow>>,
+    /// The star of a `DCM2_midstar_row` (vtable 0xdee000), or `None` for the other rows. The row is a dimension row of
+    /// its d node `d` with its own slots: refer to `numeric/midstar_row.rs`.
+    pub midstar: Option<Id<GNode>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -138,6 +141,7 @@ impl MatrixRow {
             singular: None,
             pattern: None,
             parametric: None,
+            midstar: None,
             occ: false,
         }
     }
@@ -1504,7 +1508,9 @@ impl<F: Application> System<F> {
     /// after the angle scales of `process_for_resolve`.
     ///
     /// A d node with an alias parametric end and the effective type DISTANCE gets a `DCM2_parametric_row`
-    /// ([`Self::make_parametric_row`], [`Self::parametric_matrix_row`]).
+    /// ([`Self::make_parametric_row`], [`Self::parametric_matrix_row`]). The first required star d node of a midpoint
+    /// star gets a `DCM2_midstar_row` with one row (refer to `numeric/midstar_row.rs`), and the flag of its constructor
+    /// skips the two other star d nodes ([`Self::pattern_row_flagged`]).
     ///
     /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
     /// each row.
@@ -1568,6 +1574,20 @@ impl<F: Application> System<F> {
             if let Some(star) = state.symmetry.take() {
                 // The star row has no `DCM2_dimension_row` part, thus no regenerate.
                 let row = self.make_star_row(s, star);
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
+            if let Some(star) = state.midstar.take() {
+                // The constructor (0x6e0a70): the base `DCM2_matrix_row` with the v record of the d node and one row,
+                // then the regenerate of the two ends. The flag of the three star d nodes is
+                // `pattern_row_flagged`.
+                if let VNode::D(d) = s.v[j].node {
+                    self.regenerate_row_ends(s, d, &mut regenerated);
+                }
+                s.v[j].set_nrows(1);
+                let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+                row.midstar = Some(star);
                 s.m += row.n_active_rows();
                 s.rows.push(row);
                 continue;
@@ -1738,8 +1758,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types of the switch with a row of a different class: the curve length (25), the pattern (42), the
-    /// parameter rows (46 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77, 80).
-    /// The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]).
+    /// parameter rows (46 and 49 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77,
+    /// 80). The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]), and the midstar
+    /// d nodes (47 and 48) give their midpoint star (refer to `numeric/midstar_row.rs`).
     fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let rows = usize::try_from(node.rows).unwrap_or(0);
@@ -1774,7 +1795,19 @@ impl<F: Application> System<F> {
                 state.symmetry = Some(star);
                 Some(rows)
             }
-            25 | 42 | 46..=59 | 65 | 71..=77 | 80 => {
+            // Cases 47 and 48 (LABEL_34): with the row list +304, a `DCM2_midstar_row(first, d, list, flag)` (0x6e0a70)
+            // with one row. Refer to `numeric/midstar_row.rs`.
+            47 | 48 => {
+                let star = self.midstar_star_of_d(d).unwrap_or_else(|| {
+                    panic!(
+                        "d_node_row (0xab1720) of the type {}: the d node {d:?} has no midpoint star",
+                        node.kind.0
+                    )
+                });
+                state.midstar = Some(star);
+                Some(1)
+            }
+            25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),

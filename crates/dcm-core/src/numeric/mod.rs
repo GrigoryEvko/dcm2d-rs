@@ -84,6 +84,7 @@ pub mod identity;
 pub mod jiggle;
 pub mod jiggled_collection;
 pub mod last_chance;
+pub mod midstar_row;
 pub mod minimise;
 pub mod newton;
 pub mod node;

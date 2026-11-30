@@ -210,8 +210,8 @@ impl<F: Application> System<F> {
     /// 2. [`Self::update_limits`] with [`Self::derivative_step_limit`].
     /// 3. Each row from the head of the list +304 (the reverse of [`Subdiagram::rows`]) with an active row number
     ///    calls slot 280, [`Self::write_derivative`] (a singular tangent row:
-    ///    [`Self::write_singular_derivative`], 0x70b440, and a parametric row:
-    ///    [`Self::parametric_write_derivative`], 0x70bfe0).
+    ///    [`Self::write_singular_derivative`], 0x70b440, a midstar row: [`Self::write_midstar_derivative`], 0x70f5b0,
+    ///    and a parametric row: [`Self::parametric_write_derivative`], 0x70bfe0).
     /// 4. The inequality rows (+328) and the dependence rows (+344) are empty in the slice.
     ///
     /// The first loop of the original pushes the d node of each v record onto a flagged list. Only
@@ -242,6 +242,10 @@ impl<F: Application> System<F> {
             }
             if row.pattern.is_some() {
                 self.write_pattern_derivative(s, row, j, limits);
+                continue;
+            }
+            if row.midstar.is_some() {
+                self.write_midstar_derivative(s, row, j, limits);
                 continue;
             }
             if row.parametric.is_some() {
