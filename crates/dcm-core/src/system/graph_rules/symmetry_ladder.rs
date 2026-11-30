@@ -26,16 +26,25 @@
 
 use std::collections::HashSet;
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use crate::construct::geometry::BondGeometry;
+use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
+use crate::measure::dimension_points::{
+    HelpVector, get_dimension_points_with_tolerances, gm_near_point, help_point_available,
+};
 use crate::model::NodeStatus;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::rigid_star::gm_reflect;
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
+/// The readout bit of the flag word of the dimension data (+120, the byte +122 bit 0x40)
+const DATA_READOUT: u32 = 0x40_0000;
 /// The budget step of `propagate_ladder` (0xa9e63d): 1200 for each level.
 const LEVEL_BUDGET: i32 = 1200;
 /// The budget of the system (+2672) at the entry of each measured call (`x2_comsol_mirror`, the calls 7 to 14 of
@@ -303,12 +312,13 @@ impl<F: Application> System<F> {
         let rung_bond = match self.find_rung_bonds(ladder, s1, s2) {
             None => self.constrained_by_type(s1, ladder.kind, s2, ladder.class),
             Some(stack) => {
-                assert!(
-                    a3.is_some(),
-                    "find_rung_bonds of DCM2_symmetry_ladder::propagate_ladder (0xa9e948) with no bond a3 comes with \
-                     task B.4"
-                );
-                self.matching_rung_bond(ladder, &stack)
+                let a3 = a3.unwrap_or_else(|| {
+                    panic!(
+                        "find_rung_bonds of DCM2_symmetry_ladder::propagate_ladder (0xa9e948) with no bond a3 comes \
+                         with task B.4"
+                    )
+                });
+                self.matching_rung_bond(a3, &stack, rung.axis)
             }
         };
         let next = if let Some(list) = ladder.imply {
@@ -773,21 +783,140 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_symmetry_ladder::matching_rung_bond(a3, stack, axis)` (0xa9e0b0) for the ladder bond (the first bond of
-    /// the d node, `first`): the top of the stack, or `None` for an empty stack. O(1).
+    /// `DCM2_symmetry_ladder::matching_rung_bond(a3, stack, axis)` (0xa9e0b0) for the bond `a3` of the level (v94 of
+    /// `propagate_ladder`) and the rung axis `axis` (v103). `stack` holds the rung bonds in the sequence of the
+    /// pushes, thus the original reads it from the last push (the index 0 of the original is the top). O(k) for k
+    /// rung bonds, plus the help points.
+    ///
+    /// 1. If the d node D of `a3` is a CONCENTRIC (+236 is 2), or no end of `a3` is a circle, an ellipse, or the type
+    ///    12, the result is the top of the stack, or `None` for an empty stack.
+    /// 2. Else r1 and r2 are the reflections (`DCM2_gm_reflect` about `axis`) of the help points of the two ends of
+    ///    `a3` ([`Self::rung_help_points`]): first the end of the g node of `a3`, then the other end.
+    /// 3. For each rung bond from the top: p1 and p2 are the help points of its ends in the same sequence. If
+    ///    `DCM2_vec_2d::identical` (L > |r − p|) is true for the two pairs, the result is this bond. Else the bond
+    ///    gets the distance |r2 − p2| + |r1 − p1|.
+    /// 4. With no identical bond, the result is the first bond from the top with the minimum distance: the walk takes
+    ///    an entry if the minimum at this time is negative (the start is −10.0) or more than the entry (`comisd` with
+    ///    `ja` and `jbe`, thus a NaN entry stays out after the first).
+    ///
+    /// For one rung bond, the steps 2 to 4 give that bond. The help points read the geometry with no callback.
+    ///
+    /// Measured with `gdb` (a breakpoint on the entry and the return) in the 26 COMSOL models of the stop of this
+    /// function in the baseline at 42cd53a5 (for example 3161, 695, 18760): each call has one rung bond, of a
+    /// COINCIDENT of a point and a circle or a line (or of a line and a circle, the type 7 in 11619, and two lines,
+    /// the type 4 in 3935), and gives that bond.
     ///
     /// # Panics
     ///
-    /// For a ladder d node that is not a CONCENTRIC with an end of the types 2, 3, or 12: the reflected help points
-    /// (`DCM2_dm_better_dimension_points`, `DCM2_gm_reflect`) come with task B.4.
-    fn matching_rung_bond(&self, ladder: &Ladder, stack: &[Id<Bond>]) -> Option<Id<Bond>> {
-        let h = ladder.first;
+    /// As [`Self::rung_help_points`].
+    fn matching_rung_bond(&self, a3: Id<Bond>, stack: &[Id<Bond>], axis: Id<GNode>) -> Option<Id<Bond>> {
+        let d = self.bonds[a3].d_node;
         let curve = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 3 | 12);
-        assert!(
-            ladder.kind == ConstraintKind::CONCENTRIC || !(curve(self.bonds[h].g_node) || curve(self.other_node(h))),
-            "the help points of DCM2_symmetry_ladder::matching_rung_bond (0xa9e0b0) come with task B.4"
+        let help = self.d_nodes[d].kind != ConstraintKind::CONCENTRIC
+            && (curve(self.bonds[a3].g_node) || curve(self.other_node(a3)));
+        if !help {
+            return stack.last().copied();
+        }
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let axis = self.bond_geometry(axis);
+        let [q1, q2] = self.rung_help_points(a3);
+        let (r1, r2) = (gm_reflect(q1, &axis, &view), gm_reflect(q2, &axis, &view));
+        let mut distances = Vec::with_capacity(stack.len());
+        for &h in stack.iter().rev() {
+            let [p1, p2] = self.rung_help_points(h);
+            let (first, second) = ((r1 - p1).length(), (r2 - p2).length());
+            // `DCM2_vec_2d::identical` (0xb7fe50): L (manager globals +88) > |a − b|.
+            if linear > first && linear > second {
+                return Some(h);
+            }
+            distances.push((second + first, h));
+        }
+        let mut minimum = -10.0;
+        let mut found = None;
+        for (distance, h) in distances {
+            if 0.0 > minimum || minimum > distance {
+                minimum = distance;
+                found = Some(h);
+            }
+        }
+        found
+    }
+
+    /// The help points of the two ends of the bond `h` in `matching_rung_bond` (0xa9e0b0): the vectors
+    /// (`DCM2_help_point::vector(true)`, 0x6198e0) of new help points (`DCM2_help_point(g, false)`, 0x61c740) of the
+    /// geometry of the g node of `h` and of the other node, after `DCM2_dm_better_dimension_points(g1, g2, data, h1,
+    /// h2, root, false, 0.0)` (0x38f8d0) of the d node D of `h`. g1 is the geometry of the first bond of D (+120) and
+    /// g2 the other end, `data` the dimension data of D (slot 40), and `root` the circle root of the chirality 1
+    /// (`DCM2_d_node::circle_root`, 0x405ba0, +244). The result is in the sequence of the ends of `h`. O(1).
+    ///
+    /// `DCM2_dm_better_dimension_points` with the flag `a7` false:
+    ///
+    /// 1. With no help point for g1 and g2 (`DCM2_dimension_data::help_point_available`): `DCM2_gm_near_point(g2, g1)`
+    ///    gives the point on g1 to h1 and the point on g2 to h2 (`new_vector`).
+    /// 2. With the readout bit of the data (byte +122, bit 0x40): `DCM2_readout_dimension_points` (0x38f7e0). A result
+    ///    that is not 0 gives the points. The result 0 goes to `DCM2_get_improved_dimension_points` (0x38ed50).
+    /// 3. Else `DCM2_get_dimension_points` (0x38dea0).
+    ///
+    /// # Panics
+    ///
+    /// - For an end with no help vector: a help parameter (the curves, task B.3), or a null help object of a type with
+    ///   no help point.
+    /// - For the result 0 of the readout: `DCM2_get_improved_dimension_points` comes with task G.7.
+    /// - As `gm_near_point`, `readout_dimension_points`, and `get_dimension_points_with_tolerances`.
+    fn rung_help_points(&self, h: Id<Bond>) -> [Vec2; 2] {
+        let d = self.bonds[h].d_node;
+        let first = self.d_nodes[d].bonds[0];
+        let (ga, go) = (
+            self.bond_geometry(self.bonds[h].g_node),
+            self.bond_geometry(self.other_node(h)),
         );
-        stack.last().copied()
+        let new = |g: &BondGeometry| {
+            HelpVector::new(g.kind).unwrap_or_else(|| {
+                panic!(
+                    "the null help point of the type {} in DCM2_symmetry_ladder::matching_rung_bond (0xa9e0b0) comes \
+                     with task B.4",
+                    g.kind.0
+                )
+            })
+        };
+        let (mut ha, mut ho) = (new(&ga), new(&go));
+        let (g1, g2) = (
+            self.bond_geometry(self.bonds[first].g_node),
+            self.bond_geometry(self.other_node(first)),
+        );
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let tol = PointTolerances {
+            linear: self.globals.resolutions.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        };
+        let data = self.d_nodes[d].data;
+        let root = self.d_nodes[d].circle_roots[1];
+        let (h1, h2) = if h == first {
+            (&mut ha, &mut ho)
+        } else {
+            (&mut ho, &mut ha)
+        };
+        if !help_point_available(&data, g1.kind) && !help_point_available(&data, g2.kind) {
+            let (p, q, _) = gm_near_point(&g2, &g1, &view, tol.linear);
+            h1.new_vector(p);
+            h2.new_vector(q);
+        } else if data.flags & DATA_READOUT != 0 {
+            let Some((_, [p1, p2])) = readout_dimension_points(&g1, &g2, &data, root, &view, tol) else {
+                panic!(
+                    "DCM2_get_improved_dimension_points in DCM2_dm_better_dimension_points (0x38f8d0) comes with task \
+                     G.7"
+                )
+            };
+            h1.new_vector(p1);
+            h2.new_vector(p2);
+        } else {
+            get_dimension_points_with_tolerances(&g1, &g2, &data, root, h1, h2, &view, tol);
+        }
+        [ha.vector(view.state, true), ho.vector(view.state, true)]
     }
 
     /// `DCM2_symmetry_ladder::find_rung_bonds(s1, s2, &stack)` (0xa994a0): `None` if `s1` has no type class, else the
@@ -851,7 +980,7 @@ mod tests {
 
     use crate::model::arena::Id;
     use crate::system::System;
-    use crate::system::nodes::GNode;
+    use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// The points 1 and 2 symmetric about the line 3 (the x axis), the line 4 perpendicular to the axis, and the
@@ -922,6 +1051,57 @@ mod tests {
         let mut index = 0;
         assert!(s.other_ladder_side_ss(g[0], &stack, &mut index, true).is_none());
         assert_eq!(index, -1);
+    }
+
+    /// The bond of the g node `g` of a new COINCIDENT between `g` and `other` (the application pointer `app`).
+    fn coincident_bond(s: &mut System<TestApp>, app: usize, g: Id<GNode>, other: Id<GNode>) -> Id<Bond> {
+        s.app.dimensions.insert(app, (DType::Coincident, 0.0));
+        let d = s.add_d(AppPtr::from_addr(app), g, other).expect("a COINCIDENT");
+        let [h1, h2] = s.d_nodes[d].bonds;
+        if s.bonds[h1].g_node == g { h1 } else { h2 }
+    }
+
+    /// The point (1, 1) on the circle with the centre (0, 1) is the ladder bond. Its reflection about the x axis
+    /// (the line 3) is the point (1, −1) on the circle with the centre (0, −1). A rung bond whose help points are
+    /// identical to the reflected help points is the result, also at the bottom of the stack. With no such bond, the
+    /// nearest bond is the result.
+    #[test]
+    fn the_rung_bond_of_a_circle_matches_the_reflected_help_points() {
+        let (mut s, g) = mirror();
+        let shapes = [
+            (20, Shape::Point([1.0, 1.0])),
+            (21, Shape::Circle([0.0, 1.0], 1.0)),
+            (22, Shape::Point([-1.0, -1.0])),
+            (23, Shape::Point([1.0, -1.0])),
+            (24, Shape::Point([0.0, -2.0])),
+            (25, Shape::Circle([0.0, -1.0], 1.0)),
+        ];
+        let mut nodes = Vec::new();
+        for (app, shape) in shapes {
+            s.app.shapes.insert(app, shape);
+            nodes.push(s.add_g(AppPtr::from_addr(app)).unwrap());
+        }
+        let ladder = coincident_bond(&mut s, 30, nodes[0], nodes[1]);
+        let far = coincident_bond(&mut s, 31, nodes[2], nodes[5]);
+        let image = coincident_bond(&mut s, 32, nodes[3], nodes[5]);
+        let near = coincident_bond(&mut s, 33, nodes[4], nodes[5]);
+        let axis = g[2];
+        assert_eq!(s.matching_rung_bond(ladder, &[image, far], axis), Some(image));
+        assert_eq!(s.matching_rung_bond(ladder, &[near, far], axis), Some(near));
+        assert_eq!(s.matching_rung_bond(ladder, &[far, near], axis), Some(near));
+        assert_eq!(s.matching_rung_bond(ladder, &[far], axis), Some(far));
+        assert_eq!(s.matching_rung_bond(ladder, &[], axis), None);
+    }
+
+    /// A COINCIDENT of a point and a line has no help points: the result is the top of the stack (the last push).
+    #[test]
+    fn the_rung_bond_of_a_point_and_a_line_is_the_top_of_the_stack() {
+        let (mut s, g) = mirror();
+        let ladder = coincident_bond(&mut s, 30, g[0], g[3]);
+        let first = coincident_bond(&mut s, 31, g[1], g[3]);
+        let second = coincident_bond(&mut s, 32, g[1], g[4]);
+        assert_eq!(s.matching_rung_bond(ladder, &[first, second], g[2]), Some(second));
+        assert_eq!(s.matching_rung_bond(ladder, &[], g[2]), None);
     }
 
     /// With no d node of a ladder type, the imply gives `false` and changes no list.
