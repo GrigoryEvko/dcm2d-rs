@@ -282,7 +282,7 @@ fn the_slots_of_the_classes_that_the_port_does_not_make_give_false() {
     let (s, [a, ..], [d1, _]) = o4();
     assert!(!s.d_directed(d1));
     assert!(!s.lc_split_marker(a));
-    assert!(!s.lc_ladder_resolved_set(a));
+    assert!(!s.lc_ladder_resolved_set(a), "a plain node has the base slot 122");
     assert!(!s.lc_a_resolved_set(a));
     assert!(s.lc_fixed(a));
 }
@@ -721,8 +721,9 @@ fn build_puts_a_node_with_no_dependency_onto_the_sub_dependants() {
 #[test]
 fn the_query_walk_finds_a_node_with_the_flag_f_and_not_a_node_without_it() {
     let (s, [_, _, c, e], _) = o4_with_e(true);
-    assert!(s.lc_query(e, &std::collections::BTreeSet::from([c])));
-    assert!(!s.lc_query(e, &std::collections::BTreeSet::new()));
+    let none = std::collections::BTreeSet::new();
+    assert!(s.lc_query(e, &std::collections::BTreeSet::from([c]), &none));
+    assert!(!s.lc_query(e, &std::collections::BTreeSet::new(), &none));
 }
 
 #[test]

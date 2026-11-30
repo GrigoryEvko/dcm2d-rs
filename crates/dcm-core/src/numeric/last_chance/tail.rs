@@ -75,6 +75,7 @@ impl<F: Application> System<F> {
         lc.flagged_g.clear();
         lc.flagged_d.clear();
         lc.flagged_r.clear();
+        lc.sympatt.clear();
         if lc.extra.is_empty() {
             result.code = 0;
             return;

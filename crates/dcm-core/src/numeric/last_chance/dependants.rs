@@ -223,6 +223,9 @@ struct LcWalk<'a> {
     partition: Id<Partition>,
     /// The e nodes with the flag of the walk (+8)
     walked_e: BTreeSet<Id<ENode>>,
+    /// The d nodes with the flag C of the subdiagram (a copy of the `DCM2_flag` with the value +20688), which `d_hit`
+    /// gives to `direction_irrelevant`
+    sympatt: &'a BTreeSet<Id<DNode>>,
 }
 
 /// The slots of `DCM2_last_chance_data` (vtable 0xde7130). `abort` is the base (0x269aa0), which gives 0.
@@ -324,6 +327,7 @@ impl<F: Application> System<F> {
                 dragged: &mut lc.dragged,
                 partition: p,
                 walked_e: BTreeSet::new(),
+                sympatt: &lc.sympatt,
             };
             self.lc_next(&mut walk, g, None);
             if walk.fail {
@@ -999,7 +1003,7 @@ impl<F: Application> System<F> {
         if !p1 && !p2 && self.v_variable_g(VNode::D(d)).is_some() {
             return true;
         }
-        if self.lc_direction_irrelevant(h, false) {
+        if self.lc_direction_irrelevant(h, w.sympatt, false) {
             return true;
         }
         let towards = self.d_towards_this(h);
@@ -1070,15 +1074,15 @@ impl<F: Application> System<F> {
     /// limit the walk. `DCM2_last_chance_data::d_hit` gives `star` = `false`, and `DCM2_lc_query_dep_data::d_hit`
     /// gives `true`. O(1).
     ///
-    /// A renormalised d node, a d node with the flag C (+20680, which `flag_sympatt_res_sets` gives to no d node in
-    /// the port), a d node that defines its equal size, and a d node whose equal size has no defining hes node give
-    /// `true`. With `star`, an other node of the type 15 (a star) gives `true`. Then the position-only partners (slot
-    /// 59) and bit 0 of +296 with two equal sizes (slot 266) give `true`. `my_set` is null in the port. A fixed end on
+    /// A renormalised d node, a d node with the flag C (`sympatt`, the flag +20680 of the subdiagram, which
+    /// `flag_sympatt_res_sets` gives to the d nodes of the supports of the ladder resolved sets), a d node that
+    /// defines its equal size, and a d node whose equal size has no defining hes node give `true`. With `star`, an
+    /// other node of the type 15 (a star) gives `true`. Then the position-only partners (slot 59) and bit 0 of +296 with two equal sizes (slot 266) give `true`. `my_set` is null in the port. A fixed end on
     /// the passive side gives `false`. At last a node with a computing object type from 1 thru 7, but not 4, gives
     /// `true`, and the partial resolve nodes (+464, null in the port) give `false`.
-    pub(super) fn lc_direction_irrelevant(&self, h: Id<Bond>, star: bool) -> bool {
+    pub(super) fn lc_direction_irrelevant(&self, h: Id<Bond>, sympatt: &BTreeSet<Id<DNode>>, star: bool) -> bool {
         let d = self.bonds[h].d_node;
-        if self.d_directed(d) || self.lc_defining_equal_size(d) {
+        if self.d_directed(d) || sympatt.contains(&d) || self.lc_defining_equal_size(d) {
             return true;
         }
         if let Some(size) = self.equal_size_of_d(d)

@@ -34,9 +34,6 @@ const TEMP_INCREMENTAL: u32 = 0x40;
 
 /// The visitor `DCM2_lc_get_dep_data` of one walk of `set_increm` (decompiled lines 77 thru 93). Each field gives
 /// its offset in the object.
-///
-/// The visitor also has a copy of the flag C (+32, the flag +20680 of the subdiagram), which `d_hit` gives to
-/// `direction_irrelevant`. `flag_sympatt_res_sets` gives that flag to no d node in the port.
 struct GetDepWalk<'a> {
     /// The g nodes with the flag of the walk (+8). Each walk has a new flag.
     walked: BTreeSet<Id<GNode>>,
@@ -46,6 +43,9 @@ struct GetDepWalk<'a> {
     fl_d: &'a mut BTreeSet<Id<GNode>>,
     /// The e nodes with the flag of the walk (+8)
     walked_e: BTreeSet<Id<ENode>>,
+    /// The d nodes with the flag C (the copy at +32 of the flag +20680 of the subdiagram), which `d_hit` gives to
+    /// `direction_irrelevant`
+    sympatt: &'a BTreeSet<Id<DNode>>,
 }
 
 impl GetDepWalk<'_> {
@@ -84,7 +84,7 @@ impl LcVisitor for GetDepWalk<'_> {
         true
     }
     fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool {
-        s.lg_d_hit(h)
+        s.lg_d_hit(h, self.sympatt)
     }
     /// The base `DCM2_all_connected_data::r_hit` (0x269af0): `true` for an active radius bond (+52 is 0)
     fn r_hit<F: Application>(&mut self, s: &System<F>, h: Id<RadiusBond>) -> bool {
@@ -174,6 +174,7 @@ impl<F: Application> System<F> {
                 stack: &mut stack,
                 fl_d: &mut fl_d,
                 walked_e: BTreeSet::new(),
+                sympatt: &lc.sympatt,
             };
             self.lc_next(&mut walk, g, None);
         }
@@ -241,7 +242,7 @@ impl<F: Application> System<F> {
     /// The port has no inequality e node (`add_e` stops at the types 2 and 4), thus `inequality_variable` (0xb7e380)
     /// gives `false`. The function reads the slots 82 and 106 of the d node, which are the base functions for each
     /// class except the renormalised d node (read from the vtables of the file).
-    fn lg_d_hit(&self, h: Id<Bond>) -> bool {
+    fn lg_d_hit(&self, h: Id<Bond>, sympatt: &BTreeSet<Id<DNode>>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         let variable = self.v_variable_g(VNode::D(d)).is_some();
@@ -260,6 +261,6 @@ impl<F: Application> System<F> {
         if self.bonds[first].passive && self.bonds[second].passive {
             return self.lc_double_passive_allowed(h, false);
         }
-        self.lc_direction_irrelevant(h, false) || self.d_towards_this(h) == -1
+        self.lc_direction_irrelevant(h, sympatt, false) || self.d_towards_this(h) == -1
     }
 }
