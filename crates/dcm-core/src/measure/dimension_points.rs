@@ -18,6 +18,7 @@ use crate::construct::ellipse::help_point_available_at;
 use crate::construct::ellipse_near::gm_ellipse_near_point;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::{PointTolerances, correct_dimension_points, find_help_points};
+use crate::measure::geometries::gm_distance_to_point;
 use crate::measure::help_root::help_turning_point;
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
@@ -662,8 +663,14 @@ fn end_help_point(
 
 /// The measured distance of a constraint: `DCM2_dm_measured_distance(root, g1, g2, order, data)` (0x38fa30). O(1).
 ///
-/// Without `order`, the two geometries change places: a is g2 and b is g1. Else a is g1 and b is g2. For a root other
-/// than 0:
+/// Without `order`, the two geometries change places: a is g2 and b is g1. Else a is g1 and b is g2. For the root 0
+/// (the distance of the centres), with c the centre of a circle (slot 169, `value(true)`):
+///
+/// - Two circles: `|c_a − c_b|`. The original reads c_b first.
+/// - One circle: `DCM2_gm_distance_to_point` (0x5c2ec0, [`gm_distance_to_point`]) of its centre to the other end.
+/// - No circle: the near points, as below.
+///
+/// For a root other than 0:
 ///
 /// - Two concentric circles (`DCM2_geometries_concentric`, 0x5c0580): `s1·r_a − s2·r_b` with the signs of the root.
 /// - Else the length `|p − q|` of the near points of [`gm_near_point`]`(b, a)`. A failure of the near points gives
@@ -671,8 +678,8 @@ fn end_help_point(
 ///
 /// # Panics
 ///
-/// For a help point at an end (`DCM2_get_dimension_points` with the help points, task G.7) and for the root 0
-/// (`DCM2_gm_distance_to_point`, task G.7). Also for the panics of [`gm_near_point`].
+/// For a help point at an end (`DCM2_get_dimension_points` with the help points, task G.7), and for the root 0 with a
+/// circle and an ellipse (the ellipse distance needs the resolutions). Also for the panics of [`gm_near_point`].
 #[must_use]
 pub fn dm_measured_distance(
     root: i32,
@@ -687,11 +694,18 @@ pub fn dm_measured_distance(
     if help_point_available(data, a.kind) || help_point_available(data, b.kind) {
         not_ported("the help points of DCM2_dm_measured_distance", 0x38_fa30, "G.7");
     }
-    if root == 0 {
-        not_ported("the root 0 of DCM2_dm_measured_distance", 0x38_fa30, "G.7");
-    }
     let (linear, angular) = resolutions;
-    if has_radius(a) && has_radius(b) && geometries_concentric(a, b, linear, view) {
+    if root == 0 {
+        match (has_radius(a), has_radius(b)) {
+            (true, true) => {
+                let cb = b.value(view);
+                return (a.value(view) - cb).length();
+            }
+            (true, false) => return gm_distance_to_point(a.value(view), b, view),
+            (false, true) => return gm_distance_to_point(b.value(view), a, view),
+            (false, false) => {}
+        }
+    } else if has_radius(a) && has_radius(b) && geometries_concentric(a, b, linear, view) {
         let (ra, rb) = (a.radius(view), b.radius(view));
         let [s1, s2, _] = CircleRoot(root).signs();
         return f64::from(s1) * ra - f64::from(s2) * rb;
