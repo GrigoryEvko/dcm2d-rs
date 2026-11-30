@@ -8,6 +8,7 @@
 //! for the code 22764.
 
 mod r_c_pll;
+mod r_cp_ll_p;
 mod roots;
 mod s_c;
 mod t_c_pll;
@@ -20,6 +21,7 @@ mod t_cp_pp_l;
 
 use d3u::geom::Vec2;
 pub use r_c_pll::r_c_pll;
+pub use r_cp_ll_p::r_cp_ll_p;
 pub use roots::{r_c_ppl, r_c_ppp, r_cp_pl_p, r_cp_pp_l, r_cp_pp_p};
 pub use s_c::{s_c_lll, s_c_pll, s_c_ppl, s_c_ppp};
 pub use t_c_pll::t_c_pll;
@@ -84,7 +86,7 @@ impl GeometrySolver<'_> {
     /// | 21953, 22736, 43905, 43932, 87836, 88592 | [`r_cp_pl_p`] | (1, 2, 0), (2, 1, 0), (0, 2, 1), (2, 0, 1), (1, 0, 2), (0, 1, 2) |
     /// | 21980, 44688, 87809 | [`r_cp_pp_l`] (writes the root of its third bond) | (1, 2, 0), (0, 2, 1), (0, 1, 2) |
     /// | 21981, 22764, 44689, 44716, 87837, 88593 | [`r_cp_pl_l`] | (1, 2, 0), (2, 1, 0), (0, 2, 1), (2, 0, 1), (1, 0, 2), (0, 1, 2) |
-    /// | 22737, 43933, 88620 | `DCM2_r_cp_ll_p` (0x2ea250) | (1, 2, 0), (0, 2, 1), (0, 1, 2) |
+    /// | 22737, 43933, 88620 | [`r_cp_ll_p`] | (1, 2, 0), (0, 2, 1), (0, 1, 2) |
     /// | 22765, 44717, 88621 | `DCM2_r_cp_ll_l` (0x2eab60): 0 | |
     /// | 65856, 65857, 65884, 65885, 66640, 66641, 66668, 66669 | `root_from_two_rigid(0, 1)` | |
     /// | 109760, 109761, 109788, 109789, 110544, 110545, 110572, 110573 | `root_from_two_rigid(0, 2)` | |
@@ -97,7 +99,7 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For `DCM2_r_cp_ll_p` (task K.5), and as the root functions.
+    /// As the root functions.
     pub fn variable_circle_root_from_three(&mut self) -> i32 {
         for b in &mut self.bonds[..3] {
             b.convert_from_midpoint();
@@ -127,7 +129,6 @@ impl GeometrySolver<'_> {
             }
             _ => {}
         }
-        let ll_p = || -> i32 { not_ported_root("DCM2_r_cp_ll_p of variable_circle_root_from_three", 0x2e_a250, "K.5") };
         let [b0, b1, b2] = [&self.bonds[0], &self.bonds[1], &self.bonds[2]];
         match code {
             0 => r_c_ppp(b0, b1, b2),
@@ -154,7 +155,9 @@ impl GeometrySolver<'_> {
             44716 => r_cp_pl_l(b2, b0, b1),
             87837 => r_cp_pl_l(b1, b0, b2),
             88593 => r_cp_pl_l(b0, b1, b2),
-            22737 | 43933 | 88620 => ll_p(),
+            22737 => r_cp_ll_p(b1, b2, b0),
+            43933 => r_cp_ll_p(b0, b2, b1),
+            88620 => r_cp_ll_p(b0, b1, b2),
             65856 | 65857 | 65884 | 65885 | 66640 | 66641 | 66668 | 66669 => self.root_from_two_rigid(0, 1),
             109_760 | 109_761 | 109_788 | 109_789 | 110_544 | 110_545 | 110_572 | 110_573 => {
                 self.root_from_two_rigid(0, 2)
