@@ -561,13 +561,17 @@ fn slot_52(g: &NumericGeometry) -> Vec2 {
 }
 
 impl<F: Application> System<F> {
-    /// The three geometries of a singular tangent row or a star row (slot 296, `non_zero_2nd_derivative_entries`,
-    /// 0x7043b0, 0x704280, and 0x7041e0: `more_non_zero_2nd_derivatives` of each), or `None` for the other rows.
-    /// O(1).
+    /// The three geometries of a singular tangent row, a star row, or a midstar row (slot 296,
+    /// `non_zero_2nd_derivative_entries`, 0x7043b0, 0x704280, 0x7041e0, and 0x704c20: `more_non_zero_2nd_derivatives`
+    /// of each), or `None` for the other rows. O(1).
     #[must_use]
     pub fn second_row_geometries(&self, row: &MatrixRow) -> Option<[Id<GNode>; 3]> {
         if let Some(st) = &row.singular {
             return Some(st.g);
+        }
+        // `DCM2_midstar_row::non_zero_2nd_derivative_entries` (0x704c20): gact, goth, and the centre.
+        if row.midstar.is_some() {
+            return Some(self.midstar_row_geometries(row));
         }
         let star = row.pattern?;
         Some([self.gact_node(star), self.goth_node(star), self.star_third_node(star)])
@@ -583,6 +587,7 @@ impl<F: Application> System<F> {
     ///   component (+552) and k.
     /// - A symmetry row: [`dm_symmetry_2nd_derivatives`] of gact, goth, and the axis, with the data of the SYMMETRIC
     ///   d node (slot 40 of +560).
+    /// - A midstar row (0x708670): [`System::midstar_2nd_blocks`], with a block (g3, g3) of no rows.
     ///
     /// The angle scale S/(2π) is `*(*derivatives + 8)`, and 10ε is the manager globals +104.
     ///
@@ -599,6 +604,9 @@ impl<F: Application> System<F> {
         k: usize,
     ) -> Option<([Id<GNode>; 3], [Matrix; 6])> {
         let g = self.second_row_geometries(row)?;
+        if row.midstar.is_some() {
+            return Some((g, self.midstar_2nd_blocks(s, row)));
+        }
         let records: [&NumericG; 3] = g
             .map(|x| Self::numeric_record(s, x).expect("each geometry of a singular tangent or star row has a record"));
         assert!(

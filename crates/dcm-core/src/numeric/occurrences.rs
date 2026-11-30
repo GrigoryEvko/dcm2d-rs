@@ -375,7 +375,9 @@ impl<F: Application> System<F> {
     /// component for k = −1) gets the number −4, else −1. Then slot 608 (the base `mark_occ_vn`, 0x6d29c0,
     /// `Self::mark_occ_vn`) of the v node of the row (+72, and +96 for a pp on l row). A pattern row
     /// (`DCM2_star_row::mark_occ_row`, 0x6d66f0) calls `mark_occ_vn` for each of the three star d nodes of its star
-    /// (+528, +536, and +544), with the numbers of the row.
+    /// (+528, +536, and +544), with the numbers of the row. A midstar row has the steps of the dimension row, and its
+    /// slot 608 (`DCM2_midstar_row::mark_occ_vn`, 0x6d2b50) calls the base `mark_occ_vn` for each of the three star d
+    /// nodes of the star of its d node (slot 297).
     ///
     /// # Panics
     ///
@@ -393,7 +395,7 @@ impl<F: Application> System<F> {
             Err(_) => row.omit_row(number),
         }
         let negative = i32::try_from(row.numbers.iter().filter(|&&x| x < 0).count()).unwrap_or(i32::MAX);
-        let records = match row.pattern {
+        let records = match row.pattern.or(row.midstar) {
             Some(star) => self
                 .star_data_of(star)
                 .d_nodes

@@ -305,8 +305,9 @@ impl<F: Application> System<F> {
     /// `true`, the result is `true` at once (decompiled line 324). For the types 47 and 48 the three geometries are
     /// slot 282 (`star_orig_gact`, 0x9cadf0), slot 283 (`star_orig_goth`, 0x9cae40), and
     /// slot 281 (`star_third_node`, 0x9cae90): the g nodes of the first bonds of the three star d nodes. Then
-    /// [`geometries_midpoint`] with the linear resolution (manager globals +88). The result is the same for the three
-    /// star d nodes of one star.
+    /// `DCM2_geometries_midpoint` ([`crate::measure::geometries::geometries_midpoint`]) with the linear resolution
+    /// (manager globals +88). The function reads the values with slot 169 (`value(true)`), thus in the present view. The
+    /// result is the same for the three star d nodes of one star.
     ///
     /// Before that, the original applies the identity transform to the geometry of the first end
     /// (`DCM2_geometry::transform`, decompiled line 291). Interpretation: the identity does not change the value. The
@@ -334,12 +335,8 @@ impl<F: Application> System<F> {
             .d_nodes
             .map(|x| self.bonds[self.d_nodes[x.expect("the star has three d nodes")].bonds[0]].g_node);
         let [a, b, c] = ends.map(|g| self.bond_geometry(g));
-        geometries_midpoint(
-            (a.kind, a.value),
-            (b.kind, b.value),
-            c.value,
-            self.globals.resolutions.linear,
-        )
+        let view = self.bond_globals().view;
+        crate::measure::geometries::geometries_midpoint(&a, &b, &c, self.globals.resolutions.linear, &view)
     }
 }
 
