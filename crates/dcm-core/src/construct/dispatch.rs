@@ -101,6 +101,10 @@ pub enum FrustumQuestion {
     ZeroRadius(usize),
     /// Geometry slot 60 (`allow_circle_inversion`, 0x5bba70) of the geometry of the solver (+1672)
     CircleInversion,
+    /// `DCM2_geometry::can_be_inverted` (0x5bbb40) of the geometry that moves in the bond of this index: the answer
+    /// 1 or 0. The first question can write the cache of the answer (+372), thus the later questions of the same
+    /// geometry do not call the frustum.
+    CanBeInverted(usize),
 }
 
 /// The answers of the frustum for the questions of a construction, in the order of the questions.
@@ -113,8 +117,8 @@ pub enum FrustumQuestion {
 pub struct FrustumAnswers {
     /// `true` if the caller can give the answers. With `false`, a question stops with a named panic.
     pub ask: bool,
-    /// The answers: 1 or 0 for `allow_zero_radius`, and the `DCM_allow_circle_inversion` value (0, 1, or 2) for
-    /// `allow_circle_inversion`
+    /// The answers: 1 or 0 for `allow_zero_radius` and `can_be_inverted`, and the `DCM_allow_circle_inversion` value
+    /// (0, 1, or 2) for `allow_circle_inversion`
     pub answers: Vec<i32>,
     /// The number of answers that the construction used
     pub used: usize,

@@ -1,5 +1,6 @@
 //! The frustum answers of the constructions of the geometry solver (task G.7): geometry slot 59
-//! (`allow_zero_radius`, 0x5b16d0) and geometry slot 60 (`DCM2_geometry::allow_circle_inversion`, 0x5bba70).
+//! (`allow_zero_radius`, 0x5b16d0), geometry slot 60 (`DCM2_geometry::allow_circle_inversion`, 0x5bba70), and
+//! `DCM2_geometry::can_be_inverted` (0x5bbb40).
 //!
 //! The constructions do not have the frustum. [`System::compute_answering`] runs a construction on copies of the
 //! solver, and it asks the frustum each time that a copy asks a question with no answer (refer to
@@ -22,7 +23,9 @@ use crate::system::nodes::GNode;
 const ALLOW_CIRCLE_INVERSION: i32 = 10130;
 
 /// Bit 1 of the flag word +372 of a geometry: the answer of `circle_allow_inversion` is in the cache.
-const INVERSION_CACHED: u32 = 2;
+pub(super) const INVERSION_CACHED: u32 = 2;
+/// Bit 2 of the flag word +372: the cached answer lets the circle become inverted.
+pub(super) const INVERSION_ALLOWED: u32 = 4;
 
 /// The value of slot 60 from the flag word +372 of a geometry with a cached answer (0x5bba8a thru 0x5bbaa0): 0
 /// (`ON`) for bit 2, else 2 (`OFF_STRICT`) for bit 3, else 1 (`OFF`). O(1).
@@ -37,8 +40,9 @@ const fn cached_answer(word: u32) -> i32 {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_geometry::allow_circle_inversion()` (0x5bba70) of the geometry of `g`: the answer 0, 1, or 2, and the
-    /// new flag word +372 if the function writes the cache. O(1), plus one callback at most.
+    /// `DCM2_geometry::allow_circle_inversion()` (0x5bba70) of the geometry of `g`, with `word` as its flag word
+    /// +372: the answer 0, 1, or 2, and the new flag word +372 if the function writes the cache. O(1), plus one
+    /// callback at most.
     ///
     /// 1. With bit 1 of +372 (a cached answer), the answer comes from +372 ([`cached_answer`]).
     /// 2. An internal geometry (slot 6) gives the typed value of option 10130, and it writes no cache.
@@ -48,18 +52,44 @@ impl<F: Application> System<F> {
     ///
     /// The caller writes the flag word after the solver: the cache is a part of the geometry, and the solver reads
     /// the system.
-    pub(in crate::system) fn allow_circle_inversion(&self, g: Id<GNode>) -> (i32, Option<u32>) {
-        let geometry = self.geometry(g);
-        if geometry.flags_372 & INVERSION_CACHED != 0 {
-            return (cached_answer(geometry.flags_372), None);
+    pub(in crate::system) fn allow_circle_inversion(&self, g: Id<GNode>, word: u32) -> (i32, Option<u32>) {
+        if word & INVERSION_CACHED != 0 {
+            return (cached_answer(word), None);
         }
         let option = self.globals.options.get(ALLOW_CIRCLE_INVERSION);
         if self.geometry_internal(g) {
             return (option, None);
         }
-        let answer = self.app.circle_allow_inversion(geometry.app).0;
-        let word = cached_inversion(geometry.flags_372, answer, option);
+        let answer = self.app.circle_allow_inversion(self.geometry(g).app).0;
+        let word = cached_inversion(word, answer, option);
         (cached_answer(word), Some(word))
+    }
+
+    /// `DCM2_geometry::can_be_inverted()` (0x5bbb40) of the geometry of `g`, with `word` as its flag word +372:
+    /// `true` if the circle can become inverted, and the new flag word +372 if the function writes the cache. O(1),
+    /// plus one callback at most.
+    ///
+    /// 1. A type that is not 12 or 2 gives `false`. Slot 60 (`allow_circle_inversion`) is the base function in each
+    ///    class.
+    /// 2. With bit 1 of +372 (a cached answer), the result is bit 2 of +372.
+    /// 3. Else a geometry that is not internal (slot 6) asks the application (`DCM2_frustum_wrapper::
+    ///    circle_allow_inversion`, 0x55d780: no PGM pointer +48, thus the frustum slot 18 with the application pointer
+    ///    +40). `cache_allow_circle_inversion` (0x5bb9e0) writes the answer into +372, and the result is bit 2.
+    /// 4. An internal geometry gives `true` if option 10130 is 0 (on), and it writes no cache.
+    pub(in crate::system) fn can_be_inverted_with(&self, g: Id<GNode>, word: u32) -> (bool, Option<u32>) {
+        if !matches!(self.geometry(g).kind.0, 2 | 12) {
+            return (false, None);
+        }
+        if word & INVERSION_CACHED != 0 {
+            return (word & INVERSION_ALLOWED != 0, None);
+        }
+        let option = self.globals.options.get(ALLOW_CIRCLE_INVERSION);
+        if self.geometry_internal(g) {
+            return (option == AllowCircleInversion::On as i32, None);
+        }
+        let answer = self.app.circle_allow_inversion(self.geometry(g).app).0;
+        let word = cached_inversion(word, answer, option);
+        (word & INVERSION_ALLOWED != 0, Some(word))
     }
 
     /// Run [`GeometrySolver::compute`] on `solver` and T for the variable circle `g`, with the answers of the
@@ -114,12 +144,19 @@ impl<F: Application> System<F> {
                 return (r, cache);
             };
             seen.extend(frustum_reads_of(base..frustum_read_count()));
+            // A cache that an answer wrote answers the later questions of the inversion without a callback.
+            let word = cache.unwrap_or(self.geometry(g).flags_372);
             let answer = match question {
                 FrustumQuestion::ZeroRadius(_) => i32::from(self.allow_zero_radius(g)),
                 FrustumQuestion::CircleInversion => {
-                    let (answer, word) = self.allow_circle_inversion(g);
+                    let (answer, word) = self.allow_circle_inversion(g, word);
                     cache = word.or(cache);
                     answer
+                }
+                FrustumQuestion::CanBeInverted(_) => {
+                    let (answer, word) = self.can_be_inverted_with(g, word);
+                    cache = word.or(cache);
+                    i32::from(answer)
                 }
             };
             answers.push(answer);

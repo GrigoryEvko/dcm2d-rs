@@ -14,15 +14,6 @@ use crate::system::System;
 use crate::system::nodes::GNode;
 use crate::system::type_classes::{GComp, TypeClass};
 
-/// The option "allow circle inversion" (`FALLOW_CIRCLE_INVERSION`): its typed value is a
-/// `DCM_allow_circle_inversion` (0 on, 1 off, 2 off strict).
-const ALLOW_CIRCLE_INVERSION: i32 = 10130;
-
-/// Bit 1 of the flag word +372 of a geometry: the answer of `circle_allow_inversion` is in the cache.
-const INVERSION_CACHED: u32 = 2;
-/// Bit 2 of the flag word +372: the cached answer lets the circle become inverted.
-const INVERSION_ALLOWED: u32 = 4;
-
 impl<F: Application> System<F> {
     /// The entry tests of `common_line_for_pp_pp_translate` (0x946750), which call nothing: `true` if the function
     /// continues past them. O(1).
@@ -128,31 +119,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_geometry::can_be_inverted()` (0x5bbb40) of the geometry of `g`: `true` if the circle can become
-    /// inverted. O(1), plus one callback at most.
-    ///
-    /// 1. A type that is not 12 or 2 gives `false`. Slot 60 (`allow_circle_inversion`) is the base function in each
-    ///    class.
-    /// 2. With bit 1 of +372 (a cached answer), the result is bit 2 of +372.
-    /// 3. Else a geometry that is not internal (slot 6) asks the application (`DCM2_frustum_wrapper::
-    ///    circle_allow_inversion`, 0x55d780: no PGM pointer +48, thus the frustum slot 18 with the application pointer
-    ///    +40). `cache_allow_circle_inversion` (0x5bb9e0) writes the answer into +372, and the result is bit 2.
-    /// 4. An internal geometry gives `true` if option 10130 is 0 (on), and it writes no cache.
+    /// inverted. The function writes the cache of the answer into the flag word +372 (refer to
+    /// [`Self::can_be_inverted_with`]). O(1), plus one callback at most.
     pub(in crate::system) fn can_be_inverted(&mut self, g: Id<GNode>) -> bool {
-        let geometry = self.geometry(g);
-        if !matches!(geometry.kind.0, 2 | 12) {
-            return false;
+        let (answer, word) = self.can_be_inverted_with(g, self.geometry(g).flags_372);
+        if let Some(word) = word {
+            self.geometry_mut(g).flags_372 = word;
         }
-        if geometry.flags_372 & INVERSION_CACHED != 0 {
-            return geometry.flags_372 & INVERSION_ALLOWED != 0;
-        }
-        if self.geometry_internal(g) {
-            return self.globals.options.get(ALLOW_CIRCLE_INVERSION) == AllowCircleInversion::On as i32;
-        }
-        let answer = self.app.circle_allow_inversion(geometry.app).0;
-        let option = self.globals.options.get(ALLOW_CIRCLE_INVERSION);
-        let geometry = self.geometry_mut(g);
-        geometry.flags_372 = cached_inversion(geometry.flags_372, answer, option);
-        geometry.flags_372 & INVERSION_ALLOWED != 0
+        answer
     }
 }
 
@@ -181,7 +155,8 @@ pub(super) const fn cached_inversion(word: u32, answer: i32, option: i32) -> u32
 mod tests {
     use dcm_types::AppPtr;
 
-    use super::{INVERSION_ALLOWED, INVERSION_CACHED, cached_inversion};
+    use super::super::answers::{INVERSION_ALLOWED, INVERSION_CACHED};
+    use super::cached_inversion;
     use crate::model::arena::Id;
     use crate::system::System;
     use crate::system::nodes::GNode;
