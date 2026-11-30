@@ -1122,15 +1122,15 @@ impl<F: Application> System<F> {
     /// `DCM2_lc_util::double_passive_allowed(h, strict)` (0x6752c0) for a d node with two passive bonds.
     /// `DCM2_last_chance_data::d_hit` gives `strict` = `true`, and `DCM2_lc_query_dep_data::d_hit` gives `false`. O(1).
     ///
-    /// A node with a computing object type from 1 thru 3 goes to the type-3 test. Bit 17 of +296 gives `true`. The
+    /// A node with a computing object type from 1 thru 3 goes to the type-3 test: `true` if an end with the type 3 is
+    /// a star (slot 130, `star_node`, is not null), else `false`. Bit 17 of +296 gives `true`. The
     /// computing object type 5 of one node gives `!strict` (0x675411). Measured with `gdb` in `x2_comsol_polygon`
     /// (step 633, the query walk from the node 7 in `build`): the EQUAL_DISTANCE d node 53 from 7 to 5, with two
     /// passive bonds, gives 1 without `strict`.
     ///
     /// # Panics
     ///
-    /// For the computing object type 3 on a star: task N.6, part b. Also where the type 6
-    /// ([`Self::lc_double_passive_symmetric_pair`]) panics.
+    /// Where the type 6 ([`Self::lc_double_passive_symmetric_pair`]) panics.
     ///
     /// The type 6 (a symmetric pair) on one end goes to [`Self::lc_double_passive_symmetric_pair`]. Else the type 11
     /// on one end gives `true` if the d node has no bit 0 of +296 and its status is not 14. No class of the port gives
@@ -1145,16 +1145,11 @@ impl<F: Application> System<F> {
             self.lc_computing_object_type(other),
         );
         if (1..=3).contains(&t1) || (1..=3).contains(&t2) {
-            // LABEL_4: an end with the type 3 gives slot 130 (`star_node`), which only a star node can give.
+            // LABEL_4: an end with the type 3 gives slot 130 (`star_node`). `DCM2_star_node::star_node` (0x5991e0)
+            // gives the node itself, and the base `DCM2_g_node::star_node` (0x277330) gives null. The star classes
+            // (also the rigid stars) are subclasses of `DCM2_star_node`.
             let star = |g: Id<GNode>| self.g_nodes[g].star.is_some() || self.g_nodes[g].rigid_star.is_some();
-            if (t1 == 3 && star(this)) || (t2 == 3 && star(other)) {
-                not_ported(
-                    "double_passive_allowed of the computing object type 3 on a star (slot 130)",
-                    0x67_52c0,
-                    "N.6 (part b)",
-                );
-            }
-            return false;
+            return (t1 == 3 && star(this)) || (t2 == 3 && star(other));
         }
         if self.d_nodes[d].flags & D_BIT_17 != 0 {
             return true;

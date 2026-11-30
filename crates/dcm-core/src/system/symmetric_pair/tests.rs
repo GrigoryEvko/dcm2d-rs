@@ -290,6 +290,21 @@ fn the_status_walk_of_a_pair_stops_at_its_own_slots() {
     s.stop_at_pair_slot(pair, 74);
 }
 
+/// The failure path of a pair, as measured with `gdb` in the COMSOL model 2490: `set_not_consistent(16)` gives 8,
+/// slot 72 (0xae25b0) marks the two ends and the star, slot 74 (0xae3090) gives 8 to the two ends and to the star, and
+/// slot 73 (0xae2580) goes to `gact`.
+#[test]
+fn the_uncomputed_statuses_of_a_pair_go_to_the_two_ends_and_the_star() {
+    let (mut s, g, _, symmetric) = pair_system();
+    let pair = resolved_pair(&mut s, &g, symmetric);
+    let star = s.pair_data(pair).star;
+    let (gact, goth) = (s.gact_node(star), s.goth_node(star));
+    s.set_uncomputed_statuses(pair, true);
+    for x in [pair, gact, goth, star] {
+        assert_eq!(s.s_status(x), 8, "the node {x:?}");
+    }
+}
+
 #[test]
 fn the_root_of_one_support_measures_the_side_of_the_axis() {
     let (mut s, g, distance, symmetric) = pair_system();

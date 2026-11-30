@@ -477,14 +477,38 @@ fn add_dependants_pushes_an_under_defined_dependant_and_its_d_node() {
     assert!(under.fixed.is_empty() && under.d.is_empty());
 }
 
+/// `DCM2_equal_size::enter_lc_subdiag` (0x670ef0) of an equal size with no hes node gives `false`.
 #[test]
-#[should_panic(expected = "DCM2_equal_size::enter_lc_subdiag (0x670ef0) comes with task N.6")]
-fn an_equal_size_root_stops() {
+fn an_equal_size_root_with_no_hes_node_does_not_enter() {
     let (mut s, ..) = o4();
     let p = s.main;
     let e = s.new_equal_dist(p, 1);
     let mut lc = LastChance::new(e);
-    let _ = s.enter_lc_subdiag(e, &mut lc, true);
+    assert!(!s.enter_lc_subdiag(e, &mut lc, true));
+    assert!(lc.members.is_empty());
+}
+
+/// The walk of `DCM2_equal_size::enter_lc_subdiag` (0x670ef0): the hes node a–c has no free end (a is fixed, c has
+/// the status 13), thus slot 221 of a gives `false` and slot 221 of c puts c onto the members as the seed. The bonds
+/// of a–c have different passive states, thus the equal size has no defining hes node.
+#[test]
+fn an_equal_size_root_enters_the_end_of_a_hes_node_with_no_free_end() {
+    let (mut s, [_, _, c], [d1, _]) = o4();
+    let p = s.main;
+    let e = s.new_equal_dist(p, 1);
+    s.g_nodes[e]
+        .equal_size
+        .as_mut()
+        .expect("an equal size has its data")
+        .hes = vec![d1];
+    assert_eq!(s.equal_size_defining(e), None);
+    let mut lc = LastChance::new(e);
+    // With the status 11, c is free, and the walk gives `false`.
+    assert!(!s.enter_lc_subdiag(e, &mut lc, true));
+    s.g_nodes[c].s_status = [13; 3];
+    assert!(s.enter_lc_subdiag(e, &mut lc, true));
+    assert_eq!(lc.members, [c]);
+    assert_eq!(lc.sub.seed, c);
 }
 
 /// An equal size has the base slot 220: the part 0x673dc0 puts it onto the members (slot 267 gives the node).
@@ -769,15 +793,12 @@ fn process_keeps_a_defining_renormalised_d_node_off_the_v_stack() {
     assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
 }
 
+/// A renormalised d node that is not defining, whose partner is not on the d stack, goes onto the v stack (0x67acf0).
 #[test]
-#[should_panic(
-    expected = "process of a renormalised d node that is not defining, with no partner on the d stack \
-                           (0x67acf0) comes with task N.6 (part b)"
-)]
-fn process_of_a_renormalised_d_node_for_the_v_stack_stops() {
+fn process_puts_a_renormalised_d_node_with_no_partner_on_the_d_stack_onto_the_v_stack() {
     let (mut s, stacks, other) = renormalised_on_the_d_stack();
     set_renormalised(&mut s, &stacks, other, false);
-    let _ = s.lc_process(&stacks, &LcFlags::default());
+    assert_eq!(s.lc_process(&stacks, &LcFlags::default()).v, [vd(stacks.d[0])]);
 }
 
 /// The split square with its renormalised d node on the d stack, and a second d node of the system.
@@ -1005,4 +1026,46 @@ fn set_renormalised(s: &mut System<TestApp>, stacks: &LcStacks, partner: Id<DNod
         .get_mut(&stacks.d[0])
         .expect("a renormalised d node");
     (r.partner, r.active) = (partner, active);
+}
+
+/// `circle_point_root_changed` (0x6704d0): `true` only if the point is on the other side of the centre in the apply
+/// state 0, and `false` if the point is on the centre in one of the two states.
+#[test]
+fn circle_point_root_changed_compares_the_sides_in_the_state_0() {
+    use crate::model::transform::Transform2d;
+    let (mut s, [_, _, c], _) = o4();
+    let circle = add(&mut s, 20, Shape::Circle([0.0, 0.0], 1.0));
+    let offset = |s: &System<TestApp>| {
+        let view = s.bond_globals().view;
+        s.bond_geometry(c).value(&view) - s.bond_geometry(circle).value(&view)
+    };
+    assert!(
+        !s.lc_circle_point_root_changed(circle, c),
+        "the same side in the two states"
+    );
+    let k = s.globals.apply_state.slot();
+    let geometry = s.g_nodes[c].geometry;
+    s.geometries[geometry].slots.slots[k] = Transform2d {
+        tx: -2.0,
+        ty: -2.0,
+        ..Transform2d::IDENTITY
+    };
+    let now = offset(&s);
+    let state = std::mem::take(&mut s.globals.apply_state);
+    let before = offset(&s);
+    s.globals.apply_state = state;
+    assert!(
+        now.dot(before) < 0.0,
+        "the transform moves c to the other side: {now:?} {before:?}"
+    );
+    assert!(s.lc_circle_point_root_changed(circle, c));
+    s.geometries[geometry].slots.slots[k] = Transform2d {
+        tx: -1.0,
+        ty: -1.0,
+        ..Transform2d::IDENTITY
+    };
+    assert!(
+        !s.lc_circle_point_root_changed(circle, c),
+        "c is on the centre in the state 4"
+    );
 }

@@ -62,8 +62,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the branches that no scenario measured (task N.6, part b): an internal equal parameter value in step 3
-    /// (0x67aa40, the test of its ends in `gsflag`), a d node whose replacement has the flag A (0x67a875), and the
-    /// push of a renormalised d node in step 4 (0x67acf0).
+    /// (0x67aa40, the test of its ends in `gsflag`), and a d node whose replacement has the flag A (0x67a875).
     pub(crate) fn lc_process(&self, input: &LcStacks, flags: &LcFlags) -> LcRecords {
         let mut out = LcRecords::default();
         out.g
@@ -91,11 +90,8 @@ impl<F: Application> System<F> {
         for &d in input.d.iter().rev() {
             let r = &self.split_nodes.renormalised[&d];
             if !r.active && flagged.contains(&d) && !flagged.contains(&r.partner) {
-                not_ported(
-                    "process of a renormalised d node that is not defining, with no partner on the d stack",
-                    0x67_acf0,
-                    "N.6 (part b)",
-                );
+                // Decompiled lines 391 thru 425 of 0x67a4b0: the push onto the new v stack (`a7`).
+                out.v.push(VRecord::V(VNode::D(d)));
             }
         }
         out

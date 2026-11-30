@@ -558,10 +558,11 @@ impl<F: Application> System<F> {
     /// DCM2_gm_reflect(A, axis) − B` (`comisd` with `seta`, thus a NaN gives `false`) and L the linear resolution
     /// (manager globals +88).
     ///
-    /// With the two components, A a line, and the manager globals byte +19 clear, the function calls
-    /// [`geometries_centre_symmetric_lines`] with L, then [`geometries_angle_symmetric_lines`] with the angular
-    /// resolution (manager globals +96). The original calls the second function also when the first gives `false`
-    /// (decompiled lines 1504 to 1559). The result is the AND of the two.
+    /// With the two components, A not a point, and the manager globals byte +19 clear, the function calls
+    /// [`geometries_centre_symmetric`] with L, then [`geometries_angle_symmetric`] with the angular resolution
+    /// (manager globals +96) and the linear accuracy. For two lines, these are [`geometries_centre_symmetric_lines`]
+    /// and [`geometries_angle_symmetric_lines`]. The original calls the second function also when the first gives
+    /// `false` (decompiled lines 1504 to 1559). The result is the AND of the two.
     ///
     /// With one component (`LABEL_258`): `false` if the centre component is active and
     /// [`geometries_centre_symmetric`] with L gives `false`. Else the result is [`geometries_angle_symmetric`] with A
@@ -569,8 +570,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a symmetry star, for a star with one component and the byte +19, for a line with
-    /// the byte +19, and for an end that is not a point or a line: task B.4.
+    /// If `d` is not a star d node of a symmetry star, for a star with one component and the byte +19, and for an end
+    /// that is not a point with the byte +19: task B.4.
     #[must_use]
     pub fn symmetry_star_satisfied(&self, d: Id<DNode>) -> bool {
         let star = self
@@ -611,27 +612,20 @@ impl<F: Application> System<F> {
             }
             return !angle || angle_symmetric();
         }
-        match self.geometry(a).kind {
-            GeometryKind::POINT => {
-                let reflected = gm_reflect(ga.value(&view), &gx, &view);
-                let r = reflected - gb.value(&view);
-                resolutions.linear > r.length().abs()
-            }
-            GeometryKind::LINE => {
-                assert!(
-                    !self.globals.use_best_code,
-                    "satisfied (0x40f150) of a symmetry star of two lines with the manager globals byte +19 comes \
-                     with task B.4"
-                );
-                let centre = geometries_centre_symmetric_lines(&ga, &gb, &gx, resolutions.linear, &view);
-                let angle = geometries_angle_symmetric_lines(&ga, &gb, &gx, resolutions.angular, &view);
-                centre & angle
-            }
-            kind => panic!(
-                "satisfied (0x40f150) of a symmetry star of two geometries of the type {} comes with task B.4",
-                kind.0
-            ),
+        if self.geometry(a).kind == GeometryKind::POINT {
+            let reflected = gm_reflect(ga.value(&view), &gx, &view);
+            let r = reflected - gb.value(&view);
+            return resolutions.linear > r.length().abs();
         }
+        assert!(
+            !self.globals.use_best_code,
+            "satisfied (0x40f150) of a symmetry star of two geometries that are not points with the manager globals \
+             byte +19 comes with task B.4"
+        );
+        // Decompiled lines 1501 thru 1513 and LABEL_261: the angle test also runs when the centre test gives `false`.
+        let centre = geometries_centre_symmetric(&ga, &gb, &gx, resolutions.linear, &view);
+        let angle = geometries_angle_symmetric(&ga, &gb, &gx, resolutions.angular, self.globals.linear_accuracy, &view);
+        centre & angle
     }
 }
 
@@ -1034,6 +1028,11 @@ mod tests {
         });
         assert!(ds.iter().all(|&x| s.star_d_node_satisfied(x)));
         assert!(s.symmetric_satisfied(d));
+        // Slot 107 of the star d nodes (the types 40 and 41) is the same test for each option.
+        assert!(
+            ds.iter()
+                .all(|&x| s.d_node_satisfied(x) && s.d_node_satisfied_option(x, 1))
+        );
     }
 
     #[test]
