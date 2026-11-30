@@ -242,11 +242,11 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `make_constraint(g1, kind, g2, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) for a COINCIDENT or a
-    /// PERPENDICULAR: [`Self::make_constraint`] (0x5f0ff0 with a5 set), the alignment (slot 258) and the type classes
-    /// (slot 210) of the initialise, then for a PERPENDICULAR `update_parallel_class(g2, −class of g1)`. O(n) in the g
-    /// nodes of the partition.
-    fn make_triangle_constraint(
+    /// `make_constraint(g1, kind, g2, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) for a COINCIDENT, a
+    /// PARALLEL, or a PERPENDICULAR: [`Self::make_constraint`] (0x5f0ff0 with a5 set), the alignment (slot 258) and
+    /// the type classes (slot 210) of the initialise, then `update_parallel_class(g2, c)` with the class c of `g1` for
+    /// a PARALLEL and −c for a PERPENDICULAR. O(n) in the g nodes of the partition.
+    pub(super) fn make_triangle_constraint(
         &mut self,
         g1: Id<GNode>,
         g2: Id<GNode>,
@@ -257,9 +257,11 @@ impl<F: Application> System<F> {
         let new = self.make_constraint(g1, g2, kind, list);
         self.set_alignment(new);
         self.update_type_classes_of_new_d(p, new);
-        if kind == ConstraintKind::PERPENDICULAR {
-            let class = self.g_nodes[g1].classes[0];
-            self.update_parallel_class(p, g2, class.wrapping_neg());
+        let class = self.g_nodes[g1].classes[0];
+        match kind {
+            ConstraintKind::PARALLEL => self.update_parallel_class(p, g2, class),
+            ConstraintKind::PERPENDICULAR => self.update_parallel_class(p, g2, class.wrapping_neg()),
+            _ => {}
         }
         new
     }

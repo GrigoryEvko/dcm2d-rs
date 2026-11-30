@@ -40,6 +40,8 @@
 //!   symmetry stars.
 //! - `self_symmetry_triangle`: the rules of `self_symmetry_triangle` (0xa65070) for one pair of a type 41 star d node
 //!   in `self_symmetry_triangles` (0xa7c860, decompiled lines 1026 and 1210).
+//! - `parallel_geometry_symmetry`: `parallel_geometry_symmetry` (0xa7c090) in the first walk of
+//!   `self_symmetry_triangles`.
 //! - `pseudo_fixed_lines`: `DCM2_imply_constraints_to_pseudo_fixed_lines` (0x9e3900, decompiled line 918) with
 //!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
 
@@ -51,6 +53,7 @@ mod identical_ellipses;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
+mod parallel_geometry_symmetry;
 mod parameter_bonds;
 mod part_pins;
 mod part_symmetries;

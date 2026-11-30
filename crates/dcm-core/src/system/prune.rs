@@ -579,9 +579,8 @@ impl<F: Application> System<F> {
     /// does the rules of the symmetry stars (lines 291 to 713), which have no abort test.
     ///
     /// After the abort test of a d node of the type 41 (a symmetry star) with an active first bond, the first walk
-    /// runs [`Self::guard_parallel_geometry_symmetry`] (`parallel_geometry_symmetry` is not ported, task B.4), and
-    /// the second walk runs [`Self::self_symmetry_triangle`] with `system_dimension_list` as the list of the new d
-    /// nodes. The original adds the results of the two walks, and gives `true` (a start again of the rules,
+    /// runs [`Self::parallel_geometry_symmetry_of`], and the second walk runs [`Self::self_symmetry_triangle`], with
+    /// `system_dimension_list` as the list of the new d nodes. The original adds the results of the two walks, and gives `true` (a start again of the rules,
     /// [`PassStop::Again`]) if the sum is more than 0. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for
     /// the 8 d nodes of its list, and no change of the rules in the prune.
     ///
@@ -596,15 +595,15 @@ impl<F: Application> System<F> {
         let system = self.partitions[p].system_dimensions;
         let star =
             |s: &Self, d: Id<DNode>| s.d_nodes[d].kind.0 == SYMMETRY_STAR && !s.bonds[s.d_nodes[d].bonds[0]].passive;
+        let mut made = 0;
         if a3 {
             for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
                 self.aborts(1)?;
                 if star(self, d) {
-                    self.guard_parallel_geometry_symmetry(d);
+                    made += self.parallel_geometry_symmetry_of(d, system);
                 }
             }
         }
-        let mut made = 0;
         for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
             self.aborts(1)?;
             if star(self, d) {

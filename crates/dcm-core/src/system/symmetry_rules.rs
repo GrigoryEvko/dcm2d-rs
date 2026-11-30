@@ -3,9 +3,10 @@
 //!
 //! `self_symmetry_triangles` (0xa7c860) and `DCM2_symmetry_diamonds` (0xa79340) apply rules to each active star d
 //! node of the type 41 (`AXIS_SYMMETRY`). `self_symmetry_triangle` (0xa65070) has a port, with the rules of the
-//! points and the lines in the module `graph_rules::self_symmetry_triangle`. The port does not have
-//! `parallel_geometry_symmetry` (0xa7c090) and the TANGENT rule of `DCM2_symmetry_diamonds`. Each guard reads the conditions of the decompiled code up to the
-//! first test that the port does not have. If the conditions agree, a rule can act, and the guard stops with a named
+//! points and the lines in the module `graph_rules::self_symmetry_triangle`, and `parallel_geometry_symmetry`
+//! (0xa7c090) has a port in the module `graph_rules::parallel_geometry_symmetry`. The port does not have the TANGENT
+//! rule of `DCM2_symmetry_diamonds`. Each guard reads the conditions of the decompiled code up to the first test that
+//! the port does not have. If the conditions agree, a rule can act, and the guard stops with a named
 //! panic. Thus the port never ignores a rule silently. The diamond rule of `DCM2_symmetry_diamonds` has a port in the
 //! module `graph_rules::symmetry_diamonds`.
 //!
@@ -45,31 +46,6 @@ impl<F: Application> System<F> {
         let mut bonds = Vec::new();
         self.store_active_bonds(g, None, &mut bonds);
         bonds.into_iter().rev().map(|h| (h, self.other_node(h))).collect()
-    }
-
-    /// The guard of the first walk of `self_symmetry_triangles` (0xa7c860, `a3` true) for the type 41 d node `d` with
-    /// an active first bond. O(1).
-    ///
-    /// The walk calls `parallel_geometry_symmetry(d1, list)` (0xa7c090) if `an_angular_geometry(gact, true)`
-    /// (0x5913e0) and `DCM2_g_node::parallel(gact, goth)` (0x48d0b0). That function returns 0 at once if gact is
-    /// parallel or perpendicular to the axis (the parallel class +148). Else it can make a PARALLEL, a
-    /// PERPENDICULAR, or a COINCIDENT.
-    ///
-    /// # Panics
-    ///
-    /// Where `parallel_geometry_symmetry` can make a constraint: task B.4.
-    pub(crate) fn guard_parallel_geometry_symmetry(&self, d: Id<DNode>) {
-        let (gact, goth, axis) = self.symmetry_star_nodes(d);
-        if !(self.an_angular_geometry(gact) && self.same_parallel_class(gact, goth)) {
-            return;
-        }
-        let class = self.g_nodes[gact].classes[0];
-        let perpendicular = class != 0 && self.g_nodes[axis].classes[0].wrapping_add(class) == 0;
-        assert!(
-            self.same_parallel_class(gact, axis) || perpendicular,
-            "the rules of parallel_geometry_symmetry (0xa7c090) in self_symmetry_triangles (0xa7c860) come with task \
-             B.4"
-        );
     }
 
     /// `self_symmetry_triangle(d1, list, a3)` (0xa65070) in the second walk of `self_symmetry_triangles` (0xa7c860)
@@ -291,28 +267,59 @@ mod tests {
         s.guard_symmetry_tangent(d3);
     }
 
-    #[test]
-    fn the_parallel_guard_acts_only_for_parallel_ends_off_the_axis() {
-        let (mut s, g, d3) = star_with_coincidents();
-        s.guard_parallel_geometry_symmetry(d3);
-        for &x in &g[..2] {
-            s.geometry_mut(x).kind = GeometryKind::LINE;
-            s.g_nodes[x].classes[0] = 2;
-        }
-        s.g_nodes[g[2]].classes[0] = 2;
-        s.guard_parallel_geometry_symmetry(d3);
-        s.g_nodes[g[2]].classes[0] = -2;
-        s.guard_parallel_geometry_symmetry(d3);
+    /// Two lines A and O with the direction `direction`, through (0, 1) and (0, −1), symmetric about the x axis X, in
+    /// one parallel class that is not the class of X. The result is as [`star_of`].
+    fn parallel_ends(direction: [f64; 2]) -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let (mut s, g, d3) = star_of([
+            Shape::Line([0.0, 1.0], direction),
+            Shape::Line([0.0, -1.0], direction),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([5.0, 5.0]),
+            Shape::Point([5.0, -5.0]),
+        ]);
+        s.g_nodes[g[0]].classes[0] = 2;
+        s.g_nodes[g[1]].classes[0] = 2;
+        s.g_nodes[g[2]].classes[0] = 3;
+        (s, g, d3)
     }
 
     #[test]
-    #[should_panic(expected = "the rules of parallel_geometry_symmetry (0xa7c090)")]
-    fn the_parallel_guard_stops_for_parallel_ends_at_an_angle_to_the_axis() {
-        let (mut s, g, d3) = star_with_coincidents();
-        for &x in &g[..2] {
-            s.geometry_mut(x).kind = GeometryKind::LINE;
-            s.g_nodes[x].classes[0] = 2;
-        }
-        s.guard_parallel_geometry_symmetry(d3);
+    fn parallel_ends_near_the_axis_get_the_parallel() {
+        let (mut s, g, d3) = parallel_ends([1.0, 0.1]);
+        let list = system_list(&s);
+        assert_eq!(s.parallel_geometry_symmetry_of(d3, list), 1);
+        let new = nodes_of(&s.d_nodes, &s.d_lists, list)[0];
+        assert_eq!(s.d_nodes[new].kind, ConstraintKind::PARALLEL);
+        assert_eq!(
+            s.g_nodes[g[2]].classes[0], 2,
+            "the axis goes into the class of the ends"
+        );
+        // The ends are parallel to the axis now, thus the rule makes nothing more.
+        assert_eq!(s.parallel_geometry_symmetry_of(d3, list), 0);
+    }
+
+    /// Ends near the normal of the axis get the PERPENDICULAR, then the IDENTICAL of the two ends and the prune of
+    /// the star.
+    #[test]
+    fn parallel_ends_near_the_normal_get_the_perpendicular_and_the_identical() {
+        let (mut s, g, d3) = parallel_ends([0.1, 1.0]);
+        let list = system_list(&s);
+        assert_eq!(s.parallel_geometry_symmetry_of(d3, list), 1);
+        let nodes = nodes_of(&s.d_nodes, &s.d_lists, list);
+        let kinds: Vec<_> = nodes[..2].iter().map(|&d| s.d_nodes[d].kind).collect();
+        assert_eq!(kinds, [ConstraintKind::COINCIDENT, ConstraintKind::PERPENDICULAR]);
+        assert_eq!(s.g_nodes[g[2]].classes[0], -2);
+        assert!(s.bonds[s.d_nodes[d3].bonds[0]].passive, "the prune of the star");
+    }
+
+    /// Ends that are not parallel (no common class) do not start the rule.
+    #[test]
+    fn ends_with_no_common_parallel_class_make_nothing() {
+        let (mut s, g, d3) = parallel_ends([1.0, 0.1]);
+        let list = system_list(&s);
+        s.g_nodes[g[1]].classes[0] = 4;
+        assert_eq!(s.parallel_geometry_symmetry_of(d3, list), 0);
+        s.geometry_mut(g[0]).kind = GeometryKind::POINT;
+        assert_eq!(s.parallel_geometry_symmetry_of(d3, list), 0);
     }
 }

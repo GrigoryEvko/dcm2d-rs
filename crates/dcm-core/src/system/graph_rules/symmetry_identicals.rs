@@ -433,7 +433,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a star d node with a helper object (+288) or a partition with t nodes (task B.4).
-    fn prune_symmetry_star_d(&mut self, d: Id<DNode>) {
+    pub(super) fn prune_symmetry_star_d(&mut self, d: Id<DNode>) {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -479,7 +479,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For types tables that are not complete, and for the errors of slot 36 (task B.5).
-    fn causes_parallel_contradiction(&mut self, p: Id<Partition>, g: Id<GNode>, a1: Id<GNode>) -> bool {
+    pub(super) fn causes_parallel_contradiction(&mut self, p: Id<Partition>, g: Id<GNode>, a1: Id<GNode>) -> bool {
         let tt = self.active_tt(p);
         let this = self.type_classes.type_class(g, GComp::DIRECTION, tt);
         let other = self.type_classes.type_class(a1, GComp::DIRECTION, tt);
