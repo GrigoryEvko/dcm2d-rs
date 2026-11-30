@@ -904,11 +904,15 @@ impl<F: Application> System<F> {
             }
             // `system(true)` (0x5e4610): bit 0 of +492 selects bit 1 of +492, else slot 6 of the geometry.
             let flags = self.g_nodes[g].flags_492;
-            let system = if flags & 1 != 0 {
-                flags & 2 != 0
-            } else {
-                self.geometry_internal(g)
-            };
+            // Slot 55 of a split child (`DCM2_radius_g_node::system`, 0x35c7b0, refer to `system_node`) gives 1 with no
+            // read of its copy geometry. The original of that copy is the geometry of the parent, which an erase before
+            // the child can free (an internal line with no application pointer, erased as a drag partner).
+            let system = self.g_nodes[g].original.is_some()
+                || if flags & 1 != 0 {
+                    flags & 2 != 0
+                } else {
+                    self.geometry_internal(g)
+                };
             let node = &self.g_nodes[g];
             if node.original.is_some() {
                 self.erase_split_child(g);
