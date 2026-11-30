@@ -23,6 +23,7 @@ use super::points_lines::{r_p_l, r_p_p, t_p_l, t_p_p};
 use super::s_index::singular_index;
 use crate::branch::{jb, jbe};
 use crate::measure::correct_points::gm_has_two_sides;
+use crate::measure::dimension_points::gm_projected_point;
 use crate::measure::roots::CircleRoot;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
@@ -242,12 +243,12 @@ fn s_c_pl(a1: &BondData, a2: &BondData) -> f64 {
 /// 4. The root gets 4 more if L > |t| (`setnbe`).
 ///
 /// Measured in `x2_comsol_circles` (three calls, all from [`GeometrySolver::variable_circle_root_from_two_non_rigid`]
-/// with the row 28): `r_2d` gives 1, t = −0 + 0.6, and k = −0.6. Thus the root is 1.
+/// with the row 28): `r_2d` gives 1, t = −0 + 0.6, and k = −0.6. Thus the root is 1. Measured with `gdb` in the CAD
+/// seeds 18935, 11355, 10772, and 18003: the roots 3, 2, 1, and 4, the same as the port.
 ///
 /// # Panics
 ///
-/// For the branches that no scenario reaches (task G.7): k not less than 0, and t not more than 0. As [`r_2d`] and
-/// [`current_signed_distance`].
+/// As [`r_2d`] and [`current_signed_distance`].
 fn r_c_pl(a1: &mut BondData, a2: &mut BondData) -> i32 {
     let linear = a1.globals.linear;
     let q = r_2d(a1, a2, false, None).wrapping_sub(1) & 1;
@@ -255,18 +256,9 @@ fn r_c_pl(a1: &mut BondData, a2: &mut BondData) -> i32 {
     let r = a2.radius();
     let k = (a2.gm_value() - a2.gm_value_f()).cross(a2.gm_direction_f());
     let t = signed2 + r;
-    // `comisd 0, k` with `ja`, then `comisd t, 0` with `ja`.
-    if jbe(0.0, k) {
-        not_ported(
-            "DCM2_r_c_pl with the centre not on the negative side of the line",
-            0x2e_28d7,
-            "G.7",
-        );
-    }
-    if jbe(t, 0.0) {
-        not_ported("DCM2_r_c_pl with r + d2 not more than 0", 0x2e_2916, "G.7");
-    }
-    let root = q + 1;
+    // `comisd 0, k` with `ja` (0x2e28c5), then `comisd t, 0` with `ja` (0x2e28da or 0x2e2910). A NaN takes the
+    // branches of a false comparison.
+    let root = if (0.0 > k) == (t > 0.0) { q + 1 } else { q + 3 };
     root + 4 * i32::from(linear > t.abs())
 }
 
@@ -305,8 +297,12 @@ fn r_c_pp(a1: &mut BondData, a2: &mut BondData) -> i32 {
 }
 
 /// The flag 0x40000 of the dimension data of the line bond. With the order byte (+40) clear, `DCM2_t_c_pl` uses it
-/// to flip the side of the line (0x2e22c7). The flag 0x20000 has the same function for the order byte set.
+/// to flip the side of the line (0x2e22c7).
 const FLIP_SIDE_SECOND_END: u32 = 0x4_0000;
+
+/// The flag 0x20000 of the dimension data of the line bond: [`FLIP_SIDE_SECOND_END`] for the order byte set
+/// (0x2e20fd).
+const FLIP_SIDE_FIRST_END: u32 = 0x2_0000;
 
 /// The signed distance of a value from a partner: `DCM2_dm_signed_distance(f, v, order, root)` (0x38bf50). O(1).
 ///
@@ -343,37 +339,46 @@ const fn adds_radius_change(state: ApplyState) -> bool {
 /// O(1).
 ///
 /// With L the linear resolution (manager globals +88), R the radius (slot 54) and c the centre (slot 53) of the
-/// circle of `a1`, p the position of the partner of `a1`, b the base and u the direction of the line, and k = root − 1,
-/// the steps of the measured path are:
+/// circle of `a1`, p the position of the partner of `a1`, b the base and u the direction of the line, and k = root − 1
+/// (a byte):
 ///
 /// 1. h = (p − b) × u. d1 = |[`dm_signed_distance`]| of `a1`, with its partner, value (+64), order byte, and root
-///    (+44). The original calculates the signed distance two times. With no specified alignment and a signed distance
-///    more than −L (`ja`), the sides are (v50, v8) = (−1, 1).
-/// 2. The line bond has no alignment and the order byte clear. The flag 0x40000 of its dimension data is clear. v31 is
-///    its value (+64), negated if L is not less than its signed distance (`cmpnltsd` with `blendvpd`).
-/// 3. With k AND 2 clear, the side s is −1.0. With k AND 4 clear, h becomes h·s.
-/// 4. v45 = (h + v8·d1) − v31, v42 = v45·0.5, and v32 = v50·d1 + v42.
-/// 5. In the states of [`adds_radius_change`] with |v45| > L (`ja`): v32 becomes |o1| + v32, with o1 the offset 1 of
-///    the transform of the circle (`DCM2_geometry::transform`, 0x5b4480), for v45 > 0.
-/// 6. With L not more than |v45| and v45 > 0: the radius is valid if v32 + L ≤ R (`setbe`), and v33 is v32 if
-///    R < v32 + L (`cmpltsd` with `blendvpd`), else R.
-/// 7. With k AND 1 clear and `negative` false, the sign v19 is 1. v22 = ((−v33) − v8·d1) + v42. With L not more than
-///    |v22|, and v24 = (v45·−2.0)·v22 not less than 0 (`ucomisd`), w = `sqrtsd`(v24) and the status is 2.
-/// 8. The new centre is (p − ((v42 + v22)·s)·(u.y, −u.x)) + (v19·w)·u. T gets the translation from c to the new
-///    centre (`then_translate`). With a valid radius v33 is R, and `then_offset_1(v33 − R)` with E (manager globals
-///    +104).
+///    (+44). The sides are (v50, v8) = (−1, 1) for a specified alignment of `a1` with the byte +240 clear, or for no
+///    specified alignment and a second signed distance more than −L (`ja`). Else they are (1, −1).
+/// 2. The flip f is the flag 0x20000 of the dimension data of `a2` with the order byte of `a2` set, else its flag
+///    0x40000.
+/// 3. With a specified alignment of `a2`: s is −1.0 for the byte +240 set, else 1.0, and v31 = |v|·s for the value v
+///    (+64) of `a2`. Without it: v31 is v, negated if L is not less than its signed distance (`cmpnltsd` with
+///    `blendvpd`), and s is 1.0 for k AND 2, else −1.0. With f, s changes its sign.
+/// 4. With k AND 4: s is 1.0 if h > 0 (`ja`), else h becomes −h and s is −1.0. Without it, h becomes h·s.
+/// 5. v45 = (h + v8·d1) − v31, v42 = v45·0.5, and v32 = v50·d1 + v42.
+/// 6. In the states of [`adds_radius_change`] with |v45| > L (`ja`): o1 is the offset 1 of the transform of the circle
+///    (`DCM2_geometry::transform`, 0x5b4480). v32 becomes |o1| + v32 for v45 > 0, else v32 − |o1|.
+/// 7. With L > |v45|: the radius is valid and v33 = R. Else for v45 > 0: the radius is valid if v32 + L ≤ R (`setbe`),
+///    and v33 is v32 if R < v32 + L (`cmpltsd` with `blendvpd`), else R. Else (also a NaN): a v32 that is not a valid
+///    radius (`DCM2_g_misc::valid_radius`) gives the status 0. The radius is valid if R > v32 − L is false, and v33 is
+///    v32 if v32 − L < R, else R.
+/// 8. The sign v19 is −1 if the bit k AND 1 and `negative` are not equal, else 1. v22 = ((−v33) − v8·d1) + v42. If L is
+///    not more than |v45| (`jbe`, also a NaN) and not more than |v22|: w = √((v45·−2.0)·v22) and the status is 2. The
+///    original uses C `sqrt` for a negative value and `sqrtsd` for the other values: the bits are the same. Else w = 0
+///    and the status is 1.
+/// 9. The new centre is (p − ((v42 + v22)·s)·(u.y, −u.x)) + (v19·w)·u. T gets the translation from c to the new
+///    centre (`then_translate`). With a valid radius v33 becomes R. Then `then_offset_1(v33 − R)` with E (manager
+///    globals +104).
 ///
 /// Measured with `gdb` in `x2_comsol_circles` (six calls from the row 4 of
-/// [`GeometrySolver::variable_circle_compute_from_two`], at 0x58fe83): the partner of `a1` is a circle (type 2), each
-/// call takes the path above, and the status is 2. The calls 1, 3, and 5 have the state 5 (step 5), and the calls 2,
-/// 4, and 6 the state 4.
+/// [`GeometrySolver::variable_circle_compute_from_two`], at 0x58fe83): the partner of `a1` is a circle (type 2), and
+/// the status is 2. The calls 1, 3, and 5 have the state 5 (step 6), and the calls 2, 4, and 6 the state 4.
+///
+/// Measured with `gdb` in the CAD seeds 18935, 11355, 10772, 11836, and 18003 (21 calls): the status and the bits of
+/// offset 1, c, s, tx, and ty of T after each call are the same as in the port. The seed 11355 has the root 2 (the bit
+/// k AND 1), the seed 10772 the status 1 (L > |v22|, offset 1 0x3f99999999999980 for a radius that is not valid), and
+/// the seed 11836 five calls with the status 0 (step 7, `valid_radius`).
 ///
 /// # Panics
 ///
-/// For each branch that no scenario reaches (task G.7): a specified alignment of a bond, a signed distance of `a1` not
-/// more than −L, the order byte of `a2`, the flag 0x40000, the bits 1, 2, and 4 of k, `negative`, the radius change
-/// for v45 ≤ 0, L > |v45| (0x2e23e8), v45 ≤ 0 (`DCM2_g_misc::valid_radius`, 0x2e26e0), L > |v22|, v24 < 0 (C
-/// `sqrt`), and a radius that is not valid. As [`dm_signed_distance`] and [`then_offset_1`].
+/// If the bond `a2` has no dimension data (the original reads a null pointer). As [`dm_signed_distance`],
+/// [`valid_radius`], and [`then_offset_1`].
 fn t_c_pl(a1: &BondData, a2: &BondData, root: i32, negative: bool, t: &mut Transform2d) -> TStatus {
     let linear = a1.globals.linear;
     let view = *a1.view();
@@ -382,100 +387,221 @@ fn t_c_pl(a1: &BondData, a2: &BondData, root: i32, negative: bool, t: &mut Trans
     let p = a1.gm_value_f();
     let base = a2.gm_value_f();
     let u = a2.gm_direction_f();
-    let h = (p - base).cross(u);
+    let mut h = (p - base).cross(u);
     let signed1 = || dm_signed_distance(a1.fixed.as_ref(), a1.value, a1.order, a1.root_argument, &view);
     let d1 = signed1().abs();
     let v2 = a2.value;
-    if a1.alignment_specified() {
-        not_ported(
-            "DCM2_t_c_pl with a specified alignment of the first bond",
-            0x2e_20d0,
-            "G.7",
-        );
-    }
-    // `comisd sd, −L` with `ja` (0x2e22a2), with the second calculation of the signed distance.
-    if jbe(signed1(), -linear) {
-        not_ported("DCM2_t_c_pl with a signed distance not more than −L", 0x2e_22a8, "G.7");
-    }
-    let (v50, v8) = (-1, 1);
+    // 0x2e20c3 thru 0x2e22a8: `comisd sd, −L` with `ja`, with the second calculation of the signed distance.
+    let near = if a1.alignment_specified() {
+        !a1.alignment
+    } else {
+        signed1() > -linear
+    };
+    let (v50, v8) = if near { (-1, 1) } else { (1, -1) };
     let flags2 = a2
         .dimension
         .expect("DCM2_t_c_pl (0x2e20f4) reads the dimension data of the line bond (+16)")
         .flags;
-    if a2.order {
-        not_ported("DCM2_t_c_pl with the order byte of the line bond", 0x2e_20fd, "G.7");
-    }
-    if a2.alignment_specified() {
-        not_ported(
-            "DCM2_t_c_pl with a specified alignment of the line bond",
-            0x2e_2117,
-            "G.7",
-        );
-    }
-    let signed2 = dm_signed_distance(a2.fixed.as_ref(), v2, a2.order, a2.root_argument, &view);
-    let v31 = if linear < signed2 { v2 } else { -v2 };
+    let flip_flag = if a2.order {
+        FLIP_SIDE_FIRST_END
+    } else {
+        FLIP_SIDE_SECOND_END
+    };
+    let flip = flags2 & flip_flag != 0;
+    // `sub ebx, 1` of the root, then `test bl` with the bits 2 and 4 (0x2e214b, 0x2e2305), and the bit 1 (0x2e23fe).
     let k = root.wrapping_sub(1);
-    if k & 2 != 0 {
-        not_ported("DCM2_t_c_pl with the bit 2 of the root − 1", 0x2e_26c0, "G.7");
-    }
-    if flags2 & FLIP_SIDE_SECOND_END != 0 {
-        not_ported("DCM2_t_c_pl with the flag 0x40000 of the line bond", 0x2e_235b, "G.7");
-    }
-    let side = -1.0;
-    if k & 4 != 0 {
-        not_ported("DCM2_t_c_pl with the bit 4 of the root − 1", 0x2e_2370, "G.7");
-    }
-    let h = h * side;
+    let (v31, side) = if a2.alignment_specified() {
+        // 0x2e2117 thru 0x2e2132: the flip f is not read.
+        let s = if a2.alignment { -1.0 } else { 1.0 };
+        (v2.abs() * s, s)
+    } else {
+        let signed2 = dm_signed_distance(a2.fixed.as_ref(), v2, a2.order, a2.root_argument, &view);
+        let v31 = if linear < signed2 { v2 } else { -v2 };
+        let (s, flipped) = if k & 2 != 0 { (1.0, -1.0) } else { (-1.0, 1.0) };
+        (v31, if flip { flipped } else { s })
+    };
+    // 0x2e2370: `comisd h, 0` with `ja`, thus a NaN h changes its sign.
+    let side = if k & 4 == 0 {
+        h *= side;
+        side
+    } else if h > 0.0 {
+        1.0
+    } else {
+        h = -h;
+        -1.0
+    };
     let v49 = f64::from(v8) * d1;
     let v45 = (h + v49) - v31;
     let v42 = v45 * 0.5;
-    let v32 = f64::from(v50) * d1 + v42;
+    let mut v32 = f64::from(v50) * d1 + v42;
     let abs45 = v45.abs();
-    let v32 = if adds_radius_change(view.state) && abs45 > linear {
+    if adds_radius_change(view.state) && abs45 > linear {
         let o1 = circle.transform(&view).offset_1.abs();
-        if jbe(v45, 0.0) {
-            not_ported("DCM2_t_c_pl with the radius change for v45 ≤ 0", 0x2e_2750, "G.7");
+        // 0x2e2674: `comisd v45, 0` with `jbe` to the subtraction (0x2e2750).
+        v32 = if jbe(v45, 0.0) { v32 - o1 } else { o1 + v32 };
+    }
+    let (valid, v33) = if linear > abs45 {
+        (true, r)
+    } else if jbe(v45, 0.0) {
+        // 0x2e26e0: `DCM2_g_misc::valid_radius`, then `comisd R, v32 − L` with `cmova` and `cmpltsd`.
+        if !valid_radius(v32, linear) {
+            return TStatus::Failed;
         }
-        o1 + v32
+        let low = v32 - linear;
+        (jbe(r, low), if low < r { v32 } else { r })
     } else {
-        v32
+        let sum = v32 + linear;
+        (jbe(sum, r), if r < sum { v32 } else { r })
     };
-    if linear > abs45 {
-        not_ported("DCM2_t_c_pl with L > |v45|", 0x2e_23e8, "G.7");
-    }
-    if jbe(v45, 0.0) {
-        not_ported("DCM2_t_c_pl with v45 ≤ 0 (valid_radius)", 0x2e_26e0, "G.7");
-    }
-    let sum = v32 + linear;
-    let valid = jbe(sum, r);
-    let v33 = if r < sum { v32 } else { r };
-    if k & 1 != 0 {
-        not_ported("DCM2_t_c_pl with the bit 1 of the root − 1", 0x2e_240d, "G.7");
-    }
-    if negative {
-        not_ported("DCM2_t_c_pl with a negative value", 0x2e_2420, "G.7");
-    }
-    let v19 = 1;
+    let v19 = if (k & 1 != 0) == negative { 1 } else { -1 };
     let v22 = ((-v33) - v49) + v42;
-    // L is not more than |v45| here, thus the original goes to 0x2e25a0.
-    if linear > v22.abs() {
-        not_ported("DCM2_t_c_pl with L > |v22|", 0x2e_25b6, "G.7");
-    }
-    let v24 = (v45 * -2.0) * v22;
-    if 0.0 > v24 {
-        not_ported("DCM2_t_c_pl with v24 < 0 (C sqrt)", 0x2e_27c8, "G.7");
-    }
-    let w = maths::sqrt(v24);
+    // 0x2e2423: `comisd L, |v45|` with `jbe` to 0x2e25a0, then `comisd L, |v22|` with `ja`.
+    let (w, status) = if jbe(linear, abs45) && jbe(linear, v22.abs()) {
+        (maths::sqrt((v45 * -2.0) * v22), TStatus::Exact)
+    } else {
+        (0.0, TStatus::Resolution)
+    };
     let along = u * (f64::from(v19) * w);
     let across = Vec2::new(u.y, -u.x) * ((v42 + v22) * side);
     let centre = (p - across) + along;
     t.then_translate(centre - circle.value(&view));
-    if !valid {
-        not_ported("DCM2_t_c_pl with a radius that is not valid", 0x2e_2547, "G.7");
-    }
     // A valid radius makes v33 the radius R (0x2e2590).
     let v33 = if valid { r } else { v33 };
     then_offset_1(t, v33 - r);
+    status
+}
+
+/// The direction of the line of a bond of `DCM2_t_c_ll`, with the sign of the side of the circle (0x2e152d thru
+/// 0x2e158f for `a1`, and 0x2e1562 thru 0x2e1595 for `a2`). O(1).
+///
+/// d is `gm_direction_f`. With a specified alignment, d changes its sign for the byte +240 set. Else d changes its
+/// sign for the kept root 2 ([`BondData::kept_root`]), and again for −R > `current_signed_distance` (`comisd` with
+/// `jbe`, thus a NaN gives no change).
+///
+/// # Panics
+///
+/// As [`current_signed_distance`].
+fn t_c_ll_direction(b: &BondData, r: f64) -> Vec2 {
+    let mut d = b.gm_direction_f();
+    if b.alignment_specified() {
+        if b.alignment {
+            d = -d;
+        }
+        return d;
+    }
+    if b.kept_root() == 2 {
+        d = -d;
+    }
+    if -r > current_signed_distance(b) {
+        d = -d;
+    }
+    d
+}
+
+/// Move a variable circle tangent to two lines (the bonds `a1` and `a2`): `DCM2_t_c_ll(a1, a2, root, T)` (0x2e1440).
+/// The function writes T and gives the status 2, or 0. It does not read the root. O(1).
+///
+/// With L, A, and E the manager globals +88, +96, and +104, Lg the linear accuracy (g2 globals +88), c and R the centre
+/// (slot 53) and the radius (slot 54) of the circle of `a1`, s1 and s2 the signed distances ([`dm_signed_distance`])
+/// of the two bonds, pi the positions (`gm_value_f`), and ui the directions of [`t_c_ll_direction`]:
+///
+/// 1. g = u1·u2 (`operator%`) and x = u1 × u2 (`operator*`). The sign e is 1.0 if 0 < g, else −1.0 (`cmpnltsd`).
+///    w1 = (p1 − c) × u1 + s1 and w2 = s2 + (p2 − c) × u2. m = !(u1 + u2) and n = !(u1 − u2), with `!v` = (v.y, −v.x).
+/// 2. The new radius r is R. If e ≤ 0 (`ja` not taken): r = (R·x)·x − (((w1 + w2)·g)·g)/(1.0 − e).
+/// 3. If A ≤ |x| (`ja` not taken), the lines are not parallel:
+///    - E > |g + 1|: the centre is c + ((n·(w1 − w2))·0.5)/(1.0 − g).
+///    - E > |1.0 − g|: with z = ((r + r) + w1) + w2, the centre is c + ((m·z)·0.5)/(g + 1.0).
+///    - Else (also a NaN): (c + ((n·(w1 − w2))·0.5)/(1.0 − g)) + ((m·z)·0.5)/(g + 1.0).
+/// 4. Else the lines are parallel. qi is the projection of c onto the partner of the bond i
+///    ([`gm_projected_point`]), and ki = qi + !ui·si. r = 0.5·|k1 − k2|.
+///    - Lg > |s1| and Lg > |s2|: if L ≤ |(k1 − k2) × u1| (`jbe`, also a NaN), the centre (and the second point) is
+///      (q1 + q2)·0.5. Else for e > 0, the result is `DCM2_t_p_l` ([`t_p_l`]) of a copy of `a1` with the value R. Else
+///      r = 0, and the centre (and the second point) is q1.
+///    - Else the centre is q1 + !u1·(s1 + r) and the second point is q2 + !u2·(s2 + r).
+///    - If |centre − second point| > L, the status is 0.
+/// 5. A new radius r that is not valid (`DCM2_g_misc::valid_radius`) gives the status 0. Else T gets the translation
+///    centre − c and `then_offset_1(r − R)`, and the status is 2.
+///
+/// Measured with `gdb` in the CAD seed 3521 (seven calls from the row 5 of
+/// [`GeometrySolver::variable_circle_compute_from_two`]): the status 2, and the bits of offset 1, c, s, tx, and ty of
+/// T after each call are the same as in the port (for example offset 1 0xbfdf54edd7aae121 and tx 0x3ff92e022472054d
+/// in the call 1). The parallel lines of step 4 are from the disassembly.
+///
+/// # Panics
+///
+/// As [`t_c_ll_direction`], [`dm_signed_distance`], [`gm_projected_point`], [`valid_radius`], and [`then_offset_1`].
+fn t_c_ll(a1: &BondData, a2: &BondData, t: &mut Transform2d) -> TStatus {
+    let globals = a1.globals;
+    let view = *a1.view();
+    let circle = a1.moving();
+    let s1 = dm_signed_distance(a1.fixed.as_ref(), a1.value, a1.order, a1.root_argument, &view);
+    let s2 = dm_signed_distance(a2.fixed.as_ref(), a2.value, a2.order, a2.root_argument, &view);
+    let c = circle.value(&view);
+    let r = circle.radius(&view);
+    let (p1, p2) = (a1.gm_value_f(), a2.gm_value_f());
+    let u1 = t_c_ll_direction(a1, r);
+    let u2 = t_c_ll_direction(a2, r);
+    let g = u1.dot(u2);
+    let x = u1.cross(u2);
+    // 0x2e15b7: `cmpnltsd 0, g` with `blendvpd`.
+    let e = if 0.0 < g { 1.0 } else { -1.0 };
+    let w1 = (p1 - c).cross(u1) + s1;
+    let w2 = s2 + (p2 - c).cross(u2);
+    let perpendicular = |v: Vec2| Vec2::new(v.y, -v.x);
+    let m = perpendicular(u1 + u2);
+    let n = perpendicular(u1 - u2);
+    let mut radius = r;
+    if jbe(e, 0.0) {
+        radius = (r * x) * x - (((w1 + w2) * g) * g) / (1.0 - e);
+    }
+    let centre = if jbe(globals.angular, x.abs()) {
+        let across = || divided((n * (w1 - w2)) * 0.5, 1.0 - g);
+        let along = |z: f64| divided((m * z) * 0.5, g + 1.0);
+        if globals.epsilon > (g + 1.0).abs() {
+            c + across()
+        } else {
+            let z = ((radius + radius) + w1) + w2;
+            if globals.epsilon > (1.0 - g).abs() {
+                c + along(z)
+            } else {
+                (c + across()) + along(z)
+            }
+        }
+    } else {
+        let (q1, _) = gm_projected_point(c, a1.fixed(), &view);
+        let (q2, _) = gm_projected_point(c, a2.fixed(), &view);
+        let k1 = q1 + perpendicular(u1) * s1;
+        let k2 = q2 + perpendicular(u2) * s2;
+        radius = 0.5 * (k1 - k2).length();
+        let (first, second) = if globals.accuracy > s1.abs() && globals.accuracy > s2.abs() {
+            if jbe(globals.linear, (k1 - k2).cross(u1).abs()) {
+                let mid = (q1 + q2) * 0.5;
+                (mid, mid)
+            } else if e > 0.0 {
+                let mut copy = *a1;
+                copy.value = r;
+                return t_p_l(&copy, t);
+            } else {
+                radius = 0.0;
+                (q1, q1)
+            }
+        } else {
+            (
+                q1 + perpendicular(u1) * (s1 + radius),
+                q2 + perpendicular(u2) * (s2 + radius),
+            )
+        };
+        // 0x2e1c9e: `comisd |first − second|, L` with `jbe` to the end.
+        if !jbe((first - second).length(), globals.linear) {
+            return TStatus::Failed;
+        }
+        first
+    };
+    if !valid_radius(radius, globals.linear) {
+        return TStatus::Failed;
+    }
+    t.then_translate(centre - c);
+    then_offset_1(t, radius - r);
     TStatus::Exact
 }
 
@@ -941,8 +1067,8 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For the functions of the rows other than 1 and 4, and for the rows of a bond to the centre (task G.7). As
-    /// `DCM2_t_c_pl` (0x2e1fd0): the branches that no scenario reaches.
+    /// For `DCM2_t_c_gtpa` of the rows 3, 7, 12, and 13 (task G.7). As `DCM2_t_c_pp`, `DCM2_t_c_pl`, `DCM2_t_c_ll`,
+    /// and [`t_c_cp_1d`].
     pub fn variable_circle_compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
         self.bonds[0].convert_from_midpoint();
         self.bonds[1].convert_from_midpoint();
@@ -977,7 +1103,7 @@ impl GeometrySolver<'_> {
             1 => t_c_pl(b0, b1, self.root, 0.0 > v0, t),
             4 => t_c_pl(b1, b0, self.root, 0.0 > v1, t),
             3 | 7 | 12 | 13 => stop("DCM2_t_c_gtpa", 0x79_3e40),
-            5 => stop("DCM2_t_c_ll", 0x2e_1440),
+            5 => t_c_ll(b0, b1, t),
             16 | 17 | 19 | 23 | 28 | 29 if b0.value_valid => t_p_p(b0, &mut tp),
             20 | 21 if b0.value_valid => t_p_l(b0, &mut tp),
             32 | 36 | 44 | 45 if b1.value_valid => t_p_p(b1, &mut tp),
@@ -1358,14 +1484,10 @@ mod tests {
         // The solver of `DCM2_variable_circle_set_g_g_root`: the line bond first, thus the row 28.
         let mut s = solver(on_line, on_point);
         assert_eq!(s.variable_circle_root_from_two_non_rigid(), 1);
-        // The line below the circle with the other direction: k > 0.
+        // The line below the circle with the other direction: k > 0 and t > 0 give q + 3.
         let mut below = on_circle(2.4, 0.6, 0.6, line((-0.5, 0.0), (-1.0, 0.0)), ConstraintKind::TANGENT);
-        let text = |r: std::thread::Result<i32>| *r.expect_err("a panic").downcast::<String>().expect("a text");
-        let side = text(std::panic::catch_unwind(move || r_c_pl(&mut on_point, &mut below)));
-        assert!(
-            side.contains("DCM2_r_c_pl with the centre not on the negative side of the line (0x2e28d7)"),
-            "{side}"
-        );
+        let q = r_2d(&mut on_point.clone(), &mut below.clone(), false, None).wrapping_sub(1) & 1;
+        assert_eq!(r_c_pl(&mut on_point, &mut below), q + 3);
     }
 
     #[test]
@@ -1531,18 +1653,16 @@ mod tests {
     }
 
     #[test]
-    fn the_branches_of_t_c_pl_that_no_scenario_reaches_panic() {
-        let text = |r: std::thread::Result<TStatus>| *r.expect_err("a panic").downcast::<String>().expect("a text");
+    fn the_bit_1_of_the_root_and_the_negative_flag_select_the_sign_along_the_line() {
         let (on_partner, on_line) = measured_bonds(&CALLS[1]);
-        let mut t = Transform2d::IDENTITY;
-        let negative = text(std::panic::catch_unwind(move || {
-            t_c_pl(&on_partner, &on_line, 1, true, &mut t)
-        }));
-        assert!(negative.contains("with a negative value (0x2e2420)"), "{negative}");
-        let root = text(std::panic::catch_unwind(move || {
-            t_c_pl(&on_partner, &on_line, 2, false, &mut t)
-        }));
-        assert!(root.contains("with the bit 1 of the root − 1 (0x2e240d)"), "{root}");
+        let run = |root: i32, negative: bool| {
+            let mut t = Transform2d::IDENTITY;
+            (t_c_pl(&on_partner, &on_line, root, negative, &mut t), t)
+        };
+        // The sign v19 is −1 if the bit k AND 1 and `negative` are not equal.
+        assert_eq!(run(2, false), run(1, true));
+        assert_eq!(run(2, true), run(1, false));
+        assert_ne!(run(2, false).1, run(1, false).1);
         // The point bond first: the row 1 of the solver calls `DCM2_t_c_pl` with the bonds in this sequence, and the
         // flag of the value of the point bond.
         let mut s = solver(on_partner, on_line);
