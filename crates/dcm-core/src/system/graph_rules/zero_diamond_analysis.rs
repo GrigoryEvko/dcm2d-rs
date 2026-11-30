@@ -34,6 +34,7 @@ use crate::model::transform::Transform2d;
 use crate::model::view::TransformSlots;
 use crate::system::compute::ln_projected_point;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::temp_move_transforms::TempMoveTransforms;
 use crate::system::type_classes::{FcState, GComp, TypeClass};
 use crate::system::{Partition, System};
 
@@ -287,7 +288,7 @@ impl<F: Application> System<F> {
     /// [`Self::analyse_ambiguous`]. Its answer 0 gives no constraint with `a2`, and else the type is the analysis of
     /// the library (`analyse_ambiguous_by_dcm`).
     fn diamond_type_of_impose(
-        &self,
+        &mut self,
         zd: &mut ZeroDiamonds,
         analysis: &DiamondAnalysis,
         [m1, s, m2, e]: [Id<GNode>; 4],
@@ -1428,7 +1429,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::analyse_ambiguous_by_dcm`].
-    fn analyse_ambiguous(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> (i32, i32) {
+    fn analyse_ambiguous(&mut self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> (i32, i32) {
         let found = (|| {
             Some([
                 self.application_g_node(a1)?,
@@ -1541,7 +1542,10 @@ impl<F: Application> System<F> {
     ///
     /// The reads use the view of the partition (`bond_globals`). L is the linear resolution (manager globals +88).
     ///
-    /// 1. `DCM2_temp_move_transforms::apply_to(a1, a3, a2, a4)` (0x6ff650) acts only with the last command 4 or 7.
+    /// 1. `DCM2_temp_move_transforms::apply_to(a1, a3, a2, a4)` (0x6ff650, [`Self::temp_move_apply_to`]) acts only
+    ///    with the last command 4 or 7. The inline constructor writes 1 into the byte +1088 (the decompiled line 38),
+    ///    thus each node of a move and evaluate loses its move transform for the reads (slot 241), and the destructor
+    ///    gives it back after the step 4.
     /// 2. v = slot 169 of `a2` minus slot 169 of `a4` (the values, `a4` first). If `L > |v|` (`comisd` with `jbe` at
     ///    0x3692f4) and `DCM2_distance_between_lines(a1, a3, &d)` ([`Self::distance_between_lines`]) is `false` or
     ///    `|d| > L` (`ja` at 0x36932d), the type is 2.
@@ -1554,14 +1558,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7, and for the panics of [`Self::check_symmetry`].
-    fn analyse_ambiguous_by_dcm(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> i32 {
+    /// For the panics of [`Self::temp_move_apply_to`] and of [`Self::check_symmetry`].
+    fn analyse_ambiguous_by_dcm(&mut self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> i32 {
+        let mut temp = TempMoveTransforms::reapplying();
+        self.temp_move_apply_to(&mut temp, [Some(a1), Some(a3), Some(a2), Some(a4)]);
+        let kind = self.ambiguous_by_dcm_reads(a1, a2, a3, a4);
+        self.temp_move_release(temp);
+        kind
+    }
+
+    /// The steps 2 thru 4 of [`Self::analyse_ambiguous_by_dcm`] (0x3691b0): the reads between `apply_to` and the
+    /// destructor. O(b) in the SYMMETRY bonds of `a2` and `a4`.
+    fn ambiguous_by_dcm_reads(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> i32 {
         let p = self.partition_of(a1);
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "DCM2_temp_move_transforms::apply_to (0x6ff650) of analyse_ambiguous_by_dcm (0x3691b0) with the last \
-             command 4 or 7 comes with task G.7"
-        );
         let view = self.bond_globals().view;
         let linear = self.globals.resolutions.linear;
         let q = self.bond_geometry(a4).value(&view);
@@ -1824,7 +1833,7 @@ mod tests {
 
     #[test]
     fn two_lines_at_a_small_angle_are_ambiguous_lines_with_no_answer_of_the_application() {
-        let (s, g) = points();
+        let (mut s, g) = points();
         assert_eq!(s.application_g_node(g[2]), Some(g[2]));
         assert_eq!(s.analyse_ambiguous(g[2], g[0], g[3], g[1]), (0, 1));
     }
