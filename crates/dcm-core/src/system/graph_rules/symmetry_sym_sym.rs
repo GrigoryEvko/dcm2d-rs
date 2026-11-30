@@ -232,7 +232,12 @@ impl<F: Application> System<F> {
     ///
     /// This function is not `store_all_active(40)` (0x5ea880): it pushes a bond to a node of the same identity
     /// class, and it follows the CONCENTRIC bonds.
-    fn collect_active_symmetries(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<Bond>>) {
+    pub(super) fn collect_active_symmetries(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        out: &mut Vec<Id<Bond>>,
+    ) {
         if !flagged.insert(g) {
             return;
         }

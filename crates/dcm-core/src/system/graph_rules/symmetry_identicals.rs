@@ -372,7 +372,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::an_angular_geometry(true)` (0x5913e0): `false` for a regenerated parametric
     /// (`a_regenerated_parametric(false)`) and for an offset curve (slot 12 of the node data, `offset_node`, is not
     /// null for the types 18 thru 21), else the bit of the type in 0x3D007A. O(1).
-    fn an_angular_geometry_strict(&self, g: Id<GNode>) -> bool {
+    pub(super) fn an_angular_geometry_strict(&self, g: Id<GNode>) -> bool {
         if self.a_regenerated_parametric(g, false) || matches!(self.geometry(g).kind.0, 18..=21) {
             return false;
         }

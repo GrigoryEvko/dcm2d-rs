@@ -5,7 +5,7 @@
 //! | 396 | `DCM2_equal_para_imply` (0x469780): the constructor keeps the unknown list and the system dimension list | no state |
 //! | 1003 | `DCM2_equal_para_imply::imply` (0x46a320) | [`System::equal_para_imply`] |
 //! | 1477, 2106 | `DCM2_add_offset_equal_parameters` (0x46b680) | [`System::add_offset_equal_parameters`] |
-//! | 1915 | `DCM2_prune_part_symmetries` (0xa9b8d0), which calls `prune_fixed_p_node_symmetries` (0xa90120) | [`System::prune_part_symmetries`] |
+//! | 1915 | `DCM2_prune_part_symmetries` (0xa9b8d0), which calls `prune_fixed_p_node_symmetries` (0xa90120) | [`System::prune_part_symmetries`] (the module `graph_rules::part_symmetries`) |
 //! | 2095 | `DCM2_equal_para_imply::prune_redundant_equal_d_nodes` (0x469840) | [`System::prune_redundant_equal_d_nodes`] |
 //! | 2110 | `mark_effectively_fixed_p_nodes` (0x855c00) | [`System::mark_effectively_fixed_p_nodes`] |
 //! | 2115 | `DCM2_process_equal_parameters` (0x46c5d0) | [`System::process_equal_parameters`] |
@@ -29,10 +29,6 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
-/// The d node type 41: a symmetry star (the SYMMETRIC constraint between two geometries and an axis).
-const SYMMETRY_STAR: i32 = 41;
-/// The d node type 40: a symmetry bond (a bond of a geometry to the star of a symmetry).
-const SYMMETRY_BOND: i32 = 40;
 /// The type bits of a set geometry (0x4000380).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The bit 0x40 of the d node flag word +296: an equal parameter bond (`prune_equal_parameter_bonds`, 0x4078c0).
@@ -72,46 +68,6 @@ impl<F: Application> System<F> {
             );
         }
         false
-    }
-
-    /// `DCM2_prune_part_symmetries(dimension_list, system_dimension_list, unknown_list, global_data)` (0xa9b8d0,
-    /// decompiled line 1915 of `prune_overconstrained`) of the partition `p`. The caller ignores the result. O(n + d)
-    /// in the nodes of the two lists.
-    ///
-    /// The function has nine walks of `system_dimension_list`. Eight walks act only on a d node of the type 41 (a
-    /// symmetry star). The last walk (decompiled line 716) acts only on a d node of the type 40 (a symmetry bond), and
-    /// only if the global data count +52 (the SYMMETRIC constraints) is more than 4. Each path through the walks calls
-    /// `prune_fixed_p_node_symmetries` one time ([`Self::prune_fixed_p_node_symmetries`]), after the first seven
-    /// walks. `gdb` measured `e2_p_node_term` (step 23) and `b3_comsol_spline` (step 19): no d node of the type 41 or
-    /// 40, and the result 0 of `prune_fixed_p_node_symmetries`.
-    ///
-    /// Not ported: the rules of the symmetry stars (`prune_angle_parts`, `prune_angle_part_symmetries`,
-    /// `DCM2_prune_centre_part_symmetries`, `DCM2_directions_across_axes`, `prune_bisecting_sym_a_2`, the double
-    /// symmetry intersects, the symmetry triangles, the symmetries from a midpoint, and `prune_angle_centre_loop1`,
-    /// task B.4). A partition with no p node keeps the silent pass of these rules. The measure of `b4_comsol` with
-    /// `gdb` sees no change of the rules in the prune.
-    ///
-    /// # Panics
-    ///
-    /// In a partition with p nodes, for a d node of the type 41 in `system_dimension_list`, or for a d node of the type
-    /// 40 with a count +52 of more than 4. Also for the panics of [`Self::prune_fixed_p_node_symmetries`].
-    pub fn prune_part_symmetries(&self, p: Id<Partition>) -> bool {
-        let q = &self.partitions[p];
-        let symmetric = q.global_data.symmetric;
-        let stars = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions)
-            .into_iter()
-            .any(|d| {
-                let kind = self.d_nodes[d].kind.0;
-                kind == SYMMETRY_STAR || (kind == SYMMETRY_BOND && symmetric > 4)
-            });
-        if stars {
-            self.stop_at_p_nodes_in(
-                p,
-                "the rules of a symmetry star in DCM2_prune_part_symmetries (task B.4)",
-                0xa9_b8d0,
-            );
-        }
-        self.prune_fixed_p_node_symmetries(p)
     }
 
     /// `prune_fixed_p_node_symmetries(unknown_list, global_data)` (0xa90120) of the partition `p`. O(n + b) in the
@@ -1047,16 +1003,5 @@ mod tests {
         assert!(!s.process_equal_para_fixed_norm(p), "a free curve");
         s.g_nodes[ellipse].fixed = FixedState::FIXED;
         let _ = s.process_equal_para_fixed_norm(p);
-    }
-
-    #[test]
-    #[should_panic(expected = "the rules of a symmetry star in DCM2_prune_part_symmetries (task B.4)")]
-    fn a_symmetry_star_in_a_partition_with_p_nodes_stops() {
-        let (mut s, p) = system();
-        let d = s.d_nodes.iter().map(|(d, _)| d).next().expect("the coincident");
-        let list = s.partitions[p].system_dimensions;
-        move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(list), None);
-        s.d_nodes[d].kind = ConstraintKind(41);
-        let _ = s.prune_part_symmetries(p);
     }
 }
