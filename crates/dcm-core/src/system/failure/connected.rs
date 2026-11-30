@@ -1551,13 +1551,13 @@ impl<F: Application> System<F> {
     /// 3. `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) on the r node of each of the first n radius
     ///    bonds (+176), with n the active count (+16).
     ///
-    /// A variable g node has its own slot 69 ([`Self::variable_g_set_not_changed`]).
-    ///
-    /// # Panics
-    ///
-    /// For a scalable g node (0x35d550, task N.3).
-    fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
-        self.stop_at_scalable_slot(g, 69, "set_not_changed", 0x35_d550);
+    /// A variable g node has its own slot 69 ([`Self::variable_g_set_not_changed`]). Slot 69 of a scalable g node
+    /// (0x35d550) first gives its scale d node `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10), then runs
+    /// this function. The node is not a geometry, thus slot 241 does not change it, and it has no radius bond.
+    pub(crate) fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
+        if let Some(data) = self.g_nodes[g].scalable {
+            self.set_worse_d_status(data.d_node, NOT_CHANGED);
+        }
         if self.is_variable_g(g) {
             self.variable_g_set_not_changed(g, reset);
             return;

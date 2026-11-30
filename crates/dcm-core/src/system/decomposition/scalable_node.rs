@@ -119,8 +119,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The base g node constructor (0x5e4ee0) with no application pointer, the type 23 (`NOT_GEOMETRY`), and the
     ///    resolved list R: the node goes to the head of R.
-    /// 2. The walk of a `DCM2_scalable_set_computing_object` from `start` ([`Self::scalable_computing_object_walk`])
-    ///    gives the node as the computing object (+304) to each node of the subdiagram.
+    /// 2. The walk of a `DCM2_scalable_set_computing_object` from `start` ([`Self::scalable_walk`]) gives the node as
+    ///    the computing object (+304) to each node of the subdiagram.
     /// 3. The status 11 (`RESOLVED`, slot 29).
     /// 4. `DCM2_g_g_root(d +120, false, null)` (0x613cd0, [`Self::g_g_root`]) writes the roots of the first bond.
     pub(super) fn make_d_scalable_node(&mut self, p: Id<Partition>, d: Id<DNode>, start: Id<GNode>) -> Id<GNode> {
@@ -131,8 +131,8 @@ impl<F: Application> System<F> {
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(resolved), None);
         self.g_nodes[node].scalable = Some(ScalableData { start, d_node: d });
-        let mut flagged = HashSet::new();
-        self.scalable_computing_object_walk(node, start, None, &mut flagged);
+        let mut walk = ScalableWalk::new(WalkData::ComputingObject(node));
+        self.scalable_walk(&mut walk, start, WalkCaller::None);
         self.set_node_status(node, RESOLVED);
         let h = self.d_nodes[d].bonds[0];
         self.g_g_root(h);
@@ -219,89 +219,207 @@ impl<F: Application> System<F> {
         self.d_move_dependent(p, d, unknown);
     }
 
-    /// The walk of the constructor: `DCM2_depth_first_recursive_search::next(g, arriving)` (0x26b490) with
-    /// `DCM2_g_node_data::all_connected` (0x5df9b0) and a `DCM2_scalable_set_computing_object` (vtable 0xd8b650). O(n +
-    /// b) in the nodes and the bonds of the walk.
+    /// The walk of the constructor and of the compute: `DCM2_depth_first_recursive_search::next(g, caller)` (0x26b490).
+    /// O(n + b + h) in the nodes, the bonds, and the hes nodes of the walk.
     ///
-    /// A node with the flag of the data stops the walk. Else the node gets the flag and `g_hit` (0x26ade0): the node
-    /// becomes the computing object (+304) of `g`, and the result is `true`. Then `all_con_hn` (0x5df770) goes through
-    /// each bond of the list +168 from the head, but not the arriving bond. `d_hit` (0x269fa0) gives `false` for a
-    /// passive bond (+52 is 1) and for an angle (slot 204, `angle(false)`), and else the walk goes to the partner.
+    /// A geometry has the node data walk `DCM2_g_node_data::all_connected` (0x5df9b0). A node with the flag of the
+    /// data stops the walk. Else the node gets the flag and `g_hit` ([`Self::scalable_walk_g_hit`]). With `true`,
+    /// `all_con_hn` (0x5df770, [`Self::scalable_walk_bonds`]) goes through the bonds of the node. Then the split
+    /// children (slot 11 of the data) and the split parent (slot 10): the scale data goes to a child that is
+    /// positioned, and to the parent if the present node is positioned (`DCM2_scale_base::parent_hit`, 0x26c520, slot
+    /// 254 `positioned`). Measured with `gdb` in `gen_4737_30`: the walk goes from a split child of a line to its
+    /// parent. The computing object data does not go to them. The position-only partner, the computing object, and
+    /// the set give no next node for the two data classes. A radius bond goes only to the variable of its r node,
+    /// which the port does not make.
     ///
-    /// The other hits of the data are the base functions, or give 0: the children, the parent, the computing object,
-    /// and the set give no next node. A radius bond goes only to the variable of its r node, which the port does not
-    /// make.
+    /// An equal size has `DCM2_equal_size::all_connected` (0x269950):
+    ///
+    /// 1. `second_visit` (0x269860): an equal size with the flag gives nothing (slot 22, `flag_equal_size`, is the
+    ///    base function). Else it gets the flag. With a hes node as the caller, slot 16 (`hes_hit`) decides, and else
+    ///    `g_hit`. With `false`, the equal size gives nothing.
+    /// 2. For each hes node of the list +528 from the head that slot 17 accepts, the g nodes of the bond +120 of its d
+    ///    node and of its pair, in this order.
+    /// 3. `all_con_hn` of the node data of the equal size, with the caller. The radius bonds give nothing.
     ///
     /// # Panics
     ///
-    /// For a node that is not a plain geometry (a variable, an equal size, or a set), for a node with a cf list (an e
-    /// node or a variable of a dimension), for a d node with a variable or an equal size (task N.3), and for a bond of a
-    /// node to itself.
-    fn scalable_computing_object_walk(
-        &mut self,
-        node: Id<GNode>,
-        g: Id<GNode>,
-        arriving: Option<Id<Bond>>,
-        flagged: &mut HashSet<Id<GNode>>,
-    ) {
-        if !flagged.insert(g) {
+    /// For a node that is not a geometry or an equal size, for a node with a cf list (an e node or a variable of a
+    /// dimension), for a d node with a variable (task N.3), for a bond of a node to itself, and where the hits panic.
+    fn scalable_walk(&mut self, walk: &mut ScalableWalk, g: Id<GNode>, caller: WalkCaller) {
+        if !walk.flagged.insert(g) {
             return;
         }
-        self.assert_plain_walk_node(g, "DCM2_scalable_set_computing_object", 0x26_ade0);
-        self.g_nodes[g].computing_object = Some(node);
+        if self.g_nodes[g].equal_size.is_some() {
+            let hit = match caller {
+                WalkCaller::Hes(d) => self.scalable_walk_hes_hit(walk, g, d),
+                _ => self.scalable_walk_g_hit(walk, g),
+            };
+            if !hit {
+                return;
+            }
+            let size = self.equal_size(g);
+            let accepted: Vec<Id<DNode>> = size
+                .hes
+                .iter()
+                .enumerate()
+                .filter(|&(i, &d)| match walk.data {
+                    // `DCM2_subdiagram_data::variable_v_hit` (0x269c90): an active hes node (+52 is 0).
+                    WalkData::ComputingObject(_) => i < size.active,
+                    // `DCM2_scale_data::leaving_equal_size` (0x269f20): the sequence number of the data (+48) is
+                    // less than the +68 of the hes node, which is −1 until the first passify.
+                    WalkData::Scale(ref scale) => {
+                        let sequence = size
+                            .hes_sequence
+                            .iter()
+                            .rev()
+                            .find(|&&(x, _)| x == d)
+                            .map_or(-1, |&(_, s)| s);
+                        scale.sequence < sequence
+                    }
+                })
+                .map(|(_, &d)| d)
+                .collect();
+            for d in accepted {
+                for h in self.d_nodes[d].bonds {
+                    self.scalable_walk(walk, self.bonds[h].g_node, WalkCaller::None);
+                }
+            }
+            self.scalable_walk_bonds(walk, g, caller);
+            return;
+        }
+        // The first test of `DCM2_scale_data::g_hit` (0x26a9f0) gives `false` before the class of the node counts.
+        if matches!(walk.data, WalkData::Scale(_)) && (self.s_status(g) == RESOLVED || self.unmovable(g)) {
+            return;
+        }
+        let node = &self.g_nodes[g];
+        if self.is_variable_g(g)
+            || node.star.is_some()
+            || node.scalable.is_some()
+            || self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0
+            || !self.cf_list(g).is_empty()
+        {
+            not_ported(
+                &format!(
+                    "the walk of {} through a node that is not a plain geometry",
+                    walk.name()
+                ),
+                walk.address(),
+                "N.3",
+            );
+        }
+        if !self.scalable_walk_g_hit(walk, g) {
+            return;
+        }
+        self.scalable_walk_bonds(walk, g, caller);
+        if let WalkData::Scale(_) = walk.data {
+            // The split children (`DCM2_g_node::child`) with slot 11, and the split parent (slot 48) with slot 10, of
+            // the data: `DCM2_scale_base::parent_hit` (0x26c520) is slot 254 (`positioned`) of the child, and for the
+            // parent of the present node. The computing object data has 0x269b00 (`false`) in the two slots.
+            let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+            for child in children {
+                if self.split_nodes.positioned.contains(&child) {
+                    self.scalable_walk(walk, child, WalkCaller::None);
+                }
+            }
+            if let Some(parent) = self.split_parent(g)
+                && self.split_nodes.positioned.contains(&g)
+            {
+                self.scalable_walk(walk, parent, WalkCaller::None);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_data::all_con_hn(search, caller)` (0x5df770) in the walks of this module: each bond of the list
+    /// +168 of `g` from the head, also a passive bond, but not the caller bond. O(b) in the bonds of `g`, plus the walks
+    /// that start at them.
+    ///
+    /// 1. `d_hit` ([`Self::scalable_walk_d_hit`]). With `false`, the bond gives nothing.
+    /// 2. The walk goes to the partner, with the pair of the bond as its caller. A d node with its two ends on `g`
+    ///    gives no partner.
+    /// 3. An internal dimension of an equal size: the walk goes to the equal size (slot 77), with the hes node of the
+    ///    d node (slot 76) as its caller.
+    ///
+    /// `in_scalable_set` and `internal_to_set` (slot 262) give `false`: the port has no set list.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a variable (+128, task N.3), and for a bond of a node to itself.
+    fn scalable_walk_bonds(&mut self, walk: &mut ScalableWalk, g: Id<GNode>, caller: WalkCaller) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            if Some(h) == arriving {
+            if caller == WalkCaller::Bond(h) {
                 continue;
             }
             let d = self.bonds[h].d_node;
-            if self.bonds[h].passive || self.d_angle(d) {
+            if !self.scalable_walk_d_hit(walk, h) {
                 continue;
             }
-            self.assert_plain_walk_d_node(d, "DCM2_scalable_set_computing_object", 0x26_9fa0);
+            if self.v_variable_g(crate::system::nodes::VNode::D(d)).is_some() {
+                not_ported(
+                    &format!("the walk of {} through a d node with a variable", walk.name()),
+                    walk.address(),
+                    "N.3",
+                );
+            }
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
             let partner = self.bonds[pair].g_node;
             assert!(
                 partner != g,
                 "a bond of a node to itself in the walk of a scalable g node (all_con_hn, 0x5df770) is not in the slice"
             );
-            self.scalable_computing_object_walk(node, partner, Some(pair), flagged);
+            self.scalable_walk(walk, partner, WalkCaller::Bond(pair));
+            if self.an_internal_equal_dimension(d) {
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal dimension of an equal size has its equal size (slot 77)");
+                self.scalable_walk(walk, size, WalkCaller::Hes(d));
+            }
         }
     }
 
-    /// The test of the walks of this module that a node of the walk is a plain geometry with no cf list: the walks
-    /// of the port do not have the other node classes. O(t) in the cf nodes of `g`.
+    /// `g_hit` of the data of the walk. O(1).
     ///
-    /// # Panics
-    ///
-    /// For a node that is not a plain geometry, or for a node with a cf list (task N.3).
-    fn assert_plain_walk_node(&self, g: Id<GNode>, data: &str, address: u32) {
-        let node = &self.g_nodes[g];
-        if node.equal_size.is_some()
-            || self.is_variable_g(g)
-            || node.star.is_some()
-            || node.scalable.is_some()
-            || !self.cf_list(g).is_empty()
-        {
-            not_ported(
-                &format!("the walk of {data} through a node that is not a plain geometry"),
-                address,
-                "N.3",
-            );
+    /// - `DCM2_scalable_set_computing_object::g_hit` (0x26ade0): the node of the data becomes the computing object
+    ///   (+304) of `g`, and the result is `true`.
+    /// - `DCM2_scale_data::g_hit` (0x26a9f0): [`Self::scale_data_g_hit`].
+    fn scalable_walk_g_hit(&mut self, walk: &ScalableWalk, g: Id<GNode>) -> bool {
+        match walk.data {
+            WalkData::ComputingObject(node) => {
+                self.g_nodes[g].computing_object = Some(node);
+                true
+            }
+            WalkData::Scale(ref scale) => self.scale_data_g_hit(scale, g),
         }
     }
 
-    /// The test of the walks of this module that the d node of a bond has no variable and no equal size. O(1).
+    /// `hes_hit` (slot 16) of the data of the walk for the equal size `g`, which the walk reaches from the internal
+    /// dimension `d`. O(1).
     ///
-    /// # Panics
+    /// - `DCM2_scalable_set_computing_object` (0x269ae0): `true`. The equal size does not get the computing object.
+    /// - `DCM2_scale_data::hes_hit` (0x26a6f0): the equal size of the owner of the hes node (slot 268) with the status
+    ///   11 gives `false`. Else `g_hit` (slot 3) of the equal size.
+    fn scalable_walk_hes_hit(&mut self, walk: &ScalableWalk, g: Id<GNode>, d: Id<DNode>) -> bool {
+        let _ = d;
+        match walk.data {
+            WalkData::ComputingObject(_) => true,
+            WalkData::Scale(ref scale) => self.s_status(g) != RESOLVED && self.scale_data_g_hit(scale, g),
+        }
+    }
+
+    /// `d_hit` of the data of the walk for the bond `h`. O(1).
     ///
-    /// For a d node with a variable (+128) or an internal equal dimension (task N.3).
-    fn assert_plain_walk_d_node(&self, d: Id<DNode>, data: &str, address: u32) {
-        if self.v_variable_g(crate::system::nodes::VNode::D(d)).is_some() || self.an_internal_equal_dimension(d) {
-            not_ported(
-                &format!("the walk of {data} through a d node with a variable or an equal size"),
-                address,
-                "N.3",
-            );
+    /// - `DCM2_scalable_set_computing_object::d_hit` (0x269fa0): `false` for a passive bond (+52 is 1) and for an
+    ///   angle (slot 204, `angle(false)`).
+    /// - `DCM2_scale_base::d_hit` (0x26a9b0): `false` for a d node with two passive bonds that is not the scale d node
+    ///   (+32 of the data). Else `true` if the d node does not block a scale (`scale_blocking`, 0x408350).
+    fn scalable_walk_d_hit(&self, walk: &ScalableWalk, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        match walk.data {
+            WalkData::ComputingObject(_) => !self.bonds[h].passive && !self.d_angle(d),
+            WalkData::Scale(ref scale) => {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
+                let other_passive = self.bonds[h].passive && self.bonds[pair].passive && d != scale.d_node;
+                !other_passive && !self.scale_blocking(d)
+            }
         }
     }
 
@@ -323,8 +441,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the statuses 0 and 6 thru 10 of the ends (`set_non_algebraic` and `set_not_changed`, task N.3), and where
-    /// the steps panic.
+    /// Where the steps panic.
     pub fn scalable_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(g) != RESOLVED {
             self.scalable_restore_graph(g);
@@ -333,16 +450,20 @@ impl<F: Application> System<F> {
         let status = self.scalable_status(g, args.normal_pass);
         self.scalable_restore_graph(g);
         match status {
-            0 => not_ported(
-                "DCM2_d_scalable_g_node::set_non_algebraic in DCM2_scalable_g_node::compute",
-                0x35_c960,
-                "N.3",
-            ),
-            6..=10 => not_ported(
-                "DCM2_d_scalable_g_node::set_not_changed in DCM2_scalable_g_node::compute",
-                0x35_d550,
-                "N.3",
-            ),
+            0 => {
+                // `DCM2_d_scalable_g_node::set_non_algebraic` (slot 372, 0x35c960): slot 29 of the scale d node with 0.
+                if args.normal_pass {
+                    let d = self.scalable_data(g).d_node;
+                    self.set_d_status(d, 0);
+                }
+                return true;
+            }
+            6..=10 => {
+                if args.normal_pass {
+                    self.set_not_changed(g, true);
+                }
+                return true;
+            }
             RESOLVED => return false,
             _ => {}
         }
@@ -357,13 +478,13 @@ impl<F: Application> System<F> {
             self.mark_incremental(g);
         }
         let data = self.scalable_data(g);
-        let mut walk = ScaleWalk {
+        let mut walk = ScalableWalk::new(WalkData::Scale(ScaleData {
             scale,
             origin,
             d_node: data.d_node,
-            flagged: HashSet::new(),
-        };
-        self.scale_data_walk(&mut walk, data.start, None);
+            sequence: self.g_nodes[g].sequence,
+        }));
+        self.scalable_walk(&mut walk, data.start, WalkCaller::None);
         true
     }
 
@@ -462,62 +583,45 @@ impl<F: Application> System<F> {
         Some((scale, Vec2::new(sum.x * 0.5, sum.y * 0.5)))
     }
 
-    /// The walk of the compute: `DCM2_depth_first_recursive_search::next(g, arriving)` (0x26b490) with
-    /// `DCM2_g_node_data::all_connected` (0x5df9b0) and a `DCM2_scale_data` (vtable 0xd8b478). O(n + b) in the nodes and
-    /// the bonds of the walk.
-    ///
-    /// A node with the flag of the data stops the walk. Else the node gets the flag and `g_hit` (0x26a9f0,
-    /// [`Self::scale_data_g_hit`]). With `true`, `all_con_hn` (0x5df770) goes through each bond of the list +168 from
-    /// the head, but not the arriving bond. `DCM2_scale_base::d_hit` (0x26a9b0) gives `false` for a d node with two
-    /// passive bonds that is not the scale d node (+32 of the data). Else the walk goes to the partner if the d node
-    /// does not block a scale (`scale_blocking`, 0x408350).
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::scalable_computing_object_walk`], and where [`Self::scale_data_g_hit`] panics.
-    fn scale_data_walk(&mut self, walk: &mut ScaleWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
-        if !walk.flagged.insert(g) || !self.scale_data_g_hit(walk, g) {
-            return;
-        }
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            if Some(h) == arriving {
-                continue;
-            }
-            let d = self.bonds[h].d_node;
-            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
-            let passive = self.bonds[h].passive && self.bonds[pair].passive;
-            if (passive && d != walk.d_node) || self.scale_blocking(d) {
-                continue;
-            }
-            self.assert_plain_walk_d_node(d, "DCM2_scale_data", 0x26_a9b0);
-            let partner = self.bonds[pair].g_node;
-            assert!(
-                partner != g,
-                "a bond of a node to itself in the walk of a scalable g node (all_con_hn, 0x5df770) is not in the slice"
-            );
-            self.scale_data_walk(walk, partner, Some(pair));
-        }
-    }
-
     /// `DCM2_scale_data::g_hit(g)` (0x26a9f0). The result `true` lets the walk go through the bonds of `g`. O(1).
     ///
     /// 1. The status 11 or `unmovable` (slot 94 with `false`) gives `false`.
-    /// 2. A geometry of the type 12 does not change. A node with a type bit of 0xA703800 does not change.
-    /// 3. Else `DCM2_gm_scale(S, geometry, true)` ([`Self::gm_scale`]). The read of `DCM2_geometry::transform` with
+    /// 2. A variable (slot 310) gets `DCM2_variable_g_node::scale_value(s)`.
+    /// 3. A geometry of the type 12 does not change. An equal size (slot 268) gets `DCM2_equal_scalar::set_size(z·s)`
+    ///    (0x47fe40), with z its size (slot 377, [`Self::equal_scalar_size`]): the scalar freedom gets z·s in the
+    ///    present state, and +552 gets z·s. A node with a type bit of 0xA703800 does not change.
+    /// 4. Else `DCM2_gm_scale(S, geometry, true)` ([`Self::gm_scale`]). The read of `DCM2_geometry::transform` with
     ///    an identity that follows writes only into a local, thus the port does not do it.
     ///
-    /// The variables (`DCM2_variable_g_node::scale_value`) and the equal sizes (`DCM2_equal_scalar::set_size`) stop
-    /// the walk before this function.
-    fn scale_data_g_hit(&mut self, walk: &ScaleWalk, g: Id<GNode>) -> bool {
+    /// # Panics
+    ///
+    /// For a variable (`scale_value`, task N.3), and where [`Self::equal_scalar_size`] and [`Self::gm_scale`] panic.
+    fn scale_data_g_hit(&mut self, scale: &ScaleData, g: Id<GNode>) -> bool {
         if self.s_status(g) == RESOLVED || self.unmovable(g) {
             return false;
         }
-        self.assert_plain_walk_node(g, "DCM2_scale_data", 0x26_a9f0);
-        let geometry = self.geometry(g);
-        if geometry.kind == GeometryKind::FIXED_RADIUS_CIRCLE || geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+        if self.is_variable_g(g) {
+            not_ported(
+                "DCM2_variable_g_node::scale_value in DCM2_scale_data::g_hit",
+                0x26_a9f0,
+                "N.3",
+            );
+        }
+        if self.geometry(g).kind == GeometryKind::FIXED_RADIUS_CIRCLE {
             return true;
         }
-        self.gm_scale(walk, g);
+        if self.g_nodes[g].equal_size.is_some() {
+            let z = self.equal_scalar_size(g) * scale.scale;
+            let state = self.globals.apply_state;
+            if let Some(size) = self.g_nodes[g].equal_size.as_deref_mut() {
+                size.set_value_in(state, z);
+                size.size = z;
+            }
+            return true;
+        }
+        if self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0 {
+            self.gm_scale(scale, g);
+        }
         true
     }
 
@@ -532,7 +636,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types 3, 16, and 19 (task N.3).
-    fn gm_scale(&mut self, walk: &ScaleWalk, g: Id<GNode>) {
+    fn gm_scale(&mut self, walk: &ScaleData, g: Id<GNode>) {
         let kind = self.geometry(g).kind;
         match kind.0 {
             0 | 1 | 2 | 17 => {}
@@ -585,15 +689,70 @@ impl<F: Application> System<F> {
     }
 }
 
-/// The state of a walk of a `DCM2_scale_data` (0x38 bytes).
-#[derive(Debug)]
-struct ScaleWalk {
+/// The fields of a `DCM2_scale_data` (0x38 bytes, vtable 0xd8b478).
+#[derive(Clone, Copy, Debug)]
+struct ScaleData {
     /// The scale of the scale transform (+40, its +0)
     scale: f64,
     /// The origin of the scale transform (+40, its +8)
     origin: Vec2,
     /// The scale d node (+32, a `DCM2_v_node`)
     d_node: Id<DNode>,
+    /// The sequence number of the scalable g node (+48): `leaving_equal_size` compares it with the hes nodes
+    sequence: i32,
+}
+
+/// The data of a walk of this module.
+#[derive(Clone, Copy, Debug)]
+enum WalkData {
+    /// A `DCM2_scalable_set_computing_object` (vtable 0xd8b650) with its scalable g node (+40)
+    ComputingObject(Id<GNode>),
+    /// A `DCM2_scale_data`
+    Scale(ScaleData),
+}
+
+/// The caller node (`DCM2_ap_node`) of a node of a walk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WalkCaller {
+    /// No caller node: the start of the walk, and the ends of the d nodes of the hes nodes of an equal size
+    None,
+    /// The bond of the node: the other bond of the d node that the walk came through
+    Bond(Id<Bond>),
+    /// The hes node of the internal dimension (given as its d node) that the walk came through to an equal size
+    Hes(Id<DNode>),
+}
+
+/// A walk of this module: the data and its flag on the g nodes.
+#[derive(Debug)]
+struct ScalableWalk {
+    /// The data of the walk
+    data: WalkData,
     /// The g nodes with the flag of the data
     flagged: HashSet<Id<GNode>>,
+}
+
+impl ScalableWalk {
+    /// A new walk with `data` and no flag. O(1).
+    fn new(data: WalkData) -> Self {
+        Self {
+            data,
+            flagged: HashSet::new(),
+        }
+    }
+
+    /// The name of the class of the data, for the texts of the stops. O(1).
+    const fn name(&self) -> &'static str {
+        match self.data {
+            WalkData::ComputingObject(_) => "DCM2_scalable_set_computing_object",
+            WalkData::Scale(_) => "DCM2_scale_data",
+        }
+    }
+
+    /// The address of `g_hit` of the data, for the texts of the stops. O(1).
+    const fn address(&self) -> u32 {
+        match self.data {
+            WalkData::ComputingObject(_) => 0x26_ade0,
+            WalkData::Scale(_) => 0x26_a9f0,
+        }
+    }
 }
