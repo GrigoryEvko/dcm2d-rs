@@ -249,37 +249,89 @@ impl<F: Application> System<F> {
             .expect("the g node of a condition of a self symmetric spline has a point class (0xb37380)")
     }
 
-    /// The guard of `prune_patterns(local, gd)` (0xa59200, the calls at 0xa8135e, 0xa8150c, and 0xa815d0). The
-    /// function returns 0 if the PATTERNED count (global data +80) is 0. Else, for each active d node of the type 42
-    /// of the local list, it puts a flag on its pattern star (slot 291). Only for a linear pattern node (slot 290, the
-    /// geometry type 16) does it read on: slot 293 of gact and goth, and the active SYMMETRY bonds (the type 40) of
-    /// gact, which can find a pair to prune. O(d·b).
+    /// `prune_patterns(local, gd)` (0xa59200, the calls at 0xa8135e, 0xa8150c, and 0xa815d0): the result is `true` if
+    /// the rule pruned a star d node. O(d·s·b) for the d nodes of `local`, the s symmetry star bonds of each gact, and
+    /// the b pattern star bonds of each partner.
+    ///
+    /// The function returns 0 if the PATTERNED count (global data +80) is 0. Else, for each d node of `local` from the
+    /// head with the type 42 and an active first bond (+120, +52 not 1), its pattern star S (slot 291) gets the flag of
+    /// the function, one time only (a star with the flag goes to the next d node). The flags go at the end. Then, for
+    /// a linear pattern node P of S (slot 290, the geometry type 16), with gact G and goth H of the d node (slots 282
+    /// and 283), and m the multiplier (slot 293, `pattern_multiplier(G, H)`):
+    ///
+    /// 1. For each active SYMMETRY star bond h of G (`store_all_active(40)`, from the top of the stack) whose axis X
+    ///    (slot 287) is parallel to P (`DCM2_g_node::parallel`, [`Self::same_parallel_class`]): Q is the star partner
+    ///    of h.
+    /// 2. For each active type 42 bond k of Q (from the top) whose pattern star has P as the node of its third star d
+    ///    node (+544): Z is the star partner of k, and m2 the multiplier of the d node of k (slot 293 with the g node
+    ///    of k and Z).
+    /// 3. If m = m2 and `DCM2_g_node::symmetric_with(H, Z, X)` (0xade860, [`Self::symmetric_with`]): slot 58 of the d
+    ///    node of k (`DCM2_star_d_node::prune(14)`, 0x9caf90), and the result is `true`.
     ///
     /// # Panics
     ///
-    /// For an active type 42 d node of a linear pattern with an active SYMMETRY bond on gact: the rule comes with task
-    /// B.4.
-    pub(in crate::system) fn guard_prune_patterns(&self, p: Id<Partition>, local: &[Id<DNode>]) {
+    /// For the panics of the prune (refer to `prune_rigid_star_whole`).
+    pub(in crate::system) fn prune_patterns(&mut self, p: Id<Partition>, local: &[Id<DNode>]) -> bool {
         if self.partitions[p].global_data.patterned == 0 {
-            return;
+            return false;
         }
+        let mut flagged = std::collections::HashSet::new();
+        let mut result = false;
         for &d in local {
             if self.d_nodes[d].kind.0 != PATTERN_STAR_D || self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
             }
             let star = self
-                .star_of_d(d)
+                .pattern_star_of_d(d)
                 .expect("a type 42 d node is a star d node of a pattern star");
-            if self.geometry(self.star_third_node(star)).kind != GeometryKind(LINEAR_PATTERN) {
+            if !flagged.insert(star) {
                 continue;
             }
-            let mut bonds = Vec::new();
-            self.store_active_bonds_of_kind(self.gact_node(star), ConstraintKind(SYMMETRY_D), None, &mut bonds);
-            assert!(
-                bonds.is_empty(),
-                "prune_patterns (0xa59200) of a linear pattern with a symmetric end comes with task B.4"
-            );
+            let pattern = self.star_third_node(star);
+            if self.geometry(pattern).kind != GeometryKind(LINEAR_PATTERN) {
+                continue;
+            }
+            let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+            let m = self.star_d_multiplier(d, gact, goth);
+            let mut symmetries = Vec::new();
+            self.store_active_bonds_of_kind(gact, ConstraintKind(SYMMETRY_D), None, &mut symmetries);
+            for h in symmetries.into_iter().rev() {
+                let axis = self.star_axis(self.bonds[h].d_node);
+                if !self.same_parallel_class(axis, pattern) {
+                    continue;
+                }
+                let partner = self.star_partner(h);
+                let mut patterns = Vec::new();
+                self.store_active_bonds_of_kind(partner, ConstraintKind(PATTERN_STAR_D), None, &mut patterns);
+                for k in patterns.into_iter().rev() {
+                    let other = self.bonds[k].d_node;
+                    let other_star = self
+                        .pattern_star_of_d(other)
+                        .expect("a type 42 d node is a star d node of a pattern star");
+                    if self.star_third_node(other_star) != pattern {
+                        continue;
+                    }
+                    let end = self.bonds[k].g_node;
+                    let z = self
+                        .star_partner_of(other_star, end)
+                        .expect("an end of a pattern star has a partner (DCM2_h_node::star_partner)");
+                    if m == self.star_d_multiplier(other, end, z) && self.symmetric_with(goth, z, axis) {
+                        self.prune_rigid_star_whole(other_star, crate::model::status::NodeStatus::Pruned);
+                        result = true;
+                    }
+                }
+            }
         }
+        result
+    }
+
+    /// Slot 293 (`pattern_multiplier(a, b)`) of the star d node `d` of a pattern star:
+    /// [`Self::signed_pattern_multiplier`] of the PATTERNED d node of the star (+560). O(1).
+    fn star_d_multiplier(&self, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        let origin = self
+            .pattern_star_origin(d)
+            .expect("a pattern star has its PATTERNED d node (+560)");
+        self.signed_pattern_multiplier(origin, a, b)
     }
 
     /// The guard of `prune_directed_distance_patterns(list)` (0xa51260, the calls at 0xa8136e and 0xa81528) with the
@@ -346,11 +398,12 @@ impl<F: Application> System<F> {
             self.guard_self_sym_spline_tans(p);
             patterns = any;
         }
-        // The pattern guards give 0 in each path that the port has. Thus the three paths of 0xa814f0 make the same
-        // calls, and v30 is 1 if the type 41 rules, `changed`, or `simple` give 1.
-        self.guard_prune_patterns(p, local);
+        // The three paths of 0xa814f0 make the same calls: `prune_patterns`, then the guard of
+        // `prune_directed_distance_patterns`, which gives 0 in each path that the port has. Thus v30 is 1 if the type
+        // 41 rules, `changed`, `simple`, or `prune_patterns` give 1.
+        let pruned = self.prune_patterns(p, local);
         self.guard_directed_distance_patterns(p);
-        let v30 = patterns || changed || simple;
+        let v30 = patterns || changed || simple || pruned;
         self.guard_circular_patterns(p);
         let symmetries = self.prune_symmetries(local) || v30;
         let system = self.partitions[p].system_dimensions;

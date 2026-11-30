@@ -540,7 +540,7 @@ impl<F: Application> System<F> {
         // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).
         again(self.simplify_2d_patterns(p))?;
         self.aborts(1)?;
-        self.guard_symmetry_implies_pattern(p);
+        again(self.symmetry_implies_pattern(p))?;
         // The test of the line 1281, `DCM2_constraints_implied_by_equal_distances` (line 1283, the module
         // `equal_distance_implied`), and 13 tests.
         self.aborts(1)?;

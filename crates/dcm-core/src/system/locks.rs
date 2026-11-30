@@ -39,6 +39,15 @@ const LOCK_DIRECTION_FACTOR: f64 = f64::from_bits(0x3fcd_fbca_7435_8f8d);
 /// The internal status `REDUNDANT` (15), which `prepare_for_resolve` (0x942f10) writes (`mov esi, 0Fh` at 0x943cea).
 const REDUNDANT: i32 = 15;
 
+/// The public d status `D_UNKNOWN` (0).
+const D_UNKNOWN: i32 = 0;
+
+/// The public d status `D_BETWEEN_FIXED` (1).
+const D_BETWEEN_FIXED: i32 = 1;
+
+/// The public d status `D_OVER_DEFINED` (3).
+const D_OVER_DEFINED: i32 = 3;
+
 /// Bit 21 of the d node flag word +296: `lock_centre` (0x942160) and `lock_direction` (0x942240) set it on their
 /// internal constraint. The reader is not known.
 pub const D_LOCK_CONSTRAINT: u32 = 0x20_0000;
@@ -307,14 +316,27 @@ impl<F: Application> System<F> {
         self.clean_up_radius_bond(r);
     }
 
-    /// `DCM2_lock_r_node::set_output_status(s, flagged)` (slot 43, 0x93eb40). The public status +216 becomes the
-    /// worse of +216 and `s` (`DCM2_v_node::set_output_status`, 0xb854d0). Then, with an internal constraint (+256),
-    /// the worse of +216 and the public status of the constraint (its +216). O(1).
+    /// `DCM2_lock_r_node::set_output_status(s, flagged)` (slot 43, 0x93eb40). O(b) in the radius bonds of the
+    /// geometry node, for `fixing_by_lock`.
+    ///
+    /// Each step below is `DCM2_v_node::set_output_status` (0xb854d0): the public status +216 becomes the worse of
+    /// +216 and the value ([`worse_d_node_status`]).
+    ///
+    /// 1. With an internal r node (+264, `lock_whole`): its `dcm_status`, and no other step.
+    /// 2. Else `s`. Then, with an internal constraint (+256): the public status of the constraint (its +216).
+    /// 3. Else, with g the geometry node of the radius bond (+120): if g is not fixed (+140 is not 0), `D_UNKNOWN`
+    ///    (0), then the test of step 5. The disassembly reads +140 again after the call (0x93ebe5).
+    /// 4. A fixed g that no lock fixes (`DCM2_g_node::fixing_by_lock(true)`, 0x5e5670, [`Self::fixing_by_lock`]):
+    ///    `D_BETWEEN_FIXED` (1).
+    /// 5. Else, if g is not resolved (`DCM2_s_node::resolved`, 0x9d6ff0: the status of the state is 6 thru 15):
+    ///    `D_OVER_DEFINED` (3).
+    ///
+    /// Measured with `gdb` in the generated CAD model 1692 (the step 26, `evaluate`): a lock direction (type 34) of a
+    /// fixed line (+140 is 0, +256 is null) gets `s` = 11 with +216 = 0, and then +216 = 1.
     ///
     /// # Panics
     ///
-    /// For an internal r node (+264, `lock_whole`) and for a lock with no internal constraint (the branch with
-    /// `fixing_by_lock`, 0x5f7b80): the task of the locks (X.5 c).
+    /// For an internal r node (+264, `lock_whole`): the task of the locks (X.5 c).
     pub(crate) fn set_lock_output_status(&mut self, r: Id<RNode>, s: i32) {
         let lock = self.r_nodes[r]
             .lock
@@ -323,29 +345,42 @@ impl<F: Application> System<F> {
             lock.internal.is_none(),
             "set_output_status (0x93eb40) of a lock with an internal r node comes with the task of the locks (X.5 c)"
         );
+        self.keep_worse_r_status(r, s);
+        if let Some(d) = lock.constraint {
+            self.keep_worse_r_status(r, self.d_nodes[d].status);
+            return;
+        }
+        let g = self.r_nodes[r].g_node;
+        let mut test_resolved = false;
+        if self.g_nodes[g].fixed != FixedState::FIXED {
+            self.keep_worse_r_status(r, D_UNKNOWN);
+            test_resolved = self.g_nodes[g].fixed != FixedState::FIXED;
+        }
+        if !test_resolved && !self.fixing_by_lock(g) {
+            self.keep_worse_r_status(r, D_BETWEEN_FIXED);
+            return;
+        }
+        if !self.g_resolved(g) {
+            self.keep_worse_r_status(r, D_OVER_DEFINED);
+        }
+    }
+
+    /// `DCM2_v_node::set_output_status(s, flagged)` (0xb854d0) of the r node `r`: +216 becomes the worse of +216 and
+    /// `s`. O(1).
+    fn keep_worse_r_status(&mut self, r: Id<RNode>, s: i32) {
         let node = &mut self.r_nodes[r];
         node.status = worse_d_node_status(node.status, s);
-        let Some(d) = lock.constraint else {
-            panic!(
-                "set_output_status (0x93eb40) of a lock with no internal constraint (fixing_by_lock, 0x5f7b80) comes \
-                 with the task of the locks (X.5 c)"
-            );
-        };
-        let constraint = self.d_nodes[d].status;
-        let node = &mut self.r_nodes[r];
-        node.status = worse_d_node_status(node.status, constraint);
+    }
+
+    /// `DCM2_s_node::resolved()` (0x9d6ff0) of a g node: the status of the state is 6 thru 15. O(1).
+    fn g_resolved(&self, g: Id<GNode>) -> bool {
+        (6..=15).contains(&self.g_status(g))
     }
 
     /// The last step of `process_statuses` (0x6480f0, notes section 118.2): if the lock counter of the global data
     /// (+196) is not 0, `DCM2_lock_r_node::process_status` (0x942b60) of each lock r node of the radius list (+160),
-    /// from the head. O(n) in the r nodes.
-    ///
-    /// A lock with an internal constraint (+256) does not change.
-    ///
-    /// # Panics
-    ///
-    /// For a lock with no internal constraint (`fixing_by_lock`, 0x5f7b80, and slot 44): the task of the locks
-    /// (X.5 c).
+    /// from the head ([`Self::process_lock_status`]). O(n·b) in the r nodes and the radius bonds of their geometry
+    /// nodes.
     pub(crate) fn process_lock_statuses(&mut self, p: Id<Partition>) {
         if self.partitions[p].global_data.locks == 0 {
             return;
@@ -354,15 +389,56 @@ impl<F: Application> System<F> {
             return;
         };
         for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
-            let Some(lock) = self.r_nodes[r].lock else {
-                continue;
-            };
-            assert!(
-                lock.constraint.is_some(),
-                "process_status (0x942b60) of a lock with no internal constraint comes with the task of the locks \
-                 (X.5 c)"
-            );
+            if self.r_nodes[r].lock.is_some() {
+                self.process_lock_status(r);
+            }
         }
+    }
+
+    /// `DCM2_lock_r_node::process_status()` (0x942b60). O(b) in the radius bonds of the geometry node.
+    ///
+    /// A lock with an internal constraint (+256) does not change. Else, with g the geometry node of the radius bond
+    /// (+120):
+    ///
+    /// 1. A `DCM_LOCK_WHOLE` (+236 is 32) of a g that is not fixed (+140 is not 0) calls `fixing_by_lock(true)` and
+    ///    ignores the result. Each other lock continues only if `fixing_by_lock(true)` is `true`.
+    /// 2. The internal status S of g (`DCM2_s_node::status`) selects the new internal status of the lock: 0 thru 5
+    ///    give 3 for a `DCM_LOCK_WHOLE` and 10 for the other types, 6 thru 9 give S, 10 gives 10, and 11 thru 16 give
+    ///    11. Slot 29 of the lock (`DCM2_r_node::set_status`, 0x942a30) is `DCM2_s_node::set_status(st, false)`: a
+    ///    write into the slot of the state (no value is 2, `NOT_RESOLVABLE`). Other values of S give no write.
+    /// 3. Slot 44 (`DCM2_v_node::set_foutput_status`, 0xb853e0, read in the vtable 0xe11670): +216 becomes
+    ///    `dcm_status()` (0xb86180) of the lock.
+    ///
+    /// Measured with `gdb` in the generated CAD model 1692: a lock direction of a fixed line, with no lock that fixes
+    /// the line, does not change (+216 stays 1).
+    fn process_lock_status(&mut self, r: Id<RNode>) {
+        let lock = self.r_nodes[r]
+            .lock
+            .expect("process_status (0x942b60) needs a lock r node");
+        if lock.constraint.is_some() {
+            return;
+        }
+        let g = self.r_nodes[r].g_node;
+        let whole = self.r_nodes[r].kind == ConstraintKind::LOCK_WHOLE;
+        if self.g_nodes[g].fixed != FixedState::FIXED && whole {
+            let _ = self.fixing_by_lock(g);
+        } else if !self.fixing_by_lock(g) {
+            return;
+        }
+        let status = match self.g_status(g) {
+            0..=5 if whole => Some(3),
+            0..=5 => Some(10),
+            s @ 6..=9 => Some(s),
+            10 => Some(10),
+            11..=16 => Some(11),
+            _ => None,
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        if let Some(status) = status {
+            self.r_nodes[r].s_status[k] = status;
+        }
+        let node = &mut self.r_nodes[r];
+        node.status = crate::model::status::d_node_status_of(node.s_status[k]);
     }
 
     /// `DCM2_lock_r_node::satisfied(option, a2, a3)` (slot 107, 0x93df60): slot 107 of the internal constraint
@@ -522,6 +598,41 @@ mod tests {
         assert_eq!(s.r_nodes[r].lock, Some(LockData::default()));
         assert_eq!(s.g_nodes[line].radius_bond_counts.0, [0, 1]);
         assert_eq!(s.r_nodes[r].s_status[0], REDUNDANT);
+    }
+
+    #[test]
+    fn a_lock_of_a_fixed_line_is_between_fixed_and_its_process_status_does_not_change_it() {
+        let (mut s, line, r) = system();
+        s.fix(line);
+        s.initialise_lock_r_node(r);
+        // Measured with `gdb` in the generated CAD model 1692: `s` = 11 and +216 = 0 give +216 = 1.
+        s.set_lock_output_status(r, 11);
+        assert_eq!(s.r_nodes[r].status, D_BETWEEN_FIXED);
+        let p = s.partition_of_r(r);
+        let before = s.r_nodes[r].s_status;
+        s.process_lock_statuses(p);
+        assert_eq!(s.r_nodes[r].status, D_BETWEEN_FIXED);
+        assert_eq!(s.r_nodes[r].s_status, before);
+    }
+
+    #[test]
+    fn a_lock_of_a_free_line_with_no_constraint_tests_the_resolve_of_the_line() {
+        let (mut s, line, r) = system();
+        // No initialise: the lock has no internal constraint, and the line is free and not resolved.
+        s.set_lock_output_status(r, 11);
+        let expected = worse_d_node_status(
+            worse_d_node_status(worse_d_node_status(0, 11), D_UNKNOWN),
+            D_OVER_DEFINED,
+        );
+        assert_eq!(s.r_nodes[r].status, expected);
+        // A resolved line gives no D_OVER_DEFINED.
+        s.r_nodes[r].status = 0;
+        s.set_g_status(line, 8);
+        s.set_lock_output_status(r, 11);
+        assert_eq!(
+            s.r_nodes[r].status,
+            worse_d_node_status(worse_d_node_status(0, 11), D_UNKNOWN)
+        );
     }
 
     #[test]

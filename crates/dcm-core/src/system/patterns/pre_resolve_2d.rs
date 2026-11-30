@@ -510,7 +510,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_star_d_node::prune(status)` (slot 58, 0x9caf90) of the star d node `s` of a 2D pattern star: slot 367 of
-    /// the star, `DCM2_rigid_star_node::prune_whole(status)` (0x931c50). The result of slot 58 is always `true`. O(1).
+    /// the star ([`Self::prune_rigid_star_whole`]). The result of slot 58 is always `true`. O(1).
+    fn prune_2d_star_d_node(&mut self, s: Id<DNode>, status: NodeStatus) {
+        let star = self
+            .pattern_2d_star_of_d(s)
+            .unwrap_or_else(|| panic!("DCM2_star_d_node::prune (0x9caf90) of {s:?}, not a 2D star d node"));
+        self.prune_rigid_star_whole(star, status);
+    }
+
+    /// `DCM2_rigid_star_node::prune_whole(status)` (0x931c50): slot 367 of a pattern star (the vtable 0xdffba0, read
+    /// in the binary) and of a 2D pattern star. The result is `true` if the three star d nodes are
+    /// pruned. O(1).
     ///
     /// `DCM2_star_node::prune_whole` (0x9cd370) gives each of the three star d nodes (+528, +536, +544), in this
     /// sequence, `DCM2_d_node::prune(status)` (0x4145f0, with +288 null thus [`Self::prune_without_t_nodes`]). If the
@@ -518,14 +528,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the second or the third prune fails (`DCM2_d_node::unprune` of the previous star d nodes): task B.4.
-    fn prune_2d_star_d_node(&mut self, s: Id<DNode>, status: NodeStatus) {
-        let star = self
-            .pattern_2d_star_of_d(s)
-            .unwrap_or_else(|| panic!("DCM2_star_d_node::prune (0x9caf90) of {s:?}, not a 2D star d node"));
+    /// If `star` is not a rigid star, and if the second or the third prune fails (`DCM2_d_node::unprune` of the
+    /// previous star d nodes): task B.4.
+    pub(crate) fn prune_rigid_star_whole(&mut self, star: Id<GNode>, status: NodeStatus) -> bool {
         let [d1, d2, d3] = self.star_d_nodes(star);
         if !self.prune_without_t_nodes(d1, status) {
-            return;
+            return false;
         }
         for d in [d2, d3] {
             assert!(
@@ -536,8 +544,9 @@ impl<F: Application> System<F> {
         self.g_nodes[star]
             .rigid_star
             .as_mut()
-            .expect("a 2D pattern star is a rigid star")
+            .expect("prune_whole (0x931c50) of a rigid star")
             .component = 0;
+        true
     }
 
     /// `patt2d_preproc_eq_dis2(sys_dims)` (0x8657a0): it returns if the list is empty or the global data has no

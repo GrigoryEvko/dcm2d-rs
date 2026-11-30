@@ -85,17 +85,12 @@ fn set_direction(line: &mut BondGeometry<'_>, d: Vec2) {
     }
 }
 
-/// `DCM2_geometries_symmetric(a, b, axis, L, A)` (0x5c9eb0) of a point, a line, or a circle. O(1).
-///
-/// Two geometries of different types give `false`, unless the two have one of the type bits 0x404. A point: the
-/// value of `b` (slot 50, `true`) first, then of `a`. The reflection of `a` about the axis (`DCM2_gm_reflect`) minus
-/// `b` gives r, and the result is `2L > |r|`. A line or a circle: refer to
-/// [`crate::system::symmetric::geometries_symmetric_lines`] and
-/// [`crate::system::symmetric::geometries_symmetric_circles`].
+/// `DCM2_geometries_symmetric(a, b, axis, L, A)` (0x5c9eb0) of the walk:
+/// [`crate::system::symmetric::geometries_symmetric`]. O(1).
 ///
 /// # Panics
 ///
-/// For the other types (task K.3).
+/// For the types that the port does not have (the parametric curves and the types 5 and 6, task K.3).
 fn geometries_symmetric(
     a: &BondGeometry<'_>,
     b: &BondGeometry<'_>,
@@ -104,22 +99,8 @@ fn geometries_symmetric(
     angular: f64,
     view: &ViewContext,
 ) -> bool {
-    if a.kind != b.kind && (a.type_bit() & 0x404 == 0 || b.type_bit() & 0x404 == 0) {
-        return false;
-    }
-    match a.kind {
-        GeometryKind::POINT => {
-            let vb = b.value(view);
-            let va = a.value(view);
-            let r = crate::system::rigid_star::gm_reflect(va, axis, view) - vb;
-            linear + linear > r.length()
-        }
-        GeometryKind::LINE => crate::system::symmetric::geometries_symmetric_lines(a, b, axis, linear, angular, view),
-        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
-            crate::system::symmetric::geometries_symmetric_circles(a, b, axis, linear, view)
-        }
-        _ => not_ported("DCM2_geometries_symmetric of the fixed occ walk for a curve", 0x5c_9eb0),
-    }
+    crate::system::symmetric::geometries_symmetric(a, b, axis, linear, angular, view)
+        .unwrap_or_else(|| not_ported("DCM2_geometries_symmetric of the fixed occ walk for a curve", 0x5c_9eb0))
 }
 
 impl<F: Application> System<F> {
