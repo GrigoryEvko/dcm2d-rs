@@ -914,17 +914,9 @@ impl<F: Application> System<F> {
             let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
             let (p1, p2) = (self.partner(h1), self.partner(h2));
             if self.common_line_entry(g1, g2, p1, p2) {
-                // `can_be_inverted` can write the cache of a geometry while the bonds stay, thus they borrow no spline.
-                let detach = |b: BondData<'_>| b.detached("DCM2_rigid_set_g_g_root", 0x94_6e30, "B.3");
-                let (d1, d2) = (detach(b1), detach(b2));
-                if self.common_line_for_pp_pp_translate(g1, g2, p1, p2).is_some() {
-                    not_ported(
-                        "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_root",
-                        0x94_6e30,
-                        "G.7",
-                    );
-                }
-                (b1, b2) = (d1, d2);
+                let (function, address) = ("DCM2_rigid_set_g_g_root", 0x94_6e30);
+                let b = [b1, b2].map(|b| b.detached(function, address, "B.3"));
+                [b1, b2] = self.load_common_line([h1, h2], b, function, address);
             }
         }
         let mut solver = GeometrySolver::new(vec![b1, b2]);
@@ -1374,17 +1366,9 @@ impl<F: Application> System<F> {
         {
             let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
             if self.common_line_entry(g1, g2, p1, p2) {
-                // `can_be_inverted` can write the cache of a geometry while the bonds stay, thus they borrow no spline.
-                let detach = |b: BondData<'_>| b.detached("DCM2_rigid_set_g_g_compute", 0x2f_ad50, "B.3");
-                let (d1, d2) = (detach(b1), detach(b2));
-                if self.common_line_for_pp_pp_translate(g1, g2, p1, p2).is_some() {
-                    not_ported(
-                        "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_compute",
-                        0x2f_ad50,
-                        "G.7",
-                    );
-                }
-                (b1, b2) = (d1, d2);
+                let (function, address) = ("DCM2_rigid_set_g_g_compute", 0x2f_ad50);
+                let b = [b1, b2].map(|b| b.detached(function, address, "B.3"));
+                [b1, b2] = self.load_common_line([h1, h2], b, function, address);
             }
         }
         let mut solver = GeometrySolver::new(vec![b1, b2]);

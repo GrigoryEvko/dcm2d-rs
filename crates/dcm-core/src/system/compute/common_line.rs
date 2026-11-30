@@ -8,10 +8,11 @@ use dcm_frustum::app::Application;
 use dcm_types::enums::AllowCircleInversion;
 
 use super::not_ported;
+use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{Bond, GNode};
 use crate::system::type_classes::{GComp, TypeClass};
 
 impl<F: Application> System<F> {
@@ -104,6 +105,36 @@ impl<F: Application> System<F> {
                 .first()
                 .expect("a line class of mutual_coincident has a type node (+80)"),
         )
+    }
+
+    /// The common line step of `DCM2_rigid_set_g_g_root` (0x946e30) and `DCM2_rigid_set_g_g_compute` (0x2fad50) for
+    /// the bonds `h` with their bond data `b`, after [`Self::common_line_entry`] gave `true`. O(c·b), as
+    /// [`Self::common_line_for_pp_pp_translate`].
+    ///
+    /// If `common_line_for_pp_pp_translate` gives a line, the geometry of the line (+208 of the node) goes to the
+    /// third end (+48) of the two bonds. Then `DCM2_r_pp_pp_translate` and `DCM2_t_pp_pp_translate` read its
+    /// direction. The bonds must borrow no spline ([`BondData::detached`]), because `can_be_inverted` can write the
+    /// cache of a geometry while the bonds stay. `function` and `address` name the caller in the stop of a spline.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::common_line_for_pp_pp_translate`].
+    pub(in crate::system) fn load_common_line(
+        &mut self,
+        h: [Id<Bond>; 2],
+        mut b: [BondData<'static>; 2],
+        function: &str,
+        address: u32,
+    ) -> [BondData<'static>; 2] {
+        let [g1, g2] = h.map(|x| self.bonds[x].g_node);
+        let [p1, p2] = h.map(|x| self.partner(x));
+        if let Some(line) = self.common_line_for_pp_pp_translate(g1, g2, p1, p2) {
+            let third = self.bond_geometry(line).detached(function, address, "B.3");
+            for x in &mut b {
+                x.third = Some(third);
+            }
+        }
+        b
     }
 
     /// `DCM2_g_node::point_class()` (0xb37380) for `GComp::POSITION`, and `line_class()` (0xb373e0) for
