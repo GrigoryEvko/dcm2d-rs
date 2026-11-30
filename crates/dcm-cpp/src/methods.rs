@@ -292,6 +292,10 @@ forward! {
     /// COMSOL does not import it. The test oracle calls it.
     update_spline = "_ZN16dimension_system13update_splineEP6g_nodeP11DCM_bs_data"
         => curves::DCM_update_spline: fn(gn: *mut ffi::g_node, bs_data: *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
+    /// `dimension_system::enquire_spline(g_node *, DCM_bs_data *)` (0x39db60). Refer to `DCM_enquire_spline` (0x39a700).
+    /// COMSOL does not import it. The test oracle calls it.
+    enquire_spline = "_ZN16dimension_system14enquire_splineEP6g_nodeP11DCM_bs_data"
+        => curves::DCM_enquire_spline: fn(gn: *mut ffi::g_node, bs_data: *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
     /// `dimension_system::help_parameter(g_node *, d_node *)` (0x3a5320). Refer to `DCM_help_parameter` (0x39ab00).
     help_parameter = "_ZN16dimension_system14help_parameterEP6g_nodeP6d_node"
         => curves::DCM_help_parameter: fn(gn: *mut ffi::g_node, dn: *mut ffi::d_node) -> f64;

@@ -2557,7 +2557,7 @@ fn step_ids(step: &Step) -> Vec<u32> {
         | Step::SetConstant { id, .. } => vec![*id],
         Step::DynamicEvaluate { drags, .. } => drags.iter().map(|drag| drag.id).collect(),
         Step::HelpParameter { geometry, dimension } => vec![*geometry, *dimension],
-        Step::SplineEvaluator { geometry, .. } => vec![*geometry],
+        Step::SplineEvaluator { geometry, .. } | Step::EnquireSpline { geometry, .. } => vec![*geometry],
         Step::MeasuredValue { id, .. }
         | Step::UnderdefinedStatus { id }
         | Step::Satisfied { id, .. }

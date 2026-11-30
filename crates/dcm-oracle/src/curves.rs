@@ -9,9 +9,10 @@ use std::ptr;
 
 use dcm_types::ffi;
 
+use crate::calls::DOUBLE_SENTINEL;
 use crate::loader::Error;
 use crate::log::Value;
-use crate::scenario::{ConicSpec, SplineSpec};
+use crate::scenario::{ConicSpec, OUT_SENTINEL, SplineSpec};
 
 /// The C struct `DCM_bs_data`: 184 bytes. The fields after `cp_freedoms` are the interpolation fields. For an
 /// interpolating spline, the runner gives the g nodes, the v nodes, the vectors, the parameters, the types, and the
@@ -319,6 +320,342 @@ pub fn condition_enums(spline: &SplineSpec) -> Result<(Vec<c_int>, Vec<c_int>), 
         .iter()
         .map(|c| c.duration.resolve_int("DCM_bs_iduration"));
     Ok((types.collect::<Result<_, _>>()?, durations.collect::<Result<_, _>>()?))
+}
+
+/// The number of entries of each array of the data of a step `enquire_spline`: more than the control points, the knots,
+/// and the conditions of each generated spline.
+pub const ENQUIRY_ROOM: usize = 64;
+
+/// The number of entries after the room of each array of an enquiry. They hold the sentinel. An enquiry that writes one
+/// of them gives an error entry.
+const ENQUIRY_GUARD: usize = 8;
+
+/// The pointer that each pointer entry of an enquiry holds at the start: a value that is not a node and not null.
+fn sentinel_pointer() -> *mut c_void {
+    ptr::without_provenance_mut(usize::MAX - 6)
+}
+
+/// The `int` value of the slot 8 of the interpolation pointers at the start of an enquiry: the slot holds
+/// `INTERP_CON_BAL`, an `int` at offset 160, not a pointer.
+fn sentinel_slot() -> *mut c_void {
+    ptr::without_provenance_mut(OUT_SENTINEL as u32 as usize)
+}
+
+/// The arrays of the data of a step `enquire_spline` (`DCM_enquire_spline`). Each array has room for [`ENQUIRY_ROOM`]
+/// entries (two for the v nodes of a condition) and a guard, and each entry holds a sentinel at the start. The data
+/// points into the arrays, thus they must live while the library writes them.
+#[derive(Debug)]
+pub struct EnquiryArrays {
+    /// The knots
+    knots: Vec<f64>,
+    /// The g nodes of the control points
+    cp_g_nodes: Vec<*mut c_void>,
+    /// The vectors of the control points, (x, y) for each point
+    cp_vectors: Vec<f64>,
+    /// The weights
+    cp_weights: Vec<f64>,
+    /// The `DCM_bs_cp_freedom` of each control point
+    cp_freedoms: Vec<c_int>,
+    /// The g nodes of the conditions
+    interp_g_nodes: Vec<*mut c_void>,
+    /// The two v nodes of each condition
+    interp_v_nodes: Vec<*mut c_void>,
+    /// The vectors of the conditions, (x, y) for each condition
+    interp_vectors: Vec<f64>,
+    /// The parameters of the conditions
+    interp_parameters: Vec<f64>,
+    /// The `DCM_bs_itype` of each condition
+    interp_types: Vec<c_int>,
+    /// The weights of the conditions
+    interp_weights: Vec<f64>,
+    /// The `DCM_bs_iduration` of each condition
+    interp_durations: Vec<c_int>,
+    /// The `DCM_bs_istatus` of each condition
+    interp_statuses: Vec<c_int>,
+    /// The `d_node_status` of each condition
+    interp_d_statuses: Vec<c_int>,
+    /// The scale direction (x, y)
+    scale_direction: Vec<f64>,
+}
+
+impl Default for EnquiryArrays {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// One array of an enquiry for the log: its mask bit and its entries as log values.
+type LoggedArray = (u32, Vec<Value>);
+
+impl EnquiryArrays {
+    /// Make the arrays, each with its sentinels. O([`ENQUIRY_ROOM`]).
+    #[must_use]
+    pub fn new() -> Self {
+        let size = ENQUIRY_ROOM + ENQUIRY_GUARD;
+        let doubles = |k: usize| vec![DOUBLE_SENTINEL; k * size];
+        let ints = || vec![OUT_SENTINEL; size];
+        let pointers = |k: usize| vec![sentinel_pointer(); k * size];
+        Self {
+            knots: doubles(1),
+            cp_g_nodes: pointers(1),
+            cp_vectors: doubles(2),
+            cp_weights: doubles(1),
+            cp_freedoms: ints(),
+            interp_g_nodes: pointers(1),
+            interp_v_nodes: pointers(2),
+            interp_vectors: doubles(2),
+            interp_parameters: doubles(1),
+            interp_types: ints(),
+            interp_weights: doubles(1),
+            interp_durations: ints(),
+            interp_statuses: ints(),
+            interp_d_statuses: ints(),
+            scale_direction: doubles(1),
+        }
+    }
+
+    /// Return the `DCM_bs_data` of an enquiry with the mask `mask`: each scalar field holds [`OUT_SENTINEL`], and each
+    /// pointer points into `self`. The slot of `INTERP_CON_BAL` holds the sentinel as an `int`.
+    #[must_use]
+    pub fn data(&mut self, mask: u32) -> BsData {
+        let mut interp = [
+            self.interp_g_nodes.as_mut_ptr().cast(),
+            self.interp_v_nodes.as_mut_ptr().cast(),
+            self.interp_vectors.as_mut_ptr().cast(),
+            self.interp_parameters.as_mut_ptr().cast(),
+            self.interp_types.as_mut_ptr().cast(),
+            self.interp_weights.as_mut_ptr().cast(),
+            self.interp_durations.as_mut_ptr().cast(),
+            self.interp_statuses.as_mut_ptr().cast(),
+            ptr::null_mut(),
+            self.interp_d_statuses.as_mut_ptr().cast(),
+        ];
+        interp[8] = sentinel_slot();
+        BsData {
+            mask,
+            bad_mask: OUT_SENTINEL as u32,
+            rigidity: OUT_SENTINEL,
+            periodicity: OUT_SENTINEL,
+            rationality: OUT_SENTINEL,
+            dependence: OUT_SENTINEL,
+            solving_mode: OUT_SENTINEL,
+            parameterisation: OUT_SENTINEL,
+            degree: OUT_SENTINEL,
+            knots: self.knots.as_mut_ptr(),
+            cp_n: OUT_SENTINEL,
+            cp_g_nodes: self.cp_g_nodes.as_mut_ptr().cast(),
+            cp_vectors: self.cp_vectors.as_mut_ptr(),
+            cp_weights: self.cp_weights.as_mut_ptr(),
+            cp_freedoms: self.cp_freedoms.as_mut_ptr(),
+            interp_n: OUT_SENTINEL,
+            interp,
+            scale_direction: self.scale_direction.as_mut_ptr().cast(),
+        }
+    }
+
+    /// Write the fields of the core of the port into the data and the arrays, as `dcm_capi::curves::DCM_enquire_spline`
+    /// writes them. `pointer` gives the pointer of a g node. O(n + m) in the control points and the conditions.
+    ///
+    /// # Errors
+    ///
+    /// If an entry is outside the room of its array.
+    pub fn fill(
+        &mut self,
+        data: &mut BsData,
+        f: &dcm_core::system::spline_enquiry::SplineFields,
+        pointer: impl Fn(Option<dcm_core::model::arena::Id<dcm_core::system::nodes::GNode>>) -> *mut c_void,
+    ) -> Result<(), String> {
+        let room = |i: usize| {
+            if i < ENQUIRY_ROOM {
+                Ok(i)
+            } else {
+                Err(format!(
+                    "the enquiry writes the entry {i}, outside the room {ENQUIRY_ROOM}"
+                ))
+            }
+        };
+        let scalars = [
+            (&mut data.rigidity, f.rigidity),
+            (&mut data.periodicity, f.periodicity),
+            (&mut data.rationality, f.rationality),
+            (&mut data.dependence, f.dependence),
+            (&mut data.solving_mode, f.solving_mode),
+            (&mut data.parameterisation, f.parameterisation),
+            (&mut data.degree, f.degree),
+            (&mut data.cp_n, f.cp_n),
+            (&mut data.interp_n, f.interp_n),
+        ];
+        for (field, value) in scalars {
+            if let Some(value) = value {
+                *field = value;
+            }
+        }
+        for (i, &g) in f.cp_g_nodes.iter().enumerate() {
+            self.cp_g_nodes[room(i)?] = pointer(g);
+        }
+        for (i, &[x, y]) in f.cp_vectors.iter().enumerate() {
+            let i = room(i)?;
+            self.cp_vectors[2 * i] = x;
+            self.cp_vectors[2 * i + 1] = y;
+        }
+        for (i, &w) in f.cp_weights.iter().enumerate() {
+            self.cp_weights[room(i)?] = w;
+        }
+        for (i, &freedom) in f.cp_freedoms.iter().enumerate() {
+            self.cp_freedoms[room(i)?] = freedom;
+        }
+        for (i, &k) in f.knots.iter().enumerate() {
+            self.knots[room(i)?] = k;
+        }
+        for &(i, g) in &f.interp_g_nodes {
+            self.interp_g_nodes[room(i)?] = pointer(g);
+        }
+        for &i in &f.interp_v_nodes {
+            let i = room(i)?;
+            self.interp_v_nodes[2 * i] = ptr::null_mut();
+            self.interp_v_nodes[2 * i + 1] = ptr::null_mut();
+        }
+        for &(i, [x, y]) in &f.interp_vectors {
+            let i = room(i)?;
+            self.interp_vectors[2 * i] = x;
+            self.interp_vectors[2 * i + 1] = y;
+        }
+        for &(i, t) in &f.interp_parameters {
+            self.interp_parameters[room(i)?] = t;
+        }
+        for &(i, kind) in &f.interp_types {
+            self.interp_types[room(i)?] = kind;
+        }
+        for &(i, w) in &f.interp_weights {
+            self.interp_weights[room(i)?] = w;
+        }
+        for &(i, d) in &f.interp_durations {
+            self.interp_durations[room(i)?] = d;
+        }
+        for &(i, s) in &f.interp_statuses {
+            self.interp_statuses[room(i)?] = s;
+        }
+        for &(i, s) in &f.interp_d_statuses {
+            self.interp_d_statuses[room(i)?] = s;
+        }
+        if let Some(balance) = f.con_bal {
+            data.interp[8] = ptr::without_provenance_mut(balance as u32 as usize);
+        }
+        Ok(())
+    }
+
+    /// Return the log values of an enquiry: the second mask, the nine scalar fields (from the rigidity to the number of
+    /// conditions), the `int` of `INTERP_CON_BAL`, and then each array of a bit of `mask`, in the sequence of the fields
+    /// of the data, as its mask bit, its number of entries, and the entries. An array ends at its last entry that is
+    /// not a sentinel. A double array gives one list of doubles, an `int` array gives a list of doubles of its values,
+    /// and a pointer array gives a value for each entry: `pointer` of a node, null, or [`OUT_SENTINEL`]. O(n) in the
+    /// room.
+    ///
+    /// # Errors
+    ///
+    /// If an entry of a guard is not a sentinel: the library wrote outside the room.
+    pub fn values(
+        &self,
+        data: &BsData,
+        mask: u32,
+        pointer: impl Fn(*mut c_void) -> Value,
+    ) -> Result<Vec<Value>, String> {
+        let slot = i64::from(data.interp[8].addr() as u32 as i32);
+        let mut out: Vec<Value> = [
+            data.bad_mask as i32,
+            data.rigidity,
+            data.periodicity,
+            data.rationality,
+            data.dependence,
+            data.solving_mode,
+            data.parameterisation,
+            data.degree,
+            data.cp_n,
+            data.interp_n,
+        ]
+        .into_iter()
+        .map(|v| Value::Int(v.into()))
+        .collect();
+        out.push(Value::Int(slot));
+        let doubles = |bit: u32, values: &[f64], k: usize| -> Result<LoggedArray, String> {
+            if values[k * ENQUIRY_ROOM..]
+                .iter()
+                .any(|v| v.to_bits() != DOUBLE_SENTINEL.to_bits())
+            {
+                return Err(format!(
+                    "the enquiry wrote after the room of the array of the bit {bit:#x}"
+                ));
+            }
+            let end = values[..k * ENQUIRY_ROOM]
+                .iter()
+                .rposition(|v| v.to_bits() != DOUBLE_SENTINEL.to_bits())
+                .map_or(0, |i| i + 1);
+            Ok((bit, vec![Value::doubles(&values[..end])]))
+        };
+        let ints = |bit: u32, values: &[c_int]| -> Result<LoggedArray, String> {
+            if values[ENQUIRY_ROOM..].iter().any(|&v| v != OUT_SENTINEL) {
+                return Err(format!(
+                    "the enquiry wrote after the room of the array of the bit {bit:#x}"
+                ));
+            }
+            let end = values[..ENQUIRY_ROOM]
+                .iter()
+                .rposition(|&v| v != OUT_SENTINEL)
+                .map_or(0, |i| i + 1);
+            let as_doubles: Vec<f64> = values[..end].iter().map(|&v| f64::from(v)).collect();
+            Ok((bit, vec![Value::doubles(&as_doubles)]))
+        };
+        let pointers = |bit: u32, values: &[*mut c_void], k: usize| -> Result<LoggedArray, String> {
+            if values[k * ENQUIRY_ROOM..].iter().any(|&v| v != sentinel_pointer()) {
+                return Err(format!(
+                    "the enquiry wrote after the room of the array of the bit {bit:#x}"
+                ));
+            }
+            let end = values[..k * ENQUIRY_ROOM]
+                .iter()
+                .rposition(|&v| v != sentinel_pointer())
+                .map_or(0, |i| i + 1);
+            let logged = values[..end]
+                .iter()
+                .map(|&v| {
+                    if v == sentinel_pointer() {
+                        Value::Int(OUT_SENTINEL.into())
+                    } else if v.is_null() {
+                        Value::Null
+                    } else {
+                        pointer(v)
+                    }
+                })
+                .collect();
+            Ok((bit, logged))
+        };
+        let arrays = [
+            doubles(0x80, &self.knots, 1)?,
+            pointers(0x200, &self.cp_g_nodes, 1)?,
+            doubles(0x400, &self.cp_vectors, 2)?,
+            doubles(0x800, &self.cp_weights, 1)?,
+            ints(0x1000, &self.cp_freedoms)?,
+            pointers(0x4000, &self.interp_g_nodes, 1)?,
+            pointers(0x8000, &self.interp_v_nodes, 2)?,
+            doubles(0x1_0000, &self.interp_vectors, 2)?,
+            doubles(0x2_0000, &self.interp_parameters, 1)?,
+            ints(0x4_0000, &self.interp_types)?,
+            doubles(0x8_0000, &self.interp_weights, 1)?,
+            ints(0x10_0000, &self.interp_durations)?,
+            ints(0x20_0000, &self.interp_statuses)?,
+            ints(0x80_0000, &self.interp_d_statuses)?,
+            doubles(0x100_0000, &self.scale_direction, 1)?,
+        ];
+        for (bit, entries) in arrays {
+            if mask & bit == 0 {
+                continue;
+            }
+            out.push(Value::Int(bit.into()));
+            out.push(Value::Int(i64::try_from(entries.len()).unwrap_or(i64::MAX)));
+            out.extend(entries);
+        }
+        Ok(out)
+    }
 }
 
 /// The arrays of one `DCM_bs_data`. The struct points into them, thus they must live while the library reads it.

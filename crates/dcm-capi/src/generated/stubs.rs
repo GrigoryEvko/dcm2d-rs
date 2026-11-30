@@ -357,22 +357,6 @@ pub unsafe extern "C" fn DCM_enquire_conic(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_enquire_conic")
 }
-/// `DCM_enquire_spline` calls `dimension_system::enquire_spline(g_node *, DCM_bs_data *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_spline(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    bs_data: *mut ffi::DCM_bs_data,
-) -> ffi::DCM_bs_status {
-    crate::not_implemented("DCM_enquire_spline")
-}
 /// `DCM_equal_distance_help_parameter` calls `dimension_system::equal_distance_help_parameter(g_node *, g_node *, d_node *, double *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

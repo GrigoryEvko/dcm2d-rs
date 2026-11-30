@@ -716,6 +716,15 @@ pub enum Step {
         #[serde(default = "lower_side")]
         side: EnumValue,
     },
+    /// `DCM_enquire_spline(ds, g, data)`: the fields of the mask `mask` of the spline `geometry`. The runner gives an
+    /// array for each pointer field, each with room for [`crate::curves::ENQUIRY_ROOM`] entries, and a sentinel in each
+    /// field. The log gives the result and the values of `crate::curves::EnquiryArrays::values`.
+    EnquireSpline {
+        /// The id of the geometry
+        geometry: u32,
+        /// The `DCM_bs_data_mask` of the fields
+        mask: u32,
+    },
     /// `DCM_application_g_pointer`, `DCM_application_d_pointer`, `DCM_application_r_pointer`,
     /// `DCM_application_v_pointer`, `DCM_application_e_pointer`, or `DCM_application_p_pointer`, by the kind of the
     /// node. The log gives the pointer that the library returns.

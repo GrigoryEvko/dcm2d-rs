@@ -1,6 +1,6 @@
 //! The spline functions of the C interface that read or move the curve of a spline (task C.1ek):
-//! `DCM_transform_spline` (0x39a710), `DCM_spline_discontinuities` (0x39a740), and `DCM_update_extensions`
-//! (0x39a8d0).
+//! `DCM_enquire_spline` (0x39a700), `DCM_transform_spline` (0x39a710), `DCM_spline_discontinuities` (0x39a740), and
+//! `DCM_update_extensions` (0x39a8d0).
 //!
 //! Each C function is a thunk to a method of `dimension_system`. The method writes only the journal lines, and it
 //! calls the manager. The manager reads the partition of the g node (slot 224) and calls the partition function.
@@ -12,10 +12,109 @@ use dcm_types::ffi;
 
 use super::System;
 use super::nodes::GNode;
+use super::output::convert_not_changed;
+use super::spline::bits::*;
+use super::spline_interp::{equivalence_classes, remove_interpolation_conditions};
+use super::spline_replace::missing_arrays;
+use super::spline_solver::SolverCondition;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::spline::BsCurve;
+use crate::model::status::convert_not_consistent;
 use crate::model::transform::Transform2d;
+use crate::options::keys;
+
+/// The mask bits that `DCM2_idimension_system::enquire_spline` (0x994880) adds to the mask of the node data (+32) of a
+/// spline with no interpolation condition: the bits 0x1 thru 0x2000 and `INTERP_CON_BAL` (0x400000).
+const ENQUIRE_WITHOUT_CONDITIONS: u32 = 0x40_3fff;
+/// The mask bits that `enquire_spline` adds to the mask of the node data of a spline with interpolation conditions:
+/// each bit of `DCM_bs_data_mask` up to 0x800000.
+const ENQUIRE_WITH_CONDITIONS: u32 = 0xff_ffff;
+/// The mask bit `DCM_BS_DATA_MASK_INTERP_CON_BAL`: the balance of the freedoms of the control points and of the
+/// conditions (offset 160 of the data).
+pub const INTERP_CON_BAL: u32 = 0x40_0000;
+/// The `DCM_bs_iduration` 2, whose vector is `DCM2_ic_node::measured_vector` (0x620a70): the evaluation of the spline.
+const MEASURED_DURATION: i32 = 2;
+/// The `DCM_bs_dependence` of a spline that interpolates its conditions (`DCM_BS_DEPENDENCE_INTERP`).
+const DEPENDENCE_INTERP: i32 = 1;
+/// The `DCM_bs_cp_freedom` 1 of a control point (`DCM_BS_CP_FREEDOM_FIXED`).
+const CP_FIXED: i32 = 1;
+
+/// The fields of a `DCM_bs_data` that `DCM_enquire_spline` writes. A field that is `None`, or a list that is empty,
+/// gets no write. The interpolation lists give the index of the condition (+56 of its `DCM2_ic_node`) with each value,
+/// in the sequence of the condition list (+344).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SplineFields {
+    /// The `DCM_bs_rigidity` (offset 8)
+    pub rigidity: Option<i32>,
+    /// The `DCM_bs_periodicity` (offset 12)
+    pub periodicity: Option<i32>,
+    /// The `DCM_bs_rationality` (offset 16)
+    pub rationality: Option<i32>,
+    /// The `DCM_bs_dependence` (offset 20)
+    pub dependence: Option<i32>,
+    /// The `DCM_bs_solving_mode` (offset 24)
+    pub solving_mode: Option<i32>,
+    /// The `DCM_bs_parameterisation` (offset 28)
+    pub parameterisation: Option<i32>,
+    /// The degree (offset 32)
+    pub degree: Option<i32>,
+    /// The number of control points (offset 48)
+    pub cp_n: Option<i32>,
+    /// The number of interpolation conditions (offset 88)
+    pub interp_n: Option<i32>,
+    /// The g node of each control point (offset 56), `None` for a null pointer
+    pub cp_g_nodes: Vec<Option<Id<GNode>>>,
+    /// The vector of each control point (offset 64)
+    pub cp_vectors: Vec<[f64; 2]>,
+    /// The weight of each control point (offset 72)
+    pub cp_weights: Vec<f64>,
+    /// The `DCM_bs_cp_freedom` of each control point (offset 80)
+    pub cp_freedoms: Vec<i32>,
+    /// The knots (offset 40)
+    pub knots: Vec<f64>,
+    /// The g node of each condition (offset 96), `None` for a null pointer
+    pub interp_g_nodes: Vec<(usize, Option<Id<GNode>>)>,
+    /// The conditions whose two v nodes (offset 104) get null pointers
+    pub interp_v_nodes: Vec<usize>,
+    /// The vector of each condition (offset 112)
+    pub interp_vectors: Vec<(usize, [f64; 2])>,
+    /// The parameter of each condition (offset 120)
+    pub interp_parameters: Vec<(usize, f64)>,
+    /// The `DCM_bs_itype` of each condition (offset 128)
+    pub interp_types: Vec<(usize, i32)>,
+    /// The weight of each condition (offset 136)
+    pub interp_weights: Vec<(usize, f64)>,
+    /// The `DCM_bs_iduration` of each condition (offset 144)
+    pub interp_durations: Vec<(usize, i32)>,
+    /// The `DCM_bs_istatus` of each condition (offset 152)
+    pub interp_statuses: Vec<(usize, i32)>,
+    /// The `d_node_status` of each condition (offset 168)
+    pub interp_d_statuses: Vec<(usize, i32)>,
+    /// The balance of the freedoms (offset 160)
+    pub con_bal: Option<i32>,
+}
+
+/// The result of [`System::enquire_spline`]: the status, the bits for the second mask of the data (offset 4), and the
+/// fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplineEnquiry {
+    /// The `DCM_bs_status`
+    pub status: BsStatus,
+    /// The mask bits of the bad fields, which the C function adds to the second mask
+    pub bad: u32,
+    /// The fields that the C function writes
+    pub fields: SplineFields,
+}
+
+/// Return the index of a condition as an index of the arrays of the data.
+///
+/// # Panics
+///
+/// For a negative index: the original writes before the array.
+fn condition_index(index: i32) -> usize {
+    usize::try_from(index).expect("an interpolation condition has an index that is not negative")
+}
 
 /// `DCM2_bs2_basis_funcs::knot_multiplicity(threshold, 3, &count, values, null, false)` (0x2c2d30) of a curve that is
 /// not periodic: the distinct knot values strictly inside the parameter range whose multiplicity is `threshold` or more,
@@ -50,6 +149,227 @@ pub fn interior_discontinuities(curve: &BsCurve, threshold: i32) -> Vec<f64> {
 }
 
 impl<F: Application> System<F> {
+    /// `DCM_enquire_spline(ds, g, data)` (0x39a700): the C++ method (0x39db60), the manager (0x68dde0), and the
+    /// partition function `DCM2_idimension_system::enquire_spline` (0x994880). `mask` is the mask of the data, and
+    /// `given` has the mask bits of the arrays that are not null. O(n + m) in the control points and the conditions,
+    /// plus O(n²) for the balance.
+    ///
+    /// The C function gives `BAD_DATA` for null data or a null g node, and then writes 0 into the second mask. Then:
+    ///
+    /// 1. A g node that is not a spline gives `NOT_A_SPLINE`.
+    /// 2. `check_bs_data_arrays(data, false)` (0x987fc0): a null array of a mask bit gives `BAD_DATA` with its bit.
+    /// 3. The mask must be in the mask of the node data (+32) with the bits 0x1 thru 0x2000 and 0x400000 for a spline
+    ///    with no condition, or with each bit up to 0x800000 for a spline with conditions (slot 54,
+    ///    `n_interp_conditions`). Else the other bits go into the second mask, and the result is `BAD_DATA`.
+    /// 4. `DCM2_spline_g_node_data::enquire_spline(data)` (0x9930d0): refer to the private function `spline_fields`.
+    /// 5. With `CP_VECTORS` and the dependee solver of the partition (+2864), a substitute of the g node gives its
+    ///    control vectors. The port has no dependee solver (only the dependence constraints make it, and they stop
+    ///    in `prepare`), thus this step does nothing.
+    ///
+    /// The C++ method restores the mask of the data after the call, if step 5 changed it.
+    ///
+    /// # Panics
+    ///
+    /// For `SCALE_DIRECTION` in the mask of the node data (a scalable spline), for a condition with the duration 2, and
+    /// for a negative balance (task B.3).
+    pub fn enquire_spline(&mut self, g: Id<GNode>, mask: u32, given: u32) -> SplineEnquiry {
+        let refused = |status, bad| SplineEnquiry {
+            status,
+            bad,
+            fields: SplineFields::default(),
+        };
+        if self.geometry(g).kind != GeometryKind::SPLINE {
+            return refused(BsStatus::NotASpline, 0);
+        }
+        let missing = missing_arrays(mask, given);
+        if missing != 0 {
+            return refused(BsStatus::BadData, missing);
+        }
+        let spline = self.spline(g);
+        let extra = if spline.conditions.is_empty() {
+            ENQUIRE_WITHOUT_CONDITIONS
+        } else {
+            ENQUIRE_WITH_CONDITIONS
+        };
+        let allowed = spline.mask | extra;
+        if mask & allowed != mask {
+            return refused(BsStatus::BadData, mask & !allowed);
+        }
+        let fields = self.spline_fields(g, mask);
+        SplineEnquiry {
+            status: BsStatus::Ok,
+            bad: 0,
+            fields,
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::enquire_spline(data)` (0x9930d0) of the spline `g`: the fields of the bits of `mask`.
+    /// O(n + m), plus O(n²) for the balance.
+    ///
+    /// - The scalar fields: the rigidity (+36), the periodicity (`has_limits` with the bit inverted), the rationality
+    ///   (slot 139, `spline_rational`, +737), the dependence (+40), the solving mode (+44), the parameterisation
+    ///   (+48), the degree (`spline_order(false)` − 1), n (`spline_n_points(false)`), and the number of conditions.
+    /// - `CP_G_NODES`: for each control point i, `control_point(i)` (slot 33), then its original (slot 62) if the
+    ///   original is not a system node (slot 55), else null.
+    /// - `CP_VECTORS`: `spline_control_point(i, false, true)` (slot 142, 0x5db040): (w x, w y)/w of the curve "app-spl"
+    ///   if w > 0, else (0, 0), then the transform of the spline in the apply state of its g2 globals. The
+    ///   `DCM2_temp_view_model_mode(1)` around the loop changes the state only for a geometry with +32 equal to 8,
+    ///   and the +32 of an application spline is 1.
+    /// - `CP_WEIGHTS`: the weight of each control point. `CP_FREEDOMS`: the freedom of each control point info (+16).
+    ///   `KNOT_VECTOR`: n + p + 1 knots of "app-spl".
+    /// - The interpolation fields of each condition of the list (+344), at its index (+56): the g node (+104), two null
+    ///   v nodes (the port makes no v node of a condition), the type (+64), the parameter (+72), the vector
+    ///   (`DCM2_ic_node::vector`, 0x620000, for the durations 0, 1, and 3, else (0, 0)), the duration (+136), the
+    ///   weight (+128), the status (+200), and the d status (+212) with the two conversions of option 10060. A
+    ///   periodic spline also writes one more parameter: the port makes no periodic spline.
+    /// - `INTERP_CON_BAL`: the balance of `DCM2_remove_interpolation_conditions` (0x2cbf00) with the freedom of each
+    ///   control point (`control_point_freedom`, 0x990d90), the classes of `assign_equivalence_classes` (0x9883d0),
+    ///   and the type and the weight of each condition.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::enquire_spline`].
+    fn spline_fields(&mut self, g: Id<GNode>, mask: u32) -> SplineFields {
+        let has = |bit: u32| mask & bit != 0;
+        self.use_g2(self.partition_of(g));
+        let spline = self.spline(g);
+        let curve = &spline.curve;
+        let n = curve.points.len();
+        let order = curve.degree + 1;
+        let to_int = |value: usize| i32::try_from(value).unwrap_or(i32::MAX);
+        let mut f = SplineFields {
+            rigidity: has(RIGIDITY).then_some(spline.rigidity),
+            periodicity: has(PERIODICITY).then_some(i32::from(!spline.limits.limited)),
+            rationality: has(RATIONALITY).then_some(i32::from(spline.rational)),
+            dependence: has(DEPENDENCE).then_some(spline.dependence),
+            solving_mode: has(SOLVING_MODE).then_some(spline.solving_mode),
+            parameterisation: has(PARAMETERISATION).then_some(spline.parameterisation),
+            degree: has(DEGREE).then_some(to_int(curve.degree)),
+            cp_n: has(CP_N).then_some(to_int(n)),
+            interp_n: has(INTERP_N).then_some(to_int(spline.conditions.len())),
+            ..SplineFields::default()
+        };
+        if has(CP_G_NODES) {
+            f.cp_g_nodes = (0..n)
+                .map(|i| {
+                    self.control_point(g, i)
+                        .map(|cp| self.split_original(cp))
+                        .filter(|&original| !self.system_node(original))
+                })
+                .collect();
+        }
+        if has(CP_VECTORS) {
+            f.cp_vectors = curve
+                .points
+                .iter()
+                .map(|&[wx, wy, w]| {
+                    let plain = if w > 0.0 { Vec2::new(wx / w, wy / w) } else { Vec2::ZERO };
+                    let p = self.transformed_position(g, plain);
+                    [p.x, p.y]
+                })
+                .collect();
+        }
+        if has(CP_WEIGHTS) {
+            f.cp_weights = curve.points.iter().map(|p| p[2]).collect();
+        }
+        if has(CP_FREEDOMS) {
+            // The freedom of each control point info (+16 of the infos +320). The add of the port stops for
+            // `CP_FREEDOMS`, thus each info has the freedom of its constructor: 0 (measured in the CAD model of the
+            // seed 8 of the profile api).
+            f.cp_freedoms = vec![0; n];
+        }
+        if has(KNOT_VECTOR) {
+            f.knots = curve.knots.iter().copied().take(n + order).collect();
+        }
+        let version = self.globals.options.get(keys::VERSION_NUMBER);
+        for c in &spline.conditions {
+            let i = condition_index(c.index);
+            if has(INTERP_G_NODES) {
+                f.interp_g_nodes.push((i, c.g_node));
+            }
+            if has(INTERP_V_NODES) {
+                f.interp_v_nodes.push(i);
+            }
+            if has(INTERP_TYPES) {
+                f.interp_types.push((i, c.kind));
+            }
+            if has(INTERP_PARAMETERS) {
+                f.interp_parameters.push((i, c.parameter));
+            }
+            if has(INTERP_VECTORS) {
+                assert!(
+                    c.duration != MEASURED_DURATION,
+                    "DCM2_ic_node::measured_vector (0x620a70) of enquire_spline (0x9930d0) comes with task B.3"
+                );
+                let vector = if matches!(c.duration, 0 | 1 | 3) {
+                    self.interp_vector(c, false)
+                } else {
+                    [0.0, 0.0]
+                };
+                f.interp_vectors.push((i, vector));
+            }
+            if has(INTERP_DURATIONS) {
+                f.interp_durations.push((i, c.duration));
+            }
+            if has(INTERP_WEIGHTS) {
+                f.interp_weights.push((i, c.weight));
+            }
+            if has(INTERP_STATUSES) {
+                f.interp_statuses.push((i, c.status));
+            }
+            if has(INTERP_D_STATUSES) {
+                let status = convert_not_changed(version, convert_not_consistent(version, c.solve_status));
+                f.interp_d_statuses.push((i, status));
+            }
+        }
+        if has(INTERP_CON_BAL) {
+            let conditions: Vec<SolverCondition> = spline
+                .conditions
+                .iter()
+                .map(|c| SolverCondition {
+                    kind: c.kind,
+                    parameter: 0.0,
+                    vector: [0.0, 0.0],
+                    weight: c.weight,
+                    skip: false,
+                })
+                .collect();
+            let freedoms: Vec<i32> = (0..n).map(|i| self.control_point_freedom(g, i)).collect();
+            let classes = equivalence_classes(&spline.control_nodes);
+            let balance = remove_interpolation_conditions(&freedoms, &classes, &conditions);
+            assert!(
+                balance >= 0,
+                "the removal of the interpolation conditions (0x2cbf00) with the balance {balance} in enquire_spline \
+                 (0x9930d0) comes with task B.3"
+            );
+            f.con_bal = Some(balance);
+        }
+        assert!(
+            !has(SCALE_DIRECTION),
+            "the scale direction (slot 178, 0x5db1a0) of enquire_spline (0x9930d0) comes with task B.3"
+        );
+        f
+    }
+
+    /// `DCM2_spline_g_node_data::control_point_freedom(i)` (0x990d90) of the spline `g`. O(1).
+    ///
+    /// A spline with the dependence `INTERP` (+40 is 1, slot 52 `an_interp_dependent_spline`) gives 0 (`FREE`). Else
+    /// the freedom of the control point info (+16 of the info i at +320) is 1 (`FIXED`), or the original (slot 62) of
+    /// the control point (slot 33) is fixed or frozen (+140 is 1 or less, an unsigned compare) and not a system node,
+    /// and the result is 1. Else the result is the freedom of the info. The add of the port stops for
+    /// `CP_FREEDOMS`, thus the info has the freedom of the constructor, 0.
+    fn control_point_freedom(&self, g: Id<GNode>, i: usize) -> i32 {
+        if self.spline(g).dependence == DEPENDENCE_INTERP {
+            return 0;
+        }
+        let info = 0;
+        let fixed = self.control_point(g, i).is_some_and(|cp| {
+            let original = self.split_original(cp);
+            (self.g_nodes[original].fixed.0 as u32) <= 1 && !self.system_node(original)
+        });
+        if fixed { CP_FIXED } else { info }
+    }
+
     /// `DCM_transform_spline(ds, g, mat)` (0x39a710): the C++ method (0x39e190), the manager (0x68de40), and the
     /// partition function `DCM2_idimension_system::transform_spline` (0x98b950). O(n) in the control points.
     ///
@@ -196,7 +516,84 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
+    use dcm_types::AppPtr;
+
     use super::*;
+    use crate::system::spline::SplineInput;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The cubic knots of four control points.
+    const FOUR: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+
+    /// A system with four points and a rigid cubic spline (the mask 0xbc7 of COMSOL, the rationality `RAT`, the weights
+    /// 1.0) on the points. Return the system, the spline, and the points.
+    fn model() -> (System<TestApp>, Id<GNode>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        for (id, p) in [(1, [0.0, 0.0]), (2, [1.0, 2.0]), (3, [3.0, 2.0]), (4, [4.0, 0.0])] {
+            app.shapes.insert(id, Shape::Point(p));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let points: Vec<_> = (1..=4)
+            .map(|id| s.add_g(AppPtr::from_addr(id)).expect("a point"))
+            .collect();
+        let cp: Vec<_> = points.iter().copied().map(Some).collect();
+        let data = SplineInput {
+            mask: 0xbc7,
+            given: KNOT_VECTOR | CP_G_NODES | CP_WEIGHTS,
+            rigidity: 3,
+            rationality: 1,
+            degree: 3,
+            cp_n: 4,
+            knots: &FOUR,
+            cp_g_nodes: &cp,
+            cp_weights: &[1.0; 4],
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        s.app.take_log();
+        (s, g, points)
+    }
+
+    #[test]
+    fn the_enquiry_gives_the_fields_of_the_mask() {
+        let (mut s, g, points) = model();
+        let enquiry = s.enquire_spline(g, 0x2fff, u32::MAX);
+        assert_eq!((enquiry.status, enquiry.bad), (BsStatus::Ok, 0));
+        let f = enquiry.fields;
+        assert_eq!(
+            (f.rigidity, f.periodicity, f.rationality, f.degree, f.cp_n, f.interp_n),
+            (Some(3), Some(0), Some(1), Some(3), Some(4), Some(0))
+        );
+        assert_eq!(f.cp_g_nodes, points.iter().copied().map(Some).collect::<Vec<_>>());
+        assert_eq!(f.cp_vectors, [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]]);
+        assert_eq!(f.cp_weights, [1.0; 4]);
+        assert_eq!(f.knots, FOUR);
+        assert!(f.interp_g_nodes.is_empty() && f.con_bal.is_none());
+        assert!(s.app.take_log().is_empty(), "no callback");
+    }
+
+    #[test]
+    fn the_balance_counts_two_freedoms_for_each_control_point_that_is_not_fixed() {
+        let (mut s, g, points) = model();
+        assert_eq!(s.enquire_spline(g, INTERP_CON_BAL, u32::MAX).fields.con_bal, Some(8));
+        s.fix(points[0]);
+        assert_eq!(s.enquire_spline(g, INTERP_CON_BAL, u32::MAX).fields.con_bal, Some(6));
+    }
+
+    #[test]
+    fn the_enquiry_refuses_a_point_a_null_array_and_the_fields_of_the_conditions() {
+        let (mut s, g, points) = model();
+        assert_eq!(s.enquire_spline(points[0], 0x1, u32::MAX).status, BsStatus::NotASpline);
+        let missing = s.enquire_spline(g, CP_VECTORS | KNOT_VECTOR, CP_VECTORS);
+        assert_eq!((missing.status, missing.bad), (BsStatus::BadData, KNOT_VECTOR));
+        // A spline with no condition refuses the interpolation fields, and each spline refuses the scale direction.
+        let refused = s.enquire_spline(g, 0x1 | INTERP_G_NODES | SCALE_DIRECTION, u32::MAX);
+        assert_eq!(
+            (refused.status, refused.bad),
+            (BsStatus::BadData, INTERP_G_NODES | SCALE_DIRECTION)
+        );
+        assert_eq!(refused.fields, SplineFields::default());
+    }
 
     /// A cubic curve with the knots `knots` and the right number of control points.
     fn cubic(knots: &[f64]) -> BsCurve {

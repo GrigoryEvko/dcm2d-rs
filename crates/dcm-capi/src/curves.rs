@@ -18,6 +18,7 @@ use dcm_core::system::System;
 use dcm_core::system::curves::HelpDimension;
 use dcm_core::system::nodes::GNode;
 use dcm_core::system::spline::{InterpInput, SplineInput, bits};
+use dcm_core::system::spline_enquiry::SplineFields;
 use dcm_types::AppPtr;
 use dcm_types::enums::BsStatus;
 use dcm_types::ffi;
@@ -97,6 +98,24 @@ unsafe fn array<'a, T>(mask: u32, bit: u32, pointer: *const T, count: c_int) -> 
     }
 }
 
+/// Return the mask bits of the pointer fields of a `DCM_bs_data` that are not null. O(1).
+fn given_bits(data: &BsData) -> u32 {
+    let pointer_bits = [
+        (bits::KNOT_VECTOR, data.knots.is_null()),
+        (bits::CP_G_NODES, data.cp_g_nodes.is_null()),
+        (bits::CP_VECTORS, data.cp_vectors.is_null()),
+        (bits::CP_WEIGHTS, data.cp_weights.is_null()),
+        (bits::CP_FREEDOMS, data.cp_freedoms.is_null()),
+        (bits::SCALE_DIRECTION, data.scale_direction.is_null()),
+    ];
+    let interp_bits = INTERP_BITS.iter().zip(data.interp).map(|(&bit, p)| (bit, p.is_null()));
+    pointer_bits
+        .into_iter()
+        .chain(interp_bits)
+        .filter(|&(_, null)| !null)
+        .fold(0, |given, (bit, _)| given | bit)
+}
+
 /// Read the data of a `DCM_bs_data` as a [`SplineInput`], and give it to `work` with the system. The slices live only
 /// during the call of `work`. O(n) in the control points and the interpolation conditions.
 ///
@@ -157,20 +176,7 @@ unsafe fn with_input<R>(
         .map(|&p| (!p.is_null()).then(|| g_node(system, name, p)))
         .collect();
     let v_nodes: Vec<bool> = v_pointers.iter().map(|p| !p.is_null()).collect();
-    let pointer_bits = [
-        (bits::KNOT_VECTOR, data.knots.is_null()),
-        (bits::CP_G_NODES, data.cp_g_nodes.is_null()),
-        (bits::CP_VECTORS, data.cp_vectors.is_null()),
-        (bits::CP_WEIGHTS, data.cp_weights.is_null()),
-        (bits::CP_FREEDOMS, data.cp_freedoms.is_null()),
-        (bits::SCALE_DIRECTION, data.scale_direction.is_null()),
-    ];
-    let interp_bits = INTERP_BITS.iter().zip(data.interp).map(|(&bit, p)| (bit, p.is_null()));
-    let given = pointer_bits
-        .into_iter()
-        .chain(interp_bits)
-        .filter(|&(_, null)| !null)
-        .fold(0, |given, (bit, _)| given | bit);
+    let given = given_bits(data);
     let [
         rigidity,
         periodicity,
@@ -335,6 +341,152 @@ pub unsafe extern "C" fn DCM_update_spline(
 ) -> ffi::DCM_bs_status {
     // SAFETY: the caller obeys the contract of this function.
     unsafe { change_spline(ds, gn, bs_data, "DCM_update_spline", true) }
+}
+
+/// Write one value at the index `index` of the array `array`.
+///
+/// # Safety
+///
+/// `array` must have room for an entry at `index`.
+unsafe fn put<T>(array: *mut T, index: usize, value: T) {
+    // SAFETY: the caller guarantees room for the entry.
+    unsafe { array.add(index).write_unaligned(value) };
+}
+
+/// Write the fields of an enquiry into a `DCM_bs_data`: the scalar fields, and the entries of the arrays at their
+/// indices. O(n + m) in the control points and the conditions.
+///
+/// # Safety
+///
+/// Each array of a field with a value must have room for its entries (`check_bs_data_arrays` makes sure that each array
+/// of a mask bit is not null).
+unsafe fn write_fields(system: &System<CApp>, data: &mut BsData, f: &SplineFields) {
+    let scalars = [
+        f.rigidity,
+        f.periodicity,
+        f.rationality,
+        f.dependence,
+        f.solving_mode,
+        f.parameterisation,
+    ];
+    for (field, value) in data.fields.iter_mut().zip(scalars) {
+        if let Some(value) = value {
+            *field = value;
+        }
+    }
+    if let Some(degree) = f.degree {
+        data.degree = degree;
+    }
+    if let Some(n) = f.cp_n {
+        data.cp_n = n;
+    }
+    if let Some(m) = f.interp_n {
+        data.interp_n = m;
+    }
+    let g_pointer =
+        |g: Option<Id<GNode>>| g.map_or(null_mut(), |g| system.app.pointer(NodeId::G(g)).cast::<ffi::g_node>());
+    // SAFETY: the caller gives room for each entry of a field with a value.
+    unsafe {
+        for (i, &g) in f.cp_g_nodes.iter().enumerate() {
+            put(data.cp_g_nodes.cast_mut(), i, g_pointer(g));
+        }
+        for (i, &v) in f.cp_vectors.iter().enumerate() {
+            put(data.cp_vectors.cast_mut(), i, v);
+        }
+        for (i, &w) in f.cp_weights.iter().enumerate() {
+            put(data.cp_weights.cast_mut(), i, w);
+        }
+        for (i, &freedom) in f.cp_freedoms.iter().enumerate() {
+            put(data.cp_freedoms.cast_mut().cast::<c_int>(), i, freedom);
+        }
+        for (i, &k) in f.knots.iter().enumerate() {
+            put(data.knots.cast_mut(), i, k);
+        }
+        let [
+            g_nodes,
+            v_nodes,
+            vectors,
+            parameters,
+            types,
+            weights,
+            durations,
+            statuses,
+            _,
+            d_statuses,
+        ] = data.interp.map(<*const c_void>::cast_mut);
+        for &(i, g) in &f.interp_g_nodes {
+            put(g_nodes.cast::<*mut ffi::g_node>(), i, g_pointer(g));
+        }
+        for &i in &f.interp_v_nodes {
+            put(v_nodes.cast::<*mut c_void>(), 2 * i, null_mut());
+            put(v_nodes.cast::<*mut c_void>(), 2 * i + 1, null_mut());
+        }
+        for &(i, v) in &f.interp_vectors {
+            put(vectors.cast::<[f64; 2]>(), i, v);
+        }
+        for &(i, t) in &f.interp_parameters {
+            put(parameters.cast::<f64>(), i, t);
+        }
+        for &(i, kind) in &f.interp_types {
+            put(types.cast::<c_int>(), i, kind);
+        }
+        for &(i, w) in &f.interp_weights {
+            put(weights.cast::<f64>(), i, w);
+        }
+        for &(i, d) in &f.interp_durations {
+            put(durations.cast::<c_int>(), i, d);
+        }
+        for &(i, s) in &f.interp_statuses {
+            put(statuses.cast::<c_int>(), i, s);
+        }
+        for &(i, s) in &f.interp_d_statuses {
+            put(d_statuses.cast::<c_int>(), i, s);
+        }
+    }
+    if let Some(balance) = f.con_bal {
+        // `set_interp_con_bal` (0x987e90) writes the `int` at offset 160, the first four bytes of the slot 8.
+        // SAFETY: the slot is a field of the struct, with room for an `int` at its start.
+        unsafe { (&raw mut data.interp[8]).cast::<c_int>().write_unaligned(balance) };
+    }
+}
+
+/// `DCM_enquire_spline(ds, gn, bs_data)` (0x39a700): the fields of the mask of `bs_data` from the spline `gn`. Refer to
+/// `System::enquire_spline` of the core.
+///
+/// Null data or a null g node gives `BAD_DATA` with no write (the manager, 0x68dde0). Else the function writes 0 into
+/// the second mask (offset 4), adds the bits of the bad fields, and writes the fields of the core. A failed system
+/// gives `BAD_DATA`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. `bs_data` must be null
+/// or a writable `DCM_bs_data`. Each array of a mask bit must have room for the entries of the spline: n control points,
+/// n + p + 1 knots, and an entry at the index of each condition (two v nodes for each).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_enquire_spline(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    bs_data: *mut ffi::DCM_bs_data,
+) -> ffi::DCM_bs_status {
+    const NAME: &str = "DCM_enquire_spline";
+    let work = |system: &mut System<CApp>| -> ffi::DCM_bs_status {
+        // SAFETY: the caller gives a null or writable `DCM_bs_data`, which `BsData` lays out.
+        let Some(data) = (unsafe { bs_data.cast::<BsData>().as_mut() }) else {
+            return BsStatus::BadData.into();
+        };
+        if gn.is_null() {
+            return BsStatus::BadData.into();
+        }
+        data.bad_mask = 0;
+        let g = g_node(system, NAME, gn);
+        let enquiry = system.enquire_spline(g, data.mask, given_bits(data));
+        data.bad_mask |= enquiry.bad;
+        // SAFETY: the caller gives room in each array of a mask bit, and the core gives values only for those bits.
+        unsafe { write_fields(system, data, &enquiry.fields) };
+        enquiry.status.into()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
 }
 
 /// `DCM_spline_parameter_limits(ds, gn, min, max)` (0x39a720): the parameter limits of the spline `gn`. Refer to

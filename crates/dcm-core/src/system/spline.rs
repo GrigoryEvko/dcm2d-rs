@@ -222,6 +222,11 @@ pub struct SplineGeometry {
     pub curve: BsCurve,
     /// The periodic flag (byte +216 of the "app-spl")
     pub periodic: bool,
+    /// The rational flag of slot 139 (`spline_rational`, 0x5daf40): the byte +217 of the "app-spl" (+737 of the spline).
+    /// `DCM2_spl_2d::define_from` (0x984de0) writes the argument `rational` of `update_spline_geometry`: the copy of
+    /// the data gives the rationality of the data with the bit `RATIONALITY`, else the old flag. Thus a spline with the
+    /// rationality `RAT` and each weight 1 has the flag, but its curve is not rational ([`BsCurve::rational`])
+    pub rational: bool,
     /// The parametric limits (+408, +416, and the byte +424): `update_dcm_spline_geometry` (0x5db6f0) writes the knots
     /// p and n − p − 1, and `limited` = not periodic
     pub limits: ParametricLimits,
@@ -274,6 +279,7 @@ impl SplineGeometry {
         Self {
             curve: BsCurve::new(0, Vec::new(), Vec::new()),
             periodic: false,
+            rational: false,
             limits: ParametricLimits {
                 limited: true,
                 hi: 0.0,

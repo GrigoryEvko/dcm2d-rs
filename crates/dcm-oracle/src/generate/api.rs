@@ -2,9 +2,10 @@
 //! functions that task C.1ek ports.
 //!
 //! The steps before the calls are the steps of the CAD session of the same seed and size. The calls come at the end in
-//! place of the calls of task T.4, because a stop of the port in one of them stops the run. Each call is a step `call`
-//! of [`crate::calls::CALLS`]:
+//! place of the calls of task T.4, because a stop of the port in one of them stops the run. Each call is a step
+//! `enquire_spline` or a step `call` of [`crate::calls::CALLS`]:
 //!
+//! - `DCM_enquire_spline` of a spline or of a different geometry with a mask of fields
 //! - `DCM_transform_spline` with a turn and a move of a spline, of a geometry that is not a spline, or of the null node
 //! - `DCM_spline_discontinuities` of a spline with a derivative 0 thru the degree + 1, or of a different geometry
 //! - `DCM_update_extensions` of a geometry or of the null node
@@ -46,7 +47,7 @@ impl Sketch {
         for _ in 0..self.rng.between(2, 5) {
             let geometry = self.live_g.clone();
             let splines = self.live_splines();
-            let (step, changes) = match self.rng.weighted(&[0.3, 0.25, 0.25, 0.2]) {
+            let (step, changes) = match self.rng.weighted(&[0.25, 0.2, 0.2, 0.15, 0.2]) {
                 0 => (self.transform_spline_call(&geometry, &splines), true),
                 1 => (self.discontinuities_call(&geometry, &splines), false),
                 2 => {
@@ -57,11 +58,12 @@ impl Sketch {
                     };
                     (g.map(|g| call("DCM_update_extensions", vec![g])), true)
                 }
-                _ => (
+                3 => (
                     self.pick_geometry(&geometry, &splines)
                         .map(|g| call("DCM_query_copy_transform", vec![Arg::Node(g)])),
                     false,
                 ),
+                _ => (self.enquire_spline_step(&geometry, &splines), false),
             };
             let Some(step) = step else { continue };
             self.steps.push(step);
@@ -69,6 +71,36 @@ impl Sketch {
                 self.cad_solve();
             }
         }
+    }
+
+    /// A step `enquire_spline` of a spline or of a different geometry, with one of these masks:
+    ///
+    /// - the scalar fields and the control point fields (0x2fff, no `CP_FREEDOMS`)
+    /// - these fields and the interpolation fields (0xbf_c000), with or without `INTERP_CON_BAL`
+    /// - a random set of the bits up to 0x800000, with no `CP_FREEDOMS`
+    /// - the scalar fields with `CP_FREEDOMS`
+    /// - the scalar fields with `SCALE_DIRECTION`, which a spline that is not scalable refuses.
+    ///
+    /// A spline of control points refuses the interpolation fields: these masks test the refusal too.
+    fn enquire_spline_step(&mut self, geometry: &[u32], splines: &[(u32, i32)]) -> Option<Step> {
+        const FIELDS: u32 = 0x2fff;
+        const INTERPOLATION: u32 = 0xbf_c000;
+        const CON_BAL: u32 = 0x40_0000;
+        const CP_FREEDOMS: u32 = 0x1000;
+        const SCALE_DIRECTION: u32 = 0x100_0000;
+        let geometry = self.pick_geometry(geometry, splines)?;
+        let mask = match self.rng.weighted(&[0.3, 0.2, 0.2, 0.18, 0.04, 0.08]) {
+            0 => FIELDS,
+            1 => FIELDS | INTERPOLATION,
+            2 => FIELDS | INTERPOLATION | CON_BAL,
+            3 => {
+                let bits = u32::try_from(self.rng.below(1 << 24)).unwrap_or(0);
+                bits & !CP_FREEDOMS
+            }
+            4 => FIELDS | CP_FREEDOMS,
+            _ => FIELDS | SCALE_DIRECTION,
+        };
+        Some(Step::EnquireSpline { geometry, mask })
     }
 
     /// Return a spline of `splines` with the chance 0.6, else a geometry of `geometry`. `None` if the two are empty.
@@ -133,13 +165,19 @@ mod tests {
             let first = api
                 .steps
                 .iter()
-                .position(|s| matches!(s, Step::Call { .. }))
+                .position(|s| matches!(s, Step::Call { .. } | Step::EnquireSpline { .. }))
                 .unwrap_or(api.steps.len());
             assert!(cad.steps.len() >= first, "seed {seed}");
             assert_eq!(api.steps[..first], cad.steps[..first], "seed {seed}");
             for step in &api.steps[first..] {
-                if let Step::Call { function, .. } = step {
-                    calls.insert(function.clone());
+                match step {
+                    Step::Call { function, .. } => {
+                        calls.insert(function.clone());
+                    }
+                    Step::EnquireSpline { .. } => {
+                        calls.insert("DCM_enquire_spline".to_owned());
+                    }
+                    _ => {}
                 }
             }
             assert_eq!(
@@ -149,6 +187,7 @@ mod tests {
             );
         }
         for function in [
+            "DCM_enquire_spline",
             "DCM_transform_spline",
             "DCM_spline_discontinuities",
             "DCM_update_extensions",
