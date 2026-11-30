@@ -39,7 +39,7 @@ use crate::numeric::subdiagram::VRecord;
 use crate::system::System;
 use crate::system::directed::DirectedClass;
 use crate::system::e_node::ENode;
-use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, RNode, RadiusBond, VNode};
 
 /// The type bits that give the flag F in `build` (0x4000380, decompiled line 224)
 const BUILD_TYPE_BITS: u32 = 0x0400_0380;
@@ -123,6 +123,11 @@ impl LcVisitor for QueryWalk<'_> {
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
         let partner = s.split_nodes.renormalised[&s.bonds[h].d_node].partner;
         Some(s.bonds[s.d_nodes[partner].bonds[0]].g_node)
+    }
+    /// `DCM2_lc_dep_data::renormalised_radius_hit` (0x67d340, slot 15 of the vtable 0xde73a0, read with `gdb`): 1
+    fn renormalised_radius_hit<F: Application>(&mut self, s: &System<F>, r: Id<RNode>) -> bool {
+        let _ = (s, r);
+        true
     }
     /// `DCM2_lc_query_dep_data::hes_hit` (0x66ebc0): an equal size with the flag F sets the byte +80 and gives
     /// `false`. Else the result is `true` if the hes node is the defining hes node of the size, or the size has no

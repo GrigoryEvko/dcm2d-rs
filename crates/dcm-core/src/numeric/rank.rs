@@ -352,6 +352,11 @@ impl<F: Application> System<F> {
     /// The geometry of a record (+136, the pointer at +0 of `DCM2_numeric_geometry`) with its value in the present
     /// view, which [`Self::numeric_geometry`] reads. O(1).
     ///
+    /// The geometry of a node with an original is a `DCM2_copy_geometry`. Its `line_direction` (0x5bcd40) normalises
+    /// the direction of the original, turns it, and normalises it again. `gdb` measured this in the last chance of
+    /// the CAD session 3484: the derivatives of a point on the copy of a line are (d.y, −d.x) of the direction with
+    /// two normalisations (…849 and …5a), not one (…848 and …59).
+    ///
     /// # Panics
     ///
     /// If the geometry has no value (`System::read_value`).
@@ -361,7 +366,7 @@ impl<F: Application> System<F> {
             kind: geometry.kind,
             value: self.read_value(r.node).expect("a geometry of a subdiagram has a value"),
             slots: geometry.slots,
-            copy: false,
+            copy: geometry.original.is_some(),
             frustum: None,
             spline: None,
         }
