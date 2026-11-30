@@ -41,6 +41,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::options::keys;
+use crate::system::e_node::ENode;
 use crate::system::failure::rig::geometries_parallel;
 use crate::system::nodes::{Bond, DNode, GNode, Geometry, VNode};
 use crate::system::type_classes::GComp;
@@ -448,15 +449,15 @@ impl<F: Application> System<F> {
     ///    split child are active after `set_failing_statuses_post_evaluate`, thus this test has an effect.
     /// 3. The radius bonds of I (+176), up to the first passive bond: an r node with the status 14 or 15 gives
     ///    nothing. Each other r node adds 1, or with a variable (`variable_g`) 1 only if the variable has the status 12.
-    /// 4. The cf list of I (+344): a stop for a geometry with a cf node.
+    /// 4. The cf list of I (+344): each e node with no status 14 or 15 adds [`Self::e_freedoms_removed`]. Slot 82,
+    ///    slot 109, and `ignore_bond` give `false` for an e node.
     ///
     /// The original also pushes each node with a result more than 0 onto `stack`, which no caller reads.
     ///
     /// # Panics
     ///
-    /// For a node with a cf node (the terms of an equation or the equations of a variable), and for the panics of
-    /// the steps.
-    fn local_total_constraints(&self, g: Id<GNode>) -> i32 {
+    /// For the panics of the steps.
+    pub(crate) fn local_total_constraints(&self, g: Id<GNode>) -> i32 {
         let mut identicals = std::collections::HashSet::new();
         self.flag_active_identicals(g, &mut identicals);
         let mut total = 0;
@@ -491,32 +492,46 @@ impl<F: Application> System<F> {
                     total += i32::from(variable.is_none_or(|v| self.s_status(v) == 12));
                 }
             }
-            let terms = self
-                .e_nodes
-                .iter()
-                .any(|(_, e)| e.terms.iter().any(|t| t.variable == x));
-            let equations = self.g_nodes[x]
-                .public_variable
-                .as_ref()
-                .is_some_and(|v| !v.equations.is_empty());
-            assert!(
-                !terms && !equations,
-                "the cf list (+344) of DCM2_ud_wd::local_total_constraints (0xb4a190) comes with task G.7"
-            );
+            for e in self.cf_e_nodes(x) {
+                if !matches!(
+                    self.e_nodes[e].s_status[crate::system::edit::status_slot(self.globals.apply_state.0)],
+                    14 | 15
+                ) {
+                    total += self.e_freedoms_removed(x, e);
+                }
+            }
         }
         total
+    }
+
+    /// The e nodes of the cf nodes of the cf list (+344) of `g`: one entry for each term of an equation on `g` (a
+    /// geometry term has one cf node for each freedom). The port keeps the terms in the e nodes, thus the sequence is
+    /// that of the e node arena. O(e·t).
+    pub(crate) fn cf_e_nodes(&self, g: Id<GNode>) -> Vec<Id<ENode>> {
+        self.e_nodes
+            .iter()
+            .flat_map(|(e, node)| node.terms.iter().filter(move |t| t.variable == g).map(move |_| e))
+            .collect()
+    }
+
+    /// `DCM2_ud_wd::freedoms_removed(g, e)` (0xb49020) of an e node (slot 3, `a_d_node`, is `false`): 0 if a term of
+    /// the stack +240 is on a node N (slot 309 `variable_g` of N, or N) that does not have the identity class of `g`
+    /// while `g` does not have the status 12. The p node stack +248 of the port is empty. Else 1. O(t).
+    pub(crate) fn e_freedoms_removed(&self, g: Id<GNode>, e: Id<ENode>) -> i32 {
+        let class = self.g_nodes[g].identity_class;
+        let rejected = self.e_nodes[e].terms.iter().any(|t| {
+            let c = self.g_nodes[t.variable].identity_class;
+            (c <= 0 || c != class) && self.s_status(g) != 12
+        });
+        i32::from(!rejected)
     }
 
     /// `DCM2_ud_wd::ignore_bond(d, prev)` (0xb4a7f0 and its part 0xb475b0) of a d node with no status 14 or 15:
     /// `true` for an identity d node (bit 0 of +296), for two passive bonds (the base slot 106, `passive`), for two
     /// ends of one identity class (+144, more than 0), and for a DISTANCE with `replaced_by` (the d node +272) that is
-    /// not the d node. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a d node of a directed distance (the chain +272 of `replaced_by`), and for an internal equal dimension
-    /// (`DCM2_equal_size::defining` and `DCM2_hes_node::dimension_node`).
-    fn ud_wd_ignore_bond(&self, d: Id<DNode>) -> bool {
+    /// not the d node. An internal equal dimension (an equal handler at +288) gives `true` if it is the d node of the
+    /// defining hes node of its equal size (`DCM2_equal_size::defining`), and `false` with no defining hes node. O(1).
+    pub(crate) fn ud_wd_ignore_bond(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         let [h1, h2] = node.bonds;
         if node.flags & 1 != 0 || (self.bonds[h1].passive && self.bonds[h2].passive) {
@@ -526,17 +541,22 @@ impl<F: Application> System<F> {
         if class > 0 && class == self.g_nodes[self.bonds[h2].g_node].identity_class {
             return true;
         }
-        if node.kind.0 == 0 {
-            assert!(
-                node.directed_class.is_none(),
-                "DCM2_d_node::replaced_by (0x4082c0) of a directed distance in DCM2_ud_wd::ignore_bond (0xb475b0) \
-                 comes with task G.7"
-            );
+        // `DCM2_d_node::replaced_by` (0x4082c0) follows the chain +272: only the original DISTANCE of a directed
+        // distance has a directed d node there, thus only it is replaced.
+        if node.kind.0 == 0
+            && matches!(
+                node.directed_class,
+                Some(crate::system::directed::DirectedClass::Original { .. })
+            )
+        {
+            return true;
         }
-        assert!(
-            !self.an_internal_equal_dimension(d),
-            "the equal size of an internal equal dimension in DCM2_ud_wd::ignore_bond (0xb475b0) comes with task G.7"
-        );
+        if self.an_internal_equal_dimension(d) {
+            let size = self
+                .equal_size_of_d(d)
+                .expect("an internal equal dimension has the equal size of its handler");
+            return self.equal_size_defining(size) == Some(d);
+        }
         false
     }
 
@@ -546,9 +566,10 @@ impl<F: Application> System<F> {
     /// The other end E is the node of the second bond, or of the first bond if E has the identity class (+144, more
     /// than 0) of `g`.
     ///
-    /// - A dimension (`a_dimension`, the types 0, 1, 3, 8, 10, 11, and others): an internal equal distance is a stop.
+    /// - A dimension (`a_dimension`, the types 0, 1, 3, 8, 10, 11, and others): an internal equal distance needs a known
+    ///   size ([`Self::internal_equal_distance_known`]), else 0. For each other d node,
     ///   `an_internal_equal_derivative` (0x40b710) gives `false` in the port (the handler +288 of a d node gives no
-    ///   slot 6). A variable with a status other than 12 gives 0. Then E with the status 12 gives the rows, else 0.
+    ///   slot 6), and a variable with a status other than 12 gives 0. Then E with the status 12 gives the rows, else 0.
     /// - A PARALLEL or a PERPENDICULAR: with bit 13 of the under-defined bits of E (+508), bits 15 or 18, or no bit
     ///   of 0x230000, give 0. Without bit 13, bit 3 gives 0. Then E with the status 11, 12, or 13 gives the rows.
     /// - The type 12: bit 0 of +508 of E gives 0. Then as for a PARALLEL.
@@ -558,14 +579,16 @@ impl<F: Application> System<F> {
     ///   has the identity class of `g`) and Z, the type 47 reads A (or O if A has the class of `g`) and Z, and the
     ///   types 41 and 48 read A and O.
     /// - The type 46 (the p nodes): a stop.
-    /// - The other types: the types 15 and 24 are a stop (`dependee`). E with the status 12 gives the rows. Else a
-    ///   type that is not CONCENTRIC gives 0. A CONCENTRIC of a circle `g` and a point E: the COINCIDENT bonds of E to
-    ///   lines (from the top), and a line with the status 12 needs `c_l_topology_ok` (0xb48de0), a stop.
+    /// - The types 15 and 24: the value v is 0 if `g` is the dependee (`DCM2_d_node::dependee`, 0x7952b0), 1 for a
+    ///   line `g` and a spline E (the type 5), else the freedoms of `g` (+136). E with the status 12 gives v, else 0.
+    /// - The other types: E with the status 12 gives the rows. Else a type that is not CONCENTRIC gives 0. A
+    ///   CONCENTRIC of a circle `g` and a point E: the COINCIDENT bonds of E (from the top) to lines with the status 12
+    ///   give 1 if one of the lines has `c_l_topology_ok` ([`Self::c_l_topology_ok`]), else 0.
     ///
     /// # Panics
     ///
     /// At the stops.
-    fn freedoms_removed(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
+    pub(crate) fn freedoms_removed(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
         let rows = node.rows;
         let kind = node.kind.0;
@@ -577,12 +600,11 @@ impl<F: Application> System<F> {
         }
         let status = self.s_status(e);
         if crate::numeric::cache::a_dimension(node.kind) {
-            assert!(
-                !self.an_internal_equal_distance(d),
-                "the hes nodes of an internal equal distance in DCM2_ud_wd::freedoms_removed (0xb49020) come with task \
-                 G.7"
-            );
-            if self.v_variable_g(VNode::D(d)).is_some_and(|v| self.s_status(v) != 12) {
+            if self.an_internal_equal_distance(d) {
+                if !self.internal_equal_distance_known(d) {
+                    return 0;
+                }
+            } else if self.v_variable_g(VNode::D(d)).is_some_and(|v| self.s_status(v) != 12) {
                 return 0;
             }
             return if status == 12 { rows } else { 0 };
@@ -628,10 +650,18 @@ impl<F: Application> System<F> {
             46 => panic!(
                 "the p node d node of the type 46 in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task G.7"
             ),
-            15 | 24 => panic!(
-                "DCM2_d_node::dependee of the type {kind} in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task \
-                 G.7"
-            ),
+            15 | 24 => {
+                if status != 12 {
+                    return 0;
+                }
+                if self.d_dependee(d) == Some(g) {
+                    0
+                } else if self.geometry(g).kind == GeometryKind::LINE && self.geometry(e).kind.0 == 5 {
+                    1
+                } else {
+                    i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX)
+                }
+            }
             _ if status == 12 => rows,
             _ if kind != ConstraintKind::CONCENTRIC.0 => 0,
             _ => {
@@ -641,19 +671,82 @@ impl<F: Application> System<F> {
                 }
                 let mut stack = Vec::new();
                 self.store_active_bonds_of_kind(e, ConstraintKind::COINCIDENT, None, &mut stack);
-                let solved_line = stack
+                let found = stack
                     .iter()
                     .rev()
                     .map(|&h| self.other_node(h))
-                    .any(|l| self.geometry(l).kind == GeometryKind::LINE && self.s_status(l) == 12);
-                assert!(
-                    !solved_line,
-                    "DCM2_ud_wd::c_l_topology_ok (0xb48de0) of DCM2_ud_wd::freedoms_removed (0xb49020) comes with task \
-                     G.7"
-                );
-                0
+                    .filter(|&l| self.geometry(l).kind == GeometryKind::LINE)
+                    .any(|l| self.s_status(l) == 12 && self.c_l_topology_ok(l, g));
+                i32::from(found)
             }
         }
+    }
+
+    /// The internal equal distance part of `DCM2_ud_wd::freedoms_removed` (0xb49020, the decompiled lines 297 thru
+    /// 340): `true` if the size of the internal equal distance `d` is known. O(b) in the bonds of one end.
+    ///
+    /// Slot 273 (`equal_scalar`) of `d` gives its equal size S. The byte +560 of S is 0 in the port. Then the defining
+    /// hes node of S (`DCM2_equal_size::defining`) gives the d node X with the ends N1 and N2. No defining hes node
+    /// gives `false`. N1 and N2 with the status 12 give `true`. Else an active bond of N1, from the head, with a
+    /// DISTANCE that is not an internal equal distance, is not renormalised (slot 82), has N2 as its other end, and
+    /// has no variable or a variable with the status 12, gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +560 of S: slot 268 of the equal size has no port.
+    fn internal_equal_distance_known(&self, d: Id<DNode>) -> bool {
+        let size = self
+            .equal_size_of_d(d)
+            .expect("an internal equal distance has the equal size of its handler");
+        assert!(
+            !self.equal_size(size).scalar_size,
+            "slot 268 of an equal size with the byte +560 in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task G.7"
+        );
+        let Some(x) = self.equal_size_defining(size) else {
+            return false;
+        };
+        let [h1, h2] = self.d_nodes[x].bonds;
+        let (n1, n2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if self.s_status(n1) == 12 && self.s_status(n2) == 12 {
+            return true;
+        }
+        self.active_bonds(n1).into_iter().any(|h| {
+            let e = self.bonds[h].d_node;
+            self.d_nodes[e].kind == ConstraintKind::DISTANCE
+                && !self.an_internal_equal_distance(e)
+                && !self.split_nodes.renormalised.contains_key(&e)
+                && self.other_node(h) == n2
+                && self.v_variable_g(VNode::D(e)).is_none_or(|v| self.s_status(v) == 12)
+        })
+    }
+
+    /// `DCM2_ud_wd::c_l_topology_ok(line, circle)` (0xb48de0): the first two points with the status 12 of the
+    /// COINCIDENT bonds of the circle (`store_all_active`, from the top). With two points, the result is `true` if
+    /// they are not symmetric about the line (`DCM2_geometries_symmetric` with L and A of the line). With fewer, the
+    /// result is `false`. O(b) in the bonds of the circle.
+    ///
+    /// # Panics
+    ///
+    /// For a symmetry test of a curve that the port does not have.
+    fn c_l_topology_ok(&self, line: Id<GNode>, circle: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(circle, ConstraintKind::COINCIDENT, None, &mut stack);
+        let points: Vec<Id<GNode>> = stack
+            .iter()
+            .rev()
+            .map(|&h| self.other_node(h))
+            .filter(|&p| self.geometry(p).kind == GeometryKind::POINT && self.s_status(p) == 12)
+            .take(2)
+            .collect();
+        let [p1, p2] = points[..] else {
+            return false;
+        };
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let (a, b, axis) = (self.bond_geometry(p1), self.bond_geometry(p2), self.bond_geometry(line));
+        let symmetric = crate::system::symmetric::geometries_symmetric(&a, &b, &axis, r.linear, r.angular, &view)
+            .unwrap_or_else(|| panic!("DCM2_geometries_symmetric (0x5c9eb0) of c_l_topology_ok comes with task K.3"));
+        !symmetric
     }
 
     /// `process_unresolved(status(g))` (slot 203) of each angular child g of `unresolved_list`, from the head

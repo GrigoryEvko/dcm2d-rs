@@ -449,7 +449,7 @@ impl<F: Application> System<F> {
             self.set_dependent_statuses(resolved);
             self.numeric_status_corrections(&nodes);
             for &g in &nodes {
-                self.check_solved_status(g);
+                self.check_solved_status_of_node(g);
             }
             self.check_p_node_solved_statuses(&nodes);
             assert!(

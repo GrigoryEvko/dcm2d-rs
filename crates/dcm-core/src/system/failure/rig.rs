@@ -309,10 +309,10 @@ impl<F: Application> System<F> {
         let kind = geometry.kind;
         if let Some(size) = self.g_nodes[g].equal_size.as_deref() {
             // `DCM2_equal_dist::internally_rigid` (slot 84, 0x930b10): `normal_and_jiggled_within_tolerance` (0x59a8f0)
-            // of the scalar freedom with the linear accuracy (+64, then +88). The values are those of the apply states
-            // 1 and 2, and the compare is `a1 > fabs(v1 − v2)`: a NaN gives `false`.
+            // of the scalar freedom with the linear resolution of the manager globals (+64, then +88). The values are
+            // those of the apply states 1 and 2, and the compare is `a1 > fabs(v1 − v2)`: a NaN gives `false`.
             let (normal, jiggled) = (size.value_in(ApplyState(1)), size.value_in(ApplyState(2)));
-            return self.globals.linear_accuracy > (normal - jiggled).abs();
+            return self.globals.resolutions.linear > (normal - jiggled).abs();
         }
         if geometry.is_not_geometry() {
             assert!(

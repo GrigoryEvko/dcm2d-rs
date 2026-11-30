@@ -249,7 +249,7 @@ impl<F: Application> System<F> {
     }
 
     /// The recursion of `stack_identicals` (0x606310) for [`Self::make_under_defined`]. O(n + b).
-    fn under_defined_identicals(&self, g: Id<GNode>, flag: &mut BTreeSet<Id<GNode>>) {
+    pub(crate) fn under_defined_identicals(&self, g: Id<GNode>, flag: &mut BTreeSet<Id<GNode>>) {
         flag.insert(g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
