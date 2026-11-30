@@ -1496,8 +1496,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_split::propagate_along(d, angles)` (0x9b81d0): the walk of a marker compute goes through `d`. O(1).
     ///
-    /// The tests of [`Self::split_propagate_down`] for the d node, then with `angles` an angle (`DCM2_d_node::angle`,
-    /// slot 204, with `false`) gives `false`. Measured with `gdb` in `x2_comsol_polygon` (step 538): a PARALLEL gives 0
+    /// The tests of [`Self::split_propagate_down`] for the d node, then with `angles` an angle (slot 204 with `false`,
+    /// `slot_204_angle`: a star d node of a rigid star has its own function) gives `false`. Measured with `gdb` in `x2_comsol_polygon` (step 538): a PARALLEL gives 0
     /// for a marker with the byte +528 and 1 for a marker without it.
     ///
     /// # Panics
@@ -1513,7 +1513,7 @@ impl<F: Application> System<F> {
         if !self.split_walkable(d, "propagate_along (0x9b81d0)") {
             return false;
         }
-        !angles || !self.d_angle(d)
+        !angles || !self.slot_204_angle(d)
     }
 
     /// The tests of `propagate_down` (0x9b4da0) and `propagate_along` (0x9b81d0) for the d node `d` with no t node and
@@ -1561,7 +1561,10 @@ impl<F: Application> System<F> {
     /// `DCM2_split_without_angles::d_allowed` (0x9b6bb0) for the objects 2 and 3. O(1).
     ///
     /// With no t node and the byte +19 clear: a d node that is not a non-rigid bond is permitted. The objects 2 and 3
-    /// do not permit an angle (`DCM2_d_node::angle(false)`, slot 204). A non-rigid bond is permitted only if
+    /// do not permit an angle (slot 204 with `false`, `slot_204_angle`). The call is virtual (vtable +1632):
+    /// thus a star d node of a rigid star (`DCM2_rigid_star_d_node::angle`, 0x9cb970) is an angle when its star has
+    /// only the angle component. Measured with `gdb` in the generated model `cad_348_30`: after `split_angular` of a
+    /// line of a symmetry star, the walk of the object 2 does not go through the star of that line. A non-rigid bond is permitted only if
     /// `an_internal_equal_derivative` (0x40b710) is `true`, and the port has no equal derivative handler: thus `false`.
     ///
     /// # Panics
@@ -1580,7 +1583,7 @@ impl<F: Application> System<F> {
             }
             return false;
         }
-        kind == SplitKind::WithAngles || !self.d_angle(d)
+        kind == SplitKind::WithAngles || !self.slot_204_angle(d)
     }
 
     /// `DCM2_split::set_all_equivalent(g, v, a3)` (0x9ba490 and 0x9b7760): write the vertex `v` for `g` and for each
