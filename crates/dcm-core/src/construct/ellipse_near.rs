@@ -137,6 +137,68 @@ pub fn ellipse_near_point(
     }
 }
 
+/// The case 3 of `DCM2_gm_near_point(&q, g, ellipse, &failed)` (0x5ccef0): the near point on an ellipse with no
+/// extension and the near point q on `g`, or `None` for the result 0 of `DCM2_ellipse_near_point(ellipse, g, he, hg,
+/// null)` (0x446980). O(k) in the iterations of the projections or of the solve.
+///
+/// `he` is the help parameter of the ellipse and `hg` the help point of `g` (`DCM2_help_point(x, false)`, 0x61c740:
+/// a help vector for a point, a line, or a circle, and a help parameter for an ellipse). The cases of
+/// `DCM2_ellipse_near_point` write them:
+///
+/// - The case 0 (a point): as in [`ellipse_near_point`]. `hg` gets p = `value(true)` (slot 7).
+/// - The case 1 (a line): as in [`ellipse_near_point`]. `hg` gets the projection of `he.vector(true)` onto the line
+///   (`DCM2_gm_projected_point`, with no flag).
+/// - The case 2 (a circle): [`ellipse_circle_near_point`]. The case 3 (an ellipse): [`ellipses_near_point`].
+/// - Each other type gives the result 0.
+///
+/// The result is (`he.vector(true)`, `hg.vector(true)`), with slot 3 of each help point.
+///
+/// # Panics
+///
+/// For the type 17 (task B.4), and for the panics of the projections, of [`ellipse_circle_near_point`], and of
+/// [`ellipses_near_point`].
+pub fn gm_ellipse_near_point(g: &BondGeometry, ellipse: &BondGeometry, globals: &BondGlobals) -> Option<(Vec2, Vec2)> {
+    use crate::model::kinds::GeometryKind;
+    let ctx = &globals.view;
+    let mut he = HelpParameter::new(false);
+    let q = match g.kind {
+        GeometryKind::POINT => {
+            let p = g.value(ctx);
+            let (t, status) = ellipse_near_projected_point(p, ellipse, globals);
+            if status == 0 {
+                return None;
+            }
+            he.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+            let mut hg = HelpVector::default();
+            hg.new_vector(p);
+            hg.vector(ctx.state, true)
+        }
+        GeometryKind::LINE => {
+            ellipse_near_point(ellipse, g, &mut he, globals);
+            let mut hg = HelpVector::default();
+            hg.new_vector(gm_projected_point(help_parameter_point(ellipse, &he, ctx), g, ctx).0);
+            hg.vector(ctx.state, true)
+        }
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            let mut hg = HelpVector::default();
+            if ellipse_circle_near_point(ellipse, g, &mut he, &mut hg, globals) == 0 {
+                return None;
+            }
+            hg.vector(ctx.state, true)
+        }
+        GeometryKind::ELLIPSE => {
+            let mut hg = HelpParameter::new(false);
+            if ellipses_near_point(ellipse, g, &mut he, &mut hg, globals) == 0 {
+                return None;
+            }
+            help_parameter_point(g, &hg, ctx)
+        }
+        GeometryKind(17) => panic!("DCM2_ellipse_near_point (0x446980) of the type 17 comes with task B.4"),
+        _ => return None,
+    };
+    Some((help_parameter_point(ellipse, &he, ctx), q))
+}
+
 /// `estimate_near_point(e1, e2, &t1, &t2)` (0x440000, static): the start parameters of the near points of two
 /// ellipses with no extension, from a grid of 16 × 16 parameters. O(1): 256 pairs.
 ///
@@ -409,6 +471,51 @@ mod tests {
         let state = g.view.state;
         assert!(si.data(&mut d, h1.parameter(state, true), h2.parameter(state, true)));
         assert!(si.solved_low(d.r1, d.r2), "{d:?}");
+    }
+
+    /// `DCM2_gm_near_point` of an ellipse and a line, a circle, or a second ellipse in the two sequences: the point
+    /// on each geometry is on that geometry, and the order of the circle gives the same pair in the opposite order.
+    #[test]
+    fn the_near_points_of_gm_near_point_with_an_ellipse() {
+        use crate::measure::dimension_points::gm_near_point_with_globals;
+        let g = globals();
+        let e = ellipse(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 3.0, 1.0);
+        let line = BondGeometry {
+            copy: true,
+            ..BondGeometry::new(
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: Vec2::new(0.0, 2.0),
+                    direction: Vec2::new(1.0, 0.0),
+                },
+            )
+        };
+        let (on_e, on_line, failed) = gm_near_point_with_globals(&line, &e, g.linear, &g);
+        assert!(!failed);
+        assert!((on_e - Vec2::new(0.0, 1.0)).length() < 1.0e-12, "{on_e:?}");
+        assert!((on_line - Vec2::new(0.0, 2.0)).length() < 1.0e-12, "{on_line:?}");
+        let (q, p, failed) = gm_near_point_with_globals(&e, &line, g.linear, &g);
+        assert_eq!((p, q, failed), (on_e, on_line, false), "line_near_point asks again");
+        let c = circle(Vec2::new(5.0, 2.0), 0.5);
+        let (on_e, on_c, _) = gm_near_point_with_globals(&c, &e, g.linear, &g);
+        let (q, p, _) = gm_near_point_with_globals(&e, &c, g.linear, &g);
+        assert_eq!((p, q), (on_e, on_c), "circle_near_point asks again");
+        assert!((((on_c - Vec2::new(5.0, 2.0)).length()) - 0.5).abs() < 1.0e-12);
+        let e2 = ellipse(Vec2::new(1.0, 4.0), Vec2::new(0.6, 0.8), 2.0, 0.5);
+        let (on_e, on_e2, failed) = gm_near_point_with_globals(&e2, &e, g.linear, &g);
+        assert!(!failed && (on_e - on_e2).length() > 0.1);
+    }
+
+    /// A geometry with no case in `DCM2_ellipse_near_point` (a spline) gives the result 0: the point (1, 0), q =
+    /// (0, 1), and the flag.
+    #[test]
+    fn a_spline_and_an_ellipse_have_no_near_point() {
+        let g = globals();
+        let e = ellipse(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 3.0, 1.0);
+        let spline = BondGeometry::new(GeometryKind(5), GeometryValue::Spline);
+        assert_eq!(gm_ellipse_near_point(&spline, &e, &g), None);
+        let near = crate::measure::dimension_points::gm_near_point_with_globals(&spline, &e, g.linear, &g);
+        assert_eq!(near, (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), true));
     }
 
     /// The derivatives of `NR2_data` agree with the central differences of the residuals.
