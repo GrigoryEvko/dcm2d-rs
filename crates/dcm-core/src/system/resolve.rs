@@ -2675,7 +2675,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::any_coincident_to(other)` (0x5f2f30): `true` if a COINCIDENT bond of `g` (`store_all_bonds`) has
     /// an other node in the identity class (+144, more than 0) of `other`. O(b).
-    fn any_coincident_to(&self, g: Id<GNode>, other: Id<GNode>) -> bool {
+    pub(crate) fn any_coincident_to(&self, g: Id<GNode>, other: Id<GNode>) -> bool {
         self.any_bond_to_class(g, ConstraintKind::COINCIDENT, other)
     }
 

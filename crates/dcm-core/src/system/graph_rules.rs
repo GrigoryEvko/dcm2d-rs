@@ -68,6 +68,7 @@ mod spline_controls;
 mod symmetry_diamonds;
 mod symmetry_identicals;
 mod symmetry_ladder;
+mod symmetry_late_guards;
 mod symmetry_prune;
 mod symmetry_prune_rules;
 mod symmetry_queries;

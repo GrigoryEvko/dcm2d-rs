@@ -21,7 +21,13 @@
 //!     `midpoint_occs` (0xa6f8c0) two times, `midpoint_circle_lines` (0xa6fbb0), the rectangles
 //!     (`create_coi_to_side_midpoint`, 0xa4bdf0), `imply_equal_distance_symmetries` (0xa6b2d0),
 //!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
-//!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860): guards.
+//!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860): guards. The guards of
+//!     `imply_extra_symmetries` (the case 1), `imply_equivalences`, and the rectangles are in this module, and the
+//!     other guards are in the module `symmetry_late_guards`. Two rules have no guard:
+//!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `guard_midpoint_occs`), and
+//!     `midpoint_circle_lines`. A guard of `midpoint_circle_lines` up to the decompiled line 271 (a point P and its
+//!     image on a line M with a TANGENT that meets the axis, a line through P, and a point on it whose star line
+//!     meets its axis) stops in the agreeing COMSOL model 11115. A guard needs the tests of the lines 240 to 450.
 //!
 //! A guard reads the conditions of the decompiled code up to a test that the port does not have. Then it stops with
 //! a named panic. A guard can stop where the original does not act, because it does not do the last tests.
@@ -655,7 +661,21 @@ impl<F: Application> System<F> {
             self.guard_imply_extra_symmetries(list);
         }
         self.guard_imply_equivalences(system);
+        self.guard_directions_across_axes(system);
+        self.guard_ellipse_self_symmetries(p, system);
+        for list in [dimensions, system] {
+            self.guard_midpoint_occs(list);
+        }
         self.guard_symmetric_rectangles(p);
+        self.guard_equal_distance_symmetries(system);
+        self.guard_sym_equal_radii(p);
+        for list in [dimensions, system] {
+            self.guard_equal_distance_coincident_points(list);
+        }
+        for list in [dimensions, system] {
+            self.guard_tan_due_to_sym(list);
+        }
+        self.guard_midpoint_occ_misc(p);
     }
 
     /// The guard of `imply_equivalences(list, list, a3)` (0xa6ed80) with `a3` false and true. O(d·s²).
@@ -767,8 +787,8 @@ impl<F: Application> System<F> {
     }
 
     /// The guard of `imply_extra_symmetries(list, system)` (0xa79110): `imply_extra_symmetries_case_1` (0xa55900) for
-    /// each type 41 d node of `list` that is not ignored, with an active first bond and a point A (slot 282). The
-    /// other cases have the guards of [`Self::guard_rules_after_ladders`]. O(d·b³).
+    /// each type 41 d node of `list` that is not ignored, with an active first bond and a point A (slot 282). Then
+    /// the cases 2 to 4 ([`Self::guard_extra_symmetries_cases`]). O(d·b³).
     ///
     /// The case 1 with the ends A and O and the axis X: each COINCIDENT (`store_all_bonds(6)`) of A to a line L1 not in
     /// the class of X and not self symmetric about X, and each COINCIDENT of O to a line L2 not in the class of L1 and
@@ -821,6 +841,7 @@ impl<F: Application> System<F> {
                     );
                 }
             }
+            self.guard_extra_symmetries_cases(d, a, o, axis);
         }
     }
 
