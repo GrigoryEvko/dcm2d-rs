@@ -177,7 +177,7 @@ impl<F: Application> System<F> {
     ///    unbreakable bond of o.
     /// 2. g gets `a1`. If g is fixed or frozen (+140 is 0 or 1), or `my_set(g)` is not null (no set in the slice): each
     ///    of the first c bonds to the first passive one (+52) with a between-fixed d node, whose other node has the
-    ///    class m, gets `prune_identity_class(other, a1, false, d)`.
+    ///    class m, gets `prune_identity_class(other, a1, false, d)` ([`Self::fixed_identity_bonds`]).
     ///
     /// With `a2` true, g gets `a1` and steps 1 and 2 do not occur. Then the walk of [`Self::identity_bonds`] (both
     /// values).
@@ -223,23 +223,36 @@ impl<F: Application> System<F> {
             let fixed_or_frozen = (0..=1).contains(&self.g_nodes[g].fixed.0);
             self.g_nodes[g].identity_class = a1;
             if fixed_or_frozen {
-                for h in self.active_bonds(g) {
-                    if self.bonds[h].passive {
-                        break;
-                    }
-                    let d = self.bonds[h].d_node;
-                    if self.d_nodes[d].flags & D_FLAG_2 == 0 {
-                        continue;
-                    }
-                    let o = self.other_node(h);
-                    if self.g_nodes[o].identity_class == mark {
-                        self.prune_identity_class(o, a1, false, Some(d));
-                    }
-                }
+                self.fixed_identity_bonds(g, a1, mark);
             }
         }
         self.identity_bonds(g, a1, mark, a2, from);
         true
+    }
+
+    /// The loop of a fixed or frozen node `g` in `prune_identity_class` (0x48d470, decompiled lines 136 thru 165): the
+    /// first c bonds of the list from the head (c is the active count, read one time), to the first passive bond. The
+    /// other node of a between-fixed d node, with the class `mark`, gets `prune_identity_class(other, a1, false, d)`.
+    /// O(b) for b bonds, plus the recursion.
+    ///
+    /// The loop follows the live list, because a recursion can make a bond of `g` passive, and that bond goes to the
+    /// tail of the list.
+    fn fixed_identity_bonds(&mut self, g: Id<GNode>, a1: i32, mark: i32) {
+        let count = self.g_nodes[g].bond_counts.0[0];
+        let mut cursor = self.bond_lists[self.g_nodes[g].bonds].head();
+        for _ in 0..count {
+            let Some(h) = cursor.filter(|&h| !self.bonds[h].passive) else {
+                return;
+            };
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].flags & D_FLAG_2 != 0 {
+                let o = self.other_node(h);
+                if self.g_nodes[o].identity_class == mark {
+                    self.prune_identity_class(o, a1, false, Some(d));
+                }
+            }
+            cursor = Some(self.next_bond(h));
+        }
     }
 
     /// The walk of `prune_identity_class` (0x48d470, decompiled lines 167 thru 224) over the active bonds of `g` from
