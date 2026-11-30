@@ -1108,6 +1108,8 @@ impl Sketch {
                         .dimensions
                         .iter()
                         .filter(|spec| spec.geometry.len() == 2 && self.live_d.contains(&spec.id))
+                        // `DCM_EQUAL_PARAMETER` of the profile `wide` is on two p nodes, not on two g nodes.
+                        .filter(|spec| spec.geometry.iter().all(|g| self.design.contains_key(g)))
                         .flat_map(|spec| spec.geometry.iter().map(|g| (spec.id, *g)))
                         .collect();
                     (!pairs.is_empty()).then(|| {

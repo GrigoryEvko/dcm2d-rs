@@ -966,6 +966,20 @@ mod tests {
             })
             .collect();
         assert!(options.len() >= OPTIONS.len(), "{} options", options.len());
+        for scenario in &scenarios {
+            for step in &scenario.steps {
+                if let Step::Call { function, args } = step
+                    && function == "DCM_change_chirality"
+                    && let Some(crate::calls::Arg::Node(g)) = args.get(1)
+                {
+                    assert!(
+                        scenario.geometry.iter().any(|spec| spec.id == *g),
+                        "{}: the chirality of a node that is not a geometry",
+                        scenario.name
+                    );
+                }
+            }
+        }
         let stubs = ["DCM_move_to_set", "DCM_check_directed"];
         assert!(
             !scenarios
