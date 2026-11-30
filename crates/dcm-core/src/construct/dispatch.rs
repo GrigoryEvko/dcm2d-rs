@@ -1003,12 +1003,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "dm_help_point (0x38c340) of an ellipse end with no help parameter comes with task G.7")]
-    fn a_line_with_an_ellipse_partner_and_no_help_parameter_stops() {
+    fn a_line_with_an_ellipse_partner_and_no_help_parameter_takes_the_near_point() {
         // A line with an ellipse partner: the index 31 (`DCM2_r_l_pa`), then `dm_get_parameter` of the ellipse end.
-        let ellipse = BondGeometry::new(GeometryKind::ELLIPSE, point(0.0, 0.0).value);
+        // The end has no help object, thus `dm_relax_parameter` takes `DCM2_ellipse_near_point` (case 1).
+        let ellipse = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            crate::model::geometry::GeometryValue::Ellipse {
+                centre: Vec2::new(0.0, 3.0),
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 2.0,
+                minor_radius: 1.0,
+            },
+        );
         let mut s = solver(line((0.0, 0.0), (1.0, 0.0)), ellipse, ConstraintKind::DISTANCE, 1.0);
         s.flag = Some(true);
-        s.root_from_one();
+        let root = s.root_from_one();
+        assert!((-1..=8).contains(&root), "{root}");
     }
 }

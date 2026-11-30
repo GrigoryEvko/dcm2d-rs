@@ -36,7 +36,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 }
 
 /// Divide each component by `s`: `D3U_vec2::operator/(double)` (`divpd`).
-fn div(v: Vec2, s: f64) -> Vec2 {
+pub(super) fn div(v: Vec2, s: f64) -> Vec2 {
     Vec2::new(v.x / s, v.y / s)
 }
 
@@ -329,12 +329,12 @@ impl Nr1Interface for EllProjPointData {
 /// the point of the ellipse nearest to p, from the start parameter t. The result is the parameter and the flag
 /// `failed`. O(k) in the iterations of the solve, a maximum of 40.
 ///
-/// The 1-D Newton solve (`run_solver` with the option 10120 and the mode 0) of [`EllProjPointData`].
+/// The 1-D Newton solve (`run_solver` with the option 10120 and the mode 0) of [`EllProjPointData`]. A failed solve
+/// takes `bisect_projection`, the bisection of the original.
 ///
 /// # Panics
 ///
-/// For a failed solve: the bisection in steps of 0.2 comes with task B.3. Also for the panics of
-/// [`Newton1d::run_solver`].
+/// For the panics of [`Newton1d::run_solver`].
 #[must_use]
 pub fn ellipse_projected_point(
     p: Vec2,
@@ -354,9 +354,65 @@ pub fn ellipse_projected_point(
         globals.epsilon,
     );
     if !ok {
-        not_ported("the bisection of ellipse_projected_point", 0x44_51b0, "B.3");
+        let (t, solved) = bisect_projection(&mut data, t);
+        return (t, !solved);
     }
     (value.unwrap_or(t), false)
+}
+
+/// The step of the bracket of [`bisect_projection`] (the double 0.2 at 0xb89f20).
+const BRACKET_STEP: f64 = 0.2;
+/// The maximum number of the halvings of [`bisect_projection`] (`mov r12d, 64h`).
+const HALVINGS: i32 = 100;
+
+/// The bisection of `ellipse_projected_point` (0x4451b0) after a failed Newton solve from t₀. The result is the
+/// parameter and `true` for a solution. O(k) in the steps of the bracket (a maximum of 8) and the halvings (a maximum
+/// of 100).
+///
+/// 1. The bracket: lo = lo − 0.2 and hi = 0.2 + hi (the same bits as hi + 0.2), from lo = hi = t₀. The residuals r_lo and r_hi are slot 0
+///    (`NR1_data`) at lo, then at hi. A failed evaluation gives (t₀, `false`). The bracket continues while
+///    r_lo·r_hi > 0 and π > hi − lo (`comisd` with `jbe`, thus a NaN stops).
+/// 2. If not 0 > r_lo·r_hi (also a NaN): (t₀, `false`).
+/// 3. Each halving: m = (lo + hi)·0.5 and r = `NR1_data(m)`. A failed evaluation gives (m, `false`), and Lg > |r|
+///    gives (m, `true`). If 0 ≥ r_hi·r (`comisd` with `jnb`, thus a NaN goes to the other branch), lo = m. Else
+///    r_hi = r and hi = m. The original also writes r_lo = r, which it does not read again. After the halving 100:
+///    (m, `false`).
+fn bisect_projection(data: &mut EllProjPointData, t0: f64) -> (f64, bool) {
+    let (mut lo, mut hi) = (t0, t0);
+    let (mut r_lo, mut r_hi, mut derivative) = (0.0, 0.0, 0.0);
+    loop {
+        lo -= BRACKET_STEP;
+        hi += BRACKET_STEP;
+        if !data.data(&mut r_lo, &mut derivative, lo) || !data.data(&mut r_hi, &mut derivative, hi) {
+            return (t0, false);
+        }
+        if crate::branch::jbe(r_lo * r_hi, 0.0) || crate::branch::jbe(core::f64::consts::PI, hi - lo) {
+            break;
+        }
+    }
+    if crate::branch::jbe(0.0, r_lo * r_hi) {
+        return (t0, false);
+    }
+    let mut left = HALVINGS;
+    loop {
+        let m = (lo + hi) * 0.5;
+        let mut r = 0.0;
+        if !data.data(&mut r, &mut derivative, m) {
+            return (m, false);
+        }
+        if data.accuracy > r.abs() {
+            return (m, true);
+        }
+        left -= 1;
+        if left == 0 {
+            return (m, false);
+        }
+        if 0.0 >= r_hi * r {
+            lo = m;
+        } else {
+            (r_hi, hi) = (r, m);
+        }
+    }
 }
 
 /// The help parameter of a stack `DCM2_help_point(g, unmapped)` (0x61c610 with the mask 0x3C0078) and its
@@ -389,7 +445,7 @@ pub(crate) fn ellipse_point_turning_point(
 
 /// `ellipse_tangent(g, t)` (0x43fc90, static) of an ellipse with no extension: (−A)·s + B·c, with (s, c) =
 /// `sincos(t)` and (A, B) of [`BondGeometry::ellipse_vectors`]. O(1).
-fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
+pub(super) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
     let (s, c) = d3u::maths::sincos(t);
     let (major, minor) = g.ellipse_vectors(ctx);
     (-major) * s + minor * c
@@ -463,17 +519,35 @@ pub(crate) fn help_point_available_at(data: &DimensionData, first: bool, kind: G
 /// globals byte +146 is 0, 0x386340). The result is `true` if the end is locked (+28 or +32 is 1), which sets +28 of
 /// `hp` in the original. O(1).
 ///
+/// An end with no help object (+24 is null, `help_points` is clear) takes the other branch: unless the flag
+/// 0x01000000 of the data (+123 bit 0) is set, `hp` gets `new_vector(value(true))` (slot 7, 0x61a140), that is the
+/// base +120 = `DCM2_ellipse_parameter(g, v − centre)`. The value (slot 169) of an ellipse is its centre (slot 55
+/// with `true`), thus v − centre is (0, 0), and L > 0 gives 0.0. The result is `false`.
+///
 /// # Panics
 ///
-/// If the end has no help parameter.
+/// If the end has a help object that is not a help parameter, or if L is not more than 0.
 pub(crate) fn parameter_end_help_point(
     data: &DimensionData,
     first: bool,
     hp: &mut HelpParameter,
     globals: &BondGlobals,
 ) -> bool {
-    let Some(end) = data.parameters[end_index(first)] else {
-        panic!("dm_help_point (0x38c340) of an ellipse end with no help parameter comes with task G.7")
+    let i = end_index(first);
+    if !data.help_points[i] && data.parameters[i].is_none() {
+        if data.flags & NO_END_VALUE == 0 {
+            assert!(
+                globals.linear > 0.0,
+                "DCM2_ellipse_parameter (0x4402e0) of a zero vector with L ≤ 0 in dm_help_point (0x38c340)"
+            );
+            hp.base = 0.0;
+        }
+        return false;
+    }
+    let Some(end) = data.parameters[i] else {
+        panic!(
+            "dm_help_point (0x38c340) of an ellipse end with a help object that is not a help parameter comes with task G.7"
+        )
     };
     new_parameter(hp, end.help.parameter(globals.view.state, true), globals);
     end.help.locked()
@@ -554,14 +628,26 @@ pub fn dm_relax_parameter(
     let state = globals.view.state;
     let unmapped = |i: usize| data.parameters[i].is_some_and(|e| e.help.unmapped);
     let mut he = HelpParameter::new(unmapped(end_index(first)));
+    if data.parameters[end_index(first)].is_none() && !help_point_available_at(data, first, curve.kind) {
+        // The decompiled lines 260 thru 297: no help point at the end of the curve.
+        return match curve.kind {
+            GeometryKind::ELLIPSE if data.kind.0 == 18 => {
+                not_ported("DCM2_ellipse_normal_near_point of dm_relax_parameter", 0x39_1ac0, "B.3")
+            }
+            GeometryKind::ELLIPSE => {
+                if super::ellipse_near::ellipse_near_point(curve, other, &mut he, globals) == 0 {
+                    return (false, 0.0);
+                }
+                (true, he.parameter(state, true))
+            }
+            GeometryKind(19) => not_ported("the offset ellipse of dm_relax_parameter", 0x39_1ac0, "B.3"),
+            _ => (false, 0.0),
+        };
+    }
     assert!(
         curve.kind == GeometryKind::ELLIPSE && curve.type_bit() & PARAMETRIC_RELAX_BITS == 0,
         "DCM2_dm_relax_parameter (0x391ac0) of the geometry type {} comes with task B.3",
         curve.kind.0
-    );
-    assert!(
-        data.parameters[end_index(first)].is_some(),
-        "DCM2_dm_relax_parameter (0x391ac0) with no help point at the end of the curve comes with task B.3"
     );
     parameter_end_help_point(data, first, &mut he, globals);
     // The help point of the other end is not read in the case of a point. Its asserts give the stops.
@@ -1331,6 +1417,21 @@ mod tests {
                 minor_radius: 1.5,
             },
         )
+    }
+
+    /// The bisection brackets a sign change of the residual and halves the bracket until Lg > |r|. The Newton solve
+    /// gives the same root.
+    #[test]
+    fn the_bisection_of_the_projection_finds_the_root_of_the_residual() {
+        let g = globals();
+        let e = ellipse();
+        let p = Vec2::new(5.0, 4.0);
+        let mut data = EllProjPointData::new(p, &e, false, &g);
+        let (t, solved) = bisect_projection(&mut data, 0.3);
+        let (mut r, mut d) = (0.0, 0.0);
+        assert!(solved && data.data(&mut r, &mut d, t) && g.accuracy > r.abs());
+        let (newton, failed) = ellipse_projected_point(p, 0.3, &e, false, &g);
+        assert!(!failed && (newton - t).abs() < 1.0e-6, "{newton} {t}");
     }
 
     #[test]
