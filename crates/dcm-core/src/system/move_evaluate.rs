@@ -750,6 +750,89 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_idimension_system::reset_move_transforms(null)` (0x702120): the opposite of
+    /// [`Self::apply_move_transforms`]. The result is `true` for the last commands 4 and 7, else `false` with no
+    /// change. O(n·m) in the moves and the circular pattern nodes.
+    ///
+    /// 1. With the PATTERNED count of the global data (+80), the circular pattern nodes of the resolved list with no
+    ///    bit 5 of +488 go onto a stack (`stack_patterns`, 0x6fece0).
+    /// 2. For each entry of the model changes with no shape change: slot 241 (`reset_geometry_transform(false)`,
+    ///    0x591810) of the node, the stack of the dependent parametrics, and for a line each of the active bonds of a
+    ///    PARALLEL (the type 4) to an `angle_only` partner (slot 113), which gets slot 241 too. Each pattern node of the
+    ///    stack with the node as its reference also gets slot 241. The split children keep their move transforms (the
+    ///    function does not call `DCM2_g_node::child`).
+    /// 3. The regenerates of the stack, from the top: slot 21 of the node data with (0, 0, 1, 0). The byte +2537
+    ///    becomes 0.
+    ///
+    /// Slot 241 of a node with a type bit of 0xA703800 does nothing. Measured with `gdb` in the CAD seed 10563: in the
+    /// `DCM_move_and_evaluate`, each `apply_move_transforms` of `prune_overconstrained` comes before a call of this
+    /// function (the return address 0x702249 of `reset_transform`), thus `resolve_more` sees the identity at +56.
+    ///
+    /// # Panics
+    ///
+    /// For a shape change or a moved spline or conic (task B.3), and for the stops of `stack_dependent_parametrics`
+    /// and `apply_shape_change`.
+    pub fn reset_move_transforms(&mut self, p: Id<Partition>) -> bool {
+        if !matches!(self.partitions[p].last_command, 4 | 7) {
+            return false;
+        }
+        let patterns: Vec<Id<GNode>> = if self.partitions[p].global_data.patterned != 0 {
+            let resolved = self.partitions[p].resolved;
+            let mut stack: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, resolved)
+                .into_iter()
+                .filter(|&g| self.geometry(g).kind.0 == 17 && self.g_nodes[g].flags & G_MOVED == 0)
+                .collect();
+            stack.reverse();
+            stack
+        } else {
+            Vec::new()
+        };
+        let reset = |s: &mut Self, g: Id<GNode>| {
+            if s.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0 {
+                s.reset_transform(g, false);
+            }
+        };
+        let changes = self.partitions[p].model_changes.clone().unwrap_or_default();
+        let mut regenerates = Vec::new();
+        for (i, &g) in changes.nodes.iter().enumerate() {
+            if changes.flags[i] == SHAPE_CHANGE {
+                not_ported("the shape change of reset_move_transforms", 0x70_2120, "B.3");
+            }
+            reset(self, g);
+            self.stack_dependent_parametrics(g, &mut regenerates);
+            let kind = self.geometry(g).kind.0;
+            if matches!(kind, 5 | 6) {
+                not_ported(
+                    "transfer_move_transform_from_spline_or_conic of reset_move_transforms",
+                    0x70_2120,
+                    "B.3",
+                );
+            }
+            if kind == 1 {
+                for h in self.active_bonds(g) {
+                    let d = self.bonds[h].d_node;
+                    if self.d_nodes[d].kind != ConstraintKind::PARALLEL {
+                        continue;
+                    }
+                    let partner = self.other_node(h);
+                    if self.angle_only(partner) {
+                        reset(self, partner);
+                    }
+                }
+            }
+            for &x in &patterns {
+                if self.g_nodes[x].pattern.as_ref().is_some_and(|data| data.reference == g) {
+                    reset(self, x);
+                }
+            }
+        }
+        while let Some(g) = regenerates.pop() {
+            let _ = self.apply_shape_change(g, false, 0, true, false);
+        }
+        self.partitions[p].move_transforms_applied = false;
+        true
+    }
+
     /// `stack_dependent_parametrics(g, flag)` (0x6fe810): a DEPENDENCE (15) or a type 24 bond of `g`, from the head,
     /// whose dependent node is a regenerated parametric (`a_regenerated_parametric(false)`) for which slot 18 of the
     /// node data (`should_be_regenerated`, [`Self::spline_should_be_regenerated`]) gives `true` goes onto the stack
