@@ -43,23 +43,58 @@ pub enum Cf {
 
 impl<F: Application> System<F> {
     /// The active cf nodes of the cf list (+344) of a public variable, from the head. The count of the list (+16) is
-    /// the count of the active cf nodes, because `DCM2_ap_node::passify` (0x61da80) moves a cf node to the tail. O(t).
-    ///
-    /// The list holds the terms, the newest first, then the cf node of the d node, which the constructor (0xb7db30)
-    /// makes first.
+    /// the count of the active cf nodes, because `DCM2_ap_node::passify` (0x61da80) moves a cf node to the tail.
+    /// Refer to [`Self::public_cf_list`]. O(t log t).
     #[must_use]
     pub fn active_cfs(&self, v: Id<GNode>) -> Vec<Cf> {
+        self.public_cf_list(v)
+            .into_iter()
+            .filter_map(|(cf, passive)| (!passive).then_some(cf))
+            .collect()
+    }
+
+    /// The cf list (+344) of the public variable `v` from the head: each cf node with its passive dword (+52). O(t log
+    /// t) in the cf nodes.
+    ///
+    /// The constructor of a cf node (`DCM2_node::DCM2_node`, 0x730330, with no node to insert before) and
+    /// `DCM2_ap_node::activate` (0x61dab0, `move_to_head`) put the cf node at the head. `DCM2_ap_node::passify`
+    /// (0x61da80, `move_to_tail`) puts it at the tail. Each of these moves takes the next value of the clock of the
+    /// list ([`super::variables::PublicVariable::cf_clock`]). Thus the list holds the active cf nodes, the last move
+    /// first, and then the passive cf nodes, the last move last. The cf node of the d node of a dimension variable has
+    /// the first value, because the constructor (0xb7db30) makes it first.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 659: after the d node of the variable became passive
+    /// and active again, the cf node of the d node is before the cf node of the e node. Thus the walk of
+    /// `collect_members` (0xabdff0) pushes the e node last, and the equation row is the first row of the list +304.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a public variable.
+    #[must_use]
+    pub fn public_cf_list(&self, v: Id<GNode>) -> Vec<(Cf, bool)> {
         let data = self.public_variable(v);
-        let mut cfs: Vec<Cf> = data
+        let mut all: Vec<(u64, Cf, bool)> = data
             .equations
             .iter()
-            .filter(|&&e| !self.term_of(e, v).passive)
-            .map(|&e| Cf::Equation(e))
+            .map(|&e| {
+                let term = self.term_of(e, v);
+                (term.cf_stamp, Cf::Equation(e), term.passive)
+            })
             .collect();
-        if let (Some(VNode::D(d)), false) = (data.dimension, data.dimension_passive) {
-            cfs.push(Cf::Dimension(d));
+        // The cf node of the variable of an r node (`DCM_add_vr`, task B.2) is not in the list of the port.
+        if let Some(VNode::D(d)) = data.dimension {
+            all.push((data.dimension_stamp, Cf::Dimension(d), data.dimension_passive));
         }
-        cfs
+        // The sorts are stable: equal clock values keep the sequence of the terms (the newest first) and then the d
+        // node.
+        let (mut active, mut passive): (Vec<_>, Vec<_>) = all.into_iter().partition(|&(_, _, p)| !p);
+        active.sort_by_key(|&(stamp, _, _)| std::cmp::Reverse(stamp));
+        passive.sort_by_key(|&(stamp, _, _)| stamp);
+        active
+            .into_iter()
+            .chain(passive)
+            .map(|(_, cf, passive)| (cf, passive))
+            .collect()
     }
 
     /// The term of the variable `v` in the stack of `e`. O(t).

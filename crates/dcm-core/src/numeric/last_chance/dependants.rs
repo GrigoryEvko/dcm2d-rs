@@ -599,9 +599,8 @@ impl<F: Application> System<F> {
     /// The cf list (+344) of the g node `v`, from the head. O(t) in the terms, and O(e·t) for a geometry.
     ///
     /// The constructor of a cf node and `DCM2_ap_node::activate` (0x61dab0) put the cf node at the head of the list of
-    /// a public variable, and `DCM2_ap_node::passify` (0x61da80) moves it to the tail. The port keeps the clock value
-    /// of the last move of each cf node ([`crate::system::variables::PublicVariable::cf_clock`]). Thus the list is the
-    /// active cf nodes, the last move first, and then the passive cf nodes, the last move last. Measured with `gdb` in
+    /// a public variable, and `DCM2_ap_node::passify` (0x61da80) moves it to the tail ([`Self::public_cf_list`]).
+    /// Measured with `gdb` in
     /// the generated CAD model of seed 588: `initialise_equations` activates the cf node of the d node after the cf
     /// node of the e node, thus the d node goes onto the v stack first. The variable of a chain has the cf node of its d
     /// node, which is active. A geometry has one cf node (`DCM2_gcf_node`) for each g node term of an equation: the
@@ -643,33 +642,13 @@ impl<F: Application> System<F> {
                 .into_iter()
                 .collect();
         };
-        let mut all: Vec<(u64, LcCf)> = public
-            .equations
-            .iter()
-            .filter_map(|&e| {
-                let term = self.e_nodes[e].terms.iter().find(|t| t.variable == v)?;
-                let cf = LcCf {
-                    owner: Cf::Equation(e),
-                    passive: term.passive,
-                };
-                Some((term.cf_stamp, cf))
-            })
-            .collect();
-        match public.dimension {
-            Some(VNode::D(d)) => all.push((
-                public.dimension_stamp,
-                LcCf {
-                    owner: Cf::Dimension(d),
-                    passive: public.dimension_passive,
-                },
-            )),
-            Some(VNode::R(_)) => not_ported("the cf node of the variable of an r node", 0x5d_f9b0, "B.2"),
-            None => {}
+        if matches!(public.dimension, Some(VNode::R(_))) {
+            not_ported("the cf node of the variable of an r node", 0x5d_f9b0, "B.2");
         }
-        let (mut active, mut passive): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, cf)| !cf.passive);
-        active.sort_by_key(|&(stamp, _)| std::cmp::Reverse(stamp));
-        passive.sort_by_key(|&(stamp, _)| stamp);
-        active.into_iter().chain(passive).map(|(_, cf)| cf).collect()
+        self.public_cf_list(v)
+            .into_iter()
+            .map(|(owner, passive)| LcCf { owner, passive })
+            .collect()
     }
 
     /// The passive dword (+52) of the cf node (+128) of the d node of the variable `v`. O(1).
