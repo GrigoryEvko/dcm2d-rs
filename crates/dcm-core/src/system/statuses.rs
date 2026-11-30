@@ -743,6 +743,10 @@ impl<F: Application> System<F> {
             self.directed_set_output_status(d);
             return;
         }
+        if self.d_nodes[d].normal.is_some() {
+            self.normal_set_output_status(d);
+            return;
+        }
         let kind = self.d_nodes[d].kind;
         if kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
             self.set_equal_distance_output_status(d, s);

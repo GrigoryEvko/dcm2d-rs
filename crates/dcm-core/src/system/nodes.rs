@@ -614,6 +614,9 @@ pub struct DNode {
     /// The part of the d node in the construction of a directed distance (+272 of the original DISTANCE, +312 thru
     /// +328 of the internal nodes), or `None` for each other d node. Refer to [`super::directed`].
     pub directed_class: Option<super::directed::DirectedClass>,
+    /// The fields of a `DCM2_normal_d_node` (vtable 0xdf9000): the NORMAL (18) of `add_d`. Each other d node has
+    /// `None`. Refer to [`super::normal`].
+    pub normal: Option<super::normal::NormalClass>,
 }
 
 impl Linked for DNode {
