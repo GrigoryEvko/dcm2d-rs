@@ -227,7 +227,7 @@ impl<F: Application> System<F> {
     /// 5. The distance test of a fixed line (`LABEL_33`): refer to [`Self::zero_triangle_distances`].
     /// 6. `causes_tc_contradiction(L, M, IDENTICAL)` ([`Self::causes_identical_contradiction`]) is `false`.
     /// 7. `collect_constraint_loops(0)`: with `true`, a `DCM2_constraint_loop` (kind 4, "prune_zero_triangle") of the
-    ///    two COINCIDENT d nodes and the new d node goes into the loop list of the partition
+    ///    two COINCIDENT d nodes, the two paths, and the new d node goes into the loop list of the partition
     ///    ([`super::plan::PlanState::zero_triangle_loops`]).
     /// 8. `make_constraint(L, IDENTICAL, M, system_dimension_list)` (0x5f12d0, [`Self::make_identical`]). Then the
     ///    COINCIDENT of P and M gets slot 58 (`prune`) with the status 14 if it is not between fixed geometries (bit 1
@@ -305,10 +305,13 @@ impl<F: Application> System<F> {
                  direction_class, line_class, and causes_tc_contradiction) come with task B.5 (part u)",
                 self.type_classes.marks(p, tt).join(", ")
             );
-            // The loop (0xa268c4): add(own), add_path(P, P, 512), which adds nothing, and add_path(L, M, 1), all before
-            // the make.
+            // The loop (0xa268c4): add(own), add_path(P, Q, 512), and add_path(L, M, 1), all before the make. Q is the g
+            // node of the bond (+8, then +24): `store_all_active` goes through the identity bonds, thus Q can be a
+            // point that is identical to P. Measured with `gdb` in `cad_2051_30`: the identity COINCIDENT of P and Q is
+            // the second member.
             let looped = self.collect_constraint_loops(p, 0).then(|| {
                 let mut members = vec![own];
+                members.extend(self.equivalence_path(point, self.bonds[bond].g_node, GComp::POSITION));
                 members.extend(self.equivalence_path(line, other, GComp::DIRECTION));
                 members
             });

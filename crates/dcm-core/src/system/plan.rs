@@ -130,6 +130,12 @@ pub struct PlanState {
     /// (0xa288e0): the star d node (its `add` gives the star), the d nodes of the `add_path` after the make, and the
     /// new d node. `clean_up_nodes` (0x640850) empties the loop list.
     pub symmetry_identical_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects (kind 2, "DCM2_symmetric_d_node::prepare_for_resolve") that slot 89 of a
+    /// SYMMETRIC d node (0x413700) puts into the loop list of the partition (+256): the SYMMETRIC d node, the third
+    /// d node of its star, and the new equal radius d node of two circles. Also the loops of the type 3 of the two
+    /// symmetry branches of `split_angular` (0x902220): the new SYMMETRIC d node and the third d node of the old star.
+    /// `clean_up_nodes` (0x640850) empties the loop list.
+    pub symmetry_star_loops: Vec<Vec<Id<super::nodes::DNode>>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

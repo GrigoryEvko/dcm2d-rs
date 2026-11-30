@@ -64,6 +64,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::numeric::cache::a_dimension;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
 /// Bit 0 of the d node flag word (+296): an identity d node
@@ -141,16 +142,12 @@ struct Repeating {
 
 /// A `DCM2_constraint_loop` "DCM2_repeating_constraint::prune_symmetric" of the prune of a symmetric repeat
 /// (0x8e6530): `add` of the ladder d node and of the repeat, the paths of the two bonds of the repeat, and for each d
-/// node of the rung its `add` (the star of a star d node) and its path. The port keeps the d nodes. The paths
-/// (`add_path`, 0x318e10) have no port: the status pass of the loops stops by name.
-#[derive(Clone, Copy, Debug)]
+/// node of the rung its `add` (the star of a star d node) and its path. The port keeps the d nodes of the calls, with
+/// each `add_path` (0x318e10) resolved at the time of the rule.
+#[derive(Clone, Debug)]
 pub struct RepeatingSymmetricLoop {
-    /// The ladder d node (+32 of the repeating constraint)
-    pub ladder: Id<DNode>,
-    /// The pruned repeat
-    pub repeat: Id<DNode>,
-    /// The d nodes of the rung (v6 and v7)
-    pub rung: [Option<Id<DNode>>; 2],
+    /// The d nodes of the calls, in their sequence
+    pub members: Vec<Id<DNode>>,
 }
 
 /// The pair of two identity classes with the lower class first. O(1).
@@ -726,23 +723,21 @@ impl<F: Application> System<F> {
         let mut index = 0;
         while let Some((own, star_bond)) = self.rc_other_ladder_side_ss(a1, &s2, &mut index) {
             let side2 = self.star_partner(star_bond);
-            let d1 = own.map(|h| self.bonds[h].d_node);
-            self.rc_symmetric_rung(rc, a1, a2, a1, side2, [d1, Some(self.bonds[star_bond].d_node)]);
+            self.rc_symmetric_rung(rc, a1, a2, a1, side2, [own, Some(star_bond)]);
         }
         for &h in &s1 {
-            let d1 = self.bonds[h].d_node;
-            let axis = self.star_axis(d1);
+            let axis = self.star_axis(self.bonds[h].d_node);
             let side1 = self.star_partner(h);
             let Some((side2, out)) = self.rc_other_ladder_side(rc, a2, axis, &s2) else {
                 continue;
             };
-            let d2 = out.map(|x| self.bonds[x].d_node);
-            self.rc_symmetric_rung(rc, a1, a2, side1, side2, [Some(d1), d2]);
+            self.rc_symmetric_rung(rc, a1, a2, side1, side2, [Some(h), out]);
         }
     }
 
     /// One rung of [`Self::rc_prune_symmetric`] (LABEL_8, 0x8e66b0 thru 0x8e6a20): the sides `side1` and `side2`
-    /// (+407 and +408) and the d nodes of the two bonds of the rung (v6 and v7). O(L) for the next levels.
+    /// (+407 and +408) and the two bonds of the rung (v66 and v67), whose d nodes are v6 and v7. O(L) for the next
+    /// levels.
     ///
     /// 1. A rung whose sides have one positive class, or whose pair of classes is visited, does nothing.
     /// 2. With the byte +3289 and an internal equal distance as the ladder d node: two circles (the types 2 and 12)
@@ -766,8 +761,9 @@ impl<F: Application> System<F> {
         a2: Id<GNode>,
         side1: Id<GNode>,
         side2: Id<GNode>,
-        rung: [Option<Id<DNode>>; 2],
+        bonds: [Option<Id<Bond>>; 2],
     ) {
+        let rung = bonds.map(|x| x.map(|h| self.bonds[h].d_node));
         let (c1, c2) = (self.g_nodes[side1].identity_class, self.g_nodes[side2].identity_class);
         if (c1 > 0 && c1 == c2) || rc.visited.contains(&class_pair(c1, c2)) {
             return;
@@ -790,7 +786,7 @@ impl<F: Application> System<F> {
         if let Some(h) = self.constrained_by_type(side1, rc.kind, side2, rc.class) {
             let repeat = self.bonds[h].d_node;
             if self.d_nodes[repeat].flags & D_SKIP_PRUNE == 0 && !rc.hits.contains(&repeat) {
-                self.rc_prune_symmetric_repeat(rc, h, rung);
+                self.rc_prune_symmetric_repeat(rc, h, bonds, [a1, a2], [side1, side2]);
             }
             rc.hits.insert(repeat);
         }
@@ -824,7 +820,18 @@ impl<F: Application> System<F> {
     ///    `prune_symmetric_pnode` (0xa980c0).
     ///
     /// Then, if `collect_constraint_loops(0)` is `true`, the constraint loop "DCM2_repeating_constraint::prune_symmetric"
-    /// of the ladder d node, R, the paths of the two bonds, and the rung ([`super::super::plan::PlanState`]).
+    /// (0x8e6c4b thru 0x8e6e00) gets these calls after the prune ([`super::super::plan::PlanState`]):
+    ///
+    /// 1. `add` of the ladder d node (+32) and of R.
+    /// 2. `add_path(side1, g(h), applies_to(h))` and `add_path(side2, g(h'), applies_to(h'))`, with h' the other bond of
+    ///    R and g(x) the g node of the bond x. The sides are `sides` (+407 and +408).
+    /// 3. For each bond b of the rung (v66, then v67) with the end a (`ends`, the arguments a1 and a2): `add` of its d
+    ///    node (a star d node of a rigid star gives the third d node of its star), then `add_path(a, g(b),
+    ///    applies_to(b))`.
+    /// 4. With the two bonds: `add_path(x, y, 1024)` and `add_path(x, y, 1)`, with x and y the axis (slot 287) of a d
+    ///    node of the type 40, else the other end of the bond.
+    ///
+    /// The paths read the graph after the prune of R ([`Self::equivalence_path`]).
     ///
     /// Measured with `gdb` in the CAD seeds 19942 and 16250 (5 and 3 calls): the ladder d node and the repeat are
     /// COINCIDENT d nodes with the help point class 0 and the flag word +296 0, `symmetric_help_points` gives 1,
@@ -841,7 +848,14 @@ impl<F: Application> System<F> {
     /// For the paths of the three tests with t nodes, with the help point class 3, with two different help point
     /// classes and a help point combination (`same_symmetric_hp`), for a TANGENT repeat, for the bit 0x20 of R
     /// (`prune_symmetric_pnode`), and for a repeat with a helper object (+288): task B.4.
-    fn rc_prune_symmetric_repeat(&mut self, rc: &Repeating, h: Id<Bond>, rung: [Option<Id<DNode>>; 2]) {
+    fn rc_prune_symmetric_repeat(
+        &mut self,
+        rc: &Repeating,
+        h: Id<Bond>,
+        bonds: [Option<Id<Bond>>; 2],
+        ends: [Id<GNode>; 2],
+        sides: [Id<GNode>; 2],
+    ) {
         let repeat = self.bonds[h].d_node;
         let ladder = self.d_nodes[rc.d].bonds[0];
         if !self.symmetric_help_points(rc.p, ladder, h) {
@@ -864,16 +878,37 @@ impl<F: Application> System<F> {
             "DCM2_d_node::prune (0x4145f0) of a symmetric repeat with a helper object (+288) comes with task B.4"
         );
         self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
-        if self.collect_constraint_loops(rc.p, 0) {
-            self.partitions[rc.p]
-                .plan
-                .repeating_symmetric_loops
-                .push(RepeatingSymmetricLoop {
-                    ladder: rc.d,
-                    repeat,
-                    rung,
-                });
+        if !self.collect_constraint_loops(rc.p, 0) {
+            return;
         }
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let mut members = vec![rc.d, repeat];
+        let path = |s: &Self, from: Id<GNode>, to: Id<GNode>, comp: GComp| s.equivalence_path(from, to, comp);
+        members.extend(path(self, sides[0], self.bonds[h].g_node, self.applies_to(h)));
+        members.extend(path(self, sides[1], self.bonds[pair].g_node, self.applies_to(pair)));
+        for (end, bond) in ends.into_iter().zip(bonds) {
+            let Some(bond) = bond else { continue };
+            members.push(self.bonds[bond].d_node);
+            members.extend(path(self, end, self.bonds[bond].g_node, self.applies_to(bond)));
+        }
+        if let [Some(b6), Some(b7)] = bonds {
+            // v54 and v53: the axis (slot 287) of a star d node of the type 40, else the other end of the bond.
+            let far = |s: &Self, b: Id<Bond>| {
+                let d = s.bonds[b].d_node;
+                if s.d_nodes[d].kind == SYMMETRY_STAR_D {
+                    s.star_axis(d)
+                } else {
+                    s.other_node(b)
+                }
+            };
+            let (from, to) = (far(self, b6), far(self, b7));
+            members.extend(path(self, from, to, GComp::LINE_OFFSET));
+            members.extend(path(self, from, to, GComp::DIRECTION));
+        }
+        self.partitions[rc.p]
+            .plan
+            .repeating_symmetric_loops
+            .push(RepeatingSymmetricLoop { members });
     }
 
     /// `DCM2_ladder_base::symmetric_help_points(a1, a2, a3)` (0xa9df20) of the ladder bond `a1` and the repeat bond

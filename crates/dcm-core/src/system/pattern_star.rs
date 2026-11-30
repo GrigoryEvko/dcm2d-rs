@@ -288,8 +288,10 @@ impl<F: Application> System<F> {
     /// 3. `set_star(d1, d2, d3)` (0x9ccec0), slot 39 (`just_constructed`) of d1, d2, and d3, then slot 51
     ///    (`DCM2_rigid_star_d_node::initialise(false, a1, false)`, 0x9ccbf0) of d1, d2, and d3: refer to
     ///    [`Self::initialise_pattern_d_node`].
-    /// 4. `collect_constraint_loops(0)` (0x316130). If it is true, the original makes a `DCM2_constraint_loop` with
-    ///    the star. The port keeps no constraint loop (refer to `statuses/overdefined.rs`).
+    /// 4. `collect_constraint_loops(0)` (0x316130). If it is true, the original makes a `DCM2_constraint_loop(this,
+    ///    ...)` (0x317620, the kind 2) with this PATTERNED d node and `add` of the star (0x317ed0, the third star d
+    ///    node +544). The port keeps the members in [`super::plan::PlanState::symmetry_star_loops`]. Measured with
+    ///    `gdb` in `cad_348_30`: the loop has the PATTERNED d node and the star d node of the type 42.
     /// 5. `DCM2_d_node::make_passive` (0x4077b0) of this, slot 29 `set_status(REDUNDANT, 0)`, the bit 0x800000 of the
     ///    dimension flags goes, and slot 258 (`set_alignment(null)`).
     /// 6. Two circles (the types 2 and 12) get an internal EQUAL_RADIUS at +328, in `system_dimension_list`: refer to
@@ -307,11 +309,22 @@ impl<F: Application> System<F> {
         for x in ds {
             self.initialise_pattern_d_node(x, a1);
         }
+        let p = self.partition_of_d(d);
+        let looped = self.collect_constraint_loops(p, 0);
         self.make_passive(d);
         self.set_d_status(d, REDUNDANT);
         self.d_nodes[d].data.flags &= !FLAG_800000;
         self.set_alignment(d);
+        let g1 = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let circles = matches!(self.geometry(g1).kind.0, 2 | 12);
         self.make_patterned_equal_radii(d);
+        if looped {
+            let mut members = vec![d, ds[2]];
+            if circles && self.collect_constraint_loops(p, 2) {
+                members.extend(self.symmetric_equal_radii.get(&d).and_then(|r| r[0]));
+            }
+            self.partitions[p].plan.symmetry_star_loops.push(members);
+        }
     }
 
     /// Step 6 of [`Self::prepare_patterned_for_resolve`] (0x7bdd3e thru 0x7bde04): the internal equal radius d nodes
@@ -328,7 +341,7 @@ impl<F: Application> System<F> {
     ///    does nothing for an EQUAL_RADIUS, and the sequence of the prune and slot 210 does not change the result.
     /// 3. Two ellipses (0x7bde80) get EQUAL_MAJOR_RADIUS (44) at +328 and EQUAL_MINOR_RADIUS (45) at +336.
     /// 4. `collect_constraint_loops(2)` (0x316130): if it is true, the new d nodes go into the constraint loop of the
-    ///    star. Then `loop_complete` (0x316910) if the loop exists. The port keeps no loop.
+    ///    star. Then `loop_complete` (0x316910) if the loop exists. The caller adds the d node to the loop.
     ///
     /// Measured with `gdb` in `x2_comsol_pattern` at step 1219 (the sixth `re_evaluate`): of eight PATTERNED d nodes,
     /// only the eighth (c157, the circles c9 and c59 of the type 2) gets an EQUAL_RADIUS. It has the creation number
