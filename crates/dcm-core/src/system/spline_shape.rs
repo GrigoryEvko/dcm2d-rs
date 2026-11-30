@@ -75,11 +75,14 @@ impl<F: Application> System<F> {
     ///    is 0 (measured), and the apply state is not 12 or 13. Then [`Self::update_parametric_help_data`] of the
     ///    original (slot 62) of `g`.
     ///
-    /// Only `compute_in_steps_inner` (0x64c450) writes a step count that is not 0, and the port has no such function.
-    /// Thus +2756 is 0.
+    /// Only `compute_in_steps_inner` (0x64c450) writes a step count that is not 0 ([`super::Partition::step_count`]).
+    /// The count stays after the compute in steps, thus the computes of the steps 2 and more, and the computes after
+    /// them, do not refresh the help parameters.
     ///
     /// `gdb` measured the generated CAD model of the seed 11651: the calls from `compute_root` in the states 4 and 2
-    /// call `update_parametric_help_data`, and the calls in the state 12 do not.
+    /// call `update_parametric_help_data`, and the calls in the state 12 do not. `gdb` measured the CAD model 336
+    /// (the step 70, a cubic spline with a help parameter in the state 4): the computes of the step counts 0 and 1
+    /// call `update_parametric_help_data`, and the computes of the counts 2 thru 5 do not.
     ///
     /// # Panics
     ///
@@ -95,7 +98,7 @@ impl<F: Application> System<F> {
         let p = self.idim_sys(g);
         self.clear_transform_substitutions(p);
         self.zero_transform(g);
-        if a1 && !matches!(self.globals.apply_state.0, 12 | 13) {
+        if a1 && self.partitions[p].step_count <= 1 && !matches!(self.globals.apply_state.0, 12 | 13) {
             self.update_parametric_help_data(g);
         }
         true

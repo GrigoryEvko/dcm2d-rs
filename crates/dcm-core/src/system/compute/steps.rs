@@ -533,11 +533,13 @@ impl<F: Application> System<F> {
     /// (0x64c450). The result is `false` after an abort in `do_the_compute`. O(k·c) for k steps of a compute c.
     ///
     /// The byte +2753 is 1 during the function (`DCM2_set_compute_in_steps_tidy_up`). First `zero` of the handler,
-    /// the step counter +2756 = 0, and +2813 = 1. Then, while `increment` moves a stepper:
+    /// the step counter +2756 = 0 ([`Partition::step_count`]), and +2813 = 1. Then, while `increment` moves a
+    /// stepper:
     ///
-    /// 1. After the first step: with `angle` and `reset`, [`Self::reset_during_steps`]. Then the read of the status
-    ///    cache.
-    /// 2. The counter increases, the resolved list gets the status `RESOLVED`, and `do_the_compute` runs.
+    /// 1. After the first step (the counter is not 0): with `angle` and `reset`, [`Self::reset_during_steps`]. Then
+    ///    the read of the status cache.
+    /// 2. The counter increases, the resolved list gets the status `RESOLVED`, and `do_the_compute` runs. The counter
+    ///    keeps its value after the function.
     /// 3. A compute that is not complete (+2813 = 0) stops the loop with the result `true`, and `bookmark` gets slot 7
     ///    (`bookmark_failing_step`) of the handler.
     ///
@@ -557,19 +559,19 @@ impl<F: Application> System<F> {
         let angle = matches!(handler, StepHandler::Angle(_));
         self.partitions[p].compute_in_steps = true;
         self.step_handler_zero(handler);
+        self.partitions[p].step_count = 0;
         self.partitions[p].compute_complete = true;
-        let mut steps = 0_u32;
         let ok = loop {
             if !self.step_handler_increment(p, handler) {
                 break true;
             }
-            if steps != 0 {
+            if self.partitions[p].step_count != 0 {
                 if angle && reset {
                     self.reset_during_steps(p);
                 }
                 self.read_status_cache(cache);
             }
-            steps += 1;
+            self.partitions[p].step_count = self.partitions[p].step_count.wrapping_add(1);
             self.reset_resolved_statuses(p);
             if !self.do_the_compute(p, jiggled, incremental) {
                 break false;
