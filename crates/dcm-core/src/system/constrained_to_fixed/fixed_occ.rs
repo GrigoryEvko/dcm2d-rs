@@ -38,12 +38,12 @@
 //! ## What the port has
 //!
 //! The walk, `solve_to_fixed`, `fixed_occ_case_2`, `fixed_occ_case_3`, `fixed_occ_case_8`, `fixed_occ_case_14`,
-//! `fixed_occ_case_18`, the circle part of a point, and the symmetry part of a line. `fixed_occ_case_5_patt` has its
-//! gate and a stop at two patterned splines. The relative transform parts, `fixed_occ_case_6`, and the set nodes
-//! stop by name. TODO(task K.3): `fixed_occ_case_4`, `fixed_occ_case_7`, `fixed_occ_case_11`, `fixed_occ_case_13`,
-//! `fixed_occ_case_15`, `fixed_occ_case_16`, `fixed_occ_case_17`, `fixed_occ_case_21`, the TANGENT part of a circle,
-//! the part of an ellipse, and the parameter part have no port. No measured model prunes in them, but their reads of a
-//! part child are not measured.
+//! `fixed_occ_case_18`, the circle part of a point, the symmetry part of a line, and the TANGENT part of a circle up
+//! to its compare of the bond data (a stop by name). `fixed_occ_case_5_patt` has its gate and a stop at two patterned
+//! splines. The relative transform parts, `fixed_occ_case_6`, and the set nodes stop by name. TODO(task K.3):
+//! `fixed_occ_case_4`, `fixed_occ_case_7`, `fixed_occ_case_11`, `fixed_occ_case_13`, `fixed_occ_case_15`,
+//! `fixed_occ_case_16`, `fixed_occ_case_17`, `fixed_occ_case_21`, the part of an ellipse, and the parameter part have
+//! no port. No measured model prunes in them, but their reads of a part child are not measured.
 
 use std::collections::HashSet;
 

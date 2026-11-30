@@ -691,15 +691,17 @@ impl<F: Application> System<F> {
     /// of the v records. O(m).
     ///
     /// A v record counts if it is a d node (slot 24), a dimension (`a_dimension`), has no variable g node, and its
-    /// dimension data (slot 320) has a value (bit 0 of +120). The value is `DCM2_d_node::value` (slot 760,
-    /// `solved_value`, 0x400f60). With no equal size, no variable, and no interpolation, that value is the value of
-    /// the dimension data. The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds nothing,
-    /// because no v record is an e node. An r node record does not count: slot 24 and slot 32 of an r node are the
-    /// base functions `DCM2_node::a_d_node` (0x277030) and `an_e_node`, which give false.
+    /// dimension data (slot 320) has a value (bit 0 of +120). The value is `DCM2_d_node::value` (0x409e00), that is
+    /// slot 95 (`solved_value`, [`Self::solved_value`]). A renormalised d node measures its value there, and a part
+    /// child at an end records the reads of that measure (measured with `gdb` in the CAD model of the seed 722: after
+    /// `set_anti_coi`, `DCM2_d_node::value` of a renormalised d node calls `DCM_line_direction` through
+    /// `DCM2_dm_measured_value`). The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds
+    /// nothing, because no v record is an e node. An r node record does not count: slot 24 and slot 32 of an r node
+    /// are the base functions `DCM2_node::a_d_node` (0x277030) and `an_e_node`, which give false.
     ///
     /// # Panics
     ///
-    /// For a d node with the bit 4 of +296, whose value can change its sign.
+    /// For the panics of [`Self::solved_value`].
     #[must_use]
     pub fn largest_dimension_value(&self, s: &Subdiagram) -> f64 {
         let mut largest = 0.0;
@@ -710,11 +712,7 @@ impl<F: Application> System<F> {
             if !super::cache::a_dimension(d.kind) || self.v_variable_g(v.node).is_some() || !d.data.has_value() {
                 continue;
             }
-            assert!(
-                d.flags & 4 == 0,
-                "the root sign of solved_value (0x400f60) is not in the slice"
-            );
-            largest = crate::system::prepare::maxsd(d.data.value().abs(), largest);
+            largest = crate::system::prepare::maxsd(self.solved_value(id).abs(), largest);
         }
         largest
     }

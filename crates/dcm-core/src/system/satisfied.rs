@@ -488,7 +488,12 @@ impl<F: Application> System<F> {
     /// `false`. O(1).
     ///
     /// The port measures m with `DCM2_dm_measured_value` of the two lines in the present view, as the ANGLE case of
-    /// `satisfied`, with no read log.
+    /// `satisfied`. A part child (or a copy of a part child) at an end records the reads of `DCM2_dm_measured_value`
+    /// ([`Self::measured_value_reads`]): slot 172 of g1, then of g2.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 14483 (size 30): in `find_angles` of two renormalised ANGLEs,
+    /// each `measure_dimension` (0x415ac0) reads the direction of its end that is a part child (or a copy of it) after
+    /// the read of `solved_value`.
     ///
     /// # Panics
     ///
@@ -500,6 +505,7 @@ impl<F: Application> System<F> {
             "the measure (slot 93) of an ANGLE with an end that is not a line in find_angles (0x9d4d20) comes with \
              task S.2"
         );
+        self.measured_value_reads(ConstraintKind::ANGLE, ends[0], ends[1]);
         let [v1, v2] = ends.map(|g| self.quiet_value(g));
         dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, self.globals.resolutions.angular)
     }

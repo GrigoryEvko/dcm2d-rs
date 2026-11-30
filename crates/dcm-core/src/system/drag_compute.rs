@@ -563,7 +563,11 @@ impl<F: Application> System<F> {
     ///    (+160) and the system radius list (+152) ([`Self::reset_r_statuses`]), and `DCM2_e_node_list::reset_status`
     ///    on the e node list (+184) and the system e node list (+200, which the port does not have).
     /// 5. `reset_drag_status` on each drag, then the abort test.
-    /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` on the
+    /// 6. `process_unresolved` (0x634840): slot 203 of each node of the unresolved list writes its status again with no
+    ///    change, but an angular child has its own slot 203 ([`Self::process_unresolved_angular_children`]), which
+    ///    reads the directions of its parent (measured with `gdb` in the drags of the CAD model of the seed 14483: a
+    ///    part child calls `DCM_line_direction` from `DCM2_angular_g_node::process_unresolved`, 0x35ce40). Then
+    ///    [`Self::process_chirality_changes`], `passify_transient_bonds` on the
     ///    resolved list ([`Self::passify_transient_bonds_of_list`]), `reset_all_splines_and_conics` (0x636100,
     ///    measured in the drags of the CAD model of the seed 6281 in the states 2 and 4), and the snap position
     ///    (manager globals byte +28, 0). The passify makes the supports of a resolved set passive again after the
@@ -613,6 +617,7 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
+        self.process_unresolved_angular_children(unresolved);
         if !self.process_chirality_changes(p) {
             return false;
         }

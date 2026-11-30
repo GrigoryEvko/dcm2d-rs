@@ -723,6 +723,20 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// `find_angles` (0x9d4d20) measures an ANGLE with slot 93 after `solved_value`: a part child at an end sends
+    /// `DCM_line_direction` (the CAD seed 14483).
+    #[test]
+    fn the_angle_measure_of_find_angles_reads_the_direction_of_a_part_child() {
+        let (mut s, [child, line, _]) = lines_and_part_child([0.0, 1.0]);
+        let list = s.partitions[s.main].system_dimensions;
+        let d = s.make_unpruned_constraint(child, line, ConstraintKind::ANGLE, list);
+        let _ = take_frustum_reads();
+        let m = s.angle_measure(d).expect("two lines that are not parallel");
+        assert!((m.abs() - std::f64::consts::FRAC_PI_2).abs() < 1.0e-12, "{m}");
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), ["line_direction(1)"]);
+    }
+
     #[test]
     fn two_lines_that_are_not_parallel_read_no_base_point() {
         let (mut s, [child, line, _]) = lines_and_part_child([0.0, 1.0]);
