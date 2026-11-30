@@ -13,6 +13,7 @@ mod s_c;
 mod t_c_ppl;
 mod t_c_ppp;
 mod t_cp_pl_l;
+mod t_cp_pl_p;
 mod t_cp_pp_l;
 
 use d3u::geom::Vec2;
@@ -22,6 +23,7 @@ pub use s_c::{s_c_lll, s_c_pll, s_c_ppl, s_c_ppp};
 pub use t_c_ppl::t_c_ppl;
 pub use t_c_ppp::t_c_ppp;
 pub use t_cp_pl_l::t_cp_pl_l;
+pub use t_cp_pl_p::t_cp_pl_p;
 pub use t_cp_pp_l::{dm_circle_radius, solve_quadratic, t_cp_pp_l, valid_radius_answered};
 
 use super::bond::BondData;

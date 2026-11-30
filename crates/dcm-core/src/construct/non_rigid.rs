@@ -15,7 +15,9 @@ use d3u::maths;
 use super::bond::{BondData, RADIUS_TYPE_BITS};
 use super::circle_centre::valid_radius;
 use super::circle_centre::{t_c_cp_1d, then_offset_1};
-use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_ppl, t_c_ppp, t_cp_pl_l, t_cp_pp_l};
+use super::circle_three::{
+    current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_ppl, t_c_ppp, t_cp_pl_l, t_cp_pl_p, t_cp_pp_l,
+};
 use super::dispatch::{FrustumQuestion, GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::{r_2d, t_2d};
@@ -1208,6 +1210,12 @@ impl GeometrySolver<'_> {
                 4 => return t_c_ppl(&b[0], &b[2], &b[1], root, t),
                 16 => return t_c_ppl(&b[1], &b[2], &b[0], root, t),
                 64 => return t_cp_pp_p(&b[0], &b[1], &b[2], root, t),
+                68 => return t_cp_pl_p(&b[0], &b[1], &b[2], root, t),
+                80 => return t_cp_pl_p(&b[1], &b[0], &b[2], root, t),
+                257 => return t_cp_pl_p(&b[0], &b[2], &b[1], root, t),
+                272 => return t_cp_pl_p(&b[2], &b[0], &b[1], root, t),
+                1025 => return t_cp_pl_p(&b[1], &b[2], &b[0], root, t),
+                1028 => return t_cp_pl_p(&b[2], &b[1], &b[0], root, t),
                 256 => return t_cp_pp_p(&b[0], &b[2], &b[1], root, t),
                 1024 => return t_cp_pp_p(&b[1], &b[2], &b[0], root, t),
                 65 => return self.cp_pp_l(t, [0, 1, 2]),
@@ -1227,7 +1235,6 @@ impl GeometrySolver<'_> {
                 21 => "DCM2_t_c_lll",
                 64 | 256 | 1024 => "DCM2_t_cp_pp_p",
                 65 | 260 | 1040 => "DCM2_t_cp_pp_l",
-                68 | 80 | 257 | 272 | 1025 | 1028 => "DCM2_t_cp_pl_p",
                 69 | 81 | 261 | 276 | 1041 | 1044 => "DCM2_t_cp_pl_l",
                 84 | 273 | 1029 => "DCM2_t_cp_ll_p",
                 85 | 277 | 1045 => "DCM2_t_cp_ll_l",
