@@ -1,13 +1,14 @@
 //! The circle parts of the fixed occ walk of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 1481
-//! thru 1598): `fixed_occ_case_14` (0x4e8870). Refer to the module `fixed_occ`.
+//! thru 1598): the TANGENT part and `fixed_occ_case_14` (0x4e8870). Refer to the module `fixed_occ`.
 
+use super::not_ported;
 use crate::branch::jbe;
 use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{FixedState, GNode};
 use crate::system::star::gm_distance_to_point;
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -28,11 +29,73 @@ fn unit_line() -> BondGeometry<'static> {
 }
 
 impl<F: Application> System<F> {
-    /// The parts of a circle C (decompiled lines 1481 thru 1598). Only `fixed_occ_case_14` has a port.
-    /// TODO(task K.3): port `fixed_occ_case_4`, `fixed_occ_case_11`, the TANGENT part, `fixed_occ_case_13`,
+    /// The parts of a circle C (decompiled lines 1481 thru 1598): the TANGENT part ([`Self::fo_circle_tangents`]) and
+    /// `fixed_occ_case_14`. TODO(task K.3): port `fixed_occ_case_4`, `fixed_occ_case_11`, `fixed_occ_case_13`,
     /// `fixed_occ_case_15`, and `fixed_occ_case_16`. O(c) for the cost c of the case.
     pub(super) fn fo_circle(&mut self, c: Id<GNode>) {
+        self.fo_circle_tangents(c);
         self.fo_case_14(c);
+    }
+
+    /// The TANGENT part of a circle C (decompiled lines 1485 thru 1593). O(t² · n) for t TANGENT bonds and the cost n
+    /// of `fixed_direction`.
+    ///
+    /// 1. C must be free (+140 is not 0) and have a fixed centre c1 (`DCM2_g_node_util::fixed_circle_centre`,
+    ///    [`Self::fo_fixed_circle_centre`]).
+    /// 2. For each active TANGENT of C (from the top) to a line L with a fixed direction u
+    ///    (`DCM2_g_node::fixed_direction`, [`Self::fixed_direction`]), the active TANGENT bonds of L, if there are two or
+    ///    more. For each of them (from the top) to a node C2 of another identity class than C that is not concentric
+    ///    with C (`DCM2_g_node::concentric`) and has an equal radius (`DCM2_g_node::equal_radius(C, false)`), with a
+    ///    fixed centre c2: if L ≤ |c1 − c2| and |u × normalise(c1 − c2)| ≤ A, the original compares the bond data of
+    ///    the two TANGENT bonds (`DCM2_st_implied_parallel_case_1`, 0xa86f60) and can prune the TANGENT of C2.
+    ///
+    /// `fixed_direction` reads the direction of the fixed line (slot 172): a part child sends `DCM_line_direction`.
+    /// Measured with `gdb` in the CAD model of the seed 37069 (size 30): `DCM2_prune_constrained_to_fixed` reads the
+    /// direction of a part child through `DCM2_g_node::fixed_direction` (0x5ed5a0) after `fixed_occ_case_18`.
+    ///
+    /// # Panics
+    ///
+    /// At the compare of the bond data (`DCM2_collect_bond_data` and `DCM2_st_implied_parallel_case_1`), which has
+    /// no port (task K.3).
+    fn fo_circle_tangents(&mut self, c: Id<GNode>) {
+        if self.g_nodes[c].fixed == FixedState::FIXED {
+            return;
+        }
+        let Some(c1) = self.fo_fixed_circle_centre(c) else {
+            return;
+        };
+        let r = self.globals.resolutions;
+        for h in self.fo_stack(c, ConstraintKind::TANGENT) {
+            let l = self.other_node(h);
+            if self.geometry(l).kind != GeometryKind::LINE {
+                continue;
+            }
+            let Some(u) = self.fixed_direction(l) else {
+                continue;
+            };
+            let tangents = self.fo_stack(l, ConstraintKind::TANGENT);
+            if tangents.len() <= 1 {
+                continue;
+            }
+            for c2 in self.fo_others(&tangents) {
+                if self.fo_same_class(c2, c) || self.concentric(c2, c) || !self.equal_radius_classes(c2, c) {
+                    continue;
+                }
+                let Some(centre_2) = self.fo_fixed_circle_centre(c2) else {
+                    continue;
+                };
+                let v = c1 - centre_2;
+                if r.linear > v.length() {
+                    continue;
+                }
+                if jbe(u.cross(v.normalised()).abs(), r.angular) {
+                    not_ported(
+                        "DCM2_st_implied_parallel_case_1 of the TANGENT part of a circle in the fixed occ walk",
+                        0xa8_6f60,
+                    );
+                }
+            }
+        }
     }
 
     /// `fixed_occ_case_14(C)` (0x4e8870) for a circle C with no fixed set, active TANGENT and COINCIDENT bonds, and a
