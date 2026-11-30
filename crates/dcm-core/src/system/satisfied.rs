@@ -138,7 +138,9 @@ impl<F: Application> System<F> {
     /// (26) of two points, the pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]),
     /// PARAMETER_VALUE (46), and PATT2D_EQ_LINK (63).
     ///
-    /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
+    /// A PATTERNED (16) gives [`SatisfiedMeasure::NotMeasured`]: slot 107 measures it with its own case
+    /// (`patterned_satisfied`, with `DCM2_geometries_patterned`), and the other readers of this function keep their
+    /// paths for it.
     ///
     /// # Panics
     ///
@@ -171,7 +173,8 @@ impl<F: Application> System<F> {
     /// | MIDPOINT | [`geometries_midpoint`] of g1, g2, and g3 (+320) | the result |
     ///
     /// t is the value of slot 95 ([`Self::solved_value`]). Each compare is `comisd` with `seta`: a NaN gives
-    /// `false`. A class that [`Self::d_satisfied_measure`] does not measure gives `true`. A COINCIDENT with the bit 0
+    /// `false`. A PATTERNED uses the case 16 (`patterned_satisfied`), but a PATTERNED of a circular pattern outside a
+    /// partly over-defined subdiagram gives `true` (task S.3). A COINCIDENT with the bit 0
     /// of +296 (an identity) uses the identity test of `measure_dimension` (`identity_coincident_satisfied`).
     ///
     /// A PATT2D_EQ_LINK (63) is a plain d node (the vtable 0xdb7590, measured with `gdb` in `p4_pattern_2d`). After
@@ -249,15 +252,23 @@ impl<F: Application> System<F> {
         }
         if self.d_satisfied_measure(d) == SatisfiedMeasure::NotMeasured {
             self.assert_no_satisfied_reads(d);
-            // A PATTERNED of a partly over-defined subdiagram: its members are not solved, and the original can measure
-            // the PATTERNED as not satisfied (measured with `gdb` in the CAD model of the seed 1942:
-            // `post_solve_satisfied` gives it the status 8). The port measures only this PATTERNED.
+            // The case 16 measures each PATTERNED (decompiled lines 1344 thru 1386). Measured with `gdb`: in the CAD
+            // model of the seed 1942, a PATTERNED of a partly over-defined subdiagram, and in the CAD model of the
+            // seed 19499 (size 30), a PATTERNED that is not satisfied after an evaluate. `post_solve_satisfied` gives
+            // each the status 8.
+            //
+            // TODO(task S.3): the measure of a circular pattern (slots 179 and 180 of `DCM2_circular_pattern` in
+            // `DCM2_geometries_patterned`) has no port. Until it has one, a PATTERNED of a circular pattern is
+            // measured only in a partly over-defined subdiagram (where the measure stops), and is satisfied
+            // elsewhere, as `p4_circular_pattern` needs.
+            let pattern = self.patterned_d(d).expect("a PATTERNED d node").pattern;
+            let circular = self.geometry(pattern).kind == GeometryKind::CIRCULAR_PATTERN;
             let part_od = self.satisfied_ends(d).iter().any(|&g| {
                 self.g_nodes[g]
                     .computing_object
                     .is_some_and(|c| self.g_nodes.contains(c) && self.g_nodes[c].part_od.is_some())
             });
-            return !part_od || self.patterned_satisfied(d);
+            return (circular && !part_od) || self.patterned_satisfied(d);
         }
         // The handler +288 of an internal distance is a `DCM2_equal_distance_handler`: its slot 6 gives null (refer to
         // the doc). Measured with `gdb` in the CAD models of the seeds 1031 (`failing_constraints`) and 13072.
