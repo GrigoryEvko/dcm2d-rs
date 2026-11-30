@@ -146,7 +146,8 @@ impl Nr1Interface for PpPpaData<'_> {
 
     /// `DCM2_newtraph_1D::improve_solution()` (0x747980): [`improve_curve_solution`]. O(p²) in the degree.
     fn improve_solution(&mut self, solver: &mut Newton1d) {
-        improve_curve_solution(&self.curve, &self.globals, solver);
+        let (curve, globals) = (self.curve, self.globals);
+        improve_curve_solution(self, &curve, &globals, solver);
     }
 }
 
@@ -198,7 +199,8 @@ impl Nr1Interface for PpPpaTData<'_> {
     }
 
     fn improve_solution(&mut self, solver: &mut Newton1d) {
-        improve_curve_solution(&self.curve, &self.globals, solver);
+        let (curve, globals) = (self.curve, self.globals);
+        improve_curve_solution(self, &curve, &globals, solver);
     }
 }
 
