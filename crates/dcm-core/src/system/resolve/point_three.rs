@@ -261,7 +261,8 @@ impl<F: Application> System<F> {
     /// 2. The axis is `DCM2_make_midstar_axis(g of a, g of b, 1)` (0x71f9d0): the perpendicular bisector of the two
     ///    points.
     /// 3. The first bond is `DCM2_bond_data(geometry of g, axis)` (0x2bc600). The second bond is the load of c
-    ///    (`load_into_bond(b, c, null, true)`, d node slot 326).
+    ///    (`load_into_bond(b, c, null, true)`, d node slot 326): the writes of the loader
+    ///    ([`Self::load_into_bond_writes`]: a renormalised d node or an internal equal distance), then the load.
     /// 4. The result is the value of `DCM2_singular_index` (0x96d5d0) of the two bonds.
     ///
     /// Measured in `x2_comsol_mirror` (n = 3787 and 4574): a and b are the internal distances cn 190 and 189 (cn 242
@@ -270,9 +271,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `g` has not three active bonds of the shape of the code 27 (the original reads a null pointer), and for
-    /// the panics of [`Self::load_into_bond`] and [`crate::construct::s_index::singular_index`].
-    #[must_use]
-    pub fn two_equal_d_plus_one_s_index(&self, g: Id<GNode>) -> f64 {
+    /// the panics of [`Self::load_into_bond_writes`], [`Self::load_written_into_bond`], and
+    /// [`crate::construct::s_index::singular_index`].
+    pub fn two_equal_d_plus_one_s_index(&mut self, g: Id<GNode>) -> f64 {
         let active = self.get_active_bonds(g);
         let split = match active[..] {
             [x0, x1, x2] => self.split_equal_plus_one([x0, x1, x2]),
@@ -292,8 +293,11 @@ impl<F: Application> System<F> {
             1,
             &globals.view,
         );
+        // The constructor of the first bond reads and writes nothing in the system, thus the writes of the loader of c
+        // can come before it.
+        let writes = self.load_into_bond_writes(c, true);
         let first = BondData::new(Some(self.bond_geometry(g)), Some(axis), None, true, 0.0, None, globals);
-        let (second, _) = self.load_into_bond(c, true);
+        let (second, _) = self.load_written_into_bond(c, true, &writes);
         singular_index(&first, &second).value
     }
 
@@ -786,7 +790,7 @@ mod tests {
     /// The s index of m on the line y = 0, with the axis x = 0 of p and q, is the s index of two perpendicular lines.
     #[test]
     fn the_s_index_of_the_code_27_uses_the_axis_of_the_two_points() {
-        let (s, [m, ..], _) = midpoint(false);
+        let (mut s, [m, ..], _) = midpoint(false);
         let value = s.two_equal_d_plus_one_s_index(m);
         assert_eq!(value.to_bits(), 1.0_f64.to_bits(), "the value {value}");
     }

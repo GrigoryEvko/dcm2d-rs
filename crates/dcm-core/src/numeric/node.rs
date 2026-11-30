@@ -109,7 +109,10 @@ impl<F: Application> System<F> {
     ///    renormalised d node (0x3fe2a0) it is `move_dependent` ([`Self::renormalised_move_dependent`] and
     ///    [`Self::renormalised_v_record`]). Then [`Self::numerical_move_supports`]. A star d node of a pattern and an r node go to
     ///    [`Self::numerical_move_supports_star_or_r`]. An e record gets [`Self::e_numerical_move_supports`].
-    /// 5. The renormalised d nodes (+96): the slice has none.
+    /// 5. The renormalised d nodes with no v record (+96, refer to `member_d_hit`), in two loops. The first loop gives
+    ///    each d node `numerical_resolve` or only the status 11 ([`Self::renormalised_partner_fixed`]), then
+    ///    [`Self::numerical_passify_all_active`]. The second loop gives each d node `move_dependent` (with the same
+    ///    test), then [`Self::numerical_move_supports`].
     /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
     ///    `move_now_resolvable_tree_to_unknown_list`. The slice has no offsets.
     /// 7. The function deletes the rows of the list +304. It subtracts the sum of their `constraint_decrement` (slot 72,
@@ -123,7 +126,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `node` has no subdiagram, for a renormalised d node, or for a member with offsets.
+    /// If `node` has no subdiagram, or for a member with offsets. Also as the slots of the d nodes.
     pub fn subdiagram_resolve(
         &mut self,
         p: Id<Partition>,
@@ -186,10 +189,22 @@ impl<F: Application> System<F> {
             }
             self.numerical_move_supports(p, &s, d, unknown);
         }
-        assert!(
-            s.renormalised.is_empty(),
-            "the renormalised d nodes of DCM2_subdiagram::resolve (0x75ea10) come with task N.7"
-        );
+        // The renormalised d nodes with no v record (+96, +104): first the resolve and the passify of each, then the
+        // moves of each.
+        for &d in &s.renormalised {
+            if self.renormalised_partner_fixed(&s, d) {
+                self.numerical_resolve(d);
+            } else {
+                self.set_d_status(d, RESOLVED);
+            }
+            self.numerical_passify_all_active(&s, d);
+        }
+        for &d in &s.renormalised {
+            if self.renormalised_partner_fixed(&s, d) {
+                self.renormalised_move_dependent(p, d, unknown);
+            }
+            self.numerical_move_supports(p, &s, d, unknown);
+        }
         s.rows.clear();
         self.estimate_size(&mut s);
         self.re_order_nodes(&mut s);
@@ -248,6 +263,36 @@ impl<F: Application> System<F> {
         if self.renormalised_v_record(d) && self.v_variable_g(VNode::D(d)).is_none() {
             self.renormalised_free_subgraph(d);
         }
+    }
+
+    /// The test of `DCM2_subdiagram::resolve` (0x75ea10, decompiled lines 114 to 129 and 141 to 155) for the
+    /// renormalised d node `d` of the list +96 of `s`: `true` if the constructor flag (+176, [`Subdiagram::single`]) is
+    /// clear and the two ends of the partner (slot 162, `renormalise_partner`: +312) are fixed (+140 is 0). The ends
+    /// are the g nodes of the first bond (+120) of the partner and of its pair (+64). O(log d) in the renormalised d
+    /// nodes.
+    ///
+    /// With `true`, the d node gets `numerical_resolve(11, s)` (slot 99) and `numerical_move_dependent` (slot 101,
+    /// 0x3fe2a0: `move_dependent`). With `false`, it gets only `set_status(11, 0)` (slot 29). In the two cases, slot
+    /// 100 (`numerical_passify_all_active`) and slot 102 (`numerical_move_supports`) follow.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 38445 (size 30): a subdiagram with 12 members, 6 v records,
+    /// and 7 renormalised d nodes. One d node gets `numerical_resolve` and `move_dependent`, and six get only the
+    /// status.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a renormalised d node.
+    #[must_use]
+    pub fn renormalised_partner_fixed(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        if s.single {
+            return false;
+        }
+        let partner = self.split_nodes.renormalised[&d].partner;
+        let first = self.d_nodes[partner].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        [first, pair]
+            .into_iter()
+            .all(|h| self.g_nodes[self.bonds[h].g_node].fixed.0 == 0)
     }
 
     /// `true` if the v record of the d node `d` gets the slots of a `DCM2_renormalise_d_node` in
@@ -571,6 +616,7 @@ mod tests {
     use crate::model::list::nodes_of;
     use crate::numeric::params::SubResolvabilityParameters;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+    use crate::system::test_app::TestApp;
 
     #[test]
     fn the_numeric_node_takes_the_members_into_the_plan() {
@@ -647,6 +693,77 @@ mod tests {
         }
         s.re_initialise(node);
         assert!(!s.g_nodes[node].subdiagram.as_ref().is_some_and(|sub| sub.flag_370));
+    }
+
+    /// The model of [`free_angle_lines`] after `subdiagram_resolvable` of the line 2, with a DISTANCE d5 between the
+    /// fixed point 4 and the fixed line 1. d5 is a renormalised d node in a ring with `partner` (d5 itself, or the
+    /// DISTANCE between the point 4 and the free point 3), and the subdiagram has d5 in its list +96. The result is
+    /// the system, the subdiagram, d5, and the DISTANCE of the points 4 and 3.
+    fn renormalised_in_the_list(to_point_3: bool) -> (System<TestApp>, Subdiagram, Id<DNode>, Id<DNode>) {
+        let (mut s, [l1, l2, _, p4], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        let mut params = SubResolvabilityParameters::global(true, false, false);
+        assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, true, None), 1);
+        s.app.dimensions.insert(15, (dcm_types::enums::DType::Distance, 4.0));
+        let d5 = s.add_d(AppPtr::from_addr(15), p4, l1).expect("a dimension");
+        let ring = |partner| crate::system::split_off::Renormalised {
+            partner,
+            marker: None,
+            active: true,
+        };
+        let partner = if to_point_3 { d[3] } else { d5 };
+        s.split_nodes.renormalised.insert(d5, ring(partner));
+        if to_point_3 {
+            s.split_nodes.renormalised.insert(d[3], ring(d5));
+        }
+        sub.renormalised.push(d5);
+        (s, sub, d5, d[3])
+    }
+
+    #[test]
+    fn the_test_of_a_renormalised_d_node_reads_the_ends_of_its_partner() {
+        let (mut s, mut sub, d5, d4) = renormalised_in_the_list(true);
+        // The partner of d5 has the free point 3, and the partner of d4 (d5) has two fixed ends.
+        assert!(!s.renormalised_partner_fixed(&sub, d5));
+        assert!(s.renormalised_partner_fixed(&sub, d4));
+        sub.single = true;
+        assert!(!s.renormalised_partner_fixed(&sub, d4));
+        // A ring of one: the partner is the d node itself.
+        let ring = crate::system::split_off::Renormalised {
+            partner: d5,
+            marker: None,
+            active: true,
+        };
+        s.split_nodes.renormalised.insert(d5, ring);
+        sub.single = false;
+        assert!(s.renormalised_partner_fixed(&sub, d5));
+    }
+
+    #[test]
+    fn a_renormalised_d_node_with_fixed_ends_of_its_partner_gets_the_numerical_resolve() {
+        let (mut s, sub, d5, _) = renormalised_in_the_list(false);
+        let main = s.main;
+        let node = s.new_numerical_g_node(main, sub);
+        let (resolved, unknown) = (s.partitions[main].resolved, s.partitions[main].unknown);
+        s.subdiagram_resolve(main, node, resolved, unknown);
+        assert_eq!(s.d_nodes[d5].s_status[0], RESOLVED);
+        assert_eq!(s.d_nodes[d5].flags & D_NUMERICALLY_RESOLVED, D_NUMERICALLY_RESOLVED);
+        // `free_subgraph` (0x3fe470) clears the byte +320, and the two ends are not members: the bonds are passive.
+        assert!(!s.split_nodes.renormalised[&d5].active);
+        assert!(s.d_nodes[d5].bonds.iter().all(|&h| s.bonds[h].passive));
+    }
+
+    #[test]
+    fn a_renormalised_d_node_with_a_free_end_of_its_partner_gets_only_the_status() {
+        let (mut s, sub, d5, _) = renormalised_in_the_list(true);
+        let main = s.main;
+        let node = s.new_numerical_g_node(main, sub);
+        let (resolved, unknown) = (s.partitions[main].resolved, s.partitions[main].unknown);
+        s.subdiagram_resolve(main, node, resolved, unknown);
+        assert_eq!(s.d_nodes[d5].s_status[0], RESOLVED);
+        assert_eq!(s.d_nodes[d5].flags & D_NUMERICALLY_RESOLVED, 0);
+        assert!(s.split_nodes.renormalised[&d5].active);
+        assert!(s.d_nodes[d5].bonds.iter().all(|&h| s.bonds[h].passive));
     }
 
     #[test]

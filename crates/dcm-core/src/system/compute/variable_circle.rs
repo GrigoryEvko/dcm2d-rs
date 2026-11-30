@@ -45,7 +45,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The solver `(2, geometry of g)` (0x58a920) has +1656 = 0, +1657 = 1, the internal freedoms 3, and the root
     ///    `root` at +1644. Each bond comes from the loader with the node `g` and the value
-    ///    ([`Self::load_into_bond_with_node`]). The original does not test the result of the loader.
+    ///    ([`Self::load_into_bond_with_node`]). The original does not test the result of the loader. The port does the
+    ///    writes of the two loaders first ([`Self::load_into_bond_writes`]), then the two loads.
     /// 2. Two bonds to the centre (+129), or two curve partners, go to `DCM2_rigid_set_g_g_compute(h1, h2, root,
     ///    prop, false, T)` ([`Self::rigid_set_g_g_compute`]).
     /// 3. The status of the values is the worse `value_t_status` (d node slot 96) of the two d nodes: `Exact` for a
@@ -80,8 +81,9 @@ impl<F: Application> System<F> {
         t: &mut Transform2d,
     ) -> TStatus {
         let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
-        let (b1, _) = self.load_into_bond_with_node(h1, g, true);
-        let (b2, _) = self.load_into_bond_with_node(h2, g, true);
+        let writes = [h1, h2].map(|x| self.load_into_bond_writes(x, true));
+        let (b1, _) = self.load_written_into_bond_with_node(h1, g, true, &writes[0]);
+        let (b2, _) = self.load_written_into_bond_with_node(h2, g, true, &writes[1]);
         let centre = [b1.to_centre, b2.to_centre];
         if (centre[0] && centre[1]) || (b1.gm_alias_f() == CURVE && b2.gm_alias_f() == CURVE) {
             return self.rigid_set_g_g_compute(h1, h2, root, prop, false, t);
@@ -243,7 +245,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. A third d node of the type 46 (`PARAMETER_VALUE`) goes to `var_circ_with_param_compute` (task B.3).
     /// 2. The solver `(3, geometry of g)` (+1656 = 0) gets the root `root` (+1644). Each bond comes from the loader with
-    ///    the node `g` and the value ([`Self::load_into_bond_with_node`]).
+    ///    the node `g` and the value ([`Self::load_into_bond_with_node`]). The port does the writes of the three
+    ///    loaders first ([`Self::load_into_bond_writes`]: a renormalised d node or an internal equal distance), then
+    ///    the three loads.
     /// 3. With the aliases (a0, a1, a2) of the partners: a curve (3) with a second alias that is not 0 goes to the
     ///    local subdiagram of `g` (task B.3).
     /// 4. The status of the values is the worse `value_t_status` (d node slot 96) of the three d nodes: `Exact` for a
@@ -276,7 +280,10 @@ impl<F: Application> System<F> {
                 "B.3",
             );
         }
-        let bonds: Vec<BondData<'_>> = h.iter().map(|&x| self.load_into_bond_with_node(x, g, true).0).collect();
+        let writes = h.map(|x| self.load_into_bond_writes(x, true));
+        let bonds: Vec<BondData<'_>> = (0..3)
+            .map(|i| self.load_written_into_bond_with_node(h[i], g, true, &writes[i]).0)
+            .collect();
         let alias = [0, 1, 2].map(|i| bonds[i].gm_alias_f().0);
         let curve = alias.iter().position(|&a| a == CURVE.0);
         if let Some(i) = curve {
