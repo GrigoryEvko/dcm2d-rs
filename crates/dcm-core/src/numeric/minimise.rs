@@ -33,7 +33,9 @@ use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::measure::derivative::{COMPONENTS, GeometryDerivatives, NumericGeometry, zero_derivatives};
 use crate::measure::residual::position;
+use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::system::{Partition, System};
 
 /// The iteration limit of `minimise` (the dword 60 at `rsp+0x64`, 0x6f37d5) for a subdiagram with rows.
@@ -88,6 +90,130 @@ pub fn dm_minimum_2nd_derivatives() -> [Matrix; 3] {
         }
     }
     out
+}
+
+/// The fields of the d node of a dimension row that [`dm_2nd_derivatives`] reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SecondRow {
+    /// The dimension type of the data (+8)
+    pub kind: i32,
+    /// The flag word of the data (+120): the bits 0x40 and 0x10 give the signs
+    pub flags: u32,
+    /// The root of the data with the chirality 1 (`DCM2_dimension_data::root`, 0x3842f0)
+    pub data_root: i32,
+    /// The circle root of the d node with the chirality 1 (`DCM2_d_node::circle_root`)
+    pub circle_root: i32,
+}
+
+/// Each entry of `m` divided by `s`: `matrix::operator/=` (all rows and columns). O(r·c).
+fn divide(m: &mut Matrix, s: f64) {
+    for v in m.as_column_major_mut() {
+        *v /= s;
+    }
+}
+
+/// The second derivatives of a dimension row: `DCM2_derivatives::dm_2nd_derivatives(ng1, ng2, data, root, k, A, B,
+/// C, &flag)` (0x3c21e0). The result is the three 7 × 7 matrices A (g1 with g1), B (g2 with g2), and C (g1 with g2).
+/// `zero` is 10ε of the manager globals (+104). The function does not read the component k. O(1).
+///
+/// The signs (s1, s2, s3) of the circle root (`DCM2_dm_circle_signs`), and σ = 1 for a minimum-distance root, else
+/// s3. The two numeric geometries get `zero_derivatives` (the caller reads their step limits). With t1 and t2 the
+/// types of the two geometries and T the dimension type of the data, a type T of 0, 6, or 7 is a distance:
+///
+/// - t1 more than 17 (`ja`) sets the flag, and the types 3 thru 6 and 17 (the mask 0x20078) do nothing.
+/// - A point or a circle t1 (the mask 0x1005) and a point or a circle t2, a distance T that is not a COINCIDENT of
+///   two geometries of the same type (T 6): with v = p1 − p2 (slot 169 of each), v² = v % v, and |v| = `sqrtsd`
+///   of v², nothing if 10ε > |v| (`comisd` with `ja`). Else with (a, b) = (1, −1) for the bit 0x40 of the data, and
+///   (σ, −σ) otherwise: A(0, 0) = ((1 − v.x·v.x/v²)·a)/|v|, A(0, 1) = (((b·v.y)·v.x)/v²)/|v|, A(1, 1) = ((1 −
+///   v.y·v.y/v²)·a)/|v|, A(1, 0) = A(0, 1). C is −A in the four entries, and B is A.
+/// - A point or a circle t1 and a line t2, a distance T: d is the direction of the line (slot 52 with `(true, true)`)
+///   and p1 the position (slot 169). With the bit 0x40, (w, e) = (−d, 1) with the bit 0x10, else (d, −1). Else e =
+///   −σ, and w = f·d with f = e and e = σ for the data root 2, else f = σ. C(0, 1) = w.x and C(1, 1) = w.y, then C
+///   gets the division by the angle scale L2 of the line (+40). B(1, 1) = ((e·(p1 − r2)) % (d.y, −d.x))/(L2·L2), with
+///   r2 the reference point of the line (+8).
+/// - A point or a circle t1 and an ellipse t2: the flag for a T that is not 2. Each other t2 sets the flag.
+/// - A line t1 and a point or a circle t2, a distance T: d is the direction of the line and p2 the position of t2.
+///   With the bit 0x40, (e, f) = (1, −1) with the bit 0x10, else (−1, 1). Else (e, f) = (σ, −σ) for the data root 2,
+///   and (−σ, σ) otherwise. A(1, 1) = ((e·(p2 − r1)) % (d.y, −d.x))/(L1·L1), C(1, 0) = d.x·f, C(1, 1) = f·d.y, then C
+///   gets the division by L1.
+/// - Each other t1 sets the flag. The flag has no reader in `second_derivatives`.
+#[must_use]
+pub fn dm_2nd_derivatives(ng1: &NumericGeometry, ng2: &NumericGeometry, row: &SecondRow, zero: f64) -> [Matrix; 3] {
+    let mut a = Matrix::zeros(SECOND_SIDE, SECOND_SIDE);
+    let mut b = Matrix::zeros(SECOND_SIDE, SECOND_SIDE);
+    let mut c = Matrix::zeros(SECOND_SIDE, SECOND_SIDE);
+    let root = CircleRoot(row.circle_root);
+    let sigma = if root.is_minimum_distance() { 1 } else { root.signs()[2] };
+    let (t1, t2, k) = (ng1.kind(), ng2.kind(), row.kind);
+    let distance = k == 0 || k == 6 || k == 7;
+    let set = |m: &mut Matrix, i: usize, j: usize, v: f64| *m.get_mut(i, j).expect("the matrix is 7 x 7") = v;
+    let bit = |t: i32, mask: u32| u32::try_from(t).is_ok_and(|t| t <= 17 && (mask >> t) & 1 != 0);
+    let point_like = |t: i32| t == 0 || t == 2 || t == 12;
+    if bit(t1, 0x1005) {
+        if point_like(t2) {
+            if (t1 != t2 || k != 6) && k != 2 && distance {
+                let v = position(&ng1.value) - position(&ng2.value);
+                let squared = v.dot(v);
+                let length = d3u::maths::sqrt(squared);
+                // `comisd` of 10ε and |v| with `ja` (0x3c259b) skips the terms: a NaN length writes them.
+                if branch::jbe(zero, length) {
+                    let (p, q) = if row.flags & 0x40 != 0 {
+                        (1.0, -1.0)
+                    } else {
+                        (f64::from(sigma), f64::from(sigma.wrapping_neg()))
+                    };
+                    let a00 = ((1.0 - v.x * v.x / squared) * p) / length;
+                    let a01 = (((q * v.y) * v.x) / squared) / length;
+                    let a11 = ((1.0 - v.y * v.y / squared) * p) / length;
+                    for (i, j, value) in [(0, 0, a00), (0, 1, a01), (1, 1, a11), (1, 0, a01)] {
+                        set(&mut a, i, j, value);
+                        set(&mut c, i, j, -value);
+                        set(&mut b, i, j, value);
+                    }
+                }
+            }
+        } else if t2 == 1 && distance {
+            let p1 = position(&ng1.value);
+            let GeometryValue::Line { direction: d, .. } = ng2.value else {
+                unreachable!("a numeric geometry of the type 1 is a line")
+            };
+            let (w, e) = if row.flags & 0x40 != 0 {
+                if row.flags & 0x10 != 0 { (-d, 1) } else { (d, -1) }
+            } else {
+                let e = sigma.wrapping_neg();
+                let (f, e) = if row.data_root == 2 { (e, sigma) } else { (sigma, e) };
+                let f = f64::from(f);
+                (Vec2::new(f * d.x, f * d.y), e)
+            };
+            set(&mut c, 0, 1, w.x);
+            set(&mut c, 1, 1, w.y);
+            divide(&mut c, ng2.angle_scale);
+            let n = Vec2::new(d.y, -d.x);
+            let u = (p1 - ng2.reference) * f64::from(e);
+            let value = u.dot(n);
+            set(&mut b, 1, 1, value / (ng2.angle_scale * ng2.angle_scale));
+        }
+    } else if t1 == 1 && point_like(t2) && distance {
+        let p2 = position(&ng2.value);
+        let GeometryValue::Line { direction: d, .. } = ng1.value else {
+            unreachable!("a numeric geometry of the type 1 is a line")
+        };
+        let (e, f) = if row.flags & 0x40 != 0 {
+            if row.flags & 0x10 != 0 { (1, -1) } else { (-1, 1) }
+        } else if row.data_root == 2 {
+            (sigma, sigma.wrapping_neg())
+        } else {
+            (sigma.wrapping_neg(), sigma)
+        };
+        let n = Vec2::new(d.y, -d.x);
+        let u = (p2 - ng1.reference) * f64::from(e);
+        set(&mut a, 1, 1, u.dot(n) / (ng1.angle_scale * ng1.angle_scale));
+        let f = f64::from(f);
+        set(&mut c, 1, 0, d.x * f);
+        set(&mut c, 1, 1, f * d.y);
+        divide(&mut c, ng1.angle_scale);
+    }
+    [a, b, c]
 }
 
 /// The objective of the minimum row: `DCM2_derivatives::dm_minimum_residual(g1, g2)` (0x3ed5b0). O(1).
@@ -617,23 +743,197 @@ impl<F: Application> System<F> {
     /// zero, and O(k²) for the row.
     ///
     /// H becomes zero. The minimum row writes its terms (slot 288, [`Self::write_minimum_2nd_derivatives`]). With the
-    /// byte +359, each row of the list +304 would subtract its second derivatives times λ.
+    /// byte +359 (the drag mode 2 of a last chance), each row of the list +304 from the head, and each of its
+    /// components k with a row number i of 0 or more: an n × n matrix M becomes zero, slot 288 of the row writes its
+    /// second derivatives of the component k into M with the same limits ([`Self::write_row_2nd_derivatives`]), and
+    /// then H = H − M·λ_i (each entry: `H(a, b) − M(a, b)·λ_i`).
     ///
     /// # Panics
     ///
-    /// With the byte +359: `DCM2_dimension_row::write_2nd_derivatives` (0x704f80) of a constraint row and
-    /// `DCM2_pp_on_l_row::write_2nd_derivatives` (0x706b90) are not in the slice.
+    /// Where [`Self::write_row_2nd_derivatives`] panics.
     pub fn second_derivatives(&self, s: &Subdiagram, h: &mut Matrix, limits: &mut [f64], lambda: &[f64]) {
-        let _ = lambda;
         h.as_column_major_mut().fill(0.0);
         if let Some(row) = s.min_rows.last() {
             self.write_minimum_2nd_derivatives(s, row, h, limits);
         }
+        if !s.flag_359 {
+            return;
+        }
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let mut m = Matrix::zeros(n, n);
+        for at in s.rows_from_head() {
+            // Slot 288 of an equation row is the base `DCM2_equation_row::write_2nd_derivatives` (0x703930), which
+            // does nothing.
+            let super::solve::RowAt::Matrix(index) = at else {
+                continue;
+            };
+            let row = &s.rows[index];
+            for (k, &number) in row.numbers.iter().enumerate() {
+                let Ok(number) = usize::try_from(number) else {
+                    continue;
+                };
+                let _ = k;
+                m.as_column_major_mut().fill(0.0);
+                self.write_row_2nd_derivatives(s, row, &mut m, limits);
+                let l = lambda[number];
+                for (hv, mv) in h.as_column_major_mut().iter_mut().zip(m.as_column_major_mut().iter()) {
+                    *hv -= mv * l;
+                }
+            }
+        }
+    }
+
+    /// Slot 288 (`write_2nd_derivatives(M, limits, k, &flag)`) of a row of the list +304 for a component k. The
+    /// functions of the slice do not read k, thus each component writes the same terms. The flag of the original
+    /// has no reader in `second_derivatives`. O(k²).
+    ///
+    /// - A radius row: the base `DCM2_matrix_row::write_2nd_derivatives` (0x703930, slot 288 of the vtable
+    ///   0xde9250), which does nothing.
+    /// - A dimension row: `DCM2_dimension_row::write_2nd_derivatives` (0x704f80). The row is not the minimum row (the
+    ///   list +336). An internal equal dimension (+288) of two concentric circles (the types 2 and 12, and
+    ///   `DCM2_g_node::concentric`, 0x48d0f0) writes nothing. Each other d node gets [`dm_2nd_derivatives`] of its two
+    ///   ends with the root `circle_root(1)` of the d node. Then `convert_to_set_2nd_derivatives` (0x704ce0) and
+    ///   `convert_to_set_2nd_x_derivatives` (0x704ea0) do nothing for two ends that are not in a numerical set, and
+    ///   `write_2nd_derivative_terms` (0x703550) for (g1, g1), (g2, g2), and (g1, g2). The step limits of the
+    ///   two numeric geometries are those of the `zero_derivatives` of `dm_2nd_derivatives`.
+    /// - A `DCM2_pp_on_l_row`: [`Self::write_pp_on_l_2nd_derivatives`].
+    ///
+    /// # Panics
+    ///
+    /// For an end in a numerical set (a record of the types 7 to 10: `dm_derivatives` and the set conversions), and
+    /// for the rows of the singular tangents, the stars, and the parametric curves.
+    pub fn write_row_2nd_derivatives(&self, s: &Subdiagram, row: &MatrixRow, m: &mut Matrix, limits: &mut [f64]) {
         assert!(
-            !s.flag_359,
-            "write_2nd_derivatives of the constraint rows (second_derivatives 0x6f2fb0 with +359: 0x704f80 and \
-             0x706b90) is not in the slice"
+            row.parametric.is_none(),
+            "DCM2_parametric_row::write_2nd_derivatives (0x706f30, dm_parametric_2nd_derivatives 0x3c5a70) of \
+             second_derivatives (0x6f2fb0) is not in the slice"
         );
+        assert!(
+            row.singular.is_none() && row.pattern.is_none(),
+            "write_2nd_derivatives of a singular tangent row (0x706630) or a star row (0x705a60, 0x705490) of \
+             second_derivatives (0x6f2fb0) is not in the slice"
+        );
+        let crate::system::nodes::VNode::D(d) = row.d else {
+            return;
+        };
+        if let Some(pp) = &row.pp_on_l {
+            self.write_pp_on_l_2nd_derivatives(s, d, pp, m, limits);
+            return;
+        }
+        let [g1, g2] = self.d_ends(d);
+        let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
+        let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
+        let in_set = |r: &NumericG| (7..=10).contains(&self.geometry(r.node).kind.0);
+        assert!(
+            !in_set(r1) && !in_set(r2),
+            "the numerical set of DCM2_dimension_row::write_2nd_derivatives (0x704f80) is not in the slice"
+        );
+        let (ng1, ng2) = (self.numeric_geometry(r1), self.numeric_geometry(r2));
+        let circle = |t: i32| t == 2 || t == 12;
+        let skipped = self.an_internal_equal_dimension(d)
+            && circle(ng1.kind())
+            && circle(ng2.kind())
+            && self.concentric_classes(g1, g2);
+        let [a, b, c] = if skipped {
+            [
+                Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
+                Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
+                Matrix::zeros(SECOND_SIDE, SECOND_SIDE),
+            ]
+        } else {
+            let data = &self.d_nodes[d].data;
+            let res = &self.globals.resolutions;
+            let row_data = SecondRow {
+                kind: data.kind.0,
+                flags: data.flags,
+                data_root: data.root(1),
+                circle_root: self.d_nodes[d].circle_roots[1],
+            };
+            // The read of slot 52 of a line in the two branches of a point or a circle and a line: a callback for a
+            // part child.
+            let k = row_data.kind;
+            let point_like = |t: i32| t == 0 || t == 2 || t == 12;
+            if k == 0 || k == 6 || k == 7 {
+                if point_like(ng1.kind()) && ng2.kind() == 1 {
+                    self.record_line_reads(g2, &[crate::system::no_cache::LineRead::Direction]);
+                } else if ng1.kind() == 1 && point_like(ng2.kind()) {
+                    self.record_line_reads(g1, &[crate::system::no_cache::LineRead::Direction]);
+                }
+            }
+            dm_2nd_derivatives(&ng1, &ng2, &row_data, res.relative)
+        };
+        let res = &self.globals.resolutions;
+        let l1 = zero_derivatives(&ng1, res.linear, res.angular).step_limits;
+        let l2 = zero_derivatives(&ng2, res.linear, res.angular).step_limits;
+        self.write_2nd_derivative_terms((r1, &l1), (r1, &l1), true, &a, m, limits);
+        self.write_2nd_derivative_terms((r2, &l2), (r2, &l2), true, &b, m, limits);
+        self.write_2nd_derivative_terms((r1, &l1), (r2, &l2), false, &c, m, limits);
+    }
+
+    /// `DCM2_pp_on_l_row::write_2nd_derivatives(M, limits, k, &flag)` (slot 288, 0x706b90) of the d node `d` with the
+    /// two points P1 (+72) and P2 (+80) and the line L (+88). O(1).
+    ///
+    /// `dm_ppd_on_l_2nd_derivatives` (0x3c5870) writes three 4 × 4 matrices: A (P1 with L), B (P2 with L), and C (L
+    /// with L). With n = (d.y, −d.x) for the direction d of L (slot 52 with `(true, true)`), (a, b) = (−1, 1) for
+    /// the root 1 of the data and (1, −1) otherwise, swapped by the bit 0x10000 of the data flags: A(0, 1) = n.x·a
+    /// and A(1, 1) = a·n.y, B(0, 1) = n.x·b and B(1, 1) = b·n.y, then A and B get the division by the angle scale S
+    /// of L (+40). C(1, 1) = ((a·(p1 − p2)) % d)/(S·S) with p1 and p2 the positions of the points (slot 169). The
+    /// three geometries are not in a numerical set, thus the set conversions do nothing. Then
+    /// `write_2nd_derivative_terms` (0x703550) for (P1, L), (P2, L), and (L, L).
+    ///
+    /// `dm_ppd_on_l_2nd_derivatives` does not call `zero_derivatives`. The port gives the step limits of
+    /// `zero_derivatives` to the three numeric geometries, as for the other rows.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry in a numerical set.
+    pub fn write_pp_on_l_2nd_derivatives(
+        &self,
+        s: &Subdiagram,
+        d: Id<crate::system::nodes::DNode>,
+        pp: &super::pp_on_l::PpOnL,
+        m: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        let records = [pp.p1, pp.p2, pp.line].map(|g| {
+            let record = Self::numeric_record(s, g).expect("each geometry of the row has a record");
+            assert!(
+                !(7..=10).contains(&self.geometry(record.node).kind.0),
+                "the numerical set of DCM2_pp_on_l_row::write_2nd_derivatives (0x706b90) is not in the slice"
+            );
+            record
+        });
+        let ng = records.map(|r| self.numeric_geometry(r));
+        let (p1, p2) = (position(&ng[0].value), position(&ng[1].value));
+        self.record_line_reads(pp.line, &[crate::system::no_cache::LineRead::Direction]);
+        let GeometryValue::Line { direction: dir, .. } = ng[2].value else {
+            panic!("the line of a DCM2_pp_on_l_row (0x706b90) is a line")
+        };
+        let data = &self.d_nodes[d].data;
+        let (mut a, mut b) = if data.root(1) == 1 { (-1.0, 1.0) } else { (1.0, -1.0) };
+        if data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let n = Vec2::new(dir.y, -dir.x);
+        let scale = ng[2].angle_scale;
+        let mut ma = Matrix::zeros(4, 4);
+        let mut mb = Matrix::zeros(4, 4);
+        let mut mc = Matrix::zeros(4, 4);
+        let set = |m: &mut Matrix, i: usize, j: usize, v: f64| *m.get_mut(i, j).expect("the matrix is 4 x 4") = v;
+        set(&mut ma, 0, 1, n.x * a);
+        set(&mut ma, 1, 1, a * n.y);
+        set(&mut mb, 0, 1, n.x * b);
+        set(&mut mb, 1, 1, b * n.y);
+        divide(&mut ma, scale);
+        divide(&mut mb, scale);
+        let value = ((p1 - p2) * a).dot(dir);
+        set(&mut mc, 1, 1, value / (scale * scale));
+        let res = &self.globals.resolutions;
+        let l = ng.map(|g| zero_derivatives(&g, res.linear, res.angular).step_limits);
+        let [r1, r2, rl] = records;
+        self.write_2nd_derivative_terms((r1, &l[0]), (rl, &l[2]), false, &ma, m, limits);
+        self.write_2nd_derivative_terms((r2, &l[1]), (rl, &l[2]), false, &mb, m, limits);
+        self.write_2nd_derivative_terms((rl, &l[2]), (rl, &l[2]), true, &mc, m, limits);
     }
 
     /// `DCM2_dimension_row::write_2nd_derivatives(H, limits, 0, flag)` (slot 288, 0x704f80) of the minimum row. O(k²).
@@ -956,6 +1256,65 @@ mod tests {
         );
         assert_eq!(b.get(1, 1), Some(2.0));
         assert_eq!((c.get(0, 0), c.get(1, 1)), (Some(-2.0), Some(-2.0)));
+    }
+
+    /// The DISTANCE of two points (3, 4) and (0, 0) with a minimum-distance root: A is (I − v·vᵀ/v²)/|v| with the
+    /// sign −1 off the diagonal, B is A, and C is −A. A COINCIDENT of two points writes nothing.
+    #[test]
+    fn the_second_derivatives_of_a_point_distance() {
+        let row = SecondRow {
+            kind: 0,
+            flags: 0,
+            data_root: 0,
+            circle_root: 0,
+        };
+        let [a, b, c] = dm_2nd_derivatives(&point(3.0, 4.0), &point(0.0, 0.0), &row, 1e-14);
+        let a00 = ((1.0 - 3.0 * 3.0 / 25.0) * 1.0) / 5.0;
+        let a01 = ((-4.0 * 3.0) / 25.0) / 5.0;
+        let a11 = ((1.0 - 4.0 * 4.0 / 25.0) * 1.0) / 5.0;
+        for (i, j, value) in [(0, 0, a00), (0, 1, a01), (1, 0, a01), (1, 1, a11)] {
+            assert_eq!(a.get(i, j), Some(value));
+            assert_eq!(b.get(i, j), Some(value));
+            assert_eq!(c.get(i, j), Some(-value));
+        }
+        assert_eq!(a.get(2, 2), Some(0.0));
+        let coincident = SecondRow { kind: 6, ..row };
+        let [a, ..] = dm_2nd_derivatives(&point(3.0, 4.0), &point(0.0, 0.0), &coincident, 1e-14);
+        assert_eq!(a.get(0, 0), Some(0.0));
+        // Two points nearer than 10ε write nothing.
+        let [a, ..] = dm_2nd_derivatives(&point(0.0, 0.0), &point(0.0, 0.0), &row, 1e-14);
+        assert_eq!(a.get(0, 0), Some(0.0));
+    }
+
+    /// A point and a line: C(0, 1) and C(1, 1) are σ·d divided by the angle scale, and B(1, 1) is ((−σ)·(p − r)) %
+    /// (d.y, −d.x) divided by the square of the angle scale.
+    #[test]
+    fn the_second_derivatives_of_a_point_and_a_line() {
+        let line = NumericGeometry {
+            value: GeometryValue::Line {
+                point: Vec2::ZERO,
+                direction: Vec2::new(0.6, 0.8),
+            },
+            fixed_radius: false,
+            reference: Vec2::new(1.0, 0.0),
+            angle_scale: 2.0,
+            reversed: false,
+        };
+        let row = SecondRow {
+            kind: 0,
+            flags: 0,
+            data_root: 0,
+            circle_root: 0,
+        };
+        let [a, b, c] = dm_2nd_derivatives(&point(3.0, 4.0), &line, &row, 1e-14);
+        assert_eq!((c.get(0, 1), c.get(1, 1)), (Some(0.6 / 2.0), Some(0.8 / 2.0)));
+        let u = Vec2::new(2.0, 4.0) * -1.0;
+        assert_eq!(b.get(1, 1), Some(u.dot(Vec2::new(0.8, -0.6)) / 4.0));
+        assert_eq!(a.get(1, 1), Some(0.0));
+        // The line first: A(1, 1), and C(1, 0) and C(1, 1).
+        let [a, _, c] = dm_2nd_derivatives(&line, &point(3.0, 4.0), &row, 1e-14);
+        assert_eq!(a.get(1, 1), Some(u.dot(Vec2::new(0.8, -0.6)) / 4.0));
+        assert_eq!((c.get(1, 0), c.get(1, 1)), (Some(0.6 / 2.0), Some(0.8 / 2.0)));
     }
 
     #[test]

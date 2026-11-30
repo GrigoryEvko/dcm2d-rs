@@ -631,7 +631,7 @@ impl<F: Application> System<F> {
     /// type 2): each node of the ring of `g1` (the next node +16, from `g1` back to `g1`) whose class `index` (1 for
     /// the concentric class +152, 2 for the radius class +156) is the class of `g1` gets the class `class`. The walk
     /// has no test for the class 0. O(n) for the n nodes of the list of `g1`.
-    fn replace_class_on_ring(&mut self, g1: Id<GNode>, index: usize, class: i32) {
+    pub(crate) fn replace_class_on_ring(&mut self, g1: Id<GNode>, index: usize, class: i32) {
         let old = self.g_nodes[g1].classes[index];
         let ring = self.g_nodes[g1]
             .links

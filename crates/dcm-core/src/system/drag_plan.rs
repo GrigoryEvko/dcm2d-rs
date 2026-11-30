@@ -19,7 +19,7 @@ use dcm_frustum::app::Application;
 
 use super::drag::Drag;
 use super::drag_radius::{DRAG_RADIUS, G_DRAG_VALUE, drag_radius_type, dragging_radius};
-use super::nodes::{FixedState, GNode};
+use super::nodes::{DNode, FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -89,6 +89,10 @@ pub struct DragData {
     /// The rotating line (+40): `make_rotating_line` (0x4322c0) writes it, and `DCM2_g_node::drag_rotating_line`
     /// (0x42de40) reads it
     pub rotating: Option<Id<GNode>>,
+    /// The minimum-distance configuration (+72) of the drag mode 2 of a last chance: `add_drag_partner` (0x66b6b0)
+    /// and `change_drag_partner_bond` (0x66c490) write it, and the destructor of the last chance (0x676cf0) deletes
+    /// it. The constructor writes null.
+    pub md_config: Option<MdConfig>,
 }
 
 impl DragData {
@@ -103,7 +107,28 @@ impl DragData {
         trans_only: None,
         fixed_set: None,
         rotating: None,
+        md_config: None,
     };
+}
+
+/// The 48-byte object at +72 of the drag data: the minimum-distance configuration of a dragged node in the drag mode 2
+/// of a last chance (`add_drag_partner`, 0x66b6b0, and `change_drag_partner_bond`, 0x66c490). The two functions write
+/// zero into each field first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MdConfig {
+    /// The qword +0: the new fixed point of `add_drag_partner`, or the partner node of `change_drag_partner_bond`
+    pub first: Option<Id<GNode>>,
+    /// The qword +8: the dragged node of `add_drag_partner`, or the other end of the partner bond of
+    /// `change_drag_partner_bond`
+    pub second: Option<Id<GNode>>,
+    /// The qword +16: the second new point (a circle, or the types 1 and 3 of the other end)
+    pub third: Option<Id<GNode>>,
+    /// The qword +24: the minimum d node
+    pub minimum: Option<Id<DNode>>,
+    /// The qword +32: the constraint of the second new point
+    pub constraint: Option<Id<DNode>>,
+    /// The dword +40: 1 a point to a new point, 2 a point to an existing point, 3 a line or an ellipse, 4 a circle
+    pub kind: i32,
 }
 
 /// The drag arrays of a partition (+2552 thru +2584): `prepare_drag` (0x436530) makes them, and

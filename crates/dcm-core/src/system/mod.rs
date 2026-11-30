@@ -683,6 +683,11 @@ pub struct System<F> {
     /// (`DCM2_idim_sys_manager::check`, 0x690530) sets the starts and writes 1. `evaluate`, `re_evaluate_compute`,
     /// `undo`, and `undo_to_last_step` write 0. The constructor (0x6a01c0) writes 0.
     pub second_jiggle_starts_set: bool,
+    /// The v nodes with bit 5 (0x20) of their flag word +228: `add_drag_partner` (0x66b6b0) sets it on the r node of
+    /// a dragged circle, and `change_drag_partner_bond` (0x66c490) on the d node of the partner bond. No function
+    /// clears it. `check_constraints_satisfied` (0x6389b0) does not test such a node. The port keeps the bit here,
+    /// thus the v nodes have no field for it.
+    pub no_satisfied_check: std::collections::HashSet<nodes::VNode>,
 }
 
 impl<F: Application> System<F> {
@@ -755,6 +760,7 @@ impl<F: Application> System<F> {
             midpoint_symmetries: std::collections::HashMap::new(),
             symmetric_midpoints: std::collections::HashMap::new(),
             second_jiggle_starts_set: false,
+            no_satisfied_check: std::collections::HashSet::new(),
         }
     }
 }
