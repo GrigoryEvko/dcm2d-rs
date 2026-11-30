@@ -10,14 +10,15 @@
 //! `initialise_internal_data`, `initialise_accuracies`, `skip_if_no_constraints`, then for each iteration
 //! `update_equations`, `check_convergence(false)`, `pre_step`, `take_valid_step`, `take_step_that_improves_solution`,
 //! and `start_next_step`. The last convergence test passes, then `post_process_result` and `compute_succeeded(false)`
-//! run. No `process_failure`, no `jiggle_and_restart`, no `minimise`, and no homotopy occur.
+//! run. No `process_failure`, no `jiggle_and_restart`, no `minimise`, and no homotopy occur in those two scenarios.
+//! A failed linear solve goes to `process_failure` (0xad2a20, [`System::process_failure`]).
 //!
 //! The pass that runs is the row 4 of `pass_configs` (1 1 1 1 0 0 1 0 0), but the third argument of
 //! `solve_numerically` is 0, not f2. At `initialise_accuracies`, the byte "use best code" is 0, S_o is 1.0, +256 is
 //! 3.0 (`process_for_compute` writes it), and the angle scale is 1/(2π).
 
 use dcm_frustum::app::Application;
-use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
+use dcm_matrix::{Matrix, maths_frustum_solve_general_linear, solve_degenerate_linear};
 
 use super::subdiagram::Subdiagram;
 use crate::branch;
@@ -82,6 +83,9 @@ pub struct NewtonLoop {
     pub r: Vec<f64>,
     /// The step δ, n values (+512 of the arrays)
     pub delta: Vec<f64>,
+    /// The dword +36 of the state: the count of the jiggles of `process_failure` (0xad2a20) and
+    /// `change_conditions_and_try_again_if_possible` (0xad2320)
+    pub jiggles: i32,
 }
 
 /// The outputs of `solve_numerically` (0x75fe60): the status, `fmin(residual, last residual)` (a4), the iteration
@@ -235,8 +239,8 @@ impl<F: Application> System<F> {
     ///    [`Self::initialise_settings`].
     /// 3. Each iteration, while the count is less than the limit: the abort test (option 10040),
     ///    [`Self::update_equations`], and the convergence test with (a_lin, a_ang). A pass gives the status 3 minus
-    ///    the degenerate byte and stops the loop. Else [`Self::pre_step`], [`Self::solve_linear_system`],
-    ///    [`Self::take_valid_step`], `move_parameters_over_discontinuities` (slot 552 of each row, empty),
+    ///    the degenerate byte and stops the loop. Else [`Self::pre_step`], [`Self::solve_linear_system`] (a failed
+    ///    solve goes to [`Self::process_failure`], and its result `true` skips the step), [`Self::take_valid_step`], `move_parameters_over_discontinuities` (slot 552 of each row, empty),
     ///    `solve_inequalities_to_boundary` (no inequality row: 1), and `post_iteration_check(δ, false, true)`.
     ///    Slot 560 of each row is empty. Then `start_next_step` (0xad1710).
     /// 4. The solve statistics 28, 6, and 29 (`DCM2_solve_statuses`) are not kept by the port.
@@ -246,8 +250,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an inequality row, for the occurrence rows (+312), for a failed linear solve (`process_failure`), for a
-    /// failed step that `check_step` rejects, and for the panics of the steps.
+    /// For an inequality row, for the occurrence rows (+312), and for the panics of the steps.
     pub fn solve_numerically(&mut self, s: &mut Subdiagram, params: &NewtonParameters) -> NewtonResult {
         let case = self.pre_solve_case_1(s)
             || self.pre_solve_case_2(s)
@@ -269,11 +272,10 @@ impl<F: Application> System<F> {
                     break;
                 }
                 self.pre_step(s, &mut nr);
-                assert!(
-                    self.solve_linear_system(s, &mut nr),
-                    "process_failure (0xad2a20) of solve_numerically (0x75fe60) is not in the slice"
-                );
-                if self.take_valid_step(s, &mut nr) {
+                // `find_step_direction` (0xad2220) is slot 48. A failed solve goes to `process_failure`, and its
+                // result `true` goes to LABEL_27 (slot 560 of each row, empty) and `start_next_step`.
+                let skip_step = !self.solve_linear_system(s, &mut nr) && self.process_failure(s, &mut nr, params);
+                if !skip_step && self.take_valid_step(s, &mut nr) {
                     // `move_parameters_over_discontinuities` and `solve_inequalities_to_boundary` do nothing.
                     if self.post_iteration_check(s, &nr.delta, false, true) {
                         nr.residual = self.residuals(s, &mut nr.r);
@@ -349,6 +351,7 @@ impl<F: Application> System<F> {
             limits: vec![0.0; n],
             r: vec![0.0; side],
             delta: vec![0.0; n],
+            jiggles: 0,
         }
     }
 
@@ -359,28 +362,10 @@ impl<F: Application> System<F> {
     /// (0xad1750). If it does not skip, `update_residual` (slot 32). Last, the solve statistic 29 (not kept) and
     /// `update_last_residual` (slot 40).
     ///
-    /// `skip_numerical_solve`: `skip_if_no_constraints` (slot 8, 0xad09c0) gives the status 3 and the limit −1 for
-    /// m = 0. Else, with m equal to +156 and m > n, the out flag (+0) sets the limit 0, or the byte +448 or the
-    /// normal byte +1 gives the status 0 and the limit 0. Else, with m not equal to +156,
-    /// `skip_if_active_inequalities` (slot 16, 0xad09f0) gives 0.
-    ///
-    /// # Panics
-    ///
-    /// For m equal to +156 and m > n (`set_too_many_constraints`).
+    /// A skip with m > n gives the limit 0. Thus the loop of `solve_numerically` does no iteration, and
+    /// [`Self::post_process_result`] gives the status 0.
     pub fn initialise_settings(&self, s: &Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) {
-        let _ = params;
-        let skip = if s.m == 0 {
-            nr.status = SOLVED_TIGHT;
-            nr.data.state.limit = -1;
-            true
-        } else {
-            assert!(
-                !(s.m == s.m_156 && s.m > s.n),
-                "skip_numerical_solve (0xad1750) with more rows than unknowns is not in the slice"
-            );
-            false
-        };
-        if !skip {
+        if !skip_numerical_solve(s, nr, params) {
             nr.residual = self.residuals(s, &mut nr.r);
         }
         nr.last_residual = nr.residual;
@@ -434,16 +419,26 @@ impl<F: Application> System<F> {
     /// 2. The byte +365 (`contains_offset_loop_constraints`) is clear.
     /// 3. [`Self::check_step`] with the flag 0. Then [`Self::take_step_that_improves_solution`] (slot 72), and after
     ///    a success `update_last_residual` (slot 40).
+    /// 4. A step that `check_step` rejects: [`Self::post_iteration_check`] with δ and the two flags 0. If it asks
+    ///    for new values, `update_residual` (slot 32) and `update_last_residual` (slot 40). The result is `false`.
     ///
     /// # Panics
     ///
-    /// For a step that `check_step` rejects, and for the panics of the steps.
+    /// For the panics of the steps.
     pub fn take_valid_step(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
         scale_to_limits(&mut nr.delta, &nr.limits);
+        // `process_offset_loop_circle_inversions` runs only with the byte +365.
         assert!(
-            self.check_step(s, &mut nr.delta, false),
-            "post_iteration_check after a rejected step (take_valid_step, 0xad2d20) is not in the slice"
+            !contains_offset_loop_constraints(s),
+            "process_offset_loop_circle_inversions of take_valid_step (0xad2d20) is not in the slice"
         );
+        if !self.check_step(s, &mut nr.delta, false) {
+            if self.post_iteration_check(s, &nr.delta, false, false) {
+                nr.residual = self.residuals(s, &mut nr.r);
+                nr.last_residual = nr.residual;
+            }
+            return false;
+        }
         if self.take_step_that_improves_solution(s, nr) {
             nr.last_residual = nr.residual;
             return true;
@@ -508,15 +503,16 @@ impl<F: Application> System<F> {
     ///
     /// 1. The first call sets the byte +45 and calls `DCM2_subdiagram::unfix_parameters` (0x75e760): a `true`
     ///    ends the function.
-    /// 2. With `jiggle`, `jiggle_and_restart(1.0, true)` follows (LABEL_10).
+    /// 2. With `jiggle` (LABEL_10): `jiggle_and_restart(1.0, true)`, the jiggle counter (+36) increments, the last
+    ///    residual (+16) gets `residuals` of the arrays +368, and the byte +46 becomes 0.
     /// 3. Slot 10 (`deactivate_minimisation`, 0xad7b10) gives 0 for `DCM2_subdiagram_nr`.
     /// 4. A subdiagram with no linear inequality row (`has_linear_inequality_rows`) gives the status 0 (+0) and the
     ///    byte +32, which stops the loop.
     ///
     /// # Panics
     ///
-    /// With `jiggle`, and for a subdiagram with linear inequality rows: the jiggles of the steps 2 and 4 (with the
-    /// factors 0.125, 0.0625, and 0.03125) come with task N.4.
+    /// For a subdiagram with linear inequality rows: the jiggles with the factors 0.125, 0.0625, and 0.03125 of a
+    /// last chance come with task N.4. [`Self::newton_build`] stops before at such a subdiagram.
     pub fn change_conditions_and_try_again_if_possible(
         &mut self,
         s: &mut Subdiagram,
@@ -529,12 +525,118 @@ impl<F: Application> System<F> {
                 return;
             }
         }
+        if jiggle {
+            self.newton_jiggle(s, nr, 1.0);
+            nr.data.state.byte_46 = false;
+            return;
+        }
         assert!(
-            !jiggle && !s.linear_inequalities,
-            "jiggle_and_restart of change_conditions_and_try_again_if_possible (0xad2320) comes with task N.4"
+            !s.linear_inequalities,
+            "the inequality jiggles of change_conditions_and_try_again_if_possible (0xad2320) come with task N.4"
         );
         nr.status = 0;
         nr.stopped = true;
+    }
+
+    /// The jiggle of `process_failure` (0xad2a20) and of `change_conditions_and_try_again_if_possible` (0xad2320):
+    /// `jiggle_and_restart(factor, true)`, the jiggle counter (+36 of the state) increments, and the last residual
+    /// (+16) gets `residuals` of the arrays +368. O(n + m·k).
+    fn newton_jiggle(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop, factor: f64) {
+        let _ = self.jiggle_and_restart(s, factor, true);
+        nr.jiggles += 1;
+        nr.last_residual = self.residuals(s, &mut nr.r);
+    }
+
+    /// `DCM2_subdiagram_nr::process_failure(parameters)` (0xad2a20, notes section 66): the linear solve of the step
+    /// failed. The result is `true` if `solve_numerically` must skip the step (LABEL_27). Else the step δ of the
+    /// degenerate solve goes to [`Self::take_valid_step`]. O(n³) for the degenerate solve.
+    ///
+    /// 1. Slot 7 (`process_failures_in_inequalities(normal)`, 0xad7af0) gives 0.
+    /// 2. With the byte +365 (`contains_offset_loop_constraints`) and a jiggle counter (+36) not more than 9: a
+    ///    jiggle with the factor 0.1 (`jiggle_and_restart(0.1, true)`, the counter increments, and the last
+    ///    residual +16 gets `residuals`), and `true`.
+    /// 3. If the strict convergence test (`check_convergence(r, true, false)`) passes: the status 2, the byte +32,
+    ///    and `true`.
+    /// 4. If `try_degenerate_solver` (slot 18, 0xad0a80: the byte +8 of the parameters if the limit +4 is more than
+    ///    the dword +40): the dword +40 increments, or the byte +44 becomes 1 at a G1
+    ///    discontinuity ([`Self::at_g1_discontinuity`]). Then [`Self::degenerate_linear_solve`] (slot 19). After a
+    ///    solve, with the byte +46 set, let a be the largest |δᵢ| (`andpd` and `maxsd` from 0.0, in the index
+    ///    order). If the linear accuracy of the g2 globals (+88) is more than a (`comisd` and `ja`): a jiggle with
+    ///    1.0, the byte +46 becomes 0, and `true`. Else the byte +47 becomes 1, and `false`. A failed solve goes to
+    ///    the step 5 with `false`.
+    /// 5. Without the degenerate solver, the argument is the byte +46.
+    ///    [`Self::change_conditions_and_try_again_if_possible`] with it, and `true`.
+    ///
+    /// # Panics
+    ///
+    /// With the byte +365 (a loop hub of a pattern), and for the panics of the steps.
+    pub fn process_failure(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) -> bool {
+        if contains_offset_loop_constraints(s) && nr.jiggles <= OFFSET_LOOP_JIGGLES {
+            self.newton_jiggle(s, nr, OFFSET_LOOP_JIGGLE);
+            return true;
+        }
+        if self.check_convergence(s, &nr.r, true) {
+            nr.status = SOLVED_LOOSE;
+            nr.stopped = true;
+            return true;
+        }
+        let jiggle = if try_degenerate_solver(nr, params) {
+            if self.at_g1_discontinuity(s) {
+                nr.byte_44 = true;
+            } else {
+                nr.dword_40 += 1;
+            }
+            if self.degenerate_linear_solve(s, nr) {
+                if nr.data.state.byte_46 {
+                    // 0xad2b20: `andpd` with the sign mask, then `maxsd xmm0, xmm1` with the value first.
+                    let largest = nr.delta.iter().fold(0.0, |a, d| maxsd(d.abs(), a));
+                    if self.globals.linear_accuracy > largest {
+                        self.newton_jiggle(s, nr, 1.0);
+                        nr.data.state.byte_46 = false;
+                        return true;
+                    }
+                }
+                nr.data.state.degenerate = true;
+                return false;
+            }
+            false
+        } else {
+            nr.data.state.byte_46
+        };
+        self.change_conditions_and_try_again_if_possible(s, nr, jiggle);
+        true
+    }
+
+    /// `DCM2_subdiagram_nr::degenerate_linear_solve()` (slot 19, 0xad6d50). The result is `true` if the solve
+    /// succeeds. O(s³) for the singular value decomposition.
+    ///
+    /// The manager globals byte +240 (`DCM2_set_compute_singular`) selects `compute_degenerate_step`, and it is 0 in
+    /// the port. Thus, with n (+148) not less than m (+152), `DCM2_solve_degenerate_linear` (0x681e60) solves with a
+    /// copy of the full J (s × s), the residuals (+368), and the step δ (+512). It reads the angular resolution
+    /// (+96) and ε₁₀ (+104) of the manager globals. With m > n, the result is `false`.
+    pub fn degenerate_linear_solve(&self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
+        if s.n < s.m {
+            return false;
+        }
+        let res = self.globals.resolutions;
+        solve_degenerate_linear(&nr.j, &nr.r, &mut nr.delta, res.angular, res.relative, None, None).solved
+    }
+
+    /// `DCM2_subdiagram::at_g1_discontinuity()` (0x75e870): a row of the list +304, from the head, with a numeric
+    /// parameter that is locked at a discontinuity. O(m).
+    ///
+    /// `DCM2_matrix_row::at_g1_discontinuity` (0x6de760) reads +32 of each numeric parameter (slots 27 and 28 of
+    /// the row). Slot 27 gives 0 for a `DCM2_dimension_row`, a radius row, a `DCM2_pp_on_l_row`, and a
+    /// `DCM2_singular_tangent_row` (0x6cf9d0). For a parametric row, it gives the two help parameters (0x6cf9f0
+    /// and 0x6cfa80). `set_locked_dcon` (0x74fa20) writes +32 and the byte +24 together, and `reset_locked_dcon`
+    /// (0x74fd20) clears them together. Thus the port reads the byte +24.
+    #[must_use]
+    pub fn at_g1_discontinuity(&self, s: &Subdiagram) -> bool {
+        s.rows.iter().any(|row| {
+            row.parametric
+                .as_ref()
+                .is_some_and(|p| p.parameters.iter().any(|q| q.numeric.locked))
+        })
     }
 
     /// `DCM2_subdiagram::unfix_parameters()` (0x75e760): the OR of slot 64 of each row of the list +304, from the
@@ -633,6 +735,60 @@ fn scale_to_limits(delta: &mut [f64], limits: &[f64]) {
             *d *= scale;
         }
     }
+}
+
+/// `DCM2_subdiagram::contains_offset_loop_constraints()` (0x75cd00): the byte +365 of the subdiagram. Only a loop hub
+/// of a pattern (the type 24) sets it in `process_members` (0xaa7a30), and the port stops at that member. Thus the
+/// byte is clear. O(1).
+const fn contains_offset_loop_constraints(s: &Subdiagram) -> bool {
+    let _ = s;
+    false
+}
+
+/// The limit of the jiggle counter (+36 of the state) for the offset loops of `process_failure` (0xad2a20): 9.
+const OFFSET_LOOP_JIGGLES: i32 = 9;
+
+/// The jiggle factor of `process_failure` (0xad2a20) for the offset loops: 0.1.
+const OFFSET_LOOP_JIGGLE: f64 = 0.1;
+
+/// `DCM2_subdiagram_nr::skip_numerical_solve(parameters)` (0xad1750). The result is `true` if the Newton loop does not
+/// start. O(1).
+///
+/// 1. `skip_if_no_constraints` (slot 8, 0xad09c0): m (+152) = 0 gives the status 3, the limit −1, and `true`.
+/// 2. With m equal to +156 and m > n (+148) (`jg`):
+///    - The out flag (the byte +0 of the parameters) gives the limit 0. The status stays 0.
+///    - Else the byte +448 (the fixed help point pass, which the port does not have) gives the status 0 and the
+///      limit 0.
+///    - Else, with the byte +1 of the parameters clear, slot 112 of the subdiagram (`is_last_chance`) runs if it is
+///      not the base function, but the code does not use its result. Then the status 0 and the limit 0.
+///
+///    Each of the three gives `true`.
+/// 3. With m equal to +156 and m not more than n: `false`.
+/// 4. With m not equal to +156: `skip_if_active_inequalities(normal)` (slot 16, 0xad09f0), which gives 0 with no
+///    inequality row.
+fn skip_numerical_solve(s: &Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) -> bool {
+    if s.m == 0 {
+        nr.status = SOLVED_TIGHT;
+        nr.data.state.limit = -1;
+        return true;
+    }
+    if s.m != s.m_156 || s.m <= s.n {
+        return false;
+    }
+    if params.process_flag {
+        nr.data.state.limit = 0;
+        return true;
+    }
+    // The byte +448 and the byte +1 of the parameters select only the call of slot 112, which has no effect.
+    nr.status = 0;
+    nr.data.state.limit = 0;
+    true
+}
+
+/// `DCM2_subdiagram_nr::try_degenerate_solver(parameters)` (slot 18, 0xad0a80): the byte +8 of the parameters (the
+/// degenerate solver is permitted) if the limit +4 of the parameters is more than the dword +40 of the state. O(1).
+const fn try_degenerate_solver(nr: &NewtonLoop, params: &NewtonParameters) -> bool {
+    params.degenerate_attempts > nr.dword_40 && params.degenerate
 }
 
 /// `DCM2_subdiagram_nr_state::start_next_step()` (0xad1710): if the byte +32 is clear, the counter increments, and the
@@ -742,6 +898,67 @@ mod tests {
         assert_eq!(fmin(f64::NAN, 1.0), 1.0);
         assert_eq!(minsd(f64::NAN, 1.0), 1.0);
         assert!(minsd(1.0, f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn more_rows_than_unknowns_skip_the_loop() {
+        let (mut s, mut sub) = resolved();
+        let main = s.main;
+        let _ = s.process_for_compute(main, &mut sub, false, false, false);
+        let mut nr = s.newton_build(&mut sub);
+        // m = n: no skip.
+        assert!(!skip_numerical_solve(&sub, &mut nr, &PASS_4));
+        sub.n = 3;
+        nr.status = 7;
+        assert!(skip_numerical_solve(&sub, &mut nr, &PASS_4));
+        assert_eq!((nr.status, nr.data.state.limit), (0, 0));
+        // The out flag writes only the limit.
+        nr.status = 7;
+        nr.data.state.limit = 40;
+        let out = NewtonParameters {
+            process_flag: true,
+            ..PASS_4
+        };
+        assert!(skip_numerical_solve(&sub, &mut nr, &out));
+        assert_eq!((nr.status, nr.data.state.limit), (7, 0));
+        // m different from +156: `skip_if_active_inequalities` gives 0.
+        sub.m_156 = sub.m + 1;
+        assert!(!skip_numerical_solve(&sub, &mut nr, &PASS_4));
+        sub.m = 0;
+        assert!(skip_numerical_solve(&sub, &mut nr, &PASS_4));
+        assert_eq!((nr.status, nr.data.state.limit), (SOLVED_TIGHT, -1));
+    }
+
+    #[test]
+    fn the_degenerate_solver_has_seven_attempts() {
+        let (s, mut sub) = resolved();
+        let mut nr = s.newton_build(&mut sub);
+        assert!(try_degenerate_solver(&nr, &PASS_4));
+        nr.dword_40 = 7;
+        assert!(!try_degenerate_solver(&nr, &PASS_4));
+        nr.dword_40 = 6;
+        let no = NewtonParameters {
+            degenerate: false,
+            ..PASS_4
+        };
+        assert!(!try_degenerate_solver(&nr, &no));
+        assert!(!s.at_g1_discontinuity(&sub));
+        assert!(!contains_offset_loop_constraints(&sub));
+    }
+
+    #[test]
+    fn a_failed_solve_with_a_solution_gives_the_status_2() {
+        let (mut s, mut sub) = resolved();
+        let main = s.main;
+        let _ = s.process_for_compute(main, &mut sub, false, false, false);
+        let result = s.solve_numerically(&mut sub, &PASS_4);
+        assert_eq!(result.status, SOLVED_TIGHT);
+        // At the solution, the strict convergence test of `process_failure` passes.
+        let mut nr = s.newton_build(&mut sub);
+        s.initialise_settings(&sub, &mut nr, &PASS_4);
+        assert!(s.process_failure(&mut sub, &mut nr, &PASS_4));
+        assert_eq!((nr.status, nr.stopped), (SOLVED_LOOSE, true));
+        assert_eq!((nr.dword_40, nr.jiggles), (0, 0));
     }
 
     #[test]
