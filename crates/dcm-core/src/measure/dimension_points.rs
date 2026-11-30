@@ -43,6 +43,12 @@ const HELP_POINT_TYPES: u64 = 0x3C_107C;
 /// The type bits of the geometries with a radius: the circle (2) and the fixed-radius circle (12).
 const RADIUS_TYPE_BITS: u32 = 0x404;
 
+/// The type bits of the offset curves (the types 18 to 21).
+const OFFSET_TYPE_BITS: u32 = 0xF_0000;
+
+/// The type bits that `DCM2_dm_measurable_dimension` (0x38cc20) rejects: the types 4, 5, 6, 18, 20, and 21.
+const NOT_MEASURABLE_TYPE_BITS: u32 = 0xD_0070;
+
 /// Stop for a branch that no scenario reaches yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
@@ -714,6 +720,77 @@ pub fn dm_measured_distance(
     if failed {
         return -linear / angular;
     }
+    (p - q).length()
+}
+
+/// Return `true` if the two geometries give a measure of the dimension type `kind`:
+/// `DCM2_dm_measurable_dimension(g1, g2, kind)` (0x38cc20, and its clone 0x389ff0 for the types 0, 6, and 7). O(1).
+///
+/// 1. A type more than 45 gives `false`. The types of the mask 0x300000041036 (1, 2, 4, 5, 12, 18, 44, and 45) give
+///    `true`. A type that is not 0, 6, or 7 (the mask 0xC1) gives `false`.
+/// 2. Two circles of the same type with the dimension type 6 give `true`.
+/// 3. Else a type bit of 0xD0070 at one end (the parametric curves, the spline, the conic, and the offset curves 18,
+///    20, and 21), or the type 17 at one end, gives `false`. All other pairs give `true`.
+///
+/// # Panics
+///
+/// For an offset curve at one end (the type bits 0xF0000): the original compares the base curves of the two ends
+/// (slot 114, task B.3).
+#[must_use]
+pub fn dm_measurable_dimension(g1: &BondGeometry, g2: &BondGeometry, kind: i32) -> bool {
+    let Some(bit) = u32::try_from(kind).ok().filter(|&k| k <= 45).map(|k| 1_u64 << k) else {
+        return false;
+    };
+    if bit & 0x3000_0004_1036 != 0 {
+        return true;
+    }
+    if bit & 0xC1 == 0 {
+        return false;
+    }
+    let (b1, b2) = (g1.type_bit(), g2.type_bit());
+    if (b1 | b2) & OFFSET_TYPE_BITS != 0 {
+        not_ported("the offset curves of DCM2_dm_measurable_dimension", 0x38_cc20, "B.3");
+    }
+    if kind == 6 && g1.kind == g2.kind && b1 & RADIUS_TYPE_BITS != 0 {
+        return true;
+    }
+    let pattern = GeometryKind(17);
+    (b1 | b2) & NOT_MEASURABLE_TYPE_BITS == 0 && g1.kind != pattern && g2.kind != pattern
+}
+
+/// The measure of a dimension of the type 0, 6, or 7 with no direction: `DCM2_dm_measure_dimension(g1, g2, kind,
+/// null)` (0x38cd10). O(1), plus [`gm_near_point_with_globals`].
+///
+/// - The type 6 with two circles of the same type: `|c1 − c2| + (r1 − r2)`, with c the centre (slot 169) and r the
+///   radius (slot 54). The original reads c2, c1, r1, and then r2.
+/// - Else `|p − q|` of the near points `DCM2_gm_near_point(&q, g1, g2, null)` (0x5ccef0): p on g2 and q on g1. A
+///   failure of the near points keeps q = (0, 0) and gives p = (1, 0).
+///
+/// # Panics
+///
+/// For a dimension type that is not 0, 6, or 7 (task G.7), and for an offset curve at one end (the type bits 0xF0000:
+/// the original compares the base curves, slot 114, task B.3). Also for the panics of
+/// [`gm_near_point_with_globals`].
+#[must_use]
+pub fn dm_measure_dimension(g1: &BondGeometry, g2: &BondGeometry, kind: i32, globals: &BondGlobals) -> f64 {
+    if !matches!(kind, 0 | 6 | 7) {
+        not_ported(
+            &format!("the dimension type {kind} of DCM2_dm_measure_dimension"),
+            0x38_cd10,
+            "G.7",
+        );
+    }
+    if (g1.type_bit() | g2.type_bit()) & OFFSET_TYPE_BITS != 0 {
+        not_ported("the offset curves of DCM2_dm_measure_dimension", 0x38_cd10, "B.3");
+    }
+    let view = &globals.view;
+    if kind == 6 && g1.kind == g2.kind && has_radius(g1) {
+        let c2 = g2.value(view);
+        let distance = (g1.value(view) - c2).length();
+        let r1 = g1.radius(view);
+        return distance + (r1 - g2.radius(view));
+    }
+    let (p, q, _) = gm_near_point_with_globals(g1, g2, globals.linear, globals);
     (p - q).length()
 }
 

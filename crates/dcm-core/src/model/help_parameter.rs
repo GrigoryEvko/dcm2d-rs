@@ -118,6 +118,12 @@ impl HelpParameter {
         self.base = self.map_to_parametric_limits(t, limits, tol);
     }
 
+    /// `new_value(h)` (slot 6, 0x619be0): the base parameter gets `h.parameter(true)` in the state `state`, with no
+    /// map into the limits. O(1).
+    pub fn new_value(&mut self, h: &Self, state: ApplyState) {
+        self.base = h.parameter(state, true);
+    }
+
     /// `parameter(transformed)` (slot 4, 0x61b340) in the apply-transforms state `state`. O(1).
     ///
     /// The state 0, or `transformed` = `false`, gives the base. Else the base plus the parameter of the slot of the

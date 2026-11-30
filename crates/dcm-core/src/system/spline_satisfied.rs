@@ -121,8 +121,8 @@ impl<F: Application> System<F> {
     /// (`measure_dimension(&m, true, true, false, null, null)`, 0x415ac0) of a COINCIDENT calls `DCM2_dm_distance`
     /// (0x395570) with the target 0.0 and the correction: [`spline_point_correct_dimension_points`] (the spline first)
     /// or [`point_spline_correct_dimension_points`] (the point first) with a result other than 0 gives m = 0.0. A
-    /// result 0 gives the measure of [`Self::spline_point_measured_distance`]. The result is L > ||m| − |t||, and a
-    /// COINCIDENT has no directed distance.
+    /// result 0 gives the measure of [`Self::spline_point_measured_distance`], and a failed measure gives `false`. The
+    /// result is L > ||m| − |t||, and a COINCIDENT has no directed distance.
     ///
     /// `gdb` measured the 16 calls of `x2_comsol_spline` with the spline first: `DCM2_correct_dimension_points` gives 1
     /// after `DCM2_get_dimension_points` with the result 3 (the label 42), and the result is 1. With the point first,
@@ -154,19 +154,21 @@ impl<F: Application> System<F> {
         );
         let globals = self.bond_globals();
         let (first, second) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
-        if !correct {
-            let m = self.spline_point_measured_distance(&first, &second, &node.data, spline_first);
-            return globals.linear > (m.abs() - t.abs()).abs();
-        }
-        let (corrected, _) = if spline_first {
-            spline_point_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
-        } else {
-            point_spline_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+        let corrected = correct && {
+            let (corrected, _) = if spline_first {
+                spline_point_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+            } else {
+                point_spline_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+            };
+            corrected != 0
         };
-        let m = if corrected == 0 {
-            self.spline_point_measured_distance(&first, &second, &node.data, spline_first)
-        } else {
+        let m = if corrected {
             0.0
+        } else {
+            match self.spline_point_measured_distance(&first, &second, &node.data, spline_first) {
+                Some(m) => m,
+                None => return false,
+            }
         };
         globals.linear > (m.abs() - t.abs()).abs()
     }
@@ -174,12 +176,13 @@ impl<F: Application> System<F> {
     /// The measure of `DCM2_dm_distance` (0x395570) after a correction with the result 0, for a spline and a point in
     /// the order `spline_first`. The type of the data is 6 (a COINCIDENT), thus `DCM2_get_dimension_points` gives the
     /// two new help points h1 and h2 (also `DCM2_get_improved_dimension_points` is that function for two ends with no
-    /// radius). The result 3 gives m = |v(h2) − v(h1)|, with `vector(true)` of the two help points. O(k) in the
-    /// iterations of the projection.
+    /// radius). The result 3 gives m = |v(h2) − v(h1)|, with `vector(true)` of the two help points. The result 0 (a
+    /// failed turning point) is the default case of the switch: `DCM2_dm_distance` gives `false` and writes no m, thus
+    /// `None`. Then slot 93 gives `false`, and `satisfied` gives `false`. O(k) in the iterations of the projection.
     ///
     /// # Panics
     ///
-    /// For a result other than 3 (`LABEL_37` and the failed measure, task B.3), and for the panics of the two
+    /// For a result other than 3 and 0 (`LABEL_37` and the case 2, task B.3), and for the panics of the two
     /// `dimension_points` functions.
     fn spline_point_measured_distance(
         &self,
@@ -187,17 +190,23 @@ impl<F: Application> System<F> {
         second: &crate::construct::geometry::BondGeometry,
         data: &crate::model::dimension::DimensionData,
         spline_first: bool,
-    ) -> f64 {
+    ) -> Option<f64> {
         let globals = self.bond_globals();
         let ctx = &globals.view;
         let (result, v1, v2) = if spline_first {
             let (result, h1, h2) =
                 crate::construct::spline_root::spline_point_dimension_points(first, second, data, &globals);
+            if result == 0 {
+                return None;
+            }
             let v1 = crate::construct::spline_root::help_parameter_point(first, &h1, ctx);
             (result, v1, h2.vector(ctx.state, true))
         } else {
             let (result, v1, h2) =
                 crate::construct::spline_root::point_spline_dimension_points(first, second, data, &globals);
+            if result == 0 {
+                return None;
+            }
             let v2 = crate::construct::spline_root::help_parameter_point(second, &h2, ctx);
             (result, v1, v2)
         };
@@ -206,6 +215,6 @@ impl<F: Application> System<F> {
             "the result {result} of DCM2_get_dimension_points in DCM2_dm_distance (0x395570) of a spline and a point \
              comes with task B.3"
         );
-        (v2 - v1).length()
+        Some((v2 - v1).length())
     }
 }
