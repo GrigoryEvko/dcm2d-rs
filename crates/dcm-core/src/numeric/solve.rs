@@ -1189,7 +1189,7 @@ impl<F: Application> System<F> {
             } else if row.singular.is_some() {
                 self.singular_row_solved(s, row, r, tol1, tol2)
             } else if row.pattern.is_some() {
-                self.pattern_row_solved(row, r, tol1, tol2)
+                self.pattern_row_solved(s, row, r, tol1, tol2)
             } else {
                 self.row_solved(row, r, tol1, tol2)
             };
