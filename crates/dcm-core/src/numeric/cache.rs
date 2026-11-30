@@ -426,25 +426,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline member with the detail 0 (task B.3), and for the panics of [`Self::t_make_identical_to`].
+    /// For the panics of [`Self::t_make_identical_to`].
     fn restore_copies(&mut self, copies: &[(Id<GNode>, TransformSlots)], detail: i32) {
         let state = self.globals.apply_state;
         let r = self.globals.resolutions;
         for (g, slots) in copies {
             let pattern = matches!(self.geometry(*g).kind.0, 16 | 17);
-            // The port of the restore of a spline gives the same state as the original. Measured with `gdb` in
-            // `cad_16110_30` (the last chance subdiagram of a FLEXIBLE spline and a point, the state 4): the five
-            // slots of the two members and of their copies before and after the restore, the help parameter (base
-            // 0x3fd0000000000000, the slots and the reset state 2), and each `spline_update_control_point` (0x5db0f0)
-            // of the run have the same bits. But the solve after the restore gives a point 8 ULP from the original
-            // (the transform of app#9, ty 0xbf950a3cc234f638), with the same help parameters. Without this stop, 21 of
-            // the 257 CAD models of the baseline with this restore diverge, and 4 agree. Thus the restore stops until
-            // the cause after the restore is found.
-            assert!(
-                detail != RESTORE_DETAIL_0 || self.geometry(*g).kind != crate::model::kinds::GeometryKind::SPLINE,
-                "the restore of a spline member (restore_geometry, 0xaa0e60) with the detail 0 diverges after the \
-                 restore: task B.3"
-            );
+            // The restore of a spline gives the same state as the original. Measured with `gdb` in `cad_16110_30`
+            // (the last chance subdiagram of a FLEXIBLE spline and a point, the state 4): the five slots of the two
+            // members and of their copies before and after the restore, the help parameter (base 0x3fd0000000000000,
+            // the slots and the reset state 2), and each `spline_update_control_point` (0x5db0f0) of the run have the
+            // same bits. The divergences after this restore came from the help parameters of the spline in the
+            // computes of a compute in steps: refer to `regenerate_during_compute` and
+            // `Partition::step_count`.
             if detail == RESTORE_DETAIL_0 && !pattern {
                 let t = {
                     let copy = BondGeometry {

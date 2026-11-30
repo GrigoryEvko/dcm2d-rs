@@ -395,6 +395,11 @@ pub struct Partition {
     /// its destructor writes 0 into the bytes +2753 and +2754 ([`Self::try_harder_steps`]). `try_homotopy_solving`
     /// (0x75cc10) reads the two bytes.
     pub compute_in_steps: bool,
+    /// The step count (+2756): the constructor (0x63ed40) writes 0. `compute_in_steps_inner` (0x64c450) writes 0 at its
+    /// start and adds 1 before each `do_the_compute`, and no function writes 0 at its end. Thus a compute after a
+    /// compute in steps reads the count of the last step. `regenerate_during_compute` (0x8fd980) refreshes the help
+    /// parameters of a spline only for a count of 1 or less (`cmp` with `jle`).
+    pub step_count: i32,
     /// The degree of singularity (+3088): `update_degree_of_singularity` (0x97d050) writes the sum of the singular
     /// counts of the subdiagrams of the plan at the end of each `resolve_geometries`
     pub singularity_degree: i32,
@@ -517,6 +522,7 @@ impl Partition {
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,
             compute_in_steps: false,
+            step_count: 0,
             singularity_degree: 0,
             transform_substitutions: Vec::new(),
             model_changes: None,
