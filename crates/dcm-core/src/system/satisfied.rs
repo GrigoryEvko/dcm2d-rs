@@ -830,8 +830,10 @@ impl<F: Application> System<F> {
 
     /// `DCM2_r_node::satisfied(0, 0, false)` (slot 107, 0x93fc50) of an r node. O(1).
     ///
-    /// Slot 82 (0x93dd40) and slot 170 (0x287b50) of the base class give 0. A drag construction (+248 bit 1, slot 88)
-    /// gives `true` at once for the type 61, and for the types 3, 10, and 11 with a passive radius bond. The option
+    /// Slot 82 (0x93dd40) and slot 170 (0x287b50) of the base class give 0. Slot 82 of a renormalise r node (0x93dec0)
+    /// gives 1, thus such a node is satisfied without the manager globals byte +19. A drag construction (+248 bit 1,
+    /// slot 88) gives `true` at once for the type 61, and for the types 3, 10, and 11 with a passive radius bond. The
+    /// option
     /// of slot 107 goes only into slot 82 and slot 170, thus the port has no option argument. For RADIUS, t is the
     /// value of
     /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
@@ -846,18 +848,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::r_satisfied_measure`].
+    /// For a renormalise r node with the manager globals byte +19, and for the panics of
+    /// [`Self::r_satisfied_measure`].
     #[must_use]
     pub fn r_node_satisfied(&self, r: Id<RNode>) -> bool {
         if self.r_nodes[r].lock.is_some() {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
         }
-        // TODO(SKIP_DEFINING_RENORMALISED of lc_being_dragged): without the manager globals byte +19, slot 82 of a
-        // renormalise r node (`DCM2_renormalise_r_node::renormalised`, 0x93dec0) gives 1, thus the original gives
-        // `true` with no measure (measured with `gdb` in the COMSOL model 9244). The port measures such a node. With
-        // the early `true`, the last chance of the CAD model 5514 solves where the original does not, because
-        // `lc_being_dragged` does not skip the defining renormalised d nodes yet. Thus the model leaves "agree".
+        // Without the manager globals byte +19, slot 82 decides first: `DCM2_renormalise_r_node::renormalised`
+        // (0x93dec0) gives 1, thus a renormalise r node is satisfied with no measure. Measured with `gdb` in the
+        // COMSOL model 9244: the two RADIUS renormalise r nodes of `numerical_occs_solved` give 1 at once.
+        if self.r_renormalised(r) {
+            assert!(
+                !self.globals.use_best_code,
+                "slot 95 of a renormalise r node with the manager globals byte +19 (solved_value, 0x93fb40) comes \
+                 with task S.3"
+            );
+            return true;
+        }
         // A `DCM2_directed_r_node` has its own slot 170 (`from_directed`).
         self.stop_at_directed_r_override(r, 170);
         // LABEL_6 (0x93fc50): a drag construction (+248 bit 1, slot 88) of the type 61, or of the type 3, 10, or 11
