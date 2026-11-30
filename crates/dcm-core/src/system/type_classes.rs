@@ -33,8 +33,8 @@ pub(crate) mod symmetric_about;
 pub use alignment::{AlignmentClass, AlignmentNode};
 pub use coincident::MutualCoincident;
 pub use internal_freedom::{
-    EqualIntfNode, FreedomList, InternalFreedom, constrainable_internal_freedom_type, d_type, intf_index,
-    merge_constrained_values, n_constrainable_internal_freedoms,
+    ConstrainedValue, EqualIntfNode, FreedomList, InternalFreedom, constrainable_internal_freedom_type, d_type,
+    intf_index, n_constrainable_internal_freedoms,
 };
 pub use make::sub_class;
 

@@ -17,7 +17,7 @@
 use dcm_frustum::app::Application;
 
 use super::super::nodes::GNode;
-use super::super::type_classes::{FcState, InternalFreedom};
+use super::super::type_classes::InternalFreedom;
 use super::super::{Partition, System};
 use super::tree::{PatternTree, only_points};
 use crate::model::arena::Id;
@@ -223,28 +223,10 @@ impl<F: Application> System<F> {
     }
 }
 
-/// `DCM2_internal_freedom::can_be_merged(a1)` (0x65ebc0): `DCM2_constrained_value::can_be_merged` (0x303e80) of the
-/// two constrained values (+72). O(1).
-///
-/// The scalar types (+64 of the value, which the constructor 0x303850 writes, and +208 of the internal freedom) must
-/// be equal. Then the states (+32 of the value) decide: `DCM2_merge_fcs` (0x330650, [`FcState::merge`]) must not give
-/// the state 5 (contradicted). The states (2, 2) and (3, 3) compare the values.
-///
-/// # Panics
-///
-/// For the states (2, 2) and (3, 3): the port does not keep the value of an internal freedom (task B.4).
+/// `DCM2_internal_freedom::can_be_merged(a1)` (0x65ebc0): `DCM2_constrained_value::can_be_merged` (0x303e80,
+/// [`crate::system::type_classes::ConstrainedValue::can_be_merged`]) of the two constrained values (+72). O(1).
 pub(crate) fn internal_freedoms_can_be_merged(a: &InternalFreedom, b: &InternalFreedom) -> bool {
-    if a.scalar != b.scalar {
-        return false;
-    }
-    assert!(
-        !matches!(
-            (a.state, b.state),
-            (FcState::Defined, FcState::Defined) | (FcState::Fixed, FcState::Fixed)
-        ),
-        "the compare of two values of DCM2_constrained_value::can_be_merged (0x303e80) comes with task B.4"
-    );
-    a.state.merge(b.state) != FcState::Contradicted
+    a.value.can_be_merged(&b.value)
 }
 
 /// `DCM2_vec_2d::measured_parallel_alignment(a1)` (0xb800f0): 3 (ANTI_ALIGN) if `a · b` (`D3U_vec2::operator%`) is 0

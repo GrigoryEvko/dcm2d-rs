@@ -178,7 +178,7 @@ fn port_tables(file: &str, steps: usize, indices: &[usize]) -> PortTables {
                 .into_iter()
                 .map(|f| {
                     let nodes = f.members.iter().map(|m| (ids[&m.g], m.index, m.dim)).collect();
-                    (f.number, f.state, f.scalar, nodes)
+                    (f.number, f.value.state, f.scalar, nodes)
                 })
                 .collect();
             let rows = indices.iter().map(|&i| port_rows(system, &ids, p, i)).collect();

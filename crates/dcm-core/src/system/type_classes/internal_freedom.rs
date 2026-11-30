@@ -15,13 +15,18 @@
 //! `set_equal_intf_node` 0x614830). The port keeps the internal freedom of each record entry
 //! ([`super::TypeClasses::intf_nodes`]).
 //!
+//! # The constrained value
+//!
+//! The constrained value (+72, a [`ConstrainedValue`]) has a state and three values. A geometry that does not move
+//! (or a geometry in a set) gives its internal freedom its measured value
+//! ([`System::measured_internal_freedom`]) with the state 3. Measured with `gdb` in the CAD seeds 2297, 3370,
+//! 21151, 23936, 25461, and 29307: the measured geometries are fixed circles and fixed ellipses, and each internal
+//! freedom of such a geometry has the state 3 with the radius of the cache.
+//!
 //! # The cases that the port does not have
 //!
-//! The port has the constrained value of an internal freedom as its state only. A case that needs the value (a
-//! geometry that does not move, a rigid r node, the merge of two values) gives the name of the case as an error, and
-//! the caller marks the types tables. Then the readers of the classes stop at it. Measured with `gdb` in the six
-//! COMSOL scenarios with circles and in `c8_fillet`: no scenario reaches these cases, and each internal freedom has
-//! the state 0 or 1.
+//! A case that the port does not have (a rigid r node, the equal radius that the merge of the list makes, the
+//! prune of two values) gives the name of the case as an error or a panic.
 
 use dcm_frustum::app::Application;
 
@@ -31,6 +36,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::cache::a_dimension;
+use crate::system::move_evaluate::G_MOVED;
 use crate::system::nodes::{FixedState, GNode, RNode};
 use crate::system::{Partition, System};
 
@@ -40,6 +46,8 @@ pub(crate) const RADIUS: i32 = 3;
 const MAJOR_RADIUS: i32 = 10;
 /// The dimension type MINOR_RADIUS: the second constrainable internal freedom of an ellipse
 const MINOR_RADIUS: i32 = 11;
+/// The dimension type PATTERN_VALUE (`PATT2D_EXT|0x1`): the constrainable internal freedom of a pattern
+const PATTERN_VALUE: i32 = 27;
 /// Bit 27 of the g node flag word +488 (bit 3 of the byte +491), which `unmovable_without_dragged` (0x5e66e0) reads
 const UNMOVABLE_BIT_491: u32 = 0x0800_0000;
 /// `CSWTCH.638` (0xb87e40, read with `gdb` on the file): the count of the constrainable internal freedoms of each
@@ -57,10 +65,113 @@ pub struct InternalFreedom {
     pub number: i32,
     /// The scalar type (+208): 1 for a circular pattern, else 0
     pub scalar: i32,
-    /// The state of the constrained value (+72 → +32, thus +104)
-    pub state: FcState,
+    /// The constrained value (+72). Its state (+72 → +32) is the dword +104 of the internal freedom.
+    pub value: ConstrainedValue,
     /// The equal intf nodes (the list +200, `equal_intf_node_list`), from the head
     pub members: Vec<EqualIntfNode>,
+}
+
+/// A `DCM2_constrained_value` (vtable 0xd8d398) with the fields that the port reads.
+///
+/// The bytes +96, +97, and +98 are 0 after the two constructors of the port, and the copy (slot 2) copies them,
+/// thus the compares of these bytes always agree. The byte +104 (a value in a range, `DCM2_map_into_range`) is 0: the
+/// constructor 0x303b50 sets it only for a g node with a t node (slot 279), and `DCM2_g_node::t_node` (0x2775d0)
+/// gives null (measured with `gdb` in the CAD seed 21151: the g node of a fixed circle has the vtable of
+/// `DCM2_g_node`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ConstrainedValue {
+    /// The state (+32)
+    pub state: FcState,
+    /// The tolerance (+56): the angular resolution (manager globals +96) for the scalar type 1, else the linear
+    /// resolution (+88)
+    pub tolerance: f64,
+    /// The scalar type (+64)
+    pub scalar: i32,
+    /// The three values (+72, +80, +88)
+    pub values: [f64; 3],
+    /// The index of the internal freedom (+100): −1 for a measured value
+    pub index: i32,
+}
+
+impl ConstrainedValue {
+    /// `DCM2_constrained_value(global_data, globals, scalar)` (0x303850): the state 0, the values 0, and the index
+    /// −1. O(1).
+    #[must_use]
+    pub fn new(scalar: i32, linear: f64, angular: f64) -> Self {
+        Self {
+            state: FcState::Free,
+            tolerance: if scalar == 1 { angular } else { linear },
+            scalar,
+            values: [0.0; 3],
+            index: -1,
+        }
+    }
+
+    /// `DCM2_constrained_value(global_data, globals, v, g, scalar, index)` (0x303b50): the state 3 (fixed), and the
+    /// three values v. O(1).
+    #[must_use]
+    pub fn fixed(v: f64, scalar: i32, index: i32, linear: f64, angular: f64) -> Self {
+        Self {
+            state: FcState::Fixed,
+            values: [v; 3],
+            index,
+            ..Self::new(scalar, linear, angular)
+        }
+    }
+
+    /// `true` if the value `i` of `self` and of `a1` differ: the tolerance (+56) is not more than
+    /// `|self − a1|` (`comisd` with `jbe`, thus a NaN differs). O(1).
+    fn differs(&self, a1: &Self, i: usize) -> bool {
+        jbe(self.tolerance, (self.values[i] - a1.values[i]).abs())
+    }
+
+    /// `DCM2_constrained_value::merge(a1)` (0x304250). O(1).
+    ///
+    /// - The states (2, 2): a difference of one of the three values gives the state 5.
+    /// - The states (3, 3): a difference of the first value gives the state 5.
+    /// - The states 2 and 3 with a different state of `a1`, and the state 4: `DCM2_merge_fcs`.
+    /// - The states 0, 1, and 5: `DCM2_merge_fcs`, and a result of 2 thru 4 copies `a1` (slot 2,
+    ///   `DCM2_constrained_value::copy`, 0x301460: the state, the tolerance, the scalar type, the values, and the
+    ///   index).
+    pub fn merge(&mut self, a1: &Self) {
+        use FcState::{Defined, Fixed, Frozen};
+        match (self.state, a1.state) {
+            (Defined, Defined) => {
+                if (0..3).any(|i| self.differs(a1, i)) {
+                    self.state = FcState::Contradicted;
+                }
+            }
+            (Fixed, Fixed) => {
+                if self.differs(a1, 0) {
+                    self.state = FcState::Contradicted;
+                }
+            }
+            (Defined | Fixed | Frozen, b) => self.state = self.state.merge(b),
+            (a, b) => {
+                let merged = a.merge(b);
+                self.state = merged;
+                if matches!(merged, Defined | Fixed | Frozen) {
+                    *self = *a1;
+                }
+            }
+        }
+    }
+
+    /// `DCM2_constrained_value::can_be_merged(a1)` (0x303e80). O(1).
+    ///
+    /// The scalar types (+64) must be equal. The states (2, 2) compare the three values, the states (3, 3) the first
+    /// value. Each other pair gives `true` if `DCM2_merge_fcs` does not give 5.
+    #[must_use]
+    pub fn can_be_merged(&self, a1: &Self) -> bool {
+        if self.scalar != a1.scalar {
+            return false;
+        }
+        match (self.state, a1.state) {
+            (FcState::Defined, FcState::Defined) => !(0..3).any(|i| self.differs(a1, i)),
+            (FcState::Fixed, FcState::Fixed) => !self.differs(a1, 0),
+            (a, b) => a.merge(b) != FcState::Contradicted,
+        }
+    }
 }
 
 /// A `DCM2_equal_intf_node` (0x48 bytes, constructor 0x661210, vtable 0xde6e40): one internal freedom of one
@@ -138,39 +249,6 @@ pub const fn d_type(comp: GComp, kind: GeometryKind) -> i32 {
     }
 }
 
-/// `DCM2_constrained_value::merge(a1)` (0x304250) of two states, for the values that the port has: the result
-/// state. O(1).
-///
-/// The states 2 and 3 with a different state of `a1`, and the state 4, give `DCM2_merge_fcs`. The states 0, 1, and 5
-/// give `DCM2_merge_fcs`, and a result of 2 thru 4 copies the values of `a1` (slot 2).
-///
-/// # Errors
-///
-/// For the states (2, 2) and (3, 3), which compare the two values, and for a copy of the values: the port does not
-/// keep the value of an internal freedom.
-pub fn merge_constrained_values(this: FcState, a1: FcState) -> Result<FcState, String> {
-    use FcState::{Defined, Fixed, Frozen};
-    match (this, a1) {
-        (Defined, Defined) | (Fixed, Fixed) => Err(
-            "the compare of two values of DCM2_constrained_value::merge (0x304250) of an internal freedom (task B.5, \
-             part t)"
-                .to_owned(),
-        ),
-        (Defined | Fixed | Frozen, _) => Ok(this.merge(a1)),
-        _ => {
-            let merged = this.merge(a1);
-            if matches!(merged, Defined | Fixed | Frozen) {
-                return Err(
-                    "the copy of the value (slot 2) of DCM2_constrained_value::merge (0x304250) of an internal freedom \
-                     (task B.5, part t)"
-                        .to_owned(),
-                );
-            }
-            Ok(merged)
-        }
-    }
-}
-
 impl<F: Application> System<F> {
     /// `DCM2_g_node::verify_equal_intf_node(d, tt)` (0x6613e0): the internal freedom of the equal intf node of `g` for
     /// the dimension type `dim` in `tt`. O(r) for r radius bonds of `g`.
@@ -204,6 +282,8 @@ impl<F: Application> System<F> {
             return Ok(f);
         }
         let scalar = i32::from(self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN);
+        let resolutions = &self.globals.resolutions;
+        let value = ConstrainedValue::new(scalar, resolutions.linear, resolutions.angular);
         let list = self.type_classes.freedom_lists.entry((p, tt)).or_default();
         list.last_number += 1;
         let number = list.last_number;
@@ -212,7 +292,7 @@ impl<F: Application> System<F> {
             tt,
             number,
             scalar,
-            state: FcState::Free,
+            value,
             members: vec![EqualIntfNode { g, index, dim }],
         });
         self.type_classes
@@ -229,22 +309,24 @@ impl<F: Application> System<F> {
     /// `DCM2_internal_freedom::add(g, d)` (0x6610a0) of a geometry of a partition list. O(r) for r radius bonds.
     ///
     /// A geometry in a set (`my_set(g, true)`) or a geometry that does not move (slot 95,
-    /// [`Self::unmovable_without_dragged`]) measures its internal freedom (`measured_internal_freedom`) and merges a
-    /// constrained value with that value. For the other geometries, each of the first (active count, read again after
-    /// each bond) radius bonds of +176 from the head with an r node of the type `dim` gets
+    /// [`Self::unmovable_without_dragged`]) measures its internal freedom ([`Self::measured_internal_freedom`]). A
+    /// fixed constrained value with that value (0x303b50, the scalar type +208 and the index −1,
+    /// [`ConstrainedValue::fixed`]) then merges into the constrained value of `f` ([`ConstrainedValue::merge`]). This
+    /// path has no test of a change to the state 5. For the other geometries, each of the first (active count, read
+    /// again after each bond) radius bonds of +176 from the head with an r node of the type `dim` gets
     /// [`Self::add_r_node_to_internal_freedom`].
     ///
     /// # Errors
     ///
-    /// For a geometry in a set or a geometry that does not move: the port does not keep the value. And the errors of
-    /// [`Self::add_r_node_to_internal_freedom`].
+    /// The errors of [`Self::measured_internal_freedom`] and of [`Self::add_r_node_to_internal_freedom`].
     pub fn add_to_internal_freedom(&mut self, f: Id<InternalFreedom>, g: Id<GNode>, dim: i32) -> Result<(), String> {
         if self.measured(g) {
-            return Err(
-                "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470) of a geometry that does not \
-                 move in DCM2_internal_freedom::add (0x6610a0, task B.5, part t)"
-                    .to_owned(),
-            );
+            let v = self.measured_internal_freedom(g, dim)?;
+            let resolutions = &self.globals.resolutions;
+            let scalar = self.type_classes.freedoms[f].scalar;
+            let measured = ConstrainedValue::fixed(v, scalar, -1, resolutions.linear, resolutions.angular);
+            self.type_classes.freedoms[f].value.merge(&measured);
+            return Ok(());
         }
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return Ok(());
@@ -270,13 +352,96 @@ impl<F: Application> System<F> {
         self.my_set(g).is_some() || self.unmovable_without_dragged(g)
     }
 
-    /// `true` if the types tables of `p` and `tt` have the mark of the measured value of a geometry that does not move
-    /// (`make::MEASURED_VALUE_MARK`). O(m) for m marks.
-    fn has_measured_value_mark(&self, p: Id<Partition>, tt: u8) -> bool {
-        self.type_classes
-            .marks(p, tt)
-            .iter()
-            .any(|m| m.starts_with(super::make::MEASURED_VALUE_MARK))
+    /// The measured value of the internal freedom `dim` of `g`, in `DCM2_internal_freedom::add(g, d)` (0x6610a0).
+    /// O(1).
+    ///
+    /// 1. A copy of the geometry (`DCM2_copy_geometry`, 0x5bc4e0) keeps the slots of the geometry.
+    /// 2. `reset_transform_to_start` (0x5b5500): the slot S(state) of the copy becomes the identity.
+    /// 3. With a move transform of the system (`get_move_transform`, 0x6ff0e0: the last command 4 or 7 of the
+    ///    partition, bit 5 of +488, and the node in the model changes), `apply_transform(T, false)` (0x5da760) of the
+    ///    copy.
+    /// 4. `DCM2_geometry::measured_internal_freedom(d)` (0x5b0470) of the copy: for a circle (the types 2 and 12) and
+    ///    RADIUS, `circle_radius(true)` (slot 54, 0x5b8a20). For an ellipse, MAJOR_RADIUS gives
+    ///    `ellipse_major_radius(true)` (slot 57, 0x43f9d0) and MINOR_RADIUS gives `ellipse_minor_radius(true)` (slot
+    ///    58, 0x43fa40). For a pattern (the types 16 and 17) and PATTERN_VALUE, `pattern_value(true)` (slot 86,
+    ///    0x5b8a80). Each reads the value of the original with no transform. In an apply state other than 0, offset 1
+    ///    (offset 2 for the minor radius) of the transform of the copy goes into the value if it is not 0.0
+    ///    (`apply_tr_offset_1_to`, 0x5b86d0, and `apply_tr_offset_2_to`, 0x5b9560).
+    ///
+    /// # Errors
+    ///
+    /// For a part child with no cache (the copy reads the geometry through the frustum), for the types 18 thru 21
+    /// (slot 129) and 25 (slot 87), for a pair of a type and a dimension type that gives no value, and for a
+    /// geometry with no cached value.
+    pub fn measured_internal_freedom(&self, g: Id<GNode>, dim: i32) -> Result<f64, String> {
+        self.internal_freedom_value(g, dim, true)
+    }
+
+    /// Geometry slot 49 (`DCM2_geometry::measured_internal_freedom(d)`, 0x5b0470) of the geometry of `g` itself, with
+    /// its present transform, as `DCM2_internal_freedom::prune` (0x65ed10) calls it. O(1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::measured_internal_freedom`]: a part child with no cache reads through the frustum.
+    pub fn present_internal_freedom(&self, g: Id<GNode>, dim: i32) -> Result<f64, String> {
+        self.internal_freedom_value(g, dim, false)
+    }
+
+    /// The value of [`Self::measured_internal_freedom`] (for a copy, `copy`) or of
+    /// [`Self::present_internal_freedom`]. O(n) in the nodes of the model changes.
+    fn internal_freedom_value(&self, g: Id<GNode>, dim: i32, copy: bool) -> Result<f64, String> {
+        let geometry = self.geometry(g);
+        let kind = geometry.kind;
+        let stop = |what: &str| -> Result<f64, String> {
+            Err(format!(
+                "{what} in DCM2_geometry::measured_internal_freedom (0x5b0470) of the geometry type {} and the \
+                 dimension type {dim} (task B.5, part t)",
+                kind.0
+            ))
+        };
+        if geometry.frustum_reads {
+            return stop("the read of a part child with no cache");
+        }
+        let cached = self.cached_value(g);
+        let (raw, second) = match (kind.0, dim, cached) {
+            (2 | 12, RADIUS, Some(GeometryValue::Circle { radius, .. })) => (radius, false),
+            (3, MAJOR_RADIUS, Some(GeometryValue::Ellipse { major_radius, .. })) => (major_radius, false),
+            (3, MINOR_RADIUS, Some(GeometryValue::Ellipse { minor_radius, .. })) => (minor_radius, true),
+            (16 | 17, PATTERN_VALUE, _) => match geometry.pattern {
+                Some(data) => (data.value, false),
+                None => return stop("a pattern with no pattern data"),
+            },
+            (18..=21 | 25, ..) => return stop("slot 129 or slot 87 of a parametric geometry"),
+            _ => return stop("a geometry with no measured value"),
+        };
+        let view = self.bond_globals().view;
+        if view.state.0 == 0 {
+            return Ok(raw);
+        }
+        let mut slots = geometry.slots;
+        if copy {
+            slots.slots[view.state.slot()].set_identity();
+            if let Some(t) = self.move_transform(g) {
+                slots.apply(view.state, &t, false, view.angular, view.epsilon, view.renorm);
+            }
+        }
+        let t = slots.read(view.state, view.angular, view.epsilon);
+        let offset = if second { t.offset_2 } else { t.offset_1 };
+        Ok(if offset != 0.0 { offset + raw } else { raw })
+    }
+
+    /// `DCM2_idimension_system::get_move_transform(g)` (0x6ff0e0): with the last command 4 or 7 of the partition of
+    /// `g`, bit 5 of +488 ([`G_MOVED`]), and model changes with one node or more, the transform of the index of `g` in
+    /// the model changes (`DCM2_model_changes::index`, 0x6f5e60). O(n) in the nodes of the model changes.
+    fn move_transform(&self, g: Id<GNode>) -> Option<crate::model::transform::Transform2d> {
+        let p = self.partition_of(g);
+        let q = &self.partitions[p];
+        if !matches!(q.last_command, 4 | 7) || self.g_nodes[g].flags & G_MOVED == 0 {
+            return None;
+        }
+        let changes = q.model_changes.as_ref()?;
+        let i = changes.nodes.iter().position(|&x| x == g)?;
+        changes.transforms.get(i).copied()
     }
 
     /// `DCM2_internal_freedom::add(r)` (0x660bd0) of an r node of the port. O(1).
@@ -291,10 +456,10 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// For a rigid r node: the port does not keep the value. And for a change to the state 5
-    /// ([`Self::check_now_contradicted`]).
+    /// For a rigid r node: the index of the internal freedom of the r node (`DCM2_r_node::internal_freedom_index`,
+    /// 0x940720) is not ported.
     pub fn add_r_node_to_internal_freedom(&mut self, f: Id<InternalFreedom>, r: Id<RNode>) -> Result<(), String> {
-        let before = self.type_classes.freedoms[f].state;
+        let before = self.type_classes.freedoms[f].value.state;
         let node = &self.r_nodes[r];
         if node.rigid {
             return Err(
@@ -304,29 +469,39 @@ impl<F: Application> System<F> {
             );
         }
         if a_dimension(node.kind) {
-            let state = &mut self.type_classes.freedoms[f].state;
+            let state = &mut self.type_classes.freedoms[f].value.state;
             *state = state.merge(FcState::PartiallyDefined);
         }
-        self.check_now_contradicted(f, before)
+        self.contradict_members_after(f, before);
+        Ok(())
     }
 
     /// The end of `DCM2_internal_freedom::add` (0x660bd0) and of `include` (0x65ea10): a change of the state of `f`
-    /// from `before` to 5 calls `force_contradicted` (0xb32a30) and `now_contradicted` on the type class of each
-    /// member. O(1).
-    ///
-    /// # Errors
-    ///
-    /// For such a change: the port does not have `force_contradicted`.
-    pub fn check_now_contradicted(&self, f: Id<InternalFreedom>, before: FcState) -> Result<(), String> {
-        let state = self.type_classes.freedoms[f].state;
-        if before != FcState::Contradicted && state == FcState::Contradicted {
-            return Err(
-                "DCM2_type_class::force_contradicted (0xb32a30) of the members of a contradicted internal freedom \
-                 (task B.5, part t)"
-                    .to_owned(),
-            );
+    /// from `before` to 5 calls [`Self::contradict_members`]. O(m) for m members.
+    pub fn contradict_members_after(&mut self, f: Id<InternalFreedom>, before: FcState) {
+        if before != FcState::Contradicted && self.type_classes.freedoms[f].value.state == FcState::Contradicted {
+            self.contradict_members(f);
         }
-        Ok(())
+    }
+
+    /// For each member of `f` from the head with a type class (`DCM2_g_node::type_class()`, 0xb39120: the class of
+    /// the full component of the geometry type, `g_comp`, in the active tt): `DCM2_type_class::force_contradicted`
+    /// (0xb32a30, `overdefine_class`) and `now_contradicted` (0xb329d0: the byte +12 of the types tables
+    /// becomes 1). O(m) for m members.
+    pub fn contradict_members(&mut self, f: Id<InternalFreedom>) {
+        let p = self.type_classes.freedoms[f].partition;
+        let tt = self.active_tt(p);
+        let members: Vec<Id<GNode>> = self.type_classes.freedoms[f].members.iter().map(|m| m.g).collect();
+        for g in members {
+            let comp = GComp::of_kind(self.geometry(g).kind);
+            let Some(class) = self.type_classes.type_class_unchecked(g, comp, tt) else {
+                continue;
+            };
+            self.overdefine_class(class);
+            let c = &self.type_classes.classes[class];
+            let key = (c.partition, c.tt);
+            self.type_classes.tables.entry(key).or_default().contradicted = true;
+        }
     }
 
     /// `DCM2_g_node::unmovable_without_dragged()` (0x5e66e0, slot 95) of a node of a partition list. O(1).
@@ -367,27 +542,21 @@ impl<F: Application> System<F> {
 
     /// `DCM2_internal_freedom::include(a1)` (0x65ea10). O(m) for m members.
     ///
-    /// For two different internal freedoms: `DCM2_constrained_value::merge` ([`merge_constrained_values`]) of the two
-    /// states, and the test of a change to the state 5. Then each equal intf node of `a1` from its head goes to the
-    /// head of the members of `this` (slot 20, `DCM2_node::move_to_list(list, null)`), and its record entry gives
-    /// `this`. Then slot 21 erases `a1` ([`Self::erase_internal_freedom`]). Measured with `gdb` in the equal radius of
-    /// `x2_comsol_circles`: the states 0 and 1 give 1.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`merge_constrained_values`] and of [`Self::check_now_contradicted`]. Then `a1` stays.
-    pub fn include_internal_freedom(
-        &mut self,
-        this: Id<InternalFreedom>,
-        a1: Id<InternalFreedom>,
-    ) -> Result<(), String> {
+    /// For two different internal freedoms: `DCM2_constrained_value::merge` ([`ConstrainedValue::merge`]) of the two
+    /// constrained values, and a change to the state 5 contradicts the members of `this`
+    /// ([`Self::contradict_members_after`]). Then each equal intf node of `a1` from its head goes to the head of the
+    /// members of `this` (slot 20, `DCM2_node::move_to_list(list, null)`), and its record entry gives `this`. Then
+    /// slot 21 erases `a1` ([`Self::erase_internal_freedom`]). Measured with `gdb` in the equal radius of
+    /// `x2_comsol_circles`: the states 0 and 1 give 1. In the CAD seed 21151, the states 3 (a fixed circle) and 1
+    /// give 5.
+    pub fn include_internal_freedom(&mut self, this: Id<InternalFreedom>, a1: Id<InternalFreedom>) {
         if this == a1 {
-            return Ok(());
+            return;
         }
-        let before = self.type_classes.freedoms[this].state;
-        let merged = merge_constrained_values(before, self.type_classes.freedoms[a1].state)?;
-        self.type_classes.freedoms[this].state = merged;
-        self.check_now_contradicted(this, before)?;
+        let before = self.type_classes.freedoms[this].value.state;
+        let other = self.type_classes.freedoms[a1].value;
+        self.type_classes.freedoms[this].value.merge(&other);
+        self.contradict_members_after(this, before);
         let tt = self.type_classes.freedoms[a1].tt;
         let members = std::mem::take(&mut self.type_classes.freedoms[a1].members);
         for node in members {
@@ -395,7 +564,6 @@ impl<F: Application> System<F> {
             self.type_classes.intf_nodes.insert((node.g, tt, node.index), this);
         }
         self.erase_internal_freedom(a1);
-        Ok(())
     }
 
     /// `DCM2_internal_freedom::erase()` (0x660fe0, slot 21): each equal intf node leaves the record of its geometry
@@ -438,132 +606,162 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_internal_freedom_list::merge()` (0x660050) on the list of the active tt, in
-    /// `update_type_classes_from_constraints`. O(f) for f internal freedoms.
+    /// `update_type_classes_from_constraints`. O(f²·m) for f internal freedoms and m members.
     ///
-    /// With two internal freedoms or more, the function compares each pair of internal freedoms with the state 2 or 3
-    /// (and with constraints, slots 199 and 200: `DCM2_g_node::n_constraints(true)` and `n_internal_constraints`,
-    /// measured). For a pair whose values can be merged it makes an equal radius between them (`make_constraint`).
-    /// The states 2 and 3 do not occur in the port without a mark (refer to the module text): thus the function does
-    /// no work.
+    /// With two internal freedoms or more, each internal freedom A from the head to the internal freedom before the
+    /// tail compares itself with each internal freedom B after it, if A and B have constraints and the state 2 or 3.
+    /// The constraints of an internal freedom are the sum, over its members, of slot 199 (`n_constraints(true)`) minus
+    /// slot 200 (`n_internal_constraints`), and the test is that the sum is not 0. For A and B whose values can merge
+    /// (`DCM2_constrained_value::can_be_merged`, [`ConstrainedValue::can_be_merged`]), the original makes an equal
+    /// radius (`make_constraint` with the type 12, 44, or 45) between a fixed member of each (or the first member).
+    /// Measured with `gdb` in the CAD seeds 2297, 3370, 23936, and 29307: the major and the minor radius of a fixed
+    /// ellipse have the state 3, and `can_be_merged` gives 0.
     ///
     /// # Errors
     ///
-    /// For a list of two internal freedoms or more with the state 2 or 3.
-    ///
-    /// After the mark of the measured value of a geometry that does not move (`make::MEASURED_VALUE_MARK`),
-    /// the original gives the internal freedom of that geometry the state 3 and its measured value, and the port keeps
-    /// the state 0. The original makes an equal radius (`make_constraint`) for two such internal freedoms whose members
-    /// have constraints (the sum of slot 199 `n_constraints(true)` minus slot 200 `n_internal_constraints` is not 0)
-    /// and whose values can merge (`DCM2_constrained_value::can_be_merged`, 0x303e80, the states 3 and 3: the tolerance
-    /// +56, the linear resolution for the scalar type 0, is more than the absolute difference). For a circle, the
-    /// measured RADIUS is the radius of the cache (slot 432, `circle_radius(true)`). For an ellipse, the measured
-    /// MAJOR_RADIUS and MINOR_RADIUS are the two radii of the cache (slots 456 and 464,
-    /// `DCM2_ellipse::ellipse_major_radius(true)` and `ellipse_minor_radius(true)`, as `measured_internal_freedom`
-    /// 0x5b0470 calls them). As for the circle, the port does not apply the scale and the offset of the status 1.
-    ///
-    /// # Panics
-    ///
-    /// After the mark of the measured value: for two internal freedoms with values that can merge (the equal radius
-    /// is not ported), and for a measured member that is not a circle or an ellipse with a cache.
+    /// For two internal freedoms whose values can merge: the equal radius of the merge is not ported.
     pub fn merge_internal_freedom_list(&self, p: Id<Partition>, tt: u8) -> Result<(), String> {
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return Ok(());
         };
-        if self.has_measured_value_mark(p, tt) {
-            let mut values = Vec::new();
-            for &f in &list.freedoms {
-                let members = &self.type_classes.freedoms[f].members;
-                let Some(measured) = members.iter().find(|m| self.measured(m.g)) else {
-                    continue;
-                };
-                let constraints: i32 = members
-                    .iter()
-                    .map(|m| self.n_constraints(m.g, true) - self.n_internal_constraints(m.g))
-                    .sum();
-                if constraints == 0 {
-                    continue;
-                }
-                let value = match (measured.dim, self.cached_value(measured.g)) {
-                    (RADIUS, Some(GeometryValue::Circle { radius, .. })) => Some(radius),
-                    (MAJOR_RADIUS, Some(GeometryValue::Ellipse { major_radius, .. })) => Some(major_radius),
-                    (MINOR_RADIUS, Some(GeometryValue::Ellipse { minor_radius, .. })) => Some(minor_radius),
-                    _ => None,
-                };
-                let Some(radius) = value else {
-                    panic!(
-                        "the measured value of the dimension type {} of the geometry type {} in \
-                         DCM2_internal_freedom_list::merge (0x660050) comes with task B.5, part t",
-                        measured.dim,
-                        self.geometry(measured.g).kind.0
+        let freedoms = &list.freedoms;
+        let constrained = |f: Id<InternalFreedom>| {
+            let freedom = &self.type_classes.freedoms[f];
+            let count: i32 = freedom
+                .members
+                .iter()
+                .map(|m| self.n_constraints(m.g, true) - self.n_internal_constraints(m.g))
+                .sum();
+            count != 0 && matches!(freedom.value.state, FcState::Defined | FcState::Fixed)
+        };
+        for (i, &a) in freedoms.iter().enumerate().take(freedoms.len().saturating_sub(1)) {
+            if !constrained(a) {
+                continue;
+            }
+            for &b in &freedoms[i + 1..] {
+                let values = (self.type_classes.freedoms[a].value, self.type_classes.freedoms[b].value);
+                if constrained(b) && values.0.can_be_merged(&values.1) {
+                    return Err(
+                        "the equal radius (make_constraint) of DCM2_internal_freedom_list::merge (0x660050) between two \
+                         internal freedoms whose values can merge (task B.5, part t)"
+                            .to_owned(),
                     );
-                };
-                values.push(radius);
+                }
             }
-            let linear = self.globals.resolutions.linear;
-            for (i, a) in values.iter().enumerate() {
-                assert!(
-                    values[i + 1..].iter().all(|b| jbe(linear, (a - b).abs())),
-                    "the equal radius of DCM2_internal_freedom_list::merge (0x660050) between two measured values comes \
-                     with task B.5, part t"
-                );
-            }
-        }
-        let defined = list
-            .freedoms
-            .iter()
-            .any(|&f| matches!(self.type_classes.freedoms[f].state, FcState::Defined | FcState::Fixed));
-        if list.freedoms.len() > 1 && defined {
-            return Err(
-                "DCM2_internal_freedom_list::merge (0x660050) of an internal freedom with the state 2 or 3 (task B.5, \
-                 part t)"
-                    .to_owned(),
-            );
         }
         Ok(())
     }
 
     /// `DCM2_internal_freedom_list::prune()` (0x65ffb0) on the list of the active tt, at the decompiled line 2255 of
-    /// `prune_overconstrained`: `DCM2_internal_freedom::prune` (0x65ed10) of each internal freedom returns at once
-    /// unless its state is 3. The state 3 does not occur in the port (refer to the module text). O(f) for f internal
-    /// freedoms.
-    ///
-    /// After the mark of the measured value of a geometry that does not move (`make::MEASURED_VALUE_MARK`),
-    /// the internal freedom of that geometry has the state 3 in the original, and the port keeps the state 0. Its
-    /// prune changes the graph only with two members or more with a value (the measured value, or the value of a
-    /// rigid RADIUS: `set_status(14)` or `force_contradicted`), or with a circular pattern member
-    /// (`prune_circular_pattern_angles`). An internal freedom gets a second member only from an equal radius (the d
-    /// node types 12, 44, and 45). Measured with `gdb`: in 15 recorded scenarios with this mark, each internal freedom
-    /// with the state 3 has one member, and its prune changes nothing.
+    /// `prune_overconstrained`: [`Self::prune_internal_freedom`] of each internal freedom from the head. O(f·m·r) for
+    /// f internal freedoms, m members, and r radius bonds.
     ///
     /// # Panics
     ///
-    /// For an internal freedom with the state 3: its prune comes with task B.5, part t. And after the mark of the
-    /// measured value, for a partition with an equal radius or a circular pattern.
-    pub fn prune_internal_freedom_list(&self, p: Id<Partition>) {
+    /// As [`Self::prune_internal_freedom`].
+    pub fn prune_internal_freedom_list(&mut self, p: Id<Partition>) {
         let tt = self.active_tt(p);
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return;
         };
-        if self.has_measured_value_mark(p, tt) {
-            let equal_radius = self.d_nodes.iter().any(|(_, d)| {
-                matches!(d.kind.0, 12 | 44 | 45) && d.links.list_field().and_then(|l| self.d_owner.get(&l)) == Some(&p)
-            });
-            let pattern = self.g_nodes.iter().any(|(g, node)| {
-                self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN
-                    && node.links.list_field().and_then(|l| self.owner.get(&l)) == Some(&p)
-            });
-            assert!(
-                !equal_radius && !pattern,
-                "DCM2_internal_freedom::prune (0x65ed10) of the measured value of a geometry that does not move, with an \
-                 equal radius or a circular pattern, comes with task B.5, part t"
+        for f in list.freedoms.clone() {
+            self.prune_internal_freedom(f);
+        }
+    }
+
+    /// `DCM2_internal_freedom::prune()` (0x65ed10). O(m·r) for m members and r radius bonds.
+    ///
+    /// The function returns at once unless the state is 3. T is the angular resolution for the scalar type 1, else
+    /// the linear resolution. The walk of the members from the head keeps the first value V (−999.0 before it):
+    ///
+    /// 1. A member that is unmovable (slot 94, `unmovable(false)`) or in a set gives its measured value M (geometry
+    ///    slot 49, `measured_internal_freedom`, of the geometry with its present transform). The first value becomes
+    ///    V. Else, with `|M − V|` more than T (`jbe` at the compare), each member gets `force_contradicted`
+    ///    ([`Self::contradict_members`]), and the walk stops. Else a first rigid r node goes onto the stack, or with
+    ///    a first measured member the equivalence path between the two members gets its equal radius pruned. Then V
+    ///    becomes M.
+    /// 2. For another member, each of its first (active count) radius bonds with an r node of the type of the member,
+    ///    with no variable and with the rigid bit, gives the value of the r node (slot 95). The first value becomes V.
+    ///    Else the r node goes onto the stack if `|value − V|` is not more than T, and each member gets
+    ///    `force_contradicted` if it is.
+    ///
+    /// Then each r node of the stack gets `set_status(14)`, and with a value each circular pattern member gets
+    /// `prune_circular_pattern_angles(V)`. Measured with `gdb` in the CAD seeds 2297, 3370, 23936, 25461, and 29307:
+    /// each internal freedom with the state 3 has one member, a fixed circle or a fixed ellipse, and its prune changes
+    /// nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a rigid r node (the value of slot 95 in this walk), for two measured members with the same value (the
+    /// prune of the equal radius of their equivalence path), for the stack of r nodes (`set_status(14)` of an r
+    /// node), and for a circular pattern member (`prune_circular_pattern_angles`): task B.5, part t. And for a
+    /// measured member with no measured value ([`Self::present_internal_freedom`]).
+    pub fn prune_internal_freedom(&mut self, f: Id<InternalFreedom>) {
+        let freedom = &self.type_classes.freedoms[f];
+        if freedom.value.state != FcState::Fixed {
+            return;
+        }
+        let resolutions = &self.globals.resolutions;
+        let tolerance = if freedom.scalar != 0 {
+            resolutions.angular
+        } else {
+            resolutions.linear
+        };
+        let members = freedom.members.clone();
+        let mut value: Option<f64> = None;
+        for member in &members {
+            let g = member.g;
+            if !self.unmovable(g) && self.my_set(g).is_none() {
+                assert!(
+                    !self.has_rigid_r_node(g, member.dim),
+                    "the value of a rigid r node in DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
+                );
+                continue;
+            }
+            let measured = self
+                .present_internal_freedom(g, member.dim)
+                .unwrap_or_else(|e| panic!("DCM2_internal_freedom::prune (0x65ed10) stops at {e}"));
+            let Some(first) = value else {
+                value = Some(measured);
+                continue;
+            };
+            if !jbe((measured - first).abs(), tolerance) {
+                self.contradict_members(f);
+                break;
+            }
+            panic!(
+                "the prune of the equal radius of the equivalence path between two measured members in \
+                 DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
             );
         }
-        for &f in &list.freedoms {
+        if value.is_some() {
             assert!(
-                self.type_classes.freedoms[f].state != FcState::Fixed,
-                "DCM2_internal_freedom::prune (0x65ed10) of a fixed internal freedom comes with task B.5, part t"
+                members
+                    .iter()
+                    .all(|m| self.geometry(m.g).kind != GeometryKind::CIRCULAR_PATTERN),
+                "prune_circular_pattern_angles of DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
             );
         }
+    }
+
+    /// `true` if one of the first (active count) radius bonds of `g` from the head has an r node of the type `dim` with
+    /// the rigid bit (+232 bit 0). An r node of the port has no variable (+128). O(r) for r radius bonds.
+    fn has_rigid_r_node(&self, g: Id<GNode>, dim: i32) -> bool {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return false;
+        };
+        let mut h = self.radius_bond_lists[list].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].radius_bond_counts.0[0] {
+            let Some(cur) = h else { break };
+            let r = &self.r_nodes[self.radius_bonds[cur].r_node];
+            if r.kind.0 == dim && r.rigid {
+                return true;
+            }
+            h = self.radius_bonds[cur].links.next();
+            i += 1;
+        }
+        false
     }
 
     /// `merge_dependent_classes()` (0x280d00): [`Self::merge_point_dependent_classes`] of each class of the table 1
@@ -752,7 +950,7 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// The errors of [`Self::verify_equal_intf_node`] and of [`Self::include_internal_freedom`].
+    /// The errors of [`Self::verify_equal_intf_node`].
     pub fn include_equal_internal_freedoms(
         &mut self,
         p: Id<Partition>,
@@ -765,7 +963,7 @@ impl<F: Application> System<F> {
         let f1 = self.verify_equal_intf_node(p, g1, d1, tt)?;
         let d2 = d_type(c2, self.geometry(g2).kind);
         let f2 = self.verify_equal_intf_node(p, g2, d2, tt)?;
-        self.include_internal_freedom(f1, f2)?;
+        self.include_internal_freedom(f1, f2);
         if a1 {
             self.merge_internal_freedom_dependent_classes(p, f1, tt);
         }
@@ -776,8 +974,8 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EqualIntfNode, FcState, GComp, constrainable_internal_freedom_type, d_type, intf_index,
-        merge_constrained_values, n_constrainable_internal_freedoms,
+        ConstrainedValue, EqualIntfNode, FcState, GComp, GNode, GeometryValue, Id, RADIUS,
+        constrainable_internal_freedom_type, d_type, intf_index, n_constrainable_internal_freedoms,
     };
     use crate::model::kinds::GeometryKind;
     use crate::system::pre_resolve_general::prg::tests::{Model, scenario};
@@ -826,24 +1024,65 @@ mod tests {
         assert_eq!(d_type(GComp::POSITION, circle), 0);
     }
 
+    /// A constrained value with the state `state`, the scalar type 0, the tolerance 1e-8, and the values `v`
+    fn value(state: FcState, v: f64) -> ConstrainedValue {
+        ConstrainedValue {
+            state,
+            ..ConstrainedValue::fixed(v, 0, -1, 1.0e-8, 1.0e-6)
+        }
+    }
+
     #[test]
     fn the_merge_of_two_constrained_values() {
         use FcState::{Contradicted, Defined, Fixed, Free, Frozen, PartiallyDefined};
-        assert_eq!(merge_constrained_values(Free, PartiallyDefined), Ok(PartiallyDefined));
+        let merged = |a: ConstrainedValue, b: ConstrainedValue| {
+            let mut a = a;
+            a.merge(&b);
+            a
+        };
         assert_eq!(
-            merge_constrained_values(PartiallyDefined, Contradicted),
-            Ok(Contradicted)
+            merged(value(Free, 0.0), value(PartiallyDefined, 0.0)).state,
+            PartiallyDefined
         );
-        assert_eq!(merge_constrained_values(Defined, Fixed), Ok(Contradicted));
-        assert_eq!(merge_constrained_values(Frozen, Frozen), Ok(Contradicted));
+        assert_eq!(merged(value(Defined, 1.0), value(Fixed, 1.0)).state, Contradicted);
+        assert_eq!(merged(value(Frozen, 1.0), value(Frozen, 1.0)).state, Contradicted);
         assert_eq!(
-            merge_constrained_values(PartiallyDefined, Fixed),
-            Ok(Contradicted),
-            "no copy"
+            merged(value(PartiallyDefined, 0.0), value(Fixed, 0.9)).state,
+            Contradicted
         );
-        for (a, b) in [(Defined, Defined), (Fixed, Fixed), (Free, Defined), (Free, Fixed)] {
-            assert!(merge_constrained_values(a, b).is_err(), "({a:?}, {b:?})");
-        }
+        // The states 0, 1, and 5 copy a value with the state 2 thru 4.
+        assert_eq!(
+            merged(ConstrainedValue::new(0, 1.0e-8, 1.0e-6), value(Fixed, 0.9)),
+            value(Fixed, 0.9)
+        );
+        assert_eq!(merged(value(Free, 0.0), value(Defined, 0.9)), value(Defined, 0.9));
+        // The states (3, 3) and (2, 2) compare the values with the tolerance.
+        assert_eq!(merged(value(Fixed, 0.9), value(Fixed, 0.9 + 1.0e-9)).state, Fixed);
+        assert_eq!(
+            merged(value(Fixed, 0.9), value(Fixed, 0.9 + 1.0e-8)).state,
+            Contradicted
+        );
+        assert_eq!(merged(value(Fixed, 0.9), value(Fixed, f64::NAN)).state, Contradicted);
+        assert_eq!(merged(value(Defined, 0.9), value(Defined, 0.9)).state, Defined);
+        let mut other = value(Defined, 0.9);
+        other.values[2] = 1.0;
+        assert_eq!(merged(value(Defined, 0.9), other).state, Contradicted);
+    }
+
+    #[test]
+    fn two_constrained_values_can_be_merged() {
+        use FcState::{Contradicted, Fixed, Free, PartiallyDefined};
+        assert!(value(Fixed, 0.9).can_be_merged(&value(Fixed, 0.9)));
+        assert!(!value(Fixed, 1.25).can_be_merged(&value(Fixed, 0.6)));
+        assert!(!value(Fixed, 0.9).can_be_merged(&value(PartiallyDefined, 0.0)));
+        assert!(value(Free, 0.0).can_be_merged(&value(PartiallyDefined, 0.0)));
+        assert!(!value(Contradicted, 0.0).can_be_merged(&value(Free, 0.0)));
+        let angular = ConstrainedValue::fixed(0.9, 1, -1, 1.0e-8, 1.0e-6);
+        assert_eq!(
+            angular.tolerance, 1.0e-6,
+            "the scalar type 1 takes the angular resolution"
+        );
+        assert!(!angular.can_be_merged(&value(Fixed, 0.9)), "two scalar types");
     }
 
     /// The model of `p4_relative_transform` after the pre-resolve, with the free point 7 changed to a circle
@@ -867,7 +1106,11 @@ mod tests {
         let freedoms = s.type_classes.internal_freedoms_of(main, 0);
         assert_eq!(freedoms.len(), 1);
         let f = freedoms[0];
-        assert_eq!((f.number, f.state, f.scalar), (1, FcState::Free, 0), "no radius bond");
+        assert_eq!(
+            (f.number, f.value.state, f.scalar),
+            (1, FcState::Free, 0),
+            "no radius bond"
+        );
         assert_eq!(
             f.members,
             [EqualIntfNode {
@@ -905,16 +1148,16 @@ mod tests {
         let f1 = s.verify_equal_intf_node(main, g[6], 3, 0).expect("a free circle");
         let f2 = s.verify_equal_intf_node(main, g[5], 3, 0).expect("a free circle");
         assert_eq!(s.type_classes.freedoms[f2].number, 2);
-        s.type_classes.freedoms[f2].state = FcState::PartiallyDefined;
+        s.type_classes.freedoms[f2].value.state = FcState::PartiallyDefined;
         assert_eq!(
             s.verify_equal_intf_node(main, g[6], 3, 0),
             Ok(f1),
             "the second call finds the node"
         );
-        assert_eq!(s.include_internal_freedom(f1, f1), Ok(()));
-        assert_eq!(s.include_internal_freedom(f1, f2), Ok(()));
+        s.include_internal_freedom(f1, f1);
+        s.include_internal_freedom(f1, f2);
         let f = &s.type_classes.freedoms[f1];
-        assert_eq!(f.state, FcState::PartiallyDefined);
+        assert_eq!(f.value.state, FcState::PartiallyDefined);
         let members: Vec<_> = f.members.iter().map(|m| m.g).collect();
         assert_eq!(members, [g[5], g[6]], "the node of the second circle goes to the head");
         assert!(!s.type_classes.freedoms.contains(f2));
@@ -928,33 +1171,80 @@ mod tests {
             .collect();
         assert_eq!(list, [1]);
         assert!(s.verify_equal_intf_node(main, g[6], 3, 2).is_err(), "the tt 2");
-        s.type_classes.freedoms[f1].state = FcState::Fixed;
+        s.type_classes.freedoms[f1].value.state = FcState::Fixed;
         assert!(s.merge_internal_freedom_list(main, 0).is_ok(), "one internal freedom");
     }
 
+    /// Change the fixed point `x` of [`with_a_circle`] to a fixed circle with the radius `r` in its cache
+    fn fixed_circle(s: &mut crate::system::System<crate::system::test_app::TestApp>, x: Id<GNode>, r: f64) {
+        let geometry = s.geometry_mut(x);
+        geometry.kind = GeometryKind::CIRCLE;
+        geometry.cached = Some(GeometryValue::Circle {
+            centre: d3u::geom::Vec2::new(0.0, 0.0),
+            radius: r,
+        });
+    }
+
     #[test]
-    fn a_fixed_circle_marks_the_tables_at_its_measured_value() {
+    fn a_fixed_circle_gives_its_internal_freedom_the_measured_radius() {
         let (mut s, g, ..) = with_a_circle();
         let main = s.main;
         assert!(s.unmovable_without_dragged(g[0]), "the fixed point 1");
         assert!(!s.unmovable_without_dragged(g[6]), "the free circle");
-        s.geometry_mut(g[0]).kind = GeometryKind::CIRCLE;
-        let error = s.verify_equal_intf_node(main, g[0], 3, 0).expect_err("a fixed circle");
-        assert!(error.contains("0x6610a0"), "{error}");
+        fixed_circle(&mut s, g[0], 0.9);
+        assert_eq!(s.measured_internal_freedom(g[0], RADIUS), Ok(0.9));
+        assert!(
+            s.measured_internal_freedom(g[0], 11).is_err(),
+            "no MINOR_RADIUS of a circle"
+        );
+        let f = s.verify_equal_intf_node(main, g[0], RADIUS, 0).expect("a fixed circle");
+        let freedom = &s.type_classes.freedoms[f];
+        assert_eq!(freedom.number, 1);
+        assert_eq!(freedom.value, ConstrainedValue::fixed(0.9, 0, -1, 1.0e-8, 1.0e-6));
+        // A second add of the same value keeps the state 3.
+        assert_eq!(s.verify_equal_intf_node(main, g[0], RADIUS, 0), Ok(f));
+        assert_eq!(s.type_classes.freedoms[f].value.state, FcState::Fixed);
+        // The prune of one measured member changes nothing.
+        s.prune_internal_freedom_list(main);
+        assert_eq!(s.type_classes.freedoms[f].value.state, FcState::Fixed);
+        assert!(!s.type_classes.tables.get(&(main, 0)).is_some_and(|t| t.contradicted));
+    }
+
+    #[test]
+    fn two_fixed_circles_with_different_radii_contradict_their_internal_freedom() {
+        let (mut s, g, ..) = with_a_circle();
+        let main = s.main;
+        fixed_circle(&mut s, g[0], 0.9);
+        fixed_circle(&mut s, g[1], 1.2);
+        let f1 = s.verify_equal_intf_node(main, g[0], RADIUS, 0).expect("a fixed circle");
+        let f2 = s.verify_equal_intf_node(main, g[1], RADIUS, 0).expect("a fixed circle");
+        assert!(
+            s.merge_internal_freedom_list(main, 0).is_ok(),
+            "no constraint, thus no equal radius"
+        );
+        s.include_internal_freedom(f1, f2);
+        assert_eq!(s.type_classes.freedoms[f1].value.state, FcState::Contradicted);
+        // The prune of the state 3 with two different measured values contradicts the members.
+        s.type_classes.freedoms[f1].value.state = FcState::Fixed;
+        s.prune_internal_freedom_list(main);
         assert_eq!(
-            s.internal_freedom_of(g[0], 3, 0)
-                .map(|f| s.type_classes.freedoms[f].number),
-            Some(1)
+            s.type_classes.freedoms[f1].value.state,
+            FcState::Fixed,
+            "the classes change, not F"
         );
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_internal_freedom::prune (0x65ed10) of a fixed internal freedom")]
-    fn the_prune_of_a_fixed_internal_freedom_stops() {
+    #[should_panic(expected = "the prune of the equal radius of the equivalence path between two measured members")]
+    fn the_prune_of_two_equal_measured_values_stops() {
         let (mut s, g, ..) = with_a_circle();
         let main = s.main;
-        let f = s.verify_equal_intf_node(main, g[6], 3, 0).expect("a free circle");
-        s.type_classes.freedoms[f].state = FcState::Fixed;
+        fixed_circle(&mut s, g[0], 0.9);
+        fixed_circle(&mut s, g[1], 0.9);
+        let f1 = s.verify_equal_intf_node(main, g[0], RADIUS, 0).expect("a fixed circle");
+        let f2 = s.verify_equal_intf_node(main, g[1], RADIUS, 0).expect("a fixed circle");
+        s.include_internal_freedom(f1, f2);
+        assert_eq!(s.type_classes.freedoms[f1].value.state, FcState::Fixed);
         s.prune_internal_freedom_list(main);
     }
 }

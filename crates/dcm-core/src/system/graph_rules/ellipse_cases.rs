@@ -1015,8 +1015,7 @@ impl<F: Application> System<F> {
     /// not complete, and the port cannot read the classes. Such a partition has no part child with no cache. Thus the
     /// `satisfied` calls of [`Self::prune_ellipse_rigid_distances`] make no callback, and the port gives `false` for
     /// the two readers of the classes, as before their port. Open item (task B.5, part t): the original reads the
-    /// classes there, and it can act. Measured in `b3_point_ellipse_distance` (the step 12): the tables have the mark
-    /// of a measured value (`DCM2_geometry::measured_internal_freedom`), and the port did not stop there before.
+    /// classes there, and it can act.
     fn ellipse_tables_complete(&self, p: Id<Partition>, tt: u8) -> bool {
         self.type_classes
             .tables
@@ -1060,7 +1059,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a null ellipse class, direction class, internal freedom, or point class (the original reads a null
-    /// pointer). For a fixed F (the state 3): the port does not keep its value (task B.5, part t). For the constraint
+    /// pointer). For a fixed F (the state 3): `DCM2_internal_freedom::fixed` (0x65fba0) and `stack_all_rigid_r` come
+    /// with task B.5, part t. For the constraint
     /// loop of the act, for a rigid star d node (`DCM2_rigid_star_node::prune_centre_component`), and for the panics of
     /// the readers: task B.3.
     pub(crate) fn prune_ellipse_rigid_distances(&mut self, e: Id<GNode>, minor: bool) -> bool {
@@ -1103,7 +1103,7 @@ impl<F: Application> System<F> {
             .internal_freedom_of(e, dim, tt)
             .unwrap_or_else(|| null("internal freedom"));
         let freedom = &self.type_classes.freedoms[f];
-        let fixed = match freedom.state {
+        let fixed = match freedom.value.state {
             FcState::Free => {
                 if self.non_rigid_r_node(freedom).is_some() {
                     return false;
@@ -1123,8 +1123,8 @@ impl<F: Application> System<F> {
         }
         assert!(
             !fixed,
-            "the value of a fixed internal freedom (DCM2_constrained_value::value) in prune_ellipse_rigid_distances \
-             (0xa2aa60) comes with task B.5 (part t)"
+            "the value of a fixed internal freedom (DCM2_internal_freedom::fixed, 0x65fba0) and stack_all_rigid_r in \
+             prune_ellipse_rigid_distances (0xa2aa60) come with task B.5 (part t)"
         );
         let mut stack = Vec::new();
         let mut value = 0.0;

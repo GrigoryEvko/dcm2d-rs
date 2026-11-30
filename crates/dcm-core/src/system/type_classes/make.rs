@@ -57,25 +57,16 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 /// are the recorded scenarios and the generated models that reach the case:
 ///
 /// - A circular pattern (the type 17): no hit in `p4_circular_pattern`.
-/// - The measured value of a geometry that does not move (0x6610a0): no hit in the 15 recorded scenarios and two CAD
-///   models, also in `DCM2_internal_freedom::prune` (0x65ed10). The internal freedom of the original then has the
-///   state 3 (the constructor 0x303b50 writes +32 = 3), and the port keeps the state 0. Refer to
-///   [`System::merge_internal_freedom_list`] and [`System::prune_internal_freedom_list`] for the two readers of the
-///   state.
 /// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
 ///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
 /// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`. The port has the
 ///   move of the points, the directions, the lines, the circles, and the ellipses. The mark stays for the other paths
 ///   of the move ([`super::merge::MAKE_EQUIVALENT_MARK`]).
-pub(crate) const DEFERRED_MARKS: [&str; 4] = [
+pub(crate) const DEFERRED_MARKS: [&str; 3] = [
     "the type classes of the geometry type 17 (",
-    "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470)",
     super::merge::IDENTICAL_GEOMETRIES_MARK,
     super::merge::MAKE_EQUIVALENT_MARK,
 ];
-
-/// The start of the text of the mark of the measured value of [`DEFERRED_MARKS`]
-pub(crate) const MEASURED_VALUE_MARK: &str = DEFERRED_MARKS[1];
 
 impl<F: Application> System<F> {
     /// The gate of `update_type_classes_from_constraints` (0x280d90) and of `DCM2_manager_globals::use_type_classes`
@@ -1396,7 +1387,7 @@ pub(crate) mod tests {
             s.mark_type_classes_unported(main, 0, "a case of the test");
         }));
         assert_eq!(text(other), "the make of the type classes stops at a case of the test");
-        let deferred = format!("{} of the test", super::DEFERRED_MARKS[2]);
+        let deferred = format!("{} of the test", super::DEFERRED_MARKS[1]);
         s.mark_type_classes_unported(main, 0, deferred.clone());
         assert_eq!(s.type_classes.marks(main, 0), std::slice::from_ref(&deferred));
         let alignment = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -14,7 +14,6 @@ use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, GNode};
-use super::type_classes::make::MEASURED_VALUE_MARK;
 use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -262,14 +261,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::direction_class()` (0xb37320) for `transform_for_jiggled_drag` (0x436b60). O(1).
     ///
-    /// The types tables can be incomplete at one deferred case of the make: the measured value of an internal
-    /// freedom (`MEASURED_VALUE_MARK`). `DCM2_internal_freedom::add` (0x6610a0) merges only the constrained value of
-    /// the internal freedom itself (`DCM2_constrained_value::merge`), not a type class or its state. Thus the
-    /// direction class and its state are complete at that case, and the function reads them.
-    ///
     /// # Panics
     ///
-    /// If the make of the types tables of the partition of `g` stopped at another case.
+    /// If the make of the types tables of the partition of `g` stopped at a case that the port does not have.
     fn jiggle_direction_class(&self, g: Id<GNode>) -> Option<Id<TypeClass>> {
         let p = self.partition_of(g);
         let tt = self.active_tt(p);
@@ -278,7 +272,7 @@ impl<F: Application> System<F> {
             .tables
             .get(&(p, tt))
             .and_then(|t| t.unported.as_deref());
-        if let Some(reason) = unported.filter(|r| !r.starts_with(MEASURED_VALUE_MARK)) {
+        if let Some(reason) = unported {
             panic!(
                 "transform_for_jiggled_drag (0x436b60): DCM2_g_node::direction_class (0xb37320) reads the type \
                  classes, but the make of the classes stopped at {reason}"
