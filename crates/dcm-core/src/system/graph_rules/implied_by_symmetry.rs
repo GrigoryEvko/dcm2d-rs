@@ -30,6 +30,10 @@
 //! "difference" of the baseline at 0ffcf4b6: in the COMSOL profile, `imply_symmetries_from_self_syms` gives 1 in 28
 //! of the 167 models, `imply_equivalences` in one (4905), and `self_symmetry_triangles` in five. No other rule gives
 //! 1.
+//!
+//! The makes of `imply_symmetries_from_self_syms` (`gdb`, breakpoints on the two `make_constraint` functions while the
+//! rule runs): COMSOL 18760 makes two SYMMETRIC constraints (one in each of two prunes, at the abort tests 2976 and
+//! 3822), 695 makes four, and 3161 makes one. Each act gives 1 and starts the rules of `prune_overconstrained` again.
 
 use std::collections::HashSet;
 
@@ -565,9 +569,22 @@ impl<F: Application> System<F> {
         let v = (py - base).dot(dir) - (pc2 - base).dot(dir);
         let tolerance = self.globals.resolutions.linear;
         let identical = (tolerance > u && tolerance > v) || (u > -tolerance && v > -tolerance);
-        let make = if identical { "IDENTICAL" } else { "SYMMETRIC" };
-        let _ = (list, members);
-        panic!("the {make} of imply_symmetries_from_self_syms (0xa603b0) comes with task B.4 ({x:?}, {y:?}, {l:?})");
+        let p = self.partition_of(x);
+        let made = if identical {
+            self.make_identical(p, x, y, list)
+        } else {
+            self.make_symmetric_constraint(x, y, l, list)
+        };
+        if self.collect_constraint_loops(p, 0) {
+            members.push(made);
+            self.partitions[p].plan.symmetry_identical_loops.push(members);
+        }
+        if !identical {
+            // `DCM2_global_data::count_dimension(9)` on the global data of X (+56).
+            self.partitions[p]
+                .global_data
+                .count_dimension(ConstraintKind::SYMMETRIC.0);
+        }
     }
 
     /// The guard of `imply_concentric_symmetries(d, list)` (0xa5e650, line 1119 of 0xa7ca30). O(d·b²).
