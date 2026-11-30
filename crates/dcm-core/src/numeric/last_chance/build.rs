@@ -277,9 +277,10 @@ impl<F: Application> System<F> {
     /// (0x603ad0, [`Self::lc_computed_already`]) gives a node also goes onto the stack with the flag. The original
     /// pushes the object, not the result of `computed_already`.
     ///
-    /// # Panics
-    ///
-    /// For the push of a computing object: the sub-dependant compute after it (task N.6, part b).
+    /// Measured with `gdb` in the CAD sessions 10967 and 11604: `computed_already` gives the object (a split marker,
+    /// the type 23) in the original and in the port, and the records of each `compute` agree. In the CAD session
+    /// 4201, the object is a numeric node (vtable 0xdb3f90), and the records of the seven `compute` entries and the
+    /// code 3 of each `execute` agree.
     fn lc_push_sub_dependant(&self, lc: &mut LastChance, g: Id<GNode>) {
         if !lc.sub_dependants.contains(&g) {
             lc.sub_dependants.push(g);
@@ -288,15 +289,7 @@ impl<F: Application> System<F> {
             && !lc.sub_dependants.contains(&object)
             && self.lc_computed_already(lc, object).is_some()
         {
-            // Measured with `gdb` in the CAD sessions 10967 and 11604: `computed_already` gives the object (a split
-            // marker, the type 23) in the original and in the port, and the records of each `compute` agree. But 7 of
-            // the 11 CAD sessions with this push then differ (the first ones: 11604 at the entry 1918, 10967 at 417).
-            // The cause is after the push, possibly in the compute of the marker by `lc_compute_flagged`.
-            not_ported(
-                "the sub-dependant compute of a computing object that computed_already gives (0x67272b)",
-                0x67_3760,
-                "N.6 (part b)",
-            );
+            lc.sub_dependants.push(object);
         }
     }
 
