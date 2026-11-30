@@ -15,7 +15,7 @@ use d3u::maths;
 use super::bond::{BondData, RADIUS_TYPE_BITS};
 use super::circle_centre::valid_radius;
 use super::circle_centre::{t_c_cp_1d, then_offset_1};
-use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_ppp, t_cp_pl_l, t_cp_pp_l};
+use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_ppl, t_c_ppp, t_cp_pl_l, t_cp_pp_l};
 use super::dispatch::{FrustumQuestion, GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::{r_2d, t_2d};
@@ -1204,6 +1204,9 @@ impl GeometrySolver<'_> {
                     let status = t_c_ppp(&b[0], &b[1], &b[2], root, t);
                     return self.after_inversion_test(status, t, InversionRoot::CPpp, [0, 1, 2]);
                 }
+                1 => return t_c_ppl(&b[0], &b[1], &b[2], root, t),
+                4 => return t_c_ppl(&b[0], &b[2], &b[1], root, t),
+                16 => return t_c_ppl(&b[1], &b[2], &b[0], root, t),
                 64 => return t_cp_pp_p(&b[0], &b[1], &b[2], root, t),
                 256 => return t_cp_pp_p(&b[0], &b[2], &b[1], root, t),
                 1024 => return t_cp_pp_p(&b[1], &b[2], &b[0], root, t),
@@ -1219,7 +1222,6 @@ impl GeometrySolver<'_> {
                 _ => {}
             }
             let function = match row {
-                1 | 4 | 16 => "DCM2_t_c_ppl",
                 3 | 12 | 48 => "DCM2_t_c_pppa",
                 5 | 17 | 20 => "DCM2_t_c_pll",
                 21 => "DCM2_t_c_lll",

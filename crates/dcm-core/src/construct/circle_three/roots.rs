@@ -400,7 +400,7 @@ pub fn r_c_ppl(a1: &BondData, a2: &BondData, a3: &BondData, flag: bool) -> i32 {
 /// values b, v7, and the discriminant x of step 2 of [`r_c_ppl`] for the partners `f` moved by L in the directions of
 /// [`PERTURBATIONS`] (the permutation `k` selects the partner of each direction), and the direction u turned by the
 /// angle A (`sincos`). O(1).
-fn c_ppl_estimate_errors_int(k: i32, f: [Vec2; 3], u: Vec2, d: [f64; 3], l: f64, a: f64) -> [f64; 3] {
+pub(super) fn c_ppl_estimate_errors_int(k: i32, f: [Vec2; 3], u: Vec2, d: [f64; 3], l: f64, a: f64) -> [f64; 3] {
     let o = PERTURBATIONS.map(|x| x * l);
     let [mut q1, mut q2, mut q3] = f;
     match k {

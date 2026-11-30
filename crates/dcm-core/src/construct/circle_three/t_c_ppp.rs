@@ -22,15 +22,15 @@ fn divided(v: Vec2, d: f64) -> Vec2 {
     Vec2::new(v.x / d, v.y / d)
 }
 
-/// The signed distance of a bond for `DCM2_t_c_ppp`: `DCM2_dm_signed_distance` with the partner (+8), the value
-/// (+64), the order byte (+40), and the root argument (+44). O(1).
-fn signed_distance(b: &BondData) -> f64 {
+/// The signed distance of a bond for the constructions of a variable circle: `DCM2_dm_signed_distance` with the
+/// partner (+8), the value (+64), the order byte (+40), and the root argument (+44). O(1).
+pub(super) fn signed_distance(b: &BondData) -> f64 {
     dm_signed_distance(b.fixed.as_ref(), b.value, b.order, b.root_argument, b.view())
 }
 
 /// The signed distance `s` of a bond with its specified alignment: |s|, or −|s| for the alignment byte +240 set.
 /// Without a specified alignment, `s`. O(1).
-fn aligned(b: &BondData, s: f64) -> f64 {
+pub(super) fn aligned(b: &BondData, s: f64) -> f64 {
     if !b.alignment_specified() {
         return s;
     }
