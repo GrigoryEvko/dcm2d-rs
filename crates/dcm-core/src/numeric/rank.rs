@@ -470,7 +470,8 @@ impl<F: Application> System<F> {
     ///    (`snap_special_case`) is clear. The row is not the minimum row. `use_hp_for_deriv_and_residual` (0x709b90)
     ///    is false for each type other than 6 (+236), before it reads slot 104 of the subdiagram
     ///    (`contains_pp_symmetry` or `local_subdiagram`). If it is true, [`Self::dm_derivatives_special`] gives the
-    ///    derivatives.
+    ///    derivatives. Else the reads of a part child in `dm_derivatives` go into the read log in the sequence of the
+    ///    original (`System::dm_derivatives_reads`).
     /// 2. If the effective type of the data is not an angle (slot 1240, `effective_type`), a circle end (the types 2
     ///    and 12) whose bond goes to its centre (`DCM2_h_node::to_circle_centre`, 0x61dce0) gets dr = 0.
     /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
@@ -534,6 +535,8 @@ impl<F: Application> System<F> {
             let [mut d1, mut d2] = if special {
                 self.dm_derivatives_special([r1, r2], [&ng1, &ng2], &d.data, d.circle_roots[1])
             } else {
+                let shared = derivative_row.shared_line_angle_freedoms;
+                self.dm_derivatives_reads(d.data.kind, [g1, g2], shared, ctx.g2_byte_104);
                 let curve = |first| self.curve_end(d_id, [r1, r2], first);
                 dm_derivatives_with_curve(&ng1, &ng2, &derivative_row, &ctx, None, curve)
             };

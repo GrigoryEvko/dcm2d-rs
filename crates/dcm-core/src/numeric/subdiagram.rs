@@ -20,6 +20,7 @@ use crate::system::System;
 use crate::system::e_node::ENode;
 use crate::system::edit::status_slot;
 use crate::system::local_subdiagram::LocalV;
+use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
 use crate::system::partition::measures::lines_intersect;
 use crate::system::prepare::Box2;
@@ -1190,9 +1191,12 @@ impl<F: Application> System<F> {
         }
         let sequence: Vec<Id<GNode>> = s.fixed.iter().rev().chain(&s.g).map(|r| r.node).collect();
         let angular = self.globals.resolutions.angular;
-        // The base point (slot 51) and the direction (slot 52) of a line in the state of the caller.
-        let ray = |g: Id<GNode>| match self.cached_value(g) {
+        // The base point (slot 51) and the direction (slot 52) of a line in the state of the caller. The constructor
+        // `DCM2_ray_2d(geometry, bool)` (0x567000) of `DCM2_lines_intersect` reads slot 169 and then slot 172: two
+        // callbacks for a part child (measured with `gdb` in the CAD model of the seed 6551).
+        let ray = |g: Id<GNode>| match self.read_value(g) {
             Some(GeometryValue::Line { point, direction }) => {
+                self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
                 (self.transformed_position(g, point), self.line_direction(g, direction))
             }
             other => panic!("a line of estimate_size (0xac2a30) has the value {other:?}"),

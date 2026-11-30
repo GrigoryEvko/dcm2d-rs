@@ -470,6 +470,9 @@ impl<F: Application> System<F> {
         };
         let res = &self.globals.resolutions;
         let negate = node.data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0;
+        // `dm_ppd_on_l_derivatives` (0x3e3770, the decompiled line 71) reads slot 52 of the line first: a callback for
+        // a part child.
+        self.record_line_reads(pp.line, &[crate::system::no_cache::LineRead::Direction]);
         let derivatives = dm_ppd_on_l_derivatives(
             [&ng[0], &ng[1], &ng[2]],
             [position(&ng[0]), position(&ng[1]), direction],

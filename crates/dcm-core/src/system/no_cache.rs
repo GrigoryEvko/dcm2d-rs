@@ -335,6 +335,101 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Record the reads of a part child (or of a copy of a part child) in `DCM2_derivatives::dm_residual(g1, g2,
+    /// data, k)` (0x3d3320) of one component of a dimension row, in the sequence of the original. `kind` is the type of
+    /// the data (+8). Two geometries with a cache record nothing. O(1).
+    ///
+    /// The branches follow the types (+24) of the two geometries:
+    ///
+    /// - A point or a circle (0, 2, 12) and a line: slot 52 (`line_direction`), then slot 51 (`line_base_point`) of
+    ///   the line, then slot 169 of the other geometry. The return addresses are 0x3d3cdd and 0x3d3cfa for a line g2.
+    /// - A line and a point or a circle: the same reads of the line g1.
+    /// - Two lines and the type 0 (DISTANCE) or 6 (COINCIDENT): slot 52 and slot 51 of g1, then slot 51 of g2.
+    /// - Two lines and a different type: slot 52 of g1, then of g2 (the angle).
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 419 (size 30): the residuals of a point and a part child read
+    /// the direction, then the base point of the part child.
+    ///
+    /// # Panics
+    ///
+    /// For a part child with a geometry of a different type, whose branches are not measured (task K.3).
+    pub(crate) fn dm_residual_reads(&self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) {
+        use LineRead::{Direction, Point};
+        if !self.geometry(g1).frustum_reads && !self.geometry(g2).frustum_reads {
+            return;
+        }
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        match (t1, t2) {
+            (0 | 2 | 12, 1) => self.record_line_reads(g2, &[Direction, Point]),
+            (1, 0 | 2 | 12) => self.record_line_reads(g1, &[Direction, Point]),
+            (1, 1) if kind.0 == 0 || kind.0 == 6 => {
+                self.record_line_reads(g1, &[Direction, Point]);
+                self.record_line_reads(g2, &[Point]);
+            }
+            (1, 1) => {
+                self.record_line_reads(g1, &[Direction]);
+                self.record_line_reads(g2, &[Direction]);
+            }
+            _ => panic!(
+                "the reads of dm_residual (0x3d3320) of a geometry with no cache and the types {t1} and {t2} are not \
+                 measured: task K.3"
+            ),
+        }
+    }
+
+    /// Record the reads of a part child (or of a copy of a part child) in `DCM2_derivatives::dm_derivatives(ng1, ng2,
+    /// data, ρ, k, shared, …)` (0x3f48e0) of one component of a dimension row, in the sequence of the original. `kind`
+    /// is the type of the data (+8), `shared` the argument `a6` (`shared_line_angle_freedoms`), and `byte_104` the
+    /// byte +104 of the globals of g1. Two geometries with a cache record nothing. O(1).
+    ///
+    /// The branches follow the numeric types of the two geometries:
+    ///
+    /// - A point or a circle and a line: slot 52 (`line_direction`) of the line, then slot 169 of the other
+    ///   geometry. The return address is 0x3f5fcd for a line g2.
+    /// - A line and a point or a circle: slot 52 of the line g1.
+    /// - Two lines and a type that is not 0 (DISTANCE) or 6 (COINCIDENT): no read.
+    /// - Two lines, the type 0 or 6, and the byte +104: slot 172 (`direction`) of g1, which reads slot 52.
+    /// - Two lines, the type 0 or 6, and `shared` clear: slot 51 of g1, slot 51 of g2, slot 52 of g1, and slot 52 of
+    ///   g2 (the decompiled lines 2165 thru 2192).
+    /// - Two lines, the type 0 or 6, and `shared` set: no read.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 419 (size 30): each derivative of a point and a part child
+    /// reads the direction of the part child.
+    ///
+    /// # Panics
+    ///
+    /// For a part child with a geometry of a different type, whose branches are not measured (task K.3).
+    pub(crate) fn dm_derivatives_reads(
+        &self,
+        kind: ConstraintKind,
+        [g1, g2]: [Id<GNode>; 2],
+        shared: bool,
+        byte_104: bool,
+    ) {
+        use LineRead::{Direction, Point};
+        if !self.geometry(g1).frustum_reads && !self.geometry(g2).frustum_reads {
+            return;
+        }
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        match (t1, t2) {
+            (0 | 2 | 12, 1) => self.record_line_reads(g2, &[Direction]),
+            (1, 0 | 2 | 12) => self.record_line_reads(g1, &[Direction]),
+            (1, 1) if kind.0 != 0 && kind.0 != 6 => {}
+            (1, 1) if byte_104 => self.record_line_reads(g1, &[Direction]),
+            (1, 1) if !shared => {
+                self.record_line_reads(g1, &[Point]);
+                self.record_line_reads(g2, &[Point]);
+                self.record_line_reads(g1, &[Direction]);
+                self.record_line_reads(g2, &[Direction]);
+            }
+            (1, 1) => {}
+            _ => panic!(
+                "the reads of dm_derivatives (0x3f48e0) of a geometry with no cache and the types {t1} and {t2} are \
+                 not measured: task K.3"
+            ),
+        }
+    }
+
     /// Make sure that the read log of this thread is empty at the start of a public call. O(1).
     ///
     /// # Panics
@@ -634,6 +729,66 @@ mod tests {
         s.measured_value_reads(ConstraintKind::DISTANCE, child, line);
         s.send_frustum_reads();
         assert_eq!(s.app.take_log(), ["line_direction(1)"]);
+    }
+
+    #[test]
+    fn the_residual_reads_of_a_part_child_follow_the_types() {
+        let (mut s, [child, line, point]) = lines_and_part_child([1.0, 0.0]);
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        // A point and a line: the direction, then the base point of the line.
+        s.dm_residual_reads(ConstraintKind::DISTANCE, point, child);
+        s.dm_residual_reads(ConstraintKind::DISTANCE, child, point);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d, p, d, p]);
+        // Two lines and a distance: the direction and the base point of g1, then the base point of g2.
+        s.dm_residual_reads(ConstraintKind::DISTANCE, child, line);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d, p]);
+        s.dm_residual_reads(ConstraintKind::COINCIDENT, line, child);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [p]);
+        // Two lines and an angle: the two directions.
+        s.dm_residual_reads(ConstraintKind::ANGLE, line, child);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d]);
+        // Two geometries with a cache: nothing.
+        s.dm_residual_reads(ConstraintKind::DISTANCE, line, point);
+        s.send_frustum_reads();
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_derivative_reads_of_a_part_child_follow_the_types() {
+        let (mut s, [child, line, point]) = lines_and_part_child([1.0, 0.0]);
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        let distance = ConstraintKind::DISTANCE;
+        // A point and a line: only the direction of the line.
+        s.dm_derivatives_reads(distance, [point, child], false, false);
+        s.dm_derivatives_reads(distance, [child, point], false, false);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d, d]);
+        // Two lines and a distance: the base points of g1 and g2, then the directions of g1 and g2.
+        s.dm_derivatives_reads(distance, [child, line], false, false);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [p, d]);
+        // The byte +104 reads the direction of g1 only. The shared angle freedoms and an angle read nothing.
+        s.dm_derivatives_reads(distance, [line, child], false, true);
+        s.dm_derivatives_reads(distance, [child, line], true, false);
+        s.dm_derivatives_reads(ConstraintKind::ANGLE, [child, line], false, false);
+        s.send_frustum_reads();
+        assert!(s.app.take_log().is_empty());
+        s.dm_derivatives_reads(distance, [child, line], false, true);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), [d]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reads of dm_residual (0x3d3320) of a geometry with no cache and the types 1 and 3")]
+    fn a_residual_of_a_part_child_and_an_ellipse_stops() {
+        let (mut s, [child, ..]) = lines_and_part_child([1.0, 0.0]);
+        s.app.shapes.insert(9, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
+        let ellipse = s.add_g(AppPtr::from_addr(9)).expect("an ellipse");
+        s.dm_residual_reads(ConstraintKind::DISTANCE, child, ellipse);
     }
 
     #[test]

@@ -810,6 +810,9 @@ impl<F: Application> System<F> {
     /// the first end: then the line blocks are B₁₁ and the rows of B₁₂. O(1).
     fn point_line_2nd(&self, p: &NumericG, l: &NumericG, e: f64, f: f64, line_first: bool, b: &mut [Matrix; 3]) {
         let point = self.numeric_centre(p);
+        // Slot 169 of the point, then slot 52 of the line (the decompiled lines 149 and 152, or 216 and 219): a
+        // callback for a part child. Measured with `gdb` in the CAD model of the seed 10921 (return address 0x3c275f).
+        self.record_line_reads(l.node, &[crate::system::no_cache::LineRead::Direction]);
         let ng = self.numeric_geometry(l);
         let GeometryValue::Line { direction, .. } = ng.value else {
             panic!("the second end of dm_2nd_derivatives (0x3c21e0) is a line");
@@ -868,6 +871,9 @@ impl<F: Application> System<F> {
         let data = &self.d_nodes[d].data;
         let p1 = self.numeric_centre(records[0]);
         let p2 = self.numeric_centre(records[1]);
+        // `dm_ppd_on_l_2nd_derivatives` (0x3c5870, the decompiled lines 31 thru 33) reads slot 169 of the two points,
+        // then slot 52 of the line: a callback for a part child.
+        self.record_line_reads(pp.line, &[crate::system::no_cache::LineRead::Direction]);
         let ng = self.numeric_geometry(records[2]);
         let GeometryValue::Line { direction, .. } = ng.value else {
             panic!("the line of a pp_on_l row is a line");
