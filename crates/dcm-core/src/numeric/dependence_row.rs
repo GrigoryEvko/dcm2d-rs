@@ -258,6 +258,10 @@ impl<F: Application> System<F> {
             "DCM2_singular_tangent_row::affected_by_regeneration (0x6cfeb0) comes with task N.3 (dependence row)"
         );
         if let Some(star) = row.pattern {
+            // Slot 568 of a `DCM2_symmetry_row` is 0x6cf2c0, which gives 0.
+            if self.is_symmetry_star(star) {
+                return false;
+            }
             let original = self.split_original(g);
             return [self.gact_node(star), self.goth_node(star)]
                 .into_iter()

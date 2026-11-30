@@ -96,9 +96,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_singular_tangent_row` (vtable 0xdea860), or `None` for the other rows. The row has no
     /// d node of its own (slot 656 gives null). `d` and `v` give the v record that the row attaches to.
     pub singular: Option<SingularTangentRow>,
-    /// The pattern star (+72) of a `DCM2_pattern_row` (vtable 0xdea2e0), or `None` for the other rows. The row has no
-    /// d node of its own (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v
-    /// record.
+    /// The star (+72) of a `DCM2_star_row`, or `None` for the other rows: a pattern star for a `DCM2_pattern_row`
+    /// (vtable 0xdea2e0), a symmetry star for a `DCM2_symmetry_row` (vtable 0xdea020). The row has no d node of its own
+    /// (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v record.
     pub pattern: Option<Id<GNode>>,
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
@@ -368,8 +368,8 @@ impl<F: Application> System<F> {
     ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
-    /// 7. `update_number_size` (0xabd160) acts only for the last commands 4 and 7. The angle scale of each member with
-    ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272
+    /// 7. [`Self::update_number_size`] (0xabd160) acts only for the last commands 4 and 7. The angle scale of each
+    ///    member with an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272
     ///    ([`Self::allocate_row_variables`]) gives the unknowns of the help parameters of a parametric row.
     /// 8. The scale row is not necessary if the scaling freedom is fixed, if m ≥ n, or if
     ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
@@ -380,8 +380,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
-    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a
+    /// dimension with the bit 4 of +296, a scale row, and the panics of the steps.
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -459,10 +459,7 @@ impl<F: Application> System<F> {
         s.m_156 = s.m;
         s.m_160 = 0;
         s.size_256 = self.largest_dimension_value(s);
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "update_number_size (process_for_compute, 0xac8e20) is not in the slice"
-        );
+        self.update_number_size(p, s);
         self.copy_angle_scales(s, &angle_scales);
         // Decompiled lines 736 thru 780: slot 432 of each row gives 1, and slot 272 (`allocate_variables`) of each row
         // gives the help parameters of a parametric row their unknowns after the unknowns of the members. The list
@@ -526,6 +523,48 @@ impl<F: Application> System<F> {
             let old = self.public_variable(v).value_in(self.globals.apply_state);
             let value = self.d_required_value(d).unwrap_or(old);
             self.public_variable_set_value(v, value);
+        }
+    }
+
+    /// `DCM2_subdiagram::update_number_size()` (0xabd160): for the last commands 4 and 7 of the partition (+2800), a
+    /// subdiagram of parametric members can get a larger size S_o (+248). O(n + b) in the records and the bonds of
+    /// the parametric members.
+    ///
+    /// 1. Each member goes to `box_geometry_except_lines` with the two counts: the boxed geometries and the
+    ///    parametric geometries. The flagged d nodes are the d nodes of the v records, as in the other callers.
+    /// 2. The step 3 occurs only if a member has none of the type bits 0xA703800, the first count is 0, and the
+    ///    second count is more than 0, and the box is set (+32).
+    /// 3. The origin goes into the box. With m its largest side, S_o becomes m if m > 2·S_o and (0.5·L)/A > m, with
+    ///    the linear resolution L and the angular resolution A of the manager globals (+88 and +96). The two tests
+    ///    are `comisd` with `jbe` (0xabd326 and 0xabd342), thus a NaN keeps S_o.
+    ///
+    /// # Panics
+    ///
+    /// Before `estimate_size`, and for the panics of `box_geometry_except_lines`.
+    pub fn update_number_size(&self, p: Id<Partition>, s: &mut Subdiagram) {
+        if !matches!(self.partitions[p].last_command, 4 | 7) {
+            return;
+        }
+        let mut bbox = crate::system::prepare::Box2::UNSET;
+        let (mut boxed, mut parametric) = (0, 0);
+        let mut geometry = false;
+        for r in &s.g {
+            self.box_except_lines(s, r.node, &mut bbox, &mut boxed, Some(&mut parametric));
+            if self.geometry(r.node).type_bit & NOT_GEOMETRY_BITS == 0 {
+                geometry = true;
+            }
+        }
+        if !geometry || boxed != 0 || parametric <= 0 || !bbox.set {
+            return;
+        }
+        bbox.add(Vec2::new(0.0, 0.0));
+        let side = bbox.max_side();
+        let r = &self.globals.resolutions;
+        let size = s.size.as_mut().expect("estimate_size runs before update_number_size");
+        if !crate::branch::jbe(side, size.size_origin + size.size_origin)
+            && !crate::branch::jbe((0.5 * r.linear) / r.angular, side)
+        {
+            size.size_origin = side;
         }
     }
 
@@ -1495,6 +1534,13 @@ impl<F: Application> System<F> {
                 s.rows.push(row);
                 continue;
             }
+            if let Some(star) = state.symmetry.take() {
+                // The star row has no `DCM2_dimension_row` part, thus no regenerate.
+                let row = self.make_star_row(s, star);
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
             if let Some(row) = state.dependence.take() {
                 // The base constructor (0x6da2b0) gives one row with the number −1 to the v record, and the row goes
                 // into the list +344, not into +304. Thus m does not change. The fields of the row do not read the
@@ -1660,9 +1706,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types of the switch with a row of a different class: the curve length (25), the
-    /// symmetries (40 and 41), the pattern (42), the parameter rows (46 to 59), the ERT (65), the t value (71), the
-    /// equal t (72), and the ted rows (73 to 77, 80).
+    /// For the types of the switch with a row of a different class: the curve length (25), the pattern (42), the
+    /// parameter rows (46 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77, 80).
+    /// The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]).
     fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let rows = usize::try_from(node.rows).unwrap_or(0);
@@ -1682,7 +1728,22 @@ impl<F: Application> System<F> {
                 state.dependence = self.make_dependence_row(s, d);
                 state.dependence.as_ref().map(|_| 1)
             }
-            25 | 40..=42 | 46..=59 | 65 | 71..=77 | 80 => {
+            // Cases 40 and 41 (LABEL_66): with `n_constraints` and the row list +304, a `DCM2_symmetry_row(first,
+            // symmetry_star(d), list, flag)` (0x6da8a0) with the star of slot 288.
+            40 | 41 => {
+                if rows == 0 {
+                    return None;
+                }
+                let star = self.symmetry_star_of_d(d).unwrap_or_else(|| {
+                    panic!(
+                        "d_node_row (0xab1720) of the type {}: the d node {d:?} has no symmetry star",
+                        node.kind.0
+                    )
+                });
+                state.symmetry = Some(star);
+                Some(rows)
+            }
+            25 | 42 | 46..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),

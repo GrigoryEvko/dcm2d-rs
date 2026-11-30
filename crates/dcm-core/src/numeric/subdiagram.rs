@@ -335,9 +335,12 @@ pub struct Subdiagram {
     /// The byte +371: `solve_numerically` (0x75fe60) writes the byte +44 of the state there if the dword +40 of the
     /// state is 0
     pub flag_371: bool,
-    /// The byte +363: the pass setup of `compute` writes `f5 == 1` there
+    /// The byte +363: the pass setup of `compute` writes `f5 == 1` there. The constructor (0xabd7d0) writes 1: the
+    /// 16 bytes of 0xba80e0 go to +360 (`movups` at 0xabd91c), and their byte 3 is 1.
     pub flag_363: bool,
-    /// The byte +369: the pass setup of `compute` writes `f7 == 0` there
+    /// The byte +369: the pass setup of `compute` writes `f7 == 0` there. The constructor writes 1 (the byte 9 of
+    /// 0xba80e0). The symmetry rows read it (measured with `gdb` in the CAD model of seed 17222: the pre-solve of
+    /// `resolvable` gives the normalised residual of the equation 1).
     pub flag_369: bool,
     /// The byte +450: `solve_constraints(check, rank, count)` (0x766e70) writes `check` there, or with `check` the
     /// test that option 10330 is 2
@@ -474,8 +477,8 @@ impl Subdiagram {
             m_160: 0,
             flag_370: false,
             flag_371: false,
-            flag_363: false,
-            flag_369: false,
+            flag_363: true,
+            flag_369: true,
             flag_450: false,
             well_defined_state: 2,
             dependence: super::RowDependence::empty(0.0),
@@ -1075,7 +1078,7 @@ impl<F: Application> System<F> {
                 s.flag_192 = true;
             }
             if geometry.kind != LINE {
-                self.box_except_lines(s, r.node, &mut bbox, &mut boxed);
+                self.box_except_lines(s, r.node, &mut bbox, &mut boxed, None);
             }
         }
         for r in &s.fixed {
@@ -1086,7 +1089,7 @@ impl<F: Application> System<F> {
             if s.diagnostic && is_circle_type(geometry.kind) {
                 continue;
             }
-            self.box_except_lines(s, r.node, &mut bbox, &mut boxed);
+            self.box_except_lines(s, r.node, &mut bbox, &mut boxed, None);
         }
         self.box_fixed_circles(s, &mut bbox, &mut boxed);
         if !s.flag_192 {
@@ -1141,7 +1144,7 @@ impl<F: Application> System<F> {
                     normal,
                     "the box of a large fixed circle (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
                 );
-                self.box_except_lines(s, c, bbox, boxed);
+                self.box_except_lines(s, c, bbox, boxed, None);
             }
             _ => panic!(
                 "D3U_sort2 of two fixed circles (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
@@ -1275,10 +1278,10 @@ impl<F: Application> System<F> {
         moved
     }
 
-    /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, null)` (0xabcff0): a geometry of the types
-    /// of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A parametric geometry
-    /// ([`PARAMETRIC_TYPES`]) goes to [`Self::box_parametric`] and does not change the count: the three callers give
-    /// null for the second count (a5). A line adds nothing.
+    /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, parametric)` (0xabcff0): a geometry of the
+    /// types of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A parametric
+    /// geometry ([`PARAMETRIC_TYPES`]) increments the second count (a5), if the caller gives one, and goes to
+    /// [`Self::box_parametric`]. Only `update_number_size` (0xabd160) gives the second count. A line adds nothing.
     ///
     /// Slot 304 (`rigid_copy_base`, 0x31d7c0) of a plain `DCM2_g_node` gives null, and the port has no copy node. Thus
     /// `box_copy_parametric` (0xaa8f00) does not run. The flagged d nodes of the callers are the d nodes of the v
@@ -1287,7 +1290,14 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a set (the recursion into its members) and for the panics of [`Self::box_parametric`].
-    pub(super) fn box_except_lines(&self, s: &Subdiagram, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
+    pub(super) fn box_except_lines(
+        &self,
+        s: &Subdiagram,
+        g: Id<GNode>,
+        bbox: &mut Box2,
+        boxed: &mut i32,
+        parametric: Option<&mut i32>,
+    ) {
         let geometry = self.geometry(g);
         assert!(
             geometry.type_bit & SET_TYPE_BITS == 0,
@@ -1301,6 +1311,9 @@ impl<F: Application> System<F> {
         }
         let bit = 1_u64 << kind;
         if bit & PARAMETRIC_TYPES != 0 {
+            if let Some(count) = parametric {
+                *count += 1;
+            }
             self.box_parametric(s, g, bbox);
         } else if bit & BOXED_TYPES != 0 {
             *boxed += 1;
