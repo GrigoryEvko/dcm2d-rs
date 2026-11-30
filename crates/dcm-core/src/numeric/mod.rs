@@ -117,6 +117,7 @@ pub mod singularity;
 mod solve;
 pub mod subdiagram;
 pub mod sufficient_path;
+pub mod symmetries;
 pub mod symmetry_row;
 pub mod trial_step;
 mod well_defined;

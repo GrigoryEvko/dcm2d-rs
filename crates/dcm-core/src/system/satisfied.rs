@@ -855,6 +855,13 @@ impl<F: Application> System<F> {
     /// the base class gives `false` for these types (the type 27 gives `true` only for a circular pattern), thus the
     /// tolerance is L.
     ///
+    /// TODO(task N.6, part b): the first test of 0x93fc50 is not ported. Without the manager globals byte +19, slot 82
+    /// of a `DCM2_renormalise_r_node` (0x93dec0) gives 1, and the result is `true` with no measure. That test makes 8
+    /// generated COMSOL models of task C.1di agree (for example seed 1779), but the CAD seed 5514 then leaves "agree":
+    /// in its last chance the original has the line app#18 as a second fixed support, and the port collects it as a
+    /// free member (13 rows and 15 unknowns, against 13 and 13). The measure of the port fails there by chance, as
+    /// the solve of the original does.
+    ///
     /// # Panics
     ///
     /// For the panics of [`Self::r_satisfied_measure`].
