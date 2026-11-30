@@ -99,8 +99,9 @@ impl<F: Application> System<F> {
     /// 2. With an empty repartition stack and an empty main partition, the function stops.
     /// 3. The reset of main, then each partition of the repartition stack, from the top, goes back into main. Then
     ///    `undo_splits(main)` (module `part_child`).
-    /// 4. `prune_identity` (0x632cd0) changes no list of the slice. It writes the identity classes (g +144, module
-    ///    `identity`). The port stops for a cycle of identity d nodes.
+    /// 4. `prune_identity` (0x632cd0) writes the identity classes (g +144, module `identity`). An identity d node that
+    ///    closes a cycle of an identity class gets slot 58 (`prune(14)`), or `make_passive` if it is between fixed
+    ///    geometries.
     /// 5. The between-fixed steps (module `between_fixed`): `add_identicals` puts the fixed geometries at the head
     ///    of the unknown list of main (notes 120.1). `add_simple_constraints`, `add_equivalents`, and
     ///    `add_equivalents_to_sets` make the between-fixed d nodes in `system_dimension_list` of main, and put the
@@ -121,8 +122,8 @@ impl<F: Application> System<F> {
     ///
     /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a midpoint
     /// between two fixed points with a fixed line (task B.4), and the open items of task K.3: two identical fixed
-    /// geometries (not measured in `partition()`), a cycle of identity d nodes, a bounded fixed line, and
-    /// `add_between_all_fixed` of the localised modes.
+    /// geometries (not measured in `partition()`), a bounded fixed line, and `add_between_all_fixed` of the localised
+    /// modes.
     pub fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
@@ -136,7 +137,6 @@ impl<F: Application> System<F> {
             self.safe_delete(p);
         }
         self.undo_splits(main);
-        self.assert_no_identity_cycle();
         self.write_identity_classes();
         let b = BetweenFixed {
             system: main,
@@ -195,45 +195,6 @@ impl<F: Application> System<F> {
                 .all(|&list| self.d_lists[list].is_empty())
             && q.radii.is_none_or(|list| self.r_lists[list].is_empty())
             && self.no_e_nodes(p)
-    }
-
-    /// The stop for the prune of `prune_identity` (0x632cd0, pass 2): an identity d node of the application (bit 0
-    /// at d +296) that closes a cycle of an identity class calls `prune(PRUNED)`, which the port does not have.
-    /// Without a cycle, the function writes only the identity classes (g +144): refer to `write_identity_classes`.
-    /// O(n + bonds).
-    ///
-    /// # Panics
-    ///
-    /// If an identity d node between two nodes of main closes a cycle.
-    fn assert_no_identity_cycle(&self) {
-        let unknown = self.partitions[self.main].unknown;
-        let identities: Vec<_> = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[self.main].dimensions)
-            .into_iter()
-            .filter(|&d| self.d_nodes[d].flags & 1 != 0)
-            .collect();
-        // Union-find on the g nodes of main: an identity d node that joins two nodes of one class is a cycle.
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
-        let index: std::collections::HashMap<_, _> = nodes.iter().enumerate().map(|(i, &g)| (g, i)).collect();
-        let mut parent: Vec<usize> = (0..nodes.len()).collect();
-        fn root(parent: &mut [usize], mut i: usize) -> usize {
-            while parent[i] != i {
-                parent[i] = parent[parent[i]];
-                i = parent[i];
-            }
-            i
-        }
-        for d in identities {
-            let ends = self.d_nodes[d].bonds.map(|h| index.get(&self.bonds[h].g_node).copied());
-            let [Some(a), Some(b)] = ends else {
-                continue;
-            };
-            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-            assert!(
-                ra != rb,
-                "a cycle of identity d nodes needs the prune of prune_identity (0x632cd0): task K.3"
-            );
-            parent[ra] = rb;
-        }
     }
 
     /// The radius list of a partition (+160). The port makes the list at its first use. O(1).
