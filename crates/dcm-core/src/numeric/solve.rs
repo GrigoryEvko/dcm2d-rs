@@ -1749,10 +1749,8 @@ impl<F: Application> System<F> {
     pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
         for (i, v) in s.v.iter().enumerate() {
             let asks = if s.diagnostic {
-                s.rows
-                    .iter()
-                    .find(|row| row.v == i)
-                    .is_some_and(|row| row.numbers.iter().any(|&x| x < -1))
+                s.row_of_record(i)
+                    .is_some_and(|row| s.rows[row].numbers.iter().any(|&x| x < -1))
             } else {
                 v.singular_iq.is_none() && v.any_status_equal(0)
             };
@@ -1797,9 +1795,7 @@ impl<F: Application> System<F> {
     /// For a record with no row.
     pub fn numerical_occ_add_again(&self, s: &mut Subdiagram, v: usize, mode: i32) -> bool {
         let index = s
-            .rows
-            .iter()
-            .position(|row| row.v == v)
+            .row_of_record(v)
             .expect("the v record of an occurrence of numerical_occs_solved (0x75fbe0) has a matrix row");
         // `(x + 3)` as unsigned not more than 1 (the decompiled line 1016): the numbers −3 and −2.
         if !s.rows[index].numbers.iter().any(|&x| matches!(x, -3 | -2)) {

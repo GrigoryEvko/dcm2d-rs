@@ -566,7 +566,7 @@ impl<F: Application> System<F> {
             if self.node_status(v.node) != OVER_DEFINED {
                 continue;
             }
-            if let Some(row) = s.rows.iter().find(|row| row.v == i) {
+            if let Some(row) = s.row_of_record(i).map(|row| &s.rows[row]) {
                 for k in row.numbers.iter().filter_map(|&k| usize::try_from(k).ok()) {
                     s.dependence.mark_dependent(k);
                 }

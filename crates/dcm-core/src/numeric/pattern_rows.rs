@@ -419,8 +419,10 @@ impl<F: Application> System<F> {
             MatrixRow::without_record(j, VNode::D(ds[0]), k, s.m)
         };
         row.pattern = Some(star);
-        // `DCM2_numeric_v::set_matrix_row` (0x74e510) gives each record the k rows of the row, as `set_nrows`.
-        for i in records.into_iter().flatten() {
+        // `DCM2_numeric_v::set_matrix_row` (0x74e510) gives each record the k rows of the row, as `set_nrows`, and
+        // the row at +8.
+        row.star_records = records.into_iter().flatten().collect();
+        for &i in &row.star_records {
             s.v[i].set_nrows(k);
         }
         row
@@ -1192,6 +1194,8 @@ pub(crate) mod tests {
         assert!(sub.v.iter().all(|v| v.statuses == [3, 3]));
         sub.rows.push(row.clone());
         assert!((0..3).all(|j| s.pattern_row_flagged(&sub, j)));
+        // `set_matrix_row` gives the row to the record of each star d node.
+        assert!((0..3).all(|j| sub.row_of_record(j) == Some(0)));
         s.geometry_mut(pattern).pattern.as_mut().expect("a pattern").value = 1.5;
         let mut residuals = [0.0; 2];
         s.write_pattern_residual(&sub, &row, &mut residuals);
@@ -1230,6 +1234,7 @@ pub(crate) mod tests {
             (0, VNode::D(ds[0]), vec![3, 4], Some(star))
         );
         assert_eq!(sub.v[0].statuses, [1, 3]);
+        assert_eq!(row.star_records, [0]);
     }
 
     #[test]

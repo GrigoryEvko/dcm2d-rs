@@ -102,6 +102,10 @@ pub struct MatrixRow {
     /// (slot 656 gives null). `d` gives the first star d node (+528 of the star), and `v` its v record. If +528 has no
     /// v record, `v` gives the first record of +536 and +544 (refer to `System::make_star_row`).
     pub pattern: Option<Id<GNode>>,
+    /// The v records of the three star d nodes of a star row, or none for the other rows. The constructor of the
+    /// star row (0x6da650) calls `set_matrix_row` (0x74e510) on each of these records, thus the matrix row (+8) of
+    /// each record is the star row (refer to [`Self::attaches`]).
+    pub star_records: Vec<usize>,
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
     pub parametric: Option<Box<ParametricRow>>,
@@ -138,9 +142,17 @@ impl MatrixRow {
             pp_on_l: None,
             singular: None,
             pattern: None,
+            star_records: Vec::new(),
             parametric: None,
             occ: false,
         }
+    }
+
+    /// `true` if the matrix row of the v record `i` (+8 of the record, which `set_matrix_row` writes) is this row:
+    /// `i` is the record of the row, or a record of a star d node of a star row. O(1).
+    #[must_use]
+    pub fn attaches(&self, i: usize) -> bool {
+        self.v == i || self.star_records.contains(&i)
     }
 
     /// `DCM2_matrix_row::DCM2_matrix_row(null, first, list, flags, k)` (0x6da2b0) with no v record: the k rows get
@@ -162,6 +174,7 @@ impl MatrixRow {
             pp_on_l: None,
             singular: None,
             pattern: None,
+            star_records: Vec::new(),
             parametric: None,
             occ: false,
         }
