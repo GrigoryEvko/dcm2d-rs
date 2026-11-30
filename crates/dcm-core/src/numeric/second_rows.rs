@@ -20,6 +20,7 @@ use dcm_matrix::Matrix;
 use super::process::MatrixRow;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::measure::derivative::NumericGeometry;
+use crate::measure::parametric::second::{SecondEnd, dm_parameter_2nd_derivatives, dm_parametric_2nd_derivatives};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
@@ -668,6 +669,249 @@ impl<F: Application> System<F> {
         };
         Some((g, dm_lpattern_2nd_derivatives(&x, k, relative, scale)))
     }
+
+    /// P‴ of the geometry of a help parameter at t, for T″ of `DCM2_parametric_derivatives` (0x77c850). O(1) for an
+    /// ellipse, O(p²) in the degree of a spline.
+    ///
+    /// With the manager globals byte +19 (`use_best_code`), slot 61 of the geometry with the third derivative. Else
+    /// `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)` (0x77ae00):
+    ///
+    /// 1. P″(t) of slot 61 with `true` and the side 2.
+    /// 2. h = 100·a, with the parametric accuracy a of slot 187 (`calc_par_acc`, 0x773000:
+    ///    [`crate::model::help_parameter::ParametricLimits::accuracy`] of the limits of slot 66). An ellipse has the
+    ///    limits 2π and 0.0, thus a = 10ε·2π.
+    /// 3. The bound handler of slot 199 ([`Self::help_parameter_bounds`]: none for an ellipse, a `DCM2_para_limits`
+    ///    for a spline) gives `BH_step_over_bound(t, h, globals)` (slot 14, the base 0x2b9a40, [`step_over_bound`]):
+    ///    1 gives h = −h, and 2 gives (0, 0) at once.
+    /// 4. The side `DCM_PN_DEFAULT` does not read the discontinuities. The result is (P″(t + h) − P″(t))/h.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 2192: the estimate runs (the byte +19 is clear), and
+    /// at t = 0x3FD0C152382D7365 it gives (0xBFD27CC8BFCAF553, 0x3FE24FF7553FD301), as the port does.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry other than an ellipse or a spline, for the third derivative of a spline with `use_best_code`,
+    /// and for the panics of [`Self::help_parameter_limits`], [`Self::help_parameter_bounds`], and the spline
+    /// evaluator.
+    pub fn help_parameter_third_derivative(&self, g: Id<GNode>, t: f64) -> Vec2 {
+        use crate::construct::spline_root::PN_DEFAULT;
+        let kind = self.geometry(g).kind;
+        assert!(
+            matches!(kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
+            "estimate_3rd_derivative (0x77ae00) of the help parameter of the geometry type {} comes with task N.3",
+            kind.0
+        );
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let second = |x: f64| match kind {
+            GeometryKind::ELLIPSE => geometry.ellipse_evaluator(&view, x, true).second,
+            _ => geometry.spline_evaluator(&view, x, true, PN_DEFAULT).second,
+        };
+        if self.globals.use_best_code {
+            assert!(
+                kind == GeometryKind::ELLIPSE,
+                "slot 61 of a spline with the third derivative (DCM2_parametric_derivatives, 0x77c850, with \
+                 use_best_code) comes with task N.3"
+            );
+            return geometry.ellipse_evaluator(&view, t, true).third;
+        }
+        let here = second(t);
+        let relative = self.globals.resolutions.relative;
+        let mut h = self
+            .help_parameter_limits(g, "estimate_3rd_derivative (0x77ae00)")
+            .accuracy(relative)
+            * 100.0;
+        if let Some(bounds) = self.help_parameter_bounds(g) {
+            match step_over_bound(bounds, t, h) {
+                1 => h = -h,
+                2 => return Vec2::ZERO,
+                _ => {}
+            }
+        }
+        let step = second(t + h) - here;
+        Vec2::new(step.x / h, step.y / h)
+    }
+
+    /// `DCM2_parametric_row::write_2nd_derivatives(H, limits, k, &flag)` (slot 288, 0x706f30) for the component k.
+    /// The flag stays clear: only the numerical sets set it. O(k²).
+    ///
+    /// With g1 and g2 the g nodes of the first bond of the d node (+120) and of its pair, their numeric geometries,
+    /// the curve data of the two help parameters (`pt_on_curve`), and three 7 × 7 blocks A (g1, g1), B (g2, g2), and
+    /// C (g1, g2):
+    ///
+    /// - k = 0: [`dm_parametric_2nd_derivatives`] of g1 and g2.
+    /// - k = 1: if the first help parameter is not fixed (status 1) and not locked, [`dm_parameter_2nd_derivatives`]
+    ///   of g1 and g2 into A, B, and C. Else, if the second is not fixed and not locked, the same of g2 and g1 into B,
+    ///   A, and Cᵀ, then C becomes the transpose. Else the function writes nothing.
+    /// - k = 2: if the last row number is active, the second branch of k = 1 (with `true` as a10).
+    /// - Each other k writes nothing.
+    ///
+    /// Then the set conversions do nothing (the ends are not in a numerical set), `write_2nd_derivative_terms`
+    /// (0x703550) for (g1, g1, A), (g2, g2, B), and (g1, g2, C), and [`Self::write_1st_parameter_2nd_derivatives`]
+    /// and [`Self::write_2nd_parameter_2nd_derivatives`]. The step limits of the numeric geometries are those of
+    /// `zero_derivatives`, which the first derivatives of the row also give (`zero_parametric_derivatives`).
+    ///
+    /// Measured with `gdb` in the generated CAD models of the seeds 2192 and 10915 (a point and an ellipse with a
+    /// COINCIDENT, the components 0 and 1): the blocks A, B, and C at the calls of
+    /// `write_1st_parameter_2nd_derivatives` (0x704510) and `write_2nd_parameter_2nd_derivatives` (0x7046f0), and the
+    /// step limits after the call, agree in bits with the port for the first 240 of 480 calls (2192) and the first
+    /// 1200 of 1680 calls (10915). After them, the size S of a later subdiagram (`estimate_size`, 0xac2a30) is 1 ULP
+    /// different in the port, thus the values of the geometries are different before the blocks.
+    ///
+    /// # Panics
+    ///
+    /// For an end in a numerical set (`convert_to_set_2nd_derivatives`, 0x704ce0), and for the panics of the two
+    /// derivative functions and of [`Self::help_parameter_third_derivative`].
+    pub fn parametric_write_2nd_derivatives(
+        &self,
+        s: &Subdiagram,
+        row: &MatrixRow,
+        k: usize,
+        h: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        let p = row.parametric.as_deref().expect("a parametric row");
+        let records = p.parameters.map(|q| s.record(q.record));
+        for r in records {
+            assert!(
+                !(7..=10).contains(&self.geometry(r.node).kind.0),
+                "convert_to_set_2nd_derivatives (0x704ce0) of DCM2_parametric_row::write_2nd_derivatives (0x706f30) \
+                 comes with task N.3"
+            );
+        }
+        let ends = records.map(|r| self.parametric_end(r));
+        let curves = p.parameters.map(|q| self.pt_on_curve(s, &q));
+        let second_end = |i: usize| SecondEnd {
+            end: &ends[i],
+            curve: &curves[i],
+            locked: p.parameters[i].numeric.locked,
+        };
+        let third = |i: usize| move || self.help_parameter_third_derivative(records[i].node, curves[i].t);
+        let zero = self.globals.resolutions.relative;
+        let free = |i: usize| {
+            let n = &p.parameters[i].numeric;
+            n.fixed != super::parametric_row::PARAMETER_FIXED && !n.locked
+        };
+        // The branch of a point g1 does not read a10 (`true` for k = 2).
+        let swapped = || {
+            let [b, a, c] = dm_parameter_2nd_derivatives(second_end(1), second_end(0), zero, third(1));
+            [a, b, c.transpose()]
+        };
+        let [a, b, c] = match k {
+            0 => {
+                let root = self.d_nodes[p.d].data.root(1);
+                dm_parametric_2nd_derivatives(second_end(0), second_end(1), root, zero, third(1))
+            }
+            1 if free(0) => dm_parameter_2nd_derivatives(second_end(0), second_end(1), zero, third(0)),
+            1 if free(1) => swapped(),
+            2 if row.numbers[p.count - 1] >= 0 => swapped(),
+            _ => return,
+        };
+        let [r1, r2] = records;
+        let (l1, l2) = (self.record_step_limits(r1), self.record_step_limits(r2));
+        self.write_2nd_derivative_terms((r1, &l1), (r1, &l1), true, &a, h, limits);
+        self.write_2nd_derivative_terms((r2, &l2), (r2, &l2), true, &b, h, limits);
+        self.write_2nd_derivative_terms((r1, &l1), (r2, &l2), false, &c, h, limits);
+        self.write_1st_parameter_2nd_derivatives(p, [r1, r2], &a, &c, h);
+        self.write_2nd_parameter_2nd_derivatives(p, [r1, r2], &b, &c, h);
+    }
+
+    /// The free components of a record: (the component, its column) for each component i < `n_freedoms` with the
+    /// fixed type 0. O(k).
+    fn free_columns(&self, r: &NumericG) -> Vec<(usize, usize)> {
+        (0..self.n_freedoms(r.node))
+            .filter(|&i| r.fixed[i] == 0)
+            .map(|i| {
+                let column = usize::try_from(r.columns[i]).expect("a free component has a column");
+                (i, column)
+            })
+            .collect()
+    }
+
+    /// `DCM2_parametric_row::write_1st_parameter_2nd_derivatives(H, A, C)` (0x704510). O(k).
+    ///
+    /// If the first help parameter is not fixed (status 1) and not locked, with its column c, n₁ and n₂ the
+    /// freedoms of the records of g1 and g2: for each free component i of g1 with the column cᵢ, H(c, cᵢ) = H(cᵢ, c)
+    /// = A(i, n₁). H(c, c) = A(n₁, n₁). For each free component j of g2, H(c, cⱼ) = H(cⱼ, c) = C(n₁, j). The function
+    /// does not test the columns against H and does not change the step limits.
+    pub fn write_1st_parameter_2nd_derivatives(
+        &self,
+        p: &super::parametric_row::ParametricRow,
+        [r1, r2]: [&NumericG; 2],
+        a: &Matrix,
+        c: &Matrix,
+        h: &mut Matrix,
+    ) {
+        let n = &p.parameters[0].numeric;
+        if n.fixed == super::parametric_row::PARAMETER_FIXED || n.locked {
+            return;
+        }
+        let column = usize::try_from(n.column).expect("a free help parameter has a column");
+        let n1 = self.n_freedoms(r1.node);
+        for (i, ci) in self.free_columns(r1) {
+            put_symmetric(h, column, ci, at(a, i, n1));
+        }
+        put(h, column, column, at(a, n1, n1));
+        for (j, cj) in self.free_columns(r2) {
+            put_symmetric(h, column, cj, at(c, n1, j));
+        }
+    }
+
+    /// `DCM2_parametric_row::write_2nd_parameter_2nd_derivatives(H, B, C)` (0x7046f0). O(k).
+    ///
+    /// If the second help parameter is not fixed (status 1) and not locked, with its column c, n₁ and n₂ the
+    /// freedoms of the records of g1 and g2: for each free component i of g2 with the column cᵢ, H(c, cᵢ) = H(cᵢ, c)
+    /// = B(n₂, i). H(c, c) = B(n₂, n₂). For each free component j of g1, H(c, cⱼ) = H(cⱼ, c) = C(j, n₂). Then, if the
+    /// first help parameter is not fixed and not locked, with its column c₁: H(c, c₁) = H(c₁, c) = C(n₁, n₂).
+    pub fn write_2nd_parameter_2nd_derivatives(
+        &self,
+        p: &super::parametric_row::ParametricRow,
+        [r1, r2]: [&NumericG; 2],
+        b: &Matrix,
+        c: &Matrix,
+        h: &mut Matrix,
+    ) {
+        let free = |i: usize| {
+            let n = &p.parameters[i].numeric;
+            (n.fixed != super::parametric_row::PARAMETER_FIXED && !n.locked)
+                .then(|| usize::try_from(n.column).expect("a free help parameter has a column"))
+        };
+        let Some(column) = free(1) else {
+            return;
+        };
+        let (n1, n2) = (self.n_freedoms(r1.node), self.n_freedoms(r2.node));
+        for (i, ci) in self.free_columns(r2) {
+            put_symmetric(h, column, ci, at(b, n2, i));
+        }
+        put(h, column, column, at(b, n2, n2));
+        for (j, cj) in self.free_columns(r1) {
+            put_symmetric(h, column, cj, at(c, j, n2));
+        }
+        if let Some(first) = free(0) {
+            put_symmetric(h, column, first, at(c, n1, n2));
+        }
+    }
+}
+
+/// `DCM2_limit_handler::BH_step_over_bound(t, h, globals)` (0x2b9a40) of a `DCM2_para_limits`, with a its
+/// `BH_parameter_accuracy` (slot 187 of the geometry). O(1).
+///
+/// 2 if t > hi + a or lo − a > t. Else, with u = t + h: 1 if u > hi + a or lo − a > u, else 0. Each test is
+/// `comisd` with `ja` (or `setnbe`), thus a NaN gives 0.
+#[must_use]
+pub fn step_over_bound(bounds: super::parameter_bounds::ParaLimits, t: f64, h: f64) -> i32 {
+    let a = bounds.accuracy;
+    if t > bounds.hi + a || bounds.lo - a > t {
+        return 2;
+    }
+    let u = t + h;
+    i32::from(u > bounds.hi + a || bounds.lo - a > u)
+}
+
+/// H(i, j) = H(j, i) = `value`. O(1).
+fn put_symmetric(h: &mut Matrix, i: usize, j: usize, value: f64) {
+    put(h, i, j, value);
+    put(h, j, i, value);
 }
 
 #[cfg(test)]
@@ -691,6 +935,22 @@ mod tests {
         assert_eq!(norm_diff_derivatives(v, Vec2::ZERO, 1e-15), [v; 4]);
         let [a, b, c, d] = norm_diff_derivatives(Vec2::new(3.0, 4.0), Vec2::ZERO, 1e-15);
         assert_eq!((c, d), (-a, -b));
+    }
+
+    /// `BH_step_over_bound` of a spline with the limits [0, 1]: a parameter out of the limits gives 2, a step over a
+    /// limit gives 1, and a step in the limits gives 0.
+    #[test]
+    fn a_step_over_a_bound_of_the_parameter_limits() {
+        let bounds = super::super::parameter_bounds::ParaLimits {
+            hi: 1.0,
+            lo: 0.0,
+            accuracy: 1e-12,
+        };
+        assert_eq!(step_over_bound(bounds, 1.5, 0.1), 2);
+        assert_eq!(step_over_bound(bounds, 0.99, 0.1), 1);
+        assert_eq!(step_over_bound(bounds, 0.01, -0.1), 1);
+        assert_eq!(step_over_bound(bounds, 0.5, 0.1), 0);
+        assert_eq!(step_over_bound(bounds, 0.5, f64::NAN), 0);
     }
 
     /// The paths of the pattern and the symmetry follow the alias, the component, and k.

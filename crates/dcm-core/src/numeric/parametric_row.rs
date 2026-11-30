@@ -1141,6 +1141,35 @@ mod tests {
         assert!(r[a].is_finite() && r[b].is_finite());
     }
 
+    /// The second derivatives of a point on an ellipse: for each component, H is symmetric and has the diagonal entry
+    /// of the ellipse parameter. The component 3 writes nothing.
+    #[test]
+    fn the_second_derivatives_of_a_point_on_an_ellipse() {
+        let (mut s, mut sub, _) = point_on_ellipse();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let n = usize::try_from(sub.n).expect("n");
+        let row = sub
+            .rows
+            .iter()
+            .find(|r| r.parametric.is_some())
+            .expect("a parametric row")
+            .clone();
+        let p = row.parametric.as_deref().expect("a parametric row");
+        let c = usize::try_from(p.parameters[1].numeric.column).expect("a column");
+        for k in 0..4 {
+            let mut h = dcm_matrix::Matrix::zeros(n, n);
+            let mut limits = vec![f64::MAX; n];
+            s.parametric_write_2nd_derivatives(&sub, &row, k, &mut h, &mut limits);
+            for i in 0..n {
+                for j in 0..n {
+                    assert_eq!(h.get(i, j).map(f64::to_bits), h.get(j, i).map(f64::to_bits));
+                }
+            }
+            let diagonal = h.get(c, c).expect("in H");
+            assert_eq!(diagonal != 0.0, k < 3, "the component {k}");
+        }
+    }
+
     /// `limit_dofs` of a free ellipse with one COINCIDENT: the angle and the two radii get the fixed type 2. With the
     /// angle and the two radii fixed before, nothing changes, and the result stays `true` (LABEL_61). With one more
     /// fixed centre component, the count reaches k and the result is `false`.
