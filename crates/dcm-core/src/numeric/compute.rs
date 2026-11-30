@@ -130,7 +130,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For linear inequalities (+372), for a second `minimise`, for `propagate`
+    /// For linear inequalities (+372), for `propagate`
     /// (`propagate_support_transforms`, 0x75ef90), for the homotopy (`solve_numerically_using_homotopy`, 0x760300),
     /// for a last-chance subdiagram with no `modify`, and for the panics of the steps.
     #[allow(
@@ -180,11 +180,17 @@ impl<F: Application> System<F> {
             // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 6), each with +356 set
             // and +372 clear, call `minimise` one time, and each `minimise` gives 3.
             s.flag_373 = true;
-            let result = self.minimise(p, s);
-            assert!(
-                result.status > 1 || !s.flag_378.get(),
-                "the second minimise of compute (0x762f50) with the byte +378 is not in the slice"
-            );
+            let mut result = self.minimise(p, s);
+            // Decompiled lines 189 thru 193: a result of 1 or less with the byte +378 calls `minimise` again with
+            // +377 = 1 (the residual of a minimum-distance root for a help-point root). Measured with `gdb` in the
+            // CAD model 11573: the first `minimise` gets to the limit of 60 iterations with +378 set, and the second
+            // one also gives 0 at the limit. The result and the bits of the residual of each of the 5 calls agree
+            // with the original. A last chance keeps its subdiagram for its next compute, thus +377 stays 1 for the
+            // first `minimise` of that compute (measured in the CAD model 14665: 28 calls agree in bits).
+            if result.status <= 1 && s.flag_378.get() {
+                s.flag_377 = true;
+                result = self.minimise(p, s);
+            }
             status.result = result.status;
             status.residual = result.residual;
             status.done = result.done;
