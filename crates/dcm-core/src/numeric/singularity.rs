@@ -212,7 +212,7 @@ fn dependent_v_records(s: &Subdiagram, dependence: &RowDependence) -> Vec<Record
     for record in records(s) {
         let (first, last) = match record {
             Record::V(i) => {
-                let Some(row) = s.rows.iter().find(|row| row.v == i) else {
+                let Some(row) = s.row_of_record(i).map(|row| &s.rows[row]) else {
                     continue;
                 };
                 let (Some(&first), Some(&last)) = (row.numbers.first(), row.numbers.last()) else {

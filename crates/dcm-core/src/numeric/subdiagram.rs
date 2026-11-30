@@ -456,6 +456,13 @@ pub struct Subdiagram {
 }
 
 impl Subdiagram {
+    /// The index of the matrix row of the v record `i` (+8 of the record, refer to `MatrixRow::attaches`), or
+    /// `None` if no row attaches to the record. O(m) in the rows.
+    #[must_use]
+    pub fn row_of_record(&self, i: usize) -> Option<usize> {
+        self.rows.iter().position(|row| row.attaches(i))
+    }
+
     /// The subdiagram part of `DCM2_last_chance_subdiag(system, root)` (0x676810): `DCM2_subdiagram(system, root,
     /// false)` with the vtable of the last chance.
     #[must_use]

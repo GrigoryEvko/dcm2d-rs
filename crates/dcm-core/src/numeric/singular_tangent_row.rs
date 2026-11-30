@@ -285,6 +285,7 @@ impl<F: Application> System<F> {
             pp_on_l: None,
             singular: Some(row),
             pattern: None,
+            star_records: Vec::new(),
             parametric: None,
             occ: false,
         }

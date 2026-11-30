@@ -384,8 +384,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a pattern star, and if the d node +528 has no v record (the matrix row with no
-    /// v record numbers each row, task N.3).
+    /// If `d` is not a star d node of a pattern star, and for the panics of [`Self::make_star_row`].
     pub fn make_pattern_row(&self, s: &mut Subdiagram, d: Id<DNode>) -> MatrixRow {
         let star = self
             .pattern_star_of_d(d)
@@ -398,26 +397,33 @@ impl<F: Application> System<F> {
     /// and the class of the star selects the slots of the class. Refer to [`Self::make_pattern_row`]. O(v) in the v
     /// records.
     ///
+    /// If the d node +528 has no v record (slot 824 gives null, measured with `gdb` in `cad_30574_30`, step 73: only
+    /// the d node +536 of a symmetry star has a record), the matrix row has no record: its k rows get the numbers
+    /// `first` to `first + k − 1` ([`MatrixRow::without_record`]). The field `v` of the port then gives the first
+    /// record of +536 and +544, which `set_matrix_row` attaches to the row.
+    ///
     /// # Panics
     ///
-    /// If the d node +528 has no v record (the matrix row with no v record numbers each row, task N.3).
+    /// If no star d node has a v record.
     pub fn make_star_row(&self, s: &mut Subdiagram, star: Id<GNode>) -> MatrixRow {
         let ds = self.star_d_nodes(star);
         let k = usize::try_from(self.d_nodes[ds[1]].rows.max(self.d_nodes[ds[0]].rows)).unwrap_or(0);
-        let record = |s: &Subdiagram, d: Id<DNode>| s.v.iter().position(|v| v.node == VNode::D(d));
-        let j = record(s, ds[0]).unwrap_or_else(|| {
-            panic!(
-                "DCM2_matrix_row (0x6da2b0) of a pattern row with no v record of the d node +528 comes with task N.3"
-            )
-        });
-        s.v[j].set_nrows(k);
-        let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+        let records = ds.map(|d| s.v.iter().position(|v| v.node == VNode::D(d)));
+        let mut row = if let Some(j) = records[0] {
+            s.v[j].set_nrows(k);
+            MatrixRow::of_record(j, &s.v[j], s.m)
+        } else {
+            let j = records[1..].iter().flatten().copied().next().unwrap_or_else(|| {
+                panic!("DCM2_star_row (0x6da650) of the star {star:?}: no star d node has a v record")
+            });
+            MatrixRow::without_record(j, VNode::D(ds[0]), k, s.m)
+        };
         row.pattern = Some(star);
-        // `DCM2_numeric_v::set_matrix_row` (0x74e510) gives each record the k rows of the row, as `set_nrows`.
-        for d in ds {
-            if let Some(i) = record(s, d) {
-                s.v[i].set_nrows(k);
-            }
+        // `DCM2_numeric_v::set_matrix_row` (0x74e510) gives each record the k rows of the row, as `set_nrows`, and
+        // the row at +8.
+        row.star_records = records.into_iter().flatten().collect();
+        for &i in &row.star_records {
+            s.v[i].set_nrows(k);
         }
         row
     }
@@ -1188,6 +1194,8 @@ pub(crate) mod tests {
         assert!(sub.v.iter().all(|v| v.statuses == [3, 3]));
         sub.rows.push(row.clone());
         assert!((0..3).all(|j| s.pattern_row_flagged(&sub, j)));
+        // `set_matrix_row` gives the row to the record of each star d node.
+        assert!((0..3).all(|j| sub.row_of_record(j) == Some(0)));
         s.geometry_mut(pattern).pattern.as_mut().expect("a pattern").value = 1.5;
         let mut residuals = [0.0; 2];
         s.write_pattern_residual(&sub, &row, &mut residuals);
@@ -1209,6 +1217,24 @@ pub(crate) mod tests {
         let mut r0 = [0.0];
         s.write_step_residual(&sub, &step, r, &mut r0);
         assert_eq!(r0, [0.0]);
+    }
+
+    /// The d node +528 has no v record (as in `cad_30574_30`, step 73): the matrix row (0x6da2b0) numbers each of
+    /// its k rows from `first`, and the record of +536 gets the k rows.
+    #[test]
+    fn a_star_row_with_no_record_of_the_first_star_d_node_numbers_each_row() {
+        let (s, [.., star], ds, _) = prepared();
+        let mut sub = super::Subdiagram::new(star, false);
+        sub.v = vec![super::super::subdiagram::NumericV::new(VNode::D(ds[1]))];
+        sub.v[0].statuses = vec![1];
+        sub.m = 3;
+        let row = s.make_star_row(&mut sub, star);
+        assert_eq!(
+            (row.v, row.d, row.numbers.clone(), row.pattern),
+            (0, VNode::D(ds[0]), vec![3, 4], Some(star))
+        );
+        assert_eq!(sub.v[0].statuses, [1, 3]);
+        assert_eq!(row.star_records, [0]);
     }
 
     #[test]
