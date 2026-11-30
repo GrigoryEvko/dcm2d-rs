@@ -83,6 +83,21 @@ impl AngleCalculator {
     }
 }
 
+/// The result of the walk of the symmetry bonds along the line `a5` ([`System::symmetry_bonds_along`])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Along {
+    /// No bond gives a result: the steps continue at `LABEL_261` with `inserted` as it is
+    None,
+    /// `LABEL_389`: `inserted` becomes 1, and the steps continue at `LABEL_261`
+    Inserted,
+    /// `LABEL_461`: a path of `DCM2_find_implied_angle` to an end of a symmetry bond. The steps end with `v215` true
+    /// and the type `DCM_ZD_DEFAULT`.
+    Path {
+        /// The byte +57 of the walk (a bond of the path has a variable), which goes into `v219`
+        variable: bool,
+    },
+}
+
 /// The state of one walk of `DCM2_find_path` (constructor 0x26f4a0) with the vtable of `DCM2_find_implied_angle`
 /// (0xd8c1e0). Each field gives its offset in the object.
 struct FindPath<'a> {
@@ -521,8 +536,10 @@ impl<F: Application> System<F> {
     ///    resolution A (`comisd` with `ja`, thus a NaN also), the type is `DCM_ZD_LINES` and the steps end with
     ///    `v207` false and `v206` true. Else `inserted` is 1. With no path, `inserted` is 0.
     /// 2. `recurse_angular_pattern_bonds(a5, a7, flag, stack, 1)` ([`Self::recurse_angular_pattern_bonds`]).
-    /// 3. The AXIS_SYMMETRY bonds of `a5` (`store_all_active(41)`), then the bonds of `store_active_along(3)` of `a5`
-    ///    of the types 40 and 41: refer to the panics.
+    /// 3. The AXIS_SYMMETRY bonds of `a5` ([`Self::axis_symmetry_to_line`]): the result `true` sets `inserted` to 1.
+    ///    Else the bonds of `store_active_along(3)` of `a5` of the types 40 and 41 ([`Self::symmetry_bonds_along`]):
+    ///    [`Along::Inserted`] sets `inserted` to 1, and [`Along::Path`] ends the steps with `v219` the byte +57 of the
+    ///    walk, `v215` true, and the type `DCM_ZD_DEFAULT`.
     /// 4. With the fixed sets of `a6` and `a8`: the lines of `angle_to_fixed` of `a5` and of `a7`, each parallel or
     ///    perpendicular to its line, that do not agree (`DCM2_geometries_parallel` for the same relation, else
     ///    `DCM2_geometries_perpendicular`) end the steps with `v206` false and `v215` true.
@@ -538,8 +555,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an AXIS_SYMMETRY bond of `a5`, for a bond of the type 40 or 41 of `store_active_along(3)`, and for the
-    /// panics of the callees.
+    /// For the panics of the callees.
     pub(super) fn analyse_diamond_angle(&self, st: &mut DiamondState, [a5, a6, a7, a8]: [Id<GNode>; 4]) {
         let mut calculator = AngleCalculator::new(a5, a7);
         let (found, variable) = self.get_angle_path(a5, a7, &mut st.angle_stack, Some(&mut calculator));
@@ -578,22 +594,18 @@ impl<F: Application> System<F> {
         let mut flagged = HashSet::new();
         let mut pattern = Vec::new();
         st.v215 = self.recurse_angular_pattern_bonds(a5, a7, &mut flagged, &mut pattern, 1);
-        let mut axis = Vec::new();
-        self.store_active_bonds_of_kind(a5, ConstraintKind::AXIS_SYMMETRY, None, &mut axis);
-        if !axis.is_empty() {
-            not_ported(
-                "the AXIS_SYMMETRY bonds of the line of the angle path of analyse_diamond",
-                0x37_8ce0,
-            );
-        }
-        for h in self.store_active_along(a5, ALONG_BOND_TYPE, false).into_iter().rev() {
-            let kind = self.d_nodes[self.bonds[h].d_node].kind;
-            if kind == ConstraintKind::SYMMETRY || kind == ConstraintKind::AXIS_SYMMETRY {
-                not_ported(
-                    "the symmetry bonds (the types 40 and 41) of store_active_along(3) of the angle path of \
-                     analyse_diamond",
-                    0x37_8ce0,
-                );
+        if self.axis_symmetry_to_line(a5, a7) {
+            st.inserted = 1;
+        } else {
+            match self.symmetry_bonds_along(&mut st.angle_stack, a5, a7) {
+                Along::None => {}
+                Along::Inserted => st.inserted = 1,
+                Along::Path { variable } => {
+                    st.v219 = variable;
+                    st.v48 = ZD_DEFAULT;
+                    st.v215 = true;
+                    return;
+                }
             }
         }
         if self.fixed_end_lines_disagree([a5, a6, a7, a8]) {
@@ -603,6 +615,194 @@ impl<F: Application> System<F> {
             return;
         }
         self.analyse_diamond_fixed_lines(st, [a5, a6, a7, a8]);
+    }
+
+    /// Step 3 of [`Self::analyse_diamond_angle`] (decompiled lines 739 thru 744 and 991 thru 1035): `true` if an
+    /// AXIS_SYMMETRY star of the line `a5` has the same ends as a SYMMETRY star whose axis is in the identity class of
+    /// `a7`. O(b²) in the bonds of `a5` and of the ends.
+    ///
+    /// The walk takes the AXIS_SYMMETRY bonds of `a5` (`store_all_active(41)`) from the top. For the star S of each
+    /// (slot 279) with the ends G (`gact_node`) and O (`goth_node`), the walk takes the SYMMETRY bonds of G
+    /// (`store_all_active(40)`) from the top. For the star T of each, with the identity classes (+144) t of its axis
+    /// (`star_third_node`), a of its gact, o of its goth, g of G, and p of O, the result is `true` if t is more than 0
+    /// and the identity class of `a7`, a and o are more than 0, and:
+    ///
+    /// - a = g and o = p (`LABEL_317`), or
+    /// - a ≠ g, o = g, and a = p (`LABEL_315`).
+    ///
+    /// With the result `true`, the original sets `inserted` to 1 and goes to `LABEL_261`, after the walk of
+    /// `store_active_along(3)`.
+    ///
+    /// Measured with `gdb` (the sites 0x37a1bf and 0x37ac4d) in the CAD seeds 10976 and 9399 and the COMSOL seeds
+    /// 12348 and 9949 (size 30): 14 AXIS_SYMMETRY bonds, and no SYMMETRY star with the ends of the AXIS_SYMMETRY star.
+    ///
+    /// # Panics
+    ///
+    /// For an AXIS_SYMMETRY bond with no star: the original calls `gact_node` of a null pointer. For a SYMMETRY bond
+    /// with no star, the original stops with `BUG()`.
+    fn axis_symmetry_to_line(&self, a5: Id<GNode>, a7: Id<GNode>) -> bool {
+        let mut axis = Vec::new();
+        self.store_active_bonds_of_kind(a5, ConstraintKind::AXIS_SYMMETRY, None, &mut axis);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let star = |h: Id<Bond>| {
+            self.star_of_d(self.bonds[h].d_node)
+                .expect("a symmetry bond of the angle path of analyse_diamond (0x378ce0) has a star")
+        };
+        for &h in axis.iter().rev() {
+            let s = star(h);
+            let (gact, goth) = (self.gact_node(s), self.goth_node(s));
+            let mut symmetry = Vec::new();
+            self.store_active_bonds_of_kind(gact, ConstraintKind::SYMMETRY, None, &mut symmetry);
+            for &k in symmetry.iter().rev() {
+                let t = star(k);
+                let line = class(self.star_third_node(t));
+                if line <= 0 || line != class(a7) {
+                    continue;
+                }
+                let (a, o) = (class(self.gact_node(t)), class(self.goth_node(t)));
+                let (g, p) = (class(gact), class(goth));
+                if a <= 0 {
+                    continue;
+                }
+                // With a = g, `LABEL_315` (o = g and a = p) gives o = p, thus the test of o = p is sufficient.
+                let found = o > 0 && if a == g { o == p } else { g == o && a == p };
+                if found {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The walk of `store_active_along(3)` of the line `a5` in step 3 of [`Self::analyse_diamond_angle`] (decompiled
+    /// lines 745 thru 990), from the top. O(b·(n + b)) in the bonds of `a5` and the walks of the paths.
+    ///
+    /// A bond of a type that is not 40 or 41 goes to the next bond. For a bond h of the type 40 or 41, with L the g
+    /// node of h, [`Self::symmetry_bond_relation`] gives the two ends E1 and E2 and the relation of `LABEL_389`:
+    ///
+    /// 1. The relation gives [`Along::Inserted`] (`inserted` is 1, then `LABEL_261`).
+    /// 2. Else (`LABEL_244`), if E1 is equivalent to `a7` (`DCM2_g_node::equivalent`), X is E2. Else if E2 is
+    ///    equivalent to `a7`, X is E1. Else the walk goes to the next bond.
+    /// 3. h goes onto the angle stack. If `a5` is not in the identity class (+144, more than 0) of X:
+    ///    `DCM2_find_path(X, flag, false, stack, false)` with the vtable of `DCM2_find_implied_angle` and no calculator
+    ///    walks from `a5` (`all_connected(a5, data, null, true, true)`). A path gives [`Along::Path`] with the byte
+    ///    +57 of the walk (`LABEL_461`). Then the same walk from `a7`, if `a7` is not in the identity class of X.
+    /// 4. With no path, the top of the angle stack goes off the stack.
+    ///
+    /// Measured with `gdb` (the sites 0x37a3c1, 0x37a4a6, 0x37ac4d, and 0x37ba0d) in the CAD seeds 10976, 3606, and
+    /// 9399 and the COMSOL seeds 12348, 1342, and 9949 (size 30): 16 bonds of the types 40 and 41, each with no
+    /// relation and no end equivalent to `a7`. The paths of `LABEL_389` and `LABEL_461` are not measured.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::symmetry_bond_relation`] and of the walk ([`Self::find_path_next`]).
+    fn symmetry_bonds_along(&self, stack: &mut Vec<Id<Bond>>, a5: Id<GNode>, a7: Id<GNode>) -> Along {
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        for h in self.store_active_along(a5, ALONG_BOND_TYPE, false).into_iter().rev() {
+            let Some((e1, e2, inserted)) = self.symmetry_bond_relation(h, a5, a7) else {
+                continue;
+            };
+            if inserted {
+                return Along::Inserted;
+            }
+            let x = if self.equivalent(e1, a7) {
+                e2
+            } else if self.equivalent(e2, a7) {
+                e1
+            } else {
+                continue;
+            };
+            stack.push(h);
+            for start in [a5, a7] {
+                let c = class(start);
+                if c > 0 && c == class(x) {
+                    continue;
+                }
+                let mut walk = FindPath {
+                    target: x,
+                    at_target: false,
+                    not_dragged: false,
+                    stack,
+                    found: false,
+                    variable: false,
+                    calculator: None,
+                    flagged: HashSet::new(),
+                };
+                self.find_path_next(&mut walk, start, None);
+                if walk.found {
+                    return Along::Path {
+                        variable: walk.variable,
+                    };
+                }
+            }
+            stack.pop();
+        }
+        Along::None
+    }
+
+    /// The tests of a bond h of the type 40 or 41 in [`Self::symmetry_bonds_along`] with the lines `a5` and `a7`: the
+    /// two ends E1 and E2 of `LABEL_244`, and `true` for the relation of `LABEL_389`. `None` for each other type.
+    /// O(1).
+    ///
+    /// With L the g node of h, S the star of the d node of h (slot 279), and "related" for parallel or perpendicular
+    /// (`DCM2_g_node::parallel` and `perpendicular`, the parallel classes +148):
+    ///
+    /// - A SYMMETRY (40): E1 is the star partner P of h (`DCM2_h_node::star_partner`) and E2 the axis X (slot 287).
+    ///   If `a7` is related to P: X must be related to the gact or the goth of S (slots 282 and 283), and the result
+    ///   is `a5` parallel to L and `a7` to P, or the two perpendicular. Else `a7` and P must each be related to X,
+    ///   and the result is `a5` parallel to L and `a7` to X, or the two perpendicular.
+    /// - An AXIS_SYMMETRY (41): E1 is the gact G and E2 the goth O of S. The first of O, G that is related to L
+    ///   (in the sequence O parallel, O perpendicular, G parallel, G perpendicular) gives the relation R. The result
+    ///   is `true` if `a7` is parallel to the other end and `a5` has the relation R to L, or if `a7` is perpendicular
+    ///   to the other end and `a5` has the other relation to L.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the type 40 or 41 with no star: the original calls the slots of a star d node.
+    fn symmetry_bond_relation(
+        &self,
+        h: Id<Bond>,
+        a5: Id<GNode>,
+        a7: Id<GNode>,
+    ) -> Option<(Id<GNode>, Id<GNode>, bool)> {
+        let d = self.bonds[h].d_node;
+        let kind = self.d_nodes[d].kind;
+        if kind != ConstraintKind::SYMMETRY && kind != ConstraintKind::AXIS_SYMMETRY {
+            return None;
+        }
+        let star = self
+            .star_of_d(d)
+            .expect("a symmetry bond of store_active_along in analyse_diamond (0x378ce0) has a star");
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let par = |a: Id<GNode>, b: Id<GNode>| self.g_parallel(a, b);
+        let perp = |a: Id<GNode>, b: Id<GNode>| self.perpendicular(a, b);
+        let related = |a: Id<GNode>, b: Id<GNode>| par(a, b) || perp(a, b);
+        let l = self.bonds[h].g_node;
+        if kind == ConstraintKind::SYMMETRY {
+            let p = self.star_partner(h);
+            let x = self.star_third_node(star);
+            let inserted = if related(a7, p) {
+                (related(x, gact) || related(x, goth)) && ((par(a5, l) && par(a7, p)) || (perp(a5, l) && perp(a7, p)))
+            } else {
+                related(a7, x) && related(x, p) && ((par(a5, l) && par(a7, x)) || (perp(a5, l) && perp(a7, x)))
+            };
+            return Some((p, x, inserted));
+        }
+        // R is parallel (`true`) or perpendicular (`false`).
+        let (end, parallel) = if par(goth, l) {
+            (gact, true)
+        } else if perp(goth, l) {
+            (gact, false)
+        } else if par(gact, l) {
+            (goth, true)
+        } else if perp(gact, l) {
+            (goth, false)
+        } else {
+            return Some((gact, goth, false));
+        };
+        let a5_relation = |parallel: bool| if parallel { par(a5, l) } else { perp(a5, l) };
+        let inserted = (par(a7, end) && a5_relation(parallel)) || (perp(a7, end) && a5_relation(!parallel));
+        Some((gact, goth, inserted))
     }
 
     /// Step 4 of [`Self::analyse_diamond_angle`] (decompiled lines 1037 thru 1074): `true` if the fixed lines of the

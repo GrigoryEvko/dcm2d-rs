@@ -728,6 +728,10 @@ impl<F: Application> System<F> {
     /// slot 36 of two pos classes (the points of a zero diamond, and two lines), and slot 36 gives 0 each time. Thus
     /// the bond of the item is the result, as the reading tells. The item with slot 145 `false` is not measured.
     ///
+    /// The walk of the hes nodes is measured with `gdb` (the sites 0xb34e86, 0xb34ec4, 0xb34f0c, and 0xb34f38) in the
+    /// CAD seeds 16299, 465, and 930 and the COMSOL seeds 1300 and 1087 (size 30): 11 walks, each with one other hes
+    /// node. The recursion gives a bond in the COMSOL seed 1300, and no bond in the 10 other walks.
+    ///
     /// # Errors
     ///
     /// For an equal size with identicals: the util collects the hes nodes of the identicals too
@@ -1815,12 +1819,23 @@ mod tests {
             direction: Vec2::new(-2.0, 0.0),
         });
         assert_eq!(s.copies_identical(a, b), Ok(false), "two parallel lines");
+        let answer = GeometryValue::Line {
+            point: Vec2::new(0.0, 2.0),
+            direction: Vec2::new(-2.0, 0.0),
+        };
         s.geometry_mut(g[1]).frustum_reads = true;
-        assert_eq!(
-            s.copies_identical(a, b),
-            Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
-            "a part child"
+        s.geometry_mut(g[1]).answers = Some(answer);
+        let _ = crate::construct::geometry::take_frustum_reads();
+        assert_eq!(s.copies_identical(a, b), Ok(false), "the answers of a part child");
+        assert!(
+            crate::construct::geometry::take_frustum_reads().is_empty(),
+            "the copy of a part child sends no callback"
         );
+        s.geometry_mut(g[1]).answers = Some(GeometryValue::Line {
+            point: Vec2::new(3.0, 0.0),
+            direction: Vec2::new(-2.0, 0.0),
+        });
+        assert_eq!(s.copies_identical(a, b), Ok(true), "a part child on the line");
     }
 
     #[test]
