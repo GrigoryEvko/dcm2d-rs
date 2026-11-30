@@ -474,15 +474,16 @@ impl<F: Application> System<F> {
     /// 3. `should_use_homotopy` (slot 16): the base function gives `true` with no call, and a last chance gives 0.
     /// 4. The dword +384 is −1: the constructor writes −1, and the port has no writer.
     /// 5. No regenerated parametric (`contains_a_regenerated_parametric`, 0xaaffd0).
-    /// 6. The dimension system byte +2753 (`compute_in_steps`) is clear, or +2754 (the try-harder distance step mode,
-    ///    which the port does not make) is set.
+    /// 6. The dimension system byte +2753 (`compute_in_steps`) is clear, or +2754 (`try_harder_steps`, the try-harder
+    ///    distance step mode) is set.
     /// 7. No v record is a linear inequality (`compute` stops at them before the passes).
     #[must_use]
     pub fn try_homotopy_solving(&mut self, p: Id<Partition>, s: &Subdiagram) -> bool {
         if self.user_abort(false) || !self.globals.options.flag(LARGE_CHANGE_SOLVING) || s.last_chance {
             return false;
         }
-        !self.contains_a_regenerated_parametric(s) && !self.partitions[p].compute_in_steps
+        let partition = &self.partitions[p];
+        !self.contains_a_regenerated_parametric(s) && (!partition.compute_in_steps || partition.try_harder_steps)
     }
 
     /// `DCM2_subdiagram::contains_a_regenerated_parametric()` (0xaaffd0): `true` if an end of a d node record is a

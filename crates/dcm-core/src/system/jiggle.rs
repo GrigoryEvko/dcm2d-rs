@@ -645,39 +645,30 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each part that no scenario measured (task B.4): an active bond (the condition 1), one graph node (the
-    /// condition 2), the integer 0, an end that is not a point, an end with more than one active bond while the other
-    /// end has one or more, the jiggle after the test of the identity classes (the condition 5), and the stops of
-    /// [`Self::equal_size_defining`].
+    /// For each part that no scenario measured (task B.4): an end with more than one active bond while the other end
+    /// has one or more, the jiggle after the test of the identity classes (the condition 5), and the stops of
+    /// [`Self::equal_size_defining`]. The conditions 1 thru 4 jump to 0x6651c8 (the disassembly 0x66551f thru
+    /// 0x66559c), which gives no jiggle, as a null `defining`.
     fn jiggle_misc_equal_size(&mut self, g: Id<GNode>, jiggler: &Jiggler, size: f64) {
         let Some(d) = self.equal_size_defining(g) else {
             return;
         };
+        // Each of the conditions 1 thru 4 that fails jumps to 0x6651c8, the target of the null `defining`: no jiggle.
         let [h1, h2] = self.d_nodes[d].bonds;
-        assert!(
-            self.bonds[h1].passive && self.bonds[h2].passive,
-            "the defining hes node with an active bond in the equal size branch of DCM2_jiggle_misc (0x66551f) comes \
-             with task B.4"
-        );
-        let [a, b] = [h1, h2].map(|h| self.bonds[h].g_node);
-        assert!(
-            a != b,
-            "the defining hes node with one graph node in the equal size branch of DCM2_jiggle_misc (0x66555f) comes \
-             with task B.4"
-        );
-        let (na, nb) = (self.g_nodes[a].number, self.g_nodes[b].number);
-        assert!(
-            na != 0,
-            "the first end with the jiggle integer 0 in the equal size branch of DCM2_jiggle_misc (0x66556f) comes \
-             with task B.4"
-        );
-        if na != nb {
+        if !(self.bonds[h1].passive && self.bonds[h2].passive) {
             return;
         }
-        assert!(
-            [a, b].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT),
-            "an end that is not a point in the equal size branch of DCM2_jiggle_misc (0x66558a) comes with task B.4"
-        );
+        let [a, b] = [h1, h2].map(|h| self.bonds[h].g_node);
+        if a == b {
+            return;
+        }
+        let (na, nb) = (self.g_nodes[a].number, self.g_nodes[b].number);
+        if na == 0 || na != nb {
+            return;
+        }
+        if [a, b].iter().any(|&x| self.geometry(x).kind != GeometryKind::POINT) {
+            return;
+        }
         let counts = [a, b].map(|x| self.g_nodes[x].bond_counts.0[0]);
         if !counts.contains(&0) {
             assert!(
@@ -1562,20 +1553,25 @@ mod tests {
         s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
     }
 
+    /// The integer 0 of the first end jumps to 0x6651c8: no jiggle, also with the same integer on the second end.
     #[test]
-    #[should_panic(expected = "the first end with the jiggle integer 0 in the equal size branch")]
-    fn the_equal_size_branch_stops_by_name_at_the_integer_0() {
-        let (mut s, size) = resolved_with_numbers([0, 2]);
+    fn the_equal_size_branch_gives_no_jiggle_for_the_integer_0() {
+        let (mut s, size) = resolved_with_numbers([0, 0]);
         s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
+        let [_, b] = defining_ends(&s, size);
+        assert_eq!(s.g_nodes[b].number, 0);
     }
 
+    /// An active bond of the defining hes node (0x66551f) jumps to 0x6651c8: no jiggle, also with the integers 1
+    /// and 1, which give the jiggle with two passive bonds.
     #[test]
-    #[should_panic(expected = "the defining hes node with an active bond in the equal size branch")]
-    fn the_equal_size_branch_stops_by_name_at_an_active_bond() {
-        let (mut s, size) = resolved_with_numbers([3, 2]);
+    fn the_equal_size_branch_gives_no_jiggle_for_an_active_bond() {
+        let (mut s, size) = resolved_with_numbers([1, 1]);
         let d = s.equal_size_defining(size).expect("the defining hes node");
         let h = s.d_nodes[d].bonds[0];
         s.bonds[h].passive = false;
         s.jiggle_misc_equal_size(size, &Jiggler::new(10), 1.0);
+        let [_, b] = defining_ends(&s, size);
+        assert_eq!(s.g_nodes[b].number, 1);
     }
 }

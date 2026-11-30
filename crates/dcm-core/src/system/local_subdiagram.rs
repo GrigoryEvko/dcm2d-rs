@@ -322,6 +322,7 @@ impl<F: Application> System<F> {
             debug_assert!(!collected, "the singular tangent collect of the port gives no member");
             return 0;
         }
+        self.note_subdiagram();
         let mut s = new_local_subdiagram(g);
         let Some(c) = self.locate_subdiagram(&mut s) else {
             return 0;
@@ -441,6 +442,7 @@ impl<F: Application> System<F> {
             "the byte +3677 of the local subdiagram of determine_resolve_level (0x908a00) of an ellipse with more than \
              five constraints comes with task N.3"
         );
+        self.note_subdiagram();
         let mut s = new_local_subdiagram(g);
         let mut estimate = 0.0;
         let level = self.local_mark_resolved(&mut s, &mut estimate, code == 22);
@@ -506,6 +508,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the collect and of the rank test.
     pub fn local_mark_resolved_with_query(&mut self, g: Id<GNode>, query: LocalQuery<F>, estimate: &mut f64) -> i32 {
+        self.note_subdiagram();
         let mut s = new_local_subdiagram(g);
         if let Some(data) = self.collect_local_query_data(g, query) {
             init_local_members(&mut s, &data);
@@ -553,6 +556,7 @@ impl<F: Application> System<F> {
             "the ellipse with more than five constraints (+3677, DCM2_collect_ellipse_sing_tan_subdiagram) of \
              locally_numerical_resolve (0x903b00) comes with task N.3"
         );
+        self.note_subdiagram();
         let mut s = new_local_subdiagram(g);
         self.collect_local_members(&mut s);
         let _ = self.process_members(&mut s);

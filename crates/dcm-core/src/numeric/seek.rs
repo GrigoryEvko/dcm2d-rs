@@ -156,6 +156,7 @@ impl<F: Application> System<F> {
                 result = false;
                 break;
             }
+            self.note_subdiagram();
             let mut subdiagram = Subdiagram::new(seed, single);
             subdiagram.partition = Some(p);
             let mut estimate = 0.0;

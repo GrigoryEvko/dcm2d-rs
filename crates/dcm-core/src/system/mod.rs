@@ -392,8 +392,8 @@ pub struct Partition {
     /// of the rules) uses the same object, thus its fixed infos stay from one call to the next.
     pub effectively_fixed: Option<effectively_fixed::EffectivelyFixed>,
     /// The byte +2753: `DCM2_set_compute_in_steps_tidy_up` (0x9d5430) writes 1 during `compute_in_steps_inner`, and
-    /// its destructor writes 0 into the bytes +2753 and +2754. The reader `try_homotopy_solving` (0x75cc10) is not
-    /// ported.
+    /// its destructor writes 0 into the bytes +2753 and +2754 ([`Self::try_harder_steps`]). `try_homotopy_solving`
+    /// (0x75cc10) reads the two bytes.
     pub compute_in_steps: bool,
     /// The degree of singularity (+3088): `update_degree_of_singularity` (0x97d050) writes the sum of the singular
     /// counts of the subdiagrams of the plan at the end of each `resolve_geometries`
@@ -434,6 +434,18 @@ pub struct Partition {
     pub singular_vs: Vec<VNode>,
     /// The byte +3092: `set_singular_vs` writes 1 for each singular v node of the partition
     pub singular_set: bool,
+    /// The byte +156 of the global data (+2400): the constructor of each subdiagram (0xabd7d0) writes 1, and
+    /// `DCM2_global_data::zero` (0x5a6160) writes 0. `make_distance_handler` (0x9d5a40) reads it. The port writes it
+    /// on the partition of the active g2 globals (`note_subdiagram`), also from the functions that only
+    /// read the system, thus it is a cell.
+    pub subdiagram_made: core::cell::Cell<bool>,
+    /// The distance step handler (+2760): `make_distance_handler` (0x9d5a40) in `initialise_step_handlers(true)`.
+    /// `None` before the first `initialise_step_handlers` and after `initialise_step_handlers(false)`.
+    pub distance_handler: Option<compute::distance_steps::DistanceStepHandlers>,
+    /// The byte +2754: `DCM2_try_harder_dist_step_mode::initialise` (0x9d03c0) writes 1, and the destructor of
+    /// `DCM2_set_compute_in_steps_tidy_up` (0x9d5440) writes 0 with the byte +2753 ([`Self::compute_in_steps`]).
+    /// `try_homotopy_solving` (0x75cc10) lets a homotopy start during the steps if it is set.
+    pub try_harder_steps: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -517,6 +529,9 @@ impl Partition {
             dof_caches: Default::default(),
             singular_vs: Vec::new(),
             singular_set: false,
+            subdiagram_made: core::cell::Cell::new(false),
+            distance_handler: None,
+            try_harder_steps: false,
         }
     }
 }
