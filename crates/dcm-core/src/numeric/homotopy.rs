@@ -15,15 +15,52 @@
 
 use dcm_frustum::app::Application;
 
+use std::f64::consts::{PI, TAU};
+
 use super::cache::{RESTORE_DETAIL_0, StateCache};
 use super::identity::then_offset_2;
 use super::newton::{NewtonParameters, SOLVED_LOOSE, SOLVED_TIGHT};
 use super::subdiagram::Subdiagram;
+use crate::branch::jbe;
 use crate::construct::circle_centre::then_offset_1;
+use crate::measure::correct_points::{PointTolerances, dm_distance};
+use crate::measure::m_1d::{dm_distance_m_1d, takes_m_1d};
+use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
+use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::transform::Transform2d;
-use crate::system::nodes::{GNode, VNode};
+use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::{Partition, System};
+
+/// The offset bit of a d node (+296 bit 2): `measure_dimension` goes to `measure_offset_dimension` (0x409e80).
+const OFFSET_DIMENSION: u32 = 4;
+
+/// The angle wrap of `init_unsatisfied_dimensions` (0xaa2370, the two loops): m moves by 2π until it is at most π
+/// from t. O(k) in the turns.
+///
+/// 1. If π > |m − t| (`comisd π, e` with `ja`), m does not change.
+/// 2. The step is 2π if `!(t < m)` (`cmpnltsd t, m` and `blendvpd`), else −2π.
+/// 3. If |m − t| ≤ π (`comisd e, π` with `jbe`, also a NaN), m does not change. Else m gets the step until
+///    |m − t| > π is false (`ja`).
+#[must_use]
+pub fn wrap_angle(t: f64, m: f64) -> f64 {
+    let e = (m - t).abs();
+    if PI > e {
+        return m;
+    }
+    let step = if t < m { -TAU } else { TAU };
+    if jbe(e, PI) {
+        return m;
+    }
+    let mut m = m;
+    loop {
+        m += step;
+        if jbe((m - t).abs(), PI) {
+            return m;
+        }
+    }
+}
 
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -182,78 +219,198 @@ impl<F: Application> System<F> {
         stack
     }
 
-    /// `init_unsatisfied_dimensions(M)` (0xaa2370): each v record of a d node or an r node that is not renormalised
-    /// (slot 82), of a type of [`DEFORMABLE`], whose measure m (slot 93, `measure_dimension(&m, true, …)`) is not at
-    /// its solved value t (slot 95). O(m) in the v records.
+    /// `init_unsatisfied_dimensions(M)` (0xaa2370): each v record of a d node (slot 3) or an r node (slot 7) that is
+    /// not renormalised (slot 82), of a type of [`DEFORMABLE`], whose measure m (slot 93, `measure_dimension(&m, true,
+    /// …)`, `homotopy_measure`) succeeds and is not at its solved value t (slot 95). O(m) in the v records.
     ///
-    /// For a type other than an ANGLE: with `t·m ≥ 0`, the record is unsatisfied if `L ≤ |t − m|`. With a different
-    /// sign, only a DISTANCE with `half_space_set` or the type 43 with `dd_alignment_set` goes on. The stack gives
-    /// the reverse order of the records, and the second loop measures each record again.
+    /// 1. With `t·m ≥ 0` (`comisd 0.0, t·m` with `jbe`: a NaN product also goes here), a type other than the ANGLE (1)
+    ///    goes to the linear test.
+    /// 2. With a different sign, a type other than the ANGLE goes to the linear test only for a DISTANCE (0) d node
+    ///    with `half_space_set` (0x40e730) or a type 43 d node with `dd_alignment_set` (0x40e900).
+    /// 3. An ANGLE gets [`wrap_angle`] of m. Then the record goes to the linear test if A ≤ |t − m| (`comisd A, e`
+    ///    with `jbe`).
+    /// 4. The linear test: the record is unsatisfied unless L > |t − m| (`comisd L, e` with `ja`).
     ///
-    /// Slot 82 of a plain r node (0x93dd40) gives 0, and slot 93 of an r node is its slot 92
-    /// (`DCM2_r_node::measured_value`, [`Self::removed_measured_value`]).
+    /// The stack gives the reverse order of the records. The second loop reads t and measures each record of the
+    /// stack again, and an ANGLE gets [`wrap_angle`] again. The m of a measure that writes no value stays the m of
+    /// the last measure (the local of the original, 0.0 at the start of the second loop).
+    ///
+    /// Slot 82 of a plain r node (0x93dd40) gives 0. Slot 82 of a `DCM2_renormalise_r_node` (0x93dec0, refer to
+    /// [`Self::r_renormalised`]) and of a `DCM2_renormalise_d_node` gives 1. Measured with `gdb` in the CAD model of
+    /// the seed 1567: the RADIUS (3) r node of the type `DCM2_renormalise_r_node` gets no measure.
     ///
     /// # Panics
     ///
-    /// For a d node of a type of [`DEFORMABLE`]: `measure_dimension` with a2 = `true` calls `DCM2_dm_distance` with
-    /// the correction of the points. For an r node with a measure that fails.
+    /// For the panics of `homotopy_measure`: an r node with a measure that fails, an offset d node, a directed
+    /// DISTANCE, and the panics of the distance measures.
     #[must_use]
     pub fn homotopy_dimensions(&self, s: &Subdiagram) -> Vec<(VNode, f64, f64)> {
-        let linear = self.globals.resolutions.linear;
+        let r = self.globals.resolutions;
         let mut stack = Vec::new();
+        let mut m = 0.0;
         for record in &s.v {
             let v = record.node;
-            let n = match v {
-                VNode::R(n) => n,
-                VNode::D(d) => {
-                    let renormalised = self.split_nodes.renormalised.contains_key(&d);
-                    assert!(
-                        renormalised || !DEFORMABLE.contains(&self.d_nodes[d].kind.0),
-                        "measure_dimension (0x415ac0) of a d node with a2 in init_unsatisfied_dimensions (0xaa2370) \
-                         comes with task N.7 (part h)"
-                    );
-                    continue;
-                }
+            let renormalised = match v {
+                VNode::R(n) => self.r_renormalised(n),
+                VNode::D(d) => self.split_nodes.renormalised.contains_key(&d),
             };
-            let kind = self.r_nodes[n].kind.0;
+            if renormalised {
+                continue;
+            }
+            let kind = self.v_kind(v);
             if !DEFORMABLE.contains(&kind) {
                 continue;
             }
-            assert!(
-                kind != 1,
-                "the ANGLE r node of init_unsatisfied_dimensions (0xaa2370) comes with task N.7 (part h)"
-            );
-            let target = self.r_solved_value(n);
-            let start = self
-                .removed_measured_value(v)
-                .expect("the measure of an r node in init_unsatisfied_dimensions (0xaa2370) succeeds");
-            // `comisd 0.0, t·m` with `jbe`: a NaN product goes on to the test of the sign.
-            if target * start >= 0.0 {
-                if linear <= (target - start).abs() {
-                    stack.push(v);
-                }
+            let t = self.homotopy_solved_value(v);
+            let (measured, value) = self.homotopy_measure(v, m);
+            m = value;
+            if !measured {
                 continue;
             }
-            assert!(
-                !matches!(kind, 0 | 43),
-                "half_space_set and dd_alignment_set of init_unsatisfied_dimensions (0xaa2370) come with task N.7 \
-                 (part h)"
-            );
+            let linear_test = if kind == 1 {
+                m = wrap_angle(t, m);
+                jbe(r.angular, (t - m).abs())
+            } else if jbe(0.0, t * m) {
+                true
+            } else {
+                match v {
+                    VNode::D(d) if kind == 0 => self.d_nodes[d].data.half_spaces != [0, 0],
+                    VNode::D(d) if kind == 43 => matches!(self.d_nodes[d].data.dd_alignment_state, 1 | 2),
+                    _ => false,
+                }
+            };
+            // `comisd L, e` with `ja` to the skip: a NaN goes onto the stack.
+            if linear_test && jbe(r.linear, (t - m).abs()) {
+                stack.push(v);
+            }
         }
+        let mut m = 0.0;
         stack
             .into_iter()
             .rev()
             .map(|v| {
-                let VNode::R(n) = v else {
-                    unreachable!("the stack has only r nodes")
-                };
-                let target = self.r_solved_value(n);
-                let start = self
-                    .removed_measured_value(v)
-                    .expect("the measure of an r node in init_unsatisfied_dimensions (0xaa2370) succeeds");
-                (v, target, start)
+                let t = self.homotopy_solved_value(v);
+                m = self.homotopy_measure(v, m).1;
+                if self.v_kind(v) == 1 {
+                    m = wrap_angle(t, m);
+                }
+                (v, t, m)
             })
             .collect()
+    }
+
+    /// The type of a d node or an r node (+236). O(1).
+    fn v_kind(&self, v: VNode) -> i32 {
+        match v {
+            VNode::R(n) => self.r_nodes[n].kind.0,
+            VNode::D(d) => self.d_nodes[d].kind.0,
+        }
+    }
+
+    /// Slot 95 (`solved_value`) of a v node of `init_unsatisfied_dimensions`: [`Self::r_solved_value`] of an r node,
+    /// [`Self::solved_value`] (0x400f60) of a d node. O(1).
+    fn homotopy_solved_value(&self, v: VNode) -> f64 {
+        match v {
+            VNode::R(n) => self.r_solved_value(n),
+            VNode::D(d) => self.solved_value(d),
+        }
+    }
+
+    /// Slot 93 of a v node in `init_unsatisfied_dimensions` (0xaa2370): `measure_dimension(&m, true, false, false,
+    /// null, null)`. `m` is the value of the local before the call. The result is the flag and the value of the
+    /// local after the call. O(1).
+    ///
+    /// - An r node: slot 93 is its slot 92 (`DCM2_r_node::measured_value`, [`Self::removed_measured_value`]).
+    /// - A d node: `DCM2_d_node::measure_dimension` (0x415ac0), refer to [`Self::homotopy_measure_d`].
+    ///
+    /// # Panics
+    ///
+    /// For an r node with a measure that fails, and for the panics of [`Self::homotopy_measure_d`].
+    fn homotopy_measure(&self, v: VNode, m: f64) -> (bool, f64) {
+        match v {
+            VNode::R(_) => {
+                let value = self
+                    .removed_measured_value(v)
+                    .expect("the measure of an r node in init_unsatisfied_dimensions (0xaa2370) succeeds");
+                (true, value)
+            }
+            VNode::D(d) => self.homotopy_measure_d(d, m),
+        }
+    }
+
+    /// `DCM2_d_node::measure_dimension(&m, true, false, false, null, null)` (slot 93, 0x415ac0) of a d node of a type
+    /// of [`DEFORMABLE`]. `m` is the value before the call. The result is the flag and m after the call. O(1).
+    ///
+    /// 1. An offset (+296 bit 2) goes to `measure_offset_dimension` (0x409e80).
+    /// 2. With a4 = `false`, the ends are the geometries of the bonds +120 and its pair +64.
+    /// 3. A DISTANCE (0) with a directed record (`directed_distance`, 0x408630) goes to `measure_directed_distance(&m,
+    ///    true, null, null)` (0x4157f0).
+    /// 4. Each other DISTANCE goes to `measure_undirected_distance(&m, true, false, false, null, null)` (0x40a310):
+    ///    slot 95 gives the target (xmm0 of the call at 0x40a33c), then `DCM2_dm_distance(&m, g1, g2, data, root,
+    ///    true, target, null, null, null, false)` (0x395570) with the root +244. The path of `DCM2_m_1d` reads the
+    ///    argument `correct` only with two help points, thus it is the path of
+    ///    [`Self::d_measured_value_in_present_state`]. Else [`dm_distance`] with the correction of the points. With
+    ///    a3 = `false`, the signs of the roots do not change m. Last, m changes its sign if
+    ///    `DCM2_dm_factorisable_chirality(g1, g2)` (0x38d890) is false (two points) and the data has the bit 0 of
+    ///    the byte +122.
+    /// 5. An ANGLE (1) gives `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0), and the flag is always true.
+    /// 6. The types 3, 10, 11 (the switch at 0x415b6c), 35 (`v < 35`), and 43 (`v − 40 > 3`) give `false` and write
+    ///    no value.
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 7939, 1567, 8177, and 12219 (size 30): a breakpoint at the
+    /// two calls of slot 93 (0xaa24ef and 0xaa26c4), with t (rbp − 0x468) before and m (rbp − 0x458) after. Each d
+    /// node is a DISTANCE with +296 = 0x8000 that goes to `measure_undirected_distance` and `DCM2_dm_distance`. The
+    /// port gives the same bits, for example t = 0x400599999999999a and m = 0x4005aa766224e2f9 in 7939, and t =
+    /// 0x3ff7333333333334 and m = 0x3ff3333333333334 in 8177.
+    ///
+    /// # Panics
+    ///
+    /// For an offset and for a directed DISTANCE (task N.7, part h), for an ANGLE that [`dm_measured_value`] does not
+    /// measure, and for the panics of [`dm_distance`] and [`dm_distance_m_1d`].
+    fn homotopy_measure_d(&self, d: Id<DNode>, m: f64) -> (bool, f64) {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.flags & OFFSET_DIMENSION == 0,
+            "measure_offset_dimension (0x409e80) of measure_dimension in init_unsatisfied_dimensions (0xaa2370) \
+             comes with task N.7 (part h)"
+        );
+        let [h1, h2] = node.bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        match node.kind {
+            ConstraintKind::DISTANCE => {
+                assert!(
+                    self.d_directed_distance(d).0 == 0,
+                    "measure_directed_distance (0x4157f0) with a2 in init_unsatisfied_dimensions (0xaa2370) comes \
+                     with task N.7 (part h)"
+                );
+                let target = self.solved_value(d);
+                let globals = self.bond_globals();
+                let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
+                let root = node.circle_roots[1];
+                let data = &node.data;
+                let (measured, m) = if takes_m_1d(&a, &b, data, root) {
+                    dm_distance_m_1d(&a, &b, data, root, globals)
+                } else {
+                    let tol = PointTolerances {
+                        linear: globals.linear,
+                        accuracy: globals.accuracy,
+                        prepare_undone: self.globals.prepare_undone,
+                        circle_help_points: globals.circle_help_points,
+                    };
+                    dm_distance(&a, &b, data, root, true, target, &globals.view, tol)
+                };
+                let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
+                let negate = points && data.flags & NEGATE_POINT_DISTANCE != 0;
+                (measured, if negate { -m } else { m })
+            }
+            ConstraintKind::ANGLE => {
+                let ends = [g1, g2].map(|g| self.view_value(g));
+                let m = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular);
+                let m = m.expect("DCM2_dm_measured_value of an ANGLE in init_unsatisfied_dimensions has a value");
+                (true, m)
+            }
+            _ => (false, m),
+        }
     }
 
     /// `deform_transformed_supports(M)` (0xaa2f10) and `deform_unsatisfied_dimensions()` (0xaa31d0) at the parameter
@@ -371,7 +528,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of the steps.
+    /// For the panics of the steps. Also for a failed homotopy (the result 0 after a solve) with a d node dimension:
+    /// the evaluation after it is not measured. Found in the COMSOL models of the seeds 13066, 14008, 14752, and
+    /// 16674 (size 30): the homotopy steps agree with the original in bits, but then `re_evaluate_internal`
+    /// (0x69f3e0) runs `Re_evaluator::execute` (0x6501f0) for the partitions A, B, A, and B, and the port runs no
+    /// second compute of A (task N.7, part h).
     #[allow(clippy::too_many_arguments, reason = "the arguments of the original")]
     pub fn solve_numerically_using_homotopy(
         &mut self,
@@ -420,6 +581,11 @@ impl<F: Application> System<F> {
             h.succeeded = matches!(status, SOLVED_LOOSE | SOLVED_TIGHT);
             self.homotopy_next(&mut h, s);
         }
+        assert!(
+            h.done || h.solves == 0 || !h.dimensions.iter().any(|(v, ..)| matches!(v, VNode::D(_))),
+            "the evaluation after a failed homotopy (0x760300) of a d node dimension (the repeated Re_evaluator of \
+             re_evaluate_internal, 0x69f3e0) comes with task N.7 (part h)"
+        );
         if h.done { status } else { 0 }
     }
 }
@@ -511,5 +677,16 @@ mod tests {
         assert!(0.5 + h.increased_step() > 1.0);
         h.h = 0.03125;
         assert!(!h.may_continue());
+    }
+
+    /// An angle within π of t stays. An angle farther than π moves by 2π toward t until it is within π, and a NaN
+    /// stays.
+    #[test]
+    fn the_angle_wrap_moves_by_full_turns_toward_the_solved_value() {
+        assert_eq!(wrap_angle(0.5, 3.0), 3.0);
+        assert_eq!(wrap_angle(0.0, PI), PI);
+        assert_eq!(wrap_angle(0.0, 7.0).to_bits(), (7.0 - TAU).to_bits());
+        assert_eq!(wrap_angle(0.0, -15.0).to_bits(), (-15.0 + TAU + TAU).to_bits());
+        assert!(wrap_angle(0.0, f64::NAN).is_nan());
     }
 }
