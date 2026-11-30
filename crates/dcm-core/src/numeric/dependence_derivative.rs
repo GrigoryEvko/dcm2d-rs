@@ -91,8 +91,10 @@ impl<F: Application> System<F> {
     /// dependee of the dependent (the stack A), for a dependee in a numerical set (`convert_to_set_derivatives`), and
     /// for the panics of the callees. All are task N.3 (dependence row).
     pub fn dependence_write_derivative(&mut self, s: &Subdiagram, k: usize, j: &mut Matrix, limits: &mut [f64]) {
-        let row = s.dependence_rows[k].clone();
-        if !self.dependee_has_influence(s, &row) {
+        // The matrices of the children stay in the row of `s` after the call: the entries that a call does not write
+        // keep the values of the last call.
+        let row = &s.dependence_rows[k];
+        if !self.dependee_has_influence(s, row) {
             return;
         }
         assert!(
@@ -128,7 +130,7 @@ impl<F: Application> System<F> {
             !self.has_regenerated_parametric_dependee(row.dependent),
             "the regenerated parametric dependees of update_curve (0x713780) come with task N.3 (dependence row)"
         );
-        let dependents = self.collect_dependents(s, &row);
+        let dependents = self.collect_dependents(s, row);
         let mut flags = ChildFlags::new(row.children.len());
         let mut increments = [0.0; MAX_COMPONENTS];
         let mut offsets = [0.0; MAX_COMPONENTS];
@@ -152,9 +154,9 @@ impl<F: Application> System<F> {
             increments[last] = undo;
             increments[c] = h;
             let mut backward = true;
-            if self.update_curve(s, &row, &dependents, &increments, &mut flags) {
-                let plus = self.children_residuals(s, &row, rows, &flags);
-                self.calculate_derivatives(s, &row, &plus, &base, c, h, &mut flags);
+            if self.update_curve(s, row, &dependents, &increments, &mut flags) {
+                let plus = self.children_residuals(s, row, rows, &flags);
+                self.calculate_derivatives(s, row, &plus, &base, c, h, &mut flags);
                 backward = flags.any_outside();
             }
             if backward {
@@ -164,9 +166,9 @@ impl<F: Application> System<F> {
                     increments[last] = 0.0;
                     offsets[last] = 0.0;
                 }
-                if self.update_curve(s, &row, &dependents, &increments, &mut flags) {
-                    let minus = self.children_residuals(s, &row, rows, &flags);
-                    self.calculate_derivatives(s, &row, &minus, &base, c, -h, &mut flags);
+                if self.update_curve(s, row, &dependents, &increments, &mut flags) {
+                    let minus = self.children_residuals(s, row, rows, &flags);
+                    self.calculate_derivatives(s, row, &minus, &base, c, -h, &mut flags);
                 }
             }
             last = c;
@@ -175,7 +177,7 @@ impl<F: Application> System<F> {
         for (x, o) in increments.iter_mut().zip(&offsets).take(n) {
             *x = -o;
         }
-        if !self.update_curve(s, &row, &dependents, &increments, &mut flags) || flags.any_outside() || first {
+        if !self.update_curve(s, row, &dependents, &increments, &mut flags) || flags.any_outside() || first {
             return;
         }
         assert!(
@@ -226,20 +228,28 @@ impl<F: Application> System<F> {
     /// Slot 304 (`write_residual`) of the matrix row of a child with an active row (and the byte +68, which the
     /// constructor of `DCM2_matrix_row` sets). O(1) for a parametric row.
     ///
+    /// The slot of each class of the list +304 is the slot of [`Self::residuals`] (0x75e3e0): `pp_on_l` (0x71ae90),
+    /// and [`Self::write_residual`] for the dimension row (0x719da0), the parametric row (0x71b0d0), the radius row
+    /// (0x71a620), the star row (0x71aa20), and the singular tangent row (0x71ad40).
+    ///
     /// # Panics
     ///
-    /// For a child that is not a parametric row of the list +304 (task N.3, dependence row).
+    /// For a child of the list +336 (the minimum residual of `min_row`, task N.3, dependence row), and for the
+    /// panics of the residual writers.
     fn child_residual(&self, s: &Subdiagram, row: ChildRow, r: &mut [f64]) {
         let m = Self::child_row(s, row);
         if m.n_active_rows() == 0 {
             return;
         }
         assert!(
-            matches!(row, ChildRow::Row(_)) && m.parametric.is_some(),
-            "the residual of a child of a dependence row that is not a parametric row comes with task N.3 (dependence \
-             row)"
+            matches!(row, ChildRow::Row(_)),
+            "the residual of a child of a dependence row in the list +336 of the minimum rows comes with task N.3 \
+             (dependence row)"
         );
-        self.parametric_write_residual(s, m, r);
+        match &m.pp_on_l {
+            Some(pp) => self.pp_on_l_write_residual(m, pp, r),
+            None => self.write_residual(s, m, r),
+        }
     }
 
     /// The residuals of the children of `row` that do not have the byte +72, in a new zero vector of `rows` values.
@@ -345,15 +355,23 @@ impl<F: Application> System<F> {
     /// 1. With Lg the linear accuracy (g2 globals +88) and m = `fmin(a_lin, 0.1·h)` (a_lin +272 of the subdiagram,
     ///    h the step +128), Lg > m sets m. Then `regenerate_during_compute(false, true)` (0x8fd980), and Lg gets its
     ///    old value. A failure gives `false` at once.
-    /// 2. Slot 80 of each child (0x6cf370 for a parametric row) does nothing.
+    /// 2. Slot 80 of each child (0x6cf370 for each row class of the port, read with `gdb` from the vtables) does
+    ///    nothing. A child that is not a parametric row has no parameter (slot 29 is the base function 0x6cfae0).
     /// 3. With limits (slot 66, hi and lo) and the parametric accuracy p (slot 187): the numeric parameter of each
     ///    child on `g` (slot 29, `parameter_with_base`) with a value v > hi + p or lo − p > v gives the child the byte
-    ///    +72.
+    ///    +72. Before the test, a parameter fixed during the solve (+52 is 2) gets `set_value(lo)` for the limit 1
+    ///    (+92) and `set_value(hi)` for the limit 2.
+    ///
+    /// `update_variables` (0xace960) writes the limit into the value of a parameter fixed during the solve, and the
+    /// limits of a spline do not change when its control points move. Thus the write gives the same bits. Measured with
+    /// `gdb` in the generated CAD model of seed 791: 7161 calls (each gives `true`), and each of the 2121 calls of
+    /// `set_value` from this function writes the value 0x0000000000000000 (the limit 1, lo) over the same bits.
     ///
     /// # Panics
     ///
-    /// For a child that is not a parametric row, for a parameter fixed during the solve (the write of its limit),
-    /// and for the panics of `regenerate_during_compute` (task N.3, dependence row).
+    /// For a write of a limit that changes the value of a parameter fixed
+    /// during the solve (the port reads the rows of an immutable subdiagram), and for the panics of
+    /// `regenerate_during_compute` (task N.3, dependence row).
     fn dependence_regenerate(
         &mut self,
         s: &Subdiagram,
@@ -384,22 +402,28 @@ impl<F: Application> System<F> {
             if m.n_active_rows() == 0 {
                 continue;
             }
-            let p = m.parametric.as_deref().unwrap_or_else(|| {
-                panic!(
-                    "parameter_with_base (slot 29) of a child of a dependence row that is not a parametric row comes \
-                     with task N.3 (dependence row)"
-                )
-            });
+            // Slot 29 (`parameter_with_base`) of each class other than the parametric row is the base function
+            // 0x6cfae0, which gives null.
+            let Some(p) = m.parametric.as_deref() else {
+                continue;
+            };
             // `offset_base` (slot 13 of the node data) of a g node with no offset is the node itself.
             let Some(q) = p.parameters.iter().find(|q| q.g == g) else {
                 continue;
             };
-            assert!(
-                q.numeric.fixed != super::parametric_row::PARAMETER_FIXED_DURING_SOLVE,
-                "the limit of a parameter fixed during the solve in DCM2_dependence_row::regenerate (0x713190) comes \
-                 with task N.3 (dependence row)"
-            );
             let v = q.numeric.value;
+            if q.numeric.fixed == super::parametric_row::PARAMETER_FIXED_DURING_SOLVE {
+                let at_limit = match q.numeric.limit {
+                    1 => Some(limits.lo),
+                    2 => Some(limits.hi),
+                    _ => None,
+                };
+                assert!(
+                    at_limit.is_none_or(|t| t.to_bits() == v.to_bits()),
+                    "the set_value (0x74f6f0) of DCM2_dependence_row::regenerate (0x713190) that moves a parameter fixed \
+                     during the solve to its limit comes with task N.3 (dependence row)"
+                );
+            }
             if v > limits.hi + accuracy || limits.lo - accuracy > v {
                 flags.outside[i] = true;
             }
@@ -412,7 +436,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. A dependent that is not a spline, an interpolation dependent (slot 52), or a set dependee gives `true`.
     /// 2. A child whose row has no numeric parameter (slot 27), or whose d node (slot 82) has the type 25, gives
-    ///    `true`.
+    ///    `true`. Slot 27 gives 0 for each class of the port other than `DCM2_parametric_row` (0x6cf9f0): a dimension
+    ///    row, a radius row, a `pp_on_l` row, a singular tangent row, and a star row take the base function
+    ///    (0x6cf9d0). The rows of the classes that override the slot (`DCM2_normal_row`, `DCM2_parameter_row`,
+    ///    `DCM2_curve_length_row`, and `DCM2_cp_parametric_row`) are not in the port.
     /// 3. For each numeric parameter of a child on the dependent (the base of its geometry, slot 177): the span s of
     ///    its value (`span_index` with the side −1) and the control points s − p thru s (p the degree). A control
     ///    point with an identity class (+144) more than 0 and equal to the class of the dependee gives `true`.
@@ -420,8 +447,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline (`map_to_period`), for a discontinuity at the value (`is_discon`), and for a child that
-    /// is not a parametric row (task N.3, dependence row).
+    /// For a periodic spline (`map_to_period`), and for a discontinuity at the value (`is_discon`, task N.3,
+    /// dependence row).
     #[must_use]
     pub fn dependee_has_influence(&self, s: &Subdiagram, row: &DependenceRow) -> bool {
         let dependent = row.dependent;
@@ -441,11 +468,10 @@ impl<F: Application> System<F> {
         let original = self.split_original(dependent);
         for child in &row.children {
             let m = Self::child_row(s, child.row);
+            // Slot 27 (`n_numeric_parameters`) of a row that is not a parametric row is the base function 0x6cf9d0,
+            // which gives 0.
             let Some(p) = m.parametric.as_deref() else {
-                panic!(
-                    "dependee_has_influence (0x714500) of a child that is not a parametric row comes with task N.3 \
-                     (dependence row)"
-                )
+                return true;
             };
             if self.d_nodes[p.d].kind.0 == PATTERN_D_NODE {
                 return true;
