@@ -2119,6 +2119,7 @@ fn root_with_flag(solver: &mut GeometrySolver, ok: Option<&mut bool>) -> i32 {
     root
 }
 
+mod answers;
 mod circles;
 mod common_line;
 pub mod distance_steps;

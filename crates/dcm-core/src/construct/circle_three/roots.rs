@@ -644,7 +644,11 @@ fn pp_l_candidates(x: PpLInput, (zero_radius, moving): (&mut ZeroRadius, usize))
     let v18 = v74.abs();
     if l > v18 {
         let allow = match *zero_radius {
-            ZeroRadius::Answer(answer) => answer,
+            ZeroRadius::Answer(answer) => {
+                *zero_radius = ZeroRadius::Used(answer);
+                answer
+            }
+            ZeroRadius::Used(answer) => answer,
             ZeroRadius::Ask | ZeroRadius::Asked(..) => {
                 *zero_radius = ZeroRadius::Asked(moving, crate::construct::geometry::frustum_read_count());
                 return None;
