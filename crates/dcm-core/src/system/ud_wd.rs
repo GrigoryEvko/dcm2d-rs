@@ -142,7 +142,7 @@ impl<F: Application> System<F> {
             self.make_well_defined_and_supports(g, flagged);
             return;
         }
-        self.circle_well_defined_by_point(g, total);
+        self.circle_well_defined_by_point(g, total, flagged);
     }
 
     /// The end of the two paths that make `g` well defined in `verify_solved_status` (0xb4e6d4 and 0xb4e774):
@@ -273,12 +273,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_ud_wd::wd_to_ud_case_1()` (0xb4b100) of a well-defined `g`: a line with one active bond, an ANGLE that is
-    /// not renormalised, to a fixed or frozen node (+140 ≤ 1). The census reached no such line. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For such a line: the value of the angle, `coi_to_well_defined_point` (0xb46be0), and `make_under_defined`.
-    fn wd_to_ud_case_1(&self, g: Id<GNode>) -> bool {
+    /// not renormalised, to a fixed or frozen node (+140 ≤ 1). If A > |sin(v)|, with v the value of the angle and A
+    /// the angular resolution, and `coi_to_well_defined_point` (0xb46be0) gives `false`, the line gets
+    /// `make_under_defined(g, 16)` and the result is `true`. The compare is `comisd` with `jbe`: a NaN gives `false`.
+    /// O(b) in the bonds of `g`.
+    fn wd_to_ud_case_1(&mut self, g: Id<GNode>) -> bool {
         if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].bond_counts.0[0] != 1 {
             return false;
         }
@@ -293,10 +292,23 @@ impl<F: Application> System<F> {
         {
             return false;
         }
-        not_ported(
-            "DCM2_ud_wd::wd_to_ud_case_1 of a line with an ANGLE to a fixed node",
-            0xb4_b100,
-        )
+        let sin = d3u::maths::sin(self.d_nodes[d].data.value()).abs();
+        if crate::branch::jbe(self.globals.resolutions.angular, sin) || self.coi_to_well_defined_point(g) {
+            return false;
+        }
+        self.make_under_defined(g, 16);
+        true
+    }
+
+    /// `coi_to_well_defined_point(g)` (0xb46be0): `true` if a COINCIDENT bond of `g` (`store_all_bonds(6)`, also the
+    /// passive bonds, from the top) to a point has a point with the status 12 at its other end. O(b).
+    fn coi_to_well_defined_point(&self, g: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+        stack.iter().rev().any(|&h| {
+            let p = self.other_node(h);
+            self.geometry(p).kind == GeometryKind::POINT && self.s_status(p) == WELL_DEF
+        })
     }
 
     /// `DCM2_ud_wd::wd_to_ud_case_2()` (0xb4b210) of a well-defined `g`. The result is `true` after
@@ -344,20 +356,138 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_ud_wd::wd_to_ud_case_4()` (0xb4b450) of a well-defined `g`: a circle (the types 2 and 12) with the t
-    /// status 1 calls `underdef_supports`. O(1).
+    /// status 1 calls `underdef_supports` ([`Self::underdef_supports`]), and a result `true` makes the supports under
+    /// defined. O(n·b) in the identical set.
     ///
     /// # Panics
     ///
-    /// For such a circle: `DCM2_ud_wd::underdef_supports` (0xb488d0) has no port.
+    /// For the panics of [`Self::underdef_supports`].
     fn wd_to_ud_case_4(&self, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 2 | 12) || self.t_status(g) != TStatus::Resolution {
             return false;
         }
-        not_ported(
-            "DCM2_ud_wd::underdef_supports of wd_to_ud_case_4 for a circle with the t status 1",
-            0xb4_88d0,
-        )
+        self.underdef_supports(g)
+    }
+
+    /// `DCM2_ud_wd::collect_identical_set(g, flagged, stack)` (0xb477b0): the nodes of the identical set of `g` in
+    /// `flagged`, and the bonds that constrain the set in `bonds` (push sequence). O(n + b).
+    ///
+    /// Each bond of the full list +168 from the head that does not have two passive bonds: an identity d node (bit 0
+    /// of +296) that is not a CONCENTRIC adds its other node to the set (with the recursion). A CONCENTRIC adds its
+    /// other node if it is not a circle, or if it is a circle with a fixed radius. Each other active bond goes on
+    /// `bonds`. Then the split children (`child(i)`) join the set with the recursion.
+    fn collect_identical_set(&self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>, bonds: &mut Vec<Id<Bond>>) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let pair = self.bond_pair(h);
+            if self.bonds[h].passive && self.bonds[pair].passive {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let identity = self.d_nodes[d].flags & 1 != 0;
+            let concentric = self.d_nodes[d].kind == ConstraintKind::CONCENTRIC;
+            if !identity && !concentric {
+                if !self.bonds[h].passive {
+                    bonds.push(h);
+                }
+                continue;
+            }
+            let other = self.bonds[pair].g_node;
+            if flagged.contains(&other) {
+                continue;
+            }
+            let joins =
+                !concentric || !matches!(self.geometry(other).kind.0, 2 | 12) || self.fixed_radius(other).is_some();
+            if joins && flagged.insert(other) {
+                self.collect_identical_set(other, flagged, bonds);
+            }
+        }
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for c in children {
+            if flagged.insert(c) {
+                self.collect_identical_set(c, flagged, bonds);
+            }
+        }
+    }
+
+    /// `DCM2_ud_wd::underdef_supports(stack)` (0xb488d0) of `g`: `true` if a support of the identical set of `g` is
+    /// under defined in a component that the bond constrains. O(n·b).
+    ///
+    /// 1. A geometry with the alias 3 or a type bit of 0xE703B80 gives `false`.
+    /// 2. [`Self::collect_identical_set`]. A node of the set in a set (`my_set`), fixed or frozen (+140 ≤ 1), with a
+    ///    cf list (+344), or with an internal status other than 12 and 13 gives `false`. A circle with a fixed radius
+    ///    sets R, and a line with `angle_only` (slot 113) sets A.
+    /// 3. F = (+136 of `g`) − 2 + (A is clear) + (R is clear). No bond, or more bonds than F, gives `false`.
+    /// 4. A PARALLEL or a PERPENDICULAR to a node with `angle_only` gives `false`. The rows of the d nodes of the
+    ///    bonds must not be more than F.
+    /// 5. A bond to a node P that is not a system node (slot 55), is a geometry, has no alias 3 and no set bit
+    ///    (0x4000380), has the t status 2 and the internal status 13 is a candidate.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate of step 5: the components (`DCM2_underdefined_comp_to_gcomp`, 0xb48610, and
+    /// `DCM2_h_node::applies_to`) have no port.
+    fn underdef_supports(&self, g: Id<GNode>) -> bool {
+        let geometry = self.geometry(g);
+        if geometry.kind.class_alias().0 == 3 || geometry.type_bit & 0x0E70_3B80 != 0 {
+            return false;
+        }
+        let mut flagged = BTreeSet::from([g]);
+        let mut bonds = Vec::new();
+        self.collect_identical_set(g, &mut flagged, &mut bonds);
+        let (mut fixed_radius, mut angle_only) = (false, false);
+        for &n in &flagged {
+            let status = self.s_status(n);
+            if self.my_set(n).is_some()
+                || self.g_nodes[n].fixed.0 <= 1
+                || !self.cf_e_nodes(n).is_empty()
+                || !matches!(status, WELL_DEF | UNDER_DEF)
+            {
+                return false;
+            }
+            let kind = self.geometry(n).kind.0;
+            if matches!(kind, 2 | 12) && self.fixed_radius(n).is_some() {
+                fixed_radius = true;
+            }
+            if kind == 1 && self.angle_only(n) {
+                angle_only = true;
+            }
+        }
+        let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX) - 2
+            + i32::from(!angle_only)
+            + i32::from(!fixed_radius);
+        let count = i32::try_from(bonds.len()).unwrap_or(i32::MAX);
+        if bonds.is_empty() || freedoms < count {
+            return false;
+        }
+        let mut rows = 0;
+        for &h in bonds.iter().rev() {
+            let d = self.bonds[h].d_node;
+            if matches!(self.d_nodes[d].kind.0, 4 | 5) && self.angle_only(self.other_node(h)) {
+                return false;
+            }
+            rows += self.d_nodes[d].rows;
+        }
+        if freedoms < rows {
+            return false;
+        }
+        let candidate = bonds.iter().rev().any(|&h| {
+            let p = self.other_node(h);
+            let pg = self.geometry(p);
+            !self.system_node(p)
+                && pg.type_bit & NOT_GEOMETRY == 0
+                && pg.kind.class_alias().0 != 3
+                && pg.type_bit & 0x0400_0380 == 0
+                && self.t_status(p) == TStatus::Exact
+                && self.s_status(p) == UNDER_DEF
+        });
+        if candidate {
+            not_ported(
+                "the components of a candidate support of DCM2_ud_wd::underdef_supports",
+                0xb4_8610,
+            );
+        }
+        false
     }
 
     /// The circle branch of `verify_solved_status` (0xb4e439 thru 0xb4ec95): an under-defined circle with more than
@@ -366,14 +496,13 @@ impl<F: Application> System<F> {
     ///
     /// The walk goes through the full bond list of the circle from the head, and only the first such point counts.
     /// If P has no active bond, nothing changes. Else the walk of the active bonds of the circle looks for two
-    /// TANGENT lines with the status 12, then for two COINCIDENT points with the status 12. With fewer than two of
-    /// each, nothing changes.
+    /// TANGENT lines with the status 12, then for two COINCIDENT points with the status 12. Two such points and
+    /// [`Self::line_through_two_points`] make the circle well defined ([`Self::make_well_defined_and_supports`]).
     ///
     /// # Panics
     ///
-    /// For two such lines (`DCM2_lines_intersect`, 0xb4ea1e) or two such points (0xb4ec08): the census reached
-    /// neither.
-    fn circle_well_defined_by_point(&self, g: Id<GNode>, total: i32) {
+    /// For two such lines (`DCM2_lines_intersect`, 0xb4ea1e).
+    fn circle_well_defined_by_point(&mut self, g: Id<GNode>, total: i32, flagged: &mut BTreeSet<Id<GNode>>) {
         let circle = matches!(self.geometry(g).kind.0, 2 | 12);
         let active = self.g_nodes[g].bond_counts.0[0];
         if total <= 1 || !circle || self.s_status(g) != UNDER_DEF || active <= 1 {
@@ -408,14 +537,62 @@ impl<F: Application> System<F> {
                     0xb4_ea1e,
                 );
             }
-            if found(ConstraintKind::COINCIDENT, GeometryKind::POINT) >= 2 {
-                not_ported(
-                    "the two coincident points of the circle branch of DCM2_ud_wd::verify_solved_status",
-                    0xb4_ec08,
-                );
+            let coincident: Vec<Id<GNode>> = self
+                .active_bonds(g)
+                .into_iter()
+                .filter(|&b| self.d_nodes[self.bonds[b].d_node].kind == ConstraintKind::COINCIDENT)
+                .map(|b| self.other_node(b))
+                .filter(|&n| self.geometry(n).kind == GeometryKind::POINT && self.s_status(n) == WELL_DEF)
+                .take(2)
+                .collect();
+            if let [p1, p2] = coincident[..]
+                && self.line_through_two_points(point, p1, p2)
+            {
+                self.make_well_defined_and_supports(g, flagged);
             }
             return;
         }
+    }
+
+    /// The test of the circle branch for the two COINCIDENT points `p1` and `p2` of the circle (0xb4ec08 thru
+    /// 0xb4ed3f): the first active COINCIDENT bond of `point` to a line L with the status 12 decides. With v = p1 − p2
+    /// (slot 50 with `true`), L must not be parallel to v: |v| ≥ L and |(v.y, −v.x)/|v| · u| ≥ A, with u the direction
+    /// of L (slot 52 with `(true, true)`). The compares are `comisd`: a NaN gives `true`. O(b).
+    fn line_through_two_points(&self, point: Id<GNode>, p1: Id<GNode>, p2: Id<GNode>) -> bool {
+        let line = self
+            .active_bonds(point)
+            .into_iter()
+            .filter(|&b| self.d_nodes[self.bonds[b].d_node].kind == ConstraintKind::COINCIDENT)
+            .map(|b| self.other_node(b))
+            .find(|&n| self.geometry(n).kind == GeometryKind::LINE && self.s_status(n) == WELL_DEF);
+        let Some(line) = line else {
+            return false;
+        };
+        let position = |n: Id<GNode>| {
+            let Some(GeometryValue::Point { position }) = self.read_value(n) else {
+                not_ported(
+                    "a point with no cache in the circle branch of verify_solved_status",
+                    0xb4_ecc7,
+                );
+            };
+            self.transformed_position(n, position)
+        };
+        let v = position(p1) - position(p2);
+        let length = v.length();
+        let r = self.globals.resolutions;
+        if r.linear > length {
+            return false;
+        }
+        let Some(GeometryValue::Line { direction, .. }) = self.read_value(line) else {
+            not_ported(
+                "a line with no cache in the circle branch of verify_solved_status",
+                0xb4_ed5e,
+            );
+        };
+        let u = self.line_direction(line, direction);
+        // `D3U_vec2::operator/(double)` divides each component.
+        let normal = d3u::geom::Vec2::new(v.y / length, -v.x / length);
+        crate::branch::jbe(r.angular, normal.dot(u).abs())
     }
 
     /// `DCM2_ud_wd::stack_all_constraints(g, stack)` (0xb49a60): the constraints that remove freedoms of `g` and of its
