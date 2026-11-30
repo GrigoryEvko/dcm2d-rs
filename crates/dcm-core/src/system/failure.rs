@@ -25,6 +25,7 @@ use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 
 mod connected;
+mod numerical;
 pub(crate) mod rig;
 
 pub use connected::SeekFixed;
@@ -205,7 +206,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_not_consistent(s)` (slot 70, 0x9303a0). The result is the status v that the function
     /// writes. O(n + b) for `s` = 16, else O(r) in the radius bonds.
     ///
-    /// 1. For `s` = 16, v comes from the supports (`not_consistent_kind`: 6, 7, or 8). Else v = `s`.
+    /// 1. For `s` = 16, v comes from the supports (`not_consistent_kind`: 6, 7, or 8). Else v = `s`. Slot 124
+    ///    (`numerical_g_node`) comes first: for a numeric node it is not null, and v is 8.
     /// 2. Slot 30 (`set_worse_status(v)`) on the node.
     /// 3. Slot 30 on the r node of each of the first n radius bonds (+176), with n the active count (+16).
     /// 4. Slot 70 on the set of each split child (`child`, 0x9b2ea0, and `my_set`). The split data (+112) of a node of
@@ -221,7 +223,12 @@ impl<F: Application> System<F> {
             return self.set_set_not_consistent(g, s);
         }
         let v = if s == FIND_STATUS {
-            self.not_consistent_kind(g)
+            // Slot 124 (`numerical_g_node`) of a numeric node (0x3611b0) gives the node, thus the status is 8.
+            if self.g_nodes[g].subdiagram.is_some() {
+                NOT_CONSISTENT_UNKNOWN
+            } else {
+                self.not_consistent_kind(g)
+            }
         } else {
             s
         };
