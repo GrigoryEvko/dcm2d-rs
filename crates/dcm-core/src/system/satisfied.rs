@@ -182,9 +182,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with the equal derivative handler (+288), with the bit 0 of +296 (no help points, and the
-    /// parametric coincident), with a specified pp alignment, and for the panics of [`Self::d_satisfied_measure`]
-    /// and [`Self::distance_satisfied`] (task S.3).
+    /// For a d node with an equal handler (+288) that is not an internal distance, for a specified half space of an
+    /// internal distance, with the bit 0 of +296 (no help points, and the parametric coincident), with a specified
+    /// pp alignment, and for the panics of [`Self::d_satisfied_measure`] and [`Self::distance_satisfied`] (task S.3).
     #[must_use]
     pub fn d_node_satisfied(&self, d: Id<DNode>) -> bool {
         self.d_node_satisfied_option(d, 0)
@@ -199,25 +199,20 @@ impl<F: Application> System<F> {
     /// the dimension points get no correction for the target. `set_depth_numbers_from_driving` (0x639300) uses the
     /// option 1.
     ///
+    /// An internal distance of an EQUAL_DISTANCE has an equal distance handler at +288. Slot 6 of the handler
+    /// (`equal_derivative_handler`, 0x471340 of `DCM2_equal_dimension_handler`) gives null, thus `satisfied` does not
+    /// go to `DCM2_equal_derivative_handler::satisfied` (0x470c00), and the internal distance is measured as a
+    /// DISTANCE. Its value t is the size of the handler (refer to [`Self::solved_value`]), and
+    /// `DCM2_equal_distance_handler::half_spaces_satisfied` (0x46f230) replaces `specified_half_spaces_satisfied`.
+    /// Measured with `gdb` (the measure m and t at 0x4114a3, and the result) in the CAD models of the seeds 13072,
+    /// 154, 2173, and 205: the bits of m and t and the 86 results agree.
+    ///
     /// # Panics
     ///
     /// As [`Self::d_node_satisfied`]. Also for the option 1 with a directed distance (a2 goes into slot 167 of the
     /// directed object, +272): task S.3.
     #[must_use]
     pub fn d_node_satisfied_option(&self, d: Id<DNode>, option: i32) -> bool {
-        self.d_node_satisfied_with(d, option, false)
-    }
-
-    /// [`Self::d_node_satisfied_option`]. With `internal`, an internal distance of an EQUAL_DISTANCE (the handler +288)
-    /// is also measured. Only `failing_constraints` (0x4359f0) sets `internal`: it is measured with `gdb` there (the
-    /// CAD model of the seed 1031). In the other callers the measure changes the state of `x2_comsol_polygon` after
-    /// the step 633 (a `data_value` of the system dimension list), thus they keep the stop. O(1).
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::d_node_satisfied_option`].
-    #[must_use]
-    pub fn d_node_satisfied_with(&self, d: Id<DNode>, option: i32, internal: bool) -> bool {
         let node = &self.d_nodes[d];
         // Decompiled lines 324 thru 328: after the handler +288 and the transforms of the two ends, slot 122
         // (`is_a_minimum`, 0x6f2670 of a `DCM2_minimum_d_node`) goes to LABEL_20, the result `true`. Measured with `gdb`
@@ -264,15 +259,16 @@ impl<F: Application> System<F> {
             });
             return !part_od || self.patterned_satisfied(d);
         }
-        // The handler +288 of an internal distance is a `DCM2_equal_distance_handler`: its slot 6
-        // (`equal_derivative_handler`, 0x471340 of `DCM2_equal_dimension_handler`) gives null, thus `satisfied` does
-        // not go to `DCM2_equal_derivative_handler::satisfied` (0x470c00). Its value t is the size of the handler
-        // (refer to `solved_value`). Measured with `gdb` in the CAD model of the seed 1031 (`failing_constraints`).
-        let internal_distance = internal && node.kind == ConstraintKind::DISTANCE && self.an_internal_equal_distance(d);
+        // The handler +288 of an internal distance is a `DCM2_equal_distance_handler`: its slot 6 gives null (refer to
+        // the doc). Measured with `gdb` in the CAD models of the seeds 1031 (`failing_constraints`) and 13072.
         assert!(
-            (node.equal.is_none() || internal_distance)
-                && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
-            "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
+            node.equal.is_none() || self.an_internal_equal_distance(d),
+            "satisfied (0x40f150) of a d node with an equal handler at +288 that is not an internal distance comes with \
+             task S.3"
+        );
+        assert!(
+            node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT,
+            "satisfied (0x40f150) of a d node with the bit 0 of +296 that is not a COINCIDENT comes with task S.3"
         );
         if !matches!(node.kind.0, 0 | 1 | 4..=7) {
             self.assert_no_satisfied_reads(d);
@@ -524,6 +520,9 @@ impl<F: Application> System<F> {
     /// As [`Self::distance_satisfied`]. Also for a directed distance with no `correct` (task S.3).
     fn distance_satisfied_correct(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
+        if node.kind == ConstraintKind::DISTANCE && self.split_nodes.renormalised.contains_key(&d) {
+            return self.renormalised_distance_satisfied(d, t);
+        }
         if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
             assert!(
                 correct,
@@ -612,17 +611,101 @@ impl<F: Application> System<F> {
         if satisfied && distance && !two_points {
             // With the handler +288 of an internal distance, slot 4 of the handler gives the handler (decompiled line
             // 527 of 0x40f150), and `DCM2_equal_distance_handler::half_spaces_satisfied` (0x46f230) replaces this test.
-            assert!(
-                node.equal.is_none(),
-                "DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) in satisfied (0x40f150) comes with task \
-                 S.3"
-            );
-            assert!(
-                node.data.half_spaces == [0, 0],
-                "half_space_satisfied of specified_half_spaces_satisfied (0x40efa0) comes with task S.3"
-            );
+            return if node.equal.is_some() {
+                self.equal_distance_half_spaces_satisfied(d)
+            } else {
+                assert!(
+                    node.data.half_spaces == [0, 0],
+                    "half_space_satisfied of specified_half_spaces_satisfied (0x40efa0) comes with task S.3"
+                );
+                true
+            };
         }
         satisfied
+    }
+
+    /// The case 0 of `DCM2_d_node::satisfied` (0x40f150, decompiled lines 444 thru 460 and LABEL_209) for a renormalised
+    /// DISTANCE `d` (slot 82 of a `DCM2_renormalise_d_node` is `true`), with t the value of slot 95. O(1).
+    ///
+    /// 1. k is the effective type of the dimension data (slot 155, `DCM2_dm_effective_type` of slot 40). With k = 0,
+    ///    the original makes the two help points of g1 and g2.
+    /// 2. m = `DCM2_dm_measured_value(k, g1, g2)` (the call at 0x41141e): slot 93 is not called. A measure that fails
+    ///    gives `false`.
+    /// 3. `verify_min_dist_satisfied(m)` (0x40a650): with a circle end and a minimum-distance root (+244),
+    ///    L > ||m| − |`DCM2_dm_measured_distance`(root, g1, g2, true)||. Else `true`.
+    /// 4. The result is L > ||m| − |t||. With the help points and an end that is not a point,
+    ///    `specified_half_spaces_satisfied` (0x40efa0, at 0x4122d7) asks slot 95 again, and then the half spaces of
+    ///    the data decide.
+    ///
+    /// The reads of a part child: slot 95 (in the caller), the measure of step 2, and slot 95 of step 4. Measured with
+    /// `gdb` in the CAD models of the seeds 125, 3981, 11036, 8732, and 7399 (`failing_constraints`): the reads of the
+    /// part child (0x40f32f, 0x411460, 0x4122dc) and the bits of m and t after the call at 0x41141e agree for the 19
+    /// measures of the port.
+    ///
+    /// # Panics
+    ///
+    /// For a directed distance (`DCM2_d_node::directed_distance` at LABEL_210), for a specified half space (task S.3),
+    /// and for an end that is not a point, a line, or a circle (`view_value`, task N.3).
+    fn renormalised_distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
+        let node = &self.d_nodes[d];
+        assert!(
+            self.d_directed_distance(d).0 == 0,
+            "satisfied (0x40f150) of a renormalised directed distance comes with task S.3"
+        );
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        let ends = self.satisfied_ends(d);
+        let kinds = ends.map(|g| self.geometry(g).kind);
+        let kind = crate::construct::bond::effective_type(node.data.kind);
+        self.measured_value_reads(kind, ends[0], ends[1]);
+        let [v1, v2] = ends.map(|g| self.quiet_view_value(g));
+        let Some(m) = dm_measured_value(kind, &v1, &v2, angular) else {
+            return false;
+        };
+        let root = node.circle_roots[1];
+        if (is_circle(kinds[0]) || is_circle(kinds[1])) && CircleRoot(root).is_minimum_distance() {
+            let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+            let measured = dm_measured_distance(root, &g1, &g2, true, &node.data, &view, (linear, angular));
+            // `comisd L, |…|` with `seta`: a NaN gives `false`.
+            if jbe(linear, (m.abs() - measured.abs()).abs()) {
+                return false;
+            }
+        }
+        if jbe(linear, (m.abs() - t.abs()).abs()) {
+            return false;
+        }
+        let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
+        if kind == ConstraintKind::DISTANCE && !two_points {
+            // The value of slot 95 is the same, but a part child reads its values again.
+            let _ = self.solved_value(d);
+            assert!(
+                node.data.half_spaces == [0, 0],
+                "half_space_satisfied of specified_half_spaces_satisfied (0x40efa0) of a renormalised DISTANCE comes \
+                 with task S.3"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_equal_distance_handler::half_spaces_satisfied(h1, h2)` (0x46f230) of the internal distance `d`. O(1).
+    ///
+    /// The handler gets its d node from the hes node (+16, its +56, slot 65): this is `d`. The flag n is
+    /// −L > `DCM2_d_node::size` (slot 2 of the handler, [`Self::solved_value`]). Slot 77 (`equal_size`) is called,
+    /// but its result is not used. Then the half space +92 of the dimension data (slot 40) of `d`: if it is specified,
+    /// `DCM2_d_node_util::half_space_satisfied(g1, g2, d, h1, h2, n, +92)` (0x417af0) must be `true`. Then the half
+    /// space +96: if it is specified, the result is `half_space_satisfied(g2, g1, d, h2, h1, n, +96)`. Else `true`.
+    /// The two tests read no state, thus the port does not compute n when the two half spaces are not specified.
+    ///
+    /// # Panics
+    ///
+    /// For a specified half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, task S.3).
+    fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
+        assert!(
+            self.d_nodes[d].data.half_spaces == [0, 0],
+            "DCM2_d_node_util::half_space_satisfied of DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) \
+             comes with task S.3"
+        );
+        true
     }
 
     /// `DCM2_d_node::pp_alignment_satisfied()` (slot 183, 0x85be50) of a PARALLEL or a PERPENDICULAR. O(1).

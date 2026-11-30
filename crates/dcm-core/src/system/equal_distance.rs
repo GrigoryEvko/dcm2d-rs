@@ -471,6 +471,34 @@ impl<F: Application> System<F> {
             .expect("the g node is an equal size (DCM2_equal_size)")
     }
 
+    /// `DCM2_equal_scalar::update_internal_values(only_numeric)` (0x483820) of the equal size `g`. O(h) in the hes
+    /// nodes.
+    ///
+    /// The size s is slot 377 ([`Self::equal_scalar_size`]). Then the walk of the hes list +528 from the head gives s
+    /// to the value (+48) of the dimension data of each d node (`DCM2_dimension_data::set_value`, 0x3849a0). With
+    /// `only_numeric`, a d node with no v record (slot 103, `numeric_v`, `in_subdiagram`) does not change.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (the step 633): the call of `compute_succeeded` (0x75e19d) in a last
+    /// chance gives the two internal distances the size 0x3fefdaa249c4f557.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +560 (refer to [`Self::equal_scalar_size`]), and if `g` is not an equal size.
+    pub(crate) fn equal_scalar_update_internal_values(
+        &mut self,
+        g: Id<GNode>,
+        only_numeric: bool,
+        in_subdiagram: &dyn Fn(Id<DNode>) -> bool,
+    ) {
+        let size = self.equal_scalar_size(g);
+        let hes = self.equal_size(g).hes.clone();
+        for d in hes {
+            if !only_numeric || in_subdiagram(d) {
+                self.d_nodes[d].data.set_value(size);
+            }
+        }
+    }
+
     /// `DCM2_equal_dist::initialise_value()` (slot 375, 0x484440): v = [`Self::equal_dist_sensible_value`], then
     /// slot 376 (`set_start_size(v)`, 0x480070: the start value and +552), `set_value(v, 0)` of the scalar freedom,
     /// and +552 = v. O(h²) in the hes nodes.
@@ -1508,6 +1536,24 @@ pub(crate) mod tests {
         };
         assert_eq!(s.equal_size(size).size, 5.0);
         assert!(internal.iter().all(|&x| s.internal_distance_satisfied(x)));
+    }
+
+    /// Slot 107 (`satisfied`, 0x40f150) of an internal distance measures it as a DISTANCE with the size of the
+    /// handler as t, for the two options. A size that is far from the length gives `false`.
+    #[test]
+    fn slot_107_of_an_internal_distance_compares_the_length_with_the_size() {
+        let equal = [[0.0, 0.0], [3.0, 4.0], [0.0, 5.0], [3.0, 9.0]];
+        let (mut s, _, _, d) = model(equal, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, size }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        for x in internal {
+            assert!(s.d_node_satisfied(x) && s.d_node_satisfied_option(x, 1));
+        }
+        s.equal_size_mut(size).size = 6.0;
+        assert!(internal.iter().all(|&x| !s.d_node_satisfied(x)));
     }
 
     #[test]
