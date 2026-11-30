@@ -129,11 +129,15 @@ impl<F: Application> System<F> {
     /// the call for the COINCIDENT 31 in step 168 (from the post-solve statuses): `DCM2_get_dimension_points` gives 3
     /// with no turning point, the correction gives 1, m = 0, and the result is 1.
     ///
+    /// With `correct` false (the satisfied option 1, a6 of `DCM2_dm_distance` is 0), the correction does not run, and
+    /// the measure is the measure of [`Self::spline_point_measured_distance`]. `gdb` measured the CAD model of the
+    /// seed 1031 (`failing_constraints`, 0x4359f0, in the incremental compute of a drag).
+    ///
     /// # Panics
     ///
     /// For an other type, for other ends, and for the readout bit of the data: task B.3. Also for the panics of
     /// [`spline_point_correct_dimension_points`] and [`Self::spline_point_measured_distance`].
-    pub(crate) fn spline_coincident_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
+    pub(crate) fn spline_coincident_satisfied(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
         let kinds = [g1, g2].map(|g| self.geometry(g).kind);
@@ -150,6 +154,10 @@ impl<F: Application> System<F> {
         );
         let globals = self.bond_globals();
         let (first, second) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        if !correct {
+            let m = self.spline_point_measured_distance(&first, &second, &node.data, spline_first);
+            return globals.linear > (m.abs() - t.abs()).abs();
+        }
         let (corrected, _) = if spline_first {
             spline_point_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
         } else {

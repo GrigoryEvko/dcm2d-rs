@@ -200,9 +200,22 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::d_node_satisfied`]. Also for the option 1 with a directed distance (a2 goes into slot 167 of the
-    /// directed object, +272) or with a spline end (the spline correction of `DCM2_dm_distance`): task S.3.
+    /// directed object, +272): task S.3.
     #[must_use]
     pub fn d_node_satisfied_option(&self, d: Id<DNode>, option: i32) -> bool {
+        self.d_node_satisfied_with(d, option, false)
+    }
+
+    /// [`Self::d_node_satisfied_option`]. With `internal`, an internal distance of an EQUAL_DISTANCE (the handler +288)
+    /// is also measured. Only `failing_constraints` (0x4359f0) sets `internal`: it is measured with `gdb` there (the
+    /// CAD model of the seed 1031). In the other callers the measure changes the state of `x2_comsol_polygon` after
+    /// the step 633 (a `data_value` of the system dimension list), thus they keep the stop. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::d_node_satisfied_option`].
+    #[must_use]
+    pub fn d_node_satisfied_with(&self, d: Id<DNode>, option: i32, internal: bool) -> bool {
         let node = &self.d_nodes[d];
         match node.kind.0 {
             9 | 13 | 46 => {
@@ -243,8 +256,14 @@ impl<F: Application> System<F> {
             });
             return !part_od || self.patterned_satisfied(d);
         }
+        // The handler +288 of an internal distance is a `DCM2_equal_distance_handler`: its slot 6
+        // (`equal_derivative_handler`, 0x471340 of `DCM2_equal_dimension_handler`) gives null, thus `satisfied` does
+        // not go to `DCM2_equal_derivative_handler::satisfied` (0x470c00). Its value t is the size of the handler
+        // (refer to `solved_value`). Measured with `gdb` in the CAD model of the seed 1031 (`failing_constraints`).
+        let internal_distance = internal && node.kind == ConstraintKind::DISTANCE && self.an_internal_equal_distance(d);
         assert!(
-            node.equal.is_none() && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
+            (node.equal.is_none() || internal_distance)
+                && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
             "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
         );
         if node.kind.0 != 0 && !matches!(node.kind.0, 4..=7) {
@@ -490,7 +509,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::distance_satisfied`]. Also for a directed distance and a spline end with no `correct` (task S.3).
+    /// As [`Self::distance_satisfied`]. Also for a directed distance with no `correct` (task S.3).
     fn distance_satisfied_correct(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
         if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
@@ -512,12 +531,8 @@ impl<F: Application> System<F> {
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         if kinds.contains(&GeometryKind::SPLINE) {
-            assert!(
-                correct,
-                "satisfied (0x40f150) of a spline end with the satisfied option 1 (no correction) comes with task S.3"
-            );
             self.assert_no_satisfied_reads(d);
-            return self.spline_coincident_satisfied(d, t);
+            return self.spline_coincident_satisfied(d, t, correct);
         }
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
         let root = node.circle_roots[1];
@@ -583,6 +598,13 @@ impl<F: Application> System<F> {
             );
         }
         if satisfied && distance && !two_points {
+            // With the handler +288 of an internal distance, slot 4 of the handler gives the handler (decompiled line
+            // 527 of 0x40f150), and `DCM2_equal_distance_handler::half_spaces_satisfied` (0x46f230) replaces this test.
+            assert!(
+                node.equal.is_none(),
+                "DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) in satisfied (0x40f150) comes with task \
+                 S.3"
+            );
             assert!(
                 node.data.half_spaces == [0, 0],
                 "half_space_satisfied of specified_half_spaces_satisfied (0x40efa0) comes with task S.3"
