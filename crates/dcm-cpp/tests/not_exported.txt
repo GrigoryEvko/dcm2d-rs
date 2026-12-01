@@ -18,14 +18,6 @@ _Z22DCM2_set_dormant_state13DCM_node_typePvi
 _Z23DCM2_test_FO_generationPv16DCM_solving_mode
 _Z25DCM2_set_analyse_rigidityPK11DCM2_g_nodePK26DCM2_rigidity_analyser_app
 
-# The searches of one variable that call virtual functions of a subclass of the application, with a virtual base
-# (brent 0xb66990 and 0xb67280, brent_stepper 0xb66b10, line_search_minimum 0xb67970 and 0xb67630).
-_ZN6DCubed4dcm27utility2v113brent_stepper9take_stepEPdS4_
-_ZN6DCubed4dcm27utility2v119line_search_minimum4doitEi
-_ZN6DCubed4dcm27utility2v119line_search_minimum7do_stepEv
-_ZN6DCubed4dcm27utility2v15brent10initialiseEv
-_ZN6DCubed4dcm27utility2v15brent4doitEPdS4_Pi
-
 # The collections of the rigidity analyser of DCM2_set_analyse_rigidity (0x271070 thru 0x272310).
 _ZNK26DCM2_rigidity_analyser_dcm14add_collectionEPv
 _ZNK26DCM2_rigidity_analyser_dcm16erase_collectionEP22DCM2_g_node_collection

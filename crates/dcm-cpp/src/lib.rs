@@ -43,6 +43,7 @@
 pub mod backdoors;
 pub mod classes;
 pub mod methods;
+pub mod search;
 
 /// Write the name of a method and the cause of a stop, and stop the process.
 #[cold]

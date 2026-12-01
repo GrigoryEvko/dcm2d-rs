@@ -11,7 +11,8 @@
 //!
 //! Six symbols have no step: `DCM2_experiment::output_results` reads a null timer and stops the process, and
 //! `brent::initialise`, `brent::doit`, `brent_stepper::take_step`, `line_search_minimum::doit`, and
-//! `line_search_minimum::do_step` call virtual functions that only a C++ subclass gives.
+//! `line_search_minimum::do_step` call virtual functions that only a C++ subclass gives. The test `tests/searches.rs`
+//! builds such objects for the five searches.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 
