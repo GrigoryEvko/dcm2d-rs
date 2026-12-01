@@ -181,7 +181,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types 8 and 9 (`set_directed_identity`, task B.5).
-    fn zero_geometry_transforms(&mut self, g: Id<GNode>) {
+    pub(crate) fn zero_geometry_transforms(&mut self, g: Id<GNode>) {
         assert!(
             !matches!(self.geometry(g).kind.0, 8 | 9),
             "the directed identity of a scalable set in DCM2_geometry::zero_transform(true) (0x5b5620) comes with task \

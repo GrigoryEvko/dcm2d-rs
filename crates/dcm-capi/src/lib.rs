@@ -53,6 +53,7 @@
 
 pub mod accessors;
 pub mod app_pointer;
+pub mod autoconstrain;
 pub mod balance;
 pub mod conics;
 pub mod curves;

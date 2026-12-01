@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use dcm_core::journal;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::autoconstrain::AutoconRequest;
 use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
@@ -29,7 +30,8 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 57] = [
+pub const BOUND: [&str; 58] = [
+    "DCM_autoconstrain",
     "DCM_deduce_constraints0",
     "DCM_deduce_constraints1",
     "DCM_deduce_constraints2",
@@ -606,6 +608,18 @@ impl PortPlay {
                 Box::new(move |s| {
                     let status = ffi::DCM_chirality_status::from(s.change_chirality(d, g1, g2)).0;
                     Ok((Vec::new(), Some(Value::Int(status.into()))))
+                })
+            }
+            "DCM_autoconstrain" => {
+                let (linear, angular, mask) = (typed.double(0)?, typed.double(1)?, typed.int(2)?);
+                let mut lists: [Vec<Id<GNode>>; 6] = Default::default();
+                for (i, list) in lists.iter_mut().enumerate() {
+                    *list = typed.nodes(3 + i)?.to_vec();
+                }
+                let request = AutoconRequest::from_lists(linear, angular, mask, lists);
+                Box::new(move |s| {
+                    let result = ffi::DCM_autocon_result::from(s.autoconstrain(&request)).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
                 })
             }
             "DCM_deduce_constraints0"

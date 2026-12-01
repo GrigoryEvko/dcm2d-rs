@@ -1242,9 +1242,10 @@ mod tests {
         assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
         assert!(!stubs.contains("DCM_deduce_constraints0") && !stubs.contains("DCM_deduce_constraints4"));
-        assert!(stubs.len() >= 3, "{stubs:?}");
-        assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));
-        assert!(stub_cause("DCM_autoconstrain").starts_with("DCM_autoconstrain has no port"));
+        assert!(!stubs.contains("DCM_autoconstrain") && !stubs.contains("DCM_autoconstrain2"));
+        assert!(!stubs.is_empty(), "{stubs:?}");
+        assert!(is_capi_stub("DCM_autodimension") && !is_capi_stub("DCM_evaluate"));
+        assert!(stub_cause("DCM_autodimension").starts_with("DCM_autodimension has no port"));
     }
 
     /// Return the class of a parameter or a return type of `spec/capi.json`.

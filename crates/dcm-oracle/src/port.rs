@@ -2364,7 +2364,25 @@ impl PortPlay {
                 written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
             Step::Call { function, args } => self.call_function(function, args),
-            Step::Autoconstrain2 { .. } => Self::stub_step("DCM_autoconstrain2"),
+            Step::Autoconstrain2 {
+                version,
+                linear,
+                angular,
+                mask,
+                mask2,
+                lists,
+                mode,
+                check,
+                movement,
+            } => self.autoconstrain2(
+                version,
+                [*linear, *angular],
+                [*mask, *mask2],
+                lists,
+                mode,
+                check,
+                *movement,
+            ),
             Step::EnquireCurve { geometry, conic: true } => self.enquire_curve_conic(*geometry),
             Step::EnquireCurve { geometry, conic: false } => self.enquire_curve_spline(*geometry),
             Step::OtherSystem { .. } => Self::other_system(),
@@ -4125,14 +4143,12 @@ mod tests {
     fn a_call_of_a_stub_stops_the_port_before_the_call() {
         let scenario = Scenario::from_json(
             r#"{ "name": "t",
-                 "callbacks": [ "automatic_class", "automatic_constraint", "automatic_constraint3" ],
+                 "callbacks": [ "autodim_weight", "autodim_dir_weight", "automatic_dimension",
+                                "automatic_dir_dimension" ],
                  "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [1.0, 0.0] } ],
                  "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2] } ],
                  "steps": [ { "op": "add_all" },
-                            { "op": "call", "function": "DCM_autoconstrain",
-                              "args": [ { "f64": 0.1 }, { "f64": 0.1 }, { "int": 1 }, { "nodes": [1, 2] },
-                                        { "nodes": [] }, { "nodes": [] }, { "nodes": [] }, { "nodes": [] },
-                                        { "nodes": [] } ] },
+                            { "op": "call", "function": "DCM_autodimension", "args": [] },
                             { "op": "fix", "id": 1 } ] }"#,
         )
         .expect("read the scenario");
@@ -4140,7 +4156,7 @@ mod tests {
         let stop = run.stop.expect("the port stops at the stub");
         assert_eq!((stop.index, stop.op), (1, "call"));
         assert!(
-            stop.cause.starts_with("DCM_autoconstrain has no port"),
+            stop.cause.starts_with("DCM_autodimension has no port"),
             "{}",
             stop.cause
         );
@@ -4149,7 +4165,7 @@ mod tests {
                 .entries
                 .iter()
                 .any(|entry| matches!(entry, Entry::Call { name, .. }
-                if name == "DCM_autoconstrain" || name == "DCM_fix")),
+                if name == "DCM_autodimension" || name == "DCM_fix")),
             "the log has no entry of the stub or of a step after it"
         );
         assert!(

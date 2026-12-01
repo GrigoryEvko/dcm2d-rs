@@ -11,14 +11,15 @@ use std::ffi::CString;
 use std::path::Path;
 
 use dcm_core::journal;
+use dcm_core::system::autoconstrain::AutoconRequest;
 use dcm_core::system::spline_enquiry::SplineEnquiry;
 use dcm_types::ffi;
 
 use super::{PortPlay, PortPointer, StepOutcome};
-use crate::calls;
 use crate::loader::Error;
 use crate::log::{Entry, Value};
 use crate::runner::{CONIC_ARRAYS, CONIC_SCALARS, MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS};
+use crate::scenario::EnumValue;
 
 /// The step names of this module and the C function of each step whose binding the port runner does not have.
 const UNBOUND: [(&str, &str); 1] = [(
@@ -41,9 +42,73 @@ impl PortPlay {
         });
     }
 
-    /// The step `autoconstrain2`, or `enquire_curve` of a conic: a stub of `dcm-capi`, thus a stop before the call.
-    pub(super) fn stub_step(function: &str) -> StepOutcome {
-        Err(calls::stub_cause(function))
+    /// The step `autoconstrain2`: the entries of the C runner, and `System::autoconstrain` of the core with the request
+    /// of `DCM_autoconstrain2` (task C.1fe). The second mask is `min(mask2, 63)` for `DCM_AUTOCON_VERSION_2` (an
+    /// unsigned minimum), else 63. O(n) in the listed nodes, plus the auto-constrain.
+    #[expect(clippy::too_many_arguments, reason = "the fields of one step of the scenario")]
+    pub(super) fn autoconstrain2(
+        &mut self,
+        version: &EnumValue,
+        tolerances: [f64; 2],
+        masks: [i32; 2],
+        lists: &[Vec<u32>; 6],
+        mode: &EnumValue,
+        check: &EnumValue,
+        movement: [f64; 2],
+    ) -> StepOutcome {
+        const OP: &str = "autoconstrain2";
+        const NAME: &str = "DCM_autoconstrain2";
+        let mut nodes: [Vec<_>; 6] = Default::default();
+        for (out, list) in nodes.iter_mut().zip(lists) {
+            for &id in list {
+                let Some(g) = self.g_node(id, OP) else {
+                    return Ok(());
+                };
+                out.push(g);
+            }
+        }
+        let resolve = |value: &EnumValue, name: &str| value.resolve_int(name).map_err(|error| error.to_string());
+        let version = resolve(version, "DCM_autocon_version")?;
+        let mode = resolve(mode, "DCM_solving_mode")?;
+        let check = resolve(check, "DCM_autocon_check_movement")?;
+        let int = |value: i32| Value::Int(value.into());
+        let mut args = vec![
+            int(version),
+            Value::F64(tolerances[0].into()),
+            Value::F64(tolerances[1].into()),
+            int(masks[0]),
+            int(masks[1]),
+        ];
+        for list in &nodes {
+            args.extend(list.iter().map(|&g| self.system.app.number(PortPointer::G(g))));
+            args.push(int(i32::try_from(list.len()).unwrap_or(i32::MAX)));
+        }
+        args.extend([int(mode), int(check), Value::doubles(&movement)]);
+        self.call(NAME, args);
+        // `DCM_AUTOCON_VERSION_2` is 1, and the maximum of the second mask is the constant at 0xb8ef60.
+        let mask2 = if version == 1 {
+            i32::try_from(u32::from_ne_bytes(masks[1].to_ne_bytes()).min(63)).unwrap_or(63)
+        } else {
+            63
+        };
+        let request = AutoconRequest {
+            linear: tolerances[0],
+            angular: tolerances[1],
+            mask: masks[0],
+            mask2,
+            lists: nodes,
+            mode,
+            check_movement: check == 1,
+            movement,
+        };
+        let result = self.guarded(|system| system.autoconstrain(&request))?;
+        let result = ffi::DCM_autocon_result::from(result).0;
+        self.system.app.push(Entry::Return {
+            name: NAME.to_owned(),
+            out: Vec::new(),
+            result: Some(int(result)),
+        });
+        Ok(())
     }
 
     /// The step `enquire_curve` of a spline: the two calls of `DCM_enquire_spline` of the C runner, on

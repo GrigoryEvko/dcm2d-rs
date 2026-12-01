@@ -10,6 +10,7 @@
 
 pub mod accessors;
 pub mod arc_length;
+pub mod autoconstrain;
 pub mod balance;
 pub mod chain;
 pub mod changes;

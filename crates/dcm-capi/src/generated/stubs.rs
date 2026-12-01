@@ -26,50 +26,6 @@ pub unsafe extern "C" fn DCM_add_autodimension_mask(
 ) {
     crate::not_implemented("DCM_add_autodimension_mask")
 }
-/// `DCM_autoconstrain` calls `dimension_system::autoconstrain(double, double, int, g_node **, int, g_node **, int, g_node **, int, g_node **, int, g_node **, int, g_node **, int)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the Windows x64 prototype, because Windows uses the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_autoconstrain(
-    ds: *mut ffi::dimension_system,
-    value1: f64,
-    value2: f64,
-    n1: core::ffi::c_int,
-    gns1: *mut *mut ffi::g_node,
-    n2: core::ffi::c_int,
-    gns2: *mut *mut ffi::g_node,
-    n3: core::ffi::c_int,
-    gns3: *mut *mut ffi::g_node,
-    n4: core::ffi::c_int,
-    gns4: *mut *mut ffi::g_node,
-    n5: core::ffi::c_int,
-    gns5: *mut *mut ffi::g_node,
-    n6: core::ffi::c_int,
-    gns6: *mut *mut ffi::g_node,
-    n7: core::ffi::c_int,
-) -> ffi::DCM_autocon_result {
-    crate::not_implemented("DCM_autoconstrain")
-}
-/// `DCM_autoconstrain2` calls `dimension_system::autoconstrain(DCM_autocon_options *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_autoconstrain2(
-    ds: *mut ffi::dimension_system,
-    autocon_options: *mut ffi::DCM_autocon_options,
-) -> ffi::DCM_autocon_result {
-    crate::not_implemented("DCM_autoconstrain2")
-}
 /// `DCM_autodimension` calls `dimension_system::autodimension(void)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
