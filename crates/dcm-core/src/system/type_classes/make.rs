@@ -139,7 +139,7 @@ impl<F: Application> System<F> {
 
     /// `true` if a g node of a list of `p` has the geometry of a part child with no cache
     /// ([`crate::system::nodes::Geometry::frustum_reads`]). O(n) in the g nodes.
-    fn partition_has_part_child_reads(&self, p: Id<Partition>) -> bool {
+    pub(crate) fn partition_has_part_child_reads(&self, p: Id<Partition>) -> bool {
         self.g_nodes.iter().any(|(g, node)| {
             self.geometry(g).frustum_reads && node.links.list_field().and_then(|l| self.owner.get(&l)) == Some(&p)
         })
@@ -285,8 +285,11 @@ impl<F: Application> System<F> {
         let kind = self.geometry(g).kind;
         for i in 0..n_sub_classes(kind) {
             match sub_class(kind, i) {
-                // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40.
-                Some(comp) if self.is_variable_g(g) => self.make_new_scalar_type_class(p, g, comp, tt),
+                // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40. A size of the
+                // application gets the same type class data (`DCM2_equal_dist::verify_g_type_class_data`, 0x6158b0).
+                Some(comp) if self.is_variable_g(g) || self.is_external_equal_dist(g) => {
+                    self.make_new_scalar_type_class(p, g, comp, tt);
+                }
                 Some(comp) => self.make_new_type_class(p, g, comp, tt),
                 None => {
                     self.mark_type_classes_unported(
@@ -431,13 +434,17 @@ impl<F: Application> System<F> {
 
     /// `DCM2_variable_g_node::scalar_type()` (slot 335, 0x287bd0): the kind +556 of a variable g node. A public
     /// variable keeps it ([`crate::system::variables::PublicVariable::kind`]). The variable of a chain has a DISTANCE
-    /// with no angle, thus its constructor (0xb7db30) writes 2·(type == 46), which is 0. O(1).
+    /// with no angle, thus its constructor (0xb7db30) writes 2·(type == 46), which is 0. A size of the application
+    /// (`DCM2_equal_dist::scalar_type`, 0x489d50, slot 335 of the vtable 0xdce8e0) gives 0. O(1).
     ///
     /// # Panics
     ///
-    /// If `g` is not a variable g node.
+    /// If `g` is not a variable g node or a size.
     #[must_use]
     pub fn variable_scalar_type(&self, g: Id<GNode>) -> i32 {
+        if self.is_external_equal_dist(g) {
+            return 0;
+        }
         let node = &self.g_nodes[g];
         if let Some(rho) = node.rho_variable.as_deref() {
             // The constructor of a rho variable (0xb7da80 from 0x92cd90) writes 3.
@@ -1175,7 +1182,7 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (19, 3) => Some(GComp::OFFSET_ELLIPSE),
         (5, 1) => Some(GComp::SPLINE),
         (6, 1) => Some(GComp::CONIC),
-        (13, 0) => Some(GComp::SCALAR),
+        (11 | 13, 0) => Some(GComp::SCALAR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
         (7, 0) => Some(GComp::SCALABLE_SET),
@@ -1589,7 +1596,8 @@ pub(crate) mod tests {
             assert!(comp.index().is_some(), "the mask {comp:?} has a types table");
         }
         assert_eq!(sub_class(GeometryKind::NUMBER, 0), Some(GComp::SCALAR));
-        assert_eq!(sub_class(GeometryKind(11), 0), None);
+        // The switch of 0xb392e0 gives the mask 0x40000 to the types 11, 13, and 27.
+        assert_eq!(sub_class(GeometryKind::DISTANCE_SIZE, 0), Some(GComp::SCALAR));
         // Measured with `gdb` in `x2_comsol_pattern` (the prune of the abort 3866): each linear pattern gets the
         // classes of the masks 1 and 9 from `DCM2_geometry_type_class_data::make_new_type_class` (0x614a70).
         let pattern = GeometryKind(16);

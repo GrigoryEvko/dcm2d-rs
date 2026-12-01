@@ -1371,12 +1371,21 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an r node of a type other than 3, 10, 11, 27, or 35, for a row with no active row number, and for a
-    /// renormalise r node of an ellipse.
+    /// For an r node of a type other than 3, 10, 11, 27, 35, or 39 (DISTANCE_SIZE_VALUE, the size of slot 377), for a
+    /// row with no active row number, and for a renormalise r node of an ellipse.
     pub fn write_radius_residual(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, r: &mut [f64]) {
         let node = &self.r_nodes[n];
         if node.kind.0 == 27 {
             self.write_step_residual(s, row, n, r);
+            return;
+        }
+        if node.kind == ConstraintKind::DISTANCE_SIZE_VALUE {
+            // The case 0x27: slot 268 of the size of `use_gnode` (the size itself), then slot 377 (`size`). Slot 105
+            // (`an_angle`) is `false`, thus no angle scale.
+            let measure = self.equal_scalar_size(self.radius_bond_owner(n));
+            let residual = r_node_residual(node.kind, Some(measure), self.r_effective_value(n), false, 1.0);
+            let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
+            r[number] = residual;
             return;
         }
         assert!(

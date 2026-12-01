@@ -69,6 +69,10 @@ impl<F: Application> System<F> {
                 if self.g_nodes[node].offset_parent.is_some() {
                     continue;
                 }
+                if self.is_external_equal_dist(node) {
+                    self.output_external_equal_dist(node);
+                    continue;
+                }
                 self.apply_transform_output(node);
             }
         }
@@ -93,6 +97,23 @@ impl<F: Application> System<F> {
         }
         self.globals.last_apply_state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
+    }
+
+    /// `DCM2_external_equal_dist::apply_transform()` (slot 207, 0x4bddb0) of a size. O(1).
+    ///
+    /// Without option 1038200 (the manager globals byte +32 is 0), the transform t of the scalar freedom in the
+    /// apply-transforms state sends `size_transform(ag, t)` (frustum slot 120) if the linear accuracy is not more than
+    /// |t| (the `ja` at 0x4bde44: a NaN sends the callback). The start value does not change: the next refresh asks
+    /// `size_start_value`.
+    fn output_external_equal_dist(&self, node: Id<GNode>) {
+        if self.globals.options.flag(VTK_FRUSTUM_MODE) {
+            return;
+        }
+        let es = self.equal_size(node);
+        let t = crate::model::scalar_freedom::transform(&es.transforms, self.globals.apply_state);
+        if crate::branch::jbe(self.globals.linear_accuracy, t.abs()) {
+            self.app.size_transform(self.geometry(node).app, t);
+        }
     }
 
     /// `DCM2_gm_apply_transform` (0x5c1e40) for a point, a line, a circle, or an ellipse: the callback `transform`

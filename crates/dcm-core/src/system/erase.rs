@@ -302,6 +302,7 @@ impl<F: Application> System<F> {
                         || third_kind
                         || self.is_arc_length(d)
                         || self.patterned.contains_key(&d)
+                        || self.is_external_equal_d(d)
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
@@ -326,6 +327,9 @@ impl<F: Application> System<F> {
             ConstraintKind::ARC_LENGTH if self.is_arc_length(d) => self.erase_arc_length(d),
             _ => {}
         }
+        // `DCM2_external_equal_d_node::erase` (slot 21, 0x4be360): slot 21 of the hx node of the size (+336), which
+        // takes the d node from the size (the hx node below), then the base erase.
+        self.external_equal.remove(&d);
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
         let patterned_2d = self.erase_patterned_2d_d(d);
         if let Some(third) = self.d_nodes[d].extra[0].filter(|_| !patterned_2d && !equal_distance) {

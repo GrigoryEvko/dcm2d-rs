@@ -29,9 +29,9 @@
 //!
 //! - At the start: `DCM2_prune_equivalent_equal_distances` (0x8c5a60), `_case_26` (0x8977f0), and `_case_83`
 //!   (0x89d050).
-//! - `_case_12` (0x876520) for each g node whose slot 149 (`external_equal_dist`) is not null. The base function of
-//!   slot 149 (0x277400) gives null for each node of the port (refer to `solve_external_equal_dists`), thus the
-//!   loop does nothing.
+//! - `_case_12` (0x876520) for each g node whose slot 149 (`external_equal_dist`) is not null: a size of the
+//!   application. The guard of the sizes (`assert_measured_external_size` in the module `external_equal`) gives the
+//!   measure: no change of the graph.
 //! - A point: the cases p3, p8, p9, p10, p38, p40, p41, p42, p44, p45, p59, p63, p74, p75, p81, p82, p92, p96, p97,
 //!   and p98.
 //! - A line with the stack S of its active COINCIDENT bonds: `_case_1` (0x8728f0), `_case_3`, and
@@ -133,6 +133,7 @@ impl<F: Application> System<F> {
                 sum += self.ed_case_29(g);
             } else if !matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::ELLIPSE)
                 && self.g_nodes[g].equal_size.is_some()
+                && !self.is_external_equal_dist(g)
             {
                 // The default type: slot 270 (`equal_dist`) is not null, and slot 149 is null.
                 self.flag_active_identicals(g, &mut flagged);
@@ -231,15 +232,15 @@ impl<F: Application> System<F> {
     /// `DCM2_equal_size::equal_bond_pruned()` (0x488d50) of the equal size `size`. O(h) in the hes nodes.
     ///
     /// The counts of `DCM2_equal_size_util` ([`Self::equal_size_util_counts`]): if the node is free (+1076) and has
-    /// one active hes node (+1064), slot 149 (`external_equal_dist`) of the equal size of that hes node is null in the
-    /// port. Thus the d node of the hes node gets slot 58 (`prune(14)`).
+    /// one active hes node (+1064), and if slot 149 (`external_equal_dist`) of the equal size of that hes node is null
+    /// (the size is not a size of the application), the d node of the hes node gets slot 58 (`prune(14)`).
     ///
     /// # Panics
     ///
     /// For an equal size with identicals (task B.4).
     fn equal_bond_pruned(&mut self, size: Id<GNode>) {
         let counts = self.equal_size_util_counts(size);
-        if !counts.free || counts.active_hes != 1 {
+        if !counts.free || counts.active_hes != 1 || self.is_external_equal_dist(size) {
             return;
         }
         let first = self.equal_size(size).hes[0];

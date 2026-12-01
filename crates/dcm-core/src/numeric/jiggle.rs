@@ -238,9 +238,9 @@ impl<F: Application> System<F> {
             // `false` for the default of its switch, which holds the types 0, 1, 5, 15, and 16. A circle has a minimum for
             // its radius. A variable g node (type 13): slot 311 (`a_rho_variable`) is the base, and `use_t_nodes` is
             // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
-            // (`t_value_g_node`, 0x270bf0) gives null.
+            // (`t_value_g_node`, 0x270bf0) gives null. A size (type 11) has the same cases and the same slot 287.
             assert!(
-                matches!(kind.0, 0..=3 | 5 | 13 | 15 | 16),
+                matches!(kind.0, 0..=3 | 5 | 11 | 13 | 15 | 16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -397,7 +397,8 @@ impl<F: Application> System<F> {
             }
             3 => self.ellipse_canonical_modify(r, increments),
             16 => self.pattern_canonical_modify(r, increments),
-            13 if self.g_nodes[r.node].equal_size.is_some() => {
+            // A size of the application (type 11) has the same slot 248 (0x47fdf0 in the vtable 0xdce8e0).
+            11 | 13 if self.g_nodes[r.node].equal_size.is_some() => {
                 self.equal_scalar_canonical_modify(r.node, increments[0])
             }
             13 => self.variable_canonical_modify(r, increments[0]),

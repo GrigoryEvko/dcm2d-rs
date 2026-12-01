@@ -60,6 +60,10 @@ pub enum EqualSizeKind {
     /// `DCM2_equal_cur_d` (constructor 0x486010, vtable 0xdca280): the equal size of an EQUAL_CURVATURE_DERIVATIVE
     /// (36), with the fields of a `DCM2_equal_dir` and the slots 194, 375, 376, and 377 of `DCM2_equal_scalar`
     CurD,
+    /// `DCM2_external_equal_dist` (constructor 0x4be340, vtable 0xdce8e0): the size geometry of the application (the
+    /// type 11, `DCM_DISTANCE_SIZE`). It is a `DCM2_equal_dist` with an application pointer and its own slots 45, 55,
+    /// 57, 88, 141, 149, 150, 194, 195, 207, 244, 259, 375, 376, 377, and 379. Refer to the module `external_equal`
+    External,
 }
 
 impl EqualSizeKind {
@@ -183,7 +187,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an external equal d node (the type 38, task B.4) and for the stops of slot 89.
+    /// For the stops of slot 89 (refer also to `prepare_external_equal_for_resolve` in the module `external_equal`).
     pub fn process_equal_distance_constraints(&mut self, p: Id<Partition>) {
         let mut pushed = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
@@ -191,11 +195,10 @@ impl<F: Application> System<F> {
             if self.bonds[node.bonds[0]].passive {
                 continue;
             }
-            assert!(
-                node.kind != ConstraintKind::EQUAL,
-                "slot 89 of an external equal d node (slot 244) in process_equal_distance_constraints (0x4624a0) \
-                 comes with task B.4"
-            );
+            if self.is_external_equal_d(d) {
+                self.prepare_external_equal_for_resolve(d);
+                continue;
+            }
             if node.kind == ConstraintKind::EQUAL_DISTANCE {
                 self.prepare_equal_distance_for_resolve(d, true);
                 pushed.push(d);
@@ -1086,6 +1089,9 @@ impl<F: Application> System<F> {
                     self.initialise_equal_dist_value_with(g, true);
                 }
                 EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD => self.equal_scalar_initialise_value(g),
+                // Slot 375 of a `DCM2_external_equal_dist` (0x4bfa20) does nothing. Refer to
+                // `assert_measured_external_size` in the module `external_equal` for the rules.
+                EqualSizeKind::External => self.assert_measured_external_size(p, g),
             }
         }
     }
@@ -1408,17 +1414,23 @@ impl<F: Application> System<F> {
     /// member that is an equal size (slot 267) and is not [`Self::all_active_in_subdiagram`] leaves the g records. The
     /// result is `true` if a member left (the original then clears +357). O(n·h·v).
     ///
-    /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400, thus no node goes on the
-    /// stack of the external equal distances, and the fixed records do not change. The port has no
-    /// `DCM2_external_equal_dist`: the add of its partition stops with task B.5. Measured with `gdb` in the step 362
-    /// of `x2_comsol_polygon`: the walk of the points 4, 8, and 16 gives two members (the equal size and the point),
-    /// and `process_members` keeps only the point.
+    /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400. A size of the
+    /// application that leaves the g records goes on the stack of the external equal distances, and the stack goes to
+    /// the end of the fixed records with new records (the decompiled lines 291 thru 373): the stack fills from its
+    /// top, and the copy reads it from the top, thus the last size first. Measured with `gdb` in the step 362 of
+    /// `x2_comsol_polygon`: the walk of the points 4, 8, and 16 gives two members (the equal size and the point), and
+    /// `process_members` keeps only the point.
     pub fn remove_partial_equal_size_members(&self, s: &mut crate::numeric::subdiagram::Subdiagram) -> bool {
         let partial: Vec<Id<GNode>> = (s.g.iter())
             .map(|r| r.node)
             .filter(|&g| self.g_nodes[g].equal_size.is_some() && !self.all_active_in_subdiagram(g, s))
             .collect();
         s.g.retain(|r| !partial.contains(&r.node));
+        for &g in partial.iter().rev() {
+            if self.is_external_equal_dist(g) {
+                s.fixed.push(crate::numeric::subdiagram::NumericG::new(g));
+            }
+        }
         !partial.is_empty()
     }
 

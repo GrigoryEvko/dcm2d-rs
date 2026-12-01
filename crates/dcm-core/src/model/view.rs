@@ -4,7 +4,8 @@
 //! slot a read gives and which slot a construction writes. The view model modes set that state for a
 //! measurement and put the old state back after it.
 
-use super::kinds::GeometryKind;
+use d3u::geom::Vec2;
+
 use super::transform::Transform2d;
 
 /// The apply-transforms state: the dword at g2 globals +0 (`set_apply_transforms`, 0x5a6570).
@@ -64,43 +65,37 @@ pub struct TransformSlots {
     pub rigid_copy: Option<Transform2d>,
 }
 
+/// The scale direction of a geometry for its directed identity: the geometry slot 77 (+0x268, type 8) or 78
+/// (+0x270, type 9) with the arguments (0, 1), or `None` for each other type. The original calls the slot only at
+/// the point of the directed identity, thus the function can ask the application.
+pub type DirectionSource<'a> = &'a mut dyn FnMut() -> Option<Vec2>;
+
 /// Set a transform of a geometry to the identity: `DCM2_geometry::set_trf_to_identity(T, ref)` (0x5b4de0).
 ///
-/// The types other than 8 and 9 call `set_identity`, which keeps the kind of the scale. They do not read `ref`.
-///
-/// TODO(task B.5): the types 8 (`UNI_SCALABLE_SET`) and 9 (`BI_SCALABLE_SET`) call `set_directed_identity(e)`, with
-/// e = ((s·dy) + (c·dx), (c·dy) + ((−s)·dx)). (c, s) is the rotation of `ref`, and (dx, dy) is the result of the
-/// geometry slot 77 (+0x268, type 8) or 78 (+0x270, type 9) with the arguments (0, 1). The port does not have these
-/// slots.
-///
-/// # Panics
-///
-/// For the types 8 and 9 (task B.5).
-fn set_trf_to_identity(kind: GeometryKind, t: &mut Transform2d) {
-    if matches!(kind.0, 8 | 9) {
-        panic!(
-            "the directed identity of a scalable set in DCM2_geometry::set_trf_to_identity (0x5b4de0) comes with task B.5"
-        );
+/// The types other than 8 and 9 (`direction` gives `None`) call `set_identity`, which keeps the kind of the scale.
+/// They do not read `ref`. The types 8 (`UNI_SCALABLE_SET`) and 9 (`BI_SCALABLE_SET`) call
+/// `set_directed_identity(e)`, with e = ((s·dy) + (c·dx), (c·dy) + ((−s)·dx)). (c, s) is the rotation of `reference`,
+/// and (dx, dy) is the direction.
+fn set_trf_to_identity(t: &mut Transform2d, reference: (f64, f64), direction: DirectionSource<'_>) {
+    match direction() {
+        Some(d) => {
+            let (c, s) = reference;
+            t.set_directed_identity(Vec2::new((s * d.y) + (c * d.x), (c * d.y) + ((-s) * d.x)));
+        }
+        None => t.set_identity(),
     }
-    t.set_identity();
 }
 
 /// Set slot 0 in the state 1 (0x5b4fde thru 0x5b5018), or the rigid concatenation in the state 4 (0x5b50d4 thru
 /// 0x5b5116), to the identity, in `DCM2_geometry::reset_for_compute` (0x5b4eb0).
 ///
-/// The types other than 8 and 9 call `set_identity`. TODO(task B.5): the types 8 and 9 call `set_directed_identity`
-/// with the result of the geometry slot 77 or 78 directly, with no rotation.
-///
-/// # Panics
-///
-/// For the types 8 and 9 (task B.5).
-fn set_identity_or_directed(kind: GeometryKind, t: &mut Transform2d) {
-    if matches!(kind.0, 8 | 9) {
-        panic!(
-            "the directed identity of a scalable set in DCM2_geometry::reset_for_compute (0x5b4eb0) comes with task B.5"
-        );
+/// The types other than 8 and 9 call `set_identity`. The types 8 and 9 call `set_directed_identity` with the
+/// direction directly, with no rotation.
+fn set_identity_or_directed(t: &mut Transform2d, direction: DirectionSource<'_>) {
+    match direction() {
+        Some(d) => t.set_directed_identity(d),
+        None => t.set_identity(),
     }
-    t.set_identity();
 }
 
 impl TransformSlots {
@@ -116,17 +111,52 @@ impl TransformSlots {
             outer.compose_onto(&mut result, angular, epsilon, false);
             result
         };
+        let inverse = |t: &Transform2d| {
+            let mut result = Transform2d::IDENTITY;
+            result.set_inverse(t, epsilon);
+            result
+        };
         match state.0 {
             2 | 12 => s[2],
             3 => s[1],
             4 => compose(&s[0], &s[1]),
             5 | 13 => compose(&s[2], &s[1]),
-            6 => compose(&s[2], &s[0].inverse(epsilon)),
+            6 => compose(&s[2], &inverse(&s[0])),
             7 | 10 => s[3],
             8 => compose(&s[3], &s[1]),
-            9 => compose(&s[3], &s[0].inverse(epsilon)),
+            9 => compose(&s[3], &inverse(&s[0])),
             11 => s[4],
             _ => s[0],
+        }
+    }
+
+    /// The first scale factor of the transform of the present state: `DCM2_geometry::scale_transform1` (0x5b45f0).
+    /// O(1).
+    ///
+    /// λ1 is slot 28 of a scale, or 1.0 for a kind 0. v is the slot S(state), and `tol` the manager globals +96.
+    ///
+    /// - The states 6 and 9: 1.0 if the scale of slot 0 is not invertible to `tol` (`am_i_zero_scale`, 0xb1a1e0).
+    ///   Else λ1(slot v), divided by λ1(slot 0) if slot 0 has a scale object.
+    /// - The states 4, 5, 8, and 13: λ1(slot 1) · λ1(slot v).
+    /// - Each other state: λ1(slot v).
+    #[must_use]
+    pub fn scale_transform1(&self, state: ApplyState, tol: f64) -> f64 {
+        let s = &self.slots;
+        let v = state.slot();
+        match state.0 {
+            6 | 9 => {
+                if s[0].scale.kind() != 0 && !s[0].scale.is_invertible(tol) {
+                    return 1.0;
+                }
+                let lambda = s[v].scale.lambda1();
+                if s[0].scale.kind() == 0 {
+                    lambda
+                } else {
+                    lambda / s[0].scale.lambda1()
+                }
+            }
+            4 | 5 | 8 | 13 => s[1].scale.lambda1() * s[v].scale.lambda1(),
+            _ => s[v].scale.lambda1(),
         }
     }
 
@@ -148,35 +178,45 @@ impl TransformSlots {
     /// Reset the slots before a compute pass: `DCM2_geometry::reset_for_compute` (slot 29, 0x5b4eb0). O(1).
     ///
     /// v is the slot S(state). `held` is bit 0 of the geometry byte +372. The manager globals byte +24 and the g2
-    /// byte +136 are 0 in the slice, thus the function has no parameter for them. "Inverse" is `inverse(E)`, and
-    /// "A ∘ B" is `A.apply(B, A, E, false)`. The steps, from the disassembly:
+    /// byte +136 are 0 in the slice, thus the function has no parameter for them. "Inverse" of R is `inverse(E)`,
+    /// slot 1 gets `set_inverse(slot, E)` ([`Transform2d::set_inverse`]), and "A ∘ B" is `A.apply(B, A, E, false)`.
+    /// "The identity" is `set_trf_to_identity` with the rotation of the slot 4 (the states 2, 7, 10, and 11) or of
+    /// slot 1 (the states 4, 5, and 8), which gives a directed identity to the types 8 and 9 (`direction`). The steps,
+    /// from the disassembly:
     ///
     /// - 0, 3, and the states that are more than 13 (an unsigned compare): no change.
-    /// - 1: slot 1 becomes a copy of slot 0, and slot 0 becomes the identity.
-    /// - 2, 7, 10, and 11: slot v becomes the identity (`set_trf_to_identity`).
+    /// - 1: slot 1 becomes a copy of slot 0, and slot 0 becomes the identity (with the direction not turned).
+    /// - 2, 7, 10, and 11: slot v becomes the identity.
     /// - 6, 9, 12, and 13: slot v becomes a copy of slot 0.
     /// - 5 and 8: slot v becomes a copy of slot 0, and slot 1 the inverse of slot v. Then, with `held`, slot v becomes
     ///   the identity. Else, with a rigid concatenation R (+336), slot v becomes `inverse(R) ∘ slot v`. These states
     ///   do not change +336 or +344.
     /// - 4: slot 1 becomes the inverse of slot 0. Then, with `held`, slot 0 becomes the identity. Else, with no R,
     ///   the function stops, and with R, slot 0 becomes `inverse(R) ∘ slot 0`. Last, with R: +344 becomes a copy of
-    ///   R (a new identity at the first use), and R becomes the identity.
+    ///   R (a new identity at the first use), and R becomes the identity (with the direction not turned).
     ///
     /// With `held`, the original also clears bit 2 of the geometry dword +376, which the port does not keep.
-    ///
-    /// # Panics
-    ///
-    /// For the types 8 and 9 (task B.5), and for a copy into a kind-2 scale (task B.5, [`Transform2d::copy_from`]).
-    pub fn reset_for_compute(&mut self, state: ApplyState, kind: GeometryKind, held: bool, angular: f64, epsilon: f64) {
+    pub fn reset_for_compute(
+        &mut self,
+        state: ApplyState,
+        held: bool,
+        angular: f64,
+        epsilon: f64,
+        direction: DirectionSource<'_>,
+    ) {
         let v = state.slot();
+        let rotation = |t: &Transform2d| (t.c, t.s);
         match state.0 {
             1 => {
                 // The g2 byte +136 is 0: a copy, not the inverse.
                 let slot_0 = self.slots[0];
                 self.slots[1].copy_from(&slot_0);
-                set_identity_or_directed(kind, &mut self.slots[0]);
+                set_identity_or_directed(&mut self.slots[0], direction);
             }
-            2 | 7 | 10 | 11 => set_trf_to_identity(kind, &mut self.slots[v]),
+            2 | 7 | 10 | 11 => {
+                let reference = rotation(&self.slots[4]);
+                set_trf_to_identity(&mut self.slots[v], reference, direction);
+            }
             6 | 9 | 12 | 13 => {
                 let slot_0 = self.slots[0];
                 self.slots[v].copy_from(&slot_0);
@@ -184,18 +224,22 @@ impl TransformSlots {
             5 | 8 => {
                 let slot_0 = self.slots[0];
                 self.slots[v].copy_from(&slot_0);
-                self.slots[1] = self.slots[v].inverse(epsilon);
+                let slot_v = self.slots[v];
+                self.slots[1].set_inverse(&slot_v, epsilon);
                 if held {
-                    set_trf_to_identity(kind, &mut self.slots[v]);
+                    let reference = rotation(&self.slots[1]);
+                    set_trf_to_identity(&mut self.slots[v], reference, direction);
                 } else if let Some(r) = self.rigid {
                     r.inverse(epsilon)
                         .compose_onto(&mut self.slots[v], angular, epsilon, false);
                 }
             }
             4 => {
-                self.slots[1] = self.slots[0].inverse(epsilon);
+                let slot_0 = self.slots[0];
+                self.slots[1].set_inverse(&slot_0, epsilon);
                 if held {
-                    set_trf_to_identity(kind, &mut self.slots[0]);
+                    let reference = rotation(&self.slots[1]);
+                    set_trf_to_identity(&mut self.slots[0], reference, direction);
                 } else if let Some(r) = self.rigid {
                     r.inverse(epsilon)
                         .compose_onto(&mut self.slots[0], angular, epsilon, false);
@@ -206,7 +250,7 @@ impl TransformSlots {
                     let mut copy = self.rigid_copy.unwrap_or(Transform2d::IDENTITY);
                     copy.copy_from(r);
                     self.rigid_copy = Some(copy);
-                    set_identity_or_directed(kind, r);
+                    set_identity_or_directed(r, direction);
                 }
             }
             _ => {}
@@ -242,7 +286,11 @@ pub fn view_state(mode: ViewModelMode, old: ApplyState, globals_byte_28: bool, g
 #[cfg(test)]
 mod tests {
     use super::*;
-    use d3u::geom::Vec2;
+
+    /// The direction source of a geometry that is not a uni- or a bi-scalable set.
+    fn plain() -> Option<Vec2> {
+        None
+    }
 
     #[test]
     fn the_slot_function_gives_the_test_vectors_of_the_notes() {
@@ -313,7 +361,6 @@ mod tests {
     #[test]
     fn the_reset_of_the_states_without_a_rigid_concatenation() {
         let (a, e) = (1.0e-11, 2.2e-15);
-        let point = GeometryKind::POINT;
         let base = TransformSlots {
             slots: [
                 translation(1.0, 2.0),
@@ -326,7 +373,7 @@ mod tests {
         };
         let reset = |state: i32| {
             let mut s = base;
-            s.reset_for_compute(ApplyState(state), point, false, a, e);
+            s.reset_for_compute(ApplyState(state), false, a, e, &mut plain);
             s
         };
         for state in [0, 3, 14, -1] {
@@ -362,7 +409,7 @@ mod tests {
             rigid: Some(translation(1.0, 0.0)),
             rigid_copy: None,
         };
-        s.reset_for_compute(ApplyState(4), GeometryKind::LINE, false, a, e);
+        s.reset_for_compute(ApplyState(4), false, a, e, &mut plain);
         assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0));
         assert_eq!(s.slots[0].translation(), Vec2::new(0.0, 2.0));
         assert_eq!(s.rigid_copy, Some(translation(1.0, 0.0)));
@@ -373,7 +420,7 @@ mod tests {
             rigid: Some(translation(1.0, 0.0)),
             rigid_copy: None,
         };
-        t.reset_for_compute(ApplyState(5), GeometryKind::POINT, false, a, e);
+        t.reset_for_compute(ApplyState(5), false, a, e, &mut plain);
         assert_eq!(t.slots[2].translation(), Vec2::new(0.0, 2.0));
         assert_eq!(t.slots[1].translation(), Vec2::new(-1.0, -2.0));
         assert_eq!((t.rigid, t.rigid_copy), (Some(translation(1.0, 0.0)), None));
@@ -383,15 +430,44 @@ mod tests {
             rigid: Some(translation(1.0, 0.0)),
             rigid_copy: None,
         };
-        h.reset_for_compute(ApplyState(4), GeometryKind::POINT, true, a, e);
+        h.reset_for_compute(ApplyState(4), true, a, e, &mut plain);
         assert_eq!(h.slots[0], Transform2d::IDENTITY);
         assert_eq!(h.rigid_copy, Some(translation(1.0, 0.0)));
     }
 
     #[test]
-    #[should_panic(expected = "task B.5")]
-    fn the_reset_of_a_scalable_set_stops() {
+    fn a_scalable_set_gets_a_directed_identity_turned_by_the_reference() {
         let mut s = TransformSlots::default();
-        s.reset_for_compute(ApplyState(2), GeometryKind::UNI_SCALABLE_SET, false, 1.0e-11, 2.2e-15);
+        s.slots[4].c = 0.0;
+        s.slots[4].s = 1.0;
+        let calls = std::cell::Cell::new(0);
+        let mut direction = || {
+            calls.set(calls.get() + 1);
+            Some(Vec2::new(1.0, 0.0))
+        };
+        s.reset_for_compute(ApplyState(2), false, 1.0e-11, 2.2e-15, &mut direction);
+        assert_eq!(calls.get(), 1);
+        // e = ((s·dy) + (c·dx), (c·dy) + ((−s)·dx)) with (c, s) = (0, 1) of slot 4.
+        assert_eq!(
+            s.slots[2].scale,
+            crate::model::transform::Scale::Orth {
+                lambda1: 1.0,
+                lambda2: 1.0,
+                e: Vec2::new(0.0, -1.0)
+            }
+        );
+        // The state 6 copies slot 0 and does not ask for the direction.
+        s.reset_for_compute(ApplyState(6), false, 1.0e-11, 2.2e-15, &mut direction);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn set_inverse_keeps_the_kind_of_the_scale_of_slot_1() {
+        let mut s = TransformSlots::default();
+        s.slots[0] = translation(1.0, 2.0);
+        s.slots[1].scale = crate::model::transform::Scale::Iso(3.0);
+        s.reset_for_compute(ApplyState(4), false, 1.0e-11, 2.2e-15, &mut plain);
+        assert_eq!(s.slots[1].scale, crate::model::transform::Scale::Iso(1.0));
+        assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0));
     }
 }

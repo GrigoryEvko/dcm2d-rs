@@ -1080,6 +1080,7 @@ impl<F: Application> System<F> {
         if let Some(v) = self.dimension_variables.remove(&d) {
             self.public_variable_mut(v).dimension = None;
         }
+        self.erase_hes_node_of(d);
         let [h1, h2] = self.d_nodes[d].bonds;
         for h in [h2, h1] {
             // Slot 21 of the p node of the bond (h +88). Measured with gdb in the reset of b3_comsol_spline: the

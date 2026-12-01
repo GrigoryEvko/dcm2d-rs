@@ -479,6 +479,10 @@ pub struct GNode {
     /// The data of a set g node of the application (`DCM2_set_g_node` and its subclasses, the types 7 thru 10), or
     /// `None` for each other node. Refer to [`super::set_node`].
     pub app_set: Option<Box<super::set_node::SetNodeData>>,
+    /// The set of the application that the node is a member of: `my_original_set` (0x5e3d20), the field +8 of the
+    /// origins (+240), which is also the field +24 of the node data (+120). `DCM2_g_node::move_to_set` (0x5fc060)
+    /// writes it. The node stays a member also when a solve moves it out of the member list.
+    pub original_set: Option<Id<GNode>>,
 }
 
 impl GNode {
@@ -559,6 +563,7 @@ impl GNode {
             offset_parent: None,
             offsets: Vec::new(),
             app_set: None,
+            original_set: None,
         }
     }
 

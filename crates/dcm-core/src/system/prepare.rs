@@ -204,8 +204,8 @@ impl GlobalData {
 }
 
 /// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 4,
-/// 11, 18, 20, 21, and 24. The original counts them. A conic (6) goes on to its own stops (task C.1et), the sets (7
-/// thru 10) count, and the offset of an ellipse (19) has a port. O(1).
+/// 18, 20, 21, and 24. The original counts them. A conic (6) goes on to its own stops (task C.1et), the sets (7 thru
+/// 10) and the size (11, task C.1ez) count, and the offset of an ellipse (19) has a port. O(1).
 ///
 /// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
 /// correct also without this stop.
@@ -215,7 +215,7 @@ impl GlobalData {
 /// For these types: tasks B.3, B.4, and B.5.
 pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
     assert!(
-        !matches!(kind.0, 4 | 11 | 18 | 20 | 21 | 24),
+        !matches!(kind.0, 4 | 18 | 20 | 21 | 24),
         "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
         kind.0
     );
@@ -490,6 +490,11 @@ impl<F: Application> System<F> {
         if let Some(data) = self.g_nodes[g].app_set.as_deref_mut() {
             // `DCM2_set_g_node::initialise` (0x961d80): +528 = 0, then the base function.
             data.unmovable = 0;
+        }
+        if self.is_external_equal_dist(g) {
+            // Slot 194 of a size is its own function (0x4bf440).
+            self.initialise_external_equal_dist(p, g);
+            return;
         }
         self.initialise_base_g_node(p, g);
     }
@@ -1006,6 +1011,10 @@ impl<F: Application> System<F> {
                 if self.geometry(g).kind == crate::model::kinds::GeometryKind::CONIC {
                     self.conic_null_system_pointers(g);
                     self.conic_mut(g).rho_variable = None;
+                }
+                // Slot 37 of a size: `DCM2_equal_size::clean_up` (0x489c60), then the base function.
+                if self.is_external_equal_dist(g) {
+                    self.clean_up_external_equal_dist(g);
                 }
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();

@@ -162,6 +162,10 @@ impl<F: Application> System<F> {
         if g1 == g2 || g1 == g3 || g2 == g3 || ad.is_null() {
             return None;
         }
+        // Slot 149 of g3 (`external_equal_dist`): a size geometry gets an EQUAL constraint.
+        if self.is_external_equal_dist(g3) {
+            return self.add_equal_constraint_d(p, ad, g1, g2, g3);
+        }
         let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
         let facts = |g: Id<GNode>| Facts {
             geometry: self.geometry(g),
@@ -321,7 +325,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::add_application_d_node(d)`: `g` gets `d` at the end of its list of application d nodes, if the
     /// list does not have it. O(n) in the list.
-    fn add_application_d_node(&mut self, g: Id<GNode>, d: Id<DNode>) {
+    pub(super) fn add_application_d_node(&mut self, g: Id<GNode>, d: Id<DNode>) {
         let list = &mut self.g_nodes[g].app_d_nodes;
         if !list.contains(&d) {
             list.push(d);

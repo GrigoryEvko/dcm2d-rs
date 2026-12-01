@@ -612,23 +612,30 @@ impl<F: Application> System<F> {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
         };
-        let k = status_slot(self.globals.apply_state.0);
         let mut h = self.radius_bond_lists[list].head();
         let mut i = 0;
         while i < self.g_nodes[g].radius_bond_counts.0[0] {
             let Some(cur) = h else { break };
             let r = self.radius_bonds[cur].r_node;
             h = self.radius_bonds[cur].links.next();
-            if self.r_renormalised(r) {
-                // Slot 157 of a renormalise r node (0x943460) also passifies its hren node.
-                self.renormalise_resolve(r);
-            } else {
-                self.r_nodes[r].s_status[k] = RESOLVED;
-                if let Some(v) = self.r_nodes[r].variable {
-                    self.set_dimension_cf_passive(v, true);
-                }
-            }
+            self.r_resolve(r);
             i += 1;
+        }
+    }
+
+    /// Slot 157 of an r node (`resolve`): `DCM2_r_node::resolve` (0x942ae0) writes the status 11 into the slot of the
+    /// apply-transforms state. Then the cf node of the variable of the r node (+128, `DCM_add_vr`) becomes passive
+    /// (`DCM2_ap_node::passify`), if the r node has a variable. Slot 157 of a renormalise r node (0x943460) also
+    /// passifies its hren node. O(1).
+    pub(crate) fn r_resolve(&mut self, r: Id<crate::system::nodes::RNode>) {
+        if self.r_renormalised(r) {
+            self.renormalise_resolve(r);
+            return;
+        }
+        let k = status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = RESOLVED;
+        if let Some(v) = self.r_nodes[r].variable {
+            self.set_dimension_cf_passive(v, true);
         }
     }
 

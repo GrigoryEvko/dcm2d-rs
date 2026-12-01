@@ -191,7 +191,7 @@ fn transform(kinds: &'static [i32], nan: bool) -> impl Strategy<Value = Transfor
 
 /// All scale kinds.
 const ALL: &[i32] = &[0, 1, 2];
-/// The kinds that the port supports in `inverse`, `set_average`, and `copy_from`.
+/// The kinds that the port supports in `set_average`.
 const ISOTROPIC: &[i32] = &[0, 1];
 
 /// Convert a scale value of the oracle to the scale of the port.
@@ -363,16 +363,52 @@ fn composition_property(nan: bool) {
     );
 }
 
-/// `inverse` (0xb17120) agrees for the scale kinds 0 and 1.
+/// `inverse` (0xb17120) agrees for all scale kinds.
 fn inverse_property(nan: bool) {
     let Some((_oracle, transforms)) = transforms() else {
         return;
     };
-    check(&(transform(ISOTROPIC, nan), tolerance(nan)), |(value, tol)| {
+    check(&(transform(ALL, nan), tolerance(nan)), |(value, tol)| {
         let t = make(&transforms, &value);
         // SAFETY: the addresses are validated.
         let inverse = unsafe { transforms.inverse(&t, tol) };
         assert_same(&read(&inverse), &to_core(&value).inverse(tol))
+    });
+}
+
+/// `set_inverse` (0xb17a40) agrees for all scale kinds of the target and of the source. The target keeps the kind
+/// of its scale object unless it is kind 0.
+fn set_inverse_property(nan: bool) {
+    let Some((_oracle, transforms)) = transforms() else {
+        return;
+    };
+    check(
+        &(transform(ALL, nan), transform(ALL, nan), tolerance(nan)),
+        |(target, a, tol)| {
+            let mut original = make(&transforms, &target);
+            let source = make(&transforms, &a);
+            // SAFETY: the addresses are validated, and the two transforms are different objects.
+            let invertible = unsafe { transforms.set_inverse(&mut original, &source, tol) };
+            let mut port = to_core(&target);
+            prop_assert_eq!(invertible, port.set_inverse(&to_core(&a), tol), "result");
+            assert_same(&read(&original), &port)
+        },
+    );
+}
+
+/// `operator=` (0xb16d10) agrees with `copy_from` for all scale kinds of the target and of the source.
+fn assign_property(nan: bool) {
+    let Some((_oracle, transforms)) = transforms() else {
+        return;
+    };
+    check(&(transform(ALL, nan), transform(ALL, nan)), |(target, src)| {
+        let mut original = make(&transforms, &target);
+        let source = make(&transforms, &src);
+        // SAFETY: the addresses are validated, and the two transforms are different objects.
+        unsafe { transforms.assign(&mut original, &source) };
+        let mut port = to_core(&target);
+        port.copy_from(&to_core(&src));
+        assert_same(&read(&original), &port)
     });
 }
 
@@ -633,6 +669,8 @@ macro_rules! tests {
 tests!(apply_property, apply_agrees, apply_agrees_with_nan);
 tests!(composition_property, composition_agrees, composition_agrees_with_nan);
 tests!(inverse_property, inverse_agrees, inverse_agrees_with_nan);
+tests!(set_inverse_property, set_inverse_agrees, set_inverse_agrees_with_nan);
+tests!(assign_property, assign_agrees, assign_agrees_with_nan);
 tests!(set_average_property, set_average_agrees, set_average_agrees_with_nan);
 tests!(then_rotate_property, then_rotate_agrees, then_rotate_agrees_with_nan);
 

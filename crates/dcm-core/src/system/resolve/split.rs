@@ -284,6 +284,9 @@ impl<F: Application> System<F> {
         } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
             // `DCM2_equal_dimension_d_node::clean_up` (0x465510): null into +336, +344, and +352.
             self.d_nodes[d].equal = None;
+        } else if let Some(external) = self.external_equal.get_mut(&d) {
+            // `DCM2_external_equal_d_node::clean_up` (0x4be3e0): null into +320 (the internal d node).
+            external.internal = None;
         } else if self.clean_up_patterned_2d(d) {
             // `DCM2_patt2d_ext_d_node::clean_up` (0x7a5c70): null into +320 (the star).
         } else if self.p_nodes.equal_parameters.contains_key(&d) {

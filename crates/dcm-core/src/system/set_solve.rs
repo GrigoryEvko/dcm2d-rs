@@ -13,8 +13,14 @@ use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::status::TStatus;
 use crate::resolve::s_index::SIndexCase;
+
+/// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
+const SCALING_CENTRE_OPTION: i32 = 10210;
+/// The option 10350: `scale_disallowed` of a uni-scalable set lets a negative scale through.
+const NEGATIVE_UNI_SCALE_OPTION: i32 = 10350;
 
 /// The internal status `RESOLVED`.
 const RESOLVED: i32 = 11;
@@ -137,21 +143,22 @@ impl<F: Application> System<F> {
     ///   (slot 186, 0x95d000) writes the status 13.
     /// - A scalable set (0x737a20): with the incremental argument, `mark_incremental`. The root −1 gives the status 13.
     ///   Else `compute_set` (0x7378a0) gives `true` with no bond on the set and no active radius bond
-    ///   (`compute_set_with_centre`, 0x7372e0). Then the status 13, `set_t_statuses(1)` of the members, and
-    ///   `restore_graph`.
+    ///   (`compute_set_with_centre`, 0x7372e0). Then the status 13, `set_t_statuses(1)` (0x732050: the members, then
+    ///   the set itself gets the worse t status), and `restore_graph`.
+    /// - A uni- or a bi-scalable set (`DCM2_ani_scalable_set_g_node::compute`, 0x275f70): the same steps, with slot
+    ///   226 (`regenerate_parametrics`, which acts on the members) before `compute_set` (0x275d00), and slot 378
+    ///   (`scale_disallowed`) in place of slot 76. `compute_set` goes to slot 376 (`compute_set_with_centre`) when
+    ///   the option 10210 is off or the set has no centre geometry. A uni-scalable set (0x73a090) with no bond on the
+    ///   set and no active radius bond gives `true`. A set whose scale is disallowed gives `false` with no status.
     ///
     /// # Panics
     ///
-    /// For a uni- or a bi-scalable set (0x275f70), for a scalable set with an active radius bond (the lock of
-    /// `compute_set_with_centre`), for the option 10210 with a scaling centre geometry, and for a set with members.
+    /// For a bi-scalable set (`compute_ani_scalable_set_numerically`, 0x275b50), for a scalable or a uni-scalable set
+    /// with an active radius bond, for the option 10210 with a scaling centre geometry, and for a set with members.
     pub(crate) fn set_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         let kind = self.app_set_data(g).kind;
-        assert!(
-            !kind.anisotropic(),
-            "DCM2_ani_scalable_set_g_node::compute (0x275f70) comes with task C.1ev"
-        );
         self.assert_set_has_no_members(g, "the compute of a set", 0x96_3ca0);
-        if kind == SetKind::Scalable && args.incremental {
+        if kind != SetKind::Rigid && args.incremental {
             self.mark_incremental(g);
         }
         if self.g_nodes[g].root_number == -1 {
@@ -164,16 +171,63 @@ impl<F: Application> System<F> {
             }
             return true;
         }
-        let active_radius = self.g_nodes[g].radius_bond_counts.0[0] > 0;
+        let centre =
+            self.globals.options.flag(SCALING_CENTRE_OPTION) && !self.app_set_data(g).scaling_centre_geometry.is_null();
         assert!(
-            !active_radius,
-            "compute_set_with_centre (0x7372e0) of a scalable set with an active radius bond comes with task C.1ev"
+            !centre,
+            "compute_set (0x7378a0, 0x275d00) of a scalable set with a scaling centre geometry comes with task C.1ez"
         );
-        assert!(
-            self.app_set_data(g).scaling_centre_geometry.is_null(),
-            "compute_set (0x7378a0) of a scalable set with a scaling centre geometry comes with task C.1ev"
-        );
+        match kind {
+            SetKind::Scalable => assert!(
+                !self.has_active_radius_bond(g),
+                "compute_set_with_centre (0x7372e0) of a scalable set with an active radius bond comes with task C.1ez"
+            ),
+            SetKind::UniScalable => {
+                assert!(
+                    !self.has_active_radius_bond(g),
+                    "compute_set_with_centre (0x73a090) of a uni-scalable set with an active radius bond comes with \
+                     task C.1ez"
+                );
+                if self.uni_scale_disallowed(g) {
+                    return false;
+                }
+            }
+            _ => panic!(
+                "DCM2_ani_scalable_set_g_node::compute_ani_scalable_set_numerically (0x275b50) of a bi-scalable set \
+                 comes with task C.1ez"
+            ),
+        }
         self.set_node_status(g, UNDER_DEF);
+        self.set_worst_t_status(g, TStatus::Resolution);
+        true
+    }
+
+    /// `true` if the list of the radius bonds of `g` (+176) has a bond that is not passive (+52 is 0). O(b).
+    fn has_active_radius_bond(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].radius_bonds.is_some_and(|list| {
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .any(|h| !self.radius_bonds[h].passive)
+        })
+    }
+
+    /// `DCM2_uni_scalable_set_g_node::scale_disallowed` (slot 378, 0x731870). O(1).
+    ///
+    /// λ is the first scale factor of the set geometry ([`TransformSlots::scale_transform1`] with the angular
+    /// resolution), and the limit is `min_scaling` (0x967240): 100 times the angular resolution. With the option
+    /// 10350, the result is `limit > |λ|`. Without it, a λ that is not 0 or more (also a NaN) gives `true`.
+    ///
+    /// [`TransformSlots::scale_transform1`]: crate::model::view::TransformSlots::scale_transform1
+    fn uni_scale_disallowed(&self, g: Id<GNode>) -> bool {
+        let angular = self.globals.resolutions.angular;
+        let lambda = self
+            .geometry(g)
+            .slots
+            .scale_transform1(self.globals.apply_state, angular);
+        let limit = angular * 100.0;
+        if self.globals.options.flag(NEGATIVE_UNI_SCALE_OPTION) || lambda >= 0.0 {
+            return limit > lambda.abs();
+        }
         true
     }
 }

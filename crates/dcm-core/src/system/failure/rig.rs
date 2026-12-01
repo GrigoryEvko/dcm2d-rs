@@ -685,7 +685,7 @@ mod tests {
                 major_radius,
                 minor_radius,
             },
-            Shape::Set(_) => unreachable!("the rig tests add no set"),
+            Shape::Set(_) | Shape::Size(_) => unreachable!("the rig tests add no set and no size"),
         };
         s.app.shapes.insert(app, shape);
         let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");

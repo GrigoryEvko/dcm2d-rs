@@ -706,7 +706,8 @@ impl<F: Application> System<F> {
     /// 272 (`equal_para`), and with a result `synch_help_points` of the equal parameter. Slot 272 of an equal size
     /// (`DCM2_equal_dist`, vtable 0xdc6670) is the base function (0x277550), thus an equal size goes to the next member
     /// with no change. Slot 272 of a `DCM2_variable_g_node` is also the base function (`DCM2_g_node::equal_para`, read
-    /// in the vtable of the class), thus a public variable and the variable of a chain also go to the next member.
+    /// in the vtable of the class), thus a public variable and the variable of a chain also go to the next member. A
+    /// size of the application (the type 11, vtable 0xdce8e0) has the same base slot 272.
     ///
     /// # Panics
     ///
@@ -735,7 +736,8 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| {
                 let kind = self.geometry(r.node).kind.0;
                 !matches!(kind, 7..=9 | 11 | 13 | 27)
-                    || (kind == 13 && (self.g_nodes[r.node].equal_size.is_some() || self.is_variable_g(r.node)))
+                    || (matches!(kind, 11 | 13)
+                        && (self.g_nodes[r.node].equal_size.is_some() || self.is_variable_g(r.node)))
             }),
             "compute_succeeded (0x75e170) of the types 7 to 9, 11, 13, or 27 is not in the slice"
         );
