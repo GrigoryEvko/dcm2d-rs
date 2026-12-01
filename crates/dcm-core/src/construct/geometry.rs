@@ -131,6 +131,8 @@ pub struct ConicRef<'a> {
     pub curve: &'a crate::model::conic::CcCurve,
     /// Lg, the linear accuracy of the g2 globals (+88)
     pub accuracy: f64,
+    /// The axis direction (+80) of the active cache, which `DCM2_conic::parametric_direction` (0x305880) reads
+    pub axis_direction: Vec2,
 }
 
 impl PartialEq for ConicRef<'_> {
@@ -351,6 +353,15 @@ impl BondGeometry<'_> {
             (GeometryKind::SPLINE, GeometryValue::Spline) => {
                 crate::system::spline_measure::spline_start(self.spline_curve().curve)
             }
+            // `DCM2_conic::value(true)` (0x306080): with the byte +520 at 0 (no CONCENTRIC on the conic, refer to
+            // `process_conic`) and no extension, the point of slot 62 (`smooth_evaluator`) at 0.5, then
+            // `apply_transform_to` in a state that is not 0.
+            (GeometryKind::CONIC, GeometryValue::Conic) => {
+                let conic = self
+                    .conic
+                    .expect("the geometry of a conic borrows its curve (BondGeometry::conic)");
+                conic.curve.evaluate(0.5).1
+            }
             (kind, value) => {
                 panic!("the value of a geometry of type {kind} with the value {value:?} comes with task B.3")
             }
@@ -478,6 +489,19 @@ impl BondGeometry<'_> {
             GeometryKind::ELLIPSE => self.ellipse_direction(ctx, true, true),
             // `DCM2_parametric::direction` (0x76d2e0) is slot 65 with `(true, true)`.
             GeometryKind::SPLINE => self.spline_direction(ctx, true, true),
+            // `DCM2_conic::parametric_direction(true, true)` (0x305880): the axis direction of the active cache, turned
+            // by the rotation of a state that is not 0 (`apply_tr_rotation_to`), then `D3U_vec2::normalised`.
+            GeometryKind::CONIC => {
+                let conic = self
+                    .conic
+                    .expect("the geometry of a conic borrows its curve (BondGeometry::conic)");
+                let d = if ctx.state.0 != 0 {
+                    self.apply_rotation_to(conic.axis_direction, ctx)
+                } else {
+                    conic.axis_direction
+                };
+                d.normalised()
+            }
             GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
             kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
         }

@@ -547,9 +547,12 @@ impl<F: Application> System<F> {
             _ => {}
         }
         self.initialise_p_nodes_of_g(g);
-        // The node data initialise (slot 45): only the spline node data has its own function in the port.
+        // The node data initialise (slot 45): the spline node data and the conic node data have their own function.
         if self.geometry(g).spline.is_some() {
             self.initialise_spline(g);
+        }
+        if self.geometry(g).conic.is_some() {
+            self.initialise_conic(g);
         }
     }
 

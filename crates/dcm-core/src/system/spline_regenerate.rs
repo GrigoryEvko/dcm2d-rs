@@ -95,12 +95,12 @@ impl<F: Application> System<F> {
     /// regenerated spline.
     ///
     /// Slot 296 is `DCM2_g_node::regenerate_spline_or_conic` (0x2778c0), which calls slot 30 of the node data. The
-    /// base node data (0x277120) gives `true`. A spline uses [`Self::spline_regenerate_spline_or_conic`].
+    /// base node data (0x277120) gives `true`. A spline uses [`Self::spline_regenerate_spline_or_conic`], and a conic
+    /// uses [`Self::conic_regenerate_spline_or_conic`].
     ///
     /// # Panics
     ///
-    /// For a set node (its member list, task B.5) and a conic (0x310110, task B.3), and for the stops of
-    /// [`Self::spline_regenerate_spline_or_conic`].
+    /// For a set node (its member list, task B.5), and for the stops of the two regenerate functions.
     fn regenerate_splines_and_conics(&mut self, list: Id<NodeList<GNode>>, a1: bool, a2: bool) -> bool {
         let mut result = true;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -110,7 +110,7 @@ impl<F: Application> System<F> {
             }
             let ok = match kind {
                 GeometryKind::SPLINE => self.spline_regenerate_spline_or_conic(g, a1, a2),
-                GeometryKind::CONIC => not_ported("DCM2_conic_g_node_data::regenerate_spline_or_conic", 0x31_0110),
+                GeometryKind::CONIC => self.conic_regenerate_spline_or_conic(g, a1, a2),
                 _ => true,
             };
             if !ok {

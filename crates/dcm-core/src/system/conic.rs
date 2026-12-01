@@ -22,7 +22,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 use dcm_types::enums::ConicStatus;
 
-use super::nodes::{GNode, Geometry};
+use super::nodes::{FixedState, GNode, Geometry};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -69,6 +69,8 @@ const PARABOLA: i32 = 1;
 const HYPERBOLA: i32 = 2;
 /// `DCM_CONIC_SHAPE_ELLIPSE`
 const ELLIPSE: i32 = 0;
+/// `DCM_CONIC_RIGIDITY_RIGID`
+const RIGID: i32 = 0;
 /// `DCM_CONIC_RIGIDITY_SCALABLE`
 const SCALABLE: i32 = 1;
 /// The option 17701 (`FV77_CP_VECTORS`, 1 by default): the rules of the control vectors of the version 77.
@@ -713,10 +715,61 @@ impl<F: Application> System<F> {
     /// "inter", "previous", "computed", "jiggled", and "jiggled_2". O(n) in the control points.
     pub(crate) fn initialise_conic_caches(&mut self, g: Id<GNode>) {
         for i in 0..6 {
-            let mut copy = self.conic(g).copies[i].clone();
-            self.reload_con_2d(g, &mut copy);
-            self.conic_mut(g).copies[i] = copy;
+            self.conic_reload_copy(g, i);
         }
+    }
+
+    /// `DCM2_con_2d::reload(conic)` (0x2ff300) of the copy `i` of [`ConicGeometry::copies`] of the conic `g`, refer to
+    /// [`Self::reload_con_2d`]. `DCM2_conic::inter_eq_current` (0x306b50) and `previous_eq_current` (0x306b40) are this
+    /// function for "inter" and "previous". O(n) in the control points.
+    pub(crate) fn conic_reload_copy(&mut self, g: Id<GNode>, i: usize) {
+        let mut copy = self.conic(g).copies[i].clone();
+        self.reload_con_2d(g, &mut copy);
+        self.conic_mut(g).copies[i] = copy;
+    }
+
+    /// `DCM2_conic::undo` (0x307310) with `other` = [`PREVIOUS`], and `DCM2_conic::undo_last_step` (0x307370) with
+    /// `other` = [`INTER`], of the conic `g`: a copy T of the cache `other` (the copy constructor 0x2fee20), then
+    /// `other` = "app-con" and "app-con" = T with `DCM2_con_2d::operator=` ([`Con2d::assign_from`]). Thus the two
+    /// caches exchange the fields of `operator=`. O(n) in the control points.
+    pub(crate) fn conic_undo(&mut self, g: Id<GNode>, other: usize) {
+        let conic = self.conic_mut(g);
+        let saved = conic.copies[other].clone();
+        conic.copies[other].assign_from(&conic.app);
+        conic.app.assign_from(&saved);
+    }
+
+    /// `DCM2_conic::swap_previous_inter` (0x3072b0) of the conic `g`: a copy T of "previous", then "previous" =
+    /// "inter" and "inter" = T with `DCM2_con_2d::operator=` ([`Con2d::assign_from`]). O(n) in the control points.
+    pub(crate) fn conic_swap_previous_inter(&mut self, g: Id<GNode>) {
+        let conic = self.conic_mut(g);
+        let saved = conic.copies[PREVIOUS].clone();
+        let inter = conic.copies[INTER].clone();
+        conic.copies[PREVIOUS].assign_from(&inter);
+        conic.copies[INTER].assign_from(&saved);
+    }
+
+    /// `DCM2_conic_g_node_data::initialise()` (slot 45 of the node data, 0x30e840) in `DCM2_g_node::initialise` of the
+    /// conic `g`. O(n) in the control points.
+    ///
+    /// 1. If option 17701 (`FV77_CP_VECTORS`) is off, the callout `conic_update(0, false)` ([`Self::conic_update_callout`]).
+    /// 2. A conic that is its own original (slot 62) reloads its copies "previous" (`previous_eq_current`, 0x306b40)
+    ///    and "inter" (`inter_eq_current`, 0x306b50) with [`Self::reload_con_2d`], in this sequence.
+    /// 3. The base `DCM2_g_node_data::initialise` (0x5de470) writes the node data +16 and +24, which the port does not
+    ///    keep.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::conic_update_callout`].
+    pub(crate) fn initialise_conic(&mut self, g: Id<GNode>) {
+        if !self.globals.options.flag(CP_VECTOR_RULES) {
+            let _ = self.conic_update_callout(g, ConicUpdateReason::Refresh, false);
+        }
+        if self.split_original(g) != g {
+            return;
+        }
+        self.conic_reload_copy(g, PREVIOUS);
+        self.conic_reload_copy(g, INTER);
     }
 
     /// `DCM2_conic::store_computed` (0x306b80): the reload ([`Self::reload_con_2d`]) of the "computed" copy of the
@@ -724,9 +777,7 @@ impl<F: Application> System<F> {
     /// `gdb`), "jiggled_2" (+1608) for the states 7, 8, and 9, else "computed" (+1256). O(n) in the control points.
     pub(crate) fn conic_store_computed(&mut self, g: Id<GNode>) {
         let i = COMPUTED + super::spline_regenerate::computed_index(self.globals.apply_state);
-        let mut copy = self.conic(g).copies[i].clone();
-        self.reload_con_2d(g, &mut copy);
-        self.conic_mut(g).copies[i] = copy;
+        self.conic_reload_copy(g, i);
     }
 
     /// `DCM2_conic::set_from_computed` (0x306be0): "app-con" gets the "computed" copy of the apply state with
@@ -831,21 +882,21 @@ impl<F: Application> System<F> {
     /// `DCM2_conic_g_node_data::will_call_application_conic_update(reason)` (0x30e5e0) of the conic `g`. O(1).
     ///
     /// A system node gives `false`. A reason other than 0 gives `true` (the partition object +3280 is null in the
-    /// port). The reason 0 gives `false` for a fixed conic, a rigid conic (the rigidity 0), a scalable conic, and a
-    /// partition with the state 8 or 9 (+2800); else `true`.
-    ///
-    /// # Panics
-    ///
-    /// For the reason 0 (task C.1et): the state +2800 of the partition is not in the port.
+    /// port). The reason 0 gives `false` for a fixed conic (+140 is 0), a rigid conic (`rigid`, the rigidity 0), a
+    /// scalable conic (`scalable`, the rigidity 1), and a partition (slot 28) with the last command 8 or 9 (+2800, an
+    /// unsigned compare of the command minus 8 with 1); else `true`.
     fn will_call_application_conic_update(&self, g: Id<GNode>, reason: ConicUpdateReason) -> bool {
         if self.system_node(g) {
             return false;
         }
-        assert!(
-            reason != ConicUpdateReason::Refresh,
-            "will_call_application_conic_update (0x30e5e0) of the reason 0 comes with task C.1et"
-        );
-        true
+        if reason != ConicUpdateReason::Refresh {
+            return true;
+        }
+        let rigidity = self.conic(g).rigidity;
+        !(self.g_nodes[g].fixed == FixedState::FIXED
+            || rigidity == RIGID
+            || rigidity == SCALABLE
+            || matches!(self.partitions[self.partition_of(g)].last_command, 8 | 9))
     }
 
     /// `DCM2_conic_g_node_data::allowed_mask(reason)` (0x30e4b0) of the conic `g`: the bits of the data that the

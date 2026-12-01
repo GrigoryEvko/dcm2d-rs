@@ -28,6 +28,15 @@ use crate::model::view::ApplyState;
 /// The bit of the supports for an under-defined dependee (0x2000).
 pub const UNDERDEFINED_DEPENDEE: i32 = 0x2000;
 
+/// The bit of the supports for an under-defined variable dependee (0x4000).
+const UNDERDEFINED_VARIABLE: i32 = 0x4000;
+
+/// The bits that stop the walk of the supports (0x6000, the value 24576 of 0xb4bfc0).
+const FULL_BITS: i32 = 0x6000;
+
+/// The bit that the conic version of the supports (0xb4c3a0) gives for an under-defined variable dependee (0x1000).
+const CONIC_VARIABLE: i32 = 0x1000;
+
 /// The internal status `UNDER_DEF`.
 const UNDER_DEF: i32 = 13;
 
@@ -184,40 +193,62 @@ impl<F: Application> System<F> {
     ///
     /// The curve is regenerated ([`Self::regenerated_anywhere`]). Slot 16 of the node data
     /// ([`Self::stack_all_defining_dependees`]) makes the stack, and the walk takes the dependees from its top (the
-    /// last push first). A dependee with an internal status other than 13 does not act. A dependee with the status 13
-    /// must have a fixed state (+140) more than 1 (unsigned). Slot 309 (`variable_g`, 0x60e5f0) gives null for a node
-    /// that is not a variable. Then, if the bits do not have 0x2000, a dependee with under-defined bits (+508) more than
-    /// 0 and none of the bits 0x5000 adds 0x2000. The flag stays `false`.
+    /// last push first). The walk stops when the bits are 0x6000. A dependee with an internal status other than 13
+    /// does not act. A dependee with the status 13 must have a fixed state (+140) more than 1 (unsigned).
+    ///
+    /// - A variable dependee (slot 309, `variable_g`, 0x60e5f0, is not null) adds 0x4000 if the bits do not have
+    ///   0x4000 and its under-defined bits are more than 0. Bits of −1 (+508) take slot 103 of the variable
+    ///   ([`Self::variable_g_underdefined`]).
+    /// - Another dependee, if the bits do not have 0x2000, reads its under-defined bits c (+508). A c more than 0 with
+    ///   one of the bits 0x5000 gives the flag and the bits 0x6000. Else c more than 0 adds 0x2000, but not for a line
+    ///   dependee of a spline with no bit 8 in c.
+    ///
+    /// `gdb` measured the conic of the seed 295 of the `api` profile: its rho variable has the status 13, the bits −1
+    /// (+508), the byte +552 = 0, and `at` = 13.
     ///
     /// # Panics
     ///
-    /// For a curve that is not regenerated (the result 0 at 0xb4c033), for a dependee with the status 13 and the fixed
-    /// state 0 or 1 (the drag test with a4, 0xb4c132), for a variable dependee (the bit 0x4000), for the under-defined
-    /// bits −1 (slot 103 of the dependee) and 0 or less, for the bits 0x5000 (the flag and 0x6000), and for a line
-    /// dependee of a spline (the bit 8 test): task B.3.
-    pub fn supports_basic_underdef_status(&self, g: Id<GNode>, a4: bool) -> (i32, bool) {
+    /// For a curve that is not regenerated (the result 0 at 0xb4c033), for a dependee with the status 13, the fixed
+    /// state 0 or 1, and a4 (the drag test, 0xb4c132), and for the under-defined bits −1 of a dependee that is not a
+    /// variable (slot 103 of the dependee, or no bit for a regenerated dependee, 0xb4c2d0): task B.3.
+    pub fn supports_basic_underdef_status(&self, g: Id<GNode>, at: ApplyState, a4: bool) -> (i32, bool) {
         assert!(
             self.regenerated_anywhere(g),
             "get_supports_basic_underdef_status (0xb4c033) of a curve that is not regenerated comes with task B.3"
         );
         let stack = self.stack_all_defining_dependees(g);
         let mut bits = 0;
+        let mut flag = false;
         for &dependee in stack.iter().rev() {
+            if bits == FULL_BITS {
+                break;
+            }
             if self.g_status(dependee) != UNDER_DEF {
                 continue;
             }
             // `cmp dword [rbp+0x8c], 1` with `ja` (0xb4c125): an unsigned compare, thus only 0 and 1 go to the test of
-            // a4 and of the drag.
+            // a4 and of the drag. Without a4, such a dependee does not act.
+            let held = matches!(self.g_nodes[dependee].fixed.0, 0 | 1);
+            if held && !a4 {
+                continue;
+            }
             assert!(
-                !matches!(self.g_nodes[dependee].fixed.0, 0 | 1),
+                !held,
                 "get_supports_basic_underdef_status (0xb4c132) of a fixed or frozen dependee with the status 13 (a4 = \
                  {a4}) comes with task B.3"
             );
-            assert!(
-                !self.is_variable_g(dependee),
-                "the variable dependee of get_supports_basic_underdef_status (0xb4c1c2, the bit 0x4000) comes with task \
-                 B.3"
-            );
+            if self.is_variable_g(dependee) {
+                if bits & UNDERDEFINED_VARIABLE == 0 {
+                    let mut c = self.g_nodes[dependee].underdefined;
+                    if c == -1 {
+                        c = self.variable_g_underdefined(dependee, at);
+                    }
+                    if c > 0 {
+                        bits |= UNDERDEFINED_VARIABLE;
+                    }
+                }
+                continue;
+            }
             if bits & UNDERDEFINED_DEPENDEE != 0 {
                 continue;
             }
@@ -227,22 +258,52 @@ impl<F: Application> System<F> {
                 "slot 103 of a dependee with no under-defined bits in get_supports_basic_underdef_status (0xb4c2d0) \
                  comes with task B.3"
             );
-            assert!(
-                c > 0,
-                "an under-defined dependee with the bits {c} in get_supports_basic_underdef_status (0xb4c226) comes \
-                 with task B.3"
-            );
-            assert!(
-                c & STOP_BITS == 0,
-                "the bits 0x5000 of a dependee in get_supports_basic_underdef_status (0xb4c235) come with task B.3"
-            );
-            assert!(
-                !(self.geometry(g).kind == GeometryKind::SPLINE && self.geometry(dependee).kind == GeometryKind::LINE),
-                "a line dependee of a spline in get_supports_basic_underdef_status (0xb4c361) comes with task B.3"
-            );
-            bits |= UNDERDEFINED_DEPENDEE;
+            if c <= 0 {
+                continue;
+            }
+            if c & STOP_BITS != 0 {
+                flag = true;
+                bits = FULL_BITS;
+            } else if self.geometry(g).kind != GeometryKind::SPLINE
+                || self.geometry(dependee).kind != GeometryKind::LINE
+                || c & 8 != 0
+            {
+                bits |= UNDERDEFINED_DEPENDEE;
+            }
         }
-        (bits, false)
+        (bits, flag)
+    }
+
+    /// `DCM2_variable_g_node::calculate_underdefined_statuses(f, at, ...)` (slot 103, 0xb4bd20) of the variable `v`:
+    /// 1 if the values of the present state and of the state `at` differ by more than the tolerance, else 0. O(1).
+    ///
+    /// With A the angular, E the relative, and L the linear resolution of the manager globals (+96, +104, and +88), and
+    /// m = `minsd(A, 1000·E)`, the tolerance is `maxsd(A, m)`. A variable with the byte +552 (a distance variable,
+    /// [`Self::variable_resolution_byte`]) uses `maxsd(L, maxsd(m, 10·Lg))`, with Lg the linear accuracy of the g2
+    /// globals. The rho variable of a conic has no v node and no equations, thus its byte is 0 (`gdb` measured 0). The
+    /// compare is `comisd` with `setnbe`, thus a NaN gives 0.
+    #[must_use]
+    pub fn variable_g_underdefined(&self, v: Id<GNode>, at: ApplyState) -> i32 {
+        let node = &self.g_nodes[v];
+        let value = |state| {
+            crate::system::variables::variable_g_value_of(node, state)
+                .unwrap_or_else(|| panic!("slot 103 (0xb4bd20) of a node that is not a variable g node"))
+        };
+        let (now, then) = (value(self.globals.apply_state), value(at));
+        let r = &self.globals.resolutions;
+        let relative = 1000.0 * r.relative;
+        let low = if r.angular < relative { r.angular } else { relative };
+        let distance = node.rho_variable.is_none() && self.variable_resolution_byte(v);
+        let tolerance = if distance {
+            let lg = 10.0 * self.globals.linear_accuracy;
+            let m = if low > lg { low } else { lg };
+            if r.linear > m { r.linear } else { m }
+        } else if r.angular > low {
+            r.angular
+        } else {
+            low
+        };
+        i32::from((now - then).abs() > tolerance)
     }
 
     /// `DCM2_spline_g_node_data::get_supports_basic_underdef_status(&flag, f, at, a4)` (slot 40 of the node data,
@@ -255,8 +316,8 @@ impl<F: Application> System<F> {
     ///
     /// For the rigidities 2 and 4: the bits 0x40000, 0x20000, 0x200000, and 0x80000 from +508 of `my_set` (0xb4c401)
     /// come with task B.5. Also for the panics of [`Self::supports_basic_underdef_status`].
-    pub fn spline_supports_basic_underdef_status(&self, g: Id<GNode>, a4: bool) -> (i32, bool) {
-        let result = self.supports_basic_underdef_status(g, a4);
+    pub fn spline_supports_basic_underdef_status(&self, g: Id<GNode>, at: ApplyState, a4: bool) -> (i32, bool) {
+        let result = self.supports_basic_underdef_status(g, at, a4);
         let rigidity = self.spline(g).rigidity;
         assert!(
             !SET_RIGIDITIES.contains(&rigidity),
@@ -266,12 +327,31 @@ impl<F: Application> System<F> {
         result
     }
 
+    /// `DCM2_conic_g_node_data::get_supports_basic_underdef_status(&flag, f, at, a4)` (slot 40 of the node data,
+    /// 0xb4c3a0): [`Self::supports_basic_underdef_status`]. Bits with 0x4000 (an under-defined variable, the rho)
+    /// become their bit 0x2000 plus 0x1000. O(n²).
+    ///
+    /// `gdb` measured the result 0x3000 (the callback `new_underdefined_status`) for the conic of the seed 295 of the
+    /// `api` profile.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::supports_basic_underdef_status`].
+    pub fn conic_supports_basic_underdef_status(&self, g: Id<GNode>, at: ApplyState, a4: bool) -> (i32, bool) {
+        let (bits, flag) = self.supports_basic_underdef_status(g, at, a4);
+        if bits & UNDERDEFINED_VARIABLE != 0 {
+            return ((bits & UNDERDEFINED_DEPENDEE) | CONIC_VARIABLE, flag);
+        }
+        (bits, flag)
+    }
+
     /// The regenerated path of `calculate_underdefined_statuses(f, at, a3, a4, a5)` (0xb4c571 thru 0xb4c9fa) for the
     /// regenerated curve `g` with the thresholds d and a. O(n²) in the n dependees.
     ///
     /// 1. Slot 13 of the node data (`offset_base`) gives the curve itself, and its slot 106 is the base
     ///    `DCM2_g_node::get_supports_basic_underdef_status`, thus slot 40 of the node data gives the bits
-    ///    ([`Self::spline_supports_basic_underdef_status`] with a4).
+    ///    ([`Self::spline_supports_basic_underdef_status`] or [`Self::conic_supports_basic_underdef_status`] with `at`
+    ///    and a4).
     /// 2. Slot 12 of the node data is the base `offset_node`: no offset path.
     /// 3. With the flag, or with bits that do not have 0x2000, the result is the bits (the jump at 0xb4c5fd to the
     ///    return). Else slot 16 of the node data makes the stack again. The dependees from its top whose type bits
@@ -280,20 +360,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline (slot 40 of the other node data), for an offset curve, and for the panics
-    /// of the called functions: task B.3.
+    /// For a geometry that is not a spline or a conic (slot 40 of the other node data), for an offset curve, and for
+    /// the panics of the called functions: task B.3.
     pub fn regenerated_underdefined_statuses(&mut self, g: Id<GNode>, at: ApplyState, a4: bool, d: f64, a: f64) -> i32 {
+        let kind = self.geometry(g).kind;
         assert!(
-            self.geometry(g).kind == GeometryKind::SPLINE,
+            kind == GeometryKind::SPLINE || kind == GeometryKind::CONIC,
             "the supports of a regenerated parametric of the geometry type {} (slot 40 of the node data) come with \
              task B.3",
-            self.geometry(g).kind.0
+            kind.0
         );
         assert!(
             self.offset_base(g) == g,
             "the offset path of calculate_underdefined_statuses (0xb4c680) comes with task B.3"
         );
-        let (mut bits, flag) = self.spline_supports_basic_underdef_status(g, a4);
+        let (mut bits, flag) = if kind == GeometryKind::CONIC {
+            self.conic_supports_basic_underdef_status(g, at, a4)
+        } else {
+            self.spline_supports_basic_underdef_status(g, at, a4)
+        };
         if flag || bits & UNDERDEFINED_DEPENDEE == 0 {
             return bits;
         }
@@ -740,7 +825,8 @@ mod tests {
     fn a_fixed_control_point_with_the_status_13_stops() {
         let (mut s, _, g, points) = processed();
         s.set_node_status(points[0], UNDER_DEF);
-        let _ = s.spline_supports_basic_underdef_status(g, false);
+        assert_eq!(s.spline_supports_basic_underdef_status(g, AT, false), (0, false));
+        let _ = s.spline_supports_basic_underdef_status(g, AT, true);
     }
 
     #[test]
@@ -762,13 +848,13 @@ mod tests {
     fn a_jiggled_free_control_point_gives_the_bit_of_the_supports_and_no_regenerated_bit() {
         let (mut s, _, g, points) = processed();
         s.globals.apply_state = ApplyState(0);
-        assert_eq!(s.spline_supports_basic_underdef_status(g, false), (0, false));
+        assert_eq!(s.spline_supports_basic_underdef_status(g, AT, false), (0, false));
         for &cp in &points[1..3] {
             s.set_node_status(cp, UNDER_DEF);
             s.g_nodes[cp].underdefined = 16;
         }
         assert_eq!(
-            s.spline_supports_basic_underdef_status(g, false),
+            s.spline_supports_basic_underdef_status(g, AT, false),
             (UNDERDEFINED_DEPENDEE, false)
         );
         jiggle(&mut s, points[2], 0.25, 0.0);
@@ -858,6 +944,6 @@ mod tests {
     fn a_bi_scalable_spline_stops() {
         let (mut s, _, g, _) = processed();
         s.spline_mut(g).rigidity = 4;
-        let _ = s.spline_supports_basic_underdef_status(g, false);
+        let _ = s.spline_supports_basic_underdef_status(g, AT, false);
     }
 }

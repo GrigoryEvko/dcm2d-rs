@@ -1360,13 +1360,13 @@ pub fn spline_relaxed_hps(
     }
 }
 
-/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of a spline: P at
-/// `parameter(true)` (slot 61 with `true` and the side 2). O(p²) in the degree.
+/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of a spline or a conic: P at
+/// `parameter(true)` (slot 61 with `true` and the side 2, [`parametric_point`]). O(p²) in the degree.
 ///
 /// # Panics
 ///
 /// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3), and
-/// for the panics of [`BondGeometry::spline_evaluator`].
+/// for the panics of [`parametric_point`].
 #[must_use]
 pub fn help_parameter_point(curve: &BondGeometry, help: &HelpParameter, ctx: &ViewContext) -> Vec2 {
     assert!(
@@ -1374,9 +1374,7 @@ pub fn help_parameter_point(curve: &BondGeometry, help: &HelpParameter, ctx: &Vi
         "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
         ctx.state.0
     );
-    curve
-        .spline_evaluator(ctx, help.parameter(ctx.state, true), true, PN_DEFAULT)
-        .point
+    parametric_point(curve, ctx, help.parameter(ctx.state, true), PN_DEFAULT).0
 }
 
 /// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a spline g1 with a help parameter at end 0
@@ -1401,6 +1399,10 @@ pub fn help_parameter_point(curve: &BondGeometry, help: &HelpParameter, ctx: &Vi
 /// With the bit 0 of the flag word +36 of end 0 at 0, the new help parameter gets no parameter, and the function goes
 /// to the decompiled label 42 ([`spline_point_turning_points`]).
 ///
+/// A conic g1 takes the same path: its type bit 0x40 is also in the masks of the function, its sides are 2, and its
+/// limits are 1 and 0. The implied COINCIDENT constraints of the ends of a conic (`add_implied_control_point_cois`)
+/// reach this function in `DCM2_dm_update_help_points`.
+///
 /// # Panics
 ///
 /// - For other types or other help points (task B.3), and if end 0 has no help parameter.
@@ -1413,7 +1415,7 @@ pub fn spline_point_dimension_points(
     globals: &BondGlobals,
 ) -> (i32, HelpParameter, HelpVector) {
     assert!(
-        spline.kind == GeometryKind::SPLINE
+        matches!(spline.kind, GeometryKind::SPLINE | GeometryKind::CONIC)
             && point.kind == GeometryKind::POINT
             && help_point_available_at(data, true, spline.kind)
             && !help_point_available_at(data, false, point.kind),
@@ -1590,7 +1592,7 @@ fn spline_point_check_ends(
     }
     let q = point.value(ctx);
     for t in [limits.hi, limits.lo] {
-        let p = spline.spline_evaluator(ctx, t, true, 2).point;
+        let p = parametric_point(spline, ctx, t, PN_DEFAULT).0;
         if globals.linear > (p - q).length() {
             h1.new_parameter(t, limits, globals.epsilon);
             return (1, h1);

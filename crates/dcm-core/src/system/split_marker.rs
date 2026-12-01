@@ -358,11 +358,12 @@ impl<F: Application> System<F> {
     /// - One pair of points (`one_pair_points`, 0xb20110): the translation `pa − a`.
     /// - One pair of lines (`one_pair_lines`, 0xb204b0 and 0xb1f900): with `rotate`, a rotation about the base point of
     ///   `a`. Then the translation of that base point onto the line `pa` along its normal.
-    /// - An ellipse `a` (the case 3): the parallel, the concentric, and the equal radii (`align_ellipses`).
+    /// - An ellipse, a spline, or a conic `a` (the cases 3, 5, and 6): the parallel, the concentric, and the equal
+    ///   radii of an ellipse (`align_curves`).
     ///
     /// # Panics
     ///
-    /// For the types 4 to 10 and 18 to 21 (the parametric curves and the sets, task B.5).
+    /// For the types 4, 7 to 10, and 18 to 21 (the parametric curves, the sets, and the copies, task B.5).
     #[must_use]
     pub fn gm_align(
         &self,
@@ -400,8 +401,8 @@ impl<F: Application> System<F> {
         let family = match ga.kind.0 {
             0 | 2 | 12 => GeometryKind::POINT,
             1 => GeometryKind::LINE,
-            3 => return self.align_ellipses(ga, gpa, rotate),
-            4..=10 | 18..=21 => not_ported(
+            3 | 5 | 6 => return self.align_curves(ga, gpa, rotate),
+            4 | 7..=10 | 18..=21 => not_ported(
                 &format!(
                     "DCM2_gm_align of the type {} (the concentric, parallel, and set helpers)",
                     ga.kind
@@ -505,22 +506,22 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The case 3 of `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260, the label 4) for an ellipse `a`, from the
-    /// identity. The second pair has no effect. O(1).
+    /// The cases 3 thru 6 of `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260, the label 4) for an ellipse, a spline,
+    /// or a conic `a`, from the identity. The second pair has no effect. O(1).
     ///
     /// 1. With `rotate`: `DCM2_t_make_parallel(a, pa, 1, T)` (0xb1ed50), and the result is `true`. Else the result is
     ///    A > |da × dpa| (`comisd` with `setnbe`), with dpa the direction of `pa` (slot 172 with `(true, true)`, read
     ///    first) and da the direction of `a`.
     /// 2. `DCM2_t_make_concentric(a, pa, T)` (0xb1f370): the translation `value(pa) − value(a)` (slot 169 with
     ///    `true`, `a` first).
-    /// 3. `DCM2_equal_radii(a, pa, L)` (0x5c0600) false gives the result `false`. For an ellipse: `false` if L ≤
-    ///    |Ma − Mpa| (`comisd` with `jbe`, thus a NaN gives `false`), with M the major radius (slot 57 with `true`).
-    ///    Else L > |ma − mpa| (`setnbe`) with m the minor radius (slot 58).
+    /// 3. Only for an ellipse `a` (the type 3): `DCM2_equal_radii(a, pa, L)` (0x5c0600) false gives the result
+    ///    `false`: `false` if L ≤ |Ma − Mpa| (`comisd` with `jbe`, thus a NaN gives `false`), with M the major radius
+    ///    (slot 57 with `true`). Else L > |ma − mpa| (`setnbe`) with m the minor radius (slot 58).
     ///
     /// # Panics
     ///
     /// For the panics of the slots of `pa`.
-    fn align_ellipses(&self, ga: &BondGeometry, gpa: &BondGeometry, rotate: bool) -> (Transform2d, bool) {
+    fn align_curves(&self, ga: &BondGeometry, gpa: &BondGeometry, rotate: bool) -> (Transform2d, bool) {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let mut t = Transform2d::IDENTITY;
@@ -535,6 +536,9 @@ impl<F: Application> System<F> {
         let p = ga.value(&view);
         let q = gpa.value(&view);
         t.then_translate(q - p);
+        if ga.kind != GeometryKind::ELLIPSE {
+            return (t, aligned);
+        }
         let (major, other_major) = (
             ga.ellipse_major_radius(&view, true),
             gpa.ellipse_major_radius(&view, true),
