@@ -1116,6 +1116,112 @@ fn position(key: i32) -> Option<usize> {
     REGISTRATIONS.iter().position(|spec| spec.key == key)
 }
 
+/// The keys in the sequence of a walk of the hash table of the options (`D3U_option_table`, `get_option_keys`
+/// 0x3300d0): the buckets 0 to 162, each chain from its head. The hash of a key is the key (`D3U_HashOfInt` 0xb69630),
+/// and the bucket is the key modulo the bucket count. An insert (0x32f5e0) appends at the tail of its chain, and before
+/// an insert into a table with as many entries as buckets, the resize (0x32f4e0) moves each entry, bucket by bucket
+/// and each chain from its head, to the tail of its new chain. The bucket counts are 3, 7, 17, 37, 79, and 163 for the
+/// 80 registrations. The test `the_hash_order_follows_the_inserts` makes the walk from [`REGISTRATIONS`]. The
+/// oracle measured this sequence.
+pub const HASH_ORDER: [i32; 80] = [
+    10270, 10110, 10600, 10275, 10440, 10280, 10120, 10610, 1_000_510, 10290, 17301, 17302, 10130, 17303, 1_000_520,
+    10300, 17801, 10140, 17802, 17803, 1_000_530, 10310, 10150, 10320, 1_038_200, 10160, 1_000_550, 10000, 17501,
+    10330, 1_038_700, 10170, 1_000_560, 10010, 10500, 1_000_400, 10340, 10180, 1_000_570, 1_000_571, 10020, 10510,
+    10350, 10190, 1_000_580, 17201, 10030, 1_038_400, 10200, 1_000_100, 1_000_590, 17701, 10040, 17702, 17703, 10370,
+    10210, 10050, 10380, 1_038_100, 10060, 10390, 17401, 17402, 10230, 17403, 10070, 1_038_600, 10400, 1_000_300,
+    10240, 10080, 10410, 10250, 10090, 10420, 1_038_300, 10260, 10100, 10430,
+];
+
+/// The text of a typed value of the seven options with a function to text (+104), or `None` for the other options.
+/// The original writes the raw value with `%d` for an option with no function.
+fn value_function_text(key: i32, typed: i32) -> Option<&'static str> {
+    let text = match key {
+        // `model_satisfied_check_hp_to_string` (0x336360)
+        10270 if typed != 0 => "DCM_OP_MODEL_SATISFIED_CHECK_HELP_POINTS_ON",
+        10270 => "DCM_OP_MODEL_SATISFIED_CHECK_HELP_POINTS_OFF",
+        // `conv_numerical_resolve_method` (0x336250)
+        1_000_510 if typed == 1 => "1",
+        1_000_510 => "2",
+        // `normal_solving_mode_to_string` (0x336380)
+        10290 if typed == 0 => "DCM_OP_NORMAL_TRANSLATION",
+        10290 => "DCM_OP_NORMAL_ROTATION",
+        // `DCM_allow_circle_inversion_to_string` (0x3362e0)
+        10130 if typed == 0 => "DCM_OP_ALLOW_CIRCLE_INVERSION_ON",
+        10130 if typed == 2 => "DCM_OP_ALLOW_CIRCLE_INVERSION_OFF_STRICT",
+        10130 => "DCM_OP_ALLOW_CIRCLE_INVERSION_OFF",
+        // `DCM2_scaling_centre_to_string` (0x336310)
+        10210 if typed == 0 => "DCM_OP_SCALING_CENTRE_ORIGIN",
+        10210 => "DCM_OP_SCALING_CENTRE_ENQUIRE",
+        // `DCM2_status_version_to_string` (0x336330)
+        10060 if typed == 0 => "DCM_OP_STATUS_400",
+        10060 if typed == 1 => "DCM_OP_STATUS_410",
+        10060 => "DCM_OP_STATUS_420",
+        // `resolve_not_constsient_drag_level_to_string` (0x3362c0)
+        10080 if typed == 0 => "0",
+        10080 => "1",
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// The strings of one option: `D3U_options_manager_base::get_option_strings` (0x330230).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OptionStrings {
+    /// The name (+80)
+    pub name: &'static str,
+    /// The text of the value (`option_value_as_string`): the function to text (+104) of the typed value, or `%d` of
+    /// the raw value
+    pub value: String,
+    /// `xmt_type` (+92)
+    pub transmit_type: i32,
+    /// The flag: the transmit mode (+88) is 2, or it is 1 and the raw value is not the initial value (+12)
+    pub flag: bool,
+}
+
+impl Options {
+    /// The keys of `get_option_keys(all)` (0x3300d0) in the sequence of the table ([`HASH_ORDER`]). With `all` false,
+    /// the options with no name are not in the result. O(80²).
+    #[must_use]
+    pub fn keys(all: bool) -> Vec<i32> {
+        HASH_ORDER
+            .iter()
+            .copied()
+            .filter(|&key| all || position(key).is_some_and(|index| REGISTRATIONS[index].name.is_some()))
+            .collect()
+    }
+
+    /// `true` if the option of the key has a function to text (+104). O(1).
+    #[must_use]
+    pub fn has_value_function(key: i32) -> bool {
+        value_function_text(key, 0).is_some()
+    }
+
+    /// The permitted raw values of a key (`get_option_valid_states`, 0x330380), or `None` for a key that the table
+    /// does not have. O(80).
+    #[must_use]
+    pub fn valid_states(key: i32) -> Option<&'static [i32]> {
+        position(key).map(|index| REGISTRATIONS[index].permitted)
+    }
+
+    /// The strings of a key (refer to [`OptionStrings`]), or `None` for a key that the table does not have or for an
+    /// option with no name. O(80).
+    #[must_use]
+    pub fn strings(&self, key: i32) -> Option<OptionStrings> {
+        let index = position(key)?;
+        let spec = &REGISTRATIONS[index];
+        let name = spec.name?;
+        let raw = self.values[index];
+        let value = value_function_text(key, spec.conversion.apply(raw)).map_or_else(|| raw.to_string(), str::to_owned);
+        let (mode, transmit_type) = spec.transmit;
+        Some(OptionStrings {
+            name,
+            value,
+            transmit_type: i32::from(transmit_type),
+            flag: mode == 2 || (mode == 1 && raw != spec.default),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1283,5 +1389,42 @@ mod tests {
         let name = |key| REGISTRATIONS.iter().find(|s| s.key == key).map(|s| s.name);
         assert_eq!(name(1_038_300), Some(None));
         assert_eq!(name(1_000_580), Some(Some("F")));
+    }
+
+    /// The table of `D3U_option_table` (refer to [`HASH_ORDER`]): the inserts in the sequence of the registrations,
+    /// with a resize before an insert into a full table, give the measured sequence.
+    #[test]
+    fn the_hash_order_follows_the_inserts() {
+        let sizes = [3_usize, 7, 17, 37, 79, 163];
+        let bucket = |key: i32, count: usize| usize::try_from(key).expect("a positive key") % count;
+        let mut level = 0;
+        let mut buckets: Vec<Vec<i32>> = vec![Vec::new(); sizes[0]];
+        for (count, spec) in REGISTRATIONS.iter().enumerate() {
+            if count == buckets.len() {
+                level += 1;
+                let mut resized = vec![Vec::new(); sizes[level]];
+                for key in buckets.iter().flatten() {
+                    resized[bucket(*key, sizes[level])].push(*key);
+                }
+                buckets = resized;
+            }
+            let size = buckets.len();
+            buckets[bucket(spec.key, size)].push(spec.key);
+        }
+        let walk: Vec<i32> = buckets.into_iter().flatten().collect();
+        assert_eq!(walk, HASH_ORDER);
+        assert_eq!(Options::keys(false).len(), 79);
+    }
+
+    #[test]
+    fn the_strings_follow_the_values() {
+        let mut o = Options::new();
+        let s = o.strings(17703).expect("a named option");
+        assert_eq!((s.value.as_str(), s.transmit_type, s.flag), ("1", 0, false));
+        o.set_key(17703, 0, || false);
+        assert!(o.strings(17703).expect("a named option").flag);
+        assert_eq!(o.strings(10060).expect("a named option").value, "DCM_OP_STATUS_420");
+        assert!(o.strings(1_038_300).is_none());
+        assert!(o.strings(99).is_none());
     }
 }

@@ -524,7 +524,8 @@ impl<F: Application> System<F> {
     ///    [`Self::solve_numerically`], `tidy_up`, the counts, and [`Self::homotopy_next`].
     /// 4. The result is the result of the last solve if the solve at t = 1 succeeded (+168), else 0.
     ///
-    /// The statistics of the g2 globals (`private_increment` and `private_set_worst`) are not in the port.
+    /// The solve statuses of the g2 globals (`private_increment` and `private_set_worst`): the position 31 gets 1 at
+    /// step 2, and after the loop the position 30 and the worst value 17 get the count of the solves.
     ///
     /// # Panics
     ///
@@ -546,10 +547,15 @@ impl<F: Application> System<F> {
         f: &[i32; 9],
         residual: &mut f64,
     ) -> i32 {
+        use crate::system::solve_statuses::Stat;
         let mut h = self.new_homotopy(s);
         if h.is_identity() {
             return 0;
         }
+        // The solve statuses of the g2 globals of the subdiagram (+16): 31 gets 1 before `begin`, and after the loop
+        // 30 and the worst value 17 get the count of the solves (+160).
+        self.subdiagram_statuses(s)
+            .increment(Stat::SubdiagramHomotopyNumCalls, 1);
         self.deform_homotopy(&h);
         let mut status = 0;
         while !self.user_abort(false) && h.may_continue() {
@@ -583,6 +589,9 @@ impl<F: Application> System<F> {
             h.succeeded = matches!(status, SOLVED_LOOSE | SOLVED_TIGHT);
             self.homotopy_next(&mut h, s);
         }
+        let statuses = self.subdiagram_statuses(s);
+        statuses.increment(Stat::SubdiagramHomotopyNumTotLoops, h.solves);
+        statuses.set_worst(Stat::WorstNumSubdiagramHomotopySteps, h.solves);
         if h.done { status } else { 0 }
     }
 }

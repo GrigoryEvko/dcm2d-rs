@@ -480,10 +480,12 @@ impl<F: Application> System<F> {
         }
         if result == 0 {
             // `**(partition +2400 +256)` is the apply state: `CSWTCH_176` (0xb8cbc0) gives 1 for the states 2, 5, 6,
-            // 12, and 13, and the states 7 to 9 also get the worst t status 0. The solve statistic 8 is not in the
-            // port.
+            // 12, and 13, and the states 7 to 9 also get the worst t status 0 and the solve status 8 of the g2
+            // globals of the subdiagram (+16).
             if matches!(self.globals.apply_state.0, 2 | 5..=9 | 12 | 13) {
                 self.set_worst_t_status(g, crate::model::status::TStatus::Failed);
+                self.subdiagram_statuses(&s)
+                    .increment(crate::system::solve_statuses::Stat::JigComputeFails, 1);
             }
             self.numerical_restore_graph(g, &s);
             self.g_nodes[g].subdiagram = Some(Box::new(s));
