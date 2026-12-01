@@ -784,7 +784,7 @@ impl<F: Application + Automatic> System<F> {
     /// `DCM2_ds_g_node_list::sort_by_creation()` (0x724ae0): a heap of the nodes with the comparison `a > b` of the
     /// creation numbers (`sort_function`, 0x7248d0), then `move_to_head` of each node in the order of the removes.
     /// Thus the list goes from the smallest creation number. O(n log n).
-    fn sort_by_creation(&mut self, list: Id<NodeList<GNode>>) {
+    pub(crate) fn sort_by_creation(&mut self, list: Id<NodeList<GNode>>) {
         let greater = |a: &CreationItem, b: &CreationItem| a.value > b.value;
         let mut items = crate::model::arena::Arena::new();
         let mut heap = Heap::new();

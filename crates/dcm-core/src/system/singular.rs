@@ -264,7 +264,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a conic (task B.3) and for a node with a member list (task B.5).
-    fn splines_and_conics_set_from_previous(&mut self, p: Id<Partition>) {
+    pub(crate) fn splines_and_conics_set_from_previous(&mut self, p: Id<Partition>) {
         const SET_TYPE_BITS: u32 = 0x0400_0380;
         if !self.splines_or_conics(p) {
             return;

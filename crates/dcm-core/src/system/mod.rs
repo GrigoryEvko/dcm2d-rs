@@ -518,6 +518,10 @@ pub struct Partition {
     /// The solve statuses of the g2 globals of the partition (g2 +112, `DCM2_idim_sys_solve_statuses`). Refer to
     /// [`solve_statuses`].
     pub solve_statuses: solve_statuses::SolveStatuses,
+    /// The fourth argument of `resolve_geometries` (0x64f210) in `autocon_evaluate(flag)` (0x2975e0): it goes through
+    /// `prepare_for_resolve` to `prune_overconstrained(flag)` (0x644410), which gives it to `prune_equivalent`. The
+    /// other callers give `false`.
+    pub autocon_prune: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -614,6 +618,7 @@ impl Partition {
             autodim_masks: autodim::Masks::default(),
             dependence_unresolvable: core::cell::Cell::new(false),
             solve_statuses: solve_statuses::SolveStatuses::default(),
+            autocon_prune: false,
         }
     }
 }
