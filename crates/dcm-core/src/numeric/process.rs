@@ -1865,6 +1865,19 @@ impl<F: Application> System<F> {
                 state.midstar = Some(star);
                 Some(1)
             }
+            // The rows of the internal d nodes of the equal derivatives: `DCM2_equal_direction_row` (0x6e0900),
+            // `DCM2_equal_curvature_row` (0x6e0ed0), `DCM2_equal_curvature_derivative_row` (0x6e1120),
+            // `DCM2_equal_first_derivative_row` (0x6e0be0), and `DCM2_equal_second_derivative_row` (0x6e0790).
+            49 | 51..=54 if self.an_internal_equal_derivative(d) => {
+                let (class, address) = match node.kind.0 {
+                    49 => ("DCM2_equal_direction_row", 0x6e_0900),
+                    51 => ("DCM2_equal_curvature_row", 0x6e_0ed0),
+                    52 => ("DCM2_equal_curvature_derivative_row", 0x6e_1120),
+                    53 => ("DCM2_equal_first_derivative_row", 0x6e_0be0),
+                    _ => ("DCM2_equal_second_derivative_row", 0x6e_0790),
+                };
+                panic!("d_node_row (0xab1720): the {class} ({address:#x}) of an equal derivative comes with task C.1ex")
+            }
             25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }

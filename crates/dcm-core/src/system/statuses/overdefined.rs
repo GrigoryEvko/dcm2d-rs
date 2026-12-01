@@ -245,11 +245,15 @@ impl<F: Application> System<F> {
         };
         let ds = |nodes: &[Id<DNode>]| nodes.iter().map(|&d| LoopMember::D(d)).collect::<Vec<_>>();
         for &[first, second] in &plan.equal_distance_loops {
-            // The handler (+40) of a live internal d node gives the EQUAL_DISTANCE d node.
+            // The handler (+40) of a live internal d node gives the EQUAL_DISTANCE d node, and the handler (+24) of an
+            // internal d node of an equal derivative gives the equal derivative d node.
             let owner = [first, second]
                 .into_iter()
                 .find_map(|x| match self.d_nodes.get(x)?.equal {
-                    Some(crate::system::equal_distance::EqualLink::Handler { origin, .. }) => Some(origin),
+                    Some(
+                        crate::system::equal_distance::EqualLink::Handler { origin, .. }
+                        | crate::system::equal_distance::EqualLink::Derivative { origin, .. },
+                    ) => Some(origin),
                     _ => None,
                 });
             let mut nodes: Vec<LoopMember> = owner.into_iter().map(LoopMember::D).collect();
