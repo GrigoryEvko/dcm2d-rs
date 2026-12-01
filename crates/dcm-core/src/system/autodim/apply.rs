@@ -62,7 +62,7 @@ impl<F: Application + Automatic> System<F> {
         }
         let mut candidates = self.cache_candidate_dimensions(run);
         let mut position = 0;
-        match self.apply_all_at_once(&candidates, &mut position) {
+        match self.apply_all_at_once(run, checker, degree, &mut candidates, &mut position) {
             2 => return false,
             0 if position == candidates.len() => return !self.user_abort(false),
             _ => {}
@@ -85,26 +85,102 @@ impl<F: Application + Automatic> System<F> {
         candidates
     }
 
-    /// `DCM2_autodim_applier::apply_all_at_once(&position)` (0x2a9070): `find_all_at_once_candidates` (0x2a81a0) with
-    /// the strategies of `DCM2_autodim_AAO_strategy_manager::setup_strategies` (0x2a7ff0) takes the run of candidates
-    /// from `position` that one strategy accepts. A run of one candidate or less gives 1 with no other step: the
-    /// candidates go one at a time from `position`. O(1).
+    /// `DCM2_autodim_applier::apply_all_at_once(&position)` (0x2a9070). The result is 0 after a run, 1 for no run or a
+    /// rejected run, and 2 after a failed evaluate. O(k · n²) for a run of k candidates.
     ///
-    /// The only strategy is `DCM2_autodim_AAO_single_radii_strategy` (0x2a7f80): its `valid_dim` (0x2a6480) accepts
-    /// only a radius (the type 3). A candidate of another type stops the walk at once.
-    ///
-    /// # Panics
-    ///
-    /// For a radius at `position`: the strategy of the radii (`verify_part_associated`, 0x2a63b0, and
-    /// `DCM2_all_associated::find_associated`) and the application of a run (`add_to_dcm`, 0x2a8ef0) have no port.
-    fn apply_all_at_once(&mut self, candidates: &[Candidate], position: &mut usize) -> i32 {
-        if candidates.get(*position).is_some_and(|c| c.dimension.kind.0 == 3) {
-            panic!(
-                "find_all_at_once_candidates (0x2a81a0) of a radius with the single radii strategy comes with task C.1ff \
-                 (part c)"
-            );
+    /// 1. [`Self::find_all_at_once_candidates`] from `position`. A run of one candidate or less gives 1, and the
+    ///    candidates go one at a time from `position`.
+    /// 2. `add_to_dcm` (0x2a8ef0): `add_dimension` of each candidate of the run in sequence; each v node goes onto a
+    ///    stack.
+    /// 3. If `autodim_evaluate` succeeds, the degree of singularity (+3088) is not more than at the start, and slot 5
+    ///    of the checker (`reject_dimensions` of the stack, [`Self::reject_dimensions`]) gives `false`: each candidate
+    ///    of the run in sequence becomes the current v node (+2944) and goes to the callback (slot 4 of the
+    ///    dimension). The current v node stays, thus its erase and `autodim_evaluate` follow (a failure gives 2). Then
+    ///    `position` goes after the run, and the result is 0.
+    /// 4. Else each v node of the stack is erased, from its top (`cleanup_internal_dimension` and slot 21), and the
+    ///    result is 1 with `position` at its start.
+    fn apply_all_at_once(
+        &mut self,
+        run: &mut AutodimRun,
+        checker: &mut ModelChecker,
+        degree: i32,
+        candidates: &mut [Candidate],
+        position: &mut usize,
+    ) -> i32 {
+        let p = run.p;
+        let count = self.find_all_at_once_candidates(candidates, *position);
+        if count <= 1 {
+            return 1;
         }
-        1
+        let range = *position..*position + count;
+        let mut added = Vec::with_capacity(count);
+        for i in range.clone() {
+            let v = self.add_dimension(p, &candidates[i]);
+            candidates[i].node = Some(v);
+            added.push(v);
+        }
+        let accepted = self.autodim_evaluate(p)
+            && self.partitions[p].singularity_degree <= degree
+            && !self.reject_dimensions(checker, p, &added);
+        if !accepted {
+            for v in added.into_iter().rev() {
+                run.current = Some(v);
+                self.erase_current_autodim(run);
+            }
+            for i in range {
+                candidates[i].node = None;
+            }
+            return 1;
+        }
+        for i in range {
+            run.current = candidates[i].node;
+            self.send_automatic_dimension(&candidates[i]);
+            assert!(
+                run.current.is_some(),
+                "the application took the current auto-dimension v node in automatic_dimension (0x2a9070)"
+            );
+            self.erase_current_autodim(run);
+            candidates[i].node = None;
+            if !self.autodim_evaluate(p) {
+                *position = candidates.len();
+                return 2;
+            }
+        }
+        *position += count;
+        0
+    }
+
+    /// `DCM2_autodim_applier::find_all_at_once_candidates(position)` (0x2a81a0) with the strategy manager of
+    /// `setup_strategies` (0x2a7ff0). The result is the count of the run of candidates from `position`. O(nodes +
+    /// bonds) for the walks of the run.
+    ///
+    /// The only strategy is `DCM2_autodim_AAO_single_radii_strategy` (0x2a7f80). Its `valid_dim` (0x2a6480) accepts a
+    /// radius (the type 3) whose circle has no flag of the strategy and is not fixed (+140 is not 0). Then
+    /// `find_associated` of the circle flags the nodes that the circle joins (refer to
+    /// [`Self::part_associated_walks`]). The run stops at the first candidate that the strategy does not accept.
+    fn find_all_at_once_candidates(&mut self, candidates: &[Candidate], position: usize) -> usize {
+        let radii: Vec<Id<GNode>> = candidates[position.min(candidates.len())..]
+            .iter()
+            .take_while(|c| c.dimension.kind.0 == 3)
+            .map(|c| c.g1)
+            .collect();
+        if radii.is_empty() {
+            return 0;
+        }
+        self.part_associated_walks(&radii, |s, g| {
+            !s.g_nodes[g].walk && s.g_nodes[g].fixed != super::super::nodes::FixedState::FIXED
+        })
+    }
+
+    /// Slot 5 of the checker, `reject_dimensions(stack)`. O(n) in the v nodes.
+    ///
+    /// - The legacy checker (0x2a3720): a v node of the stack with a public status other than 11.
+    /// - The strict checker (0x2a7570): the model status again from 0, and `true` for the statuses 2 and 3.
+    fn reject_dimensions(&self, checker: &mut ModelChecker, p: Id<Partition>, added: &[VNode]) -> bool {
+        match checker {
+            ModelChecker::Legacy(_) => added.iter().any(|&v| self.public_v_status(v) != 11),
+            ModelChecker::Strict(_) => self.reject_dimension(checker, p, added[0]),
+        }
     }
 
     /// `DCM2_autodim_applier::apply_one_at_a_time(&position)` (0x2a8980). The result is `true` if the walk got to the
@@ -213,43 +289,49 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// `DCM2_autodim_applier::check_for_valid_dimension(candidate)` (0x2a6d30): `false` if no g node of the candidate
-    /// is under-defined (public status 11). Else `DCM2_idimension_system::check` (0x2dcf90 for two g nodes) of the
-    /// dimension of the candidate, and `true` for the results 0 and 1. O(n) plus the check.
-    ///
-    /// # Panics
-    ///
-    /// For a candidate with one g node: the check `check_r_node` (0x2db6d0) has no port.
+    /// is under-defined (public status 11). Else `DCM2_idimension_system::check` of the dimension of the candidate
+    /// (0x2dcf90 for two g nodes, 0x2dd6c0 for one), and `true` for the results 0 and 1. O(n) plus the check.
     fn check_for_valid_dimension(&mut self, p: Id<Partition>, candidate: &Candidate) -> bool {
         let under = |g: Id<GNode>| self.g_nodes[g].status == G_UNDER_DEFINED;
         if !under(candidate.g1) && !candidate.g2.is_some_and(under) {
             return false;
         }
-        let Some(g2) = candidate.g2 else {
-            panic!(
-                "check_r_node (0x2db6d0) of a candidate radius of the auto-dimension comes with task C.1ff (part c)"
-            );
-        };
-        let kind = candidate.dimension.kind;
-        let check = super::super::check::CheckDimension::Plain(kind);
-        let result = self.idim_check_with_value(p, kind, candidate.g1, g2, false, check, candidate.dimension.value);
+        let result = self.check_candidate(p, candidate.dimension, candidate.g1, candidate.g2);
         !matches!(result, NOT_POSSIBLE | super::super::check::NOT_EVALUATED)
     }
 
-    /// `DCM2_autodim_applier::add_dimension(candidate)` (0x2a8870): a d node of the dimension of the candidate in the
-    /// auto-dimension list (+2912) between the two g nodes (the d node constructor 0x405980, then slot 39
-    /// `just_constructed`). Then slot 50 (`update_cache(true)`), slot 51 (`initialise(false, true, false)`), and
-    /// `DCM2_dimension_data::setup_for_autodim` (0x3844c0), whose cleaner has no state in the port. O(1).
+    /// `DCM2_autodim_applier::add_dimension(candidate)` (0x2a8870). O(1).
     ///
-    /// # Panics
+    /// - Two g nodes: a d node of the dimension of the candidate in the auto-dimension list (+2912) between them (the
+    ///   d node constructor 0x405980, then slot 39 `just_constructed`).
+    /// - One g node: an r node of the dimension in the auto-dimension r list (+2920, the constructor 0x9401d0), then
+    ///   `DCM2_v_node::make_readout` (0xb853f0), which has no body.
     ///
-    /// For a candidate with one g node: the r node of the auto-dimension r list (+2920) has no port.
+    /// Then slot 50 (`update_cache(true)`), slot 51 (`initialise(false, true, false)`), and
+    /// `DCM2_dimension_data::setup_for_autodim` (0x3844c0), whose cleaner has no state in the port.
     fn add_dimension(&mut self, p: Id<Partition>, candidate: &Candidate) -> VNode {
+        let dimension = candidate.dimension;
         let Some(g2) = candidate.g2 else {
-            panic!("the r node of add_dimension (0x2a8870) of a candidate radius comes with task C.1ff (part c)");
+            let list = match self.partitions[p].auto_radii {
+                Some(list) => list,
+                None => {
+                    let list = self.r_lists.insert(crate::model::list::NodeList::new());
+                    self.partitions[p].auto_radii = Some(list);
+                    list
+                }
+            };
+            let app = dcm_types::AppPtr::NULL;
+            let r = self.insert_r_node(list, app, candidate.g1, dimension.kind, Some(dimension.value));
+            self.update_r_cache(r, true);
+            // Slot 51 of an r node (`DCM2_r_node::initialise`, 0x943780): the status steps, then `activate(true)`.
+            self.initialise_r_node(r);
+            self.activate_r_node(r);
+            return VNode::R(r);
         };
         let list = self.partitions[p].auto_dimensions;
-        let dimension = candidate.dimension;
         let d = self.construct_internal_d_node(candidate.g1, g2, dimension.kind, list, Some(dimension.value));
+        // A `DCM2_directed_dimension` gives its type 1 and its vector to slot 9 of the source (`directed_distance`).
+        self.d_nodes[d].data.internal_direction = dimension.direction.map(|[x, y]| d3u::geom::Vec2::new(x, y));
         self.just_constructed(d);
         self.update_d_cache(d, true);
         self.initialise_d_node_with(d, Some(false));
@@ -292,20 +374,45 @@ impl<F: Application + Automatic> System<F> {
         check: bool,
     ) -> bool {
         let _ = (checker, check);
-        let dimension = candidate.dimension;
-        let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
-            .expect("a candidate dimension has a public type");
-        let nodes = [Some(candidate.g1), candidate.g2].map(|g| g.map(g_node_handle));
-        let apps =
-            [Some(candidate.g1), candidate.g2].map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
-        self.app
-            .automatic_dimension(d_type, dimension.value, nodes, apps, [None, None], [0.0, 0.0]);
+        self.send_automatic_dimension(candidate);
         assert!(
             run.current.is_some(),
             "the application took the current auto-dimension v node in automatic_dimension (0x2a6e70)"
         );
         self.erase_current_autodim(run);
         self.autodim_evaluate(run.p)
+    }
+
+    /// Slot 4 of the dimension of a candidate, `DCM2_dimension::output_auto_dimension(g1, g2, G1, G2)` (0x380ba0): the
+    /// callback `automatic_dimension(type, value, g1, g2, ag1, ag2, null, null, 0.0, 0.0)`. A radius has a null second
+    /// g node and application pointer. O(1).
+    ///
+    /// A directed dimension has its own slot 4 (`DCM2_directed_dimension::output_auto_dimension`, 0x381720): the
+    /// callback `automatic_dir_dimension(1, value, g1, g2, ag1, ag2, vector, null, null, null, null, 0.0, 0.0)`.
+    fn send_automatic_dimension(&self, candidate: &Candidate) {
+        let dimension = candidate.dimension;
+        let nodes = [Some(candidate.g1), candidate.g2].map(|g| g.map(g_node_handle));
+        let apps =
+            [Some(candidate.g1), candidate.g2].map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
+        if let Some(vector) = dimension.direction {
+            let kind = dcm_types::ffi::DCM_directed_type(1);
+            let line = (None, dcm_types::AppPtr::NULL);
+            self.app.automatic_dir_dimension(
+                kind,
+                dimension.value,
+                nodes,
+                apps,
+                Some(vector),
+                line,
+                [None, None],
+                [0.0, 0.0],
+            );
+            return;
+        }
+        let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
+            .expect("a candidate dimension has a public type");
+        self.app
+            .automatic_dimension(d_type, dimension.value, nodes, apps, [None, None], [0.0, 0.0]);
     }
 
     /// `autodim_evaluate`, then on success `DCM2_g_node_list::output_status(0, false)` of the resolved list (+72).

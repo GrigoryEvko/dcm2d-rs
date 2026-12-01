@@ -53,7 +53,25 @@ pub struct AutoDimension {
     pub kind: ConstraintKind,
     /// The value (+16): the measured value of the model
     pub value: f64,
+    /// The vector of a `DCM2_directed_dimension` of the directed type 1 (0x387ec0, its +16), or `None` for a plain
+    /// `DCM2_dimension`. A directed dimension is a DISTANCE.
+    pub direction: Option<[f64; 2]>,
 }
+
+impl AutoDimension {
+    /// A plain `DCM2_dimension(type, value, DCM_DIMENSION_NON_RIGID)`.
+    #[must_use]
+    pub const fn plain(kind: ConstraintKind, value: f64) -> Self {
+        Self {
+            kind,
+            value,
+            direction: None,
+        }
+    }
+}
+
+/// The `DCM_directed_type` of the directed dimension of a vector: 1 (`DCM_DIRECTED_FIXED`).
+const DIRECTED_FIXED: i32 = 1;
 
 /// A `DCM2_heap_dimension` (88 bytes, constructor 0x2a6290) of the heap of the partition.
 #[derive(Clone, PartialEq, Debug)]
@@ -300,7 +318,7 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// # Panics
     ///
-    /// For a mask with a direction: the directed candidates have no port.
+    /// For a mask with the direction of a line: the directed candidates of a line have no port.
     fn mask_create_candidate_dimensions(
         &mut self,
         run: &mut AutodimRun,
@@ -312,11 +330,7 @@ impl<F: Application + Automatic> System<F> {
         match (kind, mask.direction) {
             (1, _) => self.create_candidate_dimensions(run, 1, g1, g2),
             (0, MaskDirection::None) => self.create_candidate_dimensions(run, 0, g1, g2),
-            (0, MaskDirection::Vector(_)) => not_ported(
-                "DCM2_idimension_system::create_candidate_distances(vector, g1, g2)",
-                0x2a_4820,
-                "part d",
-            ),
+            (0, MaskDirection::Vector(vector)) => self.create_candidate_vector_distances(run, vector, g1, g2),
             (0, _) => not_ported(
                 "DCM2_idimension_system::create_candidate_distances(type, line, g1, g2)",
                 0x2a_4b40,
@@ -327,6 +341,44 @@ impl<F: Application + Automatic> System<F> {
         let _ = self.user_abort(false);
     }
 
+    /// `DCM2_idimension_system::create_candidate_distances(vector, g1, g2)` (0x2a4820). O(1) plus the check.
+    ///
+    /// The node with the lower geometry type comes first. Two points get a `DCM2_directed_dimension(1, vector, |d|)`
+    /// (0x387ec0) with d = (P1 − P2) · vector, the positions in the present view (slot 50 with `true`). Then
+    /// [`Self::check_and_add`].
+    ///
+    /// # Panics
+    ///
+    /// For a geometry other than a point: the help points of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, vector,
+    /// 20)` (0x5af950) have no port.
+    fn create_candidate_vector_distances(
+        &mut self,
+        run: &mut AutodimRun,
+        vector: [f64; 2],
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) {
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        let (g1, g2) = if t1 > t2 { (g2, g1) } else { (g1, g2) };
+        if t1 != 0 || t2 != 0 {
+            not_ported(
+                "DCM2_gm_generate_dimensions of the candidate distances along a vector of a curve",
+                0x5a_f950,
+                "part c",
+            );
+        }
+        let view = self.bond_globals().view;
+        let p1 = self.bond_geometry(g1).value(&view);
+        let p2 = self.bond_geometry(g2).value(&view);
+        let d = (p1 - p2).dot(d3u::geom::Vec2::new(vector[0], vector[1]));
+        let dimension = AutoDimension {
+            kind: ConstraintKind::DISTANCE,
+            value: d.abs(),
+            direction: Some(vector),
+        };
+        self.check_and_add(run, dimension, g1, Some(g2));
+    }
+
     /// `DCM2_idimension_system::create_candidate_dimension(type, g)` (0x2a4f00) of a mask: the candidate of the
     /// radius of a circle (types 2 and 12, slot 54 of the geometry), or of the major or the minor radius of an ellipse
     /// (type 3, slots 57 and 58). Refer to [`Self::create_radius_candidate`].
@@ -335,27 +387,20 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// The body of `create_candidate_dimension(type, g)` (0x2a4f00) and of the radius loop of
-    /// `generate_dimensions(type, list)` (0x2a55b0): a geometry of the type of the radius gets a candidate, and
-    /// `check_and_add(candidate, g, null)`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For each candidate radius: the check of one geometry (`DCM2_idimension_system::check`, 0x2dd6c0, and
-    /// `check_r_node`, 0x2db6d0) has no port.
-    fn create_radius_candidate(&mut self, _run: &mut AutodimRun, kind: i32, g: Id<GNode>) {
+    /// `generate_dimensions(type, list)` (0x2a55b0): a geometry of the type of the radius gets a candidate of its
+    /// radius in the present view, and `check_and_add(candidate, g, null)`. The radius (3) of a circle (the types 2
+    /// and 12) reads slot 54 (`circle_radius(true)`), and the major radius (10) and the minor radius (11) of an
+    /// ellipse read the slots 57 and 58 with `true`. O(1) plus the check.
+    fn create_radius_candidate(&mut self, run: &mut AutodimRun, kind: i32, g: Id<GNode>) {
         let geometry = self.geometry(g).kind.0;
-        let matches = match kind {
-            10 | 11 => geometry == 3,
-            3 => geometry == 2 || geometry == 12,
-            _ => false,
+        let value = match kind {
+            10 if geometry == 3 => self.ellipse_major_radius(g, true),
+            11 if geometry == 3 => self.ellipse_minor_radius(g, true),
+            3 if geometry == 2 || geometry == 12 => self.circle_radius(g, true),
+            _ => return,
         };
-        if matches {
-            not_ported(
-                "check_and_add of a candidate radius (DCM2_idimension_system::check of one geometry, 0x2dd6c0)",
-                0x2a_4300,
-                "part c",
-            );
-        }
+        let dimension = AutoDimension::plain(ConstraintKind(kind), value);
+        self.check_and_add(run, dimension, g, None);
     }
 
     /// `DCM2_idimension_system::create_candidate_dimensions(type, g1, g2)` (0x2a51d0). O(1) plus the candidates.
@@ -420,10 +465,7 @@ impl<F: Application + Automatic> System<F> {
             (g1, g2)
         };
         let value = self.dm_measured_angle(a, b);
-        let dimension = AutoDimension {
-            kind: ConstraintKind::ANGLE,
-            value,
-        };
+        let dimension = AutoDimension::plain(ConstraintKind::ANGLE, value);
         self.check_and_add(run, dimension, a, Some(b));
     }
 
@@ -454,10 +496,7 @@ impl<F: Application + Automatic> System<F> {
             if self.shares_offset_tree(g1, g2) {
                 let d2 = self.slot_offset_distance(g2);
                 let d1 = self.slot_offset_distance(g1);
-                let dimension = AutoDimension {
-                    kind: ConstraintKind::DISTANCE,
-                    value: (d2 - d1).abs(),
-                };
+                let dimension = AutoDimension::plain(ConstraintKind::DISTANCE, (d2 - d1).abs());
                 self.check_and_add(run, dimension, g1, Some(g2));
                 return;
             }
@@ -471,10 +510,7 @@ impl<F: Application + Automatic> System<F> {
             let view = self.bond_globals().view;
             let linear = self.globals.resolutions.linear;
             let (p, q, _) = gm_near_point(&self.bond_geometry(g2), &self.bond_geometry(g1), &view, linear);
-            let dimension = AutoDimension {
-                kind: ConstraintKind::DISTANCE,
-                value: (p - q).length(),
-            };
+            let dimension = AutoDimension::plain(ConstraintKind::DISTANCE, (p - q).length());
             self.check_and_add(run, dimension, g1, Some(g2));
         }
     }
@@ -488,24 +524,33 @@ impl<F: Application + Automatic> System<F> {
     /// 3. The counter of the manager (+36) gets 1 more, and the heap gets a `DCM2_heap_dimension` with the weight, the
     ///    dimension, the two nodes, and the new counter.
     ///
-    /// # Panics
-    ///
-    /// For one geometry (a radius): the check `check_r_node` has no port.
+    /// One geometry (a radius) gets `check(dimension, type, g, null)` (0x2dd6c0, [`Self::idim_check_r`]) in step 1,
+    /// and the weight has a null second application pointer. A directed dimension gets the weight of slot 3 of
+    /// `DCM2_directed_dimension` (0x381590): `autodim_dir_weight(1, value, ag1, ag2, vector, null, null, null, 0.0,
+    /// 0.0)`.
     fn check_and_add(&mut self, run: &mut AutodimRun, dimension: AutoDimension, g1: Id<GNode>, g2: Option<Id<GNode>>) {
-        let Some(second) = g2 else {
-            not_ported("check_r_node of a candidate radius", 0x2d_b6d0, "part c");
-        };
-        let check = super::super::check::CheckDimension::Plain(dimension.kind);
-        if self.idim_check_with_value(run.p, dimension.kind, g1, second, false, check, dimension.value) == NOT_POSSIBLE
-        {
+        if self.check_candidate(run.p, dimension, g1, g2) == NOT_POSSIBLE {
             return;
         }
-        let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
-            .expect("a candidate dimension has a public type");
-        let apps = [self.geometry(g1).app, self.geometry(second).app];
-        let weight = self
-            .app
-            .autodim_weight(d_type, dimension.value, apps, [None, None], [0.0, 0.0]);
+        let apps = [Some(g1), g2].map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
+        let weight = if let Some(vector) = dimension.direction {
+            let kind = dcm_types::ffi::DCM_directed_type(DIRECTED_FIXED);
+            let null = dcm_types::AppPtr::NULL;
+            self.app.autodim_dir_weight(
+                kind,
+                dimension.value,
+                apps,
+                Some(vector),
+                null,
+                [None, None],
+                [0.0, 0.0],
+            )
+        } else {
+            let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
+                .expect("a candidate dimension has a public type");
+            self.app
+                .autodim_weight(d_type, dimension.value, apps, [None, None], [0.0, 0.0])
+        };
         if weight >= 0.0 {
             self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
             let candidate = Candidate {
@@ -519,6 +564,28 @@ impl<F: Application + Automatic> System<F> {
             let heap = run.heap.as_mut().expect("initialise_autodimensioning makes the heap");
             heap.insert(candidate, |a, b| self.dim_heap_sort(a, b));
         }
+    }
+
+    /// `DCM2_idimension_system::check` of a candidate dimension: 0x2dcf90 with no application pointer and no changed
+    /// flag for two g nodes ([`Self::idim_check_with_value`], with the vector of a directed dimension), 0x2dd6c0 for
+    /// one ([`Self::idim_check_r`]). The result is a `DCM_check_result` value. O(n) plus the jiggles.
+    pub(crate) fn check_candidate(
+        &mut self,
+        p: Id<super::super::Partition>,
+        dimension: AutoDimension,
+        g1: Id<GNode>,
+        g2: Option<Id<GNode>>,
+    ) -> i32 {
+        use super::super::check::CheckDimension;
+        let Some(second) = g2 else {
+            return self.idim_check_r(p, dimension.kind, g1, dimension.value);
+        };
+        let check = dimension
+            .direction
+            .map_or(CheckDimension::Plain(dimension.kind), |[x, y]| {
+                CheckDimension::Directed(d3u::geom::Vec2::new(x, y))
+            });
+        self.idim_check_with_value(p, dimension.kind, g1, second, false, check, dimension.value)
     }
 
     /// `dim_heap_sort_fn(a, b)` (0x2a37d0), the comparison of the heap: `true` if the candidate `a` goes after `b`.

@@ -1114,7 +1114,7 @@ impl<F: Application> System<F> {
 
     /// The walk of one r list in step 4 of `process_statuses` (0x6480f0): slot 43 with `dcm_status()` on each r node
     /// from the head. A lock r node has its own slot 43 (0x93eb40). O(n) in the length of the list.
-    fn set_r_list_output_statuses(&mut self, list: Id<NodeList<RNode>>) {
+    pub(crate) fn set_r_list_output_statuses(&mut self, list: Id<NodeList<RNode>>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
             let node = &mut self.r_nodes[r];

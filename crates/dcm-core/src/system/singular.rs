@@ -175,10 +175,9 @@ impl<F: Application> System<F> {
             let s = self.d_dcm_status(d);
             self.set_d_output_status(d, s);
         }
-        assert!(
-            self.partitions[p].auto_radii.is_none_or(|l| self.r_lists[l].is_empty()),
-            "the output status of the auto-dimension r list (+2920) in autodim_evaluate comes with task C.1ff (part c)"
-        );
+        if let Some(list) = self.partitions[p].auto_radii {
+            self.set_r_list_output_statuses(list);
+        }
         self.process_statuses_with(p, 0, false, true, false);
         // `reprocess_pruned_bonds(+2912)` (0x633da0): `correct_pruned_output_status` of each d node.
         for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, auto) {

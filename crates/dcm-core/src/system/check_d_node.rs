@@ -174,6 +174,94 @@ impl<F: Application> System<F> {
         result
     }
 
+    /// `DCM2_idimension_system::check(dimension, type, g, null)` (0x2dd6c0) in the partition `p` for a dimension of the
+    /// value `value` on one geometry (a radius of the auto-dimension). The result is a `DCM_check_result` value. O(1)
+    /// plus the jiggle.
+    ///
+    /// 1. The r node constructor (0x9401d0) with the dimension, `g`, the system radius list (+152), and no application
+    ///    pointer. `DCM2_v_node::make_readout` (0xb853f0) has no body. Then `DCM2_hr_node::passify` of its radius bond.
+    /// 2. [`Self::check_r_node`].
+    /// 3. The dimension data loses its dimension (+136 is null), and slot 21 (`erase`) deletes the r node. A system r
+    ///    node sends no `erased_node`.
+    pub(crate) fn idim_check_r(&mut self, p: Id<Partition>, kind: ConstraintKind, g: Id<GNode>, value: f64) -> i32 {
+        let list = self.system_radius_list(p);
+        let r = self.insert_r_node(list, dcm_types::AppPtr::NULL, g, kind, Some(value));
+        let bond = self.r_nodes[r].bond;
+        self.passify_radius_bond(bond);
+        let result = self.check_r_node(p, r);
+        self.r_nodes[r].data.internal_source = None;
+        self.erase_r_node(r);
+        result
+    }
+
+    /// `DCM2_idimension_system::check_r_node(r)` (0x2db6d0): a radius that does not change in a jiggle is not possible.
+    /// The result is a `DCM_check_result` value. O(1) plus the jiggle.
+    ///
+    /// 1. The apply state 1 with the last command 9, else 0. `DCM2_dm_measured_radius` (0x38a9a0) of the type of `r` on
+    ///    the geometry G of its radius bond gives m0. No measure gives 1.
+    /// 2. The apply state 2: the state of the step 1 is not in the mask 0x2130 (4, 5, 8, and 13). With the stale byte
+    ///    +2805: the byte becomes 0, the state 5, `jiggle_and_recompute(true, false, false, false)`, then the state 6.
+    ///    Else the state 6 if the last command is not 9.
+    /// 3. An internal status of G (in that state) of 11 or less gives the state 0 and 2.
+    /// 4. Else the measure again gives m1, the state 0, and 2 if |m0 − m1| ≤ t (`comisd` with `setbe`: a NaN gives 2),
+    ///    else 0. The tolerance t is 10 times the linear accuracy (g2 globals +88) if the t statuses +216, +224, and +228
+    ///    of G are 2, else the linear resolution (manager globals +88).
+    pub(crate) fn check_r_node(&mut self, p: Id<Partition>, r: Id<super::nodes::RNode>) -> i32 {
+        let kind = self.r_nodes[r].kind;
+        let g = self.radius_bonds[self.r_nodes[r].bond].g_node;
+        let last_9 = self.partitions[p].last_command == 9;
+        self.set_apply_transforms(p, ApplyState(i32::from(last_9)));
+        let Some(m0) = self.dm_measured_radius(kind, g) else {
+            return super::check::UNKNOWN;
+        };
+        let state = self.globals.apply_state.0;
+        let mask_state = u32::try_from(state).is_ok_and(|s| s <= 13 && (JIGGLE_5_STATES >> s) & 1 != 0);
+        self.set_apply_transforms(p, ApplyState(if mask_state { 5 } else { 2 }));
+        if self.partitions[p].stale {
+            self.partitions[p].stale = false;
+            self.set_apply_transforms(p, ApplyState(5));
+            self.jiggle_and_recompute(p, true, false, false, false);
+            self.set_apply_transforms(p, ApplyState(6));
+        } else if !last_9 {
+            self.set_apply_transforms(p, ApplyState(6));
+        }
+        if self.s_status(g) <= 11 {
+            self.set_apply_transforms(p, ApplyState(0));
+            return super::check::NOT_POSSIBLE;
+        }
+        let m1 = self.dm_measured_radius(kind, g).unwrap_or(f64::NAN);
+        self.set_apply_transforms(p, ApplyState(0));
+        let t = &self.g_nodes[g].t_status;
+        let tolerance = if [0, 2, 3].iter().all(|&i| t[i] == TStatus::Exact) {
+            10.0 * self.globals.linear_accuracy
+        } else {
+            self.globals.resolutions.linear
+        };
+        let difference = (m0 - m1).abs();
+        if difference.is_nan() || difference <= tolerance {
+            super::check::NOT_POSSIBLE
+        } else {
+            super::check::POSSIBLE
+        }
+    }
+
+    /// `DCM2_dm_measured_radius(type, &m, G)` (0x38a9a0) of the geometry of `g` in the present view: the radius of a
+    /// circle (slot 54 with `true`) for RADIUS, the major or the minor radius of an ellipse (the slots 57 and 58 with
+    /// `true`) for MAJOR_RADIUS and MINOR_RADIUS. `None` for the other cases. O(1).
+    pub(crate) fn dm_measured_radius(&self, kind: ConstraintKind, g: Id<GNode>) -> Option<f64> {
+        let geometry = self.geometry(g).kind;
+        match kind {
+            ConstraintKind::MAJOR_RADIUS if geometry == GeometryKind::ELLIPSE => {
+                Some(self.ellipse_major_radius(g, true))
+            }
+            ConstraintKind::MINOR_RADIUS if geometry == GeometryKind::ELLIPSE => {
+                Some(self.ellipse_minor_radius(g, true))
+            }
+            ConstraintKind::RADIUS => crate::measure::residual::measured_radius(kind, &self.value_in_view(g)),
+            _ => None,
+        }
+    }
+
     /// The two ends of a d node: the g node of the bond +120 and of its pair (+64). O(1).
     fn check_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;

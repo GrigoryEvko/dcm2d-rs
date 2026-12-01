@@ -828,11 +828,15 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, auto) {
             self.initialise_d_node_with(d, Some(a1));
         }
-        assert!(
-            self.partitions[p].auto_radii.is_none_or(|l| self.r_lists[l].is_empty()),
-            "DCM2_r_node_list::initialise of the auto-dimension r list (+2920) comes with task C.1ff (part c)"
-        );
         self.initialise_r_nodes(p);
+        // `DCM2_r_node_list::initialise(false)` of the auto-dimension r list (+2920): the candidate radius of the
+        // auto-dimension, a plain r node.
+        if let Some(list) = self.partitions[p].auto_radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                self.initialise_r_node(r);
+                self.activate_r_node(r);
+            }
+        }
         self.initialise_equations(p);
         self.p_nodes_before_preprocess(p);
         // The walks that follow read the list +56 again: the internal line of a lock (`lock_direction`, 0x942240) is

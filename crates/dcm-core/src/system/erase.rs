@@ -118,8 +118,8 @@ impl<F: Application> System<F> {
         self.dynamic_checker = None;
     }
 
-    /// Return the partition of an r node: slot 28 through the owner of its list, the radius list (+160) of a
-    /// partition. O(p) in the partitions.
+    /// Return the partition of an r node: slot 28 through the owner of its list, the radius list (+160), the system
+    /// radius list (+152), or the auto-dimension r list (+2920) of a partition. O(p) in the partitions.
     ///
     /// # Panics
     ///
@@ -133,8 +133,11 @@ impl<F: Application> System<F> {
         self.partition_list
             .iter()
             .copied()
-            .find(|&p| self.partitions[p].radii == Some(list))
-            .expect("each r node list is the radius list of a partition")
+            .find(|&p| {
+                let q = &self.partitions[p];
+                [q.radii, q.system_radii, q.auto_radii].contains(&Some(list))
+            })
+            .expect("each r node list is a radius list of a partition")
     }
 
     /// `DCM2_idimension_system::erase_node(DCM2_g_node *)` (0x642420) on the partition `p` of `g`. O(n) in the nodes
