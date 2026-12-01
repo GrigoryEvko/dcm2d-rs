@@ -509,6 +509,7 @@ mod tests {
                 axis: Vec2::new(axis.0, axis.1),
                 value,
                 sense: 1,
+                app_supplies: false,
             },
         )
     }
@@ -521,6 +522,7 @@ mod tests {
                 axis: Vec2::new(centre.0, centre.1),
                 value,
                 sense: 1,
+                app_supplies: false,
             },
         )
     }

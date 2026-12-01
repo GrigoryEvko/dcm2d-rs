@@ -347,11 +347,10 @@ impl<F: Application + Automatic> System<F> {
         let kind = geometry.kind;
         match t {
             8 => {
-                if kind == GeometryKind::SPLINE {
-                    not_ported(
-                        "the rigid test of a spline in appropriate_geometry_for_equivalence_constraint",
-                        0x28_da20,
-                    );
+                // Slot 58 of the node data (+120) gives the spline data of a spline, and its slot 24
+                // (`DCM2_spline_g_node_data::rigid`) tests the rigidity (+36) for 0.
+                if let Some(spline) = geometry.spline.as_deref() {
+                    return spline.rigidity == 0;
                 }
                 matches!(kind.0, 0..=4 | 12)
             }

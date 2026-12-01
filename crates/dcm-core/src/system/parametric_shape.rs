@@ -29,6 +29,23 @@ const SET_TYPE_BITS: u32 = 0x400_0380;
 const COPY_BASE_RIGID: u32 = 0x2_0000;
 
 impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::regenerate_all_parametrics()` (0x635f20) of the partition `p`: with a parametric in the
+    /// global data (+20), [`Self::regenerate_parametrics`] with the update type 0 of the unknown list (+56), the
+    /// resolved list (+72), and the unresolved list (+80). O(n) in the nodes, plus the regenerates.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::regenerate_parametrics`].
+    pub fn regenerate_all_parametrics(&mut self, p: Id<super::Partition>) {
+        if self.partitions[p].global_data.parametrics == 0 {
+            return;
+        }
+        let q = &self.partitions[p];
+        for list in [q.unknown, q.resolved, q.unresolved] {
+            self.regenerate_parametrics(list, 0);
+        }
+    }
+
     /// `DCM2_g_node_list::regenerate_parametrics(global_data, update_type)` (0x72fc50) of the list `list`. O(n) in the
     /// nodes of the list, plus the regenerates.
     ///

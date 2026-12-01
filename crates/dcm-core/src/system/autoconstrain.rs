@@ -21,6 +21,7 @@ pub mod candidates;
 pub mod classes;
 pub mod frame;
 pub mod output;
+pub mod symmetric;
 
 use dcm_frustum::app::Application;
 use dcm_frustum::automatic::Automatic;
@@ -297,17 +298,15 @@ impl<F: Application + Automatic> System<F> {
 
     /// `splines_and_conics_previous_eq_current(true, false)` (0x63c620) of the auto-constrain: with the argument
     /// `true`, the walk of the three g lists runs also with no spline and no conic in the global data. A plain
-    /// geometry has no work, thus only a spline or a conic changes the model. O(n).
+    /// geometry has no work, thus only a spline or a conic changes the model. The second argument `false` gives
+    /// `DCM2_apply_transforms(globals, true, 0)`: the walk is in the apply state 0. Each spline reloads its curve
+    /// "previous", and each conic its copy "previous". O(n) in the nodes, plus the control points.
     ///
     /// # Panics
     ///
-    /// For a spline or a conic (task C.1fe): the reload of the copies "previous" in the apply state 0.
+    /// For the stops of the reload of the curves.
     fn autocon_previous_eq_current(&mut self, p: Id<Partition>) {
-        assert!(
-            !self.splines_or_conics(p),
-            "splines_and_conics_previous_eq_current(true, false) (0x63c620) of a spline or a conic in the \
-             auto-constrain comes with task C.1fe"
-        );
+        self.splines_and_conics_previous_eq_current(p);
     }
 
     /// `DCM2_idimension_system::autoconstrain(L, A, type, mask2, pass, check, mL, mA)` (0x2a2050): the work of one
