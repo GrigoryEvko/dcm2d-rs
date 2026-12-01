@@ -1002,4 +1002,70 @@ forward! {
     /// `dimension_system::update_extensions(g_node *)` (0x3a1790). Refer to `DCM_update_extensions` (0x39a8d0).
     update_extensions = "_ZN16dimension_system17update_extensionsEP6g_node" => curves::DCM_update_extensions:
         fn(gn: *mut ffi::g_node) -> core::ffi::c_uint;
+    /// `dimension_system::autoconstrain(double, double, int, g_node **, int, g_node **, int, g_node **, int,
+    /// g_node **, int, g_node **, int, g_node **, int)` (0x3b4360). Refer to `DCM_autoconstrain` (0x39b320).
+    autoconstrain = "_ZN16dimension_system13autoconstrainEddiPP6g_nodeiS2_iS2_iS2_iS2_iS2_i"
+        => dcm_capi::autoconstrain::DCM_autoconstrain: fn(
+            value1: f64,
+            value2: f64,
+            n1: c_int,
+            gns1: *mut *mut ffi::g_node,
+            n2: c_int,
+            gns2: *mut *mut ffi::g_node,
+            n3: c_int,
+            gns3: *mut *mut ffi::g_node,
+            n4: c_int,
+            gns4: *mut *mut ffi::g_node,
+            n5: c_int,
+            gns5: *mut *mut ffi::g_node,
+            n6: c_int,
+            gns6: *mut *mut ffi::g_node,
+            n7: c_int
+        ) -> ffi::DCM_autocon_result;
+    /// `dimension_system::autoconstrain(DCM_autocon_options *)` (0x3b4de0). Refer to `DCM_autoconstrain2` (0x39b330).
+    autoconstrain2 = "_ZN16dimension_system13autoconstrainEP19DCM_autocon_options"
+        => dcm_capi::autoconstrain::DCM_autoconstrain2:
+        fn(autocon_options: *mut ffi::DCM_autocon_options) -> ffi::DCM_autocon_result;
+    /// `dimension_system::deduce_constraints(double, double, DCM_d_type)` (0x3b3810). Refer to
+    /// `DCM_deduce_constraints0` (0x39b2d0).
+    deduce_constraints0 = "_ZN16dimension_system18deduce_constraintsEdd10DCM_d_type"
+        => dcm_capi::deduce::DCM_deduce_constraints0: fn(value1: f64, value2: f64, d_type: ffi::DCM_d_type) -> c_int;
+    /// `dimension_system::deduce_constraints(double, double, DCM_d_type, g_node *)` (0x3b3a00). Refer to
+    /// `DCM_deduce_constraints1` (0x39b2e0).
+    deduce_constraints1 = "_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_node"
+        => dcm_capi::deduce::DCM_deduce_constraints1:
+        fn(value1: f64, value2: f64, d_type: ffi::DCM_d_type, gn: *mut ffi::g_node) -> c_int;
+    /// `dimension_system::deduce_constraints(double, double, DCM_d_type, g_node *, g_node *)` (0x3b3c20). Refer to
+    /// `DCM_deduce_constraints2` (0x39b2f0).
+    deduce_constraints2 = "_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_"
+        => dcm_capi::deduce::DCM_deduce_constraints2: fn(
+            value1: f64,
+            value2: f64,
+            d_type: ffi::DCM_d_type,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node
+        ) -> c_int;
+    /// `dimension_system::deduce_constraints(double, double, DCM_d_type, g_node *, g_node *, g_node *)` (0x3b3e60).
+    /// Refer to `DCM_deduce_constraints3` (0x39b300).
+    deduce_constraints3 = "_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_S2_"
+        => dcm_capi::deduce::DCM_deduce_constraints3: fn(
+            value1: f64,
+            value2: f64,
+            d_type: ffi::DCM_d_type,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node,
+            gn3: *mut ffi::g_node
+        ) -> c_int;
+    /// `dimension_system::deduce_constraints(double, double, DCM_d_type, g_node *, g_node *, g_node *, g_node *)`
+    /// (0x3b40d0). Refer to `DCM_deduce_constraints4` (0x39b310).
+    deduce_constraints4 = "_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_S2_S2_"
+        => dcm_capi::deduce::DCM_deduce_constraints4: fn(
+            value1: f64,
+            value2: f64,
+            d_type: ffi::DCM_d_type,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node,
+            gn3: *mut ffi::g_node,
+            gn4: *mut ffi::g_node
+        ) -> c_int;
 }

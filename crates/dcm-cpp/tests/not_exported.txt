@@ -2,16 +2,6 @@
 # exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
 # these. Remove a line when its symbol gets a port. Lines that start with # are comments.
 
-# The C functions of these methods are stubs of dcm-capi: DCM_autoconstrain, DCM_autoconstrain2, and
-# DCM_deduce_constraints0 thru 4 (0x3b4360, 0x3b4de0, 0x3b3810 thru 0x3b40d0).
-_ZN16dimension_system13autoconstrainEddiPP6g_nodeiS2_iS2_iS2_iS2_iS2_i
-_ZN16dimension_system13autoconstrainEP19DCM_autocon_options
-_ZN16dimension_system18deduce_constraintsEdd10DCM_d_type
-_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_node
-_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_
-_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_S2_
-_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_S2_S2_
-
 # Task C.1ff (autodimension) owns these methods and their C functions.
 _ZN16dimension_system13autodimensionEP19DCM_autodim_options
 _ZN16dimension_system13autodimensionEv
