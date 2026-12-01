@@ -731,6 +731,34 @@ impl<F: Application> System<F> {
         false
     }
 
+    /// The test of an internal equal curvature d node `d` (the type 51 with an equal derivative handler) in
+    /// `not_resolvable` (0xab9bb0, decompiled lines 363 thru 398). O(h) in the hes nodes.
+    ///
+    /// With g1 (the g node of the bond +120) a circle or an ellipse (the types 2, 3, and 12), the other internal d
+    /// node (`DCM2_equal_derivative_handler::other`, 0x471150: the d node of the next hes node of the circular list)
+    /// gives its g1. Only a g1 that is an alias parametric and not an ellipse goes on to the test of the fixed shape
+    /// (`fixed_shape_in_subdiagram`), and then of the p node of g1 and the other d node (`DCM2_g_node::parameter_node`).
+    /// With no p node, the test changes nothing, thus the port does not read the fixed shape.
+    ///
+    /// # Panics
+    ///
+    /// For a p node at that end (the curvature at the parameter of the p node, task C.1fc).
+    fn internal_equal_curvature_not_resolvable(&self, d: Id<DNode>) {
+        let g1 = self.d_ends(d)[0];
+        if !matches!(self.geometry(g1).kind.0, 2 | 3 | 12) {
+            return;
+        }
+        let other = self.equal_derivative_other(d);
+        let g = self.d_ends(other)[0];
+        if self.geometry(g).kind == GeometryKind::ELLIPSE || !self.an_alias_parametric(g) {
+            return;
+        }
+        assert!(
+            self.parameter_node_of_bond(g, self.d_nodes[other].bonds[0]).is_none(),
+            "the p node of an internal equal curvature in not_resolvable (0xab9bb0) comes with task C.1fc"
+        );
+    }
+
     /// `DCM2_subdiagram::not_resolvable()` (0xab9bb0): `true` if the subdiagram cannot go to the numeric solver. O(n)
     /// in the records.
     ///
@@ -759,10 +787,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each path of the original that the slice does not have: the types 51 and 66, a coincident with an end of
-    /// the type 12, a dependent of the type 6 with an angle (`DCM2_g_node::rotating_line_bond`), an alias parametric
-    /// member that is an offset curve, and a split parent in `has_angle` or in
-    /// `regenerated_parametric_not_resolvable`.
+    /// For each path of the original that the slice does not have: the type 66, a coincident with an end of the type
+    /// 12, a dependent of the type 6 with an angle (`DCM2_g_node::rotating_line_bond`), an alias parametric member that
+    /// is an offset curve, a split parent in `has_angle` or in `regenerated_parametric_not_resolvable`, and the panics
+    /// of `internal_equal_curvature_not_resolvable` (a p node of an internal equal curvature).
     pub fn not_resolvable(&self, s: &mut Subdiagram) -> bool {
         if s.g.is_empty() {
             return true;
@@ -784,10 +812,9 @@ impl<F: Application> System<F> {
                 kind.0 != 66,
                 "the rigid copy path of not_resolvable (0xab9bb0) is not in the slice"
             );
-            assert!(
-                kind.0 != 51,
-                "the internal equal curvature of not_resolvable (0xab9bb0) is not in the slice"
-            );
+            if kind.0 == 51 && self.an_internal_equal_derivative(d) {
+                self.internal_equal_curvature_not_resolvable(d);
+            }
             if kind == ConstraintKind::COINCIDENT {
                 assert!(
                     self.d_ends(d).iter().all(|&g| self.geometry(g).kind != TYPE_12),

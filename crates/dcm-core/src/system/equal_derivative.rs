@@ -21,7 +21,9 @@ use d3u::geom::Vec2;
 use super::System;
 use super::equal_distance::{EqualLink, EqualSizeKind};
 use super::nodes::{Bond, DNode, GNode};
-use crate::construct::direction_point::{aligned_target, direction_angle, relax_direction};
+use crate::construct::direction_point::{
+    RelaxKind, aligned_target, direction_angle, relax_derivative_parameter, relax_direction,
+};
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
@@ -700,39 +702,60 @@ impl<F: Application> System<F> {
     /// With no help point in the data of `x` (`n_help_points`), the result is `false` and 0. Else the end of the bond
     /// +120 has the help parameter. A locked end reads `DCM2_dim_end::help_parameter` first. For the types 49, 51, and
     /// 52, `DCM2_dim_end::dm_relax_derivative_parameter_double(&t, g1, s, is_curvature, measured side)` (0x3927c0)
-    /// with s the size of the equal size (slot 377) and the measured side (bit 0x10 of +120) of the data of `x`. For
-    /// the type 49 it is `DCM2_parametric_direction_point` (0x77e6d0) with the target s (with the side) and the side
-    /// of the end ([`relax_direction`]).
+    /// with s the size of the equal size (slot 377), `is_curvature` of the equal derivative d node (slot 205,
+    /// 0x45db60: the byte +312 of the status slot of the apply state), and the measured side (bit 0x10 of +120) of the
+    /// data of `x`, with the side of the end:
+    ///
+    /// - The type 49: `DCM2_parametric_direction_point` (0x77e6d0) with the target s, or s + π for a side that is
+    ///   clear ([`relax_direction`]).
+    /// - The type 51: `DCM2_parametric_curvature_point` (0x77ebc0) with `is_curvature`, else
+    ///   `DCM2_parametric_radius_point` (0x77f0b0), each with the target s, or −s for a side that is clear
+    ///   ([`relax_derivative_parameter`]).
     ///
     /// # Panics
     ///
-    /// For the types 51 thru 54, for the byte +560 of the equal size (task C.1ex), and for the panics of
-    /// [`Self::derivative_end_help_point`] and [`relax_direction`].
+    /// For the type 52 (`DCM2_parametric_curvature_derivative_point`, 0x77f590, task C.1fc) and the types 53 and 54
+    /// (`dm_relax_derivative_parameter_vec`, task C.1fc), for the byte +560 of the equal size (task C.1fc), and for
+    /// the panics of [`Self::derivative_end_help_point`] and of the relax.
     #[must_use]
     pub fn equal_derivative_handler_help_parameter(&self, x: Id<DNode>) -> (bool, f64) {
         let node = &self.d_nodes[x];
         if !node.data.help_points.contains(&true) {
             return (false, 0.0);
         }
-        let Some(EqualLink::Derivative { size, .. }) = node.equal else {
+        let Some(EqualLink::Derivative { size, origin, .. }) = node.equal else {
             panic!("get_help_parameter (0x470790) of a d node with no equal derivative handler");
         };
         assert!(
-            node.kind == ConstraintKind::DERIV1_DIR,
-            "DCM2_equal_derivative_handler::get_help_parameter (0x470790) of the internal type {} comes with task C.1ex",
+            matches!(node.kind.0, 49 | 51),
+            "DCM2_equal_derivative_handler::get_help_parameter (0x470790) of the internal type {} comes with task C.1fc",
             node.kind.0
         );
         assert!(
             !self.equal_size(size).scalar_size,
-            "get_help_parameter (0x470790) with the byte +560 of the equal size comes with task C.1ex"
+            "get_help_parameter (0x470790) with the byte +560 of the equal size comes with task C.1fc"
         );
         let g1 = self.bonds[node.bonds[0]].g_node;
         let curve = self.bond_geometry(g1);
         let start = self.derivative_end_help_point(x, 0, &curve);
         let (_, side) = self.equal_derivative_end_parameter(x, 0);
         let aligned = node.data.flags & flags::MEASURED_SIDE != 0;
-        let target = aligned_target(aligned, self.equal_scalar_size(size));
-        relax_direction(target, &start, side, &curve, &self.bond_globals())
+        let s = self.equal_scalar_size(size);
+        if node.kind == ConstraintKind::DERIV1_DIR {
+            return relax_direction(aligned_target(aligned, s), &start, side, &curve, &self.bond_globals());
+        }
+        let slot = super::edit::status_slot(self.globals.apply_state.0);
+        let is_curvature = self
+            .equal_derivative_class(origin)
+            .expect("the origin of an internal equal derivative is an equal derivative d node")
+            .is_curvature[slot];
+        let kind = if is_curvature {
+            RelaxKind::Curvature
+        } else {
+            RelaxKind::Radius
+        };
+        let target = if aligned { s } else { -s };
+        relax_derivative_parameter(kind, target, &start, side, &curve, &self.bond_globals())
     }
 
     /// `DCM2_equal_derivative_d_node::get_help_parameters(&t1, &t2)` (slot 192, 0x45e210) of the equal derivative
@@ -878,6 +901,25 @@ impl<F: Application> System<F> {
         }
         let (_, t) = self.equal_derivative_handler_help_parameter(x);
         self.write_relaxed_end_parameter(x, 0, t);
+    }
+
+    /// `DCM2_equal_derivative_handler::other()` (0x471150) of the internal d node `x`: the d node of the next hes node
+    /// (+16) in the circular hes list of its equal size. O(h) in the hes nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `x` has no equal derivative handler or is not in the hes list of its equal size.
+    #[must_use]
+    pub fn equal_derivative_other(&self, x: Id<DNode>) -> Id<DNode> {
+        let Some(EqualLink::Derivative { size, .. }) = self.d_nodes[x].equal else {
+            panic!("DCM2_equal_derivative_handler::other (0x471150) of a d node with no equal derivative handler");
+        };
+        let hes = &self.equal_size(size).hes;
+        let i = hes
+            .iter()
+            .position(|&d| d == x)
+            .expect("an internal equal derivative is in the hes list of its equal size");
+        hes[(i + 1) % hes.len()]
     }
 
     /// `DCM2_equal_derivative_handler::reset_for_compute()` (0x470690), which `DCM2_d_node::reset_for_compute`
