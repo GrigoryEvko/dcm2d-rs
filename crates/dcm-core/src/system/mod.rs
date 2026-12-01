@@ -25,6 +25,7 @@ pub mod constrained_to_fixed;
 pub mod copy;
 pub mod curves;
 pub mod decomposition;
+pub mod deduce;
 pub mod delete;
 pub mod depth;
 pub mod derived;
@@ -473,6 +474,9 @@ pub struct Partition {
     /// `DCM2_set_compute_in_steps_tidy_up` (0x9d5440) writes 0 with the byte +2753 ([`Self::compute_in_steps`]).
     /// `try_homotopy_solving` (0x75cc10) lets a homotopy start during the steps if it is set.
     pub try_harder_steps: bool,
+    /// The `DCM2_deduce` object (+2712) of the deduce of constraints. The constructor of the partition makes it with
+    /// the typed value of option 10300. Refer to [`deduce`].
+    pub deduce: deduce::DeduceState,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -561,6 +565,7 @@ impl Partition {
             subdiagram_made: core::cell::Cell::new(false),
             distance_handler: None,
             try_harder_steps: false,
+            deduce: deduce::DeduceState::default(),
         }
     }
 }

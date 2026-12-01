@@ -29,7 +29,12 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 52] = [
+pub const BOUND: [&str; 57] = [
+    "DCM_deduce_constraints0",
+    "DCM_deduce_constraints1",
+    "DCM_deduce_constraints2",
+    "DCM_deduce_constraints3",
+    "DCM_deduce_constraints4",
     "DCM_help_parameters",
     "DCM_query_offset_distance",
     "DCM_conic_evaluator",
@@ -601,6 +606,27 @@ impl PortPlay {
                 Box::new(move |s| {
                     let status = ffi::DCM_chirality_status::from(s.change_chirality(d, g1, g2)).0;
                     Ok((Vec::new(), Some(Value::Int(status.into()))))
+                })
+            }
+            "DCM_deduce_constraints0"
+            | "DCM_deduce_constraints1"
+            | "DCM_deduce_constraints2"
+            | "DCM_deduce_constraints3"
+            | "DCM_deduce_constraints4" => {
+                let (linear, angular) = (typed.double(0)?, typed.double(1)?);
+                let kind = typed.enumeration(2, "DCM_d_type")?;
+                let count = typed.args.len().saturating_sub(3);
+                let g: Vec<Id<GNode>> = (0..count).map(|i| typed.node(3 + i)).collect::<Result<_, _>>()?;
+                Box::new(move |s| {
+                    let result = match *g.as_slice() {
+                        [] => s.deduce_constraints(linear, angular, kind),
+                        [g1] => s.deduce_constraints_on_1(linear, angular, kind, g1),
+                        [g1, g2] => s.deduce_constraints_on_2(linear, angular, kind, g1, g2),
+                        [g1, g2, g3] => s.deduce_constraints_on_3(linear, angular, kind, [g1, g2, g3]),
+                        [g1, g2, g3, g4] => s.deduce_constraints_on_4(linear, angular, kind, [g1, g2, g3, g4]),
+                        _ => return Err(format!("{name} has more than four g nodes")),
+                    };
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
                 })
             }
             "DCM_check_type" => {

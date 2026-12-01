@@ -125,7 +125,7 @@ impl<F: Application> System<F> {
 
     /// One merge step of [`Self::merge_many`]: `reset(false, false, true, false)` of `o`, `move_nodes(o, t)`, and
     /// `safe_delete(o)`. O(n) in the nodes of `o`.
-    fn merge_into(&mut self, t: Id<Partition>, o: Id<Partition>) {
+    pub(crate) fn merge_into(&mut self, t: Id<Partition>, o: Id<Partition>) {
         self.reset_partition(o, true);
         self.move_nodes(o, t);
         self.safe_delete(o);

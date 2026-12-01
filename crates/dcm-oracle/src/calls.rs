@@ -1241,7 +1241,8 @@ mod tests {
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
         assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
-        assert!(stubs.len() >= 10, "{stubs:?}");
+        assert!(!stubs.contains("DCM_deduce_constraints0") && !stubs.contains("DCM_deduce_constraints4"));
+        assert!(stubs.len() >= 3, "{stubs:?}");
         assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));
         assert!(stub_cause("DCM_autoconstrain").starts_with("DCM_autoconstrain has no port"));
     }
