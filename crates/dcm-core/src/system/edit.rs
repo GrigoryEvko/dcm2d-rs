@@ -89,6 +89,10 @@ impl<F: Application> System<F> {
             .links
             .list_field()
             .expect("an application g node is in a list");
+        if let Some(&set) = self.set_lists.get(&list) {
+            // Slot 6 of a `DCM2_set_g_node_list` gives the partition of its set.
+            return self.partition_of(set);
+        }
         *self.owner.get(&list).expect("each g node list belongs to a partition")
     }
 

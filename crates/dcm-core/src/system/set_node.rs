@@ -97,6 +97,9 @@ pub struct SetNodeData {
     /// write (0, 1), and the cache refresh (slot 175) writes the answer of the application. `None` for each other set
     /// geometry, which has no cache.
     pub direction: Option<Vec2>,
+    /// The application members (+552, the count +560): `add_application_g_node` (0x95bfc0) adds a node that is not
+    /// in the array at its end, and `remove_application_g_node` (0x95c180) removes it and keeps the sequence.
+    pub app_members: Vec<Id<GNode>>,
 }
 
 /// The freedoms of a set: `DCM2_set_utils::dof_description` (16 bytes). The sum of the first three values is the
@@ -159,6 +162,7 @@ impl<F: Application> System<F> {
             scaling_centre: 1,
             scaling_centre_geometry: AppPtr::NULL,
             direction: (caching && kind.anisotropic()).then_some(Vec2::new(0.0, 1.0)),
+            app_members: Vec::new(),
         }));
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);

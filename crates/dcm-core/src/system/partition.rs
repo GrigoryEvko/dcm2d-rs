@@ -529,6 +529,9 @@ impl<F: Application> System<F> {
     /// first). The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
     /// nodes of the list +184.
     fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        if let Some(set) = self.g_nodes[x].original_set {
+            found(&mut self.g_nodes, set, &mut walk.g);
+        }
         self.fill_origin_v_nodes(x, group, walk);
         if let Some(variable) = self.g_nodes[x].public_variable.as_deref() {
             let dimension = variable.dimension;
@@ -559,6 +562,12 @@ impl<F: Application> System<F> {
         let origins = self.g_nodes[x].app_g_nodes.len();
         for &g in &references[origins..] {
             found(&mut self.g_nodes, g, &mut walk.g);
+        }
+        // `DCM2_set_g_node::associated` (0x6a91a0): the application members (+552) after the node data.
+        if let Some(data) = self.g_nodes[x].app_set.as_deref() {
+            for m in data.app_members.clone() {
+                found(&mut self.g_nodes, m, &mut walk.g);
+            }
         }
     }
 
@@ -737,6 +746,13 @@ impl<F: Application> System<F> {
             let target = self.partitions[array[index(n)]].unknown;
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(target), None);
             move_to_tail(&mut self.g_nodes, &mut self.g_lists, g);
+            // The walk flag is a `DCM2_flag` of the original, which its destructor takes from each flagged node: also
+            // from the members of a set, which are in no list of main.
+            if self.g_nodes[g].app_set.is_some() {
+                for m in self.set_members(g) {
+                    self.g_nodes[m].walk = false;
+                }
+            }
         }
         let dimensions = self.partitions[self.main].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
