@@ -1530,9 +1530,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_equal_size::fixed_freedoms(&f, a2)` (slot 88, 0x47f790): f is 1 if the count +16 of the hes list (+528,
     /// the active hes nodes) is more than 0, else 0. The result (the rigid freedoms) is always 0. O(1).
+    ///
+    /// `DCM2_equal_der::fixed_freedoms` (0x47fad0) of the vector of an equal derivative gives 2 in place of 1.
     #[must_use]
     pub fn equal_size_fixed_freedoms(&self, g: Id<GNode>) -> (i32, i32) {
-        (i32::from(self.equal_size(g).active > 0), 0)
+        let es = self.equal_size(g);
+        let per = if es.kind.derivative_vector() { 2 } else { 1 };
+        (per * i32::from(es.active > 0), 0)
     }
 
     /// `DCM2_equal_size::all_active_in_subdiagram(s)` (0x482c60): `true` if the subdiagram contains the d node of each

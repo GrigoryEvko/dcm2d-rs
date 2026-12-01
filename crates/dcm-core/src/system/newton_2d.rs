@@ -13,9 +13,9 @@
 //!
 //! A step that gets to a bound takes the `DCM2_nr2_step` action (vtable 0xd973b8) of `generate_step`
 //! (`Newton2d::step_to_bound`), and `update_bounds` the `DCM2_nr2_bounds` action (vtable 0xd97400), whose
-//! functions for a `DCM2_function_bound` and a `DCM2_parametric_limit` are the empty base functions. A bound of an
-//! ellipse limit (`handle_elim`) and a step with a small determinant (`generate_zero_curvature_step`) stop with a
-//! named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 are not in the port,
+//! functions for a `DCM2_function_bound` and a `DCM2_parametric_limit` are the empty base functions, and for a
+//! `DCM2_ellipse_limit` a map of the value into the period. A step with a small determinant
+//! (`generate_zero_curvature_step`) stops with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 are not in the port,
 //! as in [`super::newton_1d`]. The field documentation gives the offset of each field in `DCM2_newtraph_2D`.
 
 use d3u::geom::Vec2;
@@ -181,8 +181,7 @@ impl Newton2d {
     ///
     /// # Panics
     ///
-    /// For the limits of an ellipse at a bound in `generate_step` or `update_bounds`, and for a small determinant
-    /// (`generate_zero_curvature_step`): task B.3.
+    /// For a small determinant (`generate_zero_curvature_step`): task B.3.
     pub fn run_solver(
         &mut self,
         si: &mut impl Nr2Interface,
@@ -226,7 +225,7 @@ impl Newton2d {
                 self.result = self.x;
                 return Some(self.x);
             }
-            if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds(si) {
+            if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds(si, relative) {
                 break;
             }
             iteration += 1;
@@ -447,7 +446,8 @@ impl Newton2d {
 
     /// `accept_action(DCM2_nr2_step(this, direction), A, ε)` (slot 9) of the active bound `upper` of the variable `i`,
     /// which calls `DCM2_nr2_step::handle_bnd(bound, ε)` (0x743ef0): a `DCM2_parametric_limit` calls `handle_plim`
-    /// (0x743ed0), which calls `handle_bnd` again. O(1).
+    /// (0x743ed0) and a `DCM2_ellipse_limit` (the bounds ±10π of [`Nr1Limits::Ellipse`]) calls `handle_elim` (0x743ee0),
+    /// which call `handle_bnd` again. O(1).
     ///
     /// With the state s (+8) of the bound, its value b, and the other variable j:
     ///
@@ -461,15 +461,7 @@ impl Newton2d {
     /// `set_failure` 11 or 13 for i = u (the upper and the lower bound of u) and 11 or 12 for i = v, and the lower
     /// bound of j more than w gives 12 or 14 for i = u and 13 or 14 for i = v. The branch of the original for a step
     /// less than ε at the start (the sign of step·d) cannot occur after the test |step_i| > ε.
-    ///
-    /// # Panics
-    ///
-    /// For the limits of an ellipse (`handle_elim`, task B.3).
     fn step_to_bound(&mut self, i: usize, upper: bool, direction: Vec2, relative: f64) {
-        assert!(
-            !matches!(self.handlers[i], Nr1Limits::Ellipse { .. }),
-            "DCM2_nr2_step::handle_elim (0x743ee0) of the limits of an ellipse comes with task B.3"
-        );
         let k = usize::from(upper);
         let j = 1 - i;
         let value = if upper { self.upper[i] } else { self.lower[i] };
@@ -555,21 +547,25 @@ impl Newton2d {
     ///
     /// The active bound of u, else the active bound of v, gets `accept_action` with a `DCM2_nr2_bounds` (vtable
     /// 0xd97400): a `DCM2_function_bound` and a `DCM2_parametric_limit` call the empty base functions `handle_bnd`
-    /// (0x2c2080) and `handle_plim` (0x2c20a0). Then that variable has no active bound (only one of the two in a
-    /// call), and with a status 6 thru 14, slot 0 of the interface (`NR2_data`) writes the residuals and the
-    /// derivatives at x (its result is not read).
-    ///
-    /// # Panics
-    ///
-    /// For the limits of an ellipse (`DCM2_nr2_bounds::handle_elim`, 0x7445a0, task B.3).
-    fn update_bounds(&mut self, si: &mut impl Nr2Interface) -> bool {
+    /// (0x2c2080) and `handle_plim` (0x2c20a0). A `DCM2_ellipse_limit` calls `DCM2_nr2_bounds::handle_elim(ε, bound)`
+    /// (0x7445a0): a value x of the variable with |x| > 2π becomes `fmod(x, 2π)`, and then an x less than −ε increases
+    /// by 2π. Then that variable has no active bound (only one of the two in a call), and with a status 6 thru 14,
+    /// slot 0 of the interface (`NR2_data`) writes the residuals and the derivatives at x (its result is not read).
+    fn update_bounds(&mut self, si: &mut impl Nr2Interface, relative: f64) -> bool {
+        use core::f64::consts::TAU;
         let Some(i) = (0..2).find(|&i| self.active[i].is_some()) else {
             return (6..=14).contains(&self.status);
         };
-        assert!(
-            !matches!(self.handlers[i], Nr1Limits::Ellipse { .. }),
-            "DCM2_nr2_bounds::handle_elim (0x7445a0) of the limits of an ellipse comes with task B.3"
-        );
+        if matches!(self.handlers[i], Nr1Limits::Ellipse { .. }) {
+            let mut v = self.x[i];
+            if v.abs() > TAU {
+                v %= TAU;
+            }
+            if -relative > v {
+                v += TAU;
+            }
+            self.x[i] = v;
+        }
         self.active[i] = None;
         if !(6..=14).contains(&self.status) {
             return false;
@@ -582,19 +578,9 @@ impl Newton2d {
 }
 
 /// `is_limit` (slot 6) of a bound: 1 for a `DCM2_parametric_limit` (0x2c2050, the limits of a curve), 0 for a
-/// `DCM2_function_bound` (0x2c2030). O(1).
-///
-/// # Panics
-///
-/// For the limits of an ellipse (task B.3).
-fn is_limit(handler: Nr1Limits) -> bool {
-    match handler {
-        Nr1Limits::Curve { .. } => true,
-        Nr1Limits::Default | Nr1Limits::Bounds { .. } => false,
-        Nr1Limits::Ellipse { .. } => {
-            panic!("is_limit of a DCM2_ellipse_limit in DCM2_newtraph_2D::generate_step comes with task B.3")
-        }
-    }
+/// `DCM2_function_bound` (0x2c2030) and for a `DCM2_ellipse_limit` (`DCM2_curve_limit::is_limit`, 0x2c2040). O(1).
+const fn is_limit(handler: Nr1Limits) -> bool {
+    matches!(handler, Nr1Limits::Curve { .. })
 }
 
 /// The limit of a step by a maximum m (`generate_step`, 0x74bab1 and 0x74bb30): if |d| > m (`comisd` with `jbe`),
