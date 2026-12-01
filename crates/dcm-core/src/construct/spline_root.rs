@@ -817,6 +817,20 @@ pub fn parametric_projected_line(
     globals: &BondGlobals,
     mode: i32,
 ) -> (bool, Vec2, f64) {
+    let (ok, point, t, _) = projected_line_with_info(q, direction, t, curve, globals, mode);
+    (ok, point, t)
+}
+
+/// [`parametric_projected_line`] with the `nr_info` of the solve ([`NrSolveInfo`]) as the fourth value. O(k) in the
+/// iterations of the solve.
+fn projected_line_with_info(
+    q: Vec2,
+    direction: Vec2,
+    t: f64,
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+    mode: i32,
+) -> (bool, Vec2, f64, NrSolveInfo) {
     let mut data = ParaLineData {
         curve: *curve,
         direction,
@@ -831,11 +845,15 @@ pub fn parametric_projected_line(
         globals.angular,
         globals.epsilon,
     );
+    let info = NrSolveInfo {
+        status: solver.status,
+        result: solver.result,
+    };
     if !ok {
-        return (false, q, t);
+        return (false, q, t, info);
     }
     let t = value.unwrap_or(t);
-    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t)
+    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t, info)
 }
 
 /// The case of a line (the type 1) of `DCM2_parametric_turning_point(g, hg, line, hl, hg′, hl′, nr_info)` (0x781de0)
@@ -863,12 +881,24 @@ pub fn parametric_line_turning_point(
     globals: &BondGlobals,
     mode: i32,
 ) -> Option<(HelpParameter, HelpVector)> {
+    line_turning_point_with_info(curve, hg, line, globals, mode).0
+}
+
+/// [`parametric_line_turning_point`] with the `nr_info` of the solve ([`NrSolveInfo`]) as the second value. O(k) in
+/// the iterations of the solve.
+fn line_turning_point_with_info(
+    curve: &BondGeometry,
+    hg: &HelpParameter,
+    line: &BondGeometry,
+    globals: &BondGlobals,
+    mode: i32,
+) -> (Option<(HelpParameter, HelpVector)>, NrSolveInfo) {
     let ctx = &globals.view;
     let direction = line.line_direction(ctx, true, true);
     let q = line.line_base_point(ctx);
-    let (ok, _, t) = parametric_projected_line(q, direction, hg.parameter(ctx.state, true), curve, globals, mode);
+    let (ok, _, t, info) = projected_line_with_info(q, direction, hg.parameter(ctx.state, true), curve, globals, mode);
     if !ok {
-        return None;
+        return (None, info);
     }
     let mut hg_out = HelpParameter::new(hg.unmapped);
     hg_out.new_parameter(t, curve.spline_limits(), globals.epsilon);
@@ -878,7 +908,7 @@ pub fn parametric_line_turning_point(
         line,
         ctx,
     ));
-    Some((hg_out, hl_out))
+    (Some((hg_out, hl_out)), info)
 }
 
 /// `BH_bracket_parameter` of the limits of a spline in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
@@ -915,17 +945,32 @@ pub fn bracket_parameter(solver: &mut Newton1d, lo: f64, hi: f64) -> bool {
 /// For the panics of [`Newton1d::run_solver`] and of the evaluator.
 #[must_use]
 pub fn parametric_projected_point(p: Vec2, t: f64, curve: &BondGeometry, globals: &BondGlobals) -> (bool, Vec2, f64) {
-    projected_point_in_mode(p, t, curve, globals, 0)
+    let (ok, point, t, _) = projected_point_in_mode(p, t, curve, globals, 0);
+    (ok, point, t)
 }
 
-/// [`parametric_projected_point`] with the solving mode `mode` of the `nr_info` (+64). A null `nr_info` gives 0.
+/// The two fields of the `nr_info` of a 1-D solve that `DCM2_dm_relax_parameter` (0x391ac0) reads after a failed
+/// projection. `DCM2_parametric_projected_point` (0x77dc90) copies the `nr_info` of its `DCM2_newtraph_1D` (the solver
+/// +56) into the `nr_info` of the caller. Thus +8 of the `nr_info` is the status of the solver (+64), and +48 is the
+/// result of the solver (+104). The constructor of the solver (0x7475a0) writes 1 into +60, thus +4 of the `nr_info`
+/// is 1 after each projection.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NrSolveInfo {
+    /// The status of the solver (+64): 7 and 8 are a second step past the lower and the upper limit
+    pub status: i32,
+    /// The result of the solver (+104): the limit of the curve for the statuses 7 and 8
+    pub result: f64,
+}
+
+/// [`parametric_projected_point`] with the solving mode `mode` of the `nr_info` (+64). A null `nr_info` gives 0. The
+/// fourth value is the `nr_info` of the solve ([`NrSolveInfo`]). O(k) in the iterations of the solve.
 fn projected_point_in_mode(
     p: Vec2,
     t: f64,
     curve: &BondGeometry,
     globals: &BondGlobals,
     mode: i32,
-) -> (bool, Vec2, f64) {
+) -> (bool, Vec2, f64, NrSolveInfo) {
     let mut data = ParaPointData {
         curve: *curve,
         point: p,
@@ -940,11 +985,38 @@ fn projected_point_in_mode(
         globals.angular,
         globals.epsilon,
     );
+    let info = NrSolveInfo {
+        status: solver.status,
+        result: solver.result,
+    };
     if !ok {
-        return (false, p, t);
+        return (false, p, t, info);
     }
     let t = value.unwrap_or(t);
-    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t)
+    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t, info)
+}
+
+/// The test of the apply state in `DCM2_dm_relax_parameter` (0x391ac0, at 0x391fcf thru 0x392146) after a parametric
+/// turning point: `true` for the states 2, 5, 6, 12, and 13 (the table `CSWTCH.600` at 0xb8dc60 for the states 2 thru
+/// 13) and for the states 7, 8, and 9. In these states a failed solve gives the help parameter of the curve, and the
+/// limit of the statuses 7 and 8 has no effect. O(1).
+#[must_use]
+pub const fn relax_keeps_help_parameter(state: i32) -> bool {
+    matches!(state, 2 | 5..=9 | 12 | 13)
+}
+
+/// The result of `DCM2_dm_relax_parameter` (0x391ac0) after a failed parametric turning point with the `nr_info`
+/// `info`: the limit of the curve (+48 of the `nr_info`, `[rbp-0x60]` at 0x392161) for the statuses 7 and 8 of the
+/// solve in a state that [`relax_keeps_help_parameter`] does not accept. Else `help`, the help parameter of the curve
+/// (the snapped parameter, slot 227, which has no effect for a spline). The result of the function stays `false`.
+/// O(1).
+#[must_use]
+pub fn failed_relax_parameter(state: i32, info: NrSolveInfo, help: f64) -> f64 {
+    if !relax_keeps_help_parameter(state) && matches!(info.status, 7 | 8) {
+        info.result
+    } else {
+        help
+    }
 }
 
 /// The index of the end `first` of the dimension data: +32 (end 0) for the first end, +40 (end 1) for the other.
@@ -985,9 +1057,9 @@ fn spline_end_help_point(
 /// 3. A success gives `parameter(true)` of the new help parameter. The `nr_info` of the solve has +4 = 1 and +8 = 2
 ///    (measured in the state 11 for a point, and in the 9 calls of `DCM2_r_l_pa` of `x2_comsol_spline` for a line),
 ///    and the decompiled exit `LABEL_44` follows for each state, because the solve has no status 5 (the bounds of a
-///    spline do not accept an action). A failure gives `false` and `parameter(true)` of the help point of the curve
-///    (`LABEL_33` and `LABEL_66`). The limit statuses 7 and 8 of the `nr_info` stop in the solve
-///    (`DCM2_newtraph_1D::nr_solve`).
+///    spline do not accept an action). A failure gives `false` and t of [`failed_relax_parameter`]: the limit of
+///    the curve for the statuses 7 and 8 of the `nr_info` in some states, else `parameter(true)` of the help point of
+///    the curve (`LABEL_33` and `LABEL_66`).
 ///
 /// # Panics
 ///
@@ -1008,8 +1080,11 @@ pub fn dm_relax_parameter(
 /// [`dm_relax_parameter`] with the solving mode `mode` of the `nr_info` of the caller (+64, copied into the
 /// `nr_info` of the turning point). A null `nr_info` gives 0. O(k) in the iterations of the solve.
 ///
-/// A failed solve gives `false` and `parameter(true)` of the help point of the curve (the exits `LABEL_33` and
-/// `LABEL_66` with `snapped_parameter`, slot 227, which has no effect for a spline).
+/// A failed solve gives `false` and t of [`failed_relax_parameter`]: the limit of the curve for the statuses 7 and 8
+/// of the solve outside the states of [`relax_keeps_help_parameter`], else `parameter(true)` of the help point of the
+/// curve (the exits `LABEL_33` and `LABEL_66` with `snapped_parameter`, slot 227, which has no effect for a spline).
+/// `gdb` measured the limit in the CAD seed 27098: the projection of the point (1.6104160258340334,
+/// 2.2685174156086059) from t = 0.7 fails, and `DCM2_dim_end::set_help_parameter` of `t_p_pa` gets 1.0.
 ///
 /// # Panics
 ///
@@ -1038,10 +1113,11 @@ pub fn dm_relax_parameter_in_mode(
         data.kind.0 != 18,
         "DCM2_parametric_normal_tp in DCM2_dm_relax_parameter (0x391ac0) of a spline comes with task B.3"
     );
+    let failed = |info: NrSolveInfo| (false, failed_relax_parameter(state.0, info, he.parameter(state, true)));
     if other.kind == GeometryKind::LINE {
-        return match parametric_line_turning_point(curve, &he, other, globals, mode) {
-            Some((he_out, _)) => (true, he_out.parameter(state, true)),
-            None => (false, he.parameter(state, true)),
+        return match line_turning_point_with_info(curve, &he, other, globals, mode) {
+            (Some((he_out, _)), _) => (true, he_out.parameter(state, true)),
+            (None, info) => failed(info),
         };
     }
     assert!(
@@ -1053,9 +1129,9 @@ pub fn dm_relax_parameter_in_mode(
     let mut hp_out = HelpVector::default();
     hp_out.new_vector(other.value(&globals.view));
     let p = hp_out.vector(state, true);
-    let (ok, _, t) = projected_point_in_mode(p, he.parameter(state, true), curve, globals, mode);
+    let (ok, _, t, info) = projected_point_in_mode(p, he.parameter(state, true), curve, globals, mode);
     if !ok {
-        return (false, he.parameter(state, true));
+        return failed(info);
     }
     he_out.new_parameter(t, limits, globals.epsilon);
     (true, he_out.parameter(state, true))
@@ -2241,5 +2317,33 @@ mod tests {
         assert_eq!((points, p, h2.base), (0, q, 0.1));
         let (result, _) = point_spline_correct_dimension_points(&point(q.x, q.y), &cubic(), &data, 0.0, &g);
         assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn a_relax_past_the_upper_limit_gives_the_limit_outside_the_kept_states() {
+        // A point on the tangent past the end t = 1 of the cubic: the projection steps to the upper limit two times
+        // and stops with the status 8 and the result 1.0.
+        let g = globals();
+        let (end, tangent) = parametric_point(&cubic(), &g.view, 1.0, PN_DEFAULT);
+        let q = end + tangent * (2.0 / tangent.length());
+        let (ok, _, t, info) = projected_point_in_mode(q, 0.7, &cubic(), &g, 0);
+        assert_eq!((ok, t, info.status, info.result), (false, 0.7, 8, 1.0));
+        let data = coincident(1, 0.7);
+        for (state, expected) in [(0, 1.0), (4, 1.0), (11, 1.0), (2, 0.7), (7, 0.7), (12, 0.7)] {
+            let mut g = globals();
+            g.view.state = crate::model::view::ApplyState(state);
+            let relaxed = dm_relax_parameter(&data, false, &cubic(), &point(q.x, q.y), &g);
+            assert_eq!(relaxed, (false, expected), "the state {state}");
+        }
+        assert_eq!(
+            (0..15).filter(|&s| relax_keeps_help_parameter(s)).collect::<Vec<_>>(),
+            [2, 5, 6, 7, 8, 9, 12, 13]
+        );
+        // Another failed status keeps the help parameter in each state.
+        let other = NrSolveInfo {
+            status: 15,
+            result: 0.25,
+        };
+        assert_eq!(failed_relax_parameter(0, other, 0.7), 0.7);
     }
 }
