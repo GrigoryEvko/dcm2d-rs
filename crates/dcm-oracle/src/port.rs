@@ -2374,7 +2374,7 @@ impl PortPlay {
             Step::MathsFrustum { empty } => self.maths_frustum(*empty),
             Step::FileOutput { function, n } => self.file_output(function, *n)?,
             Step::Backdoor { function, args } => self.backdoor(function, args),
-            Step::CppObject { class, .. } => Self::cpp_object(class),
+            Step::CppObject { class, .. } => self.cpp_object(class),
         })
     }
 

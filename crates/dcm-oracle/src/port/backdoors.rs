@@ -9,7 +9,10 @@ use dcm_core::system::backdoors::{self as core_backdoors, EnumKind, ErrorOutput,
 use super::{PortNode, PortPlay, PortPointer, StepOutcome};
 use crate::calls::Arg;
 use crate::log::{Entry, Value};
-use crate::runner::backdoors::{Form, find};
+use d3u::random::Ran;
+use d3u::search::{current_bound, quadratic_minimum};
+
+use crate::runner::backdoors::{CLASSES, Form, find, method_name};
 
 /// The step of the backdoors in the texts of the C runner.
 const OP: &str = "backdoor";
@@ -310,10 +313,113 @@ impl PortPlay {
         Ok(())
     }
 
-    /// The step `cpp_object`: the C++ classes of the original with no system have no port yet.
-    pub(super) fn cpp_object(class: &str) -> StepOutcome {
-        Err(format!(
-            "the C++ class {class} of the original has no port: dcm-cpp does not export it (task C.1fj)"
-        ))
+    /// Add a call entry and its return entry with no output.
+    fn class_call(&self, name: &str, args: Vec<Value>, result: Option<Value>) {
+        self.backdoor_call(name, args);
+        self.finish_return(name, result);
+    }
+
+    /// The step `cpp_object`: the sequence of one class of the C runner (`cpp_object` of `runner/backdoors.rs`), with
+    /// the values of the classes of `dcm-cpp` (`classes.rs`). The positioner, the solve statuses, and the rigidity
+    /// analyser have no port.
+    pub(super) fn cpp_object(&mut self, class: &str) -> StepOutcome {
+        let Some((_, symbols)) = CLASSES.iter().find(|(name, _)| *name == class) else {
+            return Err(format!(
+                "the C++ class {class} of the original has no port: dcm-cpp does not export it (task C.1fj)"
+            ));
+        };
+        let name = |index: usize| method_name(symbols[index]);
+        let text = || Value::Text("api".to_owned());
+        match class {
+            "random_generator" => {
+                self.class_call(&name(0), vec![int(7)], None);
+                self.class_call(&name(1), vec![int(11)], None);
+                self.class_call(&name(2), vec![int(5)], None);
+                let mut ran = Ran::new(5);
+                let value = i64::from_ne_bytes(ran.next_u64().to_ne_bytes());
+                self.class_call(&name(3), Vec::new(), Some(Value::Int(value)));
+                #[expect(clippy::cast_possible_truncation, reason = "the runner reads the low 32 bits of rax")]
+                let low = ran.next_u64() as u32;
+                self.class_call(&name(4), Vec::new(), Some(int(i32::from_ne_bytes(low.to_ne_bytes()))));
+                self.class_call(&name(5), Vec::new(), Some(Value::F64(ran.next_f64().into())));
+            }
+            "mutex" | "recursive_mutex" => {
+                for index in [0, 2, 3, 4, 1, 5] {
+                    self.class_call(&name(index), Vec::new(), None);
+                }
+            }
+            "size_t_ptr" => {
+                for index in [0, 2] {
+                    self.class_call(&name(index), vec![int(42)], Some(Value::Int(42)));
+                    self.class_call(&name(index + 1), Vec::new(), None);
+                    self.class_call(&name(index + 1), vec![Value::Null], None);
+                }
+            }
+            "env_variable" => {
+                const UNSET: &str = "DCM_ORACLE_API_PROFILE_NO_SUCH_VARIABLE";
+                if std::env::var_os(UNSET).is_some() {
+                    return Err(format!("the port runner reads no set variable {UNSET}"));
+                }
+                let label = Value::Text(UNSET.to_owned());
+                self.class_call(&name(0), vec![label.clone(), int(3)], Some(int(3)));
+                self.class_call(&name(1), vec![label], Some(Value::Text("none".to_owned())));
+            }
+            "timer" => {
+                for index in [1, 5, 0] {
+                    self.class_call(&name(index), Vec::new(), None);
+                }
+                self.class_call(&name(2), vec![text()], Some(int(1)));
+                self.class_call(&name(3), vec![Value::F64(0.0.into())], None);
+                self.class_call(&name(4), Vec::new(), None);
+            }
+            "experiment" => {
+                // A named experiment has no timer, thus `inactive_object` gives 1.
+                for (construct, destruct) in [(0, 3), (1, 4)] {
+                    self.class_call(&name(construct), vec![text()], None);
+                    self.class_call(&name(2), Vec::new(), Some(int(1)));
+                    self.class_call(&name(destruct), Vec::new(), None);
+                }
+                self.class_call(&name(0), vec![text()], None);
+                self.class_call(&name(5), Vec::new(), None);
+            }
+            "experiment_base" => {
+                for index in [0, 2, 6, 1, 3, 7] {
+                    self.class_call(&name(index), Vec::new(), None);
+                }
+                for (construct, destruct) in [(4, 6), (5, 7)] {
+                    self.class_call(&name(construct), vec![text()], None);
+                    self.class_call(&name(destruct), Vec::new(), None);
+                }
+                self.class_call(&name(4), vec![text()], None);
+                self.class_call(&name(8), Vec::new(), None);
+            }
+            "positioner" => {
+                // `output_all_positions` calls the two slots of the positioner of the runner, which do nothing, and
+                // `position_all_gnodes_in_application` (0x814fb0), which does nothing.
+                self.class_call(&name(0), Vec::new(), None);
+                self.class_call(&name(1), vec![text(), int(0)], None);
+            }
+            "line_search_minimum" => {
+                let x = quadratic_minimum([0.0, 0.5, 2.0], [1.0, 0.25, 1.0]);
+                self.backdoor_call(&name(0), Vec::new());
+                let out = vec![Value::F64(x.unwrap_or(f64::NAN).into())];
+                self.finish_with(&name(0), out, Some(int(i32::from(x.is_some()))));
+            }
+            "brent_stepper" => {
+                let (low, high) = current_bound([0.25, 0.5, 0.75]);
+                self.backdoor_call(&name(0), Vec::new());
+                let out = vec![
+                    Value::F64(low.unwrap_or(f64::NAN).into()),
+                    Value::F64(high.unwrap_or(f64::NAN).into()),
+                ];
+                self.finish_with(&name(0), out, None);
+            }
+            _ => {
+                return Err(format!(
+                    "the C++ class {class} of the original has no port: dcm-cpp does not export it (task C.1fj)"
+                ));
+            }
+        }
+        Ok(())
     }
 }

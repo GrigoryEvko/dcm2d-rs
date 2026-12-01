@@ -158,6 +158,25 @@ pub unsafe fn with_system<R>(
     })
 }
 
+/// Return the application pointer of the system of `manager`, the first word of a `dimension_system` object of this
+/// library (the original keeps the manager there, and its globals +80 hold the application pointer). A null manager
+/// gives null. O(1).
+///
+/// # Safety
+///
+/// `manager` must be null or the inner system of a live object of this library, with no call on the system at the
+/// same time.
+#[must_use]
+pub unsafe fn manager_app_pointer(manager: *const c_void) -> *mut c_void {
+    let c_system = manager.cast::<CSystem>();
+    if c_system.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the caller guarantees a live inner system with no call at the same time, thus a read of one field of the
+    // system is not a data race.
+    unsafe { (*(*c_system).system.get()).ds_app.as_raw() }
+}
+
 /// Return the address of the application of the system `ds`, or null for a null object or an object with no inner
 /// system. The function makes no reference to the system, thus it is correct also during a call on the system. O(1).
 ///

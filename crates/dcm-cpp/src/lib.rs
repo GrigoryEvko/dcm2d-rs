@@ -41,6 +41,7 @@
 //! a method gets an argument that the port cannot use.
 
 pub mod backdoors;
+pub mod classes;
 pub mod methods;
 
 /// Write the name of a method and the cause of a stop, and stop the process.

@@ -42,6 +42,21 @@ impl Ran {
         ran
     }
 
+    /// Make a generator from the three words of the object of the original, in the order of their offsets 0, 8, and
+    /// 16.
+    #[must_use]
+    pub const fn from_words(words: [u64; 3]) -> Self {
+        let [u, v, w] = words;
+        Self { u, v, w }
+    }
+
+    /// Return the three words of the generator in the order of their offsets 0, 8, and 16 in the object of the
+    /// original.
+    #[must_use]
+    pub const fn words(&self) -> [u64; 3] {
+        [self.u, self.v, self.w]
+    }
+
     /// Set the seed: `random_generator::set_seed` (0xb68de0).
     ///
     /// The function sets the three words from the seed, and does three steps to mix them.
