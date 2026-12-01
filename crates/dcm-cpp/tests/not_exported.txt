@@ -2,11 +2,6 @@
 # exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
 # these. Remove a line when its symbol gets a port. Lines that start with # are comments.
 
-# Task C.1ff (autodimension) owns these methods and their C functions.
-_ZN16dimension_system13autodimensionEP19DCM_autodim_options
-_ZN16dimension_system13autodimensionEv
-_ZN16dimension_system22add_autodimension_maskE18DCM_autodim_g_typeS0_18DCM_autodim_d_type23DCM_autodim_mask_optioniPP6g_nodeS5_PdS4_
-
 # Backdoors that read or change the integers of the h nodes (the bonds of a d node or an r node): the port keeps no
 # integer +48 for a bond.
 _Z10DCM2_h_intP11DCM2_d_nodeP11DCM2_g_node
