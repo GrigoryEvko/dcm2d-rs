@@ -1086,8 +1086,8 @@ impl<F: Application> AppFrustum<F> {
     }
 }
 
-/// The callbacks of [`ValueOutput`]. The core calls none of them yet: the arc length d node (type 31) stops by name
-/// in its construction (`process_arc_length_dimensions`), before the original can call `winding_angle_new_value`.
+/// The callbacks of [`ValueOutput`]. The core calls only `winding_angle_new_value`, in the output of the winding angles
+/// of the arc length d nodes (`output_winding_angles`).
 impl<F: Application> AppFrustum<F> {
     pub(crate) fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
         self.unported("DCM_equal_distance_dimension_point_update");

@@ -5,6 +5,7 @@
 //! is at +312, and its `DCM2_hx_node` (0x61f070) is at +304: the port keeps g3 in [`DNode::extra`]. The other fields
 //! of the class are in [`ArcLengthD`], in the map `System::arc_lengths`.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
@@ -14,7 +15,7 @@ use super::nodes::{DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{NodeList, nodes_of};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
@@ -144,7 +145,136 @@ fn unported(slot: u16) -> Option<&'static ArcLengthSlot> {
     ARC_LENGTH_D_SLOTS.iter().find(|row| row.slot == slot && !row.ported)
 }
 
+/// `D3U_angle_between(a, b)` (0xb5ff70): `atan2(a.x·b.y − b.x·a.y, a.y·b.y + a.x·b.x)`. O(1).
+#[must_use]
+pub fn angle_between(a: Vec2, b: Vec2) -> f64 {
+    d3u::maths::atan2(a.x * b.y - b.x * a.y, a.y * b.y + a.x * b.x)
+}
+
+/// `D3U_closest_equivalent_angle(a, reference, tolerance)` (0xb60080): the angle equivalent to `a` (modulo 2π) that is
+/// nearest to `reference`. O(1).
+///
+/// With v = a − reference: if |v| is not more than π + tolerance (`comisd` with `ja`, thus a NaN also), the result is
+/// v + reference. Else r = `remainder(v, 2π)`: r − 2π for r more than π + tolerance, r + 2π for r less than −π, else
+/// r, and then plus reference.
+#[must_use]
+pub fn closest_equivalent_angle(a: f64, reference: f64, tolerance: f64) -> f64 {
+    const PI: f64 = std::f64::consts::PI;
+    const TWO_PI: f64 = std::f64::consts::TAU;
+    let limit = PI + tolerance;
+    let v = a - reference;
+    if crate::branch::jbe(v.abs(), limit) {
+        return v + reference;
+    }
+    let r = d3u::maths::remainder(v, TWO_PI);
+    if r > limit {
+        return r - TWO_PI + reference;
+    }
+    let r = if -PI > r { r + TWO_PI } else { r };
+    r + reference
+}
+
 impl<F: Application> System<F> {
+    /// `DCM2_arc_length_d_node::measured_angle()` (0x284980): `D3U_angle_between(P1 − C, P2 − C)` with the values
+    /// (slot 169, `value(true)`) of the points g1 and g2 and of the circle. O(1).
+    #[must_use]
+    pub fn arc_length_measured_angle(&self, d: Id<DNode>) -> f64 {
+        let view = self.bond_globals().view;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let c = self.bond_geometry(self.arc_length_circle(d)).value(&view);
+        let v1 = self.bond_geometry(g1).value(&view) - c;
+        let v2 = self.bond_geometry(g2).value(&view) - c;
+        angle_between(v1, v2)
+    }
+
+    /// `DCM2_arc_length_d_node::measured_value(&m, null, null)` (slot 92, 0x284ab0): the length R·θ of the arc. O(1).
+    ///
+    /// The reference angle is slot 24 (`angle_value`) of the equation (+336), the value of the winding angle g node,
+    /// or the winding angle (+344) with no equation. θ is `D3U_closest_equivalent_angle` of the measured angle
+    /// ([`Self::arc_length_measured_angle`]) to the reference, with the angular resolution (manager globals +96). R is
+    /// slot 54 (`radius(true)`) of the circle. The result is always a success.
+    #[must_use]
+    pub fn arc_length_measured_value(&self, d: Id<DNode>) -> f64 {
+        let data = &self.arc_lengths[&d];
+        let reference = match (data.equation, data.angle_variable) {
+            (Some(_), Some(v)) => self.public_variable(v).value_in(self.globals.apply_state),
+            _ => data.winding_angle,
+        };
+        let measured = self.arc_length_measured_angle(d);
+        let theta = closest_equivalent_angle(measured, reference, self.globals.resolutions.angular);
+        let view = self.bond_globals().view;
+        self.bond_geometry(self.arc_length_circle(d)).radius(&view) * theta
+    }
+
+    /// The case 31 of `DCM2_d_node::satisfied` (slot 107, 0x40f150, the decompiled lines 838 thru 846): slot 92
+    /// ([`Self::arc_length_measured_value`]) gives m, and the result is L > |s − m|, with s the result of slot 95
+    /// (`solved_value`, 0x2840f0) and L the linear resolution (manager globals +88). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an arc length d node with a variable: the path of `solved_value` (0x2840f0) with the lines comes with task
+    /// C.1ey.
+    #[must_use]
+    pub fn arc_length_satisfied(&self, d: Id<DNode>) -> bool {
+        assert!(
+            !self.dimension_variables.contains_key(&d),
+            "DCM2_arc_length_d_node::solved_value (0x2840f0) of an arc length d node with a variable comes with task \
+             C.1ey"
+        );
+        let solved = self.solved_value(d);
+        let measured = self.arc_length_measured_value(d);
+        self.globals.resolutions.linear > (solved - measured).abs()
+    }
+
+    /// `DCM2_d_node_list::output_winding_angles()` (0x72dcf0) on the dimension list (+104) of `p`, in
+    /// `App_outputter::execute` (0x634fe0) after the pattern values: slot 171 (`output_winding_angle`) of each d node
+    /// from the head. Only the arc length d nodes have a slot that is not empty (0x283c30). O(d) in the d nodes.
+    pub(crate) fn output_winding_angles(&mut self, p: Id<Partition>) {
+        for d in self.arc_lengths_of(p) {
+            self.output_winding_angle(d);
+        }
+    }
+
+    /// `DCM2_arc_length_d_node::output_winding_angle()` (slot 171, 0x283c30). O(1).
+    ///
+    /// The arc is a full circle if the two points have the same identity class (+144, more than 0). With the winding
+    /// angle g node (+368) and no full circle, the new angle is the value of the g node. With no full circle and no g
+    /// node, nothing occurs. For a full circle: with a start value (+352), the angle t = w + π + A (w − π − A for w not
+    /// more than 0) of the old winding angle w (+344) and the angular resolution A gives `(int)(t / 2π)·2π`, else the
+    /// new angle is 2π. The new angle goes to +344. If |w − new| is more than `fmax(R, |new|·R)` with the relative
+    /// resolution R (manager globals +104), the callback `winding_angle_new_value(new, ad)` (frustum slot 98) occurs.
+    fn output_winding_angle(&mut self, d: Id<DNode>) {
+        const PI: f64 = std::f64::consts::PI;
+        const TWO_PI: f64 = std::f64::consts::TAU;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let class = self.g_nodes[g1].identity_class;
+        let full = class > 0 && self.g_nodes[g2].identity_class == class;
+        let data = self.arc_lengths[&d];
+        let old = data.winding_angle;
+        let new = match data.angle_variable {
+            Some(v) if !full => self.public_variable(v).value_in(self.globals.apply_state),
+            None if !full => return,
+            _ if data.has_start_value => {
+                let tolerance = self.globals.resolutions.angular;
+                let t = if crate::branch::jbe(old, 0.0) {
+                    old - PI - tolerance
+                } else {
+                    old + PI + tolerance
+                };
+                #[allow(clippy::cast_possible_truncation, reason = "the cvttsd2si of the original")]
+                let turns = (t / TWO_PI) as i32;
+                f64::from(turns) * TWO_PI
+            }
+            _ => TWO_PI,
+        };
+        self.arc_lengths.get_mut(&d).expect("the class").winding_angle = new;
+        let relative = self.globals.resolutions.relative;
+        if (old - new).abs() > relative.max(new.abs() * relative) {
+            let ad = self.d_nodes[d].app;
+            self.app.winding_angle_new_value(new, ad);
+        }
+    }
+
     /// `DCM2_arc_length_d_node::DCM2_arc_length_d_node(null, g1, g2, g3, list, ad, false)` (0x2847a0): the plain d
     /// node of the type 31 on the points g1 and g2, then the circle g3 (+312) and its hx node (+304). O(n) in the
     /// application d nodes of g3.
@@ -179,25 +309,18 @@ impl<F: Application> System<F> {
     /// The function asks `winding_angle_start_value(&angle, ad)` (frustum slot 97) with the winding angle (+344), and
     /// the answer goes to +352. With an answer that is not 0, the scalar freedom of the winding angle g node (+368)
     /// gets the start value if `full` is true. With the answer 0, the winding angle becomes π, and the winding angle
-    /// g node gets its slot 370.
-    ///
-    /// # Panics
-    ///
-    /// If the d node has a winding angle g node (+368, task C.1ey).
+    /// g node gets its slot 370 (`initialise_value`, 0xb7d8d0).
     pub(crate) fn update_arc_length_cache(&mut self, d: Id<DNode>, full: bool) {
-        let _ = full;
         let ad = self.d_nodes[d].app;
         let (code, value) = self.app.winding_angle_start_value(ad);
         let data = self.arc_lengths.get_mut(&d).expect("the class of an arc length d node");
-        assert!(
-            data.angle_variable.is_none(),
-            "the start value of the winding angle g node of an arc length d node (0x284560) comes with task C.1ey"
-        );
         data.has_start_value = code != 0;
-        if code != 0 {
-            data.winding_angle = value;
-        } else {
-            data.winding_angle = DEFAULT_WINDING_ANGLE;
+        data.winding_angle = if code != 0 { value } else { DEFAULT_WINDING_ANGLE };
+        let (variable, angle) = (data.angle_variable, data.angle_node);
+        match (variable, angle) {
+            (Some(v), _) if code != 0 && full => self.set_start_value(v, value),
+            (Some(v), Some(angle)) if code == 0 => self.public_variable_initialise_value(v, angle),
+            _ => {}
         }
     }
 
@@ -227,18 +350,15 @@ impl<F: Application> System<F> {
     /// `DCM2_v_node::compute_output_status` (0xb85600), the worse of +216 and `s`. If the winding angle g node (+368)
     /// has the cf node of its v node (`cf_of_variable_v`), the result is the worse of that status and the status +216 of
     /// the actual d node (slot 65) of the v node. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a winding angle g node (task C.1ey).
     pub(crate) fn arc_length_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
         let status = super::statuses::worse_d_node_status(self.d_nodes[d].status, s);
-        assert!(
-            self.arc_lengths[&d].angle_variable.is_none(),
-            "DCM2_arc_length_d_node::compute_output_status (0x2839a0) with a winding angle g node comes with task \
-             C.1ey"
-        );
-        status
+        let data = &self.arc_lengths[&d];
+        // The cf node +528 of the winding angle g node holds the internal angle d node (+328), and slot 65 of a plain
+        // d node gives the node itself.
+        match (data.angle_variable, data.angle_node) {
+            (Some(_), Some(angle)) => super::statuses::worse_d_node_status(self.d_nodes[angle].status, status),
+            _ => status,
+        }
     }
 
     /// `true` if `d` is the internal angle d node (+328) of an arc length d node: a
@@ -561,6 +681,29 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The erase of the system e node list (+200) in `clean_up_nodes` (0x640850), after the system radius list: slot
+    /// 21 (`DCM2_e_node::erase`, 0x45ba60) of the head until the list is empty. A system e node is not in the list
+    /// +184 or +192, thus no `erasing` and no `erased_node` callback occur. Each cf node of the stack (slot 168) leaves
+    /// the cf list of its variable. O(e·t).
+    ///
+    /// The internal variables, lines, and points of the constructions are internal g nodes with no application
+    /// pointer: the clean up of the unknown list erases them.
+    pub(crate) fn erase_system_equations(&mut self, p: Id<Partition>) {
+        for e in self.system_e_nodes(p) {
+            move_to_list(&mut self.e_nodes, &mut self.e_lists, e, None, None);
+            let node = self.e_nodes.remove(e).expect("an e node of the system e node list");
+            for term in &node.terms {
+                if let Some(data) = self
+                    .g_nodes
+                    .get_mut(term.variable)
+                    .and_then(|g| g.public_variable.as_mut())
+                {
+                    data.equations.retain(|&other| other != e);
+                }
+            }
+        }
+    }
+
     /// The arc length d node of the e node `e` (e node +280), or `None` for an e node of a different kind. O(a) in the
     /// arc length d nodes.
     #[must_use]
@@ -739,6 +882,18 @@ mod tests {
             .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
             .expect("an arc length");
         (s, g, d)
+    }
+
+    #[test]
+    fn the_closest_equivalent_angle_wraps_by_two_pi() {
+        use super::closest_equivalent_angle;
+        use std::f64::consts::{PI, TAU};
+        assert_eq!(closest_equivalent_angle(1.0, 0.5, 1e-10), 1.0);
+        let wrapped = closest_equivalent_angle(-PI / 2.0, 3.0 * PI / 2.0 + 0.1, 1e-10);
+        assert!((wrapped - 3.0 * PI / 2.0).abs() < 1e-12, "{wrapped}");
+        let down = closest_equivalent_angle(TAU + 0.25, 0.0, 1e-10);
+        assert!((down - 0.25).abs() < 1e-12, "{down}");
+        assert!(closest_equivalent_angle(f64::NAN, 0.0, 1e-10).is_nan());
     }
 
     #[test]

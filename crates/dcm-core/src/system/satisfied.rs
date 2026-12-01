@@ -239,6 +239,13 @@ impl<F: Application> System<F> {
                     _ => self.parameter_value_satisfied(d),
                 };
             }
+            31 if self.is_arc_length(d) => {
+                assert!(
+                    node.equal.is_none(),
+                    "satisfied (0x40f150) of an arc length d node with a handler at +288 comes with task S.3"
+                );
+                return self.arc_length_satisfied(d);
+            }
             15 | 63 => {
                 assert!(
                     node.equal.is_none(),

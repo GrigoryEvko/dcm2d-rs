@@ -859,12 +859,9 @@ impl<F: Application> System<F> {
         self.partitions[p].global_data.types_table = 0;
         self.clean_up_type_classes(p);
         self.move_pre_res_lists_back(p);
-        assert!(
-            self.system_e_nodes(p).is_empty(),
-            "the erase of the system e node list (+200) in clean_up_nodes (0x640850) comes with task C.1ey"
-        );
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);
+        self.erase_system_equations(p);
         // Slot 21 (`DCM2_soft_reference::erase`, 0x980970) of each node of the soft reference list (+216).
         self.partitions[p].soft_references.clear();
         // `initialise_step_handlers(false)` (the decompiled line 209): the two step handlers go.

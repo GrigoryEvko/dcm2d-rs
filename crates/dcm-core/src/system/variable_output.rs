@@ -26,6 +26,11 @@ impl<F: Application> System<F> {
     /// +32 is 0 (measured with `gdb` in `e2_variable_distance` and `e2_comsol`). Thus the start value gets the value of
     /// the state (`set_start_value`).
     pub(crate) fn output_public_variable(&mut self, v: Id<GNode>) {
+        // Slot 55 (`system(false)`) of an internal variable (the variables of an arc length) is true: the function
+        // does nothing.
+        if self.system_node(v) {
+            return;
+        }
         let state = self.globals.apply_state;
         let data = self.public_variable(v);
         let angle = data.kind == 1;

@@ -34,8 +34,8 @@ impl<F: Application> System<F> {
     ///
     /// The other internal nodes of the port (the stars, the chains, the variables, the sets, and the numeric nodes)
     /// have the types 13, 15, 22, and 23. These types have a bit of 0xA703800, thus the base form stops for them at
-    /// the step 2. The variable nodes, the clone nodes, and the ic nodes of the original have their own slot 204
-    /// (0xb7dff0, 0x2f5720, and 0x620dd0), which the port does not read.
+    /// the step 2. The clone nodes and the ic nodes of the original have their own slot 204 (0x2f5720 and 0x620dd0),
+    /// which the port does not read. The public variable nodes use the slot 204 of `DCM2_variable_g_node` (0xb7dff0).
     ///
     /// # Panics
     ///
@@ -43,6 +43,16 @@ impl<F: Application> System<F> {
     /// [`Self::angular_update_internal_geometry`], and a split child of `make_split_child` uses
     /// [`Self::split_child_update_internal_geometry`].
     pub(crate) fn update_internal_geometry(&mut self, g: Id<GNode>) {
+        // Slot 204 of a variable g node (0xb7dff0): an internal `DCM2_variable` (the variables of an arc length) gets
+        // `update_system_variable` (0xb7b9f0), which writes the value of the present state as the start value,
+        // because the manager globals byte +146 is 0. A public variable of the application does nothing.
+        if self.is_public_variable(g) {
+            if self.geometry_internal(g) {
+                let value = self.public_variable(g).value_in(self.globals.apply_state);
+                self.set_start_value(g, value);
+            }
+            return;
+        }
         if self.g_nodes[g].pattern.is_some() {
             self.update_pattern_internal_geometry(g);
             return;

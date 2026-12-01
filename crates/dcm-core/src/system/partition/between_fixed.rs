@@ -1014,6 +1014,11 @@ impl<F: Application> System<F> {
     /// d node leaves its list. The counter of the creation numbers does not change.
     pub(crate) fn erase_between_fixed(&mut self, d: Id<DNode>) {
         let _ = self.release_parameter_value_p_node(d);
+        // `erase_from_v_node_erase` (0xb7fa60) of the variable of a system d node (the internal angle d node of an
+        // arc length) takes path 2: the cf node +128 goes, and the variable stays.
+        if let Some(v) = self.dimension_variables.remove(&d) {
+            self.public_variable_mut(v).dimension = None;
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         for h in [h2, h1] {
             // Slot 21 of the p node of the bond (h +88). Measured with gdb in the reset of b3_comsol_spline: the

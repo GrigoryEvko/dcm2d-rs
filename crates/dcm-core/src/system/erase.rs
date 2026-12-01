@@ -440,21 +440,24 @@ impl<F: Application> System<F> {
     /// The three paths of the function are those of [`Self::erase_variable_of_d_node`]. The byte +560 of the variable
     /// is 0 in the port, and slot 129 of an r node (`DCM2_r_node::system`, 0x93de20) is false for an r node in the
     /// radius list of its partition (+160 or +168). Thus `DCM2_g_node::erase` (0x5fb5b0) of the variable runs
-    /// ([`Self::erase_variable_g_node`]): it sends `erased_node(4, v, av)` before the `erased_node` of the r node.
+    /// ([`Self::erase_variable_g_node`]): it sends `erased_node(4, v, av)` before the `erased_node` of the r node. An r
+    /// node of the system radius list (the internal r node of an arc length) takes path 2: the link goes, and the
+    /// variable stays.
     ///
     /// # Panics
     ///
-    /// For an r node that is not in a radius list (path 2), and for a variable with a term of an e node: task B.2
-    /// (the erase of the variables).
+    /// For a variable of an r node of a radius list with a term of an e node: task B.2 (the erase of the variables).
     pub(crate) fn erase_variable_of_r_node(&mut self, r: Id<RNode>) {
         let Some(v) = self.r_nodes[r].variable else {
             return;
         };
-        assert!(
-            !self.r_system(r),
-            "erase_from_v_node_erase (0xb7fa60) of the variable of an r node that is not in a radius list (slot 129 is \
-             true) comes with task B.2 (the erase of the variables)"
-        );
+        if self.r_system(r) {
+            // Path 2: the cf node goes, r +128 becomes null, and the variable stays (the internal r node of an arc
+            // length, whose variable the clean up of the unknown list erases).
+            self.r_nodes[r].variable = None;
+            self.public_variable_mut(v).dimension = None;
+            return;
+        }
         assert!(
             self.public_variable(v).equations.is_empty(),
             "the erase of an r node whose variable is a term of an e node (DCM2_cf_node_list::erase, 0x2d5810, then \
