@@ -171,6 +171,25 @@ impl PortPlay {
                 Ok(())
             }
             Form::Parts => self.parts_backdoor(name, args),
+            Form::Dormant => {
+                let Some(object) = self.backdoor_object(args.first()) else {
+                    return Ok(());
+                };
+                let (node_type, node) = match object {
+                    PortPointer::G(g) => (0, Walked::G(g)),
+                    PortPointer::V(v) => (0, Walked::V(v)),
+                    PortPointer::D(d) => (1, Walked::D(d)),
+                    PortPointer::R(r) => (2, Walked::R(r)),
+                    PortPointer::E(e) => (3, Walked::E(e)),
+                    _ => return Err(format!("the backdoor {name} gets a node of no DCM_node_type")),
+                };
+                let on = number(1);
+                let pointer = self.system.app.number(object);
+                self.backdoor_call(name, vec![int(node_type), pointer, int(on)]);
+                self.guarded(|s| s.set_dormant_state(node_type, node, on))?;
+                self.finish_return(name, None);
+                Ok(())
+            }
             Form::SystemP if name == "DCM2_freeze_p_node" => {
                 let Some(object) = self.backdoor_object(args.first()) else {
                     return Ok(());

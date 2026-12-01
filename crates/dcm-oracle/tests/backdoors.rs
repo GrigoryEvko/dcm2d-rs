@@ -297,9 +297,41 @@ const EQUATION_SCENARIO: &str = r#"{
   ]
 }"#;
 
+/// The dormant state of task C.1fm: an isolated point becomes dormant before a solve and after it, leaves the dormant
+/// state, and is dormant again at the delete of the system. A d node gets the state 0.
+const DORMANT_SCENARIO: &str = r#"{
+  "name": "c1fm_dormant",
+  "geometry": [
+    {"id": 1, "point": [0.0, 0.0]},
+    {"id": 2, "point": [3.0, 4.0]},
+    {"id": 3, "point": [7.0, 1.0]}
+  ],
+  "dimensions": [{"id": 10, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2]}],
+  "steps": [
+    {"op": "journal", "options": 1},
+    {"op": "add_all"},
+    {"op": "fix", "id": 1},
+    {"op": "backdoor", "function": "_Z22DCM2_set_dormant_state13DCM_node_typePvi", "args": [{"node": 3}, {"int": 1}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 1}]},
+    {"op": "backdoor", "function": "_Z17DCM2_my_partitionP11DCM2_g_nodePPPv", "args": [{"node": 3}]},
+    {"op": "re_evaluate"},
+    {"op": "status", "id": 3},
+    {"op": "backdoor", "function": "_Z25DCM2_number_of_partitionsPv"},
+    {"op": "backdoor", "function": "_Z22DCM2_set_dormant_state13DCM_node_typePvi", "args": [{"node": 10}, {"int": 0}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_dormant_state13DCM_node_typePvi", "args": [{"node": 3}, {"int": 0}]},
+    {"op": "re_evaluate"},
+    {"op": "status", "id": 3},
+    {"op": "backdoor", "function": "_Z22DCM2_set_dormant_state13DCM_node_typePvi", "args": [{"node": 3}, {"int": 1}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_dormant_state13DCM_node_typePvi", "args": [{"node": 3}, {"int": 1}]},
+    {"op": "re_evaluate"},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 3}]}
+  ]
+}"#;
+
 /// Each scenario of the test, and a text that the first journal of the original must contain, or `None` for a
 /// scenario with no journal (the backdoors of the partition lists and of the options write no journal line).
-const SCENARIOS: [(&str, Option<&str>); 4] = [
+const SCENARIOS: [(&str, Option<&str>); 5] = [
+    (DORMANT_SCENARIO, Some("DCM_G_NODE")),
     (SCENARIO, Some("ABORT_FROM_CREATE_CANDIDATE_DIM")),
     (LIST_SCENARIO, Some("DCM2_set_shuffle_partitions")),
     (PARTS_SCENARIO, None),

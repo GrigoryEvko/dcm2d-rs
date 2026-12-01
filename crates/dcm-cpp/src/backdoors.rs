@@ -956,6 +956,36 @@ pub unsafe extern "C" fn rigidity_enquire_transform(
     unsafe { on_analyser(this, "DCM2_rigidity_analyser_dcm::enquire_transform", 0, work) }
 }
 
+/// `DCM2_set_dormant_state(type, node, on)` (0x2b1740): refer to `System::set_dormant_state`. A null node does
+/// nothing. The type selects the class of the node in the original: a node of a different kind stops the process.
+///
+/// # Safety
+///
+/// `node` must be null or the C pointer of a live node of this library of the kind of `node_type` (0 a g node or a
+/// variable, 1 a d node, 2 an r node, 3 an e node).
+#[unsafe(export_name = "_Z22DCM2_set_dormant_state13DCM_node_typePvi")]
+pub unsafe extern "C" fn set_dormant_state(node_type: c_int, node: *mut c_void, on: c_int) {
+    const NAME: &str = "DCM2_set_dormant_state";
+    if node.is_null() {
+        return;
+    }
+    let work = |s: &mut System<CApp>, id: NodeId| {
+        let walked = walked(NAME, id);
+        let kind = match walked {
+            Walked::G(_) | Walked::V(_) => 0,
+            Walked::D(_) => 1,
+            Walked::R(_) => 2,
+            Walked::E(_) => 3,
+        };
+        if kind != node_type {
+            fatal(NAME, "the node is not of the type of the call");
+        }
+        s.set_dormant_state(node_type, walked, on);
+    };
+    // SAFETY: the caller guarantees a live node.
+    unsafe { on_node(node, NAME, (), work) }
+}
+
 /// Return the walked node of a C node.
 fn walked(name: &str, id: NodeId) -> Walked {
     match id {

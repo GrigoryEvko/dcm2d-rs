@@ -270,6 +270,7 @@ impl<F: Application> System<F> {
     /// `DCM2_h_node::DCM2_h_node(d, g)` (0x61dae0): a bond at the head of the bond list of `g`. Each of the two
     /// counters of the list increases by 1.
     pub(crate) fn new_bond(&mut self, d: Id<DNode>, g: Id<GNode>) -> Id<Bond> {
+        self.assert_not_dormant(g, "DCM2_h_node::DCM2_h_node (0x61dae0)");
         let list = self.g_nodes[g].bonds;
         let bond = self.bonds.insert(Bond {
             links: crate::model::list::Links::default(),

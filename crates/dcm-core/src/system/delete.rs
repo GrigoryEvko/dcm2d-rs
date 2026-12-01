@@ -210,6 +210,12 @@ impl<F: Application> System<F> {
         while let Some(g) = self.g_lists[unknown].head() {
             self.erase_all_g_node(g);
         }
+        // The dormant list (+96) is the last list of `erase_all` (refer to the module `dormant`).
+        if let Some(dormant) = self.partitions[main].dormant {
+            while let Some(g) = self.g_lists[dormant].head() {
+                self.erase_all_g_node(g);
+            }
+        }
     }
 
     /// Slot 21 of a g node of the unknown list in `erase_all`: `DCM2_g_node::erase` (0x5fb5b0), with the overrides
@@ -226,7 +232,7 @@ impl<F: Application> System<F> {
     /// 3. The d nodes and the r nodes of the node went before (the dimension list and the radius list are first in
     ///    `erase_all`). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
     ///    that is not internal. Then the geometry (+208) goes, and the node leaves its list (`DCM2_node::erase`).
-    fn erase_all_g_node(&mut self, g: Id<GNode>) {
+    pub(crate) fn erase_all_g_node(&mut self, g: Id<GNode>) {
         if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
             super::erase::remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
         }

@@ -35,6 +35,7 @@ pub mod derived;
 pub mod dimension_edit;
 pub mod directed;
 pub mod dof;
+pub mod dormant;
 pub mod drag;
 pub mod drag_circle;
 pub mod drag_compute;
@@ -419,6 +420,10 @@ pub struct Partition {
     /// (`DCM2_arc_length_d_node::create_arc_length_enode`, 0x285fe0). `clean_up_nodes` (0x640850) erases them. The
     /// original makes the list in the constructor. The port makes it at the first use, thus `None` is an empty list.
     pub system_equations: Option<Id<NodeList<e_node::ENode>>>,
+    /// The dormant list of the g nodes (+96): `DCM2_set_dormant_state` moves a node here (refer to the module
+    /// `dormant`). The original makes the list in the constructor. The port makes it at its first use, thus `None` is
+    /// an empty list.
+    pub dormant: Option<Id<NodeList<GNode>>>,
     /// `pre_res_dim_list` (+120): `DCM2_do_pre_resolve(d)` (0x861690) moves a d node of the dimension list (+104)
     /// here. `prepare_for_resolve` (0x64eaf0) and `clean_up_nodes` (0x640850) move each node back to +104.
     pub pre_res_dimensions: Id<NodeList<DNode>>,
@@ -576,6 +581,7 @@ impl Partition {
             equations: None,
             system_radii: None,
             system_equations: None,
+            dormant: None,
             pre_res_dimensions: d_lists.insert(NodeList::new()),
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,

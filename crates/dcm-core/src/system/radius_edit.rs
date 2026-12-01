@@ -162,6 +162,7 @@ impl<F: Application> System<F> {
     /// `verify_hr_list` (0x5e4450) and `DCM2_hr_node::DCM2_hr_node(r, g)` (0x61e050): a radius bond at the head of
     /// the list at g node +176. Each of the two counters of the list increases by 1 (the qword at 0xb90200).
     fn new_radius_bond(&mut self, r: Id<RNode>, g: Id<GNode>) -> Id<RadiusBond> {
+        self.assert_not_dormant(g, "DCM2_hr_node::DCM2_hr_node (0x61e050)");
         let list = match self.g_nodes[g].radius_bonds {
             Some(list) => list,
             None => {

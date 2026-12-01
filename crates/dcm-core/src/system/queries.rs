@@ -618,7 +618,9 @@ impl<F: Application> System<F> {
     /// For a set of the application (the type bits 0x4000380): `list_g_nodes_in_list` (0x277b00) then walks the
     /// lists of the set, which the port does not have (task X.1, part r).
     fn listed_g_nodes(&self, p: Id<super::Partition>) -> Vec<Id<GNode>> {
-        let nodes: Vec<_> = (self.partition_g_lists(p).into_iter())
+        // The dormant list (+96) is the last list of the walk.
+        let dormant = self.partitions[p].dormant;
+        let nodes: Vec<_> = (self.partition_g_lists(p).into_iter().chain(dormant))
             .flat_map(|list| crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list))
             .collect();
         if nodes.iter().any(|&g| self.geometry(g).type_bit & 0x0400_0380 != 0) {

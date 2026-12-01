@@ -725,8 +725,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn partition_is_empty(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
+        // The dormant list (+96) is a g list of `empty` (0x63c270) too.
         let g_empty = [q.unknown, q.resolved, q.unresolved]
             .into_iter()
+            .chain(q.dormant)
             .all(|l| self.g_lists[l].is_empty());
         let d_empty = [q.dimensions, q.system_dimensions]
             .into_iter()

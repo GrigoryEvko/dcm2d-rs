@@ -12,7 +12,6 @@ _Z26DCM2_solve_statuses_outputPvR10D3U_string
 _Z32DCM2_solve_statuses_entry_stringPviR10D3U_string
 _Z42DCM2_get_transformation_achieved_signaturePvPiS0_S0_
 
-# Other backdoors with a large callee: the dormant state (0x2b1740) and the generation test of the first order
-# (0x539b30).
-_Z22DCM2_set_dormant_state13DCM_node_typePvi
+# The generation test of the first order (0x539b30): its first-order analysis (create_first_order_representation,
+# 0x539430, and the DCM2_foa_* classes) has no port.
 _Z23DCM2_test_FO_generationPv16DCM_solving_mode

@@ -192,11 +192,12 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::empty` (0x63c270) for the lists of the port: no g node, no d node (also in
-    /// `system_dimension_list`), no r node, and no e node.
+    /// `system_dimension_list`), no r node, and no e node. The g lists include the dormant list (+96).
     fn is_empty_partition(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         [q.unknown, q.resolved, q.unresolved]
             .iter()
+            .chain(q.dormant.iter())
             .all(|&list| self.g_lists[list].is_empty())
             && [q.dimensions, q.system_dimensions]
                 .iter()
@@ -909,6 +910,16 @@ impl<F: Application> System<F> {
         if let Some(list) = q.radii {
             assert!(self.r_lists[list].is_empty(), "safe_delete of a partition with r nodes");
             self.r_lists.remove(list);
+        }
+        if let Some(list) = q.dormant {
+            // `move_nodes` (0x63c0d0) does not move the dormant list (+96). The destructor of the partition (slot 1,
+            // 0x641d90) runs `erase_all` (0x630fb0), whose last list is the dormant list: each dormant node goes with
+            // its `erased_node`, from the head. The other lists are empty here.
+            while let Some(g) = self.g_lists[list].head() {
+                self.erase_all_g_node(g);
+            }
+            self.owner.remove(&list);
+            self.g_lists.remove(list);
         }
         self.delete_e_list(q.equations);
     }
