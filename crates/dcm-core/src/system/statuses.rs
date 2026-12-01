@@ -26,6 +26,8 @@ pub use overdefined::LoopAlgorithm;
 
 /// The type bits of the nodes that are not geometry (0xA703800).
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
+/// The key of option 10250 (`FIDENTIFY_UDS`): the check of the singular under-defined statuses.
+const IDENTIFY_UDS: i32 = 10_250;
 /// The bit set of the states 4, 5, 8, and 13 (0x2130).
 const COMPOSED_STATES: u32 = 0x2130;
 /// The factor of the linear accuracy in the distance threshold (0x4024000000000000).
@@ -503,8 +505,9 @@ impl<F: Application> System<F> {
     /// Then [`Self::set_dependent_statuses`] on the resolved list. Slot 104 of each node of the resolved list is
     /// [`Self::check_solved_status`]. The well-defined object at +304 and `group_status_correction_1` act only through
     /// a numeric computing object ([`Self::numeric_status_corrections`]). Then the p nodes of the bonds of each node
-    /// ([`Self::check_p_node_solved_statuses`]). `DCM2_uds_check_under_defined_status` has no effect (option 10250 is
-    /// 0).
+    /// ([`Self::check_p_node_solved_statuses`]). With option 10250 (`FIDENTIFY_UDS`) on, each node of the resolved list
+    /// gets `DCM2_uds_check_under_defined_status` (`uds_check_under_defined_status`, module `system::uds`), with one flag for the
+    /// walk.
     ///
     /// A node with a set type bit (0x4000380) gives `set_p_node_solved_status` to each member of slot 26, not to
     /// itself. The port has no member list. Thus the port stops for such a node in a partition with a p node: with no
@@ -512,8 +515,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2), for a set node in a partition with p nodes (task B.5), and for
-    /// the panics of the called functions.
+    /// For a set node in a partition with p nodes (task B.5), and for the panics of the called functions.
     pub fn set_solved_statuses(&mut self, p: Id<Partition>) -> bool {
         const SET_TYPE_BITS: u32 = 0x0400_0380;
         let resolved = self.partitions[p].resolved;
@@ -552,10 +554,12 @@ impl<F: Application> System<F> {
                 self.check_solved_status_of_node(g);
             }
             self.check_p_node_solved_statuses(&nodes);
-            assert!(
-                !self.globals.options.flag(10250),
-                "the check of the under-defined statuses (option 10250) comes with task K.2"
-            );
+            if self.globals.options.flag(IDENTIFY_UDS) {
+                let mut flagged = std::collections::BTreeSet::new();
+                for &g in &nodes {
+                    self.uds_check_under_defined_status(g, &mut flagged);
+                }
+            }
         }
         self.partitions[p].solved_statuses_set = true;
         true
