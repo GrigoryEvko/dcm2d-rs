@@ -242,7 +242,8 @@ impl<F: Application> System<F> {
         if self.r_nodes[r].variable.is_some() {
             return false;
         }
-        let g = self.r_nodes[r].g_node;
+        // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the geometry node +240.
+        let g = self.radius_bond_owner(r);
         let fixed = self.g_nodes[g].fixed == super::nodes::FixedState::FIXED;
         let set_walk = !fixed || self.fixing_by_lock(g);
         debug_assert!(!set_walk || self.my_set(g).is_none());
