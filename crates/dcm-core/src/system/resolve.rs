@@ -89,6 +89,9 @@ const CURVE_TYPES: u32 = 0x3C_0070;
 /// The key of option 17501 (`FV75_SYMMETRY_DISTANCE_SOLVING`, 1 by default): `s_index_from_two` (0x58b650) of a star
 /// bond.
 const SYMMETRY_DISTANCE_SOLVING: i32 = 17501;
+/// The key of option 17402 (`FPOINT_ON_PERP_LINES_55074`, 1 by default): the case 4 of a point between two
+/// perpendicular lines in `calculate_s_index` (0x90fa80).
+const POINT_ON_PERPENDICULAR_LINES: i32 = 17402;
 
 /// Return `true` for a circle: the types 2 (`CIRCLE`) and 12 (`FIXED_RADIUS_CIRCLE`).
 const fn is_circle(kind: GeometryKind) -> bool {
@@ -2644,9 +2647,8 @@ impl<F: Application> System<F> {
     /// 3. Two `DCM2_copy_geometry` objects. With the correct s indices, `map_set_resolve_bond` (code 6) and
     ///    `add_support_relationships` use them.
     /// 4. The solver of the two bonds ([`GeometrySolver::from_two`]). The byte +1657 becomes `code == 1`.
-    /// 5. The test of a point between two perpendicular lines with option 17402 reads slot 286
-    ///    (`directed_support_d_node`, 0x287990) of the two d nodes. That slot gives null for a plain d node, thus the
-    ///    test does not give the case 4.
+    /// 5. A point between two perpendicular lines gives the case 4, with no more steps
+    ///    ([`Self::point_on_perpendicular_directed_lines`]).
     /// 6. Without the correct s indices: a point with two COINCIDENT bonds in one identity class (+144), to a
     ///    circle and to a line, gives the case 4 if the line holds the concentric point of the circle
     ///    ([`Self::point_on_line_through_centre`]). The case 4 is the result, with no more steps.
@@ -2696,6 +2698,9 @@ impl<F: Application> System<F> {
         let code = node.resolvable_type;
         let mut solver = GeometrySolver::from_two(b1, b2);
         solver.translate_only = code == 1;
+        if self.point_on_perpendicular_directed_lines(h1, h2) {
+            return SIndex::new(SIndexCase::LARGE);
+        }
         // 0x910303 (decompiled line 490): `correct_s_indices_required` selects the test of the case 4.
         let case_4 = if self.correct_s_indices(self.partition_of(g)) {
             self.correct_two_bond_case_4(h1, h2)
@@ -2720,6 +2725,38 @@ impl<F: Application> System<F> {
             solver.set_geometry(SolverGeometry::Moving);
         }
         solver.s_index(true)
+    }
+
+    /// The test of a point between two perpendicular lines in `calculate_s_index` (decompiled lines 466 to 489,
+    /// before the test of 0x910303). The result is `true` (the case 4, `LABEL_134`) if all these conditions are true:
+    ///
+    /// 1. The g node of h1 is a point, and the other nodes of h1 and h2 are lines.
+    /// 2. Option 17402 (`FPOINT_ON_PERP_LINES_55074`, 1 by default) is not 0.
+    /// 3. The d nodes of h1 and h2 have the type `COINCIDENT` (d +236), and slot 286 (`directed_support_d_node`) of
+    ///    one of them is not null. Only a `DCM2_directed_support_d_node` (0x416dc0) gives a d node. The base function
+    ///    (0x287990) gives null.
+    /// 4. `DCM2_g_node::perpendicular` (0x48d0d0) of the two lines ([`Self::perpendicular`]).
+    ///
+    /// Measured with `gdb` in the generated wide model of the seed 173: each of the two points of a directed distance
+    /// along a locked line gets the case 4 (2.0) from this test. O(1).
+    fn point_on_perpendicular_directed_lines(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        let (a, b) = (self.other_node(h1), self.other_node(h2));
+        if self.geometry(self.bonds[h1].g_node).kind != GeometryKind::POINT || !line(a) || !line(b) {
+            return false;
+        }
+        if self.globals.options.get(POINT_ON_PERPENDICULAR_LINES) == 0 {
+            return false;
+        }
+        let (d1, d2) = (
+            &self.d_nodes[self.bonds[h1].d_node],
+            &self.d_nodes[self.bonds[h2].d_node],
+        );
+        let support = |d: &DNode| matches!(d.directed_class, Some(super::directed::DirectedClass::Support { .. }));
+        d1.kind == ConstraintKind::COINCIDENT
+            && d2.kind == ConstraintKind::COINCIDENT
+            && (support(d1) || support(d2))
+            && self.perpendicular(a, b)
     }
 
     /// The test of `calculate_s_index` without the correct s indices (0x9109d9 thru 0x910ae6, decompiled lines 587

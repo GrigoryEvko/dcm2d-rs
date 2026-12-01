@@ -19,6 +19,7 @@ use super::super::nodes::{GNode, VNode};
 use super::masks::{Mask, MaskDirection, MaskKind, SET_TYPE_BITS};
 use super::{AutodimRun, S_UNDERDEFINED};
 use crate::measure::dimension_points::gm_near_point;
+use crate::measure::generate_dimensions::HelpEnd;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, nodes_of};
@@ -58,9 +59,9 @@ pub struct AutoDimension {
     pub direction: Option<[f64; 2]>,
     /// The help points of a `DCM2_help_point_dimension` (0x388080) at the index of the end: the help point 1 (+8) on
     /// the first geometry and the help point 2 (+24) on the second. Only a geometry type more than 1 gets its help
-    /// point (`create_candidate_distances`, 0x2a4450). The port has only the help points of a circle, which are help
-    /// vectors: the position in the present view.
-    pub help: [Option<[f64; 2]>; 2],
+    /// point (`create_candidate_distances`, 0x2a4450): the help vector of a circle, or the help parameter of an
+    /// ellipse, in the present view.
+    pub help: [Option<HelpEnd>; 2],
 }
 
 impl AutoDimension {
@@ -73,11 +74,6 @@ impl AutoDimension {
             direction: None,
             help: [None, None],
         }
-    }
-
-    /// The help points as vectors.
-    pub(crate) fn help_vectors(&self) -> [Option<d3u::geom::Vec2>; 2] {
-        self.help.map(|h| h.map(|[x, y]| d3u::geom::Vec2::new(x, y)))
     }
 }
 
@@ -394,7 +390,7 @@ impl<F: Application + Automatic> System<F> {
             ),
         };
         for [h1, h2] in pairs {
-            let help = |t: i32, h: d3u::geom::Vec2| (t != 0).then_some([h.x, h.y]);
+            let help = |t: i32, h: d3u::geom::Vec2| (t != 0).then_some(HelpEnd::vector(h));
             let dimension = AutoDimension {
                 kind: ConstraintKind::DISTANCE,
                 value: (h1 - h2).dot(u).abs(),
@@ -528,11 +524,13 @@ impl<F: Application + Automatic> System<F> {
                 return;
             }
             for [h1, h2] in self.gm_generate_dimensions(g1, g2) {
+                let (v1, v2) = (h1.point, h2.point);
+                let difference = d3u::geom::Vec2::new(v1[0], v1[1]) - d3u::geom::Vec2::new(v2[0], v2[1]);
                 let dimension = AutoDimension {
                     kind: ConstraintKind::DISTANCE,
-                    value: (h1 - h2).length(),
+                    value: difference.length(),
                     direction: None,
-                    help: [(u1 > 1).then_some([h1.x, h1.y]), (u2 > 1).then_some([h2.x, h2.y])],
+                    help: [(u1 > 1).then_some(h1), (u2 > 1).then_some(h2)],
                 };
                 self.check_and_add(run, dimension, g1, Some(g2));
             }
@@ -554,12 +552,13 @@ impl<F: Application + Automatic> System<F> {
     /// # Panics
     ///
     /// For the pairs of types that the shared function does not have (an ellipse, the curves with turning points).
-    fn gm_generate_dimensions(&self, g1: Id<GNode>, g2: Id<GNode>) -> Vec<[d3u::geom::Vec2; 2]> {
+    fn gm_generate_dimensions(&self, g1: Id<GNode>, g2: Id<GNode>) -> Vec<[HelpEnd; 2]> {
         let globals = self.bond_globals();
+        let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         crate::measure::generate_dimensions::gm_generate_dimensions(&b1, &b2, false, &globals)
             .into_iter()
-            .map(|(h1, h2)| [h1.base, h2.base])
+            .map(|(h1, h2)| [HelpEnd::of(&h1, &b1, &view), HelpEnd::of(&h2, &b2, &view)])
             .collect()
     }
 
@@ -584,23 +583,16 @@ impl<F: Application + Automatic> System<F> {
             return;
         }
         let apps = [Some(g1), g2].map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
+        let (points, values) = HelpEnd::outputs(dimension.help);
         let weight = if let Some(vector) = dimension.direction {
             let kind = dcm_types::ffi::DCM_directed_type(DIRECTED_FIXED);
             let null = dcm_types::AppPtr::NULL;
-            self.app.autodim_dir_weight(
-                kind,
-                dimension.value,
-                apps,
-                Some(vector),
-                null,
-                dimension.help,
-                [0.0, 0.0],
-            )
+            self.app
+                .autodim_dir_weight(kind, dimension.value, apps, Some(vector), null, points, values)
         } else {
             let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
                 .expect("a candidate dimension has a public type");
-            self.app
-                .autodim_weight(d_type, dimension.value, apps, dimension.help, [0.0, 0.0])
+            self.app.autodim_weight(d_type, dimension.value, apps, points, values)
         };
         if weight >= 0.0 {
             self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
@@ -636,7 +628,7 @@ impl<F: Application + Automatic> System<F> {
             .map_or(CheckDimension::Plain(dimension.kind), |[x, y]| {
                 CheckDimension::Directed(d3u::geom::Vec2::new(x, y))
             });
-        let help = dimension.help_vectors();
+        let help = dimension.help;
         self.idim_check_with_value(p, dimension.kind, g1, second, false, check, dimension.value, help)
     }
 

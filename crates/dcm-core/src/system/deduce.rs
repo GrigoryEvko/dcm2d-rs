@@ -45,7 +45,7 @@ use crate::construct::bond::BondGlobals;
 use crate::construct::geometry::BondGeometry;
 use crate::measure::allowed::{allowed_four, allowed_three};
 use crate::measure::dimension_points::{HelpVector, gm_near_point_with_globals};
-use crate::measure::generate_dimensions::gm_generate_dimensions;
+use crate::measure::generate_dimensions::{GeneratedHelp, gm_generate_dimensions};
 use crate::model::arena::Id;
 use crate::model::heap::{Heap, HeapItem};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -199,7 +199,7 @@ impl HeapItem for CreationItem {
 
 /// The help points of the found constraints of `deduce_constraint` (0x34cdd0): the arrays of the first and of the
 /// second geometry (v63 and v64, 30 entries each). A `None` entry is a null help point.
-type HelpPairs = Vec<(Option<HelpVector>, Option<HelpVector>)>;
+type HelpPairs = Vec<(Option<GeneratedHelp>, Option<GeneratedHelp>)>;
 
 impl<F: Application + Automatic> System<F> {
     // ---------------------------------------------------------------------------------------------------------
@@ -1269,12 +1269,12 @@ impl<F: Application + Automatic> System<F> {
     /// For the pairs of types that [`gm_generate_dimensions`] does not port.
     fn generated_pairs(&self, g1: Id<GNode>, g2: Id<GNode>, linear: f64) -> HelpPairs {
         let globals = self.bond_globals();
-        let state = globals.view.state;
+        let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         gm_generate_dimensions(&b1, &b2, false, &globals)
             .into_iter()
             .filter(|(h1, h2)| {
-                let (v2, v1) = (h2.vector(state, true), h1.vector(state, true));
+                let (v2, v1) = (h2.vector(&b2, &view), h1.vector(&b1, &view));
                 !branch::jbe(linear, (v1 - v2).length())
             })
             .map(|(h1, h2)| (Some(h1), Some(h2)))
@@ -1310,13 +1310,20 @@ impl<F: Application + Automatic> System<F> {
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
         let with_help = d_type == NORMAL || d_type == COINCIDENT || d_type == TANGENT;
         let mask = |t: i32, bits: u32| (0..=21).contains(&t) && bits >> t & 1 != 0;
-        let state = self.globals.apply_state;
+        let view = self.bond_globals().view;
+        let vectors: Vec<(Option<Vec2>, Option<Vec2>)> = {
+            let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+            helps
+                .iter()
+                .map(|(h1, h2)| (h1.map(|h| h.vector(&b1, &view)), h2.map(|h| h.vector(&b2, &view))))
+                .collect()
+        };
         let parameter_types = |t: i32| mask(t, HELP_PARAMETER_TYPES);
         let vector_types = |t: i32| mask(t, HELP_VECTOR_TYPES);
         // v36, v37, si128 with p_si128, and v65 with v38: they keep their values across the loop.
         let (mut first, mut second): (Option<Vec2>, Option<Vec2>) = (None, None);
         let mut si = Vec2::ZERO;
-        for (h1, h2) in helps {
+        for &(h1, h2) in &vectors {
             if with_help {
                 let mut second_check = true;
                 if parameter_types(t1) {
@@ -1324,7 +1331,7 @@ impl<F: Application + Automatic> System<F> {
                 } else if vector_types(t1)
                     && let Some(h) = h1
                 {
-                    si = h.vector(state, true);
+                    si = h;
                     first = Some(si);
                     second_check = vector_types(t2) || parameter_types(t2);
                 }
@@ -1335,7 +1342,7 @@ impl<F: Application + Automatic> System<F> {
                     if vector_types(t2)
                         && let Some(h) = h2
                     {
-                        second = Some(h.vector(state, true));
+                        second = Some(h);
                     }
                 }
             }
@@ -1600,11 +1607,11 @@ impl<F: Application + Automatic> System<F> {
 /// # Panics
 ///
 /// For a curve with a help parameter (task B.3).
-fn new_help(kind: GeometryKind, q: Vec2) -> HelpVector {
+fn new_help(kind: GeometryKind, q: Vec2) -> GeneratedHelp {
     let mut help = HelpVector::new(kind)
         .unwrap_or_else(|| not_ported("a geometry with no help point in deduce_constraint", 0x61_c610, "B.3"));
     help.new_vector(q);
-    help
+    GeneratedHelp::Vector(help)
 }
 
 /// `DCM2_geometries_tangent(G1, G2, L)` (0x5cd530) of a line and a circle or an ellipse. O(1) plus the near point.

@@ -144,6 +144,21 @@ impl HelpParameter {
         }
     }
 
+    /// The parameter of `vector(transformed)` (slot 3, 0x61c2d0) in the apply-transforms state `state`: as
+    /// [`Self::parameter`], but the states 6 and 9 do not subtract the parameter of slot 0. O(1).
+    #[must_use]
+    pub fn vector_parameter(&self, state: ApplyState, transformed: bool) -> f64 {
+        if state.0 == 0 || !transformed {
+            return self.base;
+        }
+        let t = self.base + self.slots[state.slot()];
+        if state.composes_with_slot_1() {
+            t + self.slots[1]
+        } else {
+            t
+        }
+    }
+
     /// `set_value(t)` (slot 30, 0x61a7e0) in the apply-transforms state `state`: the slot of the state gets
     /// `t − base`, minus the parameter of slot 1 for the states 4, 5, 8, and 13. +72 becomes 2. O(1).
     pub fn set_value(&mut self, state: ApplyState, t: f64) {

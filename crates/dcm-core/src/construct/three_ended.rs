@@ -13,9 +13,17 @@ use super::dispatch::GeometrySolver;
 use super::geometry::BondGeometry;
 use super::points_lines::r_l_p;
 use crate::branch::jbe;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
+
+/// π, the bound of the angle loops of `DCM2_r_o_dd` (0x7b6c50, the double at 0xb879c0, and −π at 0xb89880).
+const PI: f64 = std::f64::consts::PI;
+/// 2π, the step of the angle loops of `DCM2_r_o_dd` (the double at 0xb88090).
+const TWO_PI: f64 = 2.0 * std::f64::consts::PI;
+/// π/2, the limit of the angle of `DCM2_r_o_dd` (the double at 0xb879b0).
+const QUARTER_TURN: f64 = std::f64::consts::FRAC_PI_2;
 
 /// Panic for a root function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -582,14 +590,16 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
 ///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (0x7b60f0, the type 1), or `DCM2_r_t_ee` (3). `DCM2_r_t_pp`
 ///   and `DCM2_r_t_ll` write the root 1 (`set_root(1)`) and give 0. Other partners give −1. `x2_comsol_pattern` gets
 ///   `DCM2_r_t_ll` in step 1219.
-/// - A circular pattern (17): with bit 0 of +132 (the constructor writes 3), `DCM2_r_o_pp` (0x7b6c40) gives 0 for
-///   the types 0, 2, and 12. The other functions of the two families (`DCM2_r_o_ll`, `DCM2_r_o_ee`, `DCM2_r_o_papa`,
-///   and the `DCM2_r_oc_*` family without the bit) are not ported.
+/// - A circular pattern (17): bit 0 of +132 is set (the constructor writes 3), thus the type of the partner selects
+///   a function of the `DCM2_r_o_*` family. `DCM2_r_o_pp` (0x7b6c40, the types 0, 2, and 12) gives 0 and writes no
+///   root. `DCM2_r_o_ll` (0x7b71e0, the type 1) is [`r_o_dd`]. `DCM2_r_o_ee` (0x7b71f0, the type 3) calls [`r_o_dd`]
+///   and gives −1. `DCM2_r_o_papa` (0x7b7210, the types 4 to 6) writes the root 1 and gives 0. Other partners give
+///   −1. The `DCM2_r_oc_*` family of a clear bit does not occur.
 /// - Each other geometry that moves (an end of the star) gives 0 and writes no root.
 ///
 /// # Panics
 ///
-/// For the functions that are not ported (task B.4).
+/// For `DCM2_r_t_ee` (task B.4), and as [`r_o_dd`].
 pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
     match (b.moving_kind.0, b.gm_type_f().0) {
         (16, 0..=2 | 12) => {
@@ -599,13 +609,84 @@ pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
         (16, 3) => not_ported("DCM2_r_t_ee", 0x7b_6110, "B.4"),
         (16, _) => -1,
         (17, 0 | 2 | 12) => 0,
-        (17, _) => not_ported(
-            "the circular pattern roots of root_from_one_three_ended",
-            0x58_bf00,
-            "B.4",
-        ),
+        (17, 1) => r_o_dd(b),
+        (17, 3) => {
+            r_o_dd(b);
+            -1
+        }
+        (17, 4..=6) => {
+            b.set_root(1);
+            0
+        }
+        (17, _) => -1,
         _ => 0,
     }
+}
+
+/// `DCM2_r_o_dd(bond)` (0x7b6c50): the root of a circular pattern (+0) between the two lines (or the two ellipses)
+/// of a pattern star, the partner (+8) and the third end (+48). The function gives 0. O(1).
+///
+/// With u1, u2 the directions (slot 172, `direction(true, true)`), p1, p2 the positions (slot 169), and c the centre
+/// of the pattern (slot 95), d1 = (p1 − c) % (u1.y, −u1.x) and d2 = (p2 − c) % (u2.y, −u2.x). The sense s is slot 96,
+/// v is `pattern_value(true)` (slot 86), m is the multiplier of the two ends (slot 22 of the dimension data), and the
+/// application value is slot 105 (`app_supplies_value`). Slot 101 (`an_angular_line`) of the two ends is `false`:
+/// only a `DCM2_angular_line` gives `true`, and the bonds of the port have no such line.
+///
+/// 1. If L ≤ |d1| or L ≤ |d2| (`comisd` with `jbe`, thus a NaN takes this branch), for the linear resolution L
+///    (manager globals +88): without an application value, the root is 1 + (−A > ((d2·n2) × u2)·((d1·n1) × u1)),
+///    with n = (u.y, −u.x) and the angular resolution A (+96). With an application value, step 3 with k = 0.
+/// 2. Else (the two ends go through the centre): step 3 with k = 2 and an application value, else step 4 with k = 2.
+/// 3. x = s·(−v·m), and (c, s') = `sincos(x)` (`DCM2_transform_2d::set_rotation(x)`). The vector
+///    w = (u1.y·s' + u1.x·c, u1.y·c + u1.x·(−s')) (`addpd`) must be aligned with u2 (`DCM2_vec_2d::is_aligned`,
+///    w % u2 > A). The root is 1 + k + (not aligned).
+/// 4. a = `atan2(u1 × u2, u1 % u2)`, negated for s = −1, and i = a − m·v in (−π, π] (the two loops of the original).
+///    The root is 1 + k + (|i| > 1.570796326794897).
+pub fn r_o_dd(b: &mut BondData) -> i32 {
+    let g = b.globals;
+    let view = g.view;
+    let third = b.third.expect("DCM2_r_o_dd (0x7b6c50) needs the third end (+48)");
+    let (u1, p1) = (b.fixed().direction(&view), b.fixed().value(&view));
+    let (u2, p2) = (third.direction(&view), third.value(&view));
+    let pattern = b.moving();
+    let centre = pattern.value(&view);
+    let GeometryValue::Pattern {
+        sense, app_supplies, ..
+    } = pattern.value
+    else {
+        panic!("the geometry that moves in DCM2_r_o_dd (0x7b6c50) is a pattern");
+    };
+    let n1 = Vec2::new(u1.y, -u1.x);
+    let d1 = (p1 - centre).dot(n1);
+    let n2 = Vec2::new(u2.y, -u2.x);
+    let d2 = (p2 - centre).dot(n2);
+    let m = f64::from(b.ends_multiplier);
+    let off_centre = jbe(g.linear, d1.abs()) || jbe(g.linear, d2.abs());
+    let root = if off_centre && !app_supplies {
+        let first = (n1 * d1).cross(u1);
+        i32::from(-g.angular > (n2 * d2).cross(u2) * first)
+    } else {
+        let k = if off_centre { 0 } else { 2 };
+        let flipped = if app_supplies {
+            let x = f64::from(sense) * (-pattern.pattern_value(&view) * m);
+            let (s, c) = d3u::maths::sincos(x);
+            let w = Vec2::new((u1.y * s) + (u1.x * c), (u1.y * c) + (u1.x * -s));
+            jbe(w.dot(u2), g.angular)
+        } else {
+            let step = m * pattern.pattern_value(&view);
+            let a = d3u::maths::atan2(u1.cross(u2), u1.dot(u2));
+            let mut i = (if sense == -1 { -a } else { a }) - step;
+            while i > PI {
+                i -= TWO_PI;
+            }
+            while i <= -PI {
+                i += TWO_PI;
+            }
+            i.abs() > QUARTER_TURN
+        };
+        k + i32::from(flipped)
+    };
+    b.set_root(root + 1);
+    0
 }
 
 /// `DCM2_r_p_p_symmetry(bond)` (0xada650): the root of two symmetric points or circles. The function gives 0 and

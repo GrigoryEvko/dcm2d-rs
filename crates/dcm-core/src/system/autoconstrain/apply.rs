@@ -318,20 +318,26 @@ impl<F: Application + Automatic> System<F> {
     /// false)`), and `setup_for_autocon` (a cleaner with no state in the port). The flag bit 4 of +228 has no reader
     /// in the port. O(1).
     ///
+    /// A SYMMETRIC gets `DCM2_symmetric_d_node(dimension, g1, g2, g3, list, null, false, 3)` (0x40df50) with the axis
+    /// g3 at +312, and only `just_constructed`: no slot 51. The d node is not in the dimension list of its partition,
+    /// thus its hx node does not put it into the application d nodes of g3.
+    ///
     /// # Panics
     ///
-    /// For SYMMETRIC, EQUAL_DISTANCE, and NORMAL (task C.1fl).
+    /// For EQUAL_DISTANCE and NORMAL (task C.1fl).
     fn add_candidate_constraint(&mut self, c: &Candidate, list: Id<crate::model::list::NodeList<DNode>>) -> Id<DNode> {
-        if matches!(c.kind, 9 | 13 | 18) {
-            not_ported(
-                "add_constraint of a SYMMETRIC, EQUAL_DISTANCE, or NORMAL candidate",
-                0x2a_29f0,
-            );
+        if matches!(c.kind, 13 | 18) {
+            not_ported("add_constraint of an EQUAL_DISTANCE or a NORMAL candidate", 0x2a_29f0);
         }
-        let [g1, g2, ..] = c.nodes;
+        let [g1, g2, g3, _] = c.nodes;
         let (g1, g2) = (g1.expect("a first node"), g2.expect("a second node"));
         let d = self.construct_internal_d_node(g1, g2, ConstraintKind(c.kind), list, Some(0.0));
-        self.set_help_vector_sources(d, c.help.map(|h| h.map(|[x, y]| Vec2::new(x, y))));
+        if c.kind == ConstraintKind::SYMMETRIC.0 {
+            self.d_nodes[d].extra[0] = Some(g3.expect("a SYMMETRIC candidate has its axis"));
+            self.just_constructed(d);
+            return d;
+        }
+        self.set_help_sources(d, c.help);
         self.just_constructed(d);
         self.initialise_d_node_with(d, Some(false));
         d
@@ -349,7 +355,26 @@ impl<F: Application + Automatic> System<F> {
         let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         if !crate::measure::dimension_points::dm_measurable_dimension(&b1, &b2, c.kind) {
-            c.measure_stop = Some("DCM2_dm_distance of DCM2_candidate_constraint::measure (0x298ce0)");
+            match c.node {
+                Some(d) if c.kind == ConstraintKind::SYMMETRIC.0 => {
+                    // `DCM2_dm_distance(&m, G1, G2, dd, 0, false, 0.0, null, null, null, false)` (0x395570) of the
+                    // dimension data of the d node: a `true` flag gives the measure.
+                    let tol = crate::measure::correct_points::PointTolerances {
+                        linear: self.globals.resolutions.linear,
+                        accuracy: globals.accuracy,
+                        prepare_undone: self.globals.prepare_undone,
+                        circle_help_points: globals.circle_help_points,
+                    };
+                    let data = self.d_nodes[d].data;
+                    let (ok, m) = crate::measure::correct_points::dm_distance_with_globals(
+                        &b1, &b2, &data, 0, false, 0.0, &globals, tol,
+                    );
+                    if ok {
+                        c.measured = Some(m);
+                    }
+                }
+                _ => c.measure_stop = Some("DCM2_dm_distance of DCM2_candidate_constraint::measure (0x298ce0)"),
+            }
             return;
         }
         let value = match c.kind {
@@ -376,17 +401,20 @@ impl<F: Application + Automatic> System<F> {
         c.measured = Some(value);
     }
 
-    /// `check_autodim(d)` (0x296660): the d node of a candidate solves. A d node that is not SYMMETRIC or
-    /// EQUAL_DISTANCE, with option 10100 not 1, must not have the internal status 15. Then the public status (+216)
-    /// is 11 (`D_SOLVED`). O(1).
+    /// `check_autodim(d)` (0x296660): the d node of a candidate solves. A SYMMETRIC must have its symmetry star (slot
+    /// 288, +320). A d node that is not SYMMETRIC or EQUAL_DISTANCE, with option 10100 not 1, must not have the
+    /// internal status 15. Then the public status (+216) is 11 (`D_SOLVED`). O(1).
     ///
     /// # Panics
     ///
-    /// For SYMMETRIC and EQUAL_DISTANCE (task C.1fl).
+    /// For EQUAL_DISTANCE (task C.1fl).
     fn check_autodim(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
-        if matches!(node.kind.0, 9 | 13) {
-            not_ported("check_autodim of a SYMMETRIC or EQUAL_DISTANCE", 0x29_6660);
+        if node.kind == ConstraintKind::SYMMETRIC {
+            return node.star.is_some() && node.status == D_SOLVED;
+        }
+        if node.kind == ConstraintKind::EQUAL_DISTANCE {
+            not_ported("check_autodim of an EQUAL_DISTANCE", 0x29_6660);
         }
         let k = super::super::edit::status_slot(self.globals.apply_state.0);
         if self.globals.options.get(AUTOCON_MAX_CONSTRAINTS) != 1 && node.s_status[k] == 15 {
@@ -397,28 +425,37 @@ impl<F: Application + Automatic> System<F> {
 
     /// `DCM2_idimension_system::output_constraint(d)` (0x297360): the apply state 0, slot 23 of the dimension
     /// (`output_auto_constraint(g1, g2, G1, G2)`, 0x380d40): the callback `automatic_constraint(T, g1, g2, ag1, ag2,
-    /// null, null, 0.0, 0.0)`, then the apply state of the start (r13 at 0x297382). O(1).
+    /// null, null, 0.0, 0.0)`, then the apply state of the start (r13 at 0x297382). g1 and g2 are the g nodes of the
+    /// bonds at the construction (d +256 and +264, [`Self::initial_g_node`]): a split of the evaluate can move a bond
+    /// onto a split child. O(1).
     ///
-    /// # Panics
-    ///
-    /// For SYMMETRIC (task C.1fl).
+    /// A SYMMETRIC gets `DCM2_dimension::output_auto_constraint(g1, g2, g3, G1, G2, G3)` (0x387bf0) with the g nodes
+    /// of the two bonds now (the list of the bond +120 and of its pair) and the axis g3 (slot 287): the callback
+    /// `automatic_constraint3(T, g1, g2, g3, ag1, ag2, ag3)`.
     fn output_constraint(&mut self, d: Id<DNode>, help: super::candidates::Help) {
         let p = self.partition_of_d(d);
         self.use_g2(p);
         let saved = self.globals.apply_state;
         self.set_apply_transforms(p, crate::model::view::ApplyState(0));
         let node = &self.d_nodes[d];
-        if node.kind.0 == 9 {
-            not_ported("output_constraint of a SYMMETRIC", 0x29_7360);
-        }
         let kind = node.kind.0;
         let [h1, h2] = node.bonds;
-        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let d_type = DType::try_from(ffi::DCM_d_type(kind)).expect("a candidate has a public type");
-        let nodes = [Some(g1), Some(g2)].map(|g| g.map(super::super::delete::g_node_handle));
-        let apps: [AppPtr; 2] = [self.geometry(g1).app, self.geometry(g2).app];
-        self.send_frustum_reads();
-        self.app.automatic_constraint(d_type, nodes, apps, help, [0.0, 0.0]);
+        if node.kind == ConstraintKind::SYMMETRIC {
+            let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            let g3 = node.extra[0].expect("a SYMMETRIC d node has its axis at +312");
+            let nodes = [g1, g2, g3].map(|g| Some(super::super::delete::g_node_handle(g)));
+            let apps: [AppPtr; 3] = [g1, g2, g3].map(|g| self.geometry(g).app);
+            self.send_frustum_reads();
+            self.app.automatic_constraint3(d_type, nodes, apps);
+        } else {
+            let (g1, g2) = (self.initial_g_node(h1), self.initial_g_node(h2));
+            let nodes = [Some(g1), Some(g2)].map(|g| g.map(super::super::delete::g_node_handle));
+            let apps: [AppPtr; 2] = [self.geometry(g1).app, self.geometry(g2).app];
+            self.send_frustum_reads();
+            let (points, values) = crate::measure::generate_dimensions::HelpEnd::outputs(help);
+            self.app.automatic_constraint(d_type, nodes, apps, points, values);
+        }
         self.set_apply_transforms(p, saved);
     }
 
@@ -452,12 +489,16 @@ impl<F: Application + Automatic> System<F> {
                 break;
             }
             if self.globals.options.get(AUTOCON_MAX_CONSTRAINTS) != 1 {
-                if c.nodes[2].is_some() {
-                    not_ported("check_d of a candidate with three or four nodes", 0x2a_0ff0);
+                if c.nodes[3].is_some() {
+                    not_ported("check_d of a candidate with four nodes", 0x2a_0ff0);
                 }
-                let [g1, g2, ..] = c.nodes;
+                let [g1, g2, g3, _] = c.nodes;
                 let (g1, g2) = (g1.expect("a first node"), g2.expect("a second node"));
-                if self.autocon_check_d(p, c.kind, c.help, g1, g2) == super::super::check::NOT_POSSIBLE {
+                let result = match g3 {
+                    Some(g3) => self.autocon_check_d3(p, c.kind, g1, g2, g3),
+                    None => self.autocon_check_d(p, c.kind, c.help, g1, g2),
+                };
+                if result == super::super::check::NOT_POSSIBLE {
                     continue;
                 }
             }
