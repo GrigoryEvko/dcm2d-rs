@@ -861,6 +861,8 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
             "process_fixed_sets (0xacbd60) of a set member is not in the slice"
         );
+        // The loop of the v records (0xacc330, decompiled line 404) writes each record into +136 of its v node.
+        s.numerics = true;
         for r in &s.v {
             let ends = match r.node {
                 VNode::D(d) => self.d_ends(d).to_vec(),

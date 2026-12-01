@@ -342,6 +342,12 @@ pub struct Subdiagram {
     pub quick: bool,
     /// The byte +178: `modify_geometries` (0x761600) sets it
     pub modified: bool,
+    /// The pointers +136 of the v nodes of the v records (`DCM2_v_node::numeric_v`, slot 103 of a d node) are set:
+    /// `init_numerics` (0xacc330) writes them, and `reset_flags` (0xabb690, the end of `resolvable`, `tidy_up`,
+    /// `tidy_up_for_abort`, and `minimise`) writes null. Thus an `estimate_size` before `init_numerics` reads no
+    /// pointer (measured with `gdb`: the first `estimate_size` of a subdiagram finds a null pointer at a d node of
+    /// its v records, a later `derivatives` of the same subdiagram finds the record).
+    pub numerics: bool,
     /// The double +256: `derivatives` (0xabd360) uses `maxsd(S_o, +256)` for the step limit. The tail of
     /// `estimate_size` writes 0.0 there.
     pub size_256: f64,
@@ -523,6 +529,7 @@ impl Subdiagram {
             a_ang: 0.0,
             quick: false,
             modified: false,
+            numerics: false,
             size_256: 0.0,
             flag_373: false,
             well_defined: false,
@@ -1392,8 +1399,11 @@ impl<F: Application> System<F> {
     /// For each bond h of `g` (the list +168, from the head), the dimension end of h (`DCM2_h_node::dim_end`,
     /// 0x61dc70: the end 0 if h is the first bond of its d node, else the end 1) must have a help object (+24):
     ///
-    /// 1. If the d node of h has a v record in the subdiagram (slot 103, `numeric_v`), slot 3 of the help object
-    ///    (`vector(true)`) goes into the box.
+    /// 1. If the d node of h has a numeric v record (slot 103, `numeric_v`: the pointer +136 of the v node, which is
+    ///    set only between `init_numerics` and `reset_flags`, [`Subdiagram::numerics`]), slot 3 of the help object
+    ///    (`vector(true)`) goes into the box. Measured with `gdb` in a hand-made session of an EQUAL_FIRST_DERIVATIVE
+    ///    of a spline and an ellipse: `estimate_size` adds no help point of the internal d node of the spline, and
+    ///    the box of `derivatives` (0xabd360) adds it.
     /// 2. Else, if the d node is flagged and the offset base of `g` (slot 13 of the node data +120, `offset_base`) is
     ///    not `g`, the point of the offset base at slot 4 of the help object (`parameter(true)`) goes into the box. The
     ///    flagged d nodes are the d nodes of the v records, thus the step 2 needs a d node that is flagged and has no
@@ -1415,7 +1425,7 @@ impl<F: Application> System<F> {
             let node = &self.d_nodes[d];
             let end = usize::from(node.bonds[0] != h);
             let (parameter, vector) = (&node.data.parameters[end], &node.data.vectors[end]);
-            if (parameter.is_none() && vector.is_none()) || !s.v.iter().any(|v| v.node == VNode::D(d)) {
+            if (parameter.is_none() && vector.is_none()) || !s.numerics || !s.v.iter().any(|v| v.node == VNode::D(d)) {
                 continue;
             }
             let point = if let Some(p) = parameter {
