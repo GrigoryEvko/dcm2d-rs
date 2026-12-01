@@ -61,6 +61,16 @@ const ARRAY_BITS: [u32; 15] = [
     SCALE_DIRECTION,
 ];
 
+/// The mask bits of `check_bs_data_arrays(data, false)` (0x987fc0) whose pointer is null: each bit of `ARRAY_BITS` that
+/// is in `mask` and not in `given` (the bits of the pointers that are not null). O(1).
+#[must_use]
+pub(crate) fn missing_arrays(mask: u32, given: u32) -> u32 {
+    ARRAY_BITS
+        .iter()
+        .filter(|&&bit| mask & bit != 0 && given & bit == 0)
+        .fold(0, |m, &bit| m | bit)
+}
+
 impl<F: Application> System<F> {
     /// `DCM_replace_spline(ds, g, data)` (0x39a6f0): the C++ method (0x39d950) and
     /// `DCM2_idim_sys_manager::replace_spline(g, data)` (0x68dbe0). The steps are in the module documentation. `None`
@@ -194,10 +204,7 @@ impl<F: Application> System<F> {
     /// `check_bs_data_arrays(data, false)` (0x987fc0): each mask bit of a pointer field with a null pointer goes into
     /// `bad`, and the result is `false`. The bits in their sequence: refer to `ARRAY_BITS`. O(1).
     fn check_bs_data_arrays(data: &SplineInput<'_>, bad: &mut u32) -> bool {
-        let missing = ARRAY_BITS
-            .iter()
-            .filter(|&&bit| data.missing(bit))
-            .fold(0, |m, &bit| m | bit);
+        let missing = missing_arrays(data.mask, data.given);
         *bad |= missing;
         missing == 0
     }
@@ -295,11 +302,13 @@ impl<F: Application> System<F> {
             m & CP_FREEDOMS == 0,
             "update_spline (0x99c9f0) with CP_FREEDOMS (also replace_spline, 0x991be0) comes with task B.3"
         );
+        // Slot 139 (`spline_rational`) gives the flag of the last copy, not the rational flag of the curve.
         let rational = if m & RATIONALITY != 0 {
             data.rationality == 1
         } else {
-            old.curve.rational
+            old.rational
         };
+        spline.rational = rational;
         if m & DEPENDENCE != 0 {
             spline.dependence = data.dependence;
         } else if kind == DataChange::Replace && old.mask & DEPENDENCE != 0 {

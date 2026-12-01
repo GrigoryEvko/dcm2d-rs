@@ -76,7 +76,7 @@ pub(super) const fn translation(step: Vec2) -> [[f64; 3]; 3] {
 }
 
 /// Return the transform of a turn by `angle` radians around the point `c`.
-fn rotation(c: Vec2, angle: f64) -> [[f64; 3]; 3] {
+pub(super) fn rotation(c: Vec2, angle: f64) -> [[f64; 3]; 3] {
     let [cos, sin] = direction_at(angle);
     [
         [cos, -sin, c[0] - cos * c[0] + sin * c[1]],
@@ -740,6 +740,61 @@ impl Sketch {
         key
     }
 
+    /// Return the variables of the session whose dimension is live and was never erased (an erase of a dimension or of
+    /// its geometry also erases the variable, and the session does not add the variable again), and the equations with
+    /// terms that are all such variables (a spare equation has no term and no step). O(s + v·d + e·t) for s steps.
+    pub(super) fn live_variables_and_equations(&self) -> (Vec<u32>, Vec<u32>) {
+        if self.steps.iter().any(|s| matches!(s, Step::EraseAll)) {
+            return (Vec::new(), Vec::new());
+        }
+        let erased: BTreeSet<u32> = self
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Erase { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let intact = |d: u32| {
+            self.live_d.contains(&d)
+                && !erased.contains(&d)
+                && self
+                    .dimensions
+                    .iter()
+                    .find(|spec| spec.id == d)
+                    .is_some_and(|spec| spec.geometry.iter().all(|g| !erased.contains(g)))
+        };
+        let variables: Vec<u32> = self
+            .cad
+            .variables
+            .iter()
+            .filter(|v| v.dimension.is_some_and(intact))
+            .map(|v| v.id)
+            .collect();
+        let equations = self
+            .cad
+            .equations
+            .iter()
+            .filter(|e| !e.terms.is_empty() && e.terms.iter().all(|t| variables.contains(&t.node)))
+            .map(|e| e.id)
+            .collect();
+        (variables, equations)
+    }
+
+    /// Add a linear equation with no term to the scenario, with no step: a step `call` gives its application pointer
+    /// to a function that adds an e node. Return its id.
+    pub(super) fn spare_equation(&mut self) -> u32 {
+        let id = self.id();
+        self.cad.equations.push(EquationSpec {
+            id,
+            e_type: name("DCM_LINEAR_EQUATION"),
+            constant: 0.0,
+            terms: Vec::new(),
+            values: BTreeMap::new(),
+        });
+        id
+    }
+
     /// Add a variable of a dimension with its start value, with `DCM_add_vd` or `DCM_add_vr`. Return its id.
     fn variable(&mut self, dimension: u32, value: f64) -> u32 {
         let id = self.id();
@@ -1245,14 +1300,20 @@ impl Sketch {
     }
 }
 
-/// Make the session of a seed in the profile [`GeneratorProfile::Cad`] or [`GeneratorProfile::Wide`]: the knobs of
-/// the COMSOL profile, the options, a frame, the growth of the sketch, the constraints of the style, the events, and
-/// the calls of task T.4. The profile `wide` adds its options, geometries, features, and events (refer to
-/// [`super::wide`]). Each addition takes its random numbers only in that profile, thus a CAD session does not change.
+/// Make the session of a seed in the profile [`GeneratorProfile::Cad`], [`GeneratorProfile::Wide`], or
+/// [`GeneratorProfile::Stubs`]: the knobs of the COMSOL profile, the options, a frame, the growth of the sketch, the
+/// constraints of the style, the events, and the calls of task T.4. The profile `wide` adds its options, geometries,
+/// features, and events (refer to [`super::wide`]). Each addition takes its random numbers only in that profile, thus a
+/// CAD session does not change. The profile `stubs` makes the calls of task C.1ek (refer to [`super::stubs`]) in place
+/// of the calls of task T.4, thus each step before them is a step of the CAD session of the same seed and size.
 /// O(n³) in the geometries.
 pub(super) fn make(profile: GeneratorProfile, seed: u64, size: usize, exact: bool) -> Scenario {
     let mut sketch = session(profile, seed, size, exact);
-    sketch.cad_calls();
+    if profile == GeneratorProfile::Stubs {
+        sketch.stubs_calls();
+    } else {
+        sketch.cad_calls();
+    }
     scenario_of(sketch, seed, size, exact)
 }
 

@@ -15,10 +15,13 @@ use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::{DNode, GNode};
 use dcm_core::system::queries::Walked;
-use dcm_types::enums::{EvaluationType, SolvingMode, UndoMode};
+use dcm_types::enums::{BsStatus, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
-use super::{PortApp, PortNode, PortPlay, PortPointer, StepOutcome};
+use dcm_core::system::e_node::ENode;
+use dcm_types::AppPtr;
+
+use super::{PortApp, PortNode, PortPlay, PortPointer, StepOutcome, app_ptr};
 use crate::calls::{self, Arg};
 use crate::log::Value;
 
@@ -26,7 +29,7 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 36] = [
+pub const BOUND: [&str; 49] = [
     "DCM_help_parameters",
     "DCM_changed_g",
     "DCM_changed_d",
@@ -34,6 +37,19 @@ pub const BOUND: [&str; 36] = [
     "DCM_changed_e",
     "DCM_spline_parameter_limits",
     "DCM_change_chirality",
+    "DCM_equal_distance_help_point",
+    "DCM_equal_distance_help_parameter",
+    "DCM_check_directed",
+    "DCM_check_dimension",
+    "DCM_transform_spline",
+    "DCM_spline_discontinuities",
+    "DCM_update_extensions",
+    "DCM_query_copy_transform",
+    "DCM_move_to_set",
+    "DCM_add_e_value",
+    "DCM_add_e_pointer_value",
+    "DCM_add_v_to_e_value",
+    "DCM_add_dv",
     "DCM_check_type",
     "DCM_change_chirality_ex",
     "DCM_help_point",
@@ -68,6 +84,11 @@ pub const BOUND: [&str; 36] = [
 /// The log value of an evaluation type.
 fn evaluation(result: EvaluationType) -> Option<Value> {
     Some(Value::Int(ffi::DCM_evaluation_type::from(result).0.into()))
+}
+
+/// The log value of a `DCM_bs_status`.
+fn bs_status(status: BsStatus) -> Value {
+    Value::Int(ffi::DCM_bs_status::from(status).0.into())
 }
 
 /// The address of a C array of `count` entries for the journal lines: null for an empty array. The port has no C
@@ -159,6 +180,42 @@ impl Args<'_> {
         }
     }
 
+    /// Return the e node of the node argument `index`.
+    fn equation(&self, index: usize) -> Result<Id<ENode>, String> {
+        match self.walked.get(index).copied().flatten() {
+            Some(Walked::E(e)) => Ok(e),
+            _ => Err(format!("the argument {index} of {} is not an e node", self.function)),
+        }
+    }
+
+    /// Return the variable of the node argument `index`.
+    fn variable(&self, index: usize) -> Result<Id<GNode>, String> {
+        match self.walked.get(index).copied().flatten() {
+            Some(Walked::V(v)) => Ok(v),
+            _ => Err(format!("the argument {index} of {} is not a variable", self.function)),
+        }
+    }
+
+    /// Return the application pointer of the argument `index`.
+    fn app(&self, index: usize) -> Result<AppPtr, String> {
+        match self.args.get(index) {
+            Some(Arg::App(id)) => Ok(app_ptr(*id)),
+            _ => Err(format!(
+                "the argument {index} of {} is not an application pointer",
+                self.function
+            )),
+        }
+    }
+
+    /// Return the `double` of the argument `index`: a double or an integer, as `calls::prepare` takes it.
+    fn double(&self, index: usize) -> Result<f64, String> {
+        match self.args.get(index) {
+            Some(Arg::F64(value)) => Ok(*value),
+            Some(Arg::Int(value)) => Ok(f64::from(*value)),
+            _ => Err(format!("the argument {index} of {} is not a double", self.function)),
+        }
+    }
+
     /// Return the C `int` of the argument `index`.
     fn int(&self, index: usize) -> Result<i32, String> {
         match self.args.get(index) {
@@ -192,6 +249,14 @@ impl Args<'_> {
                 "the argument {index} of {} is not a list of doubles",
                 self.function
             )),
+        }
+    }
+
+    /// Return the transform of the argument `index`.
+    fn matrix(&self, index: usize) -> Result<[[f64; 3]; 3], String> {
+        match self.args.get(index) {
+            Some(Arg::Matrix(matrix)) => Ok(*matrix),
+            _ => Err(format!("the argument {index} of {} is not a transform", self.function)),
         }
     }
 
@@ -280,6 +345,8 @@ impl PortPlay {
                     Some(PortNode::G(Some(g))) => app.number(PortPointer::G(*g)),
                     Some(PortNode::D(Some(d))) => app.number(PortPointer::D(*d)),
                     Some(PortNode::R(Some(r))) => app.number(PortPointer::R(*r)),
+                    Some(PortNode::E(Some(e))) => app.number(PortPointer::E(*e)),
+                    Some(PortNode::V(v)) => app.number(PortPointer::V(*v)),
                     _ => Value::Null,
                 }
             };
@@ -532,6 +599,32 @@ impl PortPlay {
                     Ok((Vec::new(), Some(Value::Int(result.into()))))
                 })
             }
+            "DCM_check_directed" => {
+                let (g1, g2) = (typed.node(0)?, typed.node(1)?);
+                let vector = match typed.doubles(2)? {
+                    [] => None,
+                    &[x, y] => Some([x, y]),
+                    other => return Err(format!("the vector of DCM_check_directed has {} values", other.len())),
+                };
+                Box::new(move |s| {
+                    let result = ffi::DCM_check_result::from(s.check_directed(g1, g2, vector)).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_check_dimension" => {
+                let ad = typed.app(0)?;
+                let g1 = typed.node(1)?;
+                let rest = [
+                    typed.optional_node(2)?,
+                    typed.optional_node(3)?,
+                    typed.optional_node(4)?,
+                ];
+                Box::new(move |s| {
+                    let result = s.check_application_dimension(ad, [Some(g1), rest[0], rest[1], rest[2]]);
+                    let result = ffi::DCM_check_result::from(result).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
             "DCM_underdefined_dof" => {
                 let g = typed.optional_node(0)?;
                 Box::new(move |s| {
@@ -582,11 +675,118 @@ impl PortPlay {
                     Ok((vec![point], None))
                 })
             }
+            "DCM_equal_distance_help_point" | "DCM_equal_distance_help_parameter" => {
+                let (g1, g2) = (typed.node(0)?, typed.node(1)?);
+                let Dimension::D(d) = typed.dimension(2)? else {
+                    return Err(format!("{name} of an r node: slot 228 of DCM2_r_node has no port"));
+                };
+                if name == "DCM_equal_distance_help_point" {
+                    Box::new(move |s| {
+                        let point = s
+                            .equal_distance_help_point(g1, g2, d)
+                            .map_or_else(|| unwritten(2), |(x, y)| Value::doubles(&[x, y]));
+                        Ok((vec![point], None))
+                    })
+                } else {
+                    Box::new(move |s| {
+                        let (result, value) = s.equal_distance_help_parameter(g1, g2, d);
+                        let value = value.map_or_else(|| unwritten(1), |v| Value::doubles(&[v]));
+                        Ok((vec![value], Some(Value::Int(result.into()))))
+                    })
+                }
+            }
             "DCM_set_non_algebraic" => {
                 let n = typed.int(0)?;
                 Box::new(move |s| {
                     let _ = s.set_option2(dcm_core::options::keys::SOLVE_NON_ALGEBRAIC, i32::from(n != 0));
                     Ok((Vec::new(), None))
+                })
+            }
+            "DCM_transform_spline" => {
+                let (g, matrix) = (typed.optional_node(0)?, typed.matrix(1)?);
+                Box::new(move |s| {
+                    // The manager (0x68de40) gives `BAD_DATA` for a null g node.
+                    let status = g.map_or(BsStatus::BadData, |g| s.transform_spline(g, Some(&matrix)));
+                    Ok((Vec::new(), Some(bs_status(status))))
+                })
+            }
+            "DCM_spline_discontinuities" => {
+                let (g, n) = (typed.optional_node(0)?, typed.int(1)?);
+                Box::new(move |s| {
+                    // The manager (0x68df30) gives `BAD_DATA` for a null g node.
+                    let (status, found) = g.map_or((BsStatus::BadData, None), |g| s.spline_discontinuities(g, n));
+                    let out = match found {
+                        Some(values) => {
+                            if values.len() > calls::DISCONTINUITY_BUFFER {
+                                return Err(format!(
+                                    "DCM_spline_discontinuities gives {} values, more than the buffer of the C runner",
+                                    values.len()
+                                ));
+                            }
+                            let mut buffer = vec![calls::DOUBLE_SENTINEL; calls::DISCONTINUITY_BUFFER];
+                            buffer[..values.len()].copy_from_slice(&values);
+                            let count = i64::try_from(values.len()).unwrap_or(i64::MAX);
+                            vec![Value::Int(count), Value::doubles(&buffer)]
+                        }
+                        None => vec![
+                            Value::Int(crate::scenario::OUT_SENTINEL.into()),
+                            unwritten(calls::DISCONTINUITY_BUFFER),
+                        ],
+                    };
+                    Ok((out, Some(bs_status(status))))
+                })
+            }
+            "DCM_update_extensions" => {
+                let g = typed.optional_node(0)?;
+                Box::new(move |s| {
+                    // The manager (0x690480) gives 1 for a null g node.
+                    let result = g.map_or(1, |g| s.update_extensions(g));
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_move_to_set" => {
+                let (g, set) = (typed.optional_node(0)?, typed.optional_node(1)?);
+                Box::new(move |s| {
+                    // The manager (0x690260) gives 0 for a null g node.
+                    let result = g.map_or(0, |g| s.move_to_set(g, set));
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_add_e_value" => {
+                let value = typed.double(0)?;
+                Box::new(move |s| {
+                    let e = s.add_e_value(value);
+                    Ok((Vec::new(), Some(s.app.number(PortPointer::E(e)))))
+                })
+            }
+            "DCM_add_e_pointer_value" => {
+                let (ae, value) = (typed.app(0)?, typed.double(1)?);
+                Box::new(move |s| {
+                    let e = s.add_e_pointer_value(ae, value);
+                    Ok((Vec::new(), Some(s.app.number(PortPointer::E(e)))))
+                })
+            }
+            "DCM_add_v_to_e_value" => {
+                let (value, e, v) = (typed.double(0)?, typed.equation(1)?, typed.variable(2)?);
+                Box::new(move |s| {
+                    let result = s.add_v_to_e_value(value, e, v);
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_add_dv" => {
+                let (ad, g, v) = (typed.app(0)?, typed.node(1)?, typed.variable(2)?);
+                Box::new(move |s| {
+                    let d = s.add_dv(ad, g, v);
+                    let result = d.map_or(Value::Null, |d| s.app.number(PortPointer::D(d)));
+                    Ok((Vec::new(), Some(result)))
+                })
+            }
+            "DCM_query_copy_transform" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| {
+                    let (result, matrix) = s.query_copy_transform(g);
+                    let out = matrix.map_or_else(|| unwritten(9), |m| Value::doubles(m.as_flattened()));
+                    Ok((vec![out], Some(Value::Int(result.into()))))
                 })
             }
             "DCM_changed_g" | "DCM_changed_d" | "DCM_changed_r" | "DCM_changed_e" => {
@@ -611,7 +811,7 @@ impl PortPlay {
                         || vec![unwritten(1), unwritten(1)],
                         |(low, high)| vec![Value::doubles(&[low]), Value::doubles(&[high])],
                     );
-                    Ok((out, Some(Value::Int(ffi::DCM_bs_status::from(status).0.into()))))
+                    Ok((out, Some(bs_status(status))))
                 })
             }
             _ => return Err(format!("the port runner has no binding of {name}")),

@@ -60,7 +60,7 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::{add_spline_args, choices, condition_enums, spline_args, spline_values};
+use crate::curves::{EnquiryArrays, add_spline_args, choices, condition_enums, spline_args, spline_values};
 
 mod api_steps;
 mod auto;
@@ -1820,6 +1820,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::HelpParameter { .. } => "help_parameter",
         Step::HelpParameters { .. } => "help_parameters",
         Step::SplineEvaluator { .. } => "spline_evaluator",
+        Step::EnquireSpline { .. } => "enquire_spline",
         Step::ApplicationPointer { .. } => "application_pointer",
         Step::ChangePointer { .. } => "change_pointer",
         Step::LastEvaluationType { .. } => "last_evaluation_type",
@@ -2264,6 +2265,7 @@ impl PortPlay {
             }
             Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
             Step::UpdateSpline { geometry, spline } => self.replace_spline(*geometry, spline, true),
+            Step::EnquireSpline { geometry, mask } => self.enquire_spline(*geometry, *mask),
             Step::GetNodes { id, to, n, nodes, apps } => self.get_nodes(*id, *to, *n, [*nodes, *apps]),
             Step::ListNodes {
                 kind,
@@ -2307,11 +2309,8 @@ impl PortPlay {
             }
             Step::Call { function, args } => self.call_function(function, args),
             Step::Autoconstrain2 { .. } => Self::stub_step("DCM_autoconstrain2"),
-            Step::EnquireCurve { conic, .. } => Self::stub_step(if *conic {
-                "DCM_enquire_conic"
-            } else {
-                "DCM_enquire_spline"
-            }),
+            Step::EnquireCurve { conic: true, .. } => Self::stub_step("DCM_enquire_conic"),
+            Step::EnquireCurve { geometry, conic: false } => self.enquire_curve_spline(*geometry),
             Step::OtherSystem { .. } => Self::other_system(),
             Step::Thread => self.thread(),
             Step::EnquireFrustum => self.enquire_frustum(),
@@ -2902,6 +2901,52 @@ impl PortPlay {
             out: vec![Value::doubles(&values)],
             result: Some(Value::Int(ffi::DCM_bs_status::from(status).0.into())),
         });
+        Ok(())
+    }
+
+    /// `DCM_enquire_spline` with the arrays of [`EnquiryArrays`], as `Runner::enquire_spline` calls it. Each array is not
+    /// null, thus the core gets each mask bit as given. The pointer of a node in the arrays is its index in a table plus
+    /// 1, and its log value is the number of the core node.
+    fn enquire_spline(&mut self, geometry: u32, mask: u32) -> StepOutcome {
+        const NAME: &str = "DCM_enquire_spline";
+        let Some(g) = self.g_node(geometry, "enquire_spline") else {
+            return Ok(());
+        };
+        let first = self.system.app.number(PortPointer::G(g));
+        self.call(NAME, vec![first, Value::Int(mask.into())]);
+        let enquiry = self.guarded(|system| system.enquire_spline(g, mask, u32::MAX))?;
+        let mut arrays = EnquiryArrays::new();
+        let mut data = arrays.data(mask);
+        data.bad_mask = enquiry.bad;
+        let table: RefCell<Vec<Id<GNode>>> = RefCell::new(Vec::new());
+        let pointer = |node: Option<Id<GNode>>| {
+            node.map_or(std::ptr::null_mut(), |g| {
+                let mut table = table.borrow_mut();
+                table.push(g);
+                std::ptr::without_provenance_mut(table.len())
+            })
+        };
+        let filled = arrays.fill(&mut data, &enquiry.fields, pointer);
+        let table = table.into_inner();
+        let app = &self.system.app;
+        let logged = filled.and_then(|()| {
+            arrays.values(&data, mask, |p| {
+                table
+                    .get(p.addr().wrapping_sub(1))
+                    .map_or(Value::Null, |&g| app.number(PortPointer::G(g)))
+            })
+        });
+        let result = Some(Value::Int(ffi::DCM_bs_status::from(enquiry.status).0.into()));
+        match logged {
+            Ok(out) => self.finish_with(NAME, out, result),
+            Err(cause) => {
+                self.finish_with(NAME, Vec::new(), result);
+                self.system.app.push(Entry::Error {
+                    context: "enquire_spline".to_owned(),
+                    text: cause,
+                });
+            }
+        }
         Ok(())
     }
 

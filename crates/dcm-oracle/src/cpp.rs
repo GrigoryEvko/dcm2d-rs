@@ -522,6 +522,7 @@ impl DcmApi {
             option_default: method!(library, c"_ZN16dimension_system14option_defaultEiPi"),
             replace_spline: method!(library, c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data"),
             update_spline: method!(library, c"_ZN16dimension_system13update_splineEP6g_nodeP11DCM_bs_data"),
+            enquire_spline: method!(library, c"_ZN16dimension_system14enquire_splineEP6g_nodeP11DCM_bs_data"),
             get_d_of_g: method!(library, c"_ZN16dimension_system10get_d_of_gEP6g_nodeiPP6d_nodePPv"),
             get_d_of_p: method!(library, c"_ZN16dimension_system10get_d_of_pEP6p_nodeiPP6d_nodePPv"),
             get_d_of_v: method!(library, c"_ZN16dimension_system10get_d_of_vEP6v_nodeiPP6d_nodePPv"),

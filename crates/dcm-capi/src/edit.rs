@@ -87,6 +87,32 @@ pub unsafe extern "C" fn DCM_add_d(
     unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
+/// `DCM_move_to_set(ds, gn, set)` (0x39a8c0): `dimension_system::move_to_set(g_node *, g_node *)` (0x3a15d0) calls
+/// `DCM2_idim_sys_manager::move_to_set` (0x690260). Refer to `System::move_to_set` of the core. The manager gives 0
+/// for a null g node, with no other step. A null set moves the g node out of its set. A failed system gives 0.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` and `set` must be null or live g nodes of the system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_move_to_set(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    set: *mut ffi::g_node,
+) -> core::ffi::c_int {
+    const NAME: &str = "DCM_move_to_set";
+    let work = |system: &mut System<CApp>| {
+        if gn.is_null() {
+            return 0;
+        }
+        let g = g_node(system, NAME, gn);
+        let set = (!set.is_null()).then(|| g_node(system, NAME, set));
+        system.move_to_set(g, set)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}
+
 /// `DCM_add_d3(ds, app_ptr, gn1, gn2, gn3)` (0x39a7c0): `dimension_system::add_d(void *, g_node *, g_node *, g_node *)`
 /// (0x39f7e0) calls `DCM2_idim_sys_manager::add_d` (0x68ea70). Refer to `System::add_d3` of the core.
 ///

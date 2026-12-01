@@ -10,7 +10,8 @@
 //!   `DCM_SIMPLE_DEPENDENCE`, `DCM_CURVE_LENGTH`, `DCM_ARC_LENGTH`, distances with a fixed direction, `DCM_EQUAL` with a
 //!   size and `DCM_DISTANCE_SIZE_VALUE`, and `DCM_EQUAL_PARAMETER` of two p nodes.
 //! - Geometry types: the four sets (`DCM_SET`, `DCM_SCALABLE_SET`, `DCM_UNI_SCALABLE_SET`, `DCM_BI_SCALABLE_SET`) and
-//!   the size (`DCM_DISTANCE_SIZE`). A set has no members, because the port has no `DCM_move_to_set`.
+//!   the size (`DCM_DISTANCE_SIZE`). A set has no members: the port had no `DCM_move_to_set` when task C.1ej made this
+//!   profile, and a change of the profile now changes its recorded cases.
 //!
 //! The original rejects some other inputs (measured with the example `play`): `DCM_add_d` gives null for
 //! `DCM_IDENTICAL`, for `DCM_EQUAL_DIRECTION` of two lines, for a point before a spline in `DCM_DEPENDENCE`, and for a

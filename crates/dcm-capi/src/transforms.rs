@@ -192,3 +192,36 @@ pub unsafe extern "C" fn DCM_enquire_transform_from_initial2(
     // SAFETY: the caller obeys the contract of the function.
     unsafe { enquire(ds, "DCM_enquire_transform_from_initial2", gn, mat, values, true) }
 }
+
+/// `DCM_query_copy_transform(ds, gn, mat)` (0x39a9e0): `dimension_system::query_copy_transform` (0x3a35f0). Refer to
+/// `System::query_copy_transform` of the core. The function writes the matrix only if the core gives one. A null g node
+/// stops the process: the manager (0x692310) reads it with no check. A failed system gives 0.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `gn` a live g node of it. `mat` must point to three writable rows
+/// of three values if the core gives a matrix.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_query_copy_transform(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    mat: *mut [f64; 3],
+) -> c_int {
+    const NAME: &str = "DCM_query_copy_transform";
+    let work = |system: &mut System<CApp>| {
+        if gn.is_null() {
+            fatal(NAME, "the g node is null, and the manager reads it with no check");
+        }
+        let (result, matrix) = system.query_copy_transform(g_node(system, NAME, gn));
+        if let Some(matrix) = matrix {
+            if mat.is_null() {
+                fatal(NAME, "the matrix is null, and the original writes it with no check");
+            }
+            // SAFETY: the caller guarantees three writable rows of three values at `mat`.
+            unsafe { mat.cast::<[[f64; 3]; 3]>().write_unaligned(matrix) };
+        }
+        result
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}

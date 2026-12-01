@@ -74,7 +74,28 @@ impl<F: Application> System<F> {
              the curves come with task B.3"
         )
     }
+
+    /// `DCM_query_copy_transform(ds, g, mat)` (0x39a9e0): the C++ method (0x3a35f0), the manager (0x692310), and the
+    /// partition function `DCM2_idimension_system::query_copy_transform` (0x31d620). Return the result and the
+    /// transform that the function writes into `mat`. O(1).
+    ///
+    /// The partition function asks slot 125 of the geometry (`copy_transform(T, true)`, +1000) for the transform from
+    /// the original to the copy. Only `DCM2_copy_parametric` (0x5d21c0) has its own slot. The base
+    /// `DCM2_geometry::copy_transform` (0x5d3ce0) gives 0, and the result 0 gives 128 with no write. The slot result 1
+    /// gives 64, and the other results give the flags of `DCM2_transform_2d::output` (0xb18690). The port makes no copy
+    /// node (refer to [`Self::add_copy_g`]), thus each g node gives 128.
+    ///
+    /// The manager reads the partition of `g` with no null test, thus the C function stops the process for a null g
+    /// node. The partition function gives 128 for a null g node, but no path gets there.
+    #[must_use]
+    pub fn query_copy_transform(&self, g: Id<GNode>) -> (i32, Option<[[f64; 3]; 3]>) {
+        let _ = self.geometry(g);
+        (NO_COPY_TRANSFORM, None)
+    }
 }
+
+/// The result of `DCM_query_copy_transform` for a g node that is not a copy: the base slot 125 gives 0.
+const NO_COPY_TRANSFORM: i32 = 128;
 
 #[cfg(test)]
 mod tests {
@@ -106,5 +127,14 @@ mod tests {
         }
         assert!(s.app.take_log().is_empty(), "no callback");
         assert_eq!(s.g_nodes.iter().count(), nodes, "no new g node");
+    }
+
+    #[test]
+    fn a_g_node_that_is_not_a_copy_has_no_copy_transform() {
+        let mut s = system();
+        for a in 1..=4 {
+            let g = s.add_g(AppPtr::from_addr(a)).expect("a geometry");
+            assert_eq!(s.query_copy_transform(g), (128, None));
+        }
     }
 }

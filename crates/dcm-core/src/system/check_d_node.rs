@@ -104,9 +104,14 @@ impl<F: Application> System<F> {
     /// 4. [`Self::check_d_node`].
     /// 5. The dimension data loses its dimension (+136 of the data is null), and slot 21 (`erase`) deletes the d node.
     ///
+    /// The `DCM2_directed_dimension` of `DCM_check_directed` has the value 0.0 and the rigidity 0 of its
+    /// `DCM2_dimension` base too, and its slot 9 gives the type 1 and its vector to the read of step 3 (refer to
+    /// [`crate::model::dimension::DimensionData::internal_direction`]).
+    ///
     /// # Panics
     ///
-    /// For the type 18 (`DCM2_normal_d_node`, 0x73ea00), and for the panics of [`Self::check_d_node`].
+    /// For the type 18 (`DCM2_normal_d_node`, 0x73ea00), for the application pointer of `DCM_check_dimension` (the d
+    /// node gets it and reads its callbacks, task C.1ek), and for the panics of [`Self::check_d_node`].
     pub(crate) fn idim_check(
         &mut self,
         p: Id<Partition>,
@@ -114,15 +119,24 @@ impl<F: Application> System<F> {
         g1: Id<GNode>,
         g2: Id<GNode>,
         changed: bool,
+        dimension: super::check::CheckDimension,
     ) -> i32 {
         assert!(
             kind != ConstraintKind::NORMAL,
             "the DCM2_normal_d_node (0x73ea00) of DCM2_idimension_system::check (0x2dcf90) comes with task CC.2"
         );
+        assert!(
+            !matches!(dimension, super::check::CheckDimension::App(_)),
+            "the d node with the application pointer of DCM_check_dimension in DCM2_idimension_system::check \
+             (0x2dcf90) comes with task C.1ek"
+        );
         let list = self.partitions[p].system_dimensions;
         let d = self.construct_plain_d_node(g1, g2, kind, list);
         // The `DCM2_dimension` of `DCM2_idim_sys_manager::check` (0x691b50): the value 0.0 at +16.
         self.d_nodes[d].data.internal_source = Some(0.0);
+        if let super::check::CheckDimension::Directed(vector) = dimension {
+            self.d_nodes[d].data.internal_direction = Some(vector);
+        }
         self.just_constructed(d);
         self.activate(d);
         self.make_passive(d);
@@ -131,6 +145,7 @@ impl<F: Application> System<F> {
         }
         let result = self.check_d_node(p, d);
         self.d_nodes[d].data.internal_source = None;
+        self.d_nodes[d].data.internal_direction = None;
         self.erase_d_node(d);
         result
     }

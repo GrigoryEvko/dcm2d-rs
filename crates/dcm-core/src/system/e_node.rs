@@ -10,6 +10,7 @@ use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
 use crate::model::list::{Linked, Links, move_to_list};
+use crate::options::keys;
 use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
@@ -122,6 +123,10 @@ impl Linked for ENode {
 /// The flag word (+20) of the equation object of `add_e(app, false)`: `4·a3 + 2` with `a3 = false` (the constructor
 /// `DCM2_linear_equation(type, app, a3, mg)`, 0x45d110). Bit 1: the constant comes from `equation_constant_value`.
 const FLAGS_FROM_CALLBACK: u32 = 2;
+/// The flag word of `DCM2_linear_equation(value)` (0x45d0d0): the bit 0, the constant is fixed.
+const FLAGS_FIXED: u32 = 1;
+/// The flag word of `DCM2_linear_equation(type, value, app)` (0x45d150): the bits 0 and 1.
+const FLAGS_FIXED_FROM_APPLICATION: u32 = 3;
 /// The longevity `CHANGED_UNTIL_RE_EVALUATE` (0) of `DCM2_idimension_system::changed`.
 const CHANGED_UNTIL_RE_EVALUATE: i32 = 0;
 /// The change mark "no change" (2).
@@ -243,16 +248,30 @@ impl<F: Application> System<F> {
             "the rigid linear equation of add_e (0x62cc90) comes with task B.2 (rigid equations)"
         );
         let p = self.next_idim_sys();
-        self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
-        let e = self.e_nodes.insert(ENode {
-            links: Links::default(),
-            equation: Equation {
+        let e = self.insert_e_node(
+            p,
+            Equation {
                 kind,
                 flags: FLAGS_FROM_CALLBACK,
                 offset: 0.0,
                 app: ae,
                 constant: 0.0,
             },
+        );
+        self.update_e_cache(e, true);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        Some(e)
+    }
+
+    /// The constructor of `DCM2_e_node` (0x459360, 0x459530, and 0x459760) with the equation object `equation`: the
+    /// `DCM2_v_node` constructor gives the creation number (the counter of the manager globals +40 after its
+    /// increment) and the statuses, and the node goes to the head of the e node list (+184) of `p`. O(1).
+    fn insert_e_node(&mut self, p: Id<Partition>, equation: Equation) -> Id<ENode> {
+        self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
+        let e = self.e_nodes.insert(ENode {
+            links: Links::default(),
+            equation,
             terms: Vec::new(),
             creation_number: self.globals.node_counter,
             s_status: [16; 3],
@@ -265,10 +284,159 @@ impl<F: Application> System<F> {
         });
         let list = self.equation_list(p);
         move_to_list(&mut self.e_nodes, &mut self.e_lists, e, Some(list), None);
+        e
+    }
+
+    /// `DCM_add_e_value(ds, value)` (0x39a840): the C++ method (0x3a06e0), the manager `add_e(double)` (0x68f9b0), and
+    /// the partition `add_e(double)` (0x62d590). A linear equation with the constant `value` and no application
+    /// pointer. O(1).
+    ///
+    /// Slot 7 of the manager (`allowed_to_add_v`) is the base function. The partition of `next_idim_sys` (0x6ac520) gets
+    /// the e node of the constructor `DCM2_e_node(list, LINEAR, value)` (0x459530): its `DCM2_linear_equation(value)`
+    /// (0x45d0d0) has the flag word 1 (the constant is fixed), the offset 0, and a null application pointer. Then
+    /// `update_cache(true)` (0x45a910) reads no callback, because the constant is fixed. The manager deletes the two
+    /// checkers, and slot 31 (`new_v_node`) is the base function.
+    pub fn add_e_value(&mut self, value: f64) -> Id<ENode> {
+        let p = self.next_idim_sys();
+        let e = self.insert_e_node(
+            p,
+            Equation {
+                kind: EType::LINEAR,
+                flags: FLAGS_FIXED,
+                offset: 0.0,
+                app: AppPtr::NULL,
+                constant: value,
+            },
+        );
         self.update_e_cache(e, true);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
-        Some(e)
+        e
+    }
+
+    /// `DCM_add_e_pointer_value(ds, ae, value)` (0x39a850): the C++ method (0x3a0890), the manager `add_e(void *,
+    /// double)` (0x68fac0), and the partition `add_e(double, void *)` (0x62ce20). An equation with the application
+    /// pointer `ae` and the fixed constant `value`. O(t) in the terms (none).
+    ///
+    /// 1. The manager: slot 7 is the base function, then `next_idim_sys` (0x6ac520).
+    /// 2. With option 10420 (`BLOCK_OLD_INEQUALITIES`) on, the type comes from the callback `equation_type`. Else the
+    ///    type is `DCM_LINEAR_EQUATION`.
+    /// 3. The constructor `DCM2_e_node(list, value, ae, mg, gd, type)` (0x459760): a linear equation
+    ///    `DCM2_linear_equation(type, value, ae)` (0x45d150) has the flag word 3 (the constant is fixed and comes from
+    ///    the application).
+    /// 4. Slot 50 (`update_cache(true)`) reads no callback, because the constant is fixed. The manager deletes the two
+    ///    checkers.
+    ///
+    /// # Panics
+    ///
+    /// For the types of the callback other than `DCM_LINEAR_EQUATION`: an inequality (the types 2 and 4) and a rigid
+    /// linear equation (the type 3) come with task B.2, and a non-linear equation (the type 1) gets no equation object
+    /// in the constructor, thus slot 50 of the original reads a null object.
+    pub fn add_e_pointer_value(&mut self, ae: AppPtr, value: f64) -> Id<ENode> {
+        let p = self.next_idim_sys();
+        let kind = if self.globals.options.flag(keys::BLOCK_OLD_INEQUALITIES) {
+            EType(self.app.equation_type(ae).0)
+        } else {
+            EType::LINEAR
+        };
+        assert!(
+            kind == EType::LINEAR,
+            "the e node of the type {} of add_e(double, void *) (0x62ce20) comes with task B.2 (the type 1 has no \
+             equation object)",
+            kind.0
+        );
+        let e = self.insert_e_node(
+            p,
+            Equation {
+                kind,
+                flags: FLAGS_FIXED_FROM_APPLICATION,
+                offset: 0.0,
+                app: ae,
+                constant: value,
+            },
+        );
+        self.update_e_cache(e, true);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        e
+    }
+
+    /// `DCM_add_v_to_e_value(ds, value, e, v)` (0x39a870): the C++ method (0x3a0c40), the manager `add_v_to_e(double,
+    /// e, v)` (0x68fd50), and the partition function (0x62d060). Add the variable `v` to the equation `e` with the
+    /// fixed coefficient `value`, or remove it. The result is 1 for a new term, else 0. O(t) in the terms of `v` and
+    /// `e`.
+    ///
+    /// 1. The manager: slot 7 is the base function. The C function gives 0 for a null node. `merge` puts the
+    ///    partition of `e` and the partition of `v` together into P.
+    /// 2. The partition: `check_recursion` is false in the port, then `reset(0, 0, 1, 0)`.
+    /// 3. Slot 155 of `e` (`linear_expression`, 0x458170): slot 7 of the equation object. A linear equation gives
+    ///    `true`, and a non-linear equation gives 0.
+    /// 4. If the cf list (+344) of `v` has a cf node of `e`: `remove_reference` (slot 57) and the erase of the cf node.
+    ///    The result is 0.
+    /// 5. Else `DCM2_variable_g_node::add_reference(e, value)` (0xb7c030): `can_i_add` (slot 97) of `e`, then a cf
+    ///    node with the fixed coefficient (`DCM2_cf_node(value, e, list)`, 0x2d53a0) at the head of the cf list of `v`
+    ///    and at the start of the stack of `e`. Then `changed(e, CHANGED_UNTIL_RE_EVALUATE)` and slot 50 of `e`
+    ///    (`update_cache(true)`), which reads no coefficient of a fixed term. The result is 1.
+    /// 6. The manager: a result 0 puts P on the repartition stack if the partitions are active (byte +32). Then the
+    ///    two checkers go, and slot 33 (`add_v2e`) is the base function.
+    ///
+    /// # Panics
+    ///
+    /// For an inequality (the equation object of the types 2 and 4, task B.2).
+    pub fn add_v_to_e_value(&mut self, value: f64, e: Id<ENode>, v: Id<GNode>) -> i32 {
+        let a = self.partition_of_e(e);
+        let b = self.partition_of(v);
+        let p = self.merge(a, b);
+        let result = self.partition_add_v_value(p, value, e, v);
+        if result == 0 && self.partitioned {
+            self.set_requires_partitioning(p);
+        }
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        result
+    }
+
+    /// Steps 2 thru 5 of [`Self::add_v_to_e_value`] on the partition `p`. O(t) in the terms.
+    fn partition_add_v_value(&mut self, p: Id<Partition>, value: f64, e: Id<ENode>, v: Id<GNode>) -> i32 {
+        self.reset(p, true);
+        let kind = self.e_nodes[e].equation.kind;
+        assert!(
+            !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
+            "linear_expression (0x458170) of an inequality in add_v_to_e(double) (0x62d060) comes with task B.2"
+        );
+        if kind == EType::NON_LINEAR {
+            return 0;
+        }
+        let old = match self.g_nodes[v].public_variable.as_ref() {
+            Some(data) => data.equations.contains(&e),
+            None => self.e_nodes[e].terms.iter().any(|term| term.variable == v),
+        };
+        if old {
+            self.remove_term(e, v);
+            return 0;
+        }
+        // `can_i_add` (slot 97) of a linear equation accepts a variable only.
+        if !self.is_public_variable(v) {
+            return 0;
+        }
+        let cf_stamp = self.next_cf_stamp(v);
+        self.e_nodes[e].terms.insert(
+            0,
+            Term {
+                variable: v,
+                app: AppPtr::NULL,
+                value,
+                offset: 0.0,
+                fixed: true,
+                passive: false,
+                component: None,
+                cf_stamp,
+            },
+        );
+        self.public_variable_mut(v).equations.insert(0, e);
+        self.changed_e(p, e, CHANGED_UNTIL_RE_EVALUATE);
+        self.update_e_cache(e, true);
+        1
     }
 
     /// `DCM2_e_node::update_cache(full)` (slot 50, 0x45a910). O(t) in the terms.
@@ -564,6 +732,42 @@ mod tests {
         assert_eq!(s.e_nodes[e].terms.len(), 1);
         assert!(s.public_variable(v3).equations.is_empty());
         assert_eq!(s.public_variable(v2).equations, vec![e]);
+    }
+
+    #[test]
+    fn the_value_forms_of_add_e_have_a_fixed_constant_and_read_no_constant() {
+        let mut s = system();
+        let e = s.add_e_value(2.5);
+        assert!(s.app.take_log().is_empty(), "no callback");
+        let equation = s.e_nodes[e].equation;
+        assert_eq!(
+            (equation.kind, equation.flags, equation.app, equation.constant),
+            (EType::LINEAR, 1, AppPtr::NULL, 2.5)
+        );
+        let f = s.add_e_pointer_value(AppPtr::from_addr(7), -1.0);
+        let equation = s.e_nodes[f].equation;
+        assert_eq!(
+            (equation.flags, equation.app, equation.constant),
+            (3, AppPtr::from_addr(7), -1.0)
+        );
+        let log = s.app.take_log();
+        assert!(log.iter().all(|entry| entry.starts_with("equation_type")), "{log:?}");
+        assert!(s.e_nodes[e].creation_number < s.e_nodes[f].creation_number);
+    }
+
+    #[test]
+    fn a_fixed_coefficient_reads_no_callback_and_a_second_add_removes_the_term() {
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let e = s.add_e_value(1.0);
+        let _ = s.app.take_log();
+        assert_eq!(s.add_v_to_e_value(-2.0, e, v2), 1);
+        assert!(s.app.take_log().is_empty(), "no callback");
+        let term = s.e_nodes[e].terms[0];
+        assert_eq!((term.value, term.fixed, term.app), (-2.0, true, AppPtr::NULL));
+        assert_eq!(s.public_variable(v2).equations, vec![e]);
+        assert_eq!(s.add_v_to_e_value(-2.0, e, v2), 0);
+        assert!(s.e_nodes[e].terms.is_empty() && s.public_variable(v2).equations.is_empty());
     }
 
     #[test]

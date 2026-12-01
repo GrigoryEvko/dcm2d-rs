@@ -7,7 +7,7 @@
 mod api_steps;
 pub mod backdoors;
 
-pub(crate) use api_steps::in_directory;
+pub(crate) use api_steps::{MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS, in_directory};
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_void};
@@ -18,7 +18,9 @@ use dcm_types::ffi;
 
 use crate::api::{DcmApi, Nodes};
 use crate::calls::{self, Arg, CallAddresses};
-use crate::curves::{ConicArrays, SplineArrays, add_spline_args, conic_args, spline_args, spline_values};
+use crate::curves::{
+    ConicArrays, EnquiryArrays, SplineArrays, add_spline_args, conic_args, spline_args, spline_values,
+};
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
@@ -516,6 +518,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                     )));
                 }
             }
+            Step::EnquireSpline { geometry, .. } => need(*geometry, Accept::Geometry, "enquire_spline")?,
             Step::ReplaceSpline { geometry, spline } | Step::UpdateSpline { geometry, spline } => {
                 need(*geometry, Accept::Geometry, "replace_spline")?;
                 let interp_nodes = spline
@@ -1026,6 +1029,7 @@ impl Play<'_> {
             }
             Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
             Step::UpdateSpline { geometry, spline } => self.replace_spline(*geometry, spline, true),
+            Step::EnquireSpline { geometry, mask } => self.enquire_spline(*geometry, *mask),
             Step::Snapshot => {
                 with_session(|session| {
                     let entries: Vec<Entry> = session
@@ -1396,6 +1400,34 @@ impl Play<'_> {
             .map(|node| pointer_value(node.cast()))
             .collect();
         Some((SplineArrays::new(spline, nodes, interp_nodes), values))
+    }
+
+    /// Call `DCM_enquire_spline` with the data of [`EnquiryArrays`] and the mask `mask`. The log gives the status and the
+    /// values of [`EnquiryArrays::values`]. A write outside the room of an array gives an error entry.
+    fn enquire_spline(&self, geometry: u32, mask: u32) {
+        const OP: &str = "enquire_spline";
+        let (api, ds) = (self.api, self.ds);
+        let Some(g) = self.g_node(geometry, OP) else {
+            return;
+        };
+        let mut arrays = EnquiryArrays::new();
+        let mut data = arrays.data(mask);
+        let args = vec![pointer_value(g.cast()), Value::Int(mask.into())];
+        let status = self.call("DCM_enquire_spline", args, || {
+            // SAFETY: `ds` is active, `g` is an active g node of it, and `data` is a 184-byte `DCM_bs_data` whose arrays
+            // live in `arrays` during the call, each with room for `ENQUIRY_ROOM` entries and a guard.
+            unsafe { (api.enquire_spline)(ds, g, (&raw mut data).cast()) }
+        });
+        match arrays.values(&data, mask, |p| pointer_value(p.cast_const())) {
+            Ok(out) => self.finish_return(Some(int(status.0)), out),
+            Err(cause) => {
+                self.finish_return(Some(int(status.0)), Vec::new());
+                push(Entry::Error {
+                    context: OP.to_owned(),
+                    text: cause,
+                });
+            }
+        }
     }
 
     /// Call `DCM_replace_spline`, or `DCM_update_spline` with `update`, on the spline `geometry` with the

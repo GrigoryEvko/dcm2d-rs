@@ -144,7 +144,7 @@ impl<F: Application> System<F> {
     /// Slot 157 of a g node (`get_d`): `DCM2_variable_g_node::get_d` (0x28b1c0) for a public variable, else
     /// `DCM2_g_node::get_d` (0x289020). A variable first gives the d node of its dimension (the v node of the cf
     /// node +528, if slot 3 `a_d_node` is true and slot 129 `system(false)` is false), then the d node +544, which
-    /// the port does not make (`DCM_add_dv` is not ported), then its origins. O(k) in the list.
+    /// the port does not make (its `DCM_add_dv` stops for a d node of a variable), then its origins. O(k) in the list.
     fn slot_157(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
         let dimension = (self.g_nodes[g].public_variable.as_ref()).and_then(|variable| match variable.dimension {
             Some(VNode::D(d)) => Some((Walked::D(d), self.d_nodes[d].app)),
@@ -535,7 +535,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idim_sys_manager::get_s_of_g(g, ...)` (0x697bb0): slot 162 of `g` (`DCM2_g_node::get_s`, 0x289520)
     /// gives the set of the origins (+8). Only `DCM2_g_node_origins::add_set` (0x2795b0) writes it, for a set of the
-    /// application, and the port makes no such set (`DCM_move_to_set` is not ported). Thus the result is 0. O(1).
+    /// application, and the port makes no such set (its `DCM_move_to_set` puts no node into a set). Thus the result is
+    /// 0. O(1).
     ///
     /// # Panics
     ///

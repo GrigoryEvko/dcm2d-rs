@@ -92,17 +92,38 @@ impl<F: Application> System<F> {
     /// The resolve stage of the geometry of a g node term is a rank test in a local subdiagram: refer to
     /// `super::local_subdiagram`.
     ///
+    /// An e node with a fixed constant (`DCM_add_e_value` and `DCM_add_e_pointer_value`, the bit 0 of the flag word
+    /// +20 of the equation object) can also stop: `DCM2_e_node::implicitly_rigid_linear_equation` (0x459120) is true
+    /// for such a linear equation with no term (and with terms whose cf nodes pass slot 36), thus `i_am_rigid`
+    /// (0x45a820) gives the e node the rigid flag, and the port has no rigid e node. The records of the profile api
+    /// show two cases. An e node with no term and a constant that is not near 0 gets the status `D_OVER_DEFINED` in the
+    /// original and in the port (the seeds 456 and 1 thru 999). An e node with no term and the constant 0 gets
+    /// `D_SOLVED` in the original, but `D_OVER_DEFINED` in the port (the seeds 80, 257, and 456). Thus the e nodes with
+    /// a fixed constant and terms, and with a constant near 0, stop.
+    ///
     /// # Panics
     ///
-    /// If an e node is an inequality.
+    /// If an e node is an inequality, or has a fixed constant and terms or a constant that is not more than
+    /// 1000 times the linear resolution.
     #[track_caller]
     pub(crate) fn stop_at_equation_solve(&self) {
+        let near_zero = 1000.0 * self.globals.resolutions.linear;
         for (_, e) in self.e_nodes.iter() {
             if !matches!(
                 e.equation.kind,
                 super::e_node::EType::LINEAR | super::e_node::EType::NON_LINEAR
             ) {
                 not_ported("the solve of an inequality", 0x45_b7d0, "B.2 (inequalities)");
+            }
+            let equation = &e.equation;
+            let satisfied_or_terms = !e.terms.is_empty() || (equation.constant + equation.offset).abs() <= near_zero;
+            if equation.flags & 1 != 0 && satisfied_or_terms {
+                not_ported(
+                    "the solve of an implicitly rigid e node with a fixed constant and terms or a residual near 0 \
+                     (implicitly_rigid_linear_equation)",
+                    0x45_9120,
+                    "B.2 (rigid equations)",
+                );
             }
         }
     }
@@ -153,6 +174,27 @@ impl<F: Application> System<F> {
     /// As [`Self::add_term`].
     pub fn add_v_to_e(&mut self, ac: AppPtr, e: Id<ENode>, v: Id<GNode>) -> i32 {
         self.add_term(ac, e, v)
+    }
+
+    /// `DCM_add_dv(ds, ad, g, v)` (0x39a7b0): a d node between the geometry `g` and the variable `v`. The C++ method
+    /// (0x39f5f0) calls the manager `add_d(ad, g, v, false)` (0x68e830), the function of `DCM_add_d`: refer to
+    /// [`Self::add_d`]. A null `ad` or a pair that `DCM2_dm_allowed` refuses gives `None` after the merge and the
+    /// callback `dimension_type`.
+    ///
+    /// # Panics
+    ///
+    /// For a d node: the original also writes it into the variable (+544, which slot 157 `get_d` reads), and that
+    /// link comes with task B.2.
+    pub fn add_dv(&mut self, ad: AppPtr, g: Id<GNode>, v: Id<GNode>) -> Option<Id<DNode>> {
+        let d = self.add_d(ad, g, v);
+        if d.is_some() {
+            not_ported(
+                "the d node of a variable of DCM_add_dv (the variable +544)",
+                0x39_a7b0,
+                EQUATIONS,
+            );
+        }
+        d
     }
 
     /// `DCM_add_g_to_e(ds, ac, e, g)` (0x39a880): add the geometry `g` to the equation `e`,

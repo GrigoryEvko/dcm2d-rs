@@ -62,6 +62,11 @@ const STUB_MARK: &str = "crate::not_implemented(\"";
 /// them gives an error entry, because the size of the output in [`CALLS`] is too small.
 pub const GUARD: usize = 8;
 
+/// The number of values of the output buffer of `DCM_spline_discontinuities`: `cp_n + degree + 1` of the largest
+/// generated spline, thus more than the number of its distinct inner knots. The recorded cases of the profile `api`
+/// log a buffer of this size.
+pub const DISCONTINUITY_BUFFER: usize = 24;
+
 /// Return the names of the C functions that are stubs of `dcm-capi`: each function of `generated/stubs.rs` that calls
 /// `not_implemented`. A stub stops the process. O(n) in the text at the first call.
 #[must_use]
@@ -572,9 +577,10 @@ calls! {
     /// `DCM_bs_status`)
     DCM_spline_parameter_limits(g: p = N('g'), low: p = OutDoubles(1), high: p = OutDoubles(1)) -> Int;
     /// `DCM_spline_discontinuities(ds, g, n, &count, values)` (0x39a740): the parameters of the discontinuities of the
-    /// derivative n of a spline, 1 ≤ n ≤ degree (a `DCM_bs_status`). The output has room for `cp_n + degree + 1`
-    /// values of the splines of the generator
-    DCM_spline_discontinuities(g: p = N('g'), n: i = Param::Int, count: p = OutInt, values: p = OutDoubles(24)) -> Int;
+    /// derivative n of a spline, 1 ≤ n ≤ degree (a `DCM_bs_status`; the other values give `DCM_BS_STATUS_BAD_DATA`). The
+    /// output has room for [`DISCONTINUITY_BUFFER`] values: `cp_n + degree + 1` of the splines of the generator
+    DCM_spline_discontinuities(g: p = N('g'), n: i = Param::Int, count: p = OutInt,
+        values: p = OutDoubles(DISCONTINUITY_BUFFER)) -> Int;
     /// `DCM_query_offset_distance(ds, g, &side)` (0x39a9d0): the distance and the `DCM_offset_side` of an offset curve.
     /// A null node crashes the original. A different geometry gives 0 and the side −1
     DCM_query_offset_distance(g: p = N('g'), side: p = OutInt) -> Double;
@@ -1229,11 +1235,11 @@ mod tests {
     #[test]
     fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
         let stubs = capi_stubs();
-        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_autodimension"));
+        assert!(stubs.contains("DCM_add_conic_g") && stubs.contains("DCM_autodimension"));
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
         assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
-        assert!(stubs.len() > 20, "{stubs:?}");
+        assert!(stubs.len() > 10, "{stubs:?}");
         assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));
         assert!(stub_cause("DCM_autoconstrain").starts_with("DCM_autoconstrain has no port"));
     }

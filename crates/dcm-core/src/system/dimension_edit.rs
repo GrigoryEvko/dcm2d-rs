@@ -644,8 +644,18 @@ impl<F: Application> System<F> {
     /// gives 0, and with no internal dimension the original deletes the record at once. Thus the dd alignment is 0.
     fn read_directed_distance(&mut self, v: VNode, ad: AppPtr) {
         if ad.is_null() {
+            // No application pointer: slot 9 (`directed_distance`) of the internal source (+136) with the bit
+            // `CURVE_DISTANCE`. A `DCM2_dimension` gives 0, and a `DCM2_directed_dimension` of the vector form gives the
+            // type 1 and its vector (0x37fb60). Its slot 10 (`dd_alignment`, 0x388e20) gives 0, thus the state is 0.
             let data = self.data_mut(v);
-            data.directed = None;
+            data.directed = match data.internal_direction {
+                Some(direction) if data.flags & flags::CURVE_DISTANCE != 0 => Some(DirectedRecord {
+                    kind: 1,
+                    direction,
+                    line: None,
+                }),
+                _ => None,
+            };
             data.dd_alignment_state = 0;
             return;
         }

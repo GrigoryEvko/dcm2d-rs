@@ -211,12 +211,12 @@ impl Play<'_> {
             }
         } else if let Some(function) = unsafe { self.function::<EnquireSpline>(OP, "DCM_enquire_spline") } {
             // SAFETY: (of the `function` call above) the type is the signature of `DCM_enquire_spline`.
-            self.enquire_spline(function, g);
+            self.enquire_curve_spline(function, g);
         }
     }
 
     /// The two calls of `DCM_enquire_spline` of [`Self::enquire_curve`].
-    fn enquire_spline(&self, function: EnquireSpline, g: *mut ffi::g_node) {
+    fn enquire_curve_spline(&self, function: EnquireSpline, g: *mut ffi::g_node) {
         const NAME: &str = "DCM_enquire_spline";
         let ds = self.ds;
         // SAFETY: the struct of the original is plain data: zeros are null pointers and zero counts.

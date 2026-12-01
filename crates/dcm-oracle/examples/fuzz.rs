@@ -28,8 +28,8 @@
 //!
 //! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
 //!
-//! `--profile` selects the profile of the generator: `comsol` (the default), `cad`, `wide`, or `api` (refer to
-//! `dcm_oracle::generate::GeneratorProfile`).
+//! `--profile` selects the profile of the generator: `comsol` (the default), `cad`, `wide`, `api`, or `stubs` (refer
+//! to `dcm_oracle::generate::GeneratorProfile`).
 //!
 //! `--hosts` gives the behaviours of the host as a list with commas, or `all` (refer to
 //! `dcm_oracle::generate::host::Host`). The driver plays each model with each behaviour that changes a scenario of
