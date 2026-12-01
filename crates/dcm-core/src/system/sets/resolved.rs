@@ -983,8 +983,32 @@ impl<F: Application> System<F> {
             self.public_variable_passify_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {
             self.chain_variable_passify_transient_bonds(g);
+        } else if self.split_nodes.markers.contains_key(&g) {
+            self.two_point_marker_passify_transient_bonds(g);
         } else {
             self.g_passify_transient_bonds(g);
+        }
+    }
+
+    /// `DCM2_two_point_marker::passify_transient_bonds()` (slot 213, 0x9b0b30) of the marker `g`. O(1).
+    ///
+    /// The split d node of the marker (+544, slot 377) is a renormalised d node. If `collect_constraint_loops(2)` of
+    /// the partition of the marker is `false`, or the status of the split d node is not 1, the defining member of its
+    /// ring (the d node if `defining`, slot 164, else its partner if the partner is `defining`,
+    /// [`Self::renormalised_transient_member`]) gets `make_passive` (0x4077b0). Slot 214 of a two-point marker is
+    /// the base slot of a g node.
+    ///
+    /// `gdb` measured the CAD model of the seed 32109: the end of a last chance `execute` (0x67c830) makes the split
+    /// d node of a marker passive through this slot. Thus the next last chance walk does not go through it, and the
+    /// v records of its subdiagram are in the sequence of the original.
+    pub fn two_point_marker_passify_transient_bonds(&mut self, g: Id<GNode>) {
+        let split = self.split_nodes.markers[&g].split;
+        let p = self.idim_sys(g);
+        if self.collect_constraint_loops(p, 2) && self.d_status(split) == 1 {
+            return;
+        }
+        if let Some(member) = self.renormalised_transient_member(split) {
+            self.make_passive(member);
         }
     }
 
