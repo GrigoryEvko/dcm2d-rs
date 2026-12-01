@@ -21,7 +21,7 @@ use super::System;
 use super::nodes::{DNode, GNode};
 use crate::branch::jbe;
 use crate::measure::correct_points::{PointTolerances, correct_dimension_points};
-use crate::measure::dimension_points::{HelpVector, get_dimension_points};
+use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tolerances};
 use crate::measure::geometries::gm_distance_to_point;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -205,26 +205,17 @@ impl<F: Application> System<F> {
             })
         };
         let (mut h1, mut h2) = (new(&b1), new(&b2));
+        let tol = PointTolerances {
+            linear: self.globals.resolutions.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        };
         if correct {
-            let tol = PointTolerances {
-                linear: self.globals.resolutions.linear,
-                accuracy: globals.accuracy,
-                prepare_undone: self.globals.prepare_undone,
-                circle_help_points: globals.circle_help_points,
-            };
             let value = self.solved_value(s);
             let _ = correct_dimension_points(&b1, &b2, data, root, value, &mut h1, &mut h2, &view, tol);
         } else {
-            let _ = get_dimension_points(
-                &b1,
-                &b2,
-                data,
-                root,
-                &mut h1,
-                &mut h2,
-                &view,
-                self.globals.resolutions.linear,
-            );
+            let _ = get_dimension_points_with_tolerances(&b1, &b2, data, root, &mut h1, &mut h2, &view, tol);
         }
         Some(h1.vector(view.state, true))
     }
