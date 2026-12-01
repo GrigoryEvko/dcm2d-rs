@@ -988,11 +988,14 @@ impl<F: Application> System<F> {
                 }
                 continue;
             };
-            assert!(
-                !self.post_iteration_check(s, &delta, true, true),
-                "the residuals after post_iteration_check (solve_constraints, 0x765850) are not in the slice"
-            );
-            sum = trial;
+            // The decompiled lines 870 to 889: a row that asks for new residuals in `post_iteration_check` gives the
+            // residuals again (LABEL_245). Slot 68 of each row, the second test, is the base function of the rows of
+            // the port.
+            sum = if self.post_iteration_check(s, &delta, true, true) {
+                self.residuals(s, &mut r)
+            } else {
+                trial
+            };
             iterations += 1;
             if iterations == MAX_ITERATIONS {
                 break self.check_convergence(s, &r, true);
@@ -1141,6 +1144,14 @@ impl<F: Application> System<F> {
         }
         if row.parametric.is_some() {
             self.parametric_write_residual(s, row, r);
+            return;
+        }
+        if Self::is_equal_curvature_row(row) {
+            self.equal_curvature_write_residual(s, row, r);
+            return;
+        }
+        if Self::is_equal_curvature_derivative_row(row) {
+            self.equal_curvature_derivative_write_residual(s, row, r);
             return;
         }
         if row.equal_derivative.is_some() {
@@ -1456,6 +1467,10 @@ impl<F: Application> System<F> {
                 self.pattern_row_solved(s, row, r, tol1, tol2)
             } else if row.midstar.is_some() {
                 Self::midstar_row_solved(row, r, tol1)
+            } else if Self::is_equal_curvature_row(row) {
+                self.equal_curvature_row_solved(s, row, r, tol1)
+            } else if Self::is_equal_curvature_derivative_row(row) {
+                self.equal_curvature_derivative_row_solved(s, row, r, tol1)
             } else if row.equal_derivative.is_some() {
                 Self::equal_direction_row_solved(row, r, tol2)
             } else {
@@ -1677,22 +1692,26 @@ impl<F: Application> System<F> {
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
     /// ([`Self::radius_bounds`]). Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
-    /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
+    /// `singular_post_iteration_check` (0x6e30a0), a parametric row [`Self::parametric_post_iteration_check`], and an
+    /// equal curvature row or an equal curvature derivative row [`Self::equal_curvature_rows_recalculate_scales`]
+    /// (0x6dc9e0, 0x6dcbb0).
     ///
     /// # Panics
     ///
     /// Without `skip`, for the panics of [`Self::radius_bounds`].
     #[must_use]
-    pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
+    pub fn post_iteration_check(&mut self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         if !skip {
             self.radius_bounds(s);
         }
-        // Slot 328 of each row, from the head (LABEL_26): a singular tangent row and a parametric row can ask for new
-        // residuals.
+        // Slot 328 of each row, from the head (LABEL_26): a singular tangent row, a parametric row, and an equal
+        // curvature row can ask for new residuals.
         let mut again = false;
         for index in (0..s.rows.len()).rev() {
             let asks = if s.rows[index].parametric.is_some() {
                 self.parametric_post_iteration_check(s, index, delta, flag)
+            } else if s.rows[index].equal_derivative.is_some() {
+                self.equal_curvature_rows_recalculate_scales(s, index)
             } else {
                 s.rows[index].singular.is_some() && self.singular_post_iteration_check(&s.rows[index])
             };
@@ -2026,7 +2045,7 @@ mod tests {
     /// of the rows give no change.
     #[test]
     fn the_steps_of_the_newton_loop() {
-        let (s, mut sub) = processed();
+        let (mut s, mut sub) = processed();
         let mut delta = vec![0.5, -0.25, 0.0, 3.0];
         assert!(s.check_step(&sub, &mut delta, true));
         assert_eq!(delta, [0.5, -0.25, 0.0, 3.0]);

@@ -242,6 +242,12 @@ impl<F: Application> System<F> {
         if node.kind == crate::model::kinds::ConstraintKind::EQUAL_DIRECTION && node.equal_derivative.is_some() {
             return self.equal_direction_satisfied(d);
         }
+        if node.kind == crate::model::kinds::ConstraintKind::EQUAL_CURVATURE && node.equal_derivative.is_some() {
+            return self.equal_curvature_satisfied(d);
+        }
+        if node.kind.0 == 36 && node.equal_derivative.is_some() {
+            return self.equal_curvature_derivative_satisfied(d);
+        }
         match node.kind.0 {
             9 | 13 | 46 => {
                 self.assert_no_satisfied_reads(d);
