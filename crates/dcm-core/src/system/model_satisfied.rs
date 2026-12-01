@@ -277,6 +277,10 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE {
             return self.equal_distance_model_satisfied(d);
         }
+        // Slot 259 of a `DCM2_equal_derivative_d_node` (0x6fb690).
+        if self.equal_derivative_class(d).is_some() {
+            return self.equal_derivative_model_satisfied(d);
+        }
         self.stop_at_override(d, 259);
         let node = &self.d_nodes[d];
         assert!(

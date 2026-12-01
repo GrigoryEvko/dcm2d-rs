@@ -64,12 +64,12 @@ impl Default for EqualDerivativeClass {
 /// class stops at these slots.
 /// Slot 192 (`get_help_parameters`, 0x45e210) has the port [`System::equal_derivative_help_parameters`].
 /// Slot 194 (`update_help_points`, 0x45fcd0) has the port [`System::equal_derivative_update_help_points`].
-pub const EQUAL_DERIVATIVE_D_OVERRIDES: [(u16, &str, u32); 5] = [
+/// Slot 259 (`model_satisfied`, 0x6fb690) has the port [`System::equal_derivative_model_satisfied`].
+pub const EQUAL_DERIVATIVE_D_OVERRIDES: [(u16, &str, u32); 4] = [
     (193, "DCM2_equal_derivative_d_node::help_points", 0x45_dcd0),
     (205, "DCM2_equal_derivative_d_node::is_curvature", 0x45_db60),
     (242, "DCM2_equal_derivative_d_node::equal_derivative_d_node", 0x46_1470),
     (243, "DCM2_equal_derivative_d_node::equal_derivative_d_node", 0x46_1480),
-    (259, "DCM2_equal_derivative_d_node::model_satisfied", 0x6f_b690),
 ];
 
 /// The stop of `construct` (0x45f8a0) at the constructor of an equal size class that has no port.
@@ -675,17 +675,18 @@ impl<F: Application> System<F> {
                 .all(|e| e.help.dword_28 != 1 && e.help.dword_32 != 1),
             "DCM2_dim_end::help_parameter of a locked end in get_help_parameters (0x45e210) comes with task C.1fi"
         );
+        let aligned = data.flags & flags::MEASURED_SIDE != 0;
         match (has(0), has(1)) {
             (true, false) => {
-                let (ok, t) = self.relax_derivative_end(d, 0);
+                let (ok, t) = self.relax_derivative_end(d, 0, aligned);
                 (ok, t, 0.0)
             }
             (false, true) => {
-                let (ok, t) = self.relax_derivative_end(d, 1);
+                let (ok, t) = self.relax_derivative_end(d, 1, aligned);
                 (ok, 0.0, t)
             }
             (false, false) => (false, 0.0, 0.0),
-            (true, true) => self.relax_derivative_ends(d),
+            (true, true) => self.relax_derivative_ends(d, aligned),
         }
     }
 
@@ -718,7 +719,7 @@ impl<F: Application> System<F> {
     /// solve.
     ///
     /// The start help point of the end (`DCM2_dim_end::dm_help_point`, [`Self::derivative_end_help_point`]), the side
-    /// of each end, and the measured side (bit 0x10 of +120) of the data go to the solve of the type:
+    /// of each end, and `aligned` (the measured side, bit 0x10 of +120, of the data) go to the solve of the type:
     ///
     /// - The type 19: `DCM2_parametric_direction_point` (0x77e400). With a line at the other end, the target is the
     ///   direction of the line (slot 172, `direction(true, true)`), negated if the measured side is clear
@@ -732,13 +733,12 @@ impl<F: Application> System<F> {
     /// For the types 21, 22, and 36 and for a curve at the other end of an EQUAL_DIRECTION (task C.1fi), for a curve
     /// at the other end with no help object, and for the panics of [`Self::derivative_end_help_point`] and of the
     /// solves.
-    fn relax_derivative_end(&self, d: Id<DNode>, i: usize) -> (bool, f64) {
+    fn relax_derivative_end(&self, d: Id<DNode>, i: usize, aligned: bool) -> (bool, f64) {
         let node = &self.d_nodes[d];
         let ends = node.bonds.map(|h| self.bonds[h].g_node);
         let (curve, other) = (self.bond_geometry(ends[i]), self.bond_geometry(ends[1 - i]));
         let start = self.derivative_end_help_point(d, i, &curve);
         let (_, side) = self.equal_derivative_end_parameter(d, i);
-        let aligned = node.data.flags & flags::MEASURED_SIDE != 0;
         let globals = self.bond_globals();
         let other_parametric = self.alias_is_parametric(ends[1 - i]);
         match node.kind.0 {
@@ -780,8 +780,8 @@ impl<F: Application> System<F> {
     /// derivative d node `d` with a help object at each end: the success, t1, and t2. O(k) in the iterations of the
     /// solve.
     ///
-    /// The start help points of the two ends (`DCM2_dm_help_point`, 0x38c5c0) and the measured side (bit 0x10 of
-    /// +120) of the data go to the solve of the type. The type 20 has `DCM2_parametric_curvature_points` (0x783340)
+    /// The start help points of the two ends (`DCM2_dm_help_point`, 0x38c5c0) and `aligned` (the measured side, bit
+    /// 0x10 of +120, of the data) go to the solve of the type. The type 20 has `DCM2_parametric_curvature_points` (0x783340)
     /// with `is_curvature`, else `DCM2_parametric_radius_points` (0x783060), and the type 36
     /// `DCM2_parametric_curvature_derivative_points` (0x7831d0) ([`relax_curvature_points`]).
     ///
@@ -789,7 +789,7 @@ impl<F: Application> System<F> {
     ///
     /// For the types 19 (`DCM2_parametric_direction_points`, 0x7834b0), 21, and 22 (task C.1fi), and for the panics of
     /// [`Self::derivative_end_help_point`] and of the solve.
-    fn relax_derivative_ends(&self, d: Id<DNode>) -> (bool, f64, f64) {
+    fn relax_derivative_ends(&self, d: Id<DNode>, aligned: bool) -> (bool, f64, f64) {
         let node = &self.d_nodes[d];
         let kind = match node.kind.0 {
             20 => self.curvature_relax_kind(d),
@@ -801,7 +801,6 @@ impl<F: Application> System<F> {
         let ends = node.bonds.map(|h| self.bonds[h].g_node);
         let curves = ends.map(|g| self.bond_geometry(g));
         let start = [0, 1].map(|i| self.derivative_end_help_point(d, i, &curves[i]));
-        let aligned = node.data.flags & flags::MEASURED_SIDE != 0;
         relax_curvature_points(
             kind,
             aligned,
@@ -1130,6 +1129,138 @@ impl<F: Application> System<F> {
         ok1 && ok2 && tolerance > (k1 - k2).abs()
     }
 
+    /// The measured side of `DCM2_temp_equal_derivative_alignment(d, hp1, hp2)` (0x6fa5f0) for the model test of the
+    /// equal derivative d node `d`, with the parameters `t` of the help points of the two ends. O(p²) in the degree of
+    /// a spline.
+    ///
+    /// The ed alignment (`DCM2_dimension_data::ed_alignment`, the cached +76) 0 gives `true` and 1 gives `false`. Each
+    /// other alignment measures the two ends, g1 first, with `DCM_PN_DEFAULT`:
+    ///
+    /// - The type 19: the directions of `direction_at_hp` (0x6f6ef0): the unit tangent `normalised(P′)` of a curve,
+    ///   the direction of a line, and the turned unit vector from the help point to the centre of a circle. The result
+    ///   is `true` if their scalar product is more than 0.
+    /// - The type 20: the curvatures ([`curvature`]) at the parameter of a curve, or at 0.0 for the types 1, 2, and 12.
+    ///   The result is `true` if their product is more than 0.
+    /// - The type 36: the curvature derivatives ([`curvature_derivative`]) in the same way.
+    ///
+    /// # Panics
+    ///
+    /// For the types 21 and 22 and a circle end of the type 19 (task C.1fi), and for the panics of the measures.
+    fn temp_equal_derivative_alignment(&self, d: Id<DNode>, t: [f64; 2]) -> bool {
+        let node = &self.d_nodes[d];
+        match node.data.alignments[1] {
+            0 => return true,
+            1 => return false,
+            _ => {}
+        }
+        let globals = self.bond_globals();
+        let ends = node.bonds.map(|h| self.bonds[h].g_node);
+        let b = ends.map(|g| self.bond_geometry(g));
+        let at = |i: usize| if matches!(b[i].kind.0, 1 | 2 | 12) { 0.0 } else { t[i] };
+        match node.kind.0 {
+            19 => {
+                let direction = |i: usize| match b[i].kind {
+                    GeometryKind::LINE => b[i].line_direction(&globals.view, true, true),
+                    GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => panic!(
+                        "direction_at_hp (0x6f6ef0) of a circle in DCM2_temp_equal_derivative_alignment comes with task \
+                         C.1fi"
+                    ),
+                    _ => derivatives(&b[i], &globals.view, t[i], PN_DEFAULT, globals.accuracy)
+                        .0
+                        .normalised(),
+                };
+                direction(0).dot(direction(1)) > 0.0
+            }
+            20 => {
+                let k1 = curvature(&b[0], at(0), PN_DEFAULT, &globals);
+                curvature(&b[1], at(1), PN_DEFAULT, &globals) * k1 > 0.0
+            }
+            36 => {
+                let (_, k1) = curvature_derivative(&b[0], at(0), PN_DEFAULT, &globals);
+                k1 * curvature_derivative(&b[1], at(1), PN_DEFAULT, &globals).1 > 0.0
+            }
+            kind => panic!("DCM2_temp_equal_derivative_alignment (0x6fa5f0) of the type {kind} comes with task C.1fi"),
+        }
+    }
+
+    /// `DCM2_equal_derivative_d_node::model_satisfied()` (slot 259, 0x6fb690) of the equal derivative d node `d`: a
+    /// `DCM_satisfied_status`. The caller sets the resolutions of the query. O(k) in the iterations of the relaxes.
+    ///
+    /// The help points of the two ends (`DCM2_dim_end::dm_help_point`) give the parameters, and the measured side of
+    /// `temp_equal_derivative_alignment` replaces the measured side of the data during the test. L is the
+    /// linear resolution.
+    ///
+    /// - With an end whose type bits are in 0x407 (a point, a line, or a circle; g1 first): the other end is the curve.
+    ///   `DCM2_dm_relax_derivative_parameter` of the curve (`relax_derivative_end`) gives the success and t′. A failure
+    ///   gives 1. Else e = |H − P(t′)|, with H the point of the start help point and P(t′) the point of slot 61 with
+    ///   `DCM_PN_DEFAULT`. A curve end with a p node and e > L gives 1.
+    /// - Else `DCM2_dm_relax_derivative_parameters` (`relax_derivative_ends`) gives t′₁ and t′₂, and e₁ and e₂ as
+    ///   above. A failure gives 1, and an end with a p node and its e > L gives 1.
+    ///
+    /// Else the result is 3 (`DCM_SS_SATISFIED`), or with the option 10270 (`FMS_CHECK_HP`) 4 if an e is more than L.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `temp_equal_derivative_alignment` (the types 21 and 22, task C.1fi), of the help points, and of
+    /// the relaxes.
+    #[must_use]
+    pub fn equal_derivative_model_satisfied(&self, d: Id<DNode>) -> i32 {
+        use crate::system::model_satisfied::{SS_HELP_POINTS_NOT_SATISFIED, SS_NOT_SATISFIED, SS_SATISFIED};
+        /// Option 10270 (`FMS_CHECK_HP`).
+        const CHECK_HELP_POINTS: i32 = 10_270;
+        let node = &self.d_nodes[d];
+        let bonds = node.bonds;
+        let ends = bonds.map(|h| self.bonds[h].g_node);
+        let curves = ends.map(|g| self.bond_geometry(g));
+        let state = self.globals.apply_state;
+        let start = |i: usize| -> f64 {
+            if self.alias_is_parametric(ends[i]) && node.data.parameters[i].is_some() {
+                self.derivative_end_help_point(d, i, &curves[i]).parameter(state, true)
+            } else {
+                0.0
+            }
+        };
+        let t = [start(0), start(1)];
+        let aligned = self.temp_equal_derivative_alignment(d, t);
+        let globals = self.bond_globals();
+        let linear = globals.linear;
+        let distance = |i: usize, relaxed: f64| -> f64 {
+            let (h, _) = crate::construct::spline_root::parametric_point(&curves[i], &globals.view, t[i], PN_DEFAULT);
+            let (p, _) =
+                crate::construct::spline_root::parametric_point(&curves[i], &globals.view, relaxed, PN_DEFAULT);
+            (h - p).length()
+        };
+        let simple = |g: Id<GNode>| self.geometry(g).type_bit & 0x407 != 0;
+        let has_p_node = |i: usize| self.parameter_node_of_bond(ends[i], bonds[i]).is_some();
+        let far = if simple(ends[0]) || simple(ends[1]) {
+            let i = usize::from(simple(ends[0]));
+            let (ok, relaxed) = self.relax_derivative_end(d, i, aligned);
+            if !ok {
+                return SS_NOT_SATISFIED;
+            }
+            let e = distance(i, relaxed);
+            if has_p_node(i) && e > linear {
+                return SS_NOT_SATISFIED;
+            }
+            e > linear
+        } else {
+            let (ok, t1, t2) = self.relax_derivative_ends(d, aligned);
+            if !ok {
+                return SS_NOT_SATISFIED;
+            }
+            let (e1, e2) = (distance(0, t1), distance(1, t2));
+            if (has_p_node(0) && e1 > linear) || (has_p_node(1) && e2 > linear) {
+                return SS_NOT_SATISFIED;
+            }
+            e2 > linear || e1 > linear
+        };
+        if self.globals.options.flag(CHECK_HELP_POINTS) && far {
+            SS_HELP_POINTS_NOT_SATISFIED
+        } else {
+            SS_SATISFIED
+        }
+    }
+
     /// `DCM2_equal_derivative_handler::satisfied(option, a2, a3)` (0x470c00) of the internal d node `x`, which
     /// `DCM2_d_node::satisfied` (0x40f150) calls for a d node whose handler has slot 6. O(k) in the iterations of the
     /// relax.
@@ -1361,9 +1492,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_equal_derivative_d_node::model_satisfied (0x6fb690, slot 259")]
+    #[should_panic(expected = "DCM2_equal_derivative_d_node::help_points (0x45dcd0, slot 193")]
     fn a_base_function_stops_at_an_override_with_no_port() {
         let (s, d) = line_and_ellipse([1.0, 0.0], 0.5, None);
-        s.stop_at_override(d, 259);
+        s.stop_at_override(d, 193);
     }
 }
