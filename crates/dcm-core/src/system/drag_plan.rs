@@ -229,8 +229,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag type other than 0, 1, and 2 (the ellipse radius, offset, scale, and position drags, task K.5), and for a dragged
-    /// set (task B.5).
+    /// For a drag type other than 0, 1, and 2 (the ellipse radius, offset, scale, and position drags, task K.5), and
+    /// for the panics of [`Self::set_unmovable`] of a dragged set.
     pub fn prepare_drag(&mut self, p: Id<Partition>, drags: &[Drag], command: i32) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         let mut last = false;
@@ -290,10 +290,17 @@ impl<F: Application> System<F> {
                 matches!(kind, DRAG_GENERAL | DRAG_TRANSLATION | DRAG_RADIUS),
                 "the drag type {kind} in prepare_drag (0x436530) comes with task K.5"
             );
-            assert!(
-                self.geometry(g).type_bit & SET_TYPE_BITS == 0,
-                "the drag of a set (n_fixed and fixed_gn in prepare_drag, 0x436530) comes with task B.5"
-            );
+            // A general drag of a set that can move (slot 94, `unmovable(null)`) with one fixed member (`n_fixed`,
+            // 0x960770, and `fixed_gn`, 0x960780) becomes a translation drag if the type bit of that member is in
+            // 0xF407A, else the type 0.
+            let mut kind = kind;
+            if kind == DRAG_GENERAL && self.geometry(g).type_bit & SET_TYPE_BITS != 0 && !self.set_unmovable(g) {
+                let data = self.app_set_data(g);
+                if data.fixed_members == 1 {
+                    let member = data.fixed_member.expect("a set with one fixed member keeps it at +576");
+                    kind = i32::from(self.geometry(member).type_bit & 0xF_407A != 0);
+                }
+            }
             let mut t = Transform2d::IDENTITY;
             let mut value = 0.0;
             if !self.fixing_by_lock(g) {
