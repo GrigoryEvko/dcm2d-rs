@@ -65,6 +65,7 @@ mod prune_identical;
 mod pseudo_fixed_lines;
 mod self_symmetry_triangle;
 mod spline_controls;
+mod spline_tangents;
 mod symmetry_diamonds;
 mod symmetry_identicals;
 mod symmetry_ladder;

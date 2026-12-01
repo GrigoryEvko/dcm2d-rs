@@ -766,6 +766,7 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::model::list::nodes_of;
+    use crate::system::nodes::FixedState;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::enums::DType;
 
@@ -880,5 +881,43 @@ mod tests {
         // The second end (the ellipse) has no COINCIDENT of P and T (support 5).
         assert_eq!(supports[5], None);
         assert!(supports[1].is_some() && supports[3].is_some());
+    }
+
+    /// With the normal rotation, `fix_p_nodes` fixes the p node of the TANGENT support on the ellipse with a
+    /// PARAMETER_VALUE d node, and the unfix makes it free again and prunes that d node with the status 15.
+    #[test]
+    fn the_p_node_of_the_tangent_support_is_fixed_for_the_solve() {
+        let (mut s, d) = line_and_ellipse();
+        s.prepare_normal_for_resolve(d);
+        let p = s.main;
+        let tangent = s
+            .normal_class(d)
+            .and_then(|c| c.supports)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find(|&x| s.d_nodes[x].kind == ConstraintKind::TANGENT)
+            .expect("a TANGENT support");
+        let q = s
+            .find_pnodes(tangent)
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("the p node of the TANGENT");
+        assert_ne!(s.p_nodes.nodes[q].fixed, FixedState::FIXED);
+        assert!(s.fix_p_nodes(p));
+        assert_eq!(s.p_nodes.nodes[q].fixed, FixedState::FIXED);
+        assert_eq!(s.partitions[p].plan.artificially_fixed_p_nodes, [q]);
+        let parameter = s.p_nodes.nodes[q].parameter_bond.expect("a parameter bond");
+        let value = s.bonds[parameter].d_node;
+        assert_eq!(s.d_nodes[value].kind.0, 46);
+        assert_ne!(s.d_nodes[value].flags & 0x4000, 0);
+        assert_ne!(s.d_nodes[tangent].flags & 0x20, 0);
+        assert!(s.unfix_artificially_fixed_p_nodes(p));
+        assert_ne!(s.p_nodes.nodes[q].fixed, FixedState::FIXED);
+        assert_eq!(s.d_status(value), NodeStatus::Redundant as i32);
+        assert_eq!(s.d_nodes[tangent].flags & 0x20, 0);
+        assert!(s.partitions[p].plan.artificially_fixed_p_nodes.is_empty());
+        assert!(!s.unfix_artificially_fixed_p_nodes(p));
     }
 }

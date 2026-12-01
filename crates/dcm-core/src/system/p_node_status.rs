@@ -54,6 +54,12 @@ const END_HAS_SIDE: u32 = 0x10;
 const END_LOWER_SIDE: u32 = 0x20;
 /// The side `DCM_PN_DEFAULT` of `DCM2_dim_end::pn_discon_side` (0x389400) for an end with no side
 const PN_DEFAULT: i32 = 2;
+/// The bit 0x4000 of the d node flag word +296 that `fix_p_nodes` (0xb41320) gives to the parameter bond of a p node
+const ARTIFICIAL_PARAMETER: u32 = 0x4000;
+/// The bit 0x20 of the d node flag word +296: a d node with a fixed parameter
+const FIXED_PARAMETER: u32 = 0x20;
+/// The status 11 of `DCM2_s_node::status`: resolved
+const RESOLVED: i32 = 11;
 
 /// `DCM2_dim_end::pn_discon_side()` (0x389400) of `end`: 2 if the end has no side (bit 0x10 of +36 clear), else 1 for
 /// the bit 0x20 clear and 0 for the bit 0x20 set. O(1).
@@ -71,27 +77,41 @@ impl<F: Application> System<F> {
     /// `DCM2_artificially_fixed::fix_p_nodes()` (0xb41320) in `do_fix` (0xb43ef0) of the partition `p`. The result is
     /// the result of `do_fix` for the p nodes. O(d) in the d nodes of `system_dimension_list`.
     ///
-    /// The function acts only if the option 10290 is 1. Then each TANGENT d node of `system_dimension_list` with a
-    /// normal d node (slot 212) and `normal_rotation` gets a fix of the free p node on each of its two bonds:
-    /// `DCM2_p_node::fix(2)`, `make_parameter_bond`, the bit 0x4000 of the d node of the parameter bond, the bit 0x20
-    /// of the TANGENT, and a push of the p node onto the stack +2080 of the object. The result is then `true`.
+    /// The function acts only if the option 10290 is 1. Then each TANGENT d node of `system_dimension_list` (from the
+    /// head) with a normal d node (slot 212) and `normal_rotation` can fix the p node of each of its two bonds, the
+    /// first bond first. The p node of a bond is `DCM2_g_node::parameter_node(g, h)` ([`Self::parameter_node_of_bond`]).
+    /// A p node whose bond (+112) is active (+52 is 0) and that has no fixed set (`DCM2_p_node_util::fixed_set(p,
+    /// false, false)`, [`Self::fixed_set`]) gets:
+    ///
+    /// 1. `DCM2_p_node::fix(2)` (0x853ef0): for a p node with no application bit, the reason has no effect
+    ///    ([`Self::fix_internal_p_node`]).
+    /// 2. `DCM2_p_node::make_parameter_bond` (0x858440): the new PARAMETER_VALUE d node at the head of
+    ///    `system_dimension_list`, which the walk does not reach.
+    /// 3. The bit 0x4000 of the new d node, and the bit 0x20 of the TANGENT.
+    /// 4. A push onto the stack +2080 of the object ([`PlanState::artificially_fixed_p_nodes`]).
+    ///
+    /// The result is `true` if a p node got the fix.
     ///
     /// Slot 212 is `DCM2_d_node::my_normal_d_node` (0x287660), which gives null. Only
     /// `DCM2_normal_support_d_node::my_normal_d_node` (0x416e00) overrides it (measured in the relocations), and only
     /// a NORMAL constraint makes such a d node. `gdb` measured two calls in each solve of `e2_p_node_term`, and one in
-    /// `b3_comsol_spline`, with no TANGENT d node in `system_dimension_list`.
+    /// `b3_comsol_spline`, with no TANGENT d node in `system_dimension_list`. In the generated `wide` model of the seed
+    /// 2932 (a NORMAL of a line and a spline), each solve fixes the p node of the TANGENT support on the spline with
+    /// the reason 2, and `unfix_and_resolve` makes it free again.
     ///
-    /// The p node of a bond is `DCM2_g_node::parameter_node(g, h)` ([`Self::parameter_node_of_bond`]). The TANGENT
-    /// support of a circle and its line has no p node: the help point of a circle is a help vector.
+    /// The TANGENT support of a circle and its line has no p node: the help point of a circle is a help vector.
     ///
     /// # Panics
     ///
-    /// For a free p node at a bond of such a TANGENT: the fix of the p node comes with task B.2 (part p).
-    pub fn fix_p_nodes(&self, p: Id<Partition>) -> bool {
+    /// For a p node with the application bit (the status steps of `fix`, task B.2, part p).
+    ///
+    /// [`PlanState::artificially_fixed_p_nodes`]: super::plan::PlanState::artificially_fixed_p_nodes
+    pub fn fix_p_nodes(&mut self, p: Id<Partition>) -> bool {
         if self.globals.options.get(NORMAL_OPTION) != 1 {
             return false;
         }
         let list = self.partitions[p].system_dimensions;
+        let mut result = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if self.d_nodes[d].kind != ConstraintKind::TANGENT {
                 continue;
@@ -103,15 +123,74 @@ impl<F: Application> System<F> {
                 continue;
             }
             for h in self.d_nodes[d].bonds {
-                if self.parameter_node_of_bond(self.bonds[h].g_node, h).is_some() {
-                    not_ported(
-                        "DCM2_artificially_fixed::fix_p_nodes of a TANGENT with the normal rotation",
-                        0xb4_1320,
-                    );
+                let Some(q) = self.parameter_node_of_bond(self.bonds[h].g_node, h) else {
+                    continue;
+                };
+                let bond = self.p_nodes.nodes[q].bond;
+                if self.bonds[bond].passive || self.fixed_set(q).is_some() {
+                    continue;
+                }
+                self.fix_internal_p_node(q);
+                let parameter = self.make_parameter_bond(q);
+                self.d_nodes[parameter].flags |= ARTIFICIAL_PARAMETER;
+                let support = self.bonds[bond].d_node;
+                self.d_nodes[support].flags |= FIXED_PARAMETER;
+                self.partitions[p].plan.artificially_fixed_p_nodes.insert(0, q);
+                result = true;
+            }
+        }
+        result
+    }
+
+    /// The p node loop of `DCM2_artificially_fixed::unfix_and_resolve(last)` (0xb41720) of the partition `p`, before
+    /// the loop of the g nodes. The result is `true` if the stack had a p node. O(n) in the stack.
+    ///
+    /// Each p node q of the stack, from the top, leaves the stack and gets:
+    ///
+    /// 1. `DCM2_p_node::fix(0)` ([`Self::fix_internal_p_node`]): q becomes free.
+    /// 2. Slot 58 (`prune(15)`) of the PARAMETER_VALUE d node of the parameter bond of q (+120):
+    ///    `prune_without_t_nodes` (0x4144f0) with the status 15.
+    /// 3. The help object of the end of q (`DCM2_p_node::enquire_help_point`, 0x853070): a locked object (+28 or +32
+    ///    is 1) gets 0 at +28, and +32 gets 0.
+    /// 4. The bit 0x20 of the d node of the bond of q (+112) becomes 0.
+    /// 5. The g node of the parameter bond and then the g node of its pair: a node with a status that is not 11 moves
+    ///    to the head of `unknown_list` (slot 20). The p node has no s node at +144 in the port.
+    ///
+    /// The caller then calls `resolve_more`.
+    pub fn unfix_artificially_fixed_p_nodes(&mut self, p: Id<Partition>) -> bool {
+        let stack = std::mem::take(&mut self.partitions[p].plan.artificially_fixed_p_nodes);
+        for &q in &stack {
+            self.fix_internal_p_node(q);
+            let parameter = self.p_nodes.nodes[q]
+                .parameter_bond
+                .expect("a p node of fix_p_nodes (0xb41320) has its parameter bond");
+            self.prune_without_t_nodes(
+                self.bonds[parameter].d_node,
+                crate::model::status::NodeStatus::Redundant,
+            );
+            let bond = self.p_nodes.nodes[q].bond;
+            let d = self.bonds[bond].d_node;
+            let end = usize::from(self.d_nodes[d].bonds[1] == bond);
+            let help = &mut self.d_nodes[d].data.parameters[end]
+                .as_mut()
+                .unwrap_or_else(|| {
+                    panic!("DCM2_p_node::enquire_help_point (0x853070) of a p node with no help parameter")
+                })
+                .help;
+            if help.locked() {
+                help.dword_28 = 0;
+            }
+            help.dword_32 = 0;
+            self.d_nodes[d].flags &= !FIXED_PARAMETER;
+            let first = self.bonds[parameter].g_node;
+            for g in [first, self.other_node(parameter)] {
+                if self.s_status(g) != RESOLVED {
+                    let unknown = self.partitions[p].unknown;
+                    crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
                 }
             }
         }
-        false
+        !stack.is_empty()
     }
 
     /// `DCM2_g_node::parameter_node(h)` (0x854f50) of `g`: the p node of the bond `h`, or `None`. O(n) in the p nodes of

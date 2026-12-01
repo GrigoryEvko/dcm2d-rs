@@ -1,6 +1,6 @@
 //! `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, a3)` (0x9ab940) with its static
-//! functions `imply_spline_control_con_int` (0x9aaa70), `create_coi` (0x9a85b0), `imply_tan` (0x9a9a00), and
-//! `move_circle_tangent` (0x9ab090).
+//! functions `imply_spline_control_con_int` (0x9aaa70), `create_coi` (0x9a85b0), and `move_circle_tangent`
+//! (0x9ab090). The static function `imply_tan` (0x9a9a00) is in the module `spline_tangents`.
 //!
 //! `prune_overconstrained` (0x644410) calls the rule at the decompiled line 1061 with `a3` false, in the loop of the
 //! rules, and at the line 1801 with `a3` true, after the class buckets. The caller of the line 1801 does not read the
@@ -191,7 +191,7 @@ impl<F: Application> System<F> {
         for call in knot_calls(&knots, order, n, accuracy) {
             result |= match call {
                 KnotCall::Coincident { knot, index } => self.create_coi(g, knot, index, d, a3, &others),
-                KnotCall::Tangent { first, second, .. } => self.imply_tan(g, first, second),
+                KnotCall::Tangent { first, second, t } => self.imply_tan(g, (first, second), t, d, a3),
             };
         }
         result
@@ -202,7 +202,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an index out of the control points: the original reads outside of the array.
-    fn control_point_at(&self, g: Id<GNode>, i: i32) -> Option<Id<GNode>> {
+    pub(super) fn control_point_at(&self, g: Id<GNode>, i: i32) -> Option<Id<GNode>> {
         let n = self.spline(g).control_nodes.len();
         let index = usize::try_from(i).ok().filter(|&k| k < n);
         let Some(index) = index else {
@@ -338,54 +338,6 @@ impl<F: Application> System<F> {
                  (0x9a85b0) come with task B.5"
             );
         }
-    }
-
-    /// `imply_tan(g, first, second, t, D, a6)` (0x9a9a00) of the spline `g` with no t node. O(b) in the bonds of `g`.
-    ///
-    /// The port has no set, thus `my_set(g)` is null (slot 52 of an interpolation spline skips that test). Two null
-    /// control points, or a null second control point, give `false`. The control points of an interpolation spline
-    /// are null (its `process_spline` makes no DEPENDENCE of a control point), thus it gives `false` here. For a
-    /// spline that is not an interpolation spline, slot 52 of the node data is false, thus the function goes to
-    /// `LABEL_29`. Then `store_all_active(g, TANGENT)`: only a bond to a line (the type 1) can act. With no such bond,
-    /// the result is `false`.
-    ///
-    /// `gdb` measured the first `re_evaluate` of `x2_comsol_spline`: the `InterpolationCurve` gets `imply_tan(0, 1)`
-    /// and `imply_tan(3, 2)` four times each, with null control points (no g node and no bond in the infos) and the
-    /// result 0.
-    ///
-    /// # Panics
-    ///
-    /// For a null first and a second control point (`get_interpolation_point`, task B.3), for an interpolation spline
-    /// with two control points (the loop over its control points, task B.3), and for an active TANGENT from the spline
-    /// to a line (task B.5).
-    fn imply_tan(&self, g: Id<GNode>, first: i32, second: i32) -> bool {
-        assert!(
-            !self.use_t_nodes(self.partition_of(g)),
-            "imply_tan (0x9a9a00) with t nodes comes with task B.3"
-        );
-        let a = self.control_point_at(g, first);
-        let b = self.control_point_at(g, second);
-        assert!(
-            a.is_some() || b.is_none(),
-            "get_interpolation_point in imply_tan (0x9a9a00) comes with task B.3"
-        );
-        if a.is_none() || b.is_none() {
-            return false;
-        }
-        assert!(
-            self.spline(g).dependence != INTERP,
-            "the control point loop of an interpolation spline in imply_tan (0x9a9a00) comes with task B.3"
-        );
-        let mut tangents = Vec::new();
-        self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
-        let line = tangents
-            .iter()
-            .any(|&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE);
-        assert!(
-            !line,
-            "imply_tan (0x9a9a00) of a spline with a TANGENT to a line comes with task B.5"
-        );
-        false
     }
 
     /// `move_circle_tangent(g, list, D, a4)` (0x9ab090) of the spline `g`. O(b) in the bonds of `g`.
@@ -528,7 +480,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use dcm_types::AppPtr;
 
     use super::{KnotCall, knot_calls};
@@ -550,7 +502,7 @@ mod tests {
 
     /// The model of `b3_comsol_spline` after `process_spline_g_nodes`, with the identity classes 1 to 4 on the points
     /// and 5 on the spline. Return the system, the partition, the spline, and the four points.
-    fn comsol() -> (System<TestApp>, Id<Partition>, Id<GNode>, Vec<Id<GNode>>) {
+    pub(in crate::system::graph_rules) fn comsol() -> (System<TestApp>, Id<Partition>, Id<GNode>, Vec<Id<GNode>>) {
         let mut app = TestApp::default();
         for (i, p) in [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]].iter().enumerate() {
             app.shapes.insert(i + 1, Shape::Point(*p));
@@ -586,7 +538,7 @@ mod tests {
     }
 
     /// The d nodes of the system dimension list of `p` with their type and their status, from the head.
-    fn nodes(s: &System<TestApp>, p: Id<Partition>) -> Vec<(Id<DNode>, i32, i32)> {
+    pub(in crate::system::graph_rules) fn nodes(s: &System<TestApp>, p: Id<Partition>) -> Vec<(Id<DNode>, i32, i32)> {
         nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions)
             .into_iter()
             .map(|d| (d, s.d_nodes[d].kind.0, s.d_status(d)))
@@ -706,18 +658,5 @@ mod tests {
         // less than L / s.
         assert!(s.parameter_values_equal(g, 0.5, 0.5 + 1.0e-12));
         assert!(!s.parameter_values_equal(g, 0.5, 0.5 + 1.0e-6));
-    }
-
-    #[test]
-    #[should_panic(expected = "imply_tan (0x9a9a00) of a spline with a TANGENT to a line")]
-    fn a_tangent_from_the_spline_to_a_line_stops() {
-        let (mut s, p, g, _) = comsol();
-        s.app.shapes.insert(6, Shape::Line([0.0, -1.0], [1.0, 0.0]));
-        let line = s.add_g(AppPtr::from_addr(6)).expect("a line");
-        let system = s.partitions[p].system_dimensions;
-        let tangent = s.construct_plain_d_node(g, line, ConstraintKind::TANGENT, system);
-        s.just_constructed(tangent);
-        let unknown = s.partitions[p].unknown;
-        let _ = s.imply_spline_control_constraints(unknown, system, false);
     }
 }

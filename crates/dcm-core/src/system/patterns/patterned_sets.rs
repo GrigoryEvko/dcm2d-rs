@@ -166,8 +166,7 @@ impl<F: Application> System<F> {
     ///   bit 1 of `allowed`. Then the same function on the star partner (slot 277) if it has no flag, with m plus the
     ///   multiplier of the bond (slot 293) for a `pattern`, else with 0.
     ///
-    /// The port does not keep the multipliers, because only the sort of [`Self::pattern_imply_prune_angle_case_one`]
-    /// reads them, and that sort is a named panic.
+    /// This form does not keep the multipliers: refer to [`Self::collect_patterned_set_with_multipliers`].
     pub(crate) fn collect_patterned_set(
         &self,
         g: Id<GNode>,
@@ -176,10 +175,49 @@ impl<F: Application> System<F> {
         flagged: &mut HashSet<Id<GNode>>,
         out: &mut Vec<Id<GNode>>,
     ) {
+        let mut members = Vec::new();
+        self.collect_patterned_members(g, (pattern, allowed), None, from, flagged, &mut members);
+        out.extend(members.into_iter().map(|(n, _)| n));
+    }
+
+    /// `DCM2_g_node::collect_patterned_set(stack, pattern, flag, 3, m, from)` (0x7c0db0) of `g` with the pattern node
+    /// `pattern`: each node of the set with its multiplier (+48), in the sequence of the pushes. O(n + b) for the n
+    /// nodes and the b bonds of the set.
+    ///
+    /// The node `g` gets the multiplier `m`. The partner of a star bond gets the multiplier of the node plus slot 293
+    /// of the star d node (`pattern_multiplier(node, partner)`, 0x7be5b0, [`Self::signed_pattern_multiplier`]). A node
+    /// keeps the multiplier of its first push. The caller sets +48 of each node to 0 again, thus the port does not
+    /// write it.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node of the type 42 that is not a star d node of a pattern star (slot 293 of a relative transform
+    /// star d node, task B.4).
+    pub(crate) fn collect_patterned_set_with_multipliers(
+        &self,
+        g: Id<GNode>,
+        pattern: Id<GNode>,
+        m: i32,
+        flagged: &mut HashSet<Id<GNode>>,
+        out: &mut Vec<(Id<GNode>, i32)>,
+    ) {
+        self.collect_patterned_members(g, (Some(pattern), 3), Some(m), None, flagged, out);
+    }
+
+    /// The body of [`Self::collect_patterned_set`]: with `m`, each node gets its multiplier, else 0. O(n + b).
+    fn collect_patterned_members(
+        &self,
+        g: Id<GNode>,
+        (pattern, allowed): (Option<Id<GNode>>, i32),
+        m: Option<i32>,
+        from: Option<Id<DNode>>,
+        flagged: &mut HashSet<Id<GNode>>,
+        out: &mut Vec<(Id<GNode>, i32)>,
+    ) {
         if !flagged.insert(g) {
             return;
         }
-        out.push(g);
+        out.push((g, m.unwrap_or(0)));
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if Some(d) == from {
@@ -187,7 +225,7 @@ impl<F: Application> System<F> {
             }
             let other = self.other_node(h);
             if self.d_nodes[d].flags & D_IDENTITY != 0 && !flagged.contains(&other) {
-                self.collect_patterned_set(other, (pattern, allowed), Some(d), flagged, out);
+                self.collect_patterned_members(other, (pattern, allowed), m, Some(d), flagged, out);
                 continue;
             }
             if self.d_nodes[d].kind != PATTERN_STAR_D {
@@ -208,9 +246,16 @@ impl<F: Application> System<F> {
             let Some(partner) = self.bond_star_partner(h) else {
                 continue;
             };
-            if !flagged.contains(&partner) {
-                self.collect_patterned_set(partner, (pattern, allowed), Some(d), flagged, out);
+            if flagged.contains(&partner) {
+                continue;
             }
+            let step = m.map(|m| {
+                let origin = self.pattern_star_origin(d).unwrap_or_else(|| {
+                    panic!("slot 293 of a star d node that is not a pattern pin in collect_patterned_set (0x7c0db0) comes with task B.4")
+                });
+                m.wrapping_add(self.signed_pattern_multiplier(origin, g, partner))
+            });
+            self.collect_patterned_members(partner, (pattern, allowed), step, Some(d), flagged, out);
         }
     }
 }
@@ -268,6 +313,18 @@ mod tests {
         s.collect_patterned_set(a, (Some(pattern), 3), None, &mut HashSet::new(), &mut set);
         assert_eq!(set, [a, b]);
         assert!(!s.pattern_imply_prune_angle_case_one(pattern));
+    }
+
+    #[test]
+    fn the_multipliers_of_a_set_add_the_multiplier_of_each_star() {
+        // The multiplier of the PATTERNED dimension 33 is 1: b is one step from a, and a is one step back from b.
+        let (s, pattern, [a, b]) = circular_star();
+        let mut set = Vec::new();
+        s.collect_patterned_set_with_multipliers(a, pattern, 5, &mut HashSet::new(), &mut set);
+        assert_eq!(set, [(a, 5), (b, 6)]);
+        set.clear();
+        s.collect_patterned_set_with_multipliers(b, pattern, 0, &mut HashSet::new(), &mut set);
+        assert_eq!(set, [(b, 0), (a, -1)]);
     }
 
     #[test]

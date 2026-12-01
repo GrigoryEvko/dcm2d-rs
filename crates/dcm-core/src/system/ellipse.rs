@@ -40,52 +40,20 @@ pub const START_VALUE: GeometryValue = GeometryValue::Ellipse {
 };
 
 /// The help parameter h2 that `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) gives for a point g1
-/// and an ellipse g2 with a help parameter at end 1, in `failed_dimension_points` (0x38fd90). The result is 3 on each
-/// path. O(k) in the iterations of the projection.
+/// and an ellipse g2 with a help parameter at end 1, in `failed_dimension_points` (0x38fd90): the help parameter of
+/// [`crate::construct::ellipse::point_ellipse_dimension_points`]. The result is 3 on each path. O(k) in the iterations
+/// of the projection.
 ///
-/// `v49` of the decompiled text is slot 15 of the data (`DCM2_dimension_data::help_parameter(false, &t)`, 0x37fdf0),
-/// thus `DCM2_dim_end::help_parameter` (0x389800) and `frustum_dimension_parameter` (0x386340): with the manager
-/// globals byte +146 clear, the result is bit 0 of the mask +36 of the end, and t is `parameter(true)`.
-///
-/// - Bit 0 set (a solve wrote the parameter): h2 gets t ([`crate::construct::ellipse::point_ellipse_help_parameter`]).
-/// - Bit 0 clear: `LABEL_42`. `DCM2_dm_help_point` (0x38c5c0) gives the point its value (the result 0) and the ellipse
-///   `new_parameter(t)` (the result 1). The point gets the projection of P(t), which is the point. Then
-///   `DCM2_gm_turning_point` (0x5cf0e0) of the point goes to `DCM2_ellipse_turning_point` with the ellipse first, and
-///   h2 gets the projection of the point onto the ellipse from t
-///   ([`crate::construct::ellipse::ellipse_point_turning_point`], the result 1). `find_help_points` (0x38a0b0) gives
-///   3 for two types with no radius (the mask 0x404).
-///
-/// Measured with `gdb` in the CAD model of the seed 19390 (the failed `re_evaluate` of the step 70): the bit is clear,
-/// `dm_help_point` writes 5.530918718829659 (`0x40161FA92818D496`) and the turning point 5.393337929906842
-/// (`0x401592C72DA4E7A8`), which `set_value` writes into the help parameter.
+/// Measured with `gdb` in the CAD model of the seed 19390 (the failed `re_evaluate` of the step 70): bit 0 of the
+/// flag word +36 of the end is clear, `dm_help_point` writes 5.530918718829659 (`0x40161FA92818D496`) and the turning
+/// point 5.393337929906842 (`0x401592C72DA4E7A8`), which `set_value` writes into the help parameter.
 fn point_ellipse_failed_help_parameter(
     point: &crate::construct::geometry::BondGeometry,
     ellipse: &crate::construct::geometry::BondGeometry,
     data: &DimensionData,
     globals: &crate::construct::bond::BondGlobals,
 ) -> crate::model::help_parameter::HelpParameter {
-    use crate::construct::ellipse::{
-        ellipse_point_turning_point, parameter_end_help_point, point_ellipse_help_parameter,
-    };
-    use crate::model::help_parameter::HelpParameter;
-    let solved = data.parameters[1].is_some_and(|end| end.mask & 1 != 0);
-    if solved {
-        return point_ellipse_help_parameter(data, &globals.view);
-    }
-    let mut he = HelpParameter::new(false);
-    parameter_end_help_point(data, false, &mut he, globals);
-    let mut he_out = HelpParameter::new(false);
-    let mut hp_out = crate::measure::dimension_points::HelpVector::new(point.kind)
-        .expect("a point has a help vector (DCM2_help_point, 0x61c740)");
-    // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
-    // extension, the turning point of the base ellipse (slot 114).
-    let curve = if ellipse.kind == crate::model::kinds::GeometryKind::OFFSET_ELLIPSE {
-        ellipse.offset_base()
-    } else {
-        *ellipse
-    };
-    ellipse_point_turning_point(&curve, &he, point, &mut he_out, &mut hp_out, globals);
-    he_out
+    crate::construct::ellipse::point_ellipse_dimension_points(point, ellipse, data, &globals.view, Some(globals)).3
 }
 
 impl<F: Application> System<F> {
@@ -1067,7 +1035,7 @@ mod tests {
         s.globals.apply_state = ApplyState(2);
         let p = s.partition_of(s.bonds[s.d_nodes[d].bonds[0]].g_node);
         let view = s.bond_globals().view;
-        let help = crate::construct::ellipse::point_ellipse_help_parameter(&s.d_nodes[d].data, &view);
+        let help = crate::construct::ellipse::point_ellipse_help_parameter(&s.d_nodes[d].data, 1, &view);
         // Bit 0 of the mask: a solve wrote the parameter.
         s.d_nodes[d].data.parameters[1].as_mut().expect("an end").mask |= 1;
         let before = s.d_nodes[d].data.parameters[1].expect("an end");
@@ -1134,12 +1102,12 @@ mod tests {
         let view = s.bond_globals().view;
         let data = s.d_nodes[d].data;
         assert_eq!(
-            crate::construct::ellipse::point_ellipse_help_parameter(&data, &view)
+            crate::construct::ellipse::point_ellipse_help_parameter(&data, 1, &view)
                 .base
                 .to_bits(),
             0x3FF2_8EAD_A516_302B
         );
-        let (_, w1, w2) = crate::construct::ellipse::point_ellipse_dimension_points(&g1, &g2, &data, &view);
+        let (_, w1, w2, _) = crate::construct::ellipse::point_ellipse_dimension_points(&g1, &g2, &data, &view, None);
         s.app.take_log();
         s.update_help_data(d, true, (w1 - w2).length());
         let after = s.d_nodes[d].data.parameters[1].expect("an end");
