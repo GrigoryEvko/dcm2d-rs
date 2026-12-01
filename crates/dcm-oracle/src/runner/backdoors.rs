@@ -82,7 +82,8 @@ pub enum Form {
     /// `DCM2_get_option_strings(ds, key, name_cap, name, value_cap, value, &type, &flag) -> int` with buffers of 256
     /// bytes. The argument is [`Arg::Int`] for the key
     OptionStrings,
-    /// `DCM2_test_FO_generation(ds, mode) -> int *`: the array starts with its count. The argument is [`Arg::Int`]
+    /// `DCM2_test_FO_generation(ds, mode) -> int *`: the array starts with its count, which the log gives. The argument
+    /// is [`Arg::Int`]
     TestFo,
 }
 
@@ -1029,17 +1030,9 @@ impl Play<'_> {
                     let f = std::mem::transmute::<Raw, unsafe extern "C" fn(*mut c_void, c_int) -> *const c_int>(raw);
                     let array = self.call(name, vec![int(number(0))], || f(ds, number(0)));
                     // The library makes the array with `new[]`. The runner does not free it: a small leak of one
-                    // process.
-                    let out = match array.as_ref() {
-                        None => vec![Value::Null],
-                        Some(&count) => {
-                            let shown = usize::try_from(count).unwrap_or(0).min(64);
-                            std::slice::from_raw_parts(array, shown + 1)
-                                .iter()
-                                .map(|v| int(*v))
-                                .collect()
-                        }
-                    };
+                    // process. The log gives only the count at the start of the array: two runs of one scenario gave
+                    // different values in some entries after it (values of the heap).
+                    let out = vec![array.as_ref().map_or(Value::Null, |count| int(*count))];
                     self.finish_return(None, out);
                 }
             }

@@ -750,7 +750,13 @@ fn cpp_child(variant: Variant, seed: u64, size: usize) -> Result<String, String>
         return Err(format!("the process of the C++ path stopped with {}", output.status));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let cpp_log = dcm_oracle::Log::from_json(&text).map_err(|e| e.to_string())?;
+    // Some backdoors of the original write text to the standard output stream after the log (for example
+    // `DCM2_timer::output`), thus the log is the first JSON value of the output.
+    let cpp_log = serde_json::Deserializer::from_str(&text)
+        .into_iter::<dcm_oracle::Log>()
+        .next()
+        .ok_or("the process of the C++ path wrote no log")?
+        .map_err(|e| e.to_string())?;
     let difference = first_difference(&c_log, &cpp_log).map(|difference| {
         serde_json::json!({
             "index": difference.index,

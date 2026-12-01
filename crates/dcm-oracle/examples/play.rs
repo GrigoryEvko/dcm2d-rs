@@ -7,7 +7,8 @@
 //! callbacks of [`dcm_oracle::frustum::QUERY_CALLBACKS`]. With `--port`, the program plays the scenario on the port
 //! ([`dcm_oracle::port::PortRunner`]) and not on the original. Thus the two logs of a scenario can be compared line
 //! for line. With `--cpp`, the program plays the scenario on the original through the C++ methods of
-//! `dimension_system` ([`dcm_oracle::DcmApi::load_cpp`] and [`dcm_oracle::Runner::cpp_calls`]).
+//! `dimension_system` ([`dcm_oracle::DcmApi::load_cpp`] and [`dcm_oracle::Runner::cpp_calls`]). The environment
+//! variable `DCM_PLAY_CPP` with any value has the same effect.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,13 +17,17 @@ use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::port::PortRunner;
 use dcm_oracle::{DcmApi, Runner, Scenario, acquire};
 
+/// The environment variable that selects the C++ path as `--cpp` does, for a tool that starts the program with the
+/// scenario as its only argument (for example the block tracer of task C.1eh).
+const CPP_VARIABLE: &str = "DCM_PLAY_CPP";
+
 /// Read the arguments, play the scenario, and write the log to the standard output stream.
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let json = arguments.iter().any(|argument| argument == "--json");
     let queries = arguments.iter().any(|argument| argument == "--queries");
     let port = arguments.iter().any(|argument| argument == "--port");
-    let cpp = arguments.iter().any(|argument| argument == "--cpp");
+    let cpp = arguments.iter().any(|argument| argument == "--cpp") || std::env::var_os(CPP_VARIABLE).is_some();
     let Some(path) = arguments
         .iter()
         .find(|argument| !argument.starts_with("--"))
