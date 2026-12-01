@@ -1,0 +1,193 @@
+//! Play the backdoors `DCM2_*` with a port (task C.1fj) on the original and on the port, and compare the logs and the
+//! journals.
+//!
+//! The scenario opens a journal, adds a small model, solves it, and calls each backdoor of the port. A backdoor that
+//! changes a value of the manager globals calls the backdoor again with the default, because the port stops a
+//! subsequent solve with a value that is not the default. Then the scenario solves again, calls the backdoors of the
+//! nodes, and closes the journal. If the original is missing, the test stops with no error.
+
+use dcm_oracle::journal::normal_form;
+use dcm_oracle::port::{PortRunner, without_registration};
+use dcm_oracle::{DcmApi, Library, Paths, Runner, Scenario, acquire, first_difference};
+
+/// The model and the steps.
+const SCENARIO: &str = r#"{
+  "name": "c1fj_backdoors",
+  "geometry": [
+    {"id": 1, "point": [0.0, 0.0]},
+    {"id": 2, "point": [3.0, 4.0]},
+    {"id": 3, "point": [1.0, 2.0]},
+    {"id": 4, "circle": {"center": [5.0, 1.0], "radius": 1.5}}
+  ],
+  "dimensions": [
+    {"id": 10, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 2]},
+    {"id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 3]},
+    {"id": 12, "type": "DCM_RADIUS", "value": 2.0, "geometry": [4]}
+  ],
+  "steps": [
+    {"op": "journal", "options": 1},
+    {"op": "add_all"},
+    {"op": "fix", "id": 1},
+    {"op": "re_evaluate"},
+    {"op": "backdoor", "function": "_Z18DCM2_allow_num_occPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z18DCM2_allow_num_occPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z19DCM2_pre_resolve_onPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z19DCM2_pre_resolve_onPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z32DCM2_preprocess_rigid_dimensionsPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z32DCM2_preprocess_rigid_dimensionsPvi", "args": [{"int": 2}]},
+    {"op": "backdoor", "function": "_Z27DCM2_set_verify_derivativesPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z27DCM2_set_verify_derivativesPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_all_numericalPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_all_numericalPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z29DCM2_set_curve_length_scalingPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z29DCM2_set_curve_length_scalingPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z21DCM2_set_do_splittingPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z21DCM2_set_do_splittingPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z25DCM2_set_compute_singularPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z25DCM2_set_compute_singularPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_no_tform_propPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_no_tform_propPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z25DCM2_partition_solve_sigsPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z25DCM2_partition_solve_sigsPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z18DCM2_set_order_dcmPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z18DCM2_set_order_dcmPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z28DCM2_set_force_min_dist_dragPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z28DCM2_set_force_min_dist_dragPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z26DCM2_set_order_by_creationPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z26DCM2_set_order_by_creationPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z38DCM2_set_maintain_dependee_constraintsPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z38DCM2_set_maintain_dependee_constraintsPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z39DCM2_set_movement_of_failing_geometriesPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z39DCM2_set_movement_of_failing_geometriesPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z20DCM2_set_splines_450Pvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z20DCM2_set_splines_450Pvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z35DCM2_set_reparameterisation_allowedPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z35DCM2_set_reparameterisation_allowedPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z33DCM2_prevent_low_s_index_resolvesPvi", "args": [{"int": 2}]},
+    {"op": "backdoor", "function": "_Z49DCM2_set_linear_inequalities_analytical_resolvingPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z49DCM2_set_linear_inequalities_analytical_resolvingPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z20DCM2_set_force_abortPv20DCM2_abort_test_type", "args": [{"int": 3}]},
+    {"op": "backdoor", "function": "_Z20DCM2_set_force_abortPv20DCM2_abort_test_type", "args": [{"int": 9}]},
+    {"op": "backdoor", "function": "_Z20DCM2_set_force_abortPv20DCM2_abort_test_type", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_lapack_cutoffPvi", "args": [{"int": 50}]},
+    {"op": "backdoor", "function": "_Z22DCM2_set_lapack_cutoffPvi", "args": [{"int": -1}]},
+    {"op": "backdoor", "function": "_Z20DCM2_set_use_t_nodesPvi", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z29DCM2_set_graph_pictures_levelPvi", "args": [{"int": 2}]},
+    {"op": "backdoor", "function": "_Z29DCM2_get_graph_pictures_levelPv"},
+    {"op": "backdoor", "function": "_Z23DCM2_set_journal_replayPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z27DCM2_set_max_partition_sizePvi", "args": [{"int": 10}]},
+    {"op": "backdoor", "function": "_Z27DCM2_set_max_partition_sizePvi", "args": [{"int": 50}]},
+    {"op": "backdoor", "function": "_Z25DCM2_disable_partitioningPv"},
+    {"op": "backdoor", "function": "_Z24DCM2_enable_partitioningPv"},
+    {"op": "backdoor", "function": "_Z36DCM2_toggle_simplex_for_inequalitiesPv"},
+    {"op": "backdoor", "function": "_Z36DCM2_toggle_simplex_for_inequalitiesPv"},
+    {"op": "backdoor", "function": "_Z14DCM2_reset_tagPv"},
+    {"op": "backdoor", "function": "_Z25DCM2_number_of_partitionsPv"},
+    {"op": "backdoor", "function": "_Z15DCM2_unit_testsPv"},
+    {"op": "backdoor", "function": "_Z15DCM2_set_timingPvP14D3U_timing_mgr"},
+    {"op": "backdoor", "function": "_Z37DCM2_set_inspect_geometry_positioningPvP15DCM2_positioner"},
+    {"op": "backdoor", "function": "_Z20DCM2_seed_randomiserPvj", "args": [{"int": 7}]},
+    {"op": "backdoor", "function": "_Z26DCM2_send_errors_to_stderrPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z37DCM2_set_force_dnodes_to_be_satisfiedPvi", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z14DCM2_availablev"},
+    {"op": "backdoor", "function": "_Z22DCM2_bd_enum_to_string20DCM2_abort_test_type", "args": [{"int": 2}]},
+    {"op": "backdoor", "function": "_Z22DCM2_bd_enum_to_string19DCM_m_and_e_outcome", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z22DCM2_bd_enum_to_string19DCM_m_and_e_outcome", "args": [{"int": 7}]},
+    {"op": "backdoor", "function": "_Z22DCM2_bd_enum_to_string13DCM_node_type", "args": [{"int": 4}]},
+    {"op": "backdoor", "function": "_Z22DCM2_bd_enum_to_string13d_node_status", "args": [{"int": 10}]},
+    {"op": "re_evaluate"},
+    {"op": "backdoor", "function": "_Z25DCM2_number_of_partitionsPv"},
+    {"op": "backdoor", "function": "_Z10DCM2_g_intP11DCM2_g_node", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z10DCM2_d_intP11DCM2_d_node", "args": [{"node": 10}]},
+    {"op": "backdoor", "function": "_Z10DCM2_r_intP11DCM2_r_node", "args": [{"node": 12}]},
+    {"op": "backdoor", "function": "_Z14DCM2_get_depthP11DCM2_g_node", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z15DCM2_force_failP11DCM2_g_node", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z8DCM2_tagP9DCM2_node", "args": [{"node": 3}]},
+    {"op": "backdoor", "function": "_Z13DCM2_help_tagP11DCM2_d_nodeP11DCM2_g_nodeS2_", "args": [{"node": 10}, {"node": 1}, {"node": 2}]},
+    {"op": "backdoor", "function": "_Z18DCM2_partition_tagP11DCM2_g_nodePPiS1_", "args": [{"node": 1}]},
+    {"op": "backdoor", "function": "_Z19DCM2_collection_tagP22DCM2_g_node_collection"},
+    {"op": "backdoor", "function": "_Z14DCM2_set_g_intP11DCM2_g_nodei", "args": [{"node": 2}, {"int": 5}]},
+    {"op": "backdoor", "function": "_Z10DCM2_g_intP11DCM2_g_node", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z14DCM2_set_d_intP11DCM2_d_nodei", "args": [{"node": 11}, {"int": 6}]},
+    {"op": "backdoor", "function": "_Z10DCM2_d_intP11DCM2_d_node", "args": [{"node": 11}]},
+    {"op": "backdoor", "function": "_Z14DCM2_set_r_intP11DCM2_r_nodei", "args": [{"node": 12}, {"int": 7}]},
+    {"op": "backdoor", "function": "_Z10DCM2_r_intP11DCM2_r_node", "args": [{"node": 12}]},
+    {"op": "backdoor", "function": "_Z19DCM2_set_force_failP11DCM2_g_nodei", "args": [{"node": 4}, {"int": 1}]},
+    {"op": "backdoor", "function": "_Z15DCM2_force_failP11DCM2_g_node", "args": [{"node": 4}]},
+    {"op": "backdoor", "function": "_Z19DCM2_set_force_failP11DCM2_g_nodei", "args": [{"node": 4}, {"int": 0}]},
+    {"op": "backdoor", "function": "_Z15DCM2_force_failP11DCM2_g_node", "args": [{"node": 4}]},
+    {"op": "backdoor", "function": "_Z29DCM2_please_check_constraintsPv"},
+    {"op": "backdoor", "function": "_Z22DCM2_reset_journallingPv"},
+    {"op": "status", "id": 2}
+  ]
+}"#;
+
+/// The exported backdoors of the drop-in `libdcu2d.so` give the log and the journals of the port. Cargo writes the
+/// library of the dev-dependency `dcm-cpp` into the directory of this test program. Nextest runs each test in its own
+/// process, thus this process loads only the drop-in library.
+#[test]
+fn the_drop_in_backdoors_agree_with_the_port() {
+    let program = std::env::current_exe().expect("find the path of the test program");
+    let path = program
+        .parent()
+        .expect("the test program is in a directory")
+        .join("libdcu2d.so");
+    let library = Library::open(&path).unwrap_or_else(|error| panic!("cannot open {}: {error}", path.display()));
+    let api = DcmApi::load(&library).expect("load the C functions of the drop-in library");
+    let scenario = Scenario::from_json(SCENARIO).expect("a correct scenario");
+    let (log, journals) = Runner::with_library(&api, "libdcu2d.so (dcm-cpp)", &library)
+        .stop_at_stubs()
+        .run_journals(&scenario)
+        .expect("run the scenario on the drop-in library");
+    assert_eq!(log.errors().count(), 0, "the log of the drop-in library has errors");
+    let port = PortRunner.run(&scenario).expect("run the scenario on the port");
+    if let Some(difference) = first_difference(&port.log, &without_registration(&log)) {
+        panic!("the drop-in library is different from the port:\n{difference}");
+    }
+    let normal = |texts: &[String]| texts.iter().map(|text| normal_form(text)).collect::<Vec<_>>();
+    assert!(
+        normal(&journals) == normal(&port.journals),
+        "the journals of the drop-in library and of the port are different"
+    );
+    // The process ends with the library open. A close of the library is not necessary, and it runs no Rust code.
+    std::mem::forget(library);
+}
+
+/// The backdoors of the port give the log and the journal of the original.
+#[test]
+fn the_backdoors_agree_with_the_original() {
+    let paths = Paths::from_environment().expect("read the paths of the original");
+    if let Some(missing) = paths.first_missing() {
+        eprintln!("the test stops with no error, because {} is missing", missing.display());
+        return;
+    }
+    let scenario = Scenario::from_json(SCENARIO).expect("a correct scenario");
+    let port = PortRunner.run(&scenario).expect("run the scenario on the port");
+    assert!(port.stop.is_none(), "the port stops: {:?}", port.stop);
+    let oracle = acquire().expect("open the original").expect("the original is there");
+    let (log, journals) = Runner::original(&oracle)
+        .run_journals(&scenario)
+        .expect("run the scenario on the original");
+    assert_eq!(log.errors().count(), 0, "the log of the original has errors");
+    if let Some(difference) = first_difference(&without_registration(&log), &port.log) {
+        panic!("the port is different from the original:\n{difference}");
+    }
+    let theirs: Vec<String> = journals.iter().map(|text| normal_form(text)).collect();
+    let ours: Vec<String> = port.journals.iter().map(|text| normal_form(text)).collect();
+    assert_eq!(theirs.len(), ours.len(), "the number of journals");
+    assert!(
+        theirs
+            .first()
+            .is_some_and(|text| text.contains("Backdoor call") && text.contains("ABORT_FROM_CREATE_CANDIDATE_DIM")),
+        "the journal of the original has the lines of the backdoors"
+    );
+    for (index, (theirs, ours)) in theirs.iter().zip(&ours).enumerate() {
+        let line = theirs.lines().zip(ours.lines()).position(|(a, b)| a != b);
+        assert!(
+            line.is_none() && theirs.lines().count() == ours.lines().count(),
+            "the journal {index} is different at the line {line:?}:\n{:?}\n{:?}",
+            line.and_then(|n| theirs.lines().nth(n)),
+            line.and_then(|n| ours.lines().nth(n))
+        );
+    }
+}

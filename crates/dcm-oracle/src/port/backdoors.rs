@@ -1,0 +1,319 @@
+//! The steps `backdoor` and `cpp_object` on the port, with the entries of the C runner (`runner/backdoors.rs`). The
+//! work of the backdoors is in `dcm_core::system::backdoors`, and the drop-in library exports the same functions
+//! (`dcm-cpp`, task C.1fj).
+//!
+//! A backdoor with no port stops the run before the call, with its name.
+
+use dcm_core::system::backdoors::{self as core_backdoors, EnumKind, ErrorOutput, IntNode, SystemInt, SystemOnly};
+
+use super::{PortNode, PortPlay, PortPointer, StepOutcome};
+use crate::calls::Arg;
+use crate::log::{Entry, Value};
+use crate::runner::backdoors::{Form, find};
+
+/// The step of the backdoors in the texts of the C runner.
+const OP: &str = "backdoor";
+
+/// The system of the port.
+type PortSystem = dcm_core::system::System<super::PortApp>;
+
+/// The work of a backdoor with no result.
+type Work = Box<dyn FnOnce(&mut PortSystem)>;
+
+/// The work of a backdoor with an `int` result.
+type IntWork = Box<dyn FnOnce(&mut PortSystem) -> i32>;
+
+/// Return the cause of a stop before a backdoor with no port.
+fn no_port(name: &str) -> StepOutcome {
+    Err(format!(
+        "the C++ backdoor {name} of the original has no port: dcm-cpp does not export it (task C.1fj)"
+    ))
+}
+
+/// Return the log value of a C `int`.
+fn int(value: i32) -> Value {
+    Value::Int(value.into())
+}
+
+/// Return the node of an `int` backdoor, or `None` if the node is not of the kind of the backdoor.
+fn int_node(object: PortPointer, letter: char) -> Option<IntNode> {
+    match (letter, object) {
+        ('g', PortPointer::G(g) | PortPointer::V(g)) => Some(IntNode::G(g)),
+        ('d', PortPointer::D(d)) => Some(IntNode::D(d)),
+        ('r', PortPointer::R(r)) => Some(IntNode::R(r)),
+        ('e', PortPointer::E(e)) => Some(IntNode::E(e)),
+        _ => None,
+    }
+}
+
+impl PortPlay {
+    /// Add a call entry. Unlike [`PortPlay::call`], the function takes no journal line number: the work of the core
+    /// takes it, for the backdoors whose original takes one.
+    fn backdoor_call(&self, name: &str, args: Vec<Value>) {
+        self.system.app.push(Entry::Call {
+            name: name.to_owned(),
+            args,
+        });
+    }
+
+    /// Return the object of a node argument, or record why the runner does not do the step, with the texts of the C
+    /// runner (`backdoor_node`).
+    fn backdoor_object(&self, arg: Option<&Arg>) -> Option<PortPointer> {
+        let Some(Arg::Node(id)) = arg else {
+            self.not_done(OP, format!("the argument {arg:?} is not a node"));
+            return None;
+        };
+        let object = match self.nodes.get(id).copied() {
+            Some(PortNode::G(Some(g))) => PortPointer::G(g),
+            Some(PortNode::D(Some(d))) => PortPointer::D(d),
+            Some(PortNode::R(Some(r))) => PortPointer::R(r),
+            Some(PortNode::E(Some(e))) => PortPointer::E(e),
+            Some(PortNode::V(v)) => PortPointer::V(v),
+            Some(PortNode::P(Some(p))) => PortPointer::P(p),
+            _ => {
+                self.not_done(OP, format!("the node {id} is not in the system"));
+                return None;
+            }
+        };
+        Some(object)
+    }
+
+    /// The step `backdoor`: one function of the table of the C runner with the arguments of the step.
+    pub(super) fn backdoor(&mut self, function: &str, args: &[Arg]) -> StepOutcome {
+        let Some(&(_, name, form)) = find(function) else {
+            return Err(format!("{function} is not a row of the step backdoor"));
+        };
+        let number = |index: usize| match args.get(index) {
+            Some(Arg::Int(value)) => *value,
+            _ => 0,
+        };
+        match form {
+            Form::SystemInt => self.system_int(name, number(0)),
+            Form::SystemIntResult if name == "DCM2_set_max_partition_size" => {
+                self.backdoor_call(name, vec![int(number(0))]);
+                let old = self.guarded(|s| s.set_max_partition_size(number(0)))?;
+                self.finish_return(name, Some(int(old)));
+                Ok(())
+            }
+            Form::System => {
+                let work: Work = match name {
+                    "DCM2_reset_journalling" => Box::new(|s| s.reset_journalling()),
+                    _ => match SystemOnly::from_name(name) {
+                        Some(backdoor) => Box::new(move |s| s.system_backdoor(backdoor)),
+                        None => return no_port(name),
+                    },
+                };
+                self.backdoor_call(name, Vec::new());
+                self.guarded(work)?;
+                self.finish_return(name, None);
+                Ok(())
+            }
+            Form::SystemResult => {
+                let work: fn(&mut PortSystem) -> i32 = match name {
+                    "DCM2_get_graph_pictures_level" => |s| s.graph_pictures_level(),
+                    "DCM2_number_of_partitions" => |s| s.number_of_partitions(),
+                    "DCM2_unit_tests" => |_| 1,
+                    _ => return no_port(name),
+                };
+                self.backdoor_call(name, Vec::new());
+                let result = self.guarded(work)?;
+                self.finish_return(name, Some(int(result)));
+                Ok(())
+            }
+            Form::SystemNull => {
+                match name {
+                    "DCM2_set_timing" => {
+                        self.backdoor_call(name, vec![Value::Null]);
+                        self.guarded(dcm_core::system::System::set_timing_null)?;
+                    }
+                    "DCM2_set_inspect_geometry_positioning" => self.backdoor_call(name, vec![Value::Null]),
+                    _ => return no_port(name),
+                }
+                self.finish_return(name, None);
+                Ok(())
+            }
+            Form::SystemUnsigned if name == "DCM2_seed_randomiser" => {
+                self.backdoor_call(name, vec![int(number(0))]);
+                let seed = number(0).unsigned_abs();
+                self.guarded(|s| s.seed_randomiser(seed))?;
+                self.finish_return(name, None);
+                Ok(())
+            }
+            Form::SystemIntThenOff => {
+                let stream = match name {
+                    "DCM2_send_errors_to_stdout" => ErrorOutput::Stdout,
+                    "DCM2_send_errors_to_stderr" => ErrorOutput::Stderr,
+                    _ => return no_port(name),
+                };
+                for value in [number(0), 0] {
+                    self.backdoor_call(name, vec![int(value)]);
+                    core_backdoors::send_errors_to(stream, value != 0);
+                    self.finish_return(name, None);
+                }
+                Ok(())
+            }
+            Form::Node(letter) => self.node_backdoor(name, letter, args),
+            Form::NodeInt(letter) => self.node_int_backdoor(name, letter, args, number(1)),
+            Form::DGG if name == "DCM2_help_tag" => {
+                let mut values = Vec::with_capacity(3);
+                for index in 0..3 {
+                    let Some(object) = self.backdoor_object(args.get(index)) else {
+                        return Ok(());
+                    };
+                    values.push(self.system.app.number(object));
+                }
+                self.backdoor_call(name, values);
+                self.finish_return(name, Some(int(0)));
+                Ok(())
+            }
+            Form::PartitionTag => {
+                let Some(object) = self.backdoor_object(args.first()) else {
+                    return Ok(());
+                };
+                let pointer = self.system.app.number(object);
+                self.backdoor_call(name, vec![pointer]);
+                // `DCM2_partition_tag` (0x2afea0) writes null and 0.
+                self.finish_with(name, vec![int(1), int(0)], None);
+                Ok(())
+            }
+            Form::NullResult => {
+                self.backdoor_call(name, vec![Value::Null]);
+                self.finish_return(name, Some(int(0)));
+                Ok(())
+            }
+            Form::EnumText => {
+                let kind = match name {
+                    "DCM2_bd_enum_to_string(DCM2_abort_test_type)" => EnumKind::AbortTestType,
+                    "DCM2_bd_enum_to_string(DCM_m_and_e_outcome)" => EnumKind::MAndEOutcome,
+                    "DCM2_bd_enum_to_string(DCM_node_type)" => EnumKind::NodeType,
+                    "DCM2_bd_enum_to_string(d_node_status)" => EnumKind::DNodeStatus,
+                    _ => return no_port(name),
+                };
+                self.backdoor_call(name, vec![int(number(0))]);
+                let text = core_backdoors::enum_text(kind, number(0))
+                    .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
+                self.finish_return(name, Some(text));
+                Ok(())
+            }
+            Form::NoArgResult if name == "DCM2_available" => {
+                self.backdoor_call(name, Vec::new());
+                self.finish_return(name, Some(int(1)));
+                Ok(())
+            }
+            _ => no_port(name),
+        }
+    }
+
+    /// The backdoors of the form `f(ds, int)` with no result.
+    fn system_int(&mut self, name: &str, n: i32) -> StepOutcome {
+        let work: Work = match name {
+            "DCM2_set_graph_pictures_level" => Box::new(move |s| s.set_graph_pictures_level(n)),
+            "DCM2_set_journal_replay" => Box::new(move |s| s.set_journal_replay(n)),
+            // The function of the original has no body (0x2b0ac0).
+            "DCM2_set_force_dnodes_to_be_satisfied" => Box::new(|_| ()),
+            _ => match SystemInt::from_name(name) {
+                Some(backdoor) => Box::new(move |s| s.system_int_backdoor(backdoor, n)),
+                None => return no_port(name),
+            },
+        };
+        self.backdoor_call(name, vec![int(n)]);
+        self.guarded(work)?;
+        self.finish_return(name, None);
+        Ok(())
+    }
+
+    /// The backdoors of the form `f(node) -> int`.
+    fn node_backdoor(&mut self, name: &str, letter: char, args: &[Arg]) -> StepOutcome {
+        let supported = matches!(
+            name,
+            "DCM2_g_int"
+                | "DCM2_d_int"
+                | "DCM2_r_int"
+                | "DCM2_e_int"
+                | "DCM2_get_depth"
+                | "DCM2_force_fail"
+                | "DCM2_get_equation_type"
+                | "DCM2_tag"
+        );
+        if !supported {
+            return no_port(name);
+        }
+        let Some(object) = self.backdoor_object(args.first()) else {
+            return Ok(());
+        };
+        let g = match object {
+            PortPointer::G(g) | PortPointer::V(g) => Some(g),
+            _ => None,
+        };
+        let wrong = || {
+            Err(format!(
+                "the backdoor {name} gets a node that is not of the kind {letter}"
+            ))
+        };
+        let work: IntWork = match name {
+            "DCM2_tag" => Box::new(|_| 0),
+            "DCM2_get_depth" => match g {
+                Some(g) => Box::new(move |s| s.depth_of(g)),
+                None => return wrong(),
+            },
+            "DCM2_force_fail" => match g {
+                Some(g) => Box::new(move |s| s.force_fail(g)),
+                None => return wrong(),
+            },
+            "DCM2_get_equation_type" => match object {
+                PortPointer::E(e) => Box::new(move |s| s.equation_type(e)),
+                _ => return wrong(),
+            },
+            _ => match int_node(object, letter) {
+                Some(node) => Box::new(move |s| s.node_int(node)),
+                None => return wrong(),
+            },
+        };
+        let pointer = self.system.app.number(object);
+        self.backdoor_call(name, vec![pointer]);
+        let result = self.guarded(work)?;
+        self.finish_return(name, Some(int(result)));
+        Ok(())
+    }
+
+    /// The backdoors of the form `f(node, int)` with no result.
+    fn node_int_backdoor(&mut self, name: &str, letter: char, args: &[Arg], n: i32) -> StepOutcome {
+        if !matches!(
+            name,
+            "DCM2_set_g_int" | "DCM2_set_d_int" | "DCM2_set_r_int" | "DCM2_set_e_int" | "DCM2_set_force_fail"
+        ) {
+            return no_port(name);
+        }
+        let Some(object) = self.backdoor_object(args.first()) else {
+            return Ok(());
+        };
+        let wrong = || {
+            Err(format!(
+                "the backdoor {name} gets a node that is not of the kind {letter}"
+            ))
+        };
+        let work: Work = if name == "DCM2_set_force_fail" {
+            match object {
+                PortPointer::G(g) | PortPointer::V(g) => Box::new(move |s| s.set_force_fail(g, n)),
+                _ => return wrong(),
+            }
+        } else {
+            match int_node(object, letter) {
+                Some(node) => Box::new(move |s| s.set_node_int(node, n)),
+                None => return wrong(),
+            }
+        };
+        let pointer = self.system.app.number(object);
+        self.backdoor_call(name, vec![pointer, int(n)]);
+        self.guarded(work)?;
+        self.finish_return(name, None);
+        Ok(())
+    }
+
+    /// The step `cpp_object`: the C++ classes of the original with no system have no port yet.
+    pub(super) fn cpp_object(class: &str) -> StepOutcome {
+        Err(format!(
+            "the C++ class {class} of the original has no port: dcm-cpp does not export it (task C.1fj)"
+        ))
+    }
+}

@@ -29,7 +29,7 @@ const UNBOUND: [(&str, &str); 1] = [(
 impl PortPlay {
     /// Add a call entry and a return entry with no journal line: a function of the original that does not call a
     /// method of `dimension_system`.
-    fn plain_call(&self, name: &str, args: Vec<Value>, out: Vec<Value>, result: Option<Value>) {
+    pub(super) fn plain_call(&self, name: &str, args: Vec<Value>, out: Vec<Value>, result: Option<Value>) {
         self.system.app.push(Entry::Call {
             name: name.to_owned(),
             args,
@@ -235,34 +235,6 @@ impl PortPlay {
         let fields = vec![int(false); 4];
         self.plain_call("DCM_enquire_maths_frustum_functions", Vec::new(), fields, None);
         Ok(())
-    }
-
-    /// The step `backdoor`: the port has only `DCM2_set_all_numerical` of the backdoors (dcm-capi, 0x2aeeb0), which sets
-    /// the flag of the numerical solve. Each other backdoor stops the run before the call.
-    pub(super) fn backdoor(&mut self, function: &str, args: &[crate::calls::Arg]) -> StepOutcome {
-        let Some(&(_, name, _)) = crate::runner::backdoors::find(function) else {
-            return Err(format!("{function} is not a row of the step backdoor"));
-        };
-        if name != crate::runner::SET_ALL_NUMERICAL.0 {
-            return Err(format!(
-                "the C++ backdoor {name} of the original has no port: dcm-capi and dcm-cpp do not export it"
-            ));
-        }
-        let on = matches!(args.first(), Some(crate::calls::Arg::Int(value)) if *value != 0);
-        let value = match args.first() {
-            Some(crate::calls::Arg::Int(value)) => i64::from(*value),
-            _ => 0,
-        };
-        self.plain_call(name, vec![Value::Int(value)], Vec::new(), None);
-        self.system.globals.all_numerical = on;
-        Ok(())
-    }
-
-    /// The step `cpp_object`: the C++ classes of the original with no system have no port.
-    pub(super) fn cpp_object(class: &str) -> StepOutcome {
-        Err(format!(
-            "the C++ class {class} of the original has no port: dcm-capi and dcm-cpp do not export it"
-        ))
     }
 
     /// The step `file_output`: `DCM_journal`, `DCM_journal2`, `DCM_debug_xmit`, and `DCM_debug_xmit_opts` with the
