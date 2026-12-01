@@ -27,21 +27,6 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 }
 
 impl<F: Application> System<F> {
-    /// Stop at an entry whose path with variables and equations has no port. The entry `function` (with its
-    /// address) continues only if the system has no e node and no public variable. O(n) in the g nodes.
-    ///
-    /// # Panics
-    ///
-    /// If the system has an e node or a public variable.
-    #[track_caller]
-    pub(crate) fn stop_at_equations(&self, function: &str, address: u32) {
-        let equations = self.e_nodes.iter().next().is_some();
-        let variables = self.g_nodes.iter().any(|(_, g)| g.public_variable.is_some());
-        if equations || variables {
-            not_ported(function, address, "B.2 (the solve of the variables and the equations)");
-        }
-    }
-
     /// Stop at `DCM_erase_g` (0x39a910) of a node whose erase path with equations has no port. A g node with no term of
     /// an e node continues, also in a system with variables and equations. O(t) in the terms of the e nodes, for each
     /// node of `g` and of its part children.

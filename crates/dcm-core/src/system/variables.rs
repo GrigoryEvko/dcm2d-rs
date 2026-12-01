@@ -769,15 +769,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM_re_evaluate (0x39ac10) of the equations and variables comes with task B.2")]
-    fn a_system_with_a_variable_stops_at_a_named_entry() {
-        let mut s = system();
-        s.stop_at_equations("DCM_re_evaluate", 0x39_ac10);
-        let _ = s.add_free_variable(AppPtr::from_addr(4));
-        s.stop_at_equations("DCM_re_evaluate", 0x39_ac10);
-    }
-
-    #[test]
     fn the_handles_of_an_e_node_and_a_variable_have_their_node_types() {
         use crate::system::delete::{e_handle, v_handle};
         let mut s = system();
