@@ -44,6 +44,8 @@ pub struct TestApp {
     pub alignment_answer: Option<i32>,
     /// The answer of `tangent_alignment`, or `None` for the default 3 (`FREE`)
     pub tangent_answer: Option<i32>,
+    /// The answer of `equal_derivative_alignment`, or `None` for the default 2 (`DCM_ED_ALIGNMENT_CURRENT`)
+    pub ed_alignment_answer: Option<i32>,
     /// The value of each variable pointer: the answer of `variable_start_value`. `variable_new_value` changes it.
     pub variables: RefCell<HashMap<usize, f64>>,
     /// The type and the constant of each equation pointer
@@ -276,6 +278,10 @@ impl Resolution for TestApp {
     fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
         self.record(format!("normal_alignment({}, {}, {})", d.addr(), g1.addr(), g2.addr()));
         ffi::DCM_norm_alignment(3)
+    }
+    fn equal_derivative_alignment(&self, d: AppPtr) -> ffi::DCM_ed_alignment {
+        self.record(format!("equal_derivative_alignment({})", d.addr()));
+        ffi::DCM_ed_alignment(self.ed_alignment_answer.unwrap_or(2))
     }
     fn dimension_rigid(&self, d: AppPtr) -> ffi::DCM_d_rigidity {
         self.record(format!("dimension_rigid({})", d.addr()));

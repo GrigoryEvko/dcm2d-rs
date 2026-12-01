@@ -152,6 +152,10 @@ impl<F: Application> System<F> {
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);
         self.process_discon_sides(p);
+        assert!(
+            self.partitions[p].global_data.equal_derivatives == 0,
+            "process_equal_derivative_constraints (0x45fcb0) with an equal derivative d node comes with task B.4"
+        );
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
