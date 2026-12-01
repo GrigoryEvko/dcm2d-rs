@@ -309,7 +309,9 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 307 of a d node (`get_g`) with no part parent: the g nodes of the d node, in the sequence that the
-    /// original writes them. O(1).
+    /// original writes them. g1 and g2 are the g nodes of the bonds at the construction (+256 and +264,
+    /// [`Self::initial_g_node`]), also when a split of the solve moved a bond onto a split child. O(d) in the depth of
+    /// the split children.
     ///
     /// - `DCM2_d_node::get_g` (0x289540): g1, g2, and the line of a directed distance of the types 2 and 3. Each one
     ///   that [`Self::application_g`] keeps. g2 is not in the result if it is g1.
@@ -323,7 +325,7 @@ impl<F: Application> System<F> {
     /// have these walks (task X.1, part r).
     fn d_node_g(&self, d: Id<DNode>) -> Vec<Id<GNode>> {
         let node = &self.d_nodes[d];
-        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let [g1, g2] = node.bonds.map(|h| self.initial_g_node(h));
         match node.kind.0 {
             // `DCM2_arc_length_d_node::get_g` (0x284360) has the same rule for its circle (+312, slot 178).
             9 | 14 | 31 => {

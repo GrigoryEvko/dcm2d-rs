@@ -576,11 +576,17 @@ impl<F: Application> System<F> {
     /// node, `DCM2_d_node_util::pattern_multiplier` (0x418280), and the COINCIDENT (6) bonds follow.
     ///
     /// Measured with `gdb` in `x2_comsol_pattern` at step 1219: `DCM2_d_node_util::pattern_multiplier` (0x418280) gets
-    /// no call, and the d nodes that follow have the creation numbers and the types of the original.
+    /// no call, and the d nodes that follow have the creation numbers and the types of the original. In the whole
+    /// scenario, `bad_bonds` gets 16 calls and gives `false` each time, and no partner has two such bonds.
+    ///
+    /// For a circular pattern node and no bad bonds (`bad_bonds`, 0x860840), the partner of the point
+    /// (`DCM2_h_node::star_partner`) is read: a partner with two or more active bonds of the type 42 to the same
+    /// pattern node goes on to `DCM2_d_node_util::pattern_multiplier`, `find_p_n_plus_1` (0x8609a0), and `find_p1`
+    /// (0x860c50).
     ///
     /// # Panics
     ///
-    /// For a point with one bond of the type 42 to a circular pattern node: that path comes with task B.4.
+    /// For a partner with two or more bonds of the type 42 to the pattern node: that path comes with task B.4.
     pub fn prune_pre_pre_resolve_case_1(&self, list: Id<crate::model::list::NodeList<super::nodes::GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.geometry(g).kind != GeometryKind::POINT {
@@ -598,12 +604,91 @@ impl<F: Application> System<F> {
             let node = self
                 .bond_pattern_node(h)
                 .expect("a bond of the type 42 has a pattern node");
+            if self.geometry(node).kind != GeometryKind::CIRCULAR_PATTERN || self.bad_bonds(g, node) {
+                continue;
+            }
+            let star = self
+                .pattern_star_of_d(self.bonds[h].d_node)
+                .expect("a bond of the type 42 has a pattern star");
+            let partner = self
+                .star_partner_of(star, g)
+                .expect("an end of a pattern star has a partner (DCM2_h_node::star_partner)");
+            let same = self
+                .active_bonds(partner)
+                .into_iter()
+                .filter(|&x| {
+                    self.d_nodes[self.bonds[x].d_node].kind == PATTERN_STAR_BOND
+                        && self.bond_pattern_node(x) == Some(node)
+                })
+                .count();
             assert!(
-                self.geometry(node).kind != GeometryKind::CIRCULAR_PATTERN,
-                "prune_pre_pre_resolve_case_1 (0x861220) of a point with a bond of a circular pattern star comes with \
-                 task B.4"
+                same <= 1,
+                "DCM2_d_node_util::pattern_multiplier (0x418280) and find_p_n_plus_1 (0x8609a0) of \
+                 prune_pre_pre_resolve_case_1 (0x861220) come with task B.4"
             );
         }
+    }
+
+    /// `bad_bonds(g, pattern)` (0x860840) of the point `g` and the pattern node `pattern`. O(b) in the active bonds,
+    /// plus the walk of [`Self::count_all_active`].
+    ///
+    /// The result is `true` for a geometry type more than 1 (unsigned). Then the walk of the active count of bonds
+    /// from the head: a bond of the type 42 to another pattern node, and a bond of a type other than 42 and 6
+    /// (COINCIDENT), give `true`. A COINCIDENT that is not an identity (bit 0 of +296) gives `false` if its other
+    /// node has a type more than 1, or if it is the third such bond. After the walk, one such bond or none gives
+    /// `false`. Else the result is `true` if the count is less than the count of `store_all_active(COINCIDENT)`.
+    fn bad_bonds(&self, g: Id<GNode>, pattern: Id<GNode>) -> bool {
+        if !(0..=1).contains(&self.geometry(g).kind.0) {
+            return true;
+        }
+        let mut count = 0;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
+            if kind == PATTERN_STAR_BOND {
+                if self.bond_pattern_node(h) != Some(pattern) {
+                    return true;
+                }
+            } else if kind != ConstraintKind::COINCIDENT {
+                return true;
+            } else if self.d_nodes[d].flags & D_IDENTITY == 0 {
+                if !(0..=1).contains(&self.geometry(self.other_node(h)).kind.0) {
+                    return false;
+                }
+                count += 1;
+                if count > 2 {
+                    return false;
+                }
+            }
+        }
+        count > 1 && count < self.count_all_active(g, ConstraintKind::COINCIDENT, None)
+    }
+
+    /// The count of the bonds of `DCM2_g_node::store_all_active(kind, stack, from)` (0x5ea880) of `g`. O(b) in the
+    /// bonds of the walk.
+    ///
+    /// For each of the active count of bonds from the head whose d node is not `from`: an identity (bit 0 of +296)
+    /// whose pair bond is not passive (+52) gives the walk on the other node, with the d node as `from`. Else a d node
+    /// of the type `kind` counts if the identity class of `g` (+144) is not more than 0, or the other node has
+    /// another class.
+    fn count_all_active(&self, g: Id<GNode>, kind: ConstraintKind, from: Option<Id<DNode>>) -> usize {
+        let class = self.g_nodes[g].identity_class;
+        let mut count = 0;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            if self.d_nodes[d].flags & D_IDENTITY != 0 && !self.bonds[pair].passive {
+                count += self.count_all_active(self.bonds[pair].g_node, kind, Some(d));
+            } else if self.d_nodes[d].kind == kind
+                && (class <= 0 || self.g_nodes[self.bonds[pair].g_node].identity_class != class)
+            {
+                count += 1;
+            }
+        }
+        count
     }
 }
 
@@ -613,7 +698,7 @@ mod tests {
     use dcm_types::enums::DType;
 
     use super::D_IDENTITY;
-    use crate::model::kinds::ConstraintKind;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::nodes_of;
     use crate::system::System;
     use crate::system::test_app::{Shape, TestApp};
@@ -868,12 +953,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "prune_pre_pre_resolve_case_1 (0x861220) of a point with a bond of a circular pattern star"
-    )]
-    fn the_case_1_stops_at_a_point_with_one_bond_of_a_circular_pattern_star() {
+    fn the_case_1_reads_the_bad_bonds_of_a_point_with_one_bond_of_a_circular_pattern_star() {
         let s = pattern_of_points(true);
         let unknown = s.partitions[s.main].unknown;
+        let points: Vec<_> = nodes_of(&s.g_nodes, &s.g_lists, unknown)
+            .into_iter()
+            .filter(|&g| s.geometry(g).kind == GeometryKind::POINT)
+            .collect();
+        let pattern = nodes_of(&s.g_nodes, &s.g_lists, unknown)
+            .into_iter()
+            .find(|&g| s.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN)
+            .expect("the circular pattern node");
+        // The two ends have one bond of the type 42 and no COINCIDENT, and the reference has no bond.
+        let bad: Vec<_> = points.iter().map(|&g| s.bad_bonds(g, pattern)).collect();
+        assert_eq!(bad, [false; 3]);
+        // The partner of each end has one bond of the type 42 to the pattern, thus the walk stops there.
         s.prune_pre_pre_resolve_case_1(unknown);
     }
 

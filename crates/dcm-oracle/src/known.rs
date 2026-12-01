@@ -75,26 +75,15 @@
 /// 2821, 2823, 2827, 2829, and 2831, and 0x9b3710 at 2825. The port does it (`dcm_core::system::split_marker`).
 /// `c8_over_defined_rectangle` takes the same path at the abort counts 580 and 591.
 ///
-/// The two rows of `x2_comsol_pattern`: in step 1219 the original calls `abort_dcm` 967 times between the entries
-/// 6922 and 7888, then `pattern_2d_value_update`. The port calls `abort_dcm` one more time. The entries after it agree
-/// (the values of `pattern_2d_value_update`, of the dimension points, of the transform, and of `pattern_value_update`).
-/// The source of the extra poll is not measured (task B.4).
-///
 /// Task C.1fk removed the two rows of `x2_xy_distances` (entry 961, the transform of app#7 in the second
 /// `DCM_re_evaluate`). The difference went away with the ports of that task, which include
 /// `DCM2_ig_dir_dist_line::update_geometry` (0x661b40) in the incremental prepare. The single cause is not measured.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "x2_comsol_pattern",
-        7889,
-        "B.4: one abort_dcm more at the end of step 1219",
-    ),
-    (
-        "x2_comsol_pattern_with_queries",
-        7889,
-        "B.4: one abort_dcm more at the end of step 1219",
-    ),
-];
+///
+/// Task C.1fp removed the two rows of `x2_comsol_pattern` (entry 7889: one `abort_dcm` more in the port at the end of
+/// step 1219). The cause was the s index of a point between the two perpendicular lines of a directed distance
+/// (option 17402 of `DCM2_g_node::calculate_s_index`, 0x90fa80): the port gave the point 1.0 in place of the case 4,
+/// thus the level-1 heap resolved the nodes in another order.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
 /// journal file, the line of the first different line in the normal form (from 1), the offset of the line numbers

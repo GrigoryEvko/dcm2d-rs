@@ -1482,21 +1482,16 @@ pub fn ellipse_near_projected_point(p: Vec2, g: &BondGeometry, globals: &BondGlo
 }
 
 /// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse or of an offset of
-/// an ellipse: P at `parameter(transformed)` (slot 61 with `true` and the side 2), because the two curves have no
-/// discontinuity. O(1).
+/// an ellipse: P at the parameter of `vector` ([`HelpParameter::vector_parameter`] with `true`: in the states 6 and 9
+/// it does not subtract the parameter of slot 0, as `parameter` does), with slot 61 (`true` and the side 2), because
+/// the two curves have no discontinuity. O(1).
 ///
 /// # Panics
 ///
-/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3), and
-/// for the panics of the evaluator.
+/// For the panics of the evaluator.
 #[must_use]
 pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewContext) -> Vec2 {
-    assert!(
-        !matches!(ctx.state.0, 6 | 9),
-        "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
-        ctx.state.0
-    );
-    let t = help.parameter(ctx.state, true);
+    let t = help.vector_parameter(ctx.state, true);
     if g.kind == GeometryKind::OFFSET_ELLIPSE {
         return g.offset_evaluator(ctx, t, true, false).point;
     }

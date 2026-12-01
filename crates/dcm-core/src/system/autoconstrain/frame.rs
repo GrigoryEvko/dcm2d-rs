@@ -504,7 +504,8 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// # Panics
     ///
-    /// For a parametric curve (`regenerate_parametrics`), and for the panics of the steps.
+    /// For the panics of the steps. The function has no `regenerate_all_parametrics` (the calls of 0x2975e0): the
+    /// compute regenerates the parametric curves in `reset_for_compute`.
     pub(crate) fn autocon_evaluate(&mut self, p: Id<Partition>, flag: bool) -> bool {
         self.use_g2(p);
         self.solve_iteration = 1;
@@ -516,10 +517,6 @@ impl<F: Application + Automatic> System<F> {
         self.set_apply_transforms(p, ApplyState(1));
         self.splines_and_conics_set_from_previous(p);
         self.initialise_nodes(p, false);
-        assert!(
-            self.partitions[p].global_data.parametrics == 0,
-            "DCM2_g_node_list::regenerate_parametrics (0x635f20) in autocon_evaluate comes with task C.1fl"
-        );
         if !self.autocon_solve(p, flag, v49) {
             self.clean_up_abort(p);
             return false;

@@ -402,6 +402,11 @@ impl<F: Application> System<F> {
     ///    with no active cf node keeps the value of the present state. A dimension variable with no active cf node
     ///    gets the value of its d node through the passive cf node +128, and keeps its value after a failure.
     /// 4. An incremental compute marks the node if |new − old| is more than the angular resolution (byte +552 is 0).
+    ///    Else, if the cf node is a term of an e node (slot 4 of its owner, `an_e_node`) whose equation is not linear
+    ///    (slot 154 of slot 69, `actual_e_node()->linear_equation()`), `invalidate_incremental` (0x659c40) writes 4 into
+    ///    the incremental status of the partition (+2816). Measured with `gdb` in the first drag of the generated wide
+    ///    model of the seed 10045: the arc length equation gives the status 4, thus `drag` (0x438850) marks the
+    ///    resolved list incremental after the full compute.
     /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0,
     ///    [`Self::public_variable_activate_transient_bonds`]) makes the bonds of a d node active if its cf node is the
     ///    only active cf node. Then the status 11 becomes 13.
@@ -458,8 +463,16 @@ impl<F: Application> System<F> {
             (None, Some(VNode::D(d))) => self.public_variable_dimension_value(v, d).unwrap_or(old),
             (None, Some(VNode::R(r))) => self.r_required_value(r).unwrap_or(old),
         };
-        if args.incremental && !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
-            self.mark_incremental(v);
+        if args.incremental {
+            if !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
+                self.mark_incremental(v);
+            } else if let Some(&Cf::Equation(e)) = cfs.first()
+                && self.e_nodes[e].equation.kind == EType::NON_LINEAR
+            {
+                // `invalidate_incremental` (0x659c40) writes 4 into the incremental status (+2816).
+                let p = self.partition_of(v);
+                self.partitions[p].incremental_status = 4;
+            }
         }
         self.public_variable_set_value(v, value);
         // `restore_graph` (slot 186, 0xb7bd80): slot 214, then the status 11 becomes 13.

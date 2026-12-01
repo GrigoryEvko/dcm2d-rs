@@ -45,6 +45,8 @@ pub enum GeometryValue {
         value: f64,
         /// The sense (slot 96, `pattern_sense`): +424 of a circular pattern, and 1 for a linear pattern
         sense: i32,
+        /// The application supplies the value (+400): `app_supplies_value` (slot 105, 0x34bf00)
+        app_supplies: bool,
     },
     /// An ellipse (`DCM2_ellipse`, type 3): `DCM_ellipse_center`, `DCM_ellipse_direction`,
     /// `DCM_ellipse_major_radius`, and `DCM_ellipse_minor_radius` (notes section 123.2).
