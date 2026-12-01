@@ -33,11 +33,7 @@ fn curve_limits(curve: &BondGeometry) -> Nr1Limits {
     if curve.kind == GeometryKind::ELLIPSE {
         return Nr1Limits::Default;
     }
-    let limits = curve.spline_limits();
-    Nr1Limits::Curve {
-        lo: limits.lo.to_bits(),
-        hi: limits.hi.to_bits(),
-    }
+    curve.nr1_curve_limits()
 }
 
 /// The geometry of the 1-D solve of a curve: `DCM2_parasolve_NR1D::geom` (0x2e1430).

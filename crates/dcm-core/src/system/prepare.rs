@@ -1319,13 +1319,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::process_chirality_changes()` (0x637f90). The result is `true`. O(n).
     ///
-    /// For each d node of the dimension list, from the head: bit 19 of the flag word F (+120) of its dimension data
-    /// follows bit 17, and bit 20 follows bit 18. `process_flips` (0x81dbc0) and the erase of the list at +208 act
-    /// on the list at +208. Interpretation, not read in full: that list is empty in the slice, thus they do nothing.
-    ///
-    /// Open (not ported): `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0, g slot 216) on the resolved
-    /// list.
+    /// First `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0) on the resolved list
+    /// ([`Self::activate_computing_bonds`]). Then, for each d node of the dimension list, from the head: bit 19 of
+    /// the flag word F (+120) of its dimension data follows bit 17, and bit 20 follows bit 18. `process_flips`
+    /// (0x81dbc0) and the erase of the list at +208 act on the list at +208. Interpretation, not read in full: that
+    /// list is empty in the slice, thus they do nothing.
     pub fn process_chirality_changes(&mut self, p: Id<Partition>) -> bool {
+        self.activate_computing_bonds(self.partitions[p].resolved);
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             let f = &mut self.d_nodes[d].data.flags;

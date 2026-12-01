@@ -87,11 +87,7 @@ impl Nr1Interface for DirPointData<'_> {
     /// limits.
     fn limits(&self) -> Nr1Limits {
         if self.curve.kind == GeometryKind::SPLINE {
-            let limits = self.curve.spline_limits();
-            Nr1Limits::Curve {
-                lo: limits.lo.to_bits(),
-                hi: limits.hi.to_bits(),
-            }
+            self.curve.nr1_curve_limits()
         } else {
             Nr1Limits::Default
         }
