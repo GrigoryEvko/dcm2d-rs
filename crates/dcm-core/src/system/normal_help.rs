@@ -1,0 +1,237 @@
+//! The help points of a NORMAL between a line and a parametric curve: `DCM2_normal_d_node::get_help_points(h1, h2,
+//! nr, true)` (0x73fa20) and `relax_normal_parameters` (0x73d850), which `prepare_for_resolve` (0x743750) calls
+//! first (task B.3).
+//!
+//! The curve end has a help parameter, and the line end has a help vector. The help point of the curve end is the
+//! foot point of the normal on the curve, and the help point of the line end is the foot point on the line.
+//!
+//! `gdb` measured the path of the wide sessions of the seeds 19533 (a line and an ellipse, line first) and 3496 (a
+//! line and a spline, line first), with option 10290 at 1: `parameter_node` of the curve end,
+//! `DCM2_gm_projected_point`, then `relax_normal_parameters` with `DCM2_gm_intersection_point`.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{DNode, GNode};
+use crate::construct::bond::BondGlobals;
+use crate::construct::ellipse::ellipse_line_turning_point;
+use crate::construct::geometry::BondGeometry;
+use crate::construct::line_intersection::{ellipse_line_intersection, parametric_line_intersection};
+use crate::construct::spline_root::{PN_DEFAULT, help_parameter_point, parametric_line_turning_point};
+use crate::measure::dimension_points::{HelpVector, gm_projected_point};
+use crate::model::arena::Id;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
+use crate::model::kinds::GeometryKind;
+
+/// The help point of one end of a NORMAL: a help vector (a line or a circle) or a help parameter (a curve).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum EndHelp {
+    /// The vector of a `DCM2_help_vector`
+    Vector(Vec2),
+    /// A `DCM2_help_parameter`
+    Parameter(HelpParameter),
+}
+
+/// Return `true` for a parametric curve: the measure class (slot 3) of the type is 3 (an ellipse, a parametric
+/// curve, a spline, a conic, or an offset curve).
+pub(super) fn is_curve(kind: GeometryKind) -> bool {
+    kind.class_alias() == GeometryKind::ELLIPSE
+}
+
+/// The parametric limits of a curve (slot 66): 2π and 0 for an ellipse, else the limits of
+/// [`BondGeometry::spline_limits`]. O(1).
+///
+/// # Panics
+///
+/// For the panics of [`BondGeometry::spline_limits`].
+pub(super) fn curve_limits(curve: &BondGeometry) -> ParametricLimits {
+    if curve.kind == GeometryKind::ELLIPSE {
+        ParametricLimits::ELLIPSE
+    } else {
+        curve.spline_limits()
+    }
+}
+
+/// `DCM2_gm_intersection_point(g1, h1, g2, h2, out1, out2, nr)` (0x5c5c40) of a curve and a line, in the two
+/// orders: the new parameter of the curve and the new point of the line, or `None` if the two do not intersect. The
+/// help parameter `hc` of the curve gives the start of the solve. O(k) in the iterations of a solve.
+///
+/// An ellipse goes to the line case of `DCM2_ellipse_intersection_point` (0x446230, [`ellipse_line_intersection`]),
+/// near the point of `hc`. Each other curve goes to the line case of `DCM2_parametric_intersection_point` (0x782630,
+/// [`parametric_line_intersection`]) from `parameter(true)` of `hc`.
+///
+/// # Panics
+///
+/// For the panics of the two functions and of the evaluators.
+fn curve_line_intersection(
+    curve: &BondGeometry,
+    hc: &HelpParameter,
+    line: &BondGeometry,
+    globals: &BondGlobals,
+) -> Option<(f64, Vec2)> {
+    let ctx = &globals.view;
+    if curve.kind == GeometryKind::ELLIPSE {
+        return ellipse_line_intersection(curve, help_parameter_point(curve, hc, ctx), line, globals);
+    }
+    parametric_line_intersection(curve, hc.parameter(ctx.state, true), line, globals)
+}
+
+impl<F: Application> System<F> {
+    /// The help points of a NORMAL `d` between a line and a parametric curve, in the sequence of the bonds:
+    /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, true)` (0x73fa20). O(k) in the iterations of the solve.
+    ///
+    /// The help parameter of the curve starts with `DCM2_dim_end::dm_help_point` (0x38c0c0) of its end: the
+    /// manager globals byte +146 is 0, thus `DCM2_dimension_data::frustum_dimension_parameter` (0x386340) gives
+    /// `parameter(true)` of the help object of the end, and `new_parameter` (slot 8) writes it into the limits of
+    /// the curve. A locked help object (+28 or +32 is 1) gives +28 = 1. An end with no help object gives
+    /// `new_parameter(0.0)`. The help vector of the line starts at the point of the line (slot 169).
+    ///
+    /// With a help object on the curve end (the decompiled labels 11 and 22): the point of the help parameter
+    /// (`vector(true)`) goes onto the line (`DCM2_gm_projected_point`), unless the projection fails. Then with
+    /// `normal_rotation` ([`Self::normal_rotation`]), [`Self::relax_normal_curve`]. Without it, a curve first
+    /// gives `DCM2_gm_normal_tp`, and a line first gives it only if the side of the p node of the curve
+    /// (`DCM2_g_node::parameter_node(d)`, then `discon_side`) is 2.
+    ///
+    /// With no help object on the curve end (the decompiled label 16): with `normal_rotation`,
+    /// `DCM2_gm_intersection_point` with the two help points as the outputs. Without it, `DCM2_gm_normal_np`.
+    ///
+    /// The `nr_info` of the original gives no discontinuity for the curves of the port.
+    ///
+    /// # Panics
+    ///
+    /// - For a line end with a help object (`dm_help_point` of a line, task B.3).
+    /// - For `DCM2_gm_normal_tp` (0x5d0780) and `DCM2_gm_normal_np` (0x5d1650) of a line and a curve, and for the
+    ///   near point (`DCM2_gm_near_point`, 0x5ccef0) of a failed intersection with no help object (task B.3).
+    /// - For the panics of [`Self::relax_normal_curve`].
+    pub(super) fn curve_normal_help_points(&self, d: Id<DNode>) -> [EndHelp; 2] {
+        let [b1, b2] = self.d_nodes[d].bonds;
+        let [g1, g2] = [b1, b2].map(|h| self.bonds[h].g_node);
+        let line_first = self.geometry(g1).kind == GeometryKind::LINE;
+        let (line, curve) = if line_first { (g1, g2) } else { (g2, g1) };
+        let (line_end, curve_end) = if line_first { (0, 1) } else { (1, 0) };
+        let data = &self.d_nodes[d].data;
+        assert!(
+            !data.help_points[line_end],
+            "DCM2_dim_end::dm_help_point (0x38c0c0) of the line end of a NORMAL in get_help_points (0x73fa20) comes \
+             with task B.3"
+        );
+        let globals = self.bond_globals();
+        let ctx = &globals.view;
+        let (gl, gc) = (self.bond_geometry(line), self.bond_geometry(curve));
+        let limits = curve_limits(&gc);
+        let tol = globals.epsilon;
+        let mut hc = HelpParameter::new(false);
+        let mut hl = gl.value(ctx);
+        let has_help = data.help_points[curve_end];
+        if has_help {
+            let end = data.parameters[curve_end].expect("a curve end with a help point has a help parameter");
+            hc.new_parameter(end.help.parameter(ctx.state, true), limits, tol);
+            if end.help.locked() {
+                hc.dword_28 = 1;
+            }
+        } else {
+            hc.new_parameter(0.0, limits, tol);
+        }
+        let rotation = self.normal_rotation(d);
+        if has_help {
+            let (projected, failed) = gm_projected_point(help_parameter_point(&gc, &hc, ctx), &gl, ctx);
+            if !failed {
+                hl = projected;
+            }
+            if rotation {
+                (hc, hl) = self.relax_normal_curve(&gc, hc, &gl, &globals);
+            } else {
+                let side = self
+                    .existing_p_node(curve, d)
+                    .map_or(PN_DEFAULT, |p| self.p_node_discon_side(p));
+                assert!(
+                    line_first && side != PN_DEFAULT,
+                    "DCM2_gm_normal_tp (0x5d0780) of a line and a curve in get_help_points (0x73fa20) comes with task \
+                     B.3"
+                );
+            }
+        } else {
+            assert!(
+                rotation,
+                "DCM2_gm_normal_np (0x5d1650) of a line and a curve in get_help_points (0x73fa20) comes with task B.3"
+            );
+            let Some((t, p)) = curve_line_intersection(&gc, &hc, &gl, &globals) else {
+                panic!(
+                    "DCM2_gm_near_point (0x5ccef0) of a line and a curve with no intersection in get_help_points \
+                     (0x73fa20) comes with task B.3"
+                )
+            };
+            hc.new_parameter(t, limits, tol);
+            hl = p;
+        }
+        let (hc, hl) = (EndHelp::Parameter(hc), EndHelp::Vector(hl));
+        if line_first { [hl, hc] } else { [hc, hl] }
+    }
+
+    /// `relax_normal_parameters(g1, h1, g2, h2, data, nr)` (0x73d850) of a curve with the help parameter `hc` and a
+    /// line with the help vector `hl`, in the two orders. The result is the new help parameter and the new help
+    /// vector. O(k) in the iterations of the solve.
+    ///
+    /// 1. Two new help points (`DCM2_new_help_point` with the `unmapped` byte of each input) get the inputs
+    ///    (`new_value`, slot 6).
+    /// 2. `DCM2_gm_intersection_point` ([`curve_line_intersection`]) writes them: the new parameter goes into the
+    ///    limits (`new_parameter`), and the line gets the point of the curve.
+    /// 3. If the curve and the line do not intersect, `DCM2_gm_turning_point` with the curve first: the line case of
+    ///    `DCM2_ellipse_turning_point` (0x446fb0, [`ellipse_line_turning_point`]) for an ellipse, else of
+    ///    `DCM2_parametric_turning_point` (0x781de0, [`parametric_line_turning_point`] with the solving mode 0).
+    /// 4. An input that is not locked (+28 and +32 are not 1) gets its new help point (`new_value`). The help vector
+    ///    of the line is new, thus it is not locked, and the input value of the line does not change the result.
+    ///
+    /// # Panics
+    ///
+    /// For a failed turning point (`DCM2_nr_info::hit_minimum`, `hit_maximum`, and `t_final`), task B.3. Also for
+    /// the panics of the solves.
+    fn relax_normal_curve(
+        &self,
+        gc: &BondGeometry,
+        hc: HelpParameter,
+        gl: &BondGeometry,
+        globals: &BondGlobals,
+    ) -> (HelpParameter, Vec2) {
+        let ctx = &globals.view;
+        let limits = curve_limits(gc);
+        let mut oc = HelpParameter::new(hc.unmapped);
+        oc.new_value(&hc, ctx.state);
+        let ol = if let Some((t, p)) = curve_line_intersection(gc, &hc, gl, globals) {
+            oc.new_parameter(t, limits, globals.epsilon);
+            p
+        } else if gc.kind == GeometryKind::ELLIPSE {
+            let mut ol = HelpVector::default();
+            ellipse_line_turning_point(gc, &hc, gl, &mut oc, &mut ol, globals);
+            ol.vector(ctx.state, true)
+        } else {
+            let Some((tc, tl)) = parametric_line_turning_point(gc, &hc, gl, globals, 0) else {
+                panic!(
+                    "the failed turning point of relax_normal_parameters (0x73d850, DCM2_nr_info::hit_minimum) comes \
+                     with task B.3"
+                )
+            };
+            oc.new_value(&tc, ctx.state);
+            tl.vector(ctx.state, true)
+        };
+        let mut hc = hc;
+        if !hc.locked() {
+            hc.new_value(&oc, ctx.state);
+        }
+        (hc, ol)
+    }
+}
+
+/// Return the g node of the curve end and the g node of the line end of a NORMAL between a line and a curve. O(1).
+pub(super) fn line_and_curve<F: Application>(s: &System<F>, d: Id<DNode>) -> Option<(Id<GNode>, Id<GNode>)> {
+    let [g1, g2] = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+    let (k1, k2) = (s.geometry(g1).kind, s.geometry(g2).kind);
+    if k1 == GeometryKind::LINE && is_curve(k2) {
+        Some((g1, g2))
+    } else if k2 == GeometryKind::LINE && is_curve(k1) {
+        Some((g2, g1))
+    } else {
+        None
+    }
+}

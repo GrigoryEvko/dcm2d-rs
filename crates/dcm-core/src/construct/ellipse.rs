@@ -759,7 +759,7 @@ pub fn dm_relax_parameter(
         not_ported("DCM2_gm_normal_tp of an ellipse", 0x39_1ac0, "B.3");
     }
     assert!(
-        other.kind == GeometryKind::POINT,
+        matches!(other.kind, GeometryKind::POINT | GeometryKind::LINE),
         "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",
         other.kind.0
     );
@@ -767,11 +767,12 @@ pub fn dm_relax_parameter(
     let mut hp_out = HelpVector::default();
     // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
     // extension on the offset or on its base, the turning point of the base ellipse (slot 114).
-    let ok = if curve.kind == GeometryKind::OFFSET_ELLIPSE {
-        let base = curve.offset_base();
-        ellipse_point_turning_point(&base, &he, other, &mut he_out, &mut hp_out, globals)
+    let base = (curve.kind == GeometryKind::OFFSET_ELLIPSE).then(|| curve.offset_base());
+    let ellipse = base.as_ref().unwrap_or(curve);
+    let ok = if other.kind == GeometryKind::LINE {
+        ellipse_line_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals)
     } else {
-        ellipse_point_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals)
+        ellipse_point_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals)
     };
     let t = if ok {
         he_out.parameter(state, true)
