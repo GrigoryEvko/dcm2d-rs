@@ -1777,8 +1777,11 @@ pub fn point_spline_dimension_points(
     let mut h2 = HelpParameter::new(false);
     h2.new_parameter(t, spline.spline_limits(), globals.epsilon);
     // `vector(true)` of v (0x38e388): the point of the curve, which a parametric curve of the application asks for
-    // (measured with `gdb` in `cb_parametric_closed`). The projection onto the point is the point.
-    let _ = help_parameter_point(spline, &h2, ctx);
+    // (measured with `gdb` in `cb_parametric_closed`). The projection onto the point is the point, thus the value
+    // has no effect, and the evaluation of a spline or a conic calls nothing.
+    if spline.kind == GeometryKind::PARAMETRIC {
+        let _ = curve_point(spline, ctx, h2.vector_parameter(ctx.state, true), PN_DEFAULT);
+    }
     (3, point.value(ctx), h2)
 }
 
