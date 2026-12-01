@@ -264,6 +264,7 @@ impl<F: Application> System<F> {
                 self.clear_spline_arrays(i, Some(g));
                 self.erase_all_g_node(i);
             }
+            return;
         }
         // `DCM2_conic_g_node_data::on_erase` (0x30ebb0): a control point of a conic erases the conic.
         if self.geometry(i).conic.is_some() && self.conic_has_control_point(i, g) {
