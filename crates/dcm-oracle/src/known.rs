@@ -79,6 +79,10 @@
 /// 6922 and 7888, then `pattern_2d_value_update`. The port calls `abort_dcm` one more time. The entries after it agree
 /// (the values of `pattern_2d_value_update`, of the dimension points, of the transform, and of `pattern_value_update`).
 /// The source of the extra poll is not measured (task B.4).
+///
+/// Task C.1fk removed the two rows of `x2_xy_distances` (entry 961, the transform of app#7 in the second
+/// `DCM_re_evaluate`). The difference went away with the ports of that task, which include
+/// `DCM2_ig_dir_dist_line::update_geometry` (0x661b40) in the incremental prepare. The single cause is not measured.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     (
         "x2_comsol_pattern",
@@ -89,20 +93,6 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         "x2_comsol_pattern_with_queries",
         7889,
         "B.4: one abort_dcm more at the end of step 1219",
-    ),
-    (
-        "x2_xy_distances",
-        961,
-        "B.5: the transform of app#7 in the second DCM_re_evaluate. The port stopped at entry 190 in distance_to_fixed \
-         (0xa26080) before the port of DCM2_effectively_fixed. gdb measured the same four fixed infos (only +17) in \
-         zero_triangle (0xa261c0) of the original. The cause is not known",
-    ),
-    (
-        "x2_xy_distances_with_queries",
-        961,
-        "B.5: the transform of app#7 in the second DCM_re_evaluate. The port stopped at entry 190 in distance_to_fixed \
-         (0xa26080) before the port of DCM2_effectively_fixed. gdb measured the same four fixed infos (only +17) in \
-         zero_triangle (0xa261c0) of the original. The cause is not known",
     ),
 ];
 
