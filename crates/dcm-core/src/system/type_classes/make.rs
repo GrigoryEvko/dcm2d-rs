@@ -267,7 +267,18 @@ impl<F: Application> System<F> {
     /// ([`Self::verify_equal_intf_node`]). An error of that function marks the types tables. A sub class that the port
     /// does not have marks the tables, and the function stops there.
     pub fn create_new_type_classes_of_node(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
-        if self.type_classes.status(p, tt).classes_exist() && !self.create_new_type_classes_of_data(p, g, tt) {
+        // Slot 41 (`verify_g_type_class_data`) of the equal sizes of the equal derivatives is the empty base function
+        // of `DCM2_equal_size` (0x6158a0): their type class data +440 stays null, and 0xb395d0 does not call
+        // `DCM2_g_type_class_data::create_new_type_classes`. Only a `DCM2_equal_dist` (0x6158b0) and a size of the
+        // application make the data.
+        let no_data = self.g_nodes[g]
+            .equal_size
+            .as_deref()
+            .is_some_and(|es| es.kind.derivative_scalar() || es.kind.derivative_vector());
+        if !no_data
+            && self.type_classes.status(p, tt).classes_exist()
+            && !self.create_new_type_classes_of_data(p, g, tt)
+        {
             return;
         }
         let kind = self.geometry(g).kind;

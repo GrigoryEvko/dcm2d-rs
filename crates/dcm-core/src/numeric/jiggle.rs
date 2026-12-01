@@ -243,9 +243,10 @@ impl<F: Application> System<F> {
             // `false` for the default of its switch, which holds the types 0, 1, 5, 15, and 16. A circle has a minimum for
             // its radius. A variable g node (type 13): slot 311 (`a_rho_variable`) is the base, and `use_t_nodes` is
             // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
-            // (`t_value_g_node`, 0x270bf0) gives null. A size (type 11) has the same cases and the same slot 287.
+            // (`t_value_g_node`, 0x270bf0) gives null. A size (type 11) has the same cases and the same slot 287. The
+            // vector of an equal derivative (type 14) goes to the default of the two functions, which gives `false`.
             assert!(
-                matches!(kind.0, 0..=3 | 5 | 11 | 13 | 15 | 16),
+                matches!(kind.0, 0..=3 | 5 | 11 | 13..=16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -423,7 +424,13 @@ impl<F: Application> System<F> {
                 EqualSizeKind::CurD => {
                     self.equal_cur_d_canonical_modify(r.node, increments[0], r.curvature_derivative_scale);
                 }
+                EqualSizeKind::First | EqualSizeKind::Second => {
+                    unreachable!("a DCM2_equal_der has the type 14 (VECTOR)")
+                }
             },
+            14 if self.g_nodes[r.node].equal_size.is_some() => {
+                self.equal_der_canonical_modify(r.node, Vec2::new(increments[0], increments[1]));
+            }
             13 => self.variable_canonical_modify(r, increments[0]),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }

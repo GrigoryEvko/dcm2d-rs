@@ -110,6 +110,37 @@ fn radius_and_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) ->
     }
 }
 
+impl CurvPointsData<'_> {
+    /// `DCM2_deriv1_points_data::get_data` (0x76fb40) and `DCM2_deriv2_points_data::get_data` (0x77bd00) at (u, v).
+    /// O(p²) in the degree of a spline.
+    ///
+    /// The derivative D₁ and its derivative D′₁ of the first curve at u, and D₂ and D′₂ of the second curve at v: P′
+    /// and P″ of `DCM2_parametric_derivatives` for the first derivative, P″ and P‴ (`third_derivative`) for the
+    /// second. With the sign s = −1.0 for `aligned` and 1.0 else: r1 = s·D₂.x + D₁.x, r2 = s·D₂.y + D₁.y, ∂r1/∂u =
+    /// D′₁.x, ∂r1/∂v = s·D′₂.x, ∂r2/∂u = D′₁.y, and ∂r2/∂v = s·D′₂.y.
+    fn derivative_data(&self, derivs: &mut Nr2Derivs, u: f64, v: f64) {
+        let pair = |curve: &BondGeometry, t: f64| {
+            let e = parametric_derivatives(curve, t, PN_DEFAULT, &self.globals);
+            if self.kind == RelaxKind::SecondDerivative {
+                (e.second, third_derivative(curve, t, &self.globals))
+            } else {
+                (e.first, e.second)
+            }
+        };
+        let (d1, e1) = pair(&self.first, u);
+        let (d2, e2) = pair(&self.second, v);
+        let s = if self.aligned { -1.0 } else { 1.0 };
+        *derivs = Nr2Derivs {
+            r1: s * d2.x + d1.x,
+            r2: s * d2.y + d1.y,
+            r1_u: e1.x,
+            r1_v: s * e2.x,
+            r2_u: e1.y,
+            r2_v: e2.y * s,
+        };
+    }
+}
+
 impl Nr2Interface for CurvPointsData<'_> {
     /// `NR2_data(derivs, u, v)` (0x76e8c0) and `get_data` (0x77b4e0, or 0x77b900 for the radius). O(p²) in the degree
     /// of a spline.
@@ -122,6 +153,10 @@ impl Nr2Interface for CurvPointsData<'_> {
     /// `curvature_derivatives` (`DCM_PN_DEFAULT`) as the measure and its derivative, with the sign s = −1.0 for
     /// `aligned` and 1.0 else: r1 = k′₂·s + k′₁, ∂r1/∂u = k″₁, and ∂r1/∂v = s·k″₂.
     fn data(&mut self, derivs: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+        if self.kind.vector() {
+            self.derivative_data(derivs, u, v);
+            return true;
+        }
         if self.kind == RelaxKind::CurvatureDerivative {
             let (_, k1, d1) = curvature_derivatives(&self.first, u, PN_DEFAULT, &self.globals, true);
             let (_, k2, d2) = curvature_derivatives(&self.second, v, PN_DEFAULT, &self.globals, true);
@@ -158,9 +193,12 @@ impl Nr2Interface for CurvPointsData<'_> {
     }
 
     /// `NR2_solved(r1, r2)` (0x76d660 and 0x76d6a0): Lg (g2 globals +88 of the first curve) ≥ |r1|. The curvature
-    /// derivative (0x76d6e0): A/((L/A)·(L/A)) ≥ |r1|.
-    fn solved(&self, r1: f64, _: f64) -> bool {
+    /// derivative (0x76d6e0): A/((L/A)·(L/A)) ≥ |r1|. The derivatives (0x76d750, 0x76d7d0): Lg ≥ |r1| and Lg ≥ |r2|.
+    fn solved(&self, r1: f64, r2: f64) -> bool {
         let g = &self.globals;
+        if self.kind.vector() {
+            return g.accuracy >= r1.abs() && g.accuracy >= r2.abs();
+        }
         if self.kind == RelaxKind::CurvatureDerivative {
             let ratio = g.linear / g.angular;
             return g.angular / (ratio * ratio) >= r1.abs();
@@ -169,9 +207,13 @@ impl Nr2Interface for CurvPointsData<'_> {
     }
 
     /// `NR2_solved_low(r1, r2)` (0x76d680 and 0x76d6c0): L (manager globals +88 of the first curve) ≥ |r1|. The
-    /// curvature derivative (0x76d710): L/((Lg/E)·(Lg/E)·(Lg/E)) ≥ |r1|.
-    fn solved_low(&self, r1: f64, _: f64) -> bool {
+    /// curvature derivative (0x76d710): L/((Lg/E)·(Lg/E)·(Lg/E)) ≥ |r1|. The derivatives (0x76d790, 0x76d810): L ≥
+    /// |r1| and L ≥ |r2|.
+    fn solved_low(&self, r1: f64, r2: f64) -> bool {
         let g = &self.globals;
+        if self.kind.vector() {
+            return g.linear >= r1.abs() && g.linear >= r2.abs();
+        }
         if self.kind == RelaxKind::CurvatureDerivative {
             let ratio = g.accuracy / g.epsilon;
             return g.linear / (ratio * ratio * ratio) >= r1.abs();

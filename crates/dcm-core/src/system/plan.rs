@@ -389,7 +389,7 @@ impl<F: Application> System<F> {
     ///   `DCM2_artificially_fixed::unfix_and_resolve(n == 0)` ([`Self::unfix_artificially_fixed`]) first.
     /// - After `end_of_resolve`, [`Self::update_degree_of_singularity`] (0x97d050) writes +3088 = 0 and adds the
     ///   singular counts of the numerical nodes (slot 124) of `resolved_list`. Slot 81 (`update_solve_sigs`) of each
-    ///   resolved node gives no callback.
+    ///   resolved node gives no callback: it writes the solve statuses ([`Self::update_solve_sigs`]).
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
@@ -472,6 +472,8 @@ impl<F: Application> System<F> {
         }
         self.end_of_resolve(p);
         self.update_degree_of_singularity(p);
+        // Slot 81 (`update_solve_sigs`) of each node of the resolved list, from the head.
+        self.update_solve_sigs(p);
         true
     }
 
@@ -480,8 +482,7 @@ impl<F: Application> System<F> {
     ///
     /// The calls that do nothing for the slice, with the condition:
     ///
-    /// - `process_simple_dependence_constraints`: no dependence constraint. The manager globals byte +247 is 0.
-    ///   [`Self::guard_simple_dependence_constraints`] stops for a SIMPLE_DEPENDENCE.
+    /// - [`Self::process_simple_dependence_constraints`] comes first. The manager globals byte +247 is 0.
     /// - `prepare_drag`, `apply_drag`, and the drag analyser: only with a drag command (refer to
     ///   [`Self::prepare_for_resolve_with`]).
     /// - Slot 3 of +3280: the pointer is null.
@@ -513,7 +514,7 @@ impl<F: Application> System<F> {
     /// `jiggle_dragged_geometries(false, false)` runs after `pre_resolve`. A drag skips [`Self::count_constraints`]. O(n),
     /// as [`Self::prepare_for_resolve`].
     pub fn prepare_for_resolve_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
-        self.guard_simple_dependence_constraints(p);
+        self.process_simple_dependence_constraints(p);
         let drag = self.is_dragging(p);
         if drag {
             self.prepare_drag_nodes(p);

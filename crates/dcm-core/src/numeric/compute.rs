@@ -624,8 +624,13 @@ impl<F: Application> System<F> {
     ///
     /// For a help parameter at a parametric end (`DCM2_fixed_hp::initialise_p` and the fixed help point pass, task
     /// N.3).
+    ///
+    /// The port has no `set_parametric_ends`. Its 1D Newton solves (`DCM2_dm_relax_parameter` and
+    /// `DCM2_dm_relax_parameters`) only write the solve statuses, thus the port marks them as not done
+    /// (`mark_parametric_ends`).
     #[must_use]
     pub fn attempt_fixed_hp_pass(&self, s: &Subdiagram) -> bool {
+        self.mark_parametric_ends(s);
         for v in &s.v {
             let crate::system::nodes::VNode::D(d) = v.node else {
                 continue;
@@ -640,6 +645,44 @@ impl<F: Application> System<F> {
             );
         }
         false
+    }
+
+    /// The calls of `DCM2_d_node::set_parametric_ends()` (0x4098d0) in `attempt_fixed_hp_pass` (0xacb220) that solve.
+    /// O(m) in the v records.
+    ///
+    /// `attempt_fixed_hp_pass` returns at once in the apply states 2, 5, 6, 12, and 13 (`CSWTCH_2835` at 0xba7e90)
+    /// and 7 thru 9. Else each required d record (`DCM2_numeric_v::required(false)`) that is not a system d node (slot
+    /// 129) gets `set_parametric_ends`. That function solves for a d node of the types 0, 6, 7, 19 thru 22, 25, and 36
+    /// (the mask 0x10027800C1) when the offset base (slot 13 of the node data) of one end has a geometry of the
+    /// types 4 thru 6, the two bases have different geometries, and the dimension data has a help object
+    /// (`n_help_points`). The solves (`DCM2_dm_relax_parameter`, `DCM2_dm_relax_parameters`, and
+    /// `set_parametric_end` 0x409820) have no port: the statuses of the subdiagram get the mark of
+    /// [`crate::system::solve_statuses::SolveStatuses::mark_unported`].
+    fn mark_parametric_ends(&self, s: &Subdiagram) {
+        const KINDS: [i32; 9] = [0, 6, 7, 19, 20, 21, 22, 25, 36];
+        if matches!(self.globals.apply_state.0, 2 | 5..=9 | 12 | 13) {
+            return;
+        }
+        let solves = s.v.iter().any(|v| {
+            let VNode::D(d) = v.node else {
+                return false;
+            };
+            if !super::process::required(v) || self.d_system(d) {
+                return false;
+            }
+            let node = &self.d_nodes[d];
+            if !KINDS.contains(&node.kind.0) {
+                return false;
+            }
+            let [b1, b2] = node.bonds.map(|h| self.offset_base(self.bonds[h].g_node));
+            let parametric = |g: Id<GNode>| (4..=6).contains(&self.geometry(g).kind.0);
+            let helped = (0..2).any(|i| node.data.parameters[i].is_some() || node.data.vectors[i].is_some());
+            (parametric(b1) || parametric(b2)) && self.g_nodes[b1].geometry != self.g_nodes[b2].geometry && helped
+        });
+        if solves {
+            self.subdiagram_statuses(s)
+                .mark_unported("DCM2_d_node::set_parametric_ends (0x4098d0)");
+        }
     }
 }
 

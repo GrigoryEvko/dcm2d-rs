@@ -11,12 +11,22 @@
 //!    of the 2 × 2 system, limited by `NR2_max_step_u` and `NR2_max_step_v`), `reduce_residual` (a maximum of 10
 //!    halvings of the step), and `update_bounds`.
 //!
-//! A step that gets to a bound (the `DCM2_nr2_step` actions of `generate_step`), a bound action of
-//! `check_parameters` or `update_bounds`, and a step with a small determinant (`generate_zero_curvature_step`) stop
-//! with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 are not in the port,
-//! as in [`super::newton_1d`]. The field documentation gives the offset of each field in `DCM2_newtraph_2D`.
+//! A step that gets to a bound takes the `DCM2_nr2_step` action (vtable 0xd973b8) of `generate_step`
+//! (`Newton2d::step_to_bound`), and `update_bounds` the `DCM2_nr2_bounds` action (vtable 0xd97400), whose
+//! functions for a `DCM2_function_bound` and a `DCM2_parametric_limit` are the empty base functions, and for a
+//! `DCM2_ellipse_limit` a map of the value into the period. A step with a small determinant
+//! (`generate_zero_curvature_step`) stops with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and
+//! the worst counter 4 go to the log of the thread (`solve_statuses::record`), as in [`super::newton_1d`]. The field
+//! documentation gives the offset of each field in `DCM2_newtraph_2D`.
+
+use d3u::geom::Vec2;
 
 use super::newton_1d::{BOUND, Nr1Geometry, Nr1Limits, bracket_limits};
+use super::solve_statuses::{Stat, Write, record};
+
+/// The length of the scaled step below which `generate_step` fails: the double 1e-20 at 0xb88cb0 (also the limit of
+/// `D3U_normalise`).
+const NORMALISE_LIMIT: f64 = 1e-20;
 
 /// The minimum step of the base functions `DCM2_SI_newtraph_2D::NR2_min_step_u` (0x449fb0) and `NR2_min_step_v`
 /// (0x449fc0): the double 1e-14 at 0xb90cd8.
@@ -125,6 +135,14 @@ pub struct Newton2d {
     pub lower: [f64; 2],
     /// The values of the upper bounds of u and v (the bound objects +16 and +32)
     pub upper: [f64; 2],
+    /// The active bounds of u (+40) and v (+48): `Some(false)` for the lower bound, `Some(true)` for the upper bound,
+    /// and `None` with no active bound
+    pub active: [Option<bool>; 2],
+    /// The state (the dword +8 of the bound object) of the lower and the upper bound of u and of v: 0 after
+    /// `BH_initialise`, and 2 after a step to the bound
+    pub bound_states: [[i32; 2]; 2],
+    /// The limit handlers of u (+80) and v (+88), which select the bound classes
+    pub handlers: [Nr1Limits; 2],
 }
 
 impl Default for Newton2d {
@@ -140,6 +158,9 @@ impl Default for Newton2d {
             derivs: Nr2Derivs::default(),
             lower: [-BOUND; 2],
             upper: [BOUND; 2],
+            active: [None; 2],
+            bound_states: [[0; 2]; 2],
+            handlers: [Nr1Limits::Default; 2],
         }
     }
 }
@@ -162,9 +183,7 @@ impl Newton2d {
     ///
     /// # Panics
     ///
-    /// For a value near a bound in `check_parameters` (its bound actions), for a step that gets to a bound in
-    /// `generate_step` (the `DCM2_nr2_step` actions), and for a small determinant (`generate_zero_curvature_step`):
-    /// task B.3.
+    /// For a small determinant (`generate_zero_curvature_step`): task B.3.
     pub fn run_solver(
         &mut self,
         si: &mut impl Nr2Interface,
@@ -201,14 +220,19 @@ impl Newton2d {
             self.result = self.x;
             return Some(self.x);
         }
+        // The solve status 27 of the g2 globals of the caller gets 1. Each end of the loop gives the iteration count to
+        // the status 26 and to the worst value 4 (refer to `solve_statuses::record`).
+        record(Write::Increment(Stat::Nr2Calls, 1));
         let mut iteration = 0;
         loop {
             if si.solved(self.derivs.r1, self.derivs.r2) {
                 (self.status, self.failure) = (SOLVED, 0);
                 self.result = self.x;
+                record(Write::Increment(Stat::Nr2TotLoops, iteration));
+                record(Write::Worst(Stat::WorstNr2Steps, iteration));
                 return Some(self.x);
             }
-            if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds() {
+            if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds(si, relative) {
                 break;
             }
             iteration += 1;
@@ -216,6 +240,8 @@ impl Newton2d {
                 break;
             }
         }
+        record(Write::Increment(Stat::Nr2TotLoops, iteration));
+        record(Write::Worst(Stat::WorstNr2Steps, iteration));
         if self.status == 5 {
             self.result = self.x;
             return Some(self.x);
@@ -242,6 +268,8 @@ impl Newton2d {
     /// interface, or the default handler), and `BH_bracket_parameter` (slot 7) of x in each handler. The result is
     /// `false` if one bracket fails. `BH_initialise` (slot 5, 0x2b99e0) gives `true`. O(1).
     fn initialise(&mut self, si: &impl Nr2Interface, relative: f64) -> bool {
+        self.active = [None; 2];
+        self.bound_states = [[0; 2]; 2];
         self.bracket(si, relative)
     }
 
@@ -254,6 +282,7 @@ impl Newton2d {
             si.bounds_u().unwrap_or(Nr1Limits::Default),
             si.bounds_v().unwrap_or(Nr1Limits::Default),
         ];
+        self.handlers = handlers;
         for (i, limits) in handlers.into_iter().enumerate() {
             let b = if let Nr1Limits::Curve { lo, hi } = limits {
                 let (lo, hi) = (f64::from_bits(lo), f64::from_bits(hi));
@@ -318,7 +347,7 @@ impl Newton2d {
     }
 
     /// `DCM2_newtraph_2D::generate_step(A, ε₁₀)` (0x74b520): the Newton step of the 2 × 2 system. The result is
-    /// `true` for a step that does not get to a bound. O(1).
+    /// `true` for a step that does not get to a bound, else the status 6 thru 14 after the bound action. O(1).
     ///
     /// With the derivatives at x, det = r2_v·r1_u − r2_u·r1_v and D = |det|:
     ///
@@ -329,13 +358,22 @@ impl Newton2d {
     ///    `NR2_max_step_v(v)`.
     /// 4. With U = u·D + du·D: if lower(u)·D ≥ U (`comisd` with `jb`), the step of u is lower(u) − u and u gets to the
     ///    bound. Else if U ≥ upper(u)·D (`comisd` with `jb`), the step is upper(u) − u and u gets to the bound. Else
-    ///    the step is (du·D)/D. The same for v with V = v·D + dv·D.
-    /// 5. With no bound, the result is `true`.
+    ///    the step is (du·D)/D. The same for v with V = v·D + dv·D. A variable at a bound gets that bound as its active
+    ///    bound (+40 or +48). An active bound of an earlier step stays until `update_bounds` or `scale_step` clears it.
+    /// 5. With no active bound, the result is `true`.
+    /// 6. Else the scaled step (du·D, dv·D) with a length of 1e-20 or less (`comisd` with `jbe`) gives the status 17 and
+    ///    `false`. Its unit vector d is the direction of the action. With one active bound, the action goes to it. With
+    ///    two, and s the int of the code (1 for two lower or two upper bounds of this step, −1 for one of each, and 0
+    ///    for an active bound of an earlier step): if the parametric accuracy of u is more than |step_u| and |step_v|,
+    ///    a v bound that is not a limit (`is_limit`, slot 6) with the state 2 of u and not of v keeps only v, and else
+    ///    a u bound that is not a limit with the state 2 of v and not of u keeps only u. Else the cross product of
+    ///    (step_u, step_v)·s and d keeps u if it is 0 or less (`jbe`, also for a NaN), and v if it is more. The other
+    ///    variable has no active bound, and [`Self::step_to_bound`] follows.
     ///
     /// # Panics
     ///
-    /// For a step that gets to a bound (the `DCM2_nr2_step` actions from 0x74b715) and for a small determinant
-    /// (`generate_zero_curvature_step`, 0x74b1f0): task B.3.
+    /// For a small determinant (`generate_zero_curvature_step`, 0x74b1f0, task B.3), and for the panics of
+    /// [`Self::step_to_bound`].
     fn generate_step(&mut self, si: &impl Nr2Interface, relative: f64) -> bool {
         let d = self.derivs;
         let det = d.r2_v * d.r1_u - d.r2_u * d.r1_v;
@@ -356,24 +394,112 @@ impl Newton2d {
         let (su, sv) = (du * size, dv * size);
         let targets = [self.x[0] * size + su, self.x[1] * size + sv];
         let scaled = [su, sv];
-        let mut at_bound = [false; 2];
+        let mut at_bound = [None; 2];
         for i in 0..2 {
             if !crate::branch::jb(self.lower[i] * size, targets[i]) {
                 self.step[i] = self.lower[i] - self.x[i];
-                at_bound[i] = true;
+                at_bound[i] = Some(false);
             } else if !crate::branch::jb(targets[i], self.upper[i] * size) {
                 self.step[i] = self.upper[i] - self.x[i];
-                at_bound[i] = true;
+                at_bound[i] = Some(true);
             } else {
                 self.step[i] = scaled[i] / size;
             }
+            if at_bound[i].is_some() {
+                self.active[i] = at_bound[i];
+            }
         }
-        assert!(
-            !at_bound[0] && !at_bound[1],
-            "the step to a bound of DCM2_newtraph_2D::generate_step (0x74b520, the DCM2_nr2_step actions from \
-             0x74b715) comes with task B.3"
-        );
-        true
+        if self.active == [None, None] {
+            return true;
+        }
+        // The int of `operator*=` (`cvtsi2sd ebp`): u gives −1 at its upper bound and 1 at its lower bound, then v
+        // keeps it at its lower bound, takes 1 or −1 (the value of u) at its upper bound, and gives 0 in its bounds.
+        let (u_value, mut sign) = match at_bound[0] {
+            None => (0, 0),
+            Some(true) => (1, -1),
+            Some(false) => (-1, 1),
+        };
+        match at_bound[1] {
+            Some(false) => {}
+            Some(true) => sign = u_value,
+            None => sign = 0,
+        }
+        let direction = Vec2::new(su, sv);
+        // `comisd` with `jbe` (0x74b73e): a NaN length fails.
+        if crate::branch::jbe(direction.length(), NORMALISE_LIMIT) {
+            (self.status, self.failure) = (17, 0);
+            return false;
+        }
+        let direction = direction.normalised();
+        let target = match self.active {
+            [None, _] => 1,
+            [_, None] => 0,
+            [Some(upper_u), Some(upper_v)] => {
+                let steps = Vec2::new(self.step[0], self.step[1]) * f64::from(sign);
+                let accuracy = Self::parameter_accuracy(si, 0, self.handlers[0], relative);
+                let state_u = self.bound_states[0][usize::from(upper_u)];
+                let state_v = self.bound_states[1][usize::from(upper_v)];
+                let small = accuracy > self.step[0].abs() && accuracy > self.step[1].abs();
+                let keep_v = small && !is_limit(self.handlers[1]) && state_u == 2 && state_v != 2;
+                let keep_u = !keep_v
+                    && ((small && !is_limit(self.handlers[0]) && state_u != 2 && state_v == 2)
+                        || crate::branch::jbe(steps.cross(direction), 0.0));
+                usize::from(!keep_u)
+            }
+        };
+        self.active[1 - target] = None;
+        let upper = self.active[target].expect("the action goes to an active bound");
+        self.step_to_bound(target, upper, direction, relative);
+        (6..=14).contains(&self.status)
+    }
+
+    /// `accept_action(DCM2_nr2_step(this, direction), A, ε)` (slot 9) of the active bound `upper` of the variable `i`,
+    /// which calls `DCM2_nr2_step::handle_bnd(bound, ε)` (0x743ef0): a `DCM2_parametric_limit` calls `handle_plim`
+    /// (0x743ed0) and a `DCM2_ellipse_limit` (the bounds ±10π of [`Nr1Limits::Ellipse`]) calls `handle_elim` (0x743ee0),
+    /// which call `handle_bnd` again. O(1).
+    ///
+    /// With the state s (+8) of the bound, its value b, and the other variable j:
+    ///
+    /// - s = 0: `set_failure(c, 0)` with c = 7 (the lower bound of u), 8 (the upper bound of u), 9 (the lower bound of
+    ///   v), or 10 (the upper bound of v), and s becomes 2. The step of i becomes b − x_i. If |step_i| > ε (`comisd`
+    ///   with `ja`), the step of j follows the direction: ((step_i/d_i)·d_j + x_j) − x_j.
+    /// - s = 2: the step of i becomes b − x_i, and the step of j does not change.
+    /// - Else: `set_failure(17, 0)` and no other change.
+    ///
+    /// Then, for s = 0 or 2, with w = x_j + step_j: w more than the upper bound of j (`comisd` with `jbe`) gives
+    /// `set_failure` 11 or 13 for i = u (the upper and the lower bound of u) and 11 or 12 for i = v, and the lower
+    /// bound of j more than w gives 12 or 14 for i = u and 13 or 14 for i = v. The branch of the original for a step
+    /// less than ε at the start (the sign of step·d) cannot occur after the test |step_i| > ε.
+    fn step_to_bound(&mut self, i: usize, upper: bool, direction: Vec2, relative: f64) {
+        let k = usize::from(upper);
+        let j = 1 - i;
+        let value = if upper { self.upper[i] } else { self.lower[i] };
+        let d = [direction.x, direction.y];
+        match self.bound_states[i][k] {
+            0 => {
+                (self.status, self.failure) = ([[7, 8], [9, 10]][i][k], 0);
+                self.bound_states[i][k] = 2;
+                self.step[i] = value - self.x[i];
+                if self.step[i].abs() > relative {
+                    self.step[j] = (self.step[i] / d[i] * d[j] + self.x[j]) - self.x[j];
+                }
+            }
+            2 => self.step[i] = value - self.x[i],
+            _ => {
+                (self.status, self.failure) = (17, 0);
+                return;
+            }
+        }
+        let w = self.x[j] + self.step[j];
+        let upper_flag = i32::from(upper);
+        if w > self.upper[j] {
+            let code = if i == 0 { 13 - 2 * upper_flag } else { 12 - upper_flag };
+            (self.status, self.failure) = (code, 0);
+        }
+        if self.lower[j] > w {
+            let code = if i == 0 { 14 - 2 * upper_flag } else { 14 - upper_flag };
+            (self.status, self.failure) = (code, 0);
+        }
     }
 
     /// `DCM2_newtraph_2D::reduce_residual(g2)` (0x74bbc0): the step that decreases the residual. The result is `true`
@@ -410,19 +536,60 @@ impl Newton2d {
         false
     }
 
-    /// `DCM2_newtraph_2D::scale_step(f)` (0x74ade0): the step becomes (f·du, f·dv). The original then clears an
-    /// active bound if the new value is in the bounds; the port has no active bound (refer to
-    /// [`Self::generate_step`]). O(1).
+    /// `DCM2_newtraph_2D::scale_step(f)` (0x74ade0): the step becomes (f·du, f·dv). Then, for u and then v, if the
+    /// new value x + step is strictly between the two bounds (two `comisd` with `ja`), an active bound gets the state
+    /// 0 and the variable has no active bound. O(1).
     fn scale_step(&mut self, f: f64) {
         self.step = [f * self.step[0], f * self.step[1]];
+        for i in 0..2 {
+            let w = self.x[i] + self.step[i];
+            if self.upper[i] > w
+                && w > self.lower[i]
+                && let Some(upper) = self.active[i].take()
+            {
+                self.bound_states[i][usize::from(upper)] = 0;
+            }
+        }
     }
 
-    /// `DCM2_newtraph_2D::update_bounds(A, ε₁₀)` (0x74be50) with no active bound: the result is `true` for a status
-    /// 6 thru 14 (`nr_continue`, 0x74c340). The bound actions of an active bound (vtable 0xd97400) do not occur,
-    /// because [`Self::generate_step`] stops at a bound. O(1).
-    fn update_bounds(&self) -> bool {
+    /// `DCM2_newtraph_2D::update_bounds(A, ε₁₀)` (0x74be50): the result is `true` for a status 6 thru 14. O(1).
+    ///
+    /// The active bound of u, else the active bound of v, gets `accept_action` with a `DCM2_nr2_bounds` (vtable
+    /// 0xd97400): a `DCM2_function_bound` and a `DCM2_parametric_limit` call the empty base functions `handle_bnd`
+    /// (0x2c2080) and `handle_plim` (0x2c20a0). A `DCM2_ellipse_limit` calls `DCM2_nr2_bounds::handle_elim(ε, bound)`
+    /// (0x7445a0): a value x of the variable with |x| > 2π becomes `fmod(x, 2π)`, and then an x less than −ε increases
+    /// by 2π. Then that variable has no active bound (only one of the two in a call), and with a status 6 thru 14,
+    /// slot 0 of the interface (`NR2_data`) writes the residuals and the derivatives at x (its result is not read).
+    fn update_bounds(&mut self, si: &mut impl Nr2Interface, relative: f64) -> bool {
+        use core::f64::consts::TAU;
+        let Some(i) = (0..2).find(|&i| self.active[i].is_some()) else {
+            return (6..=14).contains(&self.status);
+        };
+        if matches!(self.handlers[i], Nr1Limits::Ellipse { .. }) {
+            let mut v = self.x[i];
+            if v.abs() > TAU {
+                v %= TAU;
+            }
+            if -relative > v {
+                v += TAU;
+            }
+            self.x[i] = v;
+        }
+        self.active[i] = None;
+        if !(6..=14).contains(&self.status) {
+            return false;
+        }
+        let mut derivs = self.derivs;
+        let _ = si.data(&mut derivs, self.x[0], self.x[1]);
+        self.derivs = derivs;
         (6..=14).contains(&self.status)
     }
+}
+
+/// `is_limit` (slot 6) of a bound: 1 for a `DCM2_parametric_limit` (0x2c2050, the limits of a curve), 0 for a
+/// `DCM2_function_bound` (0x2c2030) and for a `DCM2_ellipse_limit` (`DCM2_curve_limit::is_limit`, 0x2c2040). O(1).
+const fn is_limit(handler: Nr1Limits) -> bool {
+    matches!(handler, Nr1Limits::Curve { .. })
 }
 
 /// The limit of a step by a maximum m (`generate_step`, 0x74bab1 and 0x74bb30): if |d| > m (`comisd` with `jbe`),
@@ -500,6 +667,47 @@ mod tests {
         let mut s = Newton2d::default();
         assert_eq!(s.run_solver(&mut si, [0.0, 6.0], 1e-11, 1e-15), None);
         assert_eq!((s.status, s.result), (0, [0.0, 5.0]));
+    }
+
+    #[test]
+    fn a_step_to_a_bound_moves_the_other_variable_along_the_direction() {
+        /// The linear system with u bounded by [−5, 1.5]: the root (2, 1) is past the upper bound of u.
+        struct Bounded(Linear);
+        impl Nr2Interface for Bounded {
+            fn data(&mut self, d: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+                self.0.data(d, u, v)
+            }
+            fn solved(&self, r1: f64, r2: f64) -> bool {
+                self.0.solved(r1, r2)
+            }
+            fn solved_low(&self, r1: f64, r2: f64) -> bool {
+                self.0.solved_low(r1, r2)
+            }
+            fn bounds_u(&self) -> Option<Nr1Limits> {
+                Some(Nr1Limits::Bounds {
+                    lo: (-5.0f64).to_bits(),
+                    hi: 1.5f64.to_bits(),
+                })
+            }
+        }
+        let mut si = Bounded(Linear(0));
+        let mut s = Newton2d::default();
+        assert!(s.initialise(&si, 1e-15));
+        let mut derivs = s.derivs;
+        assert!(si.data(&mut derivs, 0.0, 0.0));
+        s.derivs = derivs;
+        s.status = ITERATING;
+        // The Newton step (2, 1) gets to the upper bound of u: the failure code 8, the step 1.5 of u, and the step
+        // of v along the direction (2, 1)/|(2, 1)|.
+        assert!(s.generate_step(&si, 1e-15));
+        assert_eq!(s.status, 8);
+        assert_eq!(s.active, [Some(true), None]);
+        assert_eq!(s.bound_states[0], [0, 2]);
+        assert_eq!(s.step[0], 1.5);
+        assert!((s.step[1] - 0.75).abs() < 1e-15, "{}", s.step[1]);
+        // A half step is in the bounds: the active bound gets the state 0 again.
+        s.scale_step(0.5);
+        assert_eq!((s.active, s.bound_states[0]), ([None, None], [0, 0]));
     }
 
     #[test]

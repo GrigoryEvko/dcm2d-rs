@@ -35,6 +35,7 @@ pub mod derived;
 pub mod dimension_edit;
 pub mod directed;
 pub mod dof;
+pub mod dormant;
 pub mod drag;
 pub mod drag_circle;
 pub mod drag_compute;
@@ -70,6 +71,7 @@ pub mod help_point;
 pub mod interface;
 pub mod internal_geometry;
 pub mod jiggle;
+pub mod list_ints;
 pub mod local_subdiagram;
 pub mod locks;
 pub mod manager;
@@ -119,6 +121,7 @@ pub mod refresh;
 pub mod relative_transform;
 pub mod resolve;
 pub mod rigid_star;
+pub mod rigidity;
 pub mod satisfied;
 pub mod set_node;
 mod set_solve;
@@ -126,6 +129,7 @@ mod set_utils;
 pub mod sets;
 pub mod singular;
 pub mod soft_reference;
+pub mod solve_statuses;
 pub mod spline;
 pub mod spline_balance;
 pub mod spline_enquiry;
@@ -162,6 +166,7 @@ pub(crate) mod test_app;
 pub mod transform_enquiry;
 pub mod type_classes;
 pub mod ud_wd;
+mod uds;
 pub mod undo;
 pub mod undo_dynamic;
 pub mod unresolvable_splits;
@@ -418,6 +423,10 @@ pub struct Partition {
     /// (`DCM2_arc_length_d_node::create_arc_length_enode`, 0x285fe0). `clean_up_nodes` (0x640850) erases them. The
     /// original makes the list in the constructor. The port makes it at the first use, thus `None` is an empty list.
     pub system_equations: Option<Id<NodeList<e_node::ENode>>>,
+    /// The dormant list of the g nodes (+96): `DCM2_set_dormant_state` moves a node here (refer to the module
+    /// `dormant`). The original makes the list in the constructor. The port makes it at its first use, thus `None` is
+    /// an empty list.
+    pub dormant: Option<Id<NodeList<GNode>>>,
     /// `pre_res_dim_list` (+120): `DCM2_do_pre_resolve(d)` (0x861690) moves a d node of the dimension list (+104)
     /// here. `prepare_for_resolve` (0x64eaf0) and `clean_up_nodes` (0x640850) move each node back to +104.
     pub pre_res_dimensions: Id<NodeList<DNode>>,
@@ -507,6 +516,9 @@ pub struct Partition {
     /// that it cannot resolve, and `initialise_nodes` (0x640540) writes 0. The solve of a subdiagram reads the system
     /// only through `&self`, thus it is a cell.
     pub dependence_unresolvable: core::cell::Cell<bool>,
+    /// The solve statuses of the g2 globals of the partition (g2 +112, `DCM2_idim_sys_solve_statuses`). Refer to
+    /// [`solve_statuses`].
+    pub solve_statuses: solve_statuses::SolveStatuses,
     /// The fourth argument of `resolve_geometries` (0x64f210) in `autocon_evaluate(flag)` (0x2975e0): it goes through
     /// `prepare_for_resolve` to `prune_overconstrained(flag)` (0x644410), which gives it to `prune_equivalent`. The
     /// other callers give `false`.
@@ -579,6 +591,7 @@ impl Partition {
             equations: None,
             system_radii: None,
             system_equations: None,
+            dormant: None,
             pre_res_dimensions: d_lists.insert(NodeList::new()),
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,
@@ -605,6 +618,7 @@ impl Partition {
             auto_radii: None,
             autodim_masks: autodim::Masks::default(),
             dependence_unresolvable: core::cell::Cell::new(false),
+            solve_statuses: solve_statuses::SolveStatuses::default(),
             autocon_prune: false,
         }
     }
@@ -648,6 +662,14 @@ pub struct System<F> {
     pub re_evaluate_checker: Option<manager::ReEvaluateChecker>,
     /// Manager byte +1121: a partition has a changed status of 1, 2, or 3 at the start of `re_evaluate`
     pub changes_marked: bool,
+    /// The partition shuffle of the manager (+2516 and +2520): `DCM2_set_shuffle_partitions` writes it
+    pub partition_shuffle: list_ints::PartitionShuffle,
+    /// The PGM interface of the manager (+2448): the 24 bytes of the object that
+    /// `DCM2_idim_sys_manager::enquire_dcm_pgm_interface` (0x8179d0) makes at its first call (the address of a virtual
+    /// table, the manager, and 0). The C layer writes the words, and the object goes with the system.
+    pub pgm_interface: Option<Box<[usize; 3]>>,
+    /// The rigidity analyser of the application (manager +2480): `DCM2_set_analyse_rigidity` makes it
+    pub rigidity: Option<rigidity::RigidityAnalyser>,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
     /// pushes at the top and searches from the top. Never the main partition.
     pub repartition: Vec<Id<Partition>>,
@@ -775,6 +797,10 @@ pub struct System<F> {
     /// The set g node of each member list (`DCM2_set_g_node_list`, slot 10 of the list): the owner of the list. A g
     /// node in such a list is a member of the set (`my_set`). Refer to [`set_node`].
     pub set_lists: std::collections::HashMap<Id<NodeList<GNode>>, Id<GNode>>,
+    /// The master solve statuses (`DCM2_master_solve_statuses` at manager globals +48). Refer to [`solve_statuses`].
+    pub master_statuses: solve_statuses::SolveStatuses,
+    /// The transformation achieved signature (manager +2408). Refer to [`solve_statuses::AchievedSignature`].
+    pub signature: solve_statuses::AchievedSignature,
 }
 
 impl<F: Application> System<F> {
@@ -797,6 +823,8 @@ impl<F: Application> System<F> {
         ];
         // A system of this thread that stopped with a panic can leave reads in the log of a geometry with no cache.
         let _ = crate::construct::geometry::take_frustum_reads();
+        // The same for the writes of the Newton solvers into the solve statuses.
+        solve_statuses::discard_pending();
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
@@ -817,6 +845,9 @@ impl<F: Application> System<F> {
             last_result: dcm_types::enums::EvaluationType::NotEval,
             re_evaluate_checker: None,
             changes_marked: false,
+            partition_shuffle: list_ints::PartitionShuffle::default(),
+            pgm_interface: None,
+            rigidity: None,
             repartition: Vec::new(),
             cache_optimiser: None,
             app: crate::frustum_adapter::AppFrustum::new(app),
@@ -856,6 +887,8 @@ impl<F: Application> System<F> {
             second_jiggle_starts_set: false,
             no_satisfied_check: std::collections::HashSet::new(),
             set_lists: std::collections::HashMap::new(),
+            master_statuses: solve_statuses::SolveStatuses::default(),
+            signature: solve_statuses::AchievedSignature::default(),
         }
     }
 }

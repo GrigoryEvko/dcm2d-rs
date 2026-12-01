@@ -20,7 +20,8 @@
 //! - [`transform`]: the internal transform and its scale objects
 //! - [`view`]: the five transform slots of a geometry and the apply-transforms state
 //! - [`dimension`]: the data of a constraint: its value, sign, roots, and flags
-//! - [`scalar_freedom`]: the value and the five transforms of a scalar freedom.
+//! - [`scalar_freedom`]: the value and the five transforms of a scalar freedom
+//! - [`vector_freedom`]: the same for each component of a vector freedom.
 //!
 //! The six public node kinds are [`dcm_types::handles::AnyNode`].
 
@@ -38,6 +39,7 @@ pub mod scalar_freedom;
 pub mod spline;
 pub mod status;
 pub mod transform;
+pub mod vector_freedom;
 pub mod view;
 
 pub use arena::{Arena, Id};

@@ -72,7 +72,9 @@ impl<F: Application> System<F> {
                 || kind == GeometryKind::T_NODE
             {
                 self.ctf_analyse_node(g, &identicals, &mut solved, &mut used);
-            } else if self.g_nodes[g].equal_size.is_some() {
+            } else if self.is_equal_dist(g) {
+                // Slot 270 (`equal_dist`, the decompiled line 408 of 0x4fa190): the equal sizes of the equal
+                // derivatives give null and are skipped with no flag.
                 self.ctf_analyse_equal_dist(g, &mut solved, &mut used);
             } else {
                 continue;

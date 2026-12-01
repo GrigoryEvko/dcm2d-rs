@@ -2,7 +2,7 @@
 //! (0x773bc0), and `DCM2_geometry::curvature_derivatives` (0x775000). The equal derivatives (the types 20 and 36, and
 //! their internal d nodes of the types 51 and 52) read them.
 
-use crate::branch::{jbe, maxsd};
+use crate::branch::{jbe, maxsd, minsd};
 use crate::construct::bond::BondGlobals;
 use crate::construct::geometry::BondGeometry;
 use crate::model::help_parameter::{ParametricLimits, map_to_period};
@@ -91,14 +91,18 @@ pub fn curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals)
 /// - An ellipse (the type 3): t′, a, and b as in [`curvature`]. If a·b > Lg·Lg, the result is w·√w / (a·b) with w =
 ///   (b·b)·(c·c) + (a·a)·(s·s) and (s, c) = `sincos(t′)`.
 /// - A geometry whose `alias()` is 3: P′ and P″ of slot 61, l = |P′|², and x = P′ × P″. If |x| > Lg·Lg, the result is
-///   l·√l / x. Else, if l < Lg·Lg, the result is −Lg for x < 0 (`cmpltsd`) and Lg else.
+///   l·√l / x. Else, if not Lg·Lg ≤ l (`jbe`, thus a NaN l goes on), the result is −Lg for x < 0 (`cmpltsd`) and Lg
+///   else. Else (a regular point with a small curvature): with [lo, hi] and "limited" of slot 66, d =
+///   `maxsd((hi − lo)·A, (1/√l)·L)`, t₁ = t − d and t₂ = t + d, limited by `maxsd(lo, t₁)` and `minsd(hi, t₂)`. If
+///   1 − n₁ · n₂ > A (`comisd` with `jbe`) for the unit tangents n₁ and n₂ (`D3U_vec2::normalised` of P′ at t₁ and
+///   t₂), the result is ±Lg as above (Lg for a NaN x), else the radius of a line below.
 /// - A circle (the types 2 and 12): `maxsd(Lg, r)` with r the radius of slot 54 with `true`.
 /// - A line: (L/A)·(L/A) / (8·Lg) + 0.5·Lg, with L and A the linear and the angular resolutions. Each other type: 0.
 ///
 /// # Panics
 ///
-/// For an ellipse with a·b ≤ Lg·Lg, for a parametric geometry with |x| ≤ Lg·Lg ≤ l (the test of the tangents at the
-/// limits, slot 66): task B.3. Also for the panics of the evaluators of slot 61.
+/// For an ellipse with a·b ≤ Lg·Lg, and for a regular point with a small curvature on a parametric geometry that is
+/// not a spline (slot 66): task B.3. Also for the panics of the evaluators of slot 61.
 #[must_use]
 pub fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals) -> f64 {
     let (ctx, lg) = (&globals.view, globals.accuracy);
@@ -124,11 +128,30 @@ pub fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &Bo
         if x.abs() > lg * lg {
             return (l * d3u::maths::sqrt(l)) / x;
         }
+        if !jbe(lg * lg, l) {
+            return if x < 0.0 { -lg } else { lg };
+        }
+        // A small curvature on a regular point (0x773ef4 thru 0x7740a7): the unit tangents at two parameters around t
+        // decide between a corner of radius ±Lg and the radius of a line.
         assert!(
-            lg * lg > l || l.is_nan(),
-            "DCM2_geometry::radius_of_curvature (0x773bc0) with a small curvature on a regular point comes with task \
-             B.3"
+            b.kind == GeometryKind::SPLINE,
+            "slot 66 (parametric_limits) of the geometry type {} in DCM2_geometry::radius_of_curvature (0x773bc0) \
+             comes with task B.3",
+            b.kind.0
         );
+        let limits = b.spline_limits();
+        let root = d3u::maths::sqrt(l);
+        let delta = maxsd((limits.hi - limits.lo) * globals.angular, 1.0 / root * globals.linear);
+        let (mut below, mut above) = (t - delta, t + delta);
+        if limits.limited {
+            below = maxsd(limits.lo, below);
+            above = minsd(limits.hi, above);
+        }
+        let n1 = derivatives(b, ctx, below, side, lg).0.normalised();
+        let n2 = derivatives(b, ctx, above, side, lg).0.normalised();
+        if jbe(1.0 - n1.dot(n2), globals.angular) {
+            return line;
+        }
         return if x < 0.0 { -lg } else { lg };
     }
     match b.kind {

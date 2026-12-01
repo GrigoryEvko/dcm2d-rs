@@ -1689,8 +1689,8 @@ impl<F: Application> System<F> {
     ///    (`apply_circle_internal`), and an ellipse the values of its radius nodes (`apply_ellipse_internals`). Then
     ///    the `DCM2_computer` loop.
     /// 6. `unacceptable_geometry_solution` (slot 76) needs conic node data. The result is the worse status.
-    /// 7. Status only: the result with no write. A failure: the solve statistic 8 (task K.2) and the scaling bonds
-    ///    (the counts of the global data +104 thru +112 are 0 in the slice). Then `set_worst_t_status`.
+    /// 7. Status only: the result with no write. A failure: the solve status 8 (module `solve_statuses`) and the
+    ///    scaling bonds (the counts of the global data +104 thru +112 are 0 in the slice). Then `set_worst_t_status`.
     /// 8. A success: `restore_graph`. The type-17 pass needs the global data +80, which is 0 in the slice.
     ///
     /// # Panics
@@ -1779,6 +1779,13 @@ impl<F: Application> System<F> {
             .worse(s0);
         if args.status_only {
             return t != TStatus::Failed;
+        }
+        // The solve status 8 of the g2 globals of the node (+56, its +256): a failure in the apply states 2, 5 to 9,
+        // 12, and 13 (`CSWTCH_180` at 0xba4070, and the states 7 to 9). The g2 globals of the node are the active g2
+        // globals.
+        if t == TStatus::Failed && matches!(self.globals.apply_state.0, 2 | 5..=9 | 12 | 13) {
+            self.statuses_of(self.g2_owner)
+                .increment(super::solve_statuses::Stat::JigComputeFails, 1);
         }
         self.set_worst_t_status(g, t);
         if t == TStatus::Failed {
