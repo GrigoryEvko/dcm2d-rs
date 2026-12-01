@@ -25,6 +25,7 @@ use crate::branch;
 use crate::model::arena::Id;
 use crate::system::System;
 use crate::system::nodes::{DNode, VNode};
+use crate::system::solve_statuses::Stat;
 
 /// The start factor of the uniform scale of `take_valid_step` (0xad2d20): 1.1.
 const SCALE_START: f64 = 1.1;
@@ -245,7 +246,8 @@ impl<F: Application> System<F> {
     ///    solve goes to [`Self::process_failure`], and its result `true` skips the step), [`Self::take_valid_step`], `move_parameters_over_discontinuities` (slot 552 of each row, empty),
     ///    `solve_inequalities_to_boundary` (no inequality row: 1), and `post_iteration_check(δ, false, true)`.
     ///    Slot 560 of each row is empty. Then `start_next_step` (0xad1710).
-    /// 4. The solve statistics 28, 6, and 29 (`DCM2_solve_statuses`) are not kept by the port.
+    /// 4. The solve statuses of the g2 globals of the subdiagram (`DCM2_solve_statuses`, module `solve_statuses`):
+    ///    the position 28 and the worst value 6 get the iteration count. [`Self::initialise_settings`] writes 29.
     /// 5. [`Self::post_process_result`], then `compute_succeeded` for the statuses 2 and 3. For the statuses 0 and 1,
     ///    `reset_geometry_transform(true)` of each member and `reset_variables` of each parametric row.
     /// 6. The byte +371 gets the byte +44 of the state if its dword +40 is 0.
@@ -289,6 +291,11 @@ impl<F: Application> System<F> {
                 break;
             }
         }
+        // LABEL_18: the solve statuses of the g2 globals of the subdiagram (+16) get the iteration count of the state
+        // (+24) in the position 28 and in the worst value 6.
+        let statuses = self.subdiagram_statuses(s);
+        statuses.increment(Stat::SubdiagramNumTotLoops, nr.data.state.iteration);
+        statuses.set_worst(Stat::WorstNumSubdiagramSteps, nr.data.state.iteration);
         self.post_process_result(s, &mut nr);
         if s.last_chance {
             // Slot 4 (`update_last_chance_cost(1)`, 0x67d240): the cost +26064 gets `1·n·m·m` (`imul` of dwords).
@@ -365,8 +372,8 @@ impl<F: Application> System<F> {
     ///
     /// `set_up_initial_rows` (slot 112, 0xad0b10): `lock_parameters` and `process_zero_curvature_parameters` call the
     /// slots 488 and 536 of each row, which are empty for a `DCM2_dimension_row`. Then `skip_numerical_solve`
-    /// (0xad1750). If it does not skip, `update_residual` (slot 32). Last, the solve statistic 29 (not kept) and
-    /// `update_last_residual` (slot 40).
+    /// (0xad1750). If it does not skip, `update_residual` (slot 32). Last, the solve status 29 of the g2 globals of
+    /// the subdiagram gets 1, and `update_last_residual` (slot 40).
     ///
     /// A skip with m > n gives the limit 0. Thus the loop of `solve_numerically` does no iteration, and
     /// [`Self::post_process_result`] gives the status 0.
@@ -374,6 +381,7 @@ impl<F: Application> System<F> {
         if !skip_numerical_solve(s, nr, params) {
             nr.residual = self.residuals(s, &mut nr.r);
         }
+        self.subdiagram_statuses(s).increment(Stat::SubdiagramNumCalls, 1);
         nr.last_residual = nr.residual;
     }
 
@@ -414,7 +422,9 @@ impl<F: Application> System<F> {
                 *jmn.get_mut(row, column).expect("in J_mn") = nr.j.get(row, column).expect("in J");
             }
         }
-        maths_frustum_solve_general_linear(&jmn, &nr.r[..m], &mut nr.delta, None, None).solved
+        let outcome = maths_frustum_solve_general_linear(&jmn, &nr.r[..m], &mut nr.delta, None, None);
+        self.note_maths_frustum(s, outcome.used_lapack);
+        outcome.solved
     }
 
     /// `DCM2_subdiagram_nr::take_valid_step()` (0xad2d20, notes section 65). The result is `true` if a step that
@@ -625,7 +635,9 @@ impl<F: Application> System<F> {
             return false;
         }
         let res = self.globals.resolutions;
-        solve_degenerate_linear(&nr.j, &nr.r, &mut nr.delta, res.angular, res.relative, None, None).solved
+        let outcome = solve_degenerate_linear(&nr.j, &nr.r, &mut nr.delta, res.angular, res.relative, None, None);
+        self.note_maths_frustum(s, outcome.used_lapack);
+        outcome.solved
     }
 
     /// `DCM2_subdiagram::at_g1_discontinuity()` (0x75e870): a row of the list +304, from the head, with a numeric

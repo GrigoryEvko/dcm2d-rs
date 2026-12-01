@@ -385,6 +385,7 @@ impl<F: Application> System<F> {
     ///
     /// For an inequality (the equation object of the types 2 and 4, task B.2).
     pub fn add_v_to_e_value(&mut self, value: f64, e: Id<ENode>, v: Id<GNode>) -> i32 {
+        self.assert_not_dormant(v, "the term of an e node (DCM2_cf_node)");
         let a = self.partition_of_e(e);
         let b = self.partition_of(v);
         let p = self.merge(a, b);
@@ -501,6 +502,7 @@ impl<F: Application> System<F> {
     /// The g node term of a geometry is a `DCM2_gcf_node` for each freedom in the original (`add_reference`, the
     /// decompiled lines 284 thru 354). The port keeps one [`Term`] with its component for each cf node.
     pub fn add_term(&mut self, ac: AppPtr, e: Id<ENode>, g: Id<GNode>) -> i32 {
+        self.assert_not_dormant(g, "the term of an e node (DCM2_cf_node)");
         let a = self.partition_of_e(e);
         let b = self.partition_of(g);
         let p = self.merge(a, b);

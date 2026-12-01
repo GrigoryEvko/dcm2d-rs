@@ -1026,6 +1026,30 @@ forward! {
     autoconstrain2 = "_ZN16dimension_system13autoconstrainEP19DCM_autocon_options"
         => dcm_capi::autoconstrain::DCM_autoconstrain2:
         fn(autocon_options: *mut ffi::DCM_autocon_options) -> ffi::DCM_autocon_result;
+    /// `dimension_system::autodimension()` (0x3b3080). `DCM_autodimension` (0x39b2a0) is a jump to the method.
+    autodimension = "_ZN16dimension_system13autodimensionEv"
+        => dcm_capi::autodimension::DCM_autodimension: fn() -> ffi::DCM_autodim_status;
+    /// `dimension_system::autodimension(DCM_autodim_options *)` (0x3b3200). `DCM_autodimension2` (0x39b2b0) is a jump
+    /// to the method.
+    autodimension2 = "_ZN16dimension_system13autodimensionEP19DCM_autodim_options"
+        => dcm_capi::autodimension::DCM_autodimension2:
+        fn(autodim_options: *mut ffi::DCM_autodim_options) -> ffi::DCM_autodim_status;
+    /// `dimension_system::add_autodimension_mask(DCM_autodim_g_type, DCM_autodim_g_type, DCM_autodim_d_type,
+    /// DCM_autodim_mask_option, int, g_node **, g_node **, double *, g_node *)` (0x3b33d0).
+    /// `DCM_add_autodimension_mask` (0x39b2c0) is a jump to the method.
+    add_autodimension_mask
+        = "_ZN16dimension_system22add_autodimension_maskE18DCM_autodim_g_typeS0_18DCM_autodim_d_type23DCM_autodim_mask_optioniPP6g_nodeS5_PdS4_"
+        => dcm_capi::autodimension::DCM_add_autodimension_mask: fn(
+            autodim_g_type1: ffi::DCM_autodim_g_type,
+            autodim_g_type2: ffi::DCM_autodim_g_type,
+            autodim_d_type: ffi::DCM_autodim_d_type,
+            autodim_mask_option: ffi::DCM_autodim_mask_option,
+            n: c_int,
+            gns1: *mut *mut ffi::g_node,
+            gns2: *mut *mut ffi::g_node,
+            values: *mut f64,
+            gn: *mut ffi::g_node
+        );
     /// `dimension_system::deduce_constraints(double, double, DCM_d_type)` (0x3b3810). Refer to
     /// `DCM_deduce_constraints0` (0x39b2d0).
     deduce_constraints0 = "_ZN16dimension_system18deduce_constraintsEdd10DCM_d_type"

@@ -99,6 +99,9 @@ pub const EFFECTIVELY_FIXED: u32 = 0x4;
 pub const ASKED: u32 = 0x8;
 /// Bit 4 of the flag word +184: `fix` (0x854840) of a node with no application bit sets it for the fixed state 0.
 pub const FIXED_BIT: u32 = 0x10;
+/// Bit 5 of the flag word +184: `freeze` (0x854a70) sets it. `DCM2_g_node::process_p_nodes` (0xb13480) and
+/// `DCM2_t_of_p_node::just_constructed` (0xb13440) of the t nodes read it.
+pub const FROZEN_BIT: u32 = 0x20;
 /// Bit 6 of the flag word +184: a node with this bit sends no `erased_node`. A new application pointer clears it.
 pub const NO_APPLICATION: u32 = 0x40;
 
@@ -608,8 +611,25 @@ impl<F: Application> System<F> {
     ///
     /// A node with no bit 0 changes only its fixed state, the bit 4 of +184, and the two counters.
     pub fn fix_p_node(&mut self, p: Id<PNode>) {
+        self.fix_or_freeze_p_node(p, false);
+    }
+
+    /// `DCM2_idim_sys_manager::freeze(DCM2_p_node *)` (0x693020) of the backdoor `DCM2_freeze_p_node`: the partition
+    /// `freeze` (0x854a70), then the delete of the two checkers. The partition `freeze` is the partition `fix` with one
+    /// more step after the reset: the flag word +184 gets the bit 5 (0x20). Thus the fixed state changes as with
+    /// [`Self::fix_p_node`]: the function never writes the frozen state 1. For a node with no application bit, the
+    /// bits 4 and 5 are then the bits of `fix` with the bit 5 set. Only the t nodes and the export read the bit 5. O(1).
+    pub fn freeze_p_node(&mut self, p: Id<PNode>) {
+        self.fix_or_freeze_p_node(p, true);
+    }
+
+    /// The work of [`Self::fix_p_node`] (with `freeze` false) and of [`Self::freeze_p_node`].
+    fn fix_or_freeze_p_node(&mut self, p: Id<PNode>, freeze: bool) {
         let partition = self.partition_of_p(p);
         self.reset(partition, true);
+        if freeze {
+            self.p_nodes.nodes[p].flags |= FROZEN_BIT;
+        }
         let node = &self.p_nodes.nodes[p];
         let to_fixed = node.fixed != FixedState::FIXED;
         if node.flags & APPLICATION == 0 {

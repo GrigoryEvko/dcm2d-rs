@@ -65,7 +65,8 @@ pub struct BackdoorGlobals {
     pub no_transform_propagation: bool,
     /// The byte +242: the partitioning of `DCM2_idim_sys_manager::partition` (0x6ac5a0). Default 1.
     pub partitioning: bool,
-    /// The byte +243: the solve signatures of the partitions (`update_partition_solve_sigs` 0x68c3d0). Default 0.
+    /// The byte +243: the solve signatures of the partitions (`update_partition_solve_sigs` 0x68c3d0, the only
+    /// reader, refer to `System::update_partition_solve_sigs`). Default 0.
     pub partition_solve_sigs: bool,
     /// The byte +245: the minimum distance drag (`DCM2_g_node::set_drag_position` 0x433db0, and
     /// `DCM2_subdiagram::minimise` 0x6f3730). Default 0.
@@ -123,7 +124,7 @@ impl Default for BackdoorGlobals {
 impl BackdoorGlobals {
     /// Return the name of the backdoor and the offset of the first value that a solve reads and that is not its
     /// default, or `None`. The graph pictures level and the journal replay change no result of a solve: no reader
-    /// of the solver reads them. O(1).
+    /// of the solver reads them. The byte +243 (`DCM2_partition_solve_sigs`) has its reader in the port. O(1).
     #[must_use]
     pub fn first_changed(&self) -> Option<(&'static str, &'static str)> {
         let default = Self::default();
@@ -173,11 +174,6 @@ impl BackdoorGlobals {
                 self.partitioning == default.partitioning,
                 "DCM2_enable_partitioning or DCM2_disable_partitioning",
                 "+242",
-            ),
-            (
-                self.partition_solve_sigs == default.partition_solve_sigs,
-                "DCM2_partition_solve_sigs",
-                "+243",
             ),
             (
                 self.force_min_dist_drag == default.force_min_dist_drag,
@@ -747,6 +743,74 @@ impl<F: Application> System<F> {
             .filter(|&&p| !self.partition_is_empty(p))
             .count();
         i32::try_from(count).unwrap_or(i32::MAX)
+    }
+
+    /// `DCM2_freeze_p_node(ds, p)` (0x2b3050): the journal lines `ds p` and `ds p returning 1`, and between them
+    /// `DCM2_idim_sys_manager::freeze(p)` (0x693020, refer to [`Self::freeze_p_node`]). The two branches of the test of
+    /// the manager globals byte +16 (the t nodes) call the same function. A null p node does nothing, but the original
+    /// writes the lines and gives 1.
+    pub fn freeze_p_node_backdoor(&mut self, p: Option<Id<super::p_node::PNode>>) -> i32 {
+        let system = self.app.journal_system();
+        let pointer = p.map_or(0, |p| self.app.journal_node_pointer(super::delete::p_handle(p)));
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(system).pointer(pointer);
+        };
+        let work = |s: &mut Self| {
+            if let Some(p) = p {
+                s.freeze_p_node(p);
+            }
+            1
+        };
+        journal::backdoor(self, "DCM2_freeze_p_node", write, work, |l, result| {
+            write(l);
+            l.returning().int(*result);
+        })
+    }
+
+    /// `DCM2_get_jiggled_compute_outcome(g)` (0x2aec70): 0 if the partition of `g` (slot 28) has not set its solved
+    /// statuses (byte +2785). Else 1 if the jiggled t status of `g` (+224) is 0 (`Failed`), or if the computing object
+    /// of `g` (+304) is a numeric node (slot 58 gives 3) whose jiggled t status is 0. Else 2. O(k) in the chain of the
+    /// computing objects.
+    #[must_use]
+    pub fn jiggled_compute_outcome(&self, g: Id<GNode>) -> i32 {
+        use crate::model::status::TStatus;
+        let p = self.partition_of(g);
+        if !self.partitions[p].solved_statuses_set {
+            return 0;
+        }
+        let node = &self.g_nodes[g];
+        if node.t_status[2] == TStatus::Failed {
+            return 1;
+        }
+        let kind = self.lc_computing_object_type(g);
+        match node.computing_object {
+            Some(object) if kind == 3 && self.g_nodes[object].t_status[2] == TStatus::Failed => 1,
+            _ => 2,
+        }
+    }
+
+    /// `DCM2_get_equation_implicit_rigidity(e)` (0x2b2d00): slot 159 of the e node. A `DCM2_inequality_e_node` (the
+    /// type `DCM_INEQUALITY`) gives 0 (0x65af10). The other classes have `implicitly_rigid_linear_equation` (0x459120):
+    ///
+    /// 1. A system e node (not in the e node list +184 or the dormant list +192 of its partition) gives 0. Each e node
+    ///    of the application passes.
+    /// 2. The equation object must be linear (slot 6 of the object): the types `DCM_LINEAR_EQUATION`,
+    ///    `DCM_RIGID_LINEAR_EQUATION`, and `DCM_RIGID_LINEAR_INEQUALITY` have a `DCM2_linear_equation`.
+    /// 3. An explicitly rigid equation (slot 9 of the object: the type 3, `DCM_RIGID_LINEAR_EQUATION`) gives 0.
+    /// 4. The constant must be fixed (bit 0 of +20).
+    /// 5. Each term of the stack +240 must have a given number (slot 36 of its coefficient: the coefficient has no
+    ///    application pointer).
+    ///
+    /// The result is 1 if all tests pass. O(t) in the terms.
+    #[must_use]
+    pub fn equation_implicit_rigidity(&self, e: Id<ENode>) -> bool {
+        use super::e_node::EType;
+        let node = &self.e_nodes[e];
+        let kind = node.equation.kind;
+        if kind != EType::LINEAR && kind != EType::RIGID_LINEAR_INEQUALITY {
+            return false;
+        }
+        node.equation.flags & 1 != 0 && node.terms.iter().all(|term| term.app == dcm_types::AppPtr::NULL)
     }
 }
 

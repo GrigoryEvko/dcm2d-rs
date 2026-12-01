@@ -265,6 +265,7 @@ impl<F: Application> System<F> {
             let ag = self.geometry(g).app;
             self.app.erased_node(NodeType::GNode, g_handle(g), ag);
         }
+        self.rigidity_on_erase_g(g);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("a live g node");
         self.geometries.remove(node.geometry).expect("the geometry of a g node");

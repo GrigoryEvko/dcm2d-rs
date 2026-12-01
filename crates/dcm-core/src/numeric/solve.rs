@@ -925,7 +925,9 @@ impl<F: Application> System<F> {
             // small scale also gives `None`, with `jiggled`.
             let mut jiggled = false;
             let step: Option<f64> = 'step: {
-                if !maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None).solved {
+                let outcome = maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None);
+                self.note_maths_frustum(s, outcome.used_lapack);
+                if !outcome.solved {
                     break 'step None;
                 }
                 let mut scale = SCALE_START;

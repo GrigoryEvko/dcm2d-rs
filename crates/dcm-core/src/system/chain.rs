@@ -97,8 +97,8 @@ impl<F: Application> System<F> {
     /// the walks, it moves the head of the chain list to the head of `unknown_list` until the chain list is empty.
     /// Thus the chain g nodes are at the head of `unknown_list` in the order of their creation.
     ///
-    /// The original also adds 1 to the solve statistic 12 (`DCM2_solve_statuses::private_increment`) for each new
-    /// chain. The port does not keep the solve statistics (task K.2).
+    /// Each new chain of an open walk also adds 1 to the solve status 12 of its partition (slot 224, `idim_sys`), with
+    /// `DCM2_solve_statuses::private_increment` (module `solve_statuses`).
     pub fn chain_finder_find(&mut self, p: Id<Partition>) -> Vec<Id<GNode>> {
         let mut made = Vec::new();
         self.chain_walks(p, |s, chain| {
@@ -106,6 +106,8 @@ impl<F: Application> System<F> {
                 made.extend(s.split_closed_chain(p, &chain));
             } else {
                 made.push(s.make_chain_node(p, &chain.d_nodes, &chain.g_nodes));
+                s.statuses_of(p)
+                    .increment(super::solve_statuses::Stat::NumberOfChains, 1);
             }
         });
         let unknown = self.partitions[p].unknown;
@@ -294,14 +296,17 @@ impl<F: Application> System<F> {
     /// 3. The first chain gets t_0 to t_x and s_0 to s_{x−1}. The second chain gets t_x to t_{n−1} and s_x to
     ///    s_{n−2}. Each new stack has the first pushed item at its bottom, thus the members are in that order.
     /// 4. Each chain: a `DCM2_geometry` of the type 22, the chain g node, `initialise`, and `add_members`
-    ///    ([`Self::make_chain_node`]). The solve statistic 12 (task K.2) is not kept.
+    ///    ([`Self::make_chain_node`]). Then the solve status 12 of the g2 globals of the finder gets 1.
     pub fn split_closed_chain(&mut self, p: Id<Partition>, chain: &FoundChain) -> [Id<GNode>; 2] {
+        use super::solve_statuses::Stat;
         let n = chain.g_nodes.len();
         let tops: Vec<Id<GNode>> = chain.g_nodes.iter().rev().copied().collect();
         let d_tops: Vec<Id<DNode>> = chain.d_nodes.iter().rev().copied().collect();
         let x = self.closed_chain_split_index(&d_tops);
         let first = self.make_chain_node(p, &d_tops[..x], &tops[..=x]);
+        self.statuses_of(p).increment(Stat::NumberOfChains, 1);
         let second = self.make_chain_node(p, &d_tops[x..n - 1], &tops[x..]);
+        self.statuses_of(p).increment(Stat::NumberOfChains, 1);
         [first, second]
     }
 

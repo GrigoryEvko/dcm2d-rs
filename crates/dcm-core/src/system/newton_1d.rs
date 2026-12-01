@@ -22,6 +22,7 @@
 //! interface has a geometry (`geom`, slot 8) and its own limit handler (`NR1_bounds`, slot 1). Refer to [`Nr1Limits`]
 //! and [`Nr1Geometry`] for the differences.
 
+use super::solve_statuses::{Stat, Write, record};
 use crate::model::kinds::GeometryKind;
 
 /// The bound of the curve limits of `DCM2_ell_proj_point_data` (0x4429e0): the double `0x403F6A7A2955385E` (10π) at
@@ -755,7 +756,8 @@ impl Newton1d {
     /// wrote into `out`. O(k) in the iterations, a maximum of 40.
     ///
     /// `DCM2_solve_1_var::geom` (0x45bf10) gives null, thus the steps of the geometry do not apply. The two counters of
-    /// `DCM2_solve_statuses` (24 and 25) and the worst counter 2 are not in the port.
+    /// `DCM2_solve_statuses` (25 after the first residual, 24 after the loop) and the worst counter 2 go to the log of
+    /// the thread (`solve_statuses::record`), because the solver has no system.
     ///
     /// `check_parameters` (0x7476b0) gives 0 for each limit handler of the port: the bound action of the check is not
     /// accepted (refer to the private `check_parameters` of the port). The limit
@@ -792,6 +794,8 @@ impl Newton1d {
             self.result = self.x;
             return (false, Some(out));
         }
+        // The solve status 25 of the g2 globals of the caller gets 1 (refer to `solve_statuses::record`).
+        record(Write::Increment(Stat::Nr1Calls, 1));
         let low_at_start = si.solved_low(self.residual);
         (self.status, self.failure) = (ITERATING, 0);
         let mut iteration = 0;
@@ -817,6 +821,9 @@ impl Newton1d {
                 break;
             }
         }
+        // LABEL_51: the status 24 gets the iteration count, and the worst value 2 the same count.
+        record(Write::Increment(Stat::Nr1TotLoops, iteration));
+        record(Write::Worst(Stat::WorstNr1Steps, iteration));
         if matches!(self.status, SOLVED | 5) {
             // `improve_solution` runs only for the status 2 and a geometry of the types 4 to 6.
             if self.status == SOLVED && geometry.is_some_and(|g| (4..=6).contains(&g.kind.0)) {

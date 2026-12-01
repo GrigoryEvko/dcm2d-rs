@@ -15,12 +15,14 @@
 //! (`Newton2d::step_to_bound`), and `update_bounds` the `DCM2_nr2_bounds` action (vtable 0xd97400), whose
 //! functions for a `DCM2_function_bound` and a `DCM2_parametric_limit` are the empty base functions, and for a
 //! `DCM2_ellipse_limit` a map of the value into the period. A step with a small determinant
-//! (`generate_zero_curvature_step`) stops with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 are not in the port,
-//! as in [`super::newton_1d`]. The field documentation gives the offset of each field in `DCM2_newtraph_2D`.
+//! (`generate_zero_curvature_step`) stops with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and
+//! the worst counter 4 go to the log of the thread (`solve_statuses::record`), as in [`super::newton_1d`]. The field
+//! documentation gives the offset of each field in `DCM2_newtraph_2D`.
 
 use d3u::geom::Vec2;
 
 use super::newton_1d::{BOUND, Nr1Geometry, Nr1Limits, bracket_limits};
+use super::solve_statuses::{Stat, Write, record};
 
 /// The length of the scaled step below which `generate_step` fails: the double 1e-20 at 0xb88cb0 (also the limit of
 /// `D3U_normalise`).
@@ -218,11 +220,16 @@ impl Newton2d {
             self.result = self.x;
             return Some(self.x);
         }
+        // The solve status 27 of the g2 globals of the caller gets 1. Each end of the loop gives the iteration count to
+        // the status 26 and to the worst value 4 (refer to `solve_statuses::record`).
+        record(Write::Increment(Stat::Nr2Calls, 1));
         let mut iteration = 0;
         loop {
             if si.solved(self.derivs.r1, self.derivs.r2) {
                 (self.status, self.failure) = (SOLVED, 0);
                 self.result = self.x;
+                record(Write::Increment(Stat::Nr2TotLoops, iteration));
+                record(Write::Worst(Stat::WorstNr2Steps, iteration));
                 return Some(self.x);
             }
             if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds(si, relative) {
@@ -233,6 +240,8 @@ impl Newton2d {
                 break;
             }
         }
+        record(Write::Increment(Stat::Nr2TotLoops, iteration));
+        record(Write::Worst(Stat::WorstNr2Steps, iteration));
         if self.status == 5 {
             self.result = self.x;
             return Some(self.x);

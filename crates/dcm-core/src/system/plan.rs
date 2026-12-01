@@ -389,7 +389,7 @@ impl<F: Application> System<F> {
     ///   `DCM2_artificially_fixed::unfix_and_resolve(n == 0)` ([`Self::unfix_artificially_fixed`]) first.
     /// - After `end_of_resolve`, [`Self::update_degree_of_singularity`] (0x97d050) writes +3088 = 0 and adds the
     ///   singular counts of the numerical nodes (slot 124) of `resolved_list`. Slot 81 (`update_solve_sigs`) of each
-    ///   resolved node gives no callback.
+    ///   resolved node gives no callback: it writes the solve statuses ([`Self::update_solve_sigs`]).
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
@@ -472,6 +472,8 @@ impl<F: Application> System<F> {
         }
         self.end_of_resolve(p);
         self.update_degree_of_singularity(p);
+        // Slot 81 (`update_solve_sigs`) of each node of the resolved list, from the head.
+        self.update_solve_sigs(p);
         true
     }
 
