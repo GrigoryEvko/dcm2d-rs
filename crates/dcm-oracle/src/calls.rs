@@ -437,6 +437,9 @@ calls! {
     /// `DCM_check_dimension(ds, app, g1, g2, g3, g4)`: as `DCM_check_type`, for the dimension of an application
     /// pointer, which the callbacks of the dimension describe
     DCM_check_dimension(app: p = Param::App, g1: p = N('g'), g2: p = N('g'), g3: p = N('g'), g4: p = N('g')) -> Int;
+    /// `DCM_check_directed(ds, g1, g2, values)` (0x39a900): can a DISTANCE in the fixed direction `values` go on the two
+    /// geometries (a `DCM_check_result`). An empty vector gives a null pointer: the check of a plain DISTANCE
+    DCM_check_directed(g1: p = N('g'), g2: p = N('g'), values: p = Param::Vector) -> Int;
     /// `DCM_deduce_constraints0(ds, linear, angular, type)`: the number of constraints of the type that the model
     /// deduces with the two tolerances
     DCM_deduce_constraints0(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type")) -> Int;
@@ -1143,7 +1146,7 @@ mod tests {
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
         assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
-        assert!(stubs.len() > 20, "{stubs:?}");
+        assert!(stubs.len() > 10, "{stubs:?}");
         assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));
         assert!(stub_cause("DCM_autoconstrain").starts_with("DCM_autoconstrain has no port"));
     }

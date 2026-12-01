@@ -11,6 +11,8 @@
 //! - `DCM_update_extensions` of a geometry or of the null node
 //! - `DCM_query_copy_transform` of a geometry
 //! - `DCM_move_to_set` of a geometry into a different geometry or out of its set
+//! - `DCM_check_directed` of two geometries with a direction or with none, and `DCM_check_dimension` of two
+//!   geometries with the application pointer of a live dimension
 //! - `DCM_add_e_value`, `DCM_add_e_pointer_value`, `DCM_add_v_to_e_value`, and `DCM_add_dv`: an equation with no
 //!   term and a fixed constant, a fixed coefficient of a variable of the session, and a distance to a variable.
 //!
@@ -53,7 +55,7 @@ impl Sketch {
         for _ in 0..self.rng.between(2, 5) {
             let geometry = self.live_g.clone();
             let splines = self.live_splines();
-            let (step, changes) = match self.rng.weighted(&[0.2, 0.15, 0.15, 0.1, 0.15, 0.1, 0.15]) {
+            let (step, changes) = match self.rng.weighted(&[0.18, 0.13, 0.13, 0.09, 0.13, 0.09, 0.13, 0.12]) {
                 0 => (self.transform_spline_call(&geometry, &splines), true),
                 1 => (self.discontinuities_call(&geometry, &splines), false),
                 2 => {
@@ -71,7 +73,8 @@ impl Sketch {
                 ),
                 4 => (self.enquire_spline_step(&geometry, &splines), false),
                 5 => (self.move_to_set_call(&geometry), true),
-                _ => (self.equation_call(&geometry), true),
+                6 => (self.equation_call(&geometry), true),
+                _ => (self.check_call(&geometry), false),
             };
             let Some(step) = step else { continue };
             self.steps.push(step);
@@ -109,6 +112,36 @@ impl Sketch {
             _ => FIELDS | SCALE_DIRECTION,
         };
         Some(Step::EnquireSpline { geometry, mask })
+    }
+
+    /// A call of `DCM_check_directed` on two different geometries with a unit direction (or, with the chance 0.2, no
+    /// direction), or (with the chance 0.15) of `DCM_check_dimension` with the application pointer of a live dimension
+    /// of the session (its callbacks give the type) on two different geometries.
+    fn check_call(&mut self, geometry: &[u32]) -> Option<Step> {
+        if geometry.len() < 2 {
+            return None;
+        }
+        let first = self.rng.below(geometry.len());
+        let mut second = self.rng.below(geometry.len() - 1);
+        if second >= first {
+            second += 1;
+        }
+        let (g1, g2) = (Arg::Node(geometry[first]), Arg::Node(geometry[second]));
+        let dimensions = self.live_d.clone();
+        // `DCM_check_dimension` usually gets to the temporary d node, which stops the port: it has the chance 0.15.
+        if dimensions.is_empty() || self.rng.chance(0.85) {
+            let vector = if self.rng.chance(0.2) {
+                Vec::new()
+            } else {
+                unit_at(snap(self.rng.range(0.0, 360.0), 15.0)).to_vec()
+            };
+            return Some(call("DCM_check_directed", vec![g1, g2, Arg::Doubles(vector)]));
+        }
+        let d = dimensions[self.rng.below(dimensions.len())];
+        Some(call(
+            "DCM_check_dimension",
+            vec![Arg::App(d), g1, g2, Arg::Null, Arg::Null],
+        ))
     }
 
     /// A call of `DCM_move_to_set`: a geometry into a different geometry (which is not a set: the CAD session makes no
@@ -239,7 +272,9 @@ mod tests {
             let api = generate_with(GeneratorProfile::Api, seed, 20);
             let cad = generate_with(GeneratorProfile::Cad, seed, 20);
             assert_eq!(api.geometry, cad.geometry, "seed {seed}");
-            assert_eq!(api.dimensions, cad.dimensions, "seed {seed}");
+            // The calls can add spare dimensions (and equations) after the nodes of the session.
+            assert!(api.dimensions.len() >= cad.dimensions.len(), "seed {seed}");
+            assert_eq!(api.dimensions[..cad.dimensions.len()], cad.dimensions, "seed {seed}");
             let first = api
                 .steps
                 .iter()
@@ -273,6 +308,7 @@ mod tests {
             "DCM_move_to_set",
             "DCM_add_e_value",
             "DCM_add_e_pointer_value",
+            "DCM_check_directed",
         ] {
             assert!(calls.contains(function), "no call of {function}");
         }

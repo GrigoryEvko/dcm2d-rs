@@ -13,7 +13,9 @@
 //! The results of the check are the integer values of `DCM_check_result`: 0 `DCM_CHECK_POSSIBLE`, 1
 //! `DCM_CHECK_UNKNOWN`, 2 `DCM_CHECK_NOT_POSSIBLE`, and 3 `DCM_CHECK_NOT_EVALUATED`.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 use dcm_types::enums::CheckResult;
 
 use super::check_d_node::NodeMover;
@@ -42,6 +44,20 @@ pub(crate) const UNKNOWN: i32 = 1;
 pub(crate) const NOT_POSSIBLE: i32 = 2;
 /// The result 3 of the check: `DCM_CHECK_NOT_EVALUATED`.
 pub(crate) const NOT_EVALUATED: i32 = 3;
+
+/// The dimension of a check (`DCM2_idim_sys_manager::check`, 0x690530).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CheckDimension {
+    /// A `DCM2_dimension(type, 0.0, DCM_DIMENSION_NON_RIGID)`: `DCM_check_type` (0x691b50), and `DCM_check_directed`
+    /// with no vector (0x691970)
+    Plain(ConstraintKind),
+    /// A `DCM2_directed_dimension(vector)` (0x387d70) of `DCM_check_directed` (0x691970): a DISTANCE with the fixed
+    /// direction `vector`
+    Directed(Vec2),
+    /// No dimension: `DCM_check_dimension` gives an application pointer, and the callback `dimension_type`
+    /// (`DCM2_frustum_dimension_type`) gives the type
+    App(AppPtr),
+}
 
 /// Return the `DCM_check_result` of an integer result of the check.
 ///
@@ -72,27 +88,66 @@ impl<F: Application> System<F> {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         let replaced = self.part_replacement(g);
-        self.check_dimension(kind, replaced)
+        self.check_dimension(CheckDimension::Plain(ConstraintKind(kind)), replaced)
     }
 
-    /// `DCM2_idim_sys_manager::check(null, g1, g2, g3, g4, dimension)` (0x690530) for a dimension of the type `kind`.
-    /// O(n) nodes of the refresh.
+    /// `DCM_check_directed(ds, g1, g2, vector)` (0x39a900): the C++ method (0x3a1db0) calls
+    /// `DCM2_idim_sys_manager::check(DISTANCE, g1, g2, null, vector, null)` (0x691970). O(n) nodes of the refresh.
+    ///
+    /// The function deletes the two checkers and takes the part replacements of g1 and g2. With a vector, the
+    /// dimension is a `DCM2_directed_dimension(vector)` (0x387d70), else a plain DISTANCE: then the check is the
+    /// check of [`Self::check_type`]. Refer to the private function `check_dimension`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the check of two geometries.
+    pub fn check_directed(&mut self, g1: Id<GNode>, g2: Id<GNode>, vector: Option<[f64; 2]>) -> CheckResult {
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        let replaced = self.part_replacement([Some(g1), Some(g2), None, None]);
+        let dimension = vector.map_or(CheckDimension::Plain(ConstraintKind::DISTANCE), |[x, y]| {
+            CheckDimension::Directed(Vec2::new(x, y))
+        });
+        self.check_dimension(dimension, replaced)
+    }
+
+    /// `DCM_check_dimension(ds, ad, g1, g2, g3, g4)` (0x39a8e0): the C++ method (0x3a1930) calls
+    /// `DCM2_idim_sys_manager::check(ad, g1, g2, g3, g4, null)` (0x690530) directly. The callback `dimension_type`
+    /// gives the type, and the null dimension selects the path of `a3` in `pre_check_d_node`. Refer to the private
+    /// function `check_dimension`. O(n) nodes of the refresh.
+    ///
+    /// # Panics
+    ///
+    /// For the temporary d node of the check (`DCM2_idimension_system::check`, 0x2dcf90), which gets the application
+    /// pointer and reads its callbacks (task C.1ek), and for the panics of the check.
+    pub fn check_application_dimension(&mut self, ad: AppPtr, g: [Option<Id<GNode>>; 4]) -> CheckResult {
+        self.check_dimension(CheckDimension::App(ad), g)
+    }
+
+    /// `DCM2_idim_sys_manager::check(ad, g1, g2, g3, g4, dimension)` (0x690530) for the dimension `dimension`. O(n)
+    /// nodes of the refresh.
     ///
     /// 1. The function deletes the two checkers again, and takes the part replacements again.
-    /// 2. The type 25 gives `DCM_CHECK_RESULT_UNKNOWN`, and `g1 == g2` gives `DCM_CHECK_RESULT_NOT_POSSIBLE`, with no
+    /// 2. The type: the callback `dimension_type` for an application pointer, else the type of the dimension (+8).
+    /// 3. The type 25 gives `DCM_CHECK_RESULT_UNKNOWN`, and `g1 == g2` gives `DCM_CHECK_RESULT_NOT_POSSIBLE`, with no
     ///    refresh.
-    /// 3. The partition of each g node that is not null, in the sequence g1 thru g4, gets the refresh
+    /// 4. The partition of each g node that is not null, in the sequence g1 thru g4, gets the refresh
     ///    `update_cache(true, 1, 0, 15, null)` (0x63acd0) if its cache status is not 1.
-    /// 4. The test of the dimension: [`Self::check_two`] for two geometries.
+    /// 5. The test of the dimension: [`Self::check_two`] for two geometries.
     ///
     /// # Panics
     ///
     /// For one geometry (`check_r`, 0x2dd6c0) and for three or four geometries (task T.4), and for the panics of the
     /// refresh and of [`Self::check_two`].
-    fn check_dimension(&mut self, kind: i32, g: [Option<Id<GNode>>; 4]) -> CheckResult {
+    fn check_dimension(&mut self, dimension: CheckDimension, g: [Option<Id<GNode>>; 4]) -> CheckResult {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         let g = self.part_replacement(g);
+        let kind = match dimension {
+            CheckDimension::Plain(kind) => kind.0,
+            CheckDimension::Directed(_) => ConstraintKind::DISTANCE.0,
+            CheckDimension::App(ad) => self.app.dimension_type(ad) as i32,
+        };
         if kind == REFUSED_TYPE {
             return CheckResult::Unknown;
         }
@@ -111,7 +166,7 @@ impl<F: Application> System<F> {
             [_, _, Some(_), _] => {
                 panic!("the check of three or four geometries (0x690530) of DCM_check_type comes with task T.4")
             }
-            [Some(g1), Some(g2), None, _] => check_result(self.check_two(ConstraintKind(kind), g1, g2)),
+            [Some(g1), Some(g2), None, _] => check_result(self.check_two(ConstraintKind(kind), g1, g2, dimension)),
             [None, ..] => unreachable!("DCM2_part_replacement (0x797290) gives a first g node that is not null"),
         }
     }
@@ -119,7 +174,8 @@ impl<F: Application> System<F> {
     /// The tail of `DCM2_idim_sys_manager::check` (0x690530, the decompiled lines 604 thru 717) for the two g nodes
     /// `g1` and `g2` and the dimension type `kind`. The result is a `DCM_check_result` value. O(n) plus the jiggles.
     ///
-    /// 1. [`Self::pre_check_d_node`] with the flag of a changed type: a result that is not 0 is the result.
+    /// 1. [`Self::pre_check_d_node`] with the flag of a changed type: a result that is not 0 is the result. A null
+    ///    dimension (an application pointer) takes the path of `a3` (the test `!a2` of 0x68acf0).
     /// 2. `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the type after step 1: `false` gives 1.
     /// 3. If `DCM2_g_node_util::computed` ([`Self::util_computed`]) is `false` for g1 or g2, the result is 3.
     /// 4. The partition of g1, then of g2, with the stale byte +2805: [`Self::jiggle_stale_for_check`] with the start
@@ -139,10 +195,11 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the steps.
-    fn check_two(&mut self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> i32 {
+    fn check_two(&mut self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>, dimension: CheckDimension) -> i32 {
         let mut kind = kind;
         let mut changed = false;
-        let result = self.pre_check_d_node(&mut kind, false, [g1, g2], [None, None], Some(&mut changed));
+        let null_dimension = matches!(dimension, CheckDimension::App(_));
+        let result = self.pre_check_d_node(&mut kind, null_dimension, [g1, g2], [None, None], Some(&mut changed));
         if result != POSSIBLE {
             return result;
         }
@@ -157,14 +214,14 @@ impl<F: Application> System<F> {
         let p1 = self.partition_of(g1);
         let mut mover = NodeMover::new(g2, self.partitions[p1].unknown);
         self.mover_move(&mut mover);
-        let mut result = self.idim_check(p1, kind, g1, g2, changed);
+        let mut result = self.idim_check(p1, kind, g1, g2, changed, dimension);
         if result == NOT_POSSIBLE {
             self.mover_move_back(&mut mover);
             self.set_second_jiggle_factor_starts();
             self.jiggle_evaluated_for_check(g1);
             self.jiggle_evaluated_for_check(g2);
             self.mover_move(&mut mover);
-            result = self.idim_check(p1, kind, g1, g2, changed);
+            result = self.idim_check(p1, kind, g1, g2, changed, dimension);
         }
         self.mover_move_back(&mut mover);
         result
@@ -755,6 +812,35 @@ mod tests {
         s.set_second_jiggle_factor_starts();
         assert!(s.second_jiggle_starts_set);
         assert_eq!(s.partitions[main].second_jiggle_start, 1);
+    }
+
+    #[test]
+    fn a_directed_check_gives_the_fast_answers_of_the_check_of_a_distance() {
+        let (mut s, g) = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let slot = super::super::edit::status_slot(s.globals.apply_state.0);
+        for &x in &g {
+            s.g_nodes[x].s_status[slot] = 11;
+            s.g_nodes[x].fixed = FixedState::FIXED;
+        }
+        let pair = [Some(g[0]), Some(g[1]), None, None];
+        assert_eq!(s.check_directed(g[0], g[1], Some([0.0, 1.0])), CheckResult::NotPossible);
+        assert_eq!(s.check_directed(g[0], g[1], None), s.check_type(0, pair));
+    }
+
+    #[test]
+    fn the_direction_of_an_internal_directed_dimension_gives_the_directed_record() {
+        let (mut s, g) = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let main = s.main;
+        let list = s.partitions[main].system_dimensions;
+        let d = s.construct_plain_d_node(g[0], g[1], ConstraintKind::DISTANCE, list);
+        s.d_nodes[d].data.internal_source = Some(0.0);
+        s.d_nodes[d].data.internal_direction = Some(Vec2::new(0.0, 1.0));
+        s.update_d_cache(d, true);
+        assert_eq!(s.d_directed_distance(d), (1, Vec2::new(0.0, 1.0)));
+        assert_eq!(s.d_nodes[d].data.dd_alignment_state, 0);
+        s.d_nodes[d].data.internal_direction = None;
+        s.update_d_cache(d, true);
+        assert_eq!(s.d_directed_distance(d).0, 0);
     }
 
     #[test]

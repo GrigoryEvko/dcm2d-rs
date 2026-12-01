@@ -130,42 +130,6 @@ pub unsafe extern "C" fn DCM_autodimension2(
 ) -> ffi::DCM_autodim_status {
     crate::not_implemented("DCM_autodimension2")
 }
-/// `DCM_check_dimension` calls `dimension_system::check(void *, g_node *, g_node *, g_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_check_dimension(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-    gn3: *mut ffi::g_node,
-    gn4: *mut ffi::g_node,
-) -> ffi::DCM_check_result {
-    crate::not_implemented("DCM_check_dimension")
-}
-/// `DCM_check_directed` calls `dimension_system::check(g_node *, g_node *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_check_directed(
-    ds: *mut ffi::dimension_system,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-    values: *mut f64,
-) -> ffi::DCM_check_result {
-    crate::not_implemented("DCM_check_directed")
-}
 /// `DCM_conic_evaluator` calls `dimension_system::conic_evaluator(g_node *, double, int, double *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

@@ -151,6 +151,75 @@ pub unsafe extern "C" fn DCM_check_type(
     unsafe { with_system(ds, NAME, failed, work) }
 }
 
+/// `DCM_check_directed(ds, gn1, gn2, values)` (0x39a900): `dimension_system::check(g1, g2, double *)` (0x3a1db0) calls
+/// `DCM2_idim_sys_manager::check(DISTANCE, g1, g2, null, values, null)` (0x691970). Refer to `System::check_directed`
+/// of the core. A null `values` gives the check of a plain DISTANCE. A null `gn1` stops the process: the part
+/// replacement reads it with no check.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, `gn1` a live g node of it, and `gn2` null or a live g node of it.
+/// `values` must be null or point to two readable values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_check_directed(
+    ds: *mut ffi::dimension_system,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    values: *mut f64,
+) -> ffi::DCM_check_result {
+    const NAME: &str = "DCM_check_directed";
+    let work = |system: &mut System<CApp>| {
+        if gn1.is_null() || gn2.is_null() {
+            fatal(
+                NAME,
+                "a g node is null, and the port has no check of one geometry with a direction",
+            );
+        }
+        let (g1, g2) = (g_node(system, NAME, gn1), g_node(system, NAME, gn2));
+        // SAFETY: the caller gives a null pointer or two readable values.
+        let vector = (!values.is_null()).then(|| unsafe { values.cast::<[f64; 2]>().read_unaligned() });
+        ffi::DCM_check_result::from(system.check_directed(g1, g2, vector))
+    };
+    let failed = ffi::DCM_check_result::from(CheckResult::Unknown);
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, failed, work) }
+}
+
+/// `DCM_check_dimension(ds, app_ptr, gn1, gn2, gn3, gn4)` (0x39a8e0): `dimension_system::check(void *, …)` (0x3a1930)
+/// calls `DCM2_idim_sys_manager::check(app_ptr, g1, g2, g3, g4, null)` (0x690530). Refer to
+/// `System::check_application_dimension` of the core. A null `gn1` or a null application pointer stops the process:
+/// the part replacement reads the g node, and the function reads the type of the null dimension.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, `gn1` a live g node of it, and each other g node null or a live g
+/// node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_check_dimension(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut core::ffi::c_void,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    gn3: *mut ffi::g_node,
+    gn4: *mut ffi::g_node,
+) -> ffi::DCM_check_result {
+    const NAME: &str = "DCM_check_dimension";
+    let work = |system: &mut System<CApp>| {
+        if gn1.is_null() || app_ptr.is_null() {
+            fatal(
+                NAME,
+                "the first g node or the application pointer is null, and the original reads it with no check",
+            );
+        }
+        let g = [gn1, gn2, gn3, gn4].map(|gn| optional_g(system, NAME, gn));
+        let ad = dcm_types::AppPtr::from_raw(app_ptr);
+        ffi::DCM_check_result::from(system.check_application_dimension(ad, g))
+    };
+    let failed = ffi::DCM_check_result::from(CheckResult::Unknown);
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, failed, work) }
+}
+
 /// Return the core node of a g node pointer that can be null. O(1).
 fn optional_g(system: &System<CApp>, name: &str, pointer: *mut ffi::g_node) -> Option<Id<GNode>> {
     (!pointer.is_null()).then(|| g_node(system, name, pointer))

@@ -101,6 +101,11 @@ pub struct DimensionData {
     pub flags: u32,
     /// The value of the internal source (+136, its +16), if the dimension has one
     pub internal_source: Option<f64>,
+    /// The direction of an internal source that is a `DCM2_directed_dimension` of the vector form (0x387d70, the type
+    /// 1 at its +8 and the vector at its +16), as `DCM_check_directed` makes it. Slot 9 of the source
+    /// (`directed_distance`, 0x37fb60) gives the type and the vector to `update_cached_dir_dist_data`. `None` for a
+    /// plain `DCM2_dimension`, whose slot 9 gives 0
+    pub internal_direction: Option<Vec2>,
     /// The help point of each end (the end +24 is not null): the bits 0 and 1 of the code of
     /// `DCM2_encode_help_points`
     pub help_points: [bool; 2],
@@ -167,6 +172,7 @@ impl DimensionData {
             offset: 0.0,
             flags: flags::NOT_NEGATIVE,
             internal_source,
+            internal_direction: None,
             help_points: [false, false],
             parameters: [None, None],
             vectors: [None, None],

@@ -28,8 +28,10 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 39] = [
+pub const BOUND: [&str; 41] = [
     "DCM_change_chirality",
+    "DCM_check_directed",
+    "DCM_check_dimension",
     "DCM_transform_spline",
     "DCM_spline_discontinuities",
     "DCM_update_extensions",
@@ -585,6 +587,32 @@ impl PortPlay {
                 ];
                 Box::new(move |s| {
                     let result = s.check_type(kind, [Some(g1), rest[0], rest[1], rest[2]]);
+                    let result = ffi::DCM_check_result::from(result).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_check_directed" => {
+                let (g1, g2) = (typed.node(0)?, typed.node(1)?);
+                let vector = match typed.doubles(2)? {
+                    [] => None,
+                    &[x, y] => Some([x, y]),
+                    other => return Err(format!("the vector of DCM_check_directed has {} values", other.len())),
+                };
+                Box::new(move |s| {
+                    let result = ffi::DCM_check_result::from(s.check_directed(g1, g2, vector)).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_check_dimension" => {
+                let ad = typed.app(0)?;
+                let g1 = typed.node(1)?;
+                let rest = [
+                    typed.optional_node(2)?,
+                    typed.optional_node(3)?,
+                    typed.optional_node(4)?,
+                ];
+                Box::new(move |s| {
+                    let result = s.check_application_dimension(ad, [Some(g1), rest[0], rest[1], rest[2]]);
                     let result = ffi::DCM_check_result::from(result).0;
                     Ok((Vec::new(), Some(Value::Int(result.into()))))
                 })
