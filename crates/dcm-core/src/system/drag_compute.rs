@@ -548,9 +548,12 @@ impl<F: Application> System<F> {
     /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
     ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
     ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a conic (0x5e5700,
-    ///    0x5dff60). Slot 44 of a spline (0x999690) does not read b: it writes `rsi` at 0x9996b3 before a read. The
-    ///    port does not compute b: each object +336 gets its update ([`Self::update_geometry_object`]), as for b
-    ///    false.
+    ///    0x5dff60). Slot 44 of a spline (0x999690) does not read b: it writes `rsi` at 0x9996b3 before a read. With b
+    ///    false, each object +336 gets its update ([`Self::update_geometry_object`]) in the present state. With b
+    ///    true, the update occurs in the state 0, and only if no node is incremental (`any_incremental`, 0x659c50,
+    ///    +2816). Measured with `gdb` in the wide model of the seed 18001: the lines of a directed distance get two
+    ///    updates in each drag, and no update in the later calls of the same drag. The port does not read b in slot
+    ///    44 of a conic.
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: slot 189 of
     ///    each d node, that is the help points (`reset_dimension_help_points`) or the slot of EQUAL_DISTANCE, and the
     ///    reset of the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
@@ -581,9 +584,20 @@ impl<F: Application> System<F> {
                 self.reset_positioned(g);
             }
         }
+        let q = &self.partitions[p];
+        let state = self.globals.apply_state;
+        let b = matches!(q.last_command, 1 | 5 | 6) && matches!(state.0, 4 | 5 | 8 | 13) && q.e_status != 0;
+        let update = !b || q.incremental_status == 0;
         for list in [resolved, unresolved, unknown] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                self.update_geometry_object(g);
+                if update {
+                    // `re_initialise(true)` gives the update in the state 0 (a `DCM2_apply_transforms` scope).
+                    if b {
+                        self.globals.apply_state = crate::model::view::ApplyState(0);
+                    }
+                    self.update_geometry_object(g);
+                    self.globals.apply_state = state;
+                }
                 self.re_initialise(g);
             }
         }

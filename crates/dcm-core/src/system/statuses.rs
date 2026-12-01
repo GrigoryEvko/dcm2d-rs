@@ -947,8 +947,7 @@ impl<F: Application> System<F> {
     /// the unresolved list (`System::splines_inter_eq_current`). Then `re_initialise(command != 2)` on the resolved,
     /// the unknown, and the unresolved list in the state 0: the object at g node +336 gets its update
     /// ([`Self::update_geometry_object`]) for the command 2, and for the other commands only if the incremental compute
-    /// status (+2816, `any_incremental`) is 0. A line of a directed distance gets no update in this path (task B.4,
-    /// part p). The system equation list and the high-level PGM list are empty in the port.
+    /// status (+2816, `any_incremental`) is 0. The system equation list and the high-level PGM list are empty in the port.
     /// The result is the selector (+2820) that `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the
     /// command is 2. O(n).
     pub fn incremental_statuses(&mut self, p: Id<Partition>, command: i32) -> bool {
