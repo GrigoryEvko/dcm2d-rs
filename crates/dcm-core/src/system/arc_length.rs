@@ -388,37 +388,49 @@ impl<F: Application> System<F> {
     /// for d d nodes and b bonds of a first point.
     ///
     /// The first loop walks the dimension list from the head. An arc length d node with the internal status 2 or 14
-    /// or with a variable (+128) does not change. For each other one:
+    /// or with a variable (+128) does not change. For each other one `d`, with A the angular resolution (manager
+    /// globals +96):
     ///
     /// 1. If its two points have the same identity class (+144, more than 0), the arc is a full circle (decompiled
-    ///    lines 166 thru 216).
-    /// 2. Else `store_all_bonds(g1, ARC_LENGTH)` (0x5ecc80) collects the arc length d nodes of the first point. Each
-    ///    other one that is not of the status 2 or 14, has no variable, and has a circle of the same identity class
-    ///    as the circle of `d` gives the tests of two arcs on one circle (decompiled lines 241 thru 476).
+    ///    lines 166 thru 216). If the winding angle w (slot 179, [`ArcLengthD::winding_angle`]) is more than A − π
+    ///    and less than π − A, the arc of the full circle has no length: a rigid `d` (bit 0 of +232) with the
+    ///    required value 0.0 (slot 94, [`Self::arc_length_required_value`]) gets slot 58 (`prune(14)`), and else `d`
+    ///    is not resolvable (`al_not_resolvable`, 0x283e70). Then the next `d`. Else step 2.
+    /// 2. `store_all_bonds(g1, ARC_LENGTH)` (0x5ecc80) collects the arc length d nodes of the first point. Each other
+    ///    one `o` that is not of the status 2 or 14, has no variable, and has a circle of the same identity class as
+    ///    the circle of `d` gives the tests of two arcs on one circle ([`Self::two_arcs_on_one_circle`]).
     ///
     /// The second loop (decompiled lines 477 thru 620) acts only if the count of the arc length d nodes (global data
     /// +100) is more than 3 and +8 is more than 1, and only on an arc length d node with a variable.
     ///
     /// # Panics
     ///
-    /// For the full circle (step 1), for two arcs on one circle (step 2), and for more than 3 arc length d nodes with
-    /// one variable (the second loop, task C.1ey).
+    /// For more than 3 arc length d nodes with one variable (the second loop, task C.1ey), and for the panics of
+    /// [`Self::two_arcs_on_one_circle`].
     pub(crate) fn mark_unresolvable_arc_length_dimensions(&mut self, p: Id<Partition>) {
+        const PI: f64 = std::f64::consts::PI;
         let arcs = self.arc_lengths_of(p);
         let skipped = |s: &Self, d: Id<DNode>| {
             matches!(s.d_status(d), 2 | 14) || s.variable_of_dimension(d).is_some() || !s.is_arc_length(d)
         };
+        let angular = self.globals.resolutions.angular;
         for &d in &arcs {
             if skipped(self, d) {
                 continue;
             }
             let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
             let class = self.g_nodes[g1].identity_class;
-            assert!(
-                class <= 0 || class != self.g_nodes[g2].identity_class,
-                "the arc length d node of a full circle in mark_unresolvable_arc_length_dimensions (0x284d10) comes \
-                 with task C.1ey"
-            );
+            if class > 0 && class == self.g_nodes[g2].identity_class {
+                let w = self.arc_lengths[&d].winding_angle;
+                if w > angular - PI && PI - angular > w {
+                    if !self.d_nodes[d].rigid {
+                        self.al_not_resolvable(d);
+                    } else if self.arc_length_required_value(d) == 0.0 {
+                        let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+                    }
+                    continue;
+                }
+            }
             let mut stack = Vec::new();
             self.store_all_bonds_of_kind(g1, ConstraintKind::ARC_LENGTH, None, &mut stack);
             let circle = self.g_nodes[self.arc_length_circle(d)].identity_class;
@@ -429,11 +441,12 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let class = self.g_nodes[self.arc_length_circle(other)].identity_class;
-                assert!(
-                    class <= 0 || class != circle,
-                    "two arc length d nodes on one circle in mark_unresolvable_arc_length_dimensions (0x284d10) come \
-                     with task C.1ey"
-                );
+                if class <= 0 || class != circle {
+                    continue;
+                }
+                if self.two_arcs_on_one_circle(d, other) {
+                    break;
+                }
             }
         }
         // The port has no field for the global data +8, thus the stop also covers the condition +8 <= 1.
@@ -443,6 +456,139 @@ impl<F: Application> System<F> {
                 "the arc length d nodes with variables in mark_unresolvable_arc_length_dimensions (0x284d10) come \
                  with task C.1ey"
             );
+        }
+    }
+
+    /// The tests of the two arc length d nodes `d` and `o` on circles of one identity class in
+    /// `mark_unresolvable_arc_length_dimensions` (0x284d10, the decompiled lines 241 thru 489). The result is `true`
+    /// if `o` got slot 58 (`prune(14)`): then the loop over the arc length d nodes of the first point of `d` stops.
+    /// O(r) in the radius bonds of the circle of `o`, plus the bonds for `equal_distance_with`.
+    ///
+    /// With p1, p2 the points of `d` and q1, q2 the points of `o`, and with the identity classes (+144) of the points:
+    ///
+    /// 1. If the class of q1 is more than 0 and the points are the same in the same direction (q1 = p1 and q2 = p2,
+    ///    the reverse flag 0) or in the opposite direction (q1 = p2 and q2 = p1, or the four classes are the same: the
+    ///    reverse flag 1), the angles are compared. For each d node, θ is `D3U_closest_equivalent_angle` of the
+    ///    measured angle to the winding angle (+344) with the angular resolution A. θ of `o` changes its sign with the
+    ///    reverse flag. If |θd − θo| is less than A, step 3. Else, with the first r node of the radius bonds of the
+    ///    circle of `o` (+176, from the head) that has no variable, and its value R (the dimension data, slot 40), the
+    ///    required values Ld and Lo (slot 94, Lo with the sign of the reverse flag) give t = (Ld − Lo)/(R·2π). With no
+    ///    such r node, nothing occurs. If |t − n| is less than 2A, with n the truncation (`cvttsd2si`) of t + A (or of
+    ///    t − A for t not more than 0, `jbe`): if the r node and the two d nodes are rigid (bit 0 of +232), `o` gets
+    ///    slot 58, else `d` and `o` are not resolvable (`al_not_resolvable`, 0x283e70).
+    /// 2. Else, if `equal_distance_with(p1, p2, q1, q2)` (0x464c00) is true, step 3. Else nothing occurs.
+    /// 3. If `d` and `o` are rigid, `o` gets slot 58. Else `d` and `o` are not resolvable.
+    fn two_arcs_on_one_circle(&mut self, d: Id<DNode>, o: Id<DNode>) -> bool {
+        const TWO_PI: f64 = std::f64::consts::TAU;
+        let [p1, p2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let [q1, q2] = self.d_nodes[o].bonds.map(|h| self.bonds[h].g_node);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let (c1, c2, k1, k2) = (class(q1), class(q2), class(p1), class(p2));
+        let reverse = if c1 <= 0 {
+            None
+        } else if c1 == k1 {
+            if c2 <= 0 {
+                None
+            } else if c1 == k2 && c1 == c2 {
+                Some(true)
+            } else if c2 == k2 {
+                Some(false)
+            } else {
+                None
+            }
+        } else if c1 == k2 && c2 > 0 && c2 == k1 {
+            Some(true)
+        } else {
+            None
+        };
+        let angular = self.globals.resolutions.angular;
+        let same_arc = match reverse {
+            None => {
+                if !self.equal_distance_with(p1, p2, q1, q2) {
+                    return false;
+                }
+                true
+            }
+            Some(reverse) => {
+                let theta = |s: &Self, x: Id<DNode>| {
+                    let w = s.arc_lengths[&x].winding_angle;
+                    closest_equivalent_angle(s.arc_length_measured_angle(x), w, angular)
+                };
+                let theta_d = theta(self, d);
+                let theta_o = if reverse { -theta(self, o) } else { theta(self, o) };
+                angular > (theta_d - theta_o).abs()
+            }
+        };
+        let both_rigid = self.d_nodes[d].rigid && self.d_nodes[o].rigid;
+        if !same_arc {
+            let circle = self.arc_length_circle(o);
+            let Some(r) = self.circle_r_node_without_variable(circle) else {
+                return false;
+            };
+            let radius = self.r_nodes[r].data.value();
+            let length_d = self.arc_length_required_value(d);
+            let mut length_o = self.arc_length_required_value(o);
+            if reverse == Some(true) {
+                length_o = -length_o;
+            }
+            let t = (length_d - length_o) / (radius * TWO_PI);
+            let n = if crate::branch::jbe(t, 0.0) {
+                super::jiggle::cvttsd2si(t - angular)
+            } else {
+                super::jiggle::cvttsd2si(t + angular)
+            };
+            if angular + angular > (t - f64::from(n)).abs() {
+                if self.r_nodes[r].rigid && both_rigid {
+                    let _ = self.prune_without_t_nodes(o, NodeStatus::Pruned);
+                    return true;
+                }
+                self.al_not_resolvable(d);
+                self.al_not_resolvable(o);
+            }
+            return false;
+        }
+        if both_rigid {
+            let _ = self.prune_without_t_nodes(o, NodeStatus::Pruned);
+            return true;
+        }
+        self.al_not_resolvable(d);
+        self.al_not_resolvable(o);
+        false
+    }
+
+    /// The first r node of the radius bonds of `circle` (+176, from the head, also a passive bond) with no variable
+    /// (`DCM2_v_node::variable_g` is null). O(r) in the radius bonds.
+    fn circle_r_node_without_variable(&self, circle: Id<GNode>) -> Option<Id<RNode>> {
+        let list = self.g_nodes[circle].radius_bonds?;
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .map(|h| self.radius_bonds[h].r_node)
+            .find(|&r| self.r_nodes[r].variable.is_none())
+    }
+
+    /// `al_not_resolvable(d)` (0x283e70, anonymous namespace): slot 29 (`set_status(2, 0)`) of the arc length d node
+    /// `d`, of its two points, and of its circle. O(1).
+    fn al_not_resolvable(&mut self, d: Id<DNode>) {
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        self.set_d_status(d, NOT_RESOLVABLE);
+        self.set_node_status(g1, NOT_RESOLVABLE);
+        self.set_node_status(g2, NOT_RESOLVABLE);
+        let circle = self.arc_length_circle(d);
+        self.set_node_status(circle, NOT_RESOLVABLE);
+    }
+
+    /// `DCM2_arc_length_d_node::required_value(null, &value)` (slot 94, 0x283bb0): with the arc length equation
+    /// (+336), the value of its radius variable (+56, `DCM2_variable::value(true)`) times its angle (slot 24,
+    /// `angle_value`). Else slot 92 ([`Self::arc_length_measured_value`]). The result is always a success. O(1).
+    #[must_use]
+    pub fn arc_length_required_value(&self, d: Id<DNode>) -> f64 {
+        let data = &self.arc_lengths[&d];
+        match (data.equation, data.radius_variable, data.angle_variable) {
+            (Some(_), Some(radius), Some(angle)) => {
+                let state = self.globals.apply_state;
+                self.public_variable(radius).value_in(state) * self.public_variable(angle).value_in(state)
+            }
+            _ => self.arc_length_measured_value(d),
         }
     }
 
