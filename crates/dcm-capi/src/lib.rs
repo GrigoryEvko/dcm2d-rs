@@ -3,7 +3,8 @@
 //! This library exports the `DCM_*` functions of the original library, with the same names,
 //! arguments, return types, and enum values. `include/dcm.h` declares them for C.
 //!
-//! Each function that has no implementation is a stub in `src/generated/stubs.rs`. A stub writes
+//! Each of the 211 C functions has an implementation. A function that has no implementation is a stub in
+//! `src/generated/stubs.rs`. A stub writes
 //! its name to the standard error stream and stops the process. Thus no stub can give an
 //! incorrect result. To implement a function, write it in a different module of this crate.
 //! Then, run `cargo xtask gen`: the generator removes the stub of each function that another
@@ -54,6 +55,7 @@
 pub mod accessors;
 pub mod app_pointer;
 pub mod autoconstrain;
+pub mod autodimension;
 pub mod balance;
 pub mod conics;
 pub mod curves;
@@ -83,8 +85,15 @@ pub mod versions;
 pub mod walks;
 
 /// Write the name of a function with no implementation, and stop the process.
+///
+/// Each C function has an implementation, thus `src/generated/stubs.rs` has no stub that calls this function. The
+/// generator (`cargo xtask gen`) writes a call to it for each function of `spec/capi.json` that has no implementation.
 #[cold]
 #[inline(never)]
+#[allow(
+    dead_code,
+    reason = "the generated stubs call it when a function of spec/capi.json has no implementation"
+)]
 pub(crate) fn not_implemented(name: &str) -> ! {
     eprintln!("dcm-capi: the function {name} has no implementation yet. The process stops.");
     std::process::abort()

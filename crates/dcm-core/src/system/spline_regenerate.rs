@@ -52,14 +52,20 @@ impl<F: Application> System<F> {
     /// the result of [`Self::regenerate_all_splines_and_conics`]. O(n) in the geometries, plus the control points of
     /// each regenerated spline.
     ///
+    /// With a parametric curve in the global data (+20), [`Self::regenerate_parametrics`] with the update type 0 runs
+    /// on the unknown list, the resolved list, and the unresolved list.
+    ///
     /// # Panics
     ///
-    /// For a parametric curve in the global data (`regenerate_parametrics`, task B.3), and for the stops of
-    /// [`Self::regenerate_all_splines_and_conics`] and [`Self::store_conic_and_spline_positions`].
+    /// For the stops of [`Self::regenerate_all_splines_and_conics`], [`Self::regenerate_parametrics`], and
+    /// [`Self::store_conic_and_spline_positions`].
     pub(crate) fn tidy_up_regenerate(&mut self, p: Id<Partition>) -> bool {
         let regenerated = self.regenerate_all_splines_and_conics(p, false, true);
         if self.partitions[p].global_data.parametrics != 0 {
-            not_ported("DCM2_g_node_list::regenerate_parametrics in tidy_up", 0x64_86b0);
+            let q = &self.partitions[p];
+            for list in [q.unknown, q.resolved, q.unresolved] {
+                self.regenerate_parametrics(list, 0);
+            }
         }
         self.store_conic_and_spline_positions(p);
         regenerated

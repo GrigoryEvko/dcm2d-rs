@@ -146,8 +146,8 @@ impl<F: Application> System<F> {
     }
 
     /// The guard of the equal distance rules of `prune_overconstrained` (0x644410, for example
-    /// `DCM2_constraints_implied_by_equal_distances`, 0x8d03c0) for the size `g` of the partition `p`. The port does
-    /// not run these rules. O(n) in the g nodes.
+    /// `DCM2_constraints_implied_by_equal_distances`, 0x8d03c0) for the size `g`. The rules of the port act for the
+    /// internal equal distances, and the rule of a size of the application (`_case_12`) is not ported. O(1).
     ///
     /// Measured with `gdb` on 25 generated models of the profile `wide` with sizes of one EQUAL each (15 that agree and
     /// 10 with a difference, 2026-12-01): a breakpoint on the d node constructor, `make_passive`, `DCM2_d_node::prune`,
@@ -157,20 +157,22 @@ impl<F: Application> System<F> {
     /// `imply_ed_constraints_case_23` reads the direction of a fixed line three times (`DCM2_g_node::fixed_direction`),
     /// and a part child with no cache sends these reads to the application.
     ///
+    /// The reads of a part child: measured with `gdb` (a breakpoint on each function of `DCM2_application_frustum`
+    /// with the stack) in 8 of the 217 generated `wide` models of the baseline b2290bc9 that stopped at a size in a
+    /// partition with a part child (2026-12-01). In 6 of them an equal distance rule reads a part child, and each of
+    /// these rules has a port: `imply_ed_constraints_case_23` (0x8c3510, through `fixed_direction`),
+    /// `DCM2_prune_equal_distance_case_p87` (0x8b2cd0, through `prune_ed_case_p87`), and
+    /// `DCM2_prune_equal_distance_case_13` (0x8772e0, through `get_start_unit`). No read comes from `_case_12`, the
+    /// rule of a size of the application. Thus the port does not stop for a part child.
+    ///
     /// # Panics
     ///
-    /// For a size with more than one hes node (two EQUAL constraints on one size, not measured), and for a part child
-    /// with no cache in the partition: the reads of the rules come with task C.1ez.
-    pub(crate) fn assert_measured_external_size(&self, p: Id<Partition>, g: Id<GNode>) {
+    /// For a size with more than one hes node (two EQUAL constraints on one size, not measured).
+    pub(crate) fn assert_measured_external_size(&self, g: Id<GNode>) {
         assert!(
             self.equal_size(g).hes.len() <= 1,
             "the equal distance rules of prune_overconstrained (0x644410) for a size with two EQUAL constraints come \
              with task C.1ez"
-        );
-        assert!(
-            !self.partition_has_part_child_reads(p),
-            "the reads of the equal distance rules of prune_overconstrained (0x644410) of a size in a partition with a \
-             part child with no cache come with task C.1ez"
         );
     }
 
@@ -379,6 +381,30 @@ impl<F: Application> System<F> {
         let es = self.equal_size_mut(g);
         es.zero = None;
         es.defining = None;
+    }
+
+    /// `DCM2_external_equal_d_node::activate(a1)` (slot 52, 0x4bdd50) of the EQUAL constraint `d`. O(1).
+    ///
+    /// 1. `DCM2_h_node::activate` of the bond +120, then of its pair.
+    /// 2. `count_dimension` of the type of `d` (38, which counts nothing).
+    /// 3. With no internal d node (+320) and the type +312 DISTANCE (0), `count_dimension(13)`: the count of the
+    ///    EQUAL_DISTANCE constraints (+60) increases by 1. Thus `DCM2_prune_equal_distance_consistencies` (0x8d0f00) and
+    ///    the other rules that need the count run for the size.
+    ///
+    /// The function does not do the other steps of the base `DCM2_d_node::activate` (0x414b30). Measured with `gdb` in
+    /// the generated `wide` model 10604: `count_dimension(13)` comes from the `initialise` of the EQUAL in each
+    /// `prepare`.
+    pub(crate) fn activate_external_equal_d(&mut self, d: Id<DNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        self.activate_bond(h1);
+        self.activate_bond(h2);
+        let p = self.partition_of_d(d);
+        let kind = self.d_nodes[d].kind.0;
+        self.partitions[p].global_data.count_dimension(kind);
+        let data = self.external_equal[&d];
+        if data.internal.is_none() && data.dimension_type == ConstraintKind::DISTANCE {
+            self.partitions[p].global_data.count_dimension(13);
+        }
     }
 
     /// Slot 244 of a d node (`external_equal_d_node`): `true` for a `DCM2_external_equal_d_node` (0x4bfa70), whose

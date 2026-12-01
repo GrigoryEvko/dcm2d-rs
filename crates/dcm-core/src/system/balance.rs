@@ -265,6 +265,8 @@ impl<F: Application> System<F> {
     /// the counts +2448 and +2452 and the info +2456, and does the abort test again. The second test changes no
     /// count.
     pub fn partition_constraint_balance(&mut self, p: Id<Partition>) -> PartitionBalance {
+        // The byte +247 of the manager globals (`DCM2_set_maintain_dependee_constraints`), decompiled line 111.
+        self.assert_backdoor_defaults("DCM2_idimension_system::constraint_balance (0x64d670)");
         if self.user_abort(false) {
             return PartitionBalance::default();
         }
@@ -469,7 +471,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The dimension list (+104): each d node with no bit 2 in +296, not `within_set`, not a PGM loop spoke
     ///    (slot 79 is 0), and with an active bond adds 1 to the count and its rows (slot 64) to the rows. The PGM d
-    ///    list (+2392) and the auto dimension list (+2912) are empty.
+    ///    list (+2392) is empty. Each d node of the auto dimension list (+2912) with an active first bond adds 1 and
+    ///    its rows.
     /// 2. The system dimension list (+144): each d node with no bit 2 in +296 counts if its first bond is active or
     ///    its internal status is 11. It adds its rows if `star_node` (slot 279) is 0, or if its first end is the third
     ///    node of its star (slot 281). Thus a midpoint star counts 3 d nodes and 1 row.
@@ -499,6 +502,15 @@ impl<F: Application> System<F> {
             }
             count += 1;
             rows = rows.wrapping_add(node.rows);
+        }
+        // The auto-dimension list (+2912, decompiled lines 126 thru 151): each d node with an active first bond (+52 is
+        // 0) adds 1 and its rows (slot 64, `n_constraints`).
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].auto_dimensions) {
+            let node = &self.d_nodes[d];
+            if !self.bonds[node.bonds[0]].passive {
+                count += 1;
+                rows = rows.wrapping_add(node.rows);
+            }
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
             let node = &self.d_nodes[d];

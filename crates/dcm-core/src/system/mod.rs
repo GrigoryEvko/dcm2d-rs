@@ -11,6 +11,8 @@
 pub mod accessors;
 pub mod arc_length;
 pub mod autoconstrain;
+pub mod autodim;
+pub mod backdoors;
 pub mod balance;
 pub mod chain;
 pub mod changes;
@@ -97,6 +99,7 @@ pub mod p_node_status;
 pub mod par_or_perp;
 pub mod parallel_profiles;
 pub mod parametric;
+pub mod parametric_shape;
 pub mod partition;
 pub mod pattern_star;
 pub mod patterns;
@@ -119,6 +122,7 @@ pub mod rigid_star;
 pub mod satisfied;
 pub mod set_node;
 mod set_solve;
+mod set_utils;
 pub mod sets;
 pub mod singular;
 pub mod soft_reference;
@@ -249,6 +253,11 @@ pub struct Globals {
     /// during `degree_of_singularity_after_evaluate` (0x97c3a0), and the backdoor `DCM2_prevent_low_s_index_resolves`
     /// (0x2b1590) writes it. The constructor writes 0. Refer to `system/singular.rs` for its readers.
     pub singular_mode: bool,
+    /// The values that only the backdoors change (refer to [`backdoors`])
+    pub backdoor: backdoors::BackdoorGlobals,
+    /// The random generator (+312): the constructor gives the seed 1, and `DCM2_seed_randomiser` (0x2adcb0) sets a
+    /// different seed
+    pub random: d3u::random::Ran,
 }
 
 impl Globals {
@@ -285,6 +294,8 @@ impl Globals {
             please_check_constraints: false,
             spline_scale: [1.0, 1.0],
             singular_mode: false,
+            backdoor: backdoors::BackdoorGlobals::default(),
+            random: d3u::random::Ran::new(d3u::random::MANAGER_SEED),
         }
     }
 }
@@ -484,6 +495,18 @@ pub struct Partition {
     /// The `DCM2_deduce` object (+2712) of the deduce of constraints. The constructor of the partition makes it with
     /// the typed value of option 10300. Refer to [`deduce`].
     pub deduce: deduce::DeduceState,
+    /// `auto_dimension_list` (+2912): the d node of the candidate dimension that the auto-dimension tries
+    /// (`DCM2_autodim_applier::add_dimension`, 0x2a8870). `clean_up_autodim` (0x2a4120) erases its nodes.
+    pub auto_dimensions: Id<NodeList<DNode>>,
+    /// The auto-dimension r list (+2920): the r node of a candidate radius. The original makes the list in the
+    /// constructor. The port makes it at the first candidate radius, thus `None` is an empty list.
+    pub auto_radii: Option<Id<NodeList<RNode>>>,
+    /// The two mask tables of the auto-dimension (+2928 and +2936). Refer to [`autodim::masks`].
+    pub autodim_masks: autodim::Masks,
+    /// The byte +2534: `DCM2_subdiagram::not_resolvable` (0xab9bb0) writes 1 for a dependence of an angled geometry
+    /// that it cannot resolve, and `initialise_nodes` (0x640540) writes 0. The solve of a subdiagram reads the system
+    /// only through `&self`, thus it is a cell.
+    pub dependence_unresolvable: core::cell::Cell<bool>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -574,6 +597,10 @@ impl Partition {
             distance_handler: None,
             try_harder_steps: false,
             deduce: deduce::DeduceState::default(),
+            auto_dimensions: d_lists.insert(NodeList::new()),
+            auto_radii: None,
+            autodim_masks: autodim::Masks::default(),
+            dependence_unresolvable: core::cell::Cell::new(false),
         }
     }
 }
@@ -758,7 +785,11 @@ impl<F: Application> System<F> {
             partitions[main].resolved,
             partitions[main].unresolved,
         );
-        let main_dimensions = [partitions[main].dimensions, partitions[main].system_dimensions];
+        let main_dimensions = [
+            partitions[main].dimensions,
+            partitions[main].system_dimensions,
+            partitions[main].auto_dimensions,
+        ];
         // A system of this thread that stopped with a panic can leave reads in the log of a geometry with no cache.
         let _ = crate::construct::geometry::take_frustum_reads();
         Self {

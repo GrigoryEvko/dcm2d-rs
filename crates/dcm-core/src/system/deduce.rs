@@ -397,16 +397,6 @@ impl<F: Application + Automatic> System<F> {
     // The partition functions
     // ---------------------------------------------------------------------------------------------------------
 
-    /// `DCM2_idimension_system::re_initialise()` (0x640d90): `clean_up_nodes`, `e_status` 0, the balance byte +2428
-    /// 0, and twelve new `DCM2_dof_cache` objects. O(n) in the nodes.
-    fn re_initialise_partition(&mut self, p: Id<Partition>) {
-        self.clean_up_nodes(p);
-        let partition = &mut self.partitions[p];
-        partition.e_status = 0;
-        partition.balance_valid = false;
-        partition.dof_caches = Default::default();
-    }
-
     /// The common start of the partition functions that reset the deduce: `re_initialise`, `set_e_status(5)`,
     /// `set_executing(10)`, and the new tolerances (`DCM2_deduce::new_tolerances`, 0x34e310): if the change of a
     /// tolerance is more than the relative resolution (manager globals +104), the object gets the new tolerances and

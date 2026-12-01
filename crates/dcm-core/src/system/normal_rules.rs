@@ -268,8 +268,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::process_normal_constraints()` (0x73e7f0). O(d) in the d nodes.
     ///
-    /// With the NORMAL count (+96) not 0, each d node of the dimension list (+104), then of the list +2912 (no d node in
-    /// the port), from the head, with an active first bond (+52 is not 1) and with slot 207 (`normal_constraint`), gets
+    /// With the NORMAL count (+96) not 0, each d node of the dimension list (+104), then of the auto-dimension list
+    /// (+2912), from the head, with an active first bond (+52 is not 1) and with slot 207 (`normal_constraint`), gets
     /// slot 89 (`prepare_for_resolve(true, null, null)`). With one such d node or more, the function then walks the
     /// nodes of `unknown_list` for the equal parameter nodes (slot 272, the base `equal_para` of a plain node), and
     /// calls `debug_plot`.
@@ -281,10 +281,12 @@ impl<F: Application> System<F> {
         if self.partitions[p].global_data.normals == 0 {
             return;
         }
-        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            let first = self.d_nodes[d].bonds[0];
-            if !self.bonds[first].passive && self.is_normal_d(d) {
-                self.prepare_normal_for_resolve(d);
+        for list in [self.partitions[p].dimensions, self.partitions[p].auto_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let first = self.d_nodes[d].bonds[0];
+                if !self.bonds[first].passive && self.is_normal_d(d) {
+                    self.prepare_normal_for_resolve(d);
+                }
             }
         }
     }

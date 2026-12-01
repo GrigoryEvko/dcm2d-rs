@@ -647,9 +647,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set at `j` (`remove_fixed_set_equivalence_with`, 0xab6d20), an angular parametric `b`
-    /// (`a_regenerated_parametric`), the walk of step 6 (the port keeps no member list of a set), and an equal size of
-    /// one identity class at `j` (`equal_equal_scalar`).
+    /// For a set at `j` (`remove_fixed_set_equivalence_with`, 0xab6d20), the walk of step 6 (the port keeps no member
+    /// list of a set), and an equal size of one identity class at `j` (`equal_equal_scalar`).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
@@ -678,13 +677,13 @@ impl<F: Application> System<F> {
                 continue;
             }
             let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
-            assert!(
-                !(4..=6).contains(&tb),
-                "an_angular_geometry(true) of a parametric (remove_fixed_equivalence_with, 0xabf460) is not in the slice"
-            );
+            // `an_angular_geometry(true)` (0x5913e0): a regenerated parametric is not angular. An offset curve took the
+            // test of slot 12 (`offset_node`) before.
+            let angular =
+                self.an_angular_geometry(b) && !((4..=6).contains(&tb) && self.a_regenerated_parametric(b, false));
             let b_angle = usize::try_from(self.subdiagram_angle_component(s, b)).ok();
             if let Some(c) = b_angle.filter(|&c| c < s.fixed[k].owned.len() && s.fixed[k].owned[c])
-                && self.an_angular_geometry(b)
+                && angular
             {
                 let kind = if self.same_parallel_class(b, a) && self.between_fixed_path_ok(s, b, a, 3) {
                     Some(4)

@@ -79,10 +79,78 @@ const FLUSH_OFF: u32 = 64;
 /// 10180, 10200, 10040, 17703). The order of the other keys is not known.
 const OPTION_ORDER: [i32; 5] = [10440, 10180, 10200, 10040, 17703];
 
-/// Return `true` if the API entry `name` has a port of its lines.
+/// The backdoors `DCM2_*` with a port of their lines that are not in [`crate::system::backdoors::SystemInt`] and
+/// [`crate::system::backdoors::SystemOnly`] (refer to [`backdoor`]).
+const PORTED_BACKDOORS: [&str; 8] = [
+    "DCM2_set_max_partition_size",
+    "DCM2_seed_randomiser",
+    "DCM2_set_timing",
+    "DCM2_set_g_int",
+    "DCM2_set_d_int",
+    "DCM2_set_r_int",
+    "DCM2_set_e_int",
+    "DCM2_set_force_fail",
+];
+
+/// The backdoors `DCM2_*` that take no line number and write no line: they call no method of `dimension_system`, and
+/// they have no `D3U_journal` object.
+const NO_LINE: [&str; 21] = [
+    "DCM2_get_graph_pictures_level",
+    "DCM2_set_graph_pictures_level",
+    "DCM2_set_journal_replay",
+    "DCM2_reset_journalling",
+    "DCM2_send_errors_to_stdout",
+    "DCM2_send_errors_to_stderr",
+    "DCM2_unit_tests",
+    "DCM2_number_of_partitions",
+    "DCM2_used_num_occ",
+    "DCM2_used_lc_solving",
+    "DCM2_g_int",
+    "DCM2_d_int",
+    "DCM2_r_int",
+    "DCM2_e_int",
+    "DCM2_get_depth",
+    "DCM2_force_fail",
+    "DCM2_get_equation_type",
+    "DCM2_get_option_keys",
+    "DCM2_get_option_valid_states",
+    "DCM2_get_option_strings",
+    "DCM2_tag",
+];
+
+/// Return `true` if the API entry `name` has a port of its lines. O(n) in the names.
 #[must_use]
 pub fn ported(name: &str) -> bool {
-    PORTED_API.contains(&name) || PORTED_METHODS.contains(&name)
+    use crate::system::backdoors::{SystemInt, SystemOnly};
+    PORTED_API.contains(&name)
+        || PORTED_METHODS.contains(&name)
+        || PORTED_BACKDOORS.contains(&name)
+        || NO_LINE.contains(&name)
+        || SystemInt::from_name(name).is_some()
+        || SystemOnly::from_name(name).is_some()
+}
+
+/// The text of the comment line of each backdoor with journal lines.
+const BACKDOOR_COMMENT: &str = "Backdoor call";
+
+/// Run `work` as the backdoor `name`: the pattern of the backdoors `DCM2_*` of the original, for example
+/// `DCM2_allow_num_occ` (0x2ae320). The backdoor takes the next line number. If a journal file is open, it writes the
+/// comment `Backdoor call` (with `DCM2_manager_globals::jfile`, slot 0), the first line with the tokens of `first`,
+/// does the work, and writes the second line with the tokens of `second`. Each line starts with the system pointer and
+/// `->`.
+pub fn backdoor<F, R>(
+    s: &mut System<F>,
+    name: &'static str,
+    first: impl FnOnce(&mut Line<'_>),
+    work: impl FnOnce(&mut System<F>) -> R,
+    second: impl FnOnce(&mut Line<'_>, &R),
+) -> R {
+    let mut call = s.app.journaller().call(name, s.app.journal_system());
+    call.comment(BACKDOOR_COMMENT);
+    call.line(first);
+    let result = work(s);
+    call.line(|l| second(l, &result));
+    result
 }
 
 /// Take the line number of the API call `name` if its lines have no port, and stop if the journal is open. Each C
@@ -92,7 +160,7 @@ pub fn ported(name: &str) -> bool {
 ///
 /// If the lines of `name` have no port and the journal is open.
 pub fn api_guard<F>(s: &System<F>, name: &str) {
-    if ported(name) || NO_LINE.contains(&name) {
+    if ported(name) {
         return;
     }
     let journaller = s.app.journaller();
@@ -103,10 +171,6 @@ pub fn api_guard<F>(s: &System<F>, name: &str) {
     );
     journaller.guess(name);
 }
-
-/// The C functions that take no line number: the backdoor `DCM2_set_all_numerical` (0x2aeeb0) writes one byte of the
-/// globals and calls no method of `dimension_system`.
-const NO_LINE: [&str; 1] = ["DCM2_set_all_numerical"];
 
 /// Run `work` as the API call `name`: the first line with the tokens of `first`, the work, and the second line with the
 /// tokens of `second`.

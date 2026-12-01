@@ -363,6 +363,8 @@ impl<F: Application> System<F> {
     /// vectors, an internal control point, and a scalable spline (the scaling centre). The interpolation g nodes merge
     /// their partitions (`merge_interp_partitions`).
     pub fn add_spline_g(&mut self, ap: AppPtr, data: &SplineInput<'_>) -> SplineAdd {
+        // The byte +249 of the manager globals (`DCM2_set_splines_450`), decompiled line 116.
+        self.assert_backdoor_defaults("DCM2_idim_sys_manager::add_spline_g (0x68c7b0)");
         let mask = data.mask;
         let mut target: Option<Id<Partition>> = None;
         if mask & CP_G_NODES != 0 && data.given & CP_G_NODES != 0 {

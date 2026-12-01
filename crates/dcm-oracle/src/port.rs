@@ -66,6 +66,7 @@ use crate::curves::{EnquiryArrays, add_spline_args, choices, condition_enums, co
 
 mod api_steps;
 mod auto;
+mod backdoors;
 mod call_steps;
 
 /// The control g nodes of the data of a spline, in their sequence.
@@ -2009,7 +2010,7 @@ impl PortRunner {
                 name: name.clone(),
                 args: vec![Value::Int(1)],
             });
-            system.globals.all_numerical = true;
+            system.system_int_backdoor(dcm_core::system::backdoors::SystemInt::AllNumerical, 1);
             system.app.push(Entry::Return {
                 name,
                 out: Vec::new(),
@@ -2391,7 +2392,7 @@ impl PortPlay {
             Step::MathsFrustum { empty } => self.maths_frustum(*empty),
             Step::FileOutput { function, n } => self.file_output(function, *n)?,
             Step::Backdoor { function, args } => self.backdoor(function, args),
-            Step::CppObject { class, .. } => Self::cpp_object(class),
+            Step::CppObject { class, .. } => self.cpp_object(class),
         })
     }
 
@@ -4140,7 +4141,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_of_a_stub_stops_the_port_before_the_call() {
+    fn a_call_step_runs_an_auto_dimension_function_and_stops_only_with_no_binding() {
         let scenario = Scenario::from_json(
             r#"{ "name": "t",
                  "callbacks": [ "autodim_weight", "autodim_dir_weight", "automatic_dimension",
@@ -4153,21 +4154,16 @@ mod tests {
         )
         .expect("read the scenario");
         let run = PortRunner.run(&scenario).expect("run the scenario");
-        let stop = run.stop.expect("the port stops at the stub");
-        assert_eq!((stop.index, stop.op), (1, "call"));
-        assert!(
-            stop.cause.starts_with("DCM_autodimension has no port"),
-            "{}",
-            stop.cause
-        );
-        assert!(
-            !run.log
-                .entries
-                .iter()
-                .any(|entry| matches!(entry, Entry::Call { name, .. }
-                if name == "DCM_autodimension" || name == "DCM_fix")),
-            "the log has no entry of the stub or of a step after it"
-        );
+        assert!(run.stop.is_none(), "{:?}", run.stop.map(|stop| stop.cause));
+        for function in ["DCM_autodimension", "DCM_fix"] {
+            assert!(
+                run.log
+                    .entries
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Call { name, .. } if name == function)),
+                "the log has no call of {function}"
+            );
+        }
         assert!(
             call_steps::stop_before("DCM_no_binding")
                 .is_some_and(|cause| cause.contains("no binding of DCM_no_binding"))

@@ -40,7 +40,13 @@ fn handle_index<T>(id: Id<T>) -> u32 {
 /// Return the public handle of a g node: the node argument of `erased_node` for the node type 0. O(1).
 #[must_use]
 pub fn g_handle(g: Id<GNode>) -> AnyNode {
-    AnyNode::G(handles::GNode::new(handle_index(g)).expect("an arena index is not 0"))
+    AnyNode::G(g_node_handle(g))
+}
+
+/// Return the public g node handle of a g node: the node arguments of the callbacks of the auto-dimension. O(1).
+#[must_use]
+pub fn g_node_handle(g: Id<GNode>) -> handles::GNode {
+    handles::GNode::new(handle_index(g)).expect("an arena index is not 0")
 }
 
 /// Return the public handle of a d node: the node argument of `erased_node` for the node type 1. O(1).
@@ -108,9 +114,11 @@ impl<F: Application> System<F> {
     ///
     /// The between-fixed d nodes (`system_dimension_list`, +144) do not move: `move_nodes` of the original does not
     /// move that list, and step 17 of `partition()` erases these nodes with no `erased_node` callback.
-    pub(crate) fn merge_all(&mut self) {
+    ///
+    /// The result is the out-parameter of `merge_all(&merged)`: `true` if the manager had two or more partitions.
+    pub(crate) fn merge_all(&mut self) -> bool {
         if self.partition_list.len() <= 1 {
-            return;
+            return false;
         }
         let main = self.main;
         let mut main_reset = false;
@@ -129,6 +137,7 @@ impl<F: Application> System<F> {
             self.safe_delete(p);
         }
         self.undo_splits(main);
+        true
     }
 
     /// `DCM2_idimension_system::erase_all()` (0x630fb0) on the main partition: erase the head of each list until

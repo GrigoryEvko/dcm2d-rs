@@ -33,7 +33,7 @@ const PATTERN_STAR_D: i32 = 42;
 impl<F: Application> System<F> {
     /// The loop of slot 253 of `prune_overconstrained` (0x644410, decompiled lines 709 to 780): slot 253 on each d
     /// node with an active first bond (+120, +52 is 0) of `dimension_list` (+104), then of `system_dimension_list`
-    /// (+144), then of the list +2912 (empty in the port). The result is the `or` of the results (`or r14d, eax` at
+    /// (+144), then of the auto-dimension list (+2912). The result is the `or` of the results (`or r14d, eax` at
     /// 0x644e17, 0x644e6d, and 0x644ec0). O(d · b) for d d nodes and b bonds of a line.
     ///
     /// The loop reads the next d node and the head of the list after each call. A new PARALLEL goes to the head of
@@ -48,9 +48,9 @@ impl<F: Application> System<F> {
     /// As `System::add_implied_parallel_with` and `System::pattern_add_implied_parallel`.
     pub(crate) fn implied_parallels_of_the_prune(&mut self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
-        let (dimensions, system) = (q.dimensions, q.system_dimensions);
+        let (dimensions, system, auto) = (q.dimensions, q.system_dimensions, q.auto_dimensions);
         let mut result = false;
-        for list in [dimensions, system] {
+        for list in [dimensions, system, auto] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 if self.bonds[self.d_nodes[d].bonds[0]].passive {
                     continue;

@@ -242,6 +242,12 @@ impl<F: Application> System<F> {
         if node.kind == crate::model::kinds::ConstraintKind::EQUAL_DIRECTION && node.equal_derivative.is_some() {
             return self.equal_direction_satisfied(d);
         }
+        if node.kind == crate::model::kinds::ConstraintKind::EQUAL_CURVATURE && node.equal_derivative.is_some() {
+            return self.equal_curvature_satisfied(d);
+        }
+        if node.kind.0 == 36 && node.equal_derivative.is_some() {
+            return self.equal_curvature_derivative_satisfied(d);
+        }
         match node.kind.0 {
             9 | 13 | 46 => {
                 self.assert_no_satisfied_reads(d);
@@ -603,7 +609,7 @@ impl<F: Application> System<F> {
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
-        if kinds.contains(&GeometryKind::SPLINE) {
+        if kinds.contains(&GeometryKind::SPLINE) || kinds.contains(&GeometryKind::PARAMETRIC) {
             self.assert_no_satisfied_reads(d);
             return self.spline_coincident_satisfied(d, t, correct);
         }
@@ -773,7 +779,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a specified half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, task S.3).
-    fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
         assert!(
             self.d_nodes[d].data.half_spaces == [0, 0],
             "DCM2_d_node_util::half_space_satisfied of DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) \

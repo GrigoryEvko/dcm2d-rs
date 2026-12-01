@@ -1565,7 +1565,7 @@ impl<F: Application> System<F> {
     /// of +32). The port writes only bit 0 of +32 (`!internal`), thus the base form is `internal`. The angular, set,
     /// symmetric pair, equal size, and numeric nodes of the port have their own slot 57, which gives `true` (0x35c7c0,
     /// 0x911330, 0xae24d0, 0x47f770).
-    fn non_application_node(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn non_application_node(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         self.split_parent(g).is_some()
             || node.angular.is_some()
@@ -1653,7 +1653,7 @@ impl<F: Application> System<F> {
     /// (slot 172, `a2` first; `comisd` with `jbe` at 0x5c028a). Then b = slot 51 of `a1` minus slot 51 of `a2`, and m
     /// = 0.5 · (d1 + d2) with slot 52 (`line_direction(true, true)`). If `A > |m|` (`jbe` at 0x5c038b), m becomes
     /// 0.5 · (d1 − d2). The result is `|b × m|`. Each pair of reads has `a2` first.
-    fn distance_between_lines(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<f64> {
+    pub(crate) fn distance_between_lines(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<f64> {
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
         if !line(a1) || !line(a2) {
             return None;

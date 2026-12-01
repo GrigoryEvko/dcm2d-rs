@@ -172,8 +172,9 @@ pub enum EqualLink {
 
 impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_equal_distance_constraints()` (0x4626d0): the walk of `dimension_list` and
-    /// then of the list +2912, which the port does not have (it holds the equal distances of the sets). O(d) in the d
-    /// nodes. The result (an EQUAL_DISTANCE got slot 89) goes only to `debug_plot`.
+    /// then of the auto-dimension list (+2912). The candidates of the auto-dimension are distances, angles, and radii,
+    /// thus the walk of the second list changes nothing. O(d) in the d nodes. The result (an EQUAL_DISTANCE got slot
+    /// 89) goes only to `debug_plot`.
     ///
     /// The walk of one list (`process_equal_distance_constraints(list, false)`, 0x4624a0), from the head:
     ///
@@ -1091,7 +1092,7 @@ impl<F: Application> System<F> {
                 EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD => self.equal_scalar_initialise_value(g),
                 // Slot 375 of a `DCM2_external_equal_dist` (0x4bfa20) does nothing. Refer to
                 // `assert_measured_external_size` in the module `external_equal` for the rules.
-                EqualSizeKind::External => self.assert_measured_external_size(p, g),
+                EqualSizeKind::External => self.assert_measured_external_size(g),
             }
         }
     }

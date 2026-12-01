@@ -380,9 +380,13 @@ impl<F: Application> System<F> {
     /// to slot 167, which does not read it, thus the two options of `satisfied` give the same measure. With the result
     /// `false`, the original does not write m, and the callers of the port do not read it.
     ///
+    /// A d node with no directed d node (an internal directed dimension of the auto-dimension) gets
+    /// [`Self::dm_measured_directed_distance`].
+    ///
     /// # Panics
     ///
-    /// For a reference line (the types 2 and 3): task B.4 (part p).
+    /// For a reference line (the types 2 and 3): task B.4 (part p). Also for the panics of
+    /// [`Self::dm_measured_directed_distance`].
     pub fn measure_directed_distance(&self, d: Id<DNode>) -> (bool, f64) {
         let (kind, direction) = self.d_directed_distance(d);
         if kind != super::FIXED_DIRECTION {

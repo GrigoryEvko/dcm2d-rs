@@ -293,8 +293,24 @@ mod tests {
     use super::*;
     use crate::system::test_app::TestApp;
 
-    /// The application of the tests has no function for the twelve fields.
-    impl Automatic for TestApp {}
+    /// The application of the tests has no function for the fields, but `automatic_dimension`, which writes the type
+    /// and the value into the log (the tests of the auto-dimension read it).
+    impl Automatic for TestApp {
+        fn automatic_dimension(
+            &self,
+            d_type: DType,
+            value: f64,
+            _nodes: [Option<GNode>; 2],
+            _apps: [AppPtr; 2],
+            _points: [Vector; 2],
+            _values: [f64; 2],
+        ) -> Result<(), Unregistered> {
+            self.log
+                .borrow_mut()
+                .push(format!("automatic_dimension {d_type:?} {value}"));
+            Ok(())
+        }
+    }
 
     #[test]
     fn each_method_of_the_trait_has_a_wrapper_of_the_adapter() {

@@ -129,9 +129,9 @@ impl<F: Application> System<F> {
     /// 6. The state 1, `reset_for_compute(false)`, `compute_resolved(false, false, false)`, and
     ///    `set_solved_statuses`.
     /// 7. The word +2805 = 0 ([`Partition::stale`] and [`Partition::evaluated`]), and `set_e_status(1)`.
-    /// 8. `process_pruned_only_bonds` and `reprocess_pruned_bonds` on the list +2912, and slot 344
-    ///    (`set_output_status`) on the v nodes of the lists +2912 and +2920. The port has no node in the two lists, thus
-    ///    these steps do nothing. Between them, `process_statuses(0, false, true, false)`.
+    /// 8. `process_pruned_only_bonds` on the auto-dimension list (+2912), slot 344 (`set_output_status(dcm_status())`)
+    ///    on the v nodes of the lists +2912 and +2920, `process_statuses(0, false, true, false)`, and
+    ///    `reprocess_pruned_bonds` on the list +2912. The lists hold the candidate of the auto-dimension.
     /// 9. `splines_and_conics_set_from_previous` again. Then each spline of the resolved list that
     ///    `a_regenerated_parametric(false)` accepts gives `zero_transform(true)` to the geometry of its original (slot
     ///    62). Then `mark_angle_underdefined`.
@@ -161,7 +161,42 @@ impl<F: Application> System<F> {
         partition.stale = false;
         partition.evaluated = false;
         partition.e_status = 1;
+        // `process_pruned_only_bonds(+2912)` (0x633d30): a d node with the internal status 14 gets
+        // `correct_pruned_status`. Then slot 344 (`set_output_status(dcm_status(), false)`) of each v node of the
+        // lists +2912 and +2920.
+        let auto = self.partitions[p].auto_dimensions;
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, auto) {
+            if self.d_nodes[d].s_status[k] == 14 {
+                self.correct_pruned_status(d);
+            }
+        }
+        for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, auto) {
+            let s = self.d_dcm_status(d);
+            self.set_d_output_status(d, s);
+        }
+        if let Some(list) = self.partitions[p].auto_radii {
+            self.set_r_list_output_statuses(list);
+        }
         self.process_statuses_with(p, 0, false, true, false);
+        // `reprocess_pruned_bonds(+2912)` (0x633da0): `correct_pruned_output_status` of each d node.
+        for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, auto) {
+            self.correct_pruned_output_status(d);
+        }
+        self.set_from_previous_and_zero_spline_transforms(p);
+        self.mark_angle_underdefined(p);
+        true
+    }
+
+    /// The tail of `autodim_evaluate` (0x2a5d00) and of `autodim_re_evaluate` (0x2a5fa0):
+    /// `splines_and_conics_set_from_previous`, then each spline of the resolved list that
+    /// `a_regenerated_parametric(false)` accepts gives `zero_transform(true)` to the geometry of its original (slot
+    /// 62). O(n) in the resolved nodes.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `splines_and_conics_set_from_previous`.
+    pub(crate) fn set_from_previous_and_zero_spline_transforms(&mut self, p: Id<Partition>) {
         self.splines_and_conics_set_from_previous(p);
         let resolved = self.partitions[p].resolved;
         for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -170,8 +205,6 @@ impl<F: Application> System<F> {
                 self.zero_geometry_transforms(original);
             }
         }
-        self.mark_angle_underdefined(p);
-        true
     }
 
     /// `DCM2_geometry::zero_transform(true)` (0x5b5620) of the geometry of `g`: the five transform slots (+56 thru

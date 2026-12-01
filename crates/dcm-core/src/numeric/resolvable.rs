@@ -616,18 +616,35 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_subdiagram::regenerate_required_parametrics()` (0xab8ec0): each fixed neighbour that is a regenerated
-    /// parametric (`a_regenerated_parametric`, the types 4 to 6) regenerates if a node of its dependees is dragged
-    /// directly. O(n) in the fixed neighbours.
+    /// `DCM2_subdiagram::regenerate_required_parametrics()` (0xab8ec0): each fixed neighbour (the records +88, the
+    /// count +80) that is a regenerated parametric (`a_regenerated_parametric(false)`, the types 4 to 6) gets
+    /// `regenerate_during_compute(true, false)` if one of its dependees is dragged directly
+    /// (`being_dragged_directly(false)`, 0x42ecb0). O(n·b·s) in the fixed neighbours, their bonds, and the dependees.
+    ///
+    /// The dependees come from `DCM2_g_node::stack_all_dependees(stack, false)` (0x5f6590): the walk of
+    /// `stack_all_unmarked_dependees` on the active bonds, which goes into each dependee of the type 4. The result
+    /// holds the dependees that are not of the type 4. The test of each one has no side effect, thus the sequence of
+    /// the test does not change the result.
     ///
     /// # Panics
     ///
-    /// For a fixed neighbour of the types 4 to 6, which the slice does not have.
-    pub fn regenerate_required_parametrics(&self, s: &Subdiagram) {
-        assert!(
-            s.fixed.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
-            "regenerate_required_parametrics (0xab8ec0) of a regenerated parametric is not in the slice"
-        );
+    /// For the stops of `regenerate_during_compute`.
+    pub fn regenerate_required_parametrics(&mut self, s: &Subdiagram) {
+        for k in 0..s.fixed.len() {
+            let g = s.fixed[k].node;
+            if !self.a_regenerated_parametric(g, false) {
+                continue;
+            }
+            let mut dependees = Vec::new();
+            self.stack_all_unmarked_dependees(g, &mut dependees, false);
+            let dragged = dependees
+                .into_iter()
+                .filter(|&n| self.geometry(n).kind != crate::model::kinds::GeometryKind::PARAMETRIC)
+                .any(|n| self.being_dragged_directly(n, false));
+            if dragged {
+                let _ = self.regenerate_during_compute(g, true, false);
+            }
+        }
     }
 
     /// `DCM2_subdiagram::store_transform_substitutions()` (0xab9630). O(n) in the records.
@@ -893,9 +910,10 @@ impl<F: Application> System<F> {
     ///    a set (the port has no set), and the result is `true`. For a G of the type 6, c 8 or 9 gives `true`.
     /// 3. A fixed state (+140) of G that is 0 or 1 (`jbe`), or a set of G: `true`.
     ///
-    /// Each `true` result also writes 1 into the system byte +2534. Only
-    /// `DCM2_autodim_applier::overdefined_due_to_angled_dependent_parametric` (0x2a6df0) reads it, thus the port
-    /// does not keep it.
+    /// Each `true` result of step 2 also writes 1 into the system byte +2534 (LABEL_85 and LABEL_81 of 0xab9bb0,
+    /// [`Partition::dependence_unresolvable`](crate::system::Partition::dependence_unresolvable)).
+    /// `DCM2_autodim_applier::apply_one_at_a_time` (0x2a8980) and `overdefined_due_to_angled_dependent_parametric`
+    /// (0x2a6df0) read it.
     ///
     /// # Panics
     ///
@@ -913,14 +931,14 @@ impl<F: Application> System<F> {
             return true;
         }
         if self.subdiagram_has_angle(s, dependent) && matches!(last, 5 | 6 | 8 | 9) {
-            if kind.0 != 6 {
-                return true;
-            }
             assert!(
-                matches!(last, 8 | 9),
+                kind.0 != 6 || matches!(last, 8 | 9),
                 "DCM2_g_node::rotating_line_bond (0x42fea0) of a dependent of the type 6 in not_resolvable (0xab9bb0) \
                  comes with task G.7"
             );
+            // LABEL_85 of 0xab9bb0: the system byte +2534, which `apply_one_at_a_time` (0x2a8980) reads.
+            let p = self.subdiagram_partition(s);
+            self.partitions[p].dependence_unresolvable.set(true);
             return true;
         }
         let fixed = u32::from_ne_bytes(self.g_nodes[dependent].fixed.0.to_ne_bytes());
@@ -1209,14 +1227,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "0xab8ec0")]
-    fn a_fixed_regenerated_parametric_is_not_in_the_slice() {
-        let (mut s, [l1, l2, ..], _) = free_angle_lines();
+    fn a_fixed_neighbour_that_is_not_regenerated_does_not_regenerate() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
+        s.app.take_log();
         s.regenerate_required_parametrics(&sub);
-        s.geometry_mut(l1).kind = GeometryKind(5);
-        s.regenerate_required_parametrics(&sub);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]
