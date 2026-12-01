@@ -420,6 +420,7 @@ impl<F: Application> System<F> {
             frustum: None,
             spline: None,
             conic: None,
+            parametric: None,
         };
         let [h1, h2] = stack;
         let (n1, n2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);

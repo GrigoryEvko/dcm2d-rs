@@ -371,6 +371,9 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Spline) => self.box_spline(g, b),
             Some(GeometryValue::Conic) => self.box_conic(g, b),
+            Some(GeometryValue::Parametric) => {
+                panic!("DCM2_gm_box (0x5bf330) of a parametric curve comes with task CB.P")
+            }
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("DCM2_gm_box (0x5bf330) of a relative transform comes with task B.4")
             }
@@ -1196,18 +1199,35 @@ impl<F: Application> System<F> {
         self.partitions[p].state_check = Some((mode, list.to_vec()));
     }
 
-    /// `DCM2_g_node_list::enable_cacheing()` (0x72c540) on one list. `DCM2_g_node::enable_cacheing` acts only on a
-    /// geometry of the type 4 (a spline), thus the call is a no-op for the slice. O(n).
-    ///
-    /// # Panics
-    ///
-    /// For a spline (task B.3).
+    /// `DCM2_g_node_list::enable_cacheing()` (0x72c540) on one list. `DCM2_g_node::enable_cacheing` (0x5f5e00) acts
+    /// only on a geometry of the type 4 with no type bit of 0xA703800: slot 198 (`param_cache_enable_cache`, 0x76de20)
+    /// turns the evaluation cache of the parametric curve on. The nodes of the slice have no member list (slot 26),
+    /// thus the recursion of the original has no effect. O(n).
     pub fn enable_cacheing(&self, list: Id<crate::model::list::NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            assert!(
-                self.geometry(g).kind.0 != 4,
-                "the cache of a spline comes with task B.3"
-            );
+            if let Some(curve) = self.geometry(g).parametric.as_deref() {
+                curve.cache.borrow_mut().set_enabled(true);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_list::disable_cacheing()` (0x72c1e0) on one list: `DCM2_g_node::disable_cacheing` (0x5f5dd0) on
+    /// each parametric curve of the type 4, slot 197 (`param_cache_disable_cache`, 0x76de40), which turns the
+    /// evaluation cache off and resets it. O(n).
+    pub fn disable_cacheing(&self, list: Id<crate::model::list::NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(curve) = self.geometry(g).parametric.as_deref() {
+                curve.cache.borrow_mut().set_enabled(false);
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::disable_parametric_cacheing()` (0x63c5e0): [`Self::disable_cacheing`] on the unknown
+    /// list (+56), the resolved list (+72), and the unresolved list (+80) of the partition `p`. O(n).
+    pub fn disable_parametric_cacheing(&self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for l in [q.unknown, q.resolved, q.unresolved] {
+            self.disable_cacheing(l);
         }
     }
 

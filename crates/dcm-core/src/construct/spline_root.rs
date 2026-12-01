@@ -110,15 +110,20 @@ impl<'a> BondGeometry<'a> {
         })
     }
 
-    /// The parametric limits of a spline or a conic: slot 66 (`parametric_limits`). O(1).
+    /// The parametric limits of a spline, a conic, or a parametric curve of the application: slot 66
+    /// (`parametric_limits`). O(1).
     ///
-    /// A conic with no extension has the limits 1 and 0 (`DCM2_conic::parametric_limits`, 0x305a80).
+    /// A conic with no extension has the limits 1 and 0 (`DCM2_conic::parametric_limits`, 0x305a80). A parametric curve
+    /// of the application gives the limits of `DCM2_parametric::parametric_limits` (0x770920).
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::spline_curve`] for a geometry that is not a conic.
+    /// For the panics of [`Self::spline_curve`] for a geometry that is not a conic or a parametric curve.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
+        if let Some(curve) = self.parametric {
+            return curve.curve.limits();
+        }
         if self.conic.is_some() {
             return ParametricLimits {
                 limited: true,
@@ -451,6 +456,10 @@ pub fn parametric_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i
             let e = curve.conic_evaluator(ctx, t, true);
             (e.point, e.first)
         }
+        GeometryKind::PARAMETRIC => {
+            let e = curve.parametric_app_evaluator(ctx, t, true, side, super::parametric::POINT_AND_TANGENT);
+            (e.point, e.first)
+        }
         other => panic!(
             "the evaluator (slot 61) of the parametric type {} comes with task G.7",
             other.0
@@ -500,6 +509,9 @@ pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: 
         }
     } else if curve.kind == GeometryKind::CONIC {
         curve.conic_evaluator(&globals.view, t, true)
+    } else if curve.kind == GeometryKind::PARAMETRIC {
+        // `DCM2_curve_data(g, t, true, side)` (0x2c0370) asks slot 61 for P, P′, and P″.
+        curve.parametric_app_evaluator(&globals.view, t, true, side, super::parametric::ALL_THREE)
     } else {
         curve.spline_evaluator(&globals.view, t, true, side)
     };
@@ -1004,24 +1016,29 @@ fn line_turning_point_with_info(
     (Some((hg_out, hl_out)), info)
 }
 
-/// `BH_bracket_parameter` of the limits of a spline in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
-/// solver become lo and hi. The result is `true`. O(1).
+/// `BH_bracket_parameter` of the limits of a curve in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
+/// solver become lo and hi. The result is `false` if x moves to a bound. O(1).
 ///
 /// `gdb` measured the bounds 0 and 1 in `check_parameters` for the spline of `b3_comsol_spline`. In the add of the
 /// COINCIDENT 31 of `x2_comsol_spline`, `gdb` measured the handler: a `DCM2_para_limits`, whose slot 7 is the base
 /// `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00), not `DCM2_gen_bound_handler::BH_bracket_parameter`
-/// (0x2bb1e0). The base moves an x outside the bounds by more than the accuracy to the bound. The port stops for an x
-/// outside the bounds, thus the two agree on each path that does not stop.
+/// (0x2bb1e0). The base gets the accuracy a of `BH_parameter_accuracy` (slot 11, 0x2b9c60: slot 187 of the curve). An
+/// x more than hi + a (the first bound, `comisd` with `jbe`, thus a NaN stays) becomes hi, and else an x less than lo
+/// − a becomes lo. The two give `false`.
 ///
-/// # Panics
-///
-/// For an x outside the limits (`bounds_for_parameter` and the map of the parameter, task B.3).
-pub fn bracket_parameter(solver: &mut Newton1d, lo: f64, hi: f64) -> bool {
-    assert!(
-        crate::branch::jbe(lo, solver.x) && crate::branch::jbe(solver.x, hi),
-        "DCM2_gen_bound_handler::BH_bracket_parameter (0x2bb1e0) of a parameter outside the limits comes with task B.3"
-    );
+/// The test application of the oracle gives the limits of a parametric curve as (min, max), thus hi is the minimum
+/// and a parameter in the curve can be more than hi + a (measured in `cb_parametric_open`: the help parameter 1.2 of
+/// the limits −2 and 2).
+pub fn bracket_parameter(solver: &mut Newton1d, lo: f64, hi: f64, accuracy: f64) -> bool {
     (solver.lower, solver.upper) = (lo, hi);
+    if !crate::branch::jbe(solver.x, hi + accuracy) {
+        solver.x = hi;
+        return false;
+    }
+    if lo - accuracy > solver.x {
+        solver.x = lo;
+        return false;
+    }
     true
 }
 
@@ -1784,8 +1801,8 @@ pub fn dm_like_minimum_distance(
     globals: &BondGlobals,
 ) -> bool {
     let (spline_first, curve, other) = match (g1.kind, g2.kind) {
-        (GeometryKind::SPLINE, GeometryKind::POINT | GeometryKind::LINE) => (true, g1, g2),
-        (GeometryKind::POINT | GeometryKind::LINE, GeometryKind::SPLINE) => (false, g2, g1),
+        (GeometryKind::SPLINE | GeometryKind::PARAMETRIC, GeometryKind::POINT | GeometryKind::LINE) => (true, g1, g2),
+        (GeometryKind::POINT | GeometryKind::LINE, GeometryKind::SPLINE | GeometryKind::PARAMETRIC) => (false, g2, g1),
         (k1, k2) => panic!(
             "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
             k1.0, k2.0
@@ -2215,18 +2232,24 @@ mod tests {
             x: 0.0,
             ..Newton1d::default()
         };
-        assert!(bracket_parameter(&mut solver, 0.0, 1.0));
+        assert!(bracket_parameter(&mut solver, 0.0, 1.0, 1e-8));
         assert_eq!((solver.lower, solver.upper), (0.0, 1.0));
     }
 
     #[test]
-    #[should_panic(expected = "BH_bracket_parameter (0x2bb1e0) of a parameter outside the limits")]
-    fn a_parameter_outside_the_limits_stops() {
+    fn a_parameter_outside_the_limits_moves_to_the_limit() {
         let mut solver = Newton1d {
             x: 1.5,
             ..Newton1d::default()
         };
-        let _ = bracket_parameter(&mut solver, 0.0, 1.0);
+        assert!(!bracket_parameter(&mut solver, 0.0, 1.0, 1e-8));
+        assert_eq!(solver.x, 1.0);
+        solver.x = -0.5;
+        assert!(!bracket_parameter(&mut solver, 0.0, 1.0, 1e-8));
+        assert_eq!(solver.x, 0.0);
+        // Within the accuracy, the parameter stays.
+        solver.x = 1.0 + 1e-9;
+        assert!(bracket_parameter(&mut solver, 0.0, 1.0, 1e-8));
     }
 
     #[test]

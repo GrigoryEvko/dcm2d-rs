@@ -649,9 +649,18 @@ impl<F: Application> AppFrustum<F> {
     }
 }
 
+/// The evaluator of a parametric curve in a bond (refer to `construct::parametric`): the deferred reads of the
+/// geometries with no cache, then the callback.
+impl<F: Application> crate::construct::parametric::ParametricCallbacks for AppFrustum<F> {
+    fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
+        self.send_frustum_reads();
+        Self::parametric_evaluator(self, g, t, requested)
+    }
+}
+
 /// The callbacks of [`Parametrics`] (`frus_app.cpp` 0x543d30 thru 0x5445a0) and [`Offsets`] (0x545430 thru
-/// 0x545770). The core has no port of a parametric curve or of an offset curve: the add of a parametric curve stops by
-/// name (`add_g_to_partition`), and `DCM_add_offset_g` is a stub of `dcm-capi`. Thus no path of the core calls them.
+/// 0x545770). The parametric curve of the application calls the members of [`Parametrics`] (refer to
+/// `system::parametric`). `DCM_add_offset_g` is a stub of `dcm-capi`, thus no path of the core calls [`Offsets`].
 impl<F: Application> AppFrustum<F> {
     pub(crate) fn parametric_limits(&self, g: AppPtr) -> Option<[f64; 2]> {
         self.unported("DCM_parametric_limits");

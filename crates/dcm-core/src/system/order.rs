@@ -166,6 +166,9 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
                     .expect("a conic geometry has its curve");
                 conic.active().curve.evaluate(0.5).1
             }
+            GeometryValue::Parametric => {
+                panic!("the position (slot 169) of a parametric curve in the order of a set comes with task CB.P")
+            }
             GeometryValue::RelativeTransform { .. } => {
                 panic!("the position of a relative transform in the order of a set comes with task B.4")
             }

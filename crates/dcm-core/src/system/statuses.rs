@@ -208,6 +208,9 @@ impl<F: Application> System<F> {
             Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
             Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
             Some(GeometryValue::Conic) => panic!("the under-defined bits of a conic come with task C.1et"),
+            Some(GeometryValue::Parametric) => {
+                panic!("the under-defined bits of a parametric curve come with task CB.P")
+            }
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("the under-defined bits of a relative transform come with task B.4")
             }
@@ -1441,6 +1444,9 @@ impl<F: Application> System<F> {
             self.globals.cache_status = 3;
         }
         self.reset_drag_and_move_arrays(p);
+        // `DCM2_g_node_list::disable_cacheing` (0x72c1e0) on the lists +56, +72, and +80 (decompiled lines 152 thru
+        // 154).
+        self.disable_parametric_cacheing(p);
         let partition = &mut self.partitions[p];
         partition.unambiguous_watermark = false;
         partition.eqd_resolution_issues = false;

@@ -375,6 +375,7 @@ impl<F: Application> System<F> {
             frustum: None,
             spline: None,
             conic: None,
+            parametric: None,
         }
     }
 

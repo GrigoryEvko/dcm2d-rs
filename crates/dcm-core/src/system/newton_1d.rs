@@ -79,14 +79,19 @@ impl Nr1Geometry {
     /// (`DCM2_conic::parametric_n_discons`, 0x307ae0, gives 0), thus `construct_internal_discontinuities` (0x3c05b0)
     /// clears the byte +48 of the map, and the result is `t`. O(1).
     ///
+    /// The map of a parametric curve of the application with a gap stops by name at each evaluation of the curve
+    /// (`DiscontinuityMap::snapped_parameter`), thus a solve that reaches this function has a map with no gap, and
+    /// the result is `t`.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not an ellipse, a spline, or a conic (the discontinuity maps of the curves, task B.3).
+    /// For a geometry that is not an ellipse, a parametric curve, a spline, or a conic (the discontinuity maps of the
+    /// curves, task B.3).
     pub(crate) fn snapped_parameter(&self, t: f64) -> f64 {
         assert!(
             matches!(
                 self.kind,
-                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC
+                GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
             ),
             "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
             self.kind.0
@@ -108,7 +113,7 @@ impl Nr1Geometry {
         assert!(
             matches!(
                 self.kind,
-                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC
+                GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
             ),
             "in_parameter_discontinuity (slot 228, 0x307b90) of the geometry type {} comes with task B.3",
             self.kind.0
@@ -766,7 +771,7 @@ impl Newton1d {
             self.x = g.snapped_parameter(self.x);
         }
         let limits = si.limits();
-        if !self.initialise(limits, relative) {
+        if !self.initialise(limits, relative, geometry.map(|g| g.accuracy)) {
             (self.status, self.failure) = (0, 0);
             self.result = self.x;
             return (false, None);
@@ -865,9 +870,12 @@ impl Newton1d {
     /// The limits of an ellipse (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) set the bounds ±10π and give
     /// `true`. Unless the parameter is unmapped, an x more than 2π decreases by 2π until it is not more than 2π, then
     /// an x less than −ε₁₀ increases by 2π until it is not less (a NaN does not change).
-    fn initialise(&mut self, limits: Nr1Limits, relative: f64) -> bool {
+    ///
+    /// The limits of a curve (`DCM2_para_limits`) use the same base function with the parametric accuracy of the curve
+    /// (`curve_accuracy`, slot 187 of the geometry of slot 8).
+    fn initialise(&mut self, limits: Nr1Limits, relative: f64, curve_accuracy: Option<f64>) -> bool {
         self.handler = limits;
-        let ok = self.bracket_parameter(limits, relative);
+        let ok = self.bracket_parameter(limits, relative, curve_accuracy);
         if ok {
             // +24 becomes null, and `BH_initialise` (slot 5, 0x2b99e0, also of `DCM2_ellipse_limits`) writes 0 into
             // the state +8 of the two bounds.
@@ -879,9 +887,19 @@ impl Newton1d {
 
     /// `BH_bracket_parameter` (slot 7) of the limit handler of [`Self::initialise`]. O(1), and O(k) in the periods
     /// of an ellipse parameter.
-    fn bracket_parameter(&mut self, limits: Nr1Limits, relative: f64) -> bool {
+    ///
+    /// # Panics
+    ///
+    /// For the limits of a curve with no curve accuracy (an interface with no geometry in slot 8).
+    fn bracket_parameter(&mut self, limits: Nr1Limits, relative: f64, curve_accuracy: Option<f64>) -> bool {
         if let Nr1Limits::Curve { lo, hi } = limits {
-            return crate::construct::spline_root::bracket_parameter(self, f64::from_bits(lo), f64::from_bits(hi));
+            let accuracy = curve_accuracy.expect("an interface with the limits of a curve has the curve (slot 8)");
+            return crate::construct::spline_root::bracket_parameter(
+                self,
+                f64::from_bits(lo),
+                f64::from_bits(hi),
+                accuracy,
+            );
         }
         let b = bracket_limits(limits, self.x, self.lower, self.upper, relative);
         (self.x, self.lower, self.upper) = (b.x, b.lower, b.upper);

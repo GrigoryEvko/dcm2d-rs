@@ -100,8 +100,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the size type 11 and for a parametric curve (4), which have no port. The set types 7 thru 10 make a set g
-    /// node: refer to `add_set_g_node` in the module `set_node`.
+    /// For the size type 11, which has no port. The set types 7 thru 10 make a set g node: refer to `add_set_g_node` in
+    /// the module `set_node`. A parametric curve (4) gets a `DCM2_parametric`: refer to the module `parametric`.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let node = self.add_g_to_partition(ag);
         // The manager deletes the two checkers after each add, also after a null result.
@@ -124,13 +124,6 @@ impl<F: Application> System<F> {
         if matches!(kind.0, 5 | 6) {
             return None;
         }
-        // A parametric curve (4) gets a `DCM2_parametric` (0x7728d0) from `make_geometry_data` (0x5e4750), and its
-        // cache refresh asks `parametric_direction`, `parametric_limits`, and `parametric_n_discons` (measured in
-        // `cb_parametric_open`). The port has no `DCM2_parametric`.
-        assert!(
-            kind.0 != 4,
-            "DCM2_parametric (0x7728d0), the geometry of a parametric curve in add_g, has no port (task CB.P)"
-        );
         let p = self.main;
         if let Some(set) = SetKind::of(kind) {
             return self.add_set_g_node(p, ag, set);
@@ -144,7 +137,15 @@ impl<F: Application> System<F> {
         );
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::new());
-        let node = self.insert_g_node(Geometry::new(kind, ag, caching), bonds);
+        let mut geometry = Geometry::new(kind, ag, caching);
+        if kind == GeometryKind::PARAMETRIC {
+            // `make_geometry_data` (0x5e4750) makes a `DCM2_parametric` (0x7728d0) for the type 4. Its cache refresh
+            // asks `parametric_direction`, `parametric_limits`, and `parametric_n_discons` (measured in
+            // `cb_parametric_open`).
+            let relative = self.globals.resolutions.relative;
+            geometry.parametric = Some(Box::new(super::parametric::ParametricGeometry::new(relative)));
+        }
+        let node = self.insert_g_node(geometry, bonds);
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
         self.set_creation_number(node);
@@ -342,6 +343,11 @@ impl<F: Application> System<F> {
             // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
             // `DCM2_conic::update_cached_value` (0x3056a0) has no body (refer to `super::conic`).
             Some(GeometryValue::Spline | GeometryValue::Conic) | None => return,
+            // `DCM2_parametric::update_cached_value(all)` (0x771ea0), refer to `super::parametric`.
+            Some(GeometryValue::Parametric) => {
+                self.update_parametric_cache(node, all);
+                return;
+            }
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
             }

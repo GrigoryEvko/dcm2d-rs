@@ -103,6 +103,9 @@ pub struct Geometry {
     /// The data of a `DCM2_conic` (type 6) and of its `DCM2_conic_g_node_data`. `None` for each other geometry. Refer
     /// to [`super::conic`].
     pub conic: Option<Box<super::conic::ConicGeometry>>,
+    /// The data of a `DCM2_parametric` of the application (type 4). `None` for each other geometry. Refer to
+    /// [`super::parametric`].
+    pub parametric: Option<Box<super::parametric::ParametricGeometry>>,
 }
 
 impl Geometry {
@@ -131,6 +134,8 @@ impl Geometry {
             GeometryKind::SPLINE => Some(GeometryValue::Spline),
             // A `DCM2_conic` (0x306f40). Its data is in `Geometry::conic`.
             GeometryKind::CONIC => Some(GeometryValue::Conic),
+            // A `DCM2_parametric` (0x7728d0). Its data is in `Geometry::parametric`.
+            GeometryKind::PARAMETRIC => Some(GeometryValue::Parametric),
             _ => None,
         };
         Self {
@@ -151,6 +156,7 @@ impl Geometry {
             relative_transform: None,
             spline: None,
             conic: None,
+            parametric: None,
         }
     }
 
@@ -187,6 +193,7 @@ impl Geometry {
             relative_transform: None,
             spline: None,
             conic: None,
+            parametric: None,
         }
     }
 
@@ -230,6 +237,7 @@ impl Geometry {
             relative_transform: None,
             spline: None,
             conic: None,
+            parametric: None,
         }
     }
 

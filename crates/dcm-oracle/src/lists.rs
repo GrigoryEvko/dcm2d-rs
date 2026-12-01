@@ -413,8 +413,8 @@ pub fn port_geometry_state(system: &System<PortApp>, g: Id<GNode>) -> GeometrySt
             minor_radius,
         }) => vec![centre.x, centre.y, direction.x, direction.y, major_radius, minor_radius],
         Some(GeometryValue::Pattern2d { values, .. }) => values.to_vec(),
-        // The reader of the original gives no cached values for the types 5 and 6.
-        Some(GeometryValue::Spline | GeometryValue::Conic) | None => Vec::new(),
+        // The reader of the original gives no cached values for the types 4, 5, and 6.
+        Some(GeometryValue::Spline | GeometryValue::Conic | GeometryValue::Parametric) | None => Vec::new(),
         Some(GeometryValue::RelativeTransform { .. }) => {
             panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
         }

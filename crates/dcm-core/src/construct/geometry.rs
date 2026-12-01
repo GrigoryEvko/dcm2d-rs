@@ -118,6 +118,9 @@ pub struct BondGeometry<'a> {
     /// The curve of the active cache of a conic (the pointer +720, else "app-con"), borrowed from the conic data of the
     /// system, or `None`. Refer to [`ConicRef`].
     pub conic: Option<ConicRef<'a>>,
+    /// The parametric curve of the application, borrowed from the system with the application, or `None`. Refer to
+    /// [`super::parametric::ParametricRef`].
+    pub parametric: Option<super::parametric::ParametricRef<'a>>,
 }
 
 /// The conic that a bond reads: the curve of the active cache of the `DCM2_conic`, borrowed from the conic data of the
@@ -154,6 +157,7 @@ impl BondGeometry<'_> {
             frustum: None,
             spline: None,
             conic: None,
+            parametric: None,
         }
     }
 
@@ -175,6 +179,10 @@ impl BondGeometry<'_> {
             self.conic.is_none(),
             "{function} ({address:#x}) of a conic comes with task C.1et"
         );
+        assert!(
+            self.parametric.is_none(),
+            "{function} ({address:#x}) of a parametric curve comes with task CB.P"
+        );
         BondGeometry {
             kind: self.kind,
             value: self.value,
@@ -183,6 +191,7 @@ impl BondGeometry<'_> {
             frustum: self.frustum,
             spline: None,
             conic: None,
+            parametric: None,
         }
     }
 

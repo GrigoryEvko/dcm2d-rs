@@ -1,0 +1,304 @@
+//! The data of a parametric curve of the application (`DCM_PARAMETRIC`, the type 4): the evaluation cache
+//! `DCM2_parametric_evaluation_cache`, the discontinuity map `DCM2_discontinuity_map`, and the curve extension
+//! `DCM2_gm_extension`.
+//!
+//! The library evaluates a parametric curve only through the callbacks of the application. These types hold the
+//! values that the library keeps between the callbacks. They are pure data: the system calls the application, and
+//! these types give the decisions of the original (refer to `system::parametric` and `construct::parametric`).
+
+use d3u::geom::Vec2;
+
+use super::help_parameter::{ParametricLimits, map_to_period};
+
+/// One entry of the evaluation cache: the parameter, and the point and the two derivatives that the application gave
+/// at that parameter (`None` for an output that the library did not ask for).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct CachedEvaluation {
+    /// The parameter (+0 of the entry)
+    pub t: f64,
+    /// P, P′, and P″ (+8, +24, +40), with the three flag bytes +56 thru +58
+    pub values: [Option<Vec2>; 3],
+}
+
+/// `DCM2_parametric_evaluation_cache` (0x158 bytes, constructor 0x76c880): the last evaluations of the application
+/// at the two limits and in a ring of three entries.
+///
+/// The parametric curve keeps the cache at +488. The caching is off after the constructor (+340 = 0).
+#[derive(Clone, PartialEq, Debug)]
+pub struct EvaluationCache {
+    /// The entry +8 with its flag +328: the evaluation at the second output of the parametric limits
+    pub at_second: Option<CachedEvaluation>,
+    /// The entry +72 with its flag +329: the evaluation at the first output of the parametric limits
+    pub at_first: Option<CachedEvaluation>,
+    /// The ring of three entries (+136, 64 bytes each)
+    pub ring: [CachedEvaluation; 3],
+    /// The number of entries of the ring that hold a value (+332, a maximum of 3)
+    pub count: i32,
+    /// The index of the last entry that the ring got (+336). The reset writes 2, thus the next entry is 0
+    pub last: i32,
+    /// The caching flag (+340): `set_cacheing_enabled` (0x76cb60) writes it
+    pub enabled: bool,
+}
+
+impl Default for EvaluationCache {
+    /// The constructor `DCM2_parametric_evaluation_cache(const DCM2_parametric*)` (0x76c880): all entries are empty,
+    /// the count is 0, the last index is 2, and the caching is off.
+    fn default() -> Self {
+        Self {
+            at_second: None,
+            at_first: None,
+            ring: [CachedEvaluation::default(); 3],
+            count: 0,
+            last: 2,
+            enabled: false,
+        }
+    }
+}
+
+impl EvaluationCache {
+    /// `reset_cached_values` (0x76cb90): the count becomes 0, the last index 2, and the two flags of the limits
+    /// become 0. The ring keeps its old values, but the count hides them. O(1).
+    pub fn reset(&mut self) {
+        self.count = 0;
+        self.last = 2;
+        self.at_second = None;
+        self.at_first = None;
+    }
+
+    /// `set_cacheing_enabled(on)` (0x76cb60): write the flag +340. `false` also resets the cache. O(1).
+    pub fn set_enabled(&mut self, on: bool) {
+        self.enabled = on;
+        if !on {
+            self.reset();
+        }
+    }
+
+    /// `get_cached_values(t, &tc, &P, &P′, &P″, flags)` (0x76cbb0) with the parametric accuracy `accuracy`: the
+    /// entry near `t`, or `None`. O(1).
+    ///
+    /// The entry of the second limit is first, then the entry of the first limit: each one is near if accuracy > |t
+    /// − tc| (`comisd` with `ja`, thus a NaN is not near). Then the ring entries 0, 1, and 2 of the count: each one
+    /// is near unless |t − tc| ≥ accuracy (`comisd` with `jnb`, thus a NaN is near).
+    #[must_use]
+    pub fn get(&self, t: f64, accuracy: f64) -> Option<CachedEvaluation> {
+        for entry in [self.at_second, self.at_first].into_iter().flatten() {
+            if accuracy > (t - entry.t).abs() {
+                return Some(entry);
+            }
+        }
+        let count = usize::try_from(self.count.clamp(0, 3)).unwrap_or(0);
+        self.ring[..count]
+            .iter()
+            .find(|entry| crate::branch::jb((t - entry.t).abs(), accuracy))
+            .copied()
+    }
+
+    /// `set_cached_values(t, P, P′, P″)` (0x76ced0) with the parametric limits `limits` (slot 66) and the parametric
+    /// accuracy `accuracy`. O(1).
+    ///
+    /// A parameter near the second limit (accuracy > |t − lo|) goes into the entry of the second limit, a parameter
+    /// near the first limit into the entry of the first limit. Each other parameter goes into the next entry of the
+    /// ring: the last index becomes 0 after 2, and the count increases to a maximum of 3.
+    pub fn set(&mut self, entry: CachedEvaluation, limits: ParametricLimits, accuracy: f64) {
+        if accuracy > (entry.t - limits.lo).abs() {
+            self.at_second = Some(entry);
+        } else if accuracy > (entry.t - limits.hi).abs() {
+            self.at_first = Some(entry);
+        } else {
+            self.last = if self.last == 2 { 0 } else { self.last + 1 };
+            if self.count <= 2 {
+                self.count += 1;
+            }
+            let index = usize::try_from(self.last).expect("the last index of the ring is 0 thru 2");
+            self.ring[index] = entry;
+        }
+    }
+}
+
+/// One discontinuity of the application: `DCM2_discon_params` (24 bytes) of `collect_external_discontinuities`
+/// (0x3bff10).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DisconParams {
+    /// The index of the discontinuity on the lower side (+0)
+    pub lower_index: i32,
+    /// The index of the discontinuity on the upper side (+4)
+    pub upper_index: i32,
+    /// The parameter of the lower side (+8)
+    pub lower: f64,
+    /// The parameter of the upper side (+16)
+    pub upper: f64,
+}
+
+/// One internal discontinuity of the map: the first 0x88 bytes of an entry of `DCM2_internal_rep_list`, from
+/// `construct_internal_discontinuities` (0x3c05b0).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InternalDiscontinuity {
+    /// The parameter of the lower side (+0)
+    pub lower: f64,
+    /// The parameter of the upper side (+8)
+    pub upper: f64,
+    /// The mapped parameter of the lower side (+16): the lower parameter minus the sum of the gaps before it
+    pub mapped: f64,
+    /// The index of the lower side (+120)
+    pub lower_index: i32,
+    /// The index of the upper side (+124)
+    pub upper_index: i32,
+}
+
+/// `DCM2_discontinuity_map` (0x38 bytes, constructor 0x3bfb30) of a parametric curve (+448).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct DiscontinuityMap {
+    /// The internal discontinuities (the list +8, with its count +12)
+    pub internal: Vec<InternalDiscontinuity>,
+    /// The byte +48: `true` if a discontinuity has a gap (upper − lower > the accuracy)
+    pub has_gaps: bool,
+}
+
+impl DiscontinuityMap {
+    /// `project_and_sort(list)` (0x3c0010) for a curve with limits (`limited`): no change. For a periodic curve,
+    /// each parameter goes into the period, and the lower parameter decreases by the period if it is after the upper
+    /// parameter. O(n) in the discontinuities.
+    ///
+    /// `period_limits` are the parametric limits of slot 66 (the period and 0 for a periodic curve), and `tolerance`
+    /// is the manager globals +104.
+    ///
+    /// # Panics
+    ///
+    /// If the parameters of a periodic curve are not in an increasing sequence: the heap sort and the rotation of the
+    /// list (0x3c0010) come with task CB.P.
+    pub fn project_and_sort(list: &mut [DisconParams], period_limits: ParametricLimits, tolerance: f64, accuracy: f64) {
+        if list.is_empty() || period_limits.limited {
+            return;
+        }
+        let (hi, lo) = (period_limits.hi, period_limits.lo);
+        let span = hi - lo;
+        for entry in list.iter_mut() {
+            entry.lower = map_to_period(entry.lower, tolerance, hi, lo);
+            entry.upper = map_to_period(entry.upper, tolerance, hi, lo);
+            if entry.lower > entry.upper + accuracy {
+                entry.lower -= span;
+            }
+        }
+        let sorted = list
+            .windows(2)
+            .all(|pair| crate::branch::jbe(pair[0].lower, pair[1].lower));
+        assert!(
+            sorted,
+            "the sort of the discontinuities of a periodic parametric curve (project_and_sort, 0x3c0010) comes with task \
+             CB.P"
+        );
+    }
+
+    /// `construct_internal_discontinuities(list)` (0x3c05b0) with the parametric accuracy `accuracy` (slot 187): the
+    /// discontinuities that are nearer than the accuracy become one. O(n) in the discontinuities.
+    pub fn construct(&mut self, list: &[DisconParams], accuracy: f64) {
+        self.internal.clear();
+        self.has_gaps = false;
+        let mut gaps = 0.0;
+        let mut i = 0;
+        while i < list.len() {
+            let first = list[i];
+            i += 1;
+            let (mut lower, mut upper) = (first.lower, first.upper);
+            let (mut lower_index, mut upper_index) = (first.lower_index, first.upper_index);
+            while i < list.len() {
+                let next = list[i];
+                if accuracy + upper < next.lower {
+                    break;
+                }
+                if accuracy > (lower - next.lower).abs() && next.lower_index <= lower_index {
+                    lower = next.lower;
+                    lower_index = next.lower_index;
+                }
+                if crate::branch::jbe(accuracy, (upper - next.upper).abs()) {
+                    if next.upper > upper {
+                        upper_index = next.upper_index;
+                        upper = next.upper;
+                    }
+                } else if next.upper_index >= upper_index {
+                    upper = next.upper;
+                    upper_index = next.upper_index;
+                }
+                i += 1;
+            }
+            self.internal.push(InternalDiscontinuity {
+                lower,
+                upper,
+                mapped: lower - gaps,
+                lower_index,
+                upper_index,
+            });
+            if !crate::branch::jbe(upper - lower, accuracy) {
+                self.has_gaps = true;
+                gaps += upper - lower;
+            }
+        }
+    }
+
+    /// `n_discons(context 0)` (0x3c0810): the number of internal discontinuities. O(1).
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.internal.len()
+    }
+
+    /// `snapped_parameter(t)` (0x3c1210) of a map with no gap: `t`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a map with a gap (task CB.P).
+    #[must_use]
+    pub fn snapped_parameter(&self, t: f64) -> f64 {
+        assert!(
+            !self.has_gaps,
+            "DCM2_discontinuity_map::snapped_parameter (0x3c1210) of a map with a gap comes with task CB.P"
+        );
+        t
+    }
+
+    /// `mapped_parameter(t)` (0x3c0e10) of a map with no gap: `t`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a map with a gap (task CB.P).
+    #[must_use]
+    pub fn mapped_parameter(&self, t: f64) -> f64 {
+        assert!(
+            !self.has_gaps,
+            "DCM2_discontinuity_map::mapped_parameter (0x3c0e10) of a map with a gap comes with task CB.P"
+        );
+        t
+    }
+
+    /// `unmapped_parameter(t)` (0x3c0fb0) of a map with no gap: `t`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a map with a gap (task CB.P).
+    #[must_use]
+    pub fn unmapped_parameter(&self, t: f64) -> f64 {
+        assert!(
+            !self.has_gaps,
+            "DCM2_discontinuity_map::unmapped_parameter (0x3c0fb0) of a map with a gap comes with task CB.P"
+        );
+        t
+    }
+}
+
+/// `DCM2_gm_extension` (0x30 bytes): the extension of a parametric curve at one end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurveExtension {
+    /// The `DCM_para_ext_end` (+8): 0 is the minimum end, 1 the maximum end
+    pub end: i32,
+    /// The `DCM_para_ext_type` (+12)
+    pub ext_type: i32,
+    /// The `DCM_para_ext_start_type` (+16)
+    pub start_type: i32,
+    /// The `DCM_para_ext_end_type` (+20)
+    pub end_type: i32,
+    /// The two parameters of the extension (+24, +32)
+    pub parameters: [f64; 2],
+    /// The active flag (+40): `DCM2_disable_parametric_extensions` clears it for a time
+    pub active: bool,
+    /// The byte +41: the extension comes from the profile frustum (the call origin 1)
+    pub profile: bool,
+}
