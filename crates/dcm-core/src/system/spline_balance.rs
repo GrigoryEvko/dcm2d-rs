@@ -93,6 +93,10 @@ impl<F: Application> System<F> {
         if kind == 6 {
             return self.conic_balance(g, rows);
         }
+        if kind == 4 {
+            // A parametric curve of the application goes to `LABEL_7` after the rows (0x62f320, decompiled line 141).
+            return (rows, 0);
+        }
         assert!(
             kind == 5,
             "the regenerated parametric of the type {kind} in sum_constraints (0x62f320) comes with task B.3"
