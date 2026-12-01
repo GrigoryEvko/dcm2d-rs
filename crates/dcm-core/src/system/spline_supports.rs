@@ -139,23 +139,22 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::regenerated_anywhere` (0x5df430). O(b) in the bonds of `g`.
     ///
     /// A geometry type outside 4 to 6 gives `false`. A regenerated parametric ([`Self::a_regenerated_parametric`] with
-    /// `false`) gives `true`.
-    ///
-    /// # Panics
-    ///
-    /// For a type 4 to 6 that is not a regenerated parametric: the walk of the null-terminated list at +16 of the
-    /// object at +112 of the g node (0x5df46c) comes with task B.3.
+    /// `false`) gives `true`. Else the walk of the null-terminated array +16 of the split data +112 (0x5df46c): the
+    /// split children of a `DCM2_split_parent_data` (0x9ae2a0, the array is null with no child). A child that is
+    /// regenerated anywhere (slot 126) gives `true`. The array +16 of a `DCM2_split_child_data` is null (0x9ae470),
+    /// thus a split child has no walk. O(c) in the split children, plus the bonds of each one.
     #[must_use]
     pub fn regenerated_anywhere(&self, g: Id<GNode>) -> bool {
         if !(4..=6).contains(&self.geometry(g).kind.0) {
             return false;
         }
-        assert!(
-            self.a_regenerated_parametric(g, false),
-            "the walk of the list +112 in DCM2_g_node_data::regenerated_anywhere (0x5df430) of a parametric that is \
-             not regenerated comes with task B.3"
-        );
-        true
+        if self.a_regenerated_parametric(g, false) {
+            return true;
+        }
+        self.split_nodes
+            .parent
+            .iter()
+            .any(|(&child, &parent)| parent == g && self.regenerated_anywhere(child))
     }
 
     /// The position of a point dependee in the present apply-transforms state: slot 50 (`point_value(true)`). O(1).
@@ -351,7 +350,8 @@ impl<F: Application> System<F> {
     /// 1. Slot 13 of the node data (`offset_base`) gives the curve itself, and its slot 106 is the base
     ///    `DCM2_g_node::get_supports_basic_underdef_status`, thus slot 40 of the node data gives the bits
     ///    ([`Self::spline_supports_basic_underdef_status`] or [`Self::conic_supports_basic_underdef_status`] with `at`
-    ///    and a4).
+    ///    and a4). A parametric curve of the application has the base node data, thus slot 40 is the base function
+    ///    ([`Self::supports_basic_underdef_status`]).
     /// 2. Slot 12 of the node data is the base `offset_node`: no offset path.
     /// 3. With the flag, or with bits that do not have 0x2000, the result is the bits (the jump at 0xb4c5fd to the
     ///    return). Else slot 16 of the node data makes the stack again. The dependees from its top whose type bits
@@ -360,12 +360,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline or a conic (slot 40 of the other node data), for an offset curve, and for
-    /// the panics of the called functions: task B.3.
+    /// For a geometry that is not a spline, a conic, or a parametric curve (slot 40 of the other node data), for an
+    /// offset curve, and for the panics of the called functions: task B.3.
     pub fn regenerated_underdefined_statuses(&mut self, g: Id<GNode>, at: ApplyState, a4: bool, d: f64, a: f64) -> i32 {
         let kind = self.geometry(g).kind;
         assert!(
-            kind == GeometryKind::SPLINE || kind == GeometryKind::CONIC,
+            kind == GeometryKind::SPLINE || kind == GeometryKind::CONIC || kind == GeometryKind::PARAMETRIC,
             "the supports of a regenerated parametric of the geometry type {} (slot 40 of the node data) come with \
              task B.3",
             kind.0
@@ -374,10 +374,10 @@ impl<F: Application> System<F> {
             self.offset_base(g) == g,
             "the offset path of calculate_underdefined_statuses (0xb4c680) comes with task B.3"
         );
-        let (mut bits, flag) = if kind == GeometryKind::CONIC {
-            self.conic_supports_basic_underdef_status(g, at, a4)
-        } else {
-            self.spline_supports_basic_underdef_status(g, at, a4)
+        let (mut bits, flag) = match kind {
+            GeometryKind::CONIC => self.conic_supports_basic_underdef_status(g, at, a4),
+            GeometryKind::SPLINE => self.spline_supports_basic_underdef_status(g, at, a4),
+            _ => self.supports_basic_underdef_status(g, at, a4),
         };
         if flag || bits & UNDERDEFINED_DEPENDEE == 0 {
             return bits;
@@ -401,8 +401,9 @@ impl<F: Application> System<F> {
     ///
     /// With points only, `get_transform_from_rigid_scalable` (0xb61700) gives `false` (no type 4 to 6 or 18 to 21),
     /// the search of a line or a type 3 (0xb64093) finds none, and `get_scale` (0xb63e20) finds no type 2, 3, or 12.
-    /// Thus [`Self::two_furthest_points`] gets the flag `true`, and [`Self::transform_from_two_points`] makes T. A
-    /// transform that [`Self::check_transform_consistent`] rejects gives 0.
+    /// Thus [`Self::two_furthest_points`] gets the flag `true`. With no point B (one point, or all points near A), the
+    /// result is 0x10000 (the decompiled `stru_10000`). Else [`Self::transform_from_two_points`] makes T. A transform
+    /// that [`Self::check_transform_consistent`] rejects gives 0.
     ///
     /// A consistent T (0xb63f90) that is the identity (`am_i_identity(a, d)`) gives 0. Else the rotation of T
     /// (`DCM2_transform_2d::rotation(a)`, 0xb1a6d0: `atan2(s, c)`, or 0.0 if a is more than |s| and |c|) is a rotation
@@ -422,7 +423,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, for fewer than two points far apart (0xb64140), for a transform from two
+    /// For a geometry that is not a point, for a transform from two
     /// points that fails (0xb64109), and for a scale that is not the identity (the scaled path of
     /// `check_if_has_translation`): task B.3.
     pub fn calculate_regenerated(&mut self, calc: &RegeneratedCalc) -> i32 {
@@ -433,8 +434,9 @@ impl<F: Application> System<F> {
                 self.geometry(g).kind.0
             );
         }
+        // With no point B (one point, or the points near A), no line, and no scale, the result is 0x10000 (0xb63f66).
         let (Some(first), Some(second)) = self.two_furthest_points(calc) else {
-            panic!("calculate_regenerated (0xb64140) with fewer than two points far apart comes with task B.3");
+            return 0x1_0000;
         };
         let mut t = Transform2d::IDENTITY;
         assert!(
@@ -813,11 +815,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "regenerated_anywhere (0x5df430) of a parametric that is not regenerated")]
-    fn regenerated_anywhere_of_a_fixed_spline_stops() {
+    fn a_fixed_spline_with_no_split_child_is_not_regenerated_anywhere() {
         let (mut s, _, g, _) = processed();
         s.fix(g);
-        let _ = s.regenerated_anywhere(g);
+        assert!(!s.regenerated_anywhere(g));
     }
 
     #[test]

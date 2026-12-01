@@ -90,12 +90,7 @@ impl<F: Application> System<F> {
     /// `DCM2_conic_g_node_data::apply_shape_change` (0x3094a0, `System::conic_apply_shape_change`).
     pub(crate) fn regenerate_during_compute(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> bool {
         self.regen_para_transform_subs(g);
-        let applied = if self.geometry(g).kind == GeometryKind::CONIC {
-            self.conic_apply_shape_change(g, a1)
-        } else {
-            self.apply_shape_change(g, true, 0, a1, a2)
-        };
-        if !applied {
+        if !self.apply_shape_change(g, true, 0, a1, a2) {
             return false;
         }
         let p = self.idim_sys(g);
@@ -130,7 +125,7 @@ impl<F: Application> System<F> {
     /// A node of a partition list gives the owner of the list ([`Self::partition_of`]). A node in no such list (a
     /// node of a subdiagram decomposition or a split child, which the solve of one partition makes) gives the
     /// partition of the active g2 globals, which is the partition of the solve.
-    fn idim_sys(&self, g: Id<GNode>) -> Id<super::Partition> {
+    pub(crate) fn idim_sys(&self, g: Id<GNode>) -> Id<super::Partition> {
         self.g_nodes[g]
             .links
             .list_field()
@@ -182,6 +177,25 @@ impl<F: Application> System<F> {
             .unwrap_or(g)
     }
 
+    /// Slot 21 of the node data of `g`, `apply_shape_change(a1, apply_type, a3, a4)`: the function of the spline node
+    /// data ([`Self::spline_apply_shape_change`]), of the conic node data ([`Self::conic_apply_shape_change`] with
+    /// `a3`), or of the base node data ([`Self::base_apply_shape_change`], for a parametric curve of the application).
+    /// O(n) in the control points, the dependents, and the p nodes of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of the three functions.
+    pub(crate) fn apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
+        let geometry = self.geometry(g);
+        if geometry.spline.is_some() {
+            self.spline_apply_shape_change(g, a1, apply_type, a3, a4)
+        } else if geometry.kind == GeometryKind::CONIC {
+            self.conic_apply_shape_change(g, a3)
+        } else {
+            self.base_apply_shape_change(g, a1, apply_type)
+        }
+    }
+
     /// `DCM2_spline_g_node_data::apply_shape_change(a1, apply_type, a3, a4)` (slot 21 of the node data, 0x99b250) of
     /// the spline `g`. O(n) in the control points and the p nodes of `g`.
     ///
@@ -218,7 +232,7 @@ impl<F: Application> System<F> {
     ///
     /// For the paths that no scenario reaches: the returns of the step 1, a spline with split children
     /// (`relative_has_dependees`), and a spline in a set. Also for the stops of the called functions.
-    pub(crate) fn apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
+    fn spline_apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
         // The two arguments that the original does not read.
         let _ = (a1, apply_type);
         if self.spline(g).rigidity == 0 {

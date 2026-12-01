@@ -605,7 +605,7 @@ impl<F: Application> System<F> {
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
-        if kinds.contains(&GeometryKind::SPLINE) {
+        if kinds.contains(&GeometryKind::SPLINE) || kinds.contains(&GeometryKind::PARAMETRIC) {
             self.assert_no_satisfied_reads(d);
             return self.spline_coincident_satisfied(d, t, correct);
         }
@@ -775,7 +775,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a specified half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, task S.3).
-    fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
         assert!(
             self.d_nodes[d].data.half_spaces == [0, 0],
             "DCM2_d_node_util::half_space_satisfied of DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) \
