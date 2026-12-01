@@ -7,11 +7,13 @@
 //! the partition of `g`, which calls `DCM2_dof_calculator::calculate` (0x41da80).
 //!
 //! A single geometry that can move goes to `DCM2_calc_single_geom_dof` (0x41d4f0): the known case of a point
-//! (submodule `known_point`), the support searches (submodule `supports`), the rotation (submodule `rotation`), and
+//! (submodule `known_point`), the support searches (submodule `supports`) with the removal of the equivalent supports
+//! (submodule `equivalence`), the rotation (submodule `rotation`), and
 //! the directions and centres that agree with the jiggle (submodule `matching`). The calculator and the partition keep
 //! caches of the results (submodule `cache`).
 
 pub mod cache;
+mod equivalence;
 mod known_point;
 mod matching;
 mod rotation;
@@ -167,6 +169,9 @@ impl<F: Application> System<F> {
         }
         let mut info = DofInfo::new(self.geometry(g).kind);
         let status = self.underdefined_dof(g, &mut info);
+        // The reads of a geometry with no cache in the support searches (for example the parallel finder of
+        // `DCM2_slist_gn_remove_equiv`) are callbacks of this call, thus they go to the application before the return.
+        self.send_frustum_reads();
         (status, DofWrite::Info(info))
     }
 
