@@ -1898,6 +1898,28 @@ mod tests {
         assert_eq!(s.distance_between_lines(g[0], g[2]), None);
     }
 
+    /// `DCM2_g_node_util::distanced` (0x603cf0) of the two points: their COINCIDENT lines 3 and 4 are distanced if a
+    /// DISTANCE joins them (`distanced_from`), or if the two lines are fixed and parallel.
+    #[test]
+    fn two_points_are_distanced_by_their_coincident_lines() {
+        use crate::system::nodes::FixedState;
+        let (mut s, g) = points();
+        assert!(!s.g_node_util_distanced(g[0], g[1]));
+        for &line in &g[2..] {
+            s.g_nodes[line].classes[0] = 5;
+        }
+        assert!(!s.g_node_util_distanced(g[0], g[1]), "the lines are not fixed");
+        for &line in &g[2..] {
+            s.g_nodes[line].fixed = FixedState::FIXED;
+        }
+        assert!(s.g_node_util_distanced(g[0], g[1]));
+        let (mut s, g) = points();
+        s.app.dimensions.insert(15, (DType::Distance, 0.5));
+        let d = s.add_d(AppPtr::from_addr(15), g[2], g[3]).expect("a distance");
+        s.activate(d);
+        assert!(s.g_node_util_distanced(g[0], g[1]));
+    }
+
     #[test]
     fn two_lines_of_one_parallel_class_are_distanced_only_with_a_distance_class() {
         let (mut s, g) = points();

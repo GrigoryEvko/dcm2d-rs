@@ -757,13 +757,11 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_util::distanced(a1, a2)` (0x603cf0). O(b²).
     ///
     /// Two nodes that are not points, or two identical nodes, give `false`. A DISTANCE of `a1` to `a2`
-    /// (`constrained_directly_to`) gives `true`. Else two COINCIDENT lines of `a1` and `a2` that are not identical
-    /// go to `DCM2_g_node::distanced_from`: a stop. Last, `my_set(true)` is `None` in the port, thus the result is
-    /// `false`.
-    ///
-    /// # Panics
-    ///
-    /// At `DCM2_g_node::distanced_from` of two lines.
+    /// (`constrained_directly_to`) gives `true`. Else, for each COINCIDENT line l1 of `a1` and each COINCIDENT line l2
+    /// of `a2` (the two stacks of `store_all_active` from the top), with l1 and l2 not identical: the result is `true`
+    /// if `DCM2_g_node::distanced_from(l1, l2, null)` (0x5e8a80) gives `true`, or if the two lines have the fixed
+    /// state 0 (+140) and `DCM2_g_node::parallel(l2, l1)` (0x48d0b0) gives `true`. Last, `my_set(true)` is `None` in
+    /// the port, thus the result is `false`.
     pub(super) fn g_node_util_distanced(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
         let kind = |g: Id<GNode>| self.geometry(g).kind;
         if kind(a1) != GeometryKind::POINT && kind(a2) != GeometryKind::POINT {
@@ -787,11 +785,13 @@ impl<F: Application> System<F> {
                 for &h2 in &second {
                     let l2 = self.other_node(h2);
                     let c = self.g_nodes[l1].identity_class;
-                    if kind(l2) == GeometryKind::LINE && (c <= 0 || c != self.g_nodes[l2].identity_class) {
-                        not_ported(
-                            "DCM2_g_node::distanced_from of two lines in DCM2_g_node_util::distanced",
-                            0x60_3cf0,
-                        );
+                    if kind(l2) != GeometryKind::LINE || (c > 0 && c == self.g_nodes[l2].identity_class) {
+                        continue;
+                    }
+                    let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+                    if self.distanced_from(l1, l2, None) || (fixed(l1) && fixed(l2) && self.same_parallel_class(l2, l1))
+                    {
+                        return true;
                     }
                 }
             }

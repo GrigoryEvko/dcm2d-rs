@@ -673,16 +673,17 @@ impl<F: Application> System<F> {
     /// freedom. O(n) in the p nodes of the two g nodes.
     ///
     /// A p node P does not remove a freedom if it is null or its internal status is not 12. Then, if the side of P
-    /// (`DCM2_p_node::discon_side`, 0x8543a0) is 2, `DCM2_geometry::is_discon` of the parametric at the parameter of P
-    /// decides. Last, an internal equal parameter value (`an_internal_equal_parameter_value`, 0x40caa0) does not
-    /// remove a freedom if the parametric of P has the identity class (+144, more than 0) of `g`.
+    /// (`DCM2_p_node::discon_side`, 0x8543a0) is 2, P does not remove a freedom if the parametric of P has a
+    /// discontinuity of the type 2 at the parameter of P (`DCM2_geometry::is_discon`, 0x774ae0, [`Self::is_discon`]).
+    /// Last, an internal equal parameter value (`an_internal_equal_parameter_value`, 0x40caa0) does not remove a
+    /// freedom if the parametric of P has the identity class (+144, more than 0) of `g`.
     ///
     /// Measured with `gdb` in the CAD seeds 7843 and 26243: `find_pnodes` gives 1, and the walk calls no
     /// `discon_side`. Thus the result is 0.
     ///
     /// # Panics
     ///
-    /// For a p node with the status 12 and the side 2: `DCM2_geometry::is_discon` (0x774ae0) has no port.
+    /// For the panics of [`Self::is_discon`].
     fn parameter_value_freedoms_removed(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
         let class = self.g_nodes[g].identity_class;
         let internal = self.d_nodes[d].kind.0 == 46 && self.an_internal_equal_dimension(d);
@@ -693,11 +694,10 @@ impl<F: Application> System<F> {
             if self.p_s_status(p) != 12 {
                 return false;
             }
-            if self.p_node_discon_side(p) == 2 {
-                panic!(
-                    "DCM2_geometry::is_discon (0x774ae0) of a p node in DCM2_ud_wd::freedoms_removed (0xb49020) comes \
-                     with task G.7"
-                );
+            if self.p_node_discon_side(p) == 2
+                && self.is_discon(self.parametric(p), "DCM2_ud_wd::freedoms_removed (0xb49020)") == Some(2)
+            {
+                return false;
             }
             let c = self.g_nodes[self.parametric(p)].identity_class;
             !(internal && c > 0 && c == class)
