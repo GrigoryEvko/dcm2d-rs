@@ -58,6 +58,7 @@ pub mod equal_distance_help;
 mod equal_distance_implied;
 mod equal_distance_parallelogram;
 mod equal_distance_quadrilateral;
+pub mod equal_para;
 pub mod equal_size;
 pub mod equations;
 pub mod erase;
@@ -88,6 +89,7 @@ pub mod no_cache;
 pub mod nodes;
 pub mod normal;
 mod normal_construct;
+mod normal_help;
 mod normal_rules;
 pub mod offset;
 mod offset_rules;
@@ -457,6 +459,11 @@ pub struct Partition {
     /// `prune_overconstrained` (0x644410): `collect_from` (0x8bdd10) makes them at its first push, and `find`
     /// (0x8bdfa0) reads them. `None` is the null object. `prune_overconstrained` starts with `None`
     pub satisfied_in_parallel: Option<Vec<Id<DNode>>>,
+    /// The two stacks (+1024 and +2080) of the `DCM2_equal_para_imply` of the running `prune_overconstrained`
+    /// (0x644410): each COINCIDENT of `imply_ep_case_1` (0x4698e0) with its internal equal parameter value, in the
+    /// sequence of the pushes. `prune_redundant_equal_d_nodes` (0x469840) takes them from the top.
+    /// `prune_overconstrained` starts with an empty vector.
+    pub equal_para_implied: Vec<(Id<DNode>, Id<DNode>)>,
     /// The model changes of a move (+2664): the move form of `prepare` (0x6fee30) makes them, and
     /// `reset_drag_and_move_arrays` (0x437ef0) deletes them
     pub model_changes: Option<move_evaluate::ModelChanges>,
@@ -600,6 +607,7 @@ impl Partition {
             singularity_degree: 0,
             transform_substitutions: Vec::new(),
             satisfied_in_parallel: None,
+            equal_para_implied: Vec::new(),
             model_changes: None,
             move_transforms_applied: false,
             move_inexact: false,

@@ -12,6 +12,11 @@
 //! `get_help_points`, `normal_rotation` (1), `relax_normal_parameters` with `DCM2_gm_intersection_point` (1), the two
 //! `construct_half`, `find_existing_point`, `find_existing_fixed_point`, `refine_construction_data` (0), then two
 //! `DCM2_help_point_dimension` constructors and five `DCM2_normal_support_d_node` constructors.
+//!
+//! A curve end (an ellipse, a spline, or another parametric curve) has a help parameter: P is the point of the curve
+//! at the parameter, T goes along the tangent there, and the p nodes of the COINCIDENT and the TANGENT supports get
+//! an EQUAL_PARAMETER d node in place of the COINCIDENT of P and T (refer to [`super::normal_help`]). `gdb` measured
+//! the bits of P and of the direction of T in the wide sessions of the seeds 19533 (an ellipse) and 3496 (a spline).
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -20,10 +25,14 @@ use dcm_types::AppPtr;
 use super::System;
 use super::nodes::{DNode, GNode, Geometry};
 use super::normal::{NormalIg, NormalPart};
-use crate::measure::dimension_points::{HelpVector, gm_projected_point};
+use super::normal_help::{EndHelp, curve_limits, line_and_curve};
+use super::p_node::{PNode, not_ported};
+use crate::construct::spline_root::{PN_DEFAULT, parametric_point};
+use crate::measure::dimension_points::{HelpVector, gm_projected_point, help_point_available};
 use crate::measure::turning_point::{TurningGlobals, TurningPoints, gm_normal_tp, gm_turning_point};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+use crate::model::help_parameter::{HelpParameter, ParameterEnd};
 use crate::model::help_vector::VectorEnd;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
@@ -174,9 +183,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_normal_d_node::prepare_for_resolve(true, null, null)` (slot 89, 0x743750) of the normal d node `d` of a
-    /// line and a circle. O(b) in the bonds of the two ends.
+    /// line and a circle or a parametric curve. O(b) in the bonds of the two ends.
     ///
-    /// 1. A new support array of 8 null entries (+312). The help points of [`Self::normal_help_points`].
+    /// 1. A new support array of 8 null entries (+312). The help points of [`Self::normal_help_points`] (a circle) or
+    ///    of [`Self::curve_normal_help_points`] (a curve).
     /// 2. `construct_half` of the first end (with `a4` true), then of the second end ([`Self::construct_normal_half`]).
     /// 3. A PERPENDICULAR support d node of the two lines T1 and T2: slot 39, slot 51 (`initialise(0, 1, 0)`). With a
     ///    normal alignment that is not `DCM_NORM_ALIGN_FREE`, the pp alignment (+72) of the PERPENDICULAR is 5 for 1, 1
@@ -192,7 +202,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two ends that are not a line and a circle (tasks B.3 and B.4), for two points P1 and P2
+    /// For two ends that are not a line and a circle or a curve (tasks B.3 and B.4), for two points P1 and P2
     /// (`replace_coincident`, 0x742530), for an identity COINCIDENT (`prune_identity_class`), and for the constraint
     /// loop of the kind 2 (task B.4). Also for the panics of the called functions.
     pub(crate) fn prepare_normal_for_resolve(&mut self, d: Id<DNode>) {
@@ -200,15 +210,20 @@ impl<F: Application> System<F> {
         let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        let circle = (k1 == GeometryKind::LINE && is_circle(k2)) || (k2 == GeometryKind::LINE && is_circle(k1));
         assert!(
-            (k1 == GeometryKind::LINE && is_circle(k2)) || (k2 == GeometryKind::LINE && is_circle(k1)),
+            circle || line_and_curve(self, d).is_some(),
             "DCM2_normal_d_node::prepare_for_resolve (0x743750) of the geometry types {} and {} comes with tasks B.3 \
              and B.4",
             k1.0,
             k2.0
         );
         self.normal_class_mut(d).supports = Some([None; 8]);
-        let [h1, h2] = self.normal_help_points(d);
+        let [h1, h2] = if circle {
+            self.normal_help_points(d).map(EndHelp::Vector)
+        } else {
+            self.curve_normal_help_points(d)
+        };
         let alignment = self.d_nodes[d].data.alignments[3];
         let mut stack = Vec::new();
         let first = self.construct_normal_half(d, g1, g2, h1, true, (unknown, list), &mut stack);
@@ -269,29 +284,41 @@ impl<F: Application> System<F> {
     /// node constructor at the head of `list`, the two bonds, and `make_dimension_data`. +312 is the normal d node.
     /// O(1).
     ///
-    /// With a help point h (a `DCM2_help_point_dimension` with the help point 1 on the circle g1), the data has the
-    /// help vector of the circle end, whose source is h (`new_dd_from_hps` and `DCM2_encode_help_points`, which reads
-    /// slot 20 of the dimension). Else the data has no help point: the two geometries of the supports are not curves,
-    /// or the TANGENT and the COINCIDENT of a circle have the dimension.
+    /// With a help point h (a `DCM2_help_point_dimension` with the help point 1 on the circle or the curve g1), the
+    /// data has the help vector of a circle end, or the help parameter of a curve end, whose source is h
+    /// (`new_dd_from_hps` and `DCM2_encode_help_points`, which reads slot 20 of the dimension). Else the data has no
+    /// help point: the two geometries of the supports are not curves, or the TANGENT and the COINCIDENT of a curve
+    /// have the dimension.
     fn new_normal_support(
         &mut self,
         normal: Id<DNode>,
         ends: [Id<GNode>; 2],
         kind: ConstraintKind,
         list: Id<NodeList<DNode>>,
-        help: Option<Vec2>,
+        help: Option<EndHelp>,
     ) -> Id<DNode> {
         let [g1, g2] = ends;
         let s = self.construct_plain_d_node(g1, g2, kind, list);
         self.d_nodes[s].normal = Some(NormalPart::Support { normal });
-        if let Some(h) = help {
-            let kind = self.geometry(g1).kind;
-            let mut source = VectorEnd::new(kind).expect("a circle has a help vector");
-            source.new_vector(h);
-            let data = &mut self.d_nodes[s].data;
-            data.help_points[0] = true;
-            data.vectors[0] = VectorEnd::new(kind);
-            data.vector_source[0] = Some(source);
+        match help {
+            Some(EndHelp::Vector(h)) => {
+                let kind = self.geometry(g1).kind;
+                let mut source = VectorEnd::new(kind).expect("a circle has a help vector");
+                source.new_vector(h);
+                let data = &mut self.d_nodes[s].data;
+                data.help_points[0] = true;
+                data.vectors[0] = VectorEnd::new(kind);
+                data.vector_source[0] = Some(source);
+            }
+            Some(EndHelp::Parameter(h)) => {
+                let mut end = ParameterEnd::new(false);
+                end.help = h;
+                let data = &mut self.d_nodes[s].data;
+                data.help_points[0] = true;
+                data.parameters[0] = Some(end);
+                data.help_point_source[0] = Some(h);
+            }
+            None => {}
         }
         s
     }
@@ -299,9 +326,38 @@ impl<F: Application> System<F> {
     /// `DCM2_normal_d_node::construct_half(a1, a2, h, a4, a5, &P, &T, &fixed, U, D, stack)` (0x7426a0) for the end
     /// `a1` with the other end `a2` and the help point `h` of `a1`. O(b) in the bonds of `a1`.
     ///
-    /// A line end (the type of its offset base is 1) is its own T, with no P. A circle end, with c its centre and
-    /// t = `!D3U_normalise(h − c)` = (u.y, −u.x) the tangent (−t if the normal alignment is not
-    /// `DCM_NORM_ALIGN_FREE`):
+    /// A line end (the type of its offset base is 1) is its own T, with no P. A circle end (a help vector) goes to
+    /// [`Self::construct_circle_half`], and a curve end (a help parameter) to [`Self::construct_curve_half`].
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two functions.
+    #[allow(clippy::too_many_arguments)]
+    fn construct_normal_half(
+        &mut self,
+        d: Id<DNode>,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        h: EndHelp,
+        first: bool,
+        lists: (Id<NodeList<GNode>>, Id<NodeList<DNode>>),
+        stack: &mut Vec<Id<DNode>>,
+    ) -> Half {
+        let base = self.offset_base(a1);
+        if self.geometry(base).kind == GeometryKind::LINE {
+            return Half { point: None, line: a1 };
+        }
+        match h {
+            EndHelp::Vector(h) => self.construct_circle_half(d, a1, a2, h, first, lists, stack),
+            EndHelp::Parameter(h) => self.construct_curve_half(d, a1, a2, h, first, lists, stack),
+        }
+    }
+
+    /// `DCM2_normal_d_node::construct_half` (0x7426a0) for a circle end `a1` with the help vector `h`. O(b) in the
+    /// bonds of `a1`.
+    ///
+    /// With c the centre of the circle and t = `!D3U_normalise(h − c)` = (u.y, −u.x) the tangent (−t if the normal
+    /// alignment is not `DCM_NORM_ALIGN_FREE`):
     ///
     /// 1. `find_existing_point` (0x741a20) and `find_existing_fixed_point` (0x73ea70) give null (refer to the panics),
     ///    and `refine_construction_data` (0x740c10) gives 0 for a circle.
@@ -322,10 +378,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an end that is not a line or a circle (tasks B.3 and B.4), for an existing point of `find_existing_point`
-    /// (task B.4), and for a p node of the end (task B.3).
+    /// For an end that is not a circle (tasks B.3 and B.4), for an existing point of `find_existing_point` (task
+    /// B.4), and for a p node of the end (task B.3).
     #[allow(clippy::too_many_arguments)]
-    fn construct_normal_half(
+    fn construct_circle_half(
         &mut self,
         d: Id<DNode>,
         a1: Id<GNode>,
@@ -337,10 +393,6 @@ impl<F: Application> System<F> {
     ) -> Half {
         let (unknown, list) = lists;
         let alignment = self.d_nodes[d].data.alignments[3];
-        let base = self.offset_base(a1);
-        if self.geometry(base).kind == GeometryKind::LINE {
-            return Half { point: None, line: a1 };
-        }
         assert!(
             is_circle(self.geometry(a1).kind),
             "construct_half (0x7426a0) of the type {} comes with tasks B.3 and B.4",
@@ -358,42 +410,13 @@ impl<F: Application> System<F> {
             tangent = Vec2::new(-tangent.x, -tangent.y);
         }
         self.assert_no_existing_normal_point(a1, a2);
-        let p = self.partition_of(a1);
-        let depth = self.g_nodes[a1].depth;
-        let point = self.new_normal_point(h, depth, unknown);
-        self.g_nodes[point].normal_ig = Some(NormalIg {
-            d_node: d,
-            first,
-            line: false,
-        });
-        self.partitions[p].plan.identity_count += 1;
-        self.g_nodes[point].identity_class = self.partitions[p].plan.identity_count;
-        let on_circle = self.new_normal_support(d, [a1, point], ConstraintKind::COINCIDENT, list, Some(h));
-        self.just_constructed(on_circle);
-        self.initialise_new_d_node(on_circle);
-        self.set_normal_support(d, usize::from(!first), on_circle);
-        let line = self.new_internal_line(tangent, h, depth, unknown);
-        self.g_nodes[line].normal_ig = Some(NormalIg {
-            d_node: d,
-            first,
-            line: true,
-        });
-        self.partitions[p].plan.identity_count += 1;
-        self.g_nodes[line].identity_class = self.partitions[p].plan.identity_count;
+        let help = EndHelp::Vector(h);
+        let point = self.new_normal_foot(d, a1, h, first, (unknown, list), help);
+        let line = self.new_normal_line(d, a1, tangent, h, first, unknown);
         if self.geometry(a2).kind == GeometryKind::LINE {
             self.normal_line_biases(d, a1, a2, line);
         }
-        let tangency = self.new_normal_support(d, [a1, line], ConstraintKind::TANGENT, list, Some(h));
-        self.just_constructed(tangency);
-        self.initialise_new_d_node(tangency);
-        if alignment != NORM_ALIGN_FREE {
-            use crate::model::dimension::flags;
-            let data = &mut self.d_nodes[tangency].data;
-            data.alignments[2] = 0;
-            data.flags |= flags::ALIGNMENT_SPECIFIED | flags::ALIGNMENT_LOCKED | flags::MEASURED_SIDE;
-            self.partitions[p].global_data.alignments.tangent += 1;
-        }
-        self.set_normal_support(d, 2 + usize::from(!first), tangency);
+        let tangency = self.new_normal_tangency(d, a1, line, first, list, help);
         stack.push(tangency);
         let through = self.new_normal_support(d, [point, line], ConstraintKind::COINCIDENT, list, None);
         self.just_constructed(through);
@@ -404,6 +427,268 @@ impl<F: Application> System<F> {
             point: Some(point),
             line,
         }
+    }
+
+    /// `DCM2_normal_d_node::construct_half` (0x7426a0) for a curve end `a1` with the help parameter `h`. O(b) in the
+    /// bonds of `a1`, plus the evaluations of the curve.
+    ///
+    /// `gdb` measured the path in the wide sessions of the seeds 19533 (an ellipse) and 3496 (a spline): `use_t_nodes`
+    /// (0), `parameter_node` (null), `find_existing_point`, `find_existing_fixed_point`, and
+    /// `refine_construction_data` (each 0), the two supports, `make_parameter_node` of each support, and the
+    /// EQUAL_PARAMETER d node of the two p nodes.
+    ///
+    /// 1. With no t nodes, `DCM2_g_node::parameter_node(this)` of `a1` gives the p node Q (null for a new NORMAL).
+    /// 2. Slot 61 of the curve at `parameter(true)` of h, with the side of Q (2 with no Q), gives P and P′. The
+    ///    direction t of T is `D3U_normalise(P′)`. The discontinuity flag `a5` of the `nr_info` is 0 for the curves of
+    ///    the port, thus t stays.
+    /// 3. `find_existing_point`, `find_existing_fixed_point`, and `refine_construction_data` give 0 (refer to the
+    ///    panics).
+    /// 4. The new point P, its COINCIDENT support with a new help parameter (`new_parameter` of `parameter(true)` of
+    ///    h in the limits of the curve), the new line T through P along t, and its TANGENT support with a second such
+    ///    help parameter: the steps of [`Self::construct_circle_half`], with no resolving biases (they are only for
+    ///    a circle).
+    /// 5. `help_point_available` of the COINCIDENT support is `true`. `DCM2_g_node::make_parameter_node` of `a1`
+    ///    for the COINCIDENT support gives the p node P1, and for the TANGENT support the p node P2, then
+    ///    `DCM2_p_node::initialise_before_preprocess` of P2. The function makes no COINCIDENT support of P and T.
+    /// 6. A p node that is not fixed (+248 is not 0) gives the EQUAL_PARAMETER d node of P2 and P1
+    ///    ([`Self::make_internal_equal_parameter`]). Then `DCM2_p_node::get_discon_side(P2)` of P1
+    ///    ([`Self::pair_discon_side`]).
+    ///
+    /// # Panics
+    ///
+    /// - For t nodes (`find_t_node` and `make_equal_t_value`) and for a p node Q (`DCM2_p_node_util::clone`),
+    ///   task B.3.
+    /// - For an existing point of `find_existing_point` (task B.4), and for the paths of `find_existing_fixed_point`
+    ///   and `refine_construction_data` that walk the bonds (task B.3).
+    /// - For two fixed p nodes (slot 85 of the curve), task B.3.
+    /// - For the panics of [`Self::make_internal_equal_parameter`] and [`Self::pair_discon_side`].
+    #[allow(clippy::too_many_arguments)]
+    fn construct_curve_half(
+        &mut self,
+        d: Id<DNode>,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        h: HelpParameter,
+        first: bool,
+        lists: (Id<NodeList<GNode>>, Id<NodeList<DNode>>),
+        stack: &mut Vec<Id<DNode>>,
+    ) -> Half {
+        let (unknown, list) = lists;
+        let p = self.partition_of(a1);
+        assert!(
+            !self.use_t_nodes(p),
+            "find_t_node and make_equal_t_value of a curve end in DCM2_normal_d_node::construct_half (0x7426a0) come \
+             with task B.3"
+        );
+        let existing = self.existing_p_node(a1, d);
+        let side = existing.map_or(PN_DEFAULT, |q| self.p_node_discon_side(q));
+        let globals = self.bond_globals();
+        let ctx = globals.view;
+        let (position, direction, help) = {
+            let curve = self.bond_geometry(a1);
+            let t = h.parameter(ctx.state, true);
+            let (position, derivative) = parametric_point(&curve, &ctx, t, side);
+            let mut help = HelpParameter::new(false);
+            help.new_parameter(t, curve_limits(&curve), globals.epsilon);
+            (position, derivative.normalised(), help)
+        };
+        self.assert_no_existing_normal_point(a1, a2);
+        self.assert_no_existing_fixed_point(d, a2);
+        self.assert_no_refined_construction(a1, a2);
+        let help = EndHelp::Parameter(help);
+        let point = self.new_normal_foot(d, a1, position, first, (unknown, list), help);
+        let on_curve = self
+            .normal_support(d, 0, first)
+            .expect("the COINCIDENT support of the foot point");
+        let line = self.new_normal_line(d, a1, direction, position, first, unknown);
+        let tangency = self.new_normal_tangency(d, a1, line, first, list, help);
+        stack.push(tangency);
+        assert!(
+            help_point_available(&self.d_nodes[on_curve].data, self.geometry(a1).kind),
+            "the COINCIDENT support of a curve end has a help point"
+        );
+        let (p1, _) = self
+            .make_parameter_node(a1, on_curve)
+            .expect("DCM2_g_node::make_parameter_node of the COINCIDENT support of a curve end gives a p node");
+        assert!(
+            existing.is_none(),
+            "DCM2_p_node_util::clone (0x858bf0) of the p node of a curve end in DCM2_normal_d_node::construct_half \
+             (0x7426a0) comes with task B.3"
+        );
+        let (p2, _) = self
+            .make_parameter_node(a1, tangency)
+            .expect("DCM2_g_node::make_parameter_node of the TANGENT support of a curve end gives a p node");
+        self.p_node_before_preprocess(p2);
+        let fixed = |s: &Self, q| s.p_nodes.nodes[q].fixed == super::nodes::FixedState::FIXED;
+        if fixed(self, p1) && fixed(self, p2) {
+            not_ported(
+                "slot 85 of the curve for two fixed p nodes of a curve end in DCM2_normal_d_node::construct_half",
+                0x74_26a0,
+            );
+        }
+        self.make_internal_equal_parameter(p2, p1, (unknown, list));
+        self.pair_discon_side(p1, p2);
+        Half {
+            point: Some(point),
+            line,
+        }
+    }
+
+    /// `DCM2_p_node::get_discon_side(q)` (0x856b60) of the p node `p` with the second p node `q`. O(b) in the bonds of
+    /// the walk of `DCM2_p_node_util::fixed_set`.
+    ///
+    /// With no fixed set of `p` ([`Self::fixed_set`]), the function calls
+    /// `DCM2_dimension_data::set_discon_side_specified(g, 0)` on the data of the d node of the bond of `p`. The port
+    /// keeps no field for that bit (refer to [`Self::get_discon_side`]).
+    ///
+    /// # Panics
+    ///
+    /// For a fixed set: `parameter_value` (0x853440), `is_discon`, and the sides of `q`.
+    fn pair_discon_side(&self, p: Id<PNode>, q: Id<PNode>) {
+        let _ = q;
+        if self.fixed_set(p).is_some() {
+            not_ported(
+                "DCM2_p_node::get_discon_side(q) of a p node with a fixed set (parameter_value, is_discon, and the \
+                 sides of q)",
+                0x85_6b60,
+            );
+        }
+    }
+
+    /// The point P of the normal on the end `a1` and its COINCIDENT support: the steps 2 and 3 of
+    /// [`Self::construct_circle_half`]. O(1).
+    ///
+    /// The new point P at `position` (`DCM2_point`, the g node constructor with a6 = 1 at the head of `U`,
+    /// `initialise`, the depth +272 of `a1`, the object `DCM2_ig_normal_point` {normal, a4} at +336, and the
+    /// identity class +2508 + 1). Then the COINCIDENT support of `a1` and P with the help point `help` on `a1` (a
+    /// `DCM2_help_point_dimension` of the type 6): slots 39 and 51. It is the support 0 (`first`) or 1.
+    fn new_normal_foot(
+        &mut self,
+        d: Id<DNode>,
+        a1: Id<GNode>,
+        position: Vec2,
+        first: bool,
+        lists: (Id<NodeList<GNode>>, Id<NodeList<DNode>>),
+        help: EndHelp,
+    ) -> Id<GNode> {
+        let (unknown, list) = lists;
+        let p = self.partition_of(a1);
+        let depth = self.g_nodes[a1].depth;
+        let point = self.new_normal_point(position, depth, unknown);
+        self.g_nodes[point].normal_ig = Some(NormalIg {
+            d_node: d,
+            first,
+            line: false,
+        });
+        self.partitions[p].plan.identity_count += 1;
+        self.g_nodes[point].identity_class = self.partitions[p].plan.identity_count;
+        let on_end = self.new_normal_support(d, [a1, point], ConstraintKind::COINCIDENT, list, Some(help));
+        self.just_constructed(on_end);
+        self.initialise_new_d_node(on_end);
+        self.set_normal_support(d, usize::from(!first), on_end);
+        point
+    }
+
+    /// The line T of the normal on the end `a1`, through `position` along `direction`: `DCM2_line(position,
+    /// direction)`, the g node constructor (a6 = 1) at the head of `U`, `initialise`, the depth +272 of `a1`, the
+    /// object `DCM2_ig_normal_line` {normal, a4} at +336, and the next identity class (+2508 + 1). O(1).
+    fn new_normal_line(
+        &mut self,
+        d: Id<DNode>,
+        a1: Id<GNode>,
+        direction: Vec2,
+        position: Vec2,
+        first: bool,
+        unknown: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
+        let p = self.partition_of(a1);
+        let depth = self.g_nodes[a1].depth;
+        let line = self.new_internal_line(direction, position, depth, unknown);
+        self.g_nodes[line].normal_ig = Some(NormalIg {
+            d_node: d,
+            first,
+            line: true,
+        });
+        self.partitions[p].plan.identity_count += 1;
+        self.g_nodes[line].identity_class = self.partitions[p].plan.identity_count;
+        line
+    }
+
+    /// The TANGENT support of the end `a1` and the line T with the help point `help` on `a1` (a
+    /// `DCM2_help_point_dimension` of the type 7): slots 39 and 51. With a normal alignment that is not
+    /// `DCM_NORM_ALIGN_FREE`, the tangent alignment (+80) becomes 0, the flag word (+120) gets 0x40, 0x80, and 0x10,
+    /// and the tangent alignment count (+176) increases by 1. It is the support 2 (`first`) or 3. O(1).
+    fn new_normal_tangency(
+        &mut self,
+        d: Id<DNode>,
+        a1: Id<GNode>,
+        line: Id<GNode>,
+        first: bool,
+        list: Id<NodeList<DNode>>,
+        help: EndHelp,
+    ) -> Id<DNode> {
+        let alignment = self.d_nodes[d].data.alignments[3];
+        let tangency = self.new_normal_support(d, [a1, line], ConstraintKind::TANGENT, list, Some(help));
+        self.just_constructed(tangency);
+        self.initialise_new_d_node(tangency);
+        if alignment != NORM_ALIGN_FREE {
+            use crate::model::dimension::flags;
+            let data = &mut self.d_nodes[tangency].data;
+            data.alignments[2] = 0;
+            data.flags |= flags::ALIGNMENT_SPECIFIED | flags::ALIGNMENT_LOCKED | flags::MEASURED_SIDE;
+            let p = self.partition_of(a1);
+            self.partitions[p].global_data.alignments.tangent += 1;
+        }
+        self.set_normal_support(d, 2 + usize::from(!first), tangency);
+        tangency
+    }
+
+    /// Return the support 0 (`first`) or 1 of the normal d node `d`, plus `offset`. O(1).
+    fn normal_support(&self, d: Id<DNode>, offset: usize, first: bool) -> Option<Id<DNode>> {
+        self.normal_class(d)
+            .and_then(|c| c.supports)
+            .and_then(|s| s[offset + usize::from(!first)])
+    }
+
+    /// The guard of `DCM2_normal_d_node::find_existing_fixed_point(a1, a2, ...)` (0x73ea70). O(1).
+    ///
+    /// The function gives null at once unless `a2` is of the type 4, 5, or 6 and the normal d node `d` has the bit
+    /// 0x10 of +296 (a p node).
+    ///
+    /// # Panics
+    ///
+    /// For the walk of the fixed COINCIDENT points of the curve `a2` (task B.3).
+    fn assert_no_existing_fixed_point(&self, d: Id<DNode>, a2: Id<GNode>) {
+        let walk = (4..=6).contains(&self.geometry(a2).kind.0) && self.d_nodes[d].flags & 0x10 != 0;
+        assert!(
+            !walk,
+            "the walk of DCM2_normal_d_node::find_existing_fixed_point (0x73ea70) comes with task B.3"
+        );
+    }
+
+    /// The guard of `DCM2_normal_d_node::refine_construction_data(a1, a2, h, ...)` (0x740c10). O(b) in the bonds of
+    /// `a2`.
+    ///
+    /// The function gives 0 at once unless `a1` is of the type 4, 5, or 6, `a2` is a line, `a1` is fixed (+140 is 0),
+    /// and `a2` has no fixed set (`DCM2_g_node::fixed_set`). Then `store_all_active<DCM2_coincident_fixed_point>`
+    /// collects the active COINCIDENT bonds of `a2` to a fixed point, also through the identities of `a2`.
+    ///
+    /// # Panics
+    ///
+    /// If that walk can find a bond: `a2` has an active COINCIDENT bond or an active identity bond (task B.3).
+    fn assert_no_refined_construction(&self, a1: Id<GNode>, a2: Id<GNode>) {
+        let candidate = (4..=6).contains(&self.geometry(a1).kind.0)
+            && self.geometry(a2).kind == GeometryKind::LINE
+            && self.g_nodes[a1].fixed == super::nodes::FixedState::FIXED
+            && self.fixed_set_node(a2, None).is_none()
+            && self.active_bonds(a2).into_iter().any(|h| {
+                let x = &self.d_nodes[self.bonds[h].d_node];
+                x.kind == ConstraintKind::COINCIDENT || x.flags & 1 != 0
+            });
+        assert!(
+            !candidate,
+            "the walk of DCM2_normal_d_node::refine_construction_data (0x740c10) comes with task B.3"
+        );
     }
 
     /// The resolving biases of the line T of `construct_half` (0x7426a0, decompiled lines 255 to 275) for a circle
@@ -540,5 +825,60 @@ mod tests {
         // A tangent line gives the foot of the centre.
         let tangent = circ_line_intersection(c, 1.0, Vec2::new(0.0, 1.0), d, c, 1.0e-8);
         assert_eq!(tangent, Some(Vec2::new(0.0, 1.0)));
+    }
+
+    /// A NORMAL of a line and an ellipse with the help parameter 0.3, and option 10290 at 1.
+    fn line_and_ellipse() -> (System<TestApp>, Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([-5.0, 0.5], [1.0, 0.0])),
+            (2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0)),
+        ]);
+        app.dimensions.insert(9, (DType::Normal, 0.0));
+        app.help_parameters.borrow_mut().insert((9, 2), 0.3);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let _ = s.globals.options.set_key(NORMAL_OPTION, 1, || false);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let ellipse = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
+        let d = s.add_d(AppPtr::from_addr(9), line, ellipse).expect("a NORMAL");
+        (s, d)
+    }
+
+    /// The help points of a line and an ellipse are the intersection near the help parameter: the parameter π/6 and
+    /// the point (√3, 0.5).
+    #[test]
+    fn the_help_points_of_a_line_and_an_ellipse_are_their_intersection() {
+        let (s, d) = line_and_ellipse();
+        let [hl, he] = s.curve_normal_help_points(d);
+        let EndHelp::Vector(p) = hl else {
+            panic!("the line has a help vector")
+        };
+        let EndHelp::Parameter(t) = he else {
+            panic!("the ellipse has a help parameter")
+        };
+        assert!((p - Vec2::new(d3u::maths::sqrt(3.0), 0.5)).length() < 1.0e-12);
+        assert!((t.base - core::f64::consts::FRAC_PI_6).abs() < 1.0e-12);
+    }
+
+    /// The curve end makes the point P, its COINCIDENT and TANGENT supports, their p nodes, and the EQUAL_PARAMETER d
+    /// node of the two p nodes: a passive d node with the status 15 and an equal parameter with two hes nodes.
+    #[test]
+    fn the_normal_of_a_line_and_an_ellipse_makes_an_equal_parameter() {
+        let (mut s, d) = line_and_ellipse();
+        s.prepare_normal_for_resolve(d);
+        let (&equal, fields) = s
+            .p_nodes
+            .equal_parameters
+            .iter()
+            .next()
+            .expect("an EQUAL_PARAMETER d node");
+        let size = fields.size.expect("the equal parameter");
+        assert!(s.is_equal_para(size));
+        assert_eq!(s.equal_size(size).hes.len(), 2);
+        assert!(s.d_nodes[equal].bonds.iter().all(|&h| s.bonds[h].passive));
+        let supports = s.normal_class(d).and_then(|c| c.supports).expect("a support array");
+        // The second end (the ellipse) has no COINCIDENT of P and T (support 5).
+        assert_eq!(supports[5], None);
+        assert!(supports[1].is_some() && supports[3].is_some());
     }
 }

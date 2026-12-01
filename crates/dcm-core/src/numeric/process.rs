@@ -601,6 +601,9 @@ impl<F: Application> System<F> {
                     EqualSizeKind::Cur => self.equal_cur_initialise_variable(v),
                     EqualSizeKind::CurD => self.equal_cur_d_initialise_variable(v),
                     EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_initialise_variable(v),
+                    EqualSizeKind::Para => {
+                        panic!("DCM2_equal_para::initialise_variable (0x4806e0) comes with task B.3")
+                    }
                 }
                 continue;
             }

@@ -118,15 +118,12 @@ impl<F: Application> System<F> {
     /// the original of `g`.
     ///
     /// 1. A d node of `h` that is not a PARAMETER_VALUE (46) and has no bit 0x10 of +296 gives `None`.
-    /// 2. An internal equal parameter value on the first bond gives `equal_para_pnode` (not ported).
+    /// 2. An internal equal parameter value (`an_internal_equal_parameter_value`: the type 46 with an equal parameter
+    ///    handler) on the first bond gives `equal_para_pnode`, the p node of its handler.
     /// 3. Slot 78 (`var_para_d_node`) gives null for each d node of the port. Thus a type 46 with `h` that is not the
     ///    first bond (+120) gives `None`.
     /// 4. The walk of the p node list (+184) of the original of `g` (slot 63), from the head: for the type 46, the first
     ///    p node whose bond +120 is `h`, else the first p node whose bond +112 is `h`.
-    ///
-    /// # Panics
-    ///
-    /// For an internal equal parameter value on the first bond (`equal_para_pnode`, 0x854dc0).
     #[must_use]
     pub fn parameter_node_of_bond(&self, g: Id<GNode>, h: Id<Bond>) -> Option<Id<PNode>> {
         let d = self.bonds[h].d_node;
@@ -136,11 +133,11 @@ impl<F: Application> System<F> {
             return None;
         }
         let first = node.bonds[0] == h;
-        if parameter_value && node.equal.is_some() && first {
-            not_ported(
-                "equal_para_pnode of an internal equal parameter value in DCM2_g_node::parameter_node(h)",
-                0x85_4f50,
-            );
+        if parameter_value
+            && first
+            && let Some(super::equal_distance::EqualLink::Parameter { p_node, .. }) = node.equal
+        {
+            return Some(p_node);
         }
         if parameter_value && !first {
             return None;

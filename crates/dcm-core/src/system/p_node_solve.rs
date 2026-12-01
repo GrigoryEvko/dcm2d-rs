@@ -291,21 +291,30 @@ impl<F: Application> System<F> {
     /// `p`.
     ///
     /// The function calls `DCM2_g_node::find_equal_para(g1, g2, p, false)` ([`Self::find_equal_para`], all the bonds)
-    /// with the two geometries of the d node of the bond of `p`. With a class, it walks the hes nodes (+528) of the
-    /// class. With no class, the result is empty.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of [`Self::find_equal_para`]: the port has no equal parameter class.
+    /// with the two geometries of the d node of the bond of `p`. With no class, the result is empty. With a class, it
+    /// walks all the hes nodes (+528) of the class, from the head: the p nodes of the two bonds of the d node of each
+    /// hes node (`DCM2_g_node::parameter_node(h)`, [`Self::parameter_node_of_bond`]) whose g node is the g node of `p`
+    /// go onto a stack, the first bond first. The result is the stack from its top, thus in the opposite sequence.
     #[must_use]
     pub fn find_equal_p_nodes(&self, p: Id<PNode>) -> Vec<Id<PNode>> {
         let d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        if self.find_equal_para(g1, g2, p, false).is_some() {
-            not_ported("the hes nodes of find_equal_p_nodes", 0x85_5c60);
+        let Some(class) = self.find_equal_para(g1, g2, p, false) else {
+            return Vec::new();
+        };
+        let own = self.bonds[self.p_nodes.nodes[p].bond].g_node;
+        let mut stack = Vec::new();
+        for x in self.equal_size(class).hes.clone() {
+            for h in self.d_nodes[x].bonds {
+                let found = self.parameter_node_of_bond(self.bonds[h].g_node, h);
+                if let Some(q) = found.filter(|&q| self.bonds[self.p_nodes.nodes[q].bond].g_node == own) {
+                    stack.push(q);
+                }
+            }
         }
-        Vec::new()
+        stack.reverse();
+        stack
     }
 }
 

@@ -542,15 +542,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal parameter value (the handler +288), and at `DCM2_d_node::in_parallel_with_dependence`
-    /// (0x408ab0) of a parametric end, which the port does not have: task K.3.
+    /// At `DCM2_d_node::in_parallel_with_dependence` (0x408ab0) of a parametric end, which the port does not have:
+    /// task K.3.
     fn ctf_analyse_parameter_value(&mut self, g: Id<GNode>, h: Id<Bond>, o: Id<GNode>) -> BondResult {
         let d = self.bonds[h].d_node;
         if self.d_nodes[d].equal.is_some() {
-            not_ported(
-                "an_internal_equal_parameter_value in analyse_parameter_value",
-                0x4d_7e67,
-            );
+            // `an_internal_equal_parameter_value` (0x40caa0): the type 46 with an equal parameter handler.
+            return BondResult::Nothing;
         }
         if !self.ctf_all_components_fixed(g)
             || !self.ctf_all_components_fixed(o)

@@ -810,7 +810,11 @@ impl<F: Application> System<F> {
     fn helper_equal_size(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         match self.d_nodes[d].equal {
             None => None,
-            Some(EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. }) => Some(size),
+            Some(
+                EqualLink::Handler { size, .. }
+                | EqualLink::Derivative { size, .. }
+                | EqualLink::Parameter { size, .. },
+            ) => Some(size),
             Some(EqualLink::Owner { .. }) => {
                 panic!(
                     "the helper object (+288) of an EQUAL_DISTANCE d node in a transient bond slot comes with task B.4"

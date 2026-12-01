@@ -432,6 +432,9 @@ impl<F: Application> System<F> {
                 EqualSizeKind::First | EqualSizeKind::Second => {
                     unreachable!("a DCM2_equal_der has the type 14 (VECTOR)")
                 }
+                EqualSizeKind::Para => {
+                    panic!("DCM2_equal_para::canonical_modify_ng (0x481660) comes with task B.3")
+                }
             },
             14 if self.g_nodes[r.node].equal_size.is_some() => {
                 self.equal_der_canonical_modify(r.node, Vec2::new(increments[0], increments[1]));
