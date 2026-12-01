@@ -313,6 +313,57 @@ impl<F: Application> System<F> {
         self.update_conic_geometry(g);
     }
 
+    /// `DCM2_conic_g_node_data::apply_shape_change(a1, type, a3, a4)` (slot 21 of the node data, 0x3094a0) of the conic
+    /// `g` with the argument `a3`. The result is `true`. O(n) in the control points.
+    ///
+    /// 1. `should_be_regenerated` (slot 18, inline): a rigid conic, a fixed conic (+140 is 0), a conic with fixed
+    ///    offsets, and a conic with split children (`relative_has_dependees`) change nothing.
+    /// 2. The rho variable (node data +40) gives its value (`DCM2_variable::value(true)`) to slot 155
+    ///    (`set_bezier_rho`).
+    /// 3. Each control g node that is not null gives its position (slot 169, `value(true)`: the cached point with the
+    ///    transform of the apply state) to slot 160 (`conic_update_control_point`).
+    /// 4. Slot 161 ([`Self::update_conic_geometry`]). A conic that is not its own original (slot 62) also gets slot
+    ///    45: the port has no split conic.
+    /// 5. With `a3`: `gather_offset_tree(stack, true, false)` gives `g` only (no offset), and each fixed p node (+248
+    ///    is 0) of the p node list of `g`, from the head, gets [`Self::update_locked_hp`].
+    ///
+    /// # Panics
+    ///
+    /// For a conic with split children (`relative_has_dependees`, task C.1et).
+    pub(crate) fn conic_apply_shape_change(&mut self, g: Id<GNode>, a3: bool) -> bool {
+        if self.conic(g).rigidity == RIGID || self.g_nodes[g].fixed == FixedState::FIXED {
+            return true;
+        }
+        assert!(
+            !self.split_nodes.parent.values().any(|&parent| parent == g) && !self.split_nodes.parent.contains_key(&g),
+            "relative_has_dependees in DCM2_conic_g_node_data::apply_shape_change (0x3094a0) of a split conic comes \
+             with task C.1et"
+        );
+        if let Some(v) = self.conic(g).rho_variable {
+            let value = self.rho_value(v);
+            let relative = self.globals.resolutions.relative;
+            self.conic_mut(g).set_bezier_rho(value, relative);
+        }
+        let nodes = self.conic(g).control_nodes.clone();
+        for (i, cp) in nodes.into_iter().enumerate() {
+            let Some(cp) = cp else { continue };
+            let p = match self.cached_value(cp) {
+                Some(GeometryValue::Point { position }) => self.transformed_position(cp, position),
+                other => panic!("the control g node of a conic has the cache {other:?}, not a point"),
+            };
+            self.conic_mut(g).active_mut().curve.set_control_point(i, p);
+        }
+        self.update_conic_geometry(g);
+        if a3 && let Some(&list) = self.p_nodes.by_g.get(&g) {
+            for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+                if self.p_nodes.nodes[p].fixed == FixedState::FIXED {
+                    self.update_locked_hp(p);
+                }
+            }
+        }
+        true
+    }
+
     /// `DCM2_conic_g_node_data::update_rigid()` (0x30ee30) of the conic `g`: a system node, and a conic in no set
     /// (`my_set(false)`), change nothing. A conic in a rigid set (the type 10) moves each control point that the set
     /// moved into the curve. O(1) in the port.

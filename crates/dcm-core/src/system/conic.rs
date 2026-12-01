@@ -251,6 +251,17 @@ impl Con2d {
         }
     }
 
+    /// `DCM2_con_2d::operator=` (0x2ffa60): the curve (`DCM2_cc_curve::operator=`), the axis direction, the near vertex,
+    /// the near focus, and the valid mask of `other`. The type, the shape, the eccentricity, and the point +160 do not
+    /// change. O(n) in the control points.
+    pub fn assign_from(&mut self, other: &Self) {
+        self.curve = other.curve.clone();
+        self.axis_direction = other.axis_direction;
+        self.near_vertex = other.near_vertex;
+        self.near_focus = other.near_focus;
+        self.valid = other.valid;
+    }
+
     /// `DCM2_con_2d::apply(T)` (0x2fdf70): move the cache with the transform `t`.
     ///
     /// The curve gets the matrix of `DCM2_transform_2d::output` and the scale λ1 (`DCM2_cc_curve::transform` and
@@ -706,6 +717,25 @@ impl<F: Application> System<F> {
             self.reload_con_2d(g, &mut copy);
             self.conic_mut(g).copies[i] = copy;
         }
+    }
+
+    /// `DCM2_conic::store_computed` (0x306b80): the reload ([`Self::reload_con_2d`]) of the "computed" copy of the
+    /// apply state: "jiggled" (+1432) for the states 2, 5, 6, 12, and 13 (the table `CSWTCH.63` at 0xb8a060, read with
+    /// `gdb`), "jiggled_2" (+1608) for the states 7, 8, and 9, else "computed" (+1256). O(n) in the control points.
+    pub(crate) fn conic_store_computed(&mut self, g: Id<GNode>) {
+        let i = COMPUTED + super::spline_regenerate::computed_index(self.globals.apply_state);
+        let mut copy = self.conic(g).copies[i].clone();
+        self.reload_con_2d(g, &mut copy);
+        self.conic_mut(g).copies[i] = copy;
+    }
+
+    /// `DCM2_conic::set_from_computed` (0x306be0): "app-con" gets the "computed" copy of the apply state with
+    /// `DCM2_con_2d::operator=` ([`Con2d::assign_from`]). O(n) in the control points.
+    pub(crate) fn conic_set_from_computed(&mut self, g: Id<GNode>) {
+        let i = COMPUTED + super::spline_regenerate::computed_index(self.globals.apply_state);
+        let conic = self.conic_mut(g);
+        let copy = conic.copies[i].clone();
+        conic.app.assign_from(&copy);
     }
 
     /// `DCM2_con_2d::init(conic, true)` (the `constprop` form 0x2fe060 that `reload` calls) of the cache `cache` from

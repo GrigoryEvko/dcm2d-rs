@@ -359,7 +359,7 @@ impl<F: Application> System<F> {
                         spline.curve = spline.computed[index].clone();
                         spline.update_limits();
                     }
-                    GeometryKind::CONIC => not_ported("DCM2_conic::set_from_computed", 0x30_6be0),
+                    GeometryKind::CONIC if self.split_original(g) == g => self.conic_set_from_computed(g),
                     _ => {}
                 }
             }
