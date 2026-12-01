@@ -475,11 +475,12 @@ impl<'a> GeometrySolver<'a> {
             return super::three_ended::compute_from_one_three_ended(b, t, apply);
         }
         if b.offset_offset {
-            not_ported("DCM2_c_offset_offset", 0x76_9450, "B.3");
+            not_ported("DCM2_c_offset_offset", 0x76_9450, "C.1ew");
         }
         let an_offset = b.moving.is_some_and(|g| g.type_bit() & OFFSET_TYPE_BITS != 0);
         if an_offset && !self.apply {
-            not_ported("DCM2_c_offset_g", 0x76_9590, "B.3");
+            // `DCM2_c_offset_g` reads `DCM2_m_1d` of the offset and its partner (`DCM2_m_pa_p`, 0x789f80).
+            not_ported("DCM2_c_offset_g", 0x76_9590, "C.1ew");
         }
         if !b.to_centre {
             b.value = b.effective_value;

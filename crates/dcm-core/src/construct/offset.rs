@@ -71,6 +71,21 @@ pub fn build_offset_data(e: CurveDerivatives, third: Option<Vec2>, d: f64, epsil
     }
 }
 
+/// `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)` (0x77ae00) of an ellipse with no extension: the
+/// difference quotient of P″ (slot 61 with `true`). O(1).
+///
+/// The step h is 100 times the parametric accuracy of the ellipse (+440, slot 187: `calc_par_acc` with the period 2π).
+/// The bounds handler of an ellipse (`DCM2_period_limits`, slot 14 `BH_step_over_bound` 0x2b9c70) gives 0, thus h keeps
+/// its sign, and the side `DCM_PN_DEFAULT` skips the discontinuity test. The result is (P″(t + h) − P″(t))/h, with
+/// `D3U_vec2::operator/`.
+fn estimate_ellipse_third_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
+    let p2 = base.ellipse_evaluator(ctx, t, true).second;
+    let h = crate::model::help_parameter::ParametricLimits::ELLIPSE.accuracy(ctx.epsilon) * 100.0;
+    let q2 = base.ellipse_evaluator(ctx, t + h, true).second;
+    let d = q2 - p2;
+    Vec2::new(d.x / h, d.y / h)
+}
+
 impl BondGeometry<'_> {
     /// The offset part of the geometry.
     ///
@@ -142,11 +157,11 @@ impl BondGeometry<'_> {
             second: e.second,
         };
         let third = second.then(|| {
-            assert!(
-                self.offset_curve().best_code,
-                "estimate_3rd_derivative (0x5bb6c0) of build_offset_data (0x5d8540) has no port (task C.1ew)"
-            );
-            base.ellipse_evaluator(ctx, t, true).third
+            if self.offset_curve().best_code {
+                base.ellipse_evaluator(ctx, t, true).third
+            } else {
+                estimate_ellipse_third_derivative(&base, ctx, t)
+            }
         });
         build_offset_data(curve, third, d, ctx.epsilon)
     }

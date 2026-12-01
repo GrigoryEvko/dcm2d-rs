@@ -812,7 +812,10 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     let ctx = globals.view;
     let curve = *b.moving();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+        ),
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
     );
@@ -834,8 +837,26 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     }
     let v = (q - point).cross(first);
     b.set_alignment_on_dim_data((-l) * l > v, false);
+    let v = if anti_aligned_offset(&curve, &ctx, t, l) { -v } else { v };
     b.set_root(i32::from(v < 0.0) + 1);
     0
+}
+
+/// `anti_aligned_offset(g, t)` (0x785540, static): `true` for an offset of an ellipse (slot 114 of the type 3, not the
+/// geometry itself) whose tangent at t points against the tangent of its base: P′ of the offset and P′ of the base
+/// (slot 61 with `true` and the side 2) with P′·P′ᵦ < −L·L (`comisd` with `jbe`, thus a NaN gives `false`). Each other
+/// geometry gives `false`. O(1).
+fn anti_aligned_offset(g: &BondGeometry, ctx: &ViewContext, t: f64, l: f64) -> bool {
+    if g.kind != GeometryKind::OFFSET_ELLIPSE {
+        return false;
+    }
+    let base = g.offset_base();
+    if base.kind != GeometryKind::ELLIPSE {
+        return false;
+    }
+    let first = g.offset_evaluator(ctx, t, true, false).first;
+    let base_first = base.ellipse_evaluator(ctx, t, true).first;
+    !crate::branch::jbe((-l) * l, first.dot(base_first))
 }
 
 /// `DCM2_bond_data::pn_discon_side()` (0x2be120): slot 10 of the dimension data with the geometry that moves, that is
