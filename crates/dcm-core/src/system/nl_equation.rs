@@ -176,6 +176,9 @@ impl<F: Application> System<F> {
     /// different status gives r + offset (+24) and `true`.
     #[must_use]
     pub fn nl_residual(&self, e: Id<ENode>) -> (bool, f64) {
+        if let Some(d) = self.arc_length_of_e(e) {
+            return (true, self.arc_length_residual(d));
+        }
         let equation = self.e_nodes[e].equation;
         let (status, r) = if equation.flags & NO_RESIDUAL == 0 {
             let (status, r) = self.app.equation_residual(equation.app, &SolveValues::new(self));
@@ -212,6 +215,9 @@ impl<F: Application> System<F> {
             .expect("the variable is a term of the e node");
         if node.equation.kind != EType::NON_LINEAR {
             return Some(term.value);
+        }
+        if let Some(d) = self.arc_length_of_e(e) {
+            return Some(self.arc_length_derivative(d, v));
         }
         // A public variable and an e node of the application are not system nodes: they have the application
         // frustum.

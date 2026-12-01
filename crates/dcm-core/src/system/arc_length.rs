@@ -8,18 +8,21 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::e_node::ENode;
+use super::e_node::{ENode, EType, Equation, Term};
 use super::effectively_fixed::geometries_coincident;
 use super::nodes::{DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::NodeStatus;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The internal status `NOT_RESOLVABLE` (2).
 const NOT_RESOLVABLE: i32 = 2;
+/// The internal status `UNRESOLVED` (1), which `DCM2_v_node::initialise` (0xb85c00) writes.
+const UNRESOLVED: i32 = 1;
 
 /// π, the winding angle that the constructor and a refresh with no start value write (+344, the qword
 /// 0x400921FB54442D18).
@@ -51,6 +54,9 @@ pub struct ArcLengthD {
     pub radius_variable: Option<Id<GNode>>,
     /// The two lines from the centre through the points g1 and g2 (+384 and +392)
     pub lines: [Option<Id<GNode>>; 2],
+    /// The byte +40 of the arc length equation (+336): `make_explicitly_rigid` (0x45c920) sets it for a rigid d node
+    /// or a d node with a variable
+    pub explicitly_rigid: bool,
 }
 
 impl Default for ArcLengthD {
@@ -65,6 +71,7 @@ impl Default for ArcLengthD {
             angle_variable: None,
             radius_variable: None,
             lines: [None, None],
+            explicitly_rigid: false,
         }
     }
 }
@@ -327,13 +334,14 @@ impl<F: Application> System<F> {
     ///    not count.
     /// 3. Else `construct` (0x286670).
     ///
-    /// After step 1 or 3, slot 58 (`set_status(14)`) of the d node. The result is `true` if one d node got step 1 or
-    /// 3, and then the original calls `debug_plot`.
+    /// After step 1 or 3, slot 58 (`prune(14)`) of the d node. The result is `true` if one d node got step 1 or 3,
+    /// and then the original calls `debug_plot`.
     ///
     /// # Panics
     ///
-    /// For step 1 and step 3 (task C.1ey).
+    /// For step 1 (task C.1ey), and for the panics of step 3 ([`Self::construct_arc_length`]).
     pub(crate) fn process_arc_length_dimensions(&mut self, p: Id<Partition>) -> bool {
+        let mut constructed = false;
         for d in self.arc_lengths_of(p) {
             if self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
@@ -357,9 +365,12 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.construct_arc_length(p, d);
-            panic!("slot 58 (prune(14)) of an arc length d node after its construction comes with task C.1ey");
+            // Slot 58 (`prune(14)`) is the base `DCM2_d_node::prune` (0x4145f0): with no helper object (+288) and no
+            // t node, `prune_without_t_nodes` (0x4144f0).
+            let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+            constructed = true;
         }
-        false
+        constructed
     }
 
     /// `DCM2_arc_length_d_node::construct(U, D, E, R)` (0x286670) with the unknown list U, the system dimension
@@ -391,7 +402,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For step 7 (task C.1ey), and for the panics of the measures of the internal r node and of the angle d node.
+    /// For the constraint loop of step 7 and for an explicitly rigid equation (task C.1ey), and for the panics of the
+    /// measures of the internal r node and of the angle d node.
     pub(crate) fn construct_arc_length(&mut self, p: Id<Partition>, d: Id<DNode>) {
         let unknown = self.partitions[p].unknown;
         let list = self.partitions[p].system_dimensions;
@@ -452,8 +464,152 @@ impl<F: Application> System<F> {
         } else {
             self.public_variable_initialise_value(v, angle);
         }
-        let _ = stack;
-        panic!("DCM2_arc_length_d_node::create_arc_length_enode (0x285fe0) comes with task C.1ey");
+        let e = self.create_arc_length_enode(p, d);
+        let data = self.arc_lengths.get_mut(&d).expect("the class");
+        data.e_node = Some(e);
+        data.equation = Some(e);
+        self.initialise_arc_length_e_node(e);
+        assert!(
+            !self.collect_constraint_loops(p, 2),
+            "the DCM2_constraint_loop \"arc_length_d_node::construct\" of construct (0x286670) comes with task C.1ey \
+             ({} d nodes on the stack)",
+            stack.len()
+        );
+    }
+
+    /// `DCM2_arc_length_d_node::create_arc_length_enode(E)` (0x285fe0): the e node of the arc length equation at the
+    /// head of the system e node list E (+200) of `p`. O(t) in the cf nodes of the variables.
+    ///
+    /// 1. The equation `DCM2_arc_length_equation(data, radius, angle, length, mg)` (0x45d230): the dimension data of
+    ///    `d` (slot 40), the variables of the radius (+376) and of the winding angle (+368), and the variable of `d`
+    ///    (`DCM2_v_node::variable_g`) or null. Its type is 1 (non-linear) and its flag word is 1. A rigid `d` (bit 0
+    ///    of +232) or a `d` with a variable makes the equation explicitly rigid (`make_explicitly_rigid`, 0x45c920:
+    ///    the byte +40), which the port keeps in [`ArcLengthD::explicitly_rigid`].
+    /// 2. The e node constructor `DCM2_e_node(E, 0.0, equation, mg, gd)` (0x459690), and +280 = `d`.
+    /// 3. A `DCM2_alcf_node` (0x58 bytes, vtable 0xda3a98) of the radius variable with the role 1 (+80), then one of
+    ///    the winding angle with the role 2, then one of the variable of `d` with the role 0. Each cf node goes to the
+    ///    head of the cf list (+344) of its variable and to the top of the stack of the e node (+240).
+    /// 4. With the variable of `d`: `DCM2_ap_node::passify` of the cf node of `d` (+128).
+    ///
+    /// The roles give the residual and the derivatives (refer to [`Self::arc_length_residual`]).
+    fn create_arc_length_enode(&mut self, p: Id<Partition>, d: Id<DNode>) -> Id<ENode> {
+        let length = self.dimension_variables.get(&d).copied();
+        let data = self.arc_lengths[&d];
+        let (Some(radius), Some(angle)) = (data.radius_variable, data.angle_variable) else {
+            unreachable!("create_arc_length_enode (0x285fe0) comes after the two variables of construct");
+        };
+        let rigid = self.d_nodes[d].rigid || length.is_some();
+        self.arc_lengths.get_mut(&d).expect("the class").explicitly_rigid = rigid;
+        let list = self.system_equation_list(p);
+        let e = self.insert_e_node_into(
+            list,
+            Equation {
+                kind: EType::NON_LINEAR,
+                flags: 1,
+                offset: 0.0,
+                app: AppPtr::NULL,
+                constant: 0.0,
+            },
+        );
+        for v in [Some(radius), Some(angle), length].into_iter().flatten() {
+            let cf_stamp = self.next_cf_stamp(v);
+            self.e_nodes[e].terms.insert(
+                0,
+                Term {
+                    variable: v,
+                    app: AppPtr::NULL,
+                    value: 0.0,
+                    offset: 0.0,
+                    fixed: false,
+                    passive: false,
+                    component: None,
+                    cf_stamp,
+                },
+            );
+            self.public_variable_mut(v).equations.insert(0, e);
+        }
+        if let Some(v) = length {
+            self.set_dimension_cf_passive(v, true);
+        }
+        e
+    }
+
+    /// Slot 51 of the e node of an arc length (`DCM2_e_node::initialise(0, 1, 0)`, 0x45bcf0): the dword +272 becomes
+    /// 0, `DCM2_v_node::activate(1)`, each cf node of the stack becomes active, then the status steps of
+    /// `DCM2_v_node::initialise` (0xb85c00), and `set_rigid_flag(i_am_rigid())`. O(t) in the terms.
+    ///
+    /// # Panics
+    ///
+    /// For an explicitly rigid equation: the rigid flag of the e node (`i_am_rigid`, 0x45a820) comes with task C.1ey.
+    fn initialise_arc_length_e_node(&mut self, e: Id<ENode>) {
+        let d = self.arc_length_of_e(e).expect("the e node of an arc length");
+        assert!(
+            !self.arc_lengths[&d].explicitly_rigid,
+            "the rigid flag (i_am_rigid, 0x45a820) of the explicitly rigid equation of an arc length comes with task \
+             C.1ey"
+        );
+        for index in 0..self.e_nodes[e].terms.len() {
+            self.set_term_cf_passive(e, index, false);
+        }
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let iteration = self.solve_iteration;
+        let node = &mut self.e_nodes[e];
+        node.stored_status = [node.s_status[k]; 2];
+        node.s_status = [UNRESOLVED; 3];
+        if iteration == 1 {
+            node.previous_status = [node.status; 2];
+        }
+    }
+
+    /// The arc length d node of the e node `e` (e node +280), or `None` for an e node of a different kind. O(a) in the
+    /// arc length d nodes.
+    #[must_use]
+    pub fn arc_length_of_e(&self, e: Id<ENode>) -> Option<Id<DNode>> {
+        self.arc_lengths
+            .iter()
+            .find_map(|(&d, data)| (data.e_node == Some(e)).then_some(d))
+    }
+
+    /// `DCM2_arc_length_equation::residual(&r)` (0x45cfb0) of the e node of the arc length `d`: L − R·θ, with R the
+    /// value of the radius variable (+56 of the equation), θ the value of the winding angle (+72, slot 24
+    /// `angle_value`), and L the value of the variable of `d` (+64) or else the value of the dimension data of `d`
+    /// (+48, 0x384310). Each variable gives `DCM2_variable::value(true)` in the present state. The result is always a
+    /// success, with no offset. O(1).
+    #[must_use]
+    pub fn arc_length_residual(&self, d: Id<DNode>) -> f64 {
+        let state = self.globals.apply_state;
+        let data = &self.arc_lengths[&d];
+        let value = |v: Option<Id<GNode>>| {
+            self.public_variable(v.expect("a variable of the equation"))
+                .value_in(state)
+        };
+        let length = match self.dimension_variables.get(&d) {
+            Some(&v) => value(Some(v)),
+            None => self.d_nodes[d].data.value(),
+        };
+        let radius = value(data.radius_variable);
+        let angle = value(data.angle_variable);
+        length - radius * angle
+    }
+
+    /// `DCM2_alcf_node::derivative_value(&x)` (0x2d45d0) of the term of the variable `v` in the e node of the arc
+    /// length `d`: 1.0 for the variable of `d` (the role 0), −θ for the radius (the role 1, slot 24 `angle_value`),
+    /// and −R for the winding angle (the role 2). O(1).
+    #[must_use]
+    pub fn arc_length_derivative(&self, d: Id<DNode>, v: Id<GNode>) -> f64 {
+        let state = self.globals.apply_state;
+        let data = &self.arc_lengths[&d];
+        let value = |v: Option<Id<GNode>>| {
+            self.public_variable(v.expect("a variable of the equation"))
+                .value_in(state)
+        };
+        if Some(v) == data.radius_variable {
+            -value(data.angle_variable)
+        } else if Some(v) == data.angle_variable {
+            -value(data.radius_variable)
+        } else {
+            1.0
+        }
     }
 
     /// `line_through_points(C, P)` (0x2836a0, anonymous namespace): the first line L with an active COINCIDENT to C
@@ -641,14 +797,24 @@ mod tests {
             s.fix(x);
         }
         let main = s.main;
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_arc_length_dimensions(main)));
-        let message = stopped.expect_err("the e node of the construction stops");
-        let text = message.downcast_ref::<&str>().map(|t| (*t).to_owned());
-        let text = text
-            .or_else(|| message.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        assert!(text.contains("create_arc_length_enode (0x285fe0)"), "{text}");
+        assert!(
+            s.process_arc_length_dimensions(main),
+            "the arc length gets its construction"
+        );
+        assert_eq!(s.d_status(d), 14, "slot 58 prunes the arc length d node");
+        assert!(s.bonds[s.d_nodes[d].bonds[0]].passive);
         let data = s.arc_lengths[&d];
+        let e = data.e_node.expect("the e node of the arc length equation");
+        assert_eq!(s.system_e_nodes(main), vec![e]);
+        assert_eq!(s.arc_length_of_e(e), Some(d));
+        // The terms from the newest: the winding angle (role 2) and then the radius (role 1).
+        let terms: Vec<_> = s.e_nodes[e].terms.iter().map(|t| t.variable).collect();
+        assert_eq!(terms, vec![data.angle_variable.unwrap(), data.radius_variable.unwrap()]);
+        // L − R·θ with L = 1.5, R = 2, and θ = 3π/2, and the derivatives −θ and −R.
+        let theta = s.public_variable(data.angle_variable.unwrap()).start;
+        assert_eq!(s.nl_residual(e), (true, 1.5 - 2.0 * theta));
+        assert_eq!(s.cf_derivative_value(e, data.radius_variable.unwrap()), Some(-theta));
+        assert_eq!(s.cf_derivative_value(e, data.angle_variable.unwrap()), Some(-2.0));
         let [Some(l1), Some(l2)] = data.lines else {
             panic!("the construction has two lines");
         };

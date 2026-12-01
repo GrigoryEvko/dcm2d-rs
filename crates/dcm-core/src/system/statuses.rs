@@ -468,8 +468,8 @@ impl<F: Application> System<F> {
     /// (+144), the radius list (+160), the system radius list (+152), the resolved list (+72), the unresolved list
     /// (+80), the unknown list (+56), the unresolvable list (+88), the equation list (+184), and the system equation
     /// list (+200). `DCM2_s_node_list::unify_statuses_after_preprocessing` (0x9d6700) inlines slot 34 of
-    /// `DCM2_s_node` (0x9d6950, [`unify_s_statuses`]), and no class has a different slot 34. The port has no system
-    /// equation list.
+    /// `DCM2_s_node` (0x9d6950, [`unify_s_statuses`]), and no class has a different slot 34. The system equation list
+    /// holds the e nodes of the arc lengths.
     pub fn unify_statuses_after_preprocessing(&mut self, p: Id<Partition>) {
         let part = &self.partitions[p];
         let d_lists = [Some(part.dimensions), Some(part.system_dimensions)];
@@ -480,7 +480,7 @@ impl<F: Application> System<F> {
             Some(part.unknown),
             part.plan.unresolvable,
         ];
-        let equations = part.equations;
+        let equations = [part.equations, part.system_equations];
         for list in d_lists.into_iter().flatten() {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 let node = &mut self.d_nodes[d];
@@ -499,7 +499,7 @@ impl<F: Application> System<F> {
                 node.s_status = unify_s_statuses(node.s_status);
             }
         }
-        if let Some(list) = equations {
+        for list in equations.into_iter().flatten() {
             for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
                 let node = &mut self.e_nodes[e];
                 node.s_status = unify_s_statuses(node.s_status);

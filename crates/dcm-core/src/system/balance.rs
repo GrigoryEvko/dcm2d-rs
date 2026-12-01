@@ -466,7 +466,8 @@ impl<F: Application> System<F> {
     ///    its geometry (`fixing_by_lock(true)`). A flag on the graph node (the geometry node) counts each geometry
     ///    one time: it adds 1 to the count and `lock_fixed_freedoms` to the rows. Then the e node list
     ///    (+184): each e node that is not an inequality and is active adds 1 to the count and 1 to the rows
-    ///    ([`Self::active_equation_count`]). The list +200 is empty.
+    ///    ([`Self::active_equation_count`]). Then each active e node of the system e node list (+200), the e nodes of
+    ///    the arc lengths, adds 1 to the two.
     /// 4. +2448 = 0, then `sum_constraints` (0x62f320) on the resolved list, the unresolved list, and the unknown list.
     /// 5. +2452 = `underdefined_system_nodes` + rows + internal constraints − `n_fixed_end_tangents`. The global data
     ///    counts +20 and +28 are 0 in the slice, thus the tangents are 0.
@@ -527,7 +528,13 @@ impl<F: Application> System<F> {
                 rows = rows.wrapping_add(self.lock_fixed_freedoms(g));
             }
         }
-        let equations = self.active_equation_count(p);
+        // The list +200 counts each active e node, with no test of slot 160 (the decompiled lines 279 thru 295).
+        let system = self
+            .system_e_nodes(p)
+            .into_iter()
+            .filter(|&e| self.e_node_active(e))
+            .count();
+        let equations = self.active_equation_count(p) + i32::try_from(system).expect("the e node count fits in an int");
         count += equations;
         rows = rows.wrapping_add(equations);
         let mut sums = Sums {

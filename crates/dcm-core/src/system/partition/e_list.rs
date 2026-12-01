@@ -24,6 +24,25 @@ impl<F: Application> System<F> {
         self.new_partition()
     }
 
+    /// Return the system e node list of a partition (+200), and make it at the first use. O(1).
+    pub(crate) fn system_equation_list(&mut self, p: Id<Partition>) -> Id<NodeList<ENode>> {
+        if let Some(list) = self.partitions[p].system_equations {
+            return list;
+        }
+        let list = self.e_lists.insert(NodeList::new());
+        self.partitions[p].system_equations = Some(list);
+        self.e_owner.insert(list, p);
+        list
+    }
+
+    /// The e nodes of the system e node list (+200) of `p`, from the head. O(e).
+    #[must_use]
+    pub fn system_e_nodes(&self, p: Id<Partition>) -> Vec<Id<ENode>> {
+        self.partitions[p]
+            .system_equations
+            .map_or_else(Vec::new, |list| nodes_of(&self.e_nodes, &self.e_lists, list))
+    }
+
     /// Return the e node list of a partition (+184), and make it at the first use. O(1).
     pub(crate) fn equation_list(&mut self, p: Id<Partition>) -> Id<NodeList<ENode>> {
         if let Some(list) = self.partitions[p].equations {
