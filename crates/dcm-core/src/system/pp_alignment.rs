@@ -147,13 +147,22 @@ impl<F: Application> System<F> {
     /// `DCM2_pp_alignment_handler::reset(list)` (0x85cb70): the alignment class of each g node of `list` becomes 0.
     /// O(n).
     ///
+    /// A set g node of the application then gets the same function on its member list (slot 26), and
+    /// `zero_pp_alignments_on_passive` (0x961800) of slot 228 (the set itself). That function acts only on the passive
+    /// members (+656), which only `move_passive_set_members` (0x960b20) makes: the prune stops before it
+    /// (`guard_geometry_count_rules`), thus the object is null.
+    ///
     /// # Panics
     ///
-    /// For a set (a member list at slot 26, and `zero_pp_alignments_on_passive`, 0x961800): measured, no recorded
-    /// scenario has one.
+    /// For a resolved set (`DCM2_resolved_set`, slot 228): measured, no recorded scenario has one.
     fn pp_reset(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             self.g_nodes[g].pp_class = 0;
+            if let Some(data) = self.g_nodes[g].app_set.as_deref() {
+                let members = data.members;
+                self.pp_reset(members);
+                continue;
+            }
             if self.geometry(g).type_bit & SET_TYPE_BITS != 0 || self.g_nodes[g].set.is_some() {
                 not_measured("reset of a set", 0x85_cb70);
             }

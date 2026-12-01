@@ -183,15 +183,16 @@ impl<F: Application> System<F> {
         self.g_nodes[g].drag.get_or_insert(DragData::NEW).kind = kind;
     }
 
-    /// `DCM2_g_node::set_fixed_state(state, reason)` (0x5e6110). Slot 93 (`update_unmovable_status`) changes
-    /// nothing for a node of a partition list.
+    /// `DCM2_g_node::set_fixed_state(state, reason)` (0x5e6110). Slot 93 (`update_unmovable_status`,
+    /// `update_unmovable_status_for`) acts only for a set g node and for a member of a set.
     ///
     /// The reasons 0 and 5 call `now_fixed` for the state 0, which changes only the deduce tables (task B.6). The
     /// reasons 2 and 3 set bit 27 of +488 for the state 0 and clear it for the other states. The reasons 1 and 4 write
     /// only the state.
     pub fn set_fixed_state(&mut self, g: Id<GNode>, state: FixedState, reason: u32) {
+        self.g_nodes[g].fixed = state;
+        self.update_unmovable_status_for(g, state);
         let node = &mut self.g_nodes[g];
-        node.fixed = state;
         if matches!(reason, 2 | 3) {
             if state == FixedState::FIXED {
                 node.flags |= 0x0800_0000;

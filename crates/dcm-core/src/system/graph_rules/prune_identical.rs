@@ -83,13 +83,13 @@ impl<F: Application> System<F> {
     ///
     /// 1. Each node of `unknown_list` with no type bit of 0xA703800, from the head, that has no flag:
     ///    [`Self::gn_prune_identical`], then the flag on the node and its active identicals (`set_flag_on_identicals`).
+    ///    After a set, the same two steps on each of its members.
     /// 2. Each node of the type 4 (`PARAMETRIC`) of the list: a second DEPENDENCE or SIMPLE_DEPENDENCE to the same
     ///    dependee gets `prune(14)`.
     ///
     /// # Panics
     ///
-    /// For a set (the original also walks its member list, which the port does not have), for a parametric node with
-    /// a DEPENDENCE or SIMPLE_DEPENDENCE of which it is the dependent, and for the panics of
+    /// For a parametric node with a DEPENDENCE or SIMPLE_DEPENDENCE of which it is the dependent, and for the panics of
     /// [`Self::gn_prune_identical`].
     pub(crate) fn prune_identical(&mut self, p: Id<Partition>, offsets: bool) {
         let list = self.partitions[p].unknown;
@@ -101,10 +101,14 @@ impl<F: Application> System<F> {
             }
             self.gn_prune_identical(p, g, offsets, &mut flags);
             self.flag_active_identicals(g, &mut flags.g);
-            assert!(
-                self.geometry(g).type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in DCM2_prune_identical (0xa405e0) come with task B.5: the port has no member list"
-            );
+            // A set (the type bits 0x4000380): the same two steps on each member, from the head of the member list,
+            // with no test of the flag.
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                for m in self.set_members(g) {
+                    self.gn_prune_identical(p, m, offsets, &mut flags);
+                    self.flag_active_identicals(m, &mut flags.g);
+                }
+            }
         }
         for &g in &nodes {
             if self.geometry(g).kind != GeometryKind::PARAMETRIC {

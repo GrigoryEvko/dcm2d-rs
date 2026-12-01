@@ -335,19 +335,25 @@ impl<F: Application> System<F> {
             }
         }
         let unknown = self.partitions[p].unknown;
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
-        for &g in &nodes {
+        // `DCM2_g_node_list::activate` (0x725e00) also activates the members of each set after the set.
+        let tree = self.g_list_tree(unknown);
+        for &g in &tree {
             self.activate_g_node(p, g);
         }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         // Decompiled line 78: `initialise_after_constraints` comes before the resolving biases. Slot 197 is empty for
-        // each node that is not a pattern node or a 2D pattern node.
+        // each node that is not a set g node, a pattern node, or a 2D pattern node.
         assert!(
-            nodes
-                .iter()
+            tree.iter()
                 .all(|&g| self.g_nodes[g].pattern.is_none() && self.g_nodes[g].pattern_2d.is_none()),
             "initialise_after_constraints (0x726c70) of a pattern node in constraint_balance (0x64d670) comes with \
              task B.4"
         );
+        for &g in &tree {
+            if self.is_app_set(g) {
+                self.set_initialise_after_constraints(g);
+            }
+        }
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
@@ -388,8 +394,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::activate()` (slot 195, 0x5e8280) of a node of the unknown list: `count_geometry` of its type, the
-    /// count of the fixed (+0) or frozen (+4) nodes, and bit 15 of +488 cleared. A node of the slice has no member
-    /// list (slot 26), thus `DCM2_g_node_list::activate` (0x725e00) does not go deeper. O(1).
+    /// count of the fixed (+0) or frozen (+4) nodes, and bit 15 of +488 cleared. O(1).
+    ///
+    /// Slot 195 of a set g node (`DCM2_set_g_node::activate`, 0x9621b0) then calls `DCM2_types_tables::initialise`
+    /// (0xb35df0) on the types tables of the tt 2 of the set (+616). The port does not keep the types tables of a set:
+    /// the initialise gives the status 0 and no class.
     ///
     /// # Panics
     ///

@@ -161,10 +161,6 @@ impl<F: Application> System<F> {
     /// 2. The byte +252 (`fixing`) becomes 1.
     /// 3. The byte +272 is 0, because only the constructor writes it. Thus slot 86 of g (`DCM2_g_node::fix`,
     ///    0x5f74f0, [`Self::fix_by_lock`]), and the fixed count of the global data (+0) increases by 1.
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::fix_by_lock`].
     fn lock_whole(&mut self, r: Id<RNode>) {
         let g = self.r_nodes[r].g_node;
         if self.g_nodes[g].fixed.0 <= 1 {
@@ -182,18 +178,10 @@ impl<F: Application> System<F> {
     /// the node, for `fixing_by_lock`.
     ///
     /// The first test of `fix` is true, because `fixing_by_lock(true)` is true: the byte +252 of the lock is set.
-    /// Thus `fix` takes the short path. A fixed node becomes free (2), and each other node becomes fixed (0). Slot 93
-    /// (`update_unmovable_status`) changes nothing for a node of a partition list, and `now_fixed` changes only the
-    /// deduce tables (task B.6). The short path sends no status callback.
-    ///
-    /// # Panics
-    ///
-    /// For a set: slot 93 of `DCM2_set_g_node` (0x95c630) writes the unmovable status +528 (task B.4).
+    /// Thus `fix` takes the short path. A fixed node becomes free (2), and each other node becomes fixed (0). Then slot
+    /// 93 (`update_unmovable_status`, [`Self::update_unmovable_status_for`]), which acts only for a set and for a member
+    /// of a set. `now_fixed` changes only the deduce tables (task B.6). The short path sends no status callback.
     fn fix_by_lock(&mut self, g: Id<GNode>) {
-        assert!(
-            self.geometry(g).type_bit & SET_BITS == 0,
-            "update_unmovable_status (0x95c630) of a set that a lock fixes comes with task B.4"
-        );
         let state = if self.g_nodes[g].fixed == FixedState::FIXED {
             FixedState::FREE
         } else {

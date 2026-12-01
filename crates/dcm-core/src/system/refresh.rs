@@ -101,9 +101,9 @@ impl<F: Application> System<F> {
     ///
     /// Bit 1 refreshes the geometry of the unknown list, the resolved list, and the unresolved list, in this
     /// order, each from its head. The cache optimiser updates each creation number once. Bit 2 refreshes the
-    /// dimension list, then the radius list (+160), each from its head. The PGM d list (+2392) is empty. Bits 4 and
-    /// 8 change nothing for the nodes of the slice. If a bit of 15 is set, the cache status becomes 1 at the end.
-    /// O(n) nodes.
+    /// dimension list, then the radius list (+160), each from its head. The PGM d list (+2392) is empty. Bit 4
+    /// refreshes the scaling centres of the scalable sets (`update_scaling_centre_cache`), and bit 8 the e
+    /// nodes. If a bit of 15 is set, the cache status becomes 1 at the end. O(n) nodes.
     pub fn refresh_partition(&mut self, p: Id<Partition>, call: ManagerCall, mask: u32) {
         let full = self.do_full_update(p, call);
         let opts = self.update_options_for(p, call);
@@ -123,6 +123,13 @@ impl<F: Application> System<F> {
             for list in [partition.unknown, partition.resolved, partition.unresolved] {
                 for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                     self.update_listed_g_cache(node, full, opts);
+                    // `DCM2_g_node_list::update_cache` (0x725c50) then refreshes the member list of a set (slot 26),
+                    // with no flagged object.
+                    if let Some(data) = self.g_nodes[node].app_set.as_deref() {
+                        for m in self.g_list_tree(data.members) {
+                            self.update_g_cache(m, full, opts);
+                        }
+                    }
                 }
             }
             self.cache_optimiser = None;
@@ -139,7 +146,20 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if mask & 4 != 0 || mask & 8 != 0 {
+        if mask & 4 != 0 {
+            // `Cache_updater::update_scaling_centre_cache` (0x63b170): with the full byte, slot 47 of each node of the
+            // unknown list, the resolved list, and the unresolved list, from the head. The members get no call.
+            self.update_cache_status(2);
+            if full {
+                let partition = &self.partitions[p];
+                for list in [partition.unknown, partition.resolved, partition.unresolved] {
+                    for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                        self.update_scaling_centre_cache(node);
+                    }
+                }
+            }
+        }
+        if mask & 8 != 0 {
             self.update_cache_status(2);
         }
         // Bit 8: `DCM2_e_node_list::update_cache(full)` (0x72f2f0) on the e node list (+184), from its head. Each e

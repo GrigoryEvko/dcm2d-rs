@@ -37,24 +37,49 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_idimension_system::unmovable` of a g node: `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530) of a node
-    /// in a partition list. O(1).
+    /// `DCM2_idimension_system::unmovable` of a g node: `DCM2_g_node::unmovable(null)` (slot 94, 0x5e6530). O(m) in
+    /// the members of a set.
     ///
-    /// The slots 7 (`owning_set`) and 10 of a partition list give a null value, thus the set steps do not occur.
-    /// `contains_fixed` (slot 87, 0x5e5a30) is `+140 == 0`. With bit 3 of +492, the result is `contains_fixed`: the
-    /// node is fixed. Without that bit, the result is `true` if the fixed state (+140) is not 2 (free).
+    /// For a node of a partition list, the slots 7 (`owning_set`) and 10 of the list give a null value, thus the set
+    /// steps do not occur. `contains_fixed` (slot 87, 0x5e5a30) is `+140 == 0`. With bit 3 of +492, the result is
+    /// `contains_fixed`: the node is fixed. Without that bit, the result is `true` if the fixed state (+140) is not 2
+    /// (free).
+    ///
+    /// For a member of a set (`my_set`), the fixed state s of the set replaces the own state: a fixed member gives
+    /// `true`, a frozen member with bit 31 of +488 gives `true`, a free or frozen member gives `true` if s is not 2,
+    /// and then `contains_fixed`. Then the result is slot 94 of the set. A set g node has its own slot 94
+    /// ([`Self::set_unmovable`]).
     ///
     /// The evidence is the disassembly of 0x5e6530. 0x5e6552 tests bit 3 of +492. Without the bit, 0x5e6570 returns 1
     /// if +140 is not 2, and a free node gets the result of slot 87 (0x5e65cb). With the bit, the code goes to 0x5e65c4
     /// and returns the result of slot 87.
     #[must_use]
     pub fn unmovable(&self, g: Id<GNode>) -> bool {
-        let node = &self.g_nodes[g];
-        if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
-            node.fixed == FixedState::FIXED
-        } else {
-            node.fixed != FixedState::FREE
+        if self.is_app_set(g) {
+            return self.set_unmovable(g);
         }
+        let node = &self.g_nodes[g];
+        let set = self.my_set(g);
+        let test_state = match set {
+            Some(s) => {
+                let state = self.g_nodes[s].fixed;
+                match node.fixed.0 {
+                    0 => return true,
+                    1 if node.flags & 0x8000_0000 != 0 => return true,
+                    1 | 2 => Some(state),
+                    _ => None,
+                }
+            }
+            None if node.flags_492 & UNMOVABLE_IF_FIXED != 0 => None,
+            None => Some(node.fixed),
+        };
+        if test_state.is_some_and(|state| state != FixedState::FREE) {
+            return true;
+        }
+        if node.fixed == FixedState::FIXED {
+            return true;
+        }
+        set.is_some_and(|s| self.set_unmovable(s))
     }
 
     /// `true` if `seek_numerical` (0x648f90, lines 212 to 220 of the decompiled text) gives the seed back to

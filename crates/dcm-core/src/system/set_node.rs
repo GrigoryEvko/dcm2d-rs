@@ -1,0 +1,509 @@
+//! The set g nodes of the application (task C.1ev): `DCM2_set_g_node` (0x298 bytes, constructor 0x95edc0, vtable
+//! 0xe164a0) and its subclasses `DCM2_scalable_set_g_node` (0x2b8 bytes, 0x735570), `DCM2_uni_scalable_set_g_node`
+//! (0x2b8 bytes, 0x738090), and `DCM2_bi_scalable_set_g_node` (0x2b8 bytes, the `DCM2_non_rigid_set` constructor
+//! 0x732bd0 with the vtable 0xda2238).
+//!
+//! The partition `add_g` (0x650250) makes one of these nodes for the types 7 thru 10, in the unknown list of the
+//! partition. Unlike a plain geometry, the add does not initialise or resolve the node, and it does not change the
+//! balance of the partition.
+//!
+//! The geometry of a set (`make_geometry_data`, 0x5e4750) is a plain `DCM2_geometry` with no cache when option 10000
+//! is off. With the option, the types 7 and 10 get a `DCM2_scalable_set` or a `DCM2_set`, which have the base
+//! refresh (slot 175, 0x5b0630, no callback), and the types 8 and 9 get a `DCM2_uni_scalable_set` or a
+//! `DCM2_bi_scalable_set` with the direction (0, 1) at +392, which refresh the direction from the application.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use crate::measure::dimension_points::gm_projected_point;
+
+use super::nodes::{FixedState, GNode, Geometry};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+
+/// The key of option 10000 (`FCACHEING`).
+const CACHEING: i32 = 10000;
+
+/// The kind of a set g node: the class that the partition `add_g` (0x650250) makes for its type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SetKind {
+    /// `DCM_SCALABLE_SET` (7): a `DCM2_scalable_set_g_node`
+    Scalable,
+    /// `DCM_UNI_SCALABLE_SET` (8): a `DCM2_uni_scalable_set_g_node`
+    UniScalable,
+    /// `DCM_BI_SCALABLE_SET` (9): a `DCM2_bi_scalable_set_g_node`
+    BiScalable,
+    /// `DCM_SET` (10): a `DCM2_set_g_node`
+    Rigid,
+}
+
+impl SetKind {
+    /// Return the kind of a set type, or `None` for a type that is not a set (7 thru 10).
+    #[must_use]
+    pub const fn of(kind: GeometryKind) -> Option<Self> {
+        match kind.0 {
+            7 => Some(Self::Scalable),
+            8 => Some(Self::UniScalable),
+            9 => Some(Self::BiScalable),
+            10 => Some(Self::Rigid),
+            _ => None,
+        }
+    }
+
+    /// `true` for the anisotropically scalable sets (8 and 9): slot 117 (`any_kind_of_anisotropically_scalable_set`).
+    #[must_use]
+    pub const fn anisotropic(self) -> bool {
+        matches!(self, Self::UniScalable | Self::BiScalable)
+    }
+}
+
+/// The data of a set g node, +528 thru +695.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetNodeData {
+    /// The class of the node
+    pub kind: SetKind,
+    /// The member list: the set g list (+536, a `DCM2_set_g_node_list` with the name "set_glist", slot 26 of the
+    /// node). [`System::set_lists`] gives the set of the list.
+    pub members: Id<NodeList<GNode>>,
+    /// The byte +608: the argument a6 of the constructor (`false` in `add_g`)
+    pub byte_608: bool,
+    /// The mean position +584: `init_common` writes (0, 0), and each `average_value` (0x960bd0) writes its result
+    pub mean: Vec2,
+    /// The unmovable status +528: 0 (not known), 1 (unmovable), or 2 (movable). `init_common` and `initialise`
+    /// (0x961d80) write 0, and `update_unmovable_status` (slot 92, 0x95e470) writes 1 or 2.
+    pub unmovable: i32,
+    /// The count of the fixed members (+568): `initialise_after_constraints` (0x95e5e0) writes it
+    pub fixed_members: i32,
+    /// The count of the frozen members (+572): `initialise_after_constraints` (0x95e5e0) writes it
+    pub frozen_members: i32,
+    /// The fixed member (+576) if the set has exactly one, else `None`: `initialise_after_constraints` (0x95e5e0)
+    /// writes it
+    pub fixed_member: Option<Id<GNode>>,
+    /// The code of the last scaling centre (+688) of a scalable set (`DCM2_non_rigid_set`): 0 the origin, 1 the
+    /// default, 2 a specified geometry. The constructor (0x732bd0) writes 1, and `update_scaling_centre_cache`
+    /// (slot 47, 0x7311b0) writes the result of `get_scaling_centre`. A `DCM2_set_g_node` does not use it.
+    pub scaling_centre: i32,
+    /// The pointer that the application gave with the code 2 (+672), else null. The original keeps it as a
+    /// `DCM2_g_node *`.
+    pub scaling_centre_geometry: AppPtr,
+    /// The cached scale direction (+392 of the geometry) of a `DCM2_uni_scalable_set` (0x274140) or a
+    /// `DCM2_bi_scalable_set`: the geometry of a uni- or a bi-scalable set when option 10000 is on. The constructors
+    /// write (0, 1), and the cache refresh (slot 175) writes the answer of the application. `None` for each other set
+    /// geometry, which has no cache.
+    pub direction: Option<Vec2>,
+}
+
+/// The freedoms of a set: `DCM2_set_utils::dof_description` (16 bytes). The sum of the first three values is the
+/// count of the freedoms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DofDescription {
+    /// The translations (+0)
+    pub translations: i32,
+    /// The rotations (+4)
+    pub rotations: i32,
+    /// The scales (+8)
+    pub scales: i32,
+    /// The dword +12
+    pub word_12: i32,
+}
+
+impl DofDescription {
+    /// The sum of the three freedom counts. O(1).
+    #[must_use]
+    pub const fn total(self) -> i32 {
+        self.translations.wrapping_add(self.rotations).wrapping_add(self.scales)
+    }
+}
+
+impl<F: Application> System<F> {
+    /// The branch of the partition `add_g(ag, false)` (0x650250) for a set type (7 thru 10): the constructor of the
+    /// class, then `DCM2_g_node::update_cache(true, true, true, 0)` (0x5e41e0). O(1).
+    ///
+    /// The types 8 and 9 give no node if the application has no `scale_direction` (slot 127 of the frustum,
+    /// `using_default_scaling_direction` 0x540e50). The node goes to the head of the unknown list of the partition
+    /// `p` (the list +56, the argument of the constructor). The add does not write the byte +2428 (the balance).
+    ///
+    /// With option 10000, the types 8 and 9 have a cached direction, thus the refresh asks the application
+    /// (`DCM_scale_direction`, refer to [`Self::read_set_direction`]).
+    pub(crate) fn add_set_g_node(&mut self, p: Id<Partition>, ag: AppPtr, kind: SetKind) -> Option<Id<GNode>> {
+        if kind.anisotropic() && self.app.registered_function("scale_direction") == 0 {
+            return None;
+        }
+        let caching = self.globals.options.flag(CACHEING);
+        let geometry_kind = GeometryKind(match kind {
+            SetKind::Scalable => 7,
+            SetKind::UniScalable => 8,
+            SetKind::BiScalable => 9,
+            SetKind::Rigid => 10,
+        });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let node = self.insert_g_node(Geometry::new(geometry_kind, ag, caching), bonds);
+        // `init_common` (0x95ec80): the member list "set_glist".
+        let members = self.g_lists.insert(NodeList::new());
+        self.set_lists.insert(members, node);
+        self.g_nodes[node].app_set = Some(Box::new(SetNodeData {
+            kind,
+            members,
+            byte_608: false,
+            mean: Vec2::ZERO,
+            unmovable: 0,
+            fixed_members: 0,
+            frozen_members: 0,
+            fixed_member: None,
+            scaling_centre: 1,
+            scaling_centre_geometry: AppPtr::NULL,
+            direction: (caching && kind.anisotropic()).then_some(Vec2::new(0.0, 1.0)),
+        }));
+        let unknown = self.partitions[p].unknown;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
+        self.set_creation_number(node);
+        self.update_g_cache(node, true, 0);
+        Some(node)
+    }
+
+    /// `true` if `g` is a set g node of the application (a `DCM2_set_g_node` or a subclass). O(1).
+    #[must_use]
+    pub fn is_app_set(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].app_set.is_some()
+    }
+
+    /// Slot 26 of a set g node (`DCM2_set_g_node::g_list`): the member list (+536). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `set` is not a set g node.
+    #[must_use]
+    pub fn set_members_list(&self, set: Id<GNode>) -> Id<NodeList<GNode>> {
+        self.g_nodes[set]
+            .app_set
+            .as_ref()
+            .expect("slot 26 (the member list) of a set g node")
+            .members
+    }
+
+    /// The members of a set, from the head of its member list. O(m).
+    #[must_use]
+    pub fn set_members(&self, set: Id<GNode>) -> Vec<Id<GNode>> {
+        nodes_of(&self.g_nodes, &self.g_lists, self.set_members_list(set))
+    }
+
+    /// Slot 175 of the geometry of a uni- or a bi-scalable set with a cache (`DCM2_uni_scalable_set::
+    /// update_cached_value` 0x274040, `DCM2_bi_scalable_set::update_cached_value` 0x273ba0). A set with no cached
+    /// direction ([`SetNodeData::direction`]) does nothing. O(1).
+    ///
+    /// An application geometry (slot 6 is the base `internal`, and +32 is not 0) goes to `external_aniso_scal_set_dir
+    /// (false, byte +26 != 1)` (0x5bb850): the callback `DCM_scale_direction` (frustum slot 16 through
+    /// `DCM2_frustum_wrapper::scale_direction`, 0x55f6d0), no rotation, then `D3U_vec2::normalise` because the manager
+    /// globals byte +26 is 0. The result goes into +392.
+    pub(crate) fn read_set_direction(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].app_set.as_deref().is_none_or(|d| d.direction.is_none()) {
+            return;
+        }
+        let ag = self.geometry(g).app;
+        let (_, raw) = self.app.scale_direction(ag);
+        let direction = Vec2::new(raw[0], raw[1]).normalised();
+        self.app_set_data_mut(g).direction = Some(direction);
+    }
+
+    /// The scale direction of a uni- or a bi-scalable set with no rotation: slot 77 (`uni_scalable_set_direction(false,
+    /// normalise)`, type 8) or slot 78 (`bi_scalable_set_direction1(false, normalise)`, type 9) of its geometry. O(1).
+    ///
+    /// - With a cache ([`SetNodeData::direction`], `DCM2_uni_scalable_set` 0x273e70 and `DCM2_bi_scalable_set`
+    ///   0x272fb0): the manager globals byte +146 is 0, thus the result is the cached direction (+392), with no
+    ///   normalise.
+    /// - With no cache (`DCM2_geometry::uni_scalable_set_direction` 0x274660 and `bi_scalable_set_direction1`
+    ///   0x274680): `external_aniso_scal_set_dir(false, normalise)` (0x5bb850), which asks the application
+    ///   (`DCM_scale_direction`) at each call.
+    pub(crate) fn aniso_set_direction(&self, g: Id<GNode>, normalise: bool) -> Vec2 {
+        if let Some(direction) = self.g_nodes[g].app_set.as_deref().and_then(|d| d.direction) {
+            return direction;
+        }
+        let (_, raw) = self.app.scale_direction(self.geometry(g).app);
+        let direction = Vec2::new(raw[0], raw[1]);
+        if normalise { direction.normalised() } else { direction }
+    }
+
+    /// Slot 47 of a g node (`update_scaling_centre_cache`) in the refresh of the scaling centres
+    /// (`DCM2_g_node_list::update_scaling_centre_cache`, 0x725da0). O(1).
+    ///
+    /// - A scalable set (`DCM2_non_rigid_set::update_scaling_centre_cache`, 0x7311b0): `get_scaling_centre` (0x560ed0)
+    ///   asks the application (`DCM_scaling_centre`). +688 gets the code, and +672 the pointer for the code 2, else
+    ///   null.
+    /// - A `DCM2_set_g_node` (0x95bfb0): nothing.
+    /// - Each other node (`DCM2_g_node::update_scaling_centre_cache`, 0x2835a0): slot 38 of its node data. Only the
+    ///   data of a scalable spline (0x989660) and of a conic (0x3085c0) act, and the port stops at the add of a
+    ///   scalable spline and has no conic.
+    ///
+    /// `get_scaling_centre` gives 0 with no callback if slot 55 (`system(false)`) of the node is `true`, which an
+    /// application node is not.
+    pub(crate) fn update_scaling_centre_cache(&mut self, g: Id<GNode>) {
+        let Some(data) = self.g_nodes[g].app_set.as_deref() else {
+            return;
+        };
+        if data.kind == SetKind::Rigid {
+            return;
+        }
+        let ag = self.geometry(g).app;
+        let (code, centre) = self.app.scaling_centre(ag);
+        let code = code.0;
+        let data = self.app_set_data_mut(g);
+        data.scaling_centre = code;
+        data.scaling_centre_geometry = if code == 2 { centre } else { AppPtr::NULL };
+    }
+
+    /// The nodes of a g list and, after each set g node, the nodes of its member list, in the same sequence: the walk
+    /// of `DCM2_g_node_list::initialise` (0x7258c0), `activate` (0x725e00), and `initialise_after_constraints`
+    /// (0x726c70). Each of these functions calls the slot of a node, then walks the list of slot 26 of the node if it
+    /// has one. O(n) in the nodes and the members.
+    #[must_use]
+    pub fn g_list_tree(&self, list: Id<NodeList<GNode>>) -> Vec<Id<GNode>> {
+        let mut out = Vec::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            out.push(g);
+            if let Some(data) = &self.g_nodes[g].app_set {
+                out.extend(self.g_list_tree(data.members));
+            }
+        }
+        out
+    }
+
+    /// `DCM2_set_g_node::initialise_after_constraints()` (slot 197, 0x95e5e0). O(m) in the members.
+    ///
+    /// The counts +568 and +572 get the fixed and the frozen members (the fixed state +140 is 0 or 1), and +576 the
+    /// last fixed member, or null if the set has more than one. Then slot 92 (`update_unmovable_status`, 0x95e470):
+    /// [`Self::update_set_unmovable_status`].
+    pub(crate) fn set_initialise_after_constraints(&mut self, set: Id<GNode>) {
+        let (mut fixed, mut frozen, mut last) = (0, 0, None);
+        for m in self.set_members(set) {
+            match self.g_nodes[m].fixed.0 {
+                0 => {
+                    fixed += 1;
+                    last = Some(m);
+                }
+                1 => frozen += 1,
+                _ => {}
+            }
+        }
+        if fixed > 1 {
+            last = None;
+        }
+        let data = self.app_set_data_mut(set);
+        (data.fixed_members, data.frozen_members, data.fixed_member) = (fixed, frozen, last);
+        self.update_set_unmovable_status(set);
+    }
+
+    /// `DCM2_set_g_node::update_unmovable_status()` (slot 92, 0x95e470): +528 gets 2 minus slot 367
+    /// (`calculate_unmoveable_status`, [`Self::calculate_set_unmovable`]). O(m) in the members.
+    pub(crate) fn update_set_unmovable_status(&mut self, set: Id<GNode>) {
+        let unmovable = self.calculate_set_unmovable(set);
+        self.app_set_data_mut(set).unmovable = 2 - i32::from(unmovable);
+    }
+
+    /// Slot 93 of a g node (`update_unmovable_status(state)`) after a change of its fixed state. O(m) in the members.
+    ///
+    /// - A set g node (0x95c630): slot 92 ([`Self::update_set_unmovable_status`]) if the state is 0 and +528 is not
+    ///   1, or if the state is 2 and +528 is not 2.
+    /// - Each other node (0x5e60a0): slot 93 of its set (`my_set`) with the same state, if it is a member.
+    pub(crate) fn update_unmovable_status_for(&mut self, g: Id<GNode>, state: FixedState) {
+        let Some(data) = self.g_nodes[g].app_set.as_deref() else {
+            if let Some(set) = self.my_set(g) {
+                self.update_unmovable_status_for(set, state);
+            }
+            return;
+        };
+        let current = data.unmovable;
+        if (state == FixedState::FIXED && current != 1) || (state == FixedState::FREE && current != 2) {
+            self.update_set_unmovable_status(g);
+        }
+    }
+
+    /// Slot 94 of a set g node (`unmovable(null)`). O(m) in the members.
+    ///
+    /// - `DCM2_set_g_node::unmovable` (0x95e530), also of a scalable set: `true` if +528 is 1, `false` if it is 2, and
+    ///   slot 367 (`calculate_set_unmovable`) if it is 0.
+    /// - `DCM2_ani_scalable_set_g_node::unmovable` (0x274b10): the test of the slot 367 of the class, with no read of
+    ///   +528.
+    #[must_use]
+    pub fn set_unmovable(&self, set: Id<GNode>) -> bool {
+        let data = self.app_set_data(set);
+        if data.kind.anisotropic() || data.unmovable == 0 {
+            return self.calculate_set_unmovable(set);
+        }
+        data.unmovable == 1
+    }
+
+    /// Slot 367 of a set g node (`calculate_unmoveable_status`): `true` if the set cannot move. O(m) in the members.
+    ///
+    /// - `DCM2_set_g_node` (0x95d6b0): `true` if the global fixed state is not 2. Else `false` if the set has no
+    ///   fixed member (slot 87, `contains_fixed` 0x95bfa0, +568 > 0), and else the fixed freedoms of
+    ///   `analyse_fixed_dofs(true)` are 3.
+    /// - `DCM2_scalable_set_g_node` (0x731cf0): the same, with 4 fixed freedoms.
+    /// - `DCM2_ani_scalable_set_g_node` (0x274b50): slot 88 (`fixed_freedoms(&free, true)`) gives a count that is
+    ///   not 0 and no free freedom ([`Self::non_rigid_set_fixed_freedoms`]).
+    ///
+    /// # Panics
+    ///
+    /// For a free set with a fixed member: `analyse_fixed_dofs` (0x9698a0) has no port.
+    fn calculate_set_unmovable(&self, set: Id<GNode>) -> bool {
+        let data = self.app_set_data(set);
+        if data.kind.anisotropic() {
+            let (count, free) = self.non_rigid_set_fixed_freedoms(set, true);
+            return count != 0 && free == 0;
+        }
+        if self.global_fixed_state(set) != 2 {
+            return true;
+        }
+        if data.fixed_members <= 0 {
+            return false;
+        }
+        panic!("DCM2_set_utils::analyse_fixed_dofs (0x9698a0) of a set with a fixed member comes with task C.1ev")
+    }
+
+    /// `DCM2_non_rigid_set::fixed_freedoms(&free, a2)` (slot 88, 0x732ad0): the fixed freedoms of a uni- or a
+    /// bi-scalable set, and the free freedoms. O(m) in the members.
+    ///
+    /// The freedoms of the members come from `analyse_symmetries` ([`Self::analyse_set_symmetries`]). With no
+    /// freedom, the two results are 0.
+    ///
+    /// # Panics
+    ///
+    /// For a set with a freedom: `analyse_fixed_dofs` (0x9698a0) and `fixing_by_lock` have no port here.
+    fn non_rigid_set_fixed_freedoms(&self, set: Id<GNode>, a2: bool) -> (i32, i32) {
+        let _ = a2;
+        let symmetries = self.analyse_set_symmetries(set);
+        if symmetries.total() == 0 {
+            return (0, 0);
+        }
+        panic!("DCM2_non_rigid_set::fixed_freedoms (0x732ad0) of a set with members comes with task C.1ev")
+    }
+
+    /// `DCM2_set_utils::analyse_symmetries(set, type, tolerance)` (0x969ee0): the freedoms of the members of a set.
+    /// A set with no member gives {0, 0, 0, 1} (the registers rax and rdx at 0x96a140). O(m) in the members.
+    ///
+    /// # Panics
+    ///
+    /// For a set with members: `geometry_stacks::classify_members` and the counts of the freedoms have no port.
+    fn analyse_set_symmetries(&self, set: Id<GNode>) -> DofDescription {
+        assert!(
+            self.set_members(set).is_empty(),
+            "DCM2_set_utils::analyse_symmetries (0x969ee0) of a set with members comes with task C.1ev"
+        );
+        DofDescription {
+            translations: 0,
+            rotations: 0,
+            scales: 0,
+            word_12: 1,
+        }
+    }
+
+    /// The data of a set g node.
+    ///
+    /// # Panics
+    ///
+    /// If `set` is not a set g node.
+    #[must_use]
+    pub fn app_set_data(&self, set: Id<GNode>) -> &SetNodeData {
+        self.g_nodes[set].app_set.as_deref().expect("the data of a set g node")
+    }
+
+    /// The data of a set g node, to change it.
+    ///
+    /// # Panics
+    ///
+    /// If `set` is not a set g node.
+    pub fn app_set_data_mut(&mut self, set: Id<GNode>) -> &mut SetNodeData {
+        self.g_nodes[set]
+            .app_set
+            .as_deref_mut()
+            .expect("the data of a set g node")
+    }
+
+    /// `DCM2_set_g_node::average_value(false)` (0x960bd0): the mean of the positions of the members, which the
+    /// function also writes into +584 ([`SetNodeData::mean`]). O(m) in the members.
+    ///
+    /// The position of a member is slot 169 of its geometry (`value(true)`). For a line, it is the projection of
+    /// (0, 0) onto the line (`DCM2_gm_projected_point`). The sum goes from the head of the member list, then
+    /// `D3U_vec2::operator/=` divides each component by the count. A set with no member gives (0, 0).
+    pub(crate) fn set_average_value(&mut self, set: Id<GNode>) -> Vec2 {
+        let members = self.set_members(set);
+        let mut sum = Vec2::ZERO;
+        if !members.is_empty() {
+            let view = self.bond_globals().view;
+            for &m in &members {
+                let geometry = self.bond_geometry(m);
+                let mut value = geometry.value(&view);
+                if geometry.kind == GeometryKind::LINE {
+                    value = gm_projected_point(Vec2::ZERO, &geometry, &view).0;
+                }
+                sum = sum + value;
+            }
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "the original converts the int count to a double"
+            )]
+            let count = members.len() as f64;
+            sum = Vec2::new(sum.x / count, sum.y / count);
+        }
+        if let Some(data) = self.g_nodes[set].app_set.as_mut() {
+            data.mean = sum;
+        }
+        sum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::GType;
+
+    use super::SetKind;
+    use crate::model::list::nodes_of;
+    use crate::system::System;
+    use crate::system::nodes::FixedState;
+    use crate::system::test_app::{Shape, TestApp};
+
+    #[test]
+    fn a_set_goes_to_the_unknown_list_with_no_read_and_no_member() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::Set));
+        app.shapes.insert(2, Shape::Set(GType::ScalableSet));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let rigid = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        let scalable = s.add_g(AppPtr::from_addr(2)).expect("a scalable set");
+        assert_eq!(s.app.take_log(), ["g_identify(1)", "g_identify(2)"]);
+        let unknown = s.partitions[s.main].unknown;
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown), [scalable, rigid]);
+        assert_eq!(s.app_set_data(rigid).kind, SetKind::Rigid);
+        assert_eq!(s.app_set_data(scalable).kind, SetKind::Scalable);
+        assert!(s.set_members(rigid).is_empty());
+        // A set gets a creation number, as a geometry.
+        assert_eq!(s.geometry(rigid).creation_number, 1);
+    }
+
+    #[test]
+    fn a_uni_scalable_set_needs_the_scale_direction_of_the_application() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::UniScalableSet));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        // The test application registers no `scale_direction`: `using_default_scaling_direction` is true.
+        assert!(s.add_g(AppPtr::from_addr(1)).is_none());
+    }
+
+    #[test]
+    fn the_unmovable_status_of_an_empty_set_follows_its_fixed_state() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::Set));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let set = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        s.set_initialise_after_constraints(set);
+        assert_eq!(s.app_set_data(set).unmovable, 2);
+        assert!(!s.unmovable(set));
+        s.set_fixed_state(set, FixedState::FIXED, 1);
+        assert_eq!(s.app_set_data(set).unmovable, 1);
+        assert!(s.unmovable(set));
+        assert_eq!(s.set_average_value(set), d3u::geom::Vec2::ZERO);
+    }
+}

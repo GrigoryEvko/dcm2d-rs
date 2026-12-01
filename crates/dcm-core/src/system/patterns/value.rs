@@ -141,10 +141,11 @@ fn lpattern_line_difference(b: &BondData, u: d3u::geom::Vec2) -> Option<d3u::geo
 
 impl<F: Application> System<F> {
     /// `DCM2_g_node_list::initialise_after_constraints()` (0x726c70) on the unknown list (+56) of `p`, from the head:
-    /// slot 197 of each node, then the same function on its member list (slot 26), which no node of the port has.
+    /// slot 197 of each node, then the same function on its member list (slot 26), which only a set g node has.
     /// `initialise_nodes` (0x640540) calls it after `count_resolving_bias_data`. O(n) in the nodes.
     ///
-    /// Slot 197 of `DCM2_g_node` (0x5e8270) is empty. Slot 197 of a pattern node is
+    /// Slot 197 of `DCM2_g_node` (0x5e8270) is empty. Slot 197 of a set g node is
+    /// [`Self::set_initialise_after_constraints`]. Slot 197 of a pattern node is
     /// `DCM2_pattern_node::initialise_after_constraints` (0x79d970): slot 373 (`initialise_value`), then slot 371
     /// (`check_for_bad_user_value`). The two slots of the linear pattern node are
     /// [`Self::linear_pattern_initialise_value`] and the empty `DCM2_pattern_node::check_for_bad_user_value`
@@ -153,7 +154,11 @@ impl<F: Application> System<F> {
     /// `pattern_2d_initialise_after_constraints` (0x7a7810).
     pub(crate) fn initialise_after_constraints(&mut self, p: Id<Partition>) {
         let unknown = self.partitions[p].unknown;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+        for g in self.g_list_tree(unknown) {
+            if self.is_app_set(g) {
+                self.set_initialise_after_constraints(g);
+                continue;
+            }
             if self.g_nodes[g].pattern_2d.is_some() {
                 self.pattern_2d_initialise_after_constraints(g);
                 continue;
