@@ -149,6 +149,10 @@ pub struct Outcome {
     /// The statuses of the d nodes and the r nodes after the first solve in the log of the original: the number of
     /// statuses from `D_OVER_DEFINED` (3) to `D_NOT_SOLVED` (9), and the number of all statuses
     pub statuses: [usize; 2],
+    /// The number of entries of the log of the original without the registration of the callbacks: the entries that
+    /// the port must give. 0 for an outcome with no log of the original, and for a result file that has no such field
+    #[serde(default)]
+    pub original_entries: usize,
     /// The names of the dimension types of the scenario, each one time, in alphabetical sequence
     #[serde(default)]
     pub types: Vec<String>,
@@ -208,8 +212,30 @@ impl Outcome {
             steps: scenario.steps.len(),
             millis: [0, 0],
             statuses: [0, 0],
+            original_entries: 0,
             types: types(scenario),
             class,
+        }
+    }
+
+    /// Return the number of entries of the log of the original that the port gave without a difference, before its
+    /// first difference or its stop: all of them for an agreement, the index of the first difference, or the entries
+    /// that agree before a stop. `None` for the other classes, and for an outcome with no count of the entries of the
+    /// original. The comparison is the comparison of [`classify`]: a share of these entries is a measure of progress,
+    /// not a relaxed class. O(1).
+    #[must_use]
+    pub const fn agreed_entries(&self) -> Option<usize> {
+        if self.original_entries == 0 {
+            return None;
+        }
+        match self.class {
+            Class::Agree { .. } => Some(self.original_entries),
+            Class::Difference { index, .. } => Some(index),
+            Class::PortStop { agreed, .. } => Some(agreed),
+            Class::OriginalFailed { .. }
+            | Class::PortHang { .. }
+            | Class::PortFailed { .. }
+            | Class::GeneratorError { .. } => None,
         }
     }
 }
@@ -344,6 +370,7 @@ pub fn check_port(scenario: &Scenario, original: &Log, original_millis: u64) -> 
     let mut outcome = Outcome::for_scenario(scenario, class);
     outcome.millis = [original_millis, port_millis];
     outcome.statuses = statuses(original);
+    outcome.original_entries = without_registration(original).entries.len();
     outcome
 }
 
@@ -675,6 +702,11 @@ pub struct Summary {
     /// The number of outcomes of each class, for each behaviour of the host
     #[serde(default)]
     pub hosts: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Over the outcomes with a count of the entries of the original ([`Outcome::agreed_entries`]): the sum of the
+    /// entries that the port gave before its first difference or its stop, and the sum of the entries of the original.
+    /// Their quotient is the share of the log of the original that the port gives
+    #[serde(default)]
+    pub progress: [usize; 2],
 }
 
 /// Add an outcome to the group of `key` in `groups`. O(log n) in the groups.
@@ -740,6 +772,10 @@ impl Summary {
             self.millis[0][side] += outcome.millis[side];
             self.millis[1][side] = self.millis[1][side].max(outcome.millis[side]);
         }
+        if let Some(agreed) = outcome.agreed_entries() {
+            self.progress[0] += agreed;
+            self.progress[1] += outcome.original_entries;
+        }
         match &outcome.class {
             Class::Agree { .. } => {}
             Class::PortStop { cause, key, op, .. } => add_to(&mut self.stops, key, op, cause, outcome),
@@ -760,11 +796,11 @@ impl Summary {
         }
     }
 
-    /// Return the summary as TSV text in sections: the classes, the classes of each behaviour of the host, the stops,
-    /// the differences, the failures, the statuses of the original for each style, the share of the models with each
-    /// dimension type, and the times. Each section starts with a line `# name` and a header line. The column `example`
-    /// gives the file of the example scenario in the directory `examples`, and the last column `hosts` gives the count
-    /// of a group for each behaviour. O(n log n) in the groups.
+    /// Return the summary as TSV text in sections: the classes, the progress ([`Self::progress`]), the classes of each
+    /// behaviour of the host, the stops, the differences, the failures, the statuses of the original for each style,
+    /// the share of the models with each dimension type, and the times. Each section starts with a line `# name` and a
+    /// header line. The column `example` gives the file of the example scenario in the directory `examples`, and the
+    /// last column `hosts` gives the count of a group for each behaviour. O(n log n) in the groups.
     #[must_use]
     pub fn table(&self) -> String {
         let mut text = String::new();
@@ -773,6 +809,13 @@ impl Summary {
         for (class, count) in &self.classes {
             let _ = writeln!(text, "{class}\t{count}\t{:.3}", *count as f64 / models as f64);
         }
+        let _ = writeln!(
+            text,
+            "\n# progress\nagreed_entries\toriginal_entries\tshare\n{}\t{}\t{:.4}",
+            self.progress[0],
+            self.progress[1],
+            self.progress[0] as f64 / self.progress[1].max(1) as f64
+        );
         let _ = writeln!(text, "\n# classes by host\nhost\tclass\tcount\tshare");
         for (host, classes) in &self.hosts {
             let total = classes.values().sum::<usize>().max(1);
@@ -1011,6 +1054,48 @@ mod tests {
             ),
         ]);
         assert!(step_error(&step).is_some_and(|text| text.contains("node 7")));
+    }
+
+    #[test]
+    fn the_progress_counts_the_entries_before_the_first_difference_or_stop() {
+        let with = |class: Class, entries: usize| {
+            let mut outcome = Outcome::without_run(1, 12, class);
+            outcome.original_entries = entries;
+            outcome
+        };
+        let stop = Class::PortStop {
+            cause: "c".to_owned(),
+            key: "c".to_owned(),
+            step: 1,
+            op: "re_evaluate".to_owned(),
+            agreed: 4,
+        };
+        let difference = Class::Difference {
+            index: 6,
+            key: "k".to_owned(),
+            detail: String::new(),
+            expected: String::new(),
+            actual: String::new(),
+        };
+        let outcomes = [
+            with(Class::Agree { entries: 10 }, 10),
+            with(stop, 20),
+            with(difference, 30),
+            with(Class::PortHang { seconds: 1 }, 40),
+            with(Class::Agree { entries: 5 }, 0),
+        ];
+        let agreed: Vec<Option<usize>> = outcomes.iter().map(Outcome::agreed_entries).collect();
+        assert_eq!(agreed, [Some(10), Some(4), Some(6), None, None]);
+        let mut summary = Summary::default();
+        for outcome in &outcomes {
+            summary.add(outcome);
+        }
+        assert_eq!(summary.progress, [20, 60]);
+        assert!(
+            summary
+                .table()
+                .contains("\n# progress\nagreed_entries\toriginal_entries\tshare\n20\t60\t0.3333\n")
+        );
     }
 
     #[test]

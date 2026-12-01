@@ -335,19 +335,25 @@ impl<F: Application> System<F> {
             }
         }
         let unknown = self.partitions[p].unknown;
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
-        for &g in &nodes {
+        // `DCM2_g_node_list::activate` (0x725e00) also activates the members of each set after the set.
+        let tree = self.g_list_tree(unknown);
+        for &g in &tree {
             self.activate_g_node(p, g);
         }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         // Decompiled line 78: `initialise_after_constraints` comes before the resolving biases. Slot 197 is empty for
-        // each node that is not a pattern node or a 2D pattern node.
+        // each node that is not a set g node, a pattern node, or a 2D pattern node.
         assert!(
-            nodes
-                .iter()
+            tree.iter()
                 .all(|&g| self.g_nodes[g].pattern.is_none() && self.g_nodes[g].pattern_2d.is_none()),
             "initialise_after_constraints (0x726c70) of a pattern node in constraint_balance (0x64d670) comes with \
              task B.4"
         );
+        for &g in &tree {
+            if self.is_app_set(g) {
+                self.set_initialise_after_constraints(g);
+            }
+        }
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
@@ -388,8 +394,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::activate()` (slot 195, 0x5e8280) of a node of the unknown list: `count_geometry` of its type, the
-    /// count of the fixed (+0) or frozen (+4) nodes, and bit 15 of +488 cleared. A node of the slice has no member
-    /// list (slot 26), thus `DCM2_g_node_list::activate` (0x725e00) does not go deeper. O(1).
+    /// count of the fixed (+0) or frozen (+4) nodes, and bit 15 of +488 cleared. O(1).
+    ///
+    /// Slot 195 of a set g node (`DCM2_set_g_node::activate`, 0x9621b0) then calls `DCM2_types_tables::initialise`
+    /// (0xb35df0) on the types tables of the tt 2 of the set (+616). The port does not keep the types tables of a set:
+    /// the initialise gives the status 0 and no class.
     ///
     /// # Panics
     ///
@@ -435,14 +444,15 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::within_set()` (slot 263, 0x400a40) for the slice: the result is `false`. O(1).
     ///
     /// The object at d node +288 of an internal distance is its equal distance handler: its slot 3
-    /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. For each
+    /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. The equal
+    /// derivative handler of an internal d node of an equal derivative (0x46e8e0) also gives 0 with no set. For each
     /// other d node, +288 is null, and the first end is not a set geometry.
     ///
     /// # Panics
     ///
     /// If the first end is a set geometry (type bits 0x4000380): the sets come with task B.4.
     pub(crate) fn within_set(&self, d: Id<DNode>) -> bool {
-        if self.an_internal_equal_distance(d) {
+        if self.an_internal_equal_dimension(d) {
             return false;
         }
         let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
@@ -618,7 +628,8 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let star = self.g_nodes[g].star.is_some();
             let equal = self.g_nodes[g].equal_size.is_some();
-            let variable = self.is_public_variable(g);
+            let rho = self.g_nodes[g].rho_variable.is_some();
+            let variable = self.is_public_variable(g) || rho;
             assert!(
                 geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
@@ -637,6 +648,10 @@ impl<F: Application> System<F> {
             let node = &self.g_nodes[g];
             let (freedoms, rigid) = if equal {
                 self.equal_size_fixed_freedoms(g)
+            } else if rho && node.fixed == FixedState::FIXED {
+                // `DCM2_rho_variable_g_node::fixed_freedoms` (slot 88, 0x92cca0): a fixed rho has no freedom. A free
+                // rho takes the function of a variable g node.
+                (0, 0)
             } else if variable {
                 self.public_variable_fixed_freedoms(g)
             } else if star {
@@ -674,6 +689,10 @@ impl<F: Application> System<F> {
     /// node (`fixing_by_lock(true)`). A frozen node (1) gives the same. Each other node, and a fixed node of a lock
     /// with `a2` false, gives (the freedoms +136, 0).
     fn g_fixed_freedoms(&self, g: Id<GNode>, a2: bool) -> (i32, i32) {
+        if self.is_app_set(g) {
+            // Slot 88 of a set g node is its own function.
+            return self.set_fixed_freedoms(g, a2);
+        }
         let node = &self.g_nodes[g];
         let fixed = match node.fixed {
             FixedState::FIXED => a2 || !self.fixing_by_lock(g),
@@ -702,11 +721,8 @@ impl<F: Application> System<F> {
     /// The first loop acts only on the interpolation conditions of the splines (type 5): refer to
     /// [`Self::underdefined_condition_lines`]. The second loop takes each system node (slot 55) that is not fixed (+140 is not 0) and has a type bit of
     /// 0xF047F. The rows of the d nodes of its first active bonds (the count +16 of the bond list) go from its
-    /// freedoms (+136). A positive rest adds to the result.
-    ///
-    /// # Panics
-    ///
-    /// For a bond to a spline or a conic (type 5 or 6), which comes with task B.3.
+    /// freedoms (+136). A DEPENDENCE (15) or a type 24 to a spline or a conic (type 5 or 6) that is not fixed counts the
+    /// freedoms of the node in place of the rows. A positive rest adds to the result.
     fn underdefined_system_nodes(&self, p: Id<Partition>) -> i32 {
         let mut result = self.underdefined_condition_lines(p);
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
@@ -726,11 +742,17 @@ impl<F: Application> System<F> {
                 let d = self.bonds[h].d_node;
                 let pair = self.bonds[h].pair.expect("a bond of a d node has a pair bond (+64)");
                 let other = self.bonds[pair].g_node;
-                assert!(
-                    !matches!(self.geometry(other).kind.0, 5 | 6),
-                    "the spline and conic ends of underdefined_system_nodes (0x636420) come with task B.3"
-                );
-                fixed_rows = fixed_rows.wrapping_add(self.d_nodes[d].rows);
+                // A DEPENDENCE (15) or the type 24 on a spline or a conic that is not fixed (the control points and
+                // the rho variable of the curve) counts the freedoms of the node, not the rows of the d node.
+                let dependence = matches!(self.geometry(other).kind.0, 5 | 6)
+                    && self.g_nodes[other].fixed != FixedState::FIXED
+                    && matches!(self.d_nodes[d].kind.0, 15 | 24);
+                let rows = if dependence {
+                    i32::try_from(node.freedoms).unwrap_or(i32::MAX)
+                } else {
+                    self.d_nodes[d].rows
+                };
+                fixed_rows = fixed_rows.wrapping_add(rows);
             }
             let rest = i32::try_from(node.freedoms)
                 .unwrap_or(i32::MAX)

@@ -450,11 +450,11 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::equal_para_pnode()` (0x40b7c0) of `d`: null if the handler +288 is null, else the field +40 of
     /// slot 8 of the handler (`equal_parameter_handler`). Slot 8 of the equal distance handler (0x471360 in the vtable
-    /// 0xdc26f8) gives null. The port has no equal parameter handler (slot 8 at 0x471430), thus the result is always
-    /// `None`. O(1).
+    /// 0xdc26f8) gives null, and slot 8 of the equal derivative handler (vtable 0xdc2798) is the base function. The port
+    /// has no equal parameter handler (slot 8 at 0x471430), thus the result is always `None`. O(1).
     pub(super) fn equal_para_pnode(&self, d: Id<DNode>) -> Option<Id<PNode>> {
         match self.d_nodes[d].equal {
-            Some(EqualLink::Handler { .. } | EqualLink::Owner { .. }) | None => None,
+            Some(EqualLink::Handler { .. } | EqualLink::Owner { .. } | EqualLink::Derivative { .. }) | None => None,
         }
     }
 
@@ -662,19 +662,21 @@ impl<F: Application> System<F> {
     /// to 6, each d node of the type 15 or 24 in the bond list (+168) whose first bond is on `g` gives
     /// `set_flag_on_identicals` (0x5efc50) to the node of its second bond.
     ///
-    /// # Panics
-    ///
-    /// For a conic (the type 6): `DCM2_conic_g_node_data::set_flag_on_dependees` (0x309b30) flags the control points,
-    /// and the port has no conic node data.
+    /// The conic node data (the vtable 0xDA7A88) has `DCM2_conic_g_node_data::set_flag_on_dependees` (0x309b30): with
+    /// `true`, each control g node that is not null gets `set_flag_on_identicals`, then the rho variable (node data
+    /// +40) gets the flag if it is not fixed (+140 is not 0), then the base function.
     pub(super) fn curve_dependees(&self, g: Id<GNode>) -> HashSet<Id<GNode>> {
-        if self.geometry(g).kind.0 == 6 {
-            not_ported(
-                "DCM2_conic_g_node_data::set_flag_on_dependees (the control points of a conic) in \
-                 DCM2_process_equal_parameters",
-                0x30_9b30,
-            );
-        }
         let mut flagged = HashSet::new();
+        if let Some(conic) = self.geometry(g).conic.as_deref() {
+            for &cp in conic.control_nodes.iter().flatten() {
+                self.flag_active_identicals(cp, &mut flagged);
+            }
+            if let Some(v) = conic.rho_variable
+                && self.g_nodes[v].fixed != super::nodes::FixedState::FIXED
+            {
+                flagged.insert(v);
+            }
+        }
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = &self.d_nodes[self.bonds[h].d_node];
             if matches!(d.kind.0, 15 | 24) && self.bonds[d.bonds[0]].g_node == g {
@@ -721,16 +723,69 @@ impl<F: Application> System<F> {
     /// `DCM2_prune_equal_derivative_cases(unknown_list, system_dimension_list, global_data)` (0x4613d0, decompiled line
     /// 2127 of `prune_overconstrained`, only if `use_t_nodes` is false) of the partition `p`. The result is `false` if
     /// the global data count +76 (the constraints of equal derivatives) is 0. `gdb` measured the count 0 in
-    /// `e2_p_node_term` and `b3_comsol_spline`. O(1).
+    /// `e2_p_node_term` and `b3_comsol_spline`. O(n·b²) in the g nodes and their active bonds.
+    ///
+    /// Else the walk of `unknown_list` from the head gives each g node that is not a point (the geometry type +24 is
+    /// not 0) to `remove_occ_equal_derivatives` (0x45e600) and then to `equal_derivative_tangent_case` (0x4605b0).
+    /// The result is `true` if the sum of their counts is more than 0.
+    ///
+    /// - `remove_occ_equal_derivatives`: the active bonds of the g node whose d node is an internal equal derivative
+    ///   (`an_internal_equal_derivative`) with the g node at the two ends. Three or less give 0 with no change.
+    /// - `equal_derivative_tangent_case`: the active TANGENT (7) bonds of the g node, and its active bonds that are
+    ///   the bond +120 of an internal d node of the type 49 or 53 (`an_internal_equal_deriv1_dir`,
+    ///   `an_internal_equal_derivative1`). If one of the two stacks is empty, or no pair of the two stacks has
+    ///   partners with the same identity class (+144, more than 0), the result is 0 with no change.
     ///
     /// # Panics
     ///
-    /// If the count +76 is not 0: `remove_occ_equal_derivatives` and `equal_derivative_tangent_case` have no port.
+    /// For more than three such bonds of `remove_occ_equal_derivatives`, and for a pair of the tangent case with the
+    /// same identity class: their graph changes come with task C.1ex.
     pub fn prune_equal_derivative_cases(&self, p: Id<Partition>) -> bool {
-        if self.partitions[p].global_data.equal_derivatives != 0 {
-            not_ported(
-                "DCM2_prune_equal_derivative_cases of a partition with equal derivatives",
-                0x46_13d0,
+        if self.partitions[p].global_data.equal_derivatives == 0 {
+            return false;
+        }
+        for g in self.unknown_nodes(p) {
+            if self.geometry(g).kind == GeometryKind::POINT {
+                continue;
+            }
+            let active: Vec<Id<Bond>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                .into_iter()
+                .filter(|&h| !self.bonds[h].passive)
+                .collect();
+            let occ = active
+                .iter()
+                .filter(|&&h| {
+                    let d = self.bonds[h].d_node;
+                    let [h1, h2] = self.d_nodes[d].bonds;
+                    self.an_internal_equal_derivative(d) && self.bonds[h1].g_node == self.bonds[h2].g_node
+                })
+                .count();
+            assert!(
+                occ <= 3,
+                "remove_occ_equal_derivatives (0x45e600) of more than three equal derivatives on one geometry comes \
+                 with task C.1ex"
+            );
+            let tangents: Vec<Id<Bond>> = (active.iter().copied())
+                .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::TANGENT)
+                .collect();
+            let derivatives: Vec<Id<Bond>> = (active.iter().copied())
+                .filter(|&h| {
+                    let d = self.bonds[h].d_node;
+                    let node = &self.d_nodes[d];
+                    let kind = node.kind;
+                    self.an_internal_equal_dimension(d)
+                        && matches!(kind, ConstraintKind::DERIV1_DIR | ConstraintKind::DERIVATIVE1)
+                        && node.bonds[0] == h
+                })
+                .collect();
+            let class = |h: Id<Bond>| self.g_nodes[self.partner(h)].identity_class;
+            let pair = tangents
+                .iter()
+                .any(|&t| derivatives.iter().any(|&e| class(e) > 0 && class(e) == class(t)));
+            assert!(
+                !pair,
+                "equal_derivative_tangent_case (0x4605b0) of a TANGENT and an equal derivative to the same identity \
+                 class comes with task C.1ex"
             );
         }
         false
@@ -974,11 +1029,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_prune_equal_derivative_cases of a partition with equal derivatives")]
-    fn an_equal_derivative_count_stops_the_equal_derivative_cases() {
+    fn the_equal_derivative_cases_with_no_internal_equal_derivative_change_nothing() {
         let (mut s, p) = system();
+        unknown(&mut s, p);
         s.partitions[p].global_data.equal_derivatives = 1;
-        let _ = s.prune_equal_derivative_cases(p);
+        assert!(!s.prune_equal_derivative_cases(p));
     }
 
     #[test]

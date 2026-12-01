@@ -74,6 +74,8 @@ impl GComp {
     pub const ELLIPSE: Self = Self(519);
     /// A spline (the type 5): the direction and the shape bit 0x4000. The table of the index 6.
     pub const SPLINE: Self = Self(16385);
+    /// A conic (the type 6): the direction and the conic bits 0x1100. The table of the index 9.
+    pub const CONIC: Self = Self(4353);
     /// A linear pattern (the type 16): the direction and the pattern value (0x8, `d_type` 27). The table of the index
     /// 12.
     pub const LINEAR_PATTERN: Self = Self(9);
@@ -81,6 +83,10 @@ impl GComp {
     pub const RELATIVE_TRANSFORM: Self = Self(0x8000);
     /// A scalar: the value of a variable g node (the sub class of the type 13, the table of the index 17)
     pub const SCALAR: Self = Self(0x40000);
+    /// A rigid set (`DCM_SET`, the type 10): the sub class of the type, the table of the index 16
+    pub const RIGID_SET: Self = Self(196_608);
+    /// A scalable set (`DCM_SCALABLE_SET`, the type 7): the sub class of the type, the table of the index 19
+    pub const SCALABLE_SET: Self = Self(196_640);
 
     /// `DCM2_g_component(DCM2_geometry_type)` (0x562080): the full mask of a geometry type. O(1).
     #[must_use]

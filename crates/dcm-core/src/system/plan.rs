@@ -939,12 +939,9 @@ impl<F: Application> System<F> {
     /// slot of the apply-transforms state goes into each slot. Slot 35 of a d node and of an e node is the same s node
     /// function (the vtables 0xdb7590 and 0xdbea40), and slot 26 (`glist`) of the two is null, thus the walk has no
     /// member list. The status record at s node +104 is null in the slice. The port has no system equation list
-    /// (+200). Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`: the five transform
-    /// slots of each geometry become the identity.
-    ///
-    /// # Panics
-    ///
-    /// For the types 8 and 9, which get a directed identity (task B.5).
+    /// (+200). Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`, also on the members
+    /// of each set: the five transform slots of each geometry become the identity, or the directed identity of the
+    /// scale direction for the types 8 and 9.
     pub fn end_of_resolve(&mut self, p: Id<Partition>) {
         let (_, unresolvable) = self.plan_lists(p);
         let partition = &self.partitions[p];
@@ -1000,15 +997,20 @@ impl<F: Application> System<F> {
             }
         }
         for list in [unknown, resolved, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            // `DCM2_g_node_list::end_of_resolving` (0x72d470) also walks the member list of each set.
+            for g in self.g_list_tree(list) {
                 let geometry = self.geometry_mut(g);
                 if geometry.is_not_geometry() {
                     continue;
                 }
-                assert!(
-                    !matches!(geometry.kind.0, 8 | 9),
-                    "the directed identity of the types 8 and 9 comes with task B.5"
-                );
+                if matches!(geometry.kind.0, 8 | 9) {
+                    // `DCM2_geometry::end_of_resolving` (0x5b5460): slot 77 or 78 with (false, true) for each slot.
+                    for k in 0..5 {
+                        let e = self.aniso_set_direction(g, true);
+                        self.geometry_mut(g).slots.slots[k].set_directed_identity(e);
+                    }
+                    continue;
+                }
                 geometry.slots.slots = [Transform2d::IDENTITY; 5];
             }
         }

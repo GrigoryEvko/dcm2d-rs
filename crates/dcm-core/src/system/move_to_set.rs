@@ -13,7 +13,7 @@ use crate::model::arena::Id;
 
 /// The type bits of a geometry that can go into a set (the test `& 0xF047F` of 0x6410e0): the types 0 thru 6 (the
 /// curves), 12, and 18 thru 21.
-const MOVABLE_TYPES: u32 = 0xf_047f;
+pub(crate) const MOVABLE_TYPES: u32 = 0xf_047f;
 /// The type bits of a set geometry (`DCM_SCALABLE_SET`, `DCM_UNI_SCALABLE_SET`, `DCM_BI_SCALABLE_SET`, and `DCM_SET`).
 const SET_TYPES: u32 = 0x400_0380;
 

@@ -17,10 +17,12 @@
 //! - [`circle_three`]: the roots of a variable circle with three bonds (`variable_circle_root_from_three`)
 //! - [`line_curve`]: the root of a line with a parametric partner (`DCM2_r_l_pa`)
 //! - [`pattern_star`]: the constructions of the bonds of a pattern star, also with an angle (`DCM2_t_1gp_1a`)
+//! - [`direction_point`]: the parameter of a curve with a given tangent direction (`DCM2_parametric_direction_point`)
 
 pub mod bond;
 pub mod circle_centre;
 pub mod circle_three;
+pub mod direction_point;
 pub mod dispatch;
 pub mod driver;
 pub mod ellipse;

@@ -13,6 +13,7 @@ use dcm_frustum::app::Application;
 
 use super::balance::{BalanceInfo, rigid_body_freedoms};
 use super::nodes::{FixedState, GNode, Geometry};
+use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -99,7 +100,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the set types 7 to 11, which come with task B.5, and for a parametric curve (4), which has no port.
+    /// For the size type 11 and for a parametric curve (4), which have no port. The set types 7 thru 10 make a set g
+    /// node: refer to `add_set_g_node` in the module `set_node`.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let node = self.add_g_to_partition(ag);
         // The manager deletes the two checkers after each add, also after a null result.
@@ -129,14 +131,17 @@ impl<F: Application> System<F> {
             kind.0 != 4,
             "DCM2_parametric (0x7728d0), the geometry of a parametric curve in add_g, has no port (task CB.P)"
         );
-        // The partition `add_g` (0x650250) makes a `DCM2_scalable_set_g_node`, a `DCM2_uni_scalable_set_g_node`, or a
-        // `DCM2_set_g_node` for the types 7 thru 10, and it asks `size_start_value` for the type 11 (measured in
-        // `cb_scalable_set` and `cb_distance_size`).
-        assert!(
-            !matches!(kind.0, 7..=11),
-            "the set and size geometries (the types 7 thru 11) of the partition add_g (0x650250) come with task B.5"
-        );
         let p = self.main;
+        if let Some(set) = SetKind::of(kind) {
+            return self.add_set_g_node(p, ag, set);
+        }
+        // The partition `add_g` (0x650250) makes a `DCM2_external_equal_dist` (0x4be340) for the type 11 if the
+        // application has `size_start_value`, and else it sends "missing frustum function" and gives null.
+        assert!(
+            kind.0 != 11,
+            "the size geometry (the type 11, DCM2_external_equal_dist 0x4be340) of the partition add_g (0x650250) \
+             comes with task C.1ev"
+        );
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::new());
         let node = self.insert_g_node(Geometry::new(kind, ag, caching), bonds);
@@ -246,9 +251,12 @@ impl<F: Application> System<F> {
         }
         self.update_cache_status(2);
         self.read_geometry(node, all);
-        // The node data refresh (slot 39): only the spline node data has one in the port.
+        // The node data refresh (slot 39): the spline node data and the conic node data have one in the port.
         if self.geometry(node).spline.is_some() {
             self.update_spline_cache(node, all, opts);
+        }
+        if self.geometry(node).conic.is_some() {
+            self.update_conic_cache(node, all, opts);
         }
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
@@ -295,6 +303,11 @@ impl<F: Application> System<F> {
             self.read_relative_transform(node);
             return;
         }
+        if geometry.type_bit & 0x0400_0380 != 0 {
+            // Slot 175 of a set geometry: only a uni- or a bi-scalable set with a cache reads its direction.
+            self.read_set_direction(node);
+            return;
+        }
         let ag = geometry.app;
         let (answers, value) = match geometry.cached {
             Some(GeometryValue::Point { .. }) => {
@@ -327,7 +340,8 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
             // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
-            Some(GeometryValue::Spline) | None => return,
+            // `DCM2_conic::update_cached_value` (0x3056a0) has no body (refer to `super::conic`).
+            Some(GeometryValue::Spline | GeometryValue::Conic) | None => return,
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
             }
@@ -471,9 +485,10 @@ impl<F: Application> System<F> {
         g.previous_status[1] = before;
         g.previous_underdefined[1] = g.underdefined;
         let release = g.fixed == FixedState::FIXED;
-        // Slot 93 (`update_unmovable_status`) changes nothing for a partition list, and `now_fixed` changes only
-        // the deduce tables (task B.6).
-        g.fixed = if release { FixedState::FREE } else { FixedState::FIXED };
+        // `now_fixed` changes only the deduce tables (task B.6).
+        let state = if release { FixedState::FREE } else { FixedState::FIXED };
+        g.fixed = state;
+        self.update_unmovable_status_for(node, state);
         if release {
             self.set_g_status(node, UNKNOWN);
         }

@@ -245,7 +245,8 @@ impl<F: Application> System<F> {
         }
         let (fixed, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[unknown].head() {
-            let target = if self.g_nodes[g].fixed == FixedState::FIXED {
+            // A set g node (the type bits 0x4000380) goes to "g_temp" also if it is fixed.
+            let target = if self.g_nodes[g].fixed == FixedState::FIXED && !self.is_app_set(g) {
                 fixed
             } else {
                 temp
@@ -277,6 +278,18 @@ impl<F: Application> System<F> {
             // manager globals byte +19, which the assert above requires.
         }
         self.bulk(fixed, unknown);
+        // With the byte +32 equal to 0 (decompiled lines 207 to 225): `add_set_coincidents` (0x25fb80) and
+        // `add_set_tangents` (0x25ea60) of the member list of each set of the unknown list. From the reading of the
+        // two functions: a set with no member adds nothing.
+        if !b.in_partition {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+                assert!(
+                    !self.is_app_set(g) || self.set_members(g).is_empty(),
+                    "add_set_coincidents and add_set_tangents of the members of a set in add_simple_constraints \
+                     (0x263370) come with task C.1ev"
+                );
+            }
+        }
         self.drop_list(fixed);
         self.drop_list(temp);
     }
@@ -720,17 +733,42 @@ impl<F: Application> System<F> {
         self.drop_list(temp);
     }
 
-    /// `DCM2_between_fixed::add_equivalents_to_sets(D)` (0x2585d0) for the slice with no set: the list moves of
-    /// `add_set_equal_radii` (0x257fa0) put the fixed circles after the other fixed nodes of the reversed list, thus
-    /// the circles come first in the unknown list of the system. No d node: the equal radii are only for the sets.
-    /// O(n).
+    /// `DCM2_between_fixed::add_equivalents_to_sets(D)` (0x2585d0). O(n·s) in the nodes and the sets.
+    ///
+    /// Each node of the unknown list, from the head, gets a number from 1 (the integer +48). A set g node (the type bits
+    /// 0x4000380) goes to the list "g_sets", after each of its members, from the head of the member list, gets the
+    /// number minus the number of the set and goes to "g_fixed_and_sets". Each other fixed node goes to
+    /// "g_fixed_and_sets", and each free node to "g_temp", which goes back into the unknown list. Then
+    /// `add_set_equal_radii` (0x257fa0) on "g_fixed_and_sets". Then each member goes back to the head of the member list
+    /// of its set (the number 0 again), and the other nodes keep their sequence. At the end, "g_fixed_and_sets" and then
+    /// "g_sets" go to the head of the unknown list. Thus the sets come first.
+    ///
+    /// With no set, the list moves of `add_set_equal_radii` put the fixed circles after the other fixed nodes of the
+    /// reversed list, thus the circles come first after the sets.
+    ///
+    /// # Panics
+    ///
+    /// As `add_set_equal_radii`, and if no set of "g_sets" has the number of a member: the original walks the
+    /// circular list with no end.
     pub(crate) fn add_equivalents_to_sets(&mut self, b: BetweenFixed) {
         let unknown = self.partitions[b.system].unknown;
-        let (fixed, temp) = (self.temporary_list(), self.temporary_list());
+        if self.g_lists[unknown].is_empty() {
+            return;
+        }
+        let (sets, fixed, temp) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
             self.g_nodes[g].number = counter;
             counter += 1;
+            if self.is_app_set(g) {
+                let members = self.set_members_list(g);
+                while let Some(m) = self.g_lists[members].head() {
+                    self.g_nodes[m].number = self.g_nodes[g].number.wrapping_neg();
+                    self.ph(m, fixed);
+                }
+                self.ph(g, sets);
+                continue;
+            }
             let target = if self.g_nodes[g].fixed == FixedState::FIXED {
                 fixed
             } else {
@@ -741,10 +779,23 @@ impl<F: Application> System<F> {
         self.bulk(temp, unknown);
         self.add_set_equal_radii(fixed);
         while let Some(g) = self.g_lists[fixed].head() {
-            self.ph(g, temp);
+            let number = self.g_nodes[g].number;
+            if number > 0 {
+                self.ph(g, temp);
+                continue;
+            }
+            let set = nodes_of(&self.g_nodes, &self.g_lists, sets)
+                .into_iter()
+                .find(|&s| self.g_nodes[s].number.wrapping_add(number) == 0)
+                .expect("add_equivalents_to_sets (0x2585d0) finds the set of each member");
+            let members = self.set_members_list(set);
+            self.ph(g, members);
+            self.g_nodes[g].number = 0;
         }
         self.bulk(temp, fixed);
         self.bulk(fixed, unknown);
+        self.bulk(sets, unknown);
+        self.drop_list(sets);
         self.drop_list(fixed);
         self.drop_list(temp);
         // `DCM2_g_node_list::reset_int` of the unknown list before `release_ints` (the decompiled line 286).
@@ -753,12 +804,22 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_between_fixed::add_set_equal_radii(L)` (0x257fa0) with no set: L becomes [the other nodes] ++ [the
-    /// circles]. O(f²) moves.
+    /// `DCM2_between_fixed::add_set_equal_radii(L)` (0x257fa0) with no member of a set in L: L becomes [the other
+    /// nodes] ++ [the circles]. O(f²) moves.
+    ///
+    /// # Panics
+    ///
+    /// If L holds a member of a set: the tests of the free members, `DCM2_equal_radii`, and the EQUAL_RADIUS d nodes
+    /// of the function come with task C.1ev.
     fn add_set_equal_radii(&mut self, list: Id<NodeList<GNode>>) {
-        if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+        if nodes.len() < 2 {
             return;
         }
+        assert!(
+            nodes.iter().all(|&g| self.my_set(g).is_none()),
+            "add_set_equal_radii (0x257fa0) of the members of a set comes with task C.1ev"
+        );
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
             let target = if self.geometry(g).kind == GeometryKind::CIRCLE {

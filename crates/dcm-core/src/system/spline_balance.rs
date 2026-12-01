@@ -76,7 +76,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a conic (task B.3). For a spline: a periodic spline and a control point that is a system node (task B.3).
+    /// For a spline: a periodic spline and a control point that is a system node (task B.3). A conic takes
+    /// `conic_balance`.
     pub(crate) fn regenerated_parametric_balance(&self, g: Id<GNode>, freedoms: i32) -> (i32, i32) {
         let d = self.n_dependees(g);
         let rows = if self.g_nodes[g].fixed == FixedState::FIXED {
@@ -89,6 +90,9 @@ impl<F: Application> System<F> {
             freedoms.wrapping_sub(d.count)
         };
         let kind = self.geometry(g).kind.0;
+        if kind == 6 {
+            return self.conic_balance(g, rows);
+        }
         assert!(
             kind == 5,
             "the regenerated parametric of the type {kind} in sum_constraints (0x62f320) comes with task B.3"
@@ -116,6 +120,32 @@ impl<F: Application> System<F> {
             rows = rows.wrapping_sub(n.wrapping_mul(2));
             for c in &spline.conditions {
                 rows = rows.wrapping_add(super::spline_interp::n_dof(c.kind));
+            }
+        }
+        (rows, more)
+    }
+
+    /// The branch of the conic in `sum_constraints` (0x62f320, the decompiled lines 143 thru 177) for the conic `g` with
+    /// the rows `rows` of step 1 of [`Self::regenerated_parametric_balance`]. O(n) in the control points.
+    ///
+    /// A rho variable (node data +40) adds 1 to the rows and to the freedoms. Each control point that is null, or
+    /// whose original (slot 62) is a system node (slot 55) that is not unmovable (slot 94, `unmovable(null)`), adds 2
+    /// to the rows and to the freedoms: the internal point of a control vector.
+    fn conic_balance(&self, g: Id<GNode>, rows: i32) -> (i32, i32) {
+        let conic = self.conic(g);
+        let (mut rows, mut more) = (rows, 0_i32);
+        if conic.rho_variable.is_some() {
+            rows = rows.wrapping_add(1);
+            more = more.wrapping_add(1);
+        }
+        for cp in &conic.control_nodes {
+            let free = cp.is_none_or(|cp| {
+                let original = self.split_original(cp);
+                self.system_node(original) && !self.unmovable(original)
+            });
+            if free {
+                rows = rows.wrapping_add(2);
+                more = more.wrapping_add(2);
             }
         }
         (rows, more)

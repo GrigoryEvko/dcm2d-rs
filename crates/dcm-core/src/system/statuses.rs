@@ -207,6 +207,7 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
             Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
+            Some(GeometryValue::Conic) => panic!("the under-defined bits of a conic come with task C.1et"),
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("the under-defined bits of a relative transform come with task B.4")
             }
@@ -241,6 +242,9 @@ impl<F: Application> System<F> {
         }
         if self.geometry(g).pattern_2d.is_some() {
             return self.pattern_2d_underdefined_calculate(g, d, a, at);
+        }
+        if self.is_app_set(g) {
+            return self.set_underdefined_calculate(g, d, a, at);
         }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
@@ -319,6 +323,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].equal_size.is_some() {
             self.equal_scalar_set_solved_status(g, f, at);
+            return;
+        }
+        if self.is_app_set(g) {
+            self.set_set_solved_status(g, f, at);
             return;
         }
         if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {

@@ -86,13 +86,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline (a conic, task B.3), and for the stops of the called functions.
+    /// For the stops of the called functions. Slot 21 of the node data of a conic is
+    /// `DCM2_conic_g_node_data::apply_shape_change` (0x3094a0, `System::conic_apply_shape_change`).
     pub(crate) fn regenerate_during_compute(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> bool {
-        if self.geometry(g).kind != GeometryKind::SPLINE {
-            not_ported("regenerate_during_compute of a conic", 0x8f_d980);
-        }
         self.regen_para_transform_subs(g);
-        if !self.apply_shape_change(g, true, 0, a1, a2) {
+        let applied = if self.geometry(g).kind == GeometryKind::CONIC {
+            self.conic_apply_shape_change(g, a1)
+        } else {
+            self.apply_shape_change(g, true, 0, a1, a2)
+        };
+        if !applied {
             return false;
         }
         let p = self.idim_sys(g);

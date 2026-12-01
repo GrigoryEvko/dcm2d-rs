@@ -100,6 +100,9 @@ pub struct Geometry {
     /// The data of a `DCM2_spline` (type 5) and of its `DCM2_spline_g_node_data`. `None` for each other geometry. Refer
     /// to [`super::spline`].
     pub spline: Option<Box<super::spline::SplineGeometry>>,
+    /// The data of a `DCM2_conic` (type 6) and of its `DCM2_conic_g_node_data`. `None` for each other geometry. Refer
+    /// to [`super::conic`].
+    pub conic: Option<Box<super::conic::ConicGeometry>>,
 }
 
 impl Geometry {
@@ -126,6 +129,8 @@ impl Geometry {
             GeometryKind::ELLIPSE => Some(super::ellipse::START_VALUE),
             // A `DCM2_spline` (0x5dd720). Its data is in `Geometry::spline`.
             GeometryKind::SPLINE => Some(GeometryValue::Spline),
+            // A `DCM2_conic` (0x306f40). Its data is in `Geometry::conic`.
+            GeometryKind::CONIC => Some(GeometryValue::Conic),
             _ => None,
         };
         Self {
@@ -145,6 +150,7 @@ impl Geometry {
             pattern_2d: None,
             relative_transform: None,
             spline: None,
+            conic: None,
         }
     }
 
@@ -180,6 +186,7 @@ impl Geometry {
             pattern_2d: None,
             relative_transform: None,
             spline: None,
+            conic: None,
         }
     }
 
@@ -222,6 +229,7 @@ impl Geometry {
             pattern_2d: None,
             relative_transform: None,
             spline: None,
+            conic: None,
         }
     }
 
@@ -402,6 +410,9 @@ pub struct GNode {
     /// `DCM2_variable_g_node` with an application pointer. `None` for each other node, also for the variable of a
     /// chain ([`Self::variable`]). Refer to [`super::variables`].
     pub public_variable: Option<Box<super::variables::PublicVariable>>,
+    /// The data of a `DCM2_rho_variable_g_node` (0x240 bytes, constructor 0x92cd90): the internal variable of the rho of
+    /// a conic. `None` for each other node. Refer to [`super::conic_process`].
+    pub rho_variable: Option<Box<super::conic_process::RhoVariable>>,
     /// The data of a pattern node (`DCM2_linear_pattern_node` or `DCM2_circular_pattern_node`, +528 thru +575), or
     /// `None` for each other node. Refer to [`super::patterns`].
     pub pattern: Option<Box<super::patterns::PatternData>>,
@@ -453,6 +464,9 @@ pub struct GNode {
     /// The data of a `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98), or `None` for each other node. Refer to
     /// [`super::decomposition::scalable_node`].
     pub scalable: Option<super::decomposition::scalable_node::ScalableData>,
+    /// The data of a set g node of the application (`DCM2_set_g_node` and its subclasses, the types 7 thru 10), or
+    /// `None` for each other node. Refer to [`super::set_node`].
+    pub app_set: Option<Box<super::set_node::SetNodeData>>,
 }
 
 impl GNode {
@@ -514,6 +528,7 @@ impl GNode {
             rigid_star: None,
             symmetric_pair: None,
             public_variable: None,
+            rho_variable: None,
             pattern: None,
             app_g_nodes: Vec::new(),
             concentric_circle: None,
@@ -529,6 +544,7 @@ impl GNode {
             position: None,
             part_od: None,
             scalable: None,
+            app_set: None,
         }
     }
 

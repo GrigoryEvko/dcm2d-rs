@@ -31,8 +31,6 @@ use crate::system::System;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::p_node::PNode;
 
-/// The type bits of a set geometry (0x4000380): a node with a member list (slot 26).
-const SET_TYPE_BITS: u32 = 0x400_0380;
 /// The bit of d node +296 for a d node between two fixed geometries.
 const D_BETWEEN_FIXED: u32 = 2;
 /// The `DCM_bs_dependence` value of an interpolation spline: slot 52 of the node data
@@ -123,10 +121,12 @@ impl<F: Application> System<F> {
     /// [`Self::imply_spline_control_con_int`]) with an or. Then `move_circle_tangent(g, list, D, a3)`
     /// ([`Self::move_circle_tangent`]) runs, and its result replaces the result only if the result is `false`.
     ///
+    /// A node with a member list (a set, slot 26) gets the rule on its member list instead, and the result gets that
+    /// result with an or.
+    ///
     /// # Panics
     ///
-    /// For a node with a member list (a set, slot 26): the original calls the rule on the members (task B.5). Also
-    /// for the panics of the called functions.
+    /// For the panics of the called functions.
     pub(crate) fn imply_spline_control_constraints(
         &mut self,
         list: Id<NodeList<GNode>>,
@@ -135,11 +135,12 @@ impl<F: Application> System<F> {
     ) -> bool {
         let mut result = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(data) = self.g_nodes[g].app_set.as_deref() {
+                let members = data.members;
+                result |= self.imply_spline_control_constraints(members, d, a3);
+                continue;
+            }
             let geometry = self.geometry(g);
-            assert!(
-                geometry.type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in DCM2_imply_spline_control_constraints (0x9ab940) come with task B.5"
-            );
             if geometry.kind != GeometryKind::SPLINE {
                 continue;
             }
@@ -473,16 +474,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline, and for a spline with no limits (the branch of `map_to_period`): task
-    /// B.3.
+    /// For a geometry that is not a spline or a conic, and for a spline with no limits (the branch of `map_to_period`):
+    /// task B.3. A conic has the limits 1 and 0 (0x305a80), the alias 3 (`DCM2_parametric::alias`, 0x76d270), and no
+    /// discontinuity, and its slot 61 is the conic evaluator.
     pub(crate) fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
         let kind = self.geometry(g).kind;
         assert!(
-            kind == GeometryKind::SPLINE,
+            matches!(kind, GeometryKind::SPLINE | GeometryKind::CONIC),
             "DCM2_geometry::parameter_values_equal (0x76dee0) of the geometry type {} comes with task B.3",
             kind.0
         );
-        let limits = self.spline(g).limits;
+        let limits = if kind == GeometryKind::CONIC {
+            crate::model::help_parameter::ParametricLimits {
+                limited: true,
+                hi: 1.0,
+                lo: 0.0,
+            }
+        } else {
+            self.spline(g).limits
+        };
         assert!(
             limits.limited,
             "the periodic branch of DCM2_geometry::parameter_values_equal (0x76dee0) comes with task B.3"
@@ -494,10 +504,17 @@ impl<F: Application> System<F> {
         }
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
-        let (e1, e2) = (
-            geometry.spline_evaluator(&view, a, true, 2),
-            geometry.spline_evaluator(&view, b, true, 2),
-        );
+        let (e1, e2) = if kind == GeometryKind::CONIC {
+            (
+                geometry.conic_evaluator(&view, a, true),
+                geometry.conic_evaluator(&view, b, true),
+            )
+        } else {
+            (
+                geometry.spline_evaluator(&view, a, true, 2),
+                geometry.spline_evaluator(&view, b, true, 2),
+            )
+        };
         let linear = self.globals.resolutions.linear;
         if crate::branch::jbe(linear, (e1.point - e2.point).length()) {
             return false;

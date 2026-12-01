@@ -308,7 +308,7 @@ impl<F: Application> System<F> {
 
     /// The guard of the rules of `prune_overconstrained` (0x644410) that act only with a count of the geometry types 4,
     /// 7 to 10, or 18 to 21. The port calls it at the start of the prune, because no rule of the port changes these
-    /// counters. O(1).
+    /// counters. O(n) in the nodes of the unknown list.
     ///
     /// | Line | Rule | Entry test |
     /// |---|---|---|
@@ -318,19 +318,27 @@ impl<F: Application> System<F> {
     /// | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the parametric count (+20) is not 0 |
     /// | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 |
     ///
-    /// The stop [`super::prepare::assert_counted_geometry`] stops before such a count, thus this guard stops only
+    /// The two set rules act only on a set with members: `DCM2_move_passive_in_set` calls
+    /// `DCM2_set_g_node::move_passive_set_members` (0x960b20) only for a set with a member, and
+    /// `DCM2_process_scalable_sets(P, true)` calls `process_scalable_set_1` (0x93c340) for each scalable set (the type
+    /// 7), which gives 0 at once with no member. The port runs `prune_identity` of the line 403 in the prune.
+    ///
+    /// The stop [`super::prepare::assert_counted_geometry`] stops before an other count, thus this guard stops only
     /// without that stop.
     ///
     /// # Panics
     ///
-    /// For a count that is not 0: tasks B.3 and B.5.
+    /// For a set with members in the unknown list, and for an other count that is not 0: tasks B.3 and B.5.
     pub(crate) fn guard_geometry_count_rules(&self, p: Id<Partition>) {
         let data = &self.partitions[p].global_data;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            assert!(
+                !self.is_app_set(g) || self.set_members(g).is_empty(),
+                "DCM2_move_passive_in_set (0x79a370) and DCM2_process_scalable_sets (0x93d270) of a set with members \
+                 in prune_overconstrained (0x644410) come with task C.1ev"
+            );
+        }
         let rows = [
-            (
-                data.sets + data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets,
-                "DCM2_move_passive_in_set before the rules of prune_overconstrained (0x644410, decompiled line 403)",
-            ),
             (
                 data.offsets,
                 "DCM2_process_offset_angle_constraints (0xa36b40) and DCM2_constraints_implied_by_offsets (0xa1eb30)",
@@ -1155,13 +1163,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_move_passive_in_set before the rules")]
-    fn a_set_count_stops_at_the_geometry_count_rules() {
-        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    #[should_panic(expected = "DCM2_move_passive_in_set (0x79a370) and DCM2_process_scalable_sets (0x93d270)")]
+    fn a_set_with_a_member_stops_at_the_geometry_count_rules() {
+        let mut app = TestApp::default();
+        app.shapes
+            .insert(1, crate::system::test_app::Shape::Set(dcm_types::enums::GType::Set));
+        app.shapes.insert(2, crate::system::test_app::Shape::Point([0.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let set = s.add_g(dcm_types::AppPtr::from_addr(1)).expect("a set");
+        let point = s.add_g(dcm_types::AppPtr::from_addr(2)).expect("a point");
         let main = s.main;
         s.partitions[main]
             .global_data
-            .count_geometry(crate::model::kinds::GeometryKind::UNI_SCALABLE_SET);
+            .count_geometry(crate::model::kinds::GeometryKind::SET);
+        // A set with no member passes.
+        s.guard_geometry_count_rules(main);
+        let members = s.set_members_list(set);
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, point, Some(members), None);
         s.guard_geometry_count_rules(main);
     }
 

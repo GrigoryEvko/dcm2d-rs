@@ -27,6 +27,8 @@ pub enum Shape {
     Circle([f64; 2], f64),
     /// An ellipse with a centre, a major direction, a major radius, and a minor radius
     Ellipse([f64; 2], [f64; 2], f64, f64),
+    /// A set of the type (one of the four set types)
+    Set(GType),
 }
 
 /// The recording application.
@@ -120,6 +122,7 @@ impl GeometryRead for TestApp {
             Shape::Line(..) => GType::Line,
             Shape::Circle(..) => GType::Circle,
             Shape::Ellipse(..) => GType::Ellipse,
+            Shape::Set(kind) => kind,
         }
     }
     fn point_point(&self, g: AppPtr) -> [f64; 2] {

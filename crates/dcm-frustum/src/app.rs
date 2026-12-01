@@ -52,6 +52,16 @@ impl DirectedDistance {
     };
 }
 
+/// The answer of `DCM_conic_update`: the fields of the `DCM_conic_data` that the application gives with
+/// `DCM_update_conic` in the callback. The library accepts only the bits of the mask of the callback.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ConicUpdateAnswer {
+    /// The `DCM_conic_data_mask` of the given fields
+    pub mask: u32,
+    /// The Bezier rho (the bit `DCM_CONIC_BEZIER_RHO`)
+    pub rho: f64,
+}
+
 /// The library reads one geometry: group [`crate::groups::Group::GeometryRead`].
 ///
 /// The original has no default for these callbacks. If a field is null, the method of
@@ -404,8 +414,21 @@ pub trait GeometryOutput {
 
     /// Ask the application for the new data of a conic. `mask` gives the fields of the conic data. Field
     /// `conic_update` (85), method 0x545b10, default `default_conic_update` (0x541140, no effect).
-    fn conic_update(&self, g: AppPtr, mask: u32) {
+    ///
+    /// The C application answers with a call of `DCM_update_conic` in the callback. A Rust application gives that
+    /// answer as the result: the library applies it as `DCM2_conic_g_node_data::frustum_response_update_conic`
+    /// (0x30b550) does, and then tells the result with [`Self::conic_update_answered`]. `None` is no answer, as the
+    /// default.
+    fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
         let _ = (g, mask);
+        None
+    }
+
+    /// The result of the answer of [`Self::conic_update`]: the `DCM_conic_status` of `DCM_update_conic`, and the second
+    /// mask of its data (offset 4). The library calls it only after an answer. It is not a callback of the original:
+    /// it is the return of the call of `DCM_update_conic` in the callback.
+    fn conic_update_answered(&self, g: AppPtr, status: i32, bad_mask: u32) {
+        let _ = (g, status, bad_mask);
     }
 
     /// Tell the application that the library changed a conic. Field `conic_changed` (86), method 0x54dfe0, default

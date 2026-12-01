@@ -6,6 +6,8 @@
 //! A part child has no cache (0x5b4110): each read of its line in a criterion calls the application, thus the
 //! criterion records the read in the read log of the thread ([`super::no_cache`]).
 
+use std::collections::HashMap;
+
 use d3u::geom::Vec2;
 
 use dcm_frustum::app::Application;
@@ -19,13 +21,19 @@ use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{move_to_head, nodes_of};
+use crate::model::list::{NodeList, move_to_head, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::order::{OrderNodes, d_node_criterion, g_node_criterion, order_fn, sort_in_order_dcm};
 
-/// The facts of the g nodes for the order criterion, in the apply-transforms state 0: the g nodes and their
-/// geometries.
-struct Facts<'a>(&'a Arena<GNode>, &'a Arena<Geometry>);
+/// The member count of each set g node (`node_count` of its member list).
+type SetCounts = HashMap<Id<GNode>, i32>;
+
+/// The type bits of the four set types (`0x4000380`).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The facts of the g nodes for the order criterion, in the apply-transforms state 0: the g nodes, their
+/// geometries, and the member counts of the sets.
+struct Facts<'a>(&'a Arena<GNode>, &'a Arena<Geometry>, &'a SetCounts);
 
 impl Facts<'_> {
     /// Return the geometry of a node. O(1).
@@ -97,11 +105,12 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
         // the distance reads 2.0 and 5.0 (0x5f4bef and 0x5f4c0a).
         variable_g_value_of(&self.0[*n], ApplyState(0))
     }
-    fn set_member_count(&self, _: &Id<GNode>) -> i32 {
-        unreachable!("no set reaches the order of the slice: task B.5")
+    fn set_member_count(&self, n: &Id<GNode>) -> i32 {
+        *self.2.get(n).expect("the member count of a set g node")
     }
-    fn set_mean_position(&self, _: &Id<GNode>) -> Vec2 {
-        unreachable!("no set reaches the order of the slice: task B.5")
+    fn set_mean_position(&self, n: &Id<GNode>) -> Vec2 {
+        // Slot 228 (`set_gnode`) of a set g node gives the node itself. +584 is the last `average_value`.
+        self.0[*n].app_set.as_ref().expect("the mean of a set g node").mean
     }
     fn line_direction(&self, n: &Id<GNode>) -> Vec2 {
         self.record(*n, LineRead::Direction);
@@ -146,6 +155,16 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
                     .as_deref()
                     .expect("a spline geometry has its curve");
                 super::spline_measure::spline_start(&spline.curve)
+            }
+            // `DCM2_conic::value(true)` (slot 169, 0x306080): the point of the curve at 0.5, with no transform in the
+            // state 0.
+            GeometryValue::Conic => {
+                let conic = self
+                    .geometry(*n)
+                    .conic
+                    .as_deref()
+                    .expect("a conic geometry has its curve");
+                conic.active().curve.evaluate(0.5).1
             }
             GeometryValue::RelativeTransform { .. } => {
                 panic!("the position of a relative transform in the order of a set comes with task B.4")
@@ -193,40 +212,21 @@ impl<F: Application> System<F> {
     /// The criterion of two r nodes (`DCM2_r_node::dcm_order_criterion_calc`, 0x93de70) is the criterion of their
     /// geometry nodes (the list +24 of the radius bond at +120).
     ///
-    /// # Panics
-    ///
-    /// If the unknown list holds a set node (task B.5).
+    /// Before the sorts, each set g node of the unknown list gets `average_value(false)` (0x960bd0), which the set
+    /// criterion reads.
     pub fn order_dcm(&mut self, p: Id<super::Partition>) {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         let (r, cn_only) = (self.globals.resolutions, false);
         let unknown = self.partitions[p].unknown;
-        // Slot 25 of each node, from the head. The sorts of the bond lists do not change the criteria of the g nodes,
-        // thus this loop before the heap gives the same result as the loop of `sort_in_order_dcm`.
+        // Manager globals byte +246 is 0: each set of the unknown list gets `average_value(false)` (0x960bd0) first.
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            self.sort_lists_in_order_dcm(g, r, cn_only);
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                self.set_average_value(g);
+            }
         }
-        let geometries = &self.geometries;
-        sort_in_order_dcm(
-            &mut self.g_nodes,
-            &mut self.g_lists,
-            unknown,
-            |_, _| {},
-            |nodes, a, b| {
-                let facts = Facts(nodes, geometries);
-                assert!(
-                    facts.geometry(a).type_bit & 0x0400_0380 == 0,
-                    "the average value of a set comes with task B.5"
-                );
-                let crit = || g_node_criterion(&facts, &a, &b, r.linear, r.angular);
-                order_fn(
-                    cn_only,
-                    crit,
-                    facts.geometry(a).creation_number,
-                    facts.geometry(b).creation_number,
-                )
-            },
-        );
+        self.sort_g_list_in_order_dcm(unknown, r, cn_only);
+        let counts = self.set_member_counts();
         let dimensions = self.partitions[p].dimensions;
         let (g_nodes, geometries, bonds) = (&self.g_nodes, &self.geometries, &self.bonds);
         let ends = |d: &DNode| (bonds[d.bonds[0]].g_node, bonds[d.bonds[1]].g_node);
@@ -240,7 +240,7 @@ impl<F: Application> System<F> {
                 let crit = || {
                     let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
                     d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
-                        g_node_criterion(&Facts(g_nodes, geometries), x, y, r.linear, r.angular)
+                        g_node_criterion(&Facts(g_nodes, geometries, &counts), x, y, r.linear, r.angular)
                     })
                 };
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
@@ -255,13 +255,53 @@ impl<F: Application> System<F> {
                 |_, _| {},
                 |nodes, a, b| {
                     let (ra, rb) = (&nodes[a], &nodes[b]);
-                    let crit =
-                        || g_node_criterion(&Facts(g_nodes, geometries), &ra.g_node, &rb.g_node, r.linear, r.angular);
+                    let facts = Facts(g_nodes, geometries, &counts);
+                    let crit = || g_node_criterion(&facts, &ra.g_node, &rb.g_node, r.linear, r.angular);
                     order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
                 },
             );
         }
         self.globals.apply_state = saved;
+    }
+
+    /// The member counts of the set g nodes (`node_count` of the list of slot 26), for [`Facts`]. O(s + m) in the
+    /// sets and their members.
+    fn set_member_counts(&self) -> SetCounts {
+        self.set_lists
+            .iter()
+            .map(|(&list, &set)| {
+                let count = nodes_of(&self.g_nodes, &self.g_lists, list).len();
+                (set, i32::try_from(count).expect("the member count fits in an int"))
+            })
+            .collect()
+    }
+
+    /// `DCM2_node_list::sort_in_order_dcm` (0x730e20) on a g list: slot 25 of each node from the head
+    /// ([`Self::sort_lists_in_order_dcm`]), then the heap sort with the criteria. A list of one node keeps its order.
+    /// The sorts of the bond lists do not change the criteria of the g nodes, thus this loop before the heap gives the
+    /// same result as the loop of the original. O(n log n) criteria.
+    fn sort_g_list_in_order_dcm(&mut self, list: Id<NodeList<GNode>>, r: Resolutions, cn_only: bool) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.sort_lists_in_order_dcm(g, r, cn_only);
+        }
+        let counts = self.set_member_counts();
+        let geometries = &self.geometries;
+        sort_in_order_dcm(
+            &mut self.g_nodes,
+            &mut self.g_lists,
+            list,
+            |_, _| {},
+            |nodes, a, b| {
+                let facts = Facts(nodes, geometries, &counts);
+                let crit = || g_node_criterion(&facts, &a, &b, r.linear, r.angular);
+                order_fn(
+                    cn_only,
+                    crit,
+                    facts.geometry(a).creation_number,
+                    facts.geometry(b).creation_number,
+                )
+            },
+        );
     }
 
     /// `DCM2_g_node::sort_lists_in_order_dcm()` (slot 25, 0x5f52f0): the sort of the two bond lists of a g node. O(n
@@ -277,16 +317,16 @@ impl<F: Application> System<F> {
     ///
     /// The port has no passive radius bond, thus `activate_all` does nothing on the list +176.
     ///
-    /// # Panics
-    ///
-    /// For a set node: the sort of its member list (slot 26) comes with task B.5.
+    /// A set node (a type bit of 0x4000380) first sorts its member list (slot 26) with
+    /// [`Self::sort_g_list_in_order_dcm`].
     fn sort_lists_in_order_dcm(&mut self, g: Id<GNode>, r: Resolutions, cn_only: bool) {
-        assert!(
-            self.geometry(g).type_bit & 0x0400_0380 == 0,
-            "the member list of a set comes with task B.5"
-        );
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            let members = self.set_members_list(g);
+            self.sort_g_list_in_order_dcm(members, r, cn_only);
+        }
         self.activate_all(g);
         let list = self.g_nodes[g].bonds;
+        let counts = self.set_member_counts();
         let (g_nodes, geometries, d_nodes) = (&self.g_nodes, &self.geometries, &self.d_nodes);
         sort_in_order_dcm(
             &mut self.bonds,
@@ -299,7 +339,7 @@ impl<F: Application> System<F> {
                 let crit = || {
                     let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
                     d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
-                        g_node_criterion(&Facts(g_nodes, geometries), x, y, r.linear, r.angular)
+                        g_node_criterion(&Facts(g_nodes, geometries, &counts), x, y, r.linear, r.angular)
                     })
                 };
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
@@ -314,8 +354,8 @@ impl<F: Application> System<F> {
                 |_, _| {},
                 |bonds, a, b| {
                     let (ra, rb) = (&r_nodes[bonds[a].r_node], &r_nodes[bonds[b].r_node]);
-                    let crit =
-                        || g_node_criterion(&Facts(g_nodes, geometries), &ra.g_node, &rb.g_node, r.linear, r.angular);
+                    let facts = Facts(g_nodes, geometries, &counts);
+                    let crit = || g_node_criterion(&facts, &ra.g_node, &rb.g_node, r.linear, r.angular);
                     order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
                 },
             );
@@ -384,7 +424,8 @@ mod tests {
         let copy = s.insert_g_node(Geometry::part_copy_of(s.geometry(line)), bonds);
         s.g_nodes[copy].part_parent = Some(line);
         s.app.take_log();
-        let facts = Facts(&s.g_nodes, &s.geometries);
+        let counts = SetCounts::new();
+        let facts = Facts(&s.g_nodes, &s.geometries, &counts);
         // The two unit directions are (1, 0). Then q × d is −1 for the copy and −3 for the line 2: the line 2 first.
         assert_eq!(g_node_criterion(&facts, &copy, &other, 1.0e-8, 1.0e-10), -1);
         assert_eq!(g_node_criterion(&facts, &line, &other, 1.0e-8, 1.0e-10), -1);
@@ -448,7 +489,8 @@ mod tests {
             crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, v, Some(unknown), None);
         }
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown), [v5, v4, p]);
-        let facts = Facts(&s.g_nodes, &s.geometries);
+        let counts = SetCounts::new();
+        let facts = Facts(&s.g_nodes, &s.geometries, &counts);
         assert_eq!(facts.variable_value(&v5), Some(2.0));
         assert_eq!(facts.variable_value(&p), None);
         // The creation numbers alone give the larger number (the variable 5) first.

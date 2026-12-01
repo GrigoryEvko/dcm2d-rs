@@ -8,8 +8,8 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use dcm_capi::{
-    accessors, balance, curves, edit, enquiries, equations, labels, patterns, query, solve, solve_lists, stubs, system,
-    versions, walks,
+    accessors, balance, conics, curves, edit, enquiries, equations, labels, patterns, query, solve, solve_lists, stubs,
+    system, versions, walks,
 };
 use dcm_core::manager::Resolutions;
 use dcm_types::ffi;
@@ -273,17 +273,17 @@ forward! {
             bs_status: *mut ffi::DCM_bs_status
         ) -> *mut ffi::g_node;
     /// `dimension_system::add_conic_g(void *, DCM_conic_data *, DCM_conic_status *)` (0x39ea00). Refer to
-    /// `DCM_add_conic_g` (0x39a750), which is a stub of `dcm-capi`: the runner of the oracle stops before the call.
+    /// `DCM_add_conic_g` (0x39a750).
     add_conic_g = "_ZN16dimension_system11add_conic_gEPvP14DCM_conic_dataP16DCM_conic_status"
-        => stubs::DCM_add_conic_g: fn(
+        => conics::DCM_add_conic_g: fn(
             app_ptr: *mut c_void,
             conic_data: *mut ffi::DCM_conic_data,
             conic_status: *mut ffi::DCM_conic_status
         ) -> *mut ffi::g_node;
     /// `dimension_system::update_conic(g_node *, DCM_conic_data *)` (0x39ec50). Refer to `DCM_update_conic`
-    /// (0x39a760), which is a stub of `dcm-capi`. The port makes no conic, thus no path of the oracle calls it.
+    /// (0x39a760).
     update_conic = "_ZN16dimension_system12update_conicEP6g_nodeP14DCM_conic_data"
-        => stubs::DCM_update_conic: fn(gn: *mut ffi::g_node, conic_data: *mut ffi::DCM_conic_data) -> ffi::DCM_conic_status;
+        => conics::DCM_update_conic: fn(gn: *mut ffi::g_node, conic_data: *mut ffi::DCM_conic_data) -> ffi::DCM_conic_status;
     /// `dimension_system::replace_spline(g_node *, DCM_bs_data *)` (0x39d950). Refer to `DCM_replace_spline`
     /// (0x39a6f0).
     replace_spline = "_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data"

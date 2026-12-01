@@ -680,7 +680,7 @@ impl<F: Application> System<F> {
     /// the spline (the first bond) gets the help parameter, and the source of the help point (the dimension +136)
     /// gets the same help parameter. Then slot 51 (`initialise_new_d_node`). Refer to
     /// [`Self::make_implied_coincident`] for the sequence.
-    fn make_help_coincident(
+    pub(crate) fn make_help_coincident(
         &mut self,
         g: Id<GNode>,
         cp: Id<GNode>,

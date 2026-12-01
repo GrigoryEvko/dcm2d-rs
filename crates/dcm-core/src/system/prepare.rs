@@ -16,7 +16,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{move_all, move_to_list, nodes_of};
+use crate::model::list::{NodeList, move_all, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
@@ -34,6 +34,8 @@ const X2D_BEHAVIOUR: i32 = 1_038_100;
 const STATUSES_MODE: i32 = 17703;
 /// The internal status `UNRESOLVED`, which `initialise` writes with `set_status(1, false)`.
 const UNRESOLVED: i32 = 1;
+/// The type bits of the four set types (`0x4000380`).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
 
 /// The counters of the global data: `DCM2_global_data` (0x138 bytes at partition +2400).
 ///
@@ -202,7 +204,8 @@ impl GlobalData {
 }
 
 /// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 4,
-/// 6 to 11, 18 to 21, and 24. The original counts them. O(1).
+/// 11, 18 to 21, and 24. The original counts them. A conic (6) goes on to its own stops (task C.1et), and the sets (7
+/// thru 10) count. O(1).
 ///
 /// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
 /// correct also without this stop.
@@ -212,7 +215,7 @@ impl GlobalData {
 /// For these types: tasks B.3, B.4, and B.5.
 pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
     assert!(
-        !matches!(kind.0, 4 | 6..=11 | 18..=21 | 24),
+        !matches!(kind.0, 4 | 11 | 18..=21 | 24),
         "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
         kind.0
     );
@@ -346,8 +349,12 @@ impl<F: Application> System<F> {
             }
             return;
         }
-        if geometry.pattern_2d.is_some() || geometry.relative_transform.is_some() {
-            // `DCM2_gm_box` (0x5bf330) has no case for the types 25 and 26: the default case adds nothing.
+        if geometry.pattern_2d.is_some()
+            || geometry.relative_transform.is_some()
+            || geometry.type_bit & SET_TYPE_BITS != 0
+        {
+            // `DCM2_gm_box` (0x5bf330) has no case for the sets (7 thru 10) and the types 25 and 26: the default case
+            // adds nothing.
             return;
         }
         match self.read_value(g) {
@@ -363,6 +370,7 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
             Some(GeometryValue::Spline) => self.box_spline(g, b),
+            Some(GeometryValue::Conic) => self.box_conic(g, b),
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("DCM2_gm_box (0x5bf330) of a relative transform comes with task B.4")
             }
@@ -388,13 +396,23 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on the unknown list of a partition, from the head.
     /// O(n).
     ///
-    /// A node for which slot 55 (`system(false)`) is true adds nothing: for the slice, an internal geometry. A
-    /// geometry node of the slice has no member list (slot 26 `glist` gives null), thus no recursion occurs.
+    /// A node for which slot 55 (`system(false)`) is true adds nothing: for the slice, an internal geometry. After a
+    /// set g node, the function runs on its member list (slot 26).
     fn box_geometry(&self, p: Id<super::Partition>, b: &mut Box2) {
         let unknown = self.partitions[p].unknown;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if !self.system_node(g) {
-                self.box_node(g, b);
+        self.box_g_list(unknown, b);
+    }
+
+    /// The body of `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on one g list. O(n) in the nodes and the
+    /// members.
+    fn box_g_list(&self, list: Id<NodeList<GNode>>, b: &mut Box2) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.system_node(g) {
+                continue;
+            }
+            self.box_node(g, b);
+            if let Some(data) = self.g_nodes[g].app_set.as_deref() {
+                self.box_g_list(data.members, b);
             }
         }
     }
@@ -464,6 +482,10 @@ impl<F: Application> System<F> {
             // Slot 194 of a relative transform node is its own function (0x94b980).
             self.initialise_relative_transform_node(p, g);
             return;
+        }
+        if let Some(data) = self.g_nodes[g].app_set.as_deref_mut() {
+            // `DCM2_set_g_node::initialise` (0x961d80): +528 = 0, then the base function.
+            data.unmovable = 0;
         }
         self.initialise_base_g_node(p, g);
     }
@@ -640,18 +662,16 @@ impl<F: Application> System<F> {
     /// Slot 239 (0x591740) of each geometry calls `DCM2_geometry::initialise_for_resolve` (0x5b1bb0): the five
     /// transform slots become the identity. The port takes the g2 globals byte +23 as 0. With that byte set, slot 3
     /// keeps its value. Then, with `a1` false, slot 36 (`apply_pgm_pre_transform`, 0x845610) needs g2 byte +24 and a
-    /// PGM pre-transform at geometry +352: a no-op in the slice. No node of the slice has a member list.
+    /// PGM pre-transform at geometry +352: a no-op in the slice. The geometry of a uni- or a bi-scalable set (the types
+    /// 8 and 9) gets the directed identity of its scale direction in each slot (`aniso_set_direction`). After
+    /// a set, the function runs on its member list (slot 26).
     ///
     /// A variable g node (a public variable or the variable of a chain) has its own slot 239. The slot 239 of an equal
     /// size (0x47f840) sets the five transforms of its scalar freedom to 0
     /// ([`crate::model::scalar_freedom::initialise_for_resolve`]).
-    ///
-    /// # Panics
-    ///
-    /// For the types 8 and 9, which get a directed identity (task B.5).
     pub fn initialise_for_resolve(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a1: bool) {
         let _ = a1;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             if self.is_variable_g(g) {
                 self.variable_g_initialise_for_resolve(g);
                 continue;
@@ -666,10 +686,15 @@ impl<F: Application> System<F> {
             if geometry.is_not_geometry() {
                 continue;
             }
-            assert!(
-                !matches!(geometry.kind.0, 8 | 9),
-                "the directed identity of the types 8 and 9 comes with task B.5"
-            );
+            if matches!(geometry.kind.0, 8 | 9) {
+                // `DCM2_geometry::initialise_for_resolve` (0x5b1bb0): each slot reads slot 77 (type 8) or 78 (type 9)
+                // with (false, true), then `set_directed_identity`.
+                for k in 0..5 {
+                    let e = self.aniso_set_direction(g, true);
+                    self.geometry_mut(g).slots.slots[k].set_directed_identity(e);
+                }
+                continue;
+            }
             geometry.slots.slots = [Transform2d::IDENTITY; 5];
         }
     }
@@ -774,7 +799,8 @@ impl<F: Application> System<F> {
         let partition = &mut self.partitions[p];
         partition.unambiguous_watermark = false;
         partition.eqd_resolution_issues = false;
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        // `DCM2_g_node_list::initialise` (0x7258c0) also initialises the members of each set after the set.
+        let nodes = self.g_list_tree(unknown);
         for &g in &nodes {
             self.initialise_g_node(p, g);
             if self.is_public_variable(g) {
@@ -948,8 +974,10 @@ impl<F: Application> System<F> {
                 // (`add_pattern_constraints`, 0x3bdbb0).
                 self.erase_internal_pattern_node(g);
             } else if system && self.geometry(g).app.is_null() {
-                // The only other internal node of the port with no application pointer: a drag partner. The bit 21
-                // of +488 is not a test, because `set_partner(null)` and `initialise` clear it.
+                // The other internal nodes of the port with no application pointer: a drag partner, and the rho
+                // variable and the internal control points of a conic (`process_conic`, 0x3103f0). Their d nodes are
+                // in the system dimension list, which step 2 erased. The bit 21 of +488 is not a test, because
+                // `set_partner(null)` and `initialise` clear it.
                 self.erase_drag_partner(g);
             } else {
                 assert!(
@@ -963,6 +991,12 @@ impl<F: Application> System<F> {
                 if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
                     self.spline_null_system_pointers(g);
                     self.spline_clean_up(g);
+                }
+                // The same two slots of a conic: `DCM2_conic_g_node_data::null_system_pointers` (0x308ea0) and
+                // `clean_up` (0x307c60).
+                if self.geometry(g).kind == crate::model::kinds::GeometryKind::CONIC {
+                    self.conic_null_system_pointers(g);
+                    self.conic_mut(g).rho_variable = None;
                 }
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();

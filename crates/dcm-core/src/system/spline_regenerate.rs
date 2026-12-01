@@ -423,7 +423,7 @@ impl<F: Application> System<F> {
                         let copy = self.reload_curve(g);
                         self.spline_mut(g).computed[index] = copy;
                     }
-                    GeometryKind::CONIC => not_ported("DCM2_conic::store_computed", 0x62_e310),
+                    GeometryKind::CONIC if self.split_original(g) == g => self.conic_store_computed(g),
                     _ => {}
                 }
             }
