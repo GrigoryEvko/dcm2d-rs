@@ -768,6 +768,194 @@ pub unsafe extern "C" fn enable_itf2(manager: *mut c_void) -> *mut c_void {
     unsafe { enquire_dcm_pgm_interface(manager) }
 }
 
+/// Slot 2 of the application object of the rigidity analyser (`DCM2_rigidity_analyser_app`): the destructor of a
+/// collection (0x271810) calls it with the collection and its tag.
+type CollectionGoneSlot = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
+
+/// Call slot 2 of the application object of the rigidity analyser: refer to
+/// `dcm_core::system::rigidity::CollectionGone`.
+fn rigidity_collection_gone(app: usize, collection: usize, tag: usize) {
+    let app = core::ptr::with_exposed_provenance_mut::<c_void>(app);
+    // SAFETY: the application gave a C++ object with a virtual table of at least three slots to
+    // `DCM2_set_analyse_rigidity`, and it lives while the system lives.
+    unsafe {
+        let slot = app.cast::<*const CollectionGoneSlot>().read().add(2).read();
+        slot(
+            app,
+            core::ptr::with_exposed_provenance_mut(collection),
+            core::ptr::with_exposed_provenance_mut(tag),
+        );
+    }
+}
+
+/// `DCM2_set_analyse_rigidity(g, app)` (0x2b2a20): refer to `System::set_analyse_rigidity`. A null node or a null
+/// application object gives null, and so does each call after the first of a system.
+///
+/// # Safety
+///
+/// `g` must be null or the C pointer of a live g node of this library. `app` must be null or a C++ object with a
+/// virtual table of at least three slots, which lives while the system lives.
+#[unsafe(export_name = "_Z25DCM2_set_analyse_rigidityPK11DCM2_g_nodePK26DCM2_rigidity_analyser_app")]
+pub unsafe extern "C" fn set_analyse_rigidity(g: *mut c_void, app: *mut c_void) -> *mut c_void {
+    const NAME: &str = "DCM2_set_analyse_rigidity";
+    if g.is_null() || app.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the caller guarantees a live node, whose anchor keeps the address of the system object.
+    let manager = unsafe {
+        core::ptr::with_exposed_provenance_mut::<*mut c_void>(Anchor::system_of(g))
+            .read()
+            .expose_provenance()
+    };
+    let work = |s: &mut System<CApp>, id: NodeId| {
+        let _ = g_node(NAME, id);
+        s.set_analyse_rigidity(app.expose_provenance(), manager, rigidity_collection_gone)
+            .map_or(core::ptr::null_mut(), core::ptr::with_exposed_provenance_mut)
+    };
+    // SAFETY: the caller guarantees a live node.
+    unsafe { on_node(g, NAME, core::ptr::null_mut(), work) }
+}
+
+/// Run `work` on the system of the `DCM2_rigidity_analyser_dcm` object `this`: its first word is the internal, whose
+/// word +24 holds the inner system (the first word of the `dimension_system`).
+///
+/// # Safety
+///
+/// `this` must be a `DCM2_rigidity_analyser_dcm` of `DCM2_set_analyse_rigidity` of a live system of this library.
+unsafe fn on_analyser<R>(this: *mut c_void, name: &str, failure: R, work: impl FnOnce(&mut System<CApp>) -> R) -> R {
+    // SAFETY: the caller guarantees the object and its internal.
+    let mut object = unsafe { this.cast::<*const *mut c_void>().read().add(3).read() };
+    // SAFETY: the word holds the inner system as the first word of a `dimension_system` does.
+    unsafe { on_system((&raw mut object).cast(), name, failure, work) }
+}
+
+/// `DCM2_rigidity_analyser_dcm::add_collection(tag)` (0x271070): refer to `System::add_rigidity_collection`.
+///
+/// # Safety
+///
+/// `this` must be an analyser object of `DCM2_set_analyse_rigidity` of a live system of this library.
+#[unsafe(export_name = "_ZNK26DCM2_rigidity_analyser_dcm14add_collectionEPv")]
+pub unsafe extern "C" fn rigidity_add_collection(this: *mut c_void, tag: *mut c_void) -> *mut c_void {
+    let work = |s: &mut System<CApp>| {
+        core::ptr::with_exposed_provenance_mut(s.add_rigidity_collection(tag.expose_provenance()))
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe {
+        on_analyser(
+            this,
+            "DCM2_rigidity_analyser_dcm::add_collection",
+            core::ptr::null_mut(),
+            work,
+        )
+    }
+}
+
+/// `DCM2_rigidity_analyser_dcm::add_to_collection(g, c)` (0x271200): refer to `System::add_to_rigidity_collection`.
+/// A null node or a null collection gives 0, else the result is 1.
+///
+/// # Safety
+///
+/// `this` must be an analyser object of a live system of this library, `g` null or a live g node of that system, and
+/// `collection` null or a collection of the analyser.
+#[unsafe(export_name = "_ZNK26DCM2_rigidity_analyser_dcm17add_to_collectionEP11DCM2_g_nodeP22DCM2_g_node_collection")]
+pub unsafe extern "C" fn rigidity_add_to_collection(
+    this: *mut c_void,
+    g: *mut c_void,
+    collection: *mut c_void,
+) -> c_int {
+    const NAME: &str = "DCM2_rigidity_analyser_dcm::add_to_collection";
+    if g.is_null() || collection.is_null() {
+        return 0;
+    }
+    let work = |s: &mut System<CApp>| {
+        let g = g_of(s, NAME, g);
+        s.add_to_rigidity_collection(g, collection.expose_provenance());
+        1
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_analyser(this, NAME, 0, work) }
+}
+
+/// `DCM2_rigidity_analyser_dcm::remove_from_collection(g, c)` (0x272310): refer to
+/// `System::remove_from_rigidity_collection`. A null node or a null collection gives 0, else the result is 1.
+///
+/// # Safety
+///
+/// As for [`rigidity_add_to_collection`].
+#[unsafe(export_name = "_ZNK26DCM2_rigidity_analyser_dcm22remove_from_collectionEP11DCM2_g_nodeP22DCM2_g_node_collection")]
+pub unsafe extern "C" fn rigidity_remove_from_collection(
+    this: *mut c_void,
+    g: *mut c_void,
+    collection: *mut c_void,
+) -> c_int {
+    const NAME: &str = "DCM2_rigidity_analyser_dcm::remove_from_collection";
+    if g.is_null() || collection.is_null() {
+        return 0;
+    }
+    let work = |s: &mut System<CApp>| {
+        let g = g_of(s, NAME, g);
+        s.remove_from_rigidity_collection(g, collection.expose_provenance());
+        1
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_analyser(this, NAME, 0, work) }
+}
+
+/// `DCM2_rigidity_analyser_dcm::erase_collection(c)` (0x2718b0): refer to `System::erase_rigidity_collection`. A null
+/// collection gives 0, else the result is 1.
+///
+/// # Safety
+///
+/// `this` must be an analyser object of a live system of this library, and `collection` null or a collection of the
+/// analyser.
+#[unsafe(export_name = "_ZNK26DCM2_rigidity_analyser_dcm16erase_collectionEP22DCM2_g_node_collection")]
+pub unsafe extern "C" fn rigidity_erase_collection(this: *mut c_void, collection: *mut c_void) -> c_int {
+    if collection.is_null() {
+        return 0;
+    }
+    let work = |s: &mut System<CApp>| {
+        s.erase_rigidity_collection(collection.expose_provenance());
+        1
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_analyser(this, "DCM2_rigidity_analyser_dcm::erase_collection", 0, work) }
+}
+
+/// `DCM2_rigidity_analyser_dcm::enquire_transform(c, m, &s)` (0x271340): refer to
+/// `System::enquire_rigidity_transform`. A null collection gives 0 and writes nothing. Else the result is the status,
+/// and for the statuses 0 thru 4 the 3×3 matrix goes into `m` and the first scale factor into `s`.
+///
+/// # Safety
+///
+/// `this` must be an analyser object of a live system of this library, `collection` null or a collection of the
+/// analyser, `matrix` writable for nine doubles, and `scale` writable.
+#[unsafe(export_name = "_ZNK26DCM2_rigidity_analyser_dcm17enquire_transformEP22DCM2_g_node_collectionPA3_dPd")]
+pub unsafe extern "C" fn rigidity_enquire_transform(
+    this: *mut c_void,
+    collection: *mut c_void,
+    matrix: *mut [f64; 3],
+    scale: *mut f64,
+) -> c_int {
+    if collection.is_null() {
+        return 0;
+    }
+    let work = |s: &mut System<CApp>| {
+        let enquired = s.enquire_rigidity_transform(collection.expose_provenance());
+        if let Some((m, l1)) = enquired.output {
+            // SAFETY: the caller guarantees the two outputs.
+            unsafe {
+                for (row, values) in m.iter().enumerate() {
+                    matrix.add(row).write(*values);
+                }
+                scale.write(l1);
+            }
+        }
+        enquired.status
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_analyser(this, "DCM2_rigidity_analyser_dcm::enquire_transform", 0, work) }
+}
+
 /// Return the walked node of a C node.
 fn walked(name: &str, id: NodeId) -> Walked {
     match id {

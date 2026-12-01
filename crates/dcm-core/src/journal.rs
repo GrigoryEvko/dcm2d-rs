@@ -102,7 +102,13 @@ const PORTED_BACKDOORS: [&str; 16] = [
 
 /// The backdoors `DCM2_*` that take no line number and write no line: they call no method of `dimension_system`, and
 /// they have no `D3U_journal` object.
-const NO_LINE: [&str; 32] = [
+const NO_LINE: [&str; 38] = [
+    "DCM2_set_analyse_rigidity",
+    "DCM2_rigidity_analyser_dcm::add_collection",
+    "DCM2_rigidity_analyser_dcm::add_to_collection",
+    "DCM2_rigidity_analyser_dcm::remove_from_collection",
+    "DCM2_rigidity_analyser_dcm::erase_collection",
+    "DCM2_rigidity_analyser_dcm::enquire_transform",
     "DCM2_get_jiggled_compute_outcome",
     "DCM2_get_equation_implicit_rigidity",
     "DCM2_idim_sys_manager::enquire_dcm_pgm_interface",

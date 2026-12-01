@@ -152,8 +152,8 @@ impl<F: Application> System<F> {
     /// the g2 globals of the partition ([`Self::use_g2`]). Thus each output reads the apply-transforms state of the
     /// solve of its partition.
     ///
-    /// The geometry positioning object (globals +400) and the rigidity analyser are not set for the slice. The
-    /// output is always serial.
+    /// The geometry positioning object (globals +400) is not set for the slice. The output is always serial. At the
+    /// end, a rigidity analyser of the application (manager +2480) runs `determine_rigidities` (module `rigidity`).
     pub fn output_data(&mut self, stack: &[Id<Partition>]) {
         self.send_frustum_reads();
         for &p in stack {
@@ -161,6 +161,7 @@ impl<F: Application> System<F> {
             let selector = self.partitions[p].selector;
             self.output_partition(p, selector);
         }
+        self.determine_rigidities();
     }
 
     /// `get_active_partitions(n, list, stack, globals, all, mode)` (0x6892f0): the stack of the solve functions with a

@@ -119,6 +119,7 @@ pub mod refresh;
 pub mod relative_transform;
 pub mod resolve;
 pub mod rigid_star;
+pub mod rigidity;
 pub mod satisfied;
 pub mod set_node;
 mod set_solve;
@@ -649,6 +650,8 @@ pub struct System<F> {
     /// `DCM2_idim_sys_manager::enquire_dcm_pgm_interface` (0x8179d0) makes at its first call (the address of a virtual
     /// table, the manager, and 0). The C layer writes the words, and the object goes with the system.
     pub pgm_interface: Option<Box<[usize; 3]>>,
+    /// The rigidity analyser of the application (manager +2480): `DCM2_set_analyse_rigidity` makes it
+    pub rigidity: Option<rigidity::RigidityAnalyser>,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
     /// pushes at the top and searches from the top. Never the main partition.
     pub repartition: Vec<Id<Partition>>,
@@ -820,6 +823,7 @@ impl<F: Application> System<F> {
             changes_marked: false,
             partition_shuffle: list_ints::PartitionShuffle::default(),
             pgm_interface: None,
+            rigidity: None,
             repartition: Vec::new(),
             cache_optimiser: None,
             app: crate::frustum_adapter::AppFrustum::new(app),

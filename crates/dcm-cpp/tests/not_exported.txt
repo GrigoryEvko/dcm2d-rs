@@ -12,15 +12,7 @@ _Z26DCM2_solve_statuses_outputPvR10D3U_string
 _Z32DCM2_solve_statuses_entry_stringPviR10D3U_string
 _Z42DCM2_get_transformation_achieved_signaturePvPiS0_S0_
 
-# Other backdoors with a large callee: the dormant state (0x2b1740), the generation test of the first order
-# (0x539b30), and the rigidity analyser (0x2b2a20).
+# Other backdoors with a large callee: the dormant state (0x2b1740) and the generation test of the first order
+# (0x539b30).
 _Z22DCM2_set_dormant_state13DCM_node_typePvi
 _Z23DCM2_test_FO_generationPv16DCM_solving_mode
-_Z25DCM2_set_analyse_rigidityPK11DCM2_g_nodePK26DCM2_rigidity_analyser_app
-
-# The collections of the rigidity analyser of DCM2_set_analyse_rigidity (0x271070 thru 0x272310).
-_ZNK26DCM2_rigidity_analyser_dcm14add_collectionEPv
-_ZNK26DCM2_rigidity_analyser_dcm16erase_collectionEP22DCM2_g_node_collection
-_ZNK26DCM2_rigidity_analyser_dcm17add_to_collectionEP11DCM2_g_nodeP22DCM2_g_node_collection
-_ZNK26DCM2_rigidity_analyser_dcm17enquire_transformEP22DCM2_g_node_collectionPA3_dPd
-_ZNK26DCM2_rigidity_analyser_dcm22remove_from_collectionEP11DCM2_g_nodeP22DCM2_g_node_collection

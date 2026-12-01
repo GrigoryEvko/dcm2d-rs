@@ -248,6 +248,9 @@ impl<F: Application> System<F> {
         } else if !geometry.internal {
             self.app.erased_node(NodeType::GNode, g_handle(g), geometry.app);
         }
+        // `action_on_g_node_erase` (0x271940) of the rigidity analyser, before `DCM2_node::erase`. The test reads only
+        // the id of the node.
+        self.rigidity_on_erase_g(g);
     }
 
     /// Slot 44 of the g node `i` (`on_erase(g)`) in the origins step of the erase of `g` in `erase_all`. O(k) in the

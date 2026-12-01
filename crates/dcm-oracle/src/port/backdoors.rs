@@ -14,7 +14,7 @@ use crate::log::{Entry, Value};
 use d3u::random::Ran;
 use d3u::search::{current_bound, quadratic_minimum};
 
-use crate::runner::backdoors::{CLASSES, Form, find, method_name};
+use crate::runner::backdoors::{BACKDOOR_STEP_ROWS, BACKDOORS, CLASSES, Form, RIGIDITY, find, method_name};
 
 /// The step of the backdoors in the texts of the C runner.
 const OP: &str = "backdoor";
@@ -510,6 +510,58 @@ impl PortPlay {
         self.finish_with(name, out, Some(int(1)));
     }
 
+    /// The sequence of the rigidity analyser of the C runner (`rigidity` of `runner/backdoors.rs`) on the g node `node`:
+    /// `DCM2_set_analyse_rigidity`, a collection with the node, the enquiry of its transform, the remove, the erase of
+    /// the collection, and the constructors and the destructors of a second analyser object, which only keep the
+    /// internal.
+    fn rigidity(&mut self, node: Option<u32>) -> StepOutcome {
+        let names: Vec<&str> = BACKDOORS[BACKDOOR_STEP_ROWS + 5..]
+            .iter()
+            .map(|(_, name, _)| *name)
+            .collect();
+        let &[set, add, add_to, enquire, remove, erase, c1, c2, d1, d2] = names.as_slice() else {
+            return Err("the table of the rigidity analyser has ten rows".to_owned());
+        };
+        let Some(object) = self.backdoor_object(node.map(Arg::Node).as_ref()) else {
+            return Ok(());
+        };
+        let (PortPointer::G(g) | PortPointer::V(g)) = object else {
+            return Err("the rigidity analyser needs a g node".to_owned());
+        };
+        let pointer = self.system.app.number(object);
+        self.backdoor_call(set, vec![pointer.clone()]);
+        // The application object of the port runner: an address that the port only keeps. Its slot 2 does nothing, as
+        // the slot of the C runner.
+        let made = self.guarded(|s| s.set_analyse_rigidity(1, 0, |_, _, _| ()))?;
+        self.finish_return(set, Some(int(i32::from(made.is_some()))));
+        if made.is_none() {
+            return Ok(());
+        }
+        self.backdoor_call(add, Vec::new());
+        let collection = self.guarded(|s| s.add_rigidity_collection(0))?;
+        self.finish_return(add, Some(int(1)));
+        self.class_call(add_to, vec![pointer.clone()], None);
+        self.guarded(|s| s.add_to_rigidity_collection(g, collection))?;
+        self.backdoor_call(enquire, Vec::new());
+        let enquired = self.guarded(|s| s.enquire_rigidity_transform(collection))?;
+        let (matrix, scale) = enquired.output.map_or(([f64::NAN; 9], f64::NAN), |(m, l1)| {
+            (m.concat().try_into().unwrap_or([f64::NAN; 9]), l1)
+        });
+        self.finish_with(
+            enquire,
+            vec![Value::doubles(&matrix), Value::F64(scale.into())],
+            Some(int(enquired.status)),
+        );
+        self.guarded(|s| s.remove_from_rigidity_collection(g, collection))?;
+        self.class_call(remove, vec![pointer], None);
+        self.guarded(|s| s.erase_rigidity_collection(collection))?;
+        self.class_call(erase, Vec::new(), None);
+        for name in [c1, d1, c2, d2] {
+            self.class_call(name, Vec::new(), None);
+        }
+        Ok(())
+    }
+
     /// Add a call entry and its return entry with no output.
     fn class_call(&self, name: &str, args: Vec<Value>, result: Option<Value>) {
         self.backdoor_call(name, args);
@@ -519,7 +571,10 @@ impl PortPlay {
     /// The step `cpp_object`: the sequence of one class of the C runner (`cpp_object` of `runner/backdoors.rs`), with
     /// the values of the classes of `dcm-cpp` (`classes.rs`). The positioner, the solve statuses, and the rigidity
     /// analyser have no port.
-    pub(super) fn cpp_object(&mut self, class: &str) -> StepOutcome {
+    pub(super) fn cpp_object(&mut self, class: &str, node: Option<u32>) -> StepOutcome {
+        if class == RIGIDITY {
+            return self.rigidity(node);
+        }
         let Some((_, symbols)) = CLASSES.iter().find(|(name, _)| *name == class) else {
             return Err(format!(
                 "the C++ class {class} of the original has no port: dcm-cpp does not export it (task C.1fj)"
