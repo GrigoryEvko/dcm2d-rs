@@ -434,7 +434,8 @@ impl<F: Application> System<F> {
     /// 3. The state J: 5 for the states 4, 5, 8, and 13, else 2. With the stale byte +2805: it becomes 0, the jiggle
     ///    `jiggle_and_recompute(true, false, false, false)` runs in the state 5, and g1 and g2 must be computed (else 3
     ///    in the state 0). Then the state 6. With no stale byte, the state 6 for a last command that is not 9.
-    /// 4. m1: the measure. `false` gives 1 in the state 0.
+    /// 4. m1: the measure. `false` gives 1 in the state 0. With the last command 9 and option 10110 off, also m3 in the
+    ///    state 7 (`false` gives 1 in the state 0), and a difference of m0 and m3 as in step 6 gives `v50`.
     /// 5. The tolerances: A (manager +96) and L (+88), or, if each end has the t status `Exact` in the slots 0, 2, and
     ///    3, `min(A, 1000E)` and `max(that, 10 · linear accuracy)` (`minsd` and `maxsd`).
     /// 6. The compare: for the types 1, 4, and 5, |m0 − m1| > A and ||m0 − m1| − 2π| > A gives `v50`. For the other
@@ -453,19 +454,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 9, 13, 14, and 31 (their third and fourth geometries), for the last command 9 (the reads of
-    /// option 10110), for an end of the type 4, 5, or 6 ([`Self::regenerate_for_check`]), and for the panics of the
-    /// measures.
+    /// For the types 13, 14, and 31 (their third and fourth geometries), for an end of the type 4, 5, or 6
+    /// ([`Self::regenerate_for_check`]), and for the panics of the measures. A SYMMETRIC goes to
+    /// [`Self::check_symmetric_d_node`].
     pub(crate) fn check_d_node(&mut self, p: Id<Partition>, d: Id<DNode>) -> i32 {
         let v2 = self.d_nodes[d].kind.0;
         assert!(
-            !matches!(v2, 9 | 13 | 14 | 31),
+            !matches!(v2, 13 | 14 | 31),
             "check_d_node (0x2db8a0) of the type {v2} with a third geometry comes with task CC.2"
         );
-        assert!(
-            self.partitions[p].last_command != 9,
-            "check_d_node (0x2db8a0) with the last command 9 (option 10110) comes with task CC.2"
-        );
+        if v2 == 9 {
+            return self.check_symmetric_d_node(p, d);
+        }
+        let last_9 = self.partitions[p].last_command == 9;
         let (v4, v5) = self.check_ends(d);
         let (k4, k5) = (self.geometry(v4).kind, self.geometry(v5).kind);
         let (v49, v50) = if v2 == 6 && k4 == GeometryKind::LINE && k5 == GeometryKind::LINE {
@@ -476,7 +477,7 @@ impl<F: Application> System<F> {
         if !self.util_computed(v4) || !self.util_computed(v5) {
             return super::check::NOT_EVALUATED;
         }
-        self.set_apply_transforms(p, ApplyState(0));
+        self.set_apply_transforms(p, ApplyState(i32::from(last_9)));
         let Some(v69) = self.check_measure(d) else {
             self.set_apply_transforms(p, ApplyState(0));
             return super::check::UNKNOWN;
@@ -496,8 +497,10 @@ impl<F: Application> System<F> {
                 self.set_apply_transforms(p, ApplyState(0));
                 return super::check::NOT_EVALUATED;
             }
+            self.set_apply_transforms(p, ApplyState(6));
+        } else if !last_9 {
+            self.set_apply_transforms(p, ApplyState(6));
         }
-        self.set_apply_transforms(p, ApplyState(6));
         self.regenerate_for_check(Some(v4));
         self.regenerate_for_check(Some(v5));
         let Some(v70) = self.check_measure(d) else {
@@ -505,7 +508,22 @@ impl<F: Application> System<F> {
             return super::check::UNKNOWN;
         };
         self.set_apply_transforms(p, ApplyState(0));
-        let (v14, v16) = self.check_tolerances([v4, v5]);
+        // The last command 9 with option 10110 off: m3 in the state 7 (0x2dc710), then the state 0. `false` gives 1 in
+        // the state 0.
+        let v71 = if last_9 && !self.globals.options.flag(super::autoconstrain::AUTOCON_V49) {
+            self.set_apply_transforms(p, ApplyState(7));
+            self.regenerate_for_check(Some(v4));
+            self.regenerate_for_check(Some(v5));
+            let Some(m) = self.check_measure(d) else {
+                self.set_apply_transforms(p, ApplyState(0));
+                return super::check::UNKNOWN;
+            };
+            self.set_apply_transforms(p, ApplyState(0));
+            Some(m)
+        } else {
+            None
+        };
+        let (v14, v16) = self.check_tolerances(&[v4, v5]);
         let angular_type = v49 == 1 || v49 == 4 || v49 == 5;
         let differs = |a: f64, b: f64| {
             if angular_type {
@@ -515,7 +533,7 @@ impl<F: Application> System<F> {
                 (a - b).abs() > v16
             }
         };
-        if differs(v69, v70) {
+        if differs(v69, v70) || v71.is_some_and(|m| differs(v69, m)) {
             return i32::from(v50);
         }
         let partition = &self.partitions[p];
@@ -552,8 +570,158 @@ impl<F: Application> System<F> {
         v8
     }
 
-    /// The tolerances v14 and v16 of `check_d_node` (0x2dbe9d thru 0x2dc842) for the ends `ends`. O(1).
-    fn check_tolerances(&self, ends: [Id<GNode>; 2]) -> (f64, f64) {
+    /// `DCM2_idimension_system::check(dimension, kind, g1, g2, g3, null)` (0x2dd1c0) in the partition `p` for a
+    /// SYMMETRIC of `g1` and `g2` about the axis `g3`. The result is a `DCM_check_result` value. O(n) plus the
+    /// measures.
+    ///
+    /// 1. `DCM2_symmetric_d_node(dimension, g1, g2, g3, list +144, null, false, 3)` (0x40df50): the d node of the
+    ///    plain dimension (the value 0.0), with the axis at +312. The d node is in the system dimension list, thus the
+    ///    hx node does not put it into the application d nodes of `g3`.
+    /// 2. Slot 39 (`just_constructed`) and `make_passive`. The function calls no `activate` and no `update_cache`.
+    /// 3. [`Self::check_d_node`], then the dimension data loses its dimension, and slot 21 (`erase`).
+    ///
+    /// # Panics
+    ///
+    /// For MIDPOINT and ARC_LENGTH (the other d nodes of 0x2dd1c0, task CC.2), and for the panics of
+    /// [`Self::check_d_node`].
+    pub(crate) fn idim_check3(
+        &mut self,
+        p: Id<Partition>,
+        kind: ConstraintKind,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        g3: Id<GNode>,
+    ) -> i32 {
+        assert!(
+            kind == ConstraintKind::SYMMETRIC,
+            "DCM2_idimension_system::check (0x2dd1c0) of the type {} comes with task CC.2",
+            kind.0
+        );
+        let list = self.partitions[p].system_dimensions;
+        let d = self.construct_plain_d_node(g1, g2, kind, list);
+        self.d_nodes[d].data.internal_source = Some(0.0);
+        self.d_nodes[d].extra[0] = Some(g3);
+        self.just_constructed(d);
+        self.make_passive(d);
+        let result = self.check_d_node(p, d);
+        self.d_nodes[d].data.internal_source = None;
+        self.erase_d_node(d);
+        result
+    }
+
+    /// The three measures of a SYMMETRIC in `check_d_node` (0x2db8a0): `DCM2_dm_measure_dimension(G, H, DISTANCE,
+    /// null)` (0x38cd10) of g1 and g2, of g1 and the axis, and of g2 and the axis, in this sequence, in the present
+    /// state. O(1).
+    fn symmetric_measures(&self, g1: Id<GNode>, g2: Id<GNode>, axis: Id<GNode>) -> [f64; 3] {
+        let globals = self.bond_globals();
+        let measure = |a: Id<GNode>, b: Id<GNode>| {
+            crate::measure::dimension_points::dm_measure_dimension(
+                &self.bond_geometry(a),
+                &self.bond_geometry(b),
+                0,
+                &globals,
+            )
+        };
+        let first = measure(g1, g2);
+        let second = measure(g1, axis);
+        [first, second, measure(g2, axis)]
+    }
+
+    /// `check_d_node` (0x2db8a0) of a SYMMETRIC d node (the type 9) of the ends g1 and g2 and the axis g3 (slot
+    /// 287, +312). The result is a `DCM_check_result` value. O(1) plus the measures.
+    ///
+    /// A measure m is the three distances of [`Self::symmetric_measures`]: (g1, g2), (g1, g3), and (g2, g3). Two
+    /// measures m and n are the same if `|m1 − m2| ≤ L` and `|n1 − n2| ≤ L` (the symmetry holds in each state), or if
+    /// each of the three differences `|mi − ni|` is L or less (nothing moved). Each compare is `comisd` with `jbe`
+    /// or `ja`: a NaN difference is L or less. L is the tolerance v16 of [`Self::check_tolerances`] of the three
+    /// nodes.
+    ///
+    /// 1. If g1 or g2 is not `computed_for_check`, the result is 3.
+    /// 2. m0 in the state 0 (1 with the last command 9). Then the state J (5 for the states 4, 5, 8, and 13, else 2).
+    ///    With the stale byte +2805: it becomes 0, the state 5, `jiggle_and_recompute(true, false, false, false)`,
+    ///    the computed test of step 1 (3 in the state 0), and the state 6. With no stale byte, the state 6 if the
+    ///    last command is not 9.
+    /// 3. m1 in that state, then the state 0. With the last command 9 and option 10110 off: m3 in the state 7, then
+    ///    the state 0.
+    /// 4. With the last command 9: m0 and m1 that are not the same give 0. With option 10110 off, also m0 and m3.
+    ///    Else the result is 2.
+    /// 5. With another last command: m0 and m1 that are not the same give 0. Without the byte +2806 and with a last
+    ///    command that is not 8: m2 in the state 9, the state 0, and m0 and m2 that are not the same give 0. Else
+    ///    the result is 2.
+    fn check_symmetric_d_node(&mut self, p: Id<Partition>, d: Id<DNode>) -> i32 {
+        let (v4, v5) = self.check_ends(d);
+        let v6 = self.d_nodes[d].extra[0].expect("a SYMMETRIC d node has its axis at +312");
+        if !self.util_computed(v4) || !self.util_computed(v5) {
+            return super::check::NOT_EVALUATED;
+        }
+        let last_9 = self.partitions[p].last_command == 9;
+        self.set_apply_transforms(p, ApplyState(i32::from(last_9)));
+        let m0 = self.symmetric_measures(v4, v5, v6);
+        let state = self.globals.apply_state.0;
+        let jiggled = if (0..=13).contains(&state) && JIGGLE_5_STATES & (1 << state) != 0 {
+            5
+        } else {
+            2
+        };
+        self.set_apply_transforms(p, ApplyState(jiggled));
+        if self.partitions[p].stale {
+            self.partitions[p].stale = false;
+            self.set_apply_transforms(p, ApplyState(5));
+            self.jiggle_and_recompute(p, true, false, false, false);
+            if !self.util_computed(v4) || !self.util_computed(v5) {
+                self.set_apply_transforms(p, ApplyState(0));
+                return super::check::NOT_EVALUATED;
+            }
+            self.set_apply_transforms(p, ApplyState(6));
+        } else if !last_9 {
+            self.set_apply_transforms(p, ApplyState(6));
+        }
+        for g in [v4, v5, v6] {
+            self.regenerate_for_check(Some(g));
+        }
+        let m1 = self.symmetric_measures(v4, v5, v6);
+        self.set_apply_transforms(p, ApplyState(0));
+        let m3 = if last_9 && !self.globals.options.flag(super::autoconstrain::AUTOCON_V49) {
+            self.set_apply_transforms(p, ApplyState(7));
+            let m3 = self.symmetric_measures(v4, v5, v6);
+            self.set_apply_transforms(p, ApplyState(0));
+            Some(m3)
+        } else {
+            None
+        };
+        let (_, tolerance) = self.check_tolerances(&[v4, v5, v6]);
+        let within = |a: f64, b: f64| crate::branch::jbe((a - b).abs(), tolerance);
+        let same = |m: [f64; 3], n: [f64; 3]| {
+            (within(m[1], m[2]) && within(n[1], n[2]))
+                || (within(m[0], n[0]) && within(m[1], n[1]) && within(m[2], n[2]))
+        };
+        if !same(m0, m1) {
+            return super::check::POSSIBLE;
+        }
+        if last_9 {
+            return match m3 {
+                Some(m3) if !same(m0, m3) => super::check::POSSIBLE,
+                _ => super::check::NOT_POSSIBLE,
+            };
+        }
+        let partition = &self.partitions[p];
+        if !partition.evaluated && partition.last_command != 8 {
+            self.set_apply_transforms(p, ApplyState(9));
+            for g in [v4, v5, v6] {
+                self.regenerate_for_check(Some(g));
+            }
+            let m2 = self.symmetric_measures(v4, v5, v6);
+            self.set_apply_transforms(p, ApplyState(0));
+            if !same(m0, m2) {
+                return super::check::POSSIBLE;
+            }
+        }
+        super::check::NOT_POSSIBLE
+    }
+
+    /// The tolerances v14 and v16 of `check_d_node` (0x2dbe9d thru 0x2dc842) for the ends `ends` (and the third node
+    /// of a SYMMETRIC). O(1).
+    fn check_tolerances(&self, ends: &[Id<GNode>]) -> (f64, f64) {
         let r = self.globals.resolutions;
         let exact = ends.iter().all(|&g| {
             let t = &self.g_nodes[g].t_status;

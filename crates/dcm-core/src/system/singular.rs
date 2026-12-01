@@ -28,11 +28,6 @@ use crate::options::keys;
 /// The key of option 10240 (`FAUTODIM_V56`): `autodim_evaluate` calls `order_dcm` only if it is off.
 const AUTODIM_V56: i32 = 10_240;
 
-/// Stop with the name and the address of a part of the singular evaluate that the port does not have.
-fn not_ported(function: &str, address: u32) -> ! {
-    panic!("{function} ({address:#x}) in autodim_evaluate comes with task B.6")
-}
-
 /// The saved values of a `DCM2_temp_set_singular_block` (0x97c1f0 and its destructor 0x97d120): the byte +251 (+0
 /// of the block) and option 10030 (+1) before the block. `None` if the block does not put them back (+16 is 0).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -138,8 +133,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a conic or a set in `splines_and_conics_set_from_previous`, for a parametric curve
-    /// (`DCM2_g_node_list::regenerate_parametrics`), and for the panics of the steps.
+    /// For a conic or a set in `splines_and_conics_set_from_previous`, for the stops of
+    /// [`Self::regenerate_all_parametrics`], and for the panics of the steps.
     pub fn autodim_evaluate(&mut self, p: Id<Partition>) -> bool {
         self.use_g2(p);
         self.reset_with(p, false, false, false, false);
@@ -150,9 +145,7 @@ impl<F: Application> System<F> {
         self.globals.apply_state = ApplyState(1);
         self.splines_and_conics_set_from_previous(p);
         self.initialise_nodes(p, false);
-        if self.partitions[p].global_data.parametrics != 0 {
-            not_ported("DCM2_g_node_list::regenerate_parametrics", 0x63_5f20);
-        }
+        self.regenerate_all_parametrics(p);
         if !self.autodim_solve(p) {
             self.clean_up_abort(p);
             return false;

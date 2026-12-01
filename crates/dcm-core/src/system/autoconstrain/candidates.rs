@@ -57,7 +57,11 @@ impl<F: Application + Automatic> System<F> {
         if !type_in(t, PAIR_TYPES, 18) {
             match t {
                 9 if !run.lists[3].is_empty() => {
-                    not_ported("the SYMMETRIC candidates of generate_constraints", 0x29_fd20);
+                    if let Some(list) = run.list
+                        && self.g_lists[list].head().is_some()
+                    {
+                        self.symmetric_candidates(run, list, tolerances);
+                    }
                 }
                 13 if !run.lists[5].is_empty() => {
                     not_ported("the EQUAL_DISTANCE candidates of generate_constraints", 0x29_fd20);
