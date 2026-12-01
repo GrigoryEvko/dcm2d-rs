@@ -28,6 +28,7 @@ use crate::model::dimension::flags;
 use crate::model::help_parameter::{HelpParameter, ParameterEnd, ParametricLimits};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::NodeStatus;
+use crate::numeric::parametric_row::end_discon_side as end_side;
 
 /// The ed alignment `DCM_ED_ALIGNMENT_CURRENT` (2): `set_alignment` measures the present alignment.
 const ED_ALIGNMENT_CURRENT: i32 = 2;
@@ -66,18 +67,6 @@ pub const EQUAL_DERIVATIVE_D_OVERRIDES: [(u16, &str, u32); 6] = [
     (243, "DCM2_equal_derivative_d_node::equal_derivative_d_node", 0x46_1480),
     (259, "DCM2_equal_derivative_d_node::model_satisfied", 0x6f_b690),
 ];
-
-/// `DCM2_dim_end::pn_discon_side` (0x389400) of an end with the flag word `mask` (+36): 2 (`DCM_PN_DEFAULT`) if bit 4
-/// is clear, else 1 if bit 5 is clear and 0 if it is set. O(1).
-const fn end_side(mask: u32) -> i32 {
-    if mask & 0x10 == 0 {
-        PN_DEFAULT
-    } else if mask & 0x20 == 0 {
-        1
-    } else {
-        0
-    }
-}
 
 /// The stop of `construct` (0x45f8a0) at the constructor of an equal size class that has no port.
 ///
