@@ -392,6 +392,27 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_dim_end::dm_help_point(geometry, hp)` (0x38c340) of the end of the bond `b` on its curve (the alias 3),
+    /// with `hp` a new help parameter of the curve (`DCM2_help_point(geometry, false)`, 0x61c740). O(1).
+    ///
+    /// The help parameter gets `new_parameter` (slot 8) of `DCM2_dimension_data::dimension_parameter` (0x384810) of
+    /// the end, in the limits of the curve. The second value is `true` if the help object of the end is locked (+28
+    /// or +32 is 1): then the original sets +28 of `hp`. `None` if the end has no help object (the d node data +24 of
+    /// the end is null), where the original writes the point of the geometry (slot 169) into `hp`.
+    pub(crate) fn curve_end_help_parameter(
+        &self,
+        b: Id<Bond>,
+    ) -> Option<(crate::model::help_parameter::HelpParameter, bool)> {
+        let globals = self.bond_globals();
+        let curve = self.bond_geometry(self.bonds[b].g_node);
+        let limits = super::normal_help::curve_limits(&curve);
+        let d = &self.d_nodes[self.bonds[b].d_node];
+        let end = d.data.parameters[usize::from(d.bonds[1] == b)]?;
+        let mut help = crate::model::help_parameter::HelpParameter::new(false);
+        help.new_parameter(end.help.parameter(globals.view.state, true), limits, globals.epsilon);
+        Some((help, end.help.locked()))
+    }
+
     /// `DCM2_st_same_point_tangent(b1, b2, false)` (0xa8c130) with the bond data of the COINCIDENT bond `h` and of the
     /// TANGENT bond `k` (`DCM2_collect_bond_data`, 0x61e030: slot 326 `load_into_bond(b, h, null, false)`). For a
     /// passive `h` with no parameter bits (+28 and +32 of the help point are not 1), the original gives the bit +28 to
@@ -420,7 +441,7 @@ impl<F: Application> System<F> {
     /// needs `DCM2_parametric_turning_bounds` (0x780820), the evaluation branch of `DCM2_geometry::parameter_values_equal`
     /// (0x76dee0), and the slots 66 and 72 of the geometry. The measured path of `x2_comsol_spline` (step 376) has
     /// each of them (refer to the module documentation).
-    fn st_same_point_tangent(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
+    pub(crate) fn st_same_point_tangent(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         use crate::construct::spline_root::{help_parameter_point, parametric_line_turning_point};
         use crate::model::help_parameter::HelpParameter;
         let globals = self.bond_globals();
@@ -429,17 +450,12 @@ impl<F: Application> System<F> {
         let curve = self.bond_geometry(curve_node);
         let limits = super::normal_help::curve_limits(&curve);
         let end_help = |b: Id<Bond>| {
-            let d = &self.d_nodes[self.bonds[b].d_node];
-            let i = usize::from(d.bonds[1] == b);
-            let mut help = HelpParameter::new(false);
-            let Some(end) = d.data.parameters[i] else {
+            self.curve_end_help_parameter(b).unwrap_or_else(|| {
                 not_ported(
                     "dm_help_point of a curve end with no help parameter in DCM2_st_same_point_tangent",
                     0xa8_c130,
                 )
-            };
-            help.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
-            (help, end.help.locked())
+            })
         };
         let (h1, locked) = end_help(h);
         let point = self.bond_geometry(self.partner(h));
