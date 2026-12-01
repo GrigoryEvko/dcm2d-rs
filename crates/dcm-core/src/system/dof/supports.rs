@@ -233,8 +233,9 @@ impl<F: Application> System<F> {
     ///   the supports, and the walk stops there.
     ///
     /// `d_hit` (0x269ae0) and `set_hit` (0x41fdf0) give `true`, and `r_hit` (0x269af0) only reads. Thus the walk
-    /// goes through each bond that is not the caller bond, also a passive bond. The next nodes go on the stack in the
-    /// opposite sequence, thus the first bond comes first. `release` removes the flag at the end.
+    /// goes through each bond that is not the caller bond, also a passive bond, and then to the split children and the
+    /// split parent ([`Self::dof_split_next`]). The next nodes go on the stack in the opposite sequence, thus the first
+    /// bond comes first. `release` removes the flag at the end.
     fn single_support_walk(&mut self, g: Id<GNode>) -> (Vec<Id<GNode>>, Vec<Id<GNode>>) {
         let mut group = Vec::new();
         let mut supports = Vec::new();
@@ -264,14 +265,34 @@ impl<F: Application> System<F> {
                 continue;
             }
             let bonds = self.dof_walk_bonds(n);
-            let next: Vec<_> = bonds
+            let mut next: Vec<_> = bonds
                 .into_iter()
                 .filter(|&h| Some(h) != caller)
                 .filter_map(|h| self.dof_bond_partner(n, h))
                 .collect();
+            next.extend(self.dof_split_next(n).into_iter().map(|s| (s, None)));
             stack.extend(next.into_iter().rev());
         }
         (group, supports)
+    }
+
+    /// The next nodes of `n` after its bonds in `DCM2_g_node_data::all_connected` (0x5df9b0) of a dof walk: the split
+    /// children (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0 until the null child), then the split parent
+    /// (slot 48, `parent`). Each one has no caller bond. O(c) in the children.
+    ///
+    /// The data slots 11 (`child_hit`) and 10 (`parent_hit`) of the single finder (vtable 0xdbd478) and of the two
+    /// pairwise finders (0xdbd678 and 0xdbd750) are 0x269ae0, which gives `true` (measured in the relocations of the
+    /// vtables). Of the other steps of `all_connected`, slot 9 (`set_hit`) of the single finder gives `true`, but the
+    /// port has no set (`my_set` gives null). The slots 13, 14, and 15 give `false`, slot 12
+    /// (`renormalised_bond_hit`, 0x269b10) gives null, and the port has no offset list (+192, slot 18).
+    ///
+    /// Measured with `gdb` in the CAD seed 14664 (size 30): the walk of the single search goes from a split child of
+    /// the line app#31 to that line, and then to the split children of the fixed lines app#2 and app#3. These children
+    /// give the two lines as supports.
+    fn dof_split_next(&self, n: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut next = self.split_nodes.children.get(&n).cloned().unwrap_or_default();
+        next.extend(self.split_parent(n));
+        next
     }
 
     /// The bond list (+168) of `n` for `all_con_hn` (0x5df770) of a dof walk: all the bonds, also the passive bonds.
@@ -489,6 +510,7 @@ impl<F: Application> System<F> {
     ///   PARALLEL (4), and an identity bond (bit 0 of +296) let the walk go on. Else the partner goes to
     ///   `store_adjacent` (0x421e90) if its type bits have a bit of 0xF047F: a support goes into the adjacent
     ///   supports, and the other geometries into the adjacent geometries. The walk stops there.
+    /// - After the bonds, the walk goes to the split children and the split parent ([`Self::dof_split_next`]).
     ///
     /// # Panics
     ///
@@ -522,88 +544,8 @@ impl<F: Application> System<F> {
                 self.pairwise_support_walk(search, partner, pair, marked, lists);
             }
         }
-    }
-
-    /// `DCM2_slist_gn_remove_equiv(list, out)` (0x420750): the originals of the list with no equivalent geometry
-    /// twice. O(n²).
-    ///
-    /// For each node n: o is its original (slot 62). If the original of o is a system node (slot 55), n is skipped,
-    /// unless slot 3 (`ig_dir_dist_line`) of its object +336 is not null: a line of a directed distance. An o with the
-    /// flag of the function is skipped. Else o goes into the result and gets the flag. Before that, the
-    /// equivalent geometries of o get the flag: the points concentric with a point, a circle, or an ellipse o
-    /// (`DCM2_centre_concentric_finder`), and the lines parallel to a line o (`DCM2_parallel_finder`). The other
-    /// types flag nothing.
-    ///
-    /// # Panics
-    ///
-    /// For a point or a line o with an equivalent candidate in the list (`equivalent_support_candidate`): the
-    /// equivalence finders (`DCM2_equivalence_finder::stack_equivalent`, 0x48b320) come with task T.4.
-    pub fn slist_remove_equiv(&self, list: &[Id<GNode>]) -> Vec<Id<GNode>> {
-        // Measured with `gdb` in the CAD session 14544: `DCM2_equivalence_finder::initialise` (0x48adf0, then `filter`),
-        // and `stack_equivalent` read the direction of each line of the list (`DCM2_parallel_finder::
-        // equivalence_measure`, 0x48a510), which is a `line_direction` callback for a geometry with no cache.
-        assert!(
-            list.iter().all(|&n| !self.geometry(n).frustum_reads),
-            "the reads of the equivalence finders of DCM2_slist_gn_remove_equiv (0x420750) for a geometry with no \
-             cache come with task T.4"
-        );
-        let mut out: Vec<Id<GNode>> = Vec::new();
-        for &n in list {
-            let o = self.split_original(n);
-            let oo = self.split_original(o);
-            // Slot 3 of the object +336 (`ig_dir_dist_line`) is not null only for a `DCM2_ig_dir_dist_line`. The base
-            // `DCM2_int_geometry_base` (0x663530) and a null object skip the system node.
-            if self.system_node(oo) && self.g_nodes[oo].dir_dist_line.is_none() {
-                continue;
-            }
-            if out.contains(&o) {
-                continue;
-            }
-            assert!(
-                !self.equivalent_support_candidate(list, n, o),
-                "the equivalence finder of two equivalent supports of the type {} in DCM2_slist_gn_remove_equiv \
-                 (0x420750, stack_equivalent 0x48b320) comes with task T.4",
-                self.geometry(o).kind.0
-            );
-            out.push(o);
-        }
-        out
-    }
-
-    /// `true` if the equivalence finder of `DCM2_slist_gn_remove_equiv` can flag a different node of `list` for the
-    /// support `o` (the original of `n`). O(n).
-    ///
-    /// - A point o: `stack_concentric` gives the nodes of the list that are not o, and the function flags a point m
-    ///   among them only if `DCM2_geometries_concentric(o, m, 10·A, …)` (0x5c0580, A the linear accuracy of the g2
-    ///   globals) is true. With no such point, the finder flags nothing.
-    /// - A line o: `stack_parallel` gives the parallel lines, and the function flags each. The guard takes a line m
-    ///   with `|u × w| < 1e-6` for the unit directions u and w (more than the tolerance of `DCM2_parallel_finder`).
-    /// - The types 4 thru 11 flag nothing (their concentric candidates are not points), and the other types do not
-    ///   use a finder.
-    fn equivalent_support_candidate(&self, list: &[Id<GNode>], n: Id<GNode>, o: Id<GNode>) -> bool {
-        const PARALLEL_GUARD: f64 = 1.0e-6;
-        let view = self.bond_globals().view;
-        let others = list.iter().copied().filter(|&m| m != n);
-        match self.geometry(o).kind {
-            GeometryKind::POINT => {
-                let linear = 10.0 * self.globals.linear_accuracy;
-                let a = self.bond_geometry(o);
-                others
-                    .filter(|&m| self.geometry(m).kind == GeometryKind::POINT)
-                    .any(|m| {
-                        crate::system::failure::rig::geometries_concentric(&a, &self.bond_geometry(m), linear, &view)
-                    })
-            }
-            GeometryKind::LINE => {
-                let u = self.bond_geometry(o).line_direction(&view, true, true).normalised();
-                others
-                    .filter(|&m| self.geometry(m).kind == GeometryKind::LINE)
-                    .any(|m| {
-                        let w = self.bond_geometry(m).line_direction(&view, true, true).normalised();
-                        u.cross(w).abs() < PARALLEL_GUARD
-                    })
-            }
-            _ => false,
+        for s in self.dof_split_next(n) {
+            self.pairwise_support_walk(search, s, None, marked, lists);
         }
     }
 
