@@ -24,6 +24,7 @@ use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::NodeList;
+use crate::numeric::scaling::fixed_type;
 use crate::numeric::subdiagram::Subdiagram;
 
 /// Bit 0 of d +296: an identity bond.
@@ -35,8 +36,6 @@ const COMPUTED: i32 = 13;
 /// `CSWTCH_570` (0xb91320): the d status of slot 42 of an EQUAL_DISTANCE d node for the g status 3 thru 11 of its
 /// equal size.
 const OUTPUT_STATUS: [i32; 9] = [3, 4, 0, 6, 7, 8, 9, 11, 11];
-/// The geometry type of the partition `add_g` (0x650250) that makes a `DCM2_external_equal_dist` (0x4be340)
-const EXTERNAL_EQUAL_DIST: i32 = 11;
 
 impl<F: Application> System<F> {
     /// `DCM2_equal_dist::mark_resolved(alt, want, prune)` (slot 178, 0x4893f0) and
@@ -201,6 +200,16 @@ impl<F: Application> System<F> {
         let g = self
             .equal_size_of_d(d)
             .expect("an internal distance has its equal size");
+        self.move_equal_v_dependent_of(p, g, unknown);
+    }
+
+    /// Slot 369 of the equal size `g` (`DCM2_equal_size::move_equal_v_dependent(U)`, 0x489450): refer to
+    /// [`Self::move_equal_v_dependent`]. O(h + b).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::move_equal_v_dependent`].
+    pub fn move_equal_v_dependent_of(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.s_status(g) == RESOLVED {
             return;
         }
@@ -913,26 +922,44 @@ impl<F: Application> System<F> {
     ///
     /// Slot 149 of each other g node is the base function 0x277400, which gives null. An equal size of an
     /// EQUAL_DISTANCE (`DCM2_equal_dist`) does not override it. Only the partition `add_g` (0x650250) of the
-    /// geometry type 11 makes a `DCM2_external_equal_dist` (0x4be340), and the port stops at that add (task B.5).
-    /// Thus the walk changes nothing in the port, and the test of +212 is not necessary.
+    /// geometry type 11 makes a `DCM2_external_equal_dist` (0x4be340). The dword +212 is the count of the type 11 of
+    /// `count_geometry`. The slot 268 of each equal size of the port gives the node itself.
     ///
     /// # Panics
     ///
-    /// For a fixed neighbour of the geometry type 11: the external equal distances of an EQUAL (38) come with task B.4.
-    pub fn solve_external_equal_dists(&self, s: &Subdiagram) {
-        for f in &s.fixed {
-            assert!(
-                self.geometry(f.node).kind.0 != EXTERNAL_EQUAL_DIST,
-                "DCM2_subdiagram_pre_solve::solve_external_equal_dists (0x86d980) of a DCM2_external_equal_dist comes \
-                 with task B.4"
-            );
+    /// For the panics of [`Self::equal_dist_sensible_value`].
+    pub fn solve_external_equal_dists(&mut self, s: &Subdiagram) {
+        let p = self.subdiagram_partition(s);
+        if self.partitions[p].global_data.distance_sizes == 0 {
+            return;
         }
+        for f in &s.fixed {
+            if !self.is_external_equal_dist(f.node) || self.unmovable(f.node) {
+                continue;
+            }
+            let v = self.equal_dist_sensible_value(f.node);
+            self.equal_scalar_set_size(f.node, v);
+            for r in &s.g {
+                let scalar = self.g_nodes[r.node].equal_size.is_some();
+                if scalar && fixed_type(r, 0) != 0 && r.owners.first() == f.owners.first() {
+                    self.equal_scalar_set_size(r.node, v);
+                }
+            }
+        }
+    }
+
+    /// `DCM2_equal_scalar::set_size(v)` (0x47fe40): `set_value(v, false)` of the scalar freedom and +552 = v. O(1).
+    pub(crate) fn equal_scalar_set_size(&mut self, g: Id<GNode>, v: f64) {
+        let state = self.globals.apply_state;
+        let es = self.equal_size_mut(g);
+        es.set_value_in(state, v);
+        es.size = v;
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{COMPUTED, EXTERNAL_EQUAL_DIST, RESOLVED};
+    use super::{COMPUTED, RESOLVED};
     use crate::compute::ComputeArgs;
     use crate::model::arena::Id;
     use crate::model::kinds::GeometryKind;
@@ -1307,23 +1334,26 @@ pub(crate) mod tests {
     /// `solve_external_equal_dists` passes it and the end of the second pair.
     #[test]
     fn the_external_equal_dists_pass_an_equal_size() {
-        let (s, size, internal, _) = prepared();
+        let (mut s, size, internal, _) = prepared();
         let end = s.bonds[s.d_nodes[internal[1]].bonds[0]].g_node;
         let mut sub = Subdiagram::new(end, false);
         sub.fixed = vec![NumericG::new(size), NumericG::new(end)];
         s.solve_external_equal_dists(&sub);
     }
 
-    /// A fixed neighbour of the geometry type 11 is a `DCM2_external_equal_dist`, which the port does not have.
+    /// A geometry of the type 11 with no size data is not a `DCM2_external_equal_dist`: the walk passes it.
     #[test]
-    #[should_panic(expected = "solve_external_equal_dists (0x86d980) of a DCM2_external_equal_dist")]
-    fn the_external_equal_dists_stop_at_the_type_11() {
+    fn the_external_equal_dists_pass_a_type_11_with_no_size() {
         let (mut s, size, _, _) = prepared();
         let bonds = s.bond_lists.insert(crate::model::list::NodeList::new());
-        let geometry = Geometry::new(GeometryKind(EXTERNAL_EQUAL_DIST), dcm_types::AppPtr::NULL, false);
+        let geometry = Geometry::new(GeometryKind::DISTANCE_SIZE, dcm_types::AppPtr::NULL, false);
         let external = s.insert_g_node(geometry, bonds);
+        let main = s.main;
+        s.partitions[main].global_data.distance_sizes = 1;
         let mut sub = Subdiagram::new(size, false);
         sub.fixed = vec![NumericG::new(size), NumericG::new(external)];
+        let before = s.equal_size(size).clone();
         s.solve_external_equal_dists(&sub);
+        assert_eq!(s.equal_size(size), &before);
     }
 }

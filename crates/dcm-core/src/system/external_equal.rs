@@ -398,3 +398,84 @@ impl<F: Application> System<F> {
             .is_some_and(|es| es.kind == EqualSizeKind::External)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::nodes_of;
+    use crate::system::System;
+    use crate::system::equal_distance::{EqualLink, EqualSizeKind};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Two points and a size of 2.5.
+    fn two_points_and_a_size() -> System<TestApp> {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Size(2.5));
+        s
+    }
+
+    #[test]
+    fn the_add_of_a_size_reads_its_start_value() {
+        let mut s = two_points_and_a_size();
+        let size = s.add_g(AppPtr::from_addr(3)).expect("a size");
+        assert_eq!(s.app.take_log(), ["g_identify(3)", "size_start_value(3)"]);
+        assert!(s.is_external_equal_dist(size));
+        let es = s.equal_size(size);
+        assert_eq!((es.kind, es.class, es.start_value), (EqualSizeKind::External, -1, 2.5));
+        assert!(es.scalar_size, "the byte +560 is 1");
+        assert_eq!(s.g_nodes[size].s_status, [1; 3]);
+        let unknown = s.partitions[s.main].unknown;
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown)[0], size);
+        // The refresh asks the start value again.
+        s.update_g_cache(size, true, 0);
+        assert_eq!(s.app.take_log(), ["size_start_value(3)"]);
+    }
+
+    #[test]
+    fn an_equal_on_a_size_makes_its_internal_distance_in_the_pre_process() {
+        let mut s = two_points_and_a_size();
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let size = s.add_g(AppPtr::from_addr(3)).expect("a size");
+        s.app.dimensions.insert(10, (DType::Equal, 0.0));
+        let d = s.add_d3(AppPtr::from_addr(10), g1, g2, size).expect("an EQUAL");
+        assert!(s.is_external_equal_d(d));
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::EQUAL);
+        assert!(s.g_nodes[size].app_d_nodes.contains(&d));
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let internal = s.external_equal[&d].internal.expect("slot 89 made the internal d node");
+        assert_eq!(s.d_nodes[internal].kind, ConstraintKind::DISTANCE);
+        assert!(matches!(
+            s.d_nodes[internal].equal,
+            Some(EqualLink::Handler { size: x, origin, .. }) if x == size && origin == d
+        ));
+        assert_eq!(s.equal_size(size).hes, [internal]);
+        assert!(
+            s.bonds[s.d_nodes[d].bonds[0]].passive,
+            "prune_with_t_nodes passified the EQUAL"
+        );
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.d_nodes[d].s_status[k], 15);
+        // The erase of the internal d node takes its hes node from the size.
+        s.erase_between_fixed(internal);
+        assert!(s.equal_size(size).hes.is_empty());
+        assert_eq!(s.equal_size(size).active, 0);
+    }
+
+    #[test]
+    fn a_three_geometry_add_on_a_size_that_is_not_an_equal_gives_none() {
+        let mut s = two_points_and_a_size();
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let size = s.add_g(AppPtr::from_addr(3)).expect("a size");
+        s.app.dimensions.insert(10, (DType::Distance, 1.0));
+        assert_eq!(s.add_d3(AppPtr::from_addr(10), g1, g2, size), None);
+        assert!(s.external_equal.is_empty());
+    }
+}

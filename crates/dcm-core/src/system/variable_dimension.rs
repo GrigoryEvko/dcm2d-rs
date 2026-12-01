@@ -103,11 +103,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_r_node::move_supports(U)` (slot 85, 0x93e0c0): slot 177 (`move_now_resolvable_to_unknown_list`,
     /// 0x909200) of the graph node of the geometry of `r` (`DCM2_g_node::graph_node`, the node itself in the port).
-    /// Then slot 149 of the geometry (`external_equal_dist`, the base function 0x277400) is null, because the port
-    /// makes no `DCM2_external_equal_dist` (task B.5). O(b) in the bonds of the geometry.
+    /// Then, if slot 149 of the geometry (`external_equal_dist`) gives a size, slot 369 of the size
+    /// (`move_equal_v_dependent`, [`Self::move_equal_v_dependent_of`]). O(b) in the bonds of the geometry.
     pub fn r_move_supports(&mut self, p: Id<Partition>, r: Id<RNode>, unknown: Id<NodeList<GNode>>) {
         let g = self.r_nodes[r].g_node;
         self.move_now_resolvable_to_unknown_list(p, g, unknown);
+        if self.is_external_equal_dist(g) {
+            self.move_equal_v_dependent_of(p, g, unknown);
+        }
     }
 
     /// `DCM2_v_node::required_value(cf, &value)` (slot 94, 0xb85640) of an r node. The result is `None` if slot 92

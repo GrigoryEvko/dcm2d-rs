@@ -29,6 +29,8 @@ pub enum Shape {
     Ellipse([f64; 2], [f64; 2], f64, f64),
     /// A set of the type (one of the four set types)
     Set(GType),
+    /// A size (`DCM_DISTANCE_SIZE`) with the start value that `size_start_value` gives
+    Size(f64),
 }
 
 /// The recording application.
@@ -123,6 +125,7 @@ impl GeometryRead for TestApp {
             Shape::Circle(..) => GType::Circle,
             Shape::Ellipse(..) => GType::Ellipse,
             Shape::Set(kind) => kind,
+            Shape::Size(_) => GType::DistanceSize,
         }
     }
     fn point_point(&self, g: AppPtr) -> [f64; 2] {
@@ -178,6 +181,11 @@ impl DimensionRead for TestApp {
     fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
         self.record(format!("directed_distance({})", d.addr()));
         DirectedDistance::NOT_DIRECTED
+    }
+    /// An EQUAL of the test application is always equal in DISTANCE (0).
+    fn equal_value_dimension_type(&self, d: AppPtr) -> ffi::DCM_d_type {
+        self.record(format!("equal_value_dimension_type({})", d.addr()));
+        ffi::DCM_d_type(0)
     }
     fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
         self.record(format!("ellipse_dimension_parameter({}, {})", d.addr(), g.addr()));
@@ -331,6 +339,13 @@ impl GeometryProperty for TestApp {
         self.record(format!("relative_transform_transform({}) = {code}", r.addr()));
         (ffi::DCM_relative_transform_transform_return(code), matrix)
     }
+    fn size_start_value(&self, g: AppPtr) -> f64 {
+        self.record(format!("size_start_value({})", g.addr()));
+        match self.shape(g) {
+            Shape::Size(value) => value,
+            _ => panic!("size_start_value of the pointer {g:?}, which is not a size"),
+        }
+    }
 }
 
 impl GeometryOutput for TestApp {
@@ -377,6 +392,11 @@ impl Control for TestApp {
 
     fn erased_node(&self, kind: NodeType, _node: AnyNode, app: AppPtr) {
         self.record(format!("erased_node({}, {})", kind as i32, app.addr()));
+    }
+
+    /// The test application registers `size_start_value` and `equal_value_dimension_type`, which have no default.
+    fn registered_function(&self, field: &str) -> usize {
+        usize::from(matches!(field, "size_start_value" | "equal_value_dimension_type"))
     }
 }
 

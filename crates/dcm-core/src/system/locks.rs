@@ -155,9 +155,9 @@ impl<F: Application> System<F> {
     /// A geometry node g that is not free (`DCM2_g_node::free`, 0x5e5510: the fixed state +140 is more than 1) does
     /// not change. Else:
     ///
-    /// 1. Slot 149 of g (`external_equal_dist`) is the base function 0x277400 in each g node vtable, and it gives
-    ///    null. Thus the other branch, an internal `DCM2_r_node` at +264 with the size of the external equal
-    ///    distance (slot 377), does not occur, and +264 stays null.
+    /// 1. Slot 149 of g (`external_equal_dist`) gives null for a node that is not a size of the application. For a
+    ///    size, the other branch makes an internal `DCM2_r_node` at +264 with the size (slot 377): the port stops by
+    ///    name. Else +264 stays null.
     /// 2. The byte +252 (`fixing`) becomes 1.
     /// 3. The byte +272 is 0, because only the constructor writes it. Thus slot 86 of g (`DCM2_g_node::fix`,
     ///    0x5f74f0, [`Self::fix_by_lock`]), and the fixed count of the global data (+0) increases by 1.
@@ -166,6 +166,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].fixed.0 <= 1 {
             return;
         }
+        assert!(
+            !self.is_external_equal_dist(g),
+            "the internal r node of DCM2_lock_r_node::lock_whole (0x941fd0) of a size comes with task C.1ez"
+        );
         if let Some(lock) = &mut self.r_nodes[r].lock {
             lock.fixing = true;
         }

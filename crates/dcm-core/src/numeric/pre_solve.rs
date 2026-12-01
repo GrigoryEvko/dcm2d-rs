@@ -89,8 +89,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_pre_solve::execute()` (0x871360): the result is the strategy of `matrix_rank`. O(n + m) and
     /// the cost of the solve.
     ///
-    /// 1. [`System::solve_external_equal_dists`] (0x86d980): it changes only a fixed `DCM2_external_equal_dist`,
-    ///    which the port does not have. The probe measures no change in the numeric scenarios.
+    /// 1. [`System::solve_external_equal_dists`] (0x86d980): it changes only a fixed `DCM2_external_equal_dist` (a
+    ///    size of the application) and the equal sizes of the members with its component.
     /// 2. The mode 1 calls `solve_constraints(0, true)`, the mode 2 gives 0, and the mode 0 calls `full_pre_solve`.
     /// 3. If the result is 0 (not for the mode 2): the restore of the own cache with the detail 1, the regeneration
     ///    of the members with active dependees (the types 4 to 6), and the delete of the own cache.
@@ -310,6 +310,8 @@ impl<F: Application> System<F> {
                         Some(f64::from(sense) * self.pattern_value(g, true))
                     }
                     (61, _) => Some(1.0),
+                    // DISTANCE_SIZE_VALUE: slot 268 of the size (the node itself), then slot 377 (`size`).
+                    (39, 11) => Some(self.equal_scalar_size(g)),
                     _ => panic!("DCM2_r_node::measured_value (0x93e1f0) of the type {kind} is not in the slice"),
                 }
             }

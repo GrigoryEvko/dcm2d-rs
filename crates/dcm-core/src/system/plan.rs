@@ -323,9 +323,38 @@ impl RankNode for RankFacts<'_> {
 impl<F: Application> System<F> {
     /// Slot 141 of the g node `a` with the node `b`: `DCM2_g_node::relative_rank` (0x591450) and the overrides of
     /// the variable g node, with the rank facts of the level-1 order. O(k) in the copies.
+    ///
+    /// A size of the application has its own slot 141 ([`Self::external_relative_rank`]). The base function and the
+    /// function of a variable give the negated rank of a size `b` against `a` (the base) or 1 (a variable, because a
+    /// size is not a variable). The rank facts give `false` for slot 149, thus this function selects the size first.
     pub(crate) fn g_relative_rank(&self, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        let variable = |g: Id<GNode>| super::variables::variable_g_value_of(&self.g_nodes[g], self.globals.apply_state);
+        if variable(a).is_none() {
+            if self.is_external_equal_dist(a) {
+                return self.external_relative_rank(a, b);
+            }
+            if self.is_external_equal_dist(b) {
+                return -self.external_relative_rank(b, a);
+            }
+        }
         let r = &self.globals.resolutions;
         relative_rank(&RankFacts::of(self, a), &RankFacts::of(self, b), r.linear, r.angular)
+    }
+
+    /// `DCM2_external_equal_dist::relative_rank(other)` (slot 141, 0x4bdcd0) of the size `a`. O(1).
+    ///
+    /// The port has no t node (slot 279 of `b`). If `b` is not a size (slot 149), the result is 1. Else the sizes s
+    /// (slot 377) of `a` and of `b` give 1 if s(a) is not more than s(b) (`comisd` with `jbe` at 0x4bdd42: a NaN gives
+    /// 1), else −1.
+    fn external_relative_rank(&self, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        if !self.is_external_equal_dist(b) {
+            return 1;
+        }
+        if crate::branch::jbe(self.equal_scalar_size(a), self.equal_scalar_size(b)) {
+            1
+        } else {
+            -1
+        }
     }
 
     /// The level-1 list (+64) and the unresolvable list (+88) of a partition. The port makes them at the first
