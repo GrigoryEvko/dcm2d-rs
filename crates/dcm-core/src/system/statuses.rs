@@ -1212,7 +1212,9 @@ impl<F: Application> System<F> {
                 self.set_worse_r_status(r, NOT_SATISFIED);
             }
         }
-        self.post_solve_satisfied_equations(p);
+        if !self.post_solve_satisfied_equations(p) {
+            result = false;
+        }
         if with_outcome && let Some(list) = self.partitions[p].equations {
             let unsolved = nodes_of(&self.e_nodes, &self.e_lists, list)
                 .into_iter()

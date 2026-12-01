@@ -36,12 +36,13 @@ fn found(nodes: &mut Arena<GNode>, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
     }
 }
 
-/// A node on the v stack of the walk (`DCM2_all_associated::add(v)`, 0x6a3a70): a d node or an e node. The r nodes
-/// also go on the v stack in the original, but the walk of an r node adds only its g node, which the walk has.
+/// A node on the v stack of the walk (`DCM2_all_associated::add(v)`, 0x6a3a70): a d node, an r node, or an e node.
 #[derive(Clone, Copy, Debug)]
 enum PendingV {
     /// A d node: `DCM2_d_node::associated` (0x6a9210)
     D(Id<DNode>),
+    /// An r node: `DCM2_r_node::associated` (0x6a9480)
+    R(Id<RNode>),
     /// An e node: `DCM2_e_node::associated` (0x6a94f0)
     E(Id<ENode>),
 }
@@ -437,6 +438,7 @@ impl<F: Application> System<F> {
             while let Some(v) = walk.v.pop() {
                 match v {
                     PendingV::D(d) => self.d_associated(d, walk),
+                    PendingV::R(r) => self.r_associated(r, walk),
                     PendingV::E(e) => self.e_associated(e, walk),
                 }
             }
@@ -455,20 +457,15 @@ impl<F: Application> System<F> {
     /// first). The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
     /// nodes of the list +184.
     fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
-        for i in 0..self.g_nodes[x].app_d_nodes.len() {
-            let d = self.g_nodes[x].app_d_nodes[i];
-            self.fill_d_node(d, group, walk);
-        }
+        self.fill_origin_v_nodes(x, group, walk);
         if let Some(variable) = self.g_nodes[x].public_variable.as_deref() {
             let dimension = variable.dimension;
             let equations = variable.equations.clone();
-            if let Some(VNode::D(d)) = dimension {
-                self.fill_d_node(d, group, walk);
+            match dimension {
+                Some(VNode::D(d)) => self.fill_d_node(d, group, walk),
+                Some(VNode::R(r)) => self.fill_r_node(r, group, walk),
+                None => {}
             }
-            assert!(
-                !matches!(dimension, Some(VNode::R(_))),
-                "the variable of an r node in partition() comes with task B.2 (DCM_add_vr)"
-            );
             for e in equations {
                 self.fill_equation(e, group, walk);
             }
@@ -477,13 +474,6 @@ impl<F: Application> System<F> {
             self.fill_equation(e, group, walk);
         }
         self.fill_p_nodes_of_g(x, walk);
-        for i in 0..self.g_nodes[x].app_r_nodes.len() {
-            let r = self.g_nodes[x].app_r_nodes[i];
-            if !self.r_nodes[r].walk {
-                self.r_nodes[r].walk = true;
-                group.r.push(r);
-            }
-        }
         for i in 0..self.g_nodes[x].app_g_nodes.len() {
             let g = self.g_nodes[x].app_g_nodes[i];
             found(&mut self.g_nodes, g, &mut walk.g);
@@ -497,6 +487,59 @@ impl<F: Application> System<F> {
         let origins = self.g_nodes[x].app_g_nodes.len();
         for &g in &references[origins..] {
             found(&mut self.g_nodes, g, &mut walk.g);
+        }
+    }
+
+    /// The first loop of `DCM2_g_node_data::associated` (0x6a8cc0): each v node of the origins (+240) with no walk flag
+    /// goes on the v stack. The original keeps the d nodes and the r nodes in one vector in the order of the adds,
+    /// which is the order of the creation numbers (refer to [`GNode::app_r_nodes`]). O(k) in the v nodes of `x`, plus
+    /// O(k log k) for a node with r nodes.
+    fn fill_origin_v_nodes(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        let node = &self.g_nodes[x];
+        if node.app_r_nodes.is_empty() {
+            for i in 0..self.g_nodes[x].app_d_nodes.len() {
+                let d = self.g_nodes[x].app_d_nodes[i];
+                self.fill_d_node(d, group, walk);
+            }
+            return;
+        }
+        let mut origins: Vec<(i32, VNode)> = node
+            .app_d_nodes
+            .iter()
+            .map(|&d| (self.d_nodes[d].creation_number, VNode::D(d)))
+            .chain(
+                node.app_r_nodes
+                    .iter()
+                    .map(|&r| (self.r_nodes[r].creation_number, VNode::R(r))),
+            )
+            .collect();
+        origins.sort_by_key(|&(number, _)| number);
+        for (_, v) in origins {
+            match v {
+                VNode::D(d) => self.fill_d_node(d, group, walk),
+                VNode::R(r) => self.fill_r_node(r, group, walk),
+            }
+        }
+    }
+
+    /// The add of an r node to the v stack (`DCM2_all_associated::add(v)`, 0x6a3a70): an r node with no walk flag gets
+    /// it. O(1).
+    fn fill_r_node(&mut self, r: Id<RNode>, group: &mut Group, walk: &mut Walk) {
+        if self.r_nodes[r].walk {
+            return;
+        }
+        self.r_nodes[r].walk = true;
+        group.r.push(r);
+        walk.v.push(PendingV::R(r));
+    }
+
+    /// `DCM2_r_node::associated` (0x6a9480) of an r node of the v stack: its g node (+240, whose slot 62,
+    /// `DCM2_g_node::original`, gives the node itself for an application geometry), then the variable of the r node
+    /// (+128) go on the g stack. O(1).
+    fn r_associated(&mut self, r: Id<RNode>, walk: &mut Walk) {
+        found(&mut self.g_nodes, self.r_nodes[r].g_node, &mut walk.g);
+        if let Some(v) = self.r_nodes[r].variable {
+            found(&mut self.g_nodes, v, &mut walk.g);
         }
     }
 

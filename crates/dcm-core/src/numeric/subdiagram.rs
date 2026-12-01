@@ -704,7 +704,7 @@ impl<F: Application> System<F> {
                 self.member_next(walk, parent, None);
             }
         }
-        self.member_radius_bonds(g);
+        self.member_radius_bonds(walk, g);
         self.member_renormalised(walk, g);
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
@@ -829,7 +829,25 @@ impl<F: Application> System<F> {
                         self.member_next(walk, self.bonds[h].g_node, None);
                     }
                 }
+                // `DCM2_r_node::all_connected` (0x93ddc0) gives `next` of its geometry with no caller bond.
+                Cf::Radius(r) => {
+                    if self.s_status(g) != STATUS_11 {
+                        self.member_cf_r_hit(walk, r);
+                    }
+                    self.member_next(walk, self.r_nodes[r].g_node, None);
+                }
             }
+        }
+    }
+
+    /// The r node branch of `DCM2_subdiagram_data::v_hit` (0x26f0e0) for the cf node of the r node `r` (slot 7,
+    /// `an_r_node`, and slot 67, `actual_r_node`, the node itself): with an active radius bond (+120, its +52 is 0),
+    /// slot 94 (`unmovable(null)`) of the geometry of the bond. An unmovable geometry pushes `r` onto the flagged
+    /// nodes at +1096. The result of `v_hit` is `true`. O(1).
+    fn member_cf_r_hit(&self, walk: &mut MemberWalk, r: Id<crate::system::nodes::RNode>) {
+        let node = &self.r_nodes[r];
+        if !self.radius_bonds[node.bond].passive && self.unmovable(node.g_node) {
+            let _ = walk.push_v(VNode::R(r));
         }
     }
 
@@ -923,26 +941,28 @@ impl<F: Application> System<F> {
     /// The walk gets no next node and no push. O(r) in the radius bonds of the node.
     ///
     /// The loop goes through all the radius bonds of the list (+176), and slot 5 of the data gets each r node. That
-    /// slot is the base `r_hit` (0x269af0), which only reads the status of the r node. A plain `DCM2_r_node` has no
-    /// variable (+128), and its slot 77 is the base `equal_size` (0x287490). Thus no r node gives a next node. Each r
-    /// node of the port is a plain `DCM2_r_node` (vtable 0xe0fa80) or a lock r node (the types 32 to 34, vtable
-    /// 0xe11670). Measured with `gdb`: the slots 76 and 77 of the two vtables are the same base functions (0x287480 and
-    /// 0x287490), and a lock has no variable. `x2_comsol_pattern` walks a LOCK_DIRECTION of a reference line of a 2D
-    /// pattern here (step 801, the abort count 2643).
-    ///
-    /// # Panics
-    ///
-    /// For an r node with a variable (+128): the next node of `cf_of_variable_v` comes with task N.3.
-    fn member_radius_bonds(&self, g: Id<GNode>) {
+    /// slot is the base `r_hit` (0x269af0): `true` for an active radius bond (+52 is 0). Then an r node with a
+    /// variable (+128, `DCM_add_vr`) asks slot 7 (`variable_v_hit`, 0x269c90) with the cf node of the variable
+    /// (`cf_of_variable_v`, +528): its passive dword (+52) is 0. With `true`, the variable gets `next` with no caller
+    /// bond. Slot 77 of a plain r node is the base `equal_size` (0x287490). Each r node of the port is a plain
+    /// `DCM2_r_node` (vtable 0xe0fa80) or a lock r node (the types 32 to 34, vtable 0xe11670). Measured with `gdb`: the
+    /// slots 76 and 77 of the two vtables are the same base functions (0x287480 and 0x287490), and a lock has no
+    /// variable. `x2_comsol_pattern` walks a LOCK_DIRECTION of a reference line of a 2D pattern here (step 801, the
+    /// abort count 2643).
+    fn member_radius_bonds(&self, walk: &mut MemberWalk, g: Id<GNode>) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
         };
         for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+            if self.radius_bonds[h].passive {
+                continue;
+            }
             let r = self.radius_bonds[h].r_node;
-            assert!(
-                self.v_variable_g(VNode::R(r)).is_none(),
-                "all_con_hr (0x5df600) of an r node with a variable comes with task N.3"
-            );
+            if let Some(v) = self.r_nodes[r].variable
+                && !self.dimension_cf_passive(v)
+            {
+                self.member_next(walk, v, None);
+            }
         }
     }
 
@@ -1003,7 +1023,7 @@ impl<F: Application> System<F> {
             }
         }
         self.member_bonds(walk, size, None);
-        self.member_radius_bonds(size);
+        self.member_radius_bonds(walk, size);
     }
 
     /// `DCM2_subdiagram_data::d_hit(h)` (0x26c900). The result is `true` if the walk continues to the other node of

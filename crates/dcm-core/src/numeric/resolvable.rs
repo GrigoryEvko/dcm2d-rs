@@ -195,7 +195,11 @@ impl<F: Application> System<F> {
             // Without `always_solve`, the test of `globally_overconstrained` comes before LABEL_73. With it, the code
             // goes to LABEL_73 at once (decompiled line 517).
             assert!(
-                always || s.fixed_components != 0 || !s.flag_192 || s.m + 2 < s.n || !self.globally_overconstrained(s),
+                always
+                    || s.fixed_components != 0
+                    || !s.flag_192
+                    || s.m + 2 < s.n
+                    || !self.subdiagram_globally_overconstrained(s),
                 "LABEL_96 of resolvable (0xaca400) after globally_overconstrained is not in the slice"
             );
             // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is renormalised (slot 82).

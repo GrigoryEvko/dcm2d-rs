@@ -883,7 +883,7 @@ impl<F: Application> System<F> {
         {
             next.push((WalkNode::G(object), None));
         }
-        self.all_con_hr(g, walk);
+        self.all_con_hr(g, walk, next);
         // The bonds of the list (+168) from the head, also the passive bonds: a renormalised d node (slot 82) gets
         // slot 12 (`renormalised_bond_hit`) of the data, which can give a g node.
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
@@ -898,9 +898,12 @@ impl<F: Application> System<F> {
         // owner (+56) of the cf node, with no caller node.
         for (owner, passive) in self.cf_list(g) {
             if self.walk_v_hit(g, passive, walk) {
+                // `DCM2_r_node::all_connected` (0x93ddc0) gives only its geometry to slot 2 of the search, with the
+                // caller node of the r node (null).
                 let node = match owner {
                     CfOwner::E(e) => WalkNode::E(e),
                     CfOwner::D(d) => WalkNode::D(d),
+                    CfOwner::R(r) => WalkNode::G(self.r_nodes[r].g_node),
                 };
                 next.push((node, None));
             }
@@ -968,7 +971,7 @@ impl<F: Application> System<F> {
             }
         }
         self.all_con_hn(size, caller, walk, next);
-        self.all_con_hr(size, walk);
+        self.all_con_hr(size, walk, next);
     }
 
     /// Slot 16 (`hes_hit(hes)`) of the data for the hes node of the d node `hes` of the equal size `size`. The result
@@ -1238,20 +1241,20 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600): the radius bonds of `g`. O(r).
     ///
     /// The loop goes through all the radius bonds of the list (+176), and slot 5 (`r_hit`) of the data gets the r
-    /// node of each. A plain r node has no variable (+128), and its slot 77 (`equal_size`) is the base function. Thus
-    /// no r node gives a next node.
+    /// node of each. Slot 5 of each data class gives `true` only for an active radius bond (+52 is 0):
     ///
-    /// - `DCM2_all_connected_data::r_hit` (0x269af0), the `r_hit` of the two other data classes, only reads.
+    /// - `DCM2_all_connected_data::r_hit` (0x269af0), the `r_hit` of each class other than the next one, only reads.
     /// - `DCM2_not_consistent_data::r_hit` (0x269c10): an active radius bond gives its r node the status of the data
     ///   (slot 30).
+    ///
+    /// After `true`, an r node with a variable (+128, `DCM_add_vr`) calls slot 7 (`variable_v_hit`,
+    /// [`Self::walk_variable_v_hit`]) with the cf node of the variable (`cf_of_variable_v`, +528), and the variable
+    /// goes into `next` with no caller node. Slot 77 (`equal_size`) of a plain r node is the base function.
     ///
     /// The port keeps no passive state of a radius bond (+52). `DCM2_hr_node::passify` (0x61e0d0) moves the bond to
     /// the tail and decreases the active count (+16). Thus a radius bond is passive if its position in the list is
     /// not less than the active count.
-    fn all_con_hr(&mut self, g: Id<GNode>, walk: &Walk<'_>) {
-        let Hits::NotConsistent(s) = walk.hits else {
-            return;
-        };
+    fn all_con_hr(&mut self, g: Id<GNode>, walk: &Walk<'_>, next: &mut NextNodes) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
         };
@@ -1259,7 +1262,14 @@ impl<F: Application> System<F> {
         let radius_bonds = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
         for h in radius_bonds.into_iter().take(active) {
             let r = self.radius_bonds[h].r_node;
-            self.set_worse_r_status(r, s);
+            if let Hits::NotConsistent(s) = walk.hits {
+                self.set_worse_r_status(r, s);
+            }
+            if let Some(v) = self.r_nodes[r].variable
+                && self.walk_variable_v_hit(v, walk)
+            {
+                next.push((WalkNode::G(v), None));
+            }
         }
     }
 
@@ -1625,18 +1635,24 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The d node of the variable g node `v` (`variable_v`, the owner of the cf node +528), with the passive state of
-    /// that cf node (+52). `None` for a free variable. O(1).
-    fn variable_g_v_node(&self, v: Id<GNode>) -> Option<(Id<DNode>, bool)> {
+    /// The v node of the variable g node `v` (`variable_v`, the owner of the cf node +528): a d node, or the r node of
+    /// a variable from `DCM_add_vr`, with the passive state of that cf node (+52). `None` for a free variable. O(1).
+    fn variable_g_v_node(&self, v: Id<GNode>) -> Option<(VNode, bool)> {
         let node = &self.g_nodes[v];
         if let Some(public) = node.public_variable.as_ref() {
-            return match public.dimension {
-                Some(VNode::D(d)) => Some((d, public.dimension_passive)),
-                Some(VNode::R(_)) => panic!("the r node of a variable (+528, DCM_add_vr) comes with task B.2"),
-                None => None,
-            };
+            return public.dimension.map(|owner| (owner, public.dimension_passive));
         }
-        node.variable.as_ref().map(|chain| (chain.d_node, chain.cf_passive))
+        node.variable
+            .as_ref()
+            .map(|chain| (VNode::D(chain.d_node), chain.cf_passive))
+    }
+
+    /// Slot 30 (`set_worse_status(status)`) of the v node `v`: a d node or an r node. O(1).
+    fn set_worse_v_status(&mut self, v: VNode, status: i32) {
+        let _ = match v {
+            VNode::D(d) => self.set_worse_d_status(d, status),
+            VNode::R(r) => self.set_worse_r_status(r, status),
+        };
     }
 
     /// `DCM2_variable_g_node::set_not_changed(reset)` (slot 69, 0xb7d660). O(1).
@@ -1647,8 +1663,8 @@ impl<F: Application> System<F> {
     ///    (`unmovable`).
     fn variable_g_set_not_changed(&mut self, v: Id<GNode>, reset: bool) {
         self.set_worse_g_status(v, NOT_CHANGED);
-        if let Some((d, _)) = self.variable_g_v_node(v) {
-            self.set_worse_d_status(d, NOT_CHANGED);
+        if let Some((owner, _)) = self.variable_g_v_node(v) {
+            self.set_worse_v_status(owner, NOT_CHANGED);
         }
         if reset {
             self.variable_g_reset_geometry_transform(v);
@@ -1678,8 +1694,8 @@ impl<F: Application> System<F> {
     pub(super) fn variable_g_set_not_consistent(&mut self, v: Id<GNode>, s: i32) -> i32 {
         let status = if s == FIND_STATUS { NOT_CONSISTENT_DIMENSIONS } else { s };
         self.set_worse_g_status(v, status);
-        if let Some((d, false)) = self.variable_g_v_node(v) {
-            self.set_worse_d_status(d, status);
+        if let Some((owner, false)) = self.variable_g_v_node(v) {
+            self.set_worse_v_status(owner, status);
         }
         status
     }

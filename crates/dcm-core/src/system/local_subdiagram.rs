@@ -568,35 +568,6 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_subdiagram::globally_overconstrained()` (0xab8530) for one member of the type 0 or 2. O(1).
-    ///
-    /// The member counts t, its free components 0 and 1 (the mask 0x43E17FD). The types 0 and 2 are in the mask
-    /// 0x21005, thus the other count stays 0, and the count of the groups stays 1. The result is
-    /// `n < m + (min(t, 3) − 1)`. In `e2_equation_g_node` the circle gives t = 2, thus 3 < 1 + 1 is false.
-    ///
-    /// # Panics
-    ///
-    /// For more than one member (the group number +152 of each member), for a member of a different type, and for a
-    /// member of a set or with dependees.
-    #[must_use]
-    pub(crate) fn globally_overconstrained(&self, s: &Subdiagram) -> bool {
-        let [r] = &s.g[..] else {
-            panic!(
-                "globally_overconstrained (0xab8530) with {} members comes with task N.3",
-                s.g.len()
-            )
-        };
-        let kind = self.geometry(r.node).kind.0;
-        assert!(
-            matches!(kind, 0 | 2) && self.geometry(r.node).type_bit & 0x0A70_3800 == 0,
-            "globally_overconstrained (0xab8530) of the type {kind} comes with task N.3"
-        );
-        let translations = (0..2).filter(|&i| r.fixed.get(i).copied() == Some(0)).count();
-        let translations = i32::try_from(translations).unwrap_or(i32::MAX);
-        let count = translations.min(3) - 1;
-        s.n < s.m + count
-    }
-
     /// The e node part of the row loop of `process_for_resolve` (0xac7e40, the decompiled lines 393 to 432): each e
     /// record of the v array before the d or r record `slot` (or at the end, for `slot` = the count of [`Subdiagram::v`])
     /// gets one row with the next row number. `next` is the index of the next e record of [`Subdiagram::equations`].
@@ -1022,7 +993,7 @@ mod tests {
         s.estimate_size(&mut sub);
         assert!(s.process_for_resolve(&mut sub, false));
         assert_eq!((sub.n, sub.m, sub.side, sub.nl_rows.clone()), (3, 1, 3, vec![0]));
-        assert!(!s.globally_overconstrained(&sub));
+        assert!(!s.subdiagram_globally_overconstrained(&sub));
         s.prepare_nl_derivatives(&mut sub);
         let entries = sub.nl_derivatives.clone().expect("the prepared derivatives");
         let columns: Vec<usize> = entries.iter().map(|&(_, column, _, _)| column).collect();

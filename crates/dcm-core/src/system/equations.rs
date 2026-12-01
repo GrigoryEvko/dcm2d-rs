@@ -11,7 +11,7 @@ use dcm_types::enums::NodeType;
 use super::System;
 use super::delete::e_handle;
 use super::e_node::ENode;
-use super::nodes::{DNode, GNode, RNode};
+use super::nodes::{DNode, GNode, RNode, VNode};
 use super::p_node::PNode;
 use crate::model::arena::Id;
 use crate::model::list::move_to_list;
@@ -26,25 +26,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) of the equations and variables comes with task {task}")
 }
 
-/// The task of the variables and of the linear equations.
-const EQUATIONS: &str = "B.2 (part a)";
-
 impl<F: Application> System<F> {
-    /// Stop at an entry whose path with variables and equations has no port. The entry `function` (with its
-    /// address) continues only if the system has no e node and no public variable. O(n) in the g nodes.
-    ///
-    /// # Panics
-    ///
-    /// If the system has an e node or a public variable.
-    #[track_caller]
-    pub(crate) fn stop_at_equations(&self, function: &str, address: u32) {
-        let equations = self.e_nodes.iter().next().is_some();
-        let variables = self.g_nodes.iter().any(|(_, g)| g.public_variable.is_some());
-        if equations || variables {
-            not_ported(function, address, "B.2 (the solve of the variables and the equations)");
-        }
-    }
-
     /// Stop at `DCM_erase_g` (0x39a910) of a node whose erase path with equations has no port. A g node with no term of
     /// an e node continues, also in a system with variables and equations. O(t) in the terms of the e nodes, for each
     /// node of `g` and of its part children.
@@ -146,14 +128,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM_add_vr(ds, av, r)` (0x39a820): the variable of the dimension `r` on one geometry,
-    /// `DCM2_idimension_system::add_v(void *, DCM2_v_node *, bool *)` (0x62cb90).
+    /// `DCM2_idimension_system::add_v(void *, DCM2_v_node *, bool *)` (0x62cb90). Refer to
+    /// [`Self::add_radius_variable`].
     ///
     /// # Panics
     ///
-    /// Always: the port has no variables of an r node (task B.2).
+    /// As [`Self::add_radius_variable`].
     pub fn add_vr(&mut self, av: AppPtr, r: Id<RNode>) -> Id<GNode> {
-        let _ = (av, r);
-        not_ported("DCM_add_vr", 0x39_a820, EQUATIONS)
+        self.add_radius_variable(av, r)
     }
 
     /// `DCM_add_e(ds, ae)` (0x39a830): an equation, `DCM2_idimension_system::add_e(void *, bool)` (0x62cc90). Refer to
@@ -191,7 +173,7 @@ impl<F: Application> System<F> {
             not_ported(
                 "the d node of a variable of DCM_add_dv (the variable +544)",
                 0x39_a7b0,
-                EQUATIONS,
+                "B.2 (part a)",
             );
         }
         d
@@ -241,38 +223,78 @@ impl<F: Application> System<F> {
         self.dynamic_checker = None;
     }
 
-    /// `DCM_erase_v(ds, v)` (0x39a940): `DCM2_idim_sys_manager::erase(DCM2_g_node *)` (0x691ca0) of a free variable
-    /// with no term. O(n) in the nodes of the partition.
+    /// `DCM_erase_v(ds, v)` (0x39a940): `DCM2_idim_sys_manager::erase(DCM2_g_node *)` (0x691ca0) of a public
+    /// variable. O(n) in the nodes of the partition.
     ///
     /// The manager: a variable has no part child. `set_requires_partitioning` of the partition, then `erase_node`
-    /// (0x642420): the variable has no d node, no r node, and no bond, thus it is isolated. It leaves the state check
-    /// of the partition, and the balance becomes not valid. Then slot 21 (`DCM2_variable_g_node::erase`, 0xb7f840):
-    /// with no cf node of a d node (+528) and no ic node (+536), `DCM2_g_node::erase` (0x5fb5b0), whose slot 43
-    /// (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)` (refer to
-    /// `erase_variable_g_node`). Then the changed status 4 and the delete of the two checkers.
+    /// (0x642420). A free variable with no term has no d node (slot 157), no r node (slot 158), no e node (slot 159),
+    /// and no bond, thus it is isolated: it leaves the state check of the partition, and the balance becomes not
+    /// valid. Each other variable is not isolated, and the partition gets `reset(1, 0, 1, 0)`. Then slot 21
+    /// ([`Self::erase_public_variable`]), the changed status 4, and the delete of the two checkers.
     ///
     /// # Panics
     ///
-    /// For a dimension variable (`make_external` of the dimension data and slot 41 of the d node) and for a variable
-    /// with a term of an e node (the cf list +344): task B.2 (the erase of the variables).
+    /// For the panics of [`Self::erase_public_variable`].
     pub fn erase_v(&mut self, v: Id<GNode>) {
         let data = self.public_variable(v);
-        assert!(
-            data.dimension.is_none() && data.equations.is_empty(),
-            "the erase of a dimension variable or of a variable with a term (DCM2_variable_g_node::erase, 0xb7f840) \
-             comes with task B.2 (the erase of the variables)"
-        );
+        let isolated = data.dimension.is_none() && data.equations.is_empty();
         let p = self.partition_of(v);
         self.set_requires_partitioning(p);
-        let partition = &mut self.partitions[p];
-        if let Some((_, nodes)) = &mut partition.state_check {
-            nodes.retain(|&node| node != v);
+        if isolated {
+            let partition = &mut self.partitions[p];
+            if let Some((_, nodes)) = &mut partition.state_check {
+                nodes.retain(|&node| node != v);
+            }
+            partition.balance_valid = false;
+        } else {
+            self.reset_with(p, true, false, true, false);
         }
-        partition.balance_valid = false;
-        self.erase_variable_g_node(v);
+        self.erase_public_variable(v);
         self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
+    }
+
+    /// Slot 21 of a public variable: `DCM2_variable_g_node::erase` (0xb7f840). O(t) in the terms of the variable.
+    ///
+    /// The d node of `add_dv` (+544) and the ic node (+536) are null in the port. With no cf node of a v node (+528),
+    /// the function is `DCM2_g_node::erase` (0x5fb5b0, `erase_variable_g_node`): `erased_node(4, v, av)`,
+    /// and each e node of the cf list (+344) loses the term of the variable (`DCM2_e_node::remove_reference`, 0x458e00,
+    /// which keeps the order of the other terms). With the cf node of the v node V:
+    ///
+    /// 1. `make_external` of the dimension data of V (0x384830, `DimensionData::make_external`).
+    /// 2. Slot 50 (`update_cache(true)`) of the actual d node (slot 3, then slot 65) or of the actual r node (slot 7,
+    ///    then slot 67) of V: the refresh of the dimension data with its callbacks.
+    /// 3. `DCM2_g_node::erase` of the variable. The cf node of V goes with the cf list: slot 57 of V
+    ///    (`DCM2_v_node::remove_reference`, 0xb85500) writes null into V +128.
+    /// 4. Slot 41 of V (`set_dimension_properties`).
+    ///
+    /// # Panics
+    ///
+    /// For a d node of the type 46 (`find_pnodes` and `unset_variable_help_parameter`, task B.2, part p), and for the
+    /// panics of the cache refresh.
+    pub fn erase_public_variable(&mut self, v: Id<GNode>) {
+        match self.public_variable(v).dimension {
+            None => self.erase_variable_g_node(v),
+            Some(VNode::D(d)) => {
+                assert!(
+                    self.d_nodes[d].kind.0 != 46,
+                    "find_pnodes of the type 46 in DCM2_variable_g_node::erase (0xb7f840) comes with task B.2 (part p)"
+                );
+                self.d_nodes[d].data.make_external();
+                self.update_d_cache(d, true);
+                self.dimension_variables.remove(&d);
+                self.erase_variable_g_node(v);
+                self.set_dimension_properties(d);
+            }
+            Some(VNode::R(r)) => {
+                self.r_nodes[r].data.make_external();
+                self.update_r_cache(r, true);
+                self.r_nodes[r].variable = None;
+                self.erase_variable_g_node(v);
+                self.set_r_dimension_properties(r);
+            }
+        }
     }
 
     /// `DCM_status_e(ds, e)` (0x39aa60): the status +216 of the e node (0x692840, then 0x6314b0). Refer to
@@ -411,6 +433,30 @@ mod tests {
         let p = s.parameter_node(AppPtr::from_addr(20), g[0], d).expect("a p node");
         let _ = s.app.take_log();
         (s, p)
+    }
+
+    /// The erase of the variable of a RADIUS: the r node gets its application value again (the refresh of slot 50,
+    /// with no rigidity read while the variable is there), then `erased_node(4)`, and the r node can be rigid again.
+    #[test]
+    fn the_erase_of_a_radius_variable_refreshes_the_r_node() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.5));
+        app.dimensions.insert(2, (DType::Radius, 1.75));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("the circle");
+        let r = s.add_r(AppPtr::from_addr(2), c).expect("the radius");
+        let v = s.add_vr(AppPtr::from_addr(3), r);
+        let _ = s.app.take_log();
+        s.erase_v(v);
+        assert_eq!(s.app.take_log(), ["dimension_value(2)", "erased_node(4, 3)"]);
+        assert_eq!(s.r_nodes[r].variable, None);
+        assert_eq!(s.r_nodes[r].data.internal_source, None);
+        assert_eq!(s.r_nodes[r].data.value(), 1.75);
+        assert_ne!(
+            s.r_nodes[r].data.flags & crate::model::dimension::flags::READ_RIGIDITY,
+            0
+        );
+        assert!(!s.g_nodes.contains(v));
     }
 
     #[test]

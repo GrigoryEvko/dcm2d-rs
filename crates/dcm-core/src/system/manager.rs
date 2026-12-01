@@ -231,16 +231,14 @@ impl<F: Application> System<F> {
     /// `dimension_system::evaluate(n, list, mode)` (0x3a9350): `DCM2_idim_sys_manager::evaluate` (0x69eb90) calls
     /// `evaluate_internal(0, null, n, list, mode, false)` (0x69e5a0). The C functions `DCM_evaluate_mode` (0x39abb0)
     /// and `DCM_evaluate_sr` (0x39aba0) call it. The listed nodes go to the solve of their partitions. With no listed
-    /// node, the steps are the steps of [`Self::evaluate`].
+    /// node, the steps are the steps of [`Self::evaluate`]. The listed nodes go only to `save_state`,
+    /// `prepare_for_resolve`, and `process_soft_references`, which read no e node: a system with variables and
+    /// equations takes the same steps.
     ///
     /// # Panics
     ///
-    /// For variables or equations with a listed node (task B.2), and where [`Self::evaluate_partition_listed`]
-    /// panics.
+    /// Where [`Self::evaluate_partition_listed`] panics.
     pub fn evaluate_nodes(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
-        if !nodes.is_empty() {
-            self.stop_at_equations("dimension_system::evaluate", 0x3a_9350);
-        }
         self.evaluate_with(None, nodes, mode)
     }
 
@@ -249,19 +247,18 @@ impl<F: Application> System<F> {
     /// true)`. The partitions of the g nodes `partitions` ([`Self::active_partitions`] with all of them) are the stack.
     /// An empty partition list gives the stack of [`Self::evaluate`].
     ///
+    /// A listed partition changes only the stack, and the listed nodes are those of [`Self::evaluate_nodes`]: thus a
+    /// system with variables and equations takes the steps of [`Self::evaluate`] for each partition of the stack.
+    ///
     /// # Panics
     ///
-    /// For variables or equations with a listed partition or node (task B.2), and where
-    /// [`Self::evaluate_partition_listed`] panics.
+    /// Where [`Self::evaluate_partition_listed`] panics.
     pub fn evaluate_partitions(
         &mut self,
         partitions: &[Id<GNode>],
         nodes: &[Id<GNode>],
         mode: SolvingMode,
     ) -> EvaluationType {
-        if !partitions.is_empty() || !nodes.is_empty() {
-            self.stop_at_equations("dimension_system::evaluate_partitions", 0x3a_9690);
-        }
         self.evaluate_with(Some(partitions), nodes, mode)
     }
 

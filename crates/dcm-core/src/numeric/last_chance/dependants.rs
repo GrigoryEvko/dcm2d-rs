@@ -549,6 +549,7 @@ impl<F: Application> System<F> {
                     self.lc_next(w, self.bonds[b1].g_node, None);
                 }
                 Cf::Equation(e) => self.lc_e_walk(w, e),
+                Cf::Radius(_) => not_ported("the cf node of the variable of an r node", 0x5d_f9b0, "B.2"),
             }
         }
     }
@@ -686,6 +687,7 @@ impl<F: Application> System<F> {
                 self.lc_support_like(self.bonds[b0].g_node) && self.lc_support_like(self.bonds[b1].g_node)
             }
             Cf::Equation(_) => true,
+            Cf::Radius(_) => not_ported("v_hit of the cf node of the variable of an r node", 0x66_ec40, "B.2"),
         }
     }
 

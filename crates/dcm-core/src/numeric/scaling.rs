@@ -5,8 +5,7 @@
 //! one of them is not an angle. In `c8_angle_lines` (step 47) the result of `fix_scaling_freedom` is 0 (a measure of
 //! the task description at 0xac7e86 and 0xac8ebd, which this port did not measure again). The port gives 0 there.
 //!
-//! The panic addresses are call sites in the disassembly: slot 310 (`+0x9b0`) of the first member loop at 0xaaecb8,
-//! geometry slot 59 (`+0x1d8`) at 0xaaf0c3, and the first `set_fixed` at 0xaaf04f.
+//! The panic address is a call site in the disassembly: geometry slot 59 (`+0x1d8`) at 0xaaf0c3.
 
 use dcm_frustum::app::Application;
 
@@ -67,16 +66,17 @@ impl<F: Application> System<F> {
     }
 
     /// The test of the decompiled lines 222 to 224 of `old_fix_scaling_freedom` (0xaaea60) for a variable member `g`:
-    /// `true` if the variable has the cf node of a d node (+528) and slot 105 (`an_angle`) of that d node
-    /// (`variable_v`) gives `true`. A free variable gives `false`. O(1) for a public variable, O(n) in the g nodes for
-    /// the variable of a chain.
+    /// `true` if the variable has the cf node of a v node (+528) and slot 105 (`an_angle`) of that v node
+    /// (`variable_v`, a d node or an r node) gives `true`. A free variable gives `false`. O(1) for a public variable,
+    /// O(n) in the g nodes for the variable of a chain.
     #[must_use]
     pub fn variable_of_an_angle(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         let d = match (&node.public_variable, &node.variable) {
             (Some(public), _) => match public.dimension {
                 Some(crate::system::nodes::VNode::D(d)) => Some(d),
-                _ => None,
+                Some(crate::system::nodes::VNode::R(r)) => return self.r_an_angle(r),
+                None => None,
             },
             (None, Some(chain)) => Some(chain.d_node),
             (None, None) => None,
@@ -102,7 +102,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::scaling_fixed_circles`].
     #[must_use]
-    pub fn old_fix_scaling_members(&self, s: &Subdiagram) -> bool {
+    pub fn old_fix_scaling_members(&self, s: &mut Subdiagram) -> bool {
         let mut v55 = false;
         let mut v58 = 0_usize;
         for r in &s.g {
@@ -180,21 +180,28 @@ impl<F: Application> System<F> {
 
     /// LABEL_73 of `old_fix_scaling_freedom` (0xaaea60, decompiled lines 314 to 373). O(n) in the members.
     ///
-    /// The option 1000590 (`FNUMERICS_RESPECT_ALLOW_ZERO_RADIUS_CIRCLES`) gives v59. If v59 is 0 or v55 is set, each
-    /// member that is a circle (the types 2 and 12) with no fixed radius, or an ellipse (the type 3), can get a fixed
-    /// component (`set_fixed`, 0x74d4b0). With no such member, the result is v57, that is `false`.
+    /// The option 1000590 (`FNUMERICS_RESPECT_ALLOW_ZERO_RADIUS_CIRCLES`) gives v59. If v59 is 0 or v55 is set, the
+    /// members from the first get these tests (`set_fixed`, 0x74d4b0, with the fixed type 2):
+    ///
+    /// - A circle (the types 2 and 12) with a fixed radius (`fixed_type(2)`) goes to the next member. With no record
+    ///   at +112 (the radius share of `remove_equivalence_with`), its radius (the component 2) gets the fixed type 2,
+    ///   and the result is `true`.
+    /// - An ellipse (the type 3) with no record at +112 gets the fixed type on its major radius (the component 3), and
+    ///   with no record at +120 on its minor radius (the component 4). The result is then `true`.
+    ///
+    /// With no such member, the result is v57, that is `false`. `remove_equivalences` writes +112 and +120 after this
+    /// function, thus they are null here unless a record has them from an earlier step.
     ///
     /// # Panics
     ///
-    /// For a circle with v59 set (geometry slot 59), and for a member that can get a fixed component: the record
-    /// fields +112 and +120 are not in the port (task N.3, part o).
+    /// For a circle with v59 set (geometry slot 59, task N.3, part o).
     #[must_use]
-    pub fn scaling_fixed_circles(&self, s: &Subdiagram, v55: bool) -> bool {
+    pub fn scaling_fixed_circles(&self, s: &mut Subdiagram, v55: bool) -> bool {
         let v59 = self.globals.options.get(RESPECT_ZERO_RADIUS);
         if v59 != 0 && !v55 {
             return false;
         }
-        for r in &s.g {
+        for r in &mut s.g {
             let kind = self.geometry(r.node).kind.0;
             if v59 != 0 && kind == 2 {
                 not_ported(
@@ -203,13 +210,20 @@ impl<F: Application> System<F> {
                     "N.3 (part o)",
                 );
             }
-            let circle = kind == 2 || kind == 12;
-            if (circle && fixed_type(r, RADIUS) == 0) || kind == 3 {
-                not_ported(
-                    "set_fixed of a member in old_fix_scaling_freedom",
-                    0xaa_f04f,
-                    "N.3 (part o)",
-                );
+            match kind {
+                2 | 12 if fixed_type(r, RADIUS) == 0 && r.radius_to == 0 => {
+                    super::freedoms::set_fixed(r, 2, 2);
+                    return true;
+                }
+                3 if r.radius_to == 0 => {
+                    super::freedoms::set_fixed(r, 3, 2);
+                    return true;
+                }
+                3 if r.minor_radius_to == 0 => {
+                    super::freedoms::set_fixed(r, 4, 2);
+                    return true;
+                }
+                _ => {}
             }
         }
         false
@@ -247,7 +261,7 @@ mod tests {
         }
         s.g_nodes[l2].classes[0] = 0;
         assert!(sub.g.iter().any(|r| r.node == p3));
-        assert!(s.old_fix_scaling_members(&sub));
+        assert!(s.old_fix_scaling_members(&mut sub));
         // A parallel fixed neighbour goes to LABEL_73, which gives v57 for lines and points.
         let fixed_line = sub
             .fixed
@@ -257,8 +271,8 @@ mod tests {
             .expect("the fixed line 1");
         s.g_nodes[fixed_line].classes[0] = 7;
         s.g_nodes[l2].classes[0] = 7;
-        assert!(!s.old_fix_scaling_members(&sub));
-        assert!(!s.scaling_fixed_circles(&sub, false));
+        assert!(!s.old_fix_scaling_members(&mut sub));
+        assert!(!s.scaling_fixed_circles(&mut sub, false));
     }
 
     #[test]
@@ -268,6 +282,6 @@ mod tests {
         s.collect_members(&mut sub);
         s.fix(l2);
         assert!(!s.valid_scalable_subdiagram(l2));
-        assert!(s.old_fix_scaling_members(&sub));
+        assert!(s.old_fix_scaling_members(&mut sub));
     }
 }

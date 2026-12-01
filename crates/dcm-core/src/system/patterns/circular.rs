@@ -269,13 +269,17 @@ impl<F: Application> System<F> {
         !self.partitions.iter().any(|(_, p)| p.radii == Some(list))
     }
 
-    /// `DCM2_r_node::solved_value()` (r node slot 95, 0x93eec0) of an r node with no variable (+128 null): the value
-    /// of its dimension data, with `fabs` for a type t whose bit t − 27 of 0x14001E0001007 is clear. O(1).
+    /// `DCM2_r_node::solved_value()` (r node slot 95, 0x93eec0): with a variable (+128, `DCM_add_vr`), the value of
+    /// the variable in the present state (`DCM2_variable_g_node::value`, 0xb7d720). Else the value of its dimension
+    /// data. Then `fabs` for a type t whose bit t − 27 of 0x14001E0001007 is clear. O(1).
     #[must_use]
     pub(crate) fn r_solved_value(&self, r: Id<RNode>) -> f64 {
         self.stop_at_directed_r_override(r, 95);
         let node = &self.r_nodes[r];
-        let value = node.data.value();
+        let value = match node.variable {
+            Some(v) => self.variable_g_value_in(v, self.globals.apply_state),
+            None => node.data.value(),
+        };
         let signed = u32::try_from(node.kind.0 - 27).is_ok_and(|bit| bit <= 0x30 && SIGNED_R_TYPES >> bit & 1 != 0);
         if signed { value } else { value.abs() }
     }

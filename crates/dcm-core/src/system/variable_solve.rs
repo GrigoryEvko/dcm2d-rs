@@ -10,7 +10,7 @@ use dcm_frustum::app::Application;
 
 use super::e_node::{ENode, EType};
 use super::jiggle::{Jiggler, PerturbationGenerator};
-use super::nodes::{DNode, FixedState, GNode, VNode};
+use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
@@ -39,6 +39,8 @@ pub enum Cf {
     Equation(Id<ENode>),
     /// The cf node of the d node (d node +128)
     Dimension(Id<DNode>),
+    /// The cf node of the r node of a variable from `DCM_add_vr` (r node +128)
+    Radius(Id<RNode>),
 }
 
 impl<F: Application> System<F> {
@@ -81,9 +83,10 @@ impl<F: Application> System<F> {
                 (term.cf_stamp, Cf::Equation(e), term.passive)
             })
             .collect();
-        // The cf node of the variable of an r node (`DCM_add_vr`, task B.2) is not in the list of the port.
-        if let Some(VNode::D(d)) = data.dimension {
-            all.push((data.dimension_stamp, Cf::Dimension(d), data.dimension_passive));
+        match data.dimension {
+            Some(VNode::D(d)) => all.push((data.dimension_stamp, Cf::Dimension(d), data.dimension_passive)),
+            Some(VNode::R(r)) => all.push((data.dimension_stamp, Cf::Radius(r), data.dimension_passive)),
+            None => {}
         }
         // The sorts are stable: equal clock values keep the sequence of the terms (the newest first) and then the d
         // node.
@@ -192,6 +195,8 @@ impl<F: Application> System<F> {
                 }
                 3
             }
+            // Slot 3 (`a_d_node`) of an r node is false: the level 3 with no test.
+            Some(Cf::Radius(_)) => 3,
             Some(Cf::Equation(e)) => {
                 let kind = self.e_nodes[e].equation.kind;
                 assert!(
@@ -305,6 +310,11 @@ impl<F: Application> System<F> {
                     i += 1;
                     continue;
                 }
+                Cf::Radius(r) => {
+                    self.public_variable_resolve_radius(p, v, r, unknown);
+                    i += 1;
+                    continue;
+                }
             };
             if !matches!(self.e_nodes[e].equation.kind, EType::LINEAR | EType::RIGID_LINEAR) {
                 // Slot 75 (`set_undo_for_dynamic(0, 0, 1)`, 0xb7be10): the byte +128 of the scalar freedom.
@@ -321,12 +331,12 @@ impl<F: Application> System<F> {
                 if !self.is_public_variable(other) {
                     continue;
                 }
-                // `DCM2_s_node::resolved` (0x9d6ff0), then slot 135 (`DCM2_d_node::dormant`, 0x3fe510), which is false
-                // because the port has no dormant dimension list.
-                if let Some(VNode::D(d)) = self.public_variable(other).dimension
-                    && !self.d_resolved(d)
-                {
-                    self.d_move_supports(p, d, unknown);
+                // `DCM2_s_node::resolved` (0x9d6ff0), then slot 135 (`DCM2_d_node::dormant`, 0x3fe510, and
+                // `DCM2_r_node::dormant`, 0x93f340), which is false because the port has no dormant lists.
+                match self.public_variable(other).dimension {
+                    Some(VNode::D(d)) if !self.d_resolved(d) => self.d_move_supports(p, d, unknown),
+                    Some(VNode::R(r)) if !self.r_resolved(r) => self.r_move_supports(p, r, unknown),
+                    _ => {}
                 }
             }
             // A passive term of this e node is not in the list now: the next active cf node has the index i + 1.
@@ -396,9 +406,12 @@ impl<F: Application> System<F> {
     ///    [`Self::public_variable_activate_transient_bonds`]) makes the bonds of a d node active if its cf node is the
     ///    only active cf node. Then the status 11 becomes 13.
     ///
+    /// The cf node of an r node (`DCM_add_vr`) gives the value of slot 94 of the r node ([`Self::r_required_value`]),
+    /// also as the passive cf node +528 with no active cf node.
+    ///
     /// # Panics
     ///
-    /// For the variable of an r node with no active cf node (task B.2), and for an angle variable (task K.6c).
+    /// For an angle variable (task K.6c).
     pub fn public_variable_compute(&mut self, v: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(v) != RESOLVED || self.g_nodes[v].root_number == -1 {
             return true;
@@ -430,15 +443,22 @@ impl<F: Application> System<F> {
                 };
                 value
             }
+            // The cf node of an r node: slot 94 of the r node. `add_radius_variable` makes no angle variable, thus no
+            // wrap occurs.
+            (Some(&Cf::Radius(r)), _) => {
+                let Some(value) = self.r_required_value(r) else {
+                    self.g_nodes[v].t_status[k] = TStatus::Failed;
+                    return false;
+                };
+                value
+            }
             // No active cf node and no d node: the cf node v4 is null, thus the value stays (v11 = v6, reading only).
             (None, None) => old,
             // No active cf node: v4 is the passive cf node of the d node (+128, the decompiled lines 31 to 36), and
             // slot 94 of the d node gives the value. A failure with no active cf node keeps the value v20 of the
             // present state (slot 92 fails before slot 94 writes the value) and gives no t status.
             (None, Some(VNode::D(d))) => self.public_variable_dimension_value(v, d).unwrap_or(old),
-            (None, Some(VNode::R(_))) => {
-                panic!("the compute of the variable of an r node (0xb7d2a0) comes with task B.2")
-            }
+            (None, Some(VNode::R(r))) => self.r_required_value(r).unwrap_or(old),
         };
         if args.incremental && !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
             self.mark_incremental(v);
@@ -457,18 +477,26 @@ impl<F: Application> System<F> {
     /// The scalar freedom gets the value in the present state
     /// ([`super::variables::PublicVariable::set_value_in`]). A dimension variable then writes the value, or its
     /// negative for a distance with the start sign 1, two times into the dimension data of its d node (slot 117 of
-    /// `variable_v` and of the d node of the cf node).
+    /// `variable_v` and of the d node of the cf node). The variable of an r node is not a distance variable: it writes
+    /// the value two times into the dimension data of its r node (slot 117, `DCM2_v_node::set_dimension_value`,
+    /// 0xb85b00).
     pub fn public_variable_set_value(&mut self, v: Id<GNode>, value: f64) {
         let state = self.globals.apply_state;
         let data = self.public_variable_mut(v);
         data.set_value_in(state, value);
-        let Some(VNode::D(d)) = data.dimension else {
-            return;
-        };
-        let negative = data.start_sign == 1 && self.d_nodes[d].kind.0 == 0;
-        let signed = if negative { -value } else { value };
-        self.d_nodes[d].data.set_value(signed);
-        self.d_nodes[d].data.set_value(signed);
+        match data.dimension {
+            Some(VNode::D(d)) => {
+                let negative = data.start_sign == 1 && self.d_nodes[d].kind.0 == 0;
+                let signed = if negative { -value } else { value };
+                self.d_nodes[d].data.set_value(signed);
+                self.d_nodes[d].data.set_value(signed);
+            }
+            Some(VNode::R(r)) => {
+                self.r_nodes[r].data.set_value(value);
+                self.r_nodes[r].data.set_value(value);
+            }
+            None => {}
+        }
     }
 
     /// `DCM2_variable_g_node::set_value(value, a2, a3)` (slot 369, 0xb7d820) of a public variable
@@ -614,7 +642,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_variable_g_node::initialise` (slot 194, 0xb7f7f0) after the base of the g node: `initialise_value`
-    /// (0xb7d8d0). A free variable reads `variable_start_value`, and a dimension variable measures its d node. O(1).
+    /// (0xb7d8d0). A free variable reads `variable_start_value`, and a dimension variable measures its d node or its r
+    /// node. O(1).
     pub(crate) fn initialise_public_variable(&mut self, v: Id<GNode>) {
         match self.public_variable(v).dimension {
             None => {
@@ -622,7 +651,7 @@ impl<F: Application> System<F> {
                 self.set_start_value(v, start);
             }
             Some(VNode::D(d)) => self.public_variable_initialise_value(v, d),
-            Some(VNode::R(_)) => panic!("the variable of an r node (DCM_add_vr) comes with task B.2"),
+            Some(VNode::R(r)) => self.radius_variable_initialise_value(v, r),
         }
     }
     /// `DCM2_variable_g_node::fixed_freedoms(&f, a2)` (slot 88, 0xb7e370): the freedoms (+136) and the rigid freedoms

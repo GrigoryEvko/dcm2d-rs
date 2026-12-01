@@ -703,19 +703,28 @@ impl<F: Application> System<F> {
     /// `DCM2_r_node::activate(true)` (slot 52, 0x943b30), which `DCM2_r_node::initialise` (0x943780) calls after the
     /// status steps. O(1).
     ///
-    /// 1. `DCM2_v_node::activate(true)` (0xb85610): the bit 0x40 of +228 and the variable (+128, null) have no state
-    ///    in the port.
+    /// 1. `DCM2_v_node::activate(true)` (0xb85610): the bit 0x40 of +228 has no state in the port. The cf node of
+    ///    the variable (+128, `DCM_add_vr`) becomes active ([`Self::activate_r_variable_cf`]).
     /// 2. `DCM2_ap_node::activate` (0x61dab0) of the radius bond (+120): [`Self::activate_radius_bond`]. Thus a radius
     ///    bond that `passify_unusable_radii` made passive in the last evaluation is active again. Measured with `gdb`
     ///    in the CAD seed 1223: the second `DCM_evaluate` gives the r node of a fixed circle the status 4 again
     ///    (`set_unusable_status` in `passify_unusable_radii`).
     /// 3. `count_dimension` (0x5a62e0) of the type on the global data of the partition (+56).
     pub(crate) fn activate_r_node(&mut self, r: Id<RNode>) {
+        self.activate_r_variable_cf(r);
         let bond = self.r_nodes[r].bond;
         self.activate_radius_bond(bond);
         let p = self.partition_of_r(r);
         let kind = self.r_nodes[r].kind.0;
         self.partitions[p].global_data.count_dimension(kind);
+    }
+
+    /// The cf node step of `DCM2_v_node::activate(true)` (0xb85610) for the r node `r`: `DCM2_ap_node::activate`
+    /// (0x61dab0) of the cf node of its variable (+128), if it has one ([`Self::set_dimension_cf_passive`]). O(1).
+    pub(crate) fn activate_r_variable_cf(&mut self, r: Id<RNode>) {
+        if let Some(v) = self.r_nodes[r].variable {
+            self.set_dimension_cf_passive(v, false);
+        }
     }
 
     /// The status steps of `DCM2_v_node::initialise` (0xb85c00) for one r node: the stored statuses get the status of
