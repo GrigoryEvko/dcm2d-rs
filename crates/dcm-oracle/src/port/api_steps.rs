@@ -18,7 +18,7 @@ use super::{PortPlay, PortPointer, StepOutcome};
 use crate::calls;
 use crate::loader::Error;
 use crate::log::{Entry, Value};
-use crate::runner::{MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS};
+use crate::runner::{CONIC_ARRAYS, CONIC_SCALARS, MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS};
 
 /// The step names of this module and the C function of each step whose binding the port runner does not have.
 const UNBOUND: [(&str, &str); 1] = [(
@@ -120,6 +120,65 @@ impl PortPlay {
             out.push(Value::doubles(&weights));
         }
         self.finish_with(NAME, out, Some(status(&second)));
+        Ok(())
+    }
+
+    /// The step `enquire_curve` of a conic: the two calls of `DCM_enquire_conic` of the C runner, on
+    /// `System::enquire_conic` of the core (task C.1et).
+    ///
+    /// The C runner gives a zeroed `DCM_conic_data`. The first call has the mask of the scalar fields and no array. The
+    /// second call comes only for 1 thru [`MAX_CONTROL_POINTS`] control points: the control vectors (filled with NaN)
+    /// and the information fields. A field that the core does not write keeps its zero. O(n) in the control points.
+    pub(super) fn enquire_curve_conic(&mut self, geometry: u32) -> StepOutcome {
+        const NAME: &str = "DCM_enquire_conic";
+        let Some(g) = self.g_node(geometry, "enquire_curve") else {
+            return Ok(());
+        };
+        let int = |value: i32| Value::Int(value.into());
+        let bad = |bits: u32| int(i32::try_from(bits).unwrap_or(-1));
+        let pointer = self.system.app.number(PortPointer::G(g));
+
+        self.call(NAME, vec![pointer.clone(), Value::Int(CONIC_SCALARS.into())]);
+        let first = self.guarded(|system| system.enquire_conic(g, CONIC_SCALARS, 0))?;
+        let cp_n = first.cp_n.unwrap_or(0);
+        let scalars = vec![
+            bad(first.bad_mask),
+            int(first.kind.unwrap_or(0)),
+            int(first.shape.unwrap_or(0)),
+            int(first.rigidity.unwrap_or(0)),
+            Value::F64(first.rho.unwrap_or(0.0).into()),
+            int(cp_n),
+        ];
+        self.finish_with(NAME, scalars, Some(int(first.status)));
+
+        let Ok(count) = usize::try_from(cp_n) else {
+            return Ok(());
+        };
+        if count == 0 || count > MAX_CONTROL_POINTS {
+            return Ok(());
+        }
+        // The second call: the array of the control vectors is not null, the array of the g nodes is null.
+        self.call(NAME, vec![pointer, Value::Int(CONIC_ARRAYS.into())]);
+        let second = self.guarded(|system| system.enquire_conic(g, CONIC_ARRAYS, CONIC_ARRAYS))?;
+        let mut vectors = vec![f64::NAN; 2 * count];
+        let written = second.cp_vectors.as_deref().unwrap_or_default().as_flattened();
+        if written.len() > vectors.len() {
+            return Err(format!(
+                "the port writes {} values into an array of {} values of {NAME}",
+                written.len(),
+                vectors.len()
+            ));
+        }
+        vectors[..written.len()].copy_from_slice(written);
+        let out = vec![
+            bad(second.bad_mask),
+            Value::doubles(&vectors),
+            Value::doubles(&second.axis_direction.unwrap_or_default()),
+            Value::F64(second.eccentricity.unwrap_or(0.0).into()),
+            Value::doubles(&second.near_vertex.unwrap_or_default()),
+            Value::doubles(&second.near_focus.unwrap_or_default()),
+        ];
+        self.finish_with(NAME, out, Some(int(second.status)));
         Ok(())
     }
 

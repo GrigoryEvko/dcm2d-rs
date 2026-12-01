@@ -558,10 +558,26 @@ impl GeometryOutput for CApp {
         }
     }
 
-    fn conic_update(&self, g: AppPtr, mask: u32) {
-        if let Some(f) = self.table.conic_update {
-            // SAFETY: the application registered `f` with the C signature of the field.
-            unsafe { f(g.as_raw(), mask) };
+    /// The C callback gives its answer with a call of `DCM_update_conic` into the system. The port has no call into a
+    /// system during a callback, thus the callback runs with an open answer slot (refer to [`crate::conics`]): the call
+    /// of `DCM_update_conic` puts the data into the slot and returns `OK`, and the core applies the answer after the
+    /// callback.
+    fn conic_update(&self, g: AppPtr, mask: u32) -> Option<dcm_frustum::app::ConicUpdateAnswer> {
+        let f = self.table.conic_update?;
+        let _slot = crate::conics::AnswerSlot::open();
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw(), mask) };
+        crate::conics::AnswerSlot::take()
+    }
+
+    fn conic_update_answered(&self, _g: AppPtr, status: i32, bad_mask: u32) {
+        if status != 0 || bad_mask != 0 {
+            fatal(
+                "DCM_update_conic",
+                "the answer in the callback DCM_conic_update has the status of the core {status} with the bad mask \
+                 {bad_mask}, but the call in the callback returned OK. The port has no call into a system during a \
+                 callback",
+            );
         }
     }
 

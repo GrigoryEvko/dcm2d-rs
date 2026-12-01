@@ -1,0 +1,371 @@
+//! The pre-process of the conics: `DCM2_idimension_system::process_conic_constraints` (0x309e30), step 1 of
+//! `pre_process_constraints`, and `DCM2_idimension_system::process_conic_g_nodes` (0x312420), step 16.
+//!
+//! For each conic of the unknown list, `DCM2_conic_g_node_data::process_conic` (0x3103f0) makes the internal nodes of
+//! the conic in the system dimension list (+144 of the partition):
+//!
+//! - The rho variable: a `DCM2_rho_variable_g_node` (type 13) with the rho of the conic as its value, in the unknown
+//!   list, and a `DCM_DEPENDENCE` (15) between the conic and the variable. The first bond is on the conic, thus the
+//!   conic is the dependent.
+//! - One `DCM_DEPENDENCE` between the conic and each control point. A control vector gets an internal point g node at
+//!   its position first.
+//! - A COINCIDENT with a fixed help parameter at each end of a Bezier conic (`add_implied_control_point_cois`,
+//!   0x310310): the control point 0 at the parameter 0, and the last control point at 1.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::nodes::{DNode, FixedState, GNode, Geometry};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::status::NodeStatus;
+
+/// The type bits of a set geometry (0x4000380): `process_conics` walks the members of such a node (slot 26).
+const SET_TYPE_BITS: u32 = 0x400_0380;
+/// The status `UNRESOLVED` of `DCM2_g_node::set_status` in `process_conic`.
+const UNRESOLVED: i32 = 1;
+/// `DCM_CONIC_RIGIDITY_RIGID`
+const RIGID: i32 = 0;
+/// `DCM_CONIC_RIGIDITY_SCALABLE`
+const SCALABLE: i32 = 1;
+/// `DCM_CONIC_TYPE_FIXED_SHAPE_BEZIER`
+const FIXED_SHAPE_BEZIER: i32 = 1;
+/// `DCM_CONIC_TYPE_FIXED_RHO_BEZIER`
+const FIXED_RHO_BEZIER: i32 = 2;
+/// `DCM_CONIC_SHAPE_PARABOLA`
+const PARABOLA: i32 = 1;
+/// The kind (+556) of a rho variable: the constructor 0xb7da80 writes 3.
+const RHO_KIND: i32 = 3;
+
+/// The data of a `DCM2_rho_variable_g_node` (0x240 bytes, constructor 0x92cd90): the conic (+568) and the scalar
+/// freedom of its `DCM2_variable` (the geometry +208, constructor `DCM2_variable(null, g2, mg, 1)`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct RhoVariable {
+    /// The conic of the variable (+568)
+    pub conic: Id<GNode>,
+    /// The start value of the scalar freedom (+56): `initialise_value` writes the rho of the conic
+    pub start: f64,
+    /// The five transforms of the scalar freedom (+64 thru +96)
+    pub transforms: [f64; 5],
+    /// The kind (+556): 3
+    pub kind: i32,
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::process_conic_constraints()` (0x309e30) on the partition `p`. O(d) in the d nodes.
+    ///
+    /// Each d node of the dimension list with an active first bond (+52 is not 1) and `confocal_not_concentric`
+    /// (0x408500: a CONCENTRIC with a conic at one end) gets a `CONIC_CONSTRAINT` d node and becomes passive.
+    ///
+    /// # Panics
+    ///
+    /// For such a d node: the `CONIC_CONSTRAINT` comes with task C.1et.
+    pub(crate) fn process_conic_constraints(&self, p: Id<Partition>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            if node.kind != ConstraintKind::CONCENTRIC || self.bonds[node.bonds[0]].passive {
+                continue;
+            }
+            let conic = node
+                .bonds
+                .iter()
+                .any(|&h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::CONIC);
+            assert!(
+                !conic,
+                "the CONIC_CONSTRAINT of a CONCENTRIC with a conic in process_conic_constraints (0x309e30) comes with \
+                 task C.1et"
+            );
+        }
+    }
+
+    /// `DCM2_idimension_system::process_conic_g_nodes()` (0x312420) on the partition `p`. O(c n) for c conics with n
+    /// control points.
+    ///
+    /// With the conic count of the global data (+32) at 0, the result is `false`. Else `process_conics(unknown,
+    /// unknown, system dimension list)` (0x3109f0) and `process_rigid(unknown, system dimension list)` (0x311e20), and
+    /// the result is `true`. The last commands 4 and 7 (+2800) also call `apply_conic_shape_changes` (0x307bd0) on the
+    /// unknown list before (with `true`) and after (with `false`): it acts only with a shape changer (node data +72),
+    /// which the port does not make.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::process_conic`] and [`Self::process_rigid_conics`], and for a set node (task B.5).
+    pub(crate) fn process_conic_g_nodes(&mut self, p: Id<Partition>) -> bool {
+        if self.partitions[p].global_data.conics == 0 {
+            return false;
+        }
+        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        self.process_conics(unknown, unknown, system);
+        self.process_rigid_conics(unknown);
+        true
+    }
+
+    /// `process_conics(a1, a2, D)` (0x3109f0): [`Self::process_conic`] on each conic of the list `a1`, from the head,
+    /// with the list `a2` and the d node list `d`. O(c n) for c conics with n control points.
+    ///
+    /// The original reads the head of the list again after each conic. `process_conic` puts the new nodes at the head
+    /// of `a2`, thus the walk of the snapshot of `a1` gives the same nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a set node: its member list (slot 26) comes with task B.5.
+    fn process_conics(&mut self, a1: Id<NodeList<GNode>>, a2: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, a1) {
+            let geometry = self.geometry(g);
+            if geometry.kind == GeometryKind::CONIC {
+                self.process_conic(g, a2, d);
+            } else {
+                assert!(
+                    geometry.type_bit & SET_TYPE_BITS == 0,
+                    "the members of a set in process_conics (0x3109f0) come with task B.5"
+                );
+            }
+        }
+    }
+
+    /// `process_rigid(list, D)` (0x311e20): each conic of `list` in a set (the types 10 and 7) goes into a stack of its
+    /// set, and each conic with no set that is rigid, fixed (+140 is 0), or with fixed offsets goes into the rigid
+    /// stack. Then `process_rigid_stack` (0x310a90) on each stack. O(c) in the conics.
+    ///
+    /// # Panics
+    ///
+    /// For a conic in a stack: `process_rigid_stack` comes with task C.1et.
+    fn process_rigid_conics(&self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.geometry(g).kind != GeometryKind::CONIC {
+                continue;
+            }
+            let rigid = self.conic(g).rigidity == RIGID || self.g_nodes[g].fixed == FixedState::FIXED;
+            assert!(
+                !rigid,
+                "process_rigid_stack (0x310a90) of a rigid or fixed conic in process_rigid (0x311e20) comes with task \
+                 C.1et"
+            );
+        }
+    }
+
+    /// `DCM2_conic_g_node_data::process_conic(a1, D)` (0x3103f0) of the conic `g`. O(n) in the control points.
+    ///
+    /// 1. The rho variable ([`Self::new_rho_variable`]) at the head of `a1`, and the DEPENDENCE between the conic and
+    ///    the variable at the head of `d` (the d node constructor, `just_constructed`, and slot 51 `initialise(0, 1,
+    ///    0)`). The original then sets the bit 0x200 of the flag word +228, which only the constraint loops read.
+    /// 2. A conic with a fixed rho gets slot 58 (`prune(14)`) of that DEPENDENCE and the fixed state 0 (reason 5) of
+    ///    the variable: a rigid conic, and a fixed conic. A conic of the type `FIXED_RHO_BEZIER` or a fixed parabola
+    ///    that is not fixed gets only the fixed state of the variable. A flexible conic of the other types gets no
+    ///    change.
+    /// 3. `prune_occ_r_nodes` (0x30c510) and `make_r_node_equations` (0x30ccd0) act on the active r nodes of the conic
+    ///    (+176) of the type 35 (`DCM_CONIC_RHO`).
+    /// 4. For each control point: a control vector gets an internal point g node ([`Self::new_control_point`]). Then the
+    ///    DEPENDENCE between the conic and the point at the head of `d`, as in step 1.
+    /// 5. `internal_refresh(true)` ([`Self::conic_internal_refresh`]), `add_implied_control_point_cois`
+    ///    ([`Self::add_conic_control_point_cois`]), `create_parametric_dependence_bonds` (0x30f850, a conic that is
+    ///    the dependee of a curve), `store_in_cache` of the geometry (no effect in the port), and `has_concentric`
+    ///    (a CONCENTRIC on the conic sets the byte +520 of the conic).
+    ///
+    /// # Panics
+    ///
+    /// For a scalable conic, a conic in a set, an active r node on the conic, the dependents of
+    /// `create_parametric_dependence_bonds`, and a CONCENTRIC on the conic (task C.1et).
+    fn process_conic(&mut self, g: Id<GNode>, a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
+        let rho = self.conic(g).rho();
+        let v = self.new_rho_variable(g, rho, a1);
+        self.conic_mut(g).rho_variable = Some(v);
+        let dependence = self.make_unpruned_constraint(g, v, ConstraintKind::DEPENDENCE, d);
+        let conic = self.conic(g);
+        let (rigidity, kind, shape) = (conic.rigidity, conic.kind(), conic.shape());
+        assert!(
+            rigidity != SCALABLE,
+            "process_conic (0x3103f0) of a scalable conic comes with task C.1et"
+        );
+        let fixed = self.g_nodes[g].fixed == FixedState::FIXED;
+        let fixed_rho = kind == FIXED_RHO_BEZIER || (kind == FIXED_SHAPE_BEZIER && shape == PARABOLA);
+        if rigidity == RIGID || fixed {
+            self.prune_without_t_nodes(dependence, NodeStatus::Pruned);
+            self.set_fixed_state(v, FixedState::FIXED, 5);
+        } else if fixed_rho {
+            self.set_fixed_state(v, FixedState::FIXED, 5);
+        }
+        assert!(
+            self.g_nodes[g].app_r_nodes.is_empty(),
+            "prune_occ_r_nodes (0x30c510) and make_r_node_equations (0x30ccd0) of a conic with an r node come with task \
+             C.1et"
+        );
+        let n = self.conic(g).n_points();
+        for i in 0..n {
+            let cp = match self.conic(g).control_nodes.get(i).copied().flatten() {
+                Some(cp) => cp,
+                None => self.new_control_point(g, i, a1),
+            };
+            self.make_unpruned_constraint(g, cp, ConstraintKind::DEPENDENCE, d);
+        }
+        self.conic_internal_refresh(g);
+        self.add_conic_control_point_cois(g, d);
+        let dependee = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| {
+                let node = &self.d_nodes[self.bonds[h].d_node];
+                matches!(node.kind.0, 15 | 24) && self.bonds[node.bonds[0]].g_node != g
+            });
+        assert!(
+            !dependee,
+            "create_parametric_dependence_bonds (0x30f850) of a conic with a dependent comes with task C.1et"
+        );
+        let concentric = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::CONCENTRIC);
+        assert!(
+            !concentric,
+            "has_concentric in process_conic (0x3103f0) of a conic with a CONCENTRIC comes with task C.1et"
+        );
+    }
+
+    /// `DCM2_conic_g_node_data::null_system_pointers()` (0x308ea0) of the conic `g`, from `clean_up_nodes`: each
+    /// control g node becomes its original (slot 62), or null if the original is a system node (slot 55 with `true`):
+    /// the internal point of a control vector. O(n) in the control points.
+    ///
+    /// The port can erase the internal point before the conic in the same walk, thus a node that is not in the arena
+    /// also becomes null.
+    pub(crate) fn conic_null_system_pointers(&mut self, g: Id<GNode>) {
+        let nodes = self.conic(g).control_nodes.clone();
+        let cleaned = nodes
+            .into_iter()
+            .map(|cp| {
+                let cp = cp.filter(|&cp| self.g_nodes.contains(cp))?;
+                let original = self.split_original(cp);
+                (!self.system_node(original)).then_some(original)
+            })
+            .collect();
+        self.conic_mut(g).control_nodes = cleaned;
+    }
+
+    /// The constructors `DCM2_variable(null, g2, mg, 1)` and `DCM2_rho_variable_g_node(g, var, list, gd, mg)`
+    /// (0x92cd90) of `process_conic`: the internal g node of the type 13 at the head of `list`, with the freedoms
+    /// (+136) 1, the kind (+556) 3, and the creation number of the manager. Then `initialise_value(rho)`, slot 29
+    /// (`set_status(UNRESOLVED, false)`), and slot 33 (`copy_status_to_computing_slots`). O(1).
+    fn new_rho_variable(&mut self, g: Id<GNode>, rho: f64, list: Id<NodeList<GNode>>) -> Id<GNode> {
+        let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
+        geometry.internal = true;
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let v = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, Some(list), None);
+        self.g_nodes[v].freedoms = 1;
+        self.g_nodes[v].rho_variable = Some(Box::new(RhoVariable {
+            conic: g,
+            start: rho,
+            transforms: [0.0; 5],
+            kind: RHO_KIND,
+        }));
+        self.set_variable_creation_number(v);
+        self.set_g_status(v, UNRESOLVED);
+        let node = &mut self.g_nodes[v];
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        node.s_status = [node.s_status[k]; 3];
+        v
+    }
+
+    /// The internal point of the control vector `i` of the conic `g` in `process_conic` (0x3103f0): a `DCM2_point` at
+    /// slot 159 (`conic_control_point(i, false)`), the g node of the type 0 at the head of `list` (internal), slot
+    /// 194 (`initialise`), the identity class (+144) of the partition counter +2508 plus 1, and the entry `i` of the
+    /// control g nodes. The original writes no creation number. O(1).
+    fn new_control_point(&mut self, g: Id<GNode>, i: usize, list: Id<NodeList<GNode>>) -> Id<GNode> {
+        let position = self.conic(g).active().curve.conic_control_point(i);
+        let mut geometry = Geometry::new(GeometryKind::POINT, AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Point { position });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let cp = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, cp, Some(list), None);
+        let p = self.partition_of(g);
+        self.initialise_g_node(p, cp);
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        self.g_nodes[cp].identity_class = plan.identity_count;
+        self.conic_mut(g).control_nodes[i] = Some(cp);
+        cp
+    }
+
+    /// `DCM2_conic_g_node_data::internal_refresh(true)` (0x30c3b0) of the conic `g`: the rho of the variable (slot 155,
+    /// `set_bezier_rho`), and the value of each control g node (slot 169, `value(true)`) into the curve (slot 160).
+    /// Then slot 161 ([`Self::update_conic_geometry`]). O(n) in the control points.
+    ///
+    /// # Panics
+    ///
+    /// For a conic in a scalable set (`find_child_in_given_set`, task B.5).
+    pub(crate) fn conic_internal_refresh(&mut self, g: Id<GNode>) {
+        if let Some(v) = self.conic(g).rho_variable {
+            let value = self.rho_value(v);
+            let relative = self.globals.resolutions.relative;
+            self.conic_mut(g).set_bezier_rho(value, relative);
+        }
+        let nodes = self.conic(g).control_nodes.clone();
+        for (i, cp) in nodes.into_iter().enumerate() {
+            let Some(cp) = cp else { continue };
+            let p = match self.cached_value(cp) {
+                Some(GeometryValue::Point { position }) => self.transformed_position(cp, position),
+                other => panic!("the control g node of a conic has the cache {other:?}, not a point"),
+            };
+            self.conic_mut(g).active_mut().curve.set_control_point(i, p);
+        }
+        self.update_conic_geometry(g);
+    }
+
+    /// `DCM2_variable::value(true)` of the rho variable `v` in the apply state: refer to
+    /// [`crate::model::scalar_freedom::value`]. O(1).
+    pub(crate) fn rho_value(&self, v: Id<GNode>) -> f64 {
+        let rho = self.g_nodes[v]
+            .rho_variable
+            .as_deref()
+            .expect("the g node is a rho variable");
+        crate::model::scalar_freedom::value(rho.start, &rho.transforms, self.globals.apply_state)
+    }
+
+    /// `DCM2_conic_g_node_data::add_implied_control_point_cois(D)` (0x310310) of the conic `g`: for a Bezier conic
+    /// (slot 152, the byte "bezier" of "app-con"), `add_control_point_coi_if_required` (0x310170) of the control point
+    /// 0 at the low limit (0) and of the last control point at the high limit (1). The extensions are off during the
+    /// call (`DCM2_disable_parametric_extensions`). O(b) in the bonds of the control points.
+    ///
+    /// Each call makes a COINCIDENT between the conic and the point with a help point dimension of the type 6 on the
+    /// conic at the parameter (`new_parameter`), at the head of `d`, with `just_constructed`, slot 51, and
+    /// `make_fixed_parameter` of the bond on the conic.
+    ///
+    /// # Panics
+    ///
+    /// For a point that is already coincident to the conic (`fixed_parameter_at`, task C.1et), and with t nodes (the bit
+    /// 2 of +296).
+    fn add_conic_control_point_cois(&mut self, g: Id<GNode>, d: Id<NodeList<DNode>>) {
+        if !self.conic(g).app.curve.bezier {
+            return;
+        }
+        let n = self.conic(g).n_points();
+        let limits = ParametricLimits {
+            limited: true,
+            hi: 1.0,
+            lo: 0.0,
+        };
+        for (i, t) in [(0, limits.lo), (n - 1, limits.hi)] {
+            let Some(cp) = self.conic(g).control_nodes.get(i).copied().flatten() else {
+                continue;
+            };
+            assert!(
+                !self.coincident_to(cp, g),
+                "fixed_parameter_at in add_control_point_coi_if_required (0x310170) of a point coincident to the conic \
+                 comes with task C.1et"
+            );
+            let p = self.partition_of(g);
+            assert!(
+                !self.use_t_nodes(p),
+                "add_control_point_coi_if_required (0x310170) with t nodes comes with task C.1et"
+            );
+            let tol = self.globals.resolutions.relative;
+            let mut help = HelpParameter::new(false);
+            help.new_parameter(t, limits, tol);
+            let node = self.make_help_coincident(g, cp, help, d);
+            let h = self.d_nodes[node].bonds[0];
+            self.make_fixed_parameter(h, 0);
+        }
+    }
+}

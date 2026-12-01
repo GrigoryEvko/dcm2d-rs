@@ -1235,7 +1235,8 @@ mod tests {
     #[test]
     fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
         let stubs = capi_stubs();
-        assert!(stubs.contains("DCM_add_conic_g") && stubs.contains("DCM_autodimension"));
+        assert!(stubs.contains("DCM_add_offset_g") && stubs.contains("DCM_autodimension"));
+        assert!(!stubs.contains("DCM_add_conic_g") && !stubs.contains("DCM_conic_evaluator"));
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
         assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));

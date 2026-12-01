@@ -68,6 +68,7 @@ impl NumericGeometry {
                 panic!("a numeric pattern geometry comes with task B.4")
             }
             GeometryValue::Spline => panic!("a numeric spline geometry comes with task B.3"),
+            GeometryValue::Conic => panic!("a numeric conic geometry comes with task C.1et"),
             GeometryValue::RelativeTransform { .. } => {
                 panic!("a numeric relative transform geometry (0x3fcbb0) comes with task B.4")
             }
@@ -705,6 +706,7 @@ mod tests {
             }
             GeometryValue::Ellipse { .. } => panic!("a numeric ellipse geometry comes with task B.3"),
             GeometryValue::Spline => panic!("a numeric spline geometry comes with task B.3"),
+            GeometryValue::Conic => panic!("a numeric conic geometry comes with task C.1et"),
             GeometryValue::RelativeTransform { .. } => {
                 panic!("a numeric relative transform geometry (0x3fcbb0) comes with task B.4")
             }

@@ -147,6 +147,16 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
                     .expect("a spline geometry has its curve");
                 super::spline_measure::spline_start(&spline.curve)
             }
+            // `DCM2_conic::value(true)` (slot 169, 0x306080): the point of the curve at 0.5, with no transform in the
+            // state 0.
+            GeometryValue::Conic => {
+                let conic = self
+                    .geometry(*n)
+                    .conic
+                    .as_deref()
+                    .expect("a conic geometry has its curve");
+                conic.active().curve.evaluate(0.5).1
+            }
             GeometryValue::RelativeTransform { .. } => {
                 panic!("the position of a relative transform in the order of a set comes with task B.4")
             }

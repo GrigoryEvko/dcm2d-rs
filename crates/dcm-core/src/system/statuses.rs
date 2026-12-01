@@ -207,6 +207,7 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
             Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
+            Some(GeometryValue::Conic) => panic!("the under-defined bits of a conic come with task C.1et"),
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("the under-defined bits of a relative transform come with task B.4")
             }

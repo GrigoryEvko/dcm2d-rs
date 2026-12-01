@@ -19,7 +19,7 @@ use dcm_frustum::app::{
     Application, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
-use dcm_frustum::app::{CurveValues, Offsets, Parametrics};
+use dcm_frustum::app::{ConicUpdateAnswer, CurveValues, Offsets, Parametrics};
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::handles::AnyNode;
 use dcm_types::{AppPtr, ffi, texts};
@@ -1035,9 +1035,14 @@ impl<F: Application> AppFrustum<F> {
         self.app.equal_value_dimension_type(d)
     }
 
-    pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) {
+    pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
         self.unported("DCM_conic_update");
-        self.app.conic_update(g, mask);
+        self.app.conic_update(g, mask)
+    }
+
+    /// The result of the answer of `conic_update`: not a callback of the original, thus no journal line.
+    pub(crate) fn conic_update_answered(&self, g: AppPtr, status: i32, bad_mask: u32) {
+        self.app.conic_update_answered(g, status, bad_mask);
     }
 
     pub(crate) fn conic_changed(&self, g: AppPtr) {
@@ -1177,7 +1182,8 @@ forward! {
         fn update_copy_transform(copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]);
         fn spline_changed(g: AppPtr);
         fn spline_update(g: AppPtr, mask: u32);
-        fn conic_update(g: AppPtr, mask: u32);
+        fn conic_update(g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer>;
+        fn conic_update_answered(g: AppPtr, status: i32, bad_mask: u32);
         fn conic_changed(g: AppPtr);
         fn scale_transform(value: f64, g: AppPtr);
         fn bi_scale_transform(value1: f64, value2: f64, g: AppPtr);
