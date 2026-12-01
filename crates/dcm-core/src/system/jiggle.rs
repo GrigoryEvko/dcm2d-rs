@@ -571,7 +571,7 @@ impl<F: Application> System<F> {
             match self.geometry(g).kind {
                 GeometryKind::POINT => self.jiggle_point_with_one_bond(g, jiggler, size),
                 GeometryKind::LINE => self.jiggle_misc_line(g, jiggler, size),
-                _ if self.g_nodes[g].equal_size.is_some() => self.jiggle_misc_equal_size(g, jiggler, size),
+                _ if self.is_equal_dist(g) => self.jiggle_misc_equal_size(g, jiggler, size),
                 _ => {}
             }
         }

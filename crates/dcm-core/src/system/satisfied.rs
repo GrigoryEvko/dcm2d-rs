@@ -248,6 +248,9 @@ impl<F: Application> System<F> {
         if node.kind.0 == 36 && node.equal_derivative.is_some() {
             return self.equal_curvature_derivative_satisfied(d);
         }
+        if matches!(node.kind.0, 21 | 22) && node.equal_derivative.is_some() {
+            return self.equal_derivative_vector_satisfied(d);
+        }
         match node.kind.0 {
             9 | 13 | 46 => {
                 self.assert_no_satisfied_reads(d);

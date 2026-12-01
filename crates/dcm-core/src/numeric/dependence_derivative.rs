@@ -476,9 +476,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. A dependent that is not a spline, an interpolation dependent (slot 52), or a set dependee gives `true`.
     /// 2. A child whose row has no numeric parameter (slot 27), or whose d node (slot 82) has the type 25, gives
-    ///    `true`. Slot 27 gives 0 for each class of the port other than `DCM2_parametric_row` (0x6cf9f0): a dimension
-    ///    row, a radius row, a `pp_on_l` row, a singular tangent row, and a star row take the base function
-    ///    (0x6cf9d0). The rows of the classes that override the slot (`DCM2_normal_row`, `DCM2_parameter_row`,
+    ///    `true`. Slot 27 gives 0 for each class of the port other than `DCM2_parametric_row` (0x6cf9f0) and
+    ///    `DCM2_equal_derivative_row` (0x6cfc10, its one help parameter): a dimension row, a radius row, a `pp_on_l`
+    ///    row, a singular tangent row, and a star row take the base function (0x6cf9d0). The rows of the classes that override the slot (`DCM2_normal_row`, `DCM2_parameter_row`,
     ///    `DCM2_curve_length_row`, and `DCM2_cp_parametric_row`) are not in the port.
     /// 3. For each numeric parameter of a child on the dependent (the base of its geometry, slot 177): the span s of
     ///    its value (`span_index` with the side −1) and the control points s − p thru s (p the degree). A control
@@ -509,19 +509,19 @@ impl<F: Application> System<F> {
         for child in &row.children {
             let m = Self::child_row(s, child.row);
             // Slot 27 (`n_numeric_parameters`) of a row that is not a parametric row is the base function 0x6cf9d0,
-            // which gives 0. An equal derivative row has one help parameter (0x6cfc10).
-            assert!(
-                m.equal_derivative.is_none(),
-                "the help parameter of an equal derivative row in dependee_has_influence (0x714500) comes with task \
-                 C.1fc"
-            );
-            let Some(p) = m.parametric.as_deref() else {
+            // which gives 0. An equal derivative row has one help parameter (0x6cfc10 gives 1, and slot 28,
+            // `numeric_parameter(0)`, 0x6cfa90, gives the numeric parameter +80 of its subdiagram parameter).
+            let (d, parameters) = if let Some(p) = m.parametric.as_deref() {
+                (p.d, p.parameters.as_slice())
+            } else if let Some(e) = m.equal_derivative.as_deref() {
+                (e.d, core::slice::from_ref(&e.parameter))
+            } else {
                 return true;
             };
-            if self.d_nodes[p.d].kind.0 == PATTERN_D_NODE {
+            if self.d_nodes[d].kind.0 == PATTERN_D_NODE {
                 return true;
             }
-            for q in &p.parameters {
+            for q in parameters {
                 if self.split_original(s.record(q.record).node) != original {
                     continue;
                 }

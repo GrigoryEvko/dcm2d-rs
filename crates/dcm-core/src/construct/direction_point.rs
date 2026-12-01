@@ -196,6 +196,20 @@ pub enum RelaxKind {
     Radius,
     /// The type 52: `DCM2_parametric_curvature_derivative_point` (0x77f590), [`CurDerPointData`]
     CurvatureDerivative,
+    /// The type 21 and its internal type 53: `DCM2_parametric_deriv1_point` (0x77f900) with a vector target
+    /// ([`relax_derivative_vector`]), and `DCM2_parametric_deriv1_points` (0x782ef0) for two ends
+    FirstDerivative,
+    /// The type 22 and its internal type 54: `DCM2_parametric_deriv2_point` (0x77fc90) and
+    /// `DCM2_parametric_deriv2_points` (0x782d80)
+    SecondDerivative,
+}
+
+impl RelaxKind {
+    /// `true` for the two relaxes with a vector target: [`Self::FirstDerivative`] and [`Self::SecondDerivative`]. O(1).
+    #[must_use]
+    pub const fn vector(self) -> bool {
+        matches!(self, Self::FirstDerivative | Self::SecondDerivative)
+    }
 }
 
 /// [`relax_direction`] for the three kinds of [`RelaxKind`]. The target of a curvature or a radius is the size, negated
@@ -204,7 +218,8 @@ pub enum RelaxKind {
 ///
 /// # Panics
 ///
-/// For a curve that is not an ellipse or a spline, and for the panics of the solves.
+/// For a curve that is not an ellipse or a spline, for the kinds with a vector target (refer to
+/// [`relax_derivative_vector`]), and for the panics of the solves.
 #[must_use]
 pub fn relax_derivative_parameter(
     kind: RelaxKind,
@@ -237,8 +252,146 @@ pub fn relax_derivative_parameter(
         RelaxKind::Curvature => solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals),
         RelaxKind::Radius => solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals),
         RelaxKind::CurvatureDerivative => solve_point(&mut CurDerPointData::new(curve, target, globals), t0, globals),
+        RelaxKind::FirstDerivative | RelaxKind::SecondDerivative => {
+            panic!("relax_derivative_parameter has a scalar target: the derivatives relax with relax_derivative_vector")
+        }
     };
     (ok, relax_result(state.0, ok, Some(info), t0, snapped(t)))
+}
+
+/// `DCM2_dim_end::dm_relax_derivative_parameter_vec(&t, g, v, aligned, null)` (0x392a20) of the internal types 53
+/// and 54, and the vector case of `DCM2_dm_relax_derivative_parameter` (0x3922b0) for the types 21 and 22: the relax of
+/// the parameter of the curve `curve` (the start help point `start` and the side `side`) to the derivative `target`.
+/// The result is the success and the parameter. O(k) in the iterations of the solve.
+///
+/// `DCM2_parametric_deriv1_point(aligned, g, hp, v, out, nr, side)` (0x77f900) and `DCM2_parametric_deriv2_point`
+/// (0x77fc90): the target is −v if `aligned` is `false` (`operator*=(−1.0)`). With the side `DCM_PN_DEFAULT`, the
+/// static `parametric_deriv1_point(v, t, g, &t′, nr)` (0x77f680, or `parametric_deriv2_point`, 0x77fa10) runs the
+/// 1-D Newton solve of [`DerivPointData`] from t (`run_solver` with the option 10120 and the solving mode 0), and the
+/// result goes into a new help point of the curve (slot 64). With a different side, the start parameter goes into that
+/// help point with no solve, and the result is `true`. Then [`relax_result`] in the apply state.
+///
+/// # Panics
+///
+/// For a kind that is not [`RelaxKind::FirstDerivative`] or [`RelaxKind::SecondDerivative`], for a curve that is not
+/// an ellipse or a spline, and for the panics of the solve.
+#[must_use]
+pub fn relax_derivative_vector(
+    kind: RelaxKind,
+    target: Vec2,
+    aligned: bool,
+    start: &HelpParameter,
+    side: i32,
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+) -> (bool, f64) {
+    assert!(kind.vector(), "relax_derivative_vector is the relax of a derivative");
+    let limits = match curve.kind {
+        GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+        GeometryKind::SPLINE => curve.spline_limits(),
+        k => panic!(
+            "DCM2_parametric_deriv1_point (0x77f900) of the geometry type {} comes with task B.3",
+            k.0
+        ),
+    };
+    let state = globals.view.state;
+    let t0 = start.parameter(state, true);
+    let snapped = |t: f64| {
+        let mut help = HelpParameter::new(false);
+        help.new_parameter(t, limits, globals.epsilon);
+        help.parameter(state, true)
+    };
+    let target = if aligned { target } else { target * -1.0 };
+    if side != PN_DEFAULT {
+        return (true, relax_result(state.0, true, None, t0, snapped(t0)));
+    }
+    let mut data = DerivPointData {
+        curve: *curve,
+        target,
+        second: kind == RelaxKind::SecondDerivative,
+        globals: *globals,
+    };
+    let (ok, t, info) = solve_point(&mut data, t0, globals);
+    (ok, relax_result(state.0, ok, Some(info), t0, snapped(t)))
+}
+
+/// The data of the derivative solves: `DCM2_deriv1_point_data` (vtable 0xd97780) and `DCM2_deriv2_point_data`, with
+/// the curve +8 and the target vector +24. The slots 1, 4 thru 9, and 11 thru 13 are those of [`DirPointData`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DerivPointData<'a> {
+    /// The curve (+8): an ellipse or a spline
+    pub curve: BondGeometry<'a>,
+    /// The target derivative (+24)
+    pub target: Vec2,
+    /// `true` for the second derivative (`DCM2_deriv2_point_data`)
+    pub second: bool,
+    /// The globals of the curve
+    pub globals: BondGlobals,
+}
+
+impl DerivPointData<'_> {
+    /// The direction data with the same curve and globals, for the base slots. O(1).
+    const fn base(&self) -> DirPointData<'_> {
+        DirPointData {
+            curve: self.curve,
+            target: 0.0,
+            globals: self.globals,
+        }
+    }
+}
+
+impl Nr1Interface for DerivPointData<'_> {
+    /// `DCM2_deriv1_point_data::get_data(r, d, curve)` (0x76f520) and `DCM2_deriv2_point_data::get_data` (0x77b360)
+    /// at x. O(p²) in the degree of a spline.
+    ///
+    /// The derivative D and its derivative D′: P′ and P″ of `DCM2_parametric_derivatives` for the first derivative, P″
+    /// and P‴ (`third_derivative`) for the second. With e = target − D, r = `sqrtsd`(e.x·e.x + e.y·e.y). d = 1.0 if
+    /// r ≤ Lg (`comisd` with `jbe`, thus also for a NaN), else d = −((e.x·D′.x + e.y·D′.y)/r). The result is `true`.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
+        let (value, derivative) = if self.second {
+            (e.second, third_derivative(&self.curve, x, &self.globals))
+        } else {
+            (e.first, e.second)
+        };
+        let ex = self.target.x - value.x;
+        let ey = self.target.y - value.y;
+        let length = d3u::maths::sqrt(ex * ex + ey * ey);
+        *r = length;
+        *d = if crate::branch::jbe(length, self.globals.accuracy) {
+            1.0
+        } else {
+            -((ex * derivative.x + ey * derivative.y) / length)
+        };
+        true
+    }
+
+    /// `NR1_solved(r)` (0x784970, 0x7849c0): Lg (g2 +88) ≥ |r|.
+    fn solved(&self, r: f64) -> bool {
+        self.globals.accuracy >= r.abs()
+    }
+
+    /// `NR1_solved_low(r)` (0x784990, 0x7849e0): L (manager +88) ≥ |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.globals.linear >= r.abs()
+    }
+
+    fn max_step(&self) -> Option<f64> {
+        self.base().max_step()
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        self.base().limits()
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        self.base().geometry()
+    }
+
+    /// Slot 10 of the data (`NR1_improve_solution`, 0x7849b0 and 0x784a00) gives 0, as for [`CurvPointData`].
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        let _ = solver;
+    }
 }
 
 /// The tail of `DCM2_dm_relax_derivative_parameter` (0x3922b0) and of `DCM2_dim_end::
@@ -336,7 +489,7 @@ pub fn relax_curvature_against(
     globals: &BondGlobals,
 ) -> (bool, f64) {
     assert!(
-        kind != RelaxKind::Direction,
+        kind != RelaxKind::Direction && !kind.vector(),
         "relax_curvature_against is the relax of a curvature or of a radius"
     );
     let limits = match curve.kind {
