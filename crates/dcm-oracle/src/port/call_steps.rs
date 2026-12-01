@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use dcm_core::journal;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::autodim::MaskRequest;
 use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
@@ -29,7 +30,10 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 52] = [
+pub const BOUND: [&str; 55] = [
+    "DCM_add_autodimension_mask",
+    "DCM_autodimension",
+    "DCM_autodimension2",
     "DCM_help_parameters",
     "DCM_query_offset_distance",
     "DCM_conic_evaluator",
@@ -712,6 +716,36 @@ impl PortPlay {
                         Ok((vec![value], Some(Value::Int(result.into()))))
                     })
                 }
+            }
+            "DCM_add_autodimension_mask" => {
+                let enumeration = |index: usize, name: &str| typed.enumeration(index, name);
+                let (nodes1, nodes2) = (typed.nodes(4)?.to_vec(), typed.nodes(5)?.to_vec());
+                let vector = match typed.doubles(6)? {
+                    [] => None,
+                    &[x, y] => Some([x, y]),
+                    other => return Err(format!("the vector of {name} has {} values", other.len())),
+                };
+                let request = MaskRequest {
+                    g_type1: enumeration(0, "DCM_autodim_g_type")?,
+                    g_type2: enumeration(1, "DCM_autodim_g_type")?,
+                    d_type: enumeration(2, "DCM_autodim_d_type")?,
+                    option: enumeration(3, "DCM_autodim_mask_option")?,
+                    n: i32::try_from(nodes1.len()).map_err(|_| "the list is too long for a C int".to_owned())?,
+                    nodes1,
+                    nodes2,
+                    vector,
+                    line: typed.optional_node(7)?,
+                };
+                Box::new(move |s| {
+                    s.add_autodimension_mask(&request);
+                    Ok((Vec::new(), None))
+                })
+            }
+            "DCM_autodimension" => Box::new(|s| Ok((Vec::new(), Some(Value::Int(s.autodimension(false).into()))))),
+            "DCM_autodimension2" => {
+                let options = typed.enumerations(0, "DCM_autodim_version")?;
+                let block = options.get(1).copied().unwrap_or(0) == 1;
+                Box::new(move |s| Ok((Vec::new(), Some(Value::Int(s.autodimension(block).into())))))
             }
             "DCM_set_non_algebraic" => {
                 let n = typed.int(0)?;

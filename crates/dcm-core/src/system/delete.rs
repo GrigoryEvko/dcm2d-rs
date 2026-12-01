@@ -108,9 +108,11 @@ impl<F: Application> System<F> {
     ///
     /// The between-fixed d nodes (`system_dimension_list`, +144) do not move: `move_nodes` of the original does not
     /// move that list, and step 17 of `partition()` erases these nodes with no `erased_node` callback.
-    pub(crate) fn merge_all(&mut self) {
+    ///
+    /// The result is the out-parameter of `merge_all(&merged)`: `true` if the manager had two or more partitions.
+    pub(crate) fn merge_all(&mut self) -> bool {
         if self.partition_list.len() <= 1 {
-            return;
+            return false;
         }
         let main = self.main;
         let mut main_reset = false;
@@ -129,6 +131,7 @@ impl<F: Application> System<F> {
             self.safe_delete(p);
         }
         self.undo_splits(main);
+        true
     }
 
     /// `DCM2_idimension_system::erase_all()` (0x630fb0) on the main partition: erase the head of each list until

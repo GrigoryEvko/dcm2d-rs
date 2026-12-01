@@ -784,6 +784,7 @@ impl<F: Application> System<F> {
             q.system_dimensions,
             q.pre_res_dimensions,
             q.pre_res_system_dimensions,
+            q.auto_dimensions,
         ] {
             self.d_owner.insert(list, p);
         }
@@ -813,7 +814,7 @@ impl<F: Application> System<F> {
             self.owner.remove(&list);
             self.g_lists.remove(list);
         }
-        for list in [q.dimensions, q.system_dimensions] {
+        for list in [q.dimensions, q.system_dimensions, q.auto_dimensions] {
             assert!(self.d_lists[list].is_empty(), "safe_delete of a partition with d nodes");
             self.d_owner.remove(&list);
             self.d_lists.remove(list);

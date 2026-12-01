@@ -162,6 +162,20 @@ impl<F: Application> System<F> {
         partition.evaluated = false;
         partition.e_status = 1;
         self.process_statuses_with(p, 0, false, true, false);
+        self.set_from_previous_and_zero_spline_transforms(p);
+        self.mark_angle_underdefined(p);
+        true
+    }
+
+    /// The tail of `autodim_evaluate` (0x2a5d00) and of `autodim_re_evaluate` (0x2a5fa0):
+    /// `splines_and_conics_set_from_previous`, then each spline of the resolved list that
+    /// `a_regenerated_parametric(false)` accepts gives `zero_transform(true)` to the geometry of its original (slot
+    /// 62). O(n) in the resolved nodes.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `splines_and_conics_set_from_previous`.
+    pub(crate) fn set_from_previous_and_zero_spline_transforms(&mut self, p: Id<Partition>) {
         self.splines_and_conics_set_from_previous(p);
         let resolved = self.partitions[p].resolved;
         for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -170,8 +184,6 @@ impl<F: Application> System<F> {
                 self.zero_geometry_transforms(original);
             }
         }
-        self.mark_angle_underdefined(p);
-        true
     }
 
     /// `DCM2_geometry::zero_transform(true)` (0x5b5620) of the geometry of `g`: the five transform slots (+56 thru

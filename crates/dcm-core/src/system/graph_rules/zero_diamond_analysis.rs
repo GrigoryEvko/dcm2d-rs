@@ -1565,7 +1565,7 @@ impl<F: Application> System<F> {
     /// of +32). The port writes only bit 0 of +32 (`!internal`), thus the base form is `internal`. The angular, set,
     /// symmetric pair, equal size, and numeric nodes of the port have their own slot 57, which gives `true` (0x35c7c0,
     /// 0x911330, 0xae24d0, 0x47f770).
-    fn non_application_node(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn non_application_node(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         self.split_parent(g).is_some()
             || node.angular.is_some()

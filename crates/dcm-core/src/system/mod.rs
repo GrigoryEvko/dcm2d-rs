@@ -10,6 +10,7 @@
 
 pub mod accessors;
 pub mod arc_length;
+pub mod autodim;
 pub mod balance;
 pub mod chain;
 pub mod changes;
@@ -473,6 +474,14 @@ pub struct Partition {
     /// `DCM2_set_compute_in_steps_tidy_up` (0x9d5440) writes 0 with the byte +2753 ([`Self::compute_in_steps`]).
     /// `try_homotopy_solving` (0x75cc10) lets a homotopy start during the steps if it is set.
     pub try_harder_steps: bool,
+    /// `auto_dimension_list` (+2912): the d node of the candidate dimension that the auto-dimension tries
+    /// (`DCM2_autodim_applier::add_dimension`, 0x2a8870). `clean_up_autodim` (0x2a4120) erases its nodes.
+    pub auto_dimensions: Id<NodeList<DNode>>,
+    /// The auto-dimension r list (+2920): the r node of a candidate radius. The original makes the list in the
+    /// constructor. The port makes it at the first candidate radius, thus `None` is an empty list.
+    pub auto_radii: Option<Id<NodeList<RNode>>>,
+    /// The two mask tables of the auto-dimension (+2928 and +2936). Refer to [`autodim::masks`].
+    pub autodim_masks: autodim::Masks,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -561,6 +570,9 @@ impl Partition {
             subdiagram_made: core::cell::Cell::new(false),
             distance_handler: None,
             try_harder_steps: false,
+            auto_dimensions: d_lists.insert(NodeList::new()),
+            auto_radii: None,
+            autodim_masks: autodim::Masks::default(),
         }
     }
 }
@@ -741,7 +753,11 @@ impl<F: Application> System<F> {
             partitions[main].resolved,
             partitions[main].unresolved,
         );
-        let main_dimensions = [partitions[main].dimensions, partitions[main].system_dimensions];
+        let main_dimensions = [
+            partitions[main].dimensions,
+            partitions[main].system_dimensions,
+            partitions[main].auto_dimensions,
+        ];
         // A system of this thread that stopped with a panic can leave reads in the log of a geometry with no cache.
         let _ = crate::construct::geometry::take_frustum_reads();
         Self {

@@ -121,6 +121,30 @@ impl<F: Application> System<F> {
         changed: bool,
         dimension: super::check::CheckDimension,
     ) -> i32 {
+        self.idim_check_with_value(p, kind, g1, g2, changed, dimension, 0.0)
+    }
+
+    /// [`Self::idim_check`] with the value `value` of the dimension (+16 of the `DCM2_dimension`): the candidates of
+    /// the auto-dimension (`check_and_add`, 0x2a4300) have the measured value of the model, and the checks of the
+    /// manager the value 0.0. O(n) plus the measures.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::idim_check`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments of the C++ method and the value of the dimension"
+    )]
+    pub(crate) fn idim_check_with_value(
+        &mut self,
+        p: Id<Partition>,
+        kind: ConstraintKind,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        changed: bool,
+        dimension: super::check::CheckDimension,
+        value: f64,
+    ) -> i32 {
         assert!(
             kind != ConstraintKind::NORMAL,
             "the DCM2_normal_d_node (0x73ea00) of DCM2_idimension_system::check (0x2dcf90) comes with task CC.2"
@@ -133,7 +157,7 @@ impl<F: Application> System<F> {
         let list = self.partitions[p].system_dimensions;
         let d = self.construct_plain_d_node(g1, g2, kind, list);
         // The `DCM2_dimension` of `DCM2_idim_sys_manager::check` (0x691b50): the value 0.0 at +16.
-        self.d_nodes[d].data.internal_source = Some(0.0);
+        self.d_nodes[d].data.internal_source = Some(value);
         if let super::check::CheckDimension::Directed(vector) = dimension {
             self.d_nodes[d].data.internal_direction = Some(vector);
         }

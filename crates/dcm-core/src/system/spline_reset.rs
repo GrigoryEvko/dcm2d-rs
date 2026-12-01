@@ -304,8 +304,30 @@ impl<F: Application> System<F> {
             let spline = self.spline_mut(g);
             std::mem::swap(&mut spline.inter, &mut spline.previous);
         }
+        self.previous_eq_current_of(&splines);
+    }
+
+    /// `splines_and_conics_previous_eq_current(false, true)` (0x63c620) of the partition `p`: with a spline or a conic
+    /// in the global data, the second step of [`Self::drag_splines_after_undo`]. O(n) in the nodes, plus the control
+    /// points.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of `original_splines` and [`Self::reload_curve`].
+    pub(crate) fn splines_and_conics_previous_eq_current(&mut self, p: Id<Partition>) {
+        if !self.splines_or_conics(p) {
+            return;
+        }
+        let splines = self.original_splines(p, "splines_and_conics_previous_eq_current");
+        self.previous_eq_current_of(&splines);
+    }
+
+    /// The walk of `splines_and_conics_previous_eq_current(false, true)` (0x63c620) on the original splines and conics
+    /// `splines`: in the apply state 0, each spline reloads "previous" from its curve, and each conic reloads its copy
+    /// "previous". O(n) in the control points.
+    fn previous_eq_current_of(&mut self, splines: &[Id<GNode>]) {
         let state = std::mem::take(&mut self.globals.apply_state);
-        for &g in &splines {
+        for &g in splines {
             if self.geometry(g).kind == GeometryKind::CONIC {
                 self.conic_reload_copy(g, super::conic::PREVIOUS);
                 continue;
