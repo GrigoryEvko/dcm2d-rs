@@ -249,6 +249,46 @@ pub fn c_offset_g(b: &mut super::bond::BondData) -> TStatus {
     TStatus::Exact
 }
 
+/// The construction of a bond between two curves of one offset tree: `DCM2_c_offset_offset(b)` (0x769450). The
+/// geometry that moves changes only its distance. O(1).
+///
+/// 1. v = +64 (the value of the bond). With r the root ([`BondData::kept_root`](super::bond::BondData::kept_root)), v
+///    becomes −v if the order byte (+40) is set and r = 1, or if it is clear and r = 2.
+/// 2. With d_f slot 129 (`true`) of the partner and d slot 129 (`true`) of the geometry that moves
+///    ([`slot_offset_distance`]): `then_offset_1((v + d_f) − d, false)` on the slot of the present state of the geometry
+///    that moves.
+/// 3. If the base curve (slot 114) of the geometry that moves is not the base curve of the partner, `make_equivalent`
+///    (0x5c7fe0) of the two bases with the component of the first base. Two geometries of one offset tree that are not
+///    copies have the root of the tree as their base, thus this step does not act for them.
+///
+/// The result is [`TStatus::Exact`].
+///
+/// # Panics
+///
+/// For a copy at one end (`DCM2_copy_offset_curve`, whose base can be a different copy: `make_equivalent` of the two
+/// bases, task C.1fb), and for a scaled transform of the geometry that moves.
+pub fn c_offset_offset(b: &mut super::bond::BondData) -> TStatus {
+    let ctx = b.globals.view;
+    let (moving, partner) = (*b.moving(), *b.fixed());
+    assert!(
+        !moving.copy && !partner.copy,
+        "DCM2_c_offset_offset (0x769450) of a copy: make_equivalent (0x5c7fe0) of two different bases comes with task \
+         C.1fb"
+    );
+    let root = b.kept_root();
+    let value = if (b.order && root == 1) || (!b.order && root == 2) {
+        -b.value
+    } else {
+        b.value
+    };
+    let fixed = slot_offset_distance(&partner, &ctx);
+    let delta = (value + fixed) - slot_offset_distance(&moving, &ctx);
+    let k = ctx.state.slot();
+    let geometry = b.moving.as_mut().expect("the bond has a geometry that moves");
+    super::circle_centre::then_offset_1(&mut geometry.slots.slots[k], delta);
+    TStatus::Exact
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,18 +311,14 @@ mod tests {
     /// `DCM2_c_offset_g`: an offset at the distance 0.5 of the circle-shaped ellipse with the radius 2 at the origin,
     /// and a point at (3, 0) with a DISTANCE of 0.25 and no help parameter. The measure goes along the normal at the
     /// near parameter 0, thus the new distance of the offset is 0.75 or 0.25, by the root.
-    #[test]
-    fn c_offset_g_changes_only_the_distance_of_the_offset() {
-        use crate::construct::bond::BondData;
-        use crate::construct::bond::tests::{globals, point};
-        use crate::model::dimension::DimensionData;
+    /// An offset at the distance `distance` of the circle-shaped ellipse with the radius 2 at the origin.
+    fn offset_of_circle(distance: f64) -> BondGeometry<'static> {
         use crate::model::geometry::GeometryValue;
-        use crate::model::kinds::ConstraintKind;
-        let offset = BondGeometry {
+        BondGeometry {
             offset: Some(OffsetCurve {
                 base_kind: GeometryKind::ELLIPSE,
                 base_slots: TransformSlots::default(),
-                distance: 0.5,
+                distance,
                 parent_is_base: true,
                 best_code: false,
             }),
@@ -295,7 +331,43 @@ mod tests {
                     minor_radius: 2.0,
                 },
             )
-        };
+        }
+    }
+
+    /// `DCM2_c_offset_offset`: two offsets of one base at the distances 0.5 and 0.25 with a DISTANCE of 1. The new
+    /// distance of the geometry that moves is (±1 + 0.25), with the sign of the root and the order byte.
+    #[test]
+    fn c_offset_offset_sets_the_distance_from_the_partner() {
+        use crate::construct::bond::BondData;
+        use crate::construct::bond::tests::globals;
+        use crate::model::dimension::DimensionData;
+        use crate::model::kinds::ConstraintKind;
+        let (moving, partner) = (offset_of_circle(0.5), offset_of_circle(0.25));
+        for (order, root, expected) in [(true, 2, 1.25), (true, 1, -0.75), (false, 2, -0.75), (false, 1, 1.25)] {
+            let mut data = DimensionData::new(
+                ConstraintKind::DISTANCE,
+                true,
+                1.0,
+                0,
+                None,
+                Some((moving.kind, partner.kind)),
+            );
+            data.set_root(root, true, 0);
+            let mut bond = BondData::new(Some(moving), Some(partner), Some(data), order, 1.0, None, globals());
+            assert_eq!(c_offset_offset(&mut bond), TStatus::Exact);
+            let ctx = bond.globals.view;
+            let d = bond.moving.expect("the offset curve").offset_distance(&ctx, true);
+            assert!((d - expected).abs() < 1.0e-12, "order {order}, root {root}: {d}");
+        }
+    }
+
+    #[test]
+    fn c_offset_g_changes_only_the_distance_of_the_offset() {
+        use crate::construct::bond::BondData;
+        use crate::construct::bond::tests::{globals, point};
+        use crate::model::dimension::DimensionData;
+        use crate::model::kinds::ConstraintKind;
+        let offset = offset_of_circle(0.5);
         let p = point(3.0, 0.0);
         let data = DimensionData::new(
             ConstraintKind::DISTANCE,

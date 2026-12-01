@@ -1166,13 +1166,13 @@ impl<F: Application> System<F> {
     /// call. A PARALLEL or a PERPENDICULAR to a line with no class recurses. ANGLE, DISTANCE, and the identities
     /// have no effect, because the identity test (0x4902db) acts only for a node that is not a line.
     ///
+    /// Then the nodes of an offset tree get the class ([`Self::offset_tree_parallels`], decompiled lines 548 to 605).
     /// In the second pass, a fixed or frozen line then runs [`Self::fixed_parallels`] (decompiled lines 701 to 747).
-    /// The slice has no offset node (lines 550 to 605) and no set. Refer to [`Self::parallel_bonds`] for the loop
-    /// over the bonds and for a redundant bond.
+    /// The slice has no set. Refer to [`Self::parallel_bonds`] for the loop over the bonds and for a redundant bond.
     ///
     /// # Panics
     ///
-    /// For a node that is not a line, an ellipse, a spline, or a linear pattern (task L.3), and where
+    /// For a node that is not a line, an ellipse, a spline, a linear pattern, or an offset curve (task L.3), and where
     /// [`Self::parallel_bonds`] panics.
     fn partition_parallels(
         &mut self,
@@ -1197,17 +1197,51 @@ impl<F: Application> System<F> {
             // patterns (16) to this function. The 27 type tests of the original are tests for a line (1). Slot 12 of
             // the node data of a spline (vtable 0xE17478) and of a conic (vtable 0xDA7A88) is the base
             // `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
-            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16) {
+            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16 | 18..=21) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
         }
         self.g_nodes[g].classes[0] = cls;
+        self.offset_tree_parallels(g, cls, mark, perpendicular, first_pass);
         if !first_pass && (0..=1).contains(&self.g_nodes[g].fixed.0) {
             self.fixed_parallels(g, cls, perpendicular);
         }
         self.parallel_bonds(g, cls, mark, perpendicular, first_pass, from);
         true
+    }
+
+    /// The offset steps of `partition_parallels` (0x490130, decompiled lines 548 thru 605), after the write of the
+    /// class `cls` to `g`. An offset tree keeps one parallel class. O(t) for the t nodes of the tree, plus the
+    /// recursion.
+    ///
+    /// 1. An offset node (slot 12 of the node data): `partition_parallels(base, cls, perpendicular, first_pass, null)`
+    ///    of the root of its tree (slot 13, `offset_base`).
+    /// 2. Each offset of `g`, from the head of the list +192 (the reverse sequence of the adds): in the second pass,
+    ///    `partition_parallels(offset, cls, perpendicular, false, null)`. In the first pass, only if `g` and the
+    ///    offset are fixed (+140 is 0), and the class of the offset is the mark (then `cls`) or the negated mark (then
+    ///    −`cls`), with the second pass (`false`).
+    fn offset_tree_parallels(&mut self, g: Id<GNode>, cls: i32, mark: i32, perpendicular: &mut i32, first_pass: bool) {
+        if self.g_nodes[g].offset_parent.is_some() {
+            let base = self.offset_root(g);
+            self.partition_parallels(base, cls, perpendicular, first_pass, None);
+        }
+        let offsets: Vec<Id<GNode>> = self.g_nodes[g].offsets.iter().rev().copied().collect();
+        for o in offsets {
+            if !first_pass {
+                self.partition_parallels(o, cls, perpendicular, false, None);
+                continue;
+            }
+            if self.g_nodes[g].fixed != FixedState::FIXED || self.g_nodes[o].fixed != FixedState::FIXED {
+                continue;
+            }
+            let class = self.g_nodes[o].classes[0];
+            if class != 0 && class == mark {
+                self.partition_parallels(o, cls, perpendicular, false, None);
+            } else if class != 0 && class == -mark {
+                self.partition_parallels(o, -cls, perpendicular, false, None);
+            }
+        }
     }
 
     /// The loop of `partition_parallels` (0x490130, decompiled lines 609 thru 699) over the active bonds of `g` from

@@ -475,7 +475,7 @@ impl<'a> GeometrySolver<'a> {
             return super::three_ended::compute_from_one_three_ended(b, t, apply);
         }
         if b.offset_offset {
-            not_ported("DCM2_c_offset_offset", 0x76_9450, "C.1ew");
+            return super::offset::c_offset_offset(&mut self.bonds[0]);
         }
         let an_offset = b.moving.is_some_and(|g| g.type_bit() & OFFSET_TYPE_BITS != 0);
         if an_offset && !self.apply {

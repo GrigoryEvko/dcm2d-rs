@@ -96,6 +96,18 @@ pub enum SplitKind {
     LineSet,
 }
 
+/// The argument `from` (the bond that the walk comes through) of `DCM2_split::create_tree` (0x9ba830).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TreeFrom {
+    /// A null pointer: the start of a walk
+    Root,
+    /// A bond of the walk
+    Bond(Id<Bond>),
+    /// The fake pointer 1 of `connect_offset_tree` (0x9ba580): the walk comes through a bond for the virtual fronds,
+    /// but no bond is equal to it
+    Offset,
+}
+
 /// The index of a vertex in [`Split::vertices`].
 pub type VertexId = usize;
 /// The index of an edge in [`Split::edges`].
@@ -1674,8 +1686,10 @@ impl<F: Application> System<F> {
     ///    a bond of `split_dependee_bond` goes on the stack of the parametric dependees.
     /// 3. Each bond of that stack from the top, with a node of its first bond (+120) that is not `g`, gets
     ///    `split_connect_parametric_dependees` (0x9bbe40).
-    /// 4. `connect_offset_tree` (0x9ba580) and `connect_equation_variables` (0x9bb0e0) do nothing in the port: it has
-    ///    no offset geometry (g +120) and no active equation variable (g +344).
+    /// 4. `connect_offset_tree` (0x9ba580) for an offset node and for a node with offsets: the vertices of the other
+    ///    nodes of the offset tree get a tree arc or a fake frond of the type 2.
+    ///    `connect_equation_variables` (0x9bb0e0) does nothing in the port: it has no active equation variable (g
+    ///    +344).
     ///
     /// # Panics
     ///
@@ -1688,18 +1702,36 @@ impl<F: Application> System<F> {
         from: Option<Id<Bond>>,
         depth: i32,
     ) -> VertexId {
+        self.split_create_tree_from(s, g, flags, from.map_or(TreeFrom::Root, TreeFrom::Bond), depth)
+    }
+
+    /// [`Self::split_create_tree`] with the argument `from` of the original, which can also be the fake pointer 1 of
+    /// [`Self::split_connect_offset_tree`]. O(n + e) for the full walk.
+    fn split_create_tree_from(
+        &self,
+        s: &mut Split,
+        g: Id<GNode>,
+        flags: &mut SplitFlags,
+        from: TreeFrom,
+        depth: i32,
+    ) -> VertexId {
+        let through_bond = from != TreeFrom::Root;
+        let from = match from {
+            TreeFrom::Bond(h) => Some(h),
+            TreeFrom::Root | TreeFrom::Offset => None,
+        };
         flags.push(g);
         let v = if let Some(&v) = s.vertex_of.get(&g) {
             v
         } else {
             let v = s.new_vertex(g);
             let blocking = s.blocking(v);
-            if self.split_set_all_equivalent(s, flags, g, v, blocking && from.is_some())
+            if self.split_set_all_equivalent(s, flags, g, v, blocking && through_bond)
                 && !s.blocking(v)
                 && let Some(a) = s.fake[0]
             {
                 Self::split_virtual_frond(s, v, a);
-                if from.is_some() {
+                if through_bond {
                     let b = s.fake[1].expect("the virtual vertex B (+4408) with A (+4400)");
                     Self::split_virtual_frond(s, v, b);
                     if s.blocking(b) {
@@ -1771,7 +1803,61 @@ impl<F: Application> System<F> {
                 self.split_connect_parametric_dependees(s, g, dependent, flags, depth);
             }
         }
+        self.split_connect_offset_tree(s, g, v, flags, depth);
         v
+    }
+
+    /// `DCM2_split::connect_offset_tree(g, flags)` (0x9ba580): connect the vertex `v` of `g` to the vertices of the
+    /// other nodes of its offset tree. An offset node and a node with offsets act. Each other node does nothing.
+    /// O(t·(n + e)) for the t nodes of the tree, with the walks of `create_tree`.
+    ///
+    /// The nodes come from the stack of `gather_offset_tree(root, stack, false, false)` (0x76aa90) from its top: the
+    /// root of the tree (slot 13 of the node data, `offset_base`), then the offsets in the pre-order of
+    /// [`Self::offset_tree`]. An offset node with the internal status 11 is not on the stack. For each node w
+    /// (`DCM2_g_node::graph_node` is the node, because the port has no set):
+    ///
+    /// - A node with no vertex: the degree of `v` (+120) increases by 1, and `create_tree(w, flags, 1)` makes its
+    ///   vertex c (the fake pointer 1 is a bond for the virtual fronds, but no bond of the walk is equal to it). Then
+    ///   `v` gets the descendants of c and the low points of the tree arc (slot 5), and a new edge v → c of the type 2
+    ///   with no bond goes to the head of the list of `v` (+136). The adjacency count of `v` (+128) and the degree of
+    ///   c increase by 1, and c gets the edge as its father (+112).
+    /// - A node with a vertex c that is not `v`: if no edge of the list of `v` goes to c, and no edge of the list of c
+    ///   goes to `v`, `make_fake_frond` of the type 2 from the vertex with the larger number (+64, `v` for equal
+    ///   numbers) to the other.
+    fn split_connect_offset_tree(&self, s: &mut Split, g: Id<GNode>, v: VertexId, flags: &mut SplitFlags, depth: i32) {
+        if self.g_nodes[g].offset_parent.is_none() && self.g_nodes[g].offsets.is_empty() {
+            return;
+        }
+        let root = self.offset_root(g);
+        let nodes: Vec<Id<GNode>> = std::iter::once(root)
+            .chain(self.offset_tree(root).into_iter().filter(|&o| self.s_status(o) != 11))
+            .collect();
+        for w in nodes {
+            match s.vertex_of.get(&w).copied() {
+                None => {
+                    s.vertices[v].degree += 1;
+                    let c = self.split_create_tree_from(s, w, flags, TreeFrom::Offset, depth + 1);
+                    s.vertices[v].descendants += s.vertices[c].descendants;
+                    s.lowpts_on_tree_arc(v, c);
+                    let e = s.new_edge(v, c, None);
+                    s.edges[e].kind = 2;
+                    s.vertices[v].adjacency_count += 1;
+                    s.vertices[c].degree += 1;
+                    s.vertices[c].father = Some(e);
+                }
+                Some(c) if c != v => {
+                    let joins = |a: VertexId, b: VertexId| s.vertices[a].adjacency.iter().any(|&e| s.edges[e].to == b);
+                    if !joins(v, c) && !joins(c, v) {
+                        if s.number(v) >= s.number(c) {
+                            s.make_fake_frond(v, c, 2);
+                        } else {
+                            s.make_fake_frond(c, v, 2);
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     /// `DCM2_split::connect_parametric_dependees(g, dependent, flags)` (0x9bbe40): connect the vertex of `g` to the

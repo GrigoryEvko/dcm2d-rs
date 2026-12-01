@@ -228,7 +228,8 @@ fn m_p_l(bond: &BondData) -> (bool, f64) {
 ///    and the flag is `true`.
 /// 2. s = `2·(root ≠ 2) − 1`, with the root 1 of the dimension data or the local root (+56).
 /// 3. P and P′ are slot 61 of the partner at t with `true` and the side, and n = `D3U_normalise(P′)`. The value is
-///    `((g − P)·s) × n`, with g = `gm_value`. The function writes the value also for the flag `false`.
+///    `((g − P)·s) × n`, with g = `gm_value`. The function writes the value also for the flag `false`. It has no
+///    test of `anti_aligned_offset`, unlike [`m_pa_p`].
 /// 4. With the flag, `DCM2_dm_set_help_parameter(partner, data, t, null)` (0x38c9b0) writes t to the end of the
 ///    partner if it has a help point, and the info gets the direction `(n.y, −n.x)·(−s)` and t. The port gives only
 ///    the value: the callers of [`m_1d`] read only `meas()`. The callers of this function have no help point at the
@@ -236,8 +237,8 @@ fn m_p_l(bond: &BondData) -> (bool, f64) {
 ///
 /// # Panics
 ///
-/// For a bond with no dimension data, for a partner that is not an ellipse (slot 61 of a spline or of an offset
-/// curve, task B.3), for a help point at the end of the partner (the write of step 4, task G.7), and for the panics of
+/// For a bond with no dimension data, for a partner that is not an ellipse or an offset of an ellipse (slot 61 of a
+/// spline or of a conic, task B.3), for a help point at the end of the partner (the write of step 4, task G.7), and for the panics of
 /// `DCM2_dm_relax_parameter` and `current_parameter_f`.
 fn m_p_pa(bond: &BondData) -> (bool, f64) {
     use crate::construct::ellipse::{current_parameter_f, dm_relax_parameter, pn_discon_side_f};
@@ -254,14 +255,14 @@ fn m_p_pa(bond: &BondData) -> (bool, f64) {
     };
     let sign = root_sign(bond);
     assert!(
-        partner.kind == GeometryKind::ELLIPSE,
+        matches!(partner.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE),
         "slot 61 of the geometry type {} in DCM2_m_p_pa (0x789720) comes with task B.3",
         partner.kind.0
     );
-    let eval = partner.ellipse_evaluator(view, t, true);
-    let n = eval.first.normalised();
+    let (point, first) = crate::construct::spline_root::parametric_point(partner, view, t, side);
+    let n = first.normalised();
     let g = bond.gm_value();
-    let value = ((g - eval.point) * sign).cross(n);
+    let value = ((g - point) * sign).cross(n);
     assert!(
         !(ok && crate::construct::ellipse::help_point_available_at(&data, !bond.order, partner.kind)),
         "DCM2_dm_set_help_parameter (0x38c9b0) of DCM2_m_p_pa (0x789720) with a help point comes with task G.7"

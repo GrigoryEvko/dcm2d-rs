@@ -81,11 +81,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::equivalent_by_bond_type(a, b, kind)` (0x48ce60): the kinds 0 and 2 compare the concentric class
     /// (+152), the kind 1 the identity class (+144), and the kind 3 the distance class (+160). A class of 0 (or less
-    /// for +144) gives `false`.
-    ///
-    /// # Panics
-    ///
-    /// For the kind 4, which also reads `shares_offset_tree` (task B.3).
+    /// for +144) gives `false`. The kind 4 gives `true` for the same identity class (more than 0), or for two nodes of
+    /// one offset tree ([`Self::shares_offset_tree`]). O(k) in the depth of the offset trees.
     #[must_use]
     pub fn equivalent_by_bond_type(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) -> bool {
         let (x, y) = (&self.g_nodes[a], &self.g_nodes[b]);
@@ -93,11 +90,10 @@ impl<F: Application> System<F> {
             0 | 2 => x.classes[1] != 0 && y.classes[1] == x.classes[1],
             1 => x.identity_class > 0 && y.identity_class == x.identity_class,
             3 => x.classes[3] != 0 && y.classes[3] == x.classes[3],
-            4 => not_in_slice("equivalent_by_bond_type of the kind 4", 0x48_ce60, "B.3"),
+            4 => (x.identity_class > 0 && y.identity_class == x.identity_class) || self.shares_offset_tree(a, b),
             _ => false,
         }
     }
-
     /// `DCM2_g_node::a_centre_defined_ellipse(one)` (0x8ff510): `true` if each of the first (active count) bonds of
     /// the bond list (+168), from the head, has a CONCENTRIC d node (+236 = 2). With `one`, a node with exactly one
     /// active bond gives `true` at once. A node with no active bond gives `true`. O(n) in the active bonds.
@@ -236,11 +232,8 @@ impl<F: Application> System<F> {
     /// circle or an alias parametric (not in a localised mode), or if the count of the other bonds becomes more than
     /// L. A circle also needs one other bond or more. A node with no active bond gives `true`, except a circle.
     ///
-    /// In the localised modes 4 and 5, the result at the end is `true` only with a set bond.
-    ///
-    /// # Panics
-    ///
-    /// For a hub (`actively_constrained_by_hub_node`) and for an alias parametric (task B.3). The slice has neither.
+    /// In the localised modes 4 and 5, the result at the end is `true` only with a set bond. The port has no hub
+    /// (`actively_constrained_by_hub_node`).
     #[must_use]
     pub fn resolvable_as_set_member(&self, g: Id<GNode>, kind: i32) -> bool {
         let node = &self.g_nodes[g];
@@ -261,11 +254,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             if self.resolvable_set_bond(d, kind, false) {
                 set_bonds += 1;
-                if !localised && set_bonds != 1 && !circle {
-                    // `an_alias_parametric` (0x591380) is false for a point and a line.
-                    if !matches!(self.geometry(g).kind, GeometryKind::POINT | GeometryKind::LINE) {
-                        not_in_slice("DCM2_g_node::an_alias_parametric", 0x59_1380, "B.3");
-                    }
+                if !localised && set_bonds != 1 && !circle && !self.an_alias_parametric(g) {
                     return false;
                 }
             } else if !self.equivalent_by_bond_type(g, partner, kind) {
@@ -291,10 +280,19 @@ impl<F: Application> System<F> {
     /// [`NOT_SET_TYPES`]. Then the node gets the flag and goes on the stack. Each active set bond that is not the bond
     /// `from` continues the walk with the sum of this node.
     ///
+    /// The kind 4 (the offset trees) adds three steps:
+    ///
+    /// 1. Before the test of a node, the walk goes to each offset of the node (the list +192 from its head, thus in the
+    ///    reverse sequence of the adds), with the sum at the entry and no `from`. A failure gives `false`.
+    /// 2. An offset node (slot 12 of the node data) with the internal status 11 gives `true`, as a node with the flag.
+    ///    The freedoms of an offset node are the freedoms of the root of its tree (slot 13, `offset_base`).
+    /// 3. After the set bonds of an offset node, the walk sets the required flag and goes on at the root of its tree,
+    ///    with the sum of this node and no `from` (a loop in the original).
+    ///
     /// # Panics
     ///
-    /// For the type 66 (`DCM2_d_node::dependent`, task K.5), for a node in a set (`my_set`), and for the kind 4 (the
-    /// offsets, task B.3).
+    /// For the type 66 (`DCM2_d_node::dependent`, task K.5), and for a d node of the type 25 in the kind 4 with t nodes
+    /// (`DCM2_idimension_system::use_t_nodes` and `currently_regenerating` of the root, task C.1fb).
     fn get_possibly_resolvable_set(
         &self,
         g: Id<GNode>,
@@ -304,27 +302,61 @@ impl<F: Application> System<F> {
         rows: i32,
         from: Option<Id<DNode>>,
     ) -> bool {
-        if walk.flagged.contains(&g) {
-            return true;
+        let (mut g, mut rows, mut from) = (g, rows, from);
+        loop {
+            if walk.flagged.contains(&g) {
+                return true;
+            }
+            if self.my_set(g).is_some() {
+                return false;
+            }
+            if kind == 4 {
+                for &o in self.g_nodes[g].offsets.iter().rev() {
+                    if !self.get_possibly_resolvable_set(o, walk, 4, count, rows, None) {
+                        return false;
+                    }
+                }
+            }
+            let offset_node = self.g_nodes[g].offset_parent.is_some();
+            if walk.flagged.contains(&g) || (offset_node && self.s_status(g) == 11) {
+                return true;
+            }
+            let Some(sum) = self.possibly_resolvable_member(g, walk, kind, count, rows, from) else {
+                return false;
+            };
+            if kind != 4 || !offset_node {
+                return true;
+            }
+            walk.required = true;
+            (g, rows, from) = (self.offset_root(g), sum, None);
         }
-        if self.my_set(g).is_some() {
-            return false;
-        }
-        if kind == 4 {
-            not_in_slice("get_possibly_resolvable_set of the kind 4", 0x8f_f560, "B.3");
-        }
-        // `offset_node` (slot 12 of the node data at +120) is null for a plain node.
+    }
+
+    /// The body of [`Self::get_possibly_resolvable_set`] for one node `g` that is not in the walk: the count of the
+    /// rows, the flag and the push of the node, and the walk along its set bonds. The result is the sum of the rows of
+    /// this node, or `None` for a failure. O(n·b) in the members and their bonds.
+    fn possibly_resolvable_member(
+        &self,
+        g: Id<GNode>,
+        walk: &mut SetWalk,
+        kind: i32,
+        count: bool,
+        rows: i32,
+        from: Option<Id<DNode>>,
+    ) -> Option<i32> {
         let mut rows = rows;
         if count {
             let freedoms = if self.geometry(g).kind == GeometryKind::POINT {
                 3
+            } else if self.g_nodes[g].offset_parent.is_some() {
+                i32::try_from(self.g_nodes[self.offset_root(g)].freedoms).unwrap_or(-1)
             } else {
                 i32::try_from(self.g_nodes[g].freedoms).unwrap_or(-1)
             };
             for h in self.active_bonds(g) {
                 let d = self.bonds[h].d_node;
                 if self.d_status(d) == 2 {
-                    return false;
+                    return None;
                 }
                 let t = self.d_nodes[d].kind.0;
                 if t == 66 {
@@ -335,18 +367,27 @@ impl<F: Application> System<F> {
                     );
                 }
                 if u32::try_from(t).is_ok_and(|t| t <= 41 && NOT_SET_TYPES >> t & 1 != 0) {
-                    return false;
+                    return None;
+                }
+                if !self.applies_to_resolvable_set(d, kind) {
+                    continue;
+                }
+                if kind == 4 && t == 25 && self.use_t_nodes(self.partition_of(g)) {
+                    not_in_slice(
+                        "currently_regenerating of the root in get_possibly_resolvable_set of the kind 4",
+                        0x8f_f560,
+                        "C.1fb",
+                    );
                 }
                 // A d node with a variable (d +128) or an internal equal dimension (d +288, the port has it only for a
                 // DISTANCE) adds no rows (0x8ff560, the decompiled lines 131 and 132).
-                if self.applies_to_resolvable_set(d, kind)
-                    && self.v_variable_g(super::nodes::VNode::D(d)).is_none()
+                if self.v_variable_g(super::nodes::VNode::D(d)).is_none()
                     && !self.an_internal_equal_distance(d)
                     && self.internal_to_resolvable_set(d, kind) == 0
                 {
                     rows += self.d_rows(d);
                     if freedoms < rows {
-                        return false;
+                        return None;
                     }
                 }
             }
@@ -362,10 +403,10 @@ impl<F: Application> System<F> {
                 walk.required = self.required_resolvable_set_bond(d, kind);
             }
             if !self.get_possibly_resolvable_set(self.other_node(h), walk, kind, count, rows, Some(d)) {
-                return false;
+                return None;
             }
         }
-        true
+        Some(rows)
     }
 
     /// `DCM2_g_node::get_what_will_be_resolved(stack)` (slot 172, 0x8ffe10): the nodes that the resolve of `g` resolves,
@@ -433,8 +474,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a split marker partner
-    /// (slot 112, `a_midstar_node`), for the panics of `two_equal_d_plus_one_set_resolvable` (two supports with an
+    /// For the panics of `get_possibly_resolvable_set` (the type 66), for a member with an active cf (`n_active_cf`, task
+    /// K.5), for a split marker partner (slot 112, `a_midstar_node`), for the panics of `two_equal_d_plus_one_set_resolvable` (two supports with an
     /// internal equal distance and three support rows in a set of the kind 0), and for the panics of
     /// [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
@@ -478,12 +519,15 @@ impl<F: Application> System<F> {
         // v61: the sum of v89 of each member, the active bonds with a variable or an internal equal dimension.
         let mut variable_bonds = 0;
         for &m in &walk.members {
-            if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) {
+            // A fixed or frozen member, and for the kind 0 a member with an unresolved offset (`unresolved_offsets`,
+            // 0x76a510), end the test with no set (`LABEL_86`).
+            if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) || (kind == 0 && self.unresolved_offsets(m))
+            {
                 variable = None;
                 head = None;
                 break;
             }
-            // `n_active_cf` (+344) is null, and `unresolved_offsets` (+192) has no offset in the port.
+            // `n_active_cf` (+344) is null in the port.
             let mut circle_variable = self.a_variable_circle(m);
             let mut own_rows = 0;
             let mut own_radial_rows = 0;
@@ -628,6 +672,7 @@ impl<F: Application> System<F> {
     /// - A point: 0, then 2 (with no write of V).
     /// - A line: 3.
     /// - A circle (2 or 12): 0, then 1, then 2 (with no write of V).
+    /// - The curves with the types 3 to 6 and the offset curves (18 to 21): 4 (the offset trees).
     /// - The types 11 and 13: 0 at once, with no write of the set bond type (+292).
     ///
     /// With no alt ([`ResolvingUtil::alt`]), each kind needs `resolvable_as_set_member` first, and the head of the set
@@ -641,8 +686,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the kind 4 (the types 3 to 6 and 18 to 21, task B.3), and for the panics of [`Self::variable_radius_set`]
-    /// and [`Self::equivalent_support_pair`].
+    /// For the panics of [`Self::check_set_resolvable`], [`Self::variable_radius_set`], and
+    /// [`Self::equivalent_support_pair`].
     pub(super) fn resolvable_within_set(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         let alt = u.alt.is_some();
         let t = self.geometry(g).kind.0;
@@ -672,7 +717,13 @@ impl<F: Application> System<F> {
                 }
                 self.check_set_resolvable(g, 3, u, true).map(|s| (3, s))
             }
-            3..=6 | 18..=21 => not_in_slice("resolvable_within_set of the set kind 4", 0x90_14c0, "B.3"),
+            3..=6 | 18..=21 => {
+                if !member(self, 4) {
+                    self.g_nodes[g].set_bond_type = 5;
+                    return 0;
+                }
+                self.check_set_resolvable(g, 4, u, true).map(|s| (4, s))
+            }
             11 | 13 => return 0,
             _ => None,
         };

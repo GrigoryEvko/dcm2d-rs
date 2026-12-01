@@ -257,17 +257,22 @@ impl<F: Application> System<F> {
     /// (0x769760). The result is the code and the active bonds of the util. O(b) in the bonds.
     ///
     /// The internal status 2 gives 0. A fixed or frozen node (+140 ≤ 1) gives 4 if `n_constraints(true)` (slot 199) is
-    /// 0 or less, else 0. Else the util (`stack_active`, `not_resolvable`) and the walk of the bond list (+168) from its
-    /// head: a d node with the status 2, an angle (slot 204), the types 15, 24, and 46, or an effective type other than
-    /// 0 gives 0. A bond with the bit 2 of +296 (to a node of the tree) and a different bond count apart: a second bond
-    /// of one kind, or one of each, goes to `resolvable_within_set`. One bond to a node outside the tree gives 4, because
-    /// the base ellipse has no parameter limits (slot 66, 0x43c250). No bond gives 4.
+    /// 0 or less, else 0. Else the util (`stack_active`, `not_resolvable`) and the walk of the active bonds of the bond
+    /// list (+168) from its head (the active count +16, not the passive bonds at the tail): a d node with the status 2, an angle (slot 204), the types 15, 24, and 46, or an effective type other than
+    /// 0 gives 0. A bond with the bit 2 of +296 (to a node of the tree) counts as a tree bond, and each other bond as an
+    /// other bond. A second tree bond gives 0. A second other bond, or one bond of each kind, goes to
+    /// `resolvable_within_set(null, stack, util)` ([`Self::resolvable_within_set`] with no alt, the set kind 4), whose
+    /// code is the result. The code 6 gives the supports of the set (`enquire_bonds`). One other bond gives 4, because
+    /// the base ellipse has no parameter limits (slot 66, 0x43c250). One tree bond or no bond gives 4.
     ///
     /// # Panics
     ///
-    /// For the set path (`resolvable_within_set`, 0x9014c0, the set kind 4) and for a d node of the type 66 (task
-    /// C.1ew).
-    pub(crate) fn offset_resolvable(&self, g: Id<GNode>) -> (i32, Vec<Id<crate::system::nodes::Bond>>) {
+    /// For a d node of the type 66 (task C.1ew), and for the panics of [`Self::resolvable_within_set`].
+    pub(crate) fn offset_resolvable(
+        &mut self,
+        g: Id<GNode>,
+        with_stack: bool,
+    ) -> (i32, Vec<Id<crate::system::nodes::Bond>>) {
         if self.g_status(g) == 2 {
             return (0, Vec::new());
         }
@@ -275,12 +280,13 @@ impl<F: Application> System<F> {
             let code = if self.n_constraints(g, true) <= 0 { 4 } else { 0 };
             return (code, Vec::new());
         }
-        let u = self.resolving_util(g);
+        let mut u = self.resolving_util(g);
         if self.util_not_resolvable(&u) {
             return (0, Vec::new());
         }
         let (mut tree, mut other) = (false, false);
-        for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        let mut within_set = false;
+        for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind;
             if self.d_status(d) == 2 || self.d_angle(d) || matches!(kind.0, 15 | 24 | 46) {
@@ -293,17 +299,33 @@ impl<F: Application> System<F> {
             if crate::measure::residual::effective_type(kind) != crate::model::kinds::ConstraintKind::DISTANCE {
                 return (0, Vec::new());
             }
-            let second = if self.d_nodes[d].flags & 4 != 0 {
-                std::mem::replace(&mut tree, true)
+            if self.d_nodes[d].flags & 4 != 0 {
+                if tree {
+                    return (0, Vec::new());
+                }
+                tree = true;
             } else {
-                std::mem::replace(&mut other, true)
-            };
-            assert!(
-                !(second || (tree && other)),
-                "resolvable_within_set (0x9014c0) of an offset node (the set kind 4) has no port (task C.1ew)"
-            );
+                if other {
+                    within_set = true;
+                    break;
+                }
+                other = true;
+            }
+            if tree && other {
+                within_set = true;
+                break;
+            }
         }
-        (4, u.bonds)
+        if !within_set {
+            return (4, u.bonds);
+        }
+        let bonds = u.bonds.clone();
+        let code = self.resolvable_within_set(g, &mut u, with_stack);
+        if code == 6 {
+            // `enquire_bonds` (0x922e40) pushes the bonds of the util from its top.
+            return (code, u.bonds.iter().rev().copied().collect());
+        }
+        (code, bonds)
     }
 
     /// The offset nodes of the tree of `node`, in the sequence of `gather_offset_tree(stack, true, true)` (0x76aa90)
@@ -508,6 +530,52 @@ impl<F: Application> System<F> {
         } else {
             distance
         }
+    }
+
+    /// Slot 129 (`offset_distance(true)`) of the geometry of the node `g`: [`Self::offset_distance`] of an offset
+    /// curve, or 0.0 for each other geometry (`DCM2_geometry::offset_distance`, 0x5d6d30). O(1).
+    #[must_use]
+    pub fn slot_offset_distance(&self, g: Id<GNode>) -> f64 {
+        if self.geometry(g).offset.is_some() {
+            self.offset_distance(g, true)
+        } else {
+            0.0
+        }
+    }
+
+    /// `DCM2_g_node::offset_root_num_wrt(other)` (0x76a4c0): the root of `g` with respect to `other` in one offset
+    /// tree, 2 if slot 129 of `other` is more than slot 129 of `g` (`comisd` with `seta`, thus a NaN gives 1), else 1.
+    /// O(1).
+    #[must_use]
+    pub fn offset_root_num_wrt(&self, g: Id<GNode>, other: Id<GNode>) -> i32 {
+        let own = self.slot_offset_distance(g);
+        i32::from(self.slot_offset_distance(other) > own) + 1
+    }
+
+    /// `DCM2_d_node::measure_offset_dimension(&m)` (0x409e80): the measured value of a d node between two nodes of one
+    /// offset tree (the bit 2 of d +296). The result is `true` and m. O(1).
+    ///
+    /// With g1 and g2 the nodes of the first bond (+120) and of its pair: m = |d2 − d1|, with d1 and d2 slot 129
+    /// (`true`) of the two geometries, read in this order. m becomes −m if the root 1 of the dimension data (slot 40)
+    /// is not `offset_root_num_wrt(g2, g1)`. Then m becomes −m again if `DCM2_dm_factorisable_chirality(g1, g2)`
+    /// (0x38d890) is `false` (two points) and the data has the bit 0 of the byte +122
+    /// ([`NEGATE_POINT_DISTANCE`](crate::model::dimension::flags::NEGATE_POINT_DISTANCE)).
+    #[must_use]
+    pub fn measure_offset_dimension(&self, d: Id<super::nodes::DNode>) -> (bool, f64) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let d1 = self.slot_offset_distance(g1);
+        let d2 = self.slot_offset_distance(g2);
+        let mut m = (d2 - d1).abs();
+        let data = &self.d_nodes[d].data;
+        if data.root(1) != self.offset_root_num_wrt(g2, g1) {
+            m = -m;
+        }
+        let points = self.geometry(g1).kind == GeometryKind::POINT && self.geometry(g2).kind == GeometryKind::POINT;
+        if points && data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0 {
+            m = -m;
+        }
+        (true, m)
     }
 
     /// `DCM2_idim_sys_manager::query_offset_distance(g, side, transformed)` (0x6922c0): the absolute distance of the

@@ -163,7 +163,7 @@ fn any_relaxed_hps(
         };
         return (helps, r.ok);
     }
-    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
+    if is_ellipse_like(g1.kind) || is_ellipse_like(g2.kind) {
         return (ellipse_relaxed_hps(data, g1, g2, globals), true);
     }
     let (mut h1, mut h2) = (new_help_point(g1), new_help_point(g2));
@@ -172,8 +172,14 @@ fn any_relaxed_hps(
     ([h1, h2, h3, h4].map(Help::Vector), ok)
 }
 
-/// [`relaxed_hps`] with an ellipse (the type 3) at one end. The help points of the ellipse are help parameters
-/// (`DCM2_help_point(e, false)`, 0x61c610 with the mask 0x3C0078). O(k) in the iterations of the projection.
+/// Return `true` for an ellipse (the type 3) and for an offset of an ellipse (the type 19). O(1).
+fn is_ellipse_like(kind: GeometryKind) -> bool {
+    matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+}
+
+/// [`relaxed_hps`] with an ellipse (the type 3) or an offset of an ellipse (the type 19) at one end. The help points of
+/// the curve are help parameters (`DCM2_help_point(e, false)`, 0x61c610 with the mask 0x3C0078). O(k) in the
+/// iterations of the projection.
 ///
 /// 1. `DCM2_dim_end::dm_help_point(e, he)` (0x38c340) of the end of the ellipse writes `new_parameter` of the
 ///    parameter of its help parameter (`dimension_parameter`), and gives 1. The other end gets
@@ -183,20 +189,22 @@ fn any_relaxed_hps(
 /// 3. `DCM2_gm_turning_point` goes to `DCM2_ellipse_turning_point(e, he, g, hg, he′, hg′, null)` (0x446fb0) with the
 ///    ellipse first: `point_turning_point`, the case 1 of a line, and `circle_turning_point` call it again in this
 ///    order. A point gives [`ellipse_point_turning_point`] and a circle [`ellipse_circle_turning_point`]. The result
-///    is 1.
+///    is 1. For an offset of an ellipse, `DCM2_gm_turning_point` goes to `DCM2_offset_ellipse_turning_point`
+///    (0x5dab60), which calls `DCM2_ellipse_turning_point` of the base ellipse (slot 114) with the same help points
+///    when the offset and its base have no extension.
 ///
 /// # Panics
 ///
-/// For two ellipses, for an ellipse end with no help parameter (the help parameter of `DCM2_help_point::new_vector`),
+/// For two ellipses (or offsets of ellipses), for an ellipse end with no help parameter (the help parameter of `DCM2_help_point::new_vector`),
 /// for a NORMAL (`DCM2_ellipse_normal_tp`, 0x4485a0), and for an other end that is not a point or a circle (task
 /// B.3). Also for the panics of the projections.
 fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometry, globals: &BondGlobals) -> [Help; 4] {
     let view = &globals.view;
-    let first = g1.kind == GeometryKind::ELLIPSE;
+    let first = is_ellipse_like(g1.kind);
     let (e, g) = if first { (g1, g2) } else { (g2, g1) };
     let (ie, ig) = if first { (0, 1) } else { (1, 0) };
     assert!(
-        g.kind != GeometryKind::ELLIPSE,
+        !is_ellipse_like(g.kind),
         "relaxed_hps (0x6fbcb0) of two ellipses comes with task B.3"
     );
     assert!(
@@ -215,10 +223,15 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
     }
     let mut he_out = HelpParameter::new(false);
     let mut hg_out = new_help_point(g);
+    let curve = if e.kind == GeometryKind::OFFSET_ELLIPSE {
+        e.offset_base()
+    } else {
+        *e
+    };
     match g.kind {
-        GeometryKind::POINT => ellipse_point_turning_point(e, &he, g, &mut he_out, &mut hg_out, globals),
+        GeometryKind::POINT => ellipse_point_turning_point(&curve, &he, g, &mut he_out, &mut hg_out, globals),
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
-            ellipse_circle_turning_point(e, &he, g, &hg, &mut he_out, &mut hg_out, globals)
+            ellipse_circle_turning_point(&curve, &he, g, &hg, &mut he_out, &mut hg_out, globals)
         }
         kind => panic!(
             "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",

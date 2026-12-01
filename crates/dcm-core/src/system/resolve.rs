@@ -946,7 +946,7 @@ impl<F: Application> System<F> {
         );
         if self.g_nodes[g].offset_parent.is_some() {
             // Slot 4 of the node data of an offset node is its own function (0x769760).
-            let (code, bonds) = self.offset_resolvable(g);
+            let (code, bonds) = self.offset_resolvable(g, with_stack);
             return (code, bonds, g);
         }
         self.g_nodes[g].flags &= !DANGLING;
@@ -1013,18 +1013,16 @@ impl<F: Application> System<F> {
             let one = u.dep == 1 && self.g_nodes[g].bond_counts.0[0] == 1;
             return if one { 4 } else { 0 };
         }
-        // The offsets of the node (decompiled lines 261 thru 268): an unresolved offset gives the set path, unless the
-        // last offset of the tree is fixed or frozen, which gives 0 at once.
+        // The offsets of the node (decompiled lines 261 thru 268): the last offset of the tree fixed or frozen gives 0
+        // at once. Else an unresolved offset gives `resolvable_within_set` (the set kind 4 for a curve), and its code 0
+        // goes to `locally_resolvable` (`LABEL_94`).
         let (unresolved, last_fixed) = u.offsets;
-        if unresolved && !last_fixed {
-            not_in_slice(
-                "resolvable_within_set of a free base curve with an unresolved offset",
-                0x90_14c0,
-                "C.1ew",
-            );
-        }
         if last_fixed {
             return 0;
+        }
+        if unresolved {
+            let code = self.resolvable_within_set(g, u, with_stack);
+            return if code != 0 { code } else { self.locally_resolvable(g, u) };
         }
         let ir = self.internally_resolvable(g, u);
         u.ic += u.er;

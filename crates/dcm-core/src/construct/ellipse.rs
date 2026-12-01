@@ -1061,11 +1061,13 @@ pub fn dm_set_help_parameter(
 ///    translation is (P − p) + (s·v)·(u.y, −u.x).
 /// 6. `then_translate`, then [`dm_set_help_parameter`] of the partner with t, and the result 2.
 ///
-/// The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an ellipse.
+/// The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an ellipse. An offset of an ellipse
+/// takes the same steps with its own evaluator: the static `t_p_pa` (0x788c50) has no test of `anti_aligned_offset`.
 ///
 /// # Panics
 ///
-/// For `t_p_pa_minimum`, for a partner that is not an ellipse (task G.7), for a bond with no dimension data, and for
+/// For `t_p_pa_minimum`, for a partner that is not an ellipse, an offset of an ellipse, or a spline (task G.7), for a
+/// bond with no dimension data, and for
 /// the panics of [`dm_get_parameter`].
 pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     // `DCM2_bond_data::help_point_available` asks for the geometry that moves (+0), at the end `b.order`.
@@ -1079,7 +1081,10 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+        ),
         "DCM2_t_p_pa (0x78cc00) of the partner type {} comes with task G.7",
         curve.kind.0
     );
