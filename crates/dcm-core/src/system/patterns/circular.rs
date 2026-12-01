@@ -119,6 +119,38 @@ pub fn cpattern_value_from_p(m: Vec2, f: Vec2, c: Vec2, args: &CircularValueArgs
     Some(map_into_range(r, 0.0, TWO_PI))
 }
 
+/// `cpattern_value_from_dir(M, F, root, winding, −m, pattern, &value, flip)` (0x7b5190): the step of a circular
+/// pattern from the directions of the geometry M that moves (+0) and of the partner F (+8). The result of the
+/// original is always 1. O(1).
+///
+/// 1. u = slot 172 of M (`direction(true, true)`), negated if `root & !2` is not 1, and v = slot 172 of F.
+/// 2. a = `atan2(u × v, u % v)`, or 0 if E > |u × v| and E > |u % v|, for the relative resolution E (the globals of F,
+///    +104). 2π is added to a negative angle.
+/// 3. Without `flip`: r = (2w·π + a) / (−m), negated for a negative sense. With `flip`: r = (2w·π +
+///    `map_into_range(2π − a, 0, 2π)`) / (−m), with no test of the sense.
+/// 4. The value is `map_into_range(r, 0, 2π)`.
+#[must_use]
+pub fn cpattern_value_from_dir(m: Vec2, f: Vec2, root: i32, args: &CircularValueArgs) -> f64 {
+    let u = if root & !2 == 1 { m } else { -m };
+    let dot = u.dot(f);
+    let cross = u.cross(f);
+    let a = if args.relative > cross.abs() && args.relative > dot.abs() {
+        0.0
+    } else {
+        let a = d3u::maths::atan2(cross, dot);
+        if a < 0.0 { a + TWO_PI } else { a }
+    };
+    let winding = f64::from(args.winding.wrapping_mul(2));
+    let divisor = f64::from(args.divisor);
+    let r = if args.flip {
+        (winding * PI + map_into_range(TWO_PI - a, 0.0, TWO_PI)) / divisor
+    } else {
+        let r = (winding * PI + a) / divisor;
+        if args.sense < 0 { -r } else { r }
+    };
+    map_into_range(r, 0.0, TWO_PI)
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_circular_pattern_node::initialise_value()` (slot 373, 0x7a3fe0). O(b) in the bonds, plus
     /// [`Self::lowest_residual_value`].
@@ -520,13 +552,12 @@ impl<F: Application> System<F> {
     /// `determine_value_from_bond` writes the value. With values: [`Self::test_unit`] decides if the value (or, for two
     /// lines, the value or the value − π) moves the state with `then_offset_1`.
     ///
+    /// An end (`gact_node`, then `goth_node`) that is a point, a circle, or a fixed radius circle, and that is
+    /// equivalent to the reference of the pattern (slot 369), skips the d node:
+    /// `DCM2_g_node::geometrically_equivalent(end, 512, reference)` (slot 340, 0x27dc70) ([`Self::equivalent_position`]).
+    ///
     /// Measured with `gdb` in `p4_circular_pattern`: the multiplier 2 gives `false`. The other branches are from
     /// reading only.
-    ///
-    /// # Panics
-    ///
-    /// For an end that is a point, a circle, or a fixed radius circle: `DCM2_g_node::geometrically_equivalent`
-    /// (0x27dc70) with the component 512 is not ported (task B.4).
     pub(crate) fn value_from_unit_multiplier(&mut self, g: Id<GNode>) -> bool {
         let mut value = 0.0;
         let mut two_lines = false;
@@ -551,11 +582,14 @@ impl<F: Application> System<F> {
             if m != 1 && m != -1 {
                 continue;
             }
-            assert!(
-                !ends.iter().any(|k| matches!(k.0, 0 | 2 | 12)),
-                "DCM2_g_node::geometrically_equivalent (0x27dc70) of value_from_unit_multiplier (0x79fac0) comes \
-                 with task B.4"
-            );
+            let reference = self.pattern_reference(g);
+            let end_nodes = [self.gact_node(star), self.goth_node(star)];
+            if end_nodes
+                .into_iter()
+                .any(|x| matches!(self.geometry(x).kind.0, 0 | 2 | 12) && self.equivalent_position(x, reference))
+            {
+                continue;
+            }
             let ok = self.determine_value_from_bond(d, g, &mut value);
             if ok {
                 two_lines = lines;
@@ -762,18 +796,24 @@ impl<F: Application> System<F> {
         self.cpattern_value(&b, g, winding, flip, value)
     }
 
+    /// `DCM2_g_node::geometrically_equivalent(a, 512, b)` (0x27dc70) of two nodes with a position: the component 512
+    /// goes to `DCM2_geometry::equivalent` (0x5cab40), which gives L > |p − q| for the positions p and q of the two
+    /// geometries (slot 169, `value(true)`) and the linear resolution L. O(1).
+    fn equivalent_position(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let (p, q) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
+        self.globals.resolutions.linear > (p - q).length()
+    }
+
     /// `DCM2_cpattern_value(bond, &value, flip)` (0x7b6890) for a bond whose third geometry is the circular pattern
     /// node `g`. The result is `true` for a value. O(1).
     ///
     /// m is the multiplier of the bond (slot 22). m = 0 gives `false`. With the alias +144 of the bond: 0 gives
     /// [`cpattern_value_from_p`] with `gm_value`, `gm_value_f`, the centre (slot 95), −m, and the winding root (slot
     /// 24). If it gives no value, `value` becomes `pattern_value(true)` and the result is `false`. The alias 3 tries
-    /// `cpattern_value_from_p` with the centre component (+121) first.
-    ///
-    /// # Panics
-    ///
-    /// For the alias 1 and for the angle component of the alias 3: `cpattern_value_from_dir` (0x7b5810) is not read
-    /// (task B.4).
+    /// `cpattern_value_from_p` with the centre component (+121) first. The alias 1, and the angle component (+122) of
+    /// the alias 3 after it, give [`cpattern_value_from_dir`] with the root of the bond: root 1 of the dimension data,
+    /// or the local root (+56) with no data, and 1 for a root 0.
     fn cpattern_value(&self, b: &BondData, g: Id<GNode>, winding: i32, flip: bool, value: &mut f64) -> bool {
         let m = b.pattern_multiplier;
         if m == 0 {
@@ -789,10 +829,17 @@ impl<F: Application> System<F> {
             flip,
         };
         let centre = self.pattern_centre(g);
-        let from_dir =
-            || -> ! { panic!("cpattern_value_from_dir (0x7b5810) of DCM2_cpattern_value comes with task B.4") };
+        let root = match b.kept_root() {
+            0 => 1,
+            root => root,
+        };
+        let view = b.globals.view;
+        let from_dir = |value: &mut f64| {
+            *value = cpattern_value_from_dir(b.moving().direction(&view), b.fixed().direction(&view), root, &args);
+            true
+        };
         match b.moving_alias.0 {
-            1 => from_dir(),
+            1 => from_dir(value),
             3 => {
                 if b.distance_part
                     && let Some(v) = cpattern_value_from_p(b.gm_value(), b.gm_value_f(), centre, &args)
@@ -800,10 +847,7 @@ impl<F: Application> System<F> {
                     *value = v;
                     return true;
                 }
-                if b.angle_part {
-                    from_dir();
-                }
-                false
+                b.angle_part && from_dir(value)
             }
             0 => {
                 if let Some(v) = cpattern_value_from_p(b.gm_value(), b.gm_value_f(), centre, &args) {
@@ -950,10 +994,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_g_node::geometrically_equivalent (0x27dc70)")]
-    fn a_unit_multiplier_of_two_points_stops_at_the_test_of_the_centre() {
+    fn a_unit_multiplier_skips_an_end_at_the_reference() {
+        // The end 3 is at the position of the reference 1, thus `geometrically_equivalent(end, 512, reference)`
+        // skips the only d node, and no value changes.
+        let (mut s, g, _) = model([0.0, 0.0], 1, false);
+        let before = s.pattern_value(g[3], true);
+        assert!(!s.value_from_unit_multiplier(g[3]));
+        assert_eq!(s.pattern_value(g[3], true).to_bits(), before.to_bits());
+        // The ends 2 and 3 away from the reference give a value from the bond.
         let (mut s, g, _) = model([0.0, 2.0], 1, false);
-        let _ = s.value_from_unit_multiplier(g[3]);
+        assert!(s.value_from_unit_multiplier(g[3]));
     }
 
     #[test]

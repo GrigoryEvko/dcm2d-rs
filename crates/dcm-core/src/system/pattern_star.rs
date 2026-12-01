@@ -585,7 +585,11 @@ impl<F: Application> System<F> {
         let origin = self.pattern_star_origin(d).expect("a pattern star has its origin");
         let (a, b, p) = (self.gact_node(star), self.goth_node(star), self.star_third_node(star));
         let kinds = [a, b].map(|g| self.geometry(g).kind);
-        let lines = kinds == [GeometryKind::LINE; 2] && self.geometry(p).kind == GeometryKind::LINEAR_PATTERN;
+        let lines = kinds == [GeometryKind::LINE; 2]
+            && matches!(
+                self.geometry(p).kind,
+                GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
+            );
         assert!(
             kinds == [GeometryKind::POINT; 2] || lines,
             "satisfied (0x40f150) of a pattern star of the geometry types {} and {} comes with task B.4",
@@ -619,6 +623,9 @@ impl<F: Application> System<F> {
     /// - A linear pattern of two lines (the type 1, decompiled lines 94 thru 114): `L > DCM2_gm_distance_to_point(q,
     ///   b)` with q = value(a) + u·(m·v). The value of a line (slot 169) is its base point.
     /// - A circular pattern (0x5c4d60): `L > ||a − c| − |b − c||`, with c = `pattern_centre(true)` (0x5b77e0).
+    /// - A circular pattern of two lines (the case 1 of 0x5c4d60): qa and qb are the projections of c onto the lines
+    ///   (`DCM2_gm_projected_point`). The result is `false` unless `L > ||qa − c| − |qb − c||` (`comisd` with `jbe`).
+    ///   Then [`circular_positions_angle_patterned`] of qa and qb, with L and the angle π/2 (the double at 0xb879b0).
     ///
     /// The values of the points are slot 169 (`value(true)`). Each compare is `>`, thus a NaN gives `false`.
     pub(crate) fn centre_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
@@ -630,6 +637,24 @@ impl<F: Application> System<F> {
             let u = pattern.pattern_direction(&view, true, true);
             let q = self.bond_geometry(a).value(&view) + u * (f64::from(m) * v);
             return l > super::star::gm_distance_to_point(q, &self.bond_geometry(b), &view);
+        }
+        if self.geometry(a).kind == GeometryKind::LINE {
+            let c = self.pattern_centre(p);
+            let qa = crate::system::compute::ln_projected_point(c, &self.bond_geometry(a), &view);
+            let qb = crate::system::compute::ln_projected_point(c, &self.bond_geometry(b), &view);
+            if crate::branch::jbe(l, ((qa - c).length() - (qb - c).length()).abs()) {
+                return false;
+            }
+            let r = self.globals.resolutions;
+            return circular_positions_angle_patterned(
+                &self.circular_pattern(p),
+                qa,
+                qb,
+                m,
+                l,
+                std::f64::consts::FRAC_PI_2,
+                r.relative,
+            );
         }
         let pb = self.bond_geometry(b).value(&view);
         let pa = self.bond_geometry(a).value(&view);
@@ -654,6 +679,11 @@ impl<F: Application> System<F> {
     ///   read again, and the flag becomes `normalised(d(a)) % d(b) > A`.
     /// - A circular pattern (0x5be9a0 and `positions_angle_patterned`, 0x5be620): refer to
     ///   [`circular_positions_angle_patterned`].
+    /// - A circular pattern of two lines or two ellipses (the mask 0xA of 0x5be9a0): x = (−m)·(s·v) with the sense s
+    ///   (+424) and v = `pattern_value(true)`, and (c, s') = `sincos(x)` (`DCM2_transform_2d::set_rotation`). The
+    ///   direction d(a) turns to w = (d.y·s' + d.x·c, d.y·c + d.x·(−s')) (`addpd`). The result is `|w × d(b)| ≤ A`
+    ///   (`setbe`, thus a NaN gives `true`). With the flag and that result, d(b) is read again, and the flag becomes
+    ///   `normalised(w) % d(b) > A`.
     pub(crate) fn angle_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32, flag: bool) -> bool {
         self.angle_patterned_flag(a, b, p, m, flag).0
     }
@@ -684,6 +714,21 @@ impl<F: Application> System<F> {
             let db = gb.direction(&view);
             return (result, da.normalised().dot(db) > r.angular);
         }
+        if pattern.kind == GeometryKind::CIRCULAR_PATTERN
+            && matches!(self.geometry(a).kind, GeometryKind::LINE | GeometryKind::ELLIPSE)
+        {
+            let circle = self.circular_pattern(p);
+            let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+            let d = ga.direction(&view);
+            let x = f64::from(m.wrapping_neg()) * (f64::from(circle.sense) * circle.value);
+            let (s, c) = d3u::maths::sincos(x);
+            let w = d3u::geom::Vec2::new((d.y * s) + (d.x * c), (d.y * c) + (d.x * -s));
+            let result = crate::branch::jbe(w.cross(gb.direction(&view)).abs(), r.angular);
+            if !(flag && result) {
+                return (result, true);
+            }
+            return (result, w.normalised().dot(gb.direction(&view)) > r.angular);
+        }
         let pb = self.bond_geometry(b).value(&view);
         let pa = self.bond_geometry(a).value(&view);
         if pattern.kind == GeometryKind::LINEAR_PATTERN {
@@ -691,14 +736,19 @@ impl<F: Application> System<F> {
             let n = d3u::geom::Vec2::new(u.y, -u.x);
             return (r.linear > (pa - pb).dot(n).abs(), true);
         }
-        let sense = self.geometry(p).pattern.map_or(1, |data| data.int_424);
-        let circle = CircularPattern {
+        let result =
+            circular_positions_angle_patterned(&self.circular_pattern(p), pa, pb, m, r.linear, r.angular, r.relative);
+        (result, true)
+    }
+
+    /// The values of the circular pattern node `p` that its tests read: the centre (slot 95), `pattern_value(true)`
+    /// (slot 86), and the sense (+424). O(1).
+    fn circular_pattern(&self, p: Id<GNode>) -> CircularPattern {
+        CircularPattern {
             centre: self.pattern_centre(p),
             value: self.pattern_value(p, true),
-            sense,
-        };
-        let result = circular_positions_angle_patterned(&circle, pa, pb, m, r.linear, r.angular, r.relative);
-        (result, true)
+            sense: self.geometry(p).pattern.map_or(1, |data| data.int_424),
+        }
     }
 
     /// `DCM2_circular_pattern::pattern_centre(true)` (slot 95, 0x5b77e0): the centre (+408) with the transform of the

@@ -172,6 +172,13 @@
 //!   `DCM2_dimension_data::inter_eq_current` (0x3861f0). `DCM2_dim_end::inter_eq_current` (0x3897e0) copies bit 0 of
 //!   +36 into bit 1, and the word changes from 1 to 3. The port did not do the step of the dimension data. It does it
 //!   (`dimension_data_inter_eq_current`), and the 4 rows went away. No new row showed.
+//!
+//! Task C.1fp removed the 6 rows of `x2_comsol_pattern` after the step 1219 (the application node cn 76 of the original
+//! and the internal node cn 73 of the port at the position 1 of the resolved list of the partition 2). The cause was
+//! the s index of a point on the two lines of a directed distance: `DCM2_g_node::calculate_s_index` (0x90fa80) gives
+//! the case 4 (2.0) to a point between two perpendicular lines when one of its COINCIDENT d nodes is a
+//! `DCM2_directed_support_d_node` (option 17402). The port gave the two-bond value 1.0, thus the level-1 heap gave
+//! another node first. No new row showed.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -182,21 +189,7 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
-pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("x2_comsol_pattern", "application after step 1219, partition 2, list resolved, position 1, node 0: original true, port false", PATTERN_STEP_1219),
-    ("x2_comsol_pattern", "creation_number after step 1219, partition 2, list resolved, position 1, node 0: original 76, port 73", PATTERN_STEP_1219),
-    ("x2_comsol_pattern", "identity_class after step 1219, partition 2, list resolved, position 1, node 0: original Some(34), port Some(5)", PATTERN_STEP_1219),
-    ("x2_comsol_pattern", "order after step 1219, partition 2, list resolved, position 2, node 18: original 18, port 23", PATTERN_STEP_1219),
-    ("x2_comsol_pattern", "parallel_class after step 1219, partition 2, list resolved, position 1, node 0: original Some(-1), port Some(1)", PATTERN_STEP_1219),
-    ("x2_comsol_pattern", "status after step 1219, partition 2, list resolved, position 1, node 0: original 0, port 11", PATTERN_STEP_1219),
-];
-
-/// The cause of the 6 rows of `x2_comsol_pattern` after the step 1219: the positions 1 and 2 of the resolved list of
-/// the partition 2 have other nodes (the original has the application node cn 76 at the position 1, the port the
-/// internal node cn 73). The same step has one `abort_dcm` more in the port (refer to `dcm_oracle::known`). Not
-/// measured (task B.4).
-pub const PATTERN_STEP_1219: &str =
-    "the resolved list after the step 1219 of x2_comsol_pattern is not measured (task B.4)";
+pub const KNOWN_STATE: &[(&str, &str, &str)] = &[];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
 /// variant, and the rows with the name of its scenario file. O(n) in the length of the list.

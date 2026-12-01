@@ -227,6 +227,7 @@ impl<F: Application> System<F> {
             } else {
                 1
             },
+            app_supplies: data.app_supplies,
         });
         let pattern = pattern.or_else(|| geometry.pattern_2d.map(|data| self.pattern_2d_value(&data)));
         let pattern = pattern.or_else(|| {
