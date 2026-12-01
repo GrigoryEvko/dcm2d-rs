@@ -536,7 +536,7 @@ pub fn dm_distance_with_side(
             "DCM2_dm_distance (0x395570) of an ellipse with the correction reads the globals of the projection: use \
              dm_distance_with_globals"
         );
-        let (ok, m) = crate::construct::ellipse::point_ellipse_measured_distance(g1, g2, data, view);
+        let (ok, m) = crate::construct::ellipse::point_ellipse_measured_distance(g1, g2, data, view, None);
         return (ok, m, true);
     }
     dm_distance_points(

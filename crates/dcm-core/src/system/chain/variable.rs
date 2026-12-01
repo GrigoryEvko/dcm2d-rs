@@ -18,8 +18,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use crate::measure::correct_points::{PointTolerances, dm_distance};
-use crate::measure::m_1d::{dm_distance_m_1d, takes_m_1d};
+use crate::measure::correct_points::{PointTolerances, dm_distance_with_globals};
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -197,7 +196,7 @@ impl<F: Application> System<F> {
     /// 1. A DISTANCE (0) or the type 38 with no directed record: `DCM2_d_node::directed_distance` gives 0.
     /// 2. `DCM2_dm_distance(&m, g1, g2, data, root, false, 0.0, null, null, null, false)` (0x395570). The root 0 with
     ///    no help point between two points goes to `DCM2_m_1d`, which gives the length of the difference of the two
-    ///    positions. Each other case is [`dm_distance`].
+    ///    positions. Each other case is [`crate::measure::correct_points::dm_distance`].
     ///
     /// Measured in `x2_comsol_params` (step 129): the DISTANCE 47 between the point 9 and the circle 12 with a help
     /// point at the circle gives 1 and m = 0x3ffc95f1171c8358 (the far side of the circle).
@@ -230,7 +229,7 @@ impl<F: Application> System<F> {
     /// 6. `directed_distance` (0x408630, [`Self::d_directed_distance`]): the directed types 1, 2, and 3 give
     ///    `DCM2_dm_measured_directed_distance` (0x391320). Each other result goes to step 7.
     /// 7. `DCM2_dm_distance(&m, g1, g2, data, root, false, 0.0, null, null, null, false)` (0x395570): the path of
-    ///    `DCM2_m_1d` ([`takes_m_1d`], then [`dm_distance_m_1d`]), else [`dm_distance`].
+    ///    `DCM2_m_1d`, else the ellipse ends, else the other ends ([`dm_distance_with_globals`]).
     ///
     /// The classes `DCM2_normal_d_node` (type 18), `DCM2_curve_length_d_node` (25), `DCM2_arc_length_d_node` (31),
     /// and the t star d nodes have their own slot 92. The callers of this function measure the base class only.
@@ -239,7 +238,7 @@ impl<F: Application> System<F> {
     ///
     /// For the steps 2 and 6, and for step 3 of an angle d node that is not the internal angle d node of an arc length
     /// (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
-    /// [`dm_distance_m_1d`], and [`dm_distance`].
+    /// and [`dm_distance_with_globals`].
     #[must_use]
     pub fn d_measured_value_in_present_state(&self, d: Id<DNode>) -> (bool, f64) {
         let node = &self.d_nodes[d];
@@ -269,19 +268,16 @@ impl<F: Application> System<F> {
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let root = node.circle_roots[1];
         let globals = self.bond_globals();
-        let view = globals.view;
         let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
         let data = &node.data;
-        if takes_m_1d(&a, &b, data, root) {
-            return dm_distance_m_1d(&a, &b, data, root, globals);
-        }
         let tol = PointTolerances {
             linear: globals.linear,
             accuracy: globals.accuracy,
             prepare_undone: self.globals.prepare_undone,
             circle_help_points: globals.circle_help_points,
         };
-        dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
+        // `DCM2_m_1d` first, then the ellipse ends with the globals of their dimension points, then the other ends.
+        dm_distance_with_globals(&a, &b, data, root, false, 0.0, &globals, tol)
     }
 
     /// `DCM2_dm_measured_angle(G1, G2)` (0x38d830): `DCM2_m_l_l_a` (0xb236c0) of the bond data of the geometries of

@@ -15,10 +15,12 @@ use dcm_frustum::app::Application;
 use super::System;
 use super::nodes::{DNode, GNode};
 use crate::construct::bond::BondGlobals;
-use crate::construct::ellipse::ellipse_line_turning_point;
+use crate::construct::ellipse::{ellipse_line_normal_np, ellipse_line_normal_tp, ellipse_line_turning_point};
 use crate::construct::geometry::BondGeometry;
 use crate::construct::line_intersection::{ellipse_line_intersection, parametric_line_intersection};
-use crate::construct::spline_root::{PN_DEFAULT, help_parameter_point, parametric_line_turning_point};
+use crate::construct::spline_root::{
+    PN_DEFAULT, help_parameter_point, parametric_line_normal_tp, parametric_line_turning_point,
+};
 use crate::measure::dimension_points::{HelpVector, gm_projected_point};
 use crate::model::arena::Id;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
@@ -77,6 +79,47 @@ fn curve_line_intersection(
     parametric_line_intersection(curve, hc.parameter(ctx.state, true), line, globals)
 }
 
+/// `DCM2_gm_normal_tp(g1, h1, g2, h2, h1, h2, nr)` (0x5d0780) of a curve and a line, in the two orders: a line first
+/// starts the function again with the curve first. The result is the new help parameter of the curve and the new help
+/// point of the line, or `None` for the result 0 (the help points do not change). O(k) in the iterations of a solve.
+///
+/// An ellipse goes to `DCM2_ellipse_normal_tp` (0x4485a0, [`ellipse_line_normal_tp`]), and the types 4 to 6 and 18 to
+/// 21 go to `DCM2_parametric_normal_tp` (0x783620, [`parametric_line_normal_tp`]).
+///
+/// # Panics
+///
+/// For the panics of the two functions.
+fn curve_line_normal_tp(
+    curve: &BondGeometry,
+    hc: &HelpParameter,
+    line: &BondGeometry,
+    limits: ParametricLimits,
+    globals: &BondGlobals,
+) -> Option<(HelpParameter, Vec2)> {
+    if curve.kind == GeometryKind::ELLIPSE {
+        return Some(ellipse_line_normal_tp(curve, hc, line, globals));
+    }
+    parametric_line_normal_tp(curve, hc, line, limits, globals)
+}
+
+/// `DCM2_gm_normal_np(g1, g2, h1, h2)` (0x5d1650) of a curve and a line with no help object on the curve, in the two
+/// orders: a line first starts the function again with the curve first. The result is the new help parameter of the
+/// curve and the new help point of the line. O(1).
+///
+/// # Panics
+///
+/// For a curve that is not an ellipse: `DCM2_parametric_normal_np` (0x777930) with `DCM2_gm_generate_dimensions`
+/// comes with task B.3.
+fn curve_line_normal_np(curve: &BondGeometry, line: &BondGeometry, globals: &BondGlobals) -> (HelpParameter, Vec2) {
+    assert!(
+        curve.kind == GeometryKind::ELLIPSE,
+        "DCM2_parametric_normal_np (0x777930) of a line and the curve type {} in get_help_points (0x73fa20) comes with \
+         task B.3",
+        curve.kind.0
+    );
+    ellipse_line_normal_np(curve, line, globals)
+}
+
 impl<F: Application> System<F> {
     /// The help points of a NORMAL `d` between a line and a parametric curve, in the sequence of the bonds:
     /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, true)` (0x73fa20). O(k) in the iterations of the solve.
@@ -90,20 +133,21 @@ impl<F: Application> System<F> {
     /// With a help object on the curve end (the decompiled labels 11 and 22): the point of the help parameter
     /// (`vector(true)`) goes onto the line (`DCM2_gm_projected_point`), unless the projection fails. Then with
     /// `normal_rotation` ([`Self::normal_rotation`]), [`Self::relax_normal_curve`]. Without it, a curve first
-    /// gives `DCM2_gm_normal_tp`, and a line first gives it only if the side of the p node of the curve
-    /// (`DCM2_g_node::parameter_node(d)`, then `discon_side`) is 2.
+    /// gives `DCM2_gm_normal_tp` ([`curve_line_normal_tp`]), and a line first gives it only if the side of the p
+    /// node of the curve (`DCM2_g_node::parameter_node(d)`, then `discon_side`) is 2.
     ///
     /// With no help object on the curve end (the decompiled label 16): with `normal_rotation`,
-    /// `DCM2_gm_intersection_point` with the two help points as the outputs. Without it, `DCM2_gm_normal_np`.
+    /// `DCM2_gm_intersection_point` with the two help points as the outputs. Without it, `DCM2_gm_normal_np`
+    /// ([`curve_line_normal_np`]).
     ///
-    /// The `nr_info` of the original gives no discontinuity for the curves of the port.
+    /// The `nr_info` of the original gives no discontinuity for the curves of the port. The result of the original
+    /// (0 for a failed solve) is not returned: `prepare_for_resolve` (0x743750) does not read it.
     ///
     /// # Panics
     ///
     /// - For a line end with a help object (`dm_help_point` of a line, task B.3).
-    /// - For `DCM2_gm_normal_tp` (0x5d0780) and `DCM2_gm_normal_np` (0x5d1650) of a line and a curve, and for the
-    ///   near point (`DCM2_gm_near_point`, 0x5ccef0) of a failed intersection with no help object (task B.3).
-    /// - For the panics of [`Self::relax_normal_curve`].
+    /// - For the near point (`DCM2_gm_near_point`, 0x5ccef0) of a failed intersection with no help object (task B.3).
+    /// - For the panics of [`Self::relax_normal_curve`], [`curve_line_normal_tp`], and [`curve_line_normal_np`].
     pub(super) fn curve_normal_help_points(&self, d: Id<DNode>) -> [EndHelp; 2] {
         let [b1, b2] = self.d_nodes[d].bonds;
         let [g1, g2] = [b1, b2].map(|h| self.bonds[h].g_node);
@@ -142,20 +186,23 @@ impl<F: Application> System<F> {
             if rotation {
                 (hc, hl) = self.relax_normal_curve(&gc, hc, &gl, &globals);
             } else {
-                let side = self
-                    .existing_p_node(curve, d)
-                    .map_or(PN_DEFAULT, |p| self.p_node_discon_side(p));
-                assert!(
-                    line_first && side != PN_DEFAULT,
-                    "DCM2_gm_normal_tp (0x5d0780) of a line and a curve in get_help_points (0x73fa20) comes with task \
-                     B.3"
-                );
+                // A line first asks the side of the p node of the curve (`parameter_node`, then `discon_side`) only
+                // after the projection. A side that is not 2 keeps the two help points (the result 1).
+                let side = if line_first {
+                    self.existing_p_node(curve, d)
+                        .map_or(PN_DEFAULT, |p| self.p_node_discon_side(p))
+                } else {
+                    PN_DEFAULT
+                };
+                if side == PN_DEFAULT
+                    && let Some((c, l)) = curve_line_normal_tp(&gc, &hc, &gl, limits, &globals)
+                {
+                    (hc, hl) = (c, l);
+                }
             }
+        } else if !rotation {
+            (hc, hl) = curve_line_normal_np(&gc, &gl, &globals);
         } else {
-            assert!(
-                rotation,
-                "DCM2_gm_normal_np (0x5d1650) of a line and a curve in get_help_points (0x73fa20) comes with task B.3"
-            );
             let Some((t, p)) = curve_line_intersection(&gc, &hc, &gl, &globals) else {
                 panic!(
                     "DCM2_gm_near_point (0x5ccef0) of a line and a curve with no intersection in get_help_points \

@@ -199,7 +199,7 @@ impl<F: Application> System<F> {
     /// For the first state 0 or 1 (`prune_without_t_nodes`, 0x415f00) and for the second state 1 (the statuses 11 and
     /// the new PARALLEL of `DCM2_geometries_parallel`): task L.3.
     fn satisfied_free_end_state(&mut self, d: Id<DNode>) {
-        if !self.d_node_satisfied(d) {
+        if !self.d_node_satisfied_option(d, 1) {
             return;
         }
         match self.constraint_solvability_state(d, 1) {
@@ -313,9 +313,9 @@ impl<F: Application> System<F> {
                     Some(status) => status,
                     None => continue,
                 },
-                // Decompiled line 199: a d node that is not satisfied (slot 107) or that is exciting (slot 144 with
-                // `true`) goes to LABEL_58.
-                3 if !self.d_node_satisfied(d) || self.exciting_for_merge(d) => {
+                // Decompiled line 199: a d node that is not satisfied (slot 107, `satisfied(1, 0, 0)`: no correction of
+                // the dimension points) or that is exciting (slot 144 with `true`) goes to LABEL_58.
+                3 if !self.d_node_satisfied_option(d, 1) || self.exciting_for_merge(d) => {
                     self.set_lock_end_statuses(d);
                     continue;
                 }
@@ -420,7 +420,7 @@ impl<F: Application> System<F> {
     fn between_fixed_status(&self, p: Id<Partition>, d: Id<DNode>) -> Option<NodeStatus> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let status = if self.fixing_by_lock(self.bonds[h1].g_node) || self.fixing_by_lock(self.bonds[h2].g_node) {
-            if !self.d_fixed_value(d) || !self.d_node_satisfied(d) {
+            if !self.d_fixed_value(d) || !self.d_node_satisfied_option(d, 1) {
                 return None;
             }
             NodeStatus::Redundant
@@ -486,7 +486,7 @@ impl<F: Application> System<F> {
         }
         let between_fixed_type =
             u32::try_from(node.kind.0).is_ok_and(|t| t <= 45 && (BETWEEN_FIXED_TYPES >> t) & 1 != 0);
-        if !between_fixed_type || !self.d_node_satisfied(d) {
+        if !between_fixed_type || !self.d_node_satisfied_option(d, 1) {
             return Some(NodeStatus::BetweenFixed);
         }
         self.d_nodes[d].flags |= D_BETWEEN_FIXED;
