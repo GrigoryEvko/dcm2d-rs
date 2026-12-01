@@ -126,6 +126,10 @@ pub struct NumericG {
     /// The record +120: the record whose minor radius this record shares (the minor radius step of
     /// `remove_equivalence_with`), as its index (+64). 0 for the null pointer, which `initialise` writes.
     pub minor_radius_to: i32,
+    /// The double +80 of the numeric geometry (+136): `init_numeric_g` (0xab7f00) writes the scale S of the subdiagram
+    /// (+432) there for an anisotropically scalable set (the types 8 and 9). The constructor of
+    /// `DCM2_numeric_geometry` (0x74dca0) writes the pair at +72 and +80 with the same constant as +40.
+    pub scale_scale: f64,
 }
 
 impl NumericG {
@@ -153,6 +157,7 @@ impl NumericG {
             parameter_scale: 1.0,
             radius_to: 0,
             minor_radius_to: 0,
+            scale_scale: 1.0,
         }
     }
 }
@@ -453,6 +458,11 @@ pub struct Subdiagram {
     /// writes that result to the byte +359. The base slot 8 is not called, thus the field stays 0 for each other
     /// subdiagram.
     pub last_chance_drag_mode: i32,
+    /// `true` for a `DCM2_scalable_set_subdiagram` (vtable 0xe161f8, constructor 0x955180): its slot 16
+    /// (`should_use_homotopy`, 0x9569f0) gives 0. Its slot 8 (`scaling_centre_fixed`, 0x9569d0) gives the byte +3672,
+    /// which is 0 in the port, because the compute of a set with a scaling centre geometry is a named stop. Thus its
+    /// slot 2 (`set_too_many_constraints`, 0x9569e0) does not occur, and the byte +3673 stays 0.
+    pub scalable_set: bool,
 }
 
 impl Subdiagram {
@@ -542,6 +552,7 @@ impl Subdiagram {
             singular_count: 0,
             singular_list: Vec::new(),
             last_chance_drag_mode: 0,
+            scalable_set: false,
         }
     }
 
@@ -1313,9 +1324,13 @@ impl<F: Application> System<F> {
     /// `box_copy_parametric` (0xaa8f00) does not run. The flagged d nodes of the callers are the d nodes of the v
     /// records (slot 65, `actual_d_node`, of each record with slot 3, `a_d_node`).
     ///
+    /// A set (the type bits 0x4000380) first boxes each of its members (slot 26) with this function. The types of a set
+    /// are not in the two masks, thus the set itself adds nothing.
+    ///
     /// # Panics
     ///
-    /// For a set (the recursion into its members) and for the panics of [`Self::box_parametric`].
+    /// For a set in the solving mode 5 (`box_set_perpendicular_line_intersections`) and for the panics of
+    /// [`Self::box_parametric`].
     pub(super) fn box_except_lines(
         &self,
         s: &Subdiagram,
@@ -1325,10 +1340,16 @@ impl<F: Application> System<F> {
         parametric: Option<&mut i32>,
     ) {
         let geometry = self.geometry(g);
-        assert!(
-            geometry.type_bit & SET_TYPE_BITS == 0,
-            "the box of a set (box_geometry_except_lines, 0xabcff0) comes with task N.3"
-        );
+        let mut parametric = parametric;
+        if geometry.type_bit & SET_TYPE_BITS != 0 {
+            for member in self.set_members(g) {
+                self.box_except_lines(s, member, bbox, boxed, parametric.as_deref_mut());
+            }
+            assert!(
+                self.partitions[self.subdiagram_partition(s)].mode != 5,
+                "box_set_perpendicular_line_intersections (0xabcff0) of the solving mode 5 comes with task N.3"
+            );
+        }
         let Ok(kind) = u32::try_from(geometry.kind.0) else {
             return;
         };

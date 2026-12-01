@@ -211,7 +211,8 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// The stop for a record that is a set (the type bits 0x4000380): the children of the set also go onto the stack.
+    /// The stop for a record that is a set (the type bits 0x4000380) with members: the children of the set also go
+    /// onto the stack. A set with no member adds only itself.
     fn save_copies(
         &self,
         records: &[super::subdiagram::NumericG],
@@ -224,7 +225,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             stack.push(r.node);
-            if type_bit & SET_TYPE_BITS != 0 {
+            if type_bit & SET_TYPE_BITS != 0 && !self.set_members(r.node).is_empty() {
                 return Err(format!("the children of a set in {function} are not in the slice"));
             }
         }
