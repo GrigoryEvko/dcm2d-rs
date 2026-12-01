@@ -624,6 +624,47 @@ mod tests {
         );
     }
 
+    /// A child of a dependence row keeps its matrix row when a new order of the construction moves the row, as the
+    /// pointer of the original does. A child of the list +336 does not change.
+    #[test]
+    fn the_construction_order_keeps_the_rows_of_the_dependence_children() {
+        use std::cell::RefCell;
+
+        use crate::numeric::dependence_row::{ChildRow, DependenceChild, DependenceRow};
+        use crate::numeric::process::MatrixRow;
+        use crate::numeric::solve::RowAt;
+        use crate::numeric::subdiagram::{NumericV, Subdiagram};
+        use crate::system::nodes::VNode;
+        let (_, [l1, l2, ..], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l1, false);
+        for &x in &d[..3] {
+            sub.rows.push(MatrixRow::of_record(0, &NumericV::new(VNode::D(x)), 0));
+        }
+        let child = |row| DependenceChild {
+            row,
+            matrix: RefCell::new(Vec::new()),
+        };
+        sub.dependence_rows.push(DependenceRow {
+            v: 0,
+            d: d[0],
+            dependent: l1,
+            dependee: l2,
+            identical: Vec::new(),
+            angle_step: 0.0,
+            step: 0.0,
+            children: vec![
+                child(ChildRow::Row(0)),
+                child(ChildRow::Row(2)),
+                child(ChildRow::Minimum(0)),
+            ],
+        });
+        sub.set_construction_order(&[RowAt::Matrix(2), RowAt::Matrix(0), RowAt::Matrix(1)]);
+        let rows: Vec<ChildRow> = sub.dependence_rows[0].children.iter().map(|c| c.row).collect();
+        assert_eq!(rows, [ChildRow::Row(1), ChildRow::Row(0), ChildRow::Minimum(0)]);
+        assert_eq!(sub.rows[1].d, VNode::D(d[0]));
+        assert_eq!(sub.rows[0].d, VNode::D(d[2]));
+    }
+
     /// The levels of `add_yet` for the third d node (one row) as the type 7, and as a DISTANCE. The level 5 adds
     /// nothing. Two rows add a DISTANCE at the level 1.
     #[test]

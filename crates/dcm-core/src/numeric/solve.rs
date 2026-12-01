@@ -13,6 +13,7 @@
 use dcm_frustum::app::Application;
 use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 
+use super::dependence_row::ChildRow;
 use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
@@ -157,23 +158,35 @@ impl Subdiagram {
     }
 
     /// Put the rows of the list +304 into a new order of the construction. `order` holds each row one time: the
-    /// matrix rows go into [`Self::rows`] in the new order, and the equation rows get their new positions. O(m).
+    /// matrix rows go into [`Self::rows`] in the new order, and the equation rows get their new positions. O(m + c)
+    /// in the rows and the children of the dependence rows.
+    ///
+    /// A child of a dependence row (+96 of a `DCM2_dependence_row`) holds a pointer to its matrix row in the
+    /// original. Thus a child of the port keeps its row: its index changes to the new position of the row.
     ///
     /// # Panics
     ///
     /// If `order` does not hold each matrix row one time.
     pub fn set_construction_order(&mut self, order: &[RowAt]) {
         let mut old: Vec<Option<MatrixRow>> = std::mem::take(&mut self.rows).into_iter().map(Some).collect();
+        let mut moved = vec![usize::MAX; old.len()];
         self.equation_order.clear();
         for &at in order {
             match at {
-                RowAt::Matrix(i) => self
-                    .rows
-                    .push(old[i].take().expect("each row goes to the list one time")),
+                RowAt::Matrix(i) => {
+                    moved[i] = self.rows.len();
+                    self.rows
+                        .push(old[i].take().expect("each row goes to the list one time"));
+                }
                 RowAt::Equation(e) => {
                     self.equation_order.push(e);
                     self.equation_row_after[e] = self.rows.len();
                 }
+            }
+        }
+        for child in self.dependence_rows.iter_mut().flat_map(|row| row.children.iter_mut()) {
+            if let ChildRow::Row(i) = &mut child.row {
+                *i = moved[*i];
             }
         }
     }
