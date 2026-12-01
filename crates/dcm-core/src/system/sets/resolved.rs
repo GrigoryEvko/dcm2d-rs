@@ -760,6 +760,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node_list::activate_computing_bonds()` (0x72b0a0) on `list`: slot 216 of each node, from the head. O(n
+    /// + s) in the nodes and the supports.
+    ///
+    /// The slot of a resolved set is `DCM2_resolved_set::activate_computing_bonds` (0x9119a0): each support in the
+    /// array +528 becomes active (`DCM2_h_node::activate`, [`Self::activate_bond`]). The other bond of each support
+    /// d node stays passive. The slot of a plain node and of a `DCM2_ladder_resolved_set` (0x5e8270) does nothing.
+    /// The function also walks the list of slot 26 (`glist`) of each node, and `DCM2_g_node::glist` (0x5e8270 too)
+    /// gives null. The classes `DCM2_arc_height`, `DCM2_min_dist_ineqs`, `DCM2_equally_local_pair`, and
+    /// `DCM2_equal_dist_chain_g_node` have their own slot 216, but the port does not make these nodes.
+    ///
+    /// `gdb` measured the CAD model of the seed 23095: the evaluate after `DCM_add_d(app#70)` resolves a set with
+    /// two DISTANCE supports. `resolve_set` (0x912d70) makes the two bonds of each support passive, and this function
+    /// makes the supports active again before `initialise_step_handlers`. Thus `valid_dnode` (0x9d4730) accepts the
+    /// two DISTANCE nodes, and the decreasing handler steps one of them.
+    pub fn activate_computing_bonds(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].set.is_some() {
+                for h in self.set_data(g).supports.clone() {
+                    self.activate_bond(h);
+                }
+            }
+        }
+    }
+
     /// `DCM2_resolved_set::dynamic_root_update()` (slot 80, 0x9119f0): `DCM2_dynamic_root_update` of the d node of
     /// each support, in the array +528 ([`Self::d_dynamic_root_update`]). O(n) in the supports.
     pub fn set_dynamic_root_update(&mut self, set: Id<GNode>) {
