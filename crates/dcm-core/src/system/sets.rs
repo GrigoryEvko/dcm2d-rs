@@ -220,10 +220,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::my_set(false)` (0x5f3c90): the set of the list of the node (slots 10 and 7 of the list). Only the
-    /// list of a `DCM2_set_g_node` has a set. The port has no such list, thus the result is `None`.
+    /// member list of a `DCM2_set_g_node` has a set ([`System::set_lists`]). O(1).
     #[must_use]
-    pub const fn my_set(&self, _g: Id<GNode>) -> Option<Id<GNode>> {
-        None
+    pub fn my_set(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        let list = self.g_nodes[g].links.list_field()?;
+        self.set_lists.get(&list).copied()
     }
 
     /// `DCM2_g_node::resolvable_as_set_member(kind, null)` (0x901050 and its part 0x8fefd0): `true` if the node can be

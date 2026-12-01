@@ -243,6 +243,9 @@ impl<F: Application> System<F> {
         if self.geometry(g).pattern_2d.is_some() {
             return self.pattern_2d_underdefined_calculate(g, d, a, at);
         }
+        if self.is_app_set(g) {
+            return self.set_underdefined_calculate(g, d, a, at);
+        }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
         let jiggled = self.underdefined_reads(g);
@@ -320,6 +323,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].equal_size.is_some() {
             self.equal_scalar_set_solved_status(g, f, at);
+            return;
+        }
+        if self.is_app_set(g) {
+            self.set_set_solved_status(g, f, at);
             return;
         }
         if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {

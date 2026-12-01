@@ -371,6 +371,10 @@ impl<F: Application> System<F> {
         if self.is_variable_g(g) {
             return self.variable_g_jiggle(g, jiggler, size, rotate);
         }
+        if self.is_app_set(g) {
+            // Slot 244 of a set g node is its own function (0x9638c0 and 0x7345c0).
+            return self.jiggle_set(g, jiggler, size, rotate);
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
             return false;

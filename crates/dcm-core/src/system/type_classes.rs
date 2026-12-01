@@ -83,6 +83,10 @@ impl GComp {
     pub const RELATIVE_TRANSFORM: Self = Self(0x8000);
     /// A scalar: the value of a variable g node (the sub class of the type 13, the table of the index 17)
     pub const SCALAR: Self = Self(0x40000);
+    /// A rigid set (`DCM_SET`, the type 10): the sub class of the type, the table of the index 16
+    pub const RIGID_SET: Self = Self(196_608);
+    /// A scalable set (`DCM_SCALABLE_SET`, the type 7): the sub class of the type, the table of the index 19
+    pub const SCALABLE_SET: Self = Self(196_640);
 
     /// `DCM2_g_component(DCM2_geometry_type)` (0x562080): the full mask of a geometry type. O(1).
     #[must_use]

@@ -125,13 +125,13 @@ impl<F: Application> System<F> {
         next
     }
 
-    /// `DCM2_ds_g_node_list::reset_identity_class()` (0x724ef0) on the unknown list of `p`: +144 of each node is 0.
-    /// The original also resets the members of a set (slot 26), and the slice has no set. O(n).
+    /// `DCM2_ds_g_node_list::reset_identity_class()` (0x724ef0) on the unknown list of `p`: +144 of each node is 0,
+    /// also of the members of each set (slot 26). O(n) in the nodes and the members.
     ///
     /// `prune_identity` calls it, and `prune_overconstrained` calls it at its start (0x64447c, measured with `gdb` in
     /// `x2_comsol_pattern`: the classes of the two identical fixed lines are 0 at `make_identical`).
     pub(crate) fn reset_identity_classes(&mut self, p: Id<Partition>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+        for g in self.g_list_tree(self.partitions[p].unknown) {
             self.g_nodes[g].identity_class = 0;
         }
     }

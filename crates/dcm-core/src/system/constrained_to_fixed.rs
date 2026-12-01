@@ -410,8 +410,9 @@ impl<F: Application> System<F> {
     ///
     /// `reset_geometries` walks the unknown list from the head. The integer +48 of each g node and of each r node of
     /// its radius bonds becomes 0. A free node (+140 is not 0) goes back to its position:
-    /// `DCM2_g_node::reset_transform` (0x5917c0). The original does not reach the set members (the type bits
-    /// 0x4000380). Then the d nodes of the dimension list, from the head: each node with an integer +48 that is not 0
+    /// `DCM2_g_node::reset_transform` (0x5917c0). After a set node (the type bits 0x4000380), its members get the same
+    /// steps: a free member of a free set goes back to its position. Then the d nodes of the dimension list, from the
+    /// head: each node with an integer +48 that is not 0
     /// calls slot 17 of its dimension data (`reset_help_points(false, false)`, 0x37fe20) on its two ends, and its
     /// integer becomes 0.
     fn ctf_destruct(&mut self, ctf: &Ctf) {
@@ -427,7 +428,21 @@ impl<F: Application> System<F> {
                 self.reset_transform(g, false);
             }
             if self.geometry(g).type_bit & 0x400_0380 != 0 {
-                not_ported("reset_geometries of a set node", 0x4d_3a32);
+                // The members of a set (0x4d3a32): the same integers, and slot 27 of the geometry
+                // (`reset_transform(false)`) of a free member of a free set.
+                let set_free = self.g_nodes[g].fixed != FixedState::FIXED;
+                for m in self.set_members(g) {
+                    self.g_nodes[m].number = 0;
+                    if let Some(list) = self.g_nodes[m].radius_bonds {
+                        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                            let r = self.radius_bonds[h].r_node;
+                            self.r_nodes[r].number = 0;
+                        }
+                    }
+                    if set_free && self.g_nodes[m].fixed != FixedState::FIXED {
+                        self.reset_transform(m, false);
+                    }
+                }
             }
         }
         let [dimensions, system, ..] = ctf.d_lists;

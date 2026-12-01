@@ -461,6 +461,9 @@ pub struct GNode {
     /// The data of a `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98), or `None` for each other node. Refer to
     /// [`super::decomposition::scalable_node`].
     pub scalable: Option<super::decomposition::scalable_node::ScalableData>,
+    /// The data of a set g node of the application (`DCM2_set_g_node` and its subclasses, the types 7 thru 10), or
+    /// `None` for each other node. Refer to [`super::set_node`].
+    pub app_set: Option<Box<super::set_node::SetNodeData>>,
 }
 
 impl GNode {
@@ -537,6 +540,7 @@ impl GNode {
             position: None,
             part_od: None,
             scalable: None,
+            app_set: None,
         }
     }
 

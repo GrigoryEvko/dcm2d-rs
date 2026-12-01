@@ -31,8 +31,6 @@ use crate::system::System;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::p_node::PNode;
 
-/// The type bits of a set geometry (0x4000380): a node with a member list (slot 26).
-const SET_TYPE_BITS: u32 = 0x400_0380;
 /// The bit of d node +296 for a d node between two fixed geometries.
 const D_BETWEEN_FIXED: u32 = 2;
 /// The `DCM_bs_dependence` value of an interpolation spline: slot 52 of the node data
@@ -123,10 +121,12 @@ impl<F: Application> System<F> {
     /// [`Self::imply_spline_control_con_int`]) with an or. Then `move_circle_tangent(g, list, D, a3)`
     /// ([`Self::move_circle_tangent`]) runs, and its result replaces the result only if the result is `false`.
     ///
+    /// A node with a member list (a set, slot 26) gets the rule on its member list instead, and the result gets that
+    /// result with an or.
+    ///
     /// # Panics
     ///
-    /// For a node with a member list (a set, slot 26): the original calls the rule on the members (task B.5). Also
-    /// for the panics of the called functions.
+    /// For the panics of the called functions.
     pub(crate) fn imply_spline_control_constraints(
         &mut self,
         list: Id<NodeList<GNode>>,
@@ -135,11 +135,12 @@ impl<F: Application> System<F> {
     ) -> bool {
         let mut result = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(data) = self.g_nodes[g].app_set.as_deref() {
+                let members = data.members;
+                result |= self.imply_spline_control_constraints(members, d, a3);
+                continue;
+            }
             let geometry = self.geometry(g);
-            assert!(
-                geometry.type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in DCM2_imply_spline_control_constraints (0x9ab940) come with task B.5"
-            );
             if geometry.kind != GeometryKind::SPLINE {
                 continue;
             }
