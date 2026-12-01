@@ -840,8 +840,10 @@ impl<F: Application> System<F> {
     /// 6. The bit 0x1000 of the data of each d node gives `DCM2_dynamic_root_update`
     ///    (`root_update_after_flag_0x1000`). The π-flip guard does not run with a star set.
     ///
-    /// The bonds of the original point to the dimension data of the d nodes. Thus the port reads the data again after
-    /// slot 368, which writes it.
+    /// The bonds of the original point to the dimension data that slot 170 of the loader gave. Thus the port reads the
+    /// data of that d node (`LoaderWrites::owner`) again after slot 368, which writes it. The port does not call slot
+    /// 170 again: its `DCM2_g_g_root` reads a line with no cache, and the original does not do this read (measured
+    /// with `gdb` in the CAD seed 36728).
     ///
     /// # Panics
     ///
@@ -891,9 +893,8 @@ impl<F: Application> System<F> {
         (b1.value, b2.value) = (v1, v2);
         b1.load_geom_f(f1);
         b2.load_geom_f(f2);
-        for (b, d) in [(&mut b1, d1), (&mut b2, d2)] {
+        for (b, owner) in [(&mut b1, w1.owner), (&mut b2, w2.owner)] {
             if b.dimension.is_some() {
-                let owner = self.compute_dimension_data(d);
                 b.dimension = Some(self.d_nodes[owner].data);
             }
             update_tangent_aligned(b);
