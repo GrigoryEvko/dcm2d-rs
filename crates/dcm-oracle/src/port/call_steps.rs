@@ -28,8 +28,10 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 41] = [
+pub const BOUND: [&str; 43] = [
     "DCM_change_chirality",
+    "DCM_equal_distance_help_point",
+    "DCM_equal_distance_help_parameter",
     "DCM_check_directed",
     "DCM_check_dimension",
     "DCM_transform_spline",
@@ -666,6 +668,26 @@ impl PortPlay {
                         .map_or_else(|| unwritten(2), |v| Value::doubles(&[v.x, v.y]));
                     Ok((vec![point], None))
                 })
+            }
+            "DCM_equal_distance_help_point" | "DCM_equal_distance_help_parameter" => {
+                let (g1, g2) = (typed.node(0)?, typed.node(1)?);
+                let Dimension::D(d) = typed.dimension(2)? else {
+                    return Err(format!("{name} of an r node: slot 228 of DCM2_r_node has no port"));
+                };
+                if name == "DCM_equal_distance_help_point" {
+                    Box::new(move |s| {
+                        let point = s
+                            .equal_distance_help_point(g1, g2, d)
+                            .map_or_else(|| unwritten(2), |(x, y)| Value::doubles(&[x, y]));
+                        Ok((vec![point], None))
+                    })
+                } else {
+                    Box::new(move |s| {
+                        let (result, value) = s.equal_distance_help_parameter(g1, g2, d);
+                        let value = value.map_or_else(|| unwritten(1), |v| Value::doubles(&[v]));
+                        Ok((vec![value], Some(Value::Int(result.into()))))
+                    })
+                }
             }
             "DCM_set_non_algebraic" => {
                 let n = typed.int(0)?;

@@ -11,7 +11,7 @@ use core::ptr::null_mut;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::dof::DofWrite;
-use dcm_core::system::nodes::GNode;
+use dcm_core::system::nodes::{DNode, GNode};
 use dcm_types::enums::{CheckResult, ChiralityStatus, DofResultStatus};
 use dcm_types::ffi;
 
@@ -321,4 +321,88 @@ pub unsafe extern "C" fn DCM_help_point(
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// The three nodes of the two equal distance enquiries. The original reads the partitions and the slots of the nodes
+/// with no check, thus a null node or an r node stops the process.
+fn equal_distance_nodes(
+    system: &System<CApp>,
+    name: &str,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    dn: *mut ffi::d_node,
+) -> (Id<GNode>, Id<GNode>, Id<DNode>) {
+    if gn1.is_null() || gn2.is_null() || dn.is_null() {
+        fatal(name, "a node is null, and the original reads it with no check");
+    }
+    let g1 = g_node(system, name, gn1);
+    let g2 = g_node(system, name, gn2);
+    let NodeId::D(d) = node(system, name, dn.cast()) else {
+        fatal(name, "the node is not a d node. Slot 228 of an r node has no port");
+    };
+    (g1, g2, d)
+}
+
+/// `DCM_equal_distance_help_point(ds, gn1, gn2, dn, point)` (0x39ab20): `dimension_system::equal_distance_help_point`
+/// (0x3a5710) calls the manager (0x692bc0). Refer to `System::equal_distance_help_point` of the core. The function
+/// writes the two values of `point` only if the core gives a point.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, `gn1` and `gn2` live g nodes of it, and `dn` a live d node of it.
+/// `point` must point to two writable values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_equal_distance_help_point(
+    ds: *mut ffi::dimension_system,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    dn: *mut ffi::d_node,
+    point: *mut f64,
+) {
+    const NAME: &str = "DCM_equal_distance_help_point";
+    let work = |system: &mut System<CApp>| {
+        let (g1, g2, d) = equal_distance_nodes(system, NAME, gn1, gn2, dn);
+        if let Some((x, y)) = system.equal_distance_help_point(g1, g2, d) {
+            if point.is_null() {
+                fatal(NAME, "the point is null, and the original writes it with no check");
+            }
+            // SAFETY: the caller guarantees two writable values at `point`.
+            unsafe { point.cast::<[f64; 2]>().write_unaligned([x, y]) };
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_equal_distance_help_parameter(ds, gn1, gn2, dn, value)` (0x39ab30):
+/// `dimension_system::equal_distance_help_parameter` (0x3a5900) calls the manager (0x692c00). Refer to
+/// `System::equal_distance_help_parameter` of the core. The function writes `value` only if the core gives a value.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, `gn1` and `gn2` live g nodes of it, and `dn` a live d node of it.
+/// `value` must point to one writable value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_equal_distance_help_parameter(
+    ds: *mut ffi::dimension_system,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    dn: *mut ffi::d_node,
+    value: *mut f64,
+) -> c_int {
+    const NAME: &str = "DCM_equal_distance_help_parameter";
+    let work = |system: &mut System<CApp>| -> c_int {
+        let (g1, g2, d) = equal_distance_nodes(system, NAME, gn1, gn2, dn);
+        let (result, written) = system.equal_distance_help_parameter(g1, g2, d);
+        if let Some(v) = written {
+            if value.is_null() {
+                fatal(NAME, "the value is null, and the original writes it with no check");
+            }
+            // SAFETY: the caller guarantees one writable value at `value`.
+            unsafe { value.write_unaligned(v) };
+        }
+        result
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
 }

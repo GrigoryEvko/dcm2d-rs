@@ -13,6 +13,8 @@
 //! - `DCM_move_to_set` of a geometry into a different geometry or out of its set
 //! - `DCM_check_directed` of two geometries with a direction or with none, and `DCM_check_dimension` of two
 //!   geometries with the application pointer of a live dimension
+//! - `DCM_equal_distance_help_point` and `DCM_equal_distance_help_parameter` of a live d node (not an equal distance)
+//!   on two geometries
 //! - `DCM_add_e_value`, `DCM_add_e_pointer_value`, `DCM_add_v_to_e_value`, and `DCM_add_dv`: an equation with no
 //!   term and a fixed constant, a fixed coefficient of a variable of the session, and a distance to a variable.
 //!
@@ -55,7 +57,8 @@ impl Sketch {
         for _ in 0..self.rng.between(2, 5) {
             let geometry = self.live_g.clone();
             let splines = self.live_splines();
-            let (step, changes) = match self.rng.weighted(&[0.18, 0.13, 0.13, 0.09, 0.13, 0.09, 0.13, 0.12]) {
+            let weights = [0.17, 0.12, 0.12, 0.08, 0.12, 0.08, 0.12, 0.11, 0.08];
+            let (step, changes) = match self.rng.weighted(&weights) {
                 0 => (self.transform_spline_call(&geometry, &splines), true),
                 1 => (self.discontinuities_call(&geometry, &splines), false),
                 2 => {
@@ -74,7 +77,8 @@ impl Sketch {
                 4 => (self.enquire_spline_step(&geometry, &splines), false),
                 5 => (self.move_to_set_call(&geometry), true),
                 6 => (self.equation_call(&geometry), true),
-                _ => (self.check_call(&geometry), false),
+                7 => (self.check_call(&geometry), false),
+                _ => (self.equal_distance_call(&geometry), false),
             };
             let Some(step) = step else { continue };
             self.steps.push(step);
@@ -141,6 +145,39 @@ impl Sketch {
         Some(call(
             "DCM_check_dimension",
             vec![Arg::App(d), g1, g2, Arg::Null, Arg::Null],
+        ))
+    }
+
+    /// A call of `DCM_equal_distance_help_point` or `DCM_equal_distance_help_parameter` with a live d node of the
+    /// session (a dimension with two geometries or more, not an r node), on its first two geometries or (with the chance
+    /// 0.3) on two random geometries. The CAD session makes no equal distance, thus the d node is not one.
+    fn equal_distance_call(&mut self, geometry: &[u32]) -> Option<Step> {
+        let d_nodes: Vec<(u32, [u32; 2])> = self
+            .live_d
+            .iter()
+            .filter_map(|&d| {
+                let spec = self.dimensions.iter().find(|spec| spec.id == d)?;
+                match spec.geometry[..] {
+                    [g1, g2, ..] => Some((d, [g1, g2])),
+                    _ => None,
+                }
+            })
+            .collect();
+        if d_nodes.is_empty() || geometry.is_empty() {
+            return None;
+        }
+        let (d, mut pair) = d_nodes[self.rng.below(d_nodes.len())];
+        if self.rng.chance(0.3) {
+            pair = [0, 1].map(|_| geometry[self.rng.below(geometry.len())]);
+        }
+        let function = if self.rng.chance(0.5) {
+            "DCM_equal_distance_help_point"
+        } else {
+            "DCM_equal_distance_help_parameter"
+        };
+        Some(call(
+            function,
+            vec![Arg::Node(pair[0]), Arg::Node(pair[1]), Arg::Node(d)],
         ))
     }
 
@@ -309,6 +346,8 @@ mod tests {
             "DCM_add_e_value",
             "DCM_add_e_pointer_value",
             "DCM_check_directed",
+            "DCM_equal_distance_help_point",
+            "DCM_equal_distance_help_parameter",
         ] {
             assert!(calls.contains(function), "no call of {function}");
         }

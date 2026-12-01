@@ -259,42 +259,6 @@ pub unsafe extern "C" fn DCM_enquire_conic(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_enquire_conic")
 }
-/// `DCM_equal_distance_help_parameter` calls `dimension_system::equal_distance_help_parameter(g_node *, g_node *, d_node *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_equal_distance_help_parameter(
-    ds: *mut ffi::dimension_system,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-    dn: *mut ffi::d_node,
-    values: *mut f64,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_equal_distance_help_parameter")
-}
-/// `DCM_equal_distance_help_point` calls `dimension_system::equal_distance_help_point(g_node *, g_node *, d_node *, double *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_equal_distance_help_point(
-    ds: *mut ffi::dimension_system,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-    dn: *mut ffi::d_node,
-    values: *mut f64,
-) {
-    crate::not_implemented("DCM_equal_distance_help_point")
-}
 /// `DCM_query_offset_distance` calls `dimension_system::query_offset_distance(g_node *, DCM_offset_side *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

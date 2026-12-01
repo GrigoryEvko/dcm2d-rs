@@ -44,6 +44,7 @@ pub mod enquiries;
 pub mod equal_distance;
 mod equal_distance_cases;
 mod equal_distance_consistencies;
+pub mod equal_distance_help;
 mod equal_distance_implied;
 mod equal_distance_parallelogram;
 mod equal_distance_quadrilateral;
