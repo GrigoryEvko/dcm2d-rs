@@ -1091,7 +1091,7 @@ impl<F: Application> System<F> {
                 EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD => self.equal_scalar_initialise_value(g),
                 // Slot 375 of a `DCM2_external_equal_dist` (0x4bfa20) does nothing. Refer to
                 // `assert_measured_external_size` in the module `external_equal` for the rules.
-                EqualSizeKind::External => self.assert_measured_external_size(p, g),
+                EqualSizeKind::External => self.assert_measured_external_size(g),
             }
         }
     }
