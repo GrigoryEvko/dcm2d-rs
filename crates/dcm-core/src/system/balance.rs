@@ -265,6 +265,8 @@ impl<F: Application> System<F> {
     /// the counts +2448 and +2452 and the info +2456, and does the abort test again. The second test changes no
     /// count.
     pub fn partition_constraint_balance(&mut self, p: Id<Partition>) -> PartitionBalance {
+        // The byte +247 of the manager globals (`DCM2_set_maintain_dependee_constraints`), decompiled line 111.
+        self.assert_backdoor_defaults("DCM2_idimension_system::constraint_balance (0x64d670)");
         if self.user_abort(false) {
             return PartitionBalance::default();
         }

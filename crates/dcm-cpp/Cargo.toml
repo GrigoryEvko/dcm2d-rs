@@ -12,6 +12,7 @@ name = "dcu2d"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+d3u.workspace = true
 dcm-types.workspace = true
 dcm-core.workspace = true
 dcm-capi = { path = "../dcm-capi" }

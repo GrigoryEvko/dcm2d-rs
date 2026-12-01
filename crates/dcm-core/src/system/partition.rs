@@ -124,8 +124,12 @@ impl<F: Application> System<F> {
     /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a midpoint
     /// between two fixed points with a fixed line (task B.4), and the open items of task K.3: two identical fixed
     /// geometries (not measured in `partition()`), a bounded fixed line, and `add_between_all_fixed` of the localised
-    /// modes.
+    /// modes. Also if a backdoor changed a value of the manager globals whose readers have no port (refer to
+    /// [`Self::assert_backdoor_defaults`]).
     pub fn partition(&mut self) -> bool {
+        // The byte +242 of the manager globals is a test of this function. The other values of the backdoors have
+        // their readers in the solve after it.
+        self.assert_backdoor_defaults("DCM2_idim_sys_manager::partition (0x6ac5a0)");
         self.partitioned = true;
         let main = self.main;
         if self.repartition.is_empty() && self.is_empty_partition(main) {

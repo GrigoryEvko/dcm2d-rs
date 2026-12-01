@@ -66,6 +66,7 @@ use crate::curves::{EnquiryArrays, add_spline_args, choices, condition_enums, co
 
 mod api_steps;
 mod auto;
+mod backdoors;
 mod call_steps;
 
 /// The control g nodes of the data of a spline, in their sequence.
@@ -2009,7 +2010,7 @@ impl PortRunner {
                 name: name.clone(),
                 args: vec![Value::Int(1)],
             });
-            system.globals.all_numerical = true;
+            system.system_int_backdoor(dcm_core::system::backdoors::SystemInt::AllNumerical, 1);
             system.app.push(Entry::Return {
                 name,
                 out: Vec::new(),
@@ -2391,7 +2392,7 @@ impl PortPlay {
             Step::MathsFrustum { empty } => self.maths_frustum(*empty),
             Step::FileOutput { function, n } => self.file_output(function, *n)?,
             Step::Backdoor { function, args } => self.backdoor(function, args),
-            Step::CppObject { class, .. } => Self::cpp_object(class),
+            Step::CppObject { class, .. } => self.cpp_object(class),
         })
     }
 

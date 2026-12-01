@@ -87,6 +87,7 @@ dependencies = [
 name = "dcm-cpp"
 version = "0.1.0"
 dependencies = [
+ "d3u",
  "dcm-capi",
  "dcm-core",
  "dcm-types",
