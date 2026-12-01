@@ -15,6 +15,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
+use super::conic::{FIXED_RHO_BEZIER, FIXED_SHAPE_BEZIER, PARABOLA, RIGID, SCALABLE};
 use super::nodes::{DNode, FixedState, GNode, Geometry};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -28,16 +29,6 @@ use crate::model::status::NodeStatus;
 const SET_TYPE_BITS: u32 = 0x400_0380;
 /// The status `UNRESOLVED` of `DCM2_g_node::set_status` in `process_conic`.
 const UNRESOLVED: i32 = 1;
-/// `DCM_CONIC_RIGIDITY_RIGID`
-const RIGID: i32 = 0;
-/// `DCM_CONIC_RIGIDITY_SCALABLE`
-const SCALABLE: i32 = 1;
-/// `DCM_CONIC_TYPE_FIXED_SHAPE_BEZIER`
-const FIXED_SHAPE_BEZIER: i32 = 1;
-/// `DCM_CONIC_TYPE_FIXED_RHO_BEZIER`
-const FIXED_RHO_BEZIER: i32 = 2;
-/// `DCM_CONIC_SHAPE_PARABOLA`
-const PARABOLA: i32 = 1;
 /// The kind (+556) of a rho variable: the constructor 0xb7da80 writes 3.
 const RHO_KIND: i32 = 3;
 

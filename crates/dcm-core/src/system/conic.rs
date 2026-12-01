@@ -60,19 +60,19 @@ pub mod bits {
 use bits::*;
 
 /// `DCM_CONIC_TYPE_FIXED_SHAPE_BEZIER`: the application gives the shape, and the rho is fixed by the shape.
-const FIXED_SHAPE_BEZIER: i32 = 1;
+pub(super) const FIXED_SHAPE_BEZIER: i32 = 1;
 /// `DCM_CONIC_TYPE_FIXED_RHO_BEZIER`
-const FIXED_RHO_BEZIER: i32 = 2;
+pub(super) const FIXED_RHO_BEZIER: i32 = 2;
 /// `DCM_CONIC_SHAPE_PARABOLA`
-const PARABOLA: i32 = 1;
+pub(super) const PARABOLA: i32 = 1;
 /// `DCM_CONIC_SHAPE_HYPERBOLA`
 const HYPERBOLA: i32 = 2;
 /// `DCM_CONIC_SHAPE_ELLIPSE`
 const ELLIPSE: i32 = 0;
 /// `DCM_CONIC_RIGIDITY_RIGID`
-const RIGID: i32 = 0;
+pub(super) const RIGID: i32 = 0;
 /// `DCM_CONIC_RIGIDITY_SCALABLE`
-const SCALABLE: i32 = 1;
+pub(super) const SCALABLE: i32 = 1;
 /// The option 17701 (`FV77_CP_VECTORS`, 1 by default): the rules of the control vectors of the version 77.
 const CP_VECTOR_RULES: i32 = 17701;
 /// The option 10000 (caching).
@@ -1549,5 +1549,75 @@ mod tests {
             }
         );
         assert_eq!(s.update_conic(None, None, None).status, ConicStatus::BadData);
+    }
+
+    /// A flexible conic on the points of [`three_points`], with the rho 0.35.
+    fn flexible() -> (System<TestApp>, Id<GNode>) {
+        let (mut s, points) = three_points();
+        let nodes: Vec<_> = points.iter().copied().map(Some).collect();
+        let g = s
+            .add_conic_g(AppPtr::from_addr(9), &data(Some(&nodes), None))
+            .node
+            .expect("a conic");
+        (s, g)
+    }
+
+    #[test]
+    fn the_undo_and_the_swap_exchange_the_caches() {
+        let (mut s, g) = flexible();
+        s.conic_mut(g).app.curve.set_control_point(1, Vec2::new(1.0, 2.0));
+        s.conic_undo(g, PREVIOUS);
+        assert_eq!(s.conic(g).app.curve.conic_control_point(1), Vec2::new(1.0, 1.0));
+        assert_eq!(
+            s.conic(g).copies[PREVIOUS].curve.conic_control_point(1),
+            Vec2::new(1.0, 2.0)
+        );
+        s.conic_swap_previous_inter(g);
+        assert_eq!(
+            s.conic(g).copies[INTER].curve.conic_control_point(1),
+            Vec2::new(1.0, 2.0)
+        );
+        assert_eq!(
+            s.conic(g).copies[PREVIOUS].curve.conic_control_point(1),
+            Vec2::new(1.0, 1.0)
+        );
+        s.conic_undo(g, INTER);
+        assert_eq!(s.conic(g).app.curve.conic_control_point(1), Vec2::new(1.0, 2.0));
+        s.conic_reload_copy(g, INTER);
+        assert_eq!(s.conic(g).copies[INTER].curve, s.conic(g).app.curve);
+    }
+
+    #[test]
+    fn the_refresh_callout_needs_a_free_flexible_conic() {
+        let (mut s, g) = flexible();
+        assert!(s.will_call_application_conic_update(g, ConicUpdateReason::Refresh));
+        assert!(s.will_call_application_conic_update(g, ConicUpdateReason::Cache));
+        s.conic_mut(g).rigidity = SCALABLE;
+        assert!(!s.will_call_application_conic_update(g, ConicUpdateReason::Refresh));
+        s.conic_mut(g).rigidity = RIGID;
+        assert!(!s.will_call_application_conic_update(g, ConicUpdateReason::Refresh));
+        assert!(s.will_call_application_conic_update(g, ConicUpdateReason::Cache));
+        s.conic_mut(g).rigidity = 2;
+        let p = s.partition_of(g);
+        s.partitions[p].last_command = 9;
+        assert!(!s.will_call_application_conic_update(g, ConicUpdateReason::Refresh));
+        s.partitions[p].last_command = 0;
+        s.g_nodes[g].fixed = FixedState::FIXED;
+        assert!(!s.will_call_application_conic_update(g, ConicUpdateReason::Refresh));
+    }
+
+    #[test]
+    fn identical_caches_need_the_same_points_and_rho() {
+        let (s, g) = flexible();
+        let r = s.globals.resolutions;
+        let lg = s.globals.linear_accuracy;
+        let a = s.conic(g).app.clone();
+        let mut b = a.clone();
+        assert!(a.identical_to_acc(&b, r.relative, lg));
+        b.curve.set_control_point(2, Vec2::new(2.0, 2.0 * lg));
+        assert!(!a.identical_to_acc(&b, r.relative, lg));
+        let mut c = a.clone();
+        c.curve.set_bezier_rho(0.5);
+        assert!(!a.identical_to_acc(&c, r.relative, lg));
     }
 }
