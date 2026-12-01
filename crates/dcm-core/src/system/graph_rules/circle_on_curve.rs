@@ -215,11 +215,13 @@ impl<F: Application> System<F> {
                             .into_iter()
                             .find(|&h| self.concentric(self.other_node(h), c));
                         let Some(m_centre) = m_centre else {
-                            assert!(
-                                list.is_none(),
-                                "the make of a COINCIDENT in implied_circle_on_line_1 (0x9e6900, LABEL_49) comes \
-                                 with task B.5"
-                            );
+                            let Some(list) = list else {
+                                continue;
+                            };
+                            let bonds = [tangent, circle_point, point_line, point_m];
+                            if self.circle_on_line_make(p, c, [line, point, m], bonds, list) {
+                                return true;
+                            }
                             continue;
                         };
                         let figure = CircleOnLine {
@@ -240,6 +242,92 @@ impl<F: Application> System<F> {
             }
         }
         false
+    }
+
+    /// The path `LABEL_49` of `implied_circle_on_line_1` (0x9e6900, decompiled lines 493 to 564) with D, for the
+    /// circle `c`, the tangent line L, the point P, and the line M through P perpendicular to L with no COINCIDENT
+    /// to a node concentric with C. The result is `true` if the function makes the COINCIDENT, and then the rule
+    /// returns `true`. O(b) in the bonds of the nodes.
+    ///
+    /// 1. `DCM2_g_node::a_concentric_point(C, D, false, null)` (0x5ffdc0): the concentric point Q of C
+    ///    (`concentric_point(false)`).
+    /// 2. If Q is concentric to C and `allowed_implication(Q, M)` is `true`: with no `ig_normal_line` at M +336 (slot
+    ///    4 of the object, only for the line T of a NORMAL) and with C not tangent to M (`tangent_to`), the make occurs
+    ///    if C, L, or P is not fixed (+140), or if the distance of Q from M (`DCM2_gm_distance_to_point`) is less than
+    ///    L.
+    /// 3. The make: `make_constraint(Q, M, COINCIDENT, D, null, true, null, true, NOT_SPECIFIED, 3, false)`
+    ///    (0x5f0ff0, [`Self::make_constraint`]).
+    /// 4. With `collect_constraint_loops(0)`, a `DCM2_constraint_loop` ("implied_circle_on_line_1"):
+    ///    `add_implied_circle_on_line_1_loop` (0x9d8b70) adds the d nodes of the bonds C–L (the tangent), C–P, P–L, and
+    ///    P–M, then seven paths, and `add_implied` adds the new COINCIDENT. With the bond h of M of the new COINCIDENT
+    ///    (the pair of its first bond), the paths are (Q, C, the position), (L, M, the direction), (C, C, the circle),
+    ///    (P, P, the position), (P, P, the position), (L, the node of P–L, the line offset), and (M, M, the line
+    ///    offset).
+    ///
+    /// Measured with `gdb` in the wide session of the seed 19711: after the construction of a NORMAL, the line of the
+    /// NORMAL goes through the foot point P and is perpendicular to the tangent T, and the rule makes a COINCIDENT of
+    /// the centre and the line of the NORMAL.
+    ///
+    /// # Panics
+    ///
+    /// For a circle with no concentric point (the new internal point and its CONCENTRIC of `a_concentric_point`): task
+    /// B.5.
+    fn circle_on_line_make(
+        &mut self,
+        p: Id<Partition>,
+        c: Id<GNode>,
+        nodes: [Id<GNode>; 3],
+        bonds: [Id<Bond>; 4],
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
+        let [line, point, m] = nodes;
+        let Some(centre) = self.concentric_point(c, false) else {
+            panic!(
+                "the new concentric point of a_concentric_point (0x5ffdc0) in implied_circle_on_line_1 (0x9e6900) \
+                 comes with task B.5"
+            )
+        };
+        if !self.concentric(centre, c) || !self.allowed_implication(centre, m) {
+            return false;
+        }
+        let normal_line = self.g_nodes[m].normal_ig.is_some_and(|ig| ig.line);
+        if normal_line || self.tangent_to(c, m) {
+            return false;
+        }
+        let fixed = |s: &Self, g: Id<GNode>| s.g_nodes[g].fixed.0 == 0;
+        let make = !fixed(self, c) || !fixed(self, line) || !fixed(self, point) || {
+            let view = self.bond_globals().view;
+            let q = self.bond_geometry(centre).value(&view);
+            let distance = crate::measure::geometries::gm_distance_to_point(q, &self.bond_geometry(m), &view);
+            self.globals.resolutions.linear > distance
+        };
+        if !make {
+            return false;
+        }
+        let implied = self.make_constraint(centre, m, ConstraintKind::COINCIDENT, list);
+        if self.collect_constraint_loops(p, 0) {
+            use crate::system::graph_rules::CircleLoopStep::{Add, Path};
+            use crate::system::type_classes::GComp;
+            let [tangent, circle_point, point_line, point_m] = bonds;
+            let d = |h: Id<Bond>| self.bonds[h].d_node;
+            let steps = vec![
+                Add(d(tangent)),
+                Add(d(circle_point)),
+                Add(d(point_line)),
+                Add(d(point_m)),
+                Path(centre, c, GComp::POSITION),
+                Path(line, m, GComp::DIRECTION),
+                Path(c, c, GComp::CIRCLE),
+                Path(point, point, GComp::POSITION),
+                Path(point, point, GComp::POSITION),
+                Path(line, self.other_node(point_line), GComp::LINE_OFFSET),
+                Path(m, m, GComp::LINE_OFFSET),
+            ];
+            let steps = self.add_path_steps(steps);
+            let record = crate::system::graph_rules::IdenticalCircleLoop { steps, implied };
+            self.partitions[p].plan.circle_on_line_make_loops.push(record);
+        }
+        true
     }
 
     /// The pushes of `implied_circle_on_line_1` (0x9e6900, decompiled lines 253 to 476) for one figure. O(b) in the

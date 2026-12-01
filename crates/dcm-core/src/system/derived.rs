@@ -6,9 +6,10 @@
 //! that `add_d`, 0x465250, writes), and NORMAL 0xdf9000 (`DCM2_normal_d_node`, the vptr of the constructor 0x73ea00).
 //! [`OVERRIDES`] gives each slot of the primary vtable (slots 0 to 331) that differs from the base vtable 0xdb7590,
 //! measured in the relocations of `.data.rel.ro` (the NORMAL with `gdb`). The destructors (slots 0 and 1) and the
-//! export functions are not in the table. The NORMAL has no rows for the slots that the port has: 42 and 43 (the
-//! output status), 107 (`satisfied`), 189 (`reset_for_compute`), and 207 (`normal_constraint`). Refer to
-//! [`super::normal`].
+//! export functions are not in the table. The NORMAL has no rows for the slots that the port has: 21 (`erase`), 37
+//! (`clean_up`), 42 and 43 (the output status), 89 (`prepare_for_resolve`), 107 (`satisfied`), 189
+//! (`reset_for_compute`), 194 and 195 (the help points), 207 (`normal_constraint`), and 208 (`normal_d_node`). Refer
+//! to [`super::normal`].
 //!
 //! A ported function of the base class that a stage calls on one of these d nodes calls `stop_at_override` first.
 //! Thus a d node of the three types does not silently run the code of the base class.
@@ -28,11 +29,9 @@ pub const OVERRIDES: &[Override] = &[
     (21, 9, "DCM2_symmetric_d_node::erase", 0x41_5110),
     (21, 13, "DCM2_equal_dimension_d_node::erase", 0x46_5530),
     (21, 14, "DCM2_midpoint_d_node::erase", 0x6e_48c0),
-    (21, 18, "DCM2_normal_d_node::erase", 0x74_03f0),
     (37, 9, "DCM2_symmetric_d_node::clean_up", 0x41_4e50),
     (37, 13, "DCM2_equal_dimension_d_node::clean_up", 0x46_5510),
     (37, 14, "DCM2_midpoint_d_node::clean_up", 0x6e_3640),
-    (37, 18, "DCM2_normal_d_node::clean_up", 0x74_03c0),
     (42, 9, "DCM2_symmetric_d_node::compute_output_status", 0x40_1890),
     (42, 13, "DCM2_equal_dimension_d_node::compute_output_status", 0x46_5970),
     (42, 14, "DCM2_midpoint_d_node::compute_output_status", 0x6e_36b0),
@@ -45,7 +44,6 @@ pub const OVERRIDES: &[Override] = &[
     (89, 9, "DCM2_symmetric_d_node::prepare_for_resolve", 0x41_3700),
     (89, 13, "DCM2_equal_distance_d_node::prepare_for_resolve", 0x46_64b0),
     (89, 14, "DCM2_midpoint_d_node::prepare_for_resolve", 0x6e_4560),
-    (89, 18, "DCM2_normal_d_node::prepare_for_resolve", 0x74_3750),
     (92, 18, "DCM2_normal_d_node::measured_value", 0x74_05a0),
     (107, 9, "DCM2_symmetric_d_node::satisfied", 0x40_1960),
     (107, 13, "DCM2_equal_dimension_d_node::satisfied", 0x46_2f00),
@@ -80,15 +78,12 @@ pub const OVERRIDES: &[Override] = &[
     (190, 13, "DCM2_equal_dimension_d_node::output_help_points", 0x46_19c0),
     (191, 13, "DCM2_equal_dimension_d_node::reset_done_output", 0x46_5950),
     (194, 13, "DCM2_equal_dimension_d_node::update_help_points", 0x46_1cf0),
-    (194, 18, "DCM2_normal_d_node::update_help_points", 0x74_0450),
-    (195, 18, "DCM2_normal_d_node::update_help_data", 0x74_04e0),
     (
         198,
         18,
         "DCM2_normal_d_node::enquire_computed_help_parameter",
         0x73_ee40,
     ),
-    (208, 18, "DCM2_normal_d_node::normal_d_node", 0x74_3eb0),
     (226, 9, "DCM2_symmetric_d_node::symmetric_d_node", 0x41_6e50),
     (227, 14, "DCM2_midpoint_d_node::midpoint_d_node", 0x6f_05d0),
     (228, 13, "DCM2_equal_distance_d_node::equal_distance_d_node", 0x36_2b30),
@@ -166,6 +161,7 @@ impl<F: Application> System<F> {
         self.stop_at_equal_relative_transform_override(d, slot);
         self.stop_at_equal_parameter_override(d, slot);
         self.stop_at_directed_override(d, slot);
+        self.stop_at_normal_support_override(d, slot);
     }
 
     /// The stop of [`Self::stop_at_override`] for a star d node of a symmetry star (the types 40 and 41), with the

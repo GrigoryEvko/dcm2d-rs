@@ -349,6 +349,22 @@ impl<F: Application> System<F> {
         if end.mask & 8 != 0 || (a2 && end.locked()) {
             return;
         }
+        if let Some(source) = data.vector_source[i] {
+            // A `DCM2_help_point_dimension` at +136 with a help vector on the geometry of the end (slot 20,
+            // `dimension_point(null, g)`, 0x380800): with `a2` false, `new_value` of the end gives the base the vector
+            // of the source. With `a2` true, slot 21 (`set_dimension_point`) gives the source the vector of the end.
+            let state = self.globals.apply_state;
+            let data = self.data_mut(v);
+            if a2 {
+                let vector = end.vector(state, true);
+                if let Some(s) = data.vector_source[i].as_mut() {
+                    s.set_value(state, vector);
+                }
+            } else if let Some(e) = data.vectors[i].as_mut() {
+                e.new_vector(source.vector(state, true));
+            }
+            return;
+        }
         // The internal source (+136) of a d node with a variable is the `DCM2_dimension` of `make_internal` (0x3848f0,
         // vtable 0xd8dc98). Its slot 20 (`dimension_point`, 0x37f5d0) gives 0, thus the path of the application
         // follows (measured in `x2_comsol_params`, step 130). The other internal sources are not measured.
@@ -527,6 +543,14 @@ impl<F: Application> System<F> {
                     );
                     if data.parameters[i].is_some() {
                         self.help_point_source_update(VNode::D(d), i, true);
+                    } else if let (Some(end), Some(_)) = (data.vectors[i], data.vector_source[i]) {
+                        // Slot 21 of a `DCM2_help_point_dimension` with a help vector on the geometry of the end: the
+                        // source gets `vector(true)` of the help object (slot 28, `set_value`).
+                        let state = self.globals.apply_state;
+                        let vector = end.vector(state, true);
+                        if let Some(source) = self.d_nodes[d].data.vector_source[i].as_mut() {
+                            source.set_value(state, vector);
+                        }
                     }
                 }
             }

@@ -69,23 +69,35 @@ impl<F: Application> System<F> {
     /// a NORMAL constraint makes such a d node. `gdb` measured two calls in each solve of `e2_p_node_term`, and one in
     /// `b3_comsol_spline`, with no TANGENT d node in `system_dimension_list`.
     ///
+    /// The p node of a bond is `DCM2_g_node::parameter_node(g, h)` ([`Self::parameter_node_of_bond`]). The TANGENT
+    /// support of a circle and its line has no p node: the help point of a circle is a help vector.
+    ///
     /// # Panics
     ///
-    /// For the option 10290 with the value 1, a NORMAL constraint in the partition (the global data count of the
-    /// normals), and a TANGENT d node in `system_dimension_list`: the normal d nodes have no port.
+    /// For a free p node at a bond of such a TANGENT: the fix of the p node comes with task B.2 (part p).
     pub fn fix_p_nodes(&self, p: Id<Partition>) -> bool {
-        if self.globals.options.get(NORMAL_OPTION) != 1 || self.partitions[p].global_data.normals == 0 {
+        if self.globals.options.get(NORMAL_OPTION) != 1 {
             return false;
         }
         let list = self.partitions[p].system_dimensions;
-        let tangent = nodes_of(&self.d_nodes, &self.d_lists, list)
-            .into_iter()
-            .any(|d| self.d_nodes[d].kind == ConstraintKind::TANGENT);
-        if tangent {
-            not_ported(
-                "DCM2_artificially_fixed::fix_p_nodes of a TANGENT with the normal rotation",
-                0xb4_1320,
-            );
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            if self.d_nodes[d].kind != ConstraintKind::TANGENT {
+                continue;
+            }
+            let Some(normal) = self.normal_of_support(d) else {
+                continue;
+            };
+            if !self.normal_rotation(normal) {
+                continue;
+            }
+            for h in self.d_nodes[d].bonds {
+                if self.parameter_node_of_bond(self.bonds[h].g_node, h).is_some() {
+                    not_ported(
+                        "DCM2_artificially_fixed::fix_p_nodes of a TANGENT with the normal rotation",
+                        0xb4_1320,
+                    );
+                }
+            }
         }
         false
     }
@@ -493,10 +505,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_artificially_fixed::fix_p_nodes of a TANGENT with the normal rotation")]
-    fn the_normal_rotation_with_a_normal_and_a_tangent_stops_fix_p_nodes() {
+    fn a_tangent_with_no_normal_d_node_gets_no_fix_of_its_p_nodes() {
         let (mut s, p) = system();
         s.partitions[p].global_data.normals = 1;
-        let _ = s.fix_p_nodes(p);
+        // Slot 212 (`my_normal_d_node`) of a TANGENT that is not a normal support d node gives null.
+        assert!(!s.fix_p_nodes(p));
     }
 }

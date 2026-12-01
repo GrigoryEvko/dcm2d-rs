@@ -204,6 +204,11 @@ impl<F: Application> System<F> {
             self.directed_update_help_points(d);
             return;
         }
+        // Slot 194 of a normal d node (0x740450) takes the help points from its supports.
+        if self.is_normal_d(d) {
+            self.normal_update_help_points(d);
+            return;
+        }
         if !self.d_nodes[d].data.help_points.contains(&true) {
             return;
         }
@@ -262,6 +267,11 @@ impl<F: Application> System<F> {
     /// B.3), and for the panics of [`Self::update_readout_help_points`], [`Self::update_vector_help_points`], and the
     /// two `correct_dimension_points` functions.
     pub(crate) fn update_help_data(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
+        // Slot 195 of a normal d node (0x7404e0) is `relax_help_points(true)`, as its slot 194.
+        if self.is_normal_d(d) {
+            self.normal_update_help_points(d);
+            return;
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let data = self.d_nodes[d].data;

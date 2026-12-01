@@ -165,7 +165,7 @@ impl<F: Application> System<F> {
         if kind == ConstraintKind::NORMAL {
             // The constructor of `DCM2_normal_d_node` (0x73ea00) after the base constructor: +312 is null, and +320 is
             // the node itself. With no `DCM2_dimension` argument, the data +84 does not change.
-            self.d_nodes[d].normal = Some(super::normal::NormalClass::default());
+            self.d_nodes[d].normal = Some(super::normal::NormalPart::Normal(Default::default()));
         }
         self.just_constructed(d);
         self.activate(d);
@@ -422,7 +422,7 @@ impl<F: Application> System<F> {
                 _ => false,
             };
         // Slot 207 (`normal_constraint`): 1 for a `DCM2_normal_d_node` (0x743ea0), 0 in the base class.
-        let normal = self.d_nodes[d].normal.is_some();
+        let normal = self.is_normal_d(d);
         let f = &mut self.d_nodes[d].data.flags;
         for (bit, on) in [
             (flags::READ_PP_ALIGNMENT, pp),
@@ -480,9 +480,11 @@ impl<F: Application> System<F> {
         self.activate_roots(d);
         let node = &mut self.d_nodes[d];
         node.flags &= !2;
-        // `classify_help_point_type` (0x40b020): 0 with no help point.
+        // `classify_help_point_type` (0x40b020): 0 with no help point. Slot 261 of a normal support d node (0x3fe3b0)
+        // writes 0.
         match node.data.help_points {
             [false, false] => node.help_point_class = 0,
+            _ if matches!(node.normal, Some(super::normal::NormalPart::Support { .. })) => node.help_point_class = 0,
             _ => self.classify_help_point_type(d),
         }
         // Decompiled lines 38 thru 52: a d node with a handler (+288) gets the value of its measure.
@@ -845,7 +847,7 @@ impl<F: Application> System<F> {
     ///
     /// The cached pp alignment writes the logicals. Then the pp counter (global data +172) increases if the
     /// constraint solvability state is 2 or 4, the alignment is not 0, and bit 2 of d node +296 is clear.
-    fn set_logicals_from_cached_pp_alignment(&mut self, d: Id<DNode>) {
+    pub(crate) fn set_logicals_from_cached_pp_alignment(&mut self, d: Id<DNode>) {
         let a = self.d_nodes[d].data.pp_alignment();
         self.d_nodes[d].data.set_pp_alignment_logicals(a);
         // The original calls slot 276 before the other tests. The state has no side effect.

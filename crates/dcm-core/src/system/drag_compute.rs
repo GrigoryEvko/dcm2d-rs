@@ -598,7 +598,7 @@ impl<F: Application> System<F> {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 if self.d_nodes[d].kind.0 == 13 {
                     self.equal_distance_reset_for_compute(d);
-                } else if self.d_nodes[d].normal.is_some() {
+                } else if self.is_normal_d(d) {
                     // Slot 189 of a NORMAL (0x7422a0) calls the base function first.
                     self.reset_dimension_help_points(p, d, a1);
                     self.normal_reset_for_compute(d);

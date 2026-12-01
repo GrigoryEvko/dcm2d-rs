@@ -191,7 +191,7 @@ impl<F: Application> System<F> {
         }
         let normals: Vec<_> = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions)
             .into_iter()
-            .filter(|&d| self.d_nodes[d].normal.is_some())
+            .filter(|&d| self.is_normal_d(d))
             .filter_map(|d| self.normal_line_and_circle(d))
             .collect();
         for (i, &(l1, c1)) in normals.iter().enumerate() {
@@ -239,7 +239,7 @@ impl<F: Application> System<F> {
             !s.bonds[h1].passive && !s.bonds[h2].passive && s.d_nodes[d].data.alignments[3] == NORM_ALIGN_FREE
         };
         for n in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            if self.d_nodes[n].normal.is_none() || !free(self, n) {
+            if !self.is_normal_d(n) || !free(self, n) {
                 continue;
             }
             let Some((line, circle)) = self.normal_line_and_circle(n) else {
@@ -276,16 +276,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each normal d node that gets slot 89: `DCM2_normal_d_node::prepare_for_resolve` (0x743750) comes with task
-    /// B.4.
+    /// For the panics of slot 89 (`prepare_normal_for_resolve`).
     pub(crate) fn process_normal_constraints(&mut self, p: Id<Partition>) {
         if self.partitions[p].global_data.normals == 0 {
             return;
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
             let first = self.d_nodes[d].bonds[0];
-            if !self.bonds[first].passive && self.d_nodes[d].normal.is_some() {
-                self.stop_at_override(d, 89);
+            if !self.bonds[first].passive && self.is_normal_d(d) {
+                self.prepare_normal_for_resolve(d);
             }
         }
     }

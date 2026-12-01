@@ -743,7 +743,7 @@ impl<F: Application> System<F> {
             self.directed_set_output_status(d);
             return;
         }
-        if self.d_nodes[d].normal.is_some() {
+        if self.is_normal_d(d) {
             self.normal_set_output_status(d);
             return;
         }

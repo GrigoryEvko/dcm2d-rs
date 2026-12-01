@@ -831,7 +831,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a help parameter (an end of an ellipse or a curve, task B.3), and for the panics of `gm_projected_point`.
-    fn circle_end_help_point(&self, h: Id<Bond>) -> Option<Vec2> {
+    pub(crate) fn circle_end_help_point(&self, h: Id<Bond>) -> Option<Vec2> {
         let d = self.bonds[h].d_node;
         let end = usize::from(self.d_nodes[d].bonds[0] != h);
         let data = &self.d_nodes[d].data;

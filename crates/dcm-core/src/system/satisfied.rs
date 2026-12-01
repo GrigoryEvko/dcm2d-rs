@@ -223,7 +223,7 @@ impl<F: Application> System<F> {
         // Decompiled lines 324 thru 328: after the handler +288 and the transforms of the two ends, slot 122
         // (`is_a_minimum`, 0x6f2670 of a `DCM2_minimum_d_node`) goes to LABEL_20, the result `true`. Measured with `gdb`
         // in the CAD model 1168: the minimum d node of a last chance after `minimise` gives 1.
-        if node.normal.is_some() {
+        if self.is_normal_d(d) {
             // Slot 107 of a `DCM2_normal_d_node` (0x741280) does not call the base function.
             return self.normal_satisfied(d, option);
         }

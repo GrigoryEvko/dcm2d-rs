@@ -302,7 +302,12 @@ impl<F: Application> System<F> {
                 })
                 .collect()
         };
-        for record in plan.identical_circle_loops.iter().chain(&plan.identical_ellipse_loops) {
+        for record in plan
+            .circle_on_line_make_loops
+            .iter()
+            .chain(&plan.identical_circle_loops)
+            .chain(&plan.identical_ellipse_loops)
+        {
             let mut nodes = added(&record.steps);
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
