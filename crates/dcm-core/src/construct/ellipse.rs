@@ -1468,7 +1468,11 @@ pub fn dm_like_minimum_distance(
     if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
     }
-    if !matches!(g1.kind, GeometryKind::POINT | GeometryKind::LINE) || g2.kind != GeometryKind::ELLIPSE {
+    let plain = |k: GeometryKind| matches!(k, GeometryKind::POINT | GeometryKind::LINE);
+    if g1.kind == GeometryKind::ELLIPSE && plain(g2.kind) {
+        return ellipse_first_like_minimum_distance(g1, g2, data, globals);
+    }
+    if !plain(g1.kind) || g2.kind != GeometryKind::ELLIPSE {
         panic!(
             "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
             g1.kind.0, g2.kind.0
@@ -1511,6 +1515,52 @@ pub fn dm_like_minimum_distance(
         let near = (p - q).length();
         let on_curve = help_parameter_point(g2, &hp_ellipse, ctx);
         let helped = hp_point.vector(state, true) - on_curve;
+        l > (near - helped.length()).abs()
+    }
+}
+
+/// The label 27 of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for an ellipse g1 (end 0) with no
+/// extension and a point or a line g2 (end 1). O(k) in the iterations of the projections.
+///
+/// The steps of [`dm_like_minimum_distance`] with the geometries in the opposite sequence: the help parameter of the
+/// end 0 and the help vector of the end 1 (`dm_help_point`), then `DCM2_gm_near_point(&p, &q, g2, g1, &failed)`
+/// (p on the ellipse, q on g2, and a failure gives `false`), then `DCM2_gm_turning_point(g1, …)`, whose case of the
+/// ellipse is `DCM2_ellipse_turning_point` of the ellipse and g2. Then the tests compare p with the help point of the
+/// ellipse and q with the help point of g2, and |centre − value of g2| (slot 169) selects the test.
+fn ellipse_first_like_minimum_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> bool {
+    let ctx = &globals.view;
+    let (l, state) = (globals.linear, ctx.state);
+    let mut hp_ellipse = HelpParameter::new(false);
+    parameter_end_help_point(data, true, &mut hp_ellipse, globals);
+    let mut hp_other = plain_end_help_point(data, false, g2, ctx);
+    let (p, q, failed) = crate::measure::dimension_points::gm_near_point_with_globals(g2, g1, l, globals);
+    if failed {
+        return false;
+    }
+    let start = hp_ellipse;
+    let turned = if g2.kind == GeometryKind::LINE {
+        ellipse_line_turning_point(g1, &start, g2, &mut hp_ellipse, &mut hp_other, globals)
+    } else {
+        ellipse_point_turning_point(g1, &start, g2, &mut hp_ellipse, &mut hp_other, globals)
+    };
+    if !turned {
+        return false;
+    }
+    let centre = g1.ellipse_centre(ctx, true);
+    let on_curve = help_parameter_point(g1, &hp_ellipse, ctx);
+    if crate::branch::jbe(l, (centre - g2.value(ctx)).length()) {
+        if l > (p - on_curve).length() {
+            return !crate::branch::jbe(l, (q - hp_other.vector(state, true)).length());
+        }
+        false
+    } else {
+        let near = (p - q).length();
+        let helped = on_curve - hp_other.vector(state, true);
         l > (near - helped.length()).abs()
     }
 }
@@ -1971,6 +2021,24 @@ mod tests {
             &point(0.0, 3.0),
             &ellipse(),
             &data,
+            &globals()
+        ));
+        // The ellipse at the end 0 and the point at the end 1 give the same results.
+        let mut swapped = data;
+        swapped.parameters.swap(0, 1);
+        swapped.help_points.swap(0, 1);
+        assert!(!dm_like_minimum_distance(
+            &ellipse(),
+            &point(0.0, 3.0),
+            &swapped,
+            &globals()
+        ));
+        let near = b.dimension.and_then(|d| d.parameters[1]).expect("an end").help.base;
+        swapped.parameters[0].as_mut().expect("an end").help.base = near;
+        assert!(dm_like_minimum_distance(
+            &ellipse(),
+            &point(0.0, 3.0),
+            &swapped,
             &globals()
         ));
         // The point of a help parameter is the evaluator at its parameter.

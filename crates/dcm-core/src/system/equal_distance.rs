@@ -45,10 +45,23 @@ const MEASURED_SIZES: usize = 5;
 /// The type bits of a geometry with a radius, which `DCM2_equal_distance_handler::effective_value` tests (0x46eeaf).
 const RADIUS_BITS: u32 = 0x404;
 
+/// The class of an equal size g node: the vtable that its constructor writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqualSizeKind {
+    /// `DCM2_equal_dist` (constructor 0x483a60, vtable 0xdc6680): the equal size of an EQUAL_DISTANCE
+    Dist,
+    /// `DCM2_equal_dir` (constructor 0x485e10, vtable 0xdc8a80): the equal size of an EQUAL_DIRECTION (19). It has
+    /// the fields of a `DCM2_equal_dist` and differs from it in the slots 174, 178, 194, 248, 259, 262, 263, 270, 335,
+    /// 367, 368, 370, 374, 375, 378, 380, and 381.
+    Dir,
+}
+
 /// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
 /// 0x483c40), +528 thru +561.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EqualSize {
+    /// The class of the node (its vtable)
+    pub kind: EqualSizeKind,
     /// The size class (+544): the result of `DCM2_idimension_system::new_equal_size_class` (0x634ad0)
     pub class: i32,
     /// The d nodes of the hes nodes in the list +528 (`DCM2_hes_node`, 0x488b00), from the head. The constructor of
@@ -120,6 +133,22 @@ pub enum EqualLink {
         /// constructor (0x46f000) writes 0. `double_passive_allowed` (0x6752c0) reads it.
         pruned: bool,
     },
+    /// An internal d node of the types 49, 51, 52, 53, or 54 of `make_equal_derivative` (0x45f670): its
+    /// `DCM2_equal_derivative_handler` (constructor 0x470130, 0x30 bytes, vtable 0xdc2798) at +288.
+    Derivative {
+        /// The equal size g node of the hes node (handler +16)
+        size: Id<GNode>,
+        /// The `DCM2_equal_derivative_d_node` (handler +24, `make_equal`)
+        origin: Id<DNode>,
+        /// The bond of the equal derivative d node at the end of this d node (handler +40)
+        end: Id<super::nodes::Bond>,
+        /// The byte +64 of the hes node: 1 (aligned) after its constructor (0x486450). `construct` (0x45f8a0) writes
+        /// 0 into the hes node of the second end if the measured side is clear. `DCM2_hes_node::my_deriv` (0x4865a0)
+        /// and `my_size` (0x4864c0) read it.
+        aligned: bool,
+        /// The byte +32 of the handler: the constructor writes 0
+        pruned: bool,
+    },
 }
 
 impl<F: Application> System<F> {
@@ -175,15 +204,20 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn equal_size_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         match self.d_nodes[d].equal? {
-            EqualLink::Owner { size, .. } | EqualLink::Handler { size, .. } => Some(size),
+            EqualLink::Owner { size, .. } | EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. } => {
+                Some(size)
+            }
         }
     }
 
     /// `DCM2_d_node::an_internal_equal_dimension()` (0x40b6e0): `true` for a d node with an equal handler (+288 is
-    /// not null). The port makes a handler only for an internal distance. O(1).
+    /// not null): an internal distance or an internal d node of an equal derivative. O(1).
     #[must_use]
     pub fn an_internal_equal_dimension(&self, d: Id<DNode>) -> bool {
-        matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. }))
+        matches!(
+            self.d_nodes[d].equal,
+            Some(EqualLink::Handler { .. } | EqualLink::Derivative { .. })
+        )
     }
 
     /// `DCM2_d_node::an_internal_equal_distance()`: `true` for a DISTANCE d node with an equal distance handler
@@ -259,6 +293,16 @@ impl<F: Application> System<F> {
     ///    `DCM2_g_node::initialise` (0x5fa9b0). The types table has no type classes before `prune_overconstrained`,
     ///    thus `create_new_type_classes` does not run.
     pub fn new_equal_dist(&mut self, p: Id<Partition>, class: i32) -> Id<GNode> {
+        self.new_equal_size(p, class, EqualSizeKind::Dist)
+    }
+
+    /// The constructor of an equal size of the class `kind` with one scalar freedom, and slot 194 (`initialise`), as
+    /// [`Self::new_equal_dist`] describes. O(1).
+    ///
+    /// `DCM2_equal_dir(global data, globals, g2 globals, unknown_list, class)` (0x485e10) is the constructor of a
+    /// `DCM2_equal_dist` with a different vtable. Its slot 194 (`DCM2_equal_scalar::initialise`, 0x488fb0) is slot
+    /// 194 of a `DCM2_equal_dist` (0x489070) with no type class step.
+    pub fn new_equal_size(&mut self, p: Id<Partition>, class: i32, kind: EqualSizeKind) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());
@@ -266,6 +310,7 @@ impl<F: Application> System<F> {
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
         self.g_nodes[g].equal_size = Some(Box::new(EqualSize {
+            kind,
             class,
             hes: Vec::new(),
             value: 0.0,
@@ -466,7 +511,7 @@ impl<F: Application> System<F> {
     }
 
     /// The data of the equal size g node `g`, for a change. O(1).
-    fn equal_size_mut(&mut self, g: Id<GNode>) -> &mut EqualSize {
+    pub(crate) fn equal_size_mut(&mut self, g: Id<GNode>) -> &mut EqualSize {
         self.g_nodes[g]
             .equal_size
             .as_deref_mut()
@@ -1014,11 +1059,44 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an equal size whose configuration is not the measured one (refer to [`Self::assert_measured_equal_size`]).
+    ///
+    /// Slot 375 of a `DCM2_equal_dir` is [`Self::equal_scalar_initialise_value`], and the guard does not count it: the
+    /// equal distance rules test slot 270 (`equal_dist`), which is null for a `DCM2_equal_dir`.
     pub fn equal_sizes_at_prune_start(&mut self, p: Id<Partition>) {
         for g in self.equal_sizes_of(p) {
-            self.assert_measured_equal_size(g);
-            self.initialise_equal_dist_value_with(g, true);
+            match self.equal_size(g).kind {
+                EqualSizeKind::Dist => {
+                    self.assert_measured_equal_size(g);
+                    self.initialise_equal_dist_value_with(g, true);
+                }
+                EqualSizeKind::Dir => self.equal_scalar_initialise_value(g),
+            }
         }
+    }
+
+    /// `DCM2_equal_scalar::initialise_value()` (slot 375, 0x483790) of the equal size `g`. O(1).
+    ///
+    /// `set_value(0, 0)` of the scalar freedom and +552 = 0. Then v = slot 377 (`size`, +552 with the byte +560
+    /// clear), slot 376 (`set_start_size(v)`), `set_value(v, 0)`, and +552 = v. Then `update_satisfied_cached`
+    /// (0x483700), which acts only with an object at the system +3280 (null in the port).
+    ///
+    /// # Panics
+    ///
+    /// For the byte +560 (slot 367 before the size, task C.1ex).
+    pub fn equal_scalar_initialise_value(&mut self, g: Id<GNode>) {
+        let state = self.globals.apply_state;
+        let size = self.equal_size_mut(g);
+        assert!(
+            !size.scalar_size,
+            "slot 367 (compute_size) of DCM2_equal_scalar::initialise_value (0x483790) with the byte +560 comes with \
+             task C.1ex"
+        );
+        size.set_value_in(state, 0.0);
+        size.size = 0.0;
+        let v = size.size;
+        size.start_value = v;
+        size.set_value_in(state, v);
+        size.size = v;
     }
 
     /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(s·h) in the equal
@@ -1188,7 +1266,9 @@ impl<F: Application> System<F> {
     /// `true` if the equal size `g` of the partition `p` is in the measured family of
     /// [`Self::assert_measured_equal_size`]. O(s·h²) in the equal sizes of `p` and their hes nodes.
     fn measured_equal_size(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
-        let sizes = self.equal_sizes_of(p);
+        let sizes: Vec<Id<GNode>> = (self.equal_sizes_of(p).into_iter())
+            .filter(|&e| self.equal_size(e).kind == EqualSizeKind::Dist)
+            .collect();
         let point_pairs = |e: Id<GNode>| {
             self.point_pair_ends(e)
                 .is_some_and(|ends| (SHARED_ENDS..=FOUR_ENDS).contains(&ends.len()))
