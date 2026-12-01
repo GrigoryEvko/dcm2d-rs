@@ -45,6 +45,7 @@ use crate::construct::bond::BondGlobals;
 use crate::construct::geometry::BondGeometry;
 use crate::measure::allowed::{allowed_four, allowed_three};
 use crate::measure::dimension_points::{HelpVector, gm_near_point_with_globals};
+use crate::measure::generate_dimensions::gm_generate_dimensions;
 use crate::model::arena::Id;
 use crate::model::heap::{Heap, HeapItem};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -213,8 +214,8 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that the port does not have: COINCIDENT with a parametric curve and TANGENT of two curves
-    /// (`DCM2_gm_generate_dimensions`, 0x5aca50), NORMAL (`DCM2_gm_generate_intersections`, 0x5adf50), the help
+    /// For the paths that the port does not have: the ellipses and the curves of `DCM2_gm_generate_dimensions`
+    /// (0x5aca50), NORMAL (`DCM2_gm_generate_intersections`, 0x5adf50), the help
     /// parameters, and the curves of the geometric tests.
     pub fn deduce_constraints(&mut self, linear: f64, angular: f64, d_type: i32) -> i32 {
         let p = self.deduce_merge_all();
@@ -1154,10 +1155,14 @@ impl<F: Application + Automatic> System<F> {
     /// the near point Q on the point, that is the position of P. TANGENT of a line and a curve: the help point of
     /// the curve is the near point on the second geometry.
     ///
+    /// COINCIDENT with a parametric curve, and TANGENT of two geometries that are not a line and a curve, take the
+    /// pairs of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, 30, false)` (0x5aca50, [`Self::generated_pairs`]). The
+    /// result is the number of the kept pairs, and each kept pair is one output.
+    ///
     /// # Panics
     ///
-    /// For the paths of `DCM2_gm_generate_dimensions` (0x5aca50): COINCIDENT with a parametric curve or a curve with
-    /// a parametric extension, and TANGENT of two curves. For NORMAL (`DCM2_gm_generate_intersections`, 0x5adf50).
+    /// For the pairs of `DCM2_gm_generate_dimensions` that the port does not have (the ellipses and the curves), and
+    /// for NORMAL (`DCM2_gm_generate_intersections`, 0x5adf50).
     fn deduce_constraint_pair(
         &mut self,
         p: Id<Partition>,
@@ -1194,11 +1199,8 @@ impl<F: Application + Automatic> System<F> {
             COINCIDENT => {
                 let curve = |kind: GeometryKind| kind.type_bit() & CURVE_BITS != 0;
                 if curve(k1) || curve(k2) {
-                    not_ported(
-                        "DCM2_gm_generate_dimensions of COINCIDENT with a parametric curve",
-                        0x5a_ca50,
-                        "C.1fe",
-                    );
+                    helps = self.generated_pairs(g1, g2, linear);
+                    return self.deduce_generated(d_type, g1, g2, &helps, output);
                 }
                 let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
                 if !super::effectively_fixed::geometries_coincident(&b1, &b2, linear, angular, &view) {
@@ -1226,11 +1228,8 @@ impl<F: Application + Automatic> System<F> {
                     k2 == GeometryKind::LINE && curve(k1),
                 );
                 if !line_first && !line_second {
-                    not_ported(
-                        "DCM2_gm_generate_dimensions of TANGENT of two curves",
-                        0x5a_ca50,
-                        "C.1fe",
-                    );
+                    helps = self.generated_pairs(g1, g2, linear);
+                    return self.deduce_generated(d_type, g1, g2, &helps, output);
                 }
                 let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
                 if !geometries_tangent(&b1, &b2, linear, &globals) {
@@ -1269,6 +1268,40 @@ impl<F: Application + Automatic> System<F> {
             self.deduce_output_constraints(d_type, g1, g2, &helps);
         }
         1
+    }
+
+    /// The pairs of help points of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, 30, false)` (0x5aca50) that
+    /// `deduce_constraint` keeps: the two points of a pair are nearer than L (`comisd` with `ja`: a NaN removes the
+    /// pair). The test reads the vector (slot 3 with `true`) of the help point on G2 first. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the pairs of types that [`gm_generate_dimensions`] does not port.
+    fn generated_pairs(&self, g1: Id<GNode>, g2: Id<GNode>, linear: f64) -> HelpPairs {
+        let globals = self.bond_globals();
+        let state = globals.view.state;
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        gm_generate_dimensions(&b1, &b2, false, &globals)
+            .into_iter()
+            .filter(|(h1, h2)| {
+                let (v2, v1) = (h2.vector(state, true), h1.vector(state, true));
+                !branch::jbe(linear, (v1 - v2).length())
+            })
+            .map(|(h1, h2)| (Some(h1), Some(h2)))
+            .collect()
+    }
+
+    /// The end of `deduce_constraint` (0x34cdd0) for the pairs of `DCM2_gm_generate_dimensions`: no pair gives 0.
+    /// Else, with `output`, `output_deduced_constraints` gets the pairs, and the result is the number of the pairs.
+    /// O(n) in the pairs.
+    fn deduce_generated(&mut self, d_type: i32, g1: Id<GNode>, g2: Id<GNode>, helps: &HelpPairs, output: bool) -> i32 {
+        if helps.is_empty() {
+            return 0;
+        }
+        if output {
+            self.deduce_output_constraints(d_type, g1, g2, helps);
+        }
+        i32::try_from(helps.len()).unwrap_or(i32::MAX)
     }
 
     /// `DCM2_deduce::output_deduced_constraints(type, g1, g2, helps1, helps2, n)` (0x34c970): one frustum call
