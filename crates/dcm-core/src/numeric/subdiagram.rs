@@ -691,6 +691,12 @@ impl<F: Application> System<F> {
     /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
     /// `all_connected` read the children, the sets, and the renormalised nodes ([`Self::member_renormalised`]).
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+        // Slot 36 (`all_connected`) of an equal size is `DCM2_equal_size::all_connected` (0x269950), also for a size of
+        // the application (measured with `gdb` in the vtable of `DCM2_external_equal_dist`).
+        if self.g_nodes[g].equal_size.is_some() {
+            self.member_equal_size(walk, g, arriving);
+            return;
+        }
         if !walk.visited.insert(g) {
             return;
         }
@@ -1008,22 +1014,29 @@ impl<F: Application> System<F> {
                 let size = self
                     .equal_size_of_d(d)
                     .expect("an internal distance of an EQUAL_DISTANCE has its equal size (slot 77)");
-                self.member_equal_size(walk, size);
+                self.member_equal_size(walk, size, None);
             }
         }
     }
 
-    /// `DCM2_equal_size::all_connected(search, hes)` (0x269950) with `DCM2_subdiagram_data`, from an internal equal
-    /// dimension (LABEL_19 of `all_con_hn`: slot 77 gives the equal size, slot 76 the hes node as the caller). O(h +
-    /// b + r) in the hes nodes, the bonds, and the radius bonds of the equal size, plus the walk below them.
+    /// `DCM2_equal_size::all_connected(search, caller)` (0x269950) with `DCM2_subdiagram_data`. The walk gets to an
+    /// equal size from an internal equal dimension (LABEL_19 of `all_con_hn`: slot 77 gives the equal size, slot 76
+    /// the hes node as the caller), or through `next` (slot 36 of the size, for a seed or a bond of the size, with
+    /// the bond `arriving`). O(h + b + r) in the hes nodes, the bonds, and the radius bonds of the equal size, plus
+    /// the walk below them.
     ///
     /// 1. `second_visit` (0x269860): an equal size with the flag of the walk stops (slot 22, `flag_equal_size`, is
     ///    the base function). Else it gets the flag. The hes caller goes to `hes_hit` (0x26a080), which calls `g_hit`
-    ///    of the g node of the hes node, the equal size. With `false`, the equal size gives nothing.
+    ///    of the g node of the hes node, the equal size. Each other caller goes to `g_hit` of the size. With `false`,
+    ///    the equal size gives nothing.
     /// 2. For each hes node of the list (+528) from the head, slot 17 (0x269ae0) gives `true`, also for a passive
     ///    hes node. The g nodes of the two bonds of its d node get `next` with no caller bond.
-    /// 3. `all_con_hn` and `all_con_hr` of the node data of the equal size.
-    fn member_equal_size(&self, walk: &mut MemberWalk, size: Id<GNode>) {
+    /// 3. `all_con_hn` (with the caller, which is a bond only through `next`) and `all_con_hr` of the node data of
+    ///    the equal size.
+    ///
+    /// Measured with `gdb` in the generated `wide` model 17538 (the `re_evaluate` after the freeze of the line 6): a
+    /// walk of `seek_numerical` from the size of the application goes through its EQUAL to the point 4.
+    fn member_equal_size(&self, walk: &mut MemberWalk, size: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(size) || !self.member_g_hit(walk, size) {
             return;
         }
@@ -1033,7 +1046,7 @@ impl<F: Application> System<F> {
                 self.member_next(walk, self.bonds[h].g_node, None);
             }
         }
-        self.member_bonds(walk, size, None);
+        self.member_bonds(walk, size, arriving);
         self.member_radius_bonds(walk, size);
     }
 
