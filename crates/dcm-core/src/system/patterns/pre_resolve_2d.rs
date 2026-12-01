@@ -29,7 +29,6 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{move_to_head, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::edit::status_slot;
-use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::{Partition, System};
 
@@ -942,7 +941,7 @@ impl<F: Application> System<F> {
             if flagged.contains(&d) && self.geometry(other).kind == GeometryKind::POINT {
                 return false;
             }
-            if matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. })) {
+            if self.an_internal_equal_dimension(d) {
                 return false;
             }
             if !u32::try_from(self.d_nodes[d].kind.0).is_ok_and(|kind| matches!(kind, 0..=2 | 4..=7)) {
