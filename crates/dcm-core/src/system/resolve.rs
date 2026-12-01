@@ -447,7 +447,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 7 to 11, 13, and 14 (task B.5), for the bond type 71 (task K.5), for the bond type 46 of a star g
+    /// For the types 7 to 11 and 14 (task B.5), for the bond type 71 (task K.5), for the bond type 46 of a star g
     /// node (task B.3), and where the loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
@@ -486,7 +486,9 @@ impl<F: Application> System<F> {
             self.dimension_has_variable(d) || self.an_internal_equal_dimension(d)
         });
         u.v = i32::try_from(variable_bonds.count()).expect("the bond count fits in an int");
-        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
+        // A variable g node (the type 13, for example the rho variable of a conic) is also not in the two masks and not
+        // a line: the same return (decompiled lines 203 to 207).
+        if kind.0 > 21 || matches!(kind.0, 13 | 16 | 17) {
             return u;
         }
         if u32::try_from(kind.0).is_ok_and(|t| (1_u32 << t) & CURVE_TYPES != 0) {

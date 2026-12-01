@@ -76,9 +76,7 @@ impl<F: Application> System<F> {
                 let original = self.split_original(g) == g;
                 match geometry.kind {
                     GeometryKind::SPLINE if original => self.spline_update_rigid(g),
-                    GeometryKind::CONIC if original => {
-                        not_ported("DCM2_conic_g_node_data::update_rigid", 0x30_ee30);
-                    }
+                    GeometryKind::CONIC if original => self.conic_update_rigid(g),
                     _ => assert!(
                         geometry.type_bit & SET_TYPE_BITS == 0,
                         "update_rigid_splines_and_conics (0x72cd20) of the members of a set comes with task B.5"
@@ -143,7 +141,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             if kind == GeometryKind::CONIC && self.a_regenerated_parametric(g, false) {
-                not_ported("DCM2_conic_g_node_data::internal_refresh", 0x30_c3b0);
+                // `DCM2_conic_g_node_data::internal_refresh(true)` (0x30c3b0).
+                self.conic_internal_refresh(g);
+                continue;
             }
             assert!(
                 type_bit & SET_TYPE_BITS == 0,

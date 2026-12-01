@@ -115,6 +115,29 @@ pub struct BondGeometry<'a> {
     /// The curve of a spline, borrowed from the spline data of the system, or `None`. The original reads the curve
     /// through the pointer of the geometry. Refer to [`super::spline_root`].
     pub spline: Option<super::spline_root::SplineRef<'a>>,
+    /// The curve of the active cache of a conic (the pointer +720, else "app-con"), borrowed from the conic data of the
+    /// system, or `None`. Refer to [`ConicRef`].
+    pub conic: Option<ConicRef<'a>>,
+}
+
+/// The conic that a bond reads: the curve of the active cache of the `DCM2_conic`, borrowed from the conic data of the
+/// system, and Lg, the linear accuracy of the g2 globals (+88), which the conic reads through its pointer +8.
+///
+/// The original reads the curve through the pointer of the geometry. Thus two references are equal if they borrow the
+/// same curve (refer to the [`PartialEq`] implementation).
+#[derive(Clone, Copy, Debug)]
+pub struct ConicRef<'a> {
+    /// The rational Bezier curve
+    pub curve: &'a crate::model::conic::CcCurve,
+    /// Lg, the linear accuracy of the g2 globals (+88)
+    pub accuracy: f64,
+}
+
+impl PartialEq for ConicRef<'_> {
+    /// Compare the addresses of the two curves, not their contents. O(1).
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.curve, other.curve)
+    }
 }
 
 impl BondGeometry<'_> {
@@ -128,6 +151,7 @@ impl BondGeometry<'_> {
             copy: false,
             frustum: None,
             spline: None,
+            conic: None,
         }
     }
 
@@ -145,6 +169,10 @@ impl BondGeometry<'_> {
             self.spline.is_none(),
             "{function} ({address:#x}) of a spline comes with task {task}"
         );
+        assert!(
+            self.conic.is_none(),
+            "{function} ({address:#x}) of a conic comes with task C.1et"
+        );
         BondGeometry {
             kind: self.kind,
             value: self.value,
@@ -152,6 +180,7 @@ impl BondGeometry<'_> {
             copy: self.copy,
             frustum: self.frustum,
             spline: None,
+            conic: None,
         }
     }
 

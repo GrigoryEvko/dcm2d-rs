@@ -74,6 +74,8 @@ impl GComp {
     pub const ELLIPSE: Self = Self(519);
     /// A spline (the type 5): the direction and the shape bit 0x4000. The table of the index 6.
     pub const SPLINE: Self = Self(16385);
+    /// A conic (the type 6): the direction and the conic bits 0x1100. The table of the index 9.
+    pub const CONIC: Self = Self(4353);
     /// A linear pattern (the type 16): the direction and the pattern value (0x8, `d_type` 27). The table of the index
     /// 12.
     pub const LINEAR_PATTERN: Self = Self(9);

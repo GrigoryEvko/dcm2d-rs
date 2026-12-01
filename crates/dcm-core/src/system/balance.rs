@@ -593,7 +593,8 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let star = self.g_nodes[g].star.is_some();
             let equal = self.g_nodes[g].equal_size.is_some();
-            let variable = self.is_public_variable(g);
+            let rho = self.g_nodes[g].rho_variable.is_some();
+            let variable = self.is_public_variable(g) || rho;
             assert!(
                 geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
@@ -611,6 +612,10 @@ impl<F: Application> System<F> {
             let node = &self.g_nodes[g];
             let (freedoms, rigid) = if equal {
                 self.equal_size_fixed_freedoms(g)
+            } else if rho && node.fixed == FixedState::FIXED {
+                // `DCM2_rho_variable_g_node::fixed_freedoms` (slot 88, 0x92cca0): a fixed rho has no freedom. A free
+                // rho takes the function of a variable g node.
+                (0, 0)
             } else if variable {
                 self.public_variable_fixed_freedoms(g)
             } else if star {
@@ -649,11 +654,8 @@ impl<F: Application> System<F> {
     /// The first loop acts only on the interpolation conditions of the splines (type 5): refer to
     /// [`Self::underdefined_condition_lines`]. The second loop takes each system node (slot 55) that is not fixed (+140 is not 0) and has a type bit of
     /// 0xF047F. The rows of the d nodes of its first active bonds (the count +16 of the bond list) go from its
-    /// freedoms (+136). A positive rest adds to the result.
-    ///
-    /// # Panics
-    ///
-    /// For a bond to a spline or a conic (type 5 or 6), which comes with task B.3.
+    /// freedoms (+136). A DEPENDENCE (15) or a type 24 to a spline or a conic (type 5 or 6) that is not fixed counts the
+    /// freedoms of the node in place of the rows. A positive rest adds to the result.
     fn underdefined_system_nodes(&self, p: Id<Partition>) -> i32 {
         let mut result = self.underdefined_condition_lines(p);
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
@@ -673,11 +675,17 @@ impl<F: Application> System<F> {
                 let d = self.bonds[h].d_node;
                 let pair = self.bonds[h].pair.expect("a bond of a d node has a pair bond (+64)");
                 let other = self.bonds[pair].g_node;
-                assert!(
-                    !matches!(self.geometry(other).kind.0, 5 | 6),
-                    "the spline and conic ends of underdefined_system_nodes (0x636420) come with task B.3"
-                );
-                fixed_rows = fixed_rows.wrapping_add(self.d_nodes[d].rows);
+                // A DEPENDENCE (15) or the type 24 on a spline or a conic that is not fixed (the control points and
+                // the rho variable of the curve) counts the freedoms of the node, not the rows of the d node.
+                let dependence = matches!(self.geometry(other).kind.0, 5 | 6)
+                    && self.g_nodes[other].fixed != FixedState::FIXED
+                    && matches!(self.d_nodes[d].kind.0, 15 | 24);
+                let rows = if dependence {
+                    i32::try_from(node.freedoms).unwrap_or(i32::MAX)
+                } else {
+                    self.d_nodes[d].rows
+                };
+                fixed_rows = fixed_rows.wrapping_add(rows);
             }
             let rest = i32::try_from(node.freedoms)
                 .unwrap_or(i32::MAX)

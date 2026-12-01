@@ -75,14 +75,19 @@ impl Nr1Geometry {
     /// `snapped_parameter(t)` (slot 227, 0x307ba0) of the geometry: `DCM2_discontinuity_map::snapped_parameter`
     /// (0x3c1210). An ellipse has no limits and no discontinuity, thus the result is `t`. The discontinuity map of a
     /// spline holds no discontinuity (its `refresh`, 0x3c07b0, writes the count 0 for the type 5), thus the result is
-    /// also `t` (measured in `b3_comsol_spline` and `b3_spline_point`). O(1).
+    /// also `t` (measured in `b3_comsol_spline` and `b3_spline_point`). A conic has no external discontinuity
+    /// (`DCM2_conic::parametric_n_discons`, 0x307ae0, gives 0), thus `construct_internal_discontinuities` (0x3c05b0)
+    /// clears the byte +48 of the map, and the result is `t`. O(1).
     ///
     /// # Panics
     ///
-    /// For a geometry that is not an ellipse or a spline (the discontinuity maps of the curves, task B.3).
+    /// For a geometry that is not an ellipse, a spline, or a conic (the discontinuity maps of the curves, task B.3).
     pub(crate) fn snapped_parameter(&self, t: f64) -> f64 {
         assert!(
-            self.kind == GeometryKind::ELLIPSE || self.kind == GeometryKind::SPLINE,
+            matches!(
+                self.kind,
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC
+            ),
             "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
             self.kind.0
         );
@@ -96,11 +101,15 @@ impl Nr1Geometry {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not an ellipse or a spline (the discontinuity maps of the curves, task B.3).
+    /// For a geometry that is not an ellipse, a spline, or a conic (the discontinuity maps of the curves, task B.3). The
+    /// map of a conic has the byte +48 clear (refer to [`Self::snapped_parameter`]).
     fn in_parameter_discontinuity(&self, t: f64) -> bool {
         let _ = t;
         assert!(
-            self.kind == GeometryKind::ELLIPSE || self.kind == GeometryKind::SPLINE,
+            matches!(
+                self.kind,
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC
+            ),
             "in_parameter_discontinuity (slot 228, 0x307b90) of the geometry type {} comes with task B.3",
             self.kind.0
         );

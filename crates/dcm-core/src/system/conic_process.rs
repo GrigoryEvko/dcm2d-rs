@@ -313,6 +313,49 @@ impl<F: Application> System<F> {
         self.update_conic_geometry(g);
     }
 
+    /// `DCM2_conic_g_node_data::update_rigid()` (0x30ee30) of the conic `g`: a system node, and a conic in no set
+    /// (`my_set(false)`), change nothing. A conic in a rigid set (the type 10) moves each control point that the set
+    /// moved into the curve. O(1) in the port.
+    ///
+    /// # Panics
+    ///
+    /// For a conic in a set (task B.5).
+    pub(crate) fn conic_update_rigid(&self, g: Id<GNode>) {
+        if self.system_node(g) {
+            return;
+        }
+        assert!(
+            self.my_set(g).is_none(),
+            "DCM2_conic_g_node_data::update_rigid (0x30ee30) of a conic in a set comes with task B.5"
+        );
+    }
+
+    /// `DCM2_rho_variable_g_node::set_value(value, a2, a3)` (slot 369, 0x92cc30): the value clamped to the limits of
+    /// the rho of its conic (slot 157, `get_bezier_rho_limits`: +528 and +536), then `DCM2_scalar_freedom::set_value`
+    /// (0x59a410) in the present state. The disassembly: `comisd lo, value` with `ja` gives lo, else `minsd(hi,
+    /// value)`. O(1).
+    pub(crate) fn rho_variable_set_value(&mut self, v: Id<GNode>, value: f64) {
+        let conic = self.g_nodes[v]
+            .rho_variable
+            .as_deref()
+            .expect("the g node is a rho variable")
+            .conic;
+        let (lo, hi) = self.conic(conic).rho_limits;
+        let value = if lo > value {
+            lo
+        } else if hi < value {
+            hi
+        } else {
+            value
+        };
+        let state = self.globals.apply_state;
+        let rho = self.g_nodes[v]
+            .rho_variable
+            .as_deref_mut()
+            .expect("the g node is a rho variable");
+        crate::model::scalar_freedom::set_value(rho.start, &mut rho.transforms, state, value);
+    }
+
     /// `DCM2_variable::value(true)` of the rho variable `v` in the apply state: refer to
     /// [`crate::model::scalar_freedom::value`]. O(1).
     pub(crate) fn rho_value(&self, v: Id<GNode>) -> f64 {

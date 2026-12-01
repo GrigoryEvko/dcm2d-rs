@@ -373,6 +373,7 @@ impl<F: Application> System<F> {
             copy: geometry.original.is_some(),
             frustum: None,
             spline: None,
+            conic: None,
         }
     }
 

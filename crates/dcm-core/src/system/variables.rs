@@ -105,6 +105,9 @@ impl PublicVariable {
 /// node.
 #[must_use]
 pub fn variable_g_value_of(node: &GNode, state: ApplyState) -> Option<f64> {
+    if let Some(rho) = node.rho_variable.as_deref() {
+        return Some(crate::model::scalar_freedom::value(rho.start, &rho.transforms, state));
+    }
     match (&node.public_variable, &node.variable) {
         (Some(public), _) => Some(public.value_in(state)),
         (None, Some(chain)) => Some(chain.value_in(state)),
@@ -340,12 +343,12 @@ impl<F: Application> System<F> {
         self.g_nodes[g].public_variable.is_some()
     }
 
-    /// Return `true` if `g` is a `DCM2_variable_g_node` (the vtable 0xde12c8): a public variable or the variable of
-    /// a chain. O(1).
+    /// Return `true` if `g` is a `DCM2_variable_g_node` (the vtable 0xde12c8): a public variable, the variable of a
+    /// chain, or the rho variable of a conic (the subclass `DCM2_rho_variable_g_node`, vtable 0xe0e260). O(1).
     #[must_use]
     pub fn is_variable_g(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        node.public_variable.is_some() || node.variable.is_some()
+        node.public_variable.is_some() || node.variable.is_some() || node.rho_variable.is_some()
     }
 
     /// `DCM2_variable_g_node::value()` (0xb7d720) in the apply state `state`: `DCM2_variable::value(1)` of the
@@ -367,6 +370,10 @@ impl<F: Application> System<F> {
     /// If `v` is not a variable g node.
     pub(crate) fn variable_g_transforms_mut(&mut self, v: Id<GNode>) -> (&mut [f64; 5], bool) {
         let node = &mut self.g_nodes[v];
+        if let Some(rho) = node.rho_variable.as_deref_mut() {
+            // The constructor of the scalar freedom (0x59a3b0) writes the byte +128 = 1.
+            return (&mut rho.transforms, true);
+        }
         match (node.public_variable.as_deref_mut(), node.variable.as_deref_mut()) {
             (Some(public), _) => (&mut public.transforms, public.undo_for_dynamic),
             (None, Some(chain)) => (&mut chain.transforms, chain.undo_for_dynamic),

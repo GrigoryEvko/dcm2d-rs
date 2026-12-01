@@ -110,14 +110,55 @@ impl<'a> BondGeometry<'a> {
         })
     }
 
-    /// The parametric limits of a spline: slot 66 (`parametric_limits`). O(1).
+    /// The parametric limits of a spline or a conic: slot 66 (`parametric_limits`). O(1).
+    ///
+    /// A conic with no extension has the limits 1 and 0 (`DCM2_conic::parametric_limits`, 0x305a80).
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::spline_curve`].
+    /// For the panics of [`Self::spline_curve`] for a geometry that is not a conic.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
+        if self.conic.is_some() {
+            return ParametricLimits {
+                limited: true,
+                hi: 1.0,
+                lo: 0.0,
+            };
+        }
         self.spline_curve().limits
+    }
+
+    /// The evaluator of a conic: slot 61, `DCM2_conic::parametric_evaluator(t, P, P′, P″, null, transformed, side,
+    /// false)` (0x306290) of a conic with no extension. O(1).
+    ///
+    /// The extensions (+472, +480) are null for an application conic, thus slot 62 (`DCM2_conic::smooth_evaluator`)
+    /// gives `DCM2_cc_curve::evaluate` of the active cache, with no clamp of t and no read of the side. The transform
+    /// is the transform of [`Self::spline_evaluator`]: with `transformed` in an apply state that is not 0, a transform
+    /// T that is not the identity to E and Lg moves the point, and the derivatives get only the rotation of T.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry borrows no conic.
+    #[must_use]
+    pub fn conic_evaluator(&self, ctx: &ViewContext, t: f64, transformed: bool) -> CurveDerivatives {
+        let conic = self
+            .conic
+            .expect("the geometry of a conic borrows its curve (BondGeometry::conic)");
+        let (_, point, first, second, _) = conic.curve.evaluate(t);
+        let mut out = CurveDerivatives { point, first, second };
+        if transformed && ctx.state.0 != 0 {
+            let tr = self.transform(ctx);
+            if !tr.am_i_identity(ctx.epsilon, conic.accuracy) {
+                // `DCM2_transform_2d::apply(&P, E)` (0xb18cd0) for the point, and the rotation alone for the
+                // derivatives with packed instructions: (y·s) + (x·c) and (y·c) + (x·(−s)).
+                out.point = tr.apply_with_tolerance(out.point, ctx.epsilon);
+                let rotate = |d: Vec2| Vec2::new((d.y * tr.s) + (d.x * tr.c), (d.y * tr.c) + (d.x * -tr.s));
+                out.first = rotate(out.first);
+                out.second = rotate(out.second);
+            }
+        }
+        out
     }
 
     /// The evaluator of a spline: slot 61, `DCM2_spline::parametric_evaluator(t, P, P′, P″, null, transformed, side,
@@ -360,6 +401,10 @@ pub fn parametric_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i
             let e = curve.spline_evaluator(ctx, t, true, side);
             (e.point, e.first)
         }
+        GeometryKind::CONIC => {
+            let e = curve.conic_evaluator(ctx, t, true);
+            (e.point, e.first)
+        }
         other => panic!(
             "the evaluator (slot 61) of the parametric type {} comes with task G.7",
             other.0
@@ -407,6 +452,8 @@ pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: 
             first: d.first,
             second: d.second,
         }
+    } else if curve.kind == GeometryKind::CONIC {
+        curve.conic_evaluator(&globals.view, t, true)
     } else {
         curve.spline_evaluator(&globals.view, t, true, side)
     };
