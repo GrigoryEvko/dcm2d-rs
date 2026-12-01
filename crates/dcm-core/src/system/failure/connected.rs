@@ -121,6 +121,9 @@ enum Hits<'a> {
     /// `DCM2_transform_all_data(T, rotate)` (constructor 0x26e780, vtable 0xd8b2d8), with the transform at +40 and
     /// the byte +32 (`!rotate`: an angle d node stops the walk)
     TransformAll(Transform2d, bool),
+    /// `DCM2_collect_bonds_on_set(stack, 0, flags)` (constructor 0x26f300, vtable 0xd8bda0), with the bond stack
+    /// (+32) in the sequence of the pushes. The bond type (+40) is 0.
+    CollectBondsOnSet(Vec<Id<Bond>>),
 }
 
 /// The state of a `DCM2_seek_fixed_data` (constructor 0x26e550) through its walks: the flag of the data (+8), the
@@ -747,6 +750,42 @@ impl<F: Application> System<F> {
         self.large_all_connected(WalkNode::G(g), &mut walk);
     }
 
+    /// `DCM2_g_node_util::all_connected(g, data, null, true, true)` (0x60cc00) with a
+    /// `DCM2_collect_bonds_on_set(stack, 0, flags)` (0x26f300), as `DCM2_g_node::directed_line_through` (0x5fd880)
+    /// calls it. The result is the bond stack of the data, in the sequence of the pushes. The flag of the data goes
+    /// after the walk. O((n + b) log n) in the nodes and the bonds that the walk goes to.
+    ///
+    /// The slots of the vtable 0xd8bda0 (read in the relocations of the library):
+    ///
+    /// - `g_hit` (slot 3, 0x269ae0) and `e_hit` (slot 6) give `true` and write nothing.
+    /// - `d_hit` (slot 4, 0x26d1c0): a passive bond (+52 of the bond or of its pair is 1) gives `false`. Else the
+    ///   result is bit 0 of the property bits (+284) of the d node, and a d node with no such bit pushes the bond onto
+    ///   the stack. Thus the walk goes through the d nodes with bit 0, and collects the active bonds of the others.
+    /// - `r_hit` (slot 5) is the base function `DCM2_all_connected_data::r_hit` (0x269af0), which only reads.
+    /// - Slot 7 (`variable_v_hit`), slot 8 (the cf list), and the slots 9 thru 17 (the set, the split parent and
+    ///   children, the renormalised bonds and radii, the position-only partner, the computing object, and the equal
+    ///   sizes) give `false` or null.
+    ///
+    /// The original uses the recursive walk 0x60cc00, and the port uses the walk of `large_all_connected`. The hits
+    /// of this data do not change the model, thus the two walks visit the same nodes and push the same bonds. Only
+    /// the sequence of the pushes can be different, and the caller only looks for one bond in the stack.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    pub fn collect_bonds_on_set(&mut self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let mut walk = Walk {
+            hits: Hits::CollectBondsOnSet(Vec::new()),
+            marked: FlaggedNodes::default(),
+            marked_e: BTreeSet::new(),
+        };
+        self.large_all_connected(WalkNode::G(g), &mut walk);
+        let Hits::CollectBondsOnSet(stack) = walk.hits else {
+            unreachable!("the walk keeps its hits")
+        };
+        stack
+    }
+
     /// The graph node of a g node (`DCM2_g_node::graph_node`, 0x5e52e0): the split parent of a split child, else the
     /// node. O(log n).
     fn walk_graph_node(&self, g: Id<GNode>) -> Id<GNode> {
@@ -1116,7 +1155,7 @@ impl<F: Application> System<F> {
         match walk.hits {
             Hits::NotChanged { .. } | Hits::ResetTransforms(_) => true,
             Hits::NotConsistent(_) => !passive,
-            Hits::SeekFixed { .. } | Hits::TransformUnresolved(_) => false,
+            Hits::SeekFixed { .. } | Hits::TransformUnresolved(_) | Hits::CollectBondsOnSet(_) => false,
             Hits::SoftReference { .. } | Hits::ResetInt | Hits::TransformAll(..) => !self.is_variable_g(g),
         }
     }
@@ -1138,7 +1177,8 @@ impl<F: Application> System<F> {
             | Hits::TransformUnresolved(_)
             | Hits::SoftReference { .. }
             | Hits::ResetInt
-            | Hits::TransformAll(..) => false,
+            | Hits::TransformAll(..)
+            | Hits::CollectBondsOnSet(_) => false,
         }
     }
 
@@ -1349,6 +1389,7 @@ impl<F: Application> System<F> {
                 self.g_nodes[g].number = 0;
                 return true;
             }
+            Hits::CollectBondsOnSet(_) => return true,
             Hits::TransformAll(t, _) => {
                 if self.unmovable(g) {
                     return false;
@@ -1405,6 +1446,16 @@ impl<F: Application> System<F> {
                 return result;
             }
             Hits::ResetInt => return true,
+            Hits::CollectBondsOnSet(stack) => {
+                if self.bonds[h].passive || self.bonds[self.other_bond(h)].passive {
+                    return false;
+                }
+                let through = self.d_nodes[d].properties & 1 != 0;
+                if !through {
+                    stack.push(h);
+                }
+                return through;
+            }
             Hits::TransformAll(_, no_angles) => {
                 if !self.soft_d_hit_gate(d, *no_angles) {
                     return false;
@@ -1433,7 +1484,7 @@ impl<F: Application> System<F> {
             }
             Hits::SeekFixed { .. } => self.d_nodes[d].flags & 2 == 0 && !self.bonds[h].passive,
             Hits::TransformUnresolved(_) => !self.bonds[h].passive,
-            Hits::SoftReference { .. } | Hits::ResetInt | Hits::TransformAll(..) => {
+            Hits::SoftReference { .. } | Hits::ResetInt | Hits::TransformAll(..) | Hits::CollectBondsOnSet(_) => {
                 unreachable!("the first match gives the result of these hits")
             }
         }
@@ -1447,7 +1498,7 @@ impl<F: Application> System<F> {
     fn walk_child_hit(walk: &Walk<'_>) -> bool {
         !matches!(
             walk.hits,
-            Hits::NotConsistent(_) | Hits::SeekFixed { .. } | Hits::TransformUnresolved(_)
+            Hits::NotConsistent(_) | Hits::SeekFixed { .. } | Hits::TransformUnresolved(_) | Hits::CollectBondsOnSet(_)
         )
     }
 
@@ -1475,7 +1526,10 @@ impl<F: Application> System<F> {
             }
             Hits::ResetInt => true,
             Hits::TransformAll(..) => !self.unmovable(parent),
-            Hits::NotConsistent(_) | Hits::SeekFixed { .. } | Hits::TransformUnresolved(_) => false,
+            Hits::NotConsistent(_)
+            | Hits::SeekFixed { .. }
+            | Hits::TransformUnresolved(_)
+            | Hits::CollectBondsOnSet(_) => false,
         }
     }
 

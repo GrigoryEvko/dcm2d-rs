@@ -152,7 +152,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a variable g node (`DCM2_variable_g_node::reset_geometry_transform`, 0xb7bdc0): task B.5.
-    fn temp_move_reset_geometry_transform(&mut self, g: Id<GNode>) {
+    pub(crate) fn temp_move_reset_geometry_transform(&mut self, g: Id<GNode>) {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;

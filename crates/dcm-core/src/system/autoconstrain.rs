@@ -7,13 +7,20 @@
 //! and EQUAL_DISTANCE. The bits 1 thru 512 of the mask select the types.
 //!
 //! The work of one type (`DCM2_idimension_system::autoconstrain(L, A, type, ...)`, 0x2a2050) finds the candidate
-//! constraints, adds them one at a time with solves of the model, and gives the kept constraints and classes to the
-//! application (the frustum fields `autocon_weight`, `automatic_constraint`, `automatic_class`, and the others of
-//! [`dcm_frustum::automatic::Automatic`]). That work has no port yet: it is a named stop.
+//! constraints ([`candidates`], [`classes`]), adds them to the model with solves ([`apply`]), and gives the kept
+//! constraints and classes to the application ([`output`]: the frustum fields `autocon_weight`,
+//! `automatic_constraint`, `automatic_class`, and the others of [`dcm_frustum::automatic::Automatic`]). Refer to
+//! [`frame`] for the state of the work.
 //!
 //! The result is a `DCM_autocon_result`: 0 (`DCM_AUTOCON_SUCCEEDED`), or 2 (`DCM_AUTOCON_ABORTED`) after a user abort.
 //! The PGM test of `dimension_system` (the object at manager globals +344) is null in the port, thus the result 1
 //! (`DCM_AUTOCON_FAILED_PGM`) does not occur.
+
+pub mod apply;
+pub mod candidates;
+pub mod classes;
+pub mod frame;
+pub mod output;
 
 use dcm_frustum::app::Application;
 use dcm_frustum::automatic::Automatic;
@@ -26,10 +33,13 @@ use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 
 /// `FAUTOCON_V49` (option 10110): the auto-constrain of version 49
-const AUTOCON_V49: i32 = 10110;
+pub(crate) const AUTOCON_V49: i32 = 10110;
 
 /// `FAUTOCON_MAX_CONSTRAINTS` (option 10100)
-const AUTOCON_MAX_CONSTRAINTS: i32 = 10100;
+pub(crate) const AUTOCON_MAX_CONSTRAINTS: i32 = 10100;
+
+/// The internal status 13 of a g node (`DCM2_s_node::status`): under-defined.
+pub(crate) const S_UNDERDEFINED: i32 = 13;
 
 /// The constraint types of the table at 0xb883a0 and their mask bits (the table at 0xb883c0), in the order of the
 /// loop.
@@ -247,12 +257,24 @@ impl<F: Application + Automatic> System<F> {
 
     /// The destructor of `DCM2_autocon_status_cache` (0x296d80): for each saved node, in the order of the save, slot
     /// 209 (`frustum_change_status(saved, now)`, 0x5ee710) if the status changed, then slot 210
-    /// (`frustum_change_underdef_status(saved, now)`, 0x5ee740) if the under-defined bit set changed. O(n).
+    /// (`frustum_change_underdef_status(saved, now)`, 0x5ee740) if the under-defined bit set changed. A variable node
+    /// has its own two slots: the callback `v_status`, and no under-defined status. O(n).
     fn autocon_status_output(&mut self, cache: StatusCache) {
         for (g, status, underdefined) in cache.nodes {
             let node = &self.g_nodes[g];
             let (now_status, now_underdefined) = (node.status, node.underdefined);
             let ag = self.geometry(g).app;
+            if self.is_variable_g(g) {
+                // Slots 209 and 210 of `DCM2_variable_g_node` (0xb7e180, 0xb7e1e0): `DCM2_variable::output_status`
+                // (the callback `v_status`) and no under-defined status.
+                assert!(
+                    self.is_public_variable(g),
+                    "DCM2_variable::output_status of an internal variable in the auto-constrain (0xb7e180) comes \
+                     with task C.1fl"
+                );
+                self.change_v_status(status, now_status, ag);
+                continue;
+            }
             if now_status != status {
                 self.change_status(status, now_status, ag);
             }
@@ -278,18 +300,91 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// `DCM2_idimension_system::autoconstrain(L, A, type, mask2, pass, check, mL, mA)` (0x2a2050): the work of one
-    /// constraint type. The result is `true` if the type found classes that the loop can try again.
+    /// constraint type. The result is `true` if the loop of the types can run the type again. O(c · n²) for c
+    /// candidates.
     ///
-    /// # Panics
-    ///
-    /// Always: `initialise_autoconstraining` (0x2979f0), the candidates (`generate_constraints`, 0x29fd20), the
-    /// apply loop (`apply_all_constraints`, 0x2a1430), and the outputs have no port (task C.1fe, part b).
+    /// 1. `initialise_autoconstraining(type, &overdefined, pass)` ([`Self::initialise_autoconstraining`]). A failure
+    ///    gives `reset(true, true, true, false)`, the erase of each node of the auto-dimension list (+2912), and the
+    ///    result `false`.
+    /// 2. The apply state 0 (`reset_apply_transforms`), then `generate_constraints` ([`Self::generate_constraints`]).
+    ///    The array +3080 goes. A class type (2, 4, 8, 12, 13) gives the result `false` from here.
+    /// 3. `init_for_autocon_apply_loop` and `apply_all_constraints`. If the two succeed: EQUAL_DISTANCE gets
+    ///    `output_equivalent_distances` (task C.1fl) and the result `true`, and each other class type gets
+    ///    `output_equivalence_classes` and the result `true`. Else the step 1 failure path.
+    /// 4. `autocon_completed`.
     fn autoconstrain_type(&mut self, p: Id<Partition>, request: &AutoconRequest, d_type: i32, pass: i32) -> bool {
-        let _ = (p, request, pass);
-        panic!(
-            "the auto-constrain of the type {d_type} (DCM2_idimension_system::autoconstrain, 0x2a2050: \
-             initialise_autoconstraining 0x2979f0, generate_constraints 0x29fd20, and apply_all_constraints 0x2a1430) \
-             comes with task C.1fe, part b"
-        )
+        let mut run = frame::AutoconRun::new(p, d_type, request.lists.clone());
+        let (initialised, overdefined) = self.initialise_autoconstraining(&mut run, pass);
+        let mut result = initialised;
+        if initialised {
+            self.set_apply_transforms(p, crate::model::view::ApplyState(0));
+            let tolerances = [request.linear, request.angular];
+            self.generate_constraints(&mut run, d_type, tolerances, request.mask2);
+            let class = candidates::type_in(d_type, candidates::CLASS_TYPES, 13);
+            if class {
+                result = false;
+            }
+            run.identicals = None;
+            let applied = self.init_for_autocon_apply_loop(&mut run)
+                && self.apply_all_constraints(&mut run, overdefined, tolerances, request.check_movement);
+            if applied {
+                if class && d_type == 13 {
+                    not_ported("output_equivalent_distances", 0x29_9ab0);
+                } else if !result {
+                    self.output_equivalence_classes(&mut run, d_type);
+                    result = true;
+                }
+            } else {
+                self.autocon_failed(p);
+                result = false;
+            }
+        } else {
+            self.autocon_failed(p);
+        }
+        self.autocon_completed(&mut run);
+        result
     }
+
+    /// The failure path of `autoconstrain` (0x2a2050): `reset(true, true, true, false)`, then slot 21 (`erase`) of the
+    /// head of the auto-dimension list (+2912) until it is empty. O(n).
+    fn autocon_failed(&mut self, p: Id<Partition>) {
+        self.reset_with(p, true, true, true, false);
+        let list = self.partitions[p].auto_dimensions;
+        while let Some(d) = self.d_lists[list].head() {
+            self.erase_d_node(d);
+        }
+    }
+}
+
+/// Stop the process for a path of the auto-constrain that the port does not have.
+///
+/// # Panics
+///
+/// Always.
+pub(crate) fn not_ported(what: &str, address: u32) -> ! {
+    panic!("{what} ({address:#x}) of the auto-constrain comes with task C.1fl")
+}
+
+/// `DCM2_candidate_constraint` (0x58 bytes, the constructor 0x298c90): a candidate of the auto-constrain.
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    /// The type of the dimension (the `DCM2_dimension` at +0, its +8)
+    pub(crate) kind: i32,
+    /// The weight (+8)
+    pub(crate) weight: f64,
+    /// The priority (+16): the sum of the scores of g1 and g2 in the third list
+    pub(crate) priority: f64,
+    /// The measure (+24 and +32), or `None` with no measure
+    pub(crate) measured: Option<f64>,
+    /// A measure of `DCM2_candidate_constraint::measure` that the port does not have: a stop at its first read
+    pub(crate) measure_stop: Option<&'static str>,
+    /// The help points of a `DCM2_help_point_dimension` (`create_candidate_coin_or_tan`), or none for a plain
+    /// dimension
+    pub(crate) help: candidates::Help,
+    /// The g nodes (+40 thru +64)
+    pub(crate) nodes: [Option<Id<GNode>>; 4],
+    /// The d node in the model (+72)
+    pub(crate) node: Option<Id<super::nodes::DNode>>,
+    /// The creation number (+80): the counter of the manager (+36)
+    pub(crate) creation: i32,
 }

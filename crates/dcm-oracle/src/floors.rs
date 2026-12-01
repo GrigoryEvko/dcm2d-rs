@@ -509,8 +509,8 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x2_comsol_spline_with_queries", 4064),
     ("x2_fixed_direction", 38),
     ("x2_fixed_direction_with_queries", 38),
-    ("x2_xy_distances", 961),
-    ("x2_xy_distances_with_queries", 961),
+    ("x2_xy_distances", 1025),
+    ("x2_xy_distances_with_queries", 1025),
 ];
 
 /// The reach of the core: the name of a scenario variant with no known difference, and the minimum length of the log
@@ -981,8 +981,8 @@ pub const REACH: &[(&str, usize)] = &[
     ("x2_comsol_spline_with_queries", 4262),
     ("x2_fixed_direction", 38),
     ("x2_fixed_direction_with_queries", 38),
-    ("x2_xy_distances", 251),
-    ("x2_xy_distances_with_queries", 251),
+    ("x2_xy_distances", 1025),
+    ("x2_xy_distances_with_queries", 1025),
 ];
 
 /// The start of the line that starts the declaration of [`FLOORS`].

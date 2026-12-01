@@ -269,7 +269,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the path 2, a PATTERNED d node with no pattern data, and for the panics of the paths of a PATTERNED and of
+    /// For a PATTERNED d node with no pattern data, and for the panics of the path 2 (with help points), of the paths of a PATTERNED and of
     /// a SYMMETRIC d node, of the help point path, of the EQUAL_DISTANCE override of slot 259 (0x6fc300), and of
     /// [`Self::d_node_satisfied`] (task S.3).
     #[must_use]
@@ -283,10 +283,9 @@ impl<F: Application> System<F> {
         }
         self.stop_at_override(d, 259);
         let node = &self.d_nodes[d];
-        assert!(
-            self.d_directed_distance(d).0 == 0,
-            "fixed_direction_distance_satisfied (0x6faa70) of DCM2_d_node::model_satisfied comes with task S.3"
-        );
+        if self.d_directed_distance(d).0 != 0 {
+            return self.fixed_direction_distance_satisfied(d);
+        }
         if self.patterned_d(d).is_some() {
             return if self.patterned_satisfied_in_check(d) {
                 SS_SATISFIED
@@ -368,6 +367,29 @@ impl<F: Application> System<F> {
             flag ^ (alignment != 2)
         };
         if aligned { SS_SATISFIED } else { SS_NOT_SATISFIED }
+    }
+
+    /// `fixed_direction_distance_satisfied(d, n)` (0x6faa70, static) of `DCM2_d_node::model_satisfied` (0x6fc570) for
+    /// a directed distance. O(1).
+    ///
+    /// With no help point at an end (`use_hps`, [`Self::use_help_points`]), the result is 3 if slot 107
+    /// (`satisfied(1, 0, false)`, the option 1) gives `true`, else 1. The direction n (u for the type 1) is read only
+    /// with help points.
+    ///
+    /// # Panics
+    ///
+    /// For a help point at an end (the turning points of the two ends on a line with the direction n, and the half
+    /// spaces): task S.3. Also as [`Self::d_node_satisfied_option`].
+    fn fixed_direction_distance_satisfied(&self, d: Id<DNode>) -> i32 {
+        assert!(
+            !self.use_help_points(d),
+            "the help points of fixed_direction_distance_satisfied (0x6faa70) come with task S.3"
+        );
+        if self.d_node_satisfied_option(d, 1) {
+            SS_SATISFIED
+        } else {
+            SS_NOT_SATISFIED
+        }
     }
 
     /// `use_hps(d)` (0x6f7030): an end with none of the type bits 0xA703800 has a help object in its end of the
