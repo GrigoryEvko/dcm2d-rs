@@ -836,7 +836,8 @@ impl<F: Application> System<F> {
             if kept.is_none() {
                 kept = Some(c);
             }
-            let circle = self.r_nodes[r].g_node;
+            // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the node +240.
+            let circle = self.radius_bond_owner(r);
             let freedom = self
                 .r_radius_freedom(r)
                 .expect("a renormalise r node has its radius freedom (slot 163)");
@@ -852,7 +853,7 @@ impl<F: Application> System<F> {
             let Some(r) = self.first_renormalised_radius(c) else {
                 continue;
             };
-            let circle = self.r_nodes[r].g_node;
+            let circle = self.radius_bond_owner(r);
             if self.g_nodes[circle].radius_bond_counts.0[0] <= 1 {
                 self.renormalise_remove_and_erase(r);
             }
