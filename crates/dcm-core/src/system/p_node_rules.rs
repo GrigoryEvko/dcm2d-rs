@@ -764,11 +764,69 @@ impl<F: Application> System<F> {
                     .parameter_node_of_bond(g, k)
                     .is_some_and(|on_tangent| self.equal_parameter(on_tangent, on_point));
                 if equal {
+                    self.equal_parameters_tangent_walk(g, point, line, &dependees);
+                }
+            }
+        }
+    }
+
+    /// The TANGENT walk of walk 3 of [`Self::process_equal_parameters`] (0x46cd90 thru 0x46db0d) for the curve `g`,
+    /// the point `point` of its COINCIDENT, and the partner `line` of its TANGENT of the same equal parameter class.
+    /// O(t) in the TANGENT bonds of `line`.
+    ///
+    /// The active TANGENT bonds of `line` (`store_all_active(7)`), from the top of the stack. A partner R of the type
+    /// 1 to 6 or 12 that has no identity class (+144) of `g` and no flag of the dependees of `g` gets the tests: for a
+    /// line or a circle, R must be coincident to `point` (`coincident_to`). For a curve, the d node of the bond must
+    /// have the bit 0x40 of +296, and the p node of R on it must exist and not be fixed.
+    ///
+    /// `gdb` measured the wide session of the seed 19533: the only TANGENT of the line T of a NORMAL goes back to the
+    /// ellipse, whose identity class is the class of `g`, thus nothing occurs.
+    ///
+    /// # Panics
+    ///
+    /// For an R that passes the tests: the new TANGENT with a help point dimension, the new EQUAL_PARAMETER d node and
+    /// its `construct` (0x46db0d and 0x46dd45), and for a curve R the remaining tests (`tangent_to`, the bit 0x80, and
+    /// the p node of the COINCIDENT), task B.3.
+    fn equal_parameters_tangent_walk(
+        &self,
+        g: Id<GNode>,
+        point: Id<GNode>,
+        line: Id<GNode>,
+        dependees: &std::collections::HashSet<Id<GNode>>,
+    ) {
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(line, ConstraintKind::TANGENT, None, &mut stack);
+        let class = self.g_nodes[g].identity_class;
+        for &m in stack.iter().rev() {
+            let other = self.partner(m);
+            let kind = self.geometry(other).kind.0;
+            if !matches!(kind, 1..=6 | 12) {
+                continue;
+            }
+            let other_class = self.g_nodes[other].identity_class;
+            if (other_class > 0 && other_class == class) || dependees.contains(&other) {
+                continue;
+            }
+            if matches!(kind, 1 | 2 | 12) {
+                if self.coincident_to(point, other) {
                     not_ported(
-                        "the TANGENT walk of walk 3 of DCM2_process_equal_parameters (an equal parameter class)",
-                        0x46_c5d0,
+                        "the TANGENT and the EQUAL_PARAMETER d node of the TANGENT walk of walk 3 of \
+                         DCM2_process_equal_parameters",
+                        0x46_db0d,
                     );
                 }
+                continue;
+            }
+            let d = self.bonds[m].d_node;
+            let pair = self.bonds[m].pair.expect("a bond of a d node has a pair (+64)");
+            let free = self
+                .parameter_node_of_bond(other, pair)
+                .is_some_and(|q| self.p_nodes.nodes[q].fixed != FixedState::FIXED);
+            if self.d_nodes[d].flags & EQUAL_PARAMETER_BOND != 0 && free {
+                not_ported(
+                    "the curve partner of the TANGENT walk of walk 3 of DCM2_process_equal_parameters",
+                    0x46_c5d0,
+                );
             }
         }
     }
@@ -893,15 +951,30 @@ impl<F: Application> System<F> {
     /// `prune_overconstrained`), with `imply_spline_control_con_int`, `create_coi`, and `DCM2_d_node::prune`
     /// (`prune_fixed_parameter_bonds`). The module `graph_rules` has the port of that rule.
     ///
+    /// With two or more active PARAMETER_VALUE bonds, each case walks them (the stack of `store_all_active(46)`): a
+    /// bond whose other end has an offset base of the alias 3 (two curves with one parameter) goes on to the tests of
+    /// the p nodes. The internal equal parameter values of a NORMAL to a curve have a point and a line at the other
+    /// ends, thus the two cases give 0 (`gdb` measured the wide session of the seed 19533: no
+    /// `DCM2_prune_repeated_constraint` and no `tangent_point`).
+    ///
     /// # Panics
     ///
-    /// For a node with two or more active PARAMETER_VALUE bonds, or for a partition that uses t nodes.
+    /// For a node with two or more active PARAMETER_VALUE bonds whose other end is a curve, or for a partition that
+    /// uses t nodes with such bonds.
     pub fn prune_fixed_pnode_identities(&self, p: Id<Partition>) -> bool {
         for g in self.unknown_nodes(p) {
             if self.geometry(self.offset_base(g)).kind.class_alias() != GeometryKind::ELLIPSE {
                 continue;
             }
-            if self.use_t_nodes(p) || self.active_of_kind(g, ConstraintKind::PARAMETER_VALUE).len() > 1 {
+            let values = self.active_of_kind(g, ConstraintKind::PARAMETER_VALUE);
+            if values.len() <= 1 {
+                continue;
+            }
+            let curve_pair = values.iter().any(|&h| {
+                let other = self.partner(h);
+                self.geometry(self.offset_base(other)).kind.class_alias() == GeometryKind::ELLIPSE
+            });
+            if self.use_t_nodes(p) || curve_pair {
                 not_ported(
                     "identity_case_1 and identity_case_2 of a node with PARAMETER_VALUE bonds in \
                      DCM2_prune_fixed_pnode_identities",
@@ -1222,9 +1295,11 @@ mod tests {
         assert_eq!(s.separated_spline_point(ellipse, point), None, "no set");
     }
 
+    /// `DCM2_st_same_point_tangent` reaches the turning point of the ellipse and the TANGENT partner. The partner of
+    /// the test is a point with the type of a line, thus its read as a line panics there.
     #[test]
-    #[should_panic(expected = "DCM2_st_same_point_tangent (DCM2_parametric_turning_bounds and parameter_values_equal)")]
-    fn an_implied_coincident_point_on_a_tangent_line_stops_at_the_same_point_tangent() {
+    #[should_panic(expected = "line_direction (slot 52) of a geometry that is not a line")]
+    fn an_implied_coincident_point_on_a_tangent_line_reaches_the_same_point_tangent() {
         let (mut s, p) = implied_system();
         s.process_equal_parameters(p);
     }
@@ -1240,13 +1315,14 @@ mod tests {
         assert_eq!(flags, s.p_nodes.nodes.iter().map(|(_, q)| q.flags).collect::<Vec<_>>());
     }
 
+    /// With t nodes, `identity_case_1` gives 0 at once, and `identity_case_2` gives 0 for one PARAMETER_VALUE bond or
+    /// less.
     #[test]
-    #[should_panic(expected = "identity_case_1 and identity_case_2 of a node with PARAMETER_VALUE bonds")]
-    fn t_nodes_stop_the_fixed_p_node_identities() {
+    fn t_nodes_with_no_parameter_value_bonds_give_no_identities() {
         let (mut s, p) = system();
         unknown(&mut s, p);
         s.partitions[p].global_data.t_nodes = 1;
-        let _ = s.prune_fixed_pnode_identities(p);
+        assert!(!s.prune_fixed_pnode_identities(p));
     }
 
     #[test]

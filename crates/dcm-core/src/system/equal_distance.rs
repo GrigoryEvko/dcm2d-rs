@@ -213,8 +213,9 @@ pub enum EqualLink {
     Parameter {
         /// The equal parameter g node (`DCM2_equal_para`) of the hes node (handler +16)
         size: Id<GNode>,
-        /// The EQUAL_PARAMETER d node (handler +24, `make_equal`)
-        origin: Id<DNode>,
+        /// The EQUAL_PARAMETER d node (handler +24, `make_equal`), or `None` for the class of
+        /// `DCM2_p_node_util::make_equal_para`
+        origin: Option<Id<DNode>>,
         /// The p node of the handler (+40): `equal_para_pnode` gives it
         p_node: Id<super::p_node::PNode>,
         /// The byte +32 of the handler: the constructor writes 0

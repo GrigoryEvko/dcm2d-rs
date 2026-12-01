@@ -122,8 +122,8 @@ impl<F: Application> System<F> {
                 let size = self.new_equal_size(p, class, EqualSizeKind::Para);
                 self.equal_parameter_d_mut(d).size = Some(size);
                 self.partitions[p].plan.equal_size_classes += 1;
-                self.make_equal_parameter(p1, size, list, d);
-                self.make_equal_parameter(p2, size, list, d);
+                self.make_equal_parameter(p1, size, list, Some(d));
+                self.make_equal_parameter(p2, size, list, Some(d));
             }
             (Some(a), Some(b)) if a == b => not_ported(
                 "make_equal_parameter and slot 58 (prune(14)) of the first pair of an equal parameter class in \
@@ -132,11 +132,11 @@ impl<F: Application> System<F> {
             ),
             (Some(a), None) => {
                 self.equal_parameter_d_mut(d).size = Some(a);
-                self.make_equal_parameter(p2, a, list, d);
+                self.make_equal_parameter(p2, a, list, Some(d));
             }
             (None, Some(b)) => {
                 self.equal_parameter_d_mut(d).size = Some(b);
-                self.make_equal_parameter(p1, b, list, d);
+                self.make_equal_parameter(p1, b, list, Some(d));
             }
             (Some(_), Some(_)) => not_ported(
                 "the merge of two equal parameter classes (slot 368) in DCM2_equal_parameter_d_node::construct",
@@ -197,13 +197,13 @@ impl<F: Application> System<F> {
     ///    NOT_SPECIFIED, false)`), which gives null for a d node that is not a DISTANCE.
     ///
     /// The original also takes the g node and the other end of the pair as arguments, but it reads the two ends from
-    /// `p`, thus the port does not take them.
-    fn make_equal_parameter(
+    /// `p`, thus the port does not take them. `DCM2_p_node_util::make_equal_para` gives no origin.
+    pub(crate) fn make_equal_parameter(
         &mut self,
         p: Id<PNode>,
         size: Id<GNode>,
         list: Id<NodeList<DNode>>,
-        origin: Id<DNode>,
+        origin: Option<Id<DNode>>,
     ) -> Id<DNode> {
         let curve = self.parametric(p);
         let h = self.p_nodes.nodes[p].bond;

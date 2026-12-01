@@ -374,19 +374,22 @@ impl<F: Application> System<F> {
         best
     }
 
-    /// Slot 187 of the geometry of `g` (the parametric accuracy, +1496). O(1).
+    /// Slot 187 of the geometry of `g` (the parametric accuracy, +1496 of a spline, +440 of an ellipse): the accuracy
+    /// of the parametric limits (`calc_par_acc`), with the period 2π for an ellipse. O(1).
     ///
     /// # Panics
     ///
-    /// For a curve that is not a spline: the port reads the accuracy only from the spline limits.
+    /// For a curve that is not a spline or an ellipse: the port reads the accuracy only from these limits.
     fn parametric_accuracy(&self, g: Id<GNode>) -> f64 {
-        if self.geometry(g).kind != GeometryKind::SPLINE {
-            not_ported(
-                "slot 187 (the parametric accuracy) of a curve that is not a spline",
+        let relative = self.globals.resolutions.relative;
+        match self.geometry(g).kind {
+            GeometryKind::SPLINE => self.spline(g).limits.accuracy(relative),
+            GeometryKind::ELLIPSE => crate::model::help_parameter::ParametricLimits::ELLIPSE.accuracy(relative),
+            _ => not_ported(
+                "slot 187 (the parametric accuracy) of a curve that is not a spline or an ellipse",
                 0x46_7500,
-            );
+            ),
         }
-        self.spline(g).limits.accuracy(self.globals.resolutions.relative)
     }
 
     /// `DCM2_st_same_point_tangent(b1, b2, false)` (0xa8c130) with the bond data of the COINCIDENT bond `h` and of the
@@ -394,17 +397,110 @@ impl<F: Application> System<F> {
     /// passive `h` with no parameter bits (+28 and +32 of the help point are not 1), the original gives the bit +28 to
     /// the help point of the first bond data for the call. O(1).
     ///
+    /// The steps of the port, with C the curve, P the point of `h`, and L the line of `k`:
+    ///
+    /// 1. `dm_help_point` of the end of C of `h` gives the help parameter H1 (the parameter of the help object of the
+    ///    end, `new_parameter` in the limits of C). A locked H1 (+28 or +32 is 1) gives H1′ = H1 and P′ = the point P
+    ///    (slot 169). Else `DCM2_gm_turning_point(C, H1, P)`: the point case of `DCM2_ellipse_turning_point`
+    ///    (0x446fb0) for an ellipse, else the projection of P onto C (`DCM2_parametric_projected_point`, 0x77dc90)
+    ///    from H1. A failed turning point gives `false`.
+    /// 2. `dm_help_point` of the end of C of `k` gives H2, and `dm_help_point_f` gives the point of L (slot 169) as
+    ///    the help vector of L. With H2 not locked, `DCM2_gm_turning_point(C, H2, L)`: the line case of
+    ///    `DCM2_ellipse_turning_point` or of `DCM2_parametric_turning_point` (0x781de0) gives H2′. A failed turning
+    ///    point gives `false`.
+    /// 3. If L (manager globals +88) is more than |H1′ − H2′| (`vector(true)` of the two, `D3U_vec2::length`), the
+    ///    result is `true`.
+    ///
+    /// The tests of the identical points and the parallel tangents of the original (`DCM2_vec_2d::identical`,
+    /// `tangent_direction`) give values that only the path of the turning bounds reads.
+    ///
     /// # Panics
     ///
-    /// Always: the function needs `DCM2_parametric_turning_bounds` (0x780820), the evaluation branch of
-    /// `DCM2_geometry::parameter_values_equal` (0x76dee0), the slots 66 and 72 of the geometry, and the case of a
-    /// spline and a line of `DCM2_gm_turning_point`. The measured path of `x2_comsol_spline` (step 376) has each of
-    /// them (refer to the module documentation).
+    /// For a locked H2 (the branches of `new_parameter` of the two help points), and for |H1′ − H2′| ≥ L: the path
+    /// needs `DCM2_parametric_turning_bounds` (0x780820), the evaluation branch of `DCM2_geometry::parameter_values_equal`
+    /// (0x76dee0), and the slots 66 and 72 of the geometry. The measured path of `x2_comsol_spline` (step 376) has
+    /// each of them (refer to the module documentation).
     fn st_same_point_tangent(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
-        let _ = (h, k);
+        use crate::construct::spline_root::{help_parameter_point, parametric_line_turning_point};
+        use crate::model::help_parameter::HelpParameter;
+        let globals = self.bond_globals();
+        let ctx = globals.view;
+        let curve_node = self.bonds[h].g_node;
+        let curve = self.bond_geometry(curve_node);
+        let limits = super::normal_help::curve_limits(&curve);
+        let end_help = |b: Id<Bond>| {
+            let d = &self.d_nodes[self.bonds[b].d_node];
+            let i = usize::from(d.bonds[1] == b);
+            let mut help = HelpParameter::new(false);
+            let Some(end) = d.data.parameters[i] else {
+                not_ported(
+                    "dm_help_point of a curve end with no help parameter in DCM2_st_same_point_tangent",
+                    0xa8_c130,
+                )
+            };
+            help.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
+            (help, end.help.locked())
+        };
+        let (h1, locked) = end_help(h);
+        let point = self.bond_geometry(self.partner(h));
+        let line_kind = self.geometry(self.partner(k)).kind;
+        if line_kind != GeometryKind::LINE || point.kind != GeometryKind::POINT {
+            not_ported(
+                "DCM2_gm_turning_point of a curve and a partner that is not a point or a line in \
+                 DCM2_st_same_point_tangent",
+                0xa8_c130,
+            );
+        }
+        let h1_out = if locked {
+            h1
+        } else if curve.kind == GeometryKind::ELLIPSE {
+            let mut out = HelpParameter::new(false);
+            let mut hp = crate::measure::dimension_points::HelpVector::default();
+            if !crate::construct::ellipse::ellipse_point_turning_point(&curve, &h1, &point, &mut out, &mut hp, &globals)
+            {
+                return false;
+            }
+            out
+        } else {
+            let p = point.value(&ctx);
+            let t0 = h1.parameter(ctx.state, true);
+            let (ok, _, t) = crate::construct::spline_root::parametric_projected_point(p, t0, &curve, &globals);
+            if !ok {
+                return false;
+            }
+            let mut out = HelpParameter::new(false);
+            out.new_parameter(t, limits, globals.epsilon);
+            out
+        };
+        let (h2, locked) = end_help(k);
+        if locked {
+            not_ported(
+                "the locked help parameter of the TANGENT in DCM2_st_same_point_tangent",
+                0xa8_c130,
+            );
+        }
+        let line = self.bond_geometry(self.partner(k));
+        let h2_out = if curve.kind == GeometryKind::ELLIPSE {
+            let mut out = HelpParameter::new(false);
+            let mut hl = crate::measure::dimension_points::HelpVector::default();
+            if !crate::construct::ellipse::ellipse_line_turning_point(&curve, &h2, &line, &mut out, &mut hl, &globals) {
+                return false;
+            }
+            out
+        } else {
+            let Some((out, _)) = parametric_line_turning_point(&curve, &h2, &line, &globals, 0) else {
+                return false;
+            };
+            out
+        };
+        let a = help_parameter_point(&curve, &h1_out, &ctx);
+        let b = help_parameter_point(&curve, &h2_out, &ctx);
+        if globals.linear > (a - b).length() {
+            return true;
+        }
         not_ported(
-            "DCM2_st_same_point_tangent (DCM2_parametric_turning_bounds and parameter_values_equal) of a COINCIDENT \
-             and a TANGENT in add_implied_equal_para",
+            "the turning bounds of DCM2_st_same_point_tangent (DCM2_parametric_turning_bounds and \
+             parameter_values_equal) of a COINCIDENT and a TANGENT in add_implied_equal_para",
             0xa8_c130,
         )
     }
@@ -425,27 +521,66 @@ impl<F: Application> System<F> {
     /// `DCM2_p_node_util::make_equal_para(p1, p2, unknown_list, system_dimension_list)` (0x858ef0): the equal
     /// parameter class of the p nodes `p1` and `p2`. O(1).
     ///
+    /// 1. The classes E1 and E2 of `p1` and `p2` ([`Self::equal_parameter_of_ends`], the active bonds only).
+    /// 2. With no class: `new_equal_size_class`, a new `DCM2_equal_para` with the g2 globals of the g node of `p1`, at
+    ///    the head of the unknown list, `DCM2_equal_scalar::initialise`, and the identity class +2508 + 1 at +144.
+    ///    Then `make_equal_parameter` (0x4692c0) of `p1` and of `p2` with no origin.
+    /// 3. E1 = E2: no change. Only E2: `make_equal_parameter` of `p1` in E2. Only E1: of `p2` in E1.
+    ///
+    /// The result is 1.
+    ///
     /// # Panics
     ///
-    /// Always: the function makes a `DCM2_equal_para` g node (0xa78 bytes, `new_equal_size_class`) and two internal
-    /// PARAMETER_VALUE d nodes with an equal parameter handler (`make_equal_parameter`, 0x4692c0). The class has no
-    /// port.
-    fn make_equal_para(&self, p1: Id<PNode>, p2: Id<PNode>) -> bool {
-        let _ = (p1, p2);
-        not_ported(
-            "DCM2_p_node_util::make_equal_para (the class DCM2_equal_para) in add_implied_equal_para",
-            0x85_8ef0,
-        )
+    /// For two different classes: slot 368 of E1 (`DCM2_equal_size::make_equal`, the merge of the classes), task B.3.
+    fn make_equal_para(&mut self, p1: Id<PNode>, p2: Id<PNode>) -> bool {
+        let e1 = self.equal_parameter_of_ends(p1);
+        let e2 = self.equal_parameter_of_ends(p2);
+        let p = self.partition_of_p(p1);
+        let list = self.partitions[p].system_dimensions;
+        match (e1, e2) {
+            (None, None) => {
+                self.partitions[p].plan.equal_size_classes += 1;
+                let class = self.partitions[p].plan.equal_size_classes;
+                let size = self.new_equal_size(p, class, super::equal_distance::EqualSizeKind::Para);
+                self.partitions[p].plan.identity_count += 1;
+                self.g_nodes[size].identity_class = self.partitions[p].plan.identity_count;
+                self.make_equal_parameter(p1, size, list, None);
+                self.make_equal_parameter(p2, size, list, None);
+            }
+            (Some(a), Some(b)) if a == b => {}
+            (None, Some(b)) => {
+                self.make_equal_parameter(p1, b, list, None);
+            }
+            (Some(a), None) => {
+                self.make_equal_parameter(p2, a, list, None);
+            }
+            (Some(_), Some(_)) => not_ported(
+                "the merge of two equal parameter classes (slot 368) in DCM2_p_node_util::make_equal_para",
+                0x85_8ef0,
+            ),
+        }
+        true
     }
 
-    /// `DCM2_equal_para::n_fixed_pnode(null)` (0x485790) of the equal parameter class `class`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// Always: [`Self::find_equal_para`] gives no class in the port.
-    fn n_fixed_pnode(&self, class: Id<GNode>) -> i32 {
-        let _ = class;
-        not_ported("DCM2_equal_para::n_fixed_pnode", 0x48_5790)
+    /// `DCM2_g_node::find_equal_para(g2, p, true)` (0x4693c0) on the g node of the p node `p`, with g2 the other end
+    /// of the d node of its bond, as `make_equal_para` (0x858ef0) calls it. O(b) in the bonds of the g node.
+    fn equal_parameter_of_ends(&self, p: Id<PNode>) -> Option<Id<GNode>> {
+        let h = self.p_nodes.nodes[p].bond;
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        self.find_equal_para(self.parametric(p), self.bonds[pair].g_node, p, true)
+    }
+
+    /// `DCM2_equal_para::n_fixed_pnode(null)` (0x485790) of the equal parameter class `class`: the number of the
+    /// active hes nodes (the count +16, from the head) whose p node (`equal_para_pnode`) is fixed (+248 is 0). O(h).
+    pub(crate) fn n_fixed_pnode(&self, class: Id<GNode>) -> i32 {
+        let es = self.equal_size(class);
+        let active = &es.hes[..es.active.min(es.hes.len())];
+        let fixed = active
+            .iter()
+            .filter_map(|&x| self.equal_para_pnode(x))
+            .filter(|&q| self.p_nodes.nodes[q].fixed == FixedState::FIXED)
+            .count();
+        i32::try_from(fixed).unwrap_or(i32::MAX)
     }
 
     /// The test of an ellipse with two or more active TANGENT bonds at the start of [`Self::add_implied_equal_para`]
