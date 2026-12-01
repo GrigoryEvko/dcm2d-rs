@@ -117,7 +117,9 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> ArcLe
 ///
 /// The port functions of the ported rows: `System::erase_arc_length` (21), `System::clean_up_arc_length` (37),
 /// `System::arc_length_compute_output_status` (42), `System::update_arc_length_cache` (50), the field
-/// [`DNode::extra`] (174 and 178), and the map `System::arc_lengths` (218).
+/// [`DNode::extra`] (174 and 178), the map `System::arc_lengths` (218), `System::output_winding_angles` (171), and
+/// the arm of the type 31 in `d_node_g` (307). The measure (92) and the solved value (95) have ports only in the
+/// satisfied test (`System::arc_length_satisfied`).
 pub const ARC_LENGTH_D_SLOTS: &[ArcLengthSlot] = &[
     row(21, "DCM2_arc_length_d_node::erase", 0x28_3f10, true),
     row(37, "DCM2_arc_length_d_node::clean_up", 0x28_3880, true),
@@ -131,13 +133,13 @@ pub const ARC_LENGTH_D_SLOTS: &[ArcLengthSlot] = &[
     row(104, "DCM2_arc_length_d_node::pseudo_fixed", 0x28_3af0, false),
     row(150, "DCM2_arc_length_d_node::export_class", 0x36_1f30, false),
     row(151, "DCM2_arc_length_d_node::export_name", 0x28_7c10, false),
-    row(171, "DCM2_arc_length_d_node::output_winding_angle", 0x28_3c30, false),
+    row(171, "DCM2_arc_length_d_node::output_winding_angle", 0x28_3c30, true),
     row(174, "DCM2_arc_length_d_node::third_gnode", 0x28_7bf0, true),
     row(178, "DCM2_arc_length_d_node::arc_length_cir_gn", 0x28_35d0, true),
     row(179, "DCM2_arc_length_d_node::winding_angle", 0x28_3df0, false),
     row(218, "DCM2_arc_length_d_node::arc_length_d_node", 0x28_7c00, true),
     row(257, "DCM2_arc_length_d_node::external_measured_value", 0x28_4b80, false),
-    row(307, "DCM2_arc_length_d_node::get_g", 0x28_4360, false),
+    row(307, "DCM2_arc_length_d_node::get_g", 0x28_4360, true),
 ];
 
 /// Find the row of `slot` in [`ARC_LENGTH_D_SLOTS`] that has no port. O(k) in the rows of the table.
