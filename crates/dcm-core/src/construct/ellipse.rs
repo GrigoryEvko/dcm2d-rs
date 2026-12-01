@@ -928,7 +928,7 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
 /// geometry itself) whose tangent at t points against the tangent of its base: P′ of the offset and P′ of the base
 /// (slot 61 with `true` and the side 2) with P′·P′ᵦ < −L·L (`comisd` with `jbe`, thus a NaN gives `false`). Each other
 /// geometry gives `false`. O(1).
-fn anti_aligned_offset(g: &BondGeometry, ctx: &ViewContext, t: f64, l: f64) -> bool {
+pub(crate) fn anti_aligned_offset(g: &BondGeometry, ctx: &ViewContext, t: f64, l: f64) -> bool {
     if g.kind != GeometryKind::OFFSET_ELLIPSE {
         return false;
     }
@@ -1195,7 +1195,7 @@ pub fn point_ellipse_dimension_points(
     ctx: &ViewContext,
 ) -> (i32, Vec2, Vec2) {
     assert!(
-        g1.kind == GeometryKind::POINT && g2.kind == GeometryKind::ELLIPSE,
+        g1.kind == GeometryKind::POINT && matches!(g2.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE),
         "DCM2_get_dimension_points (0x38dea0) of the types {} and {} comes with task B.3",
         g1.kind.0,
         g2.kind.0
@@ -1274,6 +1274,13 @@ pub fn point_ellipse_correct_dimension_points(
     }
     let mut h2 = HelpParameter::new(false);
     if !crate::branch::jbe(linear, target.abs()) {
+        if g2.kind == GeometryKind::OFFSET_ELLIPSE {
+            not_ported(
+                "DCM2_gm_projected_point of an offset ellipse in DCM2_correct_dimension_points",
+                0x5c_4bb0,
+                "C.1ew",
+            );
+        }
         let p = g1.value(ctx);
         let (q, _) = ellipse_projected_point_of(p, g2, globals);
         if agrees((p - q).length()) {
@@ -1458,12 +1465,14 @@ pub fn ellipse_near_projected_point(p: Vec2, g: &BondGeometry, globals: &BondGlo
     (t, status)
 }
 
-/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse: P at
-/// `parameter(transformed)` (slot 61 with `true` and the side 2), because an ellipse has no discontinuity. O(1).
+/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse or of an offset of
+/// an ellipse: P at `parameter(transformed)` (slot 61 with `true` and the side 2), because the two curves have no
+/// discontinuity. O(1).
 ///
 /// # Panics
 ///
-/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3).
+/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3), and
+/// for the panics of the evaluator.
 #[must_use]
 pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewContext) -> Vec2 {
     assert!(
@@ -1471,7 +1480,11 @@ pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewCo
         "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
         ctx.state.0
     );
-    g.ellipse_evaluator(ctx, help.parameter(ctx.state, true), true).point
+    let t = help.parameter(ctx.state, true);
+    if g.kind == GeometryKind::OFFSET_ELLIPSE {
+        return g.offset_evaluator(ctx, t, true, false).point;
+    }
+    g.ellipse_evaluator(ctx, t, true).point
 }
 
 /// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for a point g1 (end 0) and an ellipse g2 (end 1)

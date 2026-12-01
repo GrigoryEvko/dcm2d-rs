@@ -2152,6 +2152,10 @@ impl<F: Application> System<F> {
     /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
     /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if self.g_nodes[g].offset_parent.is_some() {
+            self.offset_move_supports(p, g, unknown);
+            return;
+        }
         if let Some(radius_list) = self.g_nodes[g].radius_bonds
             && self.g_nodes[g].radius_bond_counts.0[0] > 0
         {
@@ -2187,6 +2191,43 @@ impl<F: Application> System<F> {
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
         }
+    }
+
+    /// Slot 6 of the node data of an offset node: `DCM2_offset_g_node_data::move_supports(U)` (0x769f20). O(n) in the
+    /// bonds, with a `resolvable` call for each.
+    ///
+    /// For each active bond of the node, from the head (the count is read again after each bond): a bond with the bit
+    /// 2 at d +296 counts but does nothing. A d node of the type 46 gets slot 63 (`move_dependent`) only if it is an
+    /// internal equal dimension. Each other d node gets slot 63, and then the partner (`DCM2_h_node::graph_node` of the
+    /// other bond) gets slot 177 ([`Self::move_now_resolvable_to_unknown_list`]). At the end, the base of the offset
+    /// tree (slot 13 of the node data of the parent, `offset_base`), or its set, gets slot 177. The radius bonds and
+    /// the concentric point of the base function do not occur.
+    fn offset_move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        let list = self.g_nodes[g].bonds;
+        let mut h = self.bond_lists[list].head();
+        let mut i = 0;
+        let mut n = self.g_nodes[g].bond_counts.0[0];
+        while i < n {
+            let Some(cur) = h else { break };
+            h = self.bonds[cur].links.next();
+            let d = self.bonds[cur].d_node;
+            if self.d_nodes[d].flags & D_FLAG_2 == 0 {
+                if self.d_nodes[d].kind.0 == 46 {
+                    if self.an_internal_equal_dimension(d) {
+                        self.d_move_dependent(p, d, unknown);
+                    }
+                } else {
+                    self.d_move_dependent(p, d, unknown);
+                    let partner = self.other_node(cur);
+                    self.move_now_resolvable_to_unknown_list(p, partner, unknown);
+                }
+                n = self.g_nodes[g].bond_counts.0[0];
+            }
+            i += 1;
+        }
+        let base = self.offset_root(g);
+        let target = self.my_set(base).unwrap_or(base);
+        self.move_now_resolvable_to_unknown_list(p, target, unknown);
     }
 
     /// Slot 63 of the d node `d` (`move_dependent(U)`): the implementations of the d node classes that the port has.

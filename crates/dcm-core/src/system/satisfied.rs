@@ -589,8 +589,9 @@ impl<F: Application> System<F> {
         }
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
         let root = node.circle_roots[1];
-        // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
-        let ellipse = kinds.contains(&GeometryKind::ELLIPSE);
+        // An ellipse end and the end of an offset of an ellipse have a help parameter, thus `DCM2_dm_distance` does not
+        // go to `DCM2_m_1d`.
+        let ellipse = kinds.contains(&GeometryKind::ELLIPSE) || kinds.contains(&GeometryKind::OFFSET_ELLIPSE);
         let circle = is_circle(kinds[0]) || is_circle(kinds[1]);
         // `DCM2_dm_distance` (0x395570) reads the bit only after its `DCM2_m_1d` path, which two points always take.
         // `DCM2_d_node::make_readout` (0x413620) sets the bit for the d node of a measured variable. With a circle end

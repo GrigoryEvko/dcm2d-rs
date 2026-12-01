@@ -616,21 +616,29 @@ impl<F: Application> System<F> {
                 continue;
             }
             assert!(
-                g.kind == GeometryKind::ELLIPSE,
+                matches!(g.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE),
                 "DCM2_help_parameter::jiggle (0x61b850) of the geometry type {} comes with task B.3",
                 g.kind.0
             );
             let globals = self.bond_globals();
             let (ctx, state) = (globals.view, globals.view.state);
             let factor = jiggler.factor();
+            // An offset of an ellipse with no extension has the limits of its base (`DCM2_offset_curve::
+            // parametric_limits`, 0x5d7e90), and the identity `mapped_parameter` (0x2745a0).
             let limits = ParametricLimits::ELLIPSE;
             let t = end.help.parameter(state, true);
-            let mut len = g.ellipse_evaluator(&ctx, t, true).first.length();
+            let first = if g.kind == GeometryKind::ELLIPSE {
+                g.ellipse_evaluator(&ctx, t, true).first
+            } else {
+                g.offset_evaluator(&ctx, t, true, false).first
+            };
+            let mut len = first.length();
             if globals.accuracy > len {
                 len = (limits.hi - limits.lo) * f64::from_bits(0x3F84_7AE1_47AE_147B);
             }
             let mut s = ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / len);
-            if s > core::f64::consts::FRAC_PI_2 {
+            // Only the type 3 maps the step into the range (the test of the type +24 of the geometry +64).
+            if g.kind == GeometryKind::ELLIPSE && s > core::f64::consts::FRAC_PI_2 {
                 s = super::patterns::map_into_range(s, 0.0, core::f64::consts::FRAC_PI_4);
             }
             let s = if 0.5 < factor { -s } else { s };

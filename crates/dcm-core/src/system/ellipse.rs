@@ -77,7 +77,14 @@ fn point_ellipse_failed_help_parameter(
     let mut he_out = HelpParameter::new(false);
     let mut hp_out = crate::measure::dimension_points::HelpVector::new(point.kind)
         .expect("a point has a help vector (DCM2_help_point, 0x61c740)");
-    ellipse_point_turning_point(ellipse, &he, point, &mut he_out, &mut hp_out, globals);
+    // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
+    // extension, the turning point of the base ellipse (slot 114).
+    let curve = if ellipse.kind == crate::model::kinds::GeometryKind::OFFSET_ELLIPSE {
+        ellipse.offset_base()
+    } else {
+        *ellipse
+    };
+    ellipse_point_turning_point(&curve, &he, point, &mut he_out, &mut hp_out, globals);
     he_out
 }
 
@@ -295,7 +302,7 @@ impl<F: Application> System<F> {
         use crate::model::kinds::GeometryKind;
         let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         let point_ellipse = bg1.kind == GeometryKind::POINT
-            && bg2.kind == GeometryKind::ELLIPSE
+            && matches!(bg2.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
             && available == [false, true]
             && data.parameters[1].is_some();
         let spline_point = bg1.kind == GeometryKind::SPLINE

@@ -14,6 +14,7 @@ use d3u::geom::Vec2;
 use super::geometry::{BondGeometry, ViewContext};
 use super::spline_root::CurveDerivatives;
 use crate::model::kinds::GeometryKind;
+use crate::model::status::TStatus;
 use crate::model::view::TransformSlots;
 
 /// The offset part of a bond geometry: the base curve and the distance of a `DCM2_orig_offset_curve`.
@@ -25,6 +26,8 @@ pub struct OffsetCurve {
     pub base_slots: TransformSlots,
     /// The signed distance from the parent (+416)
     pub distance: f64,
+    /// The parent (+400, slot 116 `offset_parent`) is the base curve, not an other offset curve
+    pub parent_is_base: bool,
     /// The manager globals byte +19 (`use_best_code`): the second derivative of [`build_offset_data`] reads the third
     /// derivative of the base with slot 61 if it is set
     pub best_code: bool,
@@ -204,6 +207,48 @@ pub fn r_offset_offset(b: &mut super::bond::BondData) -> i32 {
     root
 }
 
+/// The construction of an offset curve that moves: `DCM2_c_offset_g(b)` (0x769590). The offset curve changes its
+/// distance, not its position. O(k) in the iterations of the measure.
+///
+/// 1. `DCM2_m_1d(b, info)` ([`m_1d_info`](crate::measure::m_1d::m_1d_info)). A `false` flag gives
+///    [`TStatus::Failed`] with no change.
+/// 2. m = `meas()`, v = `pos_dir()`, and t = `t1()` of the info.
+/// 3. P′ is slot 61 of the parent of the offset curve (slot 116, `offset_parent`) at t, with `true` and the side 2. u =
+///    `D3U_vec2::normalised(P′)` and w = `!u` = (u.y, −u.x).
+/// 4. s = −1.0 if 0 ≥ v·w (`cmpgesd` and `blendvpd`, thus a NaN gives 1.0), else 1.0. δ = (+64 − m)·s.
+/// 5. With d = slot 129 of the offset curve (`true`), read two times: `then_offset_1((δ + d) − d, false)` on the slot of
+///    the present state of the offset curve. The result is [`TStatus::Exact`].
+///
+/// # Panics
+///
+/// For a parent that is an offset curve (an offset of an offset, task C.1ew), and for the panics of the measure.
+pub fn c_offset_g(b: &mut super::bond::BondData) -> TStatus {
+    let (ok, info) = crate::measure::m_1d::m_1d_info(b);
+    if !ok {
+        return TStatus::Failed;
+    }
+    let meas = info.meas();
+    let direction = info.pos_dir();
+    let ctx = b.globals.view;
+    let moving = *b.moving();
+    assert!(
+        moving.offset_curve().parent_is_base,
+        "slot 61 of the parent of an offset of an offset curve in DCM2_c_offset_g (0x769590) comes with task C.1ew"
+    );
+    let parent = moving.offset_base();
+    let (_, first) = super::spline_root::parametric_point(&parent, &ctx, info.t1(), 2);
+    let u = first.normalised();
+    let w = Vec2::new(u.y, -u.x);
+    let sign = if 0.0 >= direction.dot(w) { -1.0 } else { 1.0 };
+    let delta = (b.value - meas) * sign;
+    let moved = delta + moving.offset_distance(&ctx, true);
+    let distance = moving.offset_distance(&ctx, true);
+    let k = ctx.state.slot();
+    let geometry = b.moving.as_mut().expect("the bond has the offset curve that moves");
+    super::circle_centre::then_offset_1(&mut geometry.slots.slots[k], moved - distance);
+    TStatus::Exact
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +266,52 @@ mod tests {
         assert_eq!(q.point, Vec2::new(1.5, 0.0));
         assert_eq!(q.first, Vec2::new(0.0, 1.5));
         assert_eq!(q.second, Vec2::new(-1.5, 0.0));
+    }
+
+    /// `DCM2_c_offset_g`: an offset at the distance 0.5 of the circle-shaped ellipse with the radius 2 at the origin,
+    /// and a point at (3, 0) with a DISTANCE of 0.25 and no help parameter. The measure goes along the normal at the
+    /// near parameter 0, thus the new distance of the offset is 0.75 or 0.25, by the root.
+    #[test]
+    fn c_offset_g_changes_only_the_distance_of_the_offset() {
+        use crate::construct::bond::BondData;
+        use crate::construct::bond::tests::{globals, point};
+        use crate::model::dimension::DimensionData;
+        use crate::model::geometry::GeometryValue;
+        use crate::model::kinds::ConstraintKind;
+        let offset = BondGeometry {
+            offset: Some(OffsetCurve {
+                base_kind: GeometryKind::ELLIPSE,
+                base_slots: TransformSlots::default(),
+                distance: 0.5,
+                parent_is_base: true,
+                best_code: false,
+            }),
+            ..BondGeometry::new(
+                GeometryKind::OFFSET_ELLIPSE,
+                GeometryValue::Ellipse {
+                    centre: Vec2::ZERO,
+                    direction: Vec2::new(1.0, 0.0),
+                    major_radius: 2.0,
+                    minor_radius: 2.0,
+                },
+            )
+        };
+        let p = point(3.0, 0.0);
+        let data = DimensionData::new(
+            ConstraintKind::DISTANCE,
+            true,
+            0.25,
+            0,
+            None,
+            Some((offset.kind, p.kind)),
+        );
+        let mut bond = BondData::new(Some(offset), Some(p), Some(data), true, 0.25, None, globals());
+        assert_eq!(c_offset_g(&mut bond), TStatus::Exact);
+        let moved = bond.moving.expect("the offset curve");
+        let ctx = bond.globals.view;
+        assert_eq!(moved.value, offset.value, "the base curve does not move");
+        let d = moved.offset_distance(&ctx, true);
+        assert!((d - 0.75).abs() < 1.0e-12 || (d - 0.25).abs() < 1.0e-12, "{d}");
     }
 
     #[test]

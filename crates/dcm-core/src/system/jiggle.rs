@@ -324,15 +324,15 @@ impl<F: Application> System<F> {
     ///
     /// The transform of [`PerturbationGenerator::make_transform4`] goes into the slot of the apply-transforms state,
     /// unless "use best code" (manager globals +19) is set and the type bit has a bit of 0xF0000. A circle then gets
-    /// the offset 1 `(r + o1) − r`, with the radius r read two times after the transform. An ellipse gets its two
-    /// offsets from `System::jiggle_ellipse_offsets`. The model box at g2 globals +72 is null in the slice, thus the
-    /// byte +19 of the generator stays clear.
+    /// the offset 1 `(r + o1) − r`, with the radius r read two times after the transform. An offset curve (the types 18
+    /// thru 21) gets the offset 1 `(d + o1) − d` in the same way, with d its distance (slot 129 with `true`). An ellipse
+    /// gets its two offsets from `System::jiggle_ellipse_offsets`. The pattern types 16 and 17 get their offset from
+    /// `System::jiggle_pattern_offset`, and the type 25 gets its two offsets from `System::jiggle_pattern_2d_offsets`.
+    /// The model box at g2 globals +72 is null in the slice, thus the byte +19 of the generator stays clear.
     ///
     /// # Panics
     ///
-    /// For the types 18 thru 21, which have their own offsets (task B.4). The pattern types 16 and 17 get their
-    /// offset from `System::jiggle_pattern_offset`, and the type 25 gets its two offsets from
-    /// `System::jiggle_pattern_2d_offsets`.
+    /// For an offset curve with no offset data, and for the panics of the offsets of the other types.
     pub fn gm_jiggle(&mut self, g: Id<GNode>, factor: f64, size: f64, rotate: bool, zero_offsets: bool) {
         let generator = PerturbationGenerator::new(&self.globals, size, rotate);
         let (t, mut offset_1, mut offset_2) = generator.make_transform4(factor);
@@ -354,7 +354,11 @@ impl<F: Application> System<F> {
             3 => self.jiggle_ellipse_offsets(g, offset_1, offset_2),
             16 | 17 => self.jiggle_pattern_offset(g, offset_1),
             25 => self.jiggle_pattern_2d_offsets(g, offset_1, offset_2),
-            18..=21 => panic!("the jiggle of the geometry type {} comes with task B.4", kind.0),
+            18..=21 => {
+                let sum = self.offset_distance(g, true) + offset_1;
+                let delta = sum - self.offset_distance(g, true);
+                self.then_offset_1(g, delta);
+            }
             _ => {}
         }
     }
