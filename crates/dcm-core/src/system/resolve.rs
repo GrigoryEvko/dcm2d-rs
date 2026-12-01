@@ -1594,7 +1594,7 @@ impl<F: Application> System<F> {
                 if self.symmetric_axis_classes_level(e1, e2) {
                     return 0;
                 }
-                if self.equivalent(g1, g2) || self.identical_partners_level(g1, g2) {
+                if self.equivalent(g1, g2) || self.identical_partners_level(e1, e2) {
                     return 0;
                 }
             }

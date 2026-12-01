@@ -262,10 +262,13 @@ fn r_ll_ppa(a: &BondData, b: &BondData) -> i32 {
 fn r_pp_papa(a: &BondData, b: &BondData) -> i32 {
     let (x, y) = (a.fixed(), b.fixed());
     let same = x.kind == y.kind
-        && match (x.spline, y.spline) {
-            (Some(p), Some(q)) => p == q,
+        && match (x.spline, y.spline, x.parametric, y.parametric) {
+            (Some(p), Some(q), _, _) => p == q,
+            // Two parametric curves of the application: the compare of the addresses of their data.
+            (_, _, Some(p), Some(q)) => p == q,
             _ => not_ported(
-                "the identity of two partners that are not splines (the pointers +8) in DCM2_r_pp_papa",
+                "the identity of two partners that are not splines or parametric curves (the pointers +8) in \
+                 DCM2_r_pp_papa",
                 0x78_bbc0,
                 "G.7",
             ),
@@ -273,7 +276,20 @@ fn r_pp_papa(a: &BondData, b: &BondData) -> i32 {
     if !same {
         return 0;
     }
-    let point = |x: &BondData, t: f64| parametric_point(x.fixed(), &x.globals.view, t, pn_discon_side_f(x)).0;
+    r_pp_papa_one_curve(a, b)
+}
+
+/// The part 0x7885c0 of `DCM2_r_pp_papa(A, B)` for one partner curve of the two bonds: refer to [`r_pp_papa`].
+/// O(k) in the iterations of the two relax functions.
+///
+/// # Panics
+///
+/// For a bond with no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
+pub(crate) fn r_pp_papa_one_curve(a: &BondData, b: &BondData) -> i32 {
+    // Slot 61 with P only: a parametric curve of the application asks for P only.
+    let point = |x: &BondData, t: f64| {
+        crate::construct::spline_root::curve_point(x.fixed(), &x.globals.view, t, pn_discon_side_f(x))
+    };
     let relax = |x: &BondData| {
         let data = x
             .dimension
