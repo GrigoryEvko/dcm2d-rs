@@ -504,7 +504,7 @@ impl<F: Application> System<F> {
         }
         self.guard_imply_equal_radii_from_rigid_radii(p);
         flags.equivalents = false;
-        let counts = self.prune_equivalent(p, false);
+        let counts = self.prune_equivalent(p, self.partitions[p].autocon_prune);
         // `DCM2_process_offset_angle_constraints` (line 660). With `true`, the original does not write the class counts
         // (line 665) and starts the rules again.
         again(self.process_offset_angle_constraints(p))?;
