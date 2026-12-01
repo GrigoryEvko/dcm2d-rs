@@ -234,7 +234,8 @@ impl<F: Application> System<F> {
     ///    gives `true` with no change.
     /// 2. With the byte +560 clear: with the incremental byte (2), [`Self::mark_incremental`] (an equal size is not a
     ///    parametric curve or a set, thus only its bit 0 of +488 changes). Then slot 367
-    ///    ([`Self::equal_dist_compute_size`]). A failure with the root −1 (read after slot 367) is a success.
+    ///    ([`Self::equal_dist_compute_size`], or [`Self::equal_dir_compute_size`] for a `DCM2_equal_dir`). A failure
+    ///    with the root −1 (read after slot 367) is a success.
     /// 3. Slot 186 (`DCM2_equal_size::restore_graph`, 0x480320) is the base, thus a node with the status 11 gets slot
     ///    29 (`set_status(13, 0)`).
     ///
@@ -254,7 +255,14 @@ impl<F: Application> System<F> {
             self.mark_incremental(g);
         }
         // The original reads the root number again after slot 367 (decompiled line 23).
-        let ok = self.equal_dist_compute_size(g) || self.g_nodes[g].root_number == -1;
+        let computed = match self.equal_size(g).kind {
+            super::equal_distance::EqualSizeKind::Dist => self.equal_dist_compute_size(g),
+            super::equal_distance::EqualSizeKind::Dir => self.equal_dir_compute_size(g),
+            kind => {
+                panic!("slot 367 (compute_size) of the equal size {kind:?} (0x4830c0, 0x480aa0) comes with task C.1fc")
+            }
+        };
+        let ok = computed || self.g_nodes[g].root_number == -1;
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, COMPUTED);
         }
@@ -346,16 +354,22 @@ impl<F: Application> System<F> {
         let base = super::statuses::worse_d_node_status(self.d_nodes[d].status, s);
         let status = match self.equal_size_of_d(d) {
             None => base,
-            Some(size) => {
-                let g = self.dcm_status(size);
-                let mapped = usize::try_from(g - 3)
-                    .ok()
-                    .and_then(|k| OUTPUT_STATUS.get(k).copied())
-                    .unwrap_or(0);
-                super::statuses::worse_d_node_status(mapped, base)
-            }
+            Some(size) => self.equal_size_output_status(size, base),
         };
         self.d_nodes[d].status = status;
+    }
+
+    /// The step of slot 42 of a d node with an equal size `size`: slot 97 (`dcm_status`) of the equal size gives g, and
+    /// for g from 3 thru 11 the table (`CSWTCH_570`, 0xb91320, and its copy `CSWTCH_486`, 0xb91200, for an equal
+    /// derivative d node) gives a d status, else `D_UNKNOWN` (0). The result is the worse status of that status and
+    /// `base`. O(1).
+    pub(crate) fn equal_size_output_status(&self, size: Id<GNode>, base: i32) -> i32 {
+        let g = self.dcm_status(size);
+        let mapped = usize::try_from(g - 3)
+            .ok()
+            .and_then(|k| OUTPUT_STATUS.get(k).copied())
+            .unwrap_or(0);
+        super::statuses::worse_d_node_status(mapped, base)
     }
 
     /// `DCM2_equal_dimension_d_node::satisfied(a1, a2, a3)` (slot 107, 0x462f00) of an EQUAL_DISTANCE d node with

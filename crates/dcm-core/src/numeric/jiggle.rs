@@ -16,6 +16,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::options::keys::ALLOW_ZERO_RADIUS;
 use crate::system::System;
+use crate::system::equal_distance::EqualSizeKind;
 use crate::system::nodes::{DNode, GNode, VNode};
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on, `jiggle_and_restart` does nothing.
@@ -224,6 +225,10 @@ impl<F: Application> System<F> {
             if let Some(p) = &row.parametric {
                 self.parametric_correct_jiggle_sign(s, p, &mut v);
             }
+            // `DCM2_equal_derivative_row::correct_jiggle_sign` (slot 47, 0x6d0e30): its one help parameter.
+            if let Some(e) = &row.equal_derivative {
+                self.parameter_correct_jiggle_sign(s, &e.parameter, &mut v);
+            }
         }
         assert!(
             !s.linear_inequalities,
@@ -278,7 +283,9 @@ impl<F: Application> System<F> {
     ///    ([`Self::regenerate_members_with_dependees`]).
     /// 4. For each row from the head of the list: the vtable offsets 640 and 352, and the offset 368. The offsets 640
     ///    and 352 are empty for each row class except the offset 352 of a parametric row (`update_variables`,
-    ///    [`Self::parametric_update_variables`]). For a dimension row and a parametric row, the offset 368 is
+    ///    [`Self::parametric_update_variables`]) and of an equal derivative row (0x6cf330,
+    ///    [`Self::parameter_update_variables`] of its help parameter). For a dimension row, a parametric row, and an
+    ///    equal derivative row, the offset 368 is
     ///    `update_bonds` (0x6d0df0): `DCM2_dynamic_root_update` of the d node of the row. For the other row classes, it
     ///    is the empty `lock_parameters` (0x6cf370).
     ///
@@ -330,6 +337,14 @@ impl<F: Application> System<F> {
         for index in (0..s.rows.len()).rev() {
             if s.rows[index].parametric.is_some() {
                 self.parametric_update_variables(s, index, v);
+            }
+            // `DCM2_equal_derivative_row::update_variables` (slot 44, 0x6cf330): slot 9 of its help parameter.
+            if let Some(e) = s.rows[index].equal_derivative.as_deref() {
+                let mut p = e.parameter;
+                self.parameter_update_variables(s, &mut p, v);
+                if let Some(e) = s.rows[index].equal_derivative.as_deref_mut() {
+                    e.parameter.numeric.value = p.numeric.value;
+                }
             }
             if let Some(d) = update_bonds_d_node(&s.rows[index]) {
                 self.d_dynamic_root_update(d);
@@ -397,9 +412,16 @@ impl<F: Application> System<F> {
             }
             3 => self.ellipse_canonical_modify(r, increments),
             16 => self.pattern_canonical_modify(r, increments),
-            13 if self.g_nodes[r.node].equal_size.is_some() => {
-                self.equal_scalar_canonical_modify(r.node, increments[0])
-            }
+            13 if self.g_nodes[r.node].equal_size.is_some() => match self.equal_size(r.node).kind {
+                EqualSizeKind::Dist => self.equal_scalar_canonical_modify(r.node, increments[0]),
+                EqualSizeKind::Dir => self.equal_dir_canonical_modify(r.node, increments[0], r.angle_scale),
+                EqualSizeKind::Cur => {
+                    panic!("DCM2_equal_cur::canonical_modify_ng (slot 248, 0x4815c0) comes with task C.1fc")
+                }
+                EqualSizeKind::CurD => {
+                    panic!("DCM2_equal_cur_d::canonical_modify_ng (slot 248, 0x481700) comes with task C.1fc")
+                }
+            },
             13 => self.variable_canonical_modify(r, increments[0]),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }

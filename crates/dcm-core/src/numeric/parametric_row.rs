@@ -377,27 +377,37 @@ impl<F: Application> System<F> {
     /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
     pub fn initialise_parameters(&self, s: &Subdiagram, d: Id<DNode>, parameters: &mut [SubdiagramParameter; 2]) {
         let _ = s;
-        let state = self.globals.apply_state;
-        let data = &self.d_nodes[d].data;
         for p in parameters.iter_mut() {
-            if alias_kind(self.geometry(p.g).kind) != 3 {
-                continue;
-            }
-            // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
-            // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`).
-            assert!(
-                matches!(self.geometry(p.g).kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
-                "snapped_parameter (slot 227) of a parametric geometry other than an ellipse or a spline in \
-                 dm_parametric_dimension_point (0x38bd40) comes with task N.3"
-            );
-            let Some(e) = data.parameters[p.end] else {
-                panic!(
-                    "dm_get_parameters and DCM2_ellipse_near_point of dm_parametric_dimension_point (0x38bd40) come \
-                     with task N.3"
-                )
-            };
-            p.numeric.value = e.help.parameter(state, true);
+            self.initialise_parameter_value(d, p);
         }
+    }
+
+    /// The step of `DCM2_dim_end::dm_init_parameter_values` (0x3ece30) for one help parameter `p` of the d node `d`:
+    /// if the record of `p` has the alias 3, `dm_parametric_dimension_point` (0x38bd40) gives the value, refer to
+    /// [`Self::initialise_parameters`]. Else the value does not change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
+    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
+    pub fn initialise_parameter_value(&self, d: Id<DNode>, p: &mut SubdiagramParameter) {
+        if alias_kind(self.geometry(p.g).kind) != 3 {
+            return;
+        }
+        // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
+        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`).
+        assert!(
+            matches!(self.geometry(p.g).kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
+            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse or a spline in \
+             dm_parametric_dimension_point (0x38bd40) comes with task N.3"
+        );
+        let Some(e) = self.d_nodes[d].data.parameters[p.end] else {
+            panic!(
+                "dm_get_parameters and DCM2_ellipse_near_point of dm_parametric_dimension_point (0x38bd40) come with \
+                 task N.3"
+            )
+        };
+        p.numeric.value = e.help.parameter(self.globals.apply_state, true);
     }
 
     /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the

@@ -798,6 +798,7 @@ impl<F: Application> System<F> {
     /// - A singular tangent row or a star row: the six blocks of [`Self::second_row_blocks`] in their order, with
     ///   `write_2nd_derivative_terms` and the step limits of `zero_derivatives` of the three numeric geometries.
     /// - A parametric row: [`Self::parametric_write_2nd_derivatives`] (0x706f30).
+    /// - An equal derivative row: 0x704cb0 writes only the flag.
     ///
     /// # Panics
     ///
@@ -813,6 +814,10 @@ impl<F: Application> System<F> {
     ) {
         if row.parametric.is_some() {
             self.parametric_write_2nd_derivatives(s, row, k, m, limits);
+            return;
+        }
+        // Slot 288 of an equal derivative row is 0x704cb0: the flag becomes 1, and no entry changes.
+        if row.equal_derivative.is_some() {
             return;
         }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, k) {

@@ -1105,7 +1105,8 @@ impl<F: Application> System<F> {
     /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), a pattern row to
     /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a midstar row to its slot 304 (0x71ceb0,
     /// [`Self::write_midstar_residual`]), a parametric row to its slot 304 (0x71b0d0,
-    /// [`Self::parametric_write_residual`]), and a radius row to
+    /// [`Self::parametric_write_residual`]), an equal direction row to its slot 304 (0x71da00,
+    /// [`Self::equal_direction_write_residual`]), and a radius row to
     /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
     /// 156, with the circle root at +244, `row_effective_value`), because the circle root is a
     /// minimum-distance root. The measure is
@@ -1140,6 +1141,10 @@ impl<F: Application> System<F> {
         }
         if row.parametric.is_some() {
             self.parametric_write_residual(s, row, r);
+            return;
+        }
+        if row.equal_derivative.is_some() {
+            self.equal_direction_write_residual(s, row, r);
             return;
         }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
@@ -1412,8 +1417,9 @@ impl<F: Application> System<F> {
     ///
     /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
     /// with an active row number must be solved (slot 384, [`Self::row_solved`], [`Self::singular_row_solved`] for
-    /// a singular tangent row, [`Self::pattern_row_solved`] for a pattern row, or [`Self::midstar_row_solved`] for a
-    /// midstar row). The slice has no inequality row,
+    /// a singular tangent row, [`Self::pattern_row_solved`] for a pattern row, [`Self::midstar_row_solved`] for a
+    /// midstar row, or [`Self::equal_direction_row_solved`] for an equal direction row). The slice has no inequality
+    /// row,
     /// and slot 480 (`check_parameters`) gives 1 for the other row classes (0x6cf260) and
     /// [`Self::parametric_check_parameters`] for a parametric row (0x6d0470). With `strict`, each row of a
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
@@ -1441,6 +1447,8 @@ impl<F: Application> System<F> {
                 self.pattern_row_solved(s, row, r, tol1, tol2)
             } else if row.midstar.is_some() {
                 Self::midstar_row_solved(row, r, tol1)
+            } else if row.equal_derivative.is_some() {
+                Self::equal_direction_row_solved(row, r, tol2)
             } else {
                 self.row_solved(row, r, tol1, tol2)
             };

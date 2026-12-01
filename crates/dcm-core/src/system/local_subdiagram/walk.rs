@@ -259,8 +259,8 @@ impl<F: Application> System<F> {
                     self.local_walk_variable(v, data);
                 }
             } else {
-                // `an_internal_equal_dimension` (d +288): the port has the handler only for a DISTANCE.
-                if limit <= 0 || variable.is_some() || self.an_internal_equal_distance(d) {
+                // `an_internal_equal_dimension` (d +288): an internal distance or an internal equal derivative.
+                if limit <= 0 || variable.is_some() || self.an_internal_equal_dimension(d) {
                     if first_level {
                         a6 += angle_rows;
                         if a6 > limit {
@@ -305,7 +305,7 @@ impl<F: Application> System<F> {
             if data.push_v(LocalV::V(VNode::D(d))) {
                 self.count_d_rows(data, d);
             }
-            if self.an_internal_equal_distance(d) {
+            if self.an_internal_equal_dimension(d) {
                 self.local_walk_equal_size(d, data);
             }
         }

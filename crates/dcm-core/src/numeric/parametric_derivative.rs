@@ -193,7 +193,7 @@ impl<F: Application> System<F> {
 
     /// The discontinuity side of the end `end` of the d node `d`: slot 10 of its dimension data
     /// (`pn_discon_side(g)`, 0x382930), which is 2 for an end with no help parameter. O(1).
-    fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
+    pub(super) fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
         self.d_nodes[d].data.parameters[end].map_or(NO_DISCON_SIDE, |e| end_discon_side(e.mask))
     }
 

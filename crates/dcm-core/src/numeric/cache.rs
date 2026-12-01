@@ -124,7 +124,8 @@ impl<F: Application> System<F> {
     /// `save_parameters` (0xaa0690) saves the numeric parameters of each row from the head of the list +304. Slot 216
     /// of a `DCM2_dimension_row` is `n_numeric_parameters` (0x6cf9d0), which returns 0. A `DCM2_parametric_row` has two
     /// (0x6cf9f0), and slot 224 (`numeric_parameter(i)`, 0x6cfa80) gives the first for i = 0 and the second for the
-    /// other values.
+    /// other values. A `DCM2_equal_derivative_row` has one (0x6cfc10 and 0x6cfa90). Refer to
+    /// [`MatrixRow::numeric_parameters`](super::process::MatrixRow::numeric_parameters).
     ///
     /// Refer to [`Self::save_help_point_copies`] and [`Self::save_variable_values`] for the help points and the
     /// variables.
@@ -162,10 +163,8 @@ impl<F: Application> System<F> {
         let variable_values = self.save_variable_values(s);
         let mut parameters = Vec::new();
         for (index, row) in s.rows.iter().enumerate().rev() {
-            if let Some(p) = &row.parametric {
-                for (i, parameter) in p.parameters.iter().enumerate().take(p.n_numeric_parameters()) {
-                    parameters.push((index, i, parameter.numeric.value));
-                }
+            for (i, parameter) in row.numeric_parameters().iter().enumerate() {
+                parameters.push((index, i, parameter.numeric.value));
             }
         }
         let support_geometries = if supports {
@@ -388,12 +387,7 @@ impl<F: Application> System<F> {
             let _ = self.restore_regeneration_cache(spline);
         }
         for &(index, i, value) in &cache.parameters {
-            let parameter = &mut s.rows[index]
-                .parametric
-                .as_deref_mut()
-                .expect("a saved numeric parameter is in a parametric row")
-                .parameters[i]
-                .numeric;
+            let parameter = &mut s.rows[index].numeric_parameters_mut()[i].numeric;
             parameter.value = value;
             assert!(
                 !parameter.locked,

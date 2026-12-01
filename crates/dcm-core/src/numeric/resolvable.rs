@@ -420,8 +420,9 @@ impl<F: Application> System<F> {
     ///    `apply_pgm_pre_transform` (0x845640), which needs the pre-transform at +352 of the geometry. The port has no
     ///    such pre-transform.
     /// 2. Each row from the head of the list +304 calls the vtable offset 400 and the offset 368. The offset 400 is
-    ///    empty, except `reset_variables` of a parametric row ([`Self::parametric_reset_variables`]). The offset 368 is
-    ///    `update_bonds` (the dynamic root update of its d node) for a dimension row and a parametric row. The other
+    ///    empty, except `reset_variables` of a parametric row ([`Self::parametric_reset_variables`]) and of an equal
+    ///    derivative row ([`Self::parameter_reset_variables`] of its help parameter). The offset 368 is `update_bonds`
+    ///    (the dynamic root update of its d node) for a dimension row, a parametric row, and an equal derivative row. The other
     ///    row classes have the empty `lock_parameters` there (refer to `update_bonds_d_node`).
     /// 3. `reset_flags` (0xabb690) clears the record pointers of the nodes (g node +296, v node +136). The port keeps
     ///    the records only in the subdiagram.
@@ -448,6 +449,10 @@ impl<F: Application> System<F> {
         for row in s.rows.iter().rev() {
             if let Some(p) = &row.parametric {
                 self.parametric_reset_variables(s, p);
+            }
+            // `DCM2_equal_derivative_row::reset_variables` (0x6cf850): slot 11 of its help parameter.
+            if let Some(e) = &row.equal_derivative {
+                self.parameter_reset_variables(s, &e.parameter);
             }
             if let Some(d) = super::jiggle::update_bonds_d_node(row) {
                 self.d_dynamic_root_update(d);

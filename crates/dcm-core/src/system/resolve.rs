@@ -174,6 +174,33 @@ impl<F: Application> System<F> {
             .collect()
     }
 
+    /// `DCM2_g_node_util::has_shaping_constraints(g)` (0x603940): `false` for a point (the type 0). Else `true` if
+    /// the d node of an active bond of `g` is a shaping constraint (`DCM2_d_node::shaping_constraint`, the types 49
+    /// to 54 and 56 to 59) or has the type 73, 75, 76, 77, or 80 (the mask −158 of the types 73 to 80). O(b) in the
+    /// bonds.
+    #[must_use]
+    pub fn has_shaping_constraints(&self, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind.0 == 0 {
+            return false;
+        }
+        self.active_bonds(g).into_iter().any(|h| {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
+            Self::shaping_constraint(kind) || matches!(kind, 73 | 75..=77 | 80)
+        })
+    }
+
+    /// `DCM2_g_node_util::has_curve_length_constraints(g)`: `false` for a point (the type 0). Else `true` if the d
+    /// node of an active bond of `g` has the type 25 (`CURVE_LENGTH`). O(b) in the bonds.
+    #[must_use]
+    pub fn has_curve_length_constraints(&self, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind.0 == 0 {
+            return false;
+        }
+        self.active_bonds(g)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].kind.0 == 25)
+    }
+
     /// Return the node at the other end of a bond: `DCM2_h_node::graph_node(h +64)`.
     ///
     /// # Panics
@@ -950,6 +977,13 @@ impl<F: Application> System<F> {
         // Step 8: an active cf node (`n_active_cf`) gives the code of the local subdiagram.
         if self.n_active_cf(g) > 0 {
             return (self.local_subdiagram_resolvable(g), Vec::new(), g);
+        }
+        // Decompiled lines 177 to 185: without t nodes (or for a type other than 1, 2, and 12), a node with a shaping
+        // constraint or a curve length gives `locally_numerical_resolvable(0)`.
+        if (self.has_shaping_constraints(g) || self.has_curve_length_constraints(g))
+            && !(matches!(self.geometry(g).kind.0, 1 | 2 | 12) && self.use_t_nodes(self.partition_of(g)))
+        {
+            return (self.locally_numerical_resolvable(g, 0), Vec::new(), g);
         }
         if self.g_status(g) == STATUS_2 {
             return (0, Vec::new(), g);

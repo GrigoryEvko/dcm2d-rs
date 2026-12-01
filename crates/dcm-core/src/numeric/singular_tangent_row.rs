@@ -95,6 +95,9 @@ pub struct SingularRowState {
     /// The star of the last d node, if `d_node_row` (0xab1720) made a `DCM2_midstar_row` for it (the types 47 and
     /// 48). `make_rows` calls the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
     pub midstar: Option<Id<GNode>>,
+    /// The last d node, if `d_node_row` (0xab1720) made a `DCM2_equal_direction_row` for it (the type 49).
+    /// `make_rows` calls the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
+    pub equal_derivative: Option<Id<DNode>>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
