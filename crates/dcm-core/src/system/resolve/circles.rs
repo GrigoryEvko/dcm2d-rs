@@ -605,7 +605,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::resolve_internal()` (slot 173, 0x8fed20): `DCM2_r_node::resolve` (slot 157, 0x942ae0) of the r
     /// node of each of the first (active count, read again after each node) radius bonds of +176, from the head.
     /// That function writes the status 11 into the slot of the apply-transforms state (`DCM2_s_node::set_status`).
-    /// The r node of the slice has no variable (+128), thus no `DCM2_ap_node::passify`. O(n) in the radius bonds.
+    /// Then the cf node of the variable of the r node (+128) becomes passive (`DCM2_ap_node::passify`), if the r node
+    /// has a variable. Measured with `gdb` in the wide model of seed 19488: the resolve of the circle of an arc length
+    /// passifies the cf node of its internal r node. O(n) in the radius bonds.
     pub(crate) fn resolve_internal(&mut self, g: Id<GNode>) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
@@ -622,6 +624,9 @@ impl<F: Application> System<F> {
                 self.renormalise_resolve(r);
             } else {
                 self.r_nodes[r].s_status[k] = RESOLVED;
+                if let Some(v) = self.r_nodes[r].variable {
+                    self.set_dimension_cf_passive(v, true);
+                }
             }
             i += 1;
         }
