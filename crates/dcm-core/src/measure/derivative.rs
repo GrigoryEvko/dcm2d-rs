@@ -49,8 +49,8 @@ pub struct NumericGeometry {
 }
 
 impl NumericGeometry {
-    /// Return the geometry type: 0 for a point, 1 for a line, 2 for a circle, 3 for an ellipse, and 12 for a
-    /// fixed-radius circle.
+    /// Return the geometry type: 0 for a point, 1 for a line, 2 for a circle, 3 for an ellipse, 5 for a spline, and
+    /// 12 for a fixed-radius circle.
     #[must_use]
     pub const fn kind(&self) -> i32 {
         match self.value {
@@ -67,7 +67,7 @@ impl NumericGeometry {
             GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
                 panic!("a numeric pattern geometry comes with task B.4")
             }
-            GeometryValue::Spline => panic!("a numeric spline geometry comes with task B.3"),
+            GeometryValue::Spline => 5,
             GeometryValue::Conic => panic!("a numeric conic geometry comes with task C.1et"),
             GeometryValue::Parametric => panic!("a numeric parametric curve geometry comes with task CB.P"),
             GeometryValue::RelativeTransform { .. } => {
@@ -75,6 +75,12 @@ impl NumericGeometry {
             }
         }
     }
+}
+
+/// `true` for the curve types of the mask 0x3C0078 of `dm_derivatives` (0x3f48e0) that a [`NumericGeometry`] can
+/// have: an ellipse (3) and a spline (5). The mask also has the types 4, 6, and 18 thru 21.
+const fn is_curve(kind: i32) -> bool {
+    matches!(kind, 3 | 5)
 }
 
 /// The derivatives of a row for one numeric geometry: the vectors at +88 and +104 of `DCM2_numeric_geometry`.
@@ -89,7 +95,8 @@ pub struct GeometryDerivatives {
 /// Clear the derivatives of a geometry: `DCM2_numeric_geometry::zero_derivatives(L, A)` (0x74f260).
 ///
 /// Each derivative becomes 0.0 and each step limit `L / A`. The step limit of the rotation becomes `π/8 · L_g`,
-/// with the angle scale `L_g` of the geometry: the component 1 of a line, and the component 2 of an ellipse.
+/// with the angle scale `L_g` of the geometry: the component 1 of a line (the types 1 and 16), and the component 2
+/// of the types 3 thru 10 and 18 thru 21 (an ellipse and a spline here).
 /// `linear` and `angular` are L (+88) and A (+96) of the manager globals of g1. The other fields that the original
 /// writes (+24, +32, +121) are not derivatives.
 #[must_use]
@@ -98,7 +105,7 @@ pub fn zero_derivatives(g: &NumericGeometry, linear: f64, angular: f64) -> Geome
     let mut step_limits = [limit; COMPONENTS];
     match g.kind() {
         1 => step_limits[1] = FRAC_PI_8 * g.angle_scale,
-        3 => step_limits[2] = FRAC_PI_8 * g.angle_scale,
+        3 | 5 => step_limits[2] = FRAC_PI_8 * g.angle_scale,
         _ => {}
     }
     GeometryDerivatives {
@@ -231,7 +238,7 @@ pub fn dm_derivatives_with_curve(
     help_points: Option<(Vec2, Vec2)>,
     curve: impl FnOnce(bool) -> CurveEnd,
 ) -> [GeometryDerivatives; 2] {
-    if g1.kind() == 3 || g2.kind() == 3 {
+    if is_curve(g1.kind()) || is_curve(g2.kind()) {
         return ellipse_derivatives(g1, g2, row, ctx, curve);
     }
     let mut d1 = zero_derivatives(g1, ctx.linear, ctx.angular);
@@ -293,7 +300,7 @@ fn ellipse_derivatives(
     let sigma = if row.data_root == 2 { -1.0 } else { 1.0 };
     let (k1, k2) = (g1.kind(), g2.kind());
     match (k1, k2) {
-        (0 | 2 | 12, 3) => {
+        (0 | 2 | 12, 3 | 5) => {
             if concentric {
                 unit_derivatives(row.component, [&mut d1, &mut d2]);
             } else {
@@ -302,7 +309,7 @@ fn ellipse_derivatives(
             }
             d2.values[2] /= g2.angle_scale;
         }
-        (3, 0 | 2 | 12) => {
+        (3 | 5, 0 | 2 | 12) => {
             if concentric {
                 unit_derivatives(row.component, [&mut d1, &mut d2]);
             } else {

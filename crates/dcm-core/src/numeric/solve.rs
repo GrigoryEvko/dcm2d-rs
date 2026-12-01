@@ -19,6 +19,7 @@ use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
 use crate::construct::ellipse::dm_get_parameter;
+use crate::construct::spline_root::PN_DEFAULT;
 use crate::measure::correct_points::{PointTolerances, dm_residual_distance};
 use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::residual::{
@@ -30,7 +31,7 @@ use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::e_node::EType;
 use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
@@ -1223,16 +1224,32 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a curve that is not an ellipse (the evaluator of slot 61), and for the panics of [`dm_get_parameter`].
+    /// A spline uses `DCM2_spline::parametric_evaluator` (0x5dc540) with the side `DCM_PN_DEFAULT` (2), as the
+    /// original passes it in `dm_derivatives`.
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse or a spline (the evaluator of slot 61), and for the panics of
+    /// [`dm_get_parameter`].
     pub(super) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
         let (curve, other) = if first { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
         let (curve, other) = (self.bond_geometry(curve), self.bond_geometry(other));
         let globals = self.bond_globals();
         let (_, t) = dm_get_parameter(&self.d_nodes[d].data, first, &curve, &other, &globals);
-        let at = curve.ellipse_evaluator(&globals.view, t, true);
+        let (point, first) = match curve.kind {
+            GeometryKind::ELLIPSE => {
+                let at = curve.ellipse_evaluator(&globals.view, t, true);
+                (at.point, at.first)
+            }
+            GeometryKind::SPLINE => {
+                let at = curve.spline_evaluator(&globals.view, t, true, PN_DEFAULT);
+                (at.point, at.first)
+            }
+            kind => panic!("slot 61 of the curve type {kind} in dm_derivatives (0x3f48e0) comes with task B.3"),
+        };
         CurvePoint {
-            point: at.point,
-            first: at.first,
+            point,
+            first,
             parameter: t,
         }
     }

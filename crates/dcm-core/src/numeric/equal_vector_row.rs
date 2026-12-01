@@ -260,7 +260,7 @@ impl<F: Application> System<F> {
                 let second_length = second_derivative.length();
                 let parameter_scale = r1.parameter_scale;
                 let limit = if crate::branch::jbe(second_length, res.relative) {
-                    0.5 * parameter_range(kind.0) * parameter_scale
+                    0.5 * parameter_range(kind.0, || b.spline_limits()) * parameter_scale
                 } else {
                     m * 0.5 / second_length * parameter_scale
                 };

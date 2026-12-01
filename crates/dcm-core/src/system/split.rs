@@ -1562,37 +1562,26 @@ impl<F: Application> System<F> {
         matches!(kind, 49..=54 | 56..=59)
     }
 
-    /// `DCM2_d_node::non_rigid_bond()` (0x40b3b0) with the manager globals byte +19 clear and no equal derivative
-    /// handler (+288): the types 12, 25, 44, 45, and 75. O(1).
-    pub(super) fn split_non_rigid_bond(&self, d: Id<DNode>) -> bool {
-        let kind = self.d_nodes[d].kind.0;
-        (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
-    }
-
     /// Slot 3 (`d_allowed`) of the split `kind`: `DCM2_split::d_allowed` (0x9b5cd0) for the object 1, and
     /// `DCM2_split_without_angles::d_allowed` (0x9b6bb0) for the objects 2 and 3. O(1).
     ///
-    /// With no t node and the byte +19 clear: a d node that is not a non-rigid bond is permitted. The objects 2 and 3
-    /// do not permit an angle (slot 204 with `false`, `slot_204_angle`). The call is virtual (vtable +1632):
-    /// thus a star d node of a rigid star (`DCM2_rigid_star_d_node::angle`, 0x9cb970) is an angle when its star has
-    /// only the angle component. Measured with `gdb` in the generated model `cad_348_30`: after `split_angular` of a
-    /// line of a symmetry star, the walk of the object 2 does not go through the star of that line. A non-rigid bond is permitted only if
-    /// `an_internal_equal_derivative` (0x40b710) is `true`, and the port has no equal derivative handler: thus `false`.
+    /// With no t node and the byte +19 clear: a non-rigid bond (`DCM2_d_node::non_rigid_bond`, 0x40b3b0) is permitted only if it is
+    /// an internal d node of an equal derivative (`an_internal_equal_derivative`, 0x40b710). The object 1 permits
+    /// each other d node. The objects 2 and 3 do not permit an angle (slot 204 with `false`, `slot_204_angle`). The
+    /// call is virtual (vtable +1632): thus a star d node of a rigid star (`DCM2_rigid_star_d_node::angle`, 0x9cb970)
+    /// is an angle when its star has only the angle component. Measured with `gdb` in the generated model
+    /// `cad_348_30`: after `split_angular` of a line of a symmetry star, the walk of the object 2 does not go through
+    /// the star of that line.
     ///
     /// # Panics
     ///
-    /// For the byte +19 (task B.5), and for a non-rigid bond with a helper object (+288, task B.5).
+    /// For the byte +19 (task B.5).
     pub fn split_d_allowed(&self, kind: SplitKind, d: Id<DNode>) -> bool {
         assert!(
             !self.globals.use_best_code,
             "d_allowed of DCM2_split (0x9b5cd0) with the manager globals byte +19 comes with task B.5"
         );
-        if self.split_non_rigid_bond(d) {
-            // `an_internal_equal_derivative` (0x40b710): slot 6 of the helper object (+288) is not null. A d node of
-            // the port with no helper object gives `false`.
-            if self.d_nodes[d].equal.is_some() {
-                not_ported("an_internal_equal_derivative in d_allowed", 0x40_b710);
-            }
+        if self.non_rigid_bond(d) && !self.an_internal_equal_derivative(d) {
             return false;
         }
         kind == SplitKind::WithAngles || !self.slot_204_angle(d)

@@ -765,7 +765,7 @@ impl<F: Application> System<F> {
         if self.globals.use_best_code {
             not_ported("non_rigid_bond in d_hit with the manager globals byte +19", 0x40_b3b0);
         }
-        if matches!(self.d_nodes[d].kind.0, 46 | 66) || self.split_non_rigid_bond(d) {
+        if matches!(self.d_nodes[d].kind.0, 46 | 66) || self.non_rigid_bond(d) {
             return false;
         }
         if !self.split_propagate_along(d, data.angles) || self.d_positioned(d) {

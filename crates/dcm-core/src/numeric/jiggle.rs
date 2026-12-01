@@ -327,9 +327,12 @@ impl<F: Application> System<F> {
                 increments[a] = -increments[a];
             }
             self.canonical_modify(r, &increments);
-            // The case 3 of `DCM2_gm_canonical_modify` (0x5c5d90) moves the reference point (+8) of the numeric
+            // The cases 3 and 5 of `DCM2_gm_canonical_modify` (0x5c5d90) move the reference point (+8) of the numeric
             // geometry with the translation.
-            if self.geometry(s.g[i].node).kind == GeometryKind::ELLIPSE {
+            if matches!(
+                self.geometry(s.g[i].node).kind,
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE
+            ) {
                 let r = &mut s.g[i];
                 r.reference = r.reference + Vec2::new(increments[0], increments[1]);
             }
@@ -364,6 +367,7 @@ impl<F: Application> System<F> {
     /// - A circle (type 2): `then_translate((u0, u1))`. Then, for k ≠ 2, `then_offset_1(δ)` (0xb18ac0) of the slot of
     ///   the present state with `δ = (r + u2) − r`, and r is `circle_radius(true)` (slot 432) after the translation.
     /// - An ellipse (type 3): refer to [`Self::ellipse_canonical_modify`].
+    /// - A spline (type 5): refer to [`Self::spline_canonical_modify`].
     /// - A linear pattern (type 16): refer to [`Self::pattern_canonical_modify`].
     ///
     /// The geometry functions change the slot of the present state, outside the state 4 with the rigid flag.
@@ -412,6 +416,7 @@ impl<F: Application> System<F> {
                 self.then_offset_1(r.node, delta);
             }
             3 => self.ellipse_canonical_modify(r, increments),
+            5 => self.spline_canonical_modify(r, increments),
             16 => self.pattern_canonical_modify(r, increments),
             // A size of the application (type 11) has the slot 248 of a `DCM2_equal_dist` (0x47fdf0 in the vtable
             // 0xdce8e0).
@@ -479,6 +484,31 @@ impl<F: Application> System<F> {
         let sum = minor(self) + increments[4];
         let delta = sum - minor(self);
         self.then_offset_2(r.node, delta);
+        let t = Vec2::new(increments[0], increments[1]);
+        self.geometry_mut(r.node).slots.slots[k].then_translate(t);
+    }
+
+    /// The case 5 of `DCM2_gm_canonical_modify(ng, increments, k)` (0x5c5d90) for a spline record with k components
+    /// (the case also has the types 4, 6, and 10). O(1).
+    ///
+    /// 1. For k > 2: `sincos(u2/L)` with L the angle scale (+40), and `then_rotate` around the reference point (+8),
+    ///    as for an ellipse.
+    /// 2. `then_translate((u0, u1))`. The reference point of the record then gets `+ (u0, u1)`: refer to
+    ///    [`Self::modify_geometries`].
+    pub fn spline_canonical_modify(&mut self, r: &NumericG, increments: &[f64; MAX_COMPONENTS]) {
+        let res = self.globals.resolutions;
+        let k = self.globals.apply_state.slot();
+        if r.columns.len() > 2 {
+            let (sin, cos) = maths::sincos(increments[2] / r.angle_scale);
+            self.geometry_mut(r.node).slots.slots[k].then_rotate_composed(
+                r.reference,
+                sin,
+                cos,
+                res.linear,
+                res.angular,
+                res.relative,
+            );
+        }
         let t = Vec2::new(increments[0], increments[1]);
         self.geometry_mut(r.node).slots.slots[k].then_translate(t);
     }
