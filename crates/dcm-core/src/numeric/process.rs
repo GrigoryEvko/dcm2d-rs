@@ -79,6 +79,8 @@ struct RecordScales {
     angle_scale: f64,
     /// 0.01·S² (+408): the curvature scale of `set_curvature_scale` (0xaad3f0) for an equal curvature
     curvature_scale: f64,
+    /// 0.01·S³ (+416): the scale of `set_curvature_derivative_scale` (0xaad4c0) for an equal curvature derivative
+    curvature_derivative_scale: f64,
     /// The size S (+240)
     size: f64,
 }
@@ -595,10 +597,7 @@ impl<F: Application> System<F> {
                     }
                     EqualSizeKind::Dir => self.equal_dir_initialise_variable(v),
                     EqualSizeKind::Cur => self.equal_cur_initialise_variable(v),
-                    // Slot 259 of `DCM2_equal_cur_d` is 0x481470.
-                    kind => panic!(
-                        "initialise_variable (slot 259) of the equal size {kind:?} (0x481470) comes with task C.1fi"
-                    ),
+                    EqualSizeKind::CurD => self.equal_cur_d_initialise_variable(v),
                 }
                 continue;
             }
@@ -868,6 +867,7 @@ impl<F: Application> System<F> {
             centre: size.centre,
             angle_scale: s.scales.scales[0],
             curvature_scale: s.scales.scales[1],
+            curvature_derivative_scale: s.scales.scales[2],
             size: size.size,
         };
         // The flag of the v records (the auto-reset flag of 0xacc330): `set_parameter_scale` reads it.
@@ -1028,23 +1028,20 @@ impl<F: Application> System<F> {
             // Slot 273 (`equal_dir`) of a `DCM2_equal_dir` gives the node itself, thus LABEL_8 writes the angle scale
             // (+400) into +40. Slot 274 (`equal_cur`) of a `DCM2_equal_cur` goes to `set_curvature_scale` (0xaad3f0,
             // LABEL_13): the curvature scale +56 is 0.01·S² (+408) if `DCM2_equal_cur::is_curvature` is set, else 1.0,
-            // and the angle scale keeps the 1.0 of the constructor. Slot 275 of a `DCM2_equal_cur_d` goes to
-            // `set_curvature_derivative_scale`.
+            // and the angle scale keeps the 1.0 of the constructor. Slot 275 (`equal_cur_d`) of a `DCM2_equal_cur_d`
+            // goes to `set_curvature_derivative_scale` (0xaad4c0, LABEL_34): +64 is 0.01·S³ (+416).
             r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = 1.0;
             match self.equal_size(r.node).kind {
-                EqualSizeKind::Dir => r.angle_scale = angle_scale,
                 EqualSizeKind::Cur => {
-                    r.angle_scale = 1.0;
                     r.curvature_scale = if self.equal_cur_is_curvature(r.node) {
                         scales.curvature_scale
                     } else {
                         1.0
                     };
                 }
-                kind => panic!(
-                    "set_curvature_derivative_scale of the equal size {kind:?} in init_numeric_g (0xab7f00) comes with \
-                     task C.1fi"
-                ),
+                EqualSizeKind::CurD => r.curvature_derivative_scale = scales.curvature_derivative_scale,
+                _ => r.angle_scale = angle_scale,
             }
         } else {
             r.reference = Vec2 { x: 0.0, y: 0.0 };
@@ -1759,6 +1756,9 @@ impl<F: Application> System<F> {
                 if e.row_type == super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE {
                     let _ = self.equal_curvature_set_scale_factor(s, &e, true);
                 }
+                if e.row_type == super::equal_curvature_row::EQUAL_CURVATURE_DERIVATIVE_ROW_TYPE {
+                    let _ = self.equal_curvature_derivative_set_scale_factor(s, &e, true);
+                }
                 row.equal_derivative = Some(Box::new(e));
                 s.m += row.n_active_rows();
                 s.rows.push(row);
@@ -1823,11 +1823,10 @@ impl<F: Application> System<F> {
         let end = s.v.len();
         self.make_equation_rows(s, &mut next_equation, end);
         // `DCM2_subdiagram::recalculate_scales` (0x75a400): slot 680 of each row of the list +304 from its head. Only
-        // a `DCM2_equal_curvature_row` (0x6e35a0) acts in the port.
+        // a `DCM2_equal_curvature_row` (0x6e35a0) and a `DCM2_equal_curvature_derivative_row` (0x6e35b0) act in the
+        // port.
         for index in (0..s.rows.len()).rev() {
-            if Self::is_equal_curvature_row(&s.rows[index]) {
-                let _ = self.equal_curvature_recalculate_scales(s, index);
-            }
+            let _ = self.equal_curvature_rows_recalculate_scales(s, index);
         }
         // `DCM2_subdiagram::verify_row_numbers` (0xaad650): `initialise_dependencies` of each row of the list +344
         // from its head, after the numbers of the other rows.
@@ -1987,23 +1986,22 @@ impl<F: Application> System<F> {
                 Some(1)
             }
             // Case 0x31 with `an_internal_equal_deriv1_dir`: a `DCM2_equal_direction_row(first, d, list)` (0x6e0900)
-            // with one row, and case 0x33 with `an_internal_equal_curvature`: a `DCM2_equal_curvature_row(first, d,
-            // list)` (0x6e0ed0) with one row. `make_rows` calls the constructors, refer to
-            // `numeric/equal_derivative_row.rs` and `numeric/equal_curvature_row.rs`.
-            49 | 51 if self.an_internal_equal_derivative(d) => {
+            // with one row, case 0x33 with `an_internal_equal_curvature`: a `DCM2_equal_curvature_row(first, d,
+            // list)` (0x6e0ed0) with one row, and case 0x34 with `an_internal_equal_deriv_cur`: a
+            // `DCM2_equal_curvature_derivative_row` (0x6e1120) with one row. `make_rows` calls the constructors,
+            // refer to `numeric/equal_derivative_row.rs` and `numeric/equal_curvature_row.rs`.
+            49 | 51 | 52 if self.an_internal_equal_derivative(d) => {
                 state.equal_derivative = Some(d);
                 Some(1)
             }
-            // The rows of the other internal d nodes of the equal derivatives: `DCM2_equal_curvature_derivative_row`
-            // (0x6e1120), `DCM2_equal_first_derivative_row` (0x6e0be0), and `DCM2_equal_second_derivative_row`
-            // (0x6e0790).
-            52..=54 if self.an_internal_equal_derivative(d) => {
+            // The rows of the other internal d nodes of the equal derivatives: `DCM2_equal_first_derivative_row`
+            // (0x6e0be0) and `DCM2_equal_second_derivative_row` (0x6e0790).
+            53 | 54 if self.an_internal_equal_derivative(d) => {
                 let (class, address) = match node.kind.0 {
-                    52 => ("DCM2_equal_curvature_derivative_row", 0x6e_1120),
                     53 => ("DCM2_equal_first_derivative_row", 0x6e_0be0),
                     _ => ("DCM2_equal_second_derivative_row", 0x6e_0790),
                 };
-                panic!("d_node_row (0xab1720): the {class} ({address:#x}) of an equal derivative comes with task C.1fc")
+                panic!("d_node_row (0xab1720): the {class} ({address:#x}) of an equal derivative comes with task C.1fi")
             }
             25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
@@ -2542,6 +2540,7 @@ mod tests {
             centre: Vec2::new(1.0, 1.0),
             angle_scale: 0.5,
             curvature_scale: 0.16,
+            curvature_derivative_scale: 0.64,
             size: 4.0,
         };
         s.init_numeric_g(&mut r, 5, 0, scales, &[]);
@@ -2566,6 +2565,7 @@ mod tests {
             centre,
             angle_scale: scale,
             curvature_scale: 0.01,
+            curvature_derivative_scale: 0.01,
             size: 1.0,
         };
         s.init_numeric_g(&mut pattern, 2, 0, scales, &[]);

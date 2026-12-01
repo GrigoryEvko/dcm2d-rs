@@ -8,7 +8,7 @@ use d3u::geom::Vec2;
 use super::bond::BondGlobals;
 use super::geometry::BondGeometry;
 use super::spline_root::{NrSolveInfo, improve_curve_solution, parametric_derivatives};
-use crate::measure::curvature::{curvature, radius_of_curvature};
+use crate::measure::curvature::{curvature, curvature_derivative, curvature_derivatives, radius_of_curvature};
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
@@ -194,6 +194,8 @@ pub enum RelaxKind {
     Curvature,
     /// The types 51 and 75 without `is_curvature`: `DCM2_parametric_radius_point` (0x77f0b0), [`RadiusPointData`]
     Radius,
+    /// The type 52: `DCM2_parametric_curvature_derivative_point` (0x77f590), [`CurDerPointData`]
+    CurvatureDerivative,
 }
 
 /// [`relax_direction`] for the three kinds of [`RelaxKind`]. The target of a curvature or a radius is the size, negated
@@ -234,6 +236,7 @@ pub fn relax_derivative_parameter(
         RelaxKind::Direction => solve_direction_point(target, t0, curve, globals),
         RelaxKind::Curvature => solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals),
         RelaxKind::Radius => solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals),
+        RelaxKind::CurvatureDerivative => solve_point(&mut CurDerPointData::new(curve, target, globals), t0, globals),
     };
     (ok, relax_result(state.0, ok, Some(info), t0, snapped(t)))
 }
@@ -273,6 +276,26 @@ pub fn curvature_measure(kind: RelaxKind, g: &BondGeometry, t: f64, side: i32, g
     }
 }
 
+/// The target of `DCM2_parametric_curvature_derivative_point(aligned, g, hp, g2, hp2, out, out2, nr, side, side2)`
+/// (0x77f2a0) for the other geometry `other`: the success and the target, or `None` for a geometry that is not a curve,
+/// a circle (the type 2), or a line. O(p²) in the degree of a spline.
+///
+/// A curve whose `alias()` is 3 gives the success and k′ of [`curvature_derivative`] at `other_t` with `other_side`,
+/// negated if `aligned` is `false`. A circle and a line give `true` and 0.0, which is not negated.
+fn curvature_derivative_target(
+    aligned: bool,
+    other: &BondGeometry,
+    other_t: f64,
+    other_side: i32,
+    globals: &BondGlobals,
+) -> Option<(bool, f64)> {
+    if other.alias() == GeometryKind::ELLIPSE {
+        let (ok, k) = curvature_derivative(other, other_t, other_side, globals);
+        return Some((ok, if aligned { k } else { -k }));
+    }
+    matches!(other.kind, GeometryKind::CIRCLE | GeometryKind::LINE).then_some((true, 0.0))
+}
+
 /// `DCM2_parametric_curvature_point(aligned, g, hp, g2, hp2, out, out2, nr, side, side2)` (0x77e8e0) and
 /// `DCM2_parametric_radius_point` (0x77edb0) with the tail of `DCM2_dm_relax_derivative_parameter` (0x3922b0): the
 /// relax of the parameter of the curve `curve` (the start help point `start` and the side `side`) to the curvature
@@ -290,6 +313,10 @@ pub fn curvature_measure(kind: RelaxKind, g: &BondGeometry, t: f64, side: i32, g
 /// `DCM_PN_DEFAULT`, the 1-D solve of [`CurvPointData`] (or [`RadiusPointData`]) from the start parameter gives the
 /// result. With a different side, the result is the start parameter with no solve. Then [`relax_result`] with the
 /// result in a new help point of the curve (`new_parameter`, slot 64).
+///
+/// [`RelaxKind::CurvatureDerivative`] is `DCM2_parametric_curvature_derivative_point` (0x77f2a0) with the target of
+/// `curvature_derivative_target` and the solve of [`CurDerPointData`]: a failed curvature derivative of the other curve
+/// gives `false` and the start parameter with no solve.
 ///
 /// # Panics
 ///
@@ -328,7 +355,13 @@ pub fn relax_curvature_against(
         help.parameter(state, true)
     };
     let signed = |s: f64| if aligned { s } else { -s };
-    let target = if other.alias() == GeometryKind::ELLIPSE {
+    let target = if kind == RelaxKind::CurvatureDerivative {
+        // 0x77f2a0: the success of the curvature derivative of a curve at the other end selects the solve.
+        match curvature_derivative_target(aligned, other, other_t, other_side, globals) {
+            Some((true, target)) => target,
+            _ => return (false, relax_result(state.0, false, None, t0, t0)),
+        }
+    } else if other.alias() == GeometryKind::ELLIPSE {
         signed(curvature_measure(kind, other, other_t, other_side, globals))
     } else if other.kind == GeometryKind::CIRCLE {
         signed(curvature_measure(kind, other, 0.0, PN_DEFAULT, globals))
@@ -344,10 +377,10 @@ pub fn relax_curvature_against(
     if side != PN_DEFAULT {
         return (true, relax_result(state.0, true, None, t0, snapped(t0)));
     }
-    let (ok, t, info) = if kind == RelaxKind::Curvature {
-        solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals)
-    } else {
-        solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals)
+    let (ok, t, info) = match kind {
+        RelaxKind::Curvature => solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals),
+        RelaxKind::Radius => solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals),
+        _ => solve_point(&mut CurDerPointData::new(curve, target, globals), t0, globals),
     };
     (ok, relax_result(state.0, ok, Some(info), t0, snapped(t)))
 }
@@ -597,6 +630,80 @@ impl Nr1Interface for RadiusPointData<'_> {
     }
 
     /// Slot 10 of the data (`NR1_improve_solution`, 0x7848e0) gives 0, as for [`CurvPointData`].
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        let _ = solver;
+    }
+}
+
+/// The data of the curvature derivative solve: `DCM2_cur_der_point_data` (vtable 0xd97700), with the same fields and
+/// base slots as [`CurvPointData`]. The target is a derivative of the curvature by the arc length.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurDerPointData<'a> {
+    /// The direction data with the same curve and globals: the base slots
+    base: DirPointData<'a>,
+}
+
+impl<'a> CurDerPointData<'a> {
+    /// The data of the curve `curve` with the target `target`. O(1).
+    #[must_use]
+    pub const fn new(curve: &BondGeometry<'a>, target: f64, globals: &BondGlobals) -> Self {
+        Self {
+            base: DirPointData {
+                curve: *curve,
+                target,
+                globals: *globals,
+            },
+        }
+    }
+}
+
+impl Nr1Interface for CurDerPointData<'_> {
+    /// `DCM2_cur_der_point_data::get_data(r, d, curve)` (0x7757f0) at x. O(p²) in the degree of a spline.
+    ///
+    /// `curvature_derivatives(&k′, &k″, x, true, DCM_PN_DEFAULT)` ([`curvature_derivatives`]): with a success, r =
+    /// target − k′ and d = −k″. Else r = target and d = 1.0. The result is `true`.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let data = &self.base;
+        let (ok, k1, k2) = curvature_derivatives(&data.curve, x, PN_DEFAULT, &data.globals, true);
+        if ok {
+            *r = data.target - k1;
+            *d = -k2;
+        } else {
+            *r = data.target;
+            *d = 1.0;
+        }
+        true
+    }
+
+    /// `DCM2_cur_der_point_data::NR1_solved(r)` (0x7848f0): A/((L/A)·(L/A)) ≥ |r|, with L and A the linear and the
+    /// angular resolutions.
+    fn solved(&self, r: f64) -> bool {
+        let g = &self.base.globals;
+        let ratio = g.linear / g.angular;
+        g.angular / (ratio * ratio) >= r.abs()
+    }
+
+    /// `DCM2_cur_der_point_data::NR1_solved_low(r)` (0x784920): L/((Lg/E)·(Lg/E)·(Lg/E)) ≥ |r|, with Lg the linear
+    /// accuracy and E = 10ε.
+    fn solved_low(&self, r: f64) -> bool {
+        let g = &self.base.globals;
+        let ratio = g.accuracy / g.epsilon;
+        g.linear / (ratio * ratio * ratio) >= r.abs()
+    }
+
+    fn max_step(&self) -> Option<f64> {
+        self.base.max_step()
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        self.base.limits()
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        self.base.geometry()
+    }
+
+    /// Slot 10 of the data (`NR1_improve_solution`, 0x784960) gives 0, as for [`CurvPointData`].
     fn improve_solution(&mut self, solver: &mut Newton1d) {
         let _ = solver;
     }

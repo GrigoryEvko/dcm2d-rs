@@ -112,10 +112,10 @@ impl<F: Application> System<F> {
         if parameter.alias {
             self.initialise_parameter_value(d, &mut parameter);
         }
-        let row_type = if self.d_nodes[d].kind.0 == 51 {
-            super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE
-        } else {
-            EQUAL_DIRECTION_ROW_TYPE
+        let row_type = match self.d_nodes[d].kind.0 {
+            51 => super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE,
+            52 => super::equal_curvature_row::EQUAL_CURVATURE_DERIVATIVE_ROW_TYPE,
+            _ => EQUAL_DIRECTION_ROW_TYPE,
         };
         EqualDerivativeRow {
             row_type,
@@ -131,6 +131,14 @@ impl<F: Application> System<F> {
         row.equal_derivative
             .as_deref()
             .is_some_and(|e| e.row_type == super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE)
+    }
+
+    /// `true` if `row` is a `DCM2_equal_curvature_derivative_row` (the type 42 of slot 52). O(1).
+    #[must_use]
+    pub fn is_equal_curvature_derivative_row(row: &MatrixRow) -> bool {
+        row.equal_derivative
+            .as_deref()
+            .is_some_and(|e| e.row_type == super::equal_curvature_row::EQUAL_CURVATURE_DERIVATIVE_ROW_TYPE)
     }
 
     /// `DCM2_d_node::size()` (0x409e20) of an internal d node of an equal derivative: slot 2 of its handler,

@@ -158,6 +158,29 @@ pub fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &Bo
 /// evaluators.
 #[must_use]
 pub fn curvature_derivative(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals) -> (bool, f64) {
+    let (ok, k, _) = curvature_derivatives(b, t, side, globals, false);
+    (ok, k)
+}
+
+/// `DCM2_geometry::curvature_derivatives(&k′, &k″, t, true, side)` (0x775000) with the two outputs, or only k′ if
+/// `second` is `false` (a null k″). The result is the success, k′ (refer to [`curvature_derivative`]), and k″, the
+/// derivative of k′ by the arc length. O(p²) in the degree of a spline.
+///
+/// - An ellipse: k″ = `DCM2_ellipse_d2k_dldt(a, b, Lg, t′)` (0x7746b0, [`ellipse_d2k_dldt`]).
+/// - A spline: k″ = `DCM2_parametric_d2k_dldt(t, true, side)` ([`parametric_d2k_dldt`]).
+/// - Each other geometry that is not in the mask 0x240010 and whose `alias()` is not 3: k″ = 0.
+///
+/// # Panics
+///
+/// As [`curvature_derivative`], and for the panics of [`parametric_d2k_dldt`].
+#[must_use]
+pub fn curvature_derivatives(
+    b: &BondGeometry<'_>,
+    t: f64,
+    side: i32,
+    globals: &BondGlobals,
+    second: bool,
+) -> (bool, f64, f64) {
     let (ctx, lg) = (&globals.view, globals.accuracy);
     match b.kind {
         GeometryKind::ELLIPSE if !b.copy => {
@@ -166,7 +189,7 @@ pub fn curvature_derivative(b: &BondGeometry<'_>, t: f64, side: i32, globals: &B
             let a = b.ellipse_major_radius(ctx, true);
             let r = b.ellipse_minor_radius(ctx, true);
             if jbe(a, lg) && jbe(r, lg) {
-                return (true, 0.0);
+                return (true, 0.0, 0.0);
             }
             assert!(
                 jbe(lg, a) && jbe(lg, r),
@@ -180,7 +203,8 @@ pub fn curvature_derivative(b: &BondGeometry<'_>, t: f64, side: i32, globals: &B
             } else {
                 0.0
             };
-            (true, k)
+            let k2 = if second { ellipse_d2k_dldt(a, r, lg, t) } else { 0.0 };
+            (true, k, k2)
         }
         GeometryKind::SPLINE => {
             let e = b.spline_evaluator(ctx, t, true, side);
@@ -193,12 +217,76 @@ pub fn curvature_derivative(b: &BondGeometry<'_>, t: f64, side: i32, globals: &B
             } else {
                 0.0
             };
-            (true, k)
+            let k2 = if second {
+                parametric_d2k_dldt(b, t, side, globals)
+            } else {
+                0.0
+            };
+            (true, k, k2)
         }
-        kind if b.alias() != GeometryKind::ELLIPSE && !matches!(kind.0, 4 | 18 | 21) => (true, 0.0),
+        kind if b.alias() != GeometryKind::ELLIPSE && !matches!(kind.0, 4 | 18 | 21) => (true, 0.0, 0.0),
         kind => panic!(
             "DCM2_geometry::curvature_derivatives (0x775000) of the geometry type {} comes with task B.3",
             kind.0
         ),
     }
+}
+
+/// `DCM2_ellipse_d2k_dldt(&a, &b, &Lg, &t)` (0x7746b0): the second derivative of the curvature of an ellipse by the
+/// arc length at t. O(1).
+///
+/// With (s, c) = `sincos(t)` and w = (c·c)·(b·b) + (s·s)·(a·a): 0 if √w ≤ Lg (`jbe`). Else, with (s₂, c₂) =
+/// `sincos(t + t)` and ab = a·b: ((((b·b)·ab − ab·(a·a))·3.0)/((w·w)·w))·(c₂ − ((((a·a) − (b·b))·3.0)·s₂)·s₂/(w + w)).
+#[must_use]
+pub fn ellipse_d2k_dldt(a: f64, b: f64, lg: f64, t: f64) -> f64 {
+    let (a2, b2) = (a * a, b * b);
+    let (s, c) = d3u::maths::sincos(t);
+    let w = (c * c) * b2 + (s * s) * a2;
+    if jbe(d3u::maths::sqrt(w), lg) {
+        return 0.0;
+    }
+    let ab = a * b;
+    let (s2, c2) = d3u::maths::sincos(t + t);
+    let first = (b2 * ab - ab * a2) * 3.0 / ((w * w) * w);
+    let second = (a2 - b2) * 3.0 * s2 * s2 / (w + w);
+    first * (c2 - second)
+}
+
+/// `DCM2_parametric_d2k_dldt(g, t, true, side)` of a spline: the second derivative of the curvature by the arc length
+/// at t. O(p²) in the degree of the spline.
+///
+/// P′, P″, and P‴ of slot 61 and l = |P′|. If Lg > l (`ja`), the result is 0. Else, with P⁗ the fourth derivative of
+/// slot 64 (`parametric_4th_derivative`, 0x5de090), q = (P′ · P′)·(P′ · P′), u = `normalised(P′)`, α = u · P″, and β =
+/// u × P″: ((P′ × P⁗ + P″ × P‴)/q) − (P′ · P‴ + (α·α + P″ · P″))·((3.0/(l·q))·β) − ((7.0/q)·α)·(u × P‴) +
+/// (((21.0/(l·q))·α)·α)·β.
+///
+/// # Panics
+///
+/// For a spline of an order more than 4 (the fourth derivative of `DCM2_bs2_curve::evaluate`, task C.1fi), and for
+/// the panics of the evaluators.
+#[must_use]
+pub fn parametric_d2k_dldt(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals) -> f64 {
+    let ctx = &globals.view;
+    let e = b.spline_evaluator(ctx, t, true, side);
+    let p3 = b.spline_third_derivative(ctx, t, true, side);
+    let (p1, p2) = (e.first, e.second);
+    let l = p1.length();
+    if globals.accuracy > l {
+        return 0.0;
+    }
+    assert!(
+        b.spline_curve().curve.degree < 4,
+        "DCM2_spline::parametric_4th_derivative (0x5de090) of a spline of an order more than 4 comes with task C.1fi"
+    );
+    // The order of the spline is 4 or less, thus the fourth derivative is (0, 0).
+    let p4 = d3u::geom::Vec2::new(0.0, 0.0);
+    let dot = p1.dot(p1);
+    let q = dot * dot;
+    let base = (p1.cross(p4) + p2.cross(p3)) / q;
+    let u = p1.normalised();
+    let alpha = u.dot(p2);
+    let beta = u.cross(p2);
+    let along = p1.dot(p3);
+    let sum = along + (alpha * alpha + p2.dot(p2));
+    base - sum * (3.0 / (l * q) * beta) - 7.0 / q * alpha * u.cross(p3) + 21.0 / (l * q) * alpha * alpha * beta
 }

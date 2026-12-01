@@ -7,12 +7,15 @@
 //! curve data with `DCM_PN_DEFAULT`, then slot 17), 1 and 2 are the bounds of the two curves (slot 199 of each), 3 and
 //! 4 are the base maximum steps (no maximum), 5 and 6 are `NR2_solved` (0x76d660) and `NR2_solved_low` (0x76d680), 13
 //! and 14 are the base minimum steps, 15 and 16 are the two curves, and 17 is `get_data` (0x77b4e0). The vtable
-//! 0xd97c70 has the slots 5, 6, and 17 of the radius (0x76d6a0, 0x76d6c0, 0x77b900).
+//! 0xd97c70 has the slots 5, 6, and 17 of the radius (0x76d6a0, 0x76d6c0, 0x77b900), and the vtable 0xd97d18 of
+//! `DCM2_cur_der_points_data` (`DCM2_parametric_curvature_derivative_points`, 0x7831d0) those of the curvature
+//! derivative (0x76d6e0, 0x76d710, 0x775870).
 
 use super::bond::BondGlobals;
 use super::direction_point::{RelaxKind, third_derivative};
 use super::geometry::BondGeometry;
 use super::spline_root::{parametric_derivatives, relax_keeps_help_parameter};
+use crate::measure::curvature::curvature_derivatives;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 use crate::system::newton_1d::{Nr1Geometry, Nr1Limits};
@@ -114,7 +117,25 @@ impl Nr2Interface for CurvPointsData<'_> {
     /// The measure m₁ and its derivative d₁ of the first curve at u, then m₂ and d₂ of the second curve at v. With
     /// `aligned`, m₂ and d₂ are negated. r1 = m₂ + m₁, r2 = 0, ∂r1/∂u = d₁, ∂r1/∂v = d₂, and ∂r2/∂u = ∂r2/∂v = 1.0.
     /// The result is `true`.
+    ///
+    /// The curvature derivative (`DCM2_cur_der_points_data::get_data`, 0x775870) has k′ and k″ of
+    /// `curvature_derivatives` (`DCM_PN_DEFAULT`) as the measure and its derivative, with the sign s = −1.0 for
+    /// `aligned` and 1.0 else: r1 = k′₂·s + k′₁, ∂r1/∂u = k″₁, and ∂r1/∂v = s·k″₂.
     fn data(&mut self, derivs: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+        if self.kind == RelaxKind::CurvatureDerivative {
+            let (_, k1, d1) = curvature_derivatives(&self.first, u, PN_DEFAULT, &self.globals, true);
+            let (_, k2, d2) = curvature_derivatives(&self.second, v, PN_DEFAULT, &self.globals, true);
+            let sign = if self.aligned { -1.0 } else { 1.0 };
+            *derivs = Nr2Derivs {
+                r1: k2 * sign + k1,
+                r2: 0.0,
+                r1_u: d1,
+                r1_v: sign * d2,
+                r2_u: 1.0,
+                r2_v: 1.0,
+            };
+            return true;
+        }
         let measure = if self.kind == RelaxKind::Curvature {
             curvature_and_derivative
         } else {
@@ -136,14 +157,26 @@ impl Nr2Interface for CurvPointsData<'_> {
         true
     }
 
-    /// `NR2_solved(r1, r2)` (0x76d660 and 0x76d6a0): Lg (g2 globals +88 of the first curve) ≥ |r1|.
+    /// `NR2_solved(r1, r2)` (0x76d660 and 0x76d6a0): Lg (g2 globals +88 of the first curve) ≥ |r1|. The curvature
+    /// derivative (0x76d6e0): A/((L/A)·(L/A)) ≥ |r1|.
     fn solved(&self, r1: f64, _: f64) -> bool {
-        self.globals.accuracy >= r1.abs()
+        let g = &self.globals;
+        if self.kind == RelaxKind::CurvatureDerivative {
+            let ratio = g.linear / g.angular;
+            return g.angular / (ratio * ratio) >= r1.abs();
+        }
+        g.accuracy >= r1.abs()
     }
 
-    /// `NR2_solved_low(r1, r2)` (0x76d680 and 0x76d6c0): L (manager globals +88 of the first curve) ≥ |r1|.
+    /// `NR2_solved_low(r1, r2)` (0x76d680 and 0x76d6c0): L (manager globals +88 of the first curve) ≥ |r1|. The
+    /// curvature derivative (0x76d710): L/((Lg/E)·(Lg/E)·(Lg/E)) ≥ |r1|.
     fn solved_low(&self, r1: f64, _: f64) -> bool {
-        self.globals.linear >= r1.abs()
+        let g = &self.globals;
+        if self.kind == RelaxKind::CurvatureDerivative {
+            let ratio = g.accuracy / g.epsilon;
+            return g.linear / (ratio * ratio * ratio) >= r1.abs();
+        }
+        g.linear >= r1.abs()
     }
 
     /// `NR2_bounds_u` (0x76d400): slot 199 of the first curve. An ellipse has no bound handler, a spline has its

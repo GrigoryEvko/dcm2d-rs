@@ -1150,6 +1150,10 @@ impl<F: Application> System<F> {
             self.equal_curvature_write_residual(s, row, r);
             return;
         }
+        if Self::is_equal_curvature_derivative_row(row) {
+            self.equal_curvature_derivative_write_residual(s, row, r);
+            return;
+        }
         if row.equal_derivative.is_some() {
             self.equal_direction_write_residual(s, row, r);
             return;
@@ -1465,6 +1469,8 @@ impl<F: Application> System<F> {
                 Self::midstar_row_solved(row, r, tol1)
             } else if Self::is_equal_curvature_row(row) {
                 self.equal_curvature_row_solved(s, row, r, tol1)
+            } else if Self::is_equal_curvature_derivative_row(row) {
+                self.equal_curvature_derivative_row_solved(s, row, r, tol1)
             } else if row.equal_derivative.is_some() {
                 Self::equal_direction_row_solved(row, r, tol2)
             } else {
@@ -1687,7 +1693,8 @@ impl<F: Application> System<F> {
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
     /// ([`Self::radius_bounds`]). Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
     /// `singular_post_iteration_check` (0x6e30a0), a parametric row [`Self::parametric_post_iteration_check`], and an
-    /// equal curvature row [`Self::equal_curvature_recalculate_scales`] (0x6dc9e0).
+    /// equal curvature row or an equal curvature derivative row [`Self::equal_curvature_rows_recalculate_scales`]
+    /// (0x6dc9e0, 0x6dcbb0).
     ///
     /// # Panics
     ///
@@ -1703,8 +1710,8 @@ impl<F: Application> System<F> {
         for index in (0..s.rows.len()).rev() {
             let asks = if s.rows[index].parametric.is_some() {
                 self.parametric_post_iteration_check(s, index, delta, flag)
-            } else if Self::is_equal_curvature_row(&s.rows[index]) {
-                self.equal_curvature_recalculate_scales(s, index)
+            } else if s.rows[index].equal_derivative.is_some() {
+                self.equal_curvature_rows_recalculate_scales(s, index)
             } else {
                 s.rows[index].singular.is_some() && self.singular_post_iteration_check(&s.rows[index])
             };

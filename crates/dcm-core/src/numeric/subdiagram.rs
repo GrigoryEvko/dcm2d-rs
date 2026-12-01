@@ -98,6 +98,10 @@ pub struct NumericG {
     /// circle. The constructor of `DCM2_numeric_geometry` (0x74dca0) writes the pair at +40 and +48 into +56 and +64.
     /// The port uses 1.0, the angle scale that the probes measure for a point.
     pub curvature_scale: f64,
+    /// The curvature derivative scale of the numeric geometry (+136, its +64): `set_curvature_derivative_scale`
+    /// (0xaad4c0) writes it for an equal curvature derivative size, and `set_scale_factor` (0x6dc9f0) of its rows
+    /// changes it. The port uses 1.0 before the first write.
+    pub curvature_derivative_scale: f64,
     /// The owner of each component (`ng_comp`, +24), as the index (+64) of the owner record. `initialise` (0x74cfc0)
     /// writes the index of the record itself. [`NumericG::owned`] is `true` where the two are equal.
     pub owners: Vec<i32>,
@@ -144,6 +148,7 @@ impl NumericG {
             angle_reversed: false,
             reversed: false,
             curvature_scale: 1.0,
+            curvature_derivative_scale: 1.0,
             owners: Vec::new(),
             concentric_to: 0,
             identical: 0,
