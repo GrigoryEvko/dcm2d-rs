@@ -697,11 +697,12 @@ impl<F: Application> System<F> {
     ///
     /// v is the slot S(state). In the states 4, 5, 8, and 13 (the bit set 0x2130), with the g2 byte +136 clear: with
     /// `a1` or with bit 0 of the geometry byte +372 clear, slot v becomes the inverse of slot 1. Else slot v becomes
-    /// the identity, and bit 2 of +376 goes. In each other case, slot v becomes the identity.
+    /// the identity, and bit 2 of +376 goes. In each other case, slot v becomes the identity. The identity of the types
+    /// 8 and 9 is the directed identity of the scale direction (slot 77 or 78 with (false, true)).
     ///
     /// # Panics
     ///
-    /// For the directed identity of the types 8 and 9, and for the inverse of a slot with a scale (task B.5).
+    /// For the inverse of a slot with a scale (task B.5).
     pub fn reset_transform(&mut self, g: Id<GNode>, a1: bool) {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
@@ -718,11 +719,13 @@ impl<F: Application> System<F> {
             slots[v] = slots[1].inverse(epsilon);
             return;
         }
-        assert!(
-            !matches!(geometry.kind.0, 8 | 9),
-            "the directed identity in DCM2_geometry::reset_transform (0x5b3300) comes with task B.5"
-        );
-        geometry.slots.slots[v].set_identity();
+        if matches!(geometry.kind.0, 8 | 9) {
+            let e = self.aniso_set_direction(g, true);
+            self.geometry_mut(g).slots.slots[v].set_directed_identity(e);
+        } else {
+            geometry.slots.slots[v].set_identity();
+        }
+        let geometry = self.geometry_mut(g);
         if state.composes_with_slot_1() && !undone {
             geometry.inversion_376 &= !4;
         }

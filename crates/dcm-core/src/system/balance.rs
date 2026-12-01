@@ -676,6 +676,10 @@ impl<F: Application> System<F> {
     /// node (`fixing_by_lock(true)`). A frozen node (1) gives the same. Each other node, and a fixed node of a lock
     /// with `a2` false, gives (the freedoms +136, 0).
     fn g_fixed_freedoms(&self, g: Id<GNode>, a2: bool) -> (i32, i32) {
+        if self.is_app_set(g) {
+            // Slot 88 of a set g node is its own function.
+            return self.set_fixed_freedoms(g, a2);
+        }
         let node = &self.g_nodes[g];
         let fixed = match node.fixed {
             FixedState::FIXED => a2 || !self.fixing_by_lock(g),

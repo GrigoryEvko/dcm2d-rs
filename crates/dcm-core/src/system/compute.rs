@@ -1631,6 +1631,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
         }
+        // Slot 185 of a set g node of the application (0x963ca0, 0x737a20, 0x275f70).
+        if self.is_app_set(g) {
+            return self.set_compute(g, args);
+        }
         // Slot 185 of a `DCM2_d_scalable_g_node` is `DCM2_scalable_g_node::compute` (0x360a60).
         if self.g_nodes[g].scalable.is_some() {
             return self.scalable_compute(g, args);

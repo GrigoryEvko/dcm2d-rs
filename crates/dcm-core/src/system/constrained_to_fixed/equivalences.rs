@@ -86,10 +86,12 @@ impl<F: Application> System<F> {
         // `solve_parameter_values(list)`: a fixed node with slot 279 (`star_node`) or slot 287 (`t_value_g_node`)
         // gets the values of its parameters. The base slots of the geometries (the type bits 0xF047F) give null:
         // measured for points, lines, and circles in the generated models, for an ellipse in
-        // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450).
+        // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450). A set g node
+        // has the base slots 279 (`DCM2_g_node::t_node`) and 287 (`t_value_g_node`), which give null.
         for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
             let geometry = self.geometry(g);
             if self.g_nodes[g].fixed == FixedState::FIXED
+                && !self.is_app_set(g)
                 && (geometry.type_bit & GEOMETRY_TYPE_BITS == 0 || geometry.kind == GeometryKind::T_NODE)
             {
                 not_ported(

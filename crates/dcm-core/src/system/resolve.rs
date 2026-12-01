@@ -256,9 +256,12 @@ impl<F: Application> System<F> {
     /// `n_internal_constraints()` (slot 200, 0x5e74d0): the sum of `n_constraints` (slot 64) of the r nodes of the
     /// first (active count) radius bonds of +176, or 0 without a list. `DCM2_r_node::n_constraints` (0x93dd30) gives
     /// 1, thus with no renormalise r node ([`Self::renormalise_n_constraints`]) the result is the active count. O(b)
-    /// in the radius bonds.
+    /// in the radius bonds. A set g node has its own slot 200 ([`Self::set_n_internal_constraints`]).
     #[must_use]
     pub fn n_internal_constraints(&self, g: Id<GNode>) -> i32 {
+        if self.is_app_set(g) {
+            return self.set_n_internal_constraints(g);
+        }
         let node = &self.g_nodes[g];
         let Some(list) = node.radius_bonds else {
             return 0;
@@ -928,6 +931,10 @@ impl<F: Application> System<F> {
         if self.is_public_variable(g) {
             return (self.public_variable_resolvable(g), Vec::new(), g);
         }
+        if self.is_app_set(g) {
+            // Slot 165 of a set g node is its own function; the alt is the set itself.
+            return (self.set_resolvable(g), Vec::new(), g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::resolvable (0xb7c6c0) comes with task K.6c"
@@ -1135,6 +1142,9 @@ impl<F: Application> System<F> {
         if self.is_radius_freedom(g) {
             return self.radius_freedom_mark_resolved(g);
         }
+        if self.is_app_set(g) {
+            return self.set_mark_resolved(g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
@@ -1181,6 +1191,9 @@ impl<F: Application> System<F> {
         let _ = prune;
         if self.is_radius_freedom(g) {
             return (self.radius_freedom_mark_resolved(g), g);
+        }
+        if self.is_app_set(g) {
+            return (self.set_mark_resolved(g), g);
         }
         let node = &self.g_nodes[g];
         assert!(
@@ -1931,6 +1944,9 @@ impl<F: Application> System<F> {
         }
         if self.is_radius_freedom(g) {
             return self.radius_freedom_resolve(p, g, unknown);
+        }
+        if self.is_app_set(g) {
+            return self.set_resolve(p, g, unknown);
         }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");

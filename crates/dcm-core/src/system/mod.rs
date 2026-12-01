@@ -107,6 +107,7 @@ pub mod resolve;
 pub mod rigid_star;
 pub mod satisfied;
 pub mod set_node;
+mod set_solve;
 pub mod sets;
 pub mod singular;
 pub mod soft_reference;

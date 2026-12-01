@@ -17,7 +17,10 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use crate::measure::dimension_points::gm_projected_point;
+use crate::model::transform::Transform2d;
+use crate::model::view::ApplyState;
 
+use super::jiggle::{Jiggler, PerturbationGenerator};
 use super::nodes::{FixedState, GNode, Geometry};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -254,6 +257,127 @@ impl<F: Application> System<F> {
         data.scaling_centre_geometry = if code == 2 { centre } else { AppPtr::NULL };
     }
 
+    /// The cases 7 thru 10 of `DCM2_underdef_g_status_calc::calculate()` (0xb60640): the under-defined bits of a set
+    /// from the transforms of its geometry. `d` and `a` are the distance and the angle thresholds (+40 and +48 of the
+    /// calc). O(1).
+    ///
+    /// T' is the transform of the geometry in the state `at` (the identity for the state 0), and T the transform in the
+    /// present state (the identity for the state 0, but the types 8 and 9 read the transform again with no test). The
+    /// rotation of a transform is `atan2(s, c)`, or 0 if the relative resolution E is more than |s| and |c|
+    /// (`DCM2_transform_2d::rotation`, 0xb1a6d0). The bits are 24 if |rot(T') − rot(T)| ≤ a is false, else 16 if the
+    /// length of the difference of the translations is more than d. Then:
+    ///
+    /// - A scalable set (7): 64 more if the isotropic factors (slot 26 of the scale, 1.0 with no scale object) differ
+    ///   by more than a.
+    /// - A uni- or a bi-scalable set (8, 9): 64 more if the λ1 (slot 28) differ by more than a, and for the type 9,
+    ///   0x100000 more if the λ2 (slot 29) differ by more than a.
+    pub(crate) fn set_underdefined_calculate(&self, g: Id<GNode>, d: f64, a: f64, at: ApplyState) -> i32 {
+        let kind = self.geometry(g).kind.0;
+        let r = self.globals.resolutions;
+        let read = |state: ApplyState, always: bool| {
+            if state.0 != 0 || always {
+                self.geometry(g).slots.read(state, r.angular, r.relative)
+            } else {
+                Transform2d::IDENTITY
+            }
+        };
+        let rotation = |t: &Transform2d| {
+            if r.relative > t.s.abs() && r.relative > t.c.abs() {
+                0.0
+            } else {
+                d3u::maths::atan2(t.s, t.c)
+            }
+        };
+        let anisotropic = matches!(kind, 8 | 9);
+        let jiggled = read(at, false);
+        let solved = read(self.globals.apply_state, anisotropic);
+        let mut bits = if (rotation(&jiggled) - rotation(&solved)).abs() <= a {
+            let moved = Vec2::new(jiggled.tx - solved.tx, jiggled.ty - solved.ty);
+            16 * i32::from(moved.length() > d)
+        } else {
+            24
+        };
+        let factor = |t: &Transform2d| {
+            if t.scale.kind() == 0 {
+                (1.0, 1.0)
+            } else if anisotropic {
+                (t.scale.lambda1(), t.scale.lambda2())
+            } else {
+                (t.scale.iso_scale(), 1.0)
+            }
+        };
+        if matches!(kind, 7..=9) {
+            let (f1, f0) = (factor(&jiggled), factor(&solved));
+            if (f1.0 - f0.0).abs() > a {
+                bits += 64;
+            }
+            if kind == 9 && (f1.1 - f0.1).abs() > a {
+                bits += 0x10_0000;
+            }
+        }
+        bits
+    }
+
+    /// `DCM2_set_g_node::set_solved_status(f, at)` (slot 102, 0xb4ba20). O(m) in the members.
+    ///
+    /// The set geometry is a geometry (no type bit of 0xA703800), thus slot 103 (the base
+    /// `calculate_underdefined_statuses(f, at, false, false, false)`) gives the bits c, the internal status becomes 13
+    /// if c is more than 0, else 12, and +508 gets c. Then slot 102 of each member, from the head of the member list.
+    pub(crate) fn set_set_solved_status(&mut self, g: Id<GNode>, f: bool, at: ApplyState) {
+        let c = self.calculate_underdefined_statuses(g, f, at, false, false);
+        self.set_g_status(g, if c <= 0 { 12 } else { 13 });
+        self.g_nodes[g].underdefined = c;
+        for m in self.set_members(g) {
+            self.set_solved_status(m, f, at);
+        }
+    }
+
+    /// Slot 244 of a set g node (`jiggle(jiggler, size, rotate)`). The result is `true` if the set moved. O(m) in the
+    /// members.
+    ///
+    /// - A scalable, a uni-, or a bi-scalable set (`DCM2_non_rigid_set::jiggle`, 0x7345c0): no move if the global
+    ///   fixed state is not 2, or if the fixed freedoms of `fixed_freedoms` are 0. A set with no member has no freedom
+    ///   (`analyse_symmetries`), thus it does not move.
+    /// - A rigid set (`DCM2_set_g_node::jiggle`, 0x9638c0): no move if the set is unmovable (slot 94). Else the
+    ///   perturbation generator of `size` and `rotate` makes `make_transform1((0, 0), factor)` with the factor of the
+    ///   jiggler, and the jiggler counts one more. With no fixed member (slot 87), slot 236 (`transform_geometry`,
+    ///   0x963590) applies the transform to each member and then to the set geometry (slot 38).
+    ///
+    /// # Panics
+    ///
+    /// For a scalable set with members, and for a rigid set with a fixed member (the transform from the fixed member,
+    /// 0x963a6a): task C.1ev.
+    pub(crate) fn jiggle_set(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        let data = self.app_set_data(g);
+        if data.kind != SetKind::Rigid {
+            if self.global_fixed_state(g) != 2 {
+                return false;
+            }
+            assert!(
+                self.analyse_set_symmetries(g).total() == 0,
+                "DCM2_non_rigid_set::jiggle (0x7345c0) of a set with members comes with task C.1ev"
+            );
+            return false;
+        }
+        if self.set_unmovable(g) {
+            return false;
+        }
+        let generator = PerturbationGenerator::new(&self.globals, size, rotate);
+        let t = generator.make_transform1(Vec2::ZERO, jiggler.factor());
+        jiggler.inc_jiggle_factor();
+        assert!(
+            self.app_set_data(g).fixed_members <= 0,
+            "the jiggle of a rigid set with a fixed member (DCM2_set_g_node::jiggle, 0x963a6a) comes with task C.1ev"
+        );
+        for m in self.set_members(g) {
+            if !self.geometry(m).is_not_geometry() {
+                self.apply_transform(m, &t);
+            }
+        }
+        self.apply_transform(g, &t);
+        true
+    }
+
     /// The nodes of a g list and, after each set g node, the nodes of its member list, in the same sequence: the walk
     /// of `DCM2_g_node_list::initialise` (0x7258c0), `activate` (0x725e00), and `initialise_after_constraints`
     /// (0x726c70). Each of these functions calls the slot of a node, then walks the list of slot 26 of the node if it
@@ -360,6 +484,53 @@ impl<F: Application> System<F> {
             return false;
         }
         panic!("DCM2_set_utils::analyse_fixed_dofs (0x9698a0) of a set with a fixed member comes with task C.1ev")
+    }
+
+    /// Slot 88 of a set g node (`fixed_freedoms(&free, a2)`): the pair (free, result). O(m) in the members, plus the
+    /// radius bonds for `fixing_by_lock`.
+    ///
+    /// - A rigid set (`DCM2_set_g_node::fixed_freedoms`, 0x95d0c0): a fixed set (unless `a2` is false and a lock fixes
+    ///   it) and a frozen set give (0, 3). Each other set with no member gives (3, 0).
+    /// - A scalable, a uni-, or a bi-scalable set: [`Self::non_rigid_set_fixed_freedoms`] gives (0, 0) with no member.
+    ///
+    /// # Panics
+    ///
+    /// For a free rigid set with members: `analyse_fixed_dofs` (0x9698a0) has no port.
+    pub(crate) fn set_fixed_freedoms(&self, g: Id<GNode>, a2: bool) -> (i32, i32) {
+        if self.app_set_data(g).kind != SetKind::Rigid {
+            let (count, free) = self.non_rigid_set_fixed_freedoms(g, a2);
+            return (free, count);
+        }
+        let fixed = match self.g_nodes[g].fixed {
+            FixedState::FIXED => a2 || !self.fixing_by_lock(g),
+            FixedState::FROZEN => true,
+            _ => false,
+        };
+        if fixed {
+            return (0, 3);
+        }
+        assert!(
+            self.set_members(g).is_empty(),
+            "DCM2_set_utils::analyse_fixed_dofs (0x9698a0) in DCM2_set_g_node::fixed_freedoms (0x95d0c0) comes with task \
+             C.1ev"
+        );
+        (3, 0)
+    }
+
+    /// Slot 200 of a set g node (`n_internal_constraints`, 0x966d20, 0x732130, and the anisotropic version): the
+    /// internal constraints of the members and the bonds between them. The rows of the radius bonds of the set itself
+    /// do not count. A set with no member gives 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a set with members: task C.1ev.
+    #[must_use]
+    pub fn set_n_internal_constraints(&self, g: Id<GNode>) -> i32 {
+        assert!(
+            self.set_members(g).is_empty(),
+            "n_internal_constraints (0x966d20) of a set with members comes with task C.1ev"
+        );
+        0
     }
 
     /// `DCM2_non_rigid_set::fixed_freedoms(&free, a2)` (slot 88, 0x732ad0): the fixed freedoms of a uni- or a
