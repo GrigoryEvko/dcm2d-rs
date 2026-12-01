@@ -6,8 +6,9 @@
 //!
 //! 1. The child is a `DCM2_part_g_node` (constructor 0x797040, 0x218 bytes) with a plain copy of the geometry of the
 //!    line ([`Geometry::part_copy_of`]) and the creation number of the line. It goes just after the line in its list.
-//! 2. The bonds and the application d nodes of the first group go from the line to the child, and each d node of a
-//!    permitted type changes its reference to the child (`DCM2_d_node::replace_ref`, 0x403150).
+//! 2. The bonds, the pattern nodes, and the application d nodes of the first group go from the line to the child. A
+//!    pattern node changes its reference to the child (`DCM2_pattern_node::replace_ref`, 0x79da50), and each d node
+//!    of a permitted type changes its reference to the child (`DCM2_d_node::replace_ref`, 0x403150).
 //! 3. The child is fixed, and it gets the walk flag and the number of the line. The line loses its walk flag and its
 //!    number. Thus the next group that reaches the line adds it again.
 //!
@@ -19,6 +20,7 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::system::erase::remove_first;
 use crate::system::nodes::{FixedState, GNode, Geometry};
 use crate::system::{Partition, System};
 
@@ -47,11 +49,13 @@ impl<F: Application> System<F> {
     /// bonds and the v nodes of `g`.
     ///
     /// The neighbours (`DCM2_g_node_data::associated`, 0x6a8cc0): the application d nodes and r nodes of the origins,
-    /// and the g node at the other end of each bond, if slot 55 (`system(false)`) of that node is false.
+    /// the g nodes of the origins (the pattern nodes of a reference, [`GNode::app_g_nodes`]), and the g node at the
+    /// other end of each bond, if slot 55 (`system(false)`) of that node is false.
     fn shares_split_node(&self, g: Id<GNode>, k: i32) -> bool {
         let node = &self.g_nodes[g];
         node.app_d_nodes.iter().any(|&d| self.d_nodes[d].number != k)
             || node.app_r_nodes.iter().any(|&r| self.r_nodes[r].number != k)
+            || node.app_g_nodes.iter().any(|&x| self.g_nodes[x].number != k)
             || nodes_of(&self.bonds, &self.bond_lists, node.bonds)
                 .into_iter()
                 .filter_map(|h| self.bonds[h].pair.map(|pair| self.bonds[pair].g_node))
@@ -66,7 +70,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. The bonds of `g` whose d node has the walk flag go on a stack, from the head of the bond list. Each pop
     ///    moves its bond to the child (`DCM2_h_node::move_to_g_node`). Thus the last bond moves first.
-    /// 2. The g origins of `g` (`DCM2_g_node_origins::gnode`) are empty in the slice.
+    /// 2. The g origins of `g` (`DCM2_g_node_origins::gnode`, the pattern nodes of a reference) with the walk flag
+    ///    and with slot 55 (`system(false)`) false go on a stack, in the order of the origins. Each pop moves the
+    ///    origin to the child ([`Self::move_g_origin`]). Measured with `gdb` in the CAD seed 28158: the linear
+    ///    pattern node of a fixed line gets the part child as its reference (+528).
     /// 3. The application d nodes of `g` with the walk flag go on a stack, in the order of the origins. Each pop
     ///    removes the d node from the origins of `g`, adds it to the origins of the child, and calls `replace_ref`
     ///    for a type of [`replaces_ref`].
@@ -91,6 +98,12 @@ impl<F: Application> System<F> {
         self.assert_application_bonds(g, &bonds);
         for &h in bonds.iter().rev() {
             self.move_bond_to_g_node(h, child);
+        }
+        let origins: Vec<_> = (self.g_nodes[g].app_g_nodes.iter().copied())
+            .filter(|&x| self.g_nodes[x].walk && !self.system_node(x))
+            .collect();
+        for &x in origins.iter().rev() {
+            self.move_g_origin(g, x, child);
         }
         let moved: Vec<_> = (self.g_nodes[g].app_d_nodes.iter().copied())
             .filter(|&d| self.d_nodes[d].walk)
@@ -225,8 +238,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::move_refs(T)` (0x5f5be0) of the node `c`: each bond of `c`, from the head, moves to `t`. Then each
     /// application v node of `c`, from the first, leaves the origins of `c`, goes into the origins of `t`, and gets
-    /// `replace_ref(c, t)` (slot 306, which the port keeps in the g node of the bond). The g origins are empty in the
-    /// slice. O(b) in the bonds and the v nodes of `c`.
+    /// `replace_ref(c, t)` (slot 306, which the port keeps in the g node of the bond). Then each g origin of `c`, from
+    /// the first, moves to `t` ([`Self::move_g_origin`]). O(b + v + k) in the bonds, the v nodes, and the g origins of
+    /// `c`.
     ///
     /// # Panics
     ///
@@ -249,6 +263,46 @@ impl<F: Application> System<F> {
             self.g_nodes[c].app_r_nodes.is_empty(),
             "move_refs (0x5f5be0) of a part child with an r node: a split node is a line, task K.3"
         );
+        while let Some(&x) = self.g_nodes[c].app_g_nodes.first() {
+            self.move_g_origin(c, x, t);
+        }
+    }
+
+    /// The move of the g origin `x` from the node `from` to the node `to`, in `partition_nodes` (0x6ab700, the
+    /// decompiled lines 534 thru 544) and in `DCM2_g_node::move_refs` (0x5f5be0). O(k) in the application g lists.
+    ///
+    /// 1. Slot 155 (`remove_application_g_node`, 0x5e7300) of `x` with `from`, and of `from` with `x`. Each removes the
+    ///    first entry only.
+    /// 2. Slot 154 (`add_application_g_node`, 0x5e7270) of `x` with `to`, and of `to` with `x`. Each adds the node at
+    ///    the end if the list does not have it. Thus a pattern node gets `to` in its own application g list: `gdb`
+    ///    measured this list in the CAD seed 28158 (the part child after `partition_nodes`, and the parent after
+    ///    `move_refs`).
+    /// 3. Slot 317 of `x` (`replace_ref(from, to)`): `DCM2_pattern_node::replace_ref` (0x79da50) writes `to` into the
+    ///    reference (+528) if the reference is `from`. The base function (0x277740) does nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a 2D pattern node: `DCM2_patt2d_g_node::replace_ref` (0x7a5b40) also writes the pattern geometry (task
+    /// K.3).
+    fn move_g_origin(&mut self, from: Id<GNode>, x: Id<GNode>, to: Id<GNode>) {
+        remove_first(&mut self.g_nodes[x].app_g_nodes, &from);
+        remove_first(&mut self.g_nodes[from].app_g_nodes, &x);
+        for (list, node) in [(x, to), (to, x)] {
+            let origins = &mut self.g_nodes[list].app_g_nodes;
+            if !origins.contains(&node) {
+                origins.push(node);
+            }
+        }
+        assert!(
+            self.g_nodes[x].pattern_2d.is_none(),
+            "DCM2_patt2d_g_node::replace_ref (0x7a5b40) of a 2D pattern node in a move of its references comes with task \
+             K.3"
+        );
+        if let Some(data) = self.g_nodes[x].pattern.as_deref_mut()
+            && data.reference == from
+        {
+            data.reference = to;
+        }
     }
 }
 

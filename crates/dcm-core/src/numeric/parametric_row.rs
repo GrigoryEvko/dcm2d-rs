@@ -495,6 +495,36 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_geometry::is_discon(t, null, &type)` (0x774ae0) of an ellipse or a spline: the type of the discontinuity
+    /// at the parameter t, or `None` if t is not at a discontinuity. O(k) in the knots of a spline.
+    ///
+    /// The function first compares t with the parameters of the two extensions (slots 108 and 109), then searches
+    /// the discontinuities of slot 74 (their count is slot 73). Neither type has an extension, and an ellipse has no
+    /// discontinuity, refer to [`Self::help_parameter_limits`]. A spline with no discontinuity thus also gives
+    /// `None`, before the first read of t.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry other than an ellipse or a spline, and for a spline with a discontinuity, both task N.3.
+    #[must_use]
+    pub fn is_discon(&self, g: Id<GNode>, reader: &str) -> Option<i32> {
+        match self.geometry(g).kind {
+            GeometryKind::ELLIPSE => None,
+            GeometryKind::SPLINE => {
+                assert!(
+                    spline_discontinuity_count(&self.spline(g).curve) == 0,
+                    "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
+                     N.3"
+                );
+                None
+            }
+            other => panic!(
+                "DCM2_geometry::is_discon (0x774ae0) of the geometry type {} in {reader} comes with task N.3",
+                other.0
+            ),
+        }
+    }
+
     /// `DCM2_g_misc::zero_curvature(g, t)` (0x5d5a70) of an ellipse or a spline: `|P″(t)| ≤ 10·L`, with P″ of slot 61
     /// (`true` and the side 2) and L the linear accuracy of the g2 globals (+88). The evaluator of a spline clamps t
     /// to its limits. O(p²) in the degree of a spline.
@@ -1013,6 +1043,15 @@ mod tests {
         assert_eq!(second.numeric.value, 0.5);
         assert_eq!(s.geometry(sub.record(second.record).node).kind, s.geometry(e).kind);
         assert!(first.numeric.allow_fixed && second.numeric.allow_fixed);
+    }
+
+    /// An ellipse has no discontinuity (`DCM2_geometry::is_discon`, 0x774ae0), and a point is not a parametric.
+    #[test]
+    fn an_ellipse_has_no_discontinuity() {
+        let (s, _, [e, point]) = point_on_ellipse();
+        assert_eq!(s.is_discon(e, "the test"), None);
+        let other = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.is_discon(point, "the test")));
+        assert!(other.is_err());
     }
 
     /// The jiggle sign of a help parameter on an ellipse with no zero curvature gives (u − t)·S, and

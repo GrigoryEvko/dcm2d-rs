@@ -218,13 +218,22 @@ impl<F: Application> System<F> {
         }
         // `DCM2_patt2d_g_node::erase` (slot 21, 0x7a60a0): the four g nodes +528 thru +552 lose the 2D pattern node.
         self.erase_pattern_2d_links(g);
-        // The origins of a reference: slot 44 of each pattern node (`DCM2_pattern_node::on_erase`, 0x79f630, or
-        // `DCM2_patt2d_g_node::on_erase`, 0x7a6720) erases it.
-        assert!(
-            self.g_nodes[g].app_g_nodes.is_empty(),
-            "DCM2_pattern_node::on_erase (0x79f630) or DCM2_patt2d_g_node::on_erase (0x7a6720) of a pattern node of an \
-             erased reference comes with task B.4"
-        );
+        // The origins step: each g origin `i`, from the first, leaves the list (slot 155), and gets slot 44
+        // (`on_erase(g)`). The node data part (0x5de450) removes `g` from the list of `i`. For a pattern node that has
+        // `g` as a reference, `DCM2_pattern_node::on_erase` (0x79f630) or `DCM2_patt2d_g_node::on_erase` (0x7a6720)
+        // also erases it. A pattern node has the part child or the parent of its reference in its own list after a
+        // part child move (`move_g_origin`): the base function (0x277140) of that line does nothing more.
+        while let Some(&i) = self.g_nodes[g].app_g_nodes.first() {
+            self.g_nodes[g].app_g_nodes.remove(0);
+            let references_g = self.g_nodes[i].pattern.as_ref().is_some_and(|data| data.reference == g)
+                || self.g_nodes[i].pattern_2d.is_some();
+            assert!(
+                !references_g,
+                "DCM2_pattern_node::on_erase (0x79f630) or DCM2_patt2d_g_node::on_erase (0x7a6720) of a pattern node of \
+                 an erased reference comes with task B.4"
+            );
+            remove_first(&mut self.g_nodes[i].app_g_nodes, &g);
+        }
         let bonds = self.g_nodes[g].bonds;
         while let Some(h) = self.bond_lists[bonds].head() {
             self.erase_d_node(self.bonds[h].d_node);

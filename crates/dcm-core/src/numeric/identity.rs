@@ -134,7 +134,7 @@ impl<F: Application> System<F> {
         if self.an_angular_geometry(member) {
             self.make_geometries_parallel(s, member, a_node);
         }
-        self.update_coincident_points(member, a_node);
+        self.update_coincident_points(s, member, a_node);
         let (to, moved) = (
             self.equivalence_geometry(s, a),
             self.equivalence_geometry(s, Record::Member(i)),
@@ -350,17 +350,64 @@ impl<F: Application> System<F> {
         t.then_rotate_composed(centre, u, v, r.linear, r.angular, r.relative);
     }
 
-    /// `DCM2_subdiagram::update_coincident_points(a1, a2)` (0xab49b0): only a circle or a fixed-radius circle `a1`
-    /// (the types 2 and 12) moves the points on it. O(1) for the other types.
+    /// `DCM2_subdiagram::update_coincident_points(a1, a2)` (0xab49b0): before the circle `a1` becomes identical to
+    /// `a2`, the member points that are COINCIDENT with `a1` move to the same relative position on `a2`. Only a
+    /// circle or a fixed-radius circle `a1` (the types 2 and 12) does something. O(b·n) in the bonds of `a1` and the
+    /// member records.
     ///
-    /// # Panics
-    ///
-    /// For a circle: the move of the coincident points is not in the slice.
-    fn update_coincident_points(&self, a1: Id<GNode>, _a2: Id<GNode>) {
-        assert!(
-            !matches!(self.geometry(a1).kind.0, 2 | 12),
-            "update_coincident_points (0xab49b0) of a circle is not in the slice"
-        );
+    /// 1. T is `DCM2_t_make_identical(a1, a2, T, centre_only(a1))` (0xb20bb0) from the identity. If T is the
+    ///    identity (`am_i_identity(L, A, E, Lg, false)`, 0xb1a010, which compares with the angular resolution A and
+    ///    the linear resolution L and ignores the offsets), nothing moves. The offset 1 of T thus has no effect.
+    /// 2. c1 and c2 are the centres (slot 53) and r1 and r2 the radii (slot 54) of `a1` and `a2`, before a move.
+    /// 3. Each bond of `a1` (+168) whose d node is a COINCIDENT (type 6, +236) and whose other end is a point (type
+    ///    0) that is a member of the subdiagram (the node of the record, or `my_set(false)` of the point) gives the
+    ///    point p (slot 50). Then v = p − c1, and v becomes v · (r2 / r1) if r1 > Lg (`comisd` with `jbe`). The
+    ///    move is m = (c2 + v) − p.
+    /// 4. If r2 · 0.5 ≤ |m| (`comisd` with `ja` to the end, thus a NaN moves the point),
+    ///    [`Self::update_components`] of the point with the translation m (`set_translation`, 0xb17e00).
+    pub fn update_coincident_points(&mut self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) {
+        if !matches!(self.geometry(a1).kind.0, 2 | 12) {
+            return;
+        }
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let lg = self.globals.linear_accuracy;
+        // `centre_only(a1)` (slot 115) only removes the offset 1 of T, and `am_i_identity` ignores the offsets.
+        let t = {
+            let gb = self.bond_geometry(a2);
+            self.t_make_identical_to(a1, &gb)
+        };
+        if t.am_i_identity(r.angular, r.linear) {
+            return;
+        }
+        let (g1, g2) = (self.bond_geometry(a1), self.bond_geometry(a2));
+        let (c1, c2) = (g1.value(&view), g2.value(&view));
+        let (r1, r2) = (g1.radius(&view), g2.radius(&view));
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[a1].bonds) {
+            if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let point = self.bonds[pair].g_node;
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            let set = self.my_set(point);
+            let Some(i) = s.g.iter().position(|m| m.node == point || Some(m.node) == set) else {
+                continue;
+            };
+            let p = self.bond_geometry(point).value(&view);
+            let mut v = p - c1;
+            if !jbe(r1, lg) {
+                v = v * (r2 / r1);
+            }
+            let m = (c2 + v) - p;
+            if jbe(r2 * 0.5, m.length()) {
+                let mut move_point = Transform2d::IDENTITY;
+                move_point.set_translation(m);
+                self.update_components(s, Record::Member(i), &move_point);
+            }
+        }
     }
 
     /// `DCM2_gm_make_identical(a, b)` (0x5c6c10): `DCM2_t_make_identical(a, b, T, false)` (0xb20bb0) from the
@@ -526,6 +573,59 @@ mod tests {
         let view = s.bond_globals().view;
         let geometry = s.bond_geometry(g);
         (geometry.direction(&view), geometry.line_base_point(&view))
+    }
+
+    /// The fixed circle 1 (centre (0, 0), radius 1), the circle 2 (centre (3, 0), radius 2), and the point 3 at (5, 0).
+    /// The point is COINCIDENT with the circle 2, and the circle 2 is CONCENTRIC with the circle 1. The subdiagram of
+    /// the circle 2 after `init_numerics`.
+    fn circle_with_a_point() -> (System<TestApp>, Subdiagram, [Id<GNode>; 3]) {
+        use crate::system::test_app::Shape;
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Circle([0.0, 0.0], 1.0)),
+            (2, Shape::Circle([3.0, 0.0], 2.0)),
+            (3, Shape::Point([5.0, 0.0])),
+        ]);
+        let dims = [(10, DType::Concentric, 2, 1), (11, DType::Coincident, 3, 2)];
+        app.dimensions.extend(dims.iter().map(|&(a, t, _, _)| (a, (t, 0.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, _, g1, g2) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(g[1], false);
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        (s, sub, [g[0], g[1], g[2]])
+    }
+
+    #[test]
+    fn update_coincident_points_moves_the_point_to_the_same_relative_position_on_the_other_circle() {
+        let (mut s, mut sub, [c1, c2, p3]) = circle_with_a_point();
+        assert!(matches!(sub.record_of(p3), Some(Record::Member(_))));
+        let view = s.bond_globals().view;
+        // A point is not a circle: nothing moves.
+        s.update_coincident_points(&mut sub, p3, c1);
+        assert_eq!(s.bond_geometry(p3).value(&view), Vec2::new(5.0, 0.0));
+        // v = (5, 0) − (3, 0) = (2, 0) becomes (1, 0) with r1 / r2 = 1 / 2. The move (1, 0) − (5, 0) has the length 4,
+        // which is not less than 0.5 · 1.
+        s.update_coincident_points(&mut sub, c2, c1);
+        assert_eq!(s.bond_geometry(p3).value(&view), Vec2::new(1.0, 0.0));
+        assert!(sub.modified);
+        // T of a circle and itself is the identity: nothing moves.
+        sub.modified = false;
+        s.update_coincident_points(&mut sub, c2, c2);
+        assert_eq!(s.bond_geometry(p3).value(&view), Vec2::new(1.0, 0.0));
+        assert!(!sub.modified);
     }
 
     #[test]
