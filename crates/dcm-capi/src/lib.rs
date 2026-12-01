@@ -54,6 +54,7 @@
 pub mod accessors;
 pub mod app_pointer;
 pub mod balance;
+pub mod conics;
 pub mod curves;
 pub mod dimension_enquiries;
 pub mod edit;

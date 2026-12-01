@@ -703,7 +703,8 @@ pub fn dm_relax_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    if curve.kind == GeometryKind::SPLINE {
+    // The type bits 0x20 (spline) and 0x40 (conic) are in the mask 0xD0070: `DCM2_parametric_turning_point`.
+    if matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::CONIC) {
         return super::spline_root::dm_relax_parameter(data, first, curve, other, globals);
     }
     let state = globals.view.state;
@@ -769,7 +770,7 @@ pub fn dm_get_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    if curve.kind == GeometryKind::SPLINE {
+    if matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::CONIC) {
         return super::spline_root::dm_get_parameter(data, first, curve, other, globals);
     }
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
@@ -866,7 +867,10 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     let ctx = globals.view;
     let curve = *b.moving();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC
+        ),
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
     );

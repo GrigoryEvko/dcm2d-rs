@@ -202,7 +202,7 @@ impl GlobalData {
 }
 
 /// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 4,
-/// 6 to 11, 18 to 21, and 24. The original counts them. O(1).
+/// 7 to 11, 18 to 21, and 24. The original counts them. O(1). A conic (6) goes on to its own stops (task C.1et).
 ///
 /// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
 /// correct also without this stop.
@@ -212,7 +212,7 @@ impl GlobalData {
 /// For these types: tasks B.3, B.4, and B.5.
 pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
     assert!(
-        !matches!(kind.0, 4 | 6..=11 | 18..=21 | 24),
+        !matches!(kind.0, 4 | 7..=11 | 18..=21 | 24),
         "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
         kind.0
     );
@@ -363,6 +363,7 @@ impl<F: Application> System<F> {
                 b.add(Vec2::new(c.x - r, c.y - r));
             }
             Some(GeometryValue::Spline) => self.box_spline(g, b),
+            Some(GeometryValue::Conic) => self.box_conic(g, b),
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("DCM2_gm_box (0x5bf330) of a relative transform comes with task B.4")
             }
@@ -947,8 +948,10 @@ impl<F: Application> System<F> {
                 // (`add_pattern_constraints`, 0x3bdbb0).
                 self.erase_internal_pattern_node(g);
             } else if system && self.geometry(g).app.is_null() {
-                // The only other internal node of the port with no application pointer: a drag partner. The bit 21
-                // of +488 is not a test, because `set_partner(null)` and `initialise` clear it.
+                // The other internal nodes of the port with no application pointer: a drag partner, and the rho
+                // variable and the internal control points of a conic (`process_conic`, 0x3103f0). Their d nodes are
+                // in the system dimension list, which step 2 erased. The bit 21 of +488 is not a test, because
+                // `set_partner(null)` and `initialise` clear it.
                 self.erase_drag_partner(g);
             } else {
                 assert!(
@@ -962,6 +965,12 @@ impl<F: Application> System<F> {
                 if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
                     self.spline_null_system_pointers(g);
                     self.spline_clean_up(g);
+                }
+                // The same two slots of a conic: `DCM2_conic_g_node_data::null_system_pointers` (0x308ea0) and
+                // `clean_up` (0x307c60).
+                if self.geometry(g).kind == crate::model::kinds::GeometryKind::CONIC {
+                    self.conic_null_system_pointers(g);
+                    self.conic_mut(g).rho_variable = None;
                 }
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();

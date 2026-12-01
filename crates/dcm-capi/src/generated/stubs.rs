@@ -26,23 +26,6 @@ pub unsafe extern "C" fn DCM_add_autodimension_mask(
 ) {
     crate::not_implemented("DCM_add_autodimension_mask")
 }
-/// `DCM_add_conic_g` calls `dimension_system::add_conic_g(void *, DCM_conic_data *, DCM_conic_status *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_conic_g(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    conic_data: *mut ffi::DCM_conic_data,
-    conic_status: *mut ffi::DCM_conic_status,
-) -> *mut ffi::g_node {
-    crate::not_implemented("DCM_add_conic_g")
-}
 /// `DCM_add_offset_g` calls `dimension_system::add_offset_g(void *, g_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -129,24 +112,6 @@ pub unsafe extern "C" fn DCM_autodimension2(
     autodim_options: *mut ffi::DCM_autodim_options,
 ) -> ffi::DCM_autodim_status {
     crate::not_implemented("DCM_autodimension2")
-}
-/// `DCM_conic_evaluator` calls `dimension_system::conic_evaluator(g_node *, double, int, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the Windows x64 prototype, because Windows uses the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_conic_evaluator(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    value: f64,
-    n: core::ffi::c_int,
-    values: *mut f64,
-) -> ffi::DCM_conic_status {
-    crate::not_implemented("DCM_conic_evaluator")
 }
 /// `DCM_deduce_constraints0` calls `dimension_system::deduce_constraints(double, double, DCM_d_type)`.
 ///
@@ -243,22 +208,6 @@ pub unsafe extern "C" fn DCM_deduce_constraints4(
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_deduce_constraints4")
 }
-/// `DCM_enquire_conic` calls `dimension_system::enquire_conic(g_node *, DCM_conic_data *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_conic(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    conic_data: *mut ffi::DCM_conic_data,
-) -> ffi::DCM_conic_status {
-    crate::not_implemented("DCM_enquire_conic")
-}
 /// `DCM_query_offset_distance` calls `dimension_system::query_offset_distance(g_node *, DCM_offset_side *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -274,36 +223,4 @@ pub unsafe extern "C" fn DCM_query_offset_distance(
     offset_side: *mut ffi::DCM_offset_side,
 ) -> f64 {
     crate::not_implemented("DCM_query_offset_distance")
-}
-/// `DCM_transform_conic` calls `dimension_system::transform_conic(g_node *, double (*)[3])`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_transform_conic(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    mat: *mut [f64; 3],
-) -> ffi::DCM_conic_status {
-    crate::not_implemented("DCM_transform_conic")
-}
-/// `DCM_update_conic` calls `dimension_system::update_conic(g_node *, DCM_conic_data *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_update_conic(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    conic_data: *mut ffi::DCM_conic_data,
-) -> ffi::DCM_conic_status {
-    crate::not_implemented("DCM_update_conic")
 }

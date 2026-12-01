@@ -70,6 +70,9 @@ pub enum GeometryValue {
     /// in `Geometry::spline` of the system, because they do not have a fixed size. Slot 175 of a spline
     /// (`DCM2_spline::update_cached_value`, 0x5dbde0) calls no callback.
     Spline,
+    /// A conic (`DCM2_conic`, type 6). The value is only a mark: the curve and the copy of the application data are in
+    /// `Geometry::conic` of the system. Slot 175 of a conic (`DCM2_conic::update_cached_value`, 0x3056a0) has no body.
+    Conic,
     /// A relative transform (`DCM2_relative_transform`, type 26): the transform +392 of the geometry. Slot 175
     /// (`update_cached_value`, 0x94a2b0) writes it from `relative_transform_transform`.
     RelativeTransform {

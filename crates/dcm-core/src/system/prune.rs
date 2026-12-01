@@ -888,8 +888,8 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_radii(g, *a2, a4);
                 class
             }
-            // The spline (5) and the linear pattern (16) share the case of the types 4 to 6.
-            5 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
+            // The spline (5), the conic (6), and the linear pattern (16) share the case of the types 4 to 6.
+            5 | 6 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
             3 => {
                 let parallel = a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None));
                 let class = parallel + i32::from(self.partition_concentrics(g, parallel, a4, None));
@@ -1136,10 +1136,11 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            // `partition_geometry` gives the lines, the ellipses (3), the splines (5), and the linear patterns (16) to
-            // this function. The 27 type tests of the original are tests for a line (1). Slot 12 of the node data of
-            // a spline (vtable 0xE17478) is the base `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
-            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 16) {
+            // `partition_geometry` gives the lines, the ellipses (3), the splines (5), the conics (6), and the linear
+            // patterns (16) to this function. The 27 type tests of the original are tests for a line (1). Slot 12 of
+            // the node data of a spline (vtable 0xE17478) and of a conic (vtable 0xDA7A88) is the base
+            // `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
+            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());

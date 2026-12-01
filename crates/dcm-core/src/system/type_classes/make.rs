@@ -444,6 +444,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn variable_scalar_type(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
+        if let Some(rho) = node.rho_variable.as_deref() {
+            // The constructor of a rho variable (0xb7da80 from 0x92cd90) writes 3.
+            return rho.kind;
+        }
         match (&node.public_variable, &node.variable) {
             (Some(public), _) => public.kind,
             (None, Some(chain)) => 2 * i32::from(self.d_nodes[chain.d_node].kind.0 == 46),
@@ -1117,11 +1121,12 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
     match (kind.0, i) {
         (0, 0) | (2 | 12, 0) | (3, 1) => Some(GComp::POSITION),
-        (1 | 3 | 5 | 16, 0) => Some(GComp::DIRECTION),
+        (1 | 3 | 5 | 6 | 16, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
         (2 | 12, 1) => Some(GComp::CIRCLE),
         (3, 2) => Some(GComp::ELLIPSE),
         (5, 1) => Some(GComp::SPLINE),
+        (6, 1) => Some(GComp::CONIC),
         (13, 0) => Some(GComp::SCALAR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),

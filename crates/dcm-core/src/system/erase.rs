@@ -210,6 +210,7 @@ impl<F: Application> System<F> {
     fn erase_g_node(&mut self, g: Id<GNode>) {
         // Slot 67 of the node data, the first call of `DCM2_g_node::erase`: `on_erase_g_node` of a spline.
         self.spline_on_erase_g_node(g);
+        self.conic_on_erase_g_node(g);
         // The origins step: `on_erase` (slot 44) of each g node of the application g list.
         self.stop_at_spline_on_erase(g);
         // `DCM2_pattern_node::erase` (slot 21, 0x79db80): the reference loses the pattern node (its slot 155).

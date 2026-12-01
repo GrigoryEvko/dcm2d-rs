@@ -473,16 +473,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline, and for a spline with no limits (the branch of `map_to_period`): task
-    /// B.3.
+    /// For a geometry that is not a spline or a conic, and for a spline with no limits (the branch of `map_to_period`):
+    /// task B.3. A conic has the limits 1 and 0 (0x305a80), the alias 3 (`DCM2_parametric::alias`, 0x76d270), and no
+    /// discontinuity, and its slot 61 is the conic evaluator.
     pub(crate) fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
         let kind = self.geometry(g).kind;
         assert!(
-            kind == GeometryKind::SPLINE,
+            matches!(kind, GeometryKind::SPLINE | GeometryKind::CONIC),
             "DCM2_geometry::parameter_values_equal (0x76dee0) of the geometry type {} comes with task B.3",
             kind.0
         );
-        let limits = self.spline(g).limits;
+        let limits = if kind == GeometryKind::CONIC {
+            crate::model::help_parameter::ParametricLimits {
+                limited: true,
+                hi: 1.0,
+                lo: 0.0,
+            }
+        } else {
+            self.spline(g).limits
+        };
         assert!(
             limits.limited,
             "the periodic branch of DCM2_geometry::parameter_values_equal (0x76dee0) comes with task B.3"
@@ -494,10 +503,17 @@ impl<F: Application> System<F> {
         }
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
-        let (e1, e2) = (
-            geometry.spline_evaluator(&view, a, true, 2),
-            geometry.spline_evaluator(&view, b, true, 2),
-        );
+        let (e1, e2) = if kind == GeometryKind::CONIC {
+            (
+                geometry.conic_evaluator(&view, a, true),
+                geometry.conic_evaluator(&view, b, true),
+            )
+        } else {
+            (
+                geometry.spline_evaluator(&view, a, true, 2),
+                geometry.spline_evaluator(&view, b, true, 2),
+            )
+        };
         let linear = self.globals.resolutions.linear;
         if crate::branch::jbe(linear, (e1.point - e2.point).length()) {
             return false;

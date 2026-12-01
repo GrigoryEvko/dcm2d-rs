@@ -249,6 +249,13 @@ impl<F: Application> System<F> {
                     linear: self.globals.resolutions.linear,
                     accuracy: self.globals.linear_accuracy,
                 }),
+            conic: geometry
+                .conic
+                .as_deref()
+                .map(|conic| crate::construct::geometry::ConicRef {
+                    curve: &conic.active().curve,
+                    accuracy: self.globals.linear_accuracy,
+                }),
         }
     }
 
@@ -300,6 +307,8 @@ impl<F: Application> System<F> {
         if self.is_variable_g(g) {
             if self.is_public_variable(g) {
                 self.public_variable_activate_transient_bonds(g);
+            } else if self.g_nodes[g].rho_variable.is_some() {
+                // The rho variable of a conic has no cf node (+344 is empty): slot 214 changes nothing.
             } else {
                 self.chain_variable_activate_transient_bonds(g);
             }

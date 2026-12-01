@@ -49,20 +49,21 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a conic (type 6, its node data is not the node data of a spline), and for `a1` true (the flag walk of
-    /// slot 16 of the node data, 0x795528, task B.3).
+    /// For `a1` true (the flag walk of slot 16 of the node data, 0x795528, task B.3).
     #[must_use]
     pub fn a_regenerated_parametric(&self, g: Id<GNode>, a1: bool) -> bool {
         let t = self.geometry(g).kind.0;
         if !(4..=6).contains(&t) {
             return false;
         }
-        assert!(
-            t != 6,
-            "a_regenerated_parametric (0x7953c0) of a conic comes with task B.3"
-        );
-        if t == 5 {
-            let rigid = self.spline(g).rigidity == RIGID;
+        if t == 5 || t == 6 {
+            // Slot 24 of the node data: `DCM2_spline_g_node_data::rigid` (0x2951c0) and
+            // `DCM2_conic_g_node_data::rigid`, the rigidity +36 is 0 for the two.
+            let rigid = if t == 5 {
+                self.spline(g).rigidity == RIGID
+            } else {
+                self.conic(g).rigidity == RIGID
+            };
             if self.split_original(g) == g && self.split_child(g).is_none() {
                 return !rigid && self.g_nodes[g].fixed != FixedState::FIXED && self.my_set(g).is_none();
             }

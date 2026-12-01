@@ -246,9 +246,12 @@ impl<F: Application> System<F> {
         }
         self.update_cache_status(2);
         self.read_geometry(node, all);
-        // The node data refresh (slot 39): only the spline node data has one in the port.
+        // The node data refresh (slot 39): the spline node data and the conic node data have one in the port.
         if self.geometry(node).spline.is_some() {
             self.update_spline_cache(node, all, opts);
+        }
+        if self.geometry(node).conic.is_some() {
+            self.update_conic_cache(node, all, opts);
         }
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
@@ -327,7 +330,8 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Ellipse { .. }) => self.read_ellipse(ag),
             // `DCM2_spline::update_cached_value` (0x5dbde0) calls no callback (refer to `super::spline`).
-            Some(GeometryValue::Spline) | None => return,
+            // `DCM2_conic::update_cached_value` (0x3056a0) has no body (refer to `super::conic`).
+            Some(GeometryValue::Spline | GeometryValue::Conic) | None => return,
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("a cached value of a relative transform (0x94a2b0) comes with task B.4")
             }

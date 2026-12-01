@@ -38,6 +38,7 @@ use dcm_core::journal;
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::conic::ConicInput;
 use dcm_core::system::curves::HelpDimension;
 use dcm_core::system::delete::{d_handle, e_handle, g_handle, p_handle, r_handle, v_handle};
 use dcm_core::system::e_node::ENode;
@@ -50,8 +51,9 @@ use dcm_core::system::spline::bits::{
 };
 use dcm_core::system::spline::{InterpInput, SplineInput};
 use dcm_frustum::app::{
-    AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
-    GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
+    AppPtr, ConicUpdateAnswer, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput,
+    GeometryProperty, GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput,
+    VariableValues,
 };
 use dcm_types::enums::{
     BehaviourVersionResult, DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType,
@@ -60,7 +62,7 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::{EnquiryArrays, add_spline_args, choices, condition_enums, spline_args, spline_values};
+use crate::curves::{EnquiryArrays, add_spline_args, choices, condition_enums, conic_args, spline_args, spline_values};
 
 mod api_steps;
 mod auto;
@@ -105,7 +107,7 @@ use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
 use crate::scenario::{
-    OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, TaskOrder, VERSION_BUFFER, WALK_BUFFER,
+    ConicSpec, OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, TaskOrder, VERSION_BUFFER, WALK_BUFFER,
 };
 
 mod parametric;
@@ -156,6 +158,9 @@ struct PortState {
     /// these variables with the reader of the core, as the C runner does with `DCM_value` (refer to
     /// [`frustum::ValueReader`])
     variables: HashMap<u32, AnyNode>,
+    /// The active g node of each conic, by scenario id: the answer of `conic_update` records the g node of the conic
+    /// in its call of `DCM_update_conic`, as the C runner does (refer to `frustum::misc::ConicUpdater`)
+    conics: HashMap<u32, Id<GNode>>,
 }
 
 impl PortState {
@@ -245,6 +250,7 @@ impl PortApp {
                 next_pointer: 0,
                 nodes: HashMap::new(),
                 variables: HashMap::new(),
+                conics: HashMap::new(),
             })),
             registered: registered.iter().cloned().collect(),
         }
@@ -1019,8 +1025,58 @@ impl GeometryOutput for PortApp {
         self.pointer_and_mask("spline_update", g, mask);
     }
 
-    fn conic_update(&self, g: AppPtr, mask: u32) {
-        self.pointer_and_mask("conic_update", g, mask);
+    /// As `frustum::misc::conic_update` of the C runner: the record of the callback, and with one value of the
+    /// scenario (the rho) the answer `DCM_update_conic` with `BEZIER_RHO`, between an entry `Call` and the entry
+    /// `Return` of [`Self::conic_update_answered`]. Without a value, no answer.
+    fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
+        self.callback(
+            "conic_update",
+            || None,
+            None,
+            |state| {
+                let record = (vec![state.pointer(g), Value::Int(mask.into())], Vec::new(), None);
+                let Ok(id) = app(g) else {
+                    return Ok((record, None));
+                };
+                match state.model.values(id, "conic_update") {
+                    None => Ok((record, None)),
+                    Some(&[rho]) => {
+                        let node = *state
+                            .conics
+                            .get(&id)
+                            .ok_or_else(|| format!("the conic app#{id} has no active g node"))?;
+                        Ok((record, Some((node, rho))))
+                    }
+                    Some(other) => Err(format!(
+                        "conic_update needs one value (the rho), and the scenario gives {other:?}"
+                    )),
+                }
+            },
+        )
+        .map(|(node, rho)| {
+            let mut state = self.state.borrow_mut();
+            let args = vec![
+                state.number(PortPointer::G(node)),
+                Value::Int(crate::curves::BEZIER_RHO.into()),
+                Value::doubles(&[rho]),
+            ];
+            state.entries.push(Entry::Call {
+                name: "DCM_update_conic".to_owned(),
+                args,
+            });
+            ConicUpdateAnswer {
+                mask: crate::curves::BEZIER_RHO,
+                rho,
+            }
+        })
+    }
+
+    fn conic_update_answered(&self, _g: AppPtr, status: i32, bad_mask: u32) {
+        self.state.borrow_mut().entries.push(Entry::Return {
+            name: "DCM_update_conic".to_owned(),
+            out: vec![Value::Int(bad_mask.into())],
+            result: Some(Value::Int(status.into())),
+        });
     }
 
     fn conic_changed(&self, g: AppPtr) {
@@ -2309,7 +2365,7 @@ impl PortPlay {
             }
             Step::Call { function, args } => self.call_function(function, args),
             Step::Autoconstrain2 { .. } => Self::stub_step("DCM_autoconstrain2"),
-            Step::EnquireCurve { conic: true, .. } => Self::stub_step("DCM_enquire_conic"),
+            Step::EnquireCurve { geometry, conic: true } => self.enquire_curve_conic(*geometry),
             Step::EnquireCurve { geometry, conic: false } => self.enquire_curve_spline(*geometry),
             Step::OtherSystem { .. } => Self::other_system(),
             Step::Thread => self.thread(),
@@ -2470,9 +2526,11 @@ impl PortPlay {
         self.nodes.remove(&id);
         let mut state = self.system.app.state.borrow_mut();
         state.variables.remove(&id);
+        state.conics.remove(&id);
         for erased in erased {
             self.nodes.remove(&erased);
             state.variables.remove(&erased);
+            state.conics.remove(&erased);
         }
         Ok(())
     }
@@ -2489,9 +2547,7 @@ impl PortPlay {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
             // `DCM_add_offset_g` is a stub of `dcm-capi`: the port stops before the call, as the runner of the C path does.
             Some(Node::Geometry(Shape::Offset(_))) => return Err(crate::calls::stub_cause("DCM_add_offset_g")),
-            // The port has no conic (the geometry type 6, tasks CB.C1 and CB.C2): `DCM_add_conic_g` (0x39a750) is a stub
-            // of `dcm-capi`, thus the port stops before the call, as the runner of the C path does.
-            Some(Node::Geometry(Shape::Conic(_))) => return Err(crate::calls::stub_cause("DCM_add_conic_g")),
+            Some(Node::Geometry(Shape::Conic(conic))) => return self.add_conic(id, &conic),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
                 let added = self.guarded(|system| {
@@ -2836,6 +2892,71 @@ impl PortPlay {
             name: "DCM_add_spline_g".to_owned(),
             out: vec![
                 Value::Int(ffi::DCM_bs_status::from(added.status).0.into()),
+                Value::Int(added.bad_mask.into()),
+            ],
+            result: Some(result),
+        });
+        self.nodes.insert(id, PortNode::G(added.node));
+        Ok(())
+    }
+
+    /// Add the conic `id`: `DCM_add_conic_g`, as the C runner records it. The return gives the status and the second
+    /// mask of the data as out values. O(n) in the control points.
+    fn add_conic(&mut self, id: u32, conic: &ConicSpec) -> StepOutcome {
+        let mut nodes = Vec::with_capacity(conic.control_nodes.len());
+        let mut values = Vec::with_capacity(conic.control_nodes.len());
+        for g in &conic.control_nodes {
+            let Some(node) = self.g_node(*g, "add") else {
+                return Ok(());
+            };
+            values.push(self.system.app.number(PortPointer::G(node)));
+            nodes.push(Some(node));
+        }
+        let (args, kind, shape, rigidity) = match (
+            conic_args(id, conic, values),
+            conic.kind.resolve_int("DCM_conic_type"),
+            conic
+                .shape
+                .as_ref()
+                .map_or(Ok(0), |shape| shape.resolve_int("DCM_conic_shape")),
+            conic.rigidity.resolve_int("DCM_conic_rigidity"),
+        ) {
+            (Ok(args), Ok(kind), Ok(shape), Ok(rigidity)) => (args, kind, shape, rigidity),
+            (Err(error), ..) | (_, Err(error), ..) | (_, _, Err(error), _) | (.., Err(error)) => {
+                self.not_done("add", error.to_string());
+                return Ok(());
+            }
+        };
+        let Ok(cp_n) = i32::try_from(conic.control_count()) else {
+            self.not_done(
+                "add",
+                "the conic has more control points than a C int can count".to_owned(),
+            );
+            return Ok(());
+        };
+        self.call("DCM_add_conic_g", args);
+        // The C runner gives a null pointer for an empty array (`ConicArrays::data`).
+        let input = ConicInput {
+            mask: conic.mask(),
+            kind,
+            shape,
+            rigidity,
+            rho: conic.rho.unwrap_or(0.0),
+            cp_n,
+            cp_g_nodes: (!nodes.is_empty()).then_some(nodes.as_slice()),
+            cp_vectors: (!conic.control_points.is_empty()).then_some(conic.control_points.as_slice()),
+        };
+        let added = self.guarded(|system| system.add_conic_g(app_ptr(id), &input))?;
+        let result = added
+            .node
+            .map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+        if let Some(g) = added.node {
+            self.system.app.state.borrow_mut().conics.insert(id, g);
+        }
+        self.system.app.push(Entry::Return {
+            name: "DCM_add_conic_g".to_owned(),
+            out: vec![
+                Value::Int(ffi::DCM_conic_status::from(added.status).0.into()),
                 Value::Int(added.bad_mask.into()),
             ],
             result: Some(result),

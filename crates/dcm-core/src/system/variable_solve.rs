@@ -506,7 +506,9 @@ impl<F: Application> System<F> {
     ///
     /// If `v` is not a variable g node.
     pub fn variable_g_set_value(&mut self, v: Id<GNode>, value: f64) {
-        if self.is_public_variable(v) {
+        if self.g_nodes[v].rho_variable.is_some() {
+            self.rho_variable_set_value(v, value);
+        } else if self.is_public_variable(v) {
             self.public_variable_set_value(v, value);
         } else {
             self.variable_set_value(v, value);
