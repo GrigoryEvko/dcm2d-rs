@@ -183,15 +183,16 @@ impl<F: Application> System<F> {
         self.g_nodes[g].drag.get_or_insert(DragData::NEW).kind = kind;
     }
 
-    /// `DCM2_g_node::set_fixed_state(state, reason)` (0x5e6110). Slot 93 (`update_unmovable_status`) changes
-    /// nothing for a node of a partition list.
+    /// `DCM2_g_node::set_fixed_state(state, reason)` (0x5e6110). Slot 93 (`update_unmovable_status`,
+    /// `update_unmovable_status_for`) acts only for a set g node and for a member of a set.
     ///
     /// The reasons 0 and 5 call `now_fixed` for the state 0, which changes only the deduce tables (task B.6). The
     /// reasons 2 and 3 set bit 27 of +488 for the state 0 and clear it for the other states. The reasons 1 and 4 write
     /// only the state.
     pub fn set_fixed_state(&mut self, g: Id<GNode>, state: FixedState, reason: u32) {
+        self.g_nodes[g].fixed = state;
+        self.update_unmovable_status_for(g, state);
         let node = &mut self.g_nodes[g];
-        node.fixed = state;
         if matches!(reason, 2 | 3) {
             if state == FixedState::FIXED {
                 node.flags |= 0x0800_0000;
@@ -696,11 +697,12 @@ impl<F: Application> System<F> {
     ///
     /// v is the slot S(state). In the states 4, 5, 8, and 13 (the bit set 0x2130), with the g2 byte +136 clear: with
     /// `a1` or with bit 0 of the geometry byte +372 clear, slot v becomes the inverse of slot 1. Else slot v becomes
-    /// the identity, and bit 2 of +376 goes. In each other case, slot v becomes the identity.
+    /// the identity, and bit 2 of +376 goes. In each other case, slot v becomes the identity. The identity of the types
+    /// 8 and 9 is the directed identity of the scale direction (slot 77 or 78 with (false, true)).
     ///
     /// # Panics
     ///
-    /// For the directed identity of the types 8 and 9, and for the inverse of a slot with a scale (task B.5).
+    /// For the inverse of a slot with a scale (task B.5).
     pub fn reset_transform(&mut self, g: Id<GNode>, a1: bool) {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
@@ -717,11 +719,13 @@ impl<F: Application> System<F> {
             slots[v] = slots[1].inverse(epsilon);
             return;
         }
-        assert!(
-            !matches!(geometry.kind.0, 8 | 9),
-            "the directed identity in DCM2_geometry::reset_transform (0x5b3300) comes with task B.5"
-        );
-        geometry.slots.slots[v].set_identity();
+        if matches!(geometry.kind.0, 8 | 9) {
+            let e = self.aniso_set_direction(g, true);
+            self.geometry_mut(g).slots.slots[v].set_directed_identity(e);
+        } else {
+            geometry.slots.slots[v].set_identity();
+        }
+        let geometry = self.geometry_mut(g);
         if state.composes_with_slot_1() && !undone {
             geometry.inversion_376 &= !4;
         }

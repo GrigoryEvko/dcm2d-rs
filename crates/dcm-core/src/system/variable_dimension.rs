@@ -14,7 +14,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, GNode, VNode};
+use super::nodes::{DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
 use crate::model::arena::Id;
@@ -58,6 +58,74 @@ impl<F: Application> System<F> {
             "set_undo_for_dynamic (0xb7be10) of an angle variable or of the type 46 in the d node branch of \
              DCM2_variable_g_node::resolve (0xb7cbf0) comes with task K.6c"
         );
+    }
+
+    /// The r node branch of `DCM2_variable_g_node::resolve` (slot 174, 0xb7cbf0, the decompiled lines 69 to 86) for
+    /// the cf node of the r node `r` of the public variable `v` (`DCM_add_vr`). O(b) in the bonds of the geometry of
+    /// `r`.
+    ///
+    /// Slot 4 of an r node (`an_e_node`) is false. Thus slot 56 ([`Self::r_make_readout`]) runs, then slot 85
+    /// ([`Self::r_move_supports`]) on the unknown list. `add_radius_variable` makes no variable of an angle r node, and
+    /// the type 46 is not a type of an r node: thus no `set_undo_for_dynamic` occurs.
+    ///
+    /// # Panics
+    ///
+    /// For an r node of the type 46 (`set_undo_for_dynamic`, task K.6c).
+    pub fn public_variable_resolve_radius(
+        &mut self,
+        p: Id<Partition>,
+        v: Id<GNode>,
+        r: Id<RNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        debug_assert_eq!(self.public_variable(v).dimension, Some(VNode::R(r)));
+        self.r_make_readout(r);
+        self.r_move_supports(p, r, unknown);
+        assert!(
+            self.r_nodes[r].kind.0 != TYPE_46 && !self.r_an_angle(r),
+            "set_undo_for_dynamic (0xb7be10) of an r node in DCM2_variable_g_node::resolve (0xb7cbf0) comes with task \
+             K.6c"
+        );
+    }
+
+    /// `DCM2_r_node::make_readout()` (slot 56, 0x9433b0). O(1).
+    ///
+    /// Slot 58 is `DCM2_r_node::prune` (0x942a40) for each r node with a variable: `DCM2_hr_node::passify` (0x61e0d0)
+    /// of the radius bond (+120, `passify_radius_bond`), then slot 29 (`set_status(11)`). Then slot 29 writes
+    /// the status 11 again. `DCM2_r_node::set_status` (0x942a30) is `DCM2_s_node::set_status`: the status goes into
+    /// the slot of the present state.
+    pub fn r_make_readout(&mut self, r: Id<RNode>) {
+        let bond = self.r_nodes[r].bond;
+        self.passify_radius_bond(bond);
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = NodeStatus::Resolved as i32;
+    }
+
+    /// `DCM2_r_node::move_supports(U)` (slot 85, 0x93e0c0): slot 177 (`move_now_resolvable_to_unknown_list`,
+    /// 0x909200) of the graph node of the geometry of `r` (`DCM2_g_node::graph_node`, the node itself in the port).
+    /// Then slot 149 of the geometry (`external_equal_dist`, the base function 0x277400) is null, because the port
+    /// makes no `DCM2_external_equal_dist` (task B.5). O(b) in the bonds of the geometry.
+    pub fn r_move_supports(&mut self, p: Id<Partition>, r: Id<RNode>, unknown: Id<NodeList<GNode>>) {
+        let g = self.r_nodes[r].g_node;
+        self.move_now_resolvable_to_unknown_list(p, g, unknown);
+    }
+
+    /// `DCM2_v_node::required_value(cf, &value)` (slot 94, 0xb85640) of an r node. The result is `None` if slot 92
+    /// fails. O(1).
+    ///
+    /// Slot 92 (`DCM2_r_node::measured_value(&m, null, null)`, 0x93e1f0) in the present apply state
+    /// ([`Self::removed_measured_value`]). The variable of a plain r node is not a distance variable
+    /// ([`Self::distance_variable`]), thus the result is m with no sign change.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::removed_measured_value`] and of [`Self::distance_variable`].
+    pub fn r_required_value(&self, r: Id<RNode>) -> Option<f64> {
+        let m = self.removed_measured_value(VNode::R(r))?;
+        let negative = self.r_nodes[r]
+            .variable
+            .is_some_and(|v| self.distance_variable(v) && self.public_variable(v).start_sign == 1);
+        Some(if negative { -m } else { m })
     }
 
     /// `DCM2_d_node::make_readout()` (slot 56, 0x413620) of a d node with no directed d node (+272) and no t node.
@@ -174,18 +242,11 @@ impl<F: Application> System<F> {
     /// A free variable (no v node) does not change. For a d node, slot 65 (`actual_d_node`, 0x287640) gives the d node
     /// itself. If the variable has one active cf node, and it is the cf node of the d node (+128), slot 53
     /// (`DCM2_d_node::make_active`, 0x3ff160) of the d node makes its two bonds active. Then slot 272 of the d node
-    /// runs ([`Self::d_activate_transient_bonds`], 0x4027a0).
-    ///
-    /// # Panics
-    ///
-    /// For the v node of an r node: slot 65 of an r node comes with task B.2.
+    /// runs ([`Self::d_activate_transient_bonds`], 0x4027a0). Slot 65 of an r node is the base function (0xb85430),
+    /// which gives null: thus the variable of an r node does not change.
     pub fn public_variable_activate_transient_bonds(&mut self, v: Id<GNode>) {
-        let d = match self.public_variable(v).dimension {
-            None => return,
-            Some(VNode::D(d)) => d,
-            Some(VNode::R(_)) => {
-                panic!("activate_transient_bonds (0xb7d5d0) of the variable of an r node comes with task B.2")
-            }
+        let Some(VNode::D(d)) = self.public_variable(v).dimension else {
+            return;
         };
         if self.active_cfs(v)[..] != [super::variable_solve::Cf::Dimension(d)] {
             return;
@@ -209,16 +270,10 @@ impl<F: Application> System<F> {
     /// four solves of the scenario, the original calls slot 213 and slot 214 of the variable 24 times, at the same
     /// abort counts as the port. It does not call `set_failing_statuses_post_evaluate` (0x638890) there.
     ///
-    /// # Panics
-    ///
-    /// For the v node of an r node: slot 65 of an r node comes with task B.2.
+    /// Slot 65 of an r node gives null (0xb85430): thus the variable of an r node does not change.
     pub fn public_variable_passify_transient_bonds(&mut self, v: Id<GNode>) {
-        let d = match self.public_variable(v).dimension {
-            None => return,
-            Some(VNode::D(d)) => d,
-            Some(VNode::R(_)) => {
-                panic!("passify_transient_bonds (0xb7d540) of the variable of an r node comes with task B.2")
-            }
+        let Some(VNode::D(d)) = self.public_variable(v).dimension else {
+            return;
         };
         if self.active_cfs(v)[..] != [super::variable_solve::Cf::Dimension(d)] {
             return;

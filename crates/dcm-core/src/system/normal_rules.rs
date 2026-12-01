@@ -41,10 +41,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `g` has members: the member walk of the rule comes with task B.5.
+    /// If `g` has members: the member walk of the rule comes with task B.5. A set with no member has no walk.
     fn assert_no_members(&self, g: Id<GNode>, rule: &str) {
         assert!(
-            self.geometry(g).type_bit & WITH_MEMBERS == 0,
+            self.geometry(g).type_bit & WITH_MEMBERS == 0 || self.set_members(g).is_empty(),
             "the member walk (slot 26) of {rule} comes with task B.5"
         );
     }

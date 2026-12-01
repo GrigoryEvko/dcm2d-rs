@@ -77,8 +77,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that come with task K.3: a set node, and `solve_parameter_values` of a fixed node that is not a
-    /// point, a line, or a circle.
+    /// For the path that comes with task K.3: `solve_parameter_values` of a fixed node that is not a point, a line, or
+    /// a circle.
     pub(super) fn ctf_solve_equivalences(&mut self, ctf: &Ctf, a2: bool) {
         for (kind, make, component) in EQUIVALENCES {
             self.ctf_matching_list(ctf, kind, make, component, a2);
@@ -86,10 +86,12 @@ impl<F: Application> System<F> {
         // `solve_parameter_values(list)`: a fixed node with slot 279 (`star_node`) or slot 287 (`t_value_g_node`)
         // gets the values of its parameters. The base slots of the geometries (the type bits 0xF047F) give null:
         // measured for points, lines, and circles in the generated models, for an ellipse in
-        // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450).
+        // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450). A set g node
+        // has the base slots 279 (`DCM2_g_node::t_node`) and 287 (`t_value_g_node`), which give null.
         for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
             let geometry = self.geometry(g);
             if self.g_nodes[g].fixed == FixedState::FIXED
+                && !self.is_app_set(g)
                 && (geometry.type_bit & GEOMETRY_TYPE_BITS == 0 || geometry.kind == GeometryKind::T_NODE)
             {
                 not_ported(
@@ -106,12 +108,25 @@ impl<F: Application> System<F> {
         let mut visited = HashSet::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
             if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-                not_ported("solve_equivalences_matching of a set node", 0x4e_0440);
+                // `LABEL_22` (0x4e0440): each member, from the head of the member list, that is fixed or is in a fixed
+                // set, that the drag does not move directly while it is unmovable, and that the bond type can move.
+                let set_fixed = self.g_nodes[g].fixed == FixedState::FIXED;
+                for m in self.set_members(g) {
+                    let fixed = self.g_nodes[m].fixed == FixedState::FIXED || set_fixed;
+                    if fixed
+                        && self.geometry(m).type_bit & SET_TYPE_BITS == 0
+                        && !(self.unmovable(m) && self.being_dragged_directly(m, false))
+                        && self.ctf_appropriate_g_type(m, kind)
+                    {
+                        self.ctf_equiv_match(m, kind, make, component, &mut visited, None, None);
+                    }
+                }
+                continue;
             }
             if self.unmovable(g) && self.being_dragged_directly(g, false) {
                 continue;
             }
-            // `my_set(g)` is null for each node of the port.
+            // `my_set(g)` is null for a node of the unknown list.
             if self.ctf_appropriate_g_type(g, kind) && (a5 || self.g_nodes[g].fixed == FixedState::FIXED) {
                 self.ctf_equiv_match(g, kind, make, component, &mut visited, None, None);
             }

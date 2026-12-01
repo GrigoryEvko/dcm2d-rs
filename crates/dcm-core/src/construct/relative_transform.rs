@@ -102,6 +102,7 @@ mod tests {
             frustum: None,
             spline: None,
             offset: None,
+            conic: None,
         }
     }
 

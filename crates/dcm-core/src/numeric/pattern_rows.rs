@@ -800,7 +800,8 @@ impl<F: Application> System<F> {
     /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
     ///   (0x942b30) is slot 29 with the status. For a renormalise r node, slot 99 is 0x942fb0
     ///   ([`Self::renormalise_numerical_resolve`]). `numerical_passify_all_active` (0x93e130, also of a renormalise r
-    ///   node) changes nothing if the g node of the bond is a member, and the r node has no variable.
+    ///   node) changes nothing if the g node of the bond is a member. Then a variable of the r node (+128) that is not a
+    ///   member (`DCM2_subdiagram::contains`) makes the cf node +128 passive.
     ///
     /// # Panics
     ///
@@ -850,6 +851,12 @@ impl<F: Application> System<F> {
                     "slot 56 of DCM2_r_node::numerical_passify_all_active (0x93e130) of an r node outside the \
                      subdiagram comes with task N.3"
                 );
+                // A variable (+128) that is not in the subdiagram: `DCM2_ap_node::passify` of the cf node +128.
+                if let Some(variable) = self.r_nodes[n].variable
+                    && !member(variable)
+                {
+                    self.set_dimension_cf_passive(variable, true);
+                }
                 true
             }
         }
@@ -864,7 +871,8 @@ impl<F: Application> System<F> {
     ///   `resolve_common`. Each bond of the star, from the head and with the passive bonds, gives the g node of its
     ///   other bond (+64) to slot 177 (`move_now_resolvable_to_unknown_list`) if that node is not a member.
     /// - An r node with no variable: slot 101 (0x93e8a0) calls slot 63 (`move_dependent`, 0x93dd50), which changes
-    ///   nothing. Slot 101 of a renormalise r node is its slot 63 (0x943610, [`Self::r_move_dependent`]), measured
+    ///   nothing. With a variable, slot 101 does nothing. Slot 101 of a renormalise r node is its slot 63 (0x943610,
+    ///   [`Self::r_move_dependent`]), measured
     ///   with `gdb` in the vtable 0xe0fff8. Slot 102 (0x93e920, of the two classes) changes nothing for a g node that
     ///   is a member.
     ///
@@ -903,8 +911,11 @@ impl<F: Application> System<F> {
                 true
             }
             VNode::R(n) => {
-                // Slot 101 of a renormalise r node is its `move_dependent` (0x943610).
-                self.r_move_dependent(p, n, unknown);
+                // Slot 101 of a renormalise r node is its `move_dependent` (0x943610). Slot 101 of the other r nodes
+                // (0x93e8a0) calls slot 63 only with no variable (+128).
+                if self.r_nodes[n].variable.is_none() {
+                    self.r_move_dependent(p, n, unknown);
+                }
                 assert!(
                     member(self.radius_bond_owner(n)),
                     "DCM2_r_node::numerical_move_supports (0x93e920) of an r node outside the subdiagram comes with \
@@ -923,7 +934,8 @@ impl<F: Application> System<F> {
     /// 2. Slot 7 (`an_r_node`) is true. Slot 14 of the subdiagram is the base `is_last_chance`, thus the record goes to
     ///    the tests only if slot 64 and slot 169 (`allocate_matrix_row`, 0x93de00) of the r node give a value that is
     ///    not 0. The two give 1 for each r node class of the port.
-    /// 3. The r node has no variable (+128). An r node that is not scale invariant (slot 108,
+    /// 3. An r node with a variable (+128, `DCM_add_vr`) whose variable has no record (+296) or a record with an index
+    ///    (+64) less than 0 (not a member) gives `None`. An r node that is not scale invariant (slot 108,
     ///    [`Self::r_scale_invariant`]) gives `None`.
     /// 4. Slot 3 (`a_d_node`) and slot 4 (`an_e_node`) are false. Thus, while v57 is 1, v57 becomes slot 105
     ///    ([`Self::r_an_angle`]).
@@ -931,9 +943,14 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in `p4_linear_pattern_numeric` (step 14): the step r node of the linear pattern (type 27)
     /// has `n_constraints` 1 and slot 169 gives 1. It is not scale invariant, thus the result is 1.
     #[must_use]
-    pub fn r_node_scaling_record(&self, n: Id<RNode>, all_angles: bool) -> Option<bool> {
+    pub fn r_node_scaling_record(&self, s: &Subdiagram, n: Id<RNode>, all_angles: bool) -> Option<bool> {
         if self.r_n_constraints(n) == 0 {
             return Some(all_angles);
+        }
+        if let Some(v) = self.r_nodes[n].variable
+            && s.record_of(v).is_none_or(|record| s.record(record).index < 0)
+        {
+            return None;
         }
         if !self.r_scale_invariant(n) {
             return None;
@@ -1111,10 +1128,11 @@ pub(crate) mod tests {
 
     #[test]
     fn the_step_of_a_linear_pattern_fixes_the_scaling_freedom() {
-        let (s, _, _, r) = linear_pattern();
+        let (s, g, _, r) = linear_pattern();
+        let sub = crate::numeric::subdiagram::Subdiagram::new(g[0], false);
         // The measured result of `old_fix_scaling_freedom` (0xaaea60) for the record of the step: the function returns 1.
-        assert_eq!(s.r_node_scaling_record(r, true), None);
-        assert_eq!(s.r_node_scaling_record(r, false), None);
+        assert_eq!(s.r_node_scaling_record(&sub, r, true), None);
+        assert_eq!(s.r_node_scaling_record(&sub, r, false), None);
     }
 
     #[test]
@@ -1127,8 +1145,9 @@ pub(crate) mod tests {
             .add_pattern(AppPtr::from_addr(10), centre)
             .expect("a circular pattern");
         let r = s.add_r(AppPtr::from_addr(21), pattern).expect("the step");
-        assert_eq!(s.r_node_scaling_record(r, true), Some(true));
-        assert_eq!(s.r_node_scaling_record(r, false), Some(false));
+        let sub = crate::numeric::subdiagram::Subdiagram::new(centre, false);
+        assert_eq!(s.r_node_scaling_record(&sub, r, true), Some(true));
+        assert_eq!(s.r_node_scaling_record(&sub, r, false), Some(false));
         assert_eq!(s.internal_freedom_component(r), 2);
     }
 

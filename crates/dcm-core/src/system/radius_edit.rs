@@ -152,6 +152,7 @@ impl<F: Application> System<F> {
             lock: None,
             directed: None,
             renormalise: None,
+            variable: None,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
         move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(list), None);
@@ -186,6 +187,20 @@ impl<F: Application> System<F> {
         counts[0] += 1;
         counts[1] += 1;
         bond
+    }
+
+    /// `DCM2_r_node::set_dimension_properties()` (slot 41, 0x93f150). O(1).
+    ///
+    /// Slot 123 is `DCM2_r_node::can_be_rigid_dimension` (0x93f2c0) for each r node class of the port. An r node with
+    /// no variable (+128) and no equal size (slot 77, the base function) whose type can be rigid ([`can_be_rigid`])
+    /// gets the bit [`flags::READ_RIGIDITY`] of its dimension data. Each other r node loses the bit.
+    pub(crate) fn set_r_dimension_properties(&mut self, r: Id<RNode>) {
+        let node = &mut self.r_nodes[r];
+        if node.variable.is_none() && can_be_rigid(node.kind) {
+            node.data.flags |= flags::READ_RIGIDITY;
+        } else {
+            node.data.flags &= !flags::READ_RIGIDITY;
+        }
     }
 
     /// `DCM2_r_node::update_cache(full)` (slot 50, 0x93f490): the cache status 2, the refresh of the dimension data

@@ -93,6 +93,15 @@ impl<F: Application> System<F> {
             "DCM2_spline_g_node_data::on_erase (0x98cd00) of the spline of an erased control point or condition point \
              (clear_arrays, then slot 21 of the spline) comes with task B.3"
         );
+        let conic = self.g_nodes[g]
+            .app_g_nodes
+            .iter()
+            .any(|&a| self.geometry(a).conic.is_some() && self.conic_has_control_point(a, g));
+        assert!(
+            !conic,
+            "DCM2_conic_g_node_data::on_erase (0x30ebb0) of the conic of an erased control point (clear_arrays, then \
+             slot 21 of the conic) comes with task C.1et"
+        );
     }
 }
 

@@ -15,7 +15,7 @@ use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::{DNode, GNode};
 use dcm_core::system::queries::Walked;
-use dcm_types::enums::{BsStatus, EvaluationType, SolvingMode, UndoMode};
+use dcm_types::enums::{BsStatus, ConicStatus, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
 use dcm_core::system::e_node::ENode;
@@ -29,9 +29,11 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 50] = [
+pub const BOUND: [&str; 52] = [
     "DCM_help_parameters",
     "DCM_query_offset_distance",
+    "DCM_conic_evaluator",
+    "DCM_transform_conic",
     "DCM_changed_g",
     "DCM_changed_d",
     "DCM_changed_r",
@@ -81,6 +83,14 @@ pub const BOUND: [&str; 50] = [
     "DCM_old_transform_and_evaluate3",
     "DCM_set_non_algebraic",
 ];
+
+/// The number of values of the output buffer of `DCM_conic_evaluator` in [`crate::calls::CALLS`].
+const CONIC_VALUES: usize = 8;
+
+/// The log value of a `DCM_conic_status`.
+fn conic_status(status: ConicStatus) -> Value {
+    Value::Int(ffi::DCM_conic_status::from(status).0.into())
+}
 
 /// The log value of an evaluation type.
 fn evaluation(result: EvaluationType) -> Option<Value> {
@@ -708,6 +718,31 @@ impl PortPlay {
                 Box::new(move |s| {
                     let _ = s.set_option2(dcm_core::options::keys::SOLVE_NON_ALGEBRAIC, i32::from(n != 0));
                     Ok((Vec::new(), None))
+                })
+            }
+            "DCM_conic_evaluator" => {
+                let (g, t, n) = (typed.optional_node(0)?, typed.double(1)?, typed.int(2)?);
+                Box::new(move |s| {
+                    // The manager (0x68e7b0) gives `BAD_DATA` for a null g node.
+                    let (status, pairs) = g.map_or((ConicStatus::BadData, Vec::new()), |g| s.conic_evaluator(g, t, n));
+                    let flat = pairs.as_flattened();
+                    if flat.len() > CONIC_VALUES {
+                        return Err(format!(
+                            "DCM_conic_evaluator writes {} values, more than the buffer of the C runner",
+                            flat.len()
+                        ));
+                    }
+                    let mut buffer = vec![calls::DOUBLE_SENTINEL; CONIC_VALUES];
+                    buffer[..flat.len()].copy_from_slice(flat);
+                    Ok((vec![Value::doubles(&buffer)], Some(conic_status(status))))
+                })
+            }
+            "DCM_transform_conic" => {
+                let (g, matrix) = (typed.optional_node(0)?, typed.matrix(1)?);
+                Box::new(move |s| {
+                    // The manager (0x68e730) gives `BAD_DATA` for a null g node.
+                    let status = g.map_or(ConicStatus::BadData, |g| s.transform_conic(g, Some(&matrix)));
+                    Ok((Vec::new(), Some(conic_status(status))))
                 })
             }
             "DCM_transform_spline" => {

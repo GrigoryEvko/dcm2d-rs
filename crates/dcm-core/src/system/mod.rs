@@ -17,6 +17,8 @@ pub mod check_d_node;
 pub mod chirality;
 pub mod circle_root;
 pub mod compute;
+pub mod conic;
+pub mod conic_process;
 pub mod constrained_to_fixed;
 pub mod copy;
 pub mod curves;
@@ -41,6 +43,7 @@ pub mod edit;
 pub mod effectively_fixed;
 pub mod ellipse;
 pub mod enquiries;
+pub mod equal_derivative;
 pub mod equal_distance;
 mod equal_distance_cases;
 mod equal_distance_consistencies;
@@ -108,6 +111,8 @@ pub mod relative_transform;
 pub mod resolve;
 pub mod rigid_star;
 pub mod satisfied;
+pub mod set_node;
+mod set_solve;
 pub mod sets;
 pub mod singular;
 pub mod soft_reference;
@@ -708,6 +713,9 @@ pub struct System<F> {
     /// clears it. `check_constraints_satisfied` (0x6389b0) does not test such a node. The port keeps the bit here,
     /// thus the v nodes have no field for it.
     pub no_satisfied_check: std::collections::HashSet<nodes::VNode>,
+    /// The set g node of each member list (`DCM2_set_g_node_list`, slot 10 of the list): the owner of the list. A g
+    /// node in such a list is a member of the set (`my_set`). Refer to [`set_node`].
+    pub set_lists: std::collections::HashMap<Id<NodeList<GNode>>, Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -782,6 +790,7 @@ impl<F: Application> System<F> {
             symmetric_midpoints: std::collections::HashMap::new(),
             second_jiggle_starts_set: false,
             no_satisfied_check: std::collections::HashSet::new(),
+            set_lists: std::collections::HashMap::new(),
         }
     }
 }

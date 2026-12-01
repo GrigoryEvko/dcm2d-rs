@@ -443,6 +443,87 @@ pub(crate) fn ellipse_point_turning_point(
     true
 }
 
+/// The case of a line of `DCM2_ellipse_turning_point(e, he, l, hl, he′, hl′, null)` (0x446fb0) with an ellipse with no
+/// extension. The result is the result of [`ellipse_projected_line`] (always 1). O(1).
+///
+/// With t₀ = `he.parameter(true)`, d the direction of the line (slot 52 with `(true, true)`), and b its base point
+/// (slot 51 with `true`), in this sequence: `he′` gets `new_parameter` of the parameter of [`ellipse_projected_line`],
+/// and `hl′` gets `new_vector` of the projection of `he′.vector(true)` onto the line (`DCM2_gm_projected_point`).
+///
+/// # Panics
+///
+/// For the states 6 and 9 of [`help_parameter_point`].
+pub(crate) fn ellipse_line_turning_point(
+    ellipse: &BondGeometry,
+    he: &HelpParameter,
+    line: &BondGeometry,
+    he_out: &mut HelpParameter,
+    hl_out: &mut HelpVector,
+    globals: &BondGlobals,
+) -> bool {
+    let ctx = &globals.view;
+    let t0 = he.parameter(ctx.state, true);
+    let d = line.line_direction(ctx, true, true);
+    let b = line.line_base_point(ctx);
+    let t = ellipse_projected_line(b, d, t0, ellipse, globals);
+    new_parameter(he_out, t, globals);
+    let p = help_parameter_point(ellipse, he_out, ctx);
+    hl_out.new_vector(crate::measure::dimension_points::gm_projected_point(p, line, ctx).0);
+    true
+}
+
+/// The sign step of `DCM2_ellipse_projected_line` (0x443100): −π for v < 0 or a NaN (`comisd` with `jb`), 0 for
+/// v = 0 (`cmovbe`), and π else. O(1).
+fn half_turn_towards(v: f64) -> f64 {
+    use core::f64::consts::PI;
+    if crate::branch::jb(v, 0.0) {
+        -PI
+    } else if v <= 0.0 {
+        0.0
+    } else {
+        PI
+    }
+}
+
+/// `DCM2_ellipse_projected_line(b, d, t₀, e, &t)` (0x443100) of an ellipse with no extension: the parameter of the
+/// point of the ellipse where the tangent is parallel to the line with the base point b and the direction d, near the
+/// start parameter t₀. The result 1 of the original is not returned. O(1).
+///
+/// 1. With (A, B) of [`BondGeometry::ellipse_vectors`]: x = `atan2(B × d, A × d)` (`operator*` is the cross product).
+/// 2. If E (manager globals +104) is more than |`map_into_range`(|t₀ − x|, 0, π) − π/2| (`comisd` with `ja`), and
+///    the centre (slot 55) is not on the line (`DCM2_ray_2d::coincident_to_vec`: L > |(c − b) × d| is false), the
+///    result is [`ellipse_parameter_line`].
+/// 3. Else, if |t₀ − x| > π/2: x moves by a half turn to the side of t₀ (−π for a negative difference or a NaN, 0
+///    for 0, and π else), and then again
+///    while |t₀ − x| > π/2, for a maximum of four steps (each `comisd` with `jbe`, thus a NaN stops). The result is x.
+#[must_use]
+pub fn ellipse_projected_line(b: Vec2, d: Vec2, t0: f64, ellipse: &BondGeometry, globals: &BondGlobals) -> f64 {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let ctx = &globals.view;
+    let (major, minor) = ellipse.ellipse_vectors(ctx);
+    let mut x = d3u::maths::atan2(minor.cross(d), major.cross(d));
+    let offset = (t0 - x).abs();
+    let near_half = (crate::system::patterns::map_into_range(offset, 0.0, PI) - FRAC_PI_2).abs();
+    if globals.epsilon > near_half {
+        let c = ellipse.ellipse_centre(ctx, true);
+        let on_line = globals.linear > (c - b).cross(d).abs();
+        if !on_line {
+            return ellipse_parameter_line(b, d, ellipse, ctx);
+        }
+    }
+    if crate::branch::jbe(offset, FRAC_PI_2) {
+        return x;
+    }
+    x += half_turn_towards(t0 - x);
+    for _ in 0..3 {
+        if crate::branch::jbe((t0 - x).abs(), FRAC_PI_2) {
+            break;
+        }
+        x += half_turn_towards(t0 - x);
+    }
+    x
+}
+
 /// `ellipse_tangent(g, t)` (0x43fc90, static) of an ellipse with no extension: (−A)·s + B·c, with (s, c) =
 /// `sincos(t)` and (A, B) of [`BondGeometry::ellipse_vectors`]. O(1).
 pub(super) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
@@ -622,7 +703,8 @@ pub fn dm_relax_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    if curve.kind == GeometryKind::SPLINE {
+    // The type bits 0x20 (spline) and 0x40 (conic) are in the mask 0xD0070: `DCM2_parametric_turning_point`.
+    if matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::CONIC) {
         return super::spline_root::dm_relax_parameter(data, first, curve, other, globals);
     }
     let state = globals.view.state;
@@ -712,7 +794,7 @@ pub fn dm_get_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    if curve.kind == GeometryKind::SPLINE {
+    if matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::CONIC) {
         return super::spline_root::dm_get_parameter(data, first, curve, other, globals);
     }
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
@@ -814,7 +896,7 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::OFFSET_ELLIPSE
         ),
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
@@ -1405,6 +1487,11 @@ pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewCo
 /// 4. If |p − centre| is not less than L: `true` only if |p − point of the help point| < L and |q − P(t)| < L. Else
 ///    L > |(|p − q|) − |point of the help point − P(t)||.
 ///
+/// A line g1 takes the same path: step 2 is `DCM2_gm_near_point` of the ellipse and the line (a failed near point
+/// gives `false`), and step 3 is the case of a line of `DCM2_ellipse_turning_point` with [`ellipse_projected_line`]. Two
+/// types that are not a point or a line, with one
+/// type of 4 or more (a spline, or a spline and an ellipse), give `false` with no read.
+///
 /// # Panics
 ///
 /// For a circle (`DCM2_dm_is_min_dist_root` and `DCM2_dm_circle_signs`, task G.7) and for other pairs of types (task
@@ -1420,6 +1507,13 @@ pub fn dm_like_minimum_distance(
     if circle(g1.kind) || circle(g2.kind) {
         not_ported("DCM2_dm_like_minimum_distance of a circle", 0x39_1440, "G.7");
     }
+    let (t1, t2) = (g1.kind.0, g2.kind.0);
+    if t1 > 1 && t2 > 1 && t1.max(t2) >= 4 {
+        // No point or line, and a type of 4 or more (a spline, or a curve with an ellipse or a spline): the case value
+        // is the larger type minus 2, thus more than 1, with no end of the type 0 or 1. The result is 0 with no help
+        // point (the decompiled label 10).
+        return false;
+    }
     if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
     }
@@ -1429,7 +1523,7 @@ pub fn dm_like_minimum_distance(
         // no bit of 0xD0070, thus the label 10 gives 0.
         return false;
     }
-    if (g1.kind, g2.kind) != (GeometryKind::POINT, GeometryKind::ELLIPSE) {
+    if !matches!(g1.kind, GeometryKind::POINT | GeometryKind::LINE) || g2.kind != GeometryKind::ELLIPSE {
         panic!(
             "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
             g1.kind.0, g2.kind.0
@@ -1440,10 +1534,25 @@ pub fn dm_like_minimum_distance(
     let mut hp_point = plain_end_help_point(data, true, g1, ctx);
     let mut hp_ellipse = HelpParameter::new(false);
     parameter_end_help_point(data, false, &mut hp_ellipse, globals);
-    let p = g1.value(ctx);
-    let (q, _) = ellipse_projected_point_of(p, g2, globals);
+    // `DCM2_gm_near_point(&q, ellipse, g1, &failed)`: p on g1 and q on the ellipse. A failed near point gives 0. A
+    // point g1 is p, and q is its projection onto the ellipse, with no flag.
+    let (p, q) = if g1.kind == GeometryKind::LINE {
+        let (p, q, failed) = crate::measure::dimension_points::gm_near_point_with_globals(g2, g1, l, globals);
+        if failed {
+            return false;
+        }
+        (p, q)
+    } else {
+        let p = g1.value(ctx);
+        (p, ellipse_projected_point_of(p, g2, globals).0)
+    };
     let start = hp_ellipse;
-    if !ellipse_point_turning_point(g2, &start, g1, &mut hp_ellipse, &mut hp_point, globals) {
+    let turned = if g1.kind == GeometryKind::LINE {
+        ellipse_line_turning_point(g2, &start, g1, &mut hp_ellipse, &mut hp_point, globals)
+    } else {
+        ellipse_point_turning_point(g2, &start, g1, &mut hp_ellipse, &mut hp_point, globals)
+    };
+    if !turned {
         return false;
     }
     let centre = g2.ellipse_centre(ctx, true);

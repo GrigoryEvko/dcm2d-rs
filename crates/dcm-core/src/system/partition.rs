@@ -36,12 +36,13 @@ fn found(nodes: &mut Arena<GNode>, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
     }
 }
 
-/// A node on the v stack of the walk (`DCM2_all_associated::add(v)`, 0x6a3a70): a d node or an e node. The r nodes
-/// also go on the v stack in the original, but the walk of an r node adds only its g node, which the walk has.
+/// A node on the v stack of the walk (`DCM2_all_associated::add(v)`, 0x6a3a70): a d node, an r node, or an e node.
 #[derive(Clone, Copy, Debug)]
 enum PendingV {
     /// A d node: `DCM2_d_node::associated` (0x6a9210)
     D(Id<DNode>),
+    /// An r node: `DCM2_r_node::associated` (0x6a9480)
+    R(Id<RNode>),
     /// An e node: `DCM2_e_node::associated` (0x6a94f0)
     E(Id<ENode>),
 }
@@ -214,11 +215,19 @@ impl<F: Application> System<F> {
     ///
     /// `add_identicals(g_fixed)` (0x259230, [`Self::add_identicals_of_list`]) keeps the order when no pair is
     /// identical. Else each identical comes just after the first node of its class, and an IDENTICAL goes into D.
-    /// With the byte +32 equal to 0, the loop of the sets (decompiled line 334) finds no set.
+    ///
+    /// The sets: each set g node (a type bit of 0x4000380) goes to the list "g_sets". Then, for each set of that
+    /// list from the head, each member leaves the member list (slot 26) from the head. A free member of a free set
+    /// goes to the list "gt", which goes back into the member list at the end. Each other member gets the number
+    /// minus the number of its set, and goes to "g_fixed". After the identicals of "g_fixed",
+    /// `restore_set_members` (0x257760) puts each of these members back into its set. With the byte +32 equal to 0
+    /// (the call of `partition()`), each free set gets `add_identicals` of its member list. Then "g_fixed",
+    /// "g_sets", and "g_drag_fixed" go to the head of the unknown list, in this sequence. O(n) nodes, plus O(f²)
+    /// pairs of fixed geometries.
     ///
     /// # Panics
     ///
-    /// For a set (task B.5), for a fixed node that is not a geometry (slot 267 is not read), and for the panics of
+    /// For a fixed node that is not a geometry (slot 267 is not read), and for the panics of
     /// [`Self::add_identicals_of_list`].
     pub(super) fn add_identicals(&mut self, b: BetweenFixed) {
         self.erase_d_list(b.list);
@@ -226,53 +235,117 @@ impl<F: Application> System<F> {
         if self.g_lists[unknown].is_empty() {
             return;
         }
-        let temp = self.g_lists.insert(NodeList::new());
         let fixed = self.g_lists.insert(NodeList::new());
+        let sets = self.g_lists.insert(NodeList::new());
+        let temp = self.g_lists.insert(NodeList::new());
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
             let node = &mut self.g_nodes[g];
             node.number = counter;
             counter += 1;
             let bits = self.geometries[node.geometry].type_bit;
-            assert!(
-                bits & SET_TYPES == 0,
-                "the set members of add_identicals come with task B.5"
-            );
             let is_fixed = node.fixed == FixedState::FIXED;
-            assert!(
-                !(is_fixed && (bits & NOT_GEOMETRY_TYPES != 0 || self.geometries[node.geometry].kind.0 == 26)),
-                "a fixed node that is not a geometry needs slot 267 of add_identicals (0x259530): not ported"
-            );
             // No drag: `being_dragged_directly` is false, and `use_t_nodes` is false.
-            let target = if is_fixed { fixed } else { temp };
+            let target = if bits & SET_TYPES != 0 {
+                sets
+            } else if is_fixed {
+                assert!(
+                    !(bits & NOT_GEOMETRY_TYPES != 0 || self.geometries[node.geometry].kind.0 == 26),
+                    "a fixed node that is not a geometry needs slot 267 of add_identicals (0x259530): not ported"
+                );
+                fixed
+            } else {
+                temp
+            };
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(target), None);
         }
-        // The two bulk moves (`DCM2_node_list::move_to_list`, 0x730b20): each list goes reversed to the head.
-        move_all(
-            &mut self.g_nodes,
-            &mut self.g_lists,
-            temp,
-            Some(unknown),
-            |n, l, x, t| {
-                move_to_list(n, l, x, t, None);
-            },
-        );
+        // The bulk moves (`DCM2_node_list::move_to_list`, 0x730b20): each list goes reversed to the head.
+        self.move_all_g(temp, unknown);
+        for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
+            self.take_fixed_set_members(set, fixed);
+        }
         self.add_identicals_of_list(b, fixed);
-        move_all(
-            &mut self.g_nodes,
-            &mut self.g_lists,
-            fixed,
-            Some(unknown),
-            |n, l, x, t| {
-                move_to_list(n, l, x, t, None);
-            },
-        );
+        self.restore_set_members(fixed, sets);
+        if !b.in_partition {
+            for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
+                if self.g_nodes[set].fixed != FixedState::FIXED {
+                    let members = self.set_members_list(set);
+                    self.add_identicals_of_list(b, members);
+                }
+            }
+        }
+        self.move_all_g(fixed, unknown);
+        self.move_all_g(sets, unknown);
         // `reset_int(main.unknown)`
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             self.g_nodes[g].number = 0;
         }
         self.g_lists.remove(temp);
         self.g_lists.remove(fixed);
+        self.g_lists.remove(sets);
+    }
+
+    /// `DCM2_node_list::move_to_list(from, to)` (0x730b20) for two g lists: each node of `from`, from the head, goes
+    /// to the head of `to`. Thus `from` goes reversed to the head. O(n).
+    pub(crate) fn move_all_g(&mut self, from: Id<NodeList<GNode>>, to: Id<NodeList<GNode>>) {
+        move_all(&mut self.g_nodes, &mut self.g_lists, from, Some(to), |n, l, x, t| {
+            move_to_list(n, l, x, t, None);
+        });
+    }
+
+    /// The loop of `add_identicals(D)` (0x259530, decompiled lines 312 thru 343) on one set g node of "g_sets". Each
+    /// member leaves the member list from the head. A free member (+140 is not 0) of a free set goes to the list
+    /// "gt". Each other member gets the number minus the number of the set (the integer +48), and goes to the head
+    /// of `fixed`. Then "gt" goes reversed into the member list. O(m) in the members.
+    ///
+    /// The test of the set is `+140 != 0 || being_dragged_directly(set, false)`. No drag occurs here (refer to
+    /// [`Self::add_identicals`]).
+    fn take_fixed_set_members(&mut self, set: Id<GNode>, fixed: Id<NodeList<GNode>>) {
+        let members = self.set_members_list(set);
+        let gt = self.g_lists.insert(NodeList::new());
+        let free_set = self.g_nodes[set].fixed != FixedState::FIXED;
+        let number = self.g_nodes[set].number;
+        while let Some(m) = self.g_lists[members].head() {
+            let target = if self.g_nodes[m].fixed != FixedState::FIXED && free_set {
+                gt
+            } else {
+                self.g_nodes[m].number = number.wrapping_neg();
+                fixed
+            };
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, Some(target), None);
+        }
+        self.move_all_g(gt, members);
+        self.g_lists.remove(gt);
+    }
+
+    /// `DCM2_between_fixed::restore_set_members(fixed, sets)` (0x257760): each node of `fixed`, from the head, with a
+    /// number of 0 or less and a type bit of 0xF047F goes back to the head of the member list of the set of `sets`
+    /// with the opposite number, and gets the number 0. Each other node goes to the head of the list
+    /// "g_temp-restore-set-members", which goes reversed back into `fixed` at the end. Thus the other nodes keep
+    /// their sequence. O(n·s) in the nodes and the sets.
+    ///
+    /// # Panics
+    ///
+    /// If no set of `sets` has the number of a member: the original walks the circular list with no end.
+    fn restore_set_members(&mut self, fixed: Id<NodeList<GNode>>, sets: Id<NodeList<GNode>>) {
+        let temp = self.g_lists.insert(NodeList::new());
+        while let Some(g) = self.g_lists[fixed].head() {
+            let number = self.g_nodes[g].number;
+            let movable = self.geometry(g).type_bit & super::move_to_set::MOVABLE_TYPES != 0;
+            if number > 0 || !movable {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(temp), None);
+                continue;
+            }
+            let set = nodes_of(&self.g_nodes, &self.g_lists, sets)
+                .into_iter()
+                .find(|&s| self.g_nodes[s].number.wrapping_add(number) == 0)
+                .expect("restore_set_members (0x257760) finds the set of each member");
+            let members = self.set_members_list(set);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(members), None);
+            self.g_nodes[g].number = 0;
+        }
+        self.move_all_g(temp, fixed);
+        self.g_lists.remove(temp);
     }
 
     /// The stop for step 9 of `partition()` (the midpoint block, decompiled lines 488 to 649). O(n + d).
@@ -437,6 +510,7 @@ impl<F: Application> System<F> {
             while let Some(v) = walk.v.pop() {
                 match v {
                     PendingV::D(d) => self.d_associated(d, walk),
+                    PendingV::R(r) => self.r_associated(r, walk),
                     PendingV::E(e) => self.e_associated(e, walk),
                 }
             }
@@ -455,20 +529,15 @@ impl<F: Application> System<F> {
     /// runs the function of the node data first) or the parent of an offset node. The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
     /// nodes of the list +184.
     fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
-        for i in 0..self.g_nodes[x].app_d_nodes.len() {
-            let d = self.g_nodes[x].app_d_nodes[i];
-            self.fill_d_node(d, group, walk);
-        }
+        self.fill_origin_v_nodes(x, group, walk);
         if let Some(variable) = self.g_nodes[x].public_variable.as_deref() {
             let dimension = variable.dimension;
             let equations = variable.equations.clone();
-            if let Some(VNode::D(d)) = dimension {
-                self.fill_d_node(d, group, walk);
+            match dimension {
+                Some(VNode::D(d)) => self.fill_d_node(d, group, walk),
+                Some(VNode::R(r)) => self.fill_r_node(r, group, walk),
+                None => {}
             }
-            assert!(
-                !matches!(dimension, Some(VNode::R(_))),
-                "the variable of an r node in partition() comes with task B.2 (DCM_add_vr)"
-            );
             for e in equations {
                 self.fill_equation(e, group, walk);
             }
@@ -477,13 +546,6 @@ impl<F: Application> System<F> {
             self.fill_equation(e, group, walk);
         }
         self.fill_p_nodes_of_g(x, walk);
-        for i in 0..self.g_nodes[x].app_r_nodes.len() {
-            let r = self.g_nodes[x].app_r_nodes[i];
-            if !self.r_nodes[r].walk {
-                self.r_nodes[r].walk = true;
-                group.r.push(r);
-            }
-        }
         for i in 0..self.g_nodes[x].app_g_nodes.len() {
             let g = self.g_nodes[x].app_g_nodes[i];
             found(&mut self.g_nodes, g, &mut walk.g);
@@ -506,6 +568,59 @@ impl<F: Application> System<F> {
         // `DCM2_offset_g_node_data::associated` (0x6a9160): the base function, then the parent (+32).
         if let Some(parent) = self.g_nodes[x].offset_parent {
             found(&mut self.g_nodes, parent, &mut walk.g);
+        }
+    }
+
+    /// The first loop of `DCM2_g_node_data::associated` (0x6a8cc0): each v node of the origins (+240) with no walk flag
+    /// goes on the v stack. The original keeps the d nodes and the r nodes in one vector in the order of the adds,
+    /// which is the order of the creation numbers (refer to [`GNode::app_r_nodes`]). O(k) in the v nodes of `x`, plus
+    /// O(k log k) for a node with r nodes.
+    fn fill_origin_v_nodes(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        let node = &self.g_nodes[x];
+        if node.app_r_nodes.is_empty() {
+            for i in 0..self.g_nodes[x].app_d_nodes.len() {
+                let d = self.g_nodes[x].app_d_nodes[i];
+                self.fill_d_node(d, group, walk);
+            }
+            return;
+        }
+        let mut origins: Vec<(i32, VNode)> = node
+            .app_d_nodes
+            .iter()
+            .map(|&d| (self.d_nodes[d].creation_number, VNode::D(d)))
+            .chain(
+                node.app_r_nodes
+                    .iter()
+                    .map(|&r| (self.r_nodes[r].creation_number, VNode::R(r))),
+            )
+            .collect();
+        origins.sort_by_key(|&(number, _)| number);
+        for (_, v) in origins {
+            match v {
+                VNode::D(d) => self.fill_d_node(d, group, walk),
+                VNode::R(r) => self.fill_r_node(r, group, walk),
+            }
+        }
+    }
+
+    /// The add of an r node to the v stack (`DCM2_all_associated::add(v)`, 0x6a3a70): an r node with no walk flag gets
+    /// it. O(1).
+    fn fill_r_node(&mut self, r: Id<RNode>, group: &mut Group, walk: &mut Walk) {
+        if self.r_nodes[r].walk {
+            return;
+        }
+        self.r_nodes[r].walk = true;
+        group.r.push(r);
+        walk.v.push(PendingV::R(r));
+    }
+
+    /// `DCM2_r_node::associated` (0x6a9480) of an r node of the v stack: its g node (+240, whose slot 62,
+    /// `DCM2_g_node::original`, gives the node itself for an application geometry), then the variable of the r node
+    /// (+128) go on the g stack. O(1).
+    fn r_associated(&mut self, r: Id<RNode>, walk: &mut Walk) {
+        found(&mut self.g_nodes, self.r_nodes[r].g_node, &mut walk.g);
+        if let Some(v) = self.r_nodes[r].variable {
+            found(&mut self.g_nodes, v, &mut walk.g);
         }
     }
 

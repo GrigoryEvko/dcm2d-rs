@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{Bond, DNode, GNode};
+use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::partition::BetweenFixed;
 use super::pp_alignment::PpAlignmentHandler;
 use super::{Partition, System};
@@ -178,6 +178,13 @@ impl<F: Application> System<F> {
         };
         // The decompiled line 402.
         self.apply_prune_move_transforms(p);
+        // The decompiled line 403: with a set (global data +104 thru +116), `prune_identity` (into +2508) and
+        // `DCM2_move_passive_in_set` (0x79a370). The second function acts only on a set with members, which
+        // `guard_geometry_count_rules` stops.
+        let data = &self.partitions[p].global_data;
+        if data.sets > 0 || data.scalable_sets > 0 || data.uni_scalable_sets > 0 || data.bi_scalable_sets > 0 {
+            self.prune_identity(p);
+        }
         self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
         self.add_identicals(fixed_eq);
         // Decompiled lines 434 thru 444: the new `DCM2_effectively_fixed` object of the partition (+2680).
@@ -893,14 +900,14 @@ impl<F: Application> System<F> {
     /// | 1 (line) | `a1 + partition_parallels(a1, &a3, a4)`, then `a2 += partition_distances(a2)` |
     /// | 2 (circle), 12 | `a1 + partition_concentrics(a1, a4)`, then `a2 += partition_equal_radii(a2, a4)` |
     /// | 4 thru 6, 16 | `a1 + partition_parallels(a1, &a3, a4)` |
+    /// | 7 thru 10 (the sets) | [`Self::partition_set_geometry`] |
     /// | other | `a1` |
     ///
     /// # Panics
     ///
-    /// For the types 4 and 6 thru 10 (the other directed types and the sets): tasks B.3 to B.5.
-    /// The types 5 (a spline) and 16 (a linear pattern) go to `partition_parallels`.
+    /// For the type 4 (the parametric curve): tasks B.3 to B.5. The types 5 (a spline), 6 (a conic), and 16 (a linear
+    /// pattern) go to `partition_parallels`.
     fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
-        let _ = a5;
         *a3 = 0;
         match self.geometry(g).kind.0 {
             0 | 17 => a1 + i32::from(self.partition_concentrics(g, a1, a4, None)),
@@ -914,8 +921,8 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_radii(g, *a2, a4);
                 class
             }
-            // The spline (5) and the linear pattern (16) share the case of the types 4 to 6.
-            5 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
+            // The spline (5), the conic (6), and the linear pattern (16) share the case of the types 4 to 6.
+            5 | 6 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
             3 => {
                 let parallel = a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None));
                 let class = parallel + i32::from(self.partition_concentrics(g, parallel, a4, None));
@@ -923,13 +930,37 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_ell_rad(g, EQUAL_MINOR_RADIUS, *a2, a4, None);
                 class
             }
-            t @ 4..=10 => not_in_slice(
+            7..=10 => self.partition_set_geometry(g, a1, a2, a3, a4, a5),
+            t @ 4 => not_in_slice(
                 &format!("DCM2_g_node::partition_geometry of the type {t}"),
                 0x49_3ac0,
                 "B.3 to B.5",
             ),
             _ => a1,
         }
+    }
+
+    /// The case of the sets (the types 7 thru 10) of `partition_geometry` (0x493ac0). O(m) in the members, plus the
+    /// recursion.
+    ///
+    /// The parallel class (+148) of the set gets a1, and the concentric class (+152) gets a1 + 1. Then each member,
+    /// from the head of the member list, with an active bond (the count +16 of +168), or that is not fixed (+140 is not
+    /// 0), or with `a5`, gets `partition_geometry(next, a2, a3, a4, false)` with the next free class from a1 + 2. a3 gets
+    /// the sum of the counts of the members.
+    fn partition_set_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
+        self.g_nodes[g].classes[0] = a1;
+        self.g_nodes[g].classes[1] = a1 + 1;
+        let mut next = a1 + 2;
+        let mut sum = 0;
+        for m in self.set_members(g) {
+            let member = &self.g_nodes[m];
+            if member.bond_counts.0[0] != 0 || member.fixed != FixedState::FIXED || a5 {
+                next = self.partition_geometry(m, next, a2, a3, a4, false);
+                sum += *a3;
+            }
+        }
+        *a3 = sum;
+        next
     }
 
     /// `DCM2_g_node::partition_concentrics(a1, a2, from)` (0x48de50): the concentric class (+152) of a node and of
@@ -1162,10 +1193,11 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            // `partition_geometry` gives the lines, the ellipses (3), the splines (5), and the linear patterns (16) to
-            // this function. The 27 type tests of the original are tests for a line (1). Slot 12 of the node data of
-            // a spline (vtable 0xE17478) is the base `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
-            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 16) {
+            // `partition_geometry` gives the lines, the ellipses (3), the splines (5), the conics (6), and the linear
+            // patterns (16) to this function. The 27 type tests of the original are tests for a line (1). Slot 12 of
+            // the node data of a spline (vtable 0xE17478) and of a conic (vtable 0xDA7A88) is the base
+            // `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
+            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());

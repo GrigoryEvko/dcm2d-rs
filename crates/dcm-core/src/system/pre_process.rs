@@ -96,7 +96,8 @@ impl<F: Application> System<F> {
     /// The calls, in the order of the original:
     ///
     /// 1. `process_conic_constraints` (0x309e30): it acts on an active d node with
-    ///    `confocal_not_concentric` (0x408500), a CONCENTRIC with a conic (type 6). The slice has no conic.
+    ///    `confocal_not_concentric` (0x408500), a CONCENTRIC with a conic (type 6). Refer to the module
+    ///    `conic_process`.
     /// 2. The count loops over `dimension_list`, the list +2392, and (with manager globals byte +19) the lists +160
     ///    and +184. They add 1 to global data +128 for a rigid d node with no actual d node (slot 69 gives null), and
     ///    else 1 to +132 if slot 144 (`exciting(true)`) is true. The port does not keep the two counts.
@@ -116,7 +117,8 @@ impl<F: Application> System<F> {
     /// 9. `DCM2_g_node_list::apply` with the member pointer 2401: slot 300 (`process_discon_sides`, 0x856e10) of
     ///    each node of `unknown_list`. It walks the p list (+184). Refer to `process_discon_sides` (module
     ///    `p_node_solve`).
-    /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0.
+    /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0. Refer to
+    ///     `process_equal_derivative_constraints` in the module `equal_derivative`.
     /// 11. `process_midpoint_constraints` (0x6e5560): it acts only on the active type 14 (MIDPOINT).
     /// 12. `process_pgm_loop_dimensions` (0x82b960): it walks the PGM loop d nodes of the list +2392. The slice has
     ///     none.
@@ -125,7 +127,7 @@ impl<F: Application> System<F> {
     /// 15. `prune_identity` (0x632cd0): ported (`System::prune_identity` in `partition/identity.rs`). The result goes to +2508
     ///     (`PlanState::identity_count`), which the constructor of a split child reads.
     /// 16. `process_spline_g_nodes` (0x9a3d80): refer to the module `spline_process`. `process_conic_g_nodes`
-    ///     (0x312420) returns if the global data count +32 (conics) is 0.
+    ///     (0x312420): refer to the module `conic_process`.
     /// 17. `process_conic_circular` (0x30a0e0): slot 154 (`conic_circular_r_node`, 0x287ab0) of a plain r node is
     ///     null.
     /// 18. `process_non_rigid_sets`: only if the global data counts +104, +108, and +112 (the sets) are not all 0.
@@ -148,14 +150,17 @@ impl<F: Application> System<F> {
     /// For the stops of the ported calls. The last commands 4 and 7 (a move) give the move transforms only to
     /// `mark_unresolvable_identities`.
     pub fn pre_process_constraints(&mut self, p: Id<Partition>) {
+        self.process_conic_constraints(p);
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);
         self.process_discon_sides(p);
+        self.process_equal_derivative_constraints(p);
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.process_spline_g_nodes(p);
+        self.process_conic_g_nodes(p);
         self.mark_unresolvable_equal_distances(p);
         self.preprocess_pp_aligned(p);
     }

@@ -209,6 +209,7 @@ impl<F: Application> System<F> {
             self.normal_update_help_points(d);
             return;
         }
+        self.stop_at_equal_derivative_override(d, 194);
         if !self.d_nodes[d].data.help_points.contains(&true) {
             return;
         }

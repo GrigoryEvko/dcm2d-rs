@@ -15,7 +15,6 @@ use dcm_frustum::app::Application;
 use super::walk::SET_TYPE_BITS;
 use super::{LocalData, LocalV};
 use crate::model::arena::Id;
-use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::variable_solve::Cf;
@@ -55,8 +54,8 @@ impl<F: Application> System<F> {
     ///    - Else, a variable of the d node (d +128) that is not a member gets its collect with no d node, and its
     ///      result is ignored. The equal size of an internal equal dimension (slot 77) goes onto the members, and a
     ///      new member adds its freedoms.
-    /// 4. The first (active count) radius bonds: an r node with a variable (r +128) gets the collect of its variable.
-    ///    The port has no variable r node (`DCM_add_vr`, task B.2), thus this step does nothing.
+    /// 4. The first (active count) radius bonds: an r node with a variable (r +128) that is not a member gets the
+    ///    collect of its variable with no d node, and its result is ignored.
     ///
     /// # Panics
     ///
@@ -105,6 +104,13 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        for r in self.active_radius_nodes(g) {
+            if let Some(v) = self.r_nodes[r].variable
+                && !data.is_member(v)
+            {
+                let _ = self.collect_local_sub_members(v, data, query, None);
+            }
+        }
         true
     }
 
@@ -117,8 +123,9 @@ impl<F: Application> System<F> {
     ///    - Else the partner goes onto the fixed neighbours if it is not a member. A variable of the d node gets its
     ///      collect with no d node, and its result is ignored. Then `count_v` of the d node, and the rows must not be
     ///      more than the freedoms.
-    /// 2. The first (active count) radius bonds: `count_v` of the r node (slot 3 of an r node is the base
-    ///    `a_d_node`, thus one row), and the rows must not be more than the freedoms. The port has no variable r node.
+    /// 2. The first (active count) radius bonds: an r node with a variable (r +128) gets the collect of its variable
+    ///    with no d node, and its result is ignored. Then `count_v` of the r node (slot 3 of an r node is the base
+    ///    `a_d_node`, thus one row), and the rows must not be more than the freedoms.
     /// 3. The first (`n_active_cf`) cf nodes of the cf list (+344): `count_v` of the v node of each (+56). For a
     ///    geometry, the port gives the e node of its g node terms. For a public variable, the v node is the e node of
     ///    a term or the d node of the dimension.
@@ -158,16 +165,13 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        if let Some(list) = self.g_nodes[g].radius_bonds {
-            let active = usize::try_from(self.g_nodes[g].radius_bond_counts.0[0]).unwrap_or(0);
-            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
-                .into_iter()
-                .take(active)
-            {
-                self.count_v(data, LocalV::V(VNode::R(self.radius_bonds[h].r_node)));
-                if data.rows > data.freedoms {
-                    return false;
-                }
+        for r in self.active_radius_nodes(g) {
+            if let Some(v) = self.r_nodes[r].variable {
+                let _ = self.collect_local_sub_vnodes(v, data, query, None);
+            }
+            self.count_v(data, LocalV::V(VNode::R(r)));
+            if data.rows > data.freedoms {
+                return false;
             }
         }
         if self.is_public_variable(g) {
@@ -175,6 +179,7 @@ impl<F: Application> System<F> {
                 let v = match cf {
                     Cf::Equation(e) => LocalV::E(e),
                     Cf::Dimension(d) => LocalV::V(VNode::D(d)),
+                    Cf::Radius(r) => LocalV::V(VNode::R(r)),
                 };
                 self.count_v(data, v);
             }

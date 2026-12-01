@@ -296,25 +296,33 @@ impl<F: Application> System<F> {
 
     /// The e node loop of `DCM2_idimension_system::post_solve_satisfied` (0x63b640, the decompiled lines 229 thru 264):
     /// each e node of the e node list (+184) with the public status (+216) 11 gets [`Self::e_node_satisfied`], from the
-    /// head. O(e·t).
+    /// head. The result is `false` if an e node is not satisfied. O(e·t), plus the walks of `not_changed`.
     ///
-    /// # Panics
-    ///
-    /// For an e node that is not satisfied: the failure path (the status 8 and `not_changed` of the variable of the
-    /// first term) comes with task B.2 (the failed equations).
-    pub fn post_solve_satisfied_equations(&mut self, p: Id<Partition>) {
+    /// An e node that is not satisfied gives the outcome `DCM_M_AND_E_FAILED` (if the caller asks for an outcome).
+    /// Then, if its stack (+240) has a term, slot 72 of the g node of the newest term (the top of the stack, index 0)
+    /// runs: `not_changed(g, true, null, false, null)` ([`Self::not_changed`]). Then slot 30 of the e node
+    /// (`set_worse_status(8)`, [`Self::set_worse_e_status`]).
+    pub fn post_solve_satisfied_equations(&mut self, p: Id<Partition>) -> bool {
+        const NOT_SATISFIED: i32 = 8;
         let Some(list) = self.partitions[p].equations else {
-            return;
+            return true;
         };
+        let mut result = true;
         for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
-            if self.e_nodes[e].status == D_SOLVED {
-                assert!(
-                    self.e_node_satisfied(e),
-                    "an e node that is not satisfied in post_solve_satisfied (0x63b640) comes with task B.2 (the failed \
-                     equations)"
-                );
+            if self.e_nodes[e].status != D_SOLVED || self.e_node_satisfied(e) {
+                continue;
             }
+            if self.post_solve_outcome.is_some() {
+                self.post_solve_outcome = Some(dcm_types::enums::MAndEOutcome::Failed);
+            }
+            if let Some(term) = self.e_nodes[e].terms.first() {
+                let g = term.variable;
+                self.not_changed(g, true, None, false, None);
+            }
+            result = false;
+            let _ = self.set_worse_e_status(e, NOT_SATISFIED);
         }
+        result
     }
 }
 
@@ -434,10 +442,15 @@ mod tests {
         assert!(!s.g_nodes.contains(v));
     }
 
+    /// The erase of a variable with a term: the variable is not isolated, the e node loses the term
+    /// (`DCM2_e_node::remove_reference`, 0x458e00), and the variable sends `erased_node(4)`.
     #[test]
-    #[should_panic(expected = "the erase of a dimension variable or of a variable with a term")]
-    fn the_erase_of_a_variable_with_a_term_stops() {
-        let (mut s, v, _) = system();
+    fn the_erase_of_a_variable_with_a_term_removes_the_term() {
+        let (mut s, v, e) = system();
+        let _ = s.app.take_log();
         s.erase_v(v);
+        assert_eq!(s.app.take_log(), vec!["erased_node(4, 5)"]);
+        assert!(!s.g_nodes.contains(v));
+        assert!(s.e_nodes[e].terms.is_empty());
     }
 }

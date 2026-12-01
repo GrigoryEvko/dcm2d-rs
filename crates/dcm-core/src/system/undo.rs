@@ -63,9 +63,9 @@ impl<F: Application> System<F> {
     ///
     /// A partition list with at least one node gives the stack of [`Self::active_partitions`] with the undo test, thus
     /// only the partitions of the list that [`Self::needs_undo`] (and the partitions of their part children). An empty
-    /// list gives the stack of [`Self::undo_evaluation`]. O(n) in the partitions and the nodes.
+    /// list gives the stack of [`Self::undo_evaluation`]. The list changes only the stack, thus a system with variables
+    /// and equations takes the steps of [`Self::undo_evaluation`]. O(n) in the partitions and the nodes.
     pub fn undo_evaluation_partitions(&mut self, partitions: &[Id<GNode>], mode: UndoMode) {
-        self.stop_at_equations("dimension_system::undo_evaluation_partitions", 0x3a_ad90);
         self.assert_no_frustum_reads();
         self.undo_evaluation_listed(Some(partitions), mode, true);
         self.send_frustum_reads();

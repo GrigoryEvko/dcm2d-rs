@@ -15,6 +15,7 @@
 //! - [`kinds`]: the internal geometry types and constraint types
 //! - [`status`]: the internal node status and the construction status
 //! - [`geometry`]: the values of the geometry that the application gives
+//! - [`conic`]: the conic curve `DCM2_cc_curve` and its evaluator `DCM2_qc_bezier`
 //! - [`transform`]: the internal transform and its scale objects
 //! - [`view`]: the five transform slots of a geometry and the apply-transforms state
 //! - [`dimension`]: the data of a constraint: its value, sign, roots, and flags
@@ -23,6 +24,7 @@
 //! The six public node kinds are [`dcm_types::handles::AnyNode`].
 
 pub mod arena;
+pub mod conic;
 pub mod dimension;
 pub mod geometry;
 pub mod heap;

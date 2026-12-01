@@ -7,7 +7,9 @@
 mod api_steps;
 pub mod backdoors;
 
-pub(crate) use api_steps::{MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS, in_directory};
+pub(crate) use api_steps::{
+    CONIC_ARRAYS, CONIC_SCALARS, MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS, in_directory,
+};
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_void};

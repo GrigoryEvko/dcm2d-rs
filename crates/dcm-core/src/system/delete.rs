@@ -217,6 +217,7 @@ impl<F: Application> System<F> {
         }
         self.erase_pattern_2d_links(g);
         self.spline_on_erase_g_node(g);
+        self.conic_on_erase_g_node(g);
         while let Some(&i) = self.g_nodes[g].app_g_nodes.first() {
             self.g_nodes[g].app_g_nodes.remove(0);
             self.on_erase_g(i, g);
@@ -272,6 +273,12 @@ impl<F: Application> System<F> {
                 self.clear_spline_arrays(i, Some(g));
                 self.erase_all_g_node(i);
             }
+            return;
+        }
+        // `DCM2_conic_g_node_data::on_erase` (0x30ebb0): a control point of a conic erases the conic.
+        if self.geometry(i).conic.is_some() && self.conic_has_control_point(i, g) {
+            self.clear_conic_arrays(i, Some(g));
+            self.erase_all_g_node(i);
         }
     }
 

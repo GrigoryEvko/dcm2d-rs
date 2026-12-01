@@ -333,6 +333,8 @@ impl<F: Application> System<F> {
     ///    not change m. Last, `DCM2_dm_factorisable_chirality(g1, g2)` and the bit 0 of the data byte +122 can negate
     ///    m. The caller reads only |m|, thus the port does not do that last step.
     /// 5. An ANGLE (type 1) gives `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0), and the result is always true.
+    ///    The function reads only the direction (slot 172) of each line, thus a part child with no cache records only
+    ///    its direction (`measured_value_reads`, measured with `gdb` in the CAD seed 28158).
     ///
     /// Measured with `gdb` (a breakpoint on 0x415ac0 with a return address in 0x870d70, and m after `finish`) in the
     /// generated models of the profile `cad` with the seeds 1457 and 2484: each of the 15 measures of the first call in
@@ -364,7 +366,10 @@ impl<F: Application> System<F> {
             }
             ConstraintKind::ANGLE => {
                 let [h1, h2] = node.bonds;
-                let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
+                let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+                // `DCM2_dm_measured_value` of two lines reads only the two directions of a part child.
+                self.measured_value_reads(node.kind, g1, g2);
+                let ends = [g1, g2].map(|g| self.quiet_view_value(g));
                 let m = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular);
                 Some(m.expect("DCM2_dm_measured_value of an ANGLE in presolve_without_dimensions has a value"))
             }

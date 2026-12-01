@@ -876,7 +876,8 @@ impl<F: Application> System<F> {
     /// gives 1, thus such a node is satisfied without the manager globals byte +19. A drag construction (+248 bit 1,
     /// slot 88) gives `true` at once for the type 61, and for the types 3, 10, and 11 with a passive radius bond. The
     /// option of slot 107 goes only into slot 82 and slot 170, thus the port has no option argument. For RADIUS, t is
-    /// the value of the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
+    /// slot 95 (`r_solved_value`, 0x93eec0: the value of the variable +128 or of the dimension data, with `fabs` for
+    /// these types), m is the radius of the circle (slot 92, `measured_value`), and the result is
     /// L > |t − m| (`comisd` with `seta`). For MAJOR_RADIUS (10) and MINOR_RADIUS (11), slot 92 calls
     /// `DCM2_dm_measured_radius` (0x38a9a0): m is slot 57 or slot 58 of the ellipse with `true`. For the types 28 and
     /// 29 (decompiled lines 94 to 102), m is the first or the
@@ -931,7 +932,7 @@ impl<F: Application> System<F> {
                 self.quiet_geometry(node.g_node).radius(&view)
             }
         };
-        self.globals.resolutions.linear > (node.data.value() - m).abs()
+        self.globals.resolutions.linear > (self.r_solved_value(r) - m).abs()
     }
 }
 

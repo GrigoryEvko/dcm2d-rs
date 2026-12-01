@@ -32,8 +32,6 @@ use crate::system::{Partition, System};
 const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default)
 const EQUIVALENCE_PROCESSING: i32 = 10_510;
-/// The type bits of a set geometry (+28 of the geometry): the sets, the scalable sets, and the bi-scalable sets
-const SET_BITS: u32 = 0x0400_0380;
 /// Bit 3 of the g node flag word +492: `effective_fixed_state` (0x5e63a0) and `unmovable` (0x5e6530) read it
 const UNMOVABLE_IF_FIXED: u32 = 8;
 /// Bit 16 of the d node flag word +296: `DCM2_d_node::drag_construction` (slot 88, 0x281420)
@@ -241,20 +239,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_list::create_new_type_classes(tt)` (0x27e640): for each node of the list from the head whose slot
-    /// 114 ([`Self::radius_only`]) is `false`, [`Self::create_new_type_classes_of_node`]. A set (slot 26) marks the
-    /// tables: its member list is not ported. O(n) for n nodes, plus the classes.
+    /// 114 ([`Self::radius_only`]) is `false`, [`Self::create_new_type_classes_of_node`], and then the same function on
+    /// the member list of a set (slot 26). O(n) for n nodes and members, plus the classes.
     pub fn create_new_type_classes_of_list(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>, tt: u8) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.radius_only(g) {
                 continue;
             }
             self.create_new_type_classes_of_node(p, g, tt);
-            if self.geometry(g).type_bit & SET_BITS != 0 {
-                self.mark_type_classes_unported(
-                    p,
-                    tt,
-                    "create_new_type_classes (0x27e640) of the members of a set (task B.5, part t)",
-                );
+            if let Some(data) = self.g_nodes[g].app_set.as_deref() {
+                let members = data.members;
+                self.create_new_type_classes_of_list(p, members, tt);
             }
         }
     }
@@ -444,6 +439,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn variable_scalar_type(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
+        if let Some(rho) = node.rho_variable.as_deref() {
+            // The constructor of a rho variable (0xb7da80 from 0x92cd90) writes 3.
+            return rho.kind;
+        }
         match (&node.public_variable, &node.variable) {
             (Some(public), _) => public.kind,
             (None, Some(chain)) => 2 * i32::from(self.d_nodes[chain.d_node].kind.0 == 46),
@@ -1166,7 +1165,7 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
     match (kind.0, i) {
         (0, 0) | (2 | 12, 0) | (3, 1) => Some(GComp::POSITION),
-        (1 | 3 | 5 | 16, 0) => Some(GComp::DIRECTION),
+        (1 | 3 | 5 | 6 | 16, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
         (2 | 12, 1) => Some(GComp::CIRCLE),
         (3, 2) | (19, 2) => Some(GComp::ELLIPSE),
@@ -1175,9 +1174,12 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (19, 1) => Some(GComp::POSITION),
         (19, 3) => Some(GComp::OFFSET_ELLIPSE),
         (5, 1) => Some(GComp::SPLINE),
+        (6, 1) => Some(GComp::CONIC),
         (13, 0) => Some(GComp::SCALAR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
+        (7, 0) => Some(GComp::SCALABLE_SET),
+        (10, 0) => Some(GComp::RIGID_SET),
         _ => None,
     }
 }

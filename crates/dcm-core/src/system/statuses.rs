@@ -207,6 +207,7 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Ellipse { .. }) => Reads::Ellipse(self.ellipse_reads(g)),
             Some(GeometryValue::Spline) => panic!("the under-defined bits of a spline come with task B.3"),
+            Some(GeometryValue::Conic) => panic!("the under-defined bits of a conic come with task C.1et"),
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("the under-defined bits of a relative transform come with task B.4")
             }
@@ -241,6 +242,9 @@ impl<F: Application> System<F> {
         }
         if self.geometry(g).pattern_2d.is_some() {
             return self.pattern_2d_underdefined_calculate(g, d, a, at);
+        }
+        if self.is_app_set(g) {
+            return self.set_underdefined_calculate(g, d, a, at);
         }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
@@ -319,6 +323,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].equal_size.is_some() {
             self.equal_scalar_set_solved_status(g, f, at);
+            return;
+        }
+        if self.is_app_set(g) {
+            self.set_set_solved_status(g, f, at);
             return;
         }
         if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
@@ -762,6 +770,11 @@ impl<F: Application> System<F> {
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
+        // Slot 42 of an equal derivative d node (0x45f600) is the base function while the equal size (+320) is null.
+        assert!(
+            self.equal_derivative_class(d).is_none_or(|c| c.equal_size.is_none()),
+            "DCM2_equal_derivative_d_node::compute_output_status (0x45f600) with an equal size comes with task B.4"
+        );
         let mut status = worse_d_node_status(self.d_nodes[d].status, s);
         if let Some(m) = self.midpoint_symmetries.get(&d).copied() {
             const D_BETWEEN_FIXED: i32 = 1;
@@ -1207,7 +1220,9 @@ impl<F: Application> System<F> {
                 self.set_worse_r_status(r, NOT_SATISFIED);
             }
         }
-        self.post_solve_satisfied_equations(p);
+        if !self.post_solve_satisfied_equations(p) {
+            result = false;
+        }
         if with_outcome && let Some(list) = self.partitions[p].equations {
             let unsolved = nodes_of(&self.e_nodes, &self.e_lists, list)
                 .into_iter()

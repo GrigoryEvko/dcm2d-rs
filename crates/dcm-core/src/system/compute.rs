@@ -258,6 +258,13 @@ impl<F: Application> System<F> {
                     accuracy: self.globals.linear_accuracy,
                 }),
             offset: None,
+            conic: geometry
+                .conic
+                .as_deref()
+                .map(|conic| crate::construct::geometry::ConicRef {
+                    curve: &conic.active().curve,
+                    accuracy: self.globals.linear_accuracy,
+                }),
         }
     }
 
@@ -288,6 +295,7 @@ impl<F: Application> System<F> {
                 distance: offset.distance,
                 best_code: self.globals.use_best_code,
             }),
+            conic: None,
         }
     }
 
@@ -339,6 +347,8 @@ impl<F: Application> System<F> {
         if self.is_variable_g(g) {
             if self.is_public_variable(g) {
                 self.public_variable_activate_transient_bonds(g);
+            } else if self.g_nodes[g].rho_variable.is_some() {
+                // The rho variable of a conic has no cf node (+344 is empty): slot 214 changes nothing.
             } else {
                 self.chain_variable_activate_transient_bonds(g);
             }
@@ -1669,6 +1679,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_resolved_set` is its own compute (0x913370).
         if self.g_nodes[g].set.is_some() {
             return self.resolved_set_compute(g, args);
+        }
+        // Slot 185 of a set g node of the application (0x963ca0, 0x737a20, 0x275f70).
+        if self.is_app_set(g) {
+            return self.set_compute(g, args);
         }
         // Slot 185 of a `DCM2_d_scalable_g_node` is `DCM2_scalable_g_node::compute` (0x360a60).
         if self.g_nodes[g].scalable.is_some() {

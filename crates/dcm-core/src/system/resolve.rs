@@ -259,9 +259,12 @@ impl<F: Application> System<F> {
     /// `n_internal_constraints()` (slot 200, 0x5e74d0): the sum of `n_constraints` (slot 64) of the r nodes of the
     /// first (active count) radius bonds of +176, or 0 without a list. `DCM2_r_node::n_constraints` (0x93dd30) gives
     /// 1, thus with no renormalise r node ([`Self::renormalise_n_constraints`]) the result is the active count. O(b)
-    /// in the radius bonds.
+    /// in the radius bonds. A set g node has its own slot 200 ([`Self::set_n_internal_constraints`]).
     #[must_use]
     pub fn n_internal_constraints(&self, g: Id<GNode>) -> i32 {
+        if self.is_app_set(g) {
+            return self.set_n_internal_constraints(g);
+        }
         let node = &self.g_nodes[g];
         let Some(list) = node.radius_bonds else {
             return 0;
@@ -450,7 +453,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 7 to 11, 13, and 14 (task B.5), for the bond type 71 (task K.5), for the bond type 46 of a star g
+    /// For the types 7 to 11 and 14 (task B.5), for the bond type 71 (task K.5), for the bond type 46 of a star g
     /// node (task B.3), and where the loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
@@ -489,7 +492,9 @@ impl<F: Application> System<F> {
             self.dimension_has_variable(d) || self.an_internal_equal_dimension(d)
         });
         u.v = i32::try_from(variable_bonds.count()).expect("the bond count fits in an int");
-        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
+        // A variable g node (the type 13, for example the rho variable of a conic) is also not in the two masks and not
+        // a line: the same return (decompiled lines 203 to 207).
+        if kind.0 > 21 || matches!(kind.0, 13 | 16 | 17) {
             return u;
         }
         if u32::try_from(kind.0).is_ok_and(|t| (1_u32 << t) & CURVE_TYPES != 0) {
@@ -931,6 +936,10 @@ impl<F: Application> System<F> {
         if self.is_public_variable(g) {
             return (self.public_variable_resolvable(g), Vec::new(), g);
         }
+        if self.is_app_set(g) {
+            // Slot 165 of a set g node is its own function; the alt is the set itself.
+            return (self.set_resolvable(g), Vec::new(), g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::resolvable (0xb7c6c0) comes with task K.6c"
@@ -1168,6 +1177,9 @@ impl<F: Application> System<F> {
         if self.is_radius_freedom(g) {
             return self.radius_freedom_mark_resolved(g);
         }
+        if self.is_app_set(g) {
+            return self.set_mark_resolved(g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
@@ -1214,6 +1226,9 @@ impl<F: Application> System<F> {
         let _ = prune;
         if self.is_radius_freedom(g) {
             return (self.radius_freedom_mark_resolved(g), g);
+        }
+        if self.is_app_set(g) {
+            return (self.set_mark_resolved(g), g);
         }
         let node = &self.g_nodes[g];
         assert!(
@@ -1964,6 +1979,9 @@ impl<F: Application> System<F> {
         }
         if self.is_radius_freedom(g) {
             return self.radius_freedom_resolve(p, g, unknown);
+        }
+        if self.is_app_set(g) {
+            return self.set_resolve(p, g, unknown);
         }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");

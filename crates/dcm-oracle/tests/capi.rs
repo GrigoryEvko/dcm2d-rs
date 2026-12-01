@@ -97,27 +97,24 @@ fn library_path() -> PathBuf {
 /// The file name of the request that calls a stub of the C library, not a scenario.
 const STUB_REQUEST: &str = "stub";
 
-/// The name of a function that is a stub of the C library: `DCM_add_conic_g(ds, app_ptr, conic_data, conic_status)`
-/// (0x39a750).
-const STUB_FUNCTION: &std::ffi::CStr = c"DCM_add_conic_g";
+/// The name of a function that is a stub of the C library: `DCM_deduce_constraints0(ds, value1, value2, d_type)`.
+const STUB_FUNCTION: &std::ffi::CStr = c"DCM_deduce_constraints0";
 
 /// Call [`STUB_FUNCTION`] of the C library with null arguments. The stub reads no argument and stops the process.
 fn call_stub() -> ! {
-    use std::ffi::c_void;
+    use std::ffi::{c_int, c_void};
     let path = library_path();
     let library =
         Library::open(&path).unwrap_or_else(|error| panic!("cannot open the C library {}: {error}", path.display()));
     let address = library.symbol(STUB_FUNCTION).expect("the C library exports the stub");
-    // SAFETY: the symbol is a C function with a system, an application pointer, and two data pointers. The stub reads
-    // no argument.
+    // SAFETY: the symbol is a C function with a system, two doubles, and a constraint type. The stub reads no argument.
     let stub = unsafe {
-        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void)>(
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, f64, f64, c_int) -> c_int>(
             address.as_ptr(),
         )
     };
-    let null = std::ptr::null_mut();
     // SAFETY: refer to the transmute. The stub does not return.
-    unsafe { stub(null, null, null, null) };
+    unsafe { stub(std::ptr::null_mut(), 0.0, 0.0, 0) };
     panic!("the stub {} returned", STUB_FUNCTION.to_string_lossy())
 }
 
@@ -347,7 +344,11 @@ fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // The child calls `DCM_add_conic_g`, which is a stub of the C library.
-    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_add_conic_g stops the child process");
-    assert!(cause.contains("DCM_add_conic_g has no implementation yet"), "{cause}");
+    // The child calls `DCM_deduce_constraints0`, which is a stub of the C library.
+    let cause =
+        run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_deduce_constraints0 stops the child process");
+    assert!(
+        cause.contains("DCM_deduce_constraints0 has no implementation yet"),
+        "{cause}"
+    );
 }

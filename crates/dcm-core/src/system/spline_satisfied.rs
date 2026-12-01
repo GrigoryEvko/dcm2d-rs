@@ -70,7 +70,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a helper object (+288), for no p node, for a specified discontinuity side, for a COINCIDENT c with a helper
-    /// object, of the type EQUAL or CURVE_LENGTH, and for a curve that is not a spline: task B.3. Also for the panics
+    /// object, of the type EQUAL or CURVE_LENGTH, and for a curve that is not a spline or a conic: task B.3. Also for
+    /// the panics
     /// of the called functions.
     pub(crate) fn parameter_value_satisfied(&self, d: Id<DNode>) -> bool {
         assert!(
@@ -99,7 +100,7 @@ impl<F: Application> System<F> {
         let curve = self.bonds[h].g_node;
         let other = self.other_node(h);
         assert!(
-            self.geometry(curve).kind == GeometryKind::SPLINE,
+            matches!(self.geometry(curve).kind, GeometryKind::SPLINE | GeometryKind::CONIC),
             "DCM2_p_node::relaxed_parameter_value (0x853940) of the geometry type {} comes with task B.3",
             self.geometry(curve).kind.0
         );

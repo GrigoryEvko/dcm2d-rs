@@ -292,6 +292,9 @@ impl<F: Application> System<F> {
             // `DCM2_normal_d_node::clean_up` (0x7403c0): the support array (+312) goes, and +320 becomes the node
             // itself. The clean up of the nodes erases the support d nodes from the system dimension list.
             *class = crate::system::normal::NormalClass::default();
+        } else if let Some(class) = &mut self.d_nodes[d].equal_derivative {
+            // `DCM2_equal_derivative_d_node::clean_up` (0x45f5e0): null into the equal size (+320).
+            class.equal_size = None;
         } else {
             self.stop_at_override(d, 37);
         }

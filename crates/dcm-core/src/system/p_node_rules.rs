@@ -675,19 +675,21 @@ impl<F: Application> System<F> {
     /// to 6, each d node of the type 15 or 24 in the bond list (+168) whose first bond is on `g` gives
     /// `set_flag_on_identicals` (0x5efc50) to the node of its second bond.
     ///
-    /// # Panics
-    ///
-    /// For a conic (the type 6): `DCM2_conic_g_node_data::set_flag_on_dependees` (0x309b30) flags the control points,
-    /// and the port has no conic node data.
+    /// The conic node data (the vtable 0xDA7A88) has `DCM2_conic_g_node_data::set_flag_on_dependees` (0x309b30): with
+    /// `true`, each control g node that is not null gets `set_flag_on_identicals`, then the rho variable (node data
+    /// +40) gets the flag if it is not fixed (+140 is not 0), then the base function.
     pub(super) fn curve_dependees(&self, g: Id<GNode>) -> HashSet<Id<GNode>> {
-        if self.geometry(g).kind.0 == 6 {
-            not_ported(
-                "DCM2_conic_g_node_data::set_flag_on_dependees (the control points of a conic) in \
-                 DCM2_process_equal_parameters",
-                0x30_9b30,
-            );
-        }
         let mut flagged = HashSet::new();
+        if let Some(conic) = self.geometry(g).conic.as_deref() {
+            for &cp in conic.control_nodes.iter().flatten() {
+                self.flag_active_identicals(cp, &mut flagged);
+            }
+            if let Some(v) = conic.rho_variable
+                && self.g_nodes[v].fixed != super::nodes::FixedState::FIXED
+            {
+                flagged.insert(v);
+            }
+        }
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = &self.d_nodes[self.bonds[h].d_node];
             if matches!(d.kind.0, 15 | 24) && self.bonds[d.bonds[0]].g_node == g {

@@ -232,13 +232,16 @@ impl<F: Application> System<F> {
 
     /// `DCM2_r_node::application_between_rigid()` (slot 146, 0x6f9de0). O(1).
     ///
-    /// An r node with a variable (+128) gives `false`: the port makes no variable of an r node (`DCM_add_vr`, task
-    /// B.2). A fixed node (+140 is 0) with no lock fixing ([`Self::fixing_by_lock`], 0x5e5670, which the original
-    /// asks only for a fixed node) gives `true`. Else the result is `true` only if the node or a child is in a rigid
-    /// set of the type 10: the port has no set, thus `false`. The lock r node and the other r node classes use this
-    /// slot of the base class (the vtables 0xe0fa80, 0xe11670, 0xe110f8, and 0xe0fff8).
+    /// An r node with a variable (+128, `DCM_add_vr`) gives `false`. A fixed node (+140 is 0) with no lock fixing
+    /// ([`Self::fixing_by_lock`], 0x5e5670, which the original asks only for a fixed node) gives `true`. Else the
+    /// result is `true` only if the node or a child is in a rigid set of the type 10: the port has no set, thus
+    /// `false`. The lock r node and the other r node classes use this slot of the base class (the vtables 0xe0fa80,
+    /// 0xe11670, 0xe110f8, and 0xe0fff8).
     #[must_use]
     pub fn r_application_between_rigid(&self, r: Id<RNode>) -> bool {
+        if self.r_nodes[r].variable.is_some() {
+            return false;
+        }
         let g = self.r_nodes[r].g_node;
         let fixed = self.g_nodes[g].fixed == super::nodes::FixedState::FIXED;
         let set_walk = !fixed || self.fixing_by_lock(g);

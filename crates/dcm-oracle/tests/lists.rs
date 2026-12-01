@@ -731,6 +731,7 @@ fn line_computes(
                 frustum: None,
                 spline: None,
                 offset: None,
+                conic: None,
             };
             let read = TransformValue::from_core(&bond.transform(&view));
             let (p, d) = (bond.value(&view), bond.direction(&view));

@@ -1903,6 +1903,11 @@ impl<F: Application> System<F> {
         let d = match cf.owner {
             Cf::Dimension(d) => d,
             Cf::Equation(e) => return self.lc_e_stack_as_support(p, e, lc),
+            Cf::Radius(_) => not_ported(
+                "lc_stack_v_as_support of the cf node of the variable of an r node",
+                0x67_14f0,
+                "B.2",
+            ),
         };
         if !self.lc_d_stack_as_support(p, d, lc) {
             return false;

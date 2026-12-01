@@ -991,8 +991,8 @@ impl<F: Application> System<F> {
     ///    of that point (`store_all_active(6)`, from the top of the stack) whose other end is a line that is TANGENT
     ///    to the circle (`tangent_to`) gives `false`.
     /// 2. An r node that is not rigid (bit 0 of +232) gives `true`.
-    /// 3. A rigid r node with no variable (+128) gives L ≤ |v| (`comisd` with `setbe`: a NaN gives `true`), with v
-    ///    the solved value (slot 95, `r_solved_value`). The port makes no variable of an r node.
+    /// 3. A rigid r node with a variable (+128) gives `true`. With no variable, it gives L ≤ |v| (`comisd` with
+    ///    `setbe`: a NaN gives `true`), with v the solved value (slot 95, `r_solved_value`).
     fn r_node_scalable(&self, r: Id<RNode>) -> bool {
         let g = self.r_nodes[r].g_node;
         if matches!(self.geometry(g).kind.0, 2 | 12)
@@ -1008,7 +1008,7 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        if !self.r_nodes[r].rigid {
+        if !self.r_nodes[r].rigid || self.r_nodes[r].variable.is_some() {
             return true;
         }
         jbe(self.globals.resolutions.linear, self.r_solved_value(r).abs())
@@ -1228,10 +1228,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_r_node::scale_invariant()` (slot 108, 0x93f610): an r node with a variable (+128) or an angle (slot 105,
-    /// [`Self::r_an_angle`]). The port makes no variable of an r node. O(1).
+    /// [`Self::r_an_angle`]). O(1).
     #[must_use]
     pub fn r_scale_invariant(&self, r: Id<RNode>) -> bool {
-        self.r_an_angle(r)
+        self.r_nodes[r].variable.is_some() || self.r_an_angle(r)
     }
 
     /// The rows of an r node: `DCM2_r_node::n_constraints()` (slot 64, 0x93dd30) gives 1. A renormalise r node has its

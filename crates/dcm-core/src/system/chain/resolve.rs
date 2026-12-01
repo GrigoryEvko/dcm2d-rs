@@ -35,14 +35,27 @@ impl<F: Application> System<F> {
             .expect("a chain g node has chain data")
     }
 
-    /// `DCM2_g_node::global_fixed_state()` (0x5e6490): 2 if bit 3 of +492 is set, else the fixed state (+140). The
-    /// set branch (slots 80 and 56 of the list) does not apply to a node of a partition list. O(1).
+    /// `DCM2_g_node::global_fixed_state()` (0x5e6490): 2 if bit 3 of +492 is set, else the fixed state (+140). O(1).
+    ///
+    /// For a member of a set (`my_set`, slots 80 and 56 of the list), the result depends on the fixed state s of the
+    /// set: a fixed member gives 0, and a free member gives s. A frozen member gives 0 if bit 31 of its flag word
+    /// +488 is set, else 1 if s is not 2, else 2.
     pub(crate) fn global_fixed_state(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
-        if node.flags_492 & GLOBALLY_FREE != 0 {
+        let own = if node.flags_492 & GLOBALLY_FREE != 0 {
             2
         } else {
             node.fixed.0
+        };
+        let Some(set) = self.my_set(g) else {
+            return own;
+        };
+        let set_state = self.g_nodes[set].fixed.0;
+        match node.fixed.0 {
+            1 if node.flags & 0x8000_0000 != 0 => 0,
+            1 if set_state != 2 => 1,
+            1 | 2 => set_state,
+            other => 2 * i32::from(other != 0),
         }
     }
 
@@ -461,6 +474,7 @@ impl<F: Application> System<F> {
             equal: None,
             directed_class: None,
             normal: None,
+            equal_derivative: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);

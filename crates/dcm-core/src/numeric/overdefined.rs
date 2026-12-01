@@ -155,7 +155,7 @@ impl<F: Application> System<F> {
     }
 
     /// The r nodes of the active radius bonds (+176, the count at its +16) of a g node, from the head. O(r).
-    fn active_radius_nodes(&self, g: Id<GNode>) -> Vec<Id<RNode>> {
+    pub(crate) fn active_radius_nodes(&self, g: Id<GNode>) -> Vec<Id<RNode>> {
         let node = &self.g_nodes[g];
         let Some(list) = node.radius_bonds else {
             return Vec::new();

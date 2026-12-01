@@ -124,8 +124,8 @@ impl<F: Application> System<F> {
             return;
         }
         let sets = data.sets != 0 || data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets != 0;
-        if sets || nodes.iter().any(|&g| self.geometry(g).type_bit & 0x400_0380 != 0) {
-            not_ported("the set nodes of DCM2_prune_constrained_to_fixed", 0x4f_c33a);
+        if sets {
+            self.fo_set_pre_resolve(&nodes);
         }
         let mut walked = HashSet::new();
         for &g in &nodes {
@@ -161,6 +161,43 @@ impl<F: Application> System<F> {
             }
         }
         self.fo_case_7(&nodes);
+    }
+
+    /// The block of the sets of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 385 thru 882), with a set
+    /// count in the global data (+104 thru +116). `nodes` is the unknown list from the head. O(n) in the nodes.
+    ///
+    /// Each node of the list, from the head, leaves the list: a node that is not a rigid set (the type 10), a point, or
+    /// a line goes to "g_ignore". A rigid set with no member gets slot 165 (`DCM2_set_g_node::resolvable`, 0x95f4e0):
+    /// with the internal status 2 the result is 0, and the set goes to "g_done". Else the s index gets the case 4, the
+    /// result is 4, and the set goes to "g_pre_resolved" with the flag of the block. At the end, each node goes back to
+    /// the head of the unknown list from the last node of `nodes`, thus the list has its sequence again.
+    ///
+    /// After the block, each set with members and with no flag gets `prune_redundant_constraints` of the set if no
+    /// member is frozen (lines 853 thru 878). Then the walk of the members after the fixed occ cases (lines 1838 thru
+    /// 1987), and `regenerate_parametrics` (slot 226) of each set that is not rigid (lines 1989 thru 2003), act only
+    /// on members.
+    ///
+    /// # Panics
+    ///
+    /// For a point, a line, or a set with members in the list: the counts of the bonds, slot 165 of a point or a line,
+    /// and the passive bonds of the block come with task C.1ev.
+    fn fo_set_pre_resolve(&mut self, nodes: &[Id<GNode>]) {
+        for &g in nodes {
+            let kind = self.geometry(g).kind.0;
+            let set_members = self.is_app_set(g) && !self.set_members(g).is_empty();
+            assert!(
+                !(kind <= 1 || set_members),
+                "the pre-resolve of the points, the lines, and the set members of DCM2_prune_constrained_to_fixed \
+                 (0x4fc33a) comes with task C.1ev"
+            );
+            if kind != 10 {
+                continue;
+            }
+            let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+            if self.g_nodes[g].s_status[k] != 2 {
+                self.set_s_index_case(g, crate::resolve::s_index::SIndexCase::LARGE);
+            }
+        }
     }
 
     /// Slot 58 of a d node with the status 14 (`DCM2_d_node::prune(14)`, 0x4145f0), refer to
