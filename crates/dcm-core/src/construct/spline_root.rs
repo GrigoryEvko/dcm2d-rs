@@ -1920,9 +1920,16 @@ pub fn spline_jiggle_value(curve: &BondGeometry, t: f64, factor: f64, size: f64,
     let limits = curve.spline_limits();
     let (hi, lo) = (limits.hi, limits.lo);
     let m = t;
-    let mut v = transformed_spline_evaluator(curve, &globals.view, globals.accuracy, m)
-        .first
-        .length();
+    // Slot 61 asks for P and P′ (0x61b8f0). A parametric curve of the application has no gap in its map here (its
+    // evaluator stops by name at a gap), thus slots 225 and 226 give their argument.
+    let first = if curve.kind == GeometryKind::PARAMETRIC {
+        curve
+            .parametric_app_evaluator(&globals.view, m, true, PN_DEFAULT, super::parametric::POINT_AND_TANGENT)
+            .first
+    } else {
+        transformed_spline_evaluator(curve, &globals.view, globals.accuracy, m).first
+    };
+    let mut v = first.length();
     if globals.accuracy > v {
         v = (hi - lo) * f64::from_bits(0x3F84_7AE1_47AE_147B);
     }

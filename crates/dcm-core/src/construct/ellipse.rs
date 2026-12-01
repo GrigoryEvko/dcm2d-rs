@@ -1044,7 +1044,10 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE
+        ),
         "DCM2_t_p_pa (0x78cc00) of the partner type {} comes with task G.7",
         curve.kind.0
     );
