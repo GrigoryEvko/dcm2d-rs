@@ -920,21 +920,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_spline_update_rules::shape_is_rigid` (0x999340) for the spline `g`: `true` for a fixed spline, a `RIGID`
-    /// spline, and a `FLEXIBLE` spline in a rigid set or with a part child. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a spline with an r node: `DCM2_g_node::has_lock_whole_rnode` comes with task B.3.
+    /// spline, a spline with a `DCM_LOCK_WHOLE` ([`Self::has_lock_whole_rnode`]), and a `FLEXIBLE` spline in a rigid
+    /// set or with a part child. O(b) in the radius bonds of the spline.
     fn spline_shape_is_rigid(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         let rigidity = self.spline(g).rigidity;
-        if node.fixed == FixedState::FIXED || rigidity == 0 {
+        if node.fixed == FixedState::FIXED || rigidity == 0 || self.has_lock_whole_rnode(g) {
             return true;
         }
-        assert!(
-            node.app_r_nodes.is_empty(),
-            "has_lock_whole_rnode in shape_is_rigid (0x999340) comes with task B.3"
-        );
         // The port has no rigid set (task B.5): `in_rigid_set` is false.
         rigidity == 3 && !node.part_children.is_empty()
     }
