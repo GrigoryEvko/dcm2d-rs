@@ -15,6 +15,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
+use super::conic::{FIXED_RHO_BEZIER, FIXED_SHAPE_BEZIER, PARABOLA, RIGID, SCALABLE};
 use super::nodes::{DNode, FixedState, GNode, Geometry};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -28,16 +29,6 @@ use crate::model::status::NodeStatus;
 const SET_TYPE_BITS: u32 = 0x400_0380;
 /// The status `UNRESOLVED` of `DCM2_g_node::set_status` in `process_conic`.
 const UNRESOLVED: i32 = 1;
-/// `DCM_CONIC_RIGIDITY_RIGID`
-const RIGID: i32 = 0;
-/// `DCM_CONIC_RIGIDITY_SCALABLE`
-const SCALABLE: i32 = 1;
-/// `DCM_CONIC_TYPE_FIXED_SHAPE_BEZIER`
-const FIXED_SHAPE_BEZIER: i32 = 1;
-/// `DCM_CONIC_TYPE_FIXED_RHO_BEZIER`
-const FIXED_RHO_BEZIER: i32 = 2;
-/// `DCM_CONIC_SHAPE_PARABOLA`
-const PARABOLA: i32 = 1;
 /// The kind (+556) of a rho variable: the constructor 0xb7da80 writes 3.
 const RHO_KIND: i32 = 3;
 
@@ -270,7 +261,12 @@ impl<F: Application> System<F> {
     /// The internal point of the control vector `i` of the conic `g` in `process_conic` (0x3103f0): a `DCM2_point` at
     /// slot 159 (`conic_control_point(i, false)`), the g node of the type 0 at the head of `list` (internal), slot
     /// 194 (`initialise`), the identity class (+144) of the partition counter +2508 plus 1, and the entry `i` of the
-    /// control g nodes. The original writes no creation number. O(1).
+    /// control g nodes. O(1).
+    ///
+    /// The constructor `DCM2_g_node(ap, list, 0, ...)` (0x5e4ee0) gets the `DCM2_point` as its application pointer,
+    /// thus `make_geometry_data` (0x5e4750) gives the point the next creation number (`set_creation_number`, 0x5e46c0).
+    /// `gdb` measured `cb_conic_update`: the three control points of the conic get the numbers 5, 6, and 7, after the
+    /// number 4 of the rho variable.
     fn new_control_point(&mut self, g: Id<GNode>, i: usize, list: Id<NodeList<GNode>>) -> Id<GNode> {
         let position = self.conic(g).active().curve.conic_control_point(i);
         let mut geometry = Geometry::new(GeometryKind::POINT, AppPtr::NULL, true);
@@ -278,6 +274,7 @@ impl<F: Application> System<F> {
         geometry.cached = Some(GeometryValue::Point { position });
         let bonds = self.bond_lists.insert(NodeList::new());
         let cp = self.insert_g_node(geometry, bonds);
+        self.set_creation_number(cp);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, cp, Some(list), None);
         let p = self.partition_of(g);
         self.initialise_g_node(p, cp);
@@ -304,10 +301,7 @@ impl<F: Application> System<F> {
         let nodes = self.conic(g).control_nodes.clone();
         for (i, cp) in nodes.into_iter().enumerate() {
             let Some(cp) = cp else { continue };
-            let p = match self.cached_value(cp) {
-                Some(GeometryValue::Point { position }) => self.transformed_position(cp, position),
-                other => panic!("the control g node of a conic has the cache {other:?}, not a point"),
-            };
+            let p = self.conic_control_value(cp);
             self.conic_mut(g).active_mut().curve.set_control_point(i, p);
         }
         self.update_conic_geometry(g);
@@ -347,10 +341,7 @@ impl<F: Application> System<F> {
         let nodes = self.conic(g).control_nodes.clone();
         for (i, cp) in nodes.into_iter().enumerate() {
             let Some(cp) = cp else { continue };
-            let p = match self.cached_value(cp) {
-                Some(GeometryValue::Point { position }) => self.transformed_position(cp, position),
-                other => panic!("the control g node of a conic has the cache {other:?}, not a point"),
-            };
+            let p = self.conic_control_value(cp);
             self.conic_mut(g).active_mut().curve.set_control_point(i, p);
         }
         self.update_conic_geometry(g);

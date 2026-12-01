@@ -298,12 +298,14 @@ impl<F: Application> System<F> {
             && bg2.kind == GeometryKind::ELLIPSE
             && available == [false, true]
             && data.parameters[1].is_some();
-        let spline_point = bg1.kind == GeometryKind::SPLINE
+        // A conic takes the path of a spline (refer to `spline_point_dimension_points`).
+        let curve = |k: GeometryKind| matches!(k, GeometryKind::SPLINE | GeometryKind::CONIC);
+        let spline_point = curve(bg1.kind)
             && bg2.kind == GeometryKind::POINT
             && available == [true, false]
             && data.parameters[0].is_some();
         let point_spline = bg1.kind == GeometryKind::POINT
-            && bg2.kind == GeometryKind::SPLINE
+            && curve(bg2.kind)
             && available == [false, true]
             && data.parameters[1].is_some();
         if !a1 {

@@ -321,7 +321,8 @@ impl<F: Application> System<F> {
     ///
     /// Slot 211 of a variable g node is `DCM2_variable_g_node::invert_transform` (0xb7e1f0): slot 22 of its scalar
     /// freedom ([`crate::model::scalar_freedom::invert_transform`]), with no test of the type bits. The node data of a
-    /// spline adds the steps of [`Self::spline_invert_transform`] after the base function.
+    /// spline adds the steps of [`Self::spline_invert_transform`] after the base function, and the node data of a
+    /// conic the steps of [`Self::conic_invert_transform`].
     pub fn invert_transforms(&mut self, list: Id<NodeList<GNode>>) {
         let k = self.globals.apply_state.slot();
         let epsilon = self.globals.resolutions.relative;
@@ -336,8 +337,10 @@ impl<F: Application> System<F> {
                 let inverse = geometry.slots.slots[k].inverse(epsilon);
                 geometry.slots.slots[k].copy_from(&inverse);
             }
-            if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
-                self.spline_invert_transform(g, false);
+            match self.geometry(g).kind {
+                crate::model::kinds::GeometryKind::SPLINE => self.spline_invert_transform(g, false),
+                crate::model::kinds::GeometryKind::CONIC => self.conic_invert_transform(g, false),
+                _ => {}
             }
         }
     }
@@ -351,7 +354,8 @@ impl<F: Application> System<F> {
     ///
     /// Slot 212 of a variable g node is `DCM2_variable_g_node::invert_transform_last_step` (0xb7e200): slot 23 of its
     /// scalar freedom ([`crate::model::scalar_freedom::invert_transform_last_step`]). The node data of a spline adds
-    /// the steps of [`Self::spline_invert_transform`] after the base function.
+    /// the steps of [`Self::spline_invert_transform`] after the base function, and the node data of a conic the steps
+    /// of [`Self::conic_invert_transform`].
     pub fn invert_transforms_last_step(&mut self, list: Id<NodeList<GNode>>) {
         let epsilon = self.globals.resolutions.relative;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -377,8 +381,10 @@ impl<F: Application> System<F> {
                     copy.copy_from(&old);
                 }
             }
-            if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
-                self.spline_invert_transform(g, true);
+            match self.geometry(g).kind {
+                crate::model::kinds::GeometryKind::SPLINE => self.spline_invert_transform(g, true),
+                crate::model::kinds::GeometryKind::CONIC => self.conic_invert_transform(g, true),
+                _ => {}
             }
         }
     }

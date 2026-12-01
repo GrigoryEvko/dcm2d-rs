@@ -231,12 +231,12 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The splines of the three lists of `p` (the unknown list +56, the resolved list +72, and the unresolved list
-    /// +80), each from the head, that are their own original (slot 62). O(n) in the nodes.
+    /// The splines and the conics of the three lists of `p` (the unknown list +56, the resolved list +72, and the
+    /// unresolved list +80), each from the head, that are their own original (slot 62). O(n) in the nodes.
     ///
     /// # Panics
     ///
-    /// For a conic that is its own original and for a set (refer to `incremental_spline`).
+    /// For a set (refer to `incremental_spline`).
     fn original_splines(&self, p: Id<Partition>, step: &str) -> Vec<Id<GNode>> {
         let q = &self.partitions[p];
         let mut splines = Vec::new();
@@ -253,7 +253,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::splines_and_conics_inter_eq_current(false)` (0x63c6a0) of `prepare_drag` (0x436530,
     /// the `e_status` 1 and 3): with a spline or a conic in the global data, `DCM2_spline::inter_eq_current` (0x5dd300)
     /// of each spline: `DCM2_spl_2d::reload` of the curve "inter" ([`Self::reload_curve`], in the apply state of the
-    /// caller). O(n) in the nodes, plus the control points.
+    /// caller). A conic gets `DCM2_conic::inter_eq_current` (0x306b50, [`Self::conic_reload_copy`]). O(n) in the nodes,
+    /// plus the control points.
     ///
     /// `gdb` measured the CAD model of the seed 13552: each `DCM_dynamic_evaluateg` after the first reloads "inter"
     /// here, and the `DCM_undo_evaluation(1)` after them takes that curve (`undo_last_step`).
@@ -266,6 +267,10 @@ impl<F: Application> System<F> {
             return;
         }
         for g in self.original_splines(p, "splines_and_conics_inter_eq_current") {
+            if self.geometry(g).kind == GeometryKind::CONIC {
+                self.conic_reload_copy(g, super::conic::INTER);
+                continue;
+            }
             let copy = self.reload_curve(g);
             self.spline_mut(g).inter = copy;
         }
@@ -280,6 +285,9 @@ impl<F: Application> System<F> {
     ///    0 (`DCM2_apply_transforms(globals, false, 0)`), `DCM2_spline::previous_eq_current` reloads "previous" from the
     ///    curve. The state 0 reads the control points with no transform.
     ///
+    /// A conic gets `DCM2_conic::swap_previous_inter` (0x3072b0, [`Self::conic_swap_previous_inter`]) and
+    /// `DCM2_conic::previous_eq_current` (0x306b40, [`Self::conic_reload_copy`]) in the same walks.
+    ///
     /// # Panics
     ///
     /// For the stops of `original_splines` and [`Self::reload_curve`].
@@ -289,11 +297,19 @@ impl<F: Application> System<F> {
         }
         let splines = self.original_splines(p, "splines_and_conics_swap_previous_inter");
         for &g in &splines {
+            if self.geometry(g).kind == GeometryKind::CONIC {
+                self.conic_swap_previous_inter(g);
+                continue;
+            }
             let spline = self.spline_mut(g);
             std::mem::swap(&mut spline.inter, &mut spline.previous);
         }
         let state = std::mem::take(&mut self.globals.apply_state);
         for &g in &splines {
+            if self.geometry(g).kind == GeometryKind::CONIC {
+                self.conic_reload_copy(g, super::conic::PREVIOUS);
+                continue;
+            }
             let copy = self.reload_curve(g);
             self.spline_mut(g).previous = copy;
         }

@@ -18,6 +18,7 @@ pub mod chirality;
 pub mod circle_root;
 pub mod compute;
 pub mod conic;
+pub mod conic_compute;
 pub mod conic_process;
 pub mod constrained_to_fixed;
 pub mod copy;

@@ -284,15 +284,19 @@ impl<F: Application> System<F> {
     /// `regenerate_during_compute` (0x8fd980) writes the control point 2 = (3.5, 2.0) into the curve in the state 4
     /// (refer to [`super::spline_shape`]). At t = 0.0, P′ = (3.0, 6.0) and τ = 0x3d32a24742139ed9.
     ///
+    /// A conic has the limits 1 and 0 (`parametric_limits`, 0x305a80), no discontinuity, and the conic evaluator as
+    /// slot 61. `gdb` measured τ = E (0x3ce4000000000000) at the step 1 for the two p nodes of the implied COINCIDENT
+    /// constraints of the conic of the seed 295 of the `api` profile: the limits +408 and +416 are 1 and 0.
+    ///
     /// # Panics
     ///
-    /// For a p node on a geometry that is not a spline (the slots 187, 227, and 61 of the other parametric types),
-    /// and for the panics of the called functions.
+    /// For a p node on a geometry that is not a spline or a conic (the slots 187, 227, and 61 of the other parametric
+    /// types), and for the panics of the called functions.
     #[must_use]
     pub fn p_node_values_differ(&self, p: Id<PNode>, f: bool, at: ApplyState) -> bool {
         let g = self.parametric(p);
         let kind = self.geometry(g).kind;
-        if kind != GeometryKind::SPLINE {
+        if kind != GeometryKind::SPLINE && kind != GeometryKind::CONIC {
             not_ported(
                 &format!("DCM2_p_node::values_differ of a p node on the geometry type {}", kind.0),
                 0x85_34c0,
@@ -300,15 +304,27 @@ impl<F: Application> System<F> {
         }
         let r = &self.globals.resolutions;
         let lg = self.globals.linear_accuracy;
-        let mut tolerance = self.spline(g).limits.accuracy(r.relative);
+        let conic = kind == GeometryKind::CONIC;
+        let limits = if conic {
+            crate::model::help_parameter::ParametricLimits {
+                limited: true,
+                hi: 1.0,
+                lo: 0.0,
+            }
+        } else {
+            self.spline(g).limits
+        };
+        let mut tolerance = limits.accuracy(r.relative);
         let end = self.p_node_end(p);
         let side = end_discon_side(&end);
         let t = end.help.parameter(self.globals.apply_state, true);
         let globals = self.bond_globals();
-        let first: Vec2 = self
-            .bond_geometry(g)
-            .spline_evaluator(&globals.view, t, true, side)
-            .first;
+        let geometry = self.bond_geometry(g);
+        let first: Vec2 = if conic {
+            geometry.conic_evaluator(&globals.view, t, true).first
+        } else {
+            geometry.spline_evaluator(&globals.view, t, true, side).first
+        };
         if first.length() > r.relative {
             tolerance = maxsd((TOLERANCE_FACTOR * lg) / first.length(), tolerance);
         }
