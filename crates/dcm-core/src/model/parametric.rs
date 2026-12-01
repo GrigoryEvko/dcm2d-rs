@@ -143,6 +143,10 @@ pub struct InternalDiscontinuity {
     pub lower_index: i32,
     /// The index of the upper side (+124)
     pub upper_index: i32,
+    /// The curve data that `position_and_derivatives` (0x3c0930) keeps, for the lower side (index 0) and the upper
+    /// side (index 1): the point (+24, +40), the first derivative (+56, +72), and the second derivative (+88, +104).
+    /// `None` is a clear bit of the flags +128
+    pub curve: [[Option<Vec2>; 3]; 2],
 }
 
 /// `DCM2_discontinuity_map` (0x38 bytes, constructor 0x3bfb30) of a parametric curve (+448).
@@ -227,6 +231,7 @@ impl DiscontinuityMap {
                 mapped: lower - gaps,
                 lower_index,
                 upper_index,
+                curve: [[None; 3]; 2],
             });
             if !crate::branch::jbe(upper - lower, accuracy) {
                 self.has_gaps = true;
@@ -282,6 +287,39 @@ impl DiscontinuityMap {
         );
         t
     }
+}
+
+/// The bound handler of a parametric curve (+456 and +464), which `DCM2_parametric::new_bound_handler` (0x772110)
+/// makes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BoundHandler {
+    /// `DCM2_para_limits` (0x2ba4a0) of a curve with limits and no discontinuity. Its limits are the two limits of
+    /// slot 66, thus the port keeps no value
+    Limits,
+    /// `DCM2_period_limits` (0x2ba520) of a curve with no limits and no discontinuity. `BH_update` (0x2b9d00) writes
+    /// the two limits of slot 66 into its two `DCM2_periodic_limit` objects, thus the port keeps no value
+    Period,
+    /// `DCM2_gen_bound_handler` (0x2ba590) of a curve with discontinuities
+    General(GenBoundHandler),
+}
+
+/// The data of a `DCM2_gen_bound_handler` (0x38 bytes) that the port reads. The bounds (+16, the count +24) are a
+/// limit, the `DCM2_discontinuity` objects 1 thru n of the map, and a limit. A discontinuity object reads its curve
+/// data through slot 74 of the curve, thus through the cache of the map, and the port keeps no copy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct GenBoundHandler {
+    /// The byte +49: the curve has no limits (slot 66 gives `false`), thus the two limits are `DCM2_periodic_limit`
+    /// objects. Else they are `DCM2_curve_limit` objects
+    pub periodic: bool,
+    /// The byte +48: the result of the last `update_limits`, and `BH_same_topology` writes 1 when the topology is
+    /// the same
+    pub valid: bool,
+    /// The count of the bounds (+24): the number of discontinuities plus 2
+    pub count: usize,
+    /// The value of the lower limit (+32 of the bound 0)
+    pub lo: f64,
+    /// The value of the upper limit (+32 of the last bound)
+    pub hi: f64,
 }
 
 /// `DCM2_gm_extension` (0x30 bytes): the extension of a parametric curve at one end.
