@@ -531,34 +531,50 @@ fn directed_line_through_ignores_a_bond_that_is_not_a_coincident_to_a_line() {
 #[test]
 fn directed_line_through_ignores_a_line_with_a_far_base_point() {
     // The line through the point is parallel to F, but its base point (1, 0) is far from h = (0, 0).
-    let (s, point, fixed) = line_through([1.0, 0.0], [1.0, 0.0]);
+    let (mut s, point, fixed) = line_through([1.0, 0.0], [1.0, 0.0]);
     let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
     assert_eq!(found, None);
 }
 
 #[test]
 fn directed_line_through_ignores_a_near_line_that_is_not_parallel() {
-    let (s, point, fixed) = line_through([0.0, 0.0], [0.0, 1.0]);
+    let (mut s, point, fixed) = line_through([0.0, 0.0], [0.0, 1.0]);
     let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
     assert_eq!(found, None);
     // A line that is parallel to F fails the perpendicular test.
-    let (s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
+    let (mut s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
     let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PERPENDICULAR);
     assert_eq!(found, None);
 }
 
 #[test]
-#[should_panic(expected = "the walk of DCM2_collect_bonds_on_set in directed_line_through (0x5fd880)")]
-fn directed_line_through_stops_at_a_near_parallel_line() {
-    let (s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
-    s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
+fn directed_line_through_needs_a_parallel_to_the_fixed_line_in_the_set() {
+    // The near line is parallel to F, but no PARALLEL joins the set of the line to F.
+    let (mut s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
+    let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
+    assert_eq!(found, None);
+    let (mut s, point, fixed) = line_through([0.0, 0.0], [0.0, 1.0]);
+    let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PERPENDICULAR);
+    assert_eq!(found, None);
 }
 
 #[test]
-#[should_panic(expected = "the walk of DCM2_collect_bonds_on_set in directed_line_through (0x5fd880)")]
-fn directed_line_through_stops_at_a_near_perpendicular_line() {
-    let (s, point, fixed) = line_through([0.0, 0.0], [0.0, 1.0]);
-    s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PERPENDICULAR);
+fn directed_line_through_finds_a_near_line_with_a_parallel_to_the_fixed_line() {
+    let (mut s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
+    let coincident = s.bonds[s.active_bonds(point)[0]].d_node;
+    let line = s.partner(s.active_bonds(point)[0]);
+    s.app.dimensions.insert(6, (DType::Parallel, 0.0));
+    let parallel = s.add_d(AppPtr::from_addr(6), line, fixed).expect("a PARALLEL");
+    // A COINCIDENT of a point and a line and a PARALLEL have no property bit 0. Thus the walk stays on the line and
+    // collects its two bonds.
+    let stack = s.collect_bonds_on_set(line);
+    let mut collected: Vec<_> = stack.iter().map(|&h| s.bonds[h].d_node).collect();
+    collected.sort();
+    let mut wanted = vec![coincident, parallel];
+    wanted.sort();
+    assert_eq!(collected, wanted);
+    let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
+    assert_eq!(found, Some((line, coincident)));
 }
 
 #[test]
@@ -664,10 +680,37 @@ fn reset_chirality_of_the_original_stops() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_ig_dir_dist_line::update_geometry (0x661b40)")]
-fn the_update_of_a_line_of_the_construction_stops() {
-    let (mut s, _, _, [_, l1, _], _) = constructed();
+fn the_update_of_a_line_of_the_construction_moves_it_to_its_end() {
+    let (mut s, d, _, [_, l1, l2], _) = constructed();
+    let [p1, p2] = ends(&s, d);
+    let view = s.bond_globals().view;
+    s.geometry_mut(l1).cached = Some(GeometryValue::Line {
+        point: Vec2::new(5.0, 6.0),
+        direction: Vec2::new(0.6, 0.8),
+    });
+    for line in [l1, l2] {
+        s.update_geometry_object(line);
+    }
+    let normal = (1.0_f64.to_bits(), (-0.0_f64).to_bits());
+    for (line, end) in [(l1, p1), (l2, p2)] {
+        let (point, direction) = line_of(&s, line);
+        assert_eq!(point, s.bond_geometry(end).value(&view));
+        assert_eq!((direction.x.to_bits(), direction.y.to_bits()), normal);
+    }
+}
+
+#[test]
+fn the_update_of_a_line_with_an_end_with_no_update_keeps_the_line() {
+    let (mut s, d, _, [_, l1, _], _) = constructed();
+    let [p1, _] = ends(&s, d);
+    let before = Some(GeometryValue::Line {
+        point: Vec2::new(5.0, 6.0),
+        direction: Vec2::new(0.6, 0.8),
+    });
+    s.geometry_mut(l1).cached = before;
+    s.g_nodes[p1].flags |= crate::system::drag_circle::G_NO_CONCENTRIC_UPDATE;
     s.update_geometry_object(l1);
+    assert_eq!(s.geometry(l1).cached, before);
 }
 
 #[test]

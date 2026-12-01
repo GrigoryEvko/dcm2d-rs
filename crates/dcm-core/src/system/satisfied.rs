@@ -580,17 +580,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::distance_satisfied`]. Also for a directed distance with no `correct` (task S.3).
+    /// As [`Self::distance_satisfied`].
     fn distance_satisfied_correct(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
         if node.kind == ConstraintKind::DISTANCE && self.split_nodes.renormalised.contains_key(&d) {
             return self.renormalised_distance_satisfied(d, t);
         }
         if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
-            assert!(
-                correct,
-                "measure_directed_distance (0x4157f0) with the satisfied option 1 comes with task S.3"
-            );
+            // `measure_directed_distance` (0x4157f0) gives a2 (`correct`) only to slot 167 of the directed d node,
+            // which does not read it. Thus the two options give the same test.
             self.assert_no_satisfied_reads(d);
             return self.directed_distance_satisfied(d, t);
         }

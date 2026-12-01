@@ -41,6 +41,7 @@ use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, flags};
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
@@ -491,7 +492,7 @@ impl<F: Application> System<F> {
             ConstraintKind::PERPENDICULAR
         };
         let depth = self.g_nodes[c.g1].depth.max(self.g_nodes[c.g2].depth);
-        let (h1, h2) = self.directed_help_vectors(c.d, c.direction);
+        let (_, h1, h2) = self.directed_help_vectors(c.d, c.direction);
         let line = match fixed {
             Some(line) => line,
             None => self.create_fixed_direction_line(c, h1, h2, v, depth),
@@ -502,45 +503,62 @@ impl<F: Application> System<F> {
         c.g_stack.push(l1);
         let l2 = self.new_dir_dist_line(c, h2, normal, depth, false, false);
         c.g_stack.push(l2);
+        let mut aligned = true;
+        let mut supports = [None, None];
         if fixed.is_some() {
-            self.constrain_to_existing_line(c, line, c.g1, h1);
-            self.constrain_to_existing_line(c, line, c.g2, h2);
+            supports[0] = self.constrain_to_existing_line(c, l1, line, c.g1, h1, &mut aligned);
+            supports[1] = self.constrain_to_existing_line(c, l2, line, c.g2, h2, &mut aligned);
         }
-        let directed = self.construct_directed_constraints(c, [l1, l2], line, (h1, h2));
+        let directed = self.construct_directed_constraints(c, [l1, l2], line, aligned, supports, (h1, h2));
         c.d_stack.push(directed);
     }
 
     /// `DCM2_directed_distance_constructor::constrain_to_existing_line(L, F, g, h, &s, &a4)` (0x3bb700): an existing
-    /// line through the end g can replace the support of the new line L. O(b) in the bonds of g.
+    /// line M through the end g replaces the support of the new line L. The result is s, the d node of g and M, or
+    /// `None` with no such line. O(n + b) for the walk of [`Self::directed_line_through`].
     ///
-    /// [`Self::directed_line_through`] of g with F, h, and the type +124 gives a line M and its d node s with g. With
-    /// no line, the function does nothing (the scenarios reach only this path). From reading only, with a line M:
-    /// `make_constraint(L, M, COINCIDENT, list, null, false, null, +137, NOT_SPECIFIED, 3, false)` (0x5f0ff0), `a4`
-    /// becomes `false`, slot 253 of the COINCIDENT (`add_implied_parallel(list, true, &p, +137, 0, 0)`), slot 5
-    /// (`stack_non_construction`, 0x3ba3c0, a push onto the d stack +1200) of p if slot 253 is true, and then slot 5
-    /// of the COINCIDENT. The out value s goes to `add_directed_constraints`, which uses it as a support.
+    /// [`Self::directed_line_through`] of g with F, h, and the type +124 gives M and s. With no line, the function
+    /// does nothing. With a line M:
+    ///
+    /// 1. `make_constraint(L, M, COINCIDENT, list, null, false, null, +137, NOT_SPECIFIED, 3, false)` (0x5f0ff0): the
+    ///    d node constructor at the head of the list, slot 39 (`just_constructed`), and slot 51 (`initialise(0,
+    ///    true, false)`), which ends with slot 210 (`update_type_classes(true, true)`). With a5 false and no
+    ///    alignment, `prune_identity_class` and the pp alignment handler do not occur.
+    /// 2. `a4` becomes `false`.
+    /// 3. Slot 253 of the COINCIDENT (`add_implied_parallel(list, true, &p, +137, 0, 0)`,
+    ///    [`Self::add_implied_parallel_with`]). If it gives `true`, slot 5 of the constructor
+    ///    (`stack_non_construction`, 0x3ba3c0) pushes p onto the d stack (+1200).
+    /// 4. Slot 5 pushes the COINCIDENT onto the d stack.
     ///
     /// Measured with `gdb` in `x2_xy_distances`: the four calls (two for each directed distance) give no line. Slot 5
     /// of the vtable 0xd8ec70 is 0x3ba3c0.
     ///
     /// # Panics
     ///
-    /// For an existing line: the COINCIDENT of `make_constraint` with the argument +137, the implied PARALLEL, and
-    /// the existing supports of `add_directed_constraints` come with task B.4 (part q). Also as
-    /// [`Self::directed_line_through`].
-    fn constrain_to_existing_line(&self, c: &Constructor, fixed: Id<GNode>, g: Id<GNode>, h: Vec2) {
-        if self.directed_line_through(g, fixed, h, c.parallel_kind).is_some() {
-            not_ported(
-                "constrain_to_existing_line with an existing line",
-                0x3b_b700,
-                "B.4 (part q)",
-            );
+    /// As [`Self::directed_line_through`] and [`Self::add_implied_parallel_with`].
+    fn constrain_to_existing_line(
+        &mut self,
+        c: &mut Constructor,
+        line: Id<GNode>,
+        fixed: Id<GNode>,
+        g: Id<GNode>,
+        h: Vec2,
+        aligned: &mut bool,
+    ) -> Option<Id<DNode>> {
+        let (existing, support) = self.directed_line_through(g, fixed, h, c.parallel_kind)?;
+        let coincident = self.make_unpruned_constraint(line, existing, ConstraintKind::COINCIDENT, c.list);
+        self.update_type_classes_of_new_d(c.p, coincident);
+        *aligned = false;
+        if let Some(parallel) = self.add_implied_parallel_with(coincident, c.list, true, true) {
+            c.d_stack.push(parallel);
         }
+        c.d_stack.push(coincident);
+        Some(support)
     }
 
     /// `DCM2_g_node::directed_line_through(F, h, &s, kind)` (0x5fd880) on the end g: an existing line M through h
     /// that is parallel (`kind` PARALLEL) or perpendicular (another `kind`) to F, and its d node s with g. O(b) in
-    /// the bonds of g.
+    /// the bonds of g, plus a walk for each candidate.
     ///
     /// The walk reads the active bonds of g from the head. A bond is a candidate if its partner M is a line and its d
     /// node s is a COINCIDENT (for a point g) or the type 7 (for another g). Then M must have L ≥ |q − h| (`comisd`
@@ -548,16 +566,19 @@ impl<F: Application> System<F> {
     /// linear resolution L (manager globals +88). Then `DCM2_geometries_parallel(M, F, L, A)` (0x5c00e0) or
     /// `DCM2_geometries_perpendicular(M, F, L, A)` (0x5c0160) with the angular resolution A (+96).
     ///
+    /// Last, the walk of `DCM2_collect_bonds_on_set` from M ([`Self::collect_bonds_on_set`]) collects the active
+    /// bonds at the edge of the set of M: the set of the nodes that the d nodes with the property bit 0 join to M. The
+    /// stack is read from its top, and the first bond whose d node is a PARALLEL (+236 is 4) and whose partner is F
+    /// gives the result (M, s). Else the next candidate follows.
+    ///
     /// Measured with `gdb` in `x2_xy_distances`: each candidate with a near base point fails the parallel test, thus
     /// the result is `None`.
     ///
     /// # Panics
     ///
-    /// For a candidate that passes the two tests: the walk of `DCM2_collect_bonds_on_set` (0x26f300) with
-    /// `DCM2_g_node_util::all_connected(M, data, null, true, true)` (0x60cc00) and the PARALLEL to F come with task
-    /// B.4 (part q).
+    /// As [`Self::collect_bonds_on_set`].
     fn directed_line_through(
-        &self,
+        &mut self,
         g: Id<GNode>,
         fixed: Id<GNode>,
         h: Vec2,
@@ -572,7 +593,8 @@ impl<F: Application> System<F> {
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         for b in self.active_bonds(g) {
             let line = self.partner(b);
-            if self.geometry(line).kind != GeometryKind::LINE || self.d_nodes[self.bonds[b].d_node].kind != wanted {
+            let support = self.bonds[b].d_node;
+            if self.geometry(line).kind != GeometryKind::LINE || self.d_nodes[support].kind != wanted {
                 continue;
             }
             let geometry = self.bond_geometry(line);
@@ -585,12 +607,14 @@ impl<F: Application> System<F> {
             } else {
                 geometries_perpendicular(&geometry, &fixed_geometry, angular, &view)
             };
-            if passes {
-                not_ported(
-                    "the walk of DCM2_collect_bonds_on_set in directed_line_through",
-                    0x5f_d880,
-                    "B.4 (part q)",
-                );
+            if !passes {
+                continue;
+            }
+            let stack = self.collect_bonds_on_set(line);
+            if stack.iter().rev().any(|&e| {
+                self.d_nodes[self.bonds[e].d_node].kind == ConstraintKind::PARALLEL && self.partner(e) == fixed
+            }) {
+                return Some((line, support));
             }
         }
         None
@@ -646,31 +670,121 @@ impl<F: Application> System<F> {
             })
     }
 
-    /// `DCM2_dimension_data::dm_directed_help_vectors(u, G1, G2, &h1, &h2)` (0x391010) with
-    /// `DCM2_dim_end::dm_directed_help_vectors` (0x390870) of each end. O(1).
+    /// `DCM2_dimension_data::dm_directed_help_vectors(u, G1, G2, &h1, &h2)` (0x391010): the result flag and the two
+    /// help vectors h1 and h2 of the ends of `d`. O(1).
     ///
-    /// The direction gets `D3U_vec2::normalised` in the end function. A point end (type 0) gives one vector: its
-    /// position (geometry slot 50, `point_value(true)`) with the count 1. With the count 1 at the two ends, the
-    /// result is the two positions. `construct_fixed_direction` ignores the boolean result.
+    /// Each end gives one or two vectors and a count ([`Self::end_directed_help_vectors`]). An end with the result
+    /// `false` gives `false` and two zero vectors (the callers start with zero vectors). Let s = a · u (`operator%`)
+    /// with the direction `u` as the caller gives it. The pair with the smallest |s1 − s2| is the result, with these
+    /// compares (each `comisd` with `jbe` to the skip, thus a NaN keeps the pair):
+    ///
+    /// - Counts (2, 2): the pairs (a1, a2), (a1, b2), (b1, a2), and (b1, b2) in this sequence. A pair replaces the
+    ///   last one only if the last difference is more than the new one.
+    /// - Counts (2, 1): (a1, a2), or (b1, a2) if |s(a1) − s(a2)| > |s(b1) − s(a2)|.
+    /// - Counts (1, 2): (a1, a2), or (a1, b2) if |s(a1) − s(a2)| > |s(a1) − s(b2)|.
+    /// - Counts (1, 1): (a1, a2) and `true`.
     ///
     /// # Panics
     ///
-    /// For an end that is not a point (the circles, the ellipses, the curves, and the help points): task B.4
-    /// (part p).
-    fn directed_help_vectors(&self, d: Id<DNode>, _u: Vec2) -> (Vec2, Vec2) {
-        let view = self.bond_globals().view;
-        let [a, b] = self.d_nodes[d].bonds.map(|h| {
-            let g = self.bonds[h].g_node;
-            if self.geometry(g).kind != GeometryKind::POINT {
-                not_ported(
-                    "dm_directed_help_vectors of an end that is not a point",
-                    0x39_0870,
-                    "B.4 (part p)",
-                );
+    /// As [`Self::end_directed_help_vectors`].
+    #[must_use]
+    pub fn directed_help_vectors(&self, d: Id<DNode>, u: Vec2) -> (bool, Vec2, Vec2) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let Some((a1, b1, c1)) = self.end_directed_help_vectors(h1, u) else {
+            return (false, Vec2::ZERO, Vec2::ZERO);
+        };
+        let Some((a2, b2, c2)) = self.end_directed_help_vectors(h2, u) else {
+            return (false, Vec2::ZERO, Vec2::ZERO);
+        };
+        let s1 = a1.dot(u);
+        let pair = match (c1 == 2, c2 == 2) {
+            (true, true) => {
+                let (t1, s2, t2) = (b1.dot(u), a2.dot(u), b2.dot(u));
+                let mut pair = (a1, a2);
+                let mut m = (s1 - s2).abs();
+                if m > (s1 - t2).abs() {
+                    pair = (a1, b2);
+                    m = (s1 - t2).abs();
+                }
+                if m > (t1 - s2).abs() {
+                    m = (t1 - s2).abs();
+                    pair = (b1, a2);
+                }
+                if m > (t1 - t2).abs() {
+                    pair = (b1, b2);
+                }
+                pair
             }
-            self.bond_geometry(g).value(&view)
-        });
-        (a, b)
+            (true, false) => {
+                let (t1, s2) = (b1.dot(u), a2.dot(u));
+                if (s1 - s2).abs() > (t1 - s2).abs() {
+                    (b1, a2)
+                } else {
+                    (a1, a2)
+                }
+            }
+            (false, true) => {
+                let (s2, t2) = (a2.dot(u), b2.dot(u));
+                if (s1 - s2).abs() > (s1 - t2).abs() {
+                    (a1, b2)
+                } else {
+                    (a1, a2)
+                }
+            }
+            (false, false) => return (c1 == 1 && c2 == 1, a1, a2),
+        };
+        (true, pair.0, pair.1)
+    }
+
+    /// `DCM2_dim_end::dm_directed_help_vectors(u, G, &a, &b, &count)` (0x390870) of the end of the bond `h`: `None`
+    /// for the result `false`, else the vectors a and b and the count (1 or 2). O(1).
+    ///
+    /// The count starts as 1, and û = `D3U_vec2::normalised(u)`. By the geometry type:
+    ///
+    /// - A point (0): its position (slot 50, `point_value(true)`).
+    /// - A line (1): the result `false`.
+    /// - A circle (2 and 12): the centre c (slot 53) and the radius r (slot 54) give p+ = c + r·û and p− = c − r·û
+    ///   (`operator*(double, vec)`). With a help point q of the end (`DCM2_dim_end::dm_help_point`, 0x38c340, the
+    ///   function `circle_end_help_point` of the port), a is p− if |p− − q| − L ≤ |p+ − q| (`comisd` with `jbe`, L the linear
+    ///   resolution), else p+. With no help point, a = p+, b = p−, and the count 2.
+    /// - The types more than 26: a zero vector and `true`. The types of the mask 0x783EF80: `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse (3) and for a curve (the mask 0x3C0070): the help points and the turning points of these ends
+    /// come with task B.4 (part p).
+    #[must_use]
+    pub fn end_directed_help_vectors(&self, h: Id<super::nodes::Bond>, u: Vec2) -> Option<(Vec2, Vec2, i32)> {
+        let g = self.bonds[h].g_node;
+        let view = self.bond_globals().view;
+        // The original compares the type as an unsigned value.
+        let kind = u32::try_from(self.geometry(g).kind.0).unwrap_or(u32::MAX);
+        match kind {
+            0 => Some((self.bond_geometry(g).value(&view), Vec2::ZERO, 1)),
+            1 => None,
+            2 | 12 => {
+                let unit = u.normalised();
+                let geometry = self.bond_geometry(g);
+                let (centre, radius) = (geometry.value(&view), geometry.radius(&view));
+                let plus = centre + unit * radius;
+                let minus = centre - unit * radius;
+                match self.circle_end_help_point(h) {
+                    Some(q) => {
+                        let near = (minus - q).length() - self.globals.resolutions.linear;
+                        let a = if jbe(near, (plus - q).length()) { minus } else { plus };
+                        Some((a, Vec2::ZERO, 1))
+                    }
+                    None => Some((plus, minus, 2)),
+                }
+            }
+            27.. => Some((Vec2::ZERO, Vec2::ZERO, 1)),
+            k if (1 << k) & 0x783_EF80 != 0 => None,
+            _ => not_ported(
+                "dm_directed_help_vectors of an ellipse or a curve end",
+                0x39_0870,
+                "B.4 (part p)",
+            ),
+        }
     }
 
     /// `DCM2_directed_distance_constructor::create_fixed_direction_line(h1, h2, v, depth)` (0x3bb460): the fixed
@@ -759,10 +873,55 @@ impl<F: Application> System<F> {
         line
     }
 
-    /// `DCM2_directed_distance_constructor::construct_directed_constraints(L1, L2, F, a4, null, null, h1, h2)`
+    /// `DCM2_ig_dir_dist_line::update_geometry(G)` (0x661b40): the object at +336 of the line `g` of a directed
+    /// distance moves the line to its end. O(1).
+    ///
+    /// 1. The end is the g node of the first bond of the original DISTANCE (+8 of the object) if the byte +16 is set,
+    ///    else of the second bond. If that end has a p node for the original (`DCM2_g_node::parameter_node`) that is
+    ///    fixed (+248 is 0), the line does not change.
+    /// 2. `DCM2_d_node::directed_distance` (0x408630) of the original gives the type and u. The type 1 gives the
+    ///    direction e = (u.y, −u.x). The record direction does not get a normalisation here.
+    /// 3. If bit 5 of the flag word +488 is clear on the two ends, `dm_directed_help_vectors(u, G1, G2)` gives h1 and
+    ///    h2. The base point is h1 for the byte +16, else h2. With the byte +17, e becomes −e.
+    /// 4. `DCM2_line::set_fbase_point` and `set_fdirection` (0x5bd500 and 0x5bd860, slots 206 and 207 of an internal
+    ///    `DCM2_line`) write the two vectors with no normalisation.
+    ///
+    /// # Panics
+    ///
+    /// For the types 2 and 3 (a reference line, from [`Self::d_directed_distance`]), and as
+    /// [`Self::directed_help_vectors`].
+    pub fn update_dir_dist_line(&mut self, g: Id<GNode>, object: DirDistLine) {
+        let d = object.d_node;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let end = self.bonds[if object.first { h1 } else { h2 }].g_node;
+        if self
+            .g_parameter_node(end, d)
+            .is_some_and(|p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+        {
+            return;
+        }
+        let (kind, u) = self.d_directed_distance(d);
+        let (u, e) = if kind == FIXED_DIRECTION {
+            (u, Vec2::new(u.y, -u.x))
+        } else {
+            (Vec2::ZERO, Vec2::ZERO)
+        };
+        let mask = super::drag_circle::G_NO_CONCENTRIC_UPDATE;
+        let [g1, g2] = [h1, h2].map(|h| self.bonds[h].g_node);
+        if (self.g_nodes[g1].flags | self.g_nodes[g2].flags) & mask != 0 {
+            return;
+        }
+        let (_, v1, v2) = self.directed_help_vectors(d, u);
+        let point = if object.first { v1 } else { v2 };
+        let direction = if object.second { -e } else { e };
+        self.geometry_mut(g).cached = Some(GeometryValue::Line { point, direction });
+    }
+
+    /// `DCM2_directed_distance_constructor::construct_directed_constraints(L1, L2, F, a4, s1, s2, h1, h2)`
     /// (0x3bce50). O(b).
     ///
-    /// 1. [`Self::add_directed_constraints`] gives the node R: the directed d node with the dd alignment 0, else the
+    /// 1. [`Self::add_directed_constraints`] with `a4`, s1, and s2 gives the node R: the directed d node with the dd
+    ///    alignment 0, else the
     ///    third star d node of [`Self::add_pattern_constraints`]. R gets bit 29 of the flag word (+120) of the
     ///    original data (`NOT_NEGATIVE`).
     /// 2. With the dd alignment 0, the half spaces +92 and +96 of R get the half spaces of
@@ -778,9 +937,11 @@ impl<F: Application> System<F> {
         c: &mut Constructor,
         lines: [Id<GNode>; 2],
         fixed: Id<GNode>,
+        aligned: bool,
+        supports: [Option<Id<DNode>>; 2],
         vectors: (Vec2, Vec2),
     ) -> Id<DNode> {
-        let result = self.add_directed_constraints(c, lines, fixed);
+        let result = self.add_directed_constraints(c, lines, fixed, aligned, supports);
         let sign = self.d_nodes[c.d].data.flags & flags::NOT_NEGATIVE;
         let data = &mut self.d_nodes[result].data;
         data.flags = (data.flags & !flags::NOT_NEGATIVE) | sign;
@@ -832,15 +993,18 @@ impl<F: Application> System<F> {
         half_spaces
     }
 
-    /// `DCM2_directed_distance_constructor::add_directed_constraints(L1, L2, F, true, null, null)` (0x3bc450). O(b).
+    /// `DCM2_directed_distance_constructor::add_directed_constraints(L1, L2, F, a4, s1, s2)` (0x3bc450). O(b).
     ///
     /// 1. [`Self::update_line`] of L1 with the first bond and g1, and of L2 with the second bond and g2. Slot 244
     ///    gives no external equal d node, and the byte +136 (`use_t_nodes`) is clear.
     /// 2. The directed d node ([`Self::new_directed_d_node`]), then slot 39 (`just_constructed`).
-    /// 3. With the dd alignment 0: slot 253 (`add_implied_parallel(list, true, &p, true, NOT_SPECIFIED, false)`)
-    ///    makes the PARALLEL p between L1 and L2, and p goes onto the d stack.
-    /// 4. The support d node (L1, g1) ([`Self::new_directed_support_d_node`]), slot 39, slot 51 (`initialise(0, 1,
-    ///    0)`), the d stack, and +320 of the directed d node. Then the same for (L2, g2) and +328.
+    /// 3. With the dd alignment 0: slot 253 (`add_implied_parallel(list, true, &p, +137, NOT_SPECIFIED, false)`)
+    ///    makes the PARALLEL p between L1 and L2, and p goes onto the d stack. The byte +137 is the argument `a7` of
+    ///    the constructor, which `prepare_for_resolve` gives as 1.
+    /// 4. With no s1: the support d node (L1, g1) ([`Self::new_directed_support_d_node`]), slot 39, slot 51
+    ///    (`initialise(0, +137, 0)`), and the d stack. Then s1 goes into +320 of the directed d node. Then the same for
+    ///    s2, (L2, g2), and +328. An existing support (the d node of an existing line through the end, from
+    ///    [`Self::constrain_to_existing_line`]) does not go onto the d stack.
     /// 5. Slot 51 of the directed d node: `DCM2_directed_d_node::initialise` (0x414ae0) is the base initialise. It
     ///    then copies bit 0 of +228 of the original, but only that function sets the bit, thus the bit is clear.
     /// 6. With `a4`: slot 3 (`implied_alignment_from_fixed`, 0x3ba1c0) gives 0. Then `make_constraint(F, L1, +124,
@@ -857,14 +1021,21 @@ impl<F: Application> System<F> {
     ///
     /// For a variable of the original (`replace_variable_v`), and for no implied PARALLEL: task B.4 (part p). Also as
     /// the called functions.
-    fn add_directed_constraints(&mut self, c: &mut Constructor, lines: [Id<GNode>; 2], fixed: Id<GNode>) -> Id<DNode> {
+    fn add_directed_constraints(
+        &mut self,
+        c: &mut Constructor,
+        lines: [Id<GNode>; 2],
+        fixed: Id<GNode>,
+        aligned: bool,
+        existing: [Option<Id<DNode>>; 2],
+    ) -> Id<DNode> {
         let [h1, h2] = self.d_nodes[c.d].bonds;
         let [l1, l2] = lines;
         let updated = [self.update_line(h1), self.update_line(h2)];
         let directed = self.new_directed_d_node(lines, c.d, c.list);
         self.just_constructed(directed);
         if c.alignment == 0 {
-            let Some(parallel) = self.add_implied_parallel_as(directed, c.list, true) else {
+            let Some(parallel) = self.add_implied_parallel_with(directed, c.list, true, true) else {
                 not_ported(
                     "add_directed_constraints with no implied PARALLEL",
                     0x3b_c450,
@@ -873,30 +1044,32 @@ impl<F: Application> System<F> {
             };
             c.d_stack.push(parallel);
         }
-        let mut supports = [None, None];
         for (k, (line, g)) in [(l1, c.g1), (l2, c.g2)].into_iter().enumerate() {
-            let s = self.new_directed_support_d_node(line, g, c.d, c.list);
-            self.just_constructed(s);
-            self.initialise_new_d_node(s);
-            c.d_stack.push(s);
-            supports[k] = Some(s);
+            let s = existing[k].unwrap_or_else(|| {
+                let s = self.new_directed_support_d_node(line, g, c.d, c.list);
+                self.just_constructed(s);
+                self.initialise_new_d_node(s);
+                c.d_stack.push(s);
+                s
+            });
             if let Some(DirectedClass::Directed { supports: slots, .. }) = &mut self.d_nodes[directed].directed_class {
                 slots[k] = Some(s);
             }
         }
         self.initialise_new_d_node(directed);
-        let end = if updated[0] {
-            not_ported(
-                "unmovable (slot 94) in add_directed_constraints",
-                0x3b_c450,
-                "B.4 (part p)",
-            )
-        } else {
-            l1
-        };
-        let parallel = self.make_aligned_constraint(fixed, end, c.parallel_kind, c.list, 0);
-        c.d_stack.push(parallel);
-        debug_assert_eq!(supports.map(|s| s.is_some()), [true, true]);
+        if aligned {
+            let end = if updated[0] {
+                not_ported(
+                    "unmovable (slot 94) in add_directed_constraints",
+                    0x3b_c450,
+                    "B.4 (part p)",
+                )
+            } else {
+                l1
+            };
+            let parallel = self.make_aligned_constraint(fixed, end, c.parallel_kind, c.list, 0);
+            c.d_stack.push(parallel);
+        }
         if c.alignment != 0 {
             return self.constrain_dd_alignment(c, lines, fixed, directed);
         }

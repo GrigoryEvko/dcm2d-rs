@@ -975,10 +975,7 @@ impl<F: Application> System<F> {
         let update = command == 2 || self.partitions[p].incremental_status == 0;
         for list in [resolved, unknown, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                // TODO(task B.4, part p): `DCM2_ig_dir_dist_line::update_geometry` (0x661b40) of a line of a directed
-                // distance has no port. This path skips it, as the port did before the other objects got their
-                // update here.
-                if update && self.g_nodes[g].dir_dist_line.is_none() {
+                if update {
                     self.update_geometry_object(g);
                 }
                 self.re_initialise(g);

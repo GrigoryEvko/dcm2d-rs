@@ -596,6 +596,11 @@ impl<F: Application> System<F> {
                     // Slot 189 of a NORMAL (0x7422a0) calls the base function first.
                     self.reset_dimension_help_points(p, d, a1);
                     self.normal_reset_for_compute(d);
+                } else if self.d_is_directed(d) {
+                    // Slot 189 of a directed d node (0x3feaa0) calls the base function first, then tests its p
+                    // nodes.
+                    self.reset_dimension_help_points(p, d, a1);
+                    self.check_directed_reset_for_compute(d);
                 } else {
                     self.stop_at_override(d, 189);
                     self.reset_dimension_help_points(p, d, a1);

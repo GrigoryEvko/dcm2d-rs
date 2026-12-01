@@ -150,10 +150,14 @@ impl<F: Application> System<F> {
     /// reads the active bonds from the head. The first partner with a result gives the result. The flag goes at the
     /// return, thus the flags mark only the nodes of the present path (`path`).
     ///
+    /// With the bond type 3 and no result from the bonds, slot 13 of the node data (+120) gives the base B of the
+    /// offset tree (`offset_base`, 0x2813f0 for each node data other than the offset data: the node itself). The walk
+    /// goes to B, and then to each offset node of the list +192 of B ([`GNode::offsets`]). For a node that is not
+    /// an offset node, B is the node, which has the flag, thus only the offset list can give a result.
+    ///
     /// # Panics
     ///
-    /// For a node with no such bond to a fixed node: the walk of the type class (+120, slot 13) and of its members
-    /// (+192) comes with task B.4 (part p).
+    /// For an offset node: `DCM2_offset_g_node_data::offset_base` (0x769730) comes with task B.4 (part p).
     pub fn find_fixed_in_set(&self, g: Id<GNode>, path: &mut Vec<Id<GNode>>) -> Option<Id<GNode>> {
         if path.contains(&g) {
             return None;
@@ -162,16 +166,32 @@ impl<F: Application> System<F> {
             return Some(g);
         }
         path.push(g);
+        let found = self.find_fixed_in_set_from(g, path);
+        path.pop();
+        found
+    }
+
+    /// The steps of [`Self::find_fixed_in_set`] after the flag of `g`: the bonds, then the offset tree. O(n + b).
+    fn find_fixed_in_set_from(&self, g: Id<GNode>, path: &mut Vec<Id<GNode>>) -> Option<Id<GNode>> {
         for h in self.active_bonds(g) {
             if self.d_nodes[self.bonds[h].d_node].properties & (1 << 3) == 0 {
                 continue;
             }
             if let Some(found) = self.find_fixed_in_set(self.partner(h), path) {
-                path.pop();
                 return Some(found);
             }
         }
-        not_ported("the type class walk of find_fixed_in_set", 0x5f_3da0, "B.4 (part p)");
+        if self.g_nodes[g].offset_parent.is_some() {
+            not_ported(
+                "DCM2_offset_g_node_data::offset_base in find_fixed_in_set",
+                0x76_9730,
+                "B.4 (part p)",
+            );
+        }
+        self.g_nodes[g]
+            .offsets
+            .iter()
+            .find_map(|&offset| self.find_fixed_in_set(offset, path))
     }
 
     /// `coi_to_parallel_fixed_line(g, F, &g stack, &d stack)` (0x403c70): `true` if a COINCIDENT joins `g` to a
@@ -224,26 +244,31 @@ impl<F: Application> System<F> {
     }
 
     /// The test of `DCM2_directed_d_node::reset_for_compute(a1)` (slot 189, 0x3feaa0) after the base
-    /// `DCM2_d_node::reset_for_compute` (0x3fe9c0): for each end of the original DISTANCE, a p node of the end for
-    /// the original (`DCM2_g_node::parameter_node`) moves the help point of the parameter to the support. Only a
-    /// curve end has a p node. O(1).
+    /// `DCM2_d_node::reset_for_compute` (0x3fe9c0). O(p) in the p nodes of the two ends.
+    ///
+    /// For the end i of the original DISTANCE (+312), with the support s of the same side (+320, then +328): if the
+    /// end has a fixed p node for the original (`DCM2_g_node::parameter_node`, +248 is 0) and a fixed p node for s,
+    /// the help point of the end of the original data (`enquire_help_point`) goes to the internal dimension of s
+    /// (slot 21 of +136), and s gets slot 189 with `false`. Else the end does not change.
     ///
     /// # Panics
     ///
-    /// For an end that is not a point (the p nodes, `enquire_help_point`, and slot 189 of the support): task B.4
-    /// (part p).
+    /// For an end with the two fixed p nodes (`enquire_help_point`, slot 21 of the internal dimension, and slot 189 of
+    /// the support): task B.4 (part p).
     pub fn check_directed_reset_for_compute(&self, d: Id<DNode>) {
-        let (original, _) = self.directed_parts(d);
-        if self
-            .ends_of(original)
-            .iter()
-            .any(|&g| self.geometry(g).kind != GeometryKind::POINT)
-        {
-            not_ported(
-                "the p nodes of DCM2_directed_d_node::reset_for_compute",
-                0x3f_eaa0,
-                "B.4 (part p)",
-            );
+        let (original, supports) = self.directed_parts(d);
+        let fixed = |g: Id<GNode>, x: Id<DNode>| {
+            self.g_parameter_node(g, x)
+                .is_some_and(|p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+        };
+        for (g, s) in self.ends_of(original).into_iter().zip(supports) {
+            if fixed(g, original) && fixed(g, s) {
+                not_ported(
+                    "the help point of a fixed p node in DCM2_directed_d_node::reset_for_compute",
+                    0x3f_eaa0,
+                    "B.4 (part p)",
+                );
+            }
         }
     }
 
@@ -302,13 +327,16 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::measure_directed_distance(&m, a2, null, null)` (0x4157f0) of the original DISTANCE `d`, from
-    /// slot 93 (`measure_dimension`) of `satisfied`: the result of slot 167 of the directed d node (+272),
-    /// [`Self::measure_support_hp_dist`], with the direction of the record. O(1).
+    /// slot 93 (`measure_dimension`). The result is the flag and m. O(1).
+    ///
+    /// With a directed d node (+272), the result of its slot 167 ([`Self::measure_support_hp_dist`]) with the
+    /// direction of the record. Else [`Self::dm_measured_directed_distance`] of the two ends. The argument a2 only goes
+    /// to slot 167, which does not read it, thus the two options of `satisfied` give the same measure. With the result
+    /// `false`, the original does not write m, and the callers of the port do not read it.
     ///
     /// # Panics
     ///
-    /// For a reference line (the types 2 and 3) and for a d node with no directed d node
-    /// (`DCM2_dm_measured_directed_distance`, 0x391320): task B.4 (part p).
+    /// For a reference line (the types 2 and 3): task B.4 (part p).
     pub fn measure_directed_distance(&self, d: Id<DNode>) -> (bool, f64) {
         let (kind, direction) = self.d_directed_distance(d);
         if kind != super::FIXED_DIRECTION {
@@ -318,21 +346,40 @@ impl<F: Application> System<F> {
                 "B.4 (part p)",
             );
         }
-        let Some(directed) = self.directed_d_node_of(d) else {
-            not_ported(
-                "DCM2_dm_measured_directed_distance with no construction",
-                0x39_1320,
-                "B.4 (part p)",
-            );
+        match self.directed_d_node_of(d) {
+            Some(directed) => self.measure_support_hp_dist(directed, direction),
+            None => self.dm_measured_directed_distance(d, direction),
+        }
+    }
+
+    /// `DCM2_dm_measured_directed_distance(G1, G2, data, u, &m, null, null)` (0x391320) of the d node `d` with no
+    /// construction. O(1).
+    ///
+    /// `dm_directed_help_vectors(u, G1, G2)` ([`Self::directed_help_vectors`]) gives the flag and h1 and h2. With the
+    /// flag, û = `D3U_normalise(u)` (0xb5f8e0, [`Vec2::normalised`]), m = h2 · û − h1 · û (two `operator%` and then
+    /// the difference), and the dd alignment state of the data (+56) changes m as in
+    /// [`Self::measure_support_hp_dist`]: 2 gives −m, 0 and 3 give |m|.
+    pub fn dm_measured_directed_distance(&self, d: Id<DNode>, u: Vec2) -> (bool, f64) {
+        let (measured, h1, h2) = self.directed_help_vectors(d, u);
+        if !measured {
+            return (false, 0.0);
+        }
+        let unit = u.normalised();
+        let m = h2.dot(unit) - h1.dot(unit);
+        let m = match self.d_nodes[d].data.dd_alignment_state {
+            2 => -m,
+            0 | 3 => m.abs(),
+            _ => m,
         };
-        self.measure_support_hp_dist(directed, direction)
+        (true, m)
     }
 
     /// `DCM2_directed_d_node::measure_support_hp_dist(&m, a2, u, null, null)` (slot 167, 0x3ffa40). O(1).
     ///
     /// 1. `chirality_changed` (0x3ff850) of a support is `false` for a type other than TANGENT.
     /// 2. q1: slot 260 of the first support (`support_help_point`, 0x416210) gives `false` with no help point
-    ///    (`n_help_points` is not 1). Then `DCM2_gm_near_point(&r, &q1, G1, L1, &f)` with G1 the first end of the
+    ///    (`n_help_points` is not 1). An existing support of `constrain_to_existing_line` has the base slot 260
+    ///    (0x3fe300), which always gives `false`. Then `DCM2_gm_near_point(&r, &q1, G1, L1, &f)` with G1 the first end of the
     ///    original and L1 the first end of the directed d node ([`gm_near_point`]). q2 is the same for the second
     ///    ends.
     /// 3. m = (q2 − q1) · û (`operator%`), with û = `D3U_normalise(u)` (0xb5f8e0, [`Vec2::normalised`]).
@@ -362,7 +409,10 @@ impl<F: Application> System<F> {
             if self.d_nodes[s].kind == ConstraintKind::TANGENT {
                 not_ported("chirality_changed of a TANGENT support", 0x3f_f850, "B.4 (part p)");
             }
-            if self.d_nodes[s].data.help_points.contains(&true) {
+            // Slot 260 of an existing support that is not a `DCM2_directed_support_d_node` is the base function
+            // (0x3fe300), which gives 0.
+            let own = matches!(self.d_nodes[s].directed_class, Some(DirectedClass::Support { .. }));
+            if own && self.d_nodes[s].data.help_points.contains(&true) {
                 not_ported(
                     "support_help_point of a support with a help point",
                     0x41_6210,
