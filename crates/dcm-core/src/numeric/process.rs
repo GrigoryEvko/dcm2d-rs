@@ -1015,7 +1015,12 @@ impl<F: Application> System<F> {
         if matches!(kind, 1 | 16) {
             r.reference = centre;
             r.angle_scale = angle_scale;
-        } else if equal_size && !matches!(self.equal_size(r.node).kind, EqualSizeKind::Dist | EqualSizeKind::External) {
+        } else if equal_size
+            && !matches!(
+                self.equal_size(r.node).kind,
+                EqualSizeKind::Dist | EqualSizeKind::External
+            )
+        {
             // Slot 273 (`equal_dir`) of a `DCM2_equal_dir` gives the node itself, thus LABEL_8 writes the angle scale
             // (+400) into +40. Slot 274 (`equal_cur`) and slot 275 of the other two classes go to
             // `set_curvature_scale` (0xaad3f0) and `set_curvature_derivative_scale`.
