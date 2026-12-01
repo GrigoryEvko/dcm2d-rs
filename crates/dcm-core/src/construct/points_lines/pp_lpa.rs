@@ -199,7 +199,7 @@ fn zero_curvature(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> bool {
 /// With n = `normalise(P′(a))`: for the ten parameters s = (i·(b − a))/9 + a (i = 0 thru 9), the result is `false` if
 /// |P″(s)| > Lg·10 or |(P(s) − P(a)) × n| > Lg. Slot 228 (`in_parameter_discontinuity`) gives `false` for an ellipse
 /// and for a spline of the port (no discontinuity). Else `true`.
-fn zero_curvature_section(curve: &BondGeometry, a: f64, b: f64, globals: &BondGlobals) -> bool {
+pub(crate) fn zero_curvature_section(curve: &BondGeometry, a: f64, b: f64, globals: &BondGlobals) -> bool {
     let start = parametric_derivatives(curve, a, PN_DEFAULT, globals);
     let n = start.first.normalised();
     let lg = globals.accuracy;

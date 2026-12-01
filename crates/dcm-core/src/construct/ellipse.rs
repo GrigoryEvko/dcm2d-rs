@@ -501,7 +501,7 @@ pub fn ellipse_projected_line(b: Vec2, d: Vec2, t0: f64, ellipse: &BondGeometry,
     use core::f64::consts::{FRAC_PI_2, PI};
     let ctx = &globals.view;
     let (major, minor) = ellipse.ellipse_vectors(ctx);
-    let mut x = d3u::maths::atan2(minor.cross(d), major.cross(d));
+    let x = d3u::maths::atan2(minor.cross(d), major.cross(d));
     let offset = (t0 - x).abs();
     let near_half = (crate::system::patterns::map_into_range(offset, 0.0, PI) - FRAC_PI_2).abs();
     if globals.epsilon > near_half {
@@ -511,17 +511,100 @@ pub fn ellipse_projected_line(b: Vec2, d: Vec2, t0: f64, ellipse: &BondGeometry,
             return ellipse_parameter_line(b, d, ellipse, ctx);
         }
     }
-    if crate::branch::jbe(offset, FRAC_PI_2) {
-        return x;
-    }
-    x += half_turn_towards(t0 - x);
-    for _ in 0..3 {
+    turn_towards(t0, x)
+}
+
+/// The half turns of `DCM2_ellipse_projected_line` (0x443100) and of the line case of `DCM2_ellipse_normal_tp`
+/// (0x4485a0): while |t₀ − x| > π/2, x moves by a half turn to the side of t₀ ([`half_turn_towards`]), for a maximum
+/// of four steps. Each compare is `comisd` with `jbe`, thus a NaN stops. O(1).
+fn turn_towards(t0: f64, x: f64) -> f64 {
+    use core::f64::consts::FRAC_PI_2;
+    let mut x = x;
+    for _ in 0..4 {
         if crate::branch::jbe((t0 - x).abs(), FRAC_PI_2) {
             break;
         }
         x += half_turn_towards(t0 - x);
     }
     x
+}
+
+/// The line case of `DCM2_gm_normal_tp(curve, hc, line, hl, hc′, hl′, nr)` (0x5d0780) for an ellipse with no
+/// extension: `DCM2_ellipse_normal_tp` (0x4485a0). The result is hc′ and hl′. O(1).
+///
+/// 1. t₀ = `hc.parameter(true)` (slot 4), d = the direction of the line (slot 52 with `(true, true)`), and n = (d.y,
+///    −d.x).
+/// 2. With (A, B) of [`BondGeometry::ellipse_vectors`]: x = `atan2(B × n, A × n)`, the parameter where the tangent of
+///    the ellipse is parallel to n. Then the half turns of `DCM2_ellipse_projected_line` move x near t₀.
+/// 3. hc′ gets `new_parameter(x)` (slot 8, into the period). hl′ gets the projection of `hc′.vector(true)` onto the
+///    line (`DCM2_gm_projected_point`). The result of the original is 1.
+///
+/// In `get_help_points` (0x73fa20), hc′ is hc and hl′ is hl: thus hc′ keeps the other fields of hc.
+///
+/// Measured with `gdb` at the return of 0x4485a0 in the wide sessions of the seeds 371 and 413 (size 30, option
+/// 10290 at 0): the base of hc′ `0x400B638307041F8A` and hl′ (`0x400148BE4A7DFC5F`, `0x400DBB30128BBE89`) in 371,
+/// and `0x3FEBEE908344002A` with (`0xBFF522DA6FC1EB04`, `0x3FE3A3035DE8E91B`) in 413, as the port.
+///
+/// # Panics
+///
+/// For the states 6 and 9 of [`help_parameter_point`].
+#[must_use]
+pub fn ellipse_line_normal_tp(
+    ellipse: &BondGeometry,
+    hc: &HelpParameter,
+    line: &BondGeometry,
+    globals: &BondGlobals,
+) -> (HelpParameter, Vec2) {
+    let ctx = &globals.view;
+    let t0 = hc.parameter(ctx.state, true);
+    let d = line.line_direction(ctx, true, true);
+    let n = Vec2::new(d.y, -d.x);
+    let (major, minor) = ellipse.ellipse_vectors(ctx);
+    let x = turn_towards(t0, d3u::maths::atan2(minor.cross(n), major.cross(n)));
+    let mut out = *hc;
+    new_parameter(&mut out, x, globals);
+    let p = help_parameter_point(ellipse, &out, ctx);
+    (
+        out,
+        crate::measure::dimension_points::gm_projected_point(p, line, ctx).0,
+    )
+}
+
+/// The line case of `DCM2_gm_normal_np(line, curve, hl, hc)` (0x5d1650) for an ellipse with no extension:
+/// `DCM2_ellipse_normal_np(ellipse, line, he, hl)` (0x449160). The result is the help parameter and the help vector.
+/// O(1).
+///
+/// 1. d = the direction of the line (slot 52 with `(true, true)`), n = (d.y, −d.x), and x = `atan2(B × n, A × n)`
+///    with (A, B) of [`BondGeometry::ellipse_vectors`].
+/// 2. P1 and P2 are the points of the ellipse at x and at x + π (slot 61 with `true` and the side 2), and Q1 and Q2
+///    their projections onto the line (`DCM2_gm_projected_point`).
+/// 3. If |P2 − Q2| + E ≤ |P1 − Q1| (`comisd` with `jbe`: a NaN takes this branch), the help parameter gets
+///    `new_parameter(x + π)` and the help vector Q2. Else x and Q1. The result of the original is 1.
+#[must_use]
+pub fn ellipse_line_normal_np(
+    ellipse: &BondGeometry,
+    line: &BondGeometry,
+    globals: &BondGlobals,
+) -> (HelpParameter, Vec2) {
+    let ctx = &globals.view;
+    let d = line.line_direction(ctx, true, true);
+    let n = Vec2::new(d.y, -d.x);
+    let (major, minor) = ellipse.ellipse_vectors(ctx);
+    let x = d3u::maths::atan2(minor.cross(n), major.cross(n));
+    let opposite = x + core::f64::consts::PI;
+    let p1 = ellipse.ellipse_evaluator(ctx, x, true).point;
+    let p2 = ellipse.ellipse_evaluator(ctx, opposite, true).point;
+    let q1 = crate::measure::dimension_points::gm_projected_point(p1, line, ctx).0;
+    let q2 = crate::measure::dimension_points::gm_projected_point(p2, line, ctx).0;
+    let near = (p1 - q1).length();
+    let mut help = HelpParameter::new(false);
+    if crate::branch::jbe((p2 - q2).length() + globals.epsilon, near) {
+        new_parameter(&mut help, opposite, globals);
+        (help, q2)
+    } else {
+        new_parameter(&mut help, x, globals);
+        (help, q1)
+    }
 }
 
 /// `ellipse_tangent(g, t)` (0x43fc90, static) of an ellipse with no extension: (−A)·s + B·c, with (s, c) =
@@ -1191,45 +1274,158 @@ pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
-/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a point g1 and an ellipse g2 with a help
-/// parameter at the end of the ellipse (end 1), with stack help points h1 and h2 (`unmapped` 0) and the manager globals
-/// byte +19 clear. The result is 3, the point of h1, and the point of h2. O(1).
-///
-/// `help_point_available` is `false` for the point and `true` for the ellipse. The help point of the ellipse gets
-/// `new_parameter(dimension_parameter(false))`, that is `parameter(true)` of the help object of end 1. The two sides
-/// (slot 11 of the data) are 2. Then h2 gets the help point of the ellipse, and h1 gets `DCM2_gm_projected_point` of
-/// P(t) onto the point, which is the point (slot 169) and does not fail. The type bits of the point have the mask
-/// 0x405, thus the tangent test does not run.
+/// Return the end of the ellipse of a constraint between an ellipse (or an offset of an ellipse) and a point or a
+/// line: 1 if g2 is the ellipse, else 0. O(1).
 ///
 /// # Panics
 ///
-/// If g1 is not a point or g2 is not an ellipse, and if end 1 has no help parameter (task G.7).
+/// For other pairs of types: `DCM2_get_dimension_points` (0x38dea0) of the pair comes with task B.3.
+#[must_use]
+pub fn ellipse_end(g1: &BondGeometry, g2: &BondGeometry) -> usize {
+    let ellipse = |g: &BondGeometry| matches!(g.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE);
+    let plain = |g: &BondGeometry| matches!(g.kind, GeometryKind::POINT | GeometryKind::LINE);
+    if plain(g1) && ellipse(g2) {
+        return 1;
+    }
+    assert!(
+        ellipse(g1) && plain(g2),
+        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} comes with task B.3",
+        g1.kind.0,
+        g2.kind.0
+    );
+    0
+}
+
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for an ellipse with a help parameter at its end
+/// and a point or a line at the other end, with stack help points h1 and h2 (`unmapped` 0). The result is 3, the point
+/// of h1, the point of h2, and the help parameter of the ellipse end (h1 or h2). O(1), plus the projection of a point
+/// in the turning point.
+///
+/// `help_point_available` is `true` for the ellipse, and `false` for the point and the line (their types are not in
+/// the mask 0x3C107C). The help point of the ellipse gets t = `parameter(true)` of the help object of its end from
+/// slot 15 of the data (`DCM2_dimension_data::help_parameter(first, &t)`, 0x37fdf0). With the manager globals byte
+/// +146 clear, `frustum_dimension_parameter` (0x386340) gives bit 0 of the flag word +36 of the end as the result.
+/// The two sides (slot 11 of the data) are 2. Then the decompiled label 17 runs:
+///
+/// - Bit 0 set (a solve wrote the parameter): the help point of the ellipse gets `new_parameter(t)`. If the manager
+///   globals byte +19 (`best_code`) is clear, or if the other end has a type bit of 0x405 (a point), the help point of
+///   the ellipse end gets that help parameter (`new_value`, slot 6), and the help point of the other end gets
+///   `DCM2_gm_projected_point` of P(t) onto the other end: the point itself (slot 169), or `DCM2_ln_projected_point`
+///   (0x5c2d40) for a line. These projections do not fail. For a line, the original then calls `asin` of the cross
+///   product of the two tangent directions only for a value that is not in [−1, 1], which has no effect.
+/// - Bit 0 clear: the label 42. `DCM2_dm_help_point` (0x38c5c0) gives the other end its value (slot 169, the result
+///   0) and the ellipse `new_parameter(dimension_parameter(first))` (the result 1, as `parameter_end_help_point`). The
+///   other end gets the projection of P(t) onto it. Then `DCM2_gm_turning_point` (0x5cf0e0) goes to the case of a
+///   point or of a line of `DCM2_ellipse_turning_point` with the ellipse first (`ellipse_point_turning_point` and
+///   `ellipse_line_turning_point`, the result 1). An offset of an ellipse with no extension
+///   (`DCM2_offset_ellipse_turning_point`, 0x5dab60) uses the turning point of its base (slot 114).
+///   `find_help_points` (0x38a0b0) with the case 0 gives 3 for two types with no radius (the mask 0x404).
+///
+/// `globals` is `None` for a caller that does not know the globals of the bonds. Gdb measured the two paths in the
+/// wide session of the seed 1848 (size 30): a TANGENT between the ellipse 3 (end 0) and a line. In the state 1, bit 0
+/// is clear: `DCM2_dm_distance` of `passify_unusable_dimensions` (`satisfied(1, 0, 0)`, no correction) gives m =
+/// `0x3CC11687A8AE14A3`, as the port. In the state 4 (the support of a NORMAL), bit 0 is set: t =
+/// `0x4017E9093915CB8E`, P = (`0x400266E13621DA9E`, `0xBFDDE3D7DFA23017`), and the projection onto the line
+/// (`0x400266E13621DA9E`, `0xBFDDE3D7DFA23019`).
+///
+/// # Panics
+///
+/// - For the pairs that [`ellipse_end`] rejects, and if the ellipse end has no help parameter (task G.7).
+/// - For a line with bit 0 set and the byte +19 set: the path with `DCM2_nr_info` and slot 232 of the help point of
+///   the line (task B.3).
+/// - With no `globals`, for a line, and for bit 0 clear.
 #[must_use]
 pub fn point_ellipse_dimension_points(
     g1: &BondGeometry,
     g2: &BondGeometry,
     data: &DimensionData,
     ctx: &ViewContext,
-) -> (i32, Vec2, Vec2) {
+    globals: Option<&BondGlobals>,
+) -> (i32, Vec2, Vec2, HelpParameter) {
+    let end = ellipse_end(g1, g2);
+    let (ellipse, other) = if end == 1 { (g2, g1) } else { (g1, g2) };
+    let solved = data.parameters[end].is_some_and(|e| e.mask & 1 != 0);
+    let needs_globals = !solved || other.kind == GeometryKind::LINE;
     assert!(
-        g1.kind == GeometryKind::POINT && matches!(g2.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE),
-        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} comes with task B.3",
-        g1.kind.0,
-        g2.kind.0
+        !needs_globals || globals.is_some(),
+        "DCM2_get_dimension_points (0x38dea0) of an ellipse and the type {} with no globals of the bonds",
+        other.kind.0
     );
-    let help = point_ellipse_help_parameter(data, ctx);
-    (3, g1.value(ctx), help_parameter_point(g2, &help, ctx))
+    let (help, projected) = if solved {
+        let help = point_ellipse_help_parameter(data, end, ctx);
+        let on_ellipse = help_parameter_point(ellipse, &help, ctx);
+        let projected = if other.kind == GeometryKind::POINT {
+            other.value(ctx)
+        } else {
+            assert!(
+                globals.is_some_and(|g| !g.best_code),
+                "DCM2_get_dimension_points (0x38dea0) of an ellipse and a line with the byte use best code (manager \
+                 globals +19) comes with task B.3"
+            );
+            let projected = crate::system::compute::ln_projected_point(on_ellipse, other, ctx);
+            // `DCM2_geometry::tangent_direction` (0x5c0810) of the line: slot 52 with `(true, true)`. The result goes
+            // only to `asin`, but a line with no cache logs the read.
+            let _ = other.line_direction(ctx, true, true);
+            projected
+        };
+        (help, projected)
+    } else {
+        let globals = globals.expect("the globals of the bonds");
+        ellipse_label_42(ellipse, other, data, end, globals)
+    };
+    let on_ellipse = help_parameter_point(ellipse, &help, ctx);
+    if end == 1 {
+        (3, projected, on_ellipse, help)
+    } else {
+        (3, on_ellipse, projected, help)
+    }
 }
 
-/// The help point h2 of [`point_ellipse_dimension_points`]: a new help parameter (`DCM2_new_help_point`, 0x61c610,
-/// +72 = 3) with `new_parameter(parameter(true))` of the help object of end 1. O(1).
+/// The label 42 of [`point_ellipse_dimension_points`] for the ellipse end `end`: the help parameter of the ellipse
+/// and the help vector of the other end (a point or a line) of `DCM2_gm_turning_point` (0x5cf0e0). O(k) in the
+/// iterations of the projection of a point.
+fn ellipse_label_42(
+    ellipse: &BondGeometry,
+    other: &BondGeometry,
+    data: &DimensionData,
+    end: usize,
+    globals: &BondGlobals,
+) -> (HelpParameter, Vec2) {
+    let ctx = &globals.view;
+    let mut he = HelpParameter::new(false);
+    parameter_end_help_point(data, end == 0, &mut he, globals);
+    // `DCM2_dm_help_point` of the other end (`value(true)`, slot 169), then the projection of P(t) onto it
+    // (`DCM2_gm_projected_point`). The turning point does not read these help vectors, but a line with no cache logs
+    // the reads.
+    let _ = other.value(ctx);
+    let _ = crate::measure::dimension_points::gm_projected_point(help_parameter_point(ellipse, &he, ctx), other, ctx);
+    let mut he_out = HelpParameter::new(false);
+    let mut ho_out = HelpVector::default();
+    // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
+    // extension, the turning point of the base ellipse (slot 114).
+    let curve = if ellipse.kind == GeometryKind::OFFSET_ELLIPSE {
+        ellipse.offset_base()
+    } else {
+        *ellipse
+    };
+    if other.kind == GeometryKind::POINT {
+        ellipse_point_turning_point(&curve, &he, other, &mut he_out, &mut ho_out, globals);
+    } else {
+        ellipse_line_turning_point(&curve, &he, other, &mut he_out, &mut ho_out, globals);
+    }
+    (he_out, ho_out.vector(ctx.state, true))
+}
+
+/// The help point of the ellipse end `end` in [`point_ellipse_dimension_points`]: a new help parameter
+/// (`DCM2_new_help_point`, 0x61c610, +72 = 3) with `new_parameter(parameter(true))` of the help object of the end.
+/// O(1).
 ///
 /// # Panics
 ///
-/// If end 1 has no help parameter (task G.7).
+/// If the end has no help parameter (task G.7).
 #[must_use]
-pub fn point_ellipse_help_parameter(data: &DimensionData, ctx: &ViewContext) -> HelpParameter {
-    let end = data.parameters[1]
+pub fn point_ellipse_help_parameter(data: &DimensionData, end: usize, ctx: &ViewContext) -> HelpParameter {
+    let end = data.parameters[end]
         .expect("DCM2_get_dimension_points (0x38dea0) of an ellipse end with no help parameter comes with task G.7");
     let mut help = HelpParameter::new(false);
     help.new_parameter(
@@ -1240,27 +1436,29 @@ pub fn point_ellipse_help_parameter(data: &DimensionData, ctx: &ViewContext) -> 
     help
 }
 
-/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a point g1 and an ellipse g2
-/// with a help parameter at end 1, and h2 a new help point of g2 (`DCM2_help_point(g2, unmapped)`). The result is the
-/// result of the original and the help parameter of h2. O(k) in the iterations of the projection.
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for an ellipse with a help parameter
+/// at its end and a point or a line at the other end ([`ellipse_end`]). The help point of the ellipse end is a new help
+/// point of the ellipse (`DCM2_help_point(g, unmapped)`). The result is the result of the original and the help
+/// parameter of the ellipse end. O(k) in the iterations of the projection.
 ///
 /// [`point_ellipse_dimension_points`] gives the result 3, thus s = 1 and e = |w1 − w2|. Each compare with L (manager
 /// globals +88) is `comisd` with `ja`: a NaN does not agree.
 ///
-/// 1. If L > |e − target|, the result is 1, and h2 gets the help parameter of the ellipse end
-///    ([`point_ellipse_help_parameter`], slot 6 `new_value`).
+/// 1. If L > |e − target|, the result is 1, and the ellipse end gets the help parameter of the dimension points
+///    (slot 6, `new_value`).
 /// 2. The two ends have no type bit of 0x404 (no radius), thus the cases of `find_help_points` do not run. If L >
-///    |−e − target|, the result is −1, with the same h2.
-/// 3. If L > |target|: the type bits of a point (0x1) and of an ellipse (0x8) are not in the mask 0xD0070, thus
-///    `DCM2_gm_near_point(&p, &q, g2, g1, &failed)` (0x5ccef0) runs. The second geometry is a point (the type 0): p
-///    is the point (slot 169), q is `DCM2_gm_projected_point(p, g2, null)` (0x5c4bb0), that is
-///    `DCM2_ellipse_projected_point` ([`ellipse_projected_point_of`]), and `failed` is `false`. If L > ||p − q| −
-///    target|, the result is 1, and h2 gets `new_vector(q)` (slot 7, `DCM2_help_parameter::new_vector`, 0x61a140):
-///    the base parameter (+120) is [`ellipse_parameter`] of q − centre (slot 55 with `true`), with no map into the
-///    period.
+///    |−e − target|, the result is −1, with the same help parameter.
+/// 3. If L > |target|: the type bits of a point (0x1), of a line (0x2), and of an ellipse (0x8) are not in the mask
+///    0xD0070, thus `DCM2_gm_near_point(&p, &q, g2, g1, &failed)` (0x5ccef0) runs, with p on g1 and q on g2. For a
+///    point g1, p is the point (slot 169) and q is `DCM2_gm_projected_point(p, g2, null)` (0x5c4bb0), that is
+///    `DCM2_ellipse_projected_point` ([`ellipse_projected_point_of`]). The other pairs go to
+///    [`crate::measure::dimension_points::gm_near_point_with_globals`]. If the near points do not fail and L > ||p −
+///    q| − target|, the result is 1, and the ellipse end gets `new_vector` of its near point (slot 7,
+///    `DCM2_help_parameter::new_vector`, 0x61a140): the base parameter (+120) is [`ellipse_parameter`] of the point
+///    − centre (slot 55 with `true`), with no map into the period.
 /// 4. Else `check_ends(g1, g2, target, h1, h2)` (0x389c80): the ellipse has the alias 3, and
 ///    `DCM2_ellipse::parametric_limits` (0x43c250) of an ellipse with no extension gives `false`, thus the result is
-///    0 ([`crate::measure::correct_points::check_ends`]). h2 stays the new help point.
+///    0 ([`crate::measure::correct_points::check_ends`]). The help point stays the new help point.
 ///
 /// Measured with `gdb` in the CAD models of the seeds 527 and 2422 (the calls from `DCM2_dm_distance` at 0x395b43): the
 /// bits of p, q, and the base of h2 agree with the port in each near-point call, for example the base
@@ -1280,39 +1478,48 @@ pub fn point_ellipse_correct_dimension_points(
 ) -> (i32, HelpParameter) {
     let ctx = &globals.view;
     let linear = globals.linear;
-    let (_, w1, w2) = point_ellipse_dimension_points(g1, g2, data, ctx);
+    let end = ellipse_end(g1, g2);
+    let (_, w1, w2, points) = point_ellipse_dimension_points(g1, g2, data, ctx, Some(globals));
     let agrees = |e: f64| !crate::branch::jbe(linear, (e - target).abs());
     let e = (w1 - w2).length();
     if agrees(e) {
-        return (1, point_ellipse_help_parameter(data, ctx));
+        return (1, points);
     }
     if agrees(-e) {
-        return (-1, point_ellipse_help_parameter(data, ctx));
+        return (-1, points);
     }
-    let mut h2 = HelpParameter::new(false);
+    let mut help = HelpParameter::new(false);
     if !crate::branch::jbe(linear, target.abs()) {
-        if g2.kind == GeometryKind::OFFSET_ELLIPSE {
+        let ellipse = if end == 1 { g2 } else { g1 };
+        if ellipse.kind == GeometryKind::OFFSET_ELLIPSE {
             not_ported(
                 "DCM2_gm_projected_point of an offset ellipse in DCM2_correct_dimension_points",
                 0x5c_4bb0,
                 "C.1ew",
             );
         }
-        let p = g1.value(ctx);
-        let (q, _) = ellipse_projected_point_of(p, g2, globals);
-        if agrees((p - q).length()) {
-            h2.base = ellipse_parameter(g2, q - g2.ellipse_centre(ctx, true), globals);
-            return (1, h2);
+        // `DCM2_gm_near_point(&p, &q, g2, g1, &failed)`: p on g1 and q on g2.
+        let (p, q, failed) = if g1.kind == GeometryKind::POINT {
+            let p = g1.value(ctx);
+            (p, ellipse_projected_point_of(p, g2, globals).0, false)
+        } else {
+            crate::measure::dimension_points::gm_near_point_with_globals(g2, g1, linear, globals)
+        };
+        if !failed && agrees((p - q).length()) {
+            let on_ellipse = if end == 1 { q } else { p };
+            help.base = ellipse_parameter(ellipse, on_ellipse - ellipse.ellipse_centre(ctx, true), globals);
+            return (1, help);
         }
     }
     let result = crate::measure::correct_points::check_ends(g1, g2, target, linear);
-    (result, h2)
+    (result, help)
 }
 
-/// The measure of `DCM2_dm_distance` (0x395570) for a point g1 and an ellipse g2 with a help parameter at the end of
-/// the ellipse, after the correction: a DISTANCE gives `DCM2_get_improved_dimension_points` (0x38ed50), which is
-/// [`point_ellipse_dimension_points`] for ends with no radius. A COINCIDENT and a TANGENT give
-/// [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|. The result is the flag and m. O(1).
+/// The measure of `DCM2_dm_distance` (0x395570) for an ellipse with a help parameter at its end and a point or a line
+/// at the other end ([`ellipse_end`]), after the correction: a DISTANCE gives `DCM2_get_improved_dimension_points`
+/// (0x38ed50), which is [`point_ellipse_dimension_points`] for ends with no radius. A COINCIDENT and a TANGENT give
+/// [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|. The result is the flag and m. `globals` is
+/// `None` for a caller that does not know the globals of the bonds. O(1), plus the turning point.
 ///
 /// # Panics
 ///
@@ -1324,18 +1531,19 @@ pub fn point_ellipse_measured_distance(
     g2: &BondGeometry,
     data: &DimensionData,
     ctx: &ViewContext,
+    globals: Option<&BondGlobals>,
 ) -> (bool, f64) {
     assert!(
         data.flags & DATA_HELP_POINTS == 0,
         "the help points of the data in DCM2_dm_distance (0x395570) of an ellipse come with task G.7"
     );
-    let (_, w1, w2) = point_ellipse_dimension_points(g1, g2, data, ctx);
+    let (_, w1, w2, _) = point_ellipse_dimension_points(g1, g2, data, ctx, globals);
     (true, (w2 - w1).length())
 }
 
-/// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for a point g1 and an
-/// ellipse g2 with a help parameter at the end of the ellipse. The result is the flag and m. O(k) in the iterations of
-/// the projection.
+/// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for an ellipse with a
+/// help parameter at its end and a point or a line at the other end ([`ellipse_end`]). The result is the flag and m.
+/// O(k) in the iterations of the projection.
 ///
 /// The data has a help point (`n_help_points` is not 0), thus the root 0 does not go to `DCM2_m_1d`. With `correct`,
 /// a result other than 0 of `DCM2_correct_dimension_points` ([`point_ellipse_correct_dimension_points`]) gives m =
@@ -1362,7 +1570,7 @@ pub fn point_ellipse_dm_distance(
     if correct && point_ellipse_correct_dimension_points(g1, g2, data, target, globals).0 != 0 {
         return (true, target);
     }
-    point_ellipse_measured_distance(g1, g2, data, &globals.view)
+    point_ellipse_measured_distance(g1, g2, data, &globals.view, Some(globals))
 }
 
 /// `DCM2_ellipse_parameter(g, v)` (0x4402e0) of an ellipse with no extension: the parameter of the direction v from
@@ -1974,9 +2182,11 @@ mod tests {
 
     #[test]
     fn the_distance_of_a_point_and_an_ellipse_uses_the_help_parameter() {
-        let data = bond(ConstraintKind::DISTANCE).dimension.expect("dimension data");
+        let mut data = bond(ConstraintKind::DISTANCE).dimension.expect("dimension data");
+        // Bit 0 of the flag word +36: a solve wrote the parameter of the end.
+        data.parameters[1].as_mut().expect("an end").mask |= 1;
         let ctx = globals().view;
-        let (points, w1, w2) = point_ellipse_dimension_points(&point(0.0, 3.0), &ellipse(), &data, &ctx);
+        let (points, w1, w2, _) = point_ellipse_dimension_points(&point(0.0, 3.0), &ellipse(), &data, &ctx, None);
         assert_eq!((points, w1), (3, Vec2::new(0.0, 3.0)));
         assert_eq!(w2, ellipse().ellipse_evaluator(&ctx, 1.2, true).point);
         let e = (w2 - w1).length();
@@ -2001,6 +2211,75 @@ mod tests {
             point_ellipse_dm_distance(&point(0.0, 3.0), &ellipse(), &data, false, near, &g),
             (true, e)
         );
+    }
+
+    /// A TANGENT of the ellipse (end 0, with the help parameter 1.2) and a line (end 1). With bit 0 of the flag word +36,
+    /// the help parameter of the end gives P, and the line gets the projection of P. With bit 0 clear, the turning
+    /// point of the line gives the point where the tangent is parallel to the line (the label 42).
+    #[test]
+    fn the_dimension_points_of_an_ellipse_and_a_line_follow_bit_0_of_the_end() {
+        let g = globals();
+        let ctx = g.view;
+        let mut data = data(ConstraintKind::TANGENT, 0.0);
+        let mut end = ParameterEnd::new(false);
+        end.help.base = 1.2;
+        end.mask = 1;
+        data.parameters[0] = Some(end);
+        data.help_points = [true, false];
+        let l = crate::construct::bond::tests::line((0.0, 5.0), (1.0, 0.0));
+        let (points, w1, w2, help) = point_ellipse_dimension_points(&ellipse(), &l, &data, &ctx, Some(&g));
+        assert_eq!(points, 3);
+        assert_eq!(help.base, 1.2);
+        assert_eq!(w1, ellipse().ellipse_evaluator(&ctx, 1.2, true).point);
+        assert_eq!(w2, crate::system::compute::ln_projected_point(w1, &l, &ctx));
+        // The byte "use best code" takes the path of slot 232 of the help point of the line.
+        let best = BondGlobals { best_code: true, ..g };
+        let stop =
+            std::panic::catch_unwind(|| point_ellipse_dimension_points(&ellipse(), &l, &data, &ctx, Some(&best)));
+        assert!(stop.is_err());
+        // Bit 0 clear: the tangent of the ellipse at the turning point is parallel to the line.
+        data.parameters[0].as_mut().expect("an end").mask = 0;
+        let (points, w1, w2, help) = point_ellipse_dimension_points(&ellipse(), &l, &data, &ctx, Some(&g));
+        assert_eq!(points, 3);
+        let tangent = ellipse().ellipse_evaluator(&ctx, help.base, true).first;
+        assert!(tangent.cross(Vec2::new(1.0, 0.0)).abs() < 1.0e-12, "{tangent:?}");
+        assert_eq!(w2, crate::system::compute::ln_projected_point(w1, &l, &ctx));
+        // The correction with the target |w1 − w2| agrees with the points of the turning point.
+        let target = (w1 - w2).length();
+        let (result, corrected) = point_ellipse_correct_dimension_points(&ellipse(), &l, &data, target, &g);
+        assert_eq!((result, corrected), (1, help));
+    }
+
+    /// The normal turning point of a line and the ellipse: the tangent at the new parameter is perpendicular to the
+    /// line, and the half turns keep the parameter near the start. With no help parameter, the point nearer to the
+    /// line of the two candidates wins.
+    #[test]
+    fn the_normal_points_of_a_line_and_an_ellipse_are_where_the_tangent_is_perpendicular() {
+        let g = globals();
+        let ctx = g.view;
+        let l = crate::construct::bond::tests::line((0.0, 6.0), (1.0, 0.0));
+        for start in [0.3, 2.0, 4.0, 5.5] {
+            let mut hc = HelpParameter::new(false);
+            hc.base = start;
+            hc.dword_28 = 1;
+            let (out, hl) = ellipse_line_normal_tp(&ellipse(), &hc, &l, &g);
+            let e = ellipse().ellipse_evaluator(&ctx, out.base, true);
+            assert!(e.first.dot(Vec2::new(1.0, 0.0)).abs() < 1.0e-12, "{start} {e:?}");
+            assert_eq!(hl, crate::system::compute::ln_projected_point(e.point, &l, &ctx));
+            // The other fields of hc stay.
+            assert_eq!(out.dword_28, 1);
+            let turn = (out.base - start).abs();
+            assert!(
+                turn <= core::f64::consts::FRAC_PI_2 || turn >= 1.5 * core::f64::consts::PI,
+                "{start} {out:?}"
+            );
+        }
+        let (help, hl) = ellipse_line_normal_np(&ellipse(), &l, &g);
+        let p = ellipse().ellipse_evaluator(&ctx, help.base, true).point;
+        let other = ellipse()
+            .ellipse_evaluator(&ctx, help.base + core::f64::consts::PI, true)
+            .point;
+        assert!((p - hl).length() < (other.y - 6.0).abs(), "{p:?} {other:?}");
     }
 
     /// A small target with no agreement goes to the near points: a point on the ellipse agrees, and its help parameter

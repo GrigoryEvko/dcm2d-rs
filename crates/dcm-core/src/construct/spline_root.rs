@@ -1102,6 +1102,73 @@ fn line_turning_point_with_info(
     (Some((hg_out, hl_out)), info)
 }
 
+/// The line case of `DCM2_parametric_normal_tp(curve, hc, line, hl, hc′, hl′, nr)` (0x783620) for a spline, a conic,
+/// a parametric curve, or an offset curve: the help parameter hc′ and the help vector hl′ of a NORMAL between the curve
+/// and the line, or `None` for a failed solve (the original gives 0 and writes no help point). `limits` are the
+/// parametric limits of the curve (slot 66). O(k) in the iterations of the solves.
+///
+/// With t₀ = `hc.parameter(true)` (slot 4):
+///
+/// 1. A locked hc (+28 or +32 is 1): hc′ gets `new_parameter(t₀)`, and hl′ gets `DCM2_ln_projected_point` (0x5c2d40)
+///    of `hc′.vector(true)`.
+/// 2. Else, with d the direction of the line (slot 52 with `(true, true)`), n = (d.y, −d.x), and q the base point of
+///    the line (slot 51): [`parametric_projected_line`] of q and n from t₀, with the mode 0 of the local `nr_info`. A
+///    failure gives `None`. A success at t: hc′ gets `new_parameter(t)`, and hl′ gets the projection of
+///    `hc′.vector(true)` onto the line.
+/// 3. The label 20: if L ≤ |hc′.vector(true) − hl′| (`comisd` with `jbe`), `has_linear_section(curve, hc′, hl′)`
+///    (0x77df80): [`parametric_projected_point`] of hl′ from `hc′.parameter(true)` gives t₂. A success with L >
+///    |hl′ − P(t₂)| and a straight curve from `hc′.parameter(true)` to t₂ (`zero_curvature_section`, 0x5d5b10) gives hc′
+///    `set_value(t₂)` (slot 30). The line has no linear section. The result of the original is 1.
+///
+/// In `get_help_points` (0x73fa20), hc′ is hc and hl′ is hl: thus hc′ keeps the other fields of hc.
+///
+/// Measured with `gdb` at the return of 0x783620 in the wide sessions of the seeds 256 and 1075 (size 30, a line
+/// and a spline, option 10290 at 0): the base of hc′ `0x3FE14E3E29F20970` and hl′ (`0x4007EA1E46EB6ADF`,
+/// `0x3FE928F7290FC3BD`) in 256, and `0x3FD002F2CC3B20FB` with (`0x400FE2F043AC6C6E`, `0x3FEB2A0F10C4207D`) in
+/// 1075, as the port.
+///
+/// # Panics
+///
+/// For the panics of the solves and of the evaluators.
+#[must_use]
+pub fn parametric_line_normal_tp(
+    curve: &BondGeometry,
+    hc: &HelpParameter,
+    line: &BondGeometry,
+    limits: ParametricLimits,
+    globals: &BondGlobals,
+) -> Option<(HelpParameter, Vec2)> {
+    use crate::system::compute::ln_projected_point;
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let t0 = hc.parameter(state, true);
+    let mut out = *hc;
+    if hc.locked() {
+        out.new_parameter(t0, limits, globals.epsilon);
+    } else {
+        let d = line.line_direction(ctx, true, true);
+        let n = Vec2::new(d.y, -d.x);
+        let q = line.line_base_point(ctx);
+        let (ok, _, t) = parametric_projected_line(q, n, t0, curve, globals, 0);
+        if !ok {
+            return None;
+        }
+        out.new_parameter(t, limits, globals.epsilon);
+    }
+    let hl = ln_projected_point(help_parameter_point(curve, &out, ctx), line, ctx);
+    let on_curve = help_parameter_point(curve, &out, ctx);
+    if jbe(globals.linear, (on_curve - hl).length().abs()) {
+        let (ok, p, t2) = parametric_projected_point(hl, out.parameter(state, true), curve, globals);
+        let section = ok
+            && !jbe(globals.linear, (hl - p).length().abs())
+            && super::points_lines::pp_lpa::zero_curvature_section(curve, out.parameter(state, true), t2, globals);
+        if section {
+            out.set_value(state, t2);
+        }
+    }
+    Some((out, hl))
+}
+
 /// `BH_bracket_parameter` of the limits of a curve in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
 /// solver become lo and hi. The result is `false` if x moves to a bound. O(1).
 ///
