@@ -590,6 +590,7 @@ impl<F: Application> System<F> {
     /// - A singular tangent row (0x706630) or a star row (0x705a60, 0x705490): the six blocks of
     ///   [`Self::second_row_blocks`] for the component, which set no failure.
     /// - A parametric row: [`Self::parametric_write_2nd_derivatives`] (0x706f30), which sets no failure.
+    /// - An equal derivative row: 0x704cb0, which writes no entry and sets the failure.
     ///
     /// The step limits of the original are a local vector of the caller, which reads no limit. Thus the port does
     /// not keep them.
@@ -602,6 +603,10 @@ impl<F: Application> System<F> {
             let mut limits = vec![0.0; h.cols()];
             self.parametric_write_2nd_derivatives(s, row, component, h, &mut limits);
             return false;
+        }
+        // Slot 288 of an equal derivative row (0x704cb0) writes no entry and sets the failure.
+        if row.equal_derivative.is_some() {
+            return true;
         }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, component) {
             let mut limits = vec![0.0; h.cols()];
@@ -624,6 +629,10 @@ impl<F: Application> System<F> {
     /// geometries ([`Self::second_row_geometries`]). A parametric row (0x704460) adds its two ends and the columns of
     /// its free help parameters.
     fn non_zero_2nd_derivative_entries(&self, s: &Subdiagram, row: &MatrixRow, n: usize) -> Vec<usize> {
+        // Slot 296 of an equal derivative row is the base function (0x703940).
+        if row.equal_derivative.is_some() {
+            return Vec::new();
+        }
         let ends: Vec<Id<GNode>> = match (row.d, &row.pp_on_l, self.second_row_geometries(row)) {
             (_, _, Some(g)) => g.to_vec(),
             (VNode::R(_), _, None) => Vec::new(),

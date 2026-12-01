@@ -550,16 +550,16 @@ impl<F: Application> System<F> {
     ///    (`n_constraints(true)`, slot 199) sets +3677, which `collect_members` (0x686440) and `locate_subdiagram`
     ///    (0x6873a0) read (`DCM2_collect_ellipse_sing_tan_subdiagram`).
     /// 2. `collect_members(null)` (slot 96) and `process_members(null)`.
-    /// 3. A `DCM2_numerical_g_node(subdiagram, R)` (0x360200) at the head of R ([`Self::new_numerical_g_node`]).
-    /// 4. `DCM2_subdiagram::resolve(R, U)` (0x75ea10, [`Self::subdiagram_resolve`]).
-    /// 5. The plan counter of the system (+2524) goes into +320 of the numerical node, and the counter increases by 1.
-    ///    [`Self::new_numerical_g_node`] does this step before the resolve. The resolve does not change the counter,
-    ///    and the function makes sure of that.
+    /// 3. A `DCM2_numerical_g_node(subdiagram, R)` (0x360200) at the head of R
+    ///    ([`Self::new_numerical_g_node_without_sequence`]).
+    /// 4. `DCM2_subdiagram::resolve(R, U)` (0x75ea10, [`Self::subdiagram_resolve`]). The resolve of an internal equal
+    ///    dimension (`numerical_equal_d_resolved`) takes plan counters.
+    /// 5. The plan counter of the system (+2524) goes into +320 of the numerical node, and the counter increases by 1
+    ///    ([`Self::take_plan_sequence`]).
     ///
     /// # Panics
     ///
-    /// For an ellipse with more than five constraints (+3677), if the resolve changes the plan counter, and for the
-    /// panics of the steps.
+    /// For an ellipse with more than five constraints (+3677), and for the panics of the steps.
     pub fn locally_numerical_resolve(
         &mut self,
         p: Id<super::Partition>,
@@ -575,15 +575,10 @@ impl<F: Application> System<F> {
         let mut s = new_local_subdiagram(g);
         self.collect_local_members(&mut s);
         let _ = self.process_members(&mut s);
-        let node = self.new_numerical_g_node(p, s);
-        let counter = self.partitions[p].plan_counter;
+        let node = self.new_numerical_g_node_without_sequence(p, s);
         let resolved = self.partitions[p].resolved;
         self.subdiagram_resolve(p, node, resolved, unknown);
-        assert_eq!(
-            self.partitions[p].plan_counter, counter,
-            "a change of the plan counter in DCM2_subdiagram::resolve (locally_numerical_resolve, 0x903b00) comes \
-             with task N.3"
-        );
+        self.take_plan_sequence(p, node);
         true
     }
 

@@ -21,7 +21,9 @@ use d3u::geom::Vec2;
 use super::System;
 use super::equal_distance::{EqualLink, EqualSizeKind};
 use super::nodes::{Bond, DNode, GNode};
-use crate::construct::direction_point::{aligned_target, direction_angle, relax_direction};
+use crate::construct::direction_point::{
+    RelaxKind, aligned_target, direction_angle, relax_derivative_parameter, relax_direction,
+};
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
@@ -59,9 +61,9 @@ impl Default for EqualDerivativeClass {
 /// destructors, the export functions, and the slots with a port are not in the table. A ported function of the base
 /// class stops at these slots.
 /// Slot 192 (`get_help_parameters`, 0x45e210) has the port [`System::equal_derivative_help_parameters`].
-pub const EQUAL_DERIVATIVE_D_OVERRIDES: [(u16, &str, u32); 6] = [
+/// Slot 194 (`update_help_points`, 0x45fcd0) has the port [`System::equal_derivative_update_help_points`].
+pub const EQUAL_DERIVATIVE_D_OVERRIDES: [(u16, &str, u32); 5] = [
     (193, "DCM2_equal_derivative_d_node::help_points", 0x45_dcd0),
-    (194, "DCM2_equal_derivative_d_node::update_help_points", 0x45_fcd0),
     (205, "DCM2_equal_derivative_d_node::is_curvature", 0x45_db60),
     (242, "DCM2_equal_derivative_d_node::equal_derivative_d_node", 0x46_1470),
     (243, "DCM2_equal_derivative_d_node::equal_derivative_d_node", 0x46_1480),
@@ -93,7 +95,7 @@ pub const fn is_equal_derivative_type(kind: i32) -> bool {
 /// # Panics
 ///
 /// For the other types (task B.3), and for the panics of the evaluators.
-fn derivatives(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side: i32, lg: f64) -> (Vec2, Vec2) {
+pub(crate) fn derivatives(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side: i32, lg: f64) -> (Vec2, Vec2) {
     match b.kind {
         GeometryKind::ELLIPSE if b.copy => {
             let e = b.copy_ellipse_evaluator(ctx, t, true, lg);
@@ -700,39 +702,60 @@ impl<F: Application> System<F> {
     /// With no help point in the data of `x` (`n_help_points`), the result is `false` and 0. Else the end of the bond
     /// +120 has the help parameter. A locked end reads `DCM2_dim_end::help_parameter` first. For the types 49, 51, and
     /// 52, `DCM2_dim_end::dm_relax_derivative_parameter_double(&t, g1, s, is_curvature, measured side)` (0x3927c0)
-    /// with s the size of the equal size (slot 377) and the measured side (bit 0x10 of +120) of the data of `x`. For
-    /// the type 49 it is `DCM2_parametric_direction_point` (0x77e6d0) with the target s (with the side) and the side
-    /// of the end ([`relax_direction`]).
+    /// with s the size of the equal size (slot 377), `is_curvature` of the equal derivative d node (slot 205,
+    /// 0x45db60: the byte +312 of the status slot of the apply state), and the measured side (bit 0x10 of +120) of the
+    /// data of `x`, with the side of the end:
+    ///
+    /// - The type 49: `DCM2_parametric_direction_point` (0x77e6d0) with the target s, or s + π for a side that is
+    ///   clear ([`relax_direction`]).
+    /// - The type 51: `DCM2_parametric_curvature_point` (0x77ebc0) with `is_curvature`, else
+    ///   `DCM2_parametric_radius_point` (0x77f0b0), each with the target s, or −s for a side that is clear
+    ///   ([`relax_derivative_parameter`]).
     ///
     /// # Panics
     ///
-    /// For the types 51 thru 54, for the byte +560 of the equal size (task C.1ex), and for the panics of
-    /// [`Self::derivative_end_help_point`] and [`relax_direction`].
+    /// For the type 52 (`DCM2_parametric_curvature_derivative_point`, 0x77f590, task C.1fc) and the types 53 and 54
+    /// (`dm_relax_derivative_parameter_vec`, task C.1fc), for the byte +560 of the equal size (task C.1fc), and for
+    /// the panics of [`Self::derivative_end_help_point`] and of the relax.
     #[must_use]
     pub fn equal_derivative_handler_help_parameter(&self, x: Id<DNode>) -> (bool, f64) {
         let node = &self.d_nodes[x];
         if !node.data.help_points.contains(&true) {
             return (false, 0.0);
         }
-        let Some(EqualLink::Derivative { size, .. }) = node.equal else {
+        let Some(EqualLink::Derivative { size, origin, .. }) = node.equal else {
             panic!("get_help_parameter (0x470790) of a d node with no equal derivative handler");
         };
         assert!(
-            node.kind == ConstraintKind::DERIV1_DIR,
-            "DCM2_equal_derivative_handler::get_help_parameter (0x470790) of the internal type {} comes with task C.1ex",
+            matches!(node.kind.0, 49 | 51),
+            "DCM2_equal_derivative_handler::get_help_parameter (0x470790) of the internal type {} comes with task C.1fc",
             node.kind.0
         );
         assert!(
             !self.equal_size(size).scalar_size,
-            "get_help_parameter (0x470790) with the byte +560 of the equal size comes with task C.1ex"
+            "get_help_parameter (0x470790) with the byte +560 of the equal size comes with task C.1fc"
         );
         let g1 = self.bonds[node.bonds[0]].g_node;
         let curve = self.bond_geometry(g1);
         let start = self.derivative_end_help_point(x, 0, &curve);
         let (_, side) = self.equal_derivative_end_parameter(x, 0);
         let aligned = node.data.flags & flags::MEASURED_SIDE != 0;
-        let target = aligned_target(aligned, self.equal_scalar_size(size));
-        relax_direction(target, &start, side, &curve, &self.bond_globals())
+        let s = self.equal_scalar_size(size);
+        if node.kind == ConstraintKind::DERIV1_DIR {
+            return relax_direction(aligned_target(aligned, s), &start, side, &curve, &self.bond_globals());
+        }
+        let slot = super::edit::status_slot(self.globals.apply_state.0);
+        let is_curvature = self
+            .equal_derivative_class(origin)
+            .expect("the origin of an internal equal derivative is an equal derivative d node")
+            .is_curvature[slot];
+        let kind = if is_curvature {
+            RelaxKind::Curvature
+        } else {
+            RelaxKind::Radius
+        };
+        let target = if aligned { s } else { -s };
+        relax_derivative_parameter(kind, target, &start, side, &curve, &self.bond_globals())
     }
 
     /// `DCM2_equal_derivative_d_node::get_help_parameters(&t1, &t2)` (slot 192, 0x45e210) of the equal derivative
@@ -794,6 +817,153 @@ impl<F: Application> System<F> {
             _ => (false, start.parameter(self.globals.apply_state, true)),
         };
         if i == 0 { (ok, t, 0.0) } else { (ok, 0.0, t) }
+    }
+
+    /// The write of a relaxed parameter t to the end `i` of the data of `d` in the two `update_help_points` functions
+    /// of the equal derivatives: an end with a help parameter that is not locked (+28 and +32 are not 1) gets a new
+    /// `DCM2_help_point(g, unmapped)` with `new_parameter(t)`, +32 = 0, and `DCM2_dim_end::set_help_point` (0x389850)
+    /// with that help point. An end with no help object does not change. O(1) for an ellipse, O(k) in the knots of a
+    /// spline.
+    ///
+    /// # Panics
+    ///
+    /// For a help vector at the end (task G.7), and for a geometry that is not an ellipse or a spline (task B.3).
+    fn write_relaxed_end_parameter(&mut self, d: Id<DNode>, i: usize, t: f64) {
+        let data = &self.d_nodes[d].data;
+        assert!(
+            data.vectors[i].is_none(),
+            "the help vector of update_help_points (0x45fcd0, 0x471210) of an equal derivative comes with task G.7"
+        );
+        let Some(end) = data.parameters[i] else {
+            return;
+        };
+        if end.help.dword_28 == 1 || end.help.dword_32 == 1 {
+            return;
+        }
+        let g = self.bonds[self.d_nodes[d].bonds[i]].g_node;
+        let limits = match self.geometry(g).kind {
+            GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+            GeometryKind::SPLINE => self.spline(g).limits,
+            kind => panic!(
+                "DCM2_help_point::new_parameter of update_help_points (0x45fcd0, 0x471210) of the geometry type {} comes \
+                 with task B.3",
+                kind.0
+            ),
+        };
+        let mut help = HelpParameter::new(end.help.unmapped);
+        help.new_parameter(t, limits, self.globals.resolutions.relative);
+        let state = self.globals.apply_state;
+        let e = self.d_nodes[d].data.parameters[i]
+            .as_mut()
+            .expect("the end has a help parameter");
+        e.help.dword_32 = 0;
+        if e.help.dword_28 != 1 {
+            e.help.set_value(state, help.parameter(state, true));
+        }
+    }
+
+    /// `DCM2_equal_derivative_d_node::update_help_points()` (slot 194, 0x45fcd0) of the equal derivative d node `d`.
+    /// O(k) in the iterations of the relax.
+    ///
+    /// With a help point in the data and the d status (`dcm_status`) 11: slot 192
+    /// ([`Self::equal_derivative_help_parameters`]) gives t1 and t2, and the end of the bond +120 gets t1 and the end
+    /// of its pair t2 (`write_relaxed_end_parameter`). The success of slot 192 is not read.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::equal_derivative_help_parameters`] and of the write.
+    pub fn equal_derivative_update_help_points(&mut self, d: Id<DNode>) {
+        if !self.d_nodes[d].data.help_points.contains(&true) || self.d_dcm_status(d) != 11 {
+            return;
+        }
+        let (_, t1, t2) = self.equal_derivative_help_parameters(d);
+        self.write_relaxed_end_parameter(d, 0, t1);
+        self.write_relaxed_end_parameter(d, 1, t2);
+    }
+
+    /// `DCM2_equal_derivative_handler::update_help_points()` (0x471210), which slot 194 of a d node (0x404b30) calls
+    /// for the internal d node `x` of an equal derivative. O(k) in the iterations of the relax.
+    ///
+    /// With a help point in the data of `x` and the d status (`dcm_status`) 11, the end of the bond +120 gets the
+    /// parameter of [`Self::equal_derivative_handler_help_parameter`] (`write_relaxed_end_parameter`). The
+    /// success of the relax is not read.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::equal_derivative_handler_help_parameter`] and of the write.
+    pub fn equal_derivative_handler_update_help_points(&mut self, x: Id<DNode>) {
+        if !self.d_nodes[x].data.help_points.contains(&true) || self.d_dcm_status(x) != 11 {
+            return;
+        }
+        let data = &self.d_nodes[x].data;
+        if data.parameters[0].is_some_and(|e| e.help.dword_28 == 1 || e.help.dword_32 == 1) {
+            return;
+        }
+        let (_, t) = self.equal_derivative_handler_help_parameter(x);
+        self.write_relaxed_end_parameter(x, 0, t);
+    }
+
+    /// `DCM2_equal_derivative_handler::other()` (0x471150) of the internal d node `x`: the d node of the next hes node
+    /// (+16) in the circular hes list of its equal size. O(h) in the hes nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `x` has no equal derivative handler or is not in the hes list of its equal size.
+    #[must_use]
+    pub fn equal_derivative_other(&self, x: Id<DNode>) -> Id<DNode> {
+        let Some(EqualLink::Derivative { size, .. }) = self.d_nodes[x].equal else {
+            panic!("DCM2_equal_derivative_handler::other (0x471150) of a d node with no equal derivative handler");
+        };
+        let hes = &self.equal_size(size).hes;
+        let i = hes
+            .iter()
+            .position(|&d| d == x)
+            .expect("an internal equal derivative is in the hes list of its equal size");
+        hes[(i + 1) % hes.len()]
+    }
+
+    /// `DCM2_equal_derivative_handler::reset_for_compute()` (0x470690), which `DCM2_d_node::reset_for_compute`
+    /// (0x3fe9c0) calls last for the internal d node `x` of an equal derivative. O(1).
+    ///
+    /// With a help point in the data of `x`: `DCM2_dimension_data::enquire_help_point(active)` (0x386720) of the data
+    /// of the equal derivative d node gives the help object of its end at the bond of the handler (+40, the end 0 if
+    /// that bond is the bond +120). The end 0 of `x` then gets that help point (`DCM2_dim_end::set_help_point`,
+    /// 0x389850): a help parameter that is not locked (+28 and +32 are not 1) gets `set_value(t)` (slot 28, 0x61aac0)
+    /// with t = `parameter(true)` of the help object.
+    ///
+    /// # Panics
+    ///
+    /// For a locked end (`set_locked_help_parameter`, task C.1fc), for a help vector at one of the two ends (task G.7),
+    /// and if the equal derivative d node has no help object at that end (the original calls a slot of null).
+    pub fn equal_derivative_handler_reset_for_compute(&mut self, x: Id<DNode>) {
+        let Some(EqualLink::Derivative { origin, end, .. }) = self.d_nodes[x].equal else {
+            return;
+        };
+        if !self.d_nodes[x].data.help_points.contains(&true) {
+            return;
+        }
+        let i = usize::from(self.d_nodes[origin].bonds[0] != end);
+        let source = &self.d_nodes[origin].data;
+        assert!(
+            source.vectors[i].is_none() && self.d_nodes[x].data.vectors[0].is_none(),
+            "the help vector of DCM2_equal_derivative_handler::reset_for_compute (0x470690) comes with task G.7"
+        );
+        let Some(help) = source.parameters[i].map(|e| e.help) else {
+            panic!(
+                "reset_for_compute (0x470690): the equal derivative d node has no help object at the end of the handler"
+            );
+        };
+        let state = self.globals.apply_state;
+        let t = help.parameter(state, true);
+        let Some(e) = self.d_nodes[x].data.parameters[0].as_mut() else {
+            panic!("reset_for_compute (0x470690): the end 0 of the internal d node has no help object");
+        };
+        assert!(
+            e.help.dword_28 != 1 && e.help.dword_32 != 1,
+            "DCM2_dim_end::set_locked_help_parameter of DCM2_equal_derivative_handler::reset_for_compute (0x470690) \
+             comes with task C.1fc"
+        );
+        e.help.set_value(state, t);
     }
 
     /// The case 19 (EQUAL_DIRECTION) of `DCM2_d_node::satisfied` (slot 107, 0x40f150, decompiled lines 618 thru 690)

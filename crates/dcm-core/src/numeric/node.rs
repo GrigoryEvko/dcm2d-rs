@@ -55,6 +55,23 @@ impl<F: Application> System<F> {
     /// (0x35c7b0, 0x35c7c0) that give 1. The port gives the geometry of the node the flag `internal`, thus
     /// [`System::system_node`] gives `true`, the output sends no status of the node, and `clean_up_nodes` erases it.
     pub fn new_numerical_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
+        let node = self.new_numerical_g_node_without_sequence(p, subdiagram);
+        self.take_plan_sequence(p, node);
+        node
+    }
+
+    /// The plan counter of the partition `p` (+2524) goes into +320 of `node`, and the counter increases by 1: the
+    /// writes of `seek_numerical` (0x648f90) after the constructor, and of `locally_numerical_resolve` (0x903b00)
+    /// after the resolve. O(1).
+    pub fn take_plan_sequence(&mut self, p: Id<Partition>, node: Id<GNode>) {
+        let partition = &mut self.partitions[p];
+        self.g_nodes[node].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+    }
+
+    /// The steps 1 thru 4 of [`Self::new_numerical_g_node`]: `DCM2_numerical_g_node(subdiagram, resolved)` (0x360200)
+    /// with no write of the plan counter. Return the new node. O(n) in the members.
+    pub fn new_numerical_g_node_without_sequence(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::<Bond>::new());
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching);
@@ -87,9 +104,6 @@ impl<F: Application> System<F> {
             self.set_v_undo_for_dynamic(r.node, false);
         }
         self.g_nodes[node].subdiagram = Some(Box::new(subdiagram));
-        let partition = &mut self.partitions[p];
-        self.g_nodes[node].sequence = partition.plan_counter;
-        partition.plan_counter += 1;
         node
     }
 
@@ -105,7 +119,8 @@ impl<F: Application> System<F> {
     ///    and an r node go to [`Self::numerical_resolve_star_or_r`]. An e record gets [`Self::e_numerical_resolve`]
     ///    and [`Self::e_numerical_passify_all_active`] (slot 122 of an e node is the base function).
     /// 3. Each member goes to the head of `resolved` (slot 20, `move_to_list`).
-    /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). For a
+    /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). With
+    ///    one, an equal size that does not have the status 11 gets slot 369 ([`Self::move_equal_v_dependent`]). For a
     ///    renormalised d node (0x3fe2a0) it is `move_dependent` ([`Self::renormalised_move_dependent`] and
     ///    [`Self::renormalised_v_record`]). Then [`Self::numerical_move_supports`]. A star d node of a pattern and an r node go to
     ///    [`Self::numerical_move_supports_star_or_r`]. An e record gets [`Self::e_numerical_move_supports`].
@@ -186,6 +201,15 @@ impl<F: Application> System<F> {
             // Slot 101 of a `DCM2_renormalise_d_node` (0x3fe2a0) is its slot 63, `move_dependent` (0x3fe920).
             if self.renormalised_v_record(d) {
                 self.renormalised_move_dependent(p, d, unknown);
+            } else if self.an_internal_equal_dimension(d) {
+                // `DCM2_d_node::numerical_move_dependent` (0x3fe820) with an equal handler (+288): slot 369 of the
+                // equal size of slot 77 (`move_equal_v_dependent`), if the size does not have the status 11.
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal equal dimension has its equal size");
+                if self.s_status(size) != RESOLVED {
+                    self.move_equal_v_dependent(p, d, unknown);
+                }
             }
             self.numerical_move_supports(p, &s, d, unknown);
         }
@@ -239,6 +263,10 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::numerical_resolve(11, subdiagram)` (slot 99, 0x413b50). O(1).
     ///
+    /// With an equal handler (d +288: an internal distance or an internal d node of an equal derivative), the d node
+    /// gets the status 11, then `DCM2_equal_size::numerical_equal_d_resolved(d, s)` (0x482b60) of its equal size
+    /// (slot 77): the hes node becomes passive and gets the plan sequence counter ([`Self::equal_d_resolved`]).
+    ///
     /// Without an equal size (d +288), the d node gets the status 11 and the bit 0x8000 of +296. Only without a
     /// variable (d +128 is null), `free_subgraph` (slot 61) runs. The base function (0x400cc0), without an equal size
     /// and outside the type 46, passifies the cf node at +128 of a d node with the status 11, which is null on this
@@ -255,6 +283,12 @@ impl<F: Application> System<F> {
     /// For the d node type 46: the parameter node of `free_subgraph` comes with task B.3.
     pub fn numerical_resolve(&mut self, d: Id<DNode>) {
         self.set_d_status(d, RESOLVED);
+        if self.an_internal_equal_dimension(d) {
+            // `DCM2_equal_size::numerical_equal_d_resolved(d, s)` (0x482b60) of slot 77: the same steps as
+            // `equal_d_resolved`.
+            self.equal_d_resolved(d);
+            return;
+        }
         self.d_nodes[d].flags |= D_NUMERICALLY_RESOLVED;
         assert!(
             self.d_nodes[d].kind != TYPE_46,

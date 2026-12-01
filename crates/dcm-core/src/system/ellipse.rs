@@ -156,8 +156,8 @@ impl<F: Application> System<F> {
     ///    [`Self::reset_all_locked_help`].
     ///
     /// Then the original calls `re_initialise_value` on the t node (+80) of each of the two bonds. The bonds of the
-    /// port have no t node (task B.2). The equal derivative handler (+288) is null for a d node of `dimension_list`
-    /// other than EQUAL_DISTANCE, which has its own slot 189 in the port. Measured with `gdb` in
+    /// port have no t node (task B.2). Last, an internal d node with an equal derivative handler (+288) gets
+    /// [`Self::equal_derivative_handler_reset_for_compute`]. Measured with `gdb` in
     /// `b3_point_ellipse_distance`: the states 5 and 4 of the two compute passes do not call `update_hp_cache`.
     ///
     /// # Panics
@@ -170,6 +170,10 @@ impl<F: Application> System<F> {
         }
         if !a1 && !self.use_t_nodes(p) {
             self.reset_all_locked_help(v);
+        }
+        // The last step of 0x3fe9c0: slot 6 of the handler (+288) of an internal equal derivative.
+        if self.an_internal_equal_derivative(d) {
+            self.equal_derivative_handler_reset_for_compute(d);
         }
     }
 
@@ -191,7 +195,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::update_help_points()` (slot 194, 0x404b30) of the d node `d`. O(1).
     ///
-    /// The port has no equal derivative handler (+288, slot 6 of the handler). A d node with no help object
+    /// An equal derivative d node has its own slot ([`Self::equal_derivative_update_help_points`]), and an internal d
+    /// node with an equal derivative handler (+288, slot 6 of the handler) calls the handler
+    /// ([`Self::equal_derivative_handler_update_help_points`]). A d node with no help object
     /// (`DCM2_dimension_data::n_help_points` is 0) does not change. Else, with g1 and g2 the g nodes of the bond +120
     /// and of its pair:
     ///
@@ -216,7 +222,15 @@ impl<F: Application> System<F> {
             self.normal_update_help_points(d);
             return;
         }
-        self.stop_at_equal_derivative_override(d, 194);
+        // Slot 194 of an equal derivative d node (0x45fcd0), and the handler (+288) of an internal d node (0x471210).
+        if self.equal_derivative_class(d).is_some() {
+            self.equal_derivative_update_help_points(d);
+            return;
+        }
+        if self.an_internal_equal_derivative(d) {
+            self.equal_derivative_handler_update_help_points(d);
+            return;
+        }
         if !self.d_nodes[d].data.help_points.contains(&true) {
             return;
         }

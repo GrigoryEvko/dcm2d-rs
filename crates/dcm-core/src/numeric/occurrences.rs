@@ -76,6 +76,7 @@ impl<F: Application> System<F> {
     ///   `numerical_occ_rigid_renormalised_angle`, then the opposite of [`Self::add_yet`].
     /// - A dimension row and a parametric row (0x6d5ec0): `true` if slot 632 is `false`. Else the opposite of
     ///   [`Self::add_yet`], because slot 592 gives 0.
+    /// - An equal derivative row (0x6cfc70): [`Self::equal_derivative_omit_from_solve_constraints`].
     ///
     /// # Panics
     ///
@@ -107,6 +108,9 @@ impl<F: Application> System<F> {
         }
         if row.pp_on_l.is_some() {
             return self.pp_on_l_omit_from_solve_constraints(row, level);
+        }
+        if let Some(e) = &row.equal_derivative {
+            return self.equal_derivative_omit_from_solve_constraints(e, level);
         }
         if !self.solve_constraints_row(row) {
             return true;
@@ -323,6 +327,10 @@ impl<F: Application> System<F> {
                 Ok(k) => row.numbers[k] = !mode,
                 Err(_) => row.omit_row(!mode),
             }
+            // `DCM2_equal_derivative_row::remove_row` (0x6d56d0): the same writes, then the p node tests.
+            if let Some(e) = &s.rows[index].equal_derivative {
+                self.equal_derivative_remove_row(e);
+            }
         }
         s.renumber_components(|x| x >= 0);
         excess
@@ -341,10 +349,14 @@ impl<F: Application> System<F> {
     ///   The parametric row reads the t nodes (+376) first, which the port does not have.
     /// - A pattern row (`DCM2_star_row::possible_occ_row`, 0x6d2960): `false` if `gact_node`, `goth_node`, or the g
     ///   node of the first bond of the third star d node (+544) of its star has the global fixed state 1.
+    /// - An equal derivative row (0x6d3240): [`Self::equal_derivative_possible_occ_row`].
     #[must_use]
     pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
         if row.parametric.is_some() || row.singular.is_some() {
             return self.globals.use_best_code;
+        }
+        if let Some(e) = &row.equal_derivative {
+            return self.equal_derivative_possible_occ_row(e, a1);
         }
         if let Some(star) = row.pattern {
             let ends = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
@@ -385,6 +397,12 @@ impl<F: Application> System<F> {
     /// star d node with no v record (the original reads a null record).
     pub fn mark_occ_row(&self, s: &mut Subdiagram, index: usize, k: i32, mark: bool, status: i32) {
         let row = &mut s.rows[index];
+        // `DCM2_equal_derivative_row::mark_occ_row` (0x6d6f20) without `mark` has the steps of the dimension row.
+        assert!(
+            !mark || row.equal_derivative.is_none(),
+            "DCM2_equal_derivative_row::mark_occ_row (0x6d6f20) with the mark (remove_equal_pnodes and slot 202 of \
+             the d node) comes with task C.1fc"
+        );
         assert!(
             row.singular.is_none(),
             "DCM2_singular_tangent_row::mark_occ_row (0x6d6800) comes with task N.4"

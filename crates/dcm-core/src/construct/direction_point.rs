@@ -180,6 +180,37 @@ pub fn relax_direction(
     curve: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
+    relax_derivative_parameter(RelaxKind::Direction, target, start, side, curve, globals)
+}
+
+/// The kind of the solve of `DCM2_dim_end::dm_relax_derivative_parameter_double` (0x3927c0): the type of the dimension
+/// data selects it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RelaxKind {
+    /// The types 49 and 73: `DCM2_parametric_direction_point` (0x77e6d0), [`DirPointData`]
+    Direction,
+    /// The types 51 and 75 with `is_curvature`: `DCM2_parametric_curvature_point` (0x77ebc0), [`CurvPointData`]
+    Curvature,
+    /// The types 51 and 75 without `is_curvature`: `DCM2_parametric_radius_point` (0x77f0b0), [`RadiusPointData`]
+    Radius,
+}
+
+/// [`relax_direction`] for the three kinds of [`RelaxKind`]. The target of a curvature or a radius is the size, negated
+/// by the caller for a d node that is not aligned (`DCM2_parametric_curvature_point` and
+/// `DCM2_parametric_radius_point` write `−s` for `aligned` false). O(k) in the iterations of the solve.
+///
+/// # Panics
+///
+/// For a curve that is not an ellipse or a spline, and for the panics of the solves.
+#[must_use]
+pub fn relax_derivative_parameter(
+    kind: RelaxKind,
+    target: f64,
+    start: &HelpParameter,
+    side: i32,
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+) -> (bool, f64) {
     let limits = match curve.kind {
         GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
         GeometryKind::SPLINE => curve.spline_limits(),
@@ -198,7 +229,11 @@ pub fn relax_direction(
     if side != PN_DEFAULT {
         return (true, snapped(t0));
     }
-    let (ok, t, info) = solve_direction_point(target, t0, curve, globals);
+    let (ok, t, info) = match kind {
+        RelaxKind::Direction => solve_direction_point(target, t0, curve, globals),
+        RelaxKind::Curvature => solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals),
+        RelaxKind::Radius => solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals),
+    };
     if ok {
         (true, snapped(t))
     } else {
@@ -211,4 +246,293 @@ pub fn relax_direction(
 #[must_use]
 pub fn direction_angle(v: Vec2, aligned: bool) -> f64 {
     if aligned { v.argument() } else { (v * -1.0).argument() }
+}
+
+/// The static solves `parametric_curvature_point(target, t, g, &t′, nr_info)` (0x77e7e0) and
+/// `parametric_radius_point` (0x77ecb0): the 1-D Newton solve of `data` from t, as [`solve_direction_point`]. O(k) in
+/// the iterations of the solve, a maximum of 40.
+///
+/// # Panics
+///
+/// For the panics of [`Newton1d::run_solver`] and of the evaluators.
+fn solve_point(data: &mut impl Nr1Interface, t: f64, globals: &BondGlobals) -> (bool, f64, NrSolveInfo) {
+    let mut solver = Newton1d::default();
+    let (ok, value) = solver.run_solver(
+        data,
+        t,
+        globals.minimize_help_parameter_change,
+        0,
+        globals.angular,
+        globals.epsilon,
+    );
+    let info = NrSolveInfo {
+        status: solver.status,
+        result: solver.result,
+    };
+    let t = if ok { value.unwrap_or(t) } else { t };
+    (ok, t, info)
+}
+
+/// `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)` (0x77ae00) of an ellipse or a spline: a
+/// difference of the second derivatives of slot 61, for a curve with no g node. O(p²) in the degree of a spline.
+/// [`crate::system::System::help_parameter_third_derivative`] is the same function for the g node of a help
+/// parameter.
+///
+/// 1. P″(t) of slot 61 with `true` and the side 2 ([`parametric_derivatives`]).
+/// 2. h = 100·a, with a the parametric accuracy (slot 187).
+/// 3. Slot 199 (`bounds_handler`): an ellipse has none. The `DCM2_para_limits` of a spline gives
+///    [`crate::numeric::second_rows::step_over_bound`]: 1 negates h, and 2 gives (0, 0).
+/// 4. The side 2 does not test the discontinuities (`is_discon` runs only for the sides 0 and 1).
+/// 5. The result is (P″(t + h) − P″(t)) / h (`D3U_vec2::operator/`, the two components divided by h).
+///
+/// # Panics
+///
+/// For a curve that is not an ellipse or a spline (task B.3), for a periodic spline (`DCM2_period_limits`, task N.3),
+/// and for the panics of the evaluators.
+#[must_use]
+pub fn estimate_third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> Vec2 {
+    let second = parametric_derivatives(curve, t, PN_DEFAULT, globals).second;
+    let limits = match curve.kind {
+        GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+        GeometryKind::SPLINE => curve.spline_limits(),
+        kind => panic!(
+            "DCM2_geometry::estimate_3rd_derivative (0x77ae00) of the geometry type {} comes with task B.3",
+            kind.0
+        ),
+    };
+    let mut h = limits.accuracy(globals.epsilon) * 100.0;
+    if curve.kind == GeometryKind::SPLINE {
+        assert!(
+            limits.limited,
+            "BH_step_over_bound (0x2b9a40) of the DCM2_period_limits of a periodic spline in estimate_3rd_derivative \
+             (0x77ae00) comes with task N.3"
+        );
+        let bounds = crate::numeric::parameter_bounds::ParaLimits {
+            hi: limits.hi,
+            lo: limits.lo,
+            accuracy: limits.accuracy(globals.epsilon),
+        };
+        match crate::numeric::second_rows::step_over_bound(bounds, t, h) {
+            1 => h = -h,
+            2 => return Vec2::new(0.0, 0.0),
+            _ => {}
+        }
+    }
+    let next = parametric_derivatives(curve, t + h, PN_DEFAULT, globals).second;
+    let v = next - second;
+    Vec2::new(v.x / h, v.y / h)
+}
+
+/// The third derivative P‴ of the data functions of the curvature and the radius: slot 61 with `true` and the side 2
+/// with the manager globals byte +19 ("use best code"), else [`estimate_third_derivative`]. O(p²) in the degree of a
+/// spline.
+///
+/// # Panics
+///
+/// With "use best code" (the exact P‴ of slot 61, task C.1fc), and for the panics of [`estimate_third_derivative`].
+fn third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> Vec2 {
+    assert!(
+        !globals.best_code,
+        "the third derivative of slot 61 with \"use best code\" in DCM2_curv_point_data::get_data (0x77afd0) comes \
+         with task C.1fc"
+    );
+    estimate_third_derivative(curve, t, globals)
+}
+
+/// The data of the curvature solve: `DCM2_curv_point_data` (vtable 0xd97600, a `DCM2_parasolve_NR1D`). The curve is
+/// +8 and the target curvature is +24. The slots 1, 6, and 8 are the functions of [`DirPointData`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurvPointData<'a> {
+    /// The direction data with the same curve and globals: the base slots
+    base: DirPointData<'a>,
+}
+
+impl<'a> CurvPointData<'a> {
+    /// The data of the curve `curve` with the target `target`. O(1).
+    #[must_use]
+    pub const fn new(curve: &BondGeometry<'a>, target: f64, globals: &BondGlobals) -> Self {
+        Self {
+            base: DirPointData {
+                curve: *curve,
+                target,
+                globals: *globals,
+            },
+        }
+    }
+}
+
+impl Nr1Interface for CurvPointData<'_> {
+    /// `DCM2_curv_point_data::get_data(r, d, curve)` (0x77afd0) at x. O(p²) in the degree of a spline.
+    ///
+    /// P′ and P″ of `DCM2_parametric_derivatives`, and P‴ (`third_derivative`). With l = |P′|: if l > Lg
+    /// (`comisd` with `ja`), with m = (l·l)·l, r = target − (P′ × P″)/m and d = −((P′ × P‴)·m − (((P′ × P″)·3.0)·l)·
+    /// (P′ · P″))/(m·m). Else r = target and d = 1.0. The result is `true`.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let data = &self.base;
+        let e = parametric_derivatives(&data.curve, x, PN_DEFAULT, &data.globals);
+        let p3 = third_derivative(&data.curve, x, &data.globals);
+        let (p1, p2) = (e.first, e.second);
+        let l = p1.length();
+        if l > data.globals.accuracy {
+            let m = l * l * l;
+            *r = data.target - p1.cross(p2) / m;
+            let a = p1.cross(p3) * m;
+            let b = p1.cross(p2) * 3.0 * l;
+            *d = -(a - b * p1.dot(p2)) / (m * m);
+        } else {
+            *r = data.target;
+            *d = 1.0;
+        }
+        true
+    }
+
+    /// `DCM2_curv_point_data::NR1_solved(r)` (0x784850): Lg (g2 +88) ≥ |r|.
+    fn solved(&self, r: f64) -> bool {
+        self.base.globals.accuracy >= r.abs()
+    }
+
+    /// `DCM2_curv_point_data::NR1_solved_low(r)` (0x784870): L (manager +88) ≥ |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.base.globals.linear >= r.abs()
+    }
+
+    fn max_step(&self) -> Option<f64> {
+        self.base.max_step()
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        self.base.limits()
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        self.base.geometry()
+    }
+
+    /// Slot 10 of the data (`NR1_improve_solution`, 0x784890) gives 0, thus `nr_solve` does not call
+    /// `DCM2_newtraph_1D::improve_solution`.
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        let _ = solver;
+    }
+}
+
+/// The data of the radius solve: `DCM2_radius_point_data` (vtable 0xd97680), with the same fields and base slots as
+/// [`CurvPointData`]. The target is a radius of curvature.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RadiusPointData<'a> {
+    /// The direction data with the same curve and globals: the base slots
+    base: DirPointData<'a>,
+}
+
+impl<'a> RadiusPointData<'a> {
+    /// The data of the curve `curve` with the target `target`. O(1).
+    #[must_use]
+    pub const fn new(curve: &BondGeometry<'a>, target: f64, globals: &BondGlobals) -> Self {
+        Self {
+            base: DirPointData {
+                curve: *curve,
+                target,
+                globals: *globals,
+            },
+        }
+    }
+}
+
+impl Nr1Interface for RadiusPointData<'_> {
+    /// `DCM2_radius_point_data::get_data(r, d, curve)` (0x77b180) at x. O(p²) in the degree of a spline.
+    ///
+    /// P′, P″, and P‴ as [`CurvPointData`]. With l = |P′| and c = P′ × P″: if |c| > Lg·Lg (`comisd` with `ja`), with
+    /// m = (l·l)·l, r = target − m/c and d = ((((c·3.0)·l)·(P′ · P″)) − m·(P′ × P‴))/(c·c). Else r = target and
+    /// d = 1.0. The result is `true`.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let data = &self.base;
+        let e = parametric_derivatives(&data.curve, x, PN_DEFAULT, &data.globals);
+        let p3 = third_derivative(&data.curve, x, &data.globals);
+        let (p1, p2) = (e.first, e.second);
+        let l = p1.length();
+        let c = p1.cross(p2);
+        let lg = data.globals.accuracy;
+        if c.abs() > lg * lg {
+            let m = l * l * l;
+            *r = data.target - m / c;
+            let a = c * 3.0 * l * p1.dot(p2);
+            *d = (a - m * p1.cross(p3)) / (c * c);
+        } else {
+            *r = data.target;
+            *d = 1.0;
+        }
+        true
+    }
+
+    /// `DCM2_radius_point_data::NR1_solved(r)` (0x7848a0): Lg (g2 +88) ≥ |r|.
+    fn solved(&self, r: f64) -> bool {
+        self.base.globals.accuracy >= r.abs()
+    }
+
+    /// `DCM2_radius_point_data::NR1_solved_low(r)` (0x7848c0): L (manager +88) ≥ |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.base.globals.linear >= r.abs()
+    }
+
+    fn max_step(&self) -> Option<f64> {
+        self.base.max_step()
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        self.base.limits()
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        self.base.geometry()
+    }
+
+    /// Slot 10 of the data (`NR1_improve_solution`, 0x7848e0) gives 0, as for [`CurvPointData`].
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        let _ = solver;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::globals;
+    use crate::model::geometry::GeometryValue;
+
+    /// An ellipse with the centre (1, 0.5), the direction (0.6, 0.8), and the radii 3 and 1.5.
+    fn ellipse() -> BondGeometry<'static> {
+        BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(1.0, 0.5),
+                direction: Vec2::new(0.6, 0.8),
+                major_radius: 3.0,
+                minor_radius: 1.5,
+            },
+        )
+    }
+
+    #[test]
+    fn the_estimated_third_derivative_of_an_ellipse_is_near_the_exact_one() {
+        let g = globals();
+        let e = ellipse();
+        let t = 0.7;
+        let exact = e.ellipse_evaluator(&g.view, t, true).third;
+        // h = 100·a is approximately 1.4e-12 for the parametric accuracy a of an ellipse, thus the difference of the
+        // second derivatives has a rounding error of approximately 1e-4.
+        let estimate = estimate_third_derivative(&e, t, &g);
+        assert!((estimate - exact).length() < 1.0e-3, "{estimate:?} {exact:?}");
+    }
+
+    #[test]
+    fn the_curvature_relax_finds_the_parameter_of_a_curvature() {
+        let g = globals();
+        let e = ellipse();
+        // The curvature of the ellipse is between b/a² (1/6) and a/b² (4/3): the solve from t = 0.2 finds a point with
+        // the curvature 1.
+        let mut start = HelpParameter::new(false);
+        start.new_parameter(0.2, ParametricLimits::ELLIPSE, g.epsilon);
+        let (ok, t) = relax_derivative_parameter(RelaxKind::Curvature, 1.0, &start, PN_DEFAULT, &e, &g);
+        let p = e.ellipse_evaluator(&g.view, t, true);
+        let k = p.first.cross(p.second) / (p.first.length() * p.first.length() * p.first.length());
+        assert!(ok && (k - 1.0).abs() < 1.0e-6, "{ok} {t} {k}");
+    }
 }

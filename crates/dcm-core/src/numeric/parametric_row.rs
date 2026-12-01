@@ -377,27 +377,37 @@ impl<F: Application> System<F> {
     /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
     pub fn initialise_parameters(&self, s: &Subdiagram, d: Id<DNode>, parameters: &mut [SubdiagramParameter; 2]) {
         let _ = s;
-        let state = self.globals.apply_state;
-        let data = &self.d_nodes[d].data;
         for p in parameters.iter_mut() {
-            if alias_kind(self.geometry(p.g).kind) != 3 {
-                continue;
-            }
-            // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
-            // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`).
-            assert!(
-                matches!(self.geometry(p.g).kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
-                "snapped_parameter (slot 227) of a parametric geometry other than an ellipse or a spline in \
-                 dm_parametric_dimension_point (0x38bd40) comes with task N.3"
-            );
-            let Some(e) = data.parameters[p.end] else {
-                panic!(
-                    "dm_get_parameters and DCM2_ellipse_near_point of dm_parametric_dimension_point (0x38bd40) come \
-                     with task N.3"
-                )
-            };
-            p.numeric.value = e.help.parameter(state, true);
+            self.initialise_parameter_value(d, p);
         }
+    }
+
+    /// The step of `DCM2_dim_end::dm_init_parameter_values` (0x3ece30) for one help parameter `p` of the d node `d`:
+    /// if the record of `p` has the alias 3, `dm_parametric_dimension_point` (0x38bd40) gives the value, refer to
+    /// [`Self::initialise_parameters`]. Else the value does not change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
+    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
+    pub fn initialise_parameter_value(&self, d: Id<DNode>, p: &mut SubdiagramParameter) {
+        if alias_kind(self.geometry(p.g).kind) != 3 {
+            return;
+        }
+        // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
+        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`).
+        assert!(
+            matches!(self.geometry(p.g).kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
+            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse or a spline in \
+             dm_parametric_dimension_point (0x38bd40) comes with task N.3"
+        );
+        let Some(e) = self.d_nodes[d].data.parameters[p.end] else {
+            panic!(
+                "dm_get_parameters and DCM2_ellipse_near_point of dm_parametric_dimension_point (0x38bd40) come with \
+                 task N.3"
+            )
+        };
+        p.numeric.value = e.help.parameter(self.globals.apply_state, true);
     }
 
     /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the
@@ -442,12 +452,17 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::allocate_row_variables(list, null, null)` (the loop of `process_for_resolve`, 0xac7e40,
     /// decompiled lines 620 to 633): slot 34 (`allocate_variables(n, null, null)`) of each row from the head of the
-    /// list +304, and n (+148) adds the result. Only a parametric row gives a result other than 0. O(m).
+    /// list +304, and n (+148) adds the result. Only a parametric row and an equal derivative row give a result other
+    /// than 0. O(m).
     pub fn allocate_row_variables(s: &mut Subdiagram) {
         let mut n = s.n;
         for row in s.rows.iter_mut().rev() {
             if let Some(p) = row.parametric.as_deref_mut() {
                 n += Self::parametric_allocate_variables(p, n);
+            }
+            // `DCM2_equal_derivative_row::allocate_variables` (0x6d02b0): the help parameter with the byte +72.
+            if let Some(e) = row.equal_derivative.as_deref_mut() {
+                n += i32::from(Self::allocate_parameter_variable(&mut e.parameter, n));
             }
         }
         s.n = n;
@@ -571,29 +586,39 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::help_parameter_limits`] and [`Self::zero_curvature`].
     pub fn parametric_correct_jiggle_sign(&self, s: &Subdiagram, row: &ParametricRow, v: &mut [f64]) {
         for p in &row.parameters {
-            let Ok(c) = usize::try_from(p.numeric.column) else {
-                continue;
-            };
-            if p.numeric.fixed == PARAMETER_FIXED {
-                continue;
-            }
-            let g = s.record(p.record).node;
-            let limits = self.help_parameter_limits(g, "correct_jiggle_sign (0xad0340)");
-            let scale = s.record(p.record).parameter_scale;
-            let t = p.numeric.value;
-            let x = v[c] / scale;
-            let u = t + x;
-            let w = if limits.limited && (u > limits.hi || limits.lo > u) {
-                t - x
-            } else if self.zero_curvature(g, u) {
-                let w = t - x;
-                let outside = limits.limited && (crate::branch::jb(w, limits.lo) || crate::branch::jb(limits.hi, w));
-                if outside || self.zero_curvature(g, w) { u } else { w }
-            } else {
-                u
-            };
-            v[c] = (w - t) * scale;
+            self.parameter_correct_jiggle_sign(s, p, v);
         }
+    }
+
+    /// `DCM2_subdiagram_parameter::correct_jiggle_sign(v)` (0xad0340) of one help parameter: refer to
+    /// [`Self::parametric_correct_jiggle_sign`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::help_parameter_limits`] and [`Self::zero_curvature`].
+    pub fn parameter_correct_jiggle_sign(&self, s: &Subdiagram, p: &SubdiagramParameter, v: &mut [f64]) {
+        let Ok(c) = usize::try_from(p.numeric.column) else {
+            return;
+        };
+        if p.numeric.fixed == PARAMETER_FIXED {
+            return;
+        }
+        let g = s.record(p.record).node;
+        let limits = self.help_parameter_limits(g, "correct_jiggle_sign (0xad0340)");
+        let scale = s.record(p.record).parameter_scale;
+        let t = p.numeric.value;
+        let x = v[c] / scale;
+        let u = t + x;
+        let w = if limits.limited && (u > limits.hi || limits.lo > u) {
+            t - x
+        } else if self.zero_curvature(g, u) {
+            let w = t - x;
+            let outside = limits.limited && (crate::branch::jb(w, limits.lo) || crate::branch::jb(limits.hi, w));
+            if outside || self.zero_curvature(g, w) { u } else { w }
+        } else {
+            u
+        };
+        v[c] = (w - t) * scale;
     }
 
     /// `DCM2_parametric_row::update_variables(v)` (slot 44, 0x6cf300): slot 9 of the first, then of the second help
@@ -616,59 +641,77 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::help_parameter_limits`].
     pub fn parametric_update_variables(&mut self, s: &mut Subdiagram, index: usize, v: &[f64]) {
-        let state = self.globals.apply_state;
         for i in 0..2 {
-            let p = s.rows[index]
+            let mut p = s.rows[index]
                 .parametric
                 .as_deref()
                 .expect("a parametric row")
                 .parameters[i];
-            if !p.alias {
-                continue;
-            }
-            let g = s.record(p.record).node;
-            let limits = self.help_parameter_limits(g, "update_variables (0xace960)");
-            let mut t = p.numeric.value;
-            if !p.numeric.fixed_or_fixed_during_solve()
-                && !p.numeric.locked
-                && let Ok(c) = usize::try_from(p.numeric.column)
-            {
-                t += v[c] / s.record(p.record).parameter_scale;
-                row_numeric(s, index, i).value = t;
-            }
-            if limits.limited {
-                let n = row_numeric(s, index, i);
-                if n.fixed == PARAMETER_FIXED_DURING_SOLVE {
-                    match n.limit {
-                        1 => n.value = limits.lo,
-                        2 => n.value = limits.hi,
-                        _ => {}
-                    }
-                }
-                if t > limits.hi {
-                    t = limits.hi;
-                    n.value = t;
-                } else if limits.lo > t {
-                    t = limits.lo;
-                    n.value = t;
-                }
-            }
-            let d = self.bonds[p.bond].d_node;
-            let kind = self.g_kind(g);
-            let data = &mut self.d_nodes[d].data;
-            if !crate::measure::dimension_points::help_point_available(data, kind) || !data.help_points[p.end] {
-                continue;
-            }
-            let Some(end) = data.parameters[p.end].as_mut() else {
-                continue;
-            };
-            if end.help.dword_28 == 1 || end.help.dword_32 == 1 {
-                continue;
-            }
-            end.help.set_value(state, t);
-            end.mask |= 1;
-            end.status = 2;
+            self.parameter_update_variables(s, &mut p, v);
+            row_numeric(s, index, i).value = p.numeric.value;
         }
+    }
+
+    /// `DCM2_subdiagram_parameter::update_variables(v)` (0xace960) of the help parameter `p`, which is a copy of the
+    /// help parameter of a row of `s`: refer to [`Self::parametric_update_variables`]. Only the value of the numeric
+    /// parameter of `p` changes. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::help_parameter_limits`].
+    pub fn parameter_update_variables(&mut self, s: &Subdiagram, p: &mut SubdiagramParameter, v: &[f64]) {
+        if !p.alias {
+            return;
+        }
+        let g = s.record(p.record).node;
+        let limits = self.help_parameter_limits(g, "update_variables (0xace960)");
+        let mut t = p.numeric.value;
+        if !p.numeric.fixed_or_fixed_during_solve()
+            && !p.numeric.locked
+            && let Ok(c) = usize::try_from(p.numeric.column)
+        {
+            t += v[c] / s.record(p.record).parameter_scale;
+            p.numeric.value = t;
+        }
+        if limits.limited {
+            let n = &mut p.numeric;
+            if n.fixed == PARAMETER_FIXED_DURING_SOLVE {
+                match n.limit {
+                    1 => n.value = limits.lo,
+                    2 => n.value = limits.hi,
+                    _ => {}
+                }
+            }
+            if t > limits.hi {
+                t = limits.hi;
+                n.value = t;
+            } else if limits.lo > t {
+                t = limits.lo;
+                n.value = t;
+            }
+        }
+        let d = self.bonds[p.bond].d_node;
+        let kind = self.g_kind(g);
+        let data = &self.d_nodes[d].data;
+        if crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[p.end] {
+            self.dim_end_set_help_parameter(d, p.end, t);
+        }
+    }
+
+    /// `DCM2_dim_end::set_help_parameter(t, null)` (0x389860) of the end `end` of the data of `d`: an end with a help
+    /// object that is not locked (+28 and +32 of the help parameter are not 1) gets `set_value(t)` (slot 30), the bit
+    /// 0 of +36, and the status 2 (+32). An end with no help object does not change. O(1).
+    pub fn dim_end_set_help_parameter(&mut self, d: Id<DNode>, end: usize, t: f64) {
+        let state = self.globals.apply_state;
+        let Some(e) = self.d_nodes[d].data.parameters[end].as_mut() else {
+            return;
+        };
+        if e.help.dword_28 == 1 || e.help.dword_32 == 1 {
+            return;
+        }
+        e.help.set_value(state, t);
+        e.mask |= 1;
+        e.status = 2;
     }
 
     /// `DCM2_parametric_row::reset_variables()` (slot 50, 0x6cf830): slot 11 of the first, then of the second help
@@ -679,24 +722,34 @@ impl<F: Application> System<F> {
     /// object that is not locked (+28 and +32 are not 1) gets slot 24 of the help object,
     /// `DCM2_help_parameter::reset_transform(true)` (0x61a9d0).
     pub fn parametric_reset_variables(&mut self, s: &Subdiagram, row: &ParametricRow) {
-        let state = self.globals.apply_state;
         for p in &row.parameters {
-            if p.numeric.fixed == PARAMETER_FIXED {
-                continue;
-            }
-            let g = s.record(p.record).node;
-            let kind = self.g_kind(g);
-            let d = self.bonds[p.bond].d_node;
-            let data = &mut self.d_nodes[d].data;
-            if !crate::measure::dimension_points::help_point_available(data, kind) || !data.help_points[p.end] {
-                continue;
-            }
-            let Some(end) = data.parameters[p.end].as_mut() else {
-                panic!("DCM2_dimension_data::reset_transform (0x387120) of a help vector of a parametric row")
-            };
-            if end.help.dword_28 != 1 && end.help.dword_32 != 1 {
-                end.help.reset_transform(state, true);
-            }
+            self.parameter_reset_variables(s, p);
+        }
+    }
+
+    /// `DCM2_subdiagram_parameter::reset_variables()` (0xace8d0) of one help parameter: refer to
+    /// [`Self::parametric_reset_variables`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a help vector at the end of the help parameter.
+    pub fn parameter_reset_variables(&mut self, s: &Subdiagram, p: &SubdiagramParameter) {
+        if p.numeric.fixed == PARAMETER_FIXED {
+            return;
+        }
+        let state = self.globals.apply_state;
+        let g = s.record(p.record).node;
+        let kind = self.g_kind(g);
+        let d = self.bonds[p.bond].d_node;
+        let data = &mut self.d_nodes[d].data;
+        if !crate::measure::dimension_points::help_point_available(data, kind) || !data.help_points[p.end] {
+            return;
+        }
+        let Some(end) = data.parameters[p.end].as_mut() else {
+            panic!("DCM2_dimension_data::reset_transform (0x387120) of a help vector of a parametric row")
+        };
+        if end.help.dword_28 != 1 && end.help.dword_32 != 1 {
+            end.help.reset_transform(state, true);
         }
     }
 
@@ -976,13 +1029,19 @@ impl<F: Application> System<F> {
     fn parametric_allocate_variables(row: &mut ParametricRow, first: i32) -> i32 {
         let mut next = first;
         for p in &mut row.parameters {
-            if !p.alias || p.numeric.fixed == PARAMETER_FIXED {
-                continue;
-            }
-            p.numeric.column = next;
-            next += 1;
+            next += i32::from(Self::allocate_parameter_variable(p, next));
         }
         next - first
+    }
+
+    /// `DCM2_subdiagram_parameter::allocate_variable(c, null, null)` (0xacf770) without a t node: a help parameter
+    /// that is an alias parametric end and is not fixed (the status 1) gets the column `c` and gives `true`. O(1).
+    pub fn allocate_parameter_variable(p: &mut SubdiagramParameter, c: i32) -> bool {
+        if !p.alias || p.numeric.fixed == PARAMETER_FIXED {
+            return false;
+        }
+        p.numeric.column = c;
+        true
     }
 }
 

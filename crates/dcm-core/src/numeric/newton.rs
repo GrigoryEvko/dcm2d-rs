@@ -308,6 +308,10 @@ impl<F: Application> System<F> {
                     if let Some(p) = &row.parametric {
                         self.parametric_reset_variables(s, p);
                     }
+                    // `DCM2_equal_derivative_row::reset_variables` (0x6cf850): slot 11 of its help parameter.
+                    if let Some(e) = &row.equal_derivative {
+                        self.parameter_reset_variables(s, &e.parameter);
+                    }
                 }
             }
             _ => {}
@@ -630,15 +634,14 @@ impl<F: Application> System<F> {
     /// `DCM2_matrix_row::at_g1_discontinuity` (0x6de760) reads +32 of each numeric parameter (slots 27 and 28 of
     /// the row). Slot 27 gives 0 for a `DCM2_dimension_row`, a radius row, a `DCM2_pp_on_l_row`, and a
     /// `DCM2_singular_tangent_row` (0x6cf9d0). For a parametric row, it gives the two help parameters (0x6cf9f0
-    /// and 0x6cfa80). `set_locked_dcon` (0x74fa20) writes +32 and the byte +24 together, and `reset_locked_dcon`
-    /// (0x74fd20) clears them together. Thus the port reads the byte +24.
+    /// and 0x6cfa80), and for an equal derivative row its help parameter (0x6cfc10 and 0x6cfa90). `set_locked_dcon`
+    /// (0x74fa20) writes +32 and the byte +24 together, and `reset_locked_dcon` (0x74fd20) clears them together. Thus
+    /// the port reads the byte +24.
     #[must_use]
     pub fn at_g1_discontinuity(&self, s: &Subdiagram) -> bool {
-        s.rows.iter().any(|row| {
-            row.parametric
-                .as_ref()
-                .is_some_and(|p| p.parameters.iter().any(|q| q.numeric.locked))
-        })
+        s.rows
+            .iter()
+            .any(|row| row.numeric_parameters().iter().any(|q| q.numeric.locked))
     }
 
     /// `DCM2_subdiagram::unfix_parameters()` (0x75e760): the OR of slot 64 of each row of the list +304, from the
@@ -697,7 +700,8 @@ impl<F: Application> System<F> {
     /// (`equal_scalar_update_internal_values`), and each internal distance of the size with a v record in the
     /// subdiagram gets the size as its value. The slot of the radius, singular tangent, pattern, and symmetry rows is
     /// empty (0x6cf370, read in the vtables of the loaded library). The slot of a `DCM2_parametric_row` (0x6cf810) calls
-    /// slot 10 of its two help parameters (+80, +88), which the port does not have.
+    /// slot 10 of its two help parameters (+80, +88), which the port does not have. The slot of an equal derivative
+    /// row is [`Self::equal_derivative_variables_at_compute_success`] (0x6d3bb0).
     ///
     /// The subdiagram has no row in the list +320 and no inequality
     /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
@@ -716,6 +720,10 @@ impl<F: Application> System<F> {
         // TODO(task N.4): port slot 10 of the help parameters of `DCM2_parametric_row::variables_at_compute_success`.
         let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
         for row in s.rows.iter().rev() {
+            if let Some(e) = &row.equal_derivative {
+                self.equal_derivative_variables_at_compute_success(e);
+                continue;
+            }
             let dimension_row = row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none();
             if let VNode::D(d) = row.d
                 && dimension_row

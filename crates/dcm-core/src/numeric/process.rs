@@ -32,7 +32,8 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::children::{Record, index_record};
-use super::parametric_row::ParametricRow;
+use super::equal_derivative_row::EqualDerivativeRow;
+use super::parametric_row::{ParametricRow, SubdiagramParameter};
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::construct::spline_root::PN_DEFAULT;
@@ -42,6 +43,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::arc_length::closest_equivalent_angle;
+use crate::system::equal_distance::EqualSizeKind;
 use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::partition::measures::point_on_curve;
@@ -113,6 +115,9 @@ pub struct MatrixRow {
     /// The star of a `DCM2_midstar_row` (vtable 0xdee000), or `None` for the other rows. The row is a dimension row of
     /// its d node `d` with its own slots: refer to `numeric/midstar_row.rs`.
     pub midstar: Option<Id<GNode>>,
+    /// The fields of a `DCM2_equal_derivative_row` (vtable 0xdf0680) and its subclasses, or `None` for the other rows.
+    /// `d` is the internal d node of the row. Refer to `numeric/equal_derivative_row.rs`.
+    pub equal_derivative: Option<Box<EqualDerivativeRow>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -149,6 +154,7 @@ impl MatrixRow {
             star_records: Vec::new(),
             parametric: None,
             midstar: None,
+            equal_derivative: None,
             occ: false,
         }
     }
@@ -182,6 +188,7 @@ impl MatrixRow {
             star_records: Vec::new(),
             parametric: None,
             midstar: None,
+            equal_derivative: None,
             occ: false,
         }
     }
@@ -209,6 +216,32 @@ impl MatrixRow {
         match self.d {
             VNode::D(d) => d,
             VNode::R(_) => panic!("{reader} of a radius row (vtable 0xde9250) comes with task N.3"),
+        }
+    }
+
+    /// The numeric parameters of the row: slot 216 (`n_numeric_parameters`) gives their count, and slot 224
+    /// (`numeric_parameter(i)`) gives each. A parametric row has two (0x6cf9f0), an equal derivative row has one
+    /// (0x6cfc10, 0x6cfa90), and the other rows have none (0x6cf9d0). O(1).
+    #[must_use]
+    pub fn numeric_parameters(&self) -> &[SubdiagramParameter] {
+        if let Some(p) = &self.parametric {
+            &p.parameters[..p.n_numeric_parameters()]
+        } else if let Some(e) = &self.equal_derivative {
+            core::slice::from_ref(&e.parameter)
+        } else {
+            &[]
+        }
+    }
+
+    /// The numeric parameters of the row, refer to [`Self::numeric_parameters`]. O(1).
+    pub fn numeric_parameters_mut(&mut self) -> &mut [SubdiagramParameter] {
+        if let Some(p) = &mut self.parametric {
+            let n = p.n_numeric_parameters();
+            &mut p.parameters[..n]
+        } else if let Some(e) = &mut self.equal_derivative {
+            core::slice::from_mut(&mut e.parameter)
+        } else {
+            &mut []
         }
     }
 
@@ -523,8 +556,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::initialise_variables()` (0x75ee70): the vtable offset 2072 (slot 259) of each member, from
     /// the record 0. The function is empty for each class except `DCM2_variable_g_node::initialise_variable`
-    /// (0xb7def0) and `DCM2_equal_dist::initialise_variable` (0x483d90, [`Self::equal_dist_initialise_variable`] with
-    /// the component 0 of the record free). `solve_constraints` (0x765850) has an inline copy of the same loop
+    /// (0xb7def0), `DCM2_equal_dist::initialise_variable` (0x483d90, [`Self::equal_dist_initialise_variable`] with
+    /// the component 0 of the record free), and `DCM2_equal_dir::initialise_variable` (0x481ef0,
+    /// [`Self::equal_dir_initialise_variable`]). `solve_constraints` (0x765850) has an inline copy of the same loop
     /// after its accuracies. O(n) in the members.
     ///
     /// A variable with a v node (+528) gets the value v of its present state (`DCM2_variable::value(true)`), then
@@ -549,8 +583,20 @@ impl<F: Application> System<F> {
         for r in &s.g {
             let v = r.node;
             if self.g_nodes[v].equal_size.is_some() {
-                let free = r.fixed.first().is_none_or(|&x| x == 0);
-                self.equal_dist_initialise_variable(v, free, &in_subdiagram);
+                match self.equal_size(v).kind {
+                    // A size of the application (`DCM2_external_equal_dist`, vtable 0xdce8e0) is a `DCM2_equal_dist`
+                    // here.
+                    EqualSizeKind::Dist | EqualSizeKind::External => {
+                        let free = r.fixed.first().is_none_or(|&x| x == 0);
+                        self.equal_dist_initialise_variable(v, free, &in_subdiagram);
+                    }
+                    EqualSizeKind::Dir => self.equal_dir_initialise_variable(v),
+                    // Slot 259 of `DCM2_equal_cur` is 0x4830e0, and of `DCM2_equal_cur_d` 0x481470.
+                    kind => panic!(
+                        "initialise_variable (slot 259) of the equal size {kind:?} (0x4830e0, 0x481470) comes with task \
+                         C.1fc"
+                    ),
+                }
                 continue;
             }
             if !self.is_variable_g(v) {
@@ -955,7 +1001,8 @@ impl<F: Application> System<F> {
         // parameter scale. For an equal size (`DCM2_equal_size`, vtable 0xdc4ea0, and `DCM2_equal_dist`, vtable
         // 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283, and 287 are the base functions, which
         // give 0. Thus the case goes to its end (LABEL_9) with no change. A size of the application (the type 11, the
-        // same case 0xB, vtable 0xdce8e0) has the same base functions.
+        // same case 0xB, vtable 0xdce8e0) has the same base functions. A `DCM2_equal_dir` has the angle scale (refer to
+        // the branch below).
         let equal_size = self.g_nodes[r.node].equal_size.is_some();
         let angle_variable =
             kind == 13 && !equal_size && self.is_public_variable(r.node) && self.public_variable(r.node).kind == 1;
@@ -967,6 +1014,16 @@ impl<F: Application> System<F> {
         );
         if matches!(kind, 1 | 16) {
             r.reference = centre;
+            r.angle_scale = angle_scale;
+        } else if equal_size && !matches!(self.equal_size(r.node).kind, EqualSizeKind::Dist | EqualSizeKind::External) {
+            // Slot 273 (`equal_dir`) of a `DCM2_equal_dir` gives the node itself, thus LABEL_8 writes the angle scale
+            // (+400) into +40. Slot 274 (`equal_cur`) and slot 275 of the other two classes go to
+            // `set_curvature_scale` (0xaad3f0) and `set_curvature_derivative_scale`.
+            assert!(
+                self.equal_size(r.node).kind == EqualSizeKind::Dir,
+                "the curvature scales of an equal curvature size in init_numeric_g (0xab7f00) come with task C.1fc"
+            );
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.angle_scale = angle_scale;
         } else {
             r.reference = Vec2 { x: 0.0, y: 0.0 };
@@ -1668,6 +1725,17 @@ impl<F: Application> System<F> {
                 s.rows.push(row);
                 continue;
             }
+            if let Some(d) = state.equal_derivative.take() {
+                // The constructor (0x6e0900): the base `DCM2_matrix_row` with the v record of the d node and one row,
+                // the regenerate of the two ends, then the fields of the row.
+                self.regenerate_row_ends(s, d, &mut regenerated);
+                s.v[j].set_nrows(1);
+                let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+                row.equal_derivative = Some(Box::new(self.make_equal_derivative_row(s, d)));
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
             if let Some(row) = state.dependence.take() {
                 // The base constructor (0x6da2b0) gives one row with the number −1 to the v record, and the row goes
                 // into the list +344, not into +304. Thus m does not change. The fields of the row do not read the
@@ -1883,18 +1951,23 @@ impl<F: Application> System<F> {
                 state.midstar = Some(star);
                 Some(1)
             }
-            // The rows of the internal d nodes of the equal derivatives: `DCM2_equal_direction_row` (0x6e0900),
-            // `DCM2_equal_curvature_row` (0x6e0ed0), `DCM2_equal_curvature_derivative_row` (0x6e1120),
-            // `DCM2_equal_first_derivative_row` (0x6e0be0), and `DCM2_equal_second_derivative_row` (0x6e0790).
-            49 | 51..=54 if self.an_internal_equal_derivative(d) => {
+            // Case 0x31 with `an_internal_equal_deriv1_dir`: a `DCM2_equal_direction_row(first, d, list)` (0x6e0900)
+            // with one row. `make_rows` calls the constructor, refer to `numeric/equal_derivative_row.rs`.
+            49 if self.an_internal_equal_derivative(d) => {
+                state.equal_derivative = Some(d);
+                Some(1)
+            }
+            // The rows of the other internal d nodes of the equal derivatives: `DCM2_equal_curvature_row`
+            // (0x6e0ed0), `DCM2_equal_curvature_derivative_row` (0x6e1120), `DCM2_equal_first_derivative_row`
+            // (0x6e0be0), and `DCM2_equal_second_derivative_row` (0x6e0790).
+            51..=54 if self.an_internal_equal_derivative(d) => {
                 let (class, address) = match node.kind.0 {
-                    49 => ("DCM2_equal_direction_row", 0x6e_0900),
                     51 => ("DCM2_equal_curvature_row", 0x6e_0ed0),
                     52 => ("DCM2_equal_curvature_derivative_row", 0x6e_1120),
                     53 => ("DCM2_equal_first_derivative_row", 0x6e_0be0),
                     _ => ("DCM2_equal_second_derivative_row", 0x6e_0790),
                 };
-                panic!("d_node_row (0xab1720): the {class} ({address:#x}) of an equal derivative comes with task C.1ex")
+                panic!("d_node_row (0xab1720): the {class} ({address:#x}) of an equal derivative comes with task C.1fc")
             }
             25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
@@ -1994,8 +2067,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the rows of other classes: the offset row of a distance, the set tangent row, the angular tangent row, the
-    /// scalable set tangent row, the normal row (18), the rows of the types 49 to 59 and 73 to 80 with their tests,
-    /// and for the panics of the steps.
+    /// scalable set tangent row, the normal row (18), the types 49 to 59 on an interpolation dependent spline, and the
+    /// types 73 to 80 with their tests. Also for the panics of the steps.
     fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
@@ -2075,9 +2148,11 @@ impl<F: Application> System<F> {
             18 => panic!("the DCM2_normal_row of d_node_compute_row (0xac5630) is not in the slice"),
             40 | 41 | 71 => return self.d_node_row(s, d, state),
             44 | 45 if t1 == 3 && t2 == 3 => return None,
-            49..=54 | 56..=59 => panic!(
-                "the test of the set parametric (slot 416) of the type {} in d_node_compute_row (0xac5630) is not in \
-                 the slice",
+            // Slot 52 of the node data of g1 (`an_interp_dependent_spline`), then LABEL_10.
+            49..=54 | 56..=59 => assert!(
+                !self.interp_dependent(g1),
+                "the slots 254 and 255 (the ic node) of the type {} on an interpolation dependent spline in \
+                 d_node_compute_row (0xac5630) are not in the slice",
                 node.kind.0
             ),
             60 | 81 => return None,

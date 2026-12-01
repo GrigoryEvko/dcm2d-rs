@@ -509,7 +509,12 @@ impl<F: Application> System<F> {
         for child in &row.children {
             let m = Self::child_row(s, child.row);
             // Slot 27 (`n_numeric_parameters`) of a row that is not a parametric row is the base function 0x6cf9d0,
-            // which gives 0.
+            // which gives 0. An equal derivative row has one help parameter (0x6cfc10).
+            assert!(
+                m.equal_derivative.is_none(),
+                "the help parameter of an equal derivative row in dependee_has_influence (0x714500) comes with task \
+                 C.1fc"
+            );
             let Some(p) = m.parametric.as_deref() else {
                 return true;
             };

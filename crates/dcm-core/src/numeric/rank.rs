@@ -211,7 +211,8 @@ impl<F: Application> System<F> {
     /// 3. Each row from the head of the list +304 (the reverse of [`Subdiagram::rows`]) with an active row number
     ///    calls slot 280, [`Self::write_derivative`] (a singular tangent row:
     ///    [`Self::write_singular_derivative`], 0x70b440, a midstar row: [`Self::write_midstar_derivative`], 0x70f5b0,
-    ///    and a parametric row: [`Self::parametric_write_derivative`], 0x70bfe0).
+    ///    a parametric row: [`Self::parametric_write_derivative`], 0x70bfe0, and an equal direction row:
+    ///    [`Self::equal_direction_write_derivative`], 0x710590).
     /// 4. The inequality rows (+328) and the dependence rows (+344) are empty in the slice.
     ///
     /// The first loop of the original pushes the d node of each v record onto a flagged list. Only
@@ -250,6 +251,10 @@ impl<F: Application> System<F> {
             }
             if row.parametric.is_some() {
                 self.parametric_write_derivative(s, row, j, limits);
+                continue;
+            }
+            if row.equal_derivative.is_some() {
+                self.equal_direction_write_derivative(s, row, j, limits);
                 continue;
             }
             match (row.d, &row.pp_on_l) {

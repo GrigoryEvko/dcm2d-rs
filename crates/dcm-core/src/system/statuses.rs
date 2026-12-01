@@ -828,12 +828,13 @@ impl<F: Application> System<F> {
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
-        // Slot 42 of an equal derivative d node (0x45f600) is the base function while the equal size (+320) is null.
-        assert!(
-            self.equal_derivative_class(d).is_none_or(|c| c.equal_size.is_none()),
-            "DCM2_equal_derivative_d_node::compute_output_status (0x45f600) with an equal size comes with task B.4"
-        );
         let mut status = worse_d_node_status(self.d_nodes[d].status, s);
+        // Slot 42 of an equal derivative d node (0x45f600): the base status, then with the equal size (+320) the
+        // mapped status of the equal size.
+        if let Some(size) = self.equal_derivative_class(d).and_then(|c| c.equal_size) {
+            self.d_nodes[d].status = self.equal_size_output_status(size, status);
+            return;
+        }
         if let Some(m) = self.midpoint_symmetries.get(&d).copied() {
             const D_BETWEEN_FIXED: i32 = 1;
             let symmetric = self.d_nodes[m.symmetric].status;

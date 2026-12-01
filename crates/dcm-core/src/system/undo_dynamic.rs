@@ -59,10 +59,17 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::set_undo_for_dynamic(on)` (slot 114, 0x416690) of a d node, or `DCM2_v_node::set_undo_for_dynamic`
     /// (0xb85950) of an r node. O(1).
     ///
-    /// The port has no equal derivative d node, thus the d node function goes to the v node function. That function
-    /// calls `DCM2_dimension_data::set_undo_hp_for_dynamic(on)` (0x3871f0): the help object of each end gets +24 = `on`.
-    /// The help parameter and the help vector keep the flag (`reset_for_compute` reads it in the states 4, 5, and 8).
+    /// For an internal d node of an equal derivative, slot 81 (`my_equal_derivative_d_node`) gives the equal derivative
+    /// d node of its handler (+288), which gets slot 114 with `on` first. Then the d node function goes to the v node
+    /// function. That function calls `DCM2_dimension_data::set_undo_hp_for_dynamic(on)` (0x3871f0): the help object of
+    /// each end gets +24 = `on`. The help parameter and the help vector keep the flag (`reset_for_compute` reads it in
+    /// the states 4, 5, and 8).
     pub(crate) fn set_v_undo_for_dynamic(&mut self, v: VNode, on: bool) {
+        if let VNode::D(d) = v
+            && let Some(super::equal_distance::EqualLink::Derivative { origin, .. }) = self.d_nodes[d].equal
+        {
+            self.set_v_undo_for_dynamic(VNode::D(origin), on);
+        }
         let data = self.data_mut(v);
         for end in data.parameters.iter_mut().flatten() {
             end.help.undo_for_dynamic = on;
