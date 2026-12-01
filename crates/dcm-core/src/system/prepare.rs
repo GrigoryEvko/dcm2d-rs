@@ -26,8 +26,6 @@ use crate::resolve::s_index::SIndex;
 const ACCURACY_FACTOR: f64 = 0.2;
 /// The factor 5.0 of `initialise_accuracies` (the double at 0xb8fa10).
 const BOX_FACTOR: f64 = 5.0;
-/// The key of option 10040 (`FCALL_ABORT`): the user abort test.
-const CALL_ABORT: i32 = 10040;
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The key of option 17703 (`FDCM_OPKEY_STATUSES_MODE`).
@@ -1284,29 +1282,23 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_soft_references(n, list)` (0x980600). O(n) with no listed node, plus the walks
     /// of the soft references.
     ///
-    /// With no listed node (COMSOL gives n = 0) or a localised mode: the array index of each node of the resolved, the
-    /// unresolved, and the unknown list becomes −1, and the result is `true`. With listed nodes in a different mode:
-    /// the abort test with no reset, `process_soft_reference(true)` ([`Self::process_soft_reference`]), the abort test
-    /// again, `process_soft_reference(false)`, the array indexes −1, and then the index of each listed node in the
-    /// list. An abort gives `false`.
+    /// First the abort test with no reset ([`Self::user_abort`]): an abort gives `false`. Then, with no listed node
+    /// (COMSOL gives n = 0) or a localised mode: the array index of each node of the resolved, the unresolved, and the
+    /// unknown list becomes −1, and the result is `true`. With listed nodes in a different mode:
+    /// `process_soft_reference(true)` ([`Self::process_soft_reference`]), the abort test again,
+    /// `process_soft_reference(false)`, the array indexes −1, and then the index of each listed node in the list.
     ///
     /// # Panics
     ///
-    /// For option 10040 on with no listed node (the user abort test of this path is not ported), and where
-    /// [`Self::process_soft_reference`] panics.
+    /// Where [`Self::process_soft_reference`] panics.
     pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        if self.user_abort(false) {
+            return false;
+        }
         let localising = self.solving_mode_localising(p);
-        if localising || list.is_empty() {
-            assert!(
-                !self.globals.options.flag(CALL_ABORT),
-                "the user abort test comes with the manager layer"
-            );
-        } else {
-            // The listed nodes of a move: the two calls of `process_soft_reference`, each after an abort test with no
-            // reset, and then each listed node gets its index in +312.
-            if self.user_abort(false) {
-                return false;
-            }
+        if !(localising || list.is_empty()) {
+            // The listed nodes of a move: the two calls of `process_soft_reference` with an abort test between them,
+            // and then each listed node gets its index in +312.
             self.process_soft_reference(p, list, true);
             if self.user_abort(false) {
                 return false;
@@ -1327,13 +1319,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::process_chirality_changes()` (0x637f90). The result is `true`. O(n).
     ///
-    /// For each d node of the dimension list, from the head: bit 19 of the flag word F (+120) of its dimension data
-    /// follows bit 17, and bit 20 follows bit 18. `process_flips` (0x81dbc0) and the erase of the list at +208 act
-    /// on the list at +208. Interpretation, not read in full: that list is empty in the slice, thus they do nothing.
-    ///
-    /// Open (not ported): `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0, g slot 216) on the resolved
-    /// list.
+    /// First `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0) on the resolved list
+    /// ([`Self::activate_computing_bonds`]). Then, for each d node of the dimension list, from the head: bit 19 of
+    /// the flag word F (+120) of its dimension data follows bit 17, and bit 20 follows bit 18. `process_flips`
+    /// (0x81dbc0) and the erase of the list at +208 act on the list at +208. Interpretation, not read in full: that
+    /// list is empty in the slice, thus they do nothing.
     pub fn process_chirality_changes(&mut self, p: Id<Partition>) -> bool {
+        self.activate_computing_bonds(self.partitions[p].resolved);
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             let f = &mut self.d_nodes[d].data.flags;

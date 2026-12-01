@@ -134,6 +134,34 @@ impl<'a> BondGeometry<'a> {
         self.spline_curve().limits
     }
 
+    /// The bounds of a 1-D solve on the curve: `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0) gives slot 199
+    /// (`bounds_handler`) of the curve, here the limit handler of the limits of slot 66 ([`Self::spline_limits`]).
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve with a `DCM2_gen_bound_handler` (a curve with discontinuities): its
+    /// `BH_bracket_parameter` (0x2bb1e0), `BH_next_higher` (0x2b9f20), and `BH_step_over_bound` (0x2bb070) come
+    /// with task CB.P.
+    #[must_use]
+    pub fn nr1_curve_limits(&self) -> crate::system::newton_1d::Nr1Limits {
+        if let Some(curve) = self.parametric {
+            assert!(
+                !matches!(
+                    curve.curve.handler,
+                    Some(crate::model::parametric::BoundHandler::General(_))
+                ),
+                "the 1-D solve on a parametric curve with discontinuities (DCM2_gen_bound_handler::BH_bracket_parameter, \
+                 0x2bb1e0) comes with task CB.P"
+            );
+        }
+        let limits = self.spline_limits();
+        crate::system::newton_1d::Nr1Limits::Curve {
+            lo: limits.lo.to_bits(),
+            hi: limits.hi.to_bits(),
+        }
+    }
+
     /// The evaluator of a conic: slot 61, `DCM2_conic::parametric_evaluator(t, P, P′, P″, null, transformed, side,
     /// false)` (0x306290) of a conic with no extension. O(1).
     ///
@@ -576,11 +604,7 @@ impl Nr1Interface for ParaPointData<'_> {
 
     /// `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0): slot 199 of the curve, the bounds of its parametric limits.
     fn limits(&self) -> Nr1Limits {
-        let limits = self.curve.spline_limits();
-        Nr1Limits::Curve {
-            lo: limits.lo.to_bits(),
-            hi: limits.hi.to_bits(),
-        }
+        self.curve.nr1_curve_limits()
     }
 
     /// `DCM2_parasolve_NR1D::geom` (0x2e1430): the curve, with the parametric accuracy of its limits.
@@ -875,11 +899,7 @@ impl Nr1Interface for ParaLineData<'_> {
 
     /// `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0): slot 199 of the curve, the bounds of its parametric limits.
     fn limits(&self) -> Nr1Limits {
-        let limits = self.curve.spline_limits();
-        Nr1Limits::Curve {
-            lo: limits.lo.to_bits(),
-            hi: limits.hi.to_bits(),
-        }
+        self.curve.nr1_curve_limits()
     }
 
     /// `DCM2_parasolve_NR1D::geom` (0x2e1430): the curve, with the parametric accuracy of its limits.

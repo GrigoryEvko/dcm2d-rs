@@ -305,6 +305,9 @@ impl<F: Application> System<F> {
     /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
     /// solve, task K.5), and for `non_incremental_compute` of an array +536 with one hes node (task C.1ez).
     pub fn equal_scalar_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        if self.equal_size(g).kind.derivative_vector() {
+            return self.equal_der_compute(g, args);
+        }
         let root = self.g_nodes[g].root_number;
         if self.unmovable(g) || (root != -1 && self.s_status(g) != RESOLVED) {
             return true;
@@ -332,6 +335,34 @@ impl<F: Application> System<F> {
             self.set_g_status(g, COMPUTED);
         }
         ok
+    }
+
+    /// `DCM2_equal_der::compute(args)` (slot 185, 0x481f30) of a `DCM2_equal_first` or a `DCM2_equal_second`. The result
+    /// is the success of the compute. O(h) in the hes nodes, and the relax of slot 192.
+    ///
+    /// With the byte +550 clear, and different from [`Self::equal_scalar_compute`], no test of `unmovable` and of the
+    /// root comes first:
+    ///
+    /// 1. Slot 186 (`DCM2_equal_size::restore_graph`) is the base, thus a node with the status 11 gets slot 29
+    ///    (`set_status(13, 0)`).
+    /// 2. With the incremental byte (2), [`Self::mark_incremental`].
+    /// 3. Slot 367 ([`Self::equal_der_compute_size`]). A failure with the root −1 is a success.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +550 (the localised solve, task K.5), and for the panics of slot 367.
+    pub fn equal_der_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        assert!(
+            !self.equal_size(g).scalar_size,
+            "the byte +550 of DCM2_equal_der::compute (0x481f30) comes with task K.5"
+        );
+        if self.s_status(g) == RESOLVED {
+            self.set_g_status(g, COMPUTED);
+        }
+        if args.incremental {
+            self.mark_incremental(g);
+        }
+        self.equal_der_compute_size(g) || self.g_nodes[g].root_number == -1
     }
 
     /// The branch of [`Self::equal_scalar_compute`] with the byte +560, for a size of the application. O(h) in the hes
@@ -592,13 +623,19 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
-    /// solve, task K.5), and if `g` is not an equal size.
+    /// solve, task K.5), if `g` is not an equal size, and for a `DCM2_equal_der`, which has no slot 377 (a path of
+    /// the original that reads the size of an equal size of the types 21 and 22 is not in the port).
     #[must_use]
     pub fn equal_scalar_size(&self, g: Id<GNode>) -> f64 {
         let es = self.equal_size(g);
         if es.kind == super::equal_distance::EqualSizeKind::External {
             return es.value_in(self.globals.apply_state);
         }
+        assert!(
+            !es.kind.derivative_vector(),
+            "slot 377 (size) of the DCM2_equal_der of an EQUAL_FIRST_DERIVATIVE or an EQUAL_SECOND_DERIVATIVE comes \
+             with task C.1fo"
+        );
         assert!(
             !es.scalar_size,
             "slot 377 (0x480350) of an equal size with the byte +560 comes with task K.5"

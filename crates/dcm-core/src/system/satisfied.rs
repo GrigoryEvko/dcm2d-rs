@@ -134,8 +134,8 @@ impl<F: Application> System<F> {
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
-    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15), PATTERNED_2D
-    /// (26) of two points, the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
+    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15),
+    /// SIMPLE_DEPENDENCE (24), PATTERNED_2D (26) of two points, the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
     /// pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]), PARAMETER_VALUE (46), the star d nodes
     /// of a midpoint star (47 and 48, [`Self::midstar_satisfied`]), and PATT2D_EQ_LINK (63).
     ///
@@ -150,7 +150,7 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 26 | 40 | 41 | 42 | 46 | 47 | 48 | 63 => {
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 40 | 41 | 42 | 46 | 47 | 48 | 63 => {
                 SatisfiedMeasure::Measured
             }
             16 => SatisfiedMeasure::NotMeasured,
@@ -184,7 +184,7 @@ impl<F: Application> System<F> {
     /// the test of the handler (+288), the reads of the transforms, and the reads of the discontinuity sides of the
     /// data (slot 11 of the data), `cmp r15d, 3Fh` with `jz` (0x40f270) gives the result `true` with no measure.
     /// After the same steps, the switch of the types 6 thru 65 (the decompiled line 1341) gives `true` with no measure
-    /// for a DEPENDENCE (15). The type 24 takes the same case, but no scenario measured it.
+    /// for a DEPENDENCE (15) and a SIMPLE_DEPENDENCE (24) (the decompiled lines 1341 and 1342).
     ///
     /// # Panics
     ///
@@ -248,6 +248,9 @@ impl<F: Application> System<F> {
         if node.kind.0 == 36 && node.equal_derivative.is_some() {
             return self.equal_curvature_derivative_satisfied(d);
         }
+        if matches!(node.kind.0, 21 | 22) && node.equal_derivative.is_some() {
+            return self.equal_derivative_vector_satisfied(d);
+        }
         match node.kind.0 {
             9 | 13 | 46 => {
                 self.assert_no_satisfied_reads(d);
@@ -264,7 +267,7 @@ impl<F: Application> System<F> {
                 );
                 return self.arc_length_satisfied(d);
             }
-            15 | 63 => {
+            15 | 24 | 63 => {
                 assert!(
                     node.equal.is_none(),
                     "satisfied (0x40f150) of the d node type {} with a handler at +288 comes with task S.3",

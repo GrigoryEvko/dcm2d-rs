@@ -84,6 +84,7 @@ impl<F: Application> System<F> {
             defining: None,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
+            vector: None,
         }));
         // `set_status(UNRESOLVED, 0)` and `copy_status_to_computing_slots` of the constructor of `DCM2_equal_size`.
         self.g_nodes[g].s_status = [UNRESOLVED; 3];

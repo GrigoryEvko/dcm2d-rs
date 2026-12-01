@@ -760,6 +760,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node_list::activate_computing_bonds()` (0x72b0a0) on `list`: slot 216 of each node, from the head. O(n
+    /// + s) in the nodes and the supports.
+    ///
+    /// The slot of a resolved set is `DCM2_resolved_set::activate_computing_bonds` (0x9119a0): each support in the
+    /// array +528 becomes active (`DCM2_h_node::activate`, [`Self::activate_bond`]). The other bond of each support
+    /// d node stays passive. The slot of a plain node and of a `DCM2_ladder_resolved_set` (0x5e8270) does nothing.
+    /// The function also walks the list of slot 26 (`glist`) of each node, and `DCM2_g_node::glist` (0x5e8270 too)
+    /// gives null. The classes `DCM2_arc_height`, `DCM2_min_dist_ineqs`, `DCM2_equally_local_pair`, and
+    /// `DCM2_equal_dist_chain_g_node` have their own slot 216, but the port does not make these nodes.
+    ///
+    /// `gdb` measured the CAD model of the seed 23095: the evaluate after `DCM_add_d(app#70)` resolves a set with
+    /// two DISTANCE supports. `resolve_set` (0x912d70) makes the two bonds of each support passive, and this function
+    /// makes the supports active again before `initialise_step_handlers`. Thus `valid_dnode` (0x9d4730) accepts the
+    /// two DISTANCE nodes, and the decreasing handler steps one of them.
+    pub fn activate_computing_bonds(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].set.is_some() {
+                for h in self.set_data(g).supports.clone() {
+                    self.activate_bond(h);
+                }
+            }
+        }
+    }
+
     /// `DCM2_resolved_set::dynamic_root_update()` (slot 80, 0x9119f0): `DCM2_dynamic_root_update` of the d node of
     /// each support, in the array +528 ([`Self::d_dynamic_root_update`]). O(n) in the supports.
     pub fn set_dynamic_root_update(&mut self, set: Id<GNode>) {
@@ -959,8 +983,32 @@ impl<F: Application> System<F> {
             self.public_variable_passify_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {
             self.chain_variable_passify_transient_bonds(g);
+        } else if self.split_nodes.markers.contains_key(&g) {
+            self.two_point_marker_passify_transient_bonds(g);
         } else {
             self.g_passify_transient_bonds(g);
+        }
+    }
+
+    /// `DCM2_two_point_marker::passify_transient_bonds()` (slot 213, 0x9b0b30) of the marker `g`. O(1).
+    ///
+    /// The split d node of the marker (+544, slot 377) is a renormalised d node. If `collect_constraint_loops(2)` of
+    /// the partition of the marker is `false`, or the status of the split d node is not 1, the defining member of its
+    /// ring (the d node if `defining`, slot 164, else its partner if the partner is `defining`,
+    /// [`Self::renormalised_transient_member`]) gets `make_passive` (0x4077b0). Slot 214 of a two-point marker is
+    /// the base slot of a g node.
+    ///
+    /// `gdb` measured the CAD model of the seed 32109: the end of a last chance `execute` (0x67c830) makes the split
+    /// d node of a marker passive through this slot. Thus the next last chance walk does not go through it, and the
+    /// v records of its subdiagram are in the sequence of the original.
+    pub fn two_point_marker_passify_transient_bonds(&mut self, g: Id<GNode>) {
+        let split = self.split_nodes.markers[&g].split;
+        let p = self.idim_sys(g);
+        if self.collect_constraint_loops(p, 2) && self.d_status(split) == 1 {
+            return;
+        }
+        if let Some(member) = self.renormalised_transient_member(split) {
+            self.make_passive(member);
         }
     }
 

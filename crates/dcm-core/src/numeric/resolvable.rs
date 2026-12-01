@@ -458,6 +458,8 @@ impl<F: Application> System<F> {
                 self.d_dynamic_root_update(d);
             }
         }
+        // `reset_flags` (0xabb690): the pointers +136 of the v nodes become null.
+        s.numerics = false;
         // A new `DCM2_auto_reset_flag` (the decompiled lines 189 to 232), and `safe_regenerate(g, true, flag, null)`
         // of each member with active dependees, in the order of the records.
         let members: Vec<_> =

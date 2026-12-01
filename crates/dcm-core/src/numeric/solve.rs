@@ -1156,6 +1156,10 @@ impl<F: Application> System<F> {
             self.equal_curvature_derivative_write_residual(s, row, r);
             return;
         }
+        if Self::is_equal_vector_row(row) {
+            self.equal_vector_write_residual(row, r);
+            return;
+        }
         if row.equal_derivative.is_some() {
             self.equal_direction_write_residual(s, row, r);
             return;
@@ -1473,6 +1477,8 @@ impl<F: Application> System<F> {
                 self.equal_curvature_row_solved(s, row, r, tol1)
             } else if Self::is_equal_curvature_derivative_row(row) {
                 self.equal_curvature_derivative_row_solved(s, row, r, tol1)
+            } else if Self::is_equal_vector_row(row) {
+                Self::equal_vector_row_solved(row, r, tol1)
             } else if row.equal_derivative.is_some() {
                 Self::equal_direction_row_solved(row, r, tol2)
             } else {

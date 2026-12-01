@@ -115,6 +115,8 @@ impl<F: Application> System<F> {
         let row_type = match self.d_nodes[d].kind.0 {
             51 => super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE,
             52 => super::equal_curvature_row::EQUAL_CURVATURE_DERIVATIVE_ROW_TYPE,
+            53 => super::equal_vector_row::EQUAL_FIRST_DERIVATIVE_ROW_TYPE,
+            54 => super::equal_vector_row::EQUAL_SECOND_DERIVATIVE_ROW_TYPE,
             _ => EQUAL_DIRECTION_ROW_TYPE,
         };
         EqualDerivativeRow {

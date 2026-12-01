@@ -11,6 +11,7 @@
 //! (`DCM2_equal_scalar::set_start_size`, 0x480070), 377 (`DCM2_equal_scalar::size`, 0x480350), and 194
 //! (`DCM2_equal_dist::initialise`, 0x489070).
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
@@ -22,6 +23,7 @@ use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
 use crate::model::scalar_freedom;
+use crate::model::vector_freedom::VectorFreedom;
 use crate::model::view::{ApplyState, ViewModelMode, view_state};
 
 /// The status that slot 89 writes into the EQUAL_DISTANCE d node (`set_status(15, 0)`).
@@ -64,6 +66,15 @@ pub enum EqualSizeKind {
     /// type 11, `DCM_DISTANCE_SIZE`). It is a `DCM2_equal_dist` with an application pointer and its own slots 45, 55,
     /// 57, 88, 141, 149, 150, 194, 195, 207, 244, 259, 375, 376, 377, and 379. Refer to the module `external_equal`
     External,
+    /// `DCM2_equal_first` (constructor 0x4862b0, vtable 0xdcba50): the equal size of an EQUAL_FIRST_DERIVATIVE (21). It
+    /// is a `DCM2_equal_der` (constructor 0x486100, vtable 0xdcae80) with its own slots 259 (`initialise_variable`,
+    /// 0x4810d0), 276 (`equal_first`, the node itself), and 367 (`compute_size`, 0x480d00). The `DCM2_equal_der`
+    /// slots are 88, 185, 194, 211, 212, 236, 239 thru 241, 243, 248, 278, 370, 374, and 375. Refer to
+    /// [`EqualSize::vector`].
+    First,
+    /// `DCM2_equal_second` (constructor 0x486380, vtable 0xdcc620): the equal size of an EQUAL_SECOND_DERIVATIVE (22),
+    /// a `DCM2_equal_der` with its own slots 259 (0x481110), 277 (`equal_second`), and 367 (0x480f50)
+    Second,
 }
 
 impl EqualSizeKind {
@@ -73,6 +84,24 @@ impl EqualSizeKind {
     pub const fn derivative_scalar(self) -> bool {
         matches!(self, Self::Dir | Self::Cur | Self::CurD)
     }
+
+    /// `true` for the classes of the equal derivatives with a vector freedom (`DCM2_equal_der`, slot 278 is not null):
+    /// `DCM2_equal_first` and `DCM2_equal_second`. O(1).
+    #[must_use]
+    pub const fn derivative_vector(self) -> bool {
+        matches!(self, Self::First | Self::Second)
+    }
+}
+
+/// The fields of a `DCM2_equal_der` (0x570 bytes) after the fields of a `DCM2_equal_size`: the vector freedom (the
+/// geometry +208, a `DCM2_vec_2d_freedom`) and the derivative +552.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct VectorSize {
+    /// The vector freedom of the geometry +208
+    pub freedom: VectorFreedom,
+    /// The derivative +552 (two doubles): `set_deriv` (0x486260) and `set_start_deriv` (0x486290) write it, and
+    /// `deriv` (0x486200) reads it with the byte +550 clear
+    pub deriv: Vec2,
 }
 
 /// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
@@ -93,7 +122,8 @@ pub struct EqualSize {
     /// The size (+552): `set_size` and `set_start_size` write it
     pub size: f64,
     /// The byte +560: `in_x2d_workflow` or `a_localised_solving_mode`. If it is set, `size` (slot 377) reads the
-    /// scalar freedom, and else +552.
+    /// scalar freedom, and else +552. For a `DCM2_equal_der` this is the byte +550: its constructor writes
+    /// `a_localised_solving_mode`, and `deriv` (0x486200) reads the vector freedom if it is set.
     pub scalar_size: bool,
     /// The bytes +548 and +549: `mark_zero_valued_equal_sizes` (0x483470) writes `zero_value` and the mark that it
     /// is valid. `None` before the first write.
@@ -112,6 +142,10 @@ pub struct EqualSize {
     pub transforms: [f64; 5],
     /// The byte +128 of the scalar freedom: the constructor (0x59a3b0) writes 1
     pub undo_for_dynamic: bool,
+    /// The fields of a `DCM2_equal_der` ([`EqualSizeKind::derivative_vector`]), or `None` for an equal size with a
+    /// scalar freedom. A `DCM2_equal_der` has no scalar freedom: the fields `value`, `start_value`, `size`, and
+    /// `transforms` stay 0.
+    pub vector: Option<VectorSize>,
 }
 
 impl EqualSize {
@@ -321,8 +355,19 @@ impl<F: Application> System<F> {
     /// `DCM2_equal_dir(global data, globals, g2 globals, unknown_list, class)` (0x485e10) is the constructor of a
     /// `DCM2_equal_dist` with a different vtable. Its slot 194 (`DCM2_equal_scalar::initialise`, 0x488fb0) is slot
     /// 194 of a `DCM2_equal_dist` (0x489070) with no type class step.
+    ///
+    /// `DCM2_equal_first` (0x4862b0) and `DCM2_equal_second` (0x486380) are the constructor of a `DCM2_equal_der`
+    /// (0x486100) with a new `DCM2_vec_2d_freedom` of the type 14 (`VECTOR`), +552 = (0, 0), and the byte +550 =
+    /// `a_localised_solving_mode` (false in the port). Slot 194 (`DCM2_equal_der::initialise`, 0x489000): the start
+    /// vector of the freedom and +552 get (0, 0), `set_value((0, 0), 0)`, +536 = 0, then `DCM2_g_node::initialise`.
     pub fn new_equal_size(&mut self, p: Id<Partition>, class: i32, kind: EqualSizeKind) -> Id<GNode> {
-        let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
+        let vector = kind.derivative_vector();
+        let geometry_kind = if vector {
+            GeometryKind::VECTOR
+        } else {
+            GeometryKind::NUMBER
+        };
+        let mut geometry = Geometry::new(geometry_kind, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());
         let g = self.insert_g_node(geometry, bonds);
@@ -342,11 +387,104 @@ impl<F: Application> System<F> {
             defining: None,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
+            vector: vector.then(VectorSize::default),
         }));
         let state = self.globals.apply_state;
-        self.equal_size_mut(g).set_value_in(state, 0.0);
+        if vector {
+            self.equal_der_set_deriv(g, Vec2::ZERO);
+        } else {
+            self.equal_size_mut(g).set_value_in(state, 0.0);
+        }
         self.initialise_g_node(p, g);
         g
+    }
+
+    /// `true` if slot 270 (`equal_dist`) of `g` is not null: a `DCM2_equal_dist` or a size of the application (its
+    /// slot 270 is 0x47f780, the node itself). The equal sizes of the equal derivatives have the base function
+    /// `DCM2_g_node::equal_dist` (0x277530), which gives null. O(1).
+    #[must_use]
+    pub fn is_equal_dist(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g]
+            .equal_size
+            .as_deref()
+            .is_some_and(|es| matches!(es.kind, EqualSizeKind::Dist | EqualSizeKind::External))
+    }
+
+    /// The fields of the `DCM2_equal_der` `g`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a `DCM2_equal_der`.
+    #[must_use]
+    pub fn equal_der(&self, g: Id<GNode>) -> &VectorSize {
+        self.equal_size(g)
+            .vector
+            .as_ref()
+            .expect("the equal size is a DCM2_equal_der (slot 278)")
+    }
+
+    /// The fields of the `DCM2_equal_der` `g`, for a change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a `DCM2_equal_der`.
+    pub(crate) fn equal_der_mut(&mut self, g: Id<GNode>) -> &mut VectorSize {
+        self.equal_size_mut(g)
+            .vector
+            .as_mut()
+            .expect("the equal size is a DCM2_equal_der (slot 278)")
+    }
+
+    /// `DCM2_equal_der::deriv()` (0x486200) of the `DCM2_equal_der` `g`: +552 with the byte +550 clear, else the value of
+    /// the vector freedom in the present state. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a `DCM2_equal_der`.
+    #[must_use]
+    pub fn equal_der_deriv(&self, g: Id<GNode>) -> Vec2 {
+        let v = self.equal_der(g);
+        if self.equal_size(g).scalar_size {
+            v.freedom.value(self.globals.apply_state)
+        } else {
+            v.deriv
+        }
+    }
+
+    /// `DCM2_equal_der::set_deriv(v)` (0x486260): `DCM2_vec_2d_freedom::set_value(v, false)` in the present state,
+    /// then +552 = v. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a `DCM2_equal_der`.
+    pub(crate) fn equal_der_set_deriv(&mut self, g: Id<GNode>, v: Vec2) {
+        let state = self.globals.apply_state;
+        let der = self.equal_der_mut(g);
+        der.freedom.set_value(state, v);
+        der.deriv = v;
+    }
+
+    /// `DCM2_equal_der::initialise_value()` (slot 375, 0x481b10) of the equal size `g`. O(1).
+    ///
+    /// With the byte +550 clear: `set_value((0, 0), 0)` of the vector freedom and +552 = (0, 0). Then v is +552
+    /// (the value of the freedom with the byte +550), the start vector of the freedom (+56) and +552 get v,
+    /// `set_value(v, 0)`, and +552 = v.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +550 (slot 367, `compute_size`, before the value: the localised solve, task K.5).
+    pub fn equal_der_initialise_value(&mut self, g: Id<GNode>) {
+        assert!(
+            !self.equal_size(g).scalar_size,
+            "slot 367 (compute_size) of DCM2_equal_der::initialise_value (0x481b10) with the byte +550 comes with task \
+             K.5"
+        );
+        self.equal_der_set_deriv(g, Vec2::ZERO);
+        let v = self.equal_der_deriv(g);
+        let der = self.equal_der_mut(g);
+        der.freedom.start = [v.x, v.y];
+        der.deriv = v;
+        self.equal_der_set_deriv(g, v);
     }
 
     /// `make_eqd_and_merge(G1, G2, data, &d, es, system_dimension_list, origin, hs1, hs2, null)` (0x465f10): the
@@ -1080,7 +1218,8 @@ impl<F: Application> System<F> {
     /// For an equal size whose configuration is not the measured one (refer to [`Self::assert_measured_equal_size`]).
     ///
     /// Slot 375 of a `DCM2_equal_dir`, `DCM2_equal_cur`, and `DCM2_equal_cur_d` is
-    /// [`Self::equal_scalar_initialise_value`], and the guard does not count them: the equal distance rules test slot
+    /// [`Self::equal_scalar_initialise_value`], of a `DCM2_equal_first` and a `DCM2_equal_second`
+    /// [`Self::equal_der_initialise_value`], and the guard does not count them: the equal distance rules test slot
     /// 270 (`equal_dist`), which is null for these classes.
     pub fn equal_sizes_at_prune_start(&mut self, p: Id<Partition>) {
         for g in self.equal_sizes_of(p) {
@@ -1090,6 +1229,7 @@ impl<F: Application> System<F> {
                     self.initialise_equal_dist_value_with(g, true);
                 }
                 EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD => self.equal_scalar_initialise_value(g),
+                EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_initialise_value(g),
                 // Slot 375 of a `DCM2_external_equal_dist` (0x4bfa20) does nothing. Refer to
                 // `assert_measured_external_size` in the module `external_equal` for the rules.
                 EqualSizeKind::External => self.assert_measured_external_size(g),
@@ -1390,9 +1530,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_equal_size::fixed_freedoms(&f, a2)` (slot 88, 0x47f790): f is 1 if the count +16 of the hes list (+528,
     /// the active hes nodes) is more than 0, else 0. The result (the rigid freedoms) is always 0. O(1).
+    ///
+    /// `DCM2_equal_der::fixed_freedoms` (0x47fad0) of the vector of an equal derivative gives 2 in place of 1.
     #[must_use]
     pub fn equal_size_fixed_freedoms(&self, g: Id<GNode>) -> (i32, i32) {
-        (i32::from(self.equal_size(g).active > 0), 0)
+        let es = self.equal_size(g);
+        let per = if es.kind.derivative_vector() { 2 } else { 1 };
+        (per * i32::from(es.active > 0), 0)
     }
 
     /// `DCM2_equal_size::all_active_in_subdiagram(s)` (0x482c60): `true` if the subdiagram contains the d node of each
