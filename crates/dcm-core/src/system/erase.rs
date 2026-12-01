@@ -83,9 +83,13 @@ impl<F: Application> System<F> {
     ///
     /// The tests of the original before the erase: the flag 0x20 of the dimension data (slot 40, +120), or slot 5
     /// (`allowed_to_erase`, which gives 1). Then the same flag, or slot 168 of the node with no object at +312, or the
-    /// globals byte +25 equal to 0. Thus the erase always occurs in the port.
+    /// globals byte +25 equal to 0. Thus the erase always occurs in the port. `erase_node` reads no e node: a system
+    /// with equations takes the same steps.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `erase_d_node` (the variable of the d node with a term of an e node, task B.2).
     pub fn erase_d(&mut self, d: Id<DNode>) {
-        self.stop_at_equations("DCM_erase_d", 0x39_a920);
         let p = self.partition_of_d(d);
         self.set_requires_partitioning(p);
         self.reset_with(p, true, false, true, false);
@@ -100,9 +104,12 @@ impl<F: Application> System<F> {
     /// Different from the erase of a g node or a d node, the manager does not push the partition on the repartition
     /// stack. The steps: `erase_node` (0x641270): `reset(true)` (the clone 0x640e30) of the partition of `r`, slot 21
     /// of the node (`erase_r_node`), and the changed status 4. Then the delete of the two checkers. O(n) in
-    /// the nodes of the partition.
+    /// the nodes of the partition. `erase_node` reads no e node: a system with equations takes the same steps.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `erase_r_node` (the variable of the r node with a term of an e node, task B.2).
     pub fn erase_r(&mut self, r: Id<RNode>) {
-        self.stop_at_equations("DCM_erase_r", 0x39_a930);
         let p = self.partition_of_r(r);
         self.reset(p, true);
         self.erase_r_node(r);
@@ -407,6 +414,37 @@ impl<F: Application> System<F> {
         self.erase_variable_g_node(v);
     }
 
+    /// The cf node +128 in the erase of the r node `r` (`DCM2_r_node::erase`, 0x9437e0, before `on_radius_erase`):
+    /// `DCM2_variable_g_node::erase_from_v_node_erase(variable_g(r), cf)` (0xb7fa60). Nothing occurs for an r node with
+    /// no variable. O(t) in the terms of the variable.
+    ///
+    /// The three paths of the function are those of [`Self::erase_variable_of_d_node`]. The byte +560 of the variable
+    /// is 0 in the port, and slot 129 of an r node (`DCM2_r_node::system`, 0x93de20) is false for an r node in the
+    /// radius list of its partition (+160 or +168). Thus `DCM2_g_node::erase` (0x5fb5b0) of the variable runs
+    /// ([`Self::erase_variable_g_node`]): it sends `erased_node(4, v, av)` before the `erased_node` of the r node.
+    ///
+    /// # Panics
+    ///
+    /// For an r node that is not in a radius list (path 2), and for a variable with a term of an e node: task B.2
+    /// (the erase of the variables).
+    pub(crate) fn erase_variable_of_r_node(&mut self, r: Id<RNode>) {
+        let Some(v) = self.r_nodes[r].variable else {
+            return;
+        };
+        assert!(
+            !self.r_system(r),
+            "erase_from_v_node_erase (0xb7fa60) of the variable of an r node that is not in a radius list (slot 129 is \
+             true) comes with task B.2 (the erase of the variables)"
+        );
+        assert!(
+            self.public_variable(v).equations.is_empty(),
+            "the erase of an r node whose variable is a term of an e node (DCM2_cf_node_list::erase, 0x2d5810, then \
+             DCM2_e_node::remove_reference, 0x458e00) comes with task B.2 (the erase of the variables)"
+        );
+        self.r_nodes[r].variable = None;
+        self.erase_variable_g_node(v);
+    }
+
     /// `DCM2_g_node::erase` (0x5fb5b0) of a public variable `v`: the steps with a state in the port. The caller removes
     /// the link from the d node of a dimension variable. O(t) in the terms of the e nodes of the variable.
     ///
@@ -475,6 +513,9 @@ impl<F: Application> System<F> {
     ///
     /// The steps that have a state in the port, in the order of the original:
     ///
+    /// 0. A cf node +128 (the variable of `DCM_add_vr`): `erase_from_v_node_erase` (0xb7fa60) of the variable, refer
+    ///    to [`Self::erase_variable_of_r_node`]. The geometry of the node is not the type 24, thus the original does
+    ///    not call `tidy_up_after_r_node_erase`.
     /// 1. `DCM2_g_node::on_radius_erase(g, r)` (0x5e54e0) for the g node of the constraint (+240): it removes the node
     ///    from the list of application v nodes.
     /// 2. Slot 21 of the radius bond (+120): `DCM2_ap_node::erase` (0x61e1e0). The active count (+16) of its list
@@ -483,8 +524,13 @@ impl<F: Application> System<F> {
     ///    list of its partition (+160 or +168) and the bit 0x2 of the byte +233 is 0.
     /// 4. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
     ///
-    /// The cf node +128 and the internal data of the dimension data are null in the slice.
+    /// The internal data of the dimension data is null in the slice.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::erase_variable_of_r_node`].
     pub(crate) fn erase_r_node(&mut self, r: Id<RNode>) {
+        self.erase_variable_of_r_node(r);
         let (g, h) = (self.r_nodes[r].g_node, self.r_nodes[r].bond);
         remove_first(&mut self.g_nodes[g].app_r_nodes, &r);
         // The radius bond can be on a position child (`split_position`): the counts are the counts of its list.

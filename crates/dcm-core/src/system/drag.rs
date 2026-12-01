@@ -116,7 +116,8 @@ impl<F: Application> System<F> {
     /// A partition list with at least one node gives the stack of [`Self::active_partitions`] with all of them, also
     /// for the third call with one configuration (decompiled line 208). An empty list gives the steps of
     /// [`Self::dynamic_evaluate`]. The signatures of the drag (`output_signatures_and_checksums_drag`) need the
-    /// manager globals byte +255, which the port does not set.
+    /// manager globals byte +255, which the port does not set. The list changes only the stack, thus a system with
+    /// variables and equations takes the steps of [`Self::dynamic_evaluate`] for each partition of the stack.
     pub fn dynamic_evaluate_partitions(
         &mut self,
         partitions: &[Id<GNode>],
@@ -124,7 +125,6 @@ impl<F: Application> System<F> {
         option: i32,
         mode: SolvingMode,
     ) -> (EvaluationType, DraggingResult) {
-        self.stop_at_equations("dimension_system::dynamic_evaluate_partitions", 0x3a_7bf0);
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_listed(Some(partitions), drags, option, mode as i32);

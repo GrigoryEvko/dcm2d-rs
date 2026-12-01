@@ -258,7 +258,7 @@ impl<F: Application> System<F> {
         self.public_variable_mut(v).kind = if self.r_nodes[r].kind.0 == TYPE_46 { 2 } else { 0 };
         self.radius_variable_initialise_value(v, r);
         self.set_variable_creation_number(v);
-        self.r_nodes[r].data.flags &= !crate::model::dimension::flags::READ_RIGIDITY;
+        self.set_r_dimension_properties(r);
         self.r_nodes[r].data.rigidity = 0;
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;

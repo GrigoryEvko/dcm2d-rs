@@ -249,17 +249,20 @@ impl<F: Application> System<F> {
     /// true)`. The partitions of the g nodes `partitions` ([`Self::active_partitions`] with all of them) are the stack.
     /// An empty partition list gives the stack of [`Self::evaluate`].
     ///
+    /// A listed partition changes only the stack, thus a system with variables and equations takes the steps of
+    /// [`Self::evaluate`] for each partition of the stack.
+    ///
     /// # Panics
     ///
-    /// For variables or equations with a listed partition or node (task B.2), and where
-    /// [`Self::evaluate_partition_listed`] panics.
+    /// For variables or equations with a listed node (task B.2), and where [`Self::evaluate_partition_listed`]
+    /// panics.
     pub fn evaluate_partitions(
         &mut self,
         partitions: &[Id<GNode>],
         nodes: &[Id<GNode>],
         mode: SolvingMode,
     ) -> EvaluationType {
-        if !partitions.is_empty() || !nodes.is_empty() {
+        if !nodes.is_empty() {
             self.stop_at_equations("dimension_system::evaluate_partitions", 0x3a_9690);
         }
         self.evaluate_with(Some(partitions), nodes, mode)

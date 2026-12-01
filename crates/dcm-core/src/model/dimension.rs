@@ -295,6 +295,41 @@ impl DimensionData {
         }
     }
 
+    /// Remove the internal source: `make_external()` (0x384830), the opposite of [`Self::make_internal`]. O(1).
+    ///
+    /// A dimension with no application pointer (+24) does not change. Else the source (+136) goes. A DISTANCE (the
+    /// type 0) then takes its value as a magnitude: with [`flags::HAS_VALUE`], v is the value, negated if
+    /// [`flags::MAGNITUDE`] is set and [`flags::NOT_NEGATIVE`] is clear. The value becomes |v|. With a dd alignment
+    /// state (+56) or a half space (+92, +96) that is not 0, and v < 0.0, the flags get `MAGNITUDE` and lose
+    /// `NOT_NEGATIVE`. Each other case gives the two flags. With no `HAS_VALUE`, the value becomes 0.0 and the flags
+    /// get the two flags.
+    pub fn make_external(&mut self) {
+        if !self.has_app {
+            return;
+        }
+        self.internal_source = None;
+        if self.kind.0 != 0 {
+            return;
+        }
+        let f = self.flags;
+        if f & flags::HAS_VALUE == 0 {
+            self.flags = f | flags::MAGNITUDE | flags::NOT_NEGATIVE;
+            self.value = 0.0;
+            return;
+        }
+        let mut v = self.value;
+        if f & flags::MAGNITUDE != 0 && f & flags::NOT_NEGATIVE == 0 {
+            v = -v;
+        }
+        let side = self.dd_alignment_state != 0 || self.half_spaces[0] != 0 || self.half_spaces[1] != 0;
+        self.flags = if side && v < 0.0 {
+            (f & !(flags::MAGNITUDE | flags::NOT_NEGATIVE)) | flags::MAGNITUDE
+        } else {
+            f | flags::MAGNITUDE | flags::NOT_NEGATIVE
+        };
+        self.value = v.abs();
+    }
+
     /// Refresh the cached value: `update_cached_dimension_value(bool force)` (0x385310).
     ///
     /// `option_10430` is the option `FINCREMENTAL_RIGID_DIMENSION_UPDATE`. `fetch` calls the frustum function
@@ -452,6 +487,37 @@ mod tests {
         }
         assert_eq!(has(78, None), (false, false));
         assert_eq!(has(-1, None), (false, false));
+    }
+
+    /// `make_external` removes the source of `make_internal`. A DISTANCE takes its value as a magnitude again, and a
+    /// negative signed value with a half space keeps the sign in the flags.
+    #[test]
+    fn make_external_is_the_opposite_of_make_internal_for_a_distance() {
+        let mut d = distance(2.5);
+        d.make_internal();
+        assert_eq!(d.internal_source, Some(0.0));
+        assert_eq!(d.flags & flags::MAGNITUDE, 0);
+        d.value = 3.0;
+        d.make_external();
+        assert_eq!(d.internal_source, None);
+        assert_eq!(
+            (d.value, d.flags & (flags::MAGNITUDE | flags::NOT_NEGATIVE)),
+            (3.0, 0x2000_0002)
+        );
+        // A magnitude with no NOT_NEGATIVE is negative: with a half space, the flags keep the sign.
+        d.make_internal();
+        d.flags |= flags::MAGNITUDE;
+        d.flags &= !flags::NOT_NEGATIVE;
+        d.half_spaces[0] = 1;
+        d.make_external();
+        assert_eq!(
+            (d.value, d.flags & (flags::MAGNITUDE | flags::NOT_NEGATIVE)),
+            (3.0, flags::MAGNITUDE)
+        );
+        // A dimension with no application pointer keeps its source.
+        let mut internal = DimensionData::new(ConstraintKind::RADIUS, false, 1.0, 0, Some(1.0), None);
+        internal.make_external();
+        assert_eq!(internal.internal_source, Some(1.0));
     }
 
     #[test]
