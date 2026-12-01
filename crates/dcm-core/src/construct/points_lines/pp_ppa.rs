@@ -19,10 +19,12 @@ use crate::branch::jbe;
 use crate::construct::bond::{BondData, BondGlobals};
 use crate::construct::ellipse::{current_parameter_checked, dm_get_parameter, dm_set_help_parameter, pn_discon_side_f};
 use crate::construct::geometry::BondGeometry;
+use crate::construct::parametric_bounds::GenBounds;
 use crate::construct::spline_root::{
     PN_DEFAULT, improve_curve_solution, parametric_derivatives, parametric_point, parametric_projected_point,
 };
 use crate::measure::geometries::gm_distance_to_point_in;
+use crate::measure::parametric::CurveData;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
@@ -94,27 +96,34 @@ impl Nr1Interface for PpPpaData<'_> {
     ///   is `true`.
     fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
         let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
-        let w = e.point + normal(e.tangent) * self.value + self.offset - self.point;
-        *r = w.dot(w) - self.distance * self.distance;
-        let derivative = e.first + normal(e.tangent_derivative) * self.value;
-        *d = (w * 2.0).dot(derivative);
-        let lg = self.globals.accuracy;
-        if lg > (e.point - self.point).length() && lg > self.value.abs() {
-            self.at_point = true;
-            self.kept = x;
-            return false;
-        }
-        let linear = self.globals.linear;
-        let sum = e.second.length() + w.length();
-        let mut k = maths::sqrt(linear + linear);
-        if sum > linear {
-            k /= maths::sqrt(sum);
-        }
-        if !self.turning && k > e.tangent.dot(w.normalised()).abs() {
-            self.turning = true;
-            self.kept = x;
-        }
-        true
+        let c = CurveData {
+            t: x,
+            point: e.point,
+            first: e.first,
+            second: e.second,
+        };
+        self.get_data(r, d, &c, (e.tangent, e.tangent_derivative))
+    }
+
+    /// `DCM2_pp_ppa_data::get_data(&r, &d, c)` (0x787d60) of the curve data `c` (slot 13), with the tangents of
+    /// `DCM2_parametric_derivatives` (0x77c850, the zero ε₁₀). O(1).
+    fn curve_data_residual(&mut self, c: &CurveData) -> Option<(bool, f64, f64)> {
+        let (mut r, mut d) = (0.0, 0.0);
+        let ok = self.get_data(&mut r, &mut d, c, c.tangents(self.globals.epsilon));
+        Some((ok, r, d))
+    }
+
+    fn gen_bounds(&self) -> Option<GenBounds<'_>> {
+        GenBounds::of(&self.curve, &self.globals)
+    }
+
+    /// `DCM2_pp_ppa_data::NR1_solved_at_g1_dcon` (0x7868d0).
+    ///
+    /// # Panics
+    ///
+    /// Always: the corner of a curve comes with task CB.P.
+    fn solved_at_g1_dcon(&mut self) -> Option<bool> {
+        panic!("DCM2_pp_ppa_data::NR1_solved_at_g1_dcon (0x7868d0) comes with task CB.P")
     }
 
     /// `DCM2_pp_ppa_data::NR1_solved(r)` (0x788b20): +96 > |r| if the byte +112 is clear, else slot 3.
@@ -151,6 +160,36 @@ impl Nr1Interface for PpPpaData<'_> {
     }
 }
 
+impl PpPpaData<'_> {
+    /// `DCM2_pp_ppa_data::get_data(&r, &d, c)` (0x787d60) of the curve data `c` with its unit tangent T and the
+    /// derivative T′ (`tangents`): refer to `data`. O(1).
+    fn get_data(&mut self, r: &mut f64, d: &mut f64, c: &CurveData, tangents: (Vec2, Vec2)) -> bool {
+        let (tangent, tangent_derivative) = tangents;
+        let x = c.t;
+        let w = c.point + normal(tangent) * self.value + self.offset - self.point;
+        *r = w.dot(w) - self.distance * self.distance;
+        let derivative = c.first + normal(tangent_derivative) * self.value;
+        *d = (w * 2.0).dot(derivative);
+        let lg = self.globals.accuracy;
+        if lg > (c.point - self.point).length() && lg > self.value.abs() {
+            self.at_point = true;
+            self.kept = x;
+            return false;
+        }
+        let linear = self.globals.linear;
+        let sum = c.second.length() + w.length();
+        let mut k = maths::sqrt(linear + linear);
+        if sum > linear {
+            k /= maths::sqrt(sum);
+        }
+        if !self.turning && k > tangent.dot(w.normalised()).abs() {
+            self.turning = true;
+            self.kept = x;
+        }
+        true
+    }
+}
+
 /// `DCM2_pp_ppa_t_data` (vtable 0xdfaec8): the residual w·T of the turning point, with w = P + (pA − pB) − F.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PpPpaTData<'a> {
@@ -174,6 +213,18 @@ impl Nr1Interface for PpPpaTData<'_> {
         let along = e.first.dot(e.tangent);
         *d = w.dot(e.tangent_derivative) + along;
         true
+    }
+
+    /// `DCM2_pp_ppa_t_data::get_data(&r, &d, c)` (0x785900) of the curve data `c` (slot 13). O(1).
+    fn curve_data_residual(&mut self, c: &CurveData) -> Option<(bool, f64, f64)> {
+        let (tangent, tangent_derivative) = c.tangents(self.globals.epsilon);
+        let w = c.point + self.offset - self.point;
+        let along = c.first.dot(tangent);
+        Some((true, w.dot(tangent), w.dot(tangent_derivative) + along))
+    }
+
+    fn gen_bounds(&self) -> Option<GenBounds<'_>> {
+        GenBounds::of(&self.curve, &self.globals)
     }
 
     /// `DCM2_pp_ppa_t_data::NR1_solved(r)` (0x793a00): Lg > |r| (the g2 globals of the curve, its +8).

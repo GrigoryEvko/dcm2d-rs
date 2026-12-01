@@ -19,8 +19,10 @@ use d3u::geom::Vec2;
 use super::bond::BondGlobals;
 use super::ellipse::{help_point_available_at, plain_end_help_point};
 use super::geometry::{BondGeometry, ViewContext};
+use super::parametric_bounds::GenBounds;
 use crate::branch::jbe;
 use crate::measure::dimension_points::HelpVector;
+use crate::measure::parametric::CurveData;
 use crate::model::dimension::DimensionData;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
@@ -135,25 +137,17 @@ impl<'a> BondGeometry<'a> {
     }
 
     /// The bounds of a 1-D solve on the curve: `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0) gives slot 199
-    /// (`bounds_handler`) of the curve, here the limit handler of the limits of slot 66 ([`Self::spline_limits`]).
-    /// O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a parametric curve with a `DCM2_gen_bound_handler` (a curve with discontinuities): its
-    /// `BH_bracket_parameter` (0x2bb1e0), `BH_next_higher` (0x2b9f20), and `BH_step_over_bound` (0x2bb070) come
-    /// with task CB.P.
+    /// (`bounds_handler`) of the curve, here the limit handler of the limits of slot 66 ([`Self::spline_limits`]), or
+    /// the `DCM2_gen_bound_handler` of a parametric curve with discontinuities ([`Nr1Limits::General`]). O(1).
     #[must_use]
     pub fn nr1_curve_limits(&self) -> crate::system::newton_1d::Nr1Limits {
-        if let Some(curve) = self.parametric {
-            assert!(
-                !matches!(
-                    curve.curve.handler,
-                    Some(crate::model::parametric::BoundHandler::General(_))
-                ),
-                "the 1-D solve on a parametric curve with discontinuities (DCM2_gen_bound_handler::BH_bracket_parameter, \
-                 0x2bb1e0) comes with task CB.P"
-            );
+        if let Some(curve) = self.parametric
+            && matches!(
+                curve.curve.handler,
+                Some(crate::model::parametric::BoundHandler::General(_))
+            )
+        {
+            return Nr1Limits::General;
         }
         let limits = self.spline_limits();
         crate::system::newton_1d::Nr1Limits::Curve {
@@ -622,6 +616,33 @@ impl Nr1Interface for ParaPointData<'_> {
         let (curve, globals) = (self.curve, self.globals);
         improve_curve_solution(self, &curve, &globals, solver);
     }
+
+    /// The `DCM2_gen_bound_handler` of a parametric curve with discontinuities (slot 199 of the curve). O(1).
+    fn gen_bounds(&self) -> Option<GenBounds<'_>> {
+        GenBounds::of(&self.curve, &self.globals)
+    }
+
+    /// `DCM2_para_point_data::get_data(&r, &d, c)` (0x76f640): r = (p − P)·T and d = (p − P)·T′ − P′·T with the
+    /// tangents of the curve data (`DCM2_parametric_derivatives`, 0x77c850, with the zero ε₁₀). O(1).
+    fn curve_data_residual(&mut self, c: &CurveData) -> Option<(bool, f64, f64)> {
+        let (tangent, tangent_derivative) = c.tangents(self.globals.epsilon);
+        let r = (self.point - c.point).dot(tangent);
+        let v = (self.point - c.point).dot(tangent_derivative);
+        Some((true, r, v - c.first.dot(tangent)))
+    }
+
+    /// `DCM2_para_point_data::NR1_solved_at_g1_dcon` (0x76ece0): `DCM2_discontinuity_checker::point_solved`
+    /// (0x2c18d0).
+    ///
+    /// # Panics
+    ///
+    /// Always: the discontinuity checker comes with task CB.P.
+    fn solved_at_g1_dcon(&mut self) -> Option<bool> {
+        panic!(
+            "DCM2_para_point_data::NR1_solved_at_g1_dcon (0x76ece0, DCM2_discontinuity_checker::point_solved) comes \
+             with task CB.P"
+        )
+    }
 }
 
 /// `DCM2_newtraph_1D::improve_solution()` (0x747980) of a solve with the spline `curve` as the geometry of the
@@ -923,6 +944,31 @@ impl Nr1Interface for ParaLineData<'_> {
         let (curve, globals) = (self.curve, self.globals);
         improve_curve_solution(self, &curve, &globals, solver);
     }
+
+    /// The `DCM2_gen_bound_handler` of a parametric curve with discontinuities (slot 199 of the curve). O(1).
+    fn gen_bounds(&self) -> Option<GenBounds<'_>> {
+        GenBounds::of(&self.curve, &self.globals)
+    }
+
+    /// `DCM2_para_line_data::get_data(&r, &d, c)` (0x76f730): r = D × T and d = D × T′ with the tangents of the curve
+    /// data (the zero ε₁₀). O(1).
+    fn curve_data_residual(&mut self, c: &CurveData) -> Option<(bool, f64, f64)> {
+        let (tangent, tangent_derivative) = c.tangents(self.globals.epsilon);
+        Some((
+            true,
+            self.direction.cross(tangent),
+            self.direction.cross(tangent_derivative),
+        ))
+    }
+
+    /// `DCM2_para_line_data::NR1_solved_at_g1_dcon` (0x76ed10).
+    ///
+    /// # Panics
+    ///
+    /// Always: the discontinuity checker comes with task CB.P.
+    fn solved_at_g1_dcon(&mut self) -> Option<bool> {
+        panic!("DCM2_para_line_data::NR1_solved_at_g1_dcon (0x76ed10) comes with task CB.P")
+    }
 }
 
 /// `DCM2_parametric_projected_line(q, D, t, g, &P, &t′, nr_info)` (0x77da90) of a spline: the parameter of the point of
@@ -984,7 +1030,21 @@ fn projected_line_with_info(
         return (false, q, t, info);
     }
     let t = value.unwrap_or(t);
-    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t, info)
+    (true, solution_point(curve, globals, t), t, info)
+}
+
+/// The point of the solution `t` of `DCM2_parametric_projected_point` (0x77dc90) and of
+/// `DCM2_parametric_projected_line` (0x77da90): `DCM2_nr_info::discontinuity` (0x74c430) gives null with no
+/// discontinuity of the status 5 of slot 5 of the interface, thus slot 61 with only P, `transformed`, and the side
+/// `DCM_PN_DEFAULT`. A parametric curve of the application asks the application for P only. O(p²) in the degree of a
+/// spline.
+fn solution_point(curve: &BondGeometry, globals: &BondGlobals, t: f64) -> Vec2 {
+    if curve.kind == GeometryKind::PARAMETRIC {
+        return curve
+            .parametric_app_evaluator(&globals.view, t, true, PN_DEFAULT, super::parametric::POINT_ONLY)
+            .point;
+    }
+    parametric_point(curve, &globals.view, t, PN_DEFAULT).0
 }
 
 /// The case of a line (the type 1) of `DCM2_parametric_turning_point(g, hg, line, hl, hg′, hl′, nr_info)` (0x781de0)
@@ -1129,7 +1189,7 @@ fn projected_point_in_mode(
         return (false, p, t, info);
     }
     let t = value.unwrap_or(t);
-    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t, info)
+    (true, solution_point(curve, globals, t), t, info)
 }
 
 /// The test of the apply state in `DCM2_dm_relax_parameter` (0x391ac0, at 0x391fcf thru 0x392146) after a parametric
@@ -1716,6 +1776,12 @@ pub fn point_spline_dimension_points(
     let t = end.help.parameter(ctx.state, true);
     let mut h2 = HelpParameter::new(false);
     h2.new_parameter(t, spline.spline_limits(), globals.epsilon);
+    // `vector(true)` of v (0x38e388): the point of the curve, which a parametric curve of the application asks for
+    // (measured with `gdb` in `cb_parametric_closed`). The projection onto the point is the point, thus the value
+    // has no effect, and the evaluation of a spline or a conic calls nothing.
+    if spline.kind == GeometryKind::PARAMETRIC {
+        let _ = curve_point(spline, ctx, h2.vector_parameter(ctx.state, true), PN_DEFAULT);
+    }
     (3, point.value(ctx), h2)
 }
 

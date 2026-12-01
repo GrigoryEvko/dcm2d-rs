@@ -296,7 +296,10 @@ impl<F: Application> System<F> {
     pub fn p_node_values_differ(&self, p: Id<PNode>, f: bool, at: ApplyState) -> bool {
         let g = self.parametric(p);
         let kind = self.geometry(g).kind;
-        if kind != GeometryKind::SPLINE && kind != GeometryKind::CONIC {
+        if !matches!(
+            kind,
+            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
+        ) {
             not_ported(
                 &format!("DCM2_p_node::values_differ of a p node on the geometry type {}", kind.0),
                 0x85_34c0,
@@ -305,23 +308,35 @@ impl<F: Application> System<F> {
         let r = &self.globals.resolutions;
         let lg = self.globals.linear_accuracy;
         let conic = kind == GeometryKind::CONIC;
-        let limits = if conic {
+        // Slot 187: the accuracy of the limits of a spline or a conic, and the accuracy +440 of a parametric curve
+        // of the application (`DCM2_parametric::parametric_accuracy`, 0x76d350).
+        let mut tolerance = if conic {
             crate::model::help_parameter::ParametricLimits {
                 limited: true,
                 hi: 1.0,
                 lo: 0.0,
             }
+            .accuracy(r.relative)
+        } else if kind == GeometryKind::PARAMETRIC {
+            self.parametric_curve(g).accuracy
         } else {
-            self.spline(g).limits
+            self.spline(g).limits.accuracy(r.relative)
         };
-        let mut tolerance = limits.accuracy(r.relative);
         let end = self.p_node_end(p);
         let side = end_discon_side(&end);
-        let t = end.help.parameter(self.globals.apply_state, true);
+        let mut t = end.help.parameter(self.globals.apply_state, true);
+        if kind == GeometryKind::PARAMETRIC {
+            t = self.parametric_curve(g).discontinuities.snapped_parameter(t);
+        }
         let globals = self.bond_globals();
         let geometry = self.bond_geometry(g);
         let first: Vec2 = if conic {
             geometry.conic_evaluator(&globals.view, t, true).first
+        } else if kind == GeometryKind::PARAMETRIC {
+            // Slot 61 with P′ only.
+            geometry
+                .parametric_app_evaluator(&globals.view, t, true, side, [false, true, false])
+                .first
         } else {
             geometry.spline_evaluator(&globals.view, t, true, side).first
         };
@@ -468,12 +483,8 @@ impl<F: Application> System<F> {
     /// node: each p node with the application bit (bit 0 of +184), from the head, sends `p_status(old, +256)` if old is
     /// not +256. Old is +260 for `sel` and +252 else (0x854704): the opposite index of the g node. O(n) in the p nodes.
     ///
-    /// The p nodes of the COMSOL scenarios have no application bit, thus they send no callback. No record has a
-    /// `p_status` callback (task B.2, part p).
-    ///
-    /// # Panics
-    ///
-    /// For a p node with the application bit and a status change: the callback path has no port.
+    /// The p nodes of the COMSOL scenarios have no application bit, thus they send no callback. The p node of
+    /// `cb_parametric_closed` sends `p_status` after its first solve.
     pub fn p_node_list_output_status(&self, g: Id<GNode>, sel: bool) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
@@ -483,12 +494,8 @@ impl<F: Application> System<F> {
             if node.flags & APPLICATION == 0 {
                 continue;
             }
-            if node.previous_status[usize::from(sel)] != node.status {
-                not_ported(
-                    "the p_status callback of DCM2_p_node_list::output_status (a p node with the application bit)",
-                    0x85_46e0,
-                );
-            }
+            // `DCM2_pn_change_status` (0x5c2240) with the version option 10060, as in `p_change_status`.
+            self.p_change_status(node.previous_status[usize::from(sel)], node.status, node.app);
         }
     }
 

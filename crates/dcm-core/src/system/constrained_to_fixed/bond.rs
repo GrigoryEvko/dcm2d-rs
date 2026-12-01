@@ -193,10 +193,12 @@ impl<F: Application> System<F> {
                 if self.globals.use_best_code {
                     not_ported("analyse_coincident of a point with use_best_code", 0x4e_73d0);
                 }
-                if (4..=6).contains(&self.geometry(o).kind.0) {
+                // `DCM2_h_node::has_fixed_parameter` (0x859d90) of the other bond (h +64): with no t node (+80, which
+                // the port does not have), `true` for a p node (+88) with the fixed state 0 (+248).
+                if (4..=6).contains(&self.geometry(o).kind.0) && self.ctf_pair_has_fixed_parameter(h) {
                     not_ported(
-                        "has_fixed_parameter of a point on a fixed curve in analyse_coincident",
-                        0x4e_7224,
+                        "a point on a fixed curve with a fixed parameter in analyse_coincident",
+                        0x4e_7234,
                     );
                 }
                 BondResult::Simultaneous
@@ -225,6 +227,15 @@ impl<F: Application> System<F> {
             4..=6 => BondResult::Simultaneous,
             _ => BondResult::Nothing,
         }
+    }
+
+    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the other bond of `h` (h +64): the t node (+80) is null in
+    /// the port, thus `true` only for a p node (+88) with the fixed state 0 (+248). O(1).
+    fn ctf_pair_has_fixed_parameter(&self, h: Id<Bond>) -> bool {
+        self.bonds[h]
+            .pair
+            .and_then(|pair| self.p_nodes.by_bond.get(&pair))
+            .is_some_and(|&p| self.p_nodes.nodes[p].fixed == crate::system::nodes::FixedState::FIXED)
     }
 
     /// The ellipse case of `analyse_coincident` (LABEL_18, the decompiled lines 191 thru 319): the ellipse `g` that is

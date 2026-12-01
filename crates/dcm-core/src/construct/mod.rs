@@ -39,6 +39,7 @@ pub mod minimum;
 pub mod non_rigid;
 pub mod offset;
 pub mod parametric;
+pub mod parametric_bounds;
 pub mod pattern_2d;
 pub mod pattern_star;
 pub mod points_lines;

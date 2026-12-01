@@ -4,6 +4,7 @@
 use dcm_frustum::app::Application;
 
 use super::{AMBIGUOUS_ROOT, RESOLVED, is_circle};
+use crate::construct::bond::BondData;
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::measure::dimension_points::gm_near_point_with_globals;
 use crate::measure::roots::CircleRoot;
@@ -82,7 +83,7 @@ impl<F: Application> System<F> {
         if !self.equivalent(g1, g2)
             && self.same_identity_class(g1, g2)
             && same
-            && !self.point_resolvable_to_2_identical(g1, g2)
+            && !self.point_resolvable_to_2_identical(e1, e2)
         {
             return Some(0);
         }
@@ -274,9 +275,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::point_resolvable_to_2_identical`] (task B.3).
-    pub(super) fn identical_partners_level(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
-        self.same_identity_class(g1, g2) && !self.point_resolvable_to_2_identical(g1, g2)
+    /// As [`Self::point_resolvable_to_2_identical`].
+    pub(super) fn identical_partners_level(&self, e1: super::End, e2: super::End) -> bool {
+        self.same_identity_class(e1.other, e2.other) && !self.point_resolvable_to_2_identical(e1, e2)
     }
 
     /// The compare of the identity classes (+144) in `resolve_level` (0x915abb and 0x915ac9): the class of `g1` is
@@ -365,25 +366,36 @@ impl<F: Application> System<F> {
         (s1 - centre).dot(s2 - centre) > 0.0
     }
 
-    /// `point_resolvable_to_2_identical(h1, h2)` (0x9136f0) of the partners `p1` and `p2`: `false` unless the two
-    /// partners are alias parametrics (`an_alias_parametric`, 0x591380). A point, a line, and a circle are not. Then
-    /// the result is `DCM2_r_pp_papa(A, B) != −1` of the two bonds, and `DCM2_r_pp_papa` gives 0 for two different
-    /// partners (the compare of the geometry pointers +8). O(1).
-    ///
-    /// # Panics
-    ///
-    /// For one curve as the two partners: the relax of the two parameters of `DCM2_r_pp_papa` (0x7885c0, task CB.P).
-    fn point_resolvable_to_2_identical(&self, p1: Id<GNode>, p2: Id<GNode>) -> bool {
+    /// `point_resolvable_to_2_identical(h1, h2)` (0x9136f0) of the ends `e1` and `e2`, with h1 and h2 the bonds of
+    /// the stack ([`Self::stack_bond`]): `false` unless the two partners are alias parametrics
+    /// (`an_alias_parametric`, 0x591380). A point, a line, and a circle are not. Then the bonds A =
+    /// `DCM2_bond_data(g1, p1, dim_end(h1), 0.0)` and B (0x2bb7c0), and the result is `DCM2_r_pp_papa(A, B) != −1`.
+    /// `DCM2_r_pp_papa` (0x78bbc0) gives 0 for two different partners (the compare of the geometry pointers +8), else
+    /// refer to [`crate::construct::points_lines::two_bonds::r_pp_papa_one_curve`]. O(k) in the iterations of the two
+    /// relaxes.
+    fn point_resolvable_to_2_identical(&self, e1: super::End, e2: super::End) -> bool {
+        let (p1, p2) = (e1.other, e2.other);
         if !self.an_alias_parametric(p1) || !self.an_alias_parametric(p2) {
             return false;
         }
-        // `DCM2_r_pp_papa` (0x78bbc0) gives 0 for two different partners, thus the result is `true`.
-        assert!(
-            p1 != p2,
-            "DCM2_r_pp_papa (0x7885c0) of one parametric partner in point_resolvable_to_2_identical (0x9136f0) comes \
-             with task CB.P"
-        );
-        true
+        if p1 != p2 {
+            return true;
+        }
+        let globals = self.bond_globals();
+        let bond = |e: super::End| {
+            let h = self.stack_bond(e);
+            let d = self.bonds[h].d_node;
+            BondData::with_root(
+                Some(self.bond_geometry(self.bonds[h].g_node)),
+                Some(self.bond_geometry(e.other)),
+                Some(self.d_nodes[d].data),
+                self.d_nodes[d].bonds[0] == h,
+                0,
+                0.0,
+                globals,
+            )
+        };
+        crate::construct::points_lines::two_bonds::r_pp_papa_one_curve(&bond(e1), &bond(e2)) != -1
     }
 
     /// `undesirable_circle_resolve(h1, h2)` (0x913d70) of the ends `e1` and `e2` of a circle. O(n + b) in the nodes
@@ -972,7 +984,7 @@ mod tests {
         assert!(!s.undesirable_circle_resolve(end(concentric, o), end(concentric, o)));
         s.d_nodes[tangent].rows = 2;
         assert!(!s.undesirable_circle_resolve(end(tangent, l), end(concentric, o)));
-        assert!(!s.point_resolvable_to_2_identical(o, q));
+        assert!(!s.point_resolvable_to_2_identical(end(concentric, o), end(coincident, q)));
     }
 
     #[test]
@@ -987,18 +999,19 @@ mod tests {
         s.app.dimensions.insert(11, (DType::Distance, 1.0));
         let d1 = s.add_d(AppPtr::from_addr(10), p, a).expect("add_d gives a node");
         let d2 = s.add_d(AppPtr::from_addr(11), p, b).expect("add_d gives a node");
-        assert!(!s.identical_partners_level(a, b), "the class 0 is not a class");
-        s.g_nodes[a].identity_class = 2;
-        assert!(!s.identical_partners_level(a, b));
-        s.g_nodes[b].identity_class = 2;
-        assert!(s.identical_partners_level(a, b));
-        assert!(s.identical_partners_level(b, a));
         let end = |d, other| super::super::End { d, other };
+        let (ea, eb) = (end(d1, a), end(d2, b));
+        assert!(!s.identical_partners_level(ea, eb), "the class 0 is not a class");
+        s.g_nodes[a].identity_class = 2;
+        assert!(!s.identical_partners_level(ea, eb));
+        s.g_nodes[b].identity_class = 2;
+        assert!(s.identical_partners_level(ea, eb));
+        assert!(s.identical_partners_level(eb, ea));
         let main = s.main;
-        assert_eq!(s.level_two_bonds(main, p, end(d1, a), end(d2, b), true), 0);
+        assert_eq!(s.level_two_bonds(main, p, ea, eb, true), 0);
         s.g_nodes[a].identity_class = -2;
         s.g_nodes[b].identity_class = -2;
-        assert!(!s.identical_partners_level(a, b), "a negative class is not a class");
+        assert!(!s.identical_partners_level(ea, eb), "a negative class is not a class");
     }
 
     #[test]

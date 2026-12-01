@@ -33,7 +33,7 @@ use crate::model::arena::Id;
 use crate::model::help_parameter::ParametricLimits;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::parametric::{
-    BoundHandler, CurveExtension, DisconParams, DiscontinuityMap, EvaluationCache, GenBoundHandler,
+    BoundHandler, BoundObject, CurveExtension, DisconParams, DiscontinuityMap, EvaluationCache, GenBoundHandler,
 };
 
 /// The parametric limits that the constructor writes (+408 and +416 from 0xba2050, and the byte +424): 1 and −1, with
@@ -473,13 +473,7 @@ impl<F: Application> System<F> {
     pub(crate) fn new_bound_handler(&mut self, g: Id<GNode>) {
         let curve = self.parametric_curve_mut(g);
         curve.handler = Some(if curve.n_discons() > 0 {
-            BoundHandler::General(GenBoundHandler {
-                periodic: !curve.limits().limited,
-                valid: false,
-                count: 0,
-                lo: 0.0,
-                hi: 0.0,
-            })
+            BoundHandler::General(GenBoundHandler::new(!curve.limits().limited))
         } else if curve.limits().limited {
             BoundHandler::Limits
         } else {
@@ -496,20 +490,23 @@ impl<F: Application> System<F> {
     /// reads the same curve data from the cache of the map, thus the port updates one handler. `DCM2_para_limits` and
     /// `DCM2_period_limits` give back the two limits of slot 66, thus the limits do not change.
     fn bound_handler_update(&mut self, g: Id<GNode>) {
-        let Some(BoundHandler::General(mut h)) = self.parametric_curve(g).handler else {
-            return;
-        };
         let curve = self.parametric_curve(g);
+        if !matches!(curve.handler, Some(BoundHandler::General(_))) {
+            return;
+        }
         assert!(
             curve.lower.is_none() && curve.upper.is_none(),
             "the bound handlers DCM2_gen_bound_handler of a parametric curve with an extension (new_bound_handler, \
              0x772110) come with task CB.P"
         );
+        let Some(BoundHandler::General(mut h)) = self.parametric_curve_mut(g).handler.take() else {
+            unreachable!("the handler is a DCM2_gen_bound_handler")
+        };
         self.gen_bound_handler_update(g, &mut h);
         let curve = self.parametric_curve_mut(g);
-        curve.handler = Some(BoundHandler::General(h));
         curve.stored.hi = h.hi;
         curve.stored.lo = h.lo;
+        curve.handler = Some(BoundHandler::General(h));
     }
 
     /// `DCM2_gen_bound_handler::BH_update(tolerance)` (0x2ba9c0) and `update_limits` (0x2ba670) of the handler `h`
@@ -517,13 +514,16 @@ impl<F: Application> System<F> {
     /// (0x2b9e80), which gives slot 187 with no use of it.
     ///
     /// Without the byte +48, the bounds become a limit, the `DCM2_discontinuity` objects of the internal
-    /// discontinuities 1 thru n (slot 73), and a limit. With the byte, only the curve data of the discontinuity objects
-    /// is flushed. Then `update_limits`, with U the upper value (slot 4) of the bound n and L the lower value (slot 2)
-    /// of the bound 1 ([`Self::discontinuity_value`]):
+    /// discontinuities 1 thru n (slot 73), and a limit. An array with a sufficient capacity (+28) keeps its objects,
+    /// and `flush_curve_data(false)` (slot 12) of each one clears its curve data, its type, and its active side. Else
+    /// the objects are new. Then `flush_curve_data(true)` of each discontinuity clears its type (with the byte +48,
+    /// only this step occurs). Then `update_limits`, with U the upper value (slot 4) of the bound n and L the lower
+    /// value (slot 2) of the bound 1 ([`Self::discontinuity_value`]):
     ///
     /// - A periodic curve (the byte +49): h = 0.5·(P − (U − L)) with the period P (slot 71). The lower limit is a
-    ///   `DCM2_periodic_limit` at L − h, and the upper limit one at h + U. The result is `U − L < P − a` (`comisd`
-    ///   with `setb`) with the parametric accuracy a (slot 187).
+    ///   `DCM2_periodic_limit` at L − h, and the upper limit one at h + U. The value +56 of the lower limit becomes U,
+    ///   and that of the upper limit L. The result is `U − L < P − a` (`comisd` with `setb`) with the parametric
+    ///   accuracy a (slot 187).
     /// - Else the limits are `DCM2_curve_limit` objects at the two limits of slot 66, and the result is
     ///   `U <= hi + a` (`comisd` with `ja`) and `lo − a <= L`.
     ///
@@ -537,6 +537,16 @@ impl<F: Application> System<F> {
         let n = self.parametric_curve(g).n_discons();
         if !h.valid {
             h.count = n + 2;
+            if h.bounds.len() >= h.count {
+                for bound in &h.bounds[..h.count] {
+                    bound.flush(false);
+                }
+            } else {
+                h.bounds = vec![BoundObject::default(); h.count];
+            }
+        }
+        for bound in &h.bounds[1..h.count - 1] {
+            bound.flush(true);
         }
         let upper = self.discontinuity_value(g, h.count - 2, ffi::DCM_discontinuity_side::DCM_DS_UPPER);
         let lower = self.discontinuity_value(g, 1, ffi::DCM_discontinuity_side::DCM_DS_LOWER);
@@ -547,6 +557,7 @@ impl<F: Application> System<F> {
             let half = 0.5 * (curve.period - span);
             h.lo = lower - half;
             h.hi = half + upper;
+            h.other = [upper, lower];
             crate::branch::jb(span, curve.period - accuracy)
         } else {
             let limits = curve.limits();
@@ -554,6 +565,9 @@ impl<F: Application> System<F> {
             h.hi = limits.hi;
             crate::branch::jbe(upper, limits.hi + accuracy) && crate::branch::jbe(limits.lo - accuracy, lower)
         };
+        if valid {
+            h.current.set([0, 1]);
+        }
         h.valid = valid;
     }
 
@@ -563,12 +577,9 @@ impl<F: Application> System<F> {
     /// (`parameter_value`, 0x3c08b0), and the curve data from its cache ([`Self::discontinuity_curve_data`]). O(1).
     pub(crate) fn discontinuity_value(&mut self, g: Id<GNode>, index: usize, side: ffi::DCM_discontinuity_side) -> f64 {
         let _ = self.discontinuity_curve_data(g, index, side, [true; 3]);
-        let entry = &self.parametric_curve(g).discontinuities.internal[index - 1];
-        if side == ffi::DCM_discontinuity_side::DCM_DS_UPPER {
-            entry.upper
-        } else {
-            entry.lower
-        }
+        self.parametric_curve(g)
+            .discontinuities
+            .parameter(index, side == ffi::DCM_discontinuity_side::DCM_DS_UPPER)
     }
 
     /// `DCM2_discontinuity_map::position_and_derivatives(context 0, index, side, …)` (0x3c0930) of the curve of `g`:
@@ -591,23 +602,22 @@ impl<F: Application> System<F> {
     ) -> [Option<Vec2>; 3] {
         let _ = self.parametric_curve(g).n_discons();
         let ag = self.geometry(g).app;
-        let s = usize::from(side == ffi::DCM_discontinuity_side::DCM_DS_UPPER);
-        let entry = self.parametric_curve(g).discontinuities.internal[index - 1];
-        let missing: [bool; 3] = std::array::from_fn(|i| wanted[i] && entry.curve[s][i].is_none());
-        if missing.iter().any(|&m| m) {
-            let app_index = if s == 1 { entry.upper_index } else { entry.lower_index };
-            let (_, values) =
-                self.app
-                    .parametric_discon_data(ag, app_index, side, [false, missing[0], missing[1], missing[2]]);
-            let kept = &mut self.parametric_curve_mut(g).discontinuities.internal[index - 1].curve[s];
-            for i in 0..3 {
-                if missing[i] {
-                    kept[i] = Some(Vec2::new(values[i][0], values[i][1]));
-                }
-            }
-        }
-        let kept = self.parametric_curve(g).discontinuities.internal[index - 1].curve[s];
-        std::array::from_fn(|i| if wanted[i] { kept[i] } else { None })
+        let app = &self.app;
+        let map = &self.geometries[self.g_nodes[g].geometry]
+            .parametric
+            .as_deref()
+            .expect("the geometry is a parametric curve (DCM2_parametric)")
+            .discontinuities;
+        map.position_and_derivatives(
+            index,
+            side == ffi::DCM_discontinuity_side::DCM_DS_UPPER,
+            wanted,
+            |app_index, missing| {
+                let (_, values) =
+                    app.parametric_discon_data(ag, app_index, side, [false, missing[0], missing[1], missing[2]]);
+                values.map(|v| Vec2::new(v[0], v[1]))
+            },
+        )
     }
 
     /// `DCM2_discontinuity_map::refresh` (0x3c07b0) of the curve of `g`: collect the discontinuities of the

@@ -6,6 +6,8 @@
 //! values that the library keeps between the callbacks. They are pure data: the system calls the application, and
 //! these types give the decisions of the original (refer to `system::parametric` and `construct::parametric`).
 
+use core::cell::Cell;
+
 use d3u::geom::Vec2;
 
 use super::help_parameter::{ParametricLimits, map_to_period};
@@ -129,9 +131,16 @@ pub struct DisconParams {
     pub upper: f64,
 }
 
+/// The curve data of the two sides of one internal discontinuity: for the lower side (index 0) and the upper side
+/// (index 1), the point, the first derivative, and the second derivative. `None` is a clear bit of the flags +128.
+pub type SideCurveData = [[Option<Vec2>; 3]; 2];
+
 /// One internal discontinuity of the map: the first 0x88 bytes of an entry of `DCM2_internal_rep_list`, from
 /// `construct_internal_discontinuities` (0x3c05b0).
-#[derive(Clone, Copy, PartialEq, Debug)]
+///
+/// The curve data is in a cell, because a solve reads the curve through a shared reference and the original fills
+/// the cache in a `const` function (`position_and_derivatives`, 0x3c0930).
+#[derive(Clone, PartialEq, Debug)]
 pub struct InternalDiscontinuity {
     /// The parameter of the lower side (+0)
     pub lower: f64,
@@ -146,7 +155,7 @@ pub struct InternalDiscontinuity {
     /// The curve data that `position_and_derivatives` (0x3c0930) keeps, for the lower side (index 0) and the upper
     /// side (index 1): the point (+24, +40), the first derivative (+56, +72), and the second derivative (+88, +104).
     /// `None` is a clear bit of the flags +128
-    pub curve: [[Option<Vec2>; 3]; 2],
+    pub curve: Cell<SideCurveData>,
 }
 
 /// `DCM2_discontinuity_map` (0x38 bytes, constructor 0x3bfb30) of a parametric curve (+448).
@@ -231,7 +240,7 @@ impl DiscontinuityMap {
                 mapped: lower - gaps,
                 lower_index,
                 upper_index,
-                curve: [[None; 3]; 2],
+                curve: Cell::new([[None; 3]; 2]),
             });
             if !crate::branch::jbe(upper - lower, accuracy) {
                 self.has_gaps = true;
@@ -244,6 +253,45 @@ impl DiscontinuityMap {
     #[must_use]
     pub fn count(&self) -> usize {
         self.internal.len()
+    }
+
+    /// `position_and_derivatives(context 0, index, side, …)` (0x3c0930): the point, the first derivative, and the
+    /// second derivative of the side `upper` of the internal discontinuity `index` (from 1) that `wanted` asks for.
+    /// O(1).
+    ///
+    /// The map keeps each value with a bit of the flags +128. The values that are wanted and not kept come from one
+    /// call of `fetch(app_index, missing)`: `parametric_discon_data` with the index of the side (+120 or +124) and
+    /// only those outputs. Then the map keeps them.
+    pub fn position_and_derivatives(
+        &self,
+        index: usize,
+        upper: bool,
+        wanted: [bool; 3],
+        fetch: impl FnOnce(i32, [bool; 3]) -> [Vec2; 3],
+    ) -> [Option<Vec2>; 3] {
+        let entry = &self.internal[index - 1];
+        let s = usize::from(upper);
+        let mut kept = entry.curve.get();
+        let missing: [bool; 3] = core::array::from_fn(|i| wanted[i] && kept[s][i].is_none());
+        if missing.contains(&true) {
+            let app_index = if upper { entry.upper_index } else { entry.lower_index };
+            let values = fetch(app_index, missing);
+            for i in 0..3 {
+                if missing[i] {
+                    kept[s][i] = Some(values[i]);
+                }
+            }
+            entry.curve.set(kept);
+        }
+        core::array::from_fn(|i| if wanted[i] { kept[s][i] } else { None })
+    }
+
+    /// The parameter of the side `upper` of the internal discontinuity `index` (from 1): `parameter_value(context 0,
+    /// index, side)` (0x3c08b0). O(1).
+    #[must_use]
+    pub fn parameter(&self, index: usize, upper: bool) -> f64 {
+        let entry = &self.internal[index - 1];
+        if upper { entry.upper } else { entry.lower }
     }
 
     /// `snapped_parameter(t)` (0x3c1210) of a map with no gap: `t`. O(1).
@@ -291,7 +339,7 @@ impl DiscontinuityMap {
 
 /// The bound handler of a parametric curve (+456 and +464), which `DCM2_parametric::new_bound_handler` (0x772110)
 /// makes.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum BoundHandler {
     /// `DCM2_para_limits` (0x2ba4a0) of a curve with limits and no discontinuity. Its limits are the two limits of
     /// slot 66, thus the port keeps no value
@@ -306,7 +354,10 @@ pub enum BoundHandler {
 /// The data of a `DCM2_gen_bound_handler` (0x38 bytes) that the port reads. The bounds (+16, the count +24) are a
 /// limit, the `DCM2_discontinuity` objects 1 thru n of the map, and a limit. A discontinuity object reads its curve
 /// data through slot 74 of the curve, thus through the cache of the map, and the port keeps no copy.
-#[derive(Clone, Copy, PartialEq, Debug)]
+///
+/// A solve changes the bound objects and the current bounds through a shared reference to the curve, thus these
+/// fields are cells.
+#[derive(Clone, PartialEq, Debug)]
 pub struct GenBoundHandler {
     /// The byte +49: the curve has no limits (slot 66 gives `false`), thus the two limits are `DCM2_periodic_limit`
     /// objects. Else they are `DCM2_curve_limit` objects
@@ -320,6 +371,76 @@ pub struct GenBoundHandler {
     pub lo: f64,
     /// The value of the upper limit (+32 of the last bound)
     pub hi: f64,
+    /// The value +56 of the two `DCM2_periodic_limit` objects of a periodic curve (`next_bound`, 0x2c08f0): the upper
+    /// value of the last discontinuity for the lower limit (index 0), and the lower value of the first discontinuity
+    /// for the upper limit (index 1)
+    pub other: [f64; 2],
+    /// The bound objects (the array +16 with the capacity +28): the limit, the discontinuities 1 thru n, and the limit
+    pub bounds: Vec<BoundObject>,
+    /// The indices of the current lower and upper bounds (the dwords +32 and +36)
+    pub current: Cell<[usize; 2]>,
+    /// The saved indices of `BH_push_state` (the dwords +40 and +44)
+    pub saved: Cell<[usize; 2]>,
+}
+
+impl GenBoundHandler {
+    /// The constructor `DCM2_gen_bound_handler(G)` (0x2ba590) of a curve with no limits (`periodic`): no bound, the
+    /// count 0, and the byte +48 clear. O(1).
+    #[must_use]
+    pub const fn new(periodic: bool) -> Self {
+        Self {
+            periodic,
+            valid: false,
+            count: 0,
+            lo: 0.0,
+            hi: 0.0,
+            other: [0.0; 2],
+            bounds: Vec::new(),
+            current: Cell::new([0, 0]),
+            saved: Cell::new([0, 0]),
+        }
+    }
+}
+
+/// The state of one bound object of a `DCM2_gen_bound_handler`: a `DCM2_curve_limit`, a `DCM2_periodic_limit`, or a
+/// `DCM2_discontinuity` (0x460 bytes). The values of a bound are not here: a limit keeps its value in
+/// [`GenBoundHandler::lo`] and [`GenBoundHandler::hi`], and a discontinuity reads its two parameters from the map.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct BoundObject {
+    /// The state (+8) of the steps of a solve: 0 after `BH_initialise`, 2 at the bound, 3 after a step over a
+    /// discontinuity, and 1 after a failed step
+    pub state: Cell<i32>,
+    /// The type (+28) of a discontinuity: 0 before `determine_type` (0x2c09b0), 1 for a smooth discontinuity, 2 for a
+    /// corner, 3 and 4 for a discontinuity at a limit of the curve
+    pub dcon_type: Cell<i32>,
+    /// The byte +32 of a discontinuity (`tolerant`)
+    pub tolerant: Cell<bool>,
+    /// The active side (+1096) of a discontinuity: `true` for `DCM_DS_UPPER`
+    pub active_upper: Cell<bool>,
+    /// The curve data (+40) of a limit: the parameter, the point, and the two derivatives at the limit
+    pub limit_data: Cell<Option<LimitCurveData>>,
+}
+
+impl BoundObject {
+    /// `flush_curve_data(keep_side)` (slot 12) of a limit (`DCM2_curve_limit`, 0x2bf2d0: the curve data) and of a
+    /// discontinuity (`DCM2_discontinuity`, 0x2bf300: the type, and the active side unless `keep_side`). O(1).
+    pub fn flush(&self, keep_side: bool) {
+        self.limit_data.set(None);
+        self.dcon_type.set(0);
+        if !keep_side {
+            self.active_upper.set(false);
+        }
+    }
+}
+
+/// The curve data (0x38 bytes) that a `DCM2_curve_limit` keeps: the parameter and the point and the two derivatives
+/// of slot 61 at that parameter.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LimitCurveData {
+    /// The parameter (+0)
+    pub t: f64,
+    /// P (+8), P′ (+24), and P″ (+40)
+    pub values: [Vec2; 3],
 }
 
 /// `DCM2_gm_extension` (0x30 bytes): the extension of a parametric curve at one end.

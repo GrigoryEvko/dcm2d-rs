@@ -656,6 +656,17 @@ impl<F: Application> crate::construct::parametric::ParametricCallbacks for AppFr
         self.send_frustum_reads();
         Self::parametric_evaluator(self, g, t, requested)
     }
+
+    fn parametric_discon_data(&self, g: AppPtr, n: i32, upper: bool, requested: [bool; 3]) -> CurveValues {
+        self.send_frustum_reads();
+        let side = if upper {
+            ffi::DCM_discontinuity_side::DCM_DS_UPPER
+        } else {
+            ffi::DCM_discontinuity_side::DCM_DS_LOWER
+        };
+        let [p, d1, d2] = requested;
+        Self::parametric_discon_data(self, g, n, side, [false, p, d1, d2]).1
+    }
 }
 
 /// The callbacks of [`Parametrics`] (`frus_app.cpp` 0x543d30 thru 0x5445a0) and [`Offsets`] (0x545430 thru
