@@ -14,6 +14,7 @@ use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::{DNode, GNode};
+use dcm_core::system::queries::Walked;
 use dcm_types::enums::{BsStatus, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
@@ -28,7 +29,13 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 43] = [
+pub const BOUND: [&str; 49] = [
+    "DCM_help_parameters",
+    "DCM_changed_g",
+    "DCM_changed_d",
+    "DCM_changed_r",
+    "DCM_changed_e",
+    "DCM_spline_parameter_limits",
     "DCM_change_chirality",
     "DCM_equal_distance_help_point",
     "DCM_equal_distance_help_parameter",
@@ -114,10 +121,8 @@ struct Args<'a> {
     nodes: Vec<Option<Vec<Id<GNode>>>>,
     /// The d node or the r node of each node argument of a dimension
     dimensions: Vec<Option<Dimension>>,
-    /// The e node of each node argument of an equation
-    equations: Vec<Option<Id<ENode>>>,
-    /// The g node of each node argument of a variable
-    variables: Vec<Option<Id<GNode>>>,
+    /// The node of each node argument of any kind but a p node, as a walk gives it
+    walked: Vec<Option<Walked>>,
 }
 
 impl Args<'_> {
@@ -139,6 +144,15 @@ impl Args<'_> {
                 Dimension::R => Err(format!("{} of an r node has no port", self.function)),
             },
         }
+    }
+
+    /// Return the node of the node argument `index`, of any kind but a p node.
+    fn walked(&self, index: usize) -> Result<Walked, String> {
+        self.walked
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("the argument {index} of {} is not a node of the port", self.function))
     }
 
     /// Return the dimension of the node argument `index`.
@@ -168,20 +182,18 @@ impl Args<'_> {
 
     /// Return the e node of the node argument `index`.
     fn equation(&self, index: usize) -> Result<Id<ENode>, String> {
-        self.equations
-            .get(index)
-            .copied()
-            .flatten()
-            .ok_or_else(|| format!("the argument {index} of {} is not an e node", self.function))
+        match self.walked.get(index).copied().flatten() {
+            Some(Walked::E(e)) => Ok(e),
+            _ => Err(format!("the argument {index} of {} is not an e node", self.function)),
+        }
     }
 
     /// Return the variable of the node argument `index`.
     fn variable(&self, index: usize) -> Result<Id<GNode>, String> {
-        self.variables
-            .get(index)
-            .copied()
-            .flatten()
-            .ok_or_else(|| format!("the argument {index} of {} is not a variable", self.function))
+        match self.walked.get(index).copied().flatten() {
+            Some(Walked::V(v)) => Ok(v),
+            _ => Err(format!("the argument {index} of {} is not a variable", self.function)),
+        }
     }
 
     /// Return the application pointer of the argument `index`.
@@ -369,21 +381,15 @@ impl PortPlay {
                     _ => None,
                 })
                 .collect(),
-            equations: args
+            walked: args
                 .iter()
                 .map(|arg| match arg {
                     Arg::Node(id) => match self.nodes.get(id) {
-                        Some(PortNode::E(e)) => *e,
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect(),
-            variables: args
-                .iter()
-                .map(|arg| match arg {
-                    Arg::Node(id) => match self.nodes.get(id) {
-                        Some(PortNode::V(v)) => Some(*v),
+                        Some(PortNode::G(Some(g))) => Some(Walked::G(*g)),
+                        Some(PortNode::V(v)) => Some(Walked::V(*v)),
+                        Some(PortNode::D(Some(d))) => Some(Walked::D(*d)),
+                        Some(PortNode::R(Some(r))) => Some(Walked::R(*r)),
+                        Some(PortNode::E(Some(e))) => Some(Walked::E(*e)),
                         _ => None,
                     },
                     _ => None,
@@ -781,6 +787,31 @@ impl PortPlay {
                     let (result, matrix) = s.query_copy_transform(g);
                     let out = matrix.map_or_else(|| unwritten(9), |m| Value::doubles(m.as_flattened()));
                     Ok((vec![out], Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_changed_g" | "DCM_changed_d" | "DCM_changed_r" | "DCM_changed_e" => {
+                let node = typed.walked(0)?;
+                let longevity = typed.enumeration(1, "DCM_changed_longevity")?;
+                Box::new(move |s| {
+                    s.changed_node(node, longevity);
+                    Ok((Vec::new(), None))
+                })
+            }
+            "DCM_help_parameters" => {
+                let Dimension::D(d) = typed.dimension(0)? else {
+                    return Err("DCM_help_parameters of an r node has no port (task B.3)".to_owned());
+                };
+                Box::new(move |s| s.help_parameters(dcm_core::system::curves::HelpDimension::D(d)))
+            }
+            "DCM_spline_parameter_limits" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| {
+                    let (status, limits) = s.spline_parameter_limits(g);
+                    let out = limits.map_or_else(
+                        || vec![unwritten(1), unwritten(1)],
+                        |(low, high)| vec![Value::doubles(&[low]), Value::doubles(&[high])],
+                    );
+                    Ok((out, Some(bs_status(status))))
                 })
             }
             _ => return Err(format!("the port runner has no binding of {name}")),

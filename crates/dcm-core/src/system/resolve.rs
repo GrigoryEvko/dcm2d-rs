@@ -721,7 +721,7 @@ impl<F: Application> System<F> {
     /// starts at the top of the stack of `stack_active`, thus the walk reads `u.bonds` from the last bond. Refer to
     /// [`Self::coupled_constraints_of`]. In the step 538 of `x2_comsol_polygon`, the original gives `false` in each
     /// call (measured with `gdb`).
-    fn coupled_constraints(&self, u: &ResolvingUtil) -> bool {
+    pub(crate) fn coupled_constraints(&self, u: &ResolvingUtil) -> bool {
         self.coupled_constraints_of(u.bonds.iter().rev().copied())
     }
 

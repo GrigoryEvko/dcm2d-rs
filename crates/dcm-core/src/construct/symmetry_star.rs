@@ -10,10 +10,12 @@ use d3u::geom::Vec2;
 use super::bond::BondData;
 use super::geometry::BondGeometry;
 use super::identical::identical;
-use super::midstar::lines_intersect;
+use super::midstar::{lines_intersect, make_midstar_axis};
+use super::pattern_star::gm_make_line_identical;
 use super::points_lines::two_bonds::{r_2d, t_2d};
-use super::points_lines::{t_l_l_a, t_l_p};
+use super::points_lines::{r_l_p, r_p_l, t_l_l_a, t_l_p};
 use super::three_ended::t_l_l_symmetry;
+use crate::branch::jbe;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
@@ -146,6 +148,76 @@ pub fn r_sym_lla(a1: &BondData, a2: &BondData) -> i32 {
         c = Vec2::new(c.y, -c.x);
     }
     i32::from(v.dot(c) < 0.0) + 1
+}
+
+/// `DCM2_r_sym_pp_d(a1, a2, a3)` (0xadb980): the root of the two points of a symmetric pair with the support `a1`
+/// between them (the point M and its partner F) and the second support `a2` (from M or F to a third node P). `a3`
+/// gives the axis A as its partner. O(1).
+///
+/// 1. L is A. If the types (+140) of the geometries that move of `a1` and `a2` are 0 (two points): L1 and L2 are
+///    `DCM2_make_midstar_axis(M, F, r)` ([`make_midstar_axis`]) with r = 1 and 2, and u = slot 52 of A with `(true,
+///    true)`. L is L2 if `|d2 × u| <= |d1 × u|` (`cmovbe`: a NaN also selects L2), else L1, with d1 and d2 the
+///    directions of L1 and L2 (slot 52). If `−A > d · u` for the direction d of L, L becomes the line through its base
+///    point (slot 51) with the direction −d (`DCM2_gm_make_identical(L, line, 1, false)`,
+///    [`gm_make_line_identical`]).
+/// 2. A copy of `a1` gets the geometry that moves of `a2` (`load_geom(g, false)`) and the partner L (`load_geom_f`).
+/// 3. `DCM2_r_p_l(copy, null)` writes the roots of the copy. The result is `DCM2_r_2d(copy, a2, false, null)`.
+///
+/// The copy holds a pointer to the dimension data of `a1`, thus the writes of the copy go to the data of `a1`: the
+/// port copies the data of the copy back to `a1`.
+///
+/// # Panics
+///
+/// As [`r_2d`] and [`r_p_l`], and if a bond has no geometry that moves or no partner.
+pub fn r_sym_pp_d(a1: &mut BondData, a2: &mut BondData, a3: &BondData) -> i32 {
+    let g = a1.globals;
+    let view = g.view;
+    let mut line = *a3.fixed();
+    if a1.moving_kind.0 == 0 && a2.moving_kind.0 == 0 {
+        let l1 = make_midstar_axis(a1.moving(), a1.fixed(), 1, &view);
+        let l2 = make_midstar_axis(a1.moving(), a1.fixed(), 2, &view);
+        let u = a3.fixed().line_direction(&view, true, true);
+        let c1 = l1.line_direction(&view, true, true).cross(u).abs();
+        let c2 = l2.line_direction(&view, true, true).cross(u).abs();
+        let mut chosen = if jbe(c2, c1) { l2 } else { l1 };
+        let d = chosen.line_direction(&view, true, true);
+        if -g.angular > d.dot(u) {
+            let base = chosen.line_base_point(&view);
+            let reversed = BondGeometry::new(
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: base,
+                    direction: -d,
+                },
+            );
+            gm_make_line_identical(&mut chosen, &reversed, &g);
+        }
+        line = chosen;
+    }
+    let mut copy = *a1;
+    copy.load_geom(*a2.moving(), false);
+    copy.load_geom_f(line);
+    let _ = r_p_l(&mut copy, None);
+    let root = r_2d(&mut copy, a2, false, None);
+    a1.dimension = copy.dimension;
+    root
+}
+
+/// `DCM2_r_sym_lla_d(a1, a2, a3)` (0xadada0): the root of the two lines of a symmetric pair with the angle support
+/// `a1` between them and the second support `a2` (from M or F to a third node P). `a3` gives the axis A. O(1).
+///
+/// The root r is [`r_sym_lla`]`(a1, a3)`. Then a partner of `a2` whose alias (slot 3) is not 0 (not a point) gives −1.
+/// Else `DCM2_r_l_p(a2)` ([`r_l_p`]) writes the roots of `a2`, and its result −1 gives −1. Else the result is r.
+///
+/// # Panics
+///
+/// As [`r_sym_lla`] and [`r_l_p`].
+pub fn r_sym_lla_d(a1: &BondData, a2: &mut BondData, a3: &BondData) -> i32 {
+    let root = r_sym_lla(a1, a3);
+    if a2.gm_alias_f().0 != 0 || r_l_p(a2) == -1 {
+        return -1;
+    }
+    root
 }
 
 /// `DCM2_t_1s_1a(a1, a2, T)` (0xb2be00): the construction of a symmetry bond `a1` and an angle `a2` of a line. The

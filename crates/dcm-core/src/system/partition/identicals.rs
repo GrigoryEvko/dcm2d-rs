@@ -35,19 +35,19 @@ const FINDER_TYPES: u32 = 0x000F_047F;
 /// One entry of the identity finder (24 bytes in the original): the g node (+0), the measure (+8), and the index
 /// (+16).
 #[derive(Clone, Copy, Debug)]
-struct FinderEntry {
+pub(crate) struct FinderEntry {
     /// The g node
-    node: Id<GNode>,
+    pub(crate) node: Id<GNode>,
     /// The measure (`equivalence_measure`, slot 2)
-    measure: f64,
+    pub(crate) measure: f64,
     /// The position in the list from the head, among the nodes of the finder types
-    index: i32,
+    pub(crate) index: i32,
 }
 
 /// `value_sort_fn` (0x489fe0): the sequence of two entries by their measures. Two equal measures give 0. Else the
 /// result is 1 if the second measure is less than or equal to the first (`v3 <= v2`), and −1 if not. Thus a NaN
 /// gives −1. O(1).
-fn value_sort(a: &FinderEntry, b: &FinderEntry) -> i32 {
+pub(crate) fn value_sort(a: &FinderEntry, b: &FinderEntry) -> i32 {
     if a.measure == b.measure {
         0
     } else if b.measure <= a.measure {
@@ -66,6 +66,73 @@ fn index_sort(a: &FinderEntry, b: &FinderEntry) -> i32 {
     } else {
         -1
     }
+}
+
+/// The scan of `DCM2_equivalence_finder::stack_equivalent(g, true, stack, …)` (0x48b320) over the `entries` of a
+/// finder, sorted by their measures, for a query with the measure `m`: the entries of the band that `accept` takes,
+/// in the sequence from the top of the stack. O(k log k) for k entries in the band, plus a binary search.
+///
+/// t is the tolerance of the finder (slot 1):
+///
+/// 1. If the first measure is not less than m (`comisd` with `jnb`), the scan starts at the entry 0 and goes up.
+///    Else, if m is not less than the last measure (`jb` not taken), the scan goes down from the last entry. Else a
+///    binary search gives the last entry i with a measure not more than m (`cmovbe`), and the scan goes down from
+///    i and then up from i + 1.
+/// 2. Down: the scan stops when t < m − m(i) (`comisd` with `jnb`, thus a NaN stops it). Up: the scan stops when t <
+///    m(j) − m (`jb`). `accept` is the test of the caller: a different geometry, and slot 0 (`equivalent`) of the
+///    finder for the argument a4 `true`.
+/// 3. With two found entries or more (and the argument a2 `true`), `D3U_heapsort` with [`index_sort`] sorts them. The
+///    push goes from the last entry to the first, thus the smallest index is at the top.
+pub(crate) fn stack_equivalent_band(
+    entries: &[FinderEntry],
+    m: f64,
+    tolerance: f64,
+    mut accept: impl FnMut(&FinderEntry) -> bool,
+) -> Vec<Id<GNode>> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut test = |e: &FinderEntry| {
+        if accept(e) {
+            found.push(*e);
+        }
+    };
+    let n = entries.len();
+    let (down, up) = if !branch::jb(entries[0].measure, m) {
+        (None, 0)
+    } else if !branch::jb(m, entries[n - 1].measure) {
+        (Some(n - 1), n)
+    } else {
+        let (mut lo, mut hi) = (0, n - 1);
+        while hi - lo > 1 {
+            let mid = usize::midpoint(lo, hi);
+            if branch::jbe(entries[mid].measure, m) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (Some(lo), lo + 1)
+    };
+    if let Some(start) = down {
+        for e in entries[..=start].iter().rev() {
+            if branch::jb(tolerance, m - e.measure) {
+                break;
+            }
+            test(e);
+        }
+    }
+    for e in &entries[up..] {
+        if branch::jb(tolerance, e.measure - m) {
+            break;
+        }
+        test(e);
+    }
+    if found.len() > 1 {
+        heapsort(&mut found, index_sort);
+    }
+    found.into_iter().map(|e| e.node).collect()
 }
 
 /// The entries of a `DCM2_identity_finder` after `initialise(list, null)` (0x48b140 and 0x48ac20), sorted by
@@ -261,17 +328,9 @@ impl<F: Application> System<F> {
     /// `DCM2_equivalence_finder::stack_equivalent`, 0x48b320): the nodes of the finder that are identical to `g`, in
     /// the sequence from the top of the stack. O(k log k) for k entries in the band of `g`, plus a binary search.
     ///
-    /// m is the measure of g, and t is the tolerance (slot 1, the linear resolution L):
-    ///
-    /// 1. If the first measure is not less than m (`comisd` with `jnb`), the scan starts at the entry 0 and goes up.
-    ///    Else, if m is not less than the last measure (`jb` not taken), the scan goes down from the last entry. Else a
-    ///    binary search gives the last entry i with a measure not more than m (`cmovbe`), and the scan goes down from
-    ///    i and then up from i + 1.
-    /// 2. Down: the scan stops when t < m − m(i) (`comisd` with `jnb`, thus a NaN stops it). Up: the scan stops when t <
-    ///    m(j) − m (`jb`). Each entry of the scan with a different geometry gets `equivalent(g, x)` (slot 0,
-    ///    0x48a5a0): `DCM2_geometry::identical(g, x, L, A, false)`.
-    /// 3. With two found entries or more, `D3U_heapsort` with [`index_sort`] sorts them. The push goes from the last
-    ///    entry to the first, thus the smallest index is at the top.
+    /// The scan is [`stack_equivalent_band`] with the measure m of g and the tolerance (slot 1) L, the linear
+    /// resolution. Each entry of the scan with a different geometry gets `equivalent(g, x)` (slot 0, 0x48a5a0):
+    /// `DCM2_geometry::identical(g, x, L, A, false)`.
     ///
     /// # Panics
     ///
@@ -287,9 +346,8 @@ impl<F: Application> System<F> {
         let m = self.equivalence_measure(g);
         let own = self.g_nodes[g].geometry;
         let query = self.bond_geometry(g);
-        let mut found = Vec::new();
-        let mut test = |e: &FinderEntry| {
-            if self.g_nodes[e.node].geometry != own
+        stack_equivalent_band(entries, m, linear, |e| {
+            self.g_nodes[e.node].geometry != own
                 && identical(
                     &query,
                     &self.bond_geometry(e.node),
@@ -298,45 +356,7 @@ impl<F: Application> System<F> {
                     false,
                     &globals.view,
                 )
-            {
-                found.push(*e);
-            }
-        };
-        let n = entries.len();
-        let (down, up) = if !branch::jb(entries[0].measure, m) {
-            (None, 0)
-        } else if !branch::jb(m, entries[n - 1].measure) {
-            (Some(n - 1), n)
-        } else {
-            let (mut lo, mut hi) = (0, n - 1);
-            while hi - lo > 1 {
-                let mid = usize::midpoint(lo, hi);
-                if branch::jbe(entries[mid].measure, m) {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            (Some(lo), lo + 1)
-        };
-        if let Some(start) = down {
-            for e in entries[..=start].iter().rev() {
-                if branch::jb(linear, m - e.measure) {
-                    break;
-                }
-                test(e);
-            }
-        }
-        for e in &entries[up..] {
-            if branch::jb(linear, e.measure - m) {
-                break;
-            }
-            test(e);
-        }
-        if found.len() > 1 {
-            heapsort(&mut found, index_sort);
-        }
-        found.into_iter().map(|e| e.node).collect()
+        })
     }
 }
 

@@ -113,8 +113,11 @@ impl<F: Application> System<F> {
     /// walk goes through the first n bonds of the bond list (+168), with n the active count (+16): each bond to an
     /// unmarked partner that is not the caller goes on the bond stack, and the walk visits the partner.
     ///
-    /// After each partner, the original tests `DCM2_d_node::an_internal_equal_distance`: the type 0 with a helper
-    /// object at d node +288. The port has no helper object, thus that test is always `false`.
+    /// After each partner, the original tests `DCM2_d_node::an_internal_equal_distance` (0x40b6f0): a DISTANCE with an
+    /// equal distance handler at d node +288. For such a d node, the equal size of its hes node (slot 76, then +8 and
+    /// +24) gets slot 270 (`equal_dist`, 0x47f780, the size itself). An equal size that is not successfully computed
+    /// gives the result `false`, else it goes on the support stack. Measured with `gdb` in the CAD seed 39401: the
+    /// supports of the point app#23 are the circle app#22, an equal size, and the point app#15.
     ///
     /// Slot 217 of a resolved set is `DCM2_resolved_set::stack_computed_supports` (0x5f08f0). The set gets the local
     /// flag. Then, for each support h of the array +528 (the count +536), from the index 0: let p be the g node of
@@ -189,6 +192,18 @@ impl<F: Application> System<F> {
             bonds.push(h);
             if !self.stack_computed_supports_from(partner, Some(g), flagged, false, supports, bonds) {
                 return false;
+            }
+            let d = self.bonds[h].d_node;
+            if self.an_internal_equal_distance(d) {
+                // Slot 76 (`hes_node`) of the d node, then +8 and +24: the equal size. Its slot 270 (`equal_dist`,
+                // 0x47f780) gives the equal size itself.
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal equal distance has the equal size of its handler");
+                if !self.successfully_computed(size) {
+                    return false;
+                }
+                supports.push(size);
             }
         }
         true

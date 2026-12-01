@@ -66,7 +66,7 @@ fn call(function: &str, args: Vec<Arg>) -> Step {
 }
 
 /// Return an enum value of a member name.
-fn name(text: &str) -> EnumValue {
+pub(super) fn name(text: &str) -> EnumValue {
     EnumValue::Name(text.to_owned())
 }
 
@@ -87,7 +87,7 @@ pub(super) fn rotation(c: Vec2, angle: f64) -> [[f64; 3]; 3] {
 
 /// Return the clamped knot vector of a spline of `n` control points: degree + 1 zeros, the uniform inner knots, and
 /// degree + 1 ones. `n` must be more than the degree. O(n).
-fn clamped(degree: usize, n: usize) -> Vec<f64> {
+pub(super) fn clamped(degree: usize, n: usize) -> Vec<f64> {
     let inner = n - degree - 1;
     let mut knots = vec![0.0; degree + 1];
     knots.extend((1..=inner).map(|k| k as f64 / (inner + 1) as f64));
@@ -118,7 +118,7 @@ fn basis(i: usize, p: usize, knots: &[f64], t: f64) -> f64 {
 
 /// Return the point of a B-spline at the parameter t in [0, 1): the sum of the control points with their basis
 /// functions. O(n·2^p) for n control points and the degree p.
-fn spline_point(degree: usize, knots: &[f64], points: &[Vec2], t: f64) -> Vec2 {
+pub(super) fn spline_point(degree: usize, knots: &[f64], points: &[Vec2], t: f64) -> Vec2 {
     points.iter().enumerate().fold([0.0, 0.0], |sum, (i, p)| {
         add(sum, scale(*p, basis(i, degree, knots, t)))
     })
@@ -126,24 +126,24 @@ fn spline_point(degree: usize, knots: &[f64], points: &[Vec2], t: f64) -> Vec2 {
 
 /// An ellipse of the sketch with its center point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Oval {
+pub(super) struct Oval {
     /// The id of the ellipse
-    ellipse: u32,
+    pub(super) ellipse: u32,
     /// The id of the center point
-    center: u32,
+    pub(super) center: u32,
 }
 
 /// A spline of the sketch.
 #[derive(Clone, Debug, PartialEq)]
-struct Curve {
+pub(super) struct Curve {
     /// The id of the spline
-    id: u32,
+    pub(super) id: u32,
     /// The degree
-    degree: usize,
+    pub(super) degree: usize,
     /// The knot vector of a spline of control points. An interpolating spline has no knots
-    knots: Vec<f64>,
+    pub(super) knots: Vec<f64>,
     /// The ids of the control points or of the interpolation points
-    nodes: Vec<u32>,
+    pub(super) nodes: Vec<u32>,
 }
 
 /// The frame of a sketch: a fixed origin and two fixed axes.
@@ -200,9 +200,9 @@ pub(super) struct State {
     /// The frame, if the sketch has one
     pub(super) frame: Option<Frame>,
     /// The ellipses
-    ellipses: Vec<Oval>,
+    pub(super) ellipses: Vec<Oval>,
     /// The splines
-    splines: Vec<Curve>,
+    pub(super) splines: Vec<Curve>,
     /// The pattern nodes of the scenario
     patterns: Vec<PatternSpec>,
     /// The variables of the scenario
@@ -210,12 +210,12 @@ pub(super) struct State {
     /// The equations of the scenario
     equations: Vec<EquationSpec>,
     /// The geometries with a fix
-    fixed: BTreeSet<u32>,
+    pub(super) fixed: BTreeSet<u32>,
     /// The frozen geometries
-    frozen: BTreeSet<u32>,
+    pub(super) frozen: BTreeSet<u32>,
     /// The nodes that an erase must not erase, because the library erases other nodes with them, or because they
     /// are the frame
-    locked: BTreeSet<u32>,
+    pub(super) locked: BTreeSet<u32>,
     /// The equation and the length of each driven length, for an edit of the constant
     constants: Vec<(u32, f64)>,
     /// The number of steps at the end of the last solve
@@ -250,20 +250,20 @@ impl Sketch {
     }
 
     /// Return the length of a segment at the design.
-    fn length_of(&self, s: usize) -> f64 {
+    pub(super) fn length_of(&self, s: usize) -> f64 {
         let (a, b) = self.design_segment(s);
         distance(a, b)
     }
 
     /// Give the last dimension the help parameter `value` on the geometry `geometry`.
-    fn help_parameter(&mut self, geometry: u32, value: f64) {
+    pub(super) fn help_parameter(&mut self, geometry: u32, value: f64) {
         if let Some(spec) = self.dimensions.last_mut() {
             spec.help_parameters.insert(geometry, value);
         }
     }
 
     /// Return a random id of `ids`, or `None` if `ids` is empty.
-    fn pick(&mut self, ids: &[u32]) -> Option<u32> {
+    pub(super) fn pick(&mut self, ids: &[u32]) -> Option<u32> {
         (!ids.is_empty()).then(|| ids[self.rng.below(ids.len())])
     }
 
@@ -384,7 +384,7 @@ impl Sketch {
     /// or a flexible interpolating spline through 4 or 5 points with the parameters of their drawn chord lengths, as
     /// COMSOL gives an `InterpolationCurve`. The points go along a direction, with offsets to its sides. `room` must
     /// be 5 or more. O(n) in the points.
-    fn draw_spline(&mut self, room: usize, interpolating: bool) {
+    pub(super) fn draw_spline(&mut self, room: usize, interpolating: bool) {
         let most = if interpolating { 5 } else { 6 };
         let n = self.rng.between(4, (room - 1).min(most));
         let start = self.anchor(0.3);
@@ -462,12 +462,15 @@ impl Sketch {
     }
 
     /// Draw the primitives one at a time until the sketch has `budget` geometries or almost as many. After each
-    /// primitive come a solve if the knobs give one, and zero to two constraint features of the strict phase. O(n³) in
-    /// the geometries.
+    /// primitive come the extra geometry of the profile `wide`, a solve if the knobs give one, and zero to two
+    /// constraint features of the strict phase. O(n³) in the geometries.
     fn grow(&mut self, budget: usize) {
         while self.geometry.len() < budget {
             let room = budget - self.geometry.len();
             self.draw_one(room);
+            if self.profile == GeneratorProfile::Wide {
+                self.wide_draw(budget.saturating_sub(self.geometry.len()));
+            }
             if self.solve_now() {
                 self.solve();
             }
@@ -1160,6 +1163,8 @@ impl Sketch {
                         .dimensions
                         .iter()
                         .filter(|spec| spec.geometry.len() == 2 && self.live_d.contains(&spec.id))
+                        // `DCM_EQUAL_PARAMETER` of the profile `wide` is on two p nodes, not on two g nodes.
+                        .filter(|spec| spec.geometry.iter().all(|g| self.design.contains_key(g)))
                         .flat_map(|spec| spec.geometry.iter().map(|g| (spec.id, *g)))
                         .collect();
                     (!pairs.is_empty()).then(|| {
@@ -1295,26 +1300,41 @@ impl Sketch {
     }
 }
 
-/// Make the CAD session of a seed: the knobs of the COMSOL profile, the options, a frame, the growth of the sketch,
-/// the constraints of the style, and the events. O(n³) in the geometries.
-pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
-    session(seed, size, exact, false)
+/// Make the session of a seed in the profile [`GeneratorProfile::Cad`], [`GeneratorProfile::Wide`], or
+/// [`GeneratorProfile::Stubs`]: the knobs of the COMSOL profile, the options, a frame, the growth of the sketch, the
+/// constraints of the style, the events, and the calls of task T.4. The profile `wide` adds its options, geometries,
+/// features, and events (refer to [`super::wide`]). Each addition takes its random numbers only in that profile, thus a
+/// CAD session does not change. The profile `stubs` makes the calls of task C.1ek (refer to [`super::stubs`]) in place
+/// of the calls of task T.4, thus each step before them is a step of the CAD session of the same seed and size.
+/// O(n³) in the geometries.
+pub(super) fn make(profile: GeneratorProfile, seed: u64, size: usize, exact: bool) -> Scenario {
+    let mut sketch = session(profile, seed, size, exact);
+    if profile == GeneratorProfile::Stubs {
+        sketch.stubs_calls();
+    } else {
+        sketch.cad_calls();
+    }
+    scenario_of(sketch, seed, size, exact)
 }
 
-/// Make the session of the profile `api` of a seed: the CAD session of [`make`] up to its events, then the calls of
-/// task C.1ek (refer to [`super::api`]) in place of the calls of task T.4. Thus each step before the calls is a step of
-/// the CAD session of the same seed and size. O(n³) in the geometries.
-pub(super) fn make_api(seed: u64, size: usize, exact: bool) -> Scenario {
-    session(seed, size, exact, true)
+/// Make the model of the CAD session of a seed with no calls of task T.4 at the end: the scenario of [`make`] in the
+/// profile [`GeneratorProfile::Cad`] up to the last event. The API profile (refer to [`super::api`]) adds its own
+/// calls after it. O(n³) in the geometries.
+pub(super) fn model(seed: u64, size: usize) -> Scenario {
+    scenario_of(session(GeneratorProfile::Cad, seed, size, false), seed, size, false)
 }
 
-/// The work of [`make`] and of [`make_api`] (with `api`).
-fn session(seed: u64, size: usize, exact: bool, api: bool) -> Scenario {
+/// Make the sketch of the session of a seed in a CAD profile up to the last event. O(n³) in the geometries.
+fn session(profile: GeneratorProfile, seed: u64, size: usize, exact: bool) -> Sketch {
+    let wide = profile == GeneratorProfile::Wide;
     let mut rng = Rng::new(seed);
     let knobs = knobs(&mut rng, size, exact);
     let mut sketch = Sketch::new(rng, knobs);
-    sketch.profile = GeneratorProfile::Cad;
+    sketch.profile = profile;
     sketch.cad_options();
+    if wide {
+        sketch.wide_options();
+    }
     if knobs.cap >= 8 && sketch.rng.chance(0.6) {
         sketch.add_frame();
     }
@@ -1325,16 +1345,22 @@ fn session(seed: u64, size: usize, exact: bool, api: bool) -> Scenario {
         sketch.solve();
     }
     sketch.cad_events();
-    if api {
-        sketch.api_calls();
-    } else {
-        sketch.cad_calls();
+    if wide {
+        sketch.wide_events();
     }
-    let (start, module) = if api { ("api", "api") } else { ("cad", "cad") };
+    sketch
+}
+
+/// Return the scenario of the sketch of a session in a CAD profile. O(n) in the nodes.
+fn scenario_of(sketch: Sketch, seed: u64, size: usize, exact: bool) -> Scenario {
+    let knobs = sketch.knobs;
+    let profile = sketch.profile;
+    let wide = profile == GeneratorProfile::Wide;
     let description = format!(
-        "A generated sketch in the calls of a CAD application (dcm_oracle::generate::{module}, seed {seed}, size \
-         {size}): {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid \
-         {:?}, {} solves{}.",
+        "A generated sketch in the calls of a CAD application (dcm_oracle::generate::{}, seed {seed}, size {size}): \
+         {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid {:?}, {} \
+         solves{}.",
+        profile.name(),
         sketch.geometry.len(),
         sketch.dimensions.len(),
         sketch.cad.patterns.len(),
@@ -1346,17 +1372,22 @@ fn session(seed: u64, size: usize, exact: bool, api: bool) -> Scenario {
         sketch.solves,
         if exact { ", exact" } else { "" }
     );
+    let extra: &[&str] = if wide { &super::wide::CALLBACKS } else { &[] };
     Scenario {
-        name: format!("{start}_{seed}_{size}{}", if exact { "_exact" } else { "" }),
+        name: format!("{}_{seed}_{size}{}", profile.name(), if exact { "_exact" } else { "" }),
         description,
         resolutions: None,
         profile: Profile::Oracle,
-        callbacks: CALLBACKS.iter().map(|callback| (*callback).to_owned()).collect(),
+        callbacks: CALLBACKS
+            .iter()
+            .chain(extra)
+            .map(|callback| (*callback).to_owned())
+            .collect(),
         geometry: sketch.geometry,
         patterns: sketch.cad.patterns,
         dimensions: sketch.dimensions,
         variables: sketch.cad.variables,
-        parameters: Vec::new(),
+        parameters: sketch.wide.parameters,
         equations: sketch.cad.equations,
         steps: sketch.steps,
         all_numerical: false,

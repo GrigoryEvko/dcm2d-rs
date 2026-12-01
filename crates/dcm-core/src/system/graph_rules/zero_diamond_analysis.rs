@@ -19,20 +19,20 @@
 //! The angle path of `analyse_diamond` (decompiled lines 607 thru 1290) is in the module `zero_diamond_angle`. The
 //! decompiled variables that go from one step to the next are in [`DiamondState`].
 
+use std::collections::HashSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::CircleLoopStep;
 use super::zero_diamonds::ZeroDiamonds;
 use crate::construct::geometry::BondGeometry;
-use crate::construct::pattern_star::{ParallelRoot, make_parallel};
+use crate::construct::pattern_star::gm_make_line_identical;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::NodeStatus;
-use crate::model::transform::Transform2d;
 use crate::model::view::TransformSlots;
-use crate::system::compute::ln_projected_point;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::temp_move_transforms::TempMoveTransforms;
 use crate::system::type_classes::{FcState, GComp, TypeClass};
@@ -982,27 +982,9 @@ impl<F: Application> System<F> {
         crate::system::failure::rig::geometries_parallel(&c5, &c7, self.globals.resolutions.angular, &view)
     }
 
-    /// `DCM2_gm_make_identical(copy, b, 1, false)` (0x5c75b0) of a line: `DCM2_gm_make_parallel(copy, b, 1)`
-    /// (0x5c6800) turns the copy, then the copy moves by `proj(p) − p`, with p the base point of the turned copy (slot
-    /// 51, read two times) and proj the projection onto `b` (`DCM2_gm_projected_point`). O(1).
-    ///
-    /// A copy of a part child reads the application at each read, thus the order of the reads is that of the original.
-    fn make_line_identical(&self, copy: &mut BondGeometry<'_>, b: &BondGeometry<'_>) {
-        let globals = self.bond_globals();
-        let view = globals.view;
-        let mut turn = Transform2d::IDENTITY;
-        make_parallel(copy, b, ParallelRoot::Root(1), &mut turn, &globals);
-        copy.apply_transform(&turn, &view);
-        let p = copy.line_base_point(&view);
-        let base = copy.line_base_point(&view);
-        let mut shift = Transform2d::IDENTITY;
-        shift.then_translate(ln_projected_point(base, b, &view) - p);
-        copy.apply_transform(&shift, &view);
-    }
-
     /// `DCM2_g_node_util::solve_to_fixed(g, copy, null, null)` (0x60afb0) for a line `g`: the copy of the geometry of
     /// `g` (`DCM2_copy_geometry`, identity transforms) made identical to the line that the fixed nodes give to `g`
-    /// ([`Self::make_line_identical`]), or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
+    /// ([`gm_make_line_identical`]), or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
     /// `angle_to_fixed`.
     ///
     /// 1. A fixed line (+140 is 0) that is not dragged directly: the line is the geometry of `g`.
@@ -1052,8 +1034,9 @@ impl<F: Application> System<F> {
         let own = self
             .bond_geometry(g)
             .detached("DCM2_g_node_util::solve_to_fixed", 0x60_afb0, "G.7");
+        let globals = self.bond_globals();
         let mut solved = |line: &BondGeometry<'_>| {
-            self.make_line_identical(&mut copy, line);
+            gm_make_line_identical(&mut copy, line, &globals);
             Some(copy)
         };
         if self.g_nodes[g].fixed.0 == 0 && !self.being_dragged_directly(g, false) {
@@ -1378,12 +1361,10 @@ impl<F: Application> System<F> {
     }
 
     /// `distanced_via_coi_point(a1, a2)` (0x362cd0, static): `false` if the parallel class (+148) of `a2` is 0. Else
-    /// for each COINCIDENT of `a1` to a point P, and each COINCIDENT of P to a line L of the parallel class of `a2`
-    /// that is not identical to `a1` or `a2`, `DCM2_g_node::distanced_from(L, a2, stack)`. O(b²).
-    ///
-    /// # Panics
-    ///
-    /// At `distanced_from`, which is not in the port.
+    /// for each COINCIDENT of `a1` to a point P (from the top), and each COINCIDENT of P to a line L of the parallel
+    /// class of `a2` that is not identical to `a1` or `a2` (from the top), [`Self::distanced_from`] of L and `a2`
+    /// with an empty stack. A result `true` with at least one DISTANCE on the stack gives `true`. O(b²) in the bonds
+    /// of the points, plus the callee.
     fn distanced_via_coi_point(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
         let class = self.g_nodes[a2].classes[0];
         if class == 0 {
@@ -1407,7 +1388,66 @@ impl<F: Application> System<F> {
                 {
                     continue;
                 }
-                not_ported("DCM2_g_node::distanced_from of distanced_via_coi_point", 0x36_2cd0);
+                let mut distances = Vec::new();
+                if self.distanced_from(line, a2, Some(&mut distances)) && !distances.is_empty() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `DCM2_g_node::distanced_from(a1, stack)` (0x5e8a80) of the line `this`: `true` if a walk from `this` along
+    /// the active DISTANCE and COINCIDENT bonds gets to `a1`, with lines as the only middle nodes. A node that is
+    /// not a line gives `false`. O(n + b) in the lines of the walk.
+    ///
+    /// The walk is depth first, in the sequence of the bond list of each line (the active bonds from the head). A
+    /// line gets a flag when the walk goes into it, and a bond to a flagged node does nothing. The d node of each
+    /// DISTANCE that the walk crosses goes onto `stack` before the walk examines its other node. The original does
+    /// not remove a d node from the stack when a branch of the walk fails. The inner walk is the static part
+    /// `distanced_from(a1, stack, flag, nodes)` (0x5e1060).
+    pub(crate) fn distanced_from(
+        &self,
+        this: Id<GNode>,
+        a1: Id<GNode>,
+        mut stack: Option<&mut Vec<Id<DNode>>>,
+    ) -> bool {
+        if self.geometry(this).kind != GeometryKind::LINE {
+            return false;
+        }
+        let mut flagged = HashSet::new();
+        self.distanced_from_walk(this, a1, &mut stack, &mut flagged)
+    }
+
+    /// One line `g` of the walk of [`Self::distanced_from`] (0x5e1060): flag `g`, then each active bond of `g` from
+    /// the head. O(n + b) in the lines that the walk can get to.
+    fn distanced_from_walk(
+        &self,
+        g: Id<GNode>,
+        a1: Id<GNode>,
+        stack: &mut Option<&mut Vec<Id<DNode>>>,
+        flagged: &mut HashSet<Id<GNode>>,
+    ) -> bool {
+        flagged.insert(g);
+        for h in self.active_bonds(g) {
+            let other = self.other_node(h);
+            if flagged.contains(&other) {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
+            if kind == ConstraintKind::DISTANCE {
+                if let Some(stack) = stack.as_deref_mut() {
+                    stack.push(d);
+                }
+            } else if kind != ConstraintKind::COINCIDENT {
+                continue;
+            }
+            if other == a1 {
+                return true;
+            }
+            if self.geometry(other).kind == GeometryKind::LINE && self.distanced_from_walk(other, a1, stack, flagged) {
+                return true;
             }
         }
         false

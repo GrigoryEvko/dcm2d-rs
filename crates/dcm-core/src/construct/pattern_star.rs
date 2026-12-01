@@ -426,6 +426,23 @@ pub fn make_parallel(a: &BondGeometry, b: &BondGeometry, rule: ParallelRoot, t: 
     t.then_rotate_composed(centre, sine, cosine, g.linear, g.angular, g.epsilon);
 }
 
+/// `DCM2_gm_make_identical(a, b, 1, false)` (0x5c75b0) of a line `a` that no g node has (a copy, or a local line):
+/// `DCM2_gm_make_parallel(a, b, 1)` (0x5c6800) turns `a`, then `a` moves by `proj(p) − p`, with p the base point of
+/// the turned line (slot 51, read two times) and proj the projection onto `b` (`DCM2_gm_projected_point`). O(1).
+///
+/// A copy of a part child reads the application at each read, thus the order of the reads is that of the original.
+pub fn gm_make_line_identical(a: &mut BondGeometry<'_>, b: &BondGeometry<'_>, g: &BondGlobals) {
+    let view = g.view;
+    let mut turn = Transform2d::IDENTITY;
+    make_parallel(a, b, ParallelRoot::Root(1), &mut turn, g);
+    a.apply_transform(&turn, &view);
+    let p = a.line_base_point(&view);
+    let base = a.line_base_point(&view);
+    let mut shift = Transform2d::IDENTITY;
+    shift.then_translate(ln_projected_point(base, b, &view) - p);
+    a.apply_transform(&shift, &view);
+}
+
 /// `DCM2_t_make_identical(a, b, root, T, false)` (0xb21190) of two geometries of bonds: T moves `a` onto `b`. O(1).
 ///
 /// - A point (the types 0 and 12): T gets the translation `value(b) − value(a)` (slot 169, `a` first).

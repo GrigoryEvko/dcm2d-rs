@@ -266,18 +266,54 @@ fn the_last_support_between_the_ends_goes_to_the_index_0() {
     assert!(s.g_nodes.get(pair).is_none());
 }
 
-#[test]
-#[should_panic(expected = "sym_pair_g_g_root (0xae27d0)")]
-fn two_supports_stop_at_the_root_of_two_supports() {
-    let (mut s, g, distance, symmetric) = pair_system();
-    s.app.dimensions.insert(12, (DType::Distance, 1.0));
-    let to_axis = s
-        .add_d(AppPtr::from_addr(12), g[1], g[2])
-        .expect("a distance to the axis");
+/// The system of [`pair_system`] with the fixed point 4 at (3, 0) and a DISTANCE 2.5 from the point 2 to it, and the
+/// pair with the supports of the point 2: the DISTANCE between the points, then the DISTANCE to the point 4. The
+/// result is the system, the four g nodes, and the pair.
+fn two_support_pair() -> (System<TestApp>, Vec<Id<GNode>>, Id<GNode>) {
+    let (mut s, mut g, distance, symmetric) = pair_system();
+    s.app.shapes.insert(4, Shape::Point([3.0, 0.0]));
+    g.push(s.add_g(AppPtr::from_addr(4)).expect("the point 4"));
+    s.fix(g[3]);
+    s.app.dimensions.insert(12, (DType::Distance, 2.5));
+    let to_point = s
+        .add_d(AppPtr::from_addr(12), g[1], g[3])
+        .expect("a distance to the point 4");
     let p = s.partition_of_d(symmetric);
     let star = s.d_nodes[symmetric].star.expect("the star");
-    let pair = s.make_symmetric_pair(p, &[bond_on(&s, to_axis, g[1]), bond_on(&s, distance, g[1])], star);
-    let _ = s.pair_calculate_roots(pair, &mut true);
+    let pair = s.make_symmetric_pair(p, &[bond_on(&s, to_point, g[1]), bond_on(&s, distance, g[1])], star);
+    (s, g, pair)
+}
+
+#[test]
+fn two_supports_give_the_root_of_two_points() {
+    let (mut s, _, pair) = two_support_pair();
+    let data = s.pair_data(pair).clone();
+    assert!(data.between && !data.line_three);
+    assert_eq!(data.supports.len(), 2);
+    assert!(s.pair_calculate_roots(pair, &mut true));
+    assert!(matches!(s.g_nodes[pair].root_number, 1 | 2));
+}
+
+#[test]
+fn the_compute_of_two_supports_puts_the_point_2_at_the_two_distances_and_the_point_1_at_its_mirror() {
+    let (mut s, g, pair) = two_support_pair();
+    assert!(s.pair_calculate_roots(pair, &mut true));
+    s.globals.apply_state = ApplyState(1);
+    let supports = s.pair_support_h_nodes(pair);
+    assert_ne!(s.pair_compute_root(pair, &supports), TStatus::Failed);
+    let (p1, p2, p4) = (position(&s, g[0]), position(&s, g[1]), position(&s, g[3]));
+    assert!(
+        ((p1 - p2).length() - 4.0).abs() < 1.0e-12,
+        "the distance between the points"
+    );
+    assert!(
+        ((p2 - p4).length() - 2.5).abs() < 1.0e-12,
+        "the distance to the point 4"
+    );
+    assert!(
+        (p1.x - p2.x).abs() < 1.0e-12 && (p1.y + p2.y).abs() < 1.0e-12,
+        "the mirror about the x axis"
+    );
 }
 
 #[test]

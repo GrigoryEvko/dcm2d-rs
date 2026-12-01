@@ -24,6 +24,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, move_to_tail};
 use crate::system::nodes::{Bond, DNode, GNode, Geometry};
+use crate::system::type_classes::{GComp, make};
 use crate::system::{Partition, System};
 
 impl<F: Application> System<F> {
@@ -91,11 +92,12 @@ impl<F: Application> System<F> {
     /// 2. +528 = `parent`, then `DCM2_g_node::initialise` (0x5fa9b0), which counts the geometry in the global data.
     /// 3. The concentric class (+152) of the parent. The identity class (+144) and the equal radius class (+156) get
     ///    the counters +2508 and +2512 of the partition after their increment.
-    /// 4. With the manager globals byte +19, the heap key (+264) and the depth (+272) of the parent.
+    /// 4. The type nodes of the centre ([`Self::add_radius_type_nodes`]).
+    /// 5. With the manager globals byte +19, the heap key (+264) and the depth (+272) of the parent.
     ///
-    /// No state in the port: the type nodes of slot 334 and of `type_class` (the slice has no type classes),
-    /// `store_in_cache` (no positions cache), `set_graph_depth` (the port does not keep +448), the split parent data
-    /// (+112), and the node data (+120).
+    /// No state in the port: `verify_g_type_class_data` (the type nodes of the port are a map), `store_in_cache` (no
+    /// positions cache), `set_graph_depth` (the port does not keep +448), the split parent data (+112), and the node
+    /// data (+120).
     fn new_radius_g_node(&mut self, p: Id<Partition>, parent: Id<GNode>, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
         let id = self.g_nodes[parent].geometry;
         let copy = Geometry::copy_of(&self.geometries[id], id);
@@ -118,11 +120,55 @@ impl<F: Application> System<F> {
         node.classes[1] = concentric;
         node.identity_class = identity;
         node.classes[2] = radius;
+        self.add_radius_type_nodes(p, parent, child);
         if best_code {
+            let node = &mut self.g_nodes[child];
             node.heap_key = heap_key;
             node.depth = depth;
         }
         child
+    }
+
+    /// The type nodes of `g` leave the member lists of their classes, and the record of `g` goes. Interpretation, not
+    /// measured and not read: the erase of a node deletes its g type class data (+440), and the destructor of each type
+    /// node takes it from its class. O(t·m) in the type nodes and the members of their classes.
+    pub(crate) fn remove_type_nodes(&mut self, g: Id<GNode>) {
+        let classes = &mut self.type_classes;
+        classes.type_nodes.retain(|&(node, _, _), &mut class| {
+            if node == g
+                && let Some(c) = classes.classes.get_mut(class)
+            {
+                c.members.retain(|&m| m != g);
+            }
+            node != g
+        });
+    }
+
+    /// The type nodes of the constructor 0x35f530 (decompiled lines 69 thru 81). O(m) in the members of the
+    /// classes.
+    ///
+    /// c is `g_comp_centre` (0x27b2d0) of the parent: 512 (the position) if the mask of its type has the bit 0x200.
+    /// Then a `DCM2_type_node` (0xb32440, [`Self::new_type_node`]) of the child goes into `type_class(c)` of the parent
+    /// in the active tt (slot 334, 0xb31d80), and a second one into `type_class(c, 1)` (0xb39290), each if the class is
+    /// not null. With the active tt 1, the two type nodes go into the same class.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 18860 (size 30): the radius child with the creation number 21
+    /// gets one type node, in the position class of its parent (the creation number 14), which `point_class`
+    /// (0xb37380) gives to `common_line_for_pp_pp_translate`.
+    ///
+    /// The type nodes are a part of the make of the classes, thus the reads do not check the tables
+    /// (`type_class_unchecked`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new_type_node`].
+    fn add_radius_type_nodes(&mut self, p: Id<Partition>, parent: Id<GNode>, child: Id<GNode>) {
+        let centre = make::centre(GComp::of_kind(self.geometry(parent).kind));
+        for tt in [self.active_tt(p), 1] {
+            if let Some(class) = self.type_classes.type_class_unchecked(parent, centre, tt) {
+                self.new_type_node(class, child, "a radius child");
+            }
+        }
     }
 
     /// `DCM2_g_node::split_radius(U, D)` (0x902ac0): make a split child of the circle `g` in `unknown`, move the bonds
@@ -289,15 +335,7 @@ impl<F: Application> System<F> {
             );
             self.erase_between_fixed(d);
         }
-        let classes = &mut self.type_classes;
-        classes.type_nodes.retain(|&(node, _, _), &mut class| {
-            if node == g
-                && let Some(c) = classes.classes.get_mut(class)
-            {
-                c.members.retain(|&m| m != g);
-            }
-            node != g
-        });
+        self.remove_type_nodes(g);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the split child is in the arena");
         self.bond_lists.remove(list);

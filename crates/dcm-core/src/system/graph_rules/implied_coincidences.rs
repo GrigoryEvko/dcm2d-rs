@@ -460,7 +460,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. A fixed partner (+140 is 0) or a partner that is not a geometry: no change.
     /// 2. `fixed_set(partner)`: `DCM2_gm_make_identical(partner, fixed)` ([`Self::gm_make_identical`]).
-    /// 3. With `node` flagged: `find_fixed_in_set(partner, CSWTCH_2401[type])`. The bond type 2 gives
+    /// 3. With `node` flagged: `find_fixed_in_set(partner, CSWTCH_2401[type])`. The bond type 1 (a point) gives
+    ///    `DCM2_gm_make_concentric(partner, f)` ([`Self::gm_make_concentric`]), and the bond type 2 gives
     ///    `DCM2_gm_make_identical`.
     /// 4. A d node with the property bit 3 (a PARALLEL or a PERPENDICULAR): `find_fixed_in_set(partner, i_am(d))` with
     ///    `node` flagged (line 89), else with no flag (line 110). A fixed line f perpendicular to the partner gives
@@ -471,8 +472,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `DCM2_gm_make_concentric` of the bond type 1, and for the path of the symmetry star of a point partner of a
-    /// line (the decompiled lines 125 to 179): task X.6.
+    /// For the path of the symmetry star of a point partner of a line (the decompiled lines 125 to 179): task X.6.
     fn solve_support(&mut self, partner: Id<GNode>, node: Id<GNode>, d: Id<DNode>) {
         if self.g_nodes[partner].fixed == FixedState::FIXED || self.geometry(partner).is_not_geometry() {
             return;
@@ -488,11 +488,11 @@ impl<F: Application> System<F> {
         if let Some(bonds) = bonds
             && let Some(f) = self.find_fixed_in_set_of(partner, bonds, &mut vec![node])
         {
-            assert!(
-                bonds == 2,
-                "DCM2_gm_make_concentric (0x5c6d10) of solve_support (0x9ea620) comes with task X.6"
-            );
-            self.gm_make_identical(partner, f);
+            if bonds == 1 {
+                self.gm_make_concentric(partner, f);
+            } else {
+                self.gm_make_identical(partner, f);
+            }
             return;
         }
         if self.d_nodes[d].properties & (1 << ANGULAR_BONDS) != 0 {
@@ -520,8 +520,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::i_am()` (0x4031b0): the bond type of a d node. An identity (bit 0 of +296) gives 2, a CONCENTRIC 1,
     /// a PARALLEL or a PERPENDICULAR 3, an EQUAL_RADIUS 4, the types 44 and 45 give 5 and 6, a DISTANCE of two lines 0,
-    /// the type 72 gives 7, and the other types 8. O(1).
-    fn i_am(&self, d: Id<DNode>) -> u32 {
+    /// the type 72 gives 7, and the other types 8. The same code is at 0x4066a0. O(1).
+    pub(crate) fn i_am(&self, d: Id<DNode>) -> u32 {
         let node = &self.d_nodes[d];
         if node.flags & D_IDENTITY != 0 {
             return 2;

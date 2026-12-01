@@ -4,6 +4,11 @@
 //! original library and on `libdcm_capi.so`. It records each C call and its return, and the callbacks
 //! between them, in one sequence.
 
+mod api_steps;
+pub mod backdoors;
+
+pub(crate) use api_steps::{MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS, in_directory};
+
 use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_void};
 use std::path::PathBuf;
@@ -102,6 +107,23 @@ impl<'a> Runner<'a> {
     #[must_use]
     pub fn stop_at_stubs(mut self) -> Self {
         self.stop_at_stubs = true;
+        self
+    }
+
+    /// Return the runner, changed so that the step `call` and the steps of the API profile call the C++ method of
+    /// `dimension_system` of each C function of [`crate::cpp::CALL_METHODS`] that `library` exports, in place of the C
+    /// function. With a table of [`DcmApi::load_cpp`], the runner then plays a scenario through the C++ interface only,
+    /// but for the C functions whose wrapper gives a fixed argument. O(n) in the methods.
+    #[must_use]
+    pub fn cpp_calls(mut self, library: &Library) -> Self {
+        for (name, symbol) in crate::cpp::CALL_METHODS {
+            if let Ok(address) = library.symbol(symbol) {
+                // SAFETY: the address is an exported method of the library with the signature of the C function `name`
+                // (refer to `CALL_METHODS`). The step gives it that signature before a call.
+                let method = unsafe { std::mem::transmute::<*mut c_void, calls::RawFn>(address.as_ptr()) };
+                self.calls.replace(name, method);
+            }
+        }
         self
     }
 
@@ -207,6 +229,7 @@ impl<'a> Runner<'a> {
             calls: &self.calls,
             stop_at_stubs: self.stop_at_stubs,
             stopped: false,
+            table,
         };
         play.create(scenario.resolutions)?;
         let ds = play.ds;
@@ -522,6 +545,52 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 crate::calls::validate(function, args, model)?;
                 crate::calls::validate_callbacks(function, |name| scenario.registers(name))?;
             }
+            Step::Autoconstrain2 { lists, .. } => {
+                for id in lists.iter().flatten() {
+                    need(*id, Accept::Geometry, "autoconstrain2")?;
+                }
+                crate::calls::validate_callbacks("DCM_autoconstrain", |name| scenario.registers(name))?;
+            }
+            Step::EnquireCurve { geometry, .. } => need(*geometry, Accept::Geometry, "enquire_curve")?,
+            Step::FileOutput { function, .. } => {
+                if !matches!(
+                    function.as_str(),
+                    "DCM_journal" | "DCM_journal2" | "DCM_journal_by_ptr" | "DCM_debug_xmit" | "DCM_debug_xmit_opts"
+                ) {
+                    return Err(Error::new(format!(
+                        "the step file_output names {function}. Give DCM_journal, DCM_journal2, DCM_journal_by_ptr, \
+                         DCM_debug_xmit, or DCM_debug_xmit_opts"
+                    )));
+                }
+            }
+            Step::Backdoor { function, args } => {
+                if backdoors::find(function).is_none() {
+                    return Err(Error::new(format!(
+                        "the step backdoor names {function}, which is not a row of dcm_oracle::runner::backdoors"
+                    )));
+                }
+                for arg in args {
+                    if let Arg::Node(id) = arg {
+                        need(*id, Accept::Nodes, "backdoor")?;
+                    }
+                }
+            }
+            Step::CppObject { class, node } => {
+                let known = backdoors::CLASSES.iter().any(|(name, _)| name == class);
+                if !known && class != backdoors::RIGIDITY {
+                    return Err(Error::new(format!(
+                        "the step cpp_object names the class {class}, which is not known"
+                    )));
+                }
+                if let Some(id) = node {
+                    need(*id, Accept::Geometry, "cpp_object")?;
+                }
+            }
+            Step::OtherSystem { form } if !matches!(form, 0 | 2 | 4) => {
+                return Err(Error::new(format!(
+                    "the step other_system has the form {form}. Give 0, 2, or 4"
+                )));
+            }
             _ => {}
         }
     }
@@ -544,6 +613,8 @@ struct Play<'a> {
     stop_at_stubs: bool,
     /// `true` after a step that stops the run
     stopped: bool,
+    /// A copy of the registered frustum table, for the step `enquire_frustum`
+    table: ffi::DCM_frustum_functions,
 }
 
 /// Add an entry to the session of this thread.
@@ -977,6 +1048,33 @@ impl Play<'_> {
                 });
             }
             Step::Call { function, args } => self.call_function(function, args),
+            Step::Autoconstrain2 {
+                version,
+                linear,
+                angular,
+                mask,
+                mask2,
+                lists,
+                mode,
+                check,
+                movement,
+            } => self.autoconstrain2(
+                version,
+                [*linear, *angular],
+                [*mask, *mask2],
+                lists,
+                mode,
+                check,
+                *movement,
+            )?,
+            Step::EnquireCurve { geometry, conic } => self.enquire_curve(*geometry, *conic),
+            Step::OtherSystem { form } => self.other_system(*form),
+            Step::Thread => self.thread(),
+            Step::EnquireFrustum => self.enquire_frustum(),
+            Step::MathsFrustum { empty } => self.maths_frustum(*empty),
+            Step::FileOutput { function, n } => self.file_output(function, *n)?,
+            Step::Backdoor { function, args } => self.backdoor(function, args),
+            Step::CppObject { class, node } => self.cpp_object(class, *node),
         }
         Ok(())
     }

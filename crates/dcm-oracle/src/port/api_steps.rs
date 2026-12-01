@@ -1,0 +1,256 @@
+//! The steps of the API profile with no row in [`crate::calls::CALLS`] on the port (task C.1el). The entries are the
+//! entries of the C runner (`runner/api_steps.rs`).
+//!
+//! The functions of `DCM_autoconstrain2` and `DCM_enquire_conic` are stubs of `dcm-capi`, thus the run stops before
+//! them. The second system of the step `other_system` has no binding in the port runner, thus the run stops there too.
+//! The other steps have the work of `dcm-capi`: `enquire_curve` of a spline calls the core of `DCM_enquire_spline`, the
+//! thread functions have no body, the maths frustum keeps a table with no LAPACK function only, the frustum enquiry
+//! gives the registered table, and the journal functions call `dcm_core::journal`.
+
+use std::ffi::CString;
+use std::path::Path;
+
+use dcm_core::journal;
+use dcm_core::system::spline_enquiry::SplineEnquiry;
+use dcm_types::ffi;
+
+use super::{PortPlay, PortPointer, StepOutcome};
+use crate::calls;
+use crate::loader::Error;
+use crate::log::{Entry, Value};
+use crate::runner::{MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS};
+
+/// The step names of this module and the C function of each step whose binding the port runner does not have.
+const UNBOUND: [(&str, &str); 1] = [(
+    "other_system",
+    "DCM_dimension_system, DCM_dimension_system2, and DCM_dimension_system4",
+)];
+
+impl PortPlay {
+    /// Add a call entry and a return entry with no journal line: a function of the original that does not call a
+    /// method of `dimension_system`.
+    fn plain_call(&self, name: &str, args: Vec<Value>, out: Vec<Value>, result: Option<Value>) {
+        self.system.app.push(Entry::Call {
+            name: name.to_owned(),
+            args,
+        });
+        self.system.app.push(Entry::Return {
+            name: name.to_owned(),
+            out,
+            result,
+        });
+    }
+
+    /// The step `autoconstrain2`, or `enquire_curve` of a conic: a stub of `dcm-capi`, thus a stop before the call.
+    pub(super) fn stub_step(function: &str) -> StepOutcome {
+        Err(calls::stub_cause(function))
+    }
+
+    /// The step `enquire_curve` of a spline: the two calls of `DCM_enquire_spline` of the C runner, on
+    /// `System::enquire_spline` of the core (task C.1ek).
+    ///
+    /// The C runner gives a zeroed `DCM_bs_data`. The first call has the mask of the scalar fields and no array. The
+    /// second call comes only for 1 thru [`MAX_CONTROL_POINTS`] control points and a degree of that limit or less. It
+    /// has the knots, the control vectors, and (for a rational spline) the weights, each array with the size of the
+    /// first call, filled with NaN. A field that the core does not write keeps its start value. O(n) in the control
+    /// points.
+    pub(super) fn enquire_curve_spline(&mut self, geometry: u32) -> StepOutcome {
+        const NAME: &str = "DCM_enquire_spline";
+        let Some(g) = self.g_node(geometry, "enquire_curve") else {
+            return Ok(());
+        };
+        let int = |value: i32| Value::Int(value.into());
+        let bad = |bits: u32| int(i32::try_from(bits).unwrap_or(-1));
+        let status = |enquiry: &SplineEnquiry| int(ffi::DCM_bs_status::from(enquiry.status).0);
+        let pointer = self.system.app.number(PortPointer::G(g));
+
+        // The first call: no array, thus the core gets no array bit.
+        self.call(NAME, vec![pointer.clone(), Value::Int(SPLINE_SCALARS.into())]);
+        let first = self.guarded(|system| system.enquire_spline(g, SPLINE_SCALARS, 0))?;
+        let fields = &first.fields;
+        let (rational, degree, cp_n) = (
+            fields.rationality.unwrap_or(0),
+            fields.degree.unwrap_or(0),
+            fields.cp_n.unwrap_or(0),
+        );
+        let scalars = vec![
+            bad(first.bad),
+            int(fields.rigidity.unwrap_or(0)),
+            int(fields.periodicity.unwrap_or(0)),
+            int(rational),
+            int(degree),
+            int(cp_n),
+        ];
+        self.finish_with(NAME, scalars, Some(status(&first)));
+
+        let Ok(count) = usize::try_from(cp_n) else {
+            return Ok(());
+        };
+        let degree = usize::try_from(degree).unwrap_or(0);
+        if count == 0 || count > MAX_CONTROL_POINTS || degree > MAX_CONTROL_POINTS {
+            return Ok(());
+        }
+        let rational = rational != 0;
+        let mask = SPLINE_ARRAYS | if rational { SPLINE_WEIGHTS } else { 0 };
+
+        // The second call: each array of the mask is not null.
+        self.call(NAME, vec![pointer, Value::Int(mask.into())]);
+        let second = self.guarded(|system| system.enquire_spline(g, mask, mask))?;
+        let fields = &second.fields;
+        let mut knots = vec![f64::NAN; count + degree + 1];
+        let mut vectors = vec![f64::NAN; 2 * count];
+        let mut weights = vec![f64::NAN; count];
+        let vector_values = fields.cp_vectors.as_flattened();
+        for (array, written) in [
+            (&mut knots, fields.knots.as_slice()),
+            (&mut vectors, vector_values),
+            (&mut weights, fields.cp_weights.as_slice()),
+        ] {
+            if written.len() > array.len() {
+                return Err(format!(
+                    "the port writes {} values into an array of {} values of {NAME}",
+                    written.len(),
+                    array.len()
+                ));
+            }
+            array[..written.len()].copy_from_slice(written);
+        }
+        let mut out = vec![bad(second.bad), Value::doubles(&knots), Value::doubles(&vectors)];
+        if rational {
+            out.push(Value::doubles(&weights));
+        }
+        self.finish_with(NAME, out, Some(status(&second)));
+        Ok(())
+    }
+
+    /// The step `other_system`: the port runner has no second system, thus a stop before the call.
+    pub(super) fn other_system() -> StepOutcome {
+        let (step, functions) = UNBOUND[0];
+        Err(format!(
+            "the port runner has no binding of the step {step} ({functions}). Add one to port/api_steps.rs"
+        ))
+    }
+
+    /// The step `thread`: `DCM_register_thread` and `DCM_unregister_thread` have no body (dcm-capi, 0x3306f0 and
+    /// 0x330700).
+    pub(super) fn thread(&mut self) -> StepOutcome {
+        for name in ["DCM_register_thread", "DCM_unregister_thread"] {
+            self.plain_call(name, Vec::new(), Vec::new(), None);
+        }
+        Ok(())
+    }
+
+    /// The step `enquire_frustum`: the original gives the registered table with null in each field of a default
+    /// (`dimension_system::enquire_frustum_functions`, 0x3b1b30), thus the indexes of the registered fields, each the
+    /// registered function.
+    pub(super) fn enquire_frustum(&mut self) -> StepOutcome {
+        const NAME: &str = "DCM_enquire_frustum_functions";
+        self.call(NAME, Vec::new());
+        self.guarded(|system| journal::enquire_frustum_functions(system, 1, |_| ()))?;
+        let mut indexes: Vec<usize> = self
+            .system
+            .app
+            .registered
+            .iter()
+            .filter_map(|name| dcm_frustum::FIELDS.iter().find(|field| field.name == name))
+            .map(|field| field.offset / 8)
+            .collect();
+        indexes.sort_unstable();
+        let text = indexes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+        self.finish_with(NAME, vec![Value::Text(text), Value::Int(0)], None);
+        Ok(())
+    }
+
+    /// The step `maths_frustum`: `DCM_register_maths_frustum_functions` keeps a table whose three LAPACK fields are all
+    /// null or all set (`CApp::register_maths` of dcm-capi, 0x3b18f0). The table with no function is the table of the
+    /// constructor, thus each field of the enquiry is null after the two tables of the step.
+    pub(super) fn maths_frustum(&mut self, empty: bool) -> StepOutcome {
+        let int = |value: bool| Value::Int(value.into());
+        let args = vec![int(!empty), int(false), int(false), int(false)];
+        self.plain_call(
+            "DCM_register_maths_frustum_functions",
+            args,
+            Vec::new(),
+            Some(int(empty)),
+        );
+        let fields = vec![int(false); 4];
+        self.plain_call("DCM_enquire_maths_frustum_functions", Vec::new(), fields, None);
+        Ok(())
+    }
+
+    /// The step `backdoor`: the port has only `DCM2_set_all_numerical` of the backdoors (dcm-capi, 0x2aeeb0), which sets
+    /// the flag of the numerical solve. Each other backdoor stops the run before the call.
+    pub(super) fn backdoor(&mut self, function: &str, args: &[crate::calls::Arg]) -> StepOutcome {
+        let Some(&(_, name, _)) = crate::runner::backdoors::find(function) else {
+            return Err(format!("{function} is not a row of the step backdoor"));
+        };
+        if name != crate::runner::SET_ALL_NUMERICAL.0 {
+            return Err(format!(
+                "the C++ backdoor {name} of the original has no port: dcm-capi and dcm-cpp do not export it"
+            ));
+        }
+        let on = matches!(args.first(), Some(crate::calls::Arg::Int(value)) if *value != 0);
+        let value = match args.first() {
+            Some(crate::calls::Arg::Int(value)) => i64::from(*value),
+            _ => 0,
+        };
+        self.plain_call(name, vec![Value::Int(value)], Vec::new(), None);
+        self.system.globals.all_numerical = on;
+        Ok(())
+    }
+
+    /// The step `cpp_object`: the C++ classes of the original with no system have no port.
+    pub(super) fn cpp_object(class: &str) -> StepOutcome {
+        Err(format!(
+            "the C++ class {class} of the original has no port: dcm-capi and dcm-cpp do not export it"
+        ))
+    }
+
+    /// The step `file_output`: `DCM_journal`, `DCM_journal2`, `DCM_debug_xmit`, and `DCM_debug_xmit_opts` with the
+    /// journal of the core, and `DCM_journal_by_ptr`, which stops in the core (task B.7, part b).
+    pub(super) fn file_output(&mut self, function: &str, n: i32) -> Result<StepOutcome, Error> {
+        let int = |value: i32| Value::Int(value.into());
+        Ok(match function {
+            "DCM_journal" | "DCM_debug_xmit" => {
+                let journal = function == "DCM_journal";
+                let path = self.journals.next_with(if journal { "jou" } else { "xmt" })?;
+                let directory = path.parent().unwrap_or(Path::new("/")).to_path_buf();
+                let fixed: &std::ffi::CStr = if journal { c"dcm.jou" } else { c"dcmdebug.xmt" };
+                self.call(function, Vec::new());
+                let result = crate::runner::in_directory(&directory, || {
+                    self.guarded(|system| {
+                        if journal {
+                            journal::journal(system, fixed)
+                        } else {
+                            journal::debug_xmit(system, fixed, 10, 1)
+                        }
+                    })
+                })?;
+                let _ = std::fs::rename(directory.join(fixed.to_string_lossy().as_ref()), &path);
+                result.map(|on| self.finish_return(function, Some(int(i32::from(on)))))
+            }
+            "DCM_journal2" | "DCM_debug_xmit_opts" => {
+                let journal = function == "DCM_journal2";
+                let path = self.journals.next_with(if journal { "jou" } else { "xmt" })?;
+                let name = CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the path {} has a zero byte", path.display())))?;
+                let args = if journal { Vec::new() } else { vec![int(n)] };
+                self.call(function, args);
+                let result = self.guarded(|system| {
+                    if journal {
+                        journal::journal(system, &name)
+                    } else {
+                        journal::debug_xmit(system, &name, n, 1)
+                    }
+                });
+                result.map(|on| self.finish_return(function, Some(int(i32::from(on)))))
+            }
+            "DCM_journal_by_ptr" => {
+                self.call(function, vec![int(0), int(0)]);
+                let result = self.guarded(|system| journal::journal_by_ptr(system, 1, 0, 0));
+                result.map(|on| self.finish_return(function, Some(int(i32::from(on)))))
+            }
+            other => Err(format!("{other} is not a function of the step file_output")),
+        })
+    }
+}

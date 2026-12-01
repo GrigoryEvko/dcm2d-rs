@@ -62,6 +62,7 @@ use dcm_types::handles::AnyNode;
 
 use crate::curves::{EnquiryArrays, add_spline_args, choices, condition_enums, spline_args, spline_values};
 
+mod api_steps;
 mod auto;
 mod call_steps;
 
@@ -1848,6 +1849,15 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::SetConstant { .. } => "set_constant",
         Step::SetHelpParameter { .. } => "set_help_parameter",
         Step::Call { .. } => "call",
+        Step::Autoconstrain2 { .. } => "autoconstrain2",
+        Step::EnquireCurve { .. } => "enquire_curve",
+        Step::OtherSystem { .. } => "other_system",
+        Step::Thread => "thread",
+        Step::EnquireFrustum => "enquire_frustum",
+        Step::MathsFrustum { .. } => "maths_frustum",
+        Step::FileOutput { .. } => "file_output",
+        Step::Backdoor { .. } => "backdoor",
+        Step::CppObject { .. } => "cpp_object",
     }
 }
 
@@ -2298,6 +2308,16 @@ impl PortPlay {
                 written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
             Step::Call { function, args } => self.call_function(function, args),
+            Step::Autoconstrain2 { .. } => Self::stub_step("DCM_autoconstrain2"),
+            Step::EnquireCurve { conic: true, .. } => Self::stub_step("DCM_enquire_conic"),
+            Step::EnquireCurve { geometry, conic: false } => self.enquire_curve_spline(*geometry),
+            Step::OtherSystem { .. } => Self::other_system(),
+            Step::Thread => self.thread(),
+            Step::EnquireFrustum => self.enquire_frustum(),
+            Step::MathsFrustum { empty } => self.maths_frustum(*empty),
+            Step::FileOutput { function, n } => self.file_output(function, *n)?,
+            Step::Backdoor { function, args } => self.backdoor(function, args),
+            Step::CppObject { class, .. } => Self::cpp_object(class),
         })
     }
 

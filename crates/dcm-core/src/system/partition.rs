@@ -790,7 +790,7 @@ struct Numbers {
 
 mod between_fixed;
 mod e_list;
-mod identicals;
+pub(crate) mod identicals;
 mod identity;
 pub mod measures;
 mod p_nodes;

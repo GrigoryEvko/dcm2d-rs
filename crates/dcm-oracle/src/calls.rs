@@ -34,7 +34,7 @@
 //! function in the cause. The runner of a library of this project (refer to `Runner::stop_at_stubs`) also stops before
 //! the call, because the stub stops the process. Thus the C path and the C++ path do not call a stub. The C++ path of
 //! a `call` step calls the C function of the library, because the drop-in `libdcu2d.so` exports no C++ method of these
-//! functions.
+//! functions. On the original, `Runner::cpp_calls` gives the steps the C++ methods of [`crate::cpp::CALL_METHODS`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{CString, c_int, c_void};
@@ -62,9 +62,10 @@ const STUB_MARK: &str = "crate::not_implemented(\"";
 /// them gives an error entry, because the size of the output in [`CALLS`] is too small.
 pub const GUARD: usize = 8;
 
-/// The number of values of the output buffer of `DCM_spline_discontinuities`: more than the number of the distinct
-/// inner knots of each generated spline.
-pub const DISCONTINUITY_BUFFER: usize = 32;
+/// The number of values of the output buffer of `DCM_spline_discontinuities`: `cp_n + degree + 1` of the largest
+/// generated spline, thus more than the number of its distinct inner knots. The recorded cases of the profile `api`
+/// log a buffer of this size.
+pub const DISCONTINUITY_BUFFER: usize = 24;
 
 /// Return the names of the C functions that are stubs of `dcm-capi`: each function of `generated/stubs.rs` that calls
 /// `not_implemented`. A stub stops the process. O(n) in the text at the first call.
@@ -143,6 +144,10 @@ pub enum Param {
     /// One vector of two doubles, `double *`: [`Arg::Doubles`] with two values, or with no value for a null array. A
     /// count does not apply to it
     Vector,
+    /// An output array of this number of doubles whose values the log does not give, because the library can write a
+    /// value of memory that it did not set (refer to `DCM_help_parameters`). The log gives 1 for each value that the
+    /// function writes and 0 for each value that it does not write. It takes no argument
+    OutWritten(usize),
 }
 
 impl Param {
@@ -161,7 +166,7 @@ impl Param {
     pub const fn takes_argument(self) -> bool {
         !matches!(
             self,
-            Self::Count | Self::CountAfter | Self::OutInt | Self::OutDoubles(_)
+            Self::Count | Self::CountAfter | Self::OutInt | Self::OutDoubles(_) | Self::OutWritten(_)
         )
     }
 }
@@ -437,9 +442,6 @@ calls! {
     /// `DCM_check_dimension(ds, app, g1, g2, g3, g4)`: as `DCM_check_type`, for the dimension of an application
     /// pointer, which the callbacks of the dimension describe
     DCM_check_dimension(app: p = Param::App, g1: p = N('g'), g2: p = N('g'), g3: p = N('g'), g4: p = N('g')) -> Int;
-    /// `DCM_check_directed(ds, g1, g2, values)` (0x39a900): can a DISTANCE in the fixed direction `values` go on the two
-    /// geometries (a `DCM_check_result`). An empty vector gives a null pointer: the check of a plain DISTANCE
-    DCM_check_directed(g1: p = N('g'), g2: p = N('g'), values: p = Param::Vector) -> Int;
     /// `DCM_deduce_constraints0(ds, linear, angular, type)`: the number of constraints of the type that the model
     /// deduces with the two tolerances
     DCM_deduce_constraints0(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type")) -> Int;
@@ -548,25 +550,62 @@ calls! {
     DCM_set_non_algebraic(n: i = Param::Int) -> Void;
     /// `DCM_transform_spline(ds, g, mat)`: apply a transform to a spline (a `DCM_bs_status`)
     DCM_transform_spline(g: p = N('g'), matrix: p = Param::Matrix) -> Int;
-    /// `DCM_spline_discontinuities(ds, g, n, &count, values)` (0x39a740): the parameters of the discontinuities of the
-    /// derivative `n` of a spline (a `DCM_bs_status`). The buffer has room for [`DISCONTINUITY_BUFFER`] values
-    DCM_spline_discontinuities(g: p = N('g'), n: i = Param::Int, count: p = OutInt,
-        values: p = OutDoubles(DISCONTINUITY_BUFFER)) -> Int;
     /// `DCM_update_extensions(ds, g)`
     DCM_update_extensions(g: p = N('g')) -> Unsigned;
     /// `DCM_move_to_set(ds, g, set)` (0x39a8c0): put the geometry `g` into the set `set` (the geometry types 7 thru 10)
     DCM_move_to_set(g: p = N('g'), set: p = N('g')) -> Int;
-    /// `DCM_add_e_value(ds, value)` (0x39a840): a linear equation with the fixed constant `value` and no application
-    /// pointer. The log gives the e node; the scenario has no id for it
-    DCM_add_e_value(value: d = Double) -> Node;
-    /// `DCM_add_e_pointer_value(ds, app, value)` (0x39a850): an equation with the application pointer of an equation of
-    /// the scenario (whose callbacks answer) and the fixed constant `value`
-    DCM_add_e_pointer_value(app: p = Param::App, value: d = Double) -> Node;
-    /// `DCM_add_v_to_e_value(ds, value, e, v)` (0x39a870): add the variable `v` to the equation `e` with the fixed
-    /// coefficient `value`, or remove it if it is a term of `e`
-    DCM_add_v_to_e_value(value: d = Double, e: p = N('e'), v: p = N('v')) -> Int;
-    /// `DCM_add_dv(ds, app, g, v)` (0x39a7b0): a dimension between the geometry `g` and the variable `v`, with the
-    /// application pointer of a dimension of the scenario (whose callbacks answer)
+    /// `DCM_changed_g(ds, g, longevity)` (0x39ac60): mark the geometry as changed. The next solve reads its data
+    /// again. A `DCM_changed_longevity` other than 0 and 1 is an internal state, thus do not give it
+    DCM_changed_g(g: p = N('g'), longevity: i = Enum("DCM_changed_longevity")) -> Void;
+    /// `DCM_changed_d(ds, d, longevity)` (0x39ac70): as `DCM_changed_g`, for a d node
+    DCM_changed_d(d: p = N('d'), longevity: i = Enum("DCM_changed_longevity")) -> Void;
+    /// `DCM_changed_r(ds, r, longevity)` (0x39ac80): as `DCM_changed_g`, for an r node
+    DCM_changed_r(r: p = N('r'), longevity: i = Enum("DCM_changed_longevity")) -> Void;
+    /// `DCM_changed_e(ds, e, longevity)` (0x39ac90): as `DCM_changed_g`, for an e node
+    DCM_changed_e(e: p = N('e'), longevity: i = Enum("DCM_changed_longevity")) -> Void;
+    /// `DCM_check_directed(ds, g1, g2, direction)` (0x39a900): can a distance with the fixed direction go on the two
+    /// geometries (a `DCM_check_result`). The direction is an input of two values, or null for a distance with no
+    /// direction. Do not give the zero vector
+    DCM_check_directed(g1: p = N('g'), g2: p = N('g'), direction: p = Param::Vector) -> Int;
+    /// `DCM_conic_evaluator(ds, g, t, n, values)` (0x39a790): the point and the first n derivatives of a conic at the
+    /// parameter t, 2 (n + 1) values (a `DCM_conic_status`). Give n from 0 to 3: the output has room for 8 values
+    DCM_conic_evaluator(g: p = N('g'), t: d = Double, n: i = Param::Int, values: p = OutDoubles(8)) -> Int;
+    /// `DCM_transform_conic(ds, g, mat)` (0x39a780): move a conic with the rotation and the translation of the transform
+    /// (a `DCM_conic_status`)
+    DCM_transform_conic(g: p = N('g'), matrix: p = Param::Matrix) -> Int;
+    /// `DCM_spline_parameter_limits(ds, g, &low, &high)` (0x39a720): the limits of the parameter of a spline (a
+    /// `DCM_bs_status`)
+    DCM_spline_parameter_limits(g: p = N('g'), low: p = OutDoubles(1), high: p = OutDoubles(1)) -> Int;
+    /// `DCM_spline_discontinuities(ds, g, n, &count, values)` (0x39a740): the parameters of the discontinuities of the
+    /// derivative n of a spline, 1 ≤ n ≤ degree (a `DCM_bs_status`; the other values give `DCM_BS_STATUS_BAD_DATA`). The
+    /// output has room for [`DISCONTINUITY_BUFFER`] values: `cp_n + degree + 1` of the splines of the generator
+    DCM_spline_discontinuities(g: p = N('g'), n: i = Param::Int, count: p = OutInt,
+        values: p = OutDoubles(DISCONTINUITY_BUFFER)) -> Int;
+    /// `DCM_query_offset_distance(ds, g, &side)` (0x39a9d0): the distance and the `DCM_offset_side` of an offset curve.
+    /// A null node crashes the original. A different geometry gives 0 and the side −1
+    DCM_query_offset_distance(g: p = N('g'), side: p = OutInt) -> Double;
+    /// `DCM_autodimension2(ds, options)` (0x39b2b0): `DCM_autodimension` with a `DCM_autodim_options` of two C `int`
+    /// values: the `DCM_autodim_version` and the `DCM_autodim_block_singular`. The list gives the two values in this
+    /// sequence
+    DCM_autodimension2(options: p = Param::Enums("DCM_autodim_version")) -> Int;
+    /// `DCM_add_e_value(ds, k)` (0x39a840): a linear equation with the constant k and no application pointer. The
+    /// library calls no callback of it. The runner does not keep the node
+    DCM_add_e_value(constant: d = Double) -> Node;
+    /// `DCM_add_e_pointer_value(ds, app, k)` (0x39a850): an equation with the constant k. The library asks
+    /// `equation_type` of the application pointer, thus give the pointer of an equation of the scenario with a linear
+    /// type. The runner does not keep the node
+    DCM_add_e_pointer_value(app: p = Param::App, constant: d = Double) -> Node;
+    /// `DCM_add_v_to_e_value(ds, c, e, v)` (0x39a870): add the variable to the equation with the coefficient c and no
+    /// application pointer. The result is 1, or 0 for a variable that is in the equation
+    DCM_add_v_to_e_value(coefficient: d = Double, e: p = N('e'), v: p = N('v')) -> Int;
+    /// `DCM_help_parameters(ds, d, values)` (0x39ab10): the two help parameters of a dimension. For a dimension with
+    /// one help parameter, `DCM2_d_node::enquire_help_parameters` (0x4076f0) writes a field of the dimension data that
+    /// the dimension does not set: two runs gave a different value of the heap. Thus the log gives only which values
+    /// the function writes. The step `help_parameters` gives the values
+    DCM_help_parameters(d: p = N('d'), values: p = Param::OutWritten(2)) -> Int;
+    /// `DCM_add_dv(ds, app, g, v)` (0x39a7b0): a dimension between a geometry and a variable. The original accepts only
+    /// `DCM_DEPENDENCE` and `DCM_SIMPLE_DEPENDENCE` on a parametric curve or a spline, and gives null for each other
+    /// case. The runner does not keep the node
     DCM_add_dv(app: p = Param::App, g: p = N('g'), v: p = N('v')) -> Node;
 }
 
@@ -798,29 +837,65 @@ fn validate_lengths(spec: &CallSpec, args: &[Arg]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The C functions of the steps of the API profile that have no row in [`CALLS`], because a struct or a second system
+/// is in their arguments (refer to `runner/api_steps.rs`). [`CallAddresses::load`] finds them with the rows.
+pub const STEP_FUNCTIONS: &[&str] = &[
+    "DCM_autoconstrain2",
+    "DCM_enquire_spline",
+    "DCM_enquire_conic",
+    "DCM_dimension_system",
+    "DCM_dimension_system2",
+    "DCM_dimension_system4",
+    "DCM_register_thread",
+    "DCM_unregister_thread",
+    "DCM_enquire_frustum_functions",
+    "DCM_register_maths_frustum_functions",
+    "DCM_enquire_maths_frustum_functions",
+    "DCM_journal",
+    "DCM_journal2",
+    "DCM_journal_by_ptr",
+    "DCM_debug_xmit",
+    "DCM_debug_xmit_opts",
+];
+
 /// The addresses of the functions of [`CALLS`] in one library, by C name.
 #[derive(Clone, Debug, Default)]
 pub struct CallAddresses(HashMap<&'static str, RawFn>);
 
 impl CallAddresses {
-    /// Find each function of [`CALLS`] in `library` by its C name. A function that the library does not export is not
-    /// in the table. O(n) in the rows.
+    /// Find each function of [`CALLS`] and of [`STEP_FUNCTIONS`] in `library` by its C name, and each C++ function of
+    /// the steps `backdoor` and `cpp_object` by its mangled name. A function that the library does not export is not in
+    /// the table. O(n) in the rows.
     #[must_use]
     pub fn load(library: &Library) -> Self {
+        use crate::runner::backdoors::{BACKDOORS, CLASSES};
+        let mangled = BACKDOORS
+            .iter()
+            .map(|(symbol, ..)| *symbol)
+            .chain(CLASSES.iter().flat_map(|(_, symbols)| symbols.iter().copied()))
+            .filter_map(|symbol| symbol.to_str().ok());
         Self(
             CALLS
                 .iter()
-                .filter_map(|spec| {
-                    let name = CString::new(spec.name).ok()?;
-                    let address = library.symbol(&name).ok()?;
-                    // SAFETY: the address is an exported function of the library. The typed call of the row gives it its
-                    // signature before a call.
-                    Some((spec.name, unsafe {
+                .map(|spec| spec.name)
+                .chain(STEP_FUNCTIONS.iter().copied())
+                .chain(mangled)
+                .filter_map(|name| {
+                    let symbol = CString::new(name).ok()?;
+                    let address = library.symbol(&symbol).ok()?;
+                    // SAFETY: the address is an exported function of the library. The typed call of the row, or the
+                    // step of `runner/api_steps.rs`, gives it its signature before a call.
+                    Some((name, unsafe {
                         std::mem::transmute::<*mut c_void, RawFn>(address.as_ptr())
                     }))
                 })
                 .collect(),
         )
+    }
+
+    /// Replace the address of the function `name` with `function`, for a table of C++ methods. O(1).
+    pub fn replace(&mut self, name: &'static str, function: RawFn) {
+        self.0.insert(name, function);
     }
 
     /// Return the address of the function `name`, if the library exports it.
@@ -853,6 +928,8 @@ enum Output {
     Ints(Vec<c_int>, usize),
     /// Output doubles
     Doubles(Vec<f64>, usize),
+    /// Output doubles of which the log gives only the written state (refer to [`Param::OutWritten`])
+    Written(Vec<f64>, usize),
 }
 
 /// The arguments of one call of a row of [`CALLS`] on a library: the words in the C order, the log values of the
@@ -1049,6 +1126,11 @@ impl Prepared {
                 let pointer = values.as_mut_ptr().cast();
                 (Output::Doubles(values, count), pointer)
             }
+            Param::OutWritten(count) => {
+                let mut values = vec![DOUBLE_SENTINEL; count + GUARD];
+                let pointer = values.as_mut_ptr().cast();
+                (Output::Written(values, count), pointer)
+            }
             _ => {
                 let mut values = vec![OUT_SENTINEL; 1 + GUARD];
                 let pointer = values.as_mut_ptr().cast();
@@ -1099,6 +1181,17 @@ impl Prepared {
                             .iter()
                             .all(|v| v.to_bits() == DOUBLE_SENTINEL.to_bits()),
                         Value::doubles(&values[..*count]),
+                    ),
+                    Output::Written(values, count) => (
+                        values[*count..]
+                            .iter()
+                            .all(|v| v.to_bits() == DOUBLE_SENTINEL.to_bits()),
+                        Value::doubles(
+                            &values[..*count]
+                                .iter()
+                                .map(|v| f64::from(u8::from(v.to_bits() != DOUBLE_SENTINEL.to_bits())))
+                                .collect::<Vec<f64>>(),
+                        ),
                     ),
                 };
                 if guard_ok {
