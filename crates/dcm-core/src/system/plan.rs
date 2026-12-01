@@ -166,10 +166,17 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
     fn own_depth(&self, node: &Id<GNode>) -> i32 {
         self.system.g_nodes[*node].depth
     }
-    /// `worst_depth` (0x62d7d0): the own depth with the depths of slot 172 (`get_what_will_be_resolved`). A slice
-    /// node resolves only itself.
+    /// `worst_depth` (0x62d7d0): the own depth (+272) with the depths of the nodes of slot 172
+    /// ([`System::get_what_will_be_resolved`]), the signed maximum (`pmaxsd`). O(n·b) in the nodes of slot 172.
     fn worst_depth(&self, node: &Id<GNode>) -> i32 {
-        self.system.g_nodes[*node].depth
+        let system = self.system;
+        crate::resolve::level1::worst_depth(
+            system.g_nodes[*node].depth,
+            system
+                .get_what_will_be_resolved(*node)
+                .into_iter()
+                .map(|g| system.g_nodes[g].depth),
+        )
     }
     /// `draggable_index` (0x5eec70): refer to [`System::draggable_index`].
     fn draggable_index(&self, node: &Id<GNode>) -> i32 {
