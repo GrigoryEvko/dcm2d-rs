@@ -66,6 +66,10 @@ const HEAD_STATUSES: [i32; 2] = [1, 3];
 /// A `DCM2_equal_derivative_row`: the fields after the `DCM2_dimension_row`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct EqualDerivativeRow {
+    /// The type of the row (slot 52): [`EQUAL_DIRECTION_ROW_TYPE`] for a `DCM2_equal_direction_row` (the type 49 of
+    /// the d node), [`crate::numeric::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE`] for a `DCM2_equal_curvature_row`
+    /// (the type 51)
+    pub row_type: i32,
     /// The internal d node (+72)
     pub d: Id<DNode>,
     /// The help parameter (+80) of the first bond (+120) of the d node
@@ -108,7 +112,25 @@ impl<F: Application> System<F> {
         if parameter.alias {
             self.initialise_parameter_value(d, &mut parameter);
         }
-        EqualDerivativeRow { d, parameter, size }
+        let row_type = if self.d_nodes[d].kind.0 == 51 {
+            super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE
+        } else {
+            EQUAL_DIRECTION_ROW_TYPE
+        };
+        EqualDerivativeRow {
+            row_type,
+            d,
+            parameter,
+            size,
+        }
+    }
+
+    /// `true` if `row` is a `DCM2_equal_curvature_row` (the type 41 of slot 52). O(1).
+    #[must_use]
+    pub fn is_equal_curvature_row(row: &MatrixRow) -> bool {
+        row.equal_derivative
+            .as_deref()
+            .is_some_and(|e| e.row_type == super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE)
     }
 
     /// `DCM2_d_node::size()` (0x409e20) of an internal d node of an equal derivative: slot 2 of its handler,

@@ -253,6 +253,10 @@ impl<F: Application> System<F> {
                 self.parametric_write_derivative(s, row, j, limits);
                 continue;
             }
+            if Self::is_equal_curvature_row(row) {
+                self.equal_curvature_write_derivative(s, row, j, limits);
+                continue;
+            }
             if row.equal_derivative.is_some() {
                 self.equal_direction_write_derivative(s, row, j, limits);
                 continue;

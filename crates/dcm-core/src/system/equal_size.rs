@@ -323,8 +323,9 @@ impl<F: Application> System<F> {
         let computed = match self.equal_size(g).kind {
             super::equal_distance::EqualSizeKind::Dist => self.equal_dist_compute_size(g),
             super::equal_distance::EqualSizeKind::Dir => self.equal_dir_compute_size(g),
+            super::equal_distance::EqualSizeKind::Cur => self.equal_cur_compute_size(g),
             kind => {
-                panic!("slot 367 (compute_size) of the equal size {kind:?} (0x4830c0, 0x480aa0) comes with task C.1fc")
+                panic!("slot 367 (compute_size) of the equal size {kind:?} (0x480aa0) comes with task C.1fi")
             }
         };
         let ok = computed || self.g_nodes[g].root_number == -1;
