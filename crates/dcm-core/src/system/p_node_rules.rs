@@ -671,8 +671,7 @@ impl<F: Application> System<F> {
     /// 4. Each node with no flag and with slot 272 (`DCM2_g_node::equal_para`, 0x277550) goes onto a stack. Only
     ///    `DCM2_equal_para` (the vtable 0xdc7e70) has an override of slot 272 (0x47f780, which gives the node itself):
     ///    the other equal size classes (0xdc6670, 0xdc4ea0, 0xdc7270, 0xdc5a70) have the base function, which gives 0.
-    ///    The port has no `DCM2_equal_para` node, thus the stack is empty, and the heap of the equal parameters does
-    ///    not occur.
+    ///    Then the heap of the equal parameters: refer to `equal_parameters_walk_4` (module `equal_para_walk`).
     ///
     /// `gdb` measured the sixth `re_evaluate` of `x2_comsol_spline` (step 376): in walk 2, `add_implied_equal_para`
     /// of the spline calls `implied_coincident` (0x466e70) and `DCM2_separated_spline_point` (0x9382c0) for each of
@@ -715,6 +714,7 @@ impl<F: Application> System<F> {
                 self.equal_parameters_walk_3(g);
             }
         }
+        self.equal_parameters_walk_4(p);
     }
 
     /// Walk 3 of [`Self::process_equal_parameters`] (the `an_alias_parametric` call at 0x46cc6b thru the

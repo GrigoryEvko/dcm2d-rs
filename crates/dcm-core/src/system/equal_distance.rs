@@ -941,19 +941,20 @@ impl<F: Application> System<F> {
 
 impl<F: Application> System<F> {
     /// `DCM2_idimension_system::mark_unresolvable_equal_distances()` (0x4653e0): each g node of `unknown_list`, from
-    /// the head, whose slot 266 (`equal_size`) is not null, gets slot 371
-    /// ([`Self::mark_unresolvable_equal_size`]) if `DCM2_equal_size_util::push_onto` puts its class onto the flagged
-    /// nodes for the first time. O(n + h²) for n g nodes and h hes nodes.
+    /// the head, whose slot 266 (`equal_size`) is not null, gets slot 371 if `DCM2_equal_size_util::push_onto` puts
+    /// its class onto the flagged nodes for the first time. Slot 371 is `DCM2_equal_para::mark_unresolvable`
+    /// (0x46ab00) for an equal parameter, and [`Self::mark_unresolvable_equal_size`] for each other class. O(n + h²)
+    /// for n g nodes and h hes nodes.
     ///
     /// # Panics
     ///
-    /// For the stops of [`Self::mark_unresolvable_equal_size`].
+    /// For the stops of slot 371.
     pub fn mark_unresolvable_equal_distances(&mut self, p: Id<Partition>) {
         let mut flagged = Vec::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             if self.g_nodes[g].equal_size.is_some() && !flagged.contains(&g) {
                 flagged.push(g);
-                self.mark_unresolvable_equal_size(g);
+                self.mark_unresolvable_slot_371(g);
             }
         }
     }
