@@ -291,8 +291,9 @@ impl<F: Application> System<F> {
     pub fn removed_measured_value(&self, v: VNode) -> Option<f64> {
         match v {
             VNode::R(n) => {
-                let node = &self.r_nodes[n];
-                let (kind, g) = (node.kind.0, node.g_node);
+                // The geometry is the g node of the list of the radius bond (`*(*(r +120) +8) +24`), which is a
+                // position child after `split_position`, and not the geometry node +240.
+                let (kind, g) = (self.r_nodes[n].kind.0, self.radius_bond_owner(n));
                 // The cases 3, 10, and 11 go to `DCM2_dm_measured_radius` (0x38a9a0): the slots 54, 57, and 58 with
                 // `true`.
                 match (kind, self.geometry(g).kind.0) {

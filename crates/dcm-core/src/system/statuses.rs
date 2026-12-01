@@ -1244,8 +1244,8 @@ impl<F: Application> System<F> {
     /// A d node that is not satisfied gives the result `false`. Then g1 gets slot 72
     /// ([`Self::not_changed`]`(g1, true, g2, true, null)`), and the d node gets the internal status 8: slot 29
     /// (`set_status(8, 0)`) after the solvability state 2, else slot 30 ([`Self::set_worse_d_status`]). An r node
-    /// that is not satisfied gives `false`, `not_changed(g, false, null, false, null)` of its g node, and slot 30 with
-    /// 8. Option 1000570 (`FCORRECT_BETWEEN_RIGID_STATUSES`, default 0) with the unusable bit (+228 0x40) gives a
+    /// that is not satisfied gives `false`, `not_changed(g, false, null, false, null)` of the g node of the list of its
+    /// radius bond (`*(*(r +120) +8) +24`, a position child after `split_position`), and slot 30 with 8. Option 1000570 (`FCORRECT_BETWEEN_RIGID_STATUSES`, default 0) with the unusable bit (+228 0x40) gives a
     /// different path in the loops 2 and 3.
     ///
     /// A part child has no cache, thus the measure of its d node calls the application. Each measure records these
@@ -1328,7 +1328,7 @@ impl<F: Application> System<F> {
                      with task L.3"
                 );
                 result = false;
-                let g = self.r_nodes[r].g_node;
+                let g = self.radius_bond_owner(r);
                 self.not_changed(g, false, None, false, None);
                 self.set_worse_r_status(r, NOT_SATISFIED);
             }

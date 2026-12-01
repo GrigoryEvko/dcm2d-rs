@@ -237,7 +237,8 @@ impl<F: Application> System<F> {
                 }
             }
             Some(super::nodes::VNode::R(r)) => {
-                let end = self.r_nodes[r].g_node;
+                // The g node of the list of the radius bond (`*(*(r +120) +8) +24`, 0xb7fb60), not the node +240.
+                let end = self.radius_bond_owner(r);
                 self.set_depth(end, d + 1, origin, rc, level + 1);
             }
             None => {}

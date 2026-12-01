@@ -229,8 +229,14 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
-        if let Some(data) = self.g_nodes[g].scalable {
-            let [h1, h2] = self.d_nodes[data.d_node].bonds;
+        if let Some((_, end)) = self.r_scalable_end(g) {
+            // `DCM2_r_scalable_g_node::not_changed` (0x35c9d0): slot 72 of the g node of the radius bond of its scale r
+            // node, with the same arguments.
+            self.not_changed(end, a1, other, a3, flag);
+            return;
+        }
+        if let Some(d) = self.d_scalable_node(g) {
+            let [h1, h2] = self.d_nodes[d].bonds;
             let (first, second) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
             self.not_changed(first, a1, Some(second), a3, flag);
             return;
@@ -315,6 +321,12 @@ impl<F: Application> System<F> {
     /// ([`Self::set_first_member`]). Slot 73 of a numeric node (0x35d8a0) calls it on the first member that is not an
     /// equal size (`numerical_first_member`).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
+        if let Some((_, end)) = self.r_scalable_end(g) {
+            // `DCM2_r_scalable_g_node::reset_not_changed_transforms` (0x35ca00): slot 73 of the g node of the radius
+            // bond of its scale r node.
+            self.reset_not_changed_transforms(end, flag);
+            return;
+        }
         self.stop_at_scalable_slot(g, 73, "reset_not_changed_transforms", 0x35_d230);
         if let Some(member) = self.numerical_first_member(g) {
             // `DCM2_numerical_g_node::reset_not_changed_transforms` (slot 73, 0x35d8a0): slot 73 of the member.
@@ -371,8 +383,14 @@ impl<F: Application> System<F> {
     /// scale d node (slot 30, `set_worse_status`), then calls `not_consistent_between` with the two ends of that d
     /// node. Slot 74 of a ladder resolved set (0xae5c80) is [`Self::ladder_set_not_consistent`].
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
-        if let Some(data) = self.g_nodes[g].scalable {
-            let d = data.d_node;
+        if let Some((r, end)) = self.r_scalable_end(g) {
+            // `DCM2_r_scalable_g_node::not_consistent` (0x35ca20): slot 30 (`set_worse_status`) of its scale r node
+            // with `s`, then slot 74 of the g node of the radius bond of that r node.
+            self.set_worse_r_status(r, s);
+            self.not_consistent(end, s);
+            return;
+        }
+        if let Some(d) = self.d_scalable_node(g) {
             self.set_worse_d_status(d, s);
             let [h1, h2] = self.d_nodes[d].bonds;
             let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -942,7 +960,7 @@ impl<F: Application> System<F> {
                 let node = match owner {
                     CfOwner::E(e) => WalkNode::E(e),
                     CfOwner::D(d) => WalkNode::D(d),
-                    CfOwner::R(r) => WalkNode::G(self.r_nodes[r].g_node),
+                    CfOwner::R(r) => WalkNode::G(self.radius_bond_owner(r)),
                 };
                 next.push((node, None));
             }
@@ -1664,8 +1682,14 @@ impl<F: Application> System<F> {
     /// (0x35d550) first gives its scale d node `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10), then runs
     /// this function. The node is not a geometry, thus slot 241 does not change it, and it has no radius bond.
     pub(crate) fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
-        if let Some(data) = self.g_nodes[g].scalable {
-            self.set_worse_d_status(data.d_node, NOT_CHANGED);
+        if let Some((r, end)) = self.r_scalable_end(g) {
+            // `DCM2_r_scalable_g_node::set_not_changed` (0x35d580): slot 69 of the g node of the radius bond of its
+            // scale r node with `true`, then `DCM2_v_node::set_not_changed` of the r node.
+            self.set_not_changed(end, true);
+            self.set_worse_r_status(r, NOT_CHANGED);
+        }
+        if let Some(d) = self.d_scalable_node(g) {
+            self.set_worse_d_status(d, NOT_CHANGED);
         }
         if self.is_variable_g(g) {
             self.variable_g_set_not_changed(g, reset);

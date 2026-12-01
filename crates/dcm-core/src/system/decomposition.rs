@@ -377,9 +377,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In the localised modes 4 and 5 (task K.5), for the `perform` of an r node and of an affine search (the
-    /// constructors of `DCM2_r_scalable_g_node` and `DCM2_affine_g_node`, task N.3), and where the hits, `possible`,
-    /// and `perform` panic.
+    /// In the localised modes 4 and 5 (task K.5), for the `perform` of an affine search (the constructor of
+    /// `DCM2_affine_g_node`, task N.3), and where the hits, `possible`, and `perform` panic.
     pub fn scalable(&mut self, p: Id<Partition>) -> bool {
         let unresolved = self.partitions[p].unresolved;
         let Some(head) = self.g_lists[unresolved].head() else {
@@ -994,7 +993,8 @@ impl<F: Application> System<F> {
     /// 3. A rigid r node with a variable (+128) gives `true`. With no variable, it gives L ≤ |v| (`comisd` with
     ///    `setbe`: a NaN gives `true`), with v the solved value (slot 95, `r_solved_value`).
     fn r_node_scalable(&self, r: Id<RNode>) -> bool {
-        let g = self.r_nodes[r].g_node;
+        // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the geometry node +240.
+        let g = self.radius_bond_owner(r);
         if matches!(self.geometry(g).kind.0, 2 | 12)
             && let Some(point) = self.concentric_point(g, false)
         {
@@ -1209,7 +1209,7 @@ impl<F: Application> System<F> {
         let node = &self.r_nodes[r];
         match node.kind.0 {
             27 => {
-                let g = node.g_node;
+                let g = self.radius_bond_owner(r);
                 let sense = if self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN {
                     self.circular_sense(g)
                 } else {

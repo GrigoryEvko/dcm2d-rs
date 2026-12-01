@@ -286,6 +286,12 @@ impl<F: Application> System<F> {
         self.d_nodes[d].s_status[k] = status;
     }
 
+    /// `DCM2_r_node::set_status(st, false)` (slot 29, 0x942a30): `DCM2_s_node::set_status` (0x9d6660). O(1).
+    pub(crate) fn set_r_status(&mut self, r: Id<crate::system::nodes::RNode>, status: i32) {
+        let k = status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = status;
+    }
+
     /// `n_internal_constraints()` (slot 200, 0x5e74d0): the sum of `n_constraints` (slot 64) of the r nodes of the
     /// first (active count) radius bonds of +176, or 0 without a list. `DCM2_r_node::n_constraints` (0x93dd30) gives
     /// 1, thus with no renormalise r node ([`Self::renormalise_n_constraints`]) the result is the active count. O(b)
