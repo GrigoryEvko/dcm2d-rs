@@ -80,6 +80,39 @@ fn parallel_or_perp(a1: Vec2, a2: Vec2, angular: f64, relative: f64, positions: 
     (angular * 10.0 > u.cross(w).abs() && relative * 100.0 > (a6 - a7).cross(w).abs()).then_some(w)
 }
 
+/// A `DCM2_dof_pp_dir_finder` (vtable 0xd8fd00) after `initialise`: the ray (+48) and the sorted entries (+16).
+struct PpDirFinder {
+    /// The start of the ray (+80)
+    origin: Vec2,
+    /// The direction of the ray (+96)
+    direction: Vec2,
+    /// The held points with their measures, sorted by the measure
+    entries: Vec<crate::system::partition::identicals::FinderEntry>,
+}
+
+impl PpDirFinder {
+    /// `DCM2_ray_2d::distance_to_vec(p)` (0x567390) of the ray: |(p − origin) × direction|. O(1).
+    fn measure(&self, p: Vec2) -> f64 {
+        (p - self.origin).cross(self.direction).abs()
+    }
+}
+
+/// `DCM2_box::add(p)` (0x2c22c0) of a box with one point or more: the corners `min` and `max` grow to hold `p`. Each
+/// compare is `comisd` with `jbe` (or `ja`), thus a NaN coordinate goes into `max`, or into `min` if `min` is NaN.
+/// O(1).
+fn box_add(min: &mut Vec2, max: &mut Vec2, p: Vec2) {
+    if !jbe(min.x, p.x) {
+        min.x = p.x;
+    } else if !jbe(p.x, max.x) {
+        max.x = p.x;
+    }
+    if !jbe(min.y, p.y) {
+        min.y = p.y;
+    } else if !jbe(p.y, max.y) {
+        max.y = p.y;
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_at_normal_dof(g2, globals)` (0x429c30): the state 4 with the option 10000 (`FCACHEING`) on and the
     /// cache status 4 (g2 globals +108), else 0. The manager globals +344 is null in the port. O(1).
@@ -161,14 +194,12 @@ impl<F: Application> System<F> {
     ///    (+104) of its manager globals. Then `DCM2_match_parametric_directions` (0x41f150), which gives `false` for
     ///    a geometry that is not an alias parametric. The first match gives the result.
     /// 2. With pairwise full supports: [`Self::find_pairwise_bisector_supports_relationship`] of the full supports,
-    ///    then `DCM2_find_full_pairwise_line_from_two_points_supports_relationship` (0x41f930), which needs two
-    ///    points.
+    ///    then [`Self::find_full_pairwise_line_from_two_points_supports_relationship`].
     /// 3. Else [`Self::find_pairwise_bisector_supports_relationship`] of the angle supports.
     ///
     /// # Panics
     ///
-    /// For a parametric support (task B.3), and for two points in the full supports (the equivalence finder
-    /// `DCM2_dof_pp_dir_finder`, task T.4).
+    /// For a parametric support (task B.3), and for the panics of the two pairwise functions.
     pub(super) fn find_matching_trans_dir(
         &self,
         trans: &TransDir,
@@ -195,16 +226,11 @@ impl<F: Application> System<F> {
             if let Some(out) = self.find_pairwise_bisector_supports_relationship(trans, fulls) {
                 return Some(out);
             }
-            // With one point or less, `DCM2_dof_pp_dir_finder::stack_points` gives no partner, thus `false`.
-            let points = fulls
-                .iter()
-                .filter(|&&s| self.geometry(s).kind == GeometryKind::POINT)
-                .count();
-            assert!(
-                points < 2,
-                "DCM2_find_full_pairwise_line_from_two_points_supports_relationship (0x41f930) of two point supports \
-                 (DCM2_dof_pp_dir_finder) comes with task T.4"
-            );
+            if let Some(out) =
+                self.find_full_pairwise_line_from_two_points_supports_relationship(trans.direction, fulls)
+            {
+                return Some(out);
+            }
         }
         self.find_pairwise_bisector_supports_relationship(trans, angles)
     }
@@ -275,6 +301,108 @@ impl<F: Application> System<F> {
             }
         }
         None
+    }
+
+    /// `DCM2_find_full_pairwise_line_from_two_points_supports_relationship(dir, list, out)` (0x41f930): the direction
+    /// of the line through two points of `list` that agrees with the jiggle. O(n log n + n·k) for n points and k
+    /// entries in the band of a query.
+    ///
+    /// 1. Two `DCM2_dof_pp_dir_finder` (0x48bcf0) of `list` ([`Self::pp_dir_finder`]): the first with the direction
+    ///    `dir`, the second with the perpendicular direction (`D3U_vec2(dir.y, −dir.x)`).
+    /// 2. For each point P of `list` from the head: `stack_points(P, true, stack, false)` (`stack_equivalent`,
+    ///    0x48b320, with no test of slot 0) of the first finder, then of the second finder, onto one stack. Each node
+    ///    Q of the stack, from the top, that has no flag gets the flag (a new flag for each P). Then
+    ///    `DCM2_dof_line_from_two_points_tests(P, Q, dir, out)` (0x41efe0): for two points,
+    ///    [`parallel_or_perp`] of `dir` and `value(Q) − value(P)` (slot 169) with the angular resolution (+96) and the
+    ///    tolerance (+104) of the manager globals, and no positions. The first match gives the result.
+    ///
+    /// # Panics
+    ///
+    /// For a point with no cache: each read of its position calls the application (task K.3).
+    fn find_full_pairwise_line_from_two_points_supports_relationship(
+        &self,
+        dir: Vec2,
+        list: &[Id<GNode>],
+    ) -> Option<Vec2> {
+        use crate::system::partition::identicals::stack_equivalent_band;
+        let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
+        assert!(
+            list.iter().all(|&g| !point(g) || !self.geometry(g).frustum_reads),
+            "the reads of a point with no cache in DCM2_find_full_pairwise_line_from_two_points_supports_relationship \
+             (0x41f930) are not ported: task K.3"
+        );
+        let finders = [
+            self.pp_dir_finder(dir, list),
+            self.pp_dir_finder(perpendicular(dir), list),
+        ];
+        let r = &self.globals.resolutions;
+        let view = self.bond_globals().view;
+        for &p in list.iter().filter(|&&g| point(g)) {
+            let own = self.g_nodes[p].geometry;
+            let position = self.bond_geometry(p).value(&view);
+            // The second finder pushes last, thus its nodes are at the top of the stack.
+            let mut stack = Vec::new();
+            for finder in finders.iter().rev() {
+                let m = finder.measure(position);
+                stack.extend(stack_equivalent_band(&finder.entries, m, r.linear, |e| {
+                    self.g_nodes[e.node].geometry != own
+                }));
+            }
+            let mut flagged = std::collections::HashSet::new();
+            for q in stack {
+                if !flagged.insert(q) || !point(q) {
+                    continue;
+                }
+                let v = self.bond_geometry(q).value(&view) - position;
+                if let Some(out) = parallel_or_perp(dir, v, r.angular, r.relative, None) {
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+
+    /// A `DCM2_dof_pp_dir_finder(globals, dir)` (0x48bcf0) after `DCM2_equivalence_finder::initialise(list, null)`
+    /// (0x48adf0). O(n log n) in the n points of `list`.
+    ///
+    /// The finder holds the points of `list` (`is_valid`, 0x489fa0: the type 0), from the head. Its ray (+48) starts at
+    /// (0, 0) with the direction `dir`. Then `setup` (0x48a320) moves the start of the ray to the centre of the box
+    /// (`DCM2_box::add`, 0x2c22c0) of the positions (slot 169) of the held points: (min + max) · 0.5. The measure
+    /// (`equivalence_measure`, 0x48a480) of each held point is then its distance to the ray, and `D3U_heapsort` with
+    /// `value_sort` sorts the entries. The tolerance (slot 1, 0x489f90) is the linear resolution (manager globals
+    /// +88).
+    fn pp_dir_finder(&self, dir: Vec2, list: &[Id<GNode>]) -> PpDirFinder {
+        use crate::system::partition::identicals::{FinderEntry, value_sort};
+        let view = self.bond_globals().view;
+        let held: Vec<(Id<GNode>, Vec2)> = list
+            .iter()
+            .filter(|&&g| self.geometry(g).kind == GeometryKind::POINT)
+            .map(|&g| (g, self.bond_geometry(g).value(&view)))
+            .collect();
+        let mut finder = PpDirFinder {
+            origin: Vec2::ZERO,
+            direction: dir,
+            entries: Vec::new(),
+        };
+        if let Some((&(_, first), rest)) = held.split_first() {
+            let (mut min, mut max) = (first, first);
+            for &(_, p) in rest {
+                box_add(&mut min, &mut max, p);
+            }
+            finder.origin = (min + max) * 0.5;
+        }
+        finder.entries = (0..)
+            .zip(&held)
+            .map(|(index, &(node, p))| FinderEntry {
+                node,
+                measure: finder.measure(p),
+                index,
+            })
+            .collect();
+        if finder.entries.len() > 1 {
+            d3u::sort::heapsort(&mut finder.entries, value_sort);
+        }
+        finder
     }
 
     /// `DCM2_dof_bisector_lines_finder::equivalence_measure(g, &m)` (0x48a290) with the direction `dir` of the finder
@@ -386,6 +514,47 @@ mod tests {
         assert_eq!(parallel_or_perp(x, Vec2::new(1.0, 1.0), angular, relative, None), None);
         let p = Some((Vec2::ZERO, Vec2::new(0.0, 1.0)));
         assert_eq!(parallel_or_perp(x, Vec2::new(1.0, 1.0), angular, relative, p), None);
+    }
+
+    #[test]
+    fn the_box_grows_to_hold_each_point() {
+        let (mut min, mut max) = (Vec2::new(1.0, 1.0), Vec2::new(1.0, 1.0));
+        box_add(&mut min, &mut max, Vec2::new(3.0, -2.0));
+        box_add(&mut min, &mut max, Vec2::new(-1.0, 4.0));
+        assert_eq!((min, max), (Vec2::new(-1.0, -2.0), Vec2::new(3.0, 4.0)));
+    }
+
+    /// The points (0, 0), (3, 0), and (0, 5): the two finders start their rays at the centre (1.5, 2.5) of the box.
+    /// With the direction (1, 0), the first point finds the second point, and the line through them is parallel to
+    /// the direction. One point gives no line.
+    #[test]
+    fn two_points_on_a_line_parallel_to_the_jiggle_give_its_direction() {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_frustum::app::AppPtr;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = [[0.0, 0.0], [3.0, 0.0], [0.0, 5.0]]
+            .into_iter()
+            .zip(1..)
+            .map(|(p, app)| {
+                s.app.shapes.insert(app, Shape::Point(p));
+                s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node")
+            })
+            .collect();
+        let finder = s.pp_dir_finder(Vec2::new(1.0, 0.0), &g);
+        assert_eq!(finder.origin, Vec2::new(1.5, 2.5));
+        assert_eq!(
+            finder.entries.iter().map(|e| e.measure).collect::<Vec<_>>(),
+            [2.5, 2.5, 2.5]
+        );
+        let dir = Vec2::new(1.0, 0.0);
+        assert_eq!(
+            s.find_full_pairwise_line_from_two_points_supports_relationship(dir, &g),
+            Some(Vec2::new(1.0, 0.0))
+        );
+        assert_eq!(
+            s.find_full_pairwise_line_from_two_points_supports_relationship(dir, &g[..1]),
+            None
+        );
     }
 
     #[test]
