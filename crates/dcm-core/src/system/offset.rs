@@ -221,6 +221,30 @@ impl<F: Application> System<F> {
         offset.distance = value;
     }
 
+    /// The root of the offset tree of `g`: slot 13 of the node data (`offset_base`). An offset node gives the root of its
+    /// parent (0x769730), and each other node gives itself. O(k) in the depth of the tree.
+    #[must_use]
+    pub fn offset_root(&self, g: Id<GNode>) -> Id<GNode> {
+        let mut node = g;
+        while let Some(parent) = self.g_nodes[node].offset_parent {
+            node = parent;
+        }
+        node
+    }
+
+    /// `DCM2_g_node::shares_offset_tree(other)` (0x76a180): `true` for two different nodes, one of them an offset node
+    /// (slot 12 of the node data, `offset_node`), with the same root ([`Self::offset_root`]). O(k) in the depth.
+    #[must_use]
+    pub fn shares_offset_tree(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        if a == b {
+            return false;
+        }
+        if self.g_nodes[a].offset_parent.is_none() && self.g_nodes[b].offset_parent.is_none() {
+            return false;
+        }
+        self.offset_root(a) == self.offset_root(b)
+    }
+
     /// The offset nodes of the tree of `node`, in the sequence of `gather_offset_tree(stack, true, true)` (0x76aa90)
     /// and its stack: the walk pushes the subtree of each offset of the list +192 from its head, then the node, and
     /// `update_cache_for_tree` pops the node first and skips it. The list puts a new offset at its head (the

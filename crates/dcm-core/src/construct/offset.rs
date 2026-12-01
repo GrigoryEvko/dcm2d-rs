@@ -1,0 +1,222 @@
+//! The offset curves in the constructions: the evaluator of `DCM2_offset_curve` and the base curve of an offset.
+//!
+//! An offset curve has no own shape. Its value at the parameter t is the value of its base curve (+392) at t, moved by
+//! the signed distance along the unit normal of the base curve (`DCM2_geometry::build_offset_data`, 0x5d8540). The base
+//! curve uses its own transforms, and the offset uses only the offset 1 of its own transform: the distance
+//! (`offset_distance`, slot 129). Thus the rigid transform of an offset is the rigid transform of its base
+//! (`DCM2_offset_curve::rigid_body`, 0x5d6ca0).
+//!
+//! The port has the offset of an ellipse. A bond geometry of an offset curve has the type of the offset, the value of
+//! its base curve, and an [`OffsetCurve`] with the transforms of the base and the distance.
+
+use d3u::geom::Vec2;
+
+use super::geometry::{BondGeometry, ViewContext};
+use super::spline_root::CurveDerivatives;
+use crate::model::kinds::GeometryKind;
+use crate::model::view::TransformSlots;
+
+/// The offset part of a bond geometry: the base curve and the distance of a `DCM2_orig_offset_curve`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct OffsetCurve {
+    /// The type of the base curve (+392)
+    pub base_kind: GeometryKind,
+    /// The five transform slots of the base curve
+    pub base_slots: TransformSlots,
+    /// The signed distance from the parent (+416)
+    pub distance: f64,
+}
+
+/// Return `s·v`: the operator `operator*(double, D3U_vec2 const&)` rounds each product. O(1).
+fn scaled(s: f64, v: Vec2) -> Vec2 {
+    Vec2::new(s * v.x, s * v.y)
+}
+
+/// The point and the first two derivatives of an offset curve with the distance `d`, from the point P, the derivatives
+/// P′ and P″ of the base curve, and the third derivative P‴ of the base curve (or `None` if the caller asks for no
+/// second derivative): `DCM2_geometry::build_offset_data(curve_data, d, &Q, &Q′, &Q″)` (0x5d8540). O(1).
+///
+/// With w = |P′| (`D3U_vec2::length`): if ε₁₀ ≤ w (`comisd` with `jbe`, thus a NaN takes this branch too), u =
+/// `normalise(P′)` and n = (u.y, −u.x). Then Q = P + d·n, k = u·P″, Q′ = P′ + (d/w)·((P″.y, −P″.x) − k·n), and Q″ =
+/// P″ + (d/w²)·((w·(P‴.y, −P‴.x) − (k + k)·(P″.y, −P″.x)) + ((k·k)·3 − P′·P‴ − P″·P″)·n). Else Q = P, Q′ = P′, and
+/// Q″ = P″.
+#[must_use]
+pub fn build_offset_data(e: CurveDerivatives, third: Option<Vec2>, d: f64, epsilon: f64) -> CurveDerivatives {
+    let (p, first, second) = (e.point, e.first, e.second);
+    let w = first.length();
+    if !crate::branch::jbe(epsilon, w) {
+        return e;
+    }
+    let u = first.normalised();
+    let n = Vec2::new(u.y, -u.x);
+    let point = p + scaled(d, n);
+    let k = u.dot(second);
+    let normal_second = Vec2::new(second.y, -second.x);
+    let first_out = first + scaled(d / w, normal_second - scaled(k, n));
+    let second_out = third.map_or(second, |p3| {
+        let normal_third = Vec2::new(p3.y, -p3.x);
+        let c = k * k * 3.0 - first.dot(p3);
+        let c = c - second.dot(second);
+        let v = scaled(w, normal_third) - scaled(k + k, normal_second);
+        let v = v + scaled(c, n);
+        second + scaled(d / (w * w), v)
+    });
+    CurveDerivatives {
+        point,
+        first: first_out,
+        second: second_out,
+    }
+}
+
+impl BondGeometry<'_> {
+    /// The offset part of the geometry.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an offset curve.
+    #[must_use]
+    pub fn offset_curve(&self) -> OffsetCurve {
+        self.offset.expect("the bond geometry is an offset curve")
+    }
+
+    /// The base curve of an offset curve: slot 114 (`offset_base`, 0x5d6d00), the geometry +392 with its own
+    /// transforms. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an offset curve.
+    #[must_use]
+    pub fn offset_base(&self) -> BondGeometry<'static> {
+        let offset = self.offset_curve();
+        BondGeometry {
+            slots: offset.base_slots,
+            ..BondGeometry::new(offset.base_kind, self.value)
+        }
+    }
+
+    /// Slot 129 of an offset curve: `DCM2_orig_offset_curve::offset_distance(transformed)` (0x5d7940). The distance
+    /// +416, and with `transformed` and a state other than 0 the offset 1 of the transform of the offset curve
+    /// (`apply_tr_offset_1_to`, 0x5b86d0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an offset curve.
+    #[must_use]
+    pub fn offset_distance(&self, ctx: &ViewContext, transformed: bool) -> f64 {
+        let d = self.offset_curve().distance;
+        if transformed && ctx.state.0 != 0 {
+            self.apply_offset_1_to(d, ctx)
+        } else {
+            d
+        }
+    }
+
+    /// Slot 61 of an offset curve with no extension: `DCM2_offset_curve::parametric_evaluator(t, &Q, &Q′, &Q″, null,
+    /// transformed, side, false)` (0x5d8b60). O(1).
+    ///
+    /// d = `offset_distance(transformed)`, then `DCM2_curve_data(base, t, transformed, side)` (0x2c0370) gives P, P′, and
+    /// P″ of the base curve, then [`build_offset_data`]. For Q″, the base gives P‴ with slot 61 and `transformed` =
+    /// `true` if the manager globals byte +19 (`best_code`) is set. The side has no effect on an ellipse.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an offset of an ellipse, and for Q″ with `best_code` clear
+    /// (`DCM2_geometry::estimate_3rd_derivative`, 0x5bb6c0, task C.1ew).
+    #[must_use]
+    pub fn offset_evaluator(
+        &self,
+        ctx: &ViewContext,
+        t: f64,
+        transformed: bool,
+        second: Option<bool>,
+    ) -> CurveDerivatives {
+        let base = self.offset_base();
+        assert!(
+            base.kind == GeometryKind::ELLIPSE,
+            "the evaluator of an offset of the geometry type {} (0x5d8b60) has no port (task C.1ew)",
+            base.kind.0
+        );
+        let d = self.offset_distance(ctx, transformed);
+        let e = base.ellipse_evaluator(ctx, t, transformed);
+        let curve = CurveDerivatives {
+            point: e.point,
+            first: e.first,
+            second: e.second,
+        };
+        let third = second.map(|best_code| {
+            assert!(
+                best_code,
+                "estimate_3rd_derivative (0x5bb6c0) of build_offset_data (0x5d8540) has no port (task C.1ew)"
+            );
+            base.ellipse_evaluator(ctx, t, true).third
+        });
+        build_offset_data(curve, third, d, ctx.epsilon)
+    }
+}
+
+/// Slot 129 of a bond geometry with `transformed`: the distance of an offset curve
+/// ([`BondGeometry::offset_distance`]), or 0.0 for each other geometry (`DCM2_geometry::offset_distance`, 0x5d6d30).
+/// O(1).
+#[must_use]
+pub fn slot_offset_distance(g: &BondGeometry, ctx: &ViewContext) -> f64 {
+    if g.offset.is_some() {
+        g.offset_distance(ctx, true)
+    } else {
+        0.0
+    }
+}
+
+/// The root of a bond between two curves of one offset tree: `DCM2_r_offset_offset(b)` (0x7693d0). O(1).
+///
+/// With d1 = slot 129 of the geometry that moves and d2 = slot 129 of the partner (each with `true`): the root is 2 if
+/// d1 > d2 (`comisd` and `setnbe`, thus a NaN gives `false`), else 1. With the order byte (+40) clear, the root is 1 if
+/// d1 > d2, else 2. `set_root` writes the root, and the result is the root.
+///
+/// # Panics
+///
+/// If the bond has no geometry that moves or no partner.
+pub fn r_offset_offset(b: &mut super::bond::BondData) -> i32 {
+    let ctx = b.globals.view;
+    let fixed = slot_offset_distance(b.fixed(), &ctx);
+    let moving = slot_offset_distance(b.moving(), &ctx);
+    let above = moving > fixed;
+    let root = if b.order {
+        i32::from(above) + 1
+    } else if above {
+        1
+    } else {
+        2
+    };
+    b.set_root(root);
+    root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_offset_of_a_circle_shaped_curve_moves_the_point_along_the_normal() {
+        // The base P(t) = (cos t, sin t) at t = 0: P = (1, 0), P′ = (0, 1), P″ = (−1, 0), P‴ = (0, −1). The normal
+        // (u.y, −u.x) of u = (0, 1) is (1, 0), thus the distance 0.5 gives the circle of the radius 1.5.
+        let e = CurveDerivatives {
+            point: Vec2::new(1.0, 0.0),
+            first: Vec2::new(0.0, 1.0),
+            second: Vec2::new(-1.0, 0.0),
+        };
+        let q = build_offset_data(e, Some(Vec2::new(0.0, -1.0)), 0.5, 1.0e-15);
+        assert_eq!(q.point, Vec2::new(1.5, 0.0));
+        assert_eq!(q.first, Vec2::new(0.0, 1.5));
+        assert_eq!(q.second, Vec2::new(-1.5, 0.0));
+    }
+
+    #[test]
+    fn a_zero_tangent_gives_the_base_values() {
+        let e = CurveDerivatives {
+            point: Vec2::new(1.0, 2.0),
+            first: Vec2::ZERO,
+            second: Vec2::new(3.0, 4.0),
+        };
+        assert_eq!(build_offset_data(e, None, 0.5, 1.0e-15), e);
+    }
+}

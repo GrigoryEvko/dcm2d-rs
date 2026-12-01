@@ -640,12 +640,29 @@ pub fn dm_relax_parameter(
                 }
                 (true, he.parameter(state, true))
             }
-            GeometryKind(19) => not_ported("the offset ellipse of dm_relax_parameter", 0x39_1ac0, "B.3"),
+            GeometryKind::OFFSET_ELLIPSE if data.kind.0 == 18 => not_ported(
+                "DCM2_ellipse_normal_near_point of an offset ellipse in dm_relax_parameter",
+                0x39_1ac0,
+                "C.1ew",
+            ),
+            GeometryKind::OFFSET_ELLIPSE => {
+                // The decompiled lines 255 thru 271: the near point of the base ellipse (slot 114) with a new help
+                // parameter of the base (the byte "unmapped" clear), then `new_parameter` of the help parameter of the
+                // offset, and slot 227 (`snapped_parameter`, 0x2745c0) gives the parameter without a change.
+                let base = curve.offset_base();
+                let mut hb = HelpParameter::new(false);
+                if super::ellipse_near::ellipse_near_point(&base, other, &mut hb, globals) == 0 {
+                    return (false, 0.0);
+                }
+                new_parameter(&mut he, hb.parameter(state, true), globals);
+                (true, he.parameter(state, true))
+            }
             _ => (false, 0.0),
         };
     }
     assert!(
-        curve.kind == GeometryKind::ELLIPSE && curve.type_bit() & PARAMETRIC_RELAX_BITS == 0,
+        matches!(curve.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+            && curve.type_bit() & PARAMETRIC_RELAX_BITS == 0,
         "DCM2_dm_relax_parameter (0x391ac0) of the geometry type {} comes with task B.3",
         curve.kind.0
     );
@@ -662,7 +679,14 @@ pub fn dm_relax_parameter(
     );
     let mut he_out = HelpParameter::new(he.unmapped);
     let mut hp_out = HelpVector::default();
-    let ok = ellipse_point_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals);
+    // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
+    // extension on the offset or on its base, the turning point of the base ellipse (slot 114).
+    let ok = if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+        let base = curve.offset_base();
+        ellipse_point_turning_point(&base, &he, other, &mut he_out, &mut hp_out, globals)
+    } else {
+        ellipse_point_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals)
+    };
     let t = if ok {
         he_out.parameter(state, true)
     } else {
@@ -723,7 +747,10 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+        ),
         "DCM2_r_p_pa (0x7892f0) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -1374,6 +1401,12 @@ pub fn dm_like_minimum_distance(
     }
     if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
+    }
+    let offset = |k: GeometryKind| k == GeometryKind::OFFSET_ELLIPSE;
+    if (offset(g1.kind) || offset(g2.kind)) && g1.kind != GeometryKind::ELLIPSE && g2.kind != GeometryKind::ELLIPSE {
+        // The type 19 is the larger type of the pair (the branch `v7 > v8` or its mirror), and its type bit 0x20000 has
+        // no bit of 0xD0070, thus the label 10 gives 0.
+        return false;
     }
     if (g1.kind, g2.kind) != (GeometryKind::POINT, GeometryKind::ELLIPSE) {
         panic!(

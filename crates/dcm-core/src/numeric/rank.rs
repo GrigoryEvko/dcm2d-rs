@@ -366,6 +366,10 @@ impl<F: Application> System<F> {
     /// If the geometry has no value (`System::read_value`).
     fn numeric_bond_geometry(&self, r: &NumericG) -> BondGeometry<'_> {
         let geometry = self.geometry(r.node);
+        assert!(
+            geometry.offset.is_none(),
+            "the numeric geometry of an offset curve in the rank (DCM2_offset_ellipse) has no port (task C.1ew)"
+        );
         BondGeometry {
             kind: geometry.kind,
             value: self.read_value(r.node).expect("a geometry of a subdiagram has a value"),
@@ -373,6 +377,7 @@ impl<F: Application> System<F> {
             copy: geometry.original.is_some(),
             frustum: None,
             spline: None,
+            offset: None,
         }
     }
 

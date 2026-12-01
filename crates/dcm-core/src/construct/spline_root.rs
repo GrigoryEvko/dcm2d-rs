@@ -360,6 +360,10 @@ pub fn parametric_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i
             let e = curve.spline_evaluator(ctx, t, true, side);
             (e.point, e.first)
         }
+        GeometryKind::OFFSET_ELLIPSE => {
+            let e = curve.offset_evaluator(ctx, t, true, None);
+            (e.point, e.first)
+        }
         other => panic!(
             "the evaluator (slot 61) of the parametric type {} comes with task G.7",
             other.0
@@ -407,6 +411,8 @@ pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: 
             first: d.first,
             second: d.second,
         }
+    } else if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+        curve.offset_evaluator(&globals.view, t, true, Some(globals.best_code))
     } else {
         curve.spline_evaluator(&globals.view, t, true, side)
     };

@@ -535,8 +535,8 @@ impl<F: Application> System<F> {
     /// statuses and the flag word +296 of a dimension node.
     ///
     /// The status 1 goes into the slot of the state and then into each slot. With manager +2224 = 1, the two
-    /// previous statuses get the current status. The flag word starts at 0 (no offset tree in the slice), and the
-    /// rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
+    /// previous statuses get the current status. The flag word starts at 0, or at 4 for two g nodes of one offset tree,
+    /// and the rules of `set_identity` (0x400e90) and of the types 0, 2, and 43 set bit 0 and bit 8 again.
     ///
     /// Then slot 52 (`activate(true)`, 0x414b30), which activates the two bonds again, and slot 258
     /// (`set_alignment(null)`, decompiled lines 68 and 69). The resolve of a solve with a fixed end makes a bond
@@ -585,6 +585,8 @@ impl<F: Application> System<F> {
             self.geometry(self.bonds[h1].g_node).kind,
             self.geometry(self.bonds[h2].g_node).kind,
         );
+        // Bit 2 of +296: the two g nodes share an offset tree (`shares_offset_tree`, 0x76a180).
+        let offset_offset = self.shares_offset_tree(self.bonds[h1].g_node, self.bonds[h2].g_node);
         let node = &mut self.d_nodes[d];
         node.stored_status = [node.s_status[k]; 2];
         node.s_status[k] = UNRESOLVED;
@@ -592,7 +594,7 @@ impl<F: Application> System<F> {
         if iteration == 1 {
             node.previous_status = [node.status; 2];
         }
-        node.flags = 0;
+        node.flags = if offset_offset { 4 } else { 0 };
         let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
         match node.kind.0 {
             6 if class(k1) == class(k2) => node.flags |= 0x101,

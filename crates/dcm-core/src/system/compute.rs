@@ -210,10 +210,14 @@ impl<F: Application> System<F> {
     /// If the geometry has no cached value and no answers of the application.
     pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         let geometry = self.geometry(g);
-        assert!(
-            geometry.offset.is_none(),
-            "the bond geometry of an offset curve (DCM2_offset_ellipse, vtable 0xdab4a0) has no port (task C.1ew)"
-        );
+        // A copy of an offset curve (a split child) reads the offset data of its original with its own slots.
+        let offset = geometry
+            .offset
+            .as_deref()
+            .or_else(|| geometry.original.and_then(|o| self.geometries[o].offset.as_deref()));
+        if let Some(offset) = offset {
+            return self.offset_bond_geometry(geometry, offset);
+        }
         // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
             axis: data.axis,
@@ -253,6 +257,36 @@ impl<F: Application> System<F> {
                     linear: self.globals.resolutions.linear,
                     accuracy: self.globals.linear_accuracy,
                 }),
+            offset: None,
+        }
+    }
+
+    /// The bond geometry of an offset curve: the type and the slots of the offset, the value of the base curve (+392,
+    /// the cached value of its root geometry), and the transforms of the base with the distance +416. O(k) in the copies
+    /// of the base.
+    ///
+    /// # Panics
+    ///
+    /// If the base curve has no cached value, or if it is an offset curve of a type with no port.
+    fn offset_bond_geometry(
+        &self,
+        geometry: &super::nodes::Geometry,
+        offset: &super::offset::OffsetGeometry,
+    ) -> BondGeometry<'static> {
+        let base = &self.geometries[offset.base];
+        BondGeometry {
+            kind: geometry.kind,
+            value: super::cached_value_of(&self.geometries, offset.base)
+                .expect("the base curve of an offset curve has a cached value"),
+            slots: geometry.slots,
+            copy: geometry.original.is_some(),
+            frustum: None,
+            spline: None,
+            offset: Some(crate::construct::offset::OffsetCurve {
+                base_kind: base.kind,
+                base_slots: base.slots,
+                distance: offset.distance,
+            }),
         }
     }
 
