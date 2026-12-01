@@ -415,8 +415,15 @@ impl<F: Application> System<F> {
             let res = self.globals.resolutions;
             // Measured with `gdb` in the CAD model 1168: the x of each degenerate solve (7 solves of two last chances,
             // 24 and 16 values) agrees in bits with the original.
-            let solved = (!s.flag_359 && maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None).solved)
-                || solve_degenerate_linear(&k, &rhs, &mut x, res.angular, res.relative, None, None).solved;
+            let solved = (!s.flag_359 && {
+                let outcome = maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None);
+                self.note_maths_frustum(s, outcome.used_lapack);
+                outcome.solved
+            }) || {
+                let outcome = solve_degenerate_linear(&k, &rhs, &mut x, res.angular, res.relative, None, None);
+                self.note_maths_frustum(s, outcome.used_lapack);
+                outcome.solved
+            };
             if !solved {
                 // LABEL_89: `jiggle_and_restart(1.0, true)` at the first iteration, else the end of `minimise`.
                 if iteration != 0 {

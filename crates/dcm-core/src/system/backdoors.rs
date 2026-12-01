@@ -65,7 +65,8 @@ pub struct BackdoorGlobals {
     pub no_transform_propagation: bool,
     /// The byte +242: the partitioning of `DCM2_idim_sys_manager::partition` (0x6ac5a0). Default 1.
     pub partitioning: bool,
-    /// The byte +243: the solve signatures of the partitions (`update_partition_solve_sigs` 0x68c3d0). Default 0.
+    /// The byte +243: the solve signatures of the partitions (`update_partition_solve_sigs` 0x68c3d0, the only
+    /// reader, refer to `System::update_partition_solve_sigs`). Default 0.
     pub partition_solve_sigs: bool,
     /// The byte +245: the minimum distance drag (`DCM2_g_node::set_drag_position` 0x433db0, and
     /// `DCM2_subdiagram::minimise` 0x6f3730). Default 0.
@@ -123,7 +124,7 @@ impl Default for BackdoorGlobals {
 impl BackdoorGlobals {
     /// Return the name of the backdoor and the offset of the first value that a solve reads and that is not its
     /// default, or `None`. The graph pictures level and the journal replay change no result of a solve: no reader
-    /// of the solver reads them. O(1).
+    /// of the solver reads them. The byte +243 (`DCM2_partition_solve_sigs`) has its reader in the port. O(1).
     #[must_use]
     pub fn first_changed(&self) -> Option<(&'static str, &'static str)> {
         let default = Self::default();
@@ -173,11 +174,6 @@ impl BackdoorGlobals {
                 self.partitioning == default.partitioning,
                 "DCM2_enable_partitioning or DCM2_disable_partitioning",
                 "+242",
-            ),
-            (
-                self.partition_solve_sigs == default.partition_solve_sigs,
-                "DCM2_partition_solve_sigs",
-                "+243",
             ),
             (
                 self.force_min_dist_drag == default.force_min_dist_drag,

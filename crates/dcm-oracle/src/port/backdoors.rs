@@ -13,7 +13,7 @@ use crate::log::{Entry, Value};
 use d3u::random::Ran;
 use d3u::search::{current_bound, quadratic_minimum};
 
-use crate::runner::backdoors::{CLASSES, Form, find, method_name};
+use crate::runner::backdoors::{BACKDOOR_STEP_ROWS, BACKDOORS, CLASSES, Form, find, method_name};
 
 /// The step of the backdoors in the texts of the C runner.
 const OP: &str = "backdoor";
@@ -215,6 +215,25 @@ impl PortPlay {
                 self.finish_return(name, Some(int(1)));
                 Ok(())
             }
+            Form::SystemBool => {
+                let work: fn(&mut PortSystem) -> bool = match name {
+                    "DCM2_used_num_occ" => |s| s.used_num_occ(),
+                    "DCM2_used_lc_solving" => |s| s.used_lc_solving(),
+                    _ => return no_port(name),
+                };
+                self.backdoor_call(name, Vec::new());
+                let result = self.guarded(work)?;
+                self.finish_return(name, Some(int(i32::from(result))));
+                Ok(())
+            }
+            Form::Signature => {
+                self.backdoor_call(name, Vec::new());
+                let (first, count, values) = self.guarded(|s| s.transformation_achieved_signature())?;
+                let mut out = vec![int(first), int(count)];
+                out.extend(values.into_iter().map(int));
+                self.finish_with(name, out, None);
+                Ok(())
+            }
             _ => no_port(name),
         }
     }
@@ -375,9 +394,62 @@ impl PortPlay {
         self.finish_return(name, result);
     }
 
+    /// The sequence of the solve statuses of the C runner (`solve_statuses` of `runner/backdoors.rs`) with the work of
+    /// `dcm_core::system::solve_statuses`: four new strings, the output of the master into the first string, the names
+    /// of the entries 1 and 2 into the first and the second string, the compare of the two strings with the third
+    /// string as the message and the fourth as the delta, and the erase of the four strings. The C runner gives one
+    /// `int` for the positions, thus its log shows only the first position.
+    fn solve_statuses(&mut self) -> StepOutcome {
+        use dcm_core::system::solve_statuses::{diff, entry_name};
+        let names: Vec<&str> = BACKDOORS[BACKDOOR_STEP_ROWS..BACKDOOR_STEP_ROWS + 5]
+            .iter()
+            .map(|(_, name, _)| *name)
+            .collect();
+        let [new, erase, output, entry, compare] = names[..] else {
+            return Err("the five rows of the solve statuses are not in the table of the C runner".to_owned());
+        };
+        // The log value of a string: at most 4000 characters (`d3u_text` of the C runner).
+        let text = |s: &[u8]| Value::Text(String::from_utf8_lossy(&s[..s.len().min(4000)]).into_owned());
+        let mut strings: [Vec<u8>; 4] = Default::default();
+        for _ in 0..4 {
+            self.class_call(new, Vec::new(), Some(int(1)));
+        }
+        self.backdoor_call(output, Vec::new());
+        let master = self.guarded(|s| s.solve_statuses_output())?;
+        strings[0] = master.into_bytes();
+        self.finish_with(output, vec![text(&strings[0])], Some(int(1)));
+        for (index, slot) in [(1, 0), (2, 1)] {
+            self.backdoor_call(entry, vec![int(index)]);
+            let result = match entry_name(index) {
+                Some(name) => {
+                    strings[slot] = name.as_bytes().to_vec();
+                    1
+                }
+                None => 0,
+            };
+            self.finish_with(entry, vec![text(&strings[slot])], Some(int(result)));
+        }
+        self.backdoor_call(compare, Vec::new());
+        let is_empty = |s: &[u8]| s.first().is_none_or(|&b| b == 0);
+        let d = diff(&strings[0], &strings[1], is_empty(&strings[2]), is_empty(&strings[3]));
+        let count = i32::try_from(d.positions.len()).unwrap_or(i32::MAX);
+        let first = d.positions.first().copied().unwrap_or(-7);
+        if let Some(message) = d.message {
+            strings[2] = message.into_bytes();
+        }
+        if let Some(delta) = d.delta {
+            strings[3] = delta.into_bytes();
+        }
+        let out = vec![int(count), int(first), text(&strings[2]), text(&strings[3])];
+        self.finish_with(compare, out, Some(int(d.result)));
+        for _ in 0..4 {
+            self.class_call(erase, Vec::new(), None);
+        }
+        Ok(())
+    }
+
     /// The step `cpp_object`: the sequence of one class of the C runner (`cpp_object` of `runner/backdoors.rs`), with
-    /// the values of the classes of `dcm-cpp` (`classes.rs`). The positioner, the solve statuses, and the rigidity
-    /// analyser have no port.
+    /// the values of the classes of `dcm-cpp` (`classes.rs`). The positioner and the rigidity analyser have no port.
     pub(super) fn cpp_object(&mut self, class: &str) -> StepOutcome {
         let Some((_, symbols)) = CLASSES.iter().find(|(name, _)| *name == class) else {
             return Err(format!(
@@ -461,6 +533,7 @@ impl PortPlay {
                 let out = vec![Value::F64(x.unwrap_or(f64::NAN).into())];
                 self.finish_with(&name(0), out, Some(int(i32::from(x.is_some()))));
             }
+            "solve_statuses" => self.solve_statuses()?,
             "brent_stepper" => {
                 let (low, high) = current_bound([0.25, 0.5, 0.75]);
                 self.backdoor_call(&name(0), Vec::new());

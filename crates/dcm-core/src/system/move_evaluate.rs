@@ -108,14 +108,23 @@ impl<F: Application> System<F> {
         if self.invalid_move_input(&nodes) {
             return MAndEOutcome::Failed;
         }
+        self.open_master_statuses();
+        let outcome = self.move_and_evaluate_window(moves, &nodes, mode);
+        self.close_master_statuses();
+        outcome
+    }
+
+    /// The steps of [`Self::move_and_evaluate_manager`] between the unlock of the master solve statuses and their
+    /// lock.
+    fn move_and_evaluate_window(&mut self, moves: &[Move], nodes: &[Id<GNode>], mode: SolvingMode) -> MAndEOutcome {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         self.last_result = dcm_types::enums::EvaluationType::EvalAborted;
         if self.user_abort(true) {
             return MAndEOutcome::Aborted;
         }
-        let outcome = self.move_and_evaluate_body(moves, &nodes, mode);
-        self.mande_cleanup(&nodes);
+        let outcome = self.move_and_evaluate_body(moves, nodes, mode);
+        self.mande_cleanup(nodes);
         outcome
     }
 
@@ -135,6 +144,25 @@ impl<F: Application> System<F> {
         }
         let order = self.partition_list.clone();
         let split = self.partition_moves(&order, moves);
+        // `DCM2_unlock_ids_list_solve_statuses` (0x63cf20, 0x63cf70) on the partition list, until the output, also
+        // after an abort.
+        self.unlock_partition_statuses(&order);
+        let outcome = self.move_and_evaluate_list(&order, &split, moves, nodes, mode);
+        let list = self.partition_list.clone();
+        self.lock_partition_statuses(&list);
+        outcome
+    }
+
+    /// The steps of [`Self::move_and_evaluate_body`] on the partition list `order`: the setup, the refresh, the
+    /// solves, and the output. `split` holds the moves of each partition.
+    fn move_and_evaluate_list(
+        &mut self,
+        order: &[Id<Partition>],
+        split: &[PartitionMoves],
+        moves: &[Move],
+        nodes: &[Id<GNode>],
+        mode: SolvingMode,
+    ) -> MAndEOutcome {
         self.mande_setup(nodes);
         let stack = self.stack_partitions();
         self.update_cache(&stack, MOVE_CALL, FULL_MASK);
@@ -143,7 +171,7 @@ impl<F: Application> System<F> {
             self.depths_from_driving = false;
         }
         let mut outcome = MAndEOutcome::SolvedExactly;
-        for (&p, data) in order.iter().zip(&split) {
+        for (&p, data) in order.iter().zip(split) {
             let result = self.move_and_evaluate_partition(p, data, mode as i32);
             if self.user_abort(false) {
                 self.depths_from_driving = byte_56;

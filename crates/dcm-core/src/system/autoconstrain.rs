@@ -114,22 +114,33 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// For the work of a type (task C.1fe), and for the panics of the steps.
     pub fn autoconstrain(&mut self, request: &AutoconRequest) -> AutoconResult {
+        self.open_master_statuses();
+        let result = self.autoconstrain_window(request);
+        self.close_master_statuses();
+        self.send_frustum_reads();
+        result
+    }
+
+    /// The steps of [`Self::autoconstrain`] between the unlock of the master solve statuses and their lock. After
+    /// `merge_all`, the main partition gets `DCM2_unlock_ids_solve_statuses` (0x63cea0, 0x63ced0) until the second
+    /// abort test.
+    fn autoconstrain_window(&mut self, request: &AutoconRequest) -> AutoconResult {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         self.last_result = EvaluationType::NotEval;
         if self.user_abort(true) {
-            self.send_frustum_reads();
             return AutoconResult::Aborted;
         }
         self.merge_all();
         let main = self.main;
+        self.unlock_partition_statuses(&[main]);
         self.idim_autoconstrain(main, request);
         let result = if self.user_abort(false) {
             AutoconResult::Aborted
         } else {
             AutoconResult::Succeeded
         };
-        self.send_frustum_reads();
+        self.lock_partition_statuses(&[main]);
         result
     }
 

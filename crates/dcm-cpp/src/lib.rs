@@ -28,7 +28,8 @@
 //! `DCM_*` function, the variable `DCM_application_pointer`, and the backdoor `DCM2_set_all_numerical` of `dcm-capi`,
 //! as the original does.
 //!
-//! [`backdoors`] exports the backdoors `DCM2_*` of the original that have a port. The crate test `exports.rs` gives the
+//! [`backdoors`] exports the backdoors `DCM2_*` of the original that have a port, and [`statuses`] the backdoors of the
+//! solve statuses and of the transformation achieved signature. The crate test `exports.rs` gives the
 //! C++ functions of the original that this library does not export yet, in `tests/not_exported.txt`.
 //!
 //! The original has no `SONAME` and no symbol versions, and this library has none too. The application finds it by the
@@ -43,6 +44,7 @@
 pub mod backdoors;
 pub mod classes;
 pub mod methods;
+pub mod statuses;
 
 /// Write the name of a method and the cause of a stop, and stop the process.
 #[cold]

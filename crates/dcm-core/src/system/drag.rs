@@ -104,6 +104,8 @@ impl<F: Application> System<F> {
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_internal(drags, option, mode as i32);
+        // `output_signatures_and_checksums_drag` (0x698a90): the fill of the transformation achieved signature.
+        self.fill_achieved_signature(drags);
         self.send_frustum_reads();
         result
     }
@@ -115,8 +117,9 @@ impl<F: Application> System<F> {
     ///
     /// A partition list with at least one node gives the stack of [`Self::active_partitions`] with all of them, also
     /// for the third call with one configuration (decompiled line 208). An empty list gives the steps of
-    /// [`Self::dynamic_evaluate`]. The signatures of the drag (`output_signatures_and_checksums_drag`) need the
-    /// manager globals byte +255, which the port does not set. The list changes only the stack, thus a system with
+    /// [`Self::dynamic_evaluate`]. `output_signatures_and_checksums_drag` (0x698a90) fills the transformation achieved
+    /// signature ([`Self::fill_achieved_signature`]). Its print of the signatures needs the manager globals byte +255,
+    /// which the port does not set. The list changes only the stack, thus a system with
     /// variables and equations takes the steps of [`Self::dynamic_evaluate`] for each partition of the stack.
     pub fn dynamic_evaluate_partitions(
         &mut self,
@@ -128,6 +131,8 @@ impl<F: Application> System<F> {
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_listed(Some(partitions), drags, option, mode as i32);
+        // `output_signatures_and_checksums_drag` (0x698a90): the fill of the transformation achieved signature.
+        self.fill_achieved_signature(drags);
         self.send_frustum_reads();
         result
     }
@@ -178,6 +183,22 @@ impl<F: Application> System<F> {
         option: i32,
         mode: i32,
     ) -> (EvaluationType, DraggingResult) {
+        self.open_master_statuses();
+        let result = self.dynamic_evaluate_window(partitions, drags, option, mode);
+        self.close_master_statuses();
+        result
+    }
+
+    /// The steps of [`Self::dynamic_evaluate_listed`] between the unlock of the master solve statuses and their lock.
+    /// The stack gets `DCM2_unlock_ids_stack_solve_statuses` (0x63cfd0, 0x63d040) from before the last commands of
+    /// its partitions to the output, also after an abort.
+    fn dynamic_evaluate_window(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        drags: &[Drag],
+        option: i32,
+        mode: i32,
+    ) -> (EvaluationType, DraggingResult) {
         self.re_evaluate_checker = None;
         self.last_result = EvaluationType::EvalAborted;
         if self.user_abort(true) {
@@ -209,14 +230,29 @@ impl<F: Application> System<F> {
                     .collect()
             })
             .collect();
-        for (&p, drags) in stack.iter().zip(&split) {
+        self.unlock_partition_statuses(&stack);
+        let result = self.dynamic_evaluate_stack(&stack, &split, option, mode);
+        self.lock_partition_statuses(&stack);
+        result
+    }
+
+    /// The steps of [`Self::dynamic_evaluate_listed`] on the stack: the last commands, the refresh, the solves, and
+    /// the output. `split` holds the drags of each partition of the stack.
+    fn dynamic_evaluate_stack(
+        &mut self,
+        stack: &[Id<Partition>],
+        split: &[Vec<Drag>],
+        option: i32,
+        mode: i32,
+    ) -> (EvaluationType, DraggingResult) {
+        for (&p, drags) in stack.iter().zip(split) {
             if self.next_dynamic_evaluate_is_full(p, drags, option, mode) {
                 self.partitions[p].last_command = 0;
             }
         }
-        self.update_cache(&stack, ManagerCall::DYNAMIC_EVALUATE, FULL_MASK);
+        self.update_cache(stack, ManagerCall::DYNAMIC_EVALUATE, FULL_MASK);
         let (mut reused, mut counted, mut failed) = (0, 0, false);
-        for (&p, drags) in stack.iter().zip(&split) {
+        for (&p, drags) in stack.iter().zip(split) {
             self.use_g2(p);
             let solved = self.dynamic_evaluate_partition(p, drags, option, mode);
             if self.user_abort(false) {
@@ -232,7 +268,7 @@ impl<F: Application> System<F> {
             }
             failed |= result == DraggingResult::Failed;
         }
-        self.output_data(&stack);
+        self.output_data(stack);
         let outcome = if failed {
             DraggingResult::Failed
         } else {
@@ -453,9 +489,11 @@ impl<F: Application> System<F> {
         };
         // The decompiled lines 170 thru 175: a partition with `e_status` (the drag after a drag with no reset) uses
         // its plan again. `update_solve_sigs` (0x63c8e0) gives slot 81 to each node of the resolved list, which only
-        // counts the solve statuses that the port does not keep.
+        // counts the solve statuses.
         let reused = self.partitions[p].e_status != 0;
-        if !reused {
+        if reused {
+            self.update_solve_sigs(p);
+        } else {
             let nodes = self.partitions[p].drag_arrays.nodes.clone();
             self.resolve_geometries_with(p, &nodes, true);
             if self.user_abort(false) {

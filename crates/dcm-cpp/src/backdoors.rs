@@ -29,7 +29,12 @@ use crate::fatal;
 /// # Safety
 ///
 /// `ds` must be null or an object of a constructor of this library.
-unsafe fn on_system<R>(ds: *mut c_void, name: &str, failure: R, work: impl FnOnce(&mut System<CApp>) -> R) -> R {
+pub(crate) unsafe fn on_system<R>(
+    ds: *mut c_void,
+    name: &str,
+    failure: R,
+    work: impl FnOnce(&mut System<CApp>) -> R,
+) -> R {
     let ds: *mut ffi::dimension_system = ds.cast();
     // SAFETY: the caller guarantees null or an object of this library.
     if unsafe { app_address(ds) }.is_null() {

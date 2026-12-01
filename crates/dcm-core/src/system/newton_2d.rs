@@ -13,10 +13,12 @@
 //!
 //! A step that gets to a bound (the `DCM2_nr2_step` actions of `generate_step`), a bound action of
 //! `check_parameters` or `update_bounds`, and a step with a small determinant (`generate_zero_curvature_step`) stop
-//! with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 are not in the port,
-//! as in [`super::newton_1d`]. The field documentation gives the offset of each field in `DCM2_newtraph_2D`.
+//! with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 go to the log of the
+//! thread (`solve_statuses::record`), as in [`super::newton_1d`]. The field documentation gives the offset of each
+//! field in `DCM2_newtraph_2D`.
 
 use super::newton_1d::{BOUND, Nr1Geometry, Nr1Limits, bracket_limits};
+use super::solve_statuses::{Stat, Write, record};
 
 /// The minimum step of the base functions `DCM2_SI_newtraph_2D::NR2_min_step_u` (0x449fb0) and `NR2_min_step_v`
 /// (0x449fc0): the double 1e-14 at 0xb90cd8.
@@ -201,11 +203,16 @@ impl Newton2d {
             self.result = self.x;
             return Some(self.x);
         }
+        // The solve status 27 of the g2 globals of the caller gets 1. Each end of the loop gives the iteration count to
+        // the status 26 and to the worst value 4 (refer to `solve_statuses::record`).
+        record(Write::Increment(Stat::Nr2Calls, 1));
         let mut iteration = 0;
         loop {
             if si.solved(self.derivs.r1, self.derivs.r2) {
                 (self.status, self.failure) = (SOLVED, 0);
                 self.result = self.x;
+                record(Write::Increment(Stat::Nr2TotLoops, iteration));
+                record(Write::Worst(Stat::WorstNr2Steps, iteration));
                 return Some(self.x);
             }
             if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds() {
@@ -216,6 +223,8 @@ impl Newton2d {
                 break;
             }
         }
+        record(Write::Increment(Stat::Nr2TotLoops, iteration));
+        record(Write::Worst(Stat::WorstNr2Steps, iteration));
         if self.status == 5 {
             self.result = self.x;
             return Some(self.x);

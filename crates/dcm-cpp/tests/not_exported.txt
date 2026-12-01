@@ -2,16 +2,6 @@
 # exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
 # these. Remove a line when its symbol gets a port. Lines that start with # are comments.
 
-# Backdoors that read the solve statuses (DCM2_solve_statuses at manager globals +48), which the port does not keep.
-_Z17DCM2_used_num_occPv
-_Z20DCM2_used_lc_solvingPv
-_Z24DCM2_diff_solve_statusesPvRK10D3U_stringS2_PiS3_RS0_S4_
-_Z24DCM2_get_internal_stringv
-_Z26DCM2_erase_internal_stringP10D3U_string
-_Z26DCM2_solve_statuses_outputPvR10D3U_string
-_Z32DCM2_solve_statuses_entry_stringPviR10D3U_string
-_Z42DCM2_get_transformation_achieved_signaturePvPiS0_S0_
-
 # Backdoors with the lists of the partitions of a node (get_part_X_of_node 0x6981c0, my_partition 0x2b26c0).
 _Z17DCM2_my_partitionP11DCM2_g_nodePPPv
 _Z23DCM2_get_part_d_of_nodeP9DCM2_nodePP11DCM2_d_nodePPv
