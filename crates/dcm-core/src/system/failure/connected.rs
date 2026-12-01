@@ -1705,15 +1705,10 @@ impl<F: Application> System<F> {
     ///
     /// A node with a type bit of 0xA703800 does not change. For a different node, v is the slot S(state) of the
     /// apply-transforms state. In the states 4, 5, 8, and 13 (the bit set 0x2130), if the g2 byte +136 is 0, slot v
-    /// becomes the inverse of slot 1 (`set_inverse` with E, 0xb17a40). In each other case, slot v becomes the identity.
-    /// With the argument `true`, the original does not read bit 0 of the geometry byte +372.
-    ///
-    /// `set_inverse` and `inverse` (0xb17120) give the same bits for two scales of the kind 0. The port has
-    /// `set_inverse` only for these scales.
-    ///
-    /// # Panics
-    ///
-    /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5).
+    /// becomes the inverse of slot 1 (`set_inverse` with E, 0xb17a40, [`Transform2d::set_inverse`]). In each other
+    /// case, slot v becomes the identity, and for the types 8 and 9 the directed identity of the scale direction
+    /// (slot 77 or 78 with (false, true)). With the argument `true`, the original does not read bit 0 of the geometry
+    /// byte +372.
     ///
     /// An equal size has its own slot 241 (`DCM2_equal_scalar::reset_geometry_transform`, 0x47f860): it calls slot 27
     /// of its scalar freedom (+208), `DCM2_scalar_freedom::reset_transform(true)` (0x599a60). Refer to
@@ -1739,19 +1734,15 @@ impl<F: Application> System<F> {
             return;
         }
         let v = state.slot();
-        let slots = &mut geometry.slots.slots;
         if state.composes_with_slot_1() && !undone {
-            assert!(
-                slots[1].scale.kind() == 0 && slots[v].scale.kind() == 0,
-                "DCM2_transform_2d::set_inverse (0xb17a40) of a scale comes with task B.5"
-            );
-            slots[v] = slots[1].inverse(epsilon);
+            let slots = &mut geometry.slots.slots;
+            let slot_1 = slots[1];
+            slots[v].set_inverse(&slot_1, epsilon);
+        } else if matches!(geometry.kind.0, 8 | 9) {
+            let e = self.aniso_set_direction(g, true);
+            self.geometry_mut(g).slots.slots[v].set_directed_identity(e);
         } else {
-            assert!(
-                !matches!(geometry.kind.0, 8 | 9),
-                "the directed identity in DCM2_geometry::reset_transform (0x5b3300) comes with task B.5"
-            );
-            slots[v].set_identity();
+            geometry.slots.slots[v].set_identity();
         }
     }
 

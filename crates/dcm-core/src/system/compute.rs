@@ -1989,9 +1989,8 @@ impl<F: Application> System<F> {
     /// 243, 0x4800a0) resets the transforms of its scalar freedom
     /// ([`crate::model::scalar_freedom::reset_for_compute`]), then its t status becomes 2.
     ///
-    /// # Panics
-    ///
-    /// For the scalable sets of the types 8 and 9 (task B.5).
+    /// The directed identity of a uni- or a bi-scalable set asks for the scale direction
+    /// ([`Self::aniso_set_direction`]) only at the point where the original calls the slot 77 or 78.
     pub(crate) fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
         if self.is_variable_g(g) {
             self.variable_g_reset_for_compute(g);
@@ -2009,15 +2008,17 @@ impl<F: Application> System<F> {
             crate::model::scalar_freedom::reset_for_compute(&mut size.transforms, state, undo, undone);
         }
         node.t_status[k] = TStatus::Exact;
-        let geometry = &mut self.geometries[node.geometry];
+        let id = node.geometry;
+        let geometry = &self.geometries[id];
         if geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }
         let held = geometry.flags_372 & 1 != 0;
-        let kind = geometry.kind;
-        geometry
-            .slots
-            .reset_for_compute(state, kind, held, r.angular, r.relative);
+        let anisotropic = matches!(geometry.kind.0, 8 | 9);
+        let mut slots = geometry.slots;
+        let mut direction = || anisotropic.then(|| self.aniso_set_direction(g, true));
+        slots.reset_for_compute(state, held, r.angular, r.relative, &mut direction);
+        self.geometries[id].slots = slots;
     }
 
     /// Reset a partition before a compute pass: `DCM2_idimension_system::reset_for_compute(a1)` (0x638420). O(n)

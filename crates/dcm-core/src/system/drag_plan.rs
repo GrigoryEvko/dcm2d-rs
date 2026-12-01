@@ -698,11 +698,8 @@ impl<F: Application> System<F> {
     /// v is the slot S(state). In the states 4, 5, 8, and 13 (the bit set 0x2130), with the g2 byte +136 clear: with
     /// `a1` or with bit 0 of the geometry byte +372 clear, slot v becomes the inverse of slot 1. Else slot v becomes
     /// the identity, and bit 2 of +376 goes. In each other case, slot v becomes the identity. The identity of the types
-    /// 8 and 9 is the directed identity of the scale direction (slot 77 or 78 with (false, true)).
-    ///
-    /// # Panics
-    ///
-    /// For the inverse of a slot with a scale (task B.5).
+    /// 8 and 9 is the directed identity of the scale direction (slot 77 or 78 with (false, true)). The inverse is
+    /// `set_inverse(slot 1, E)` ([`Transform2d::set_inverse`]): slot v keeps the kind of its scale object.
     pub fn reset_transform(&mut self, g: Id<GNode>, a1: bool) {
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
@@ -712,11 +709,8 @@ impl<F: Application> System<F> {
         let held = geometry.flags_372 & 1 != 0;
         if state.composes_with_slot_1() && !undone && (a1 || !held) {
             let slots = &mut geometry.slots.slots;
-            assert!(
-                slots[1].scale.kind() == 0 && slots[v].scale.kind() == 0,
-                "DCM2_transform_2d::set_inverse (0xb17a40) of a scale comes with task B.5"
-            );
-            slots[v] = slots[1].inverse(epsilon);
+            let slot_1 = slots[1];
+            slots[v].set_inverse(&slot_1, epsilon);
             return;
         }
         if matches!(geometry.kind.0, 8 | 9) {

@@ -374,9 +374,7 @@ pub fn get_improved_dimension_points(
 ///
 /// # Panics
 ///
-/// For a transform with a scale: `DCM2_transform_2d::set_inverse` (0xb17a40) of a scale is not measured against
-/// [`Transform2d::inverse`](crate::model::transform::Transform2d::inverse) (task B.3). Also for the panics of
-/// [`get_dimension_points_with_tolerances`] and [`find_help_points`].
+/// For the panics of [`get_dimension_points_with_tolerances`] and [`find_help_points`].
 #[allow(clippy::too_many_arguments)]
 pub fn failed_dimension_points(
     g1: &BondGeometry,
@@ -388,20 +386,20 @@ pub fn failed_dimension_points(
     view: &ViewContext,
     tol: PointTolerances,
 ) -> i32 {
-    use crate::model::transform::Scale;
+    use crate::model::transform::Transform2d;
     if !(has_radius(g1) || has_radius(g2)) {
         return get_dimension_points_with_tolerances(g1, g2, data, root, h1, h2, view, tol);
     }
     let state = view.state;
     let from_start = [g1, g2].map(|g| g.slots.slots[state.slot()]);
-    assert!(
-        from_start.iter().all(|t| t.scale == Scale::Identity),
-        "DCM2_transform_2d::set_inverse (0xb17a40) of a scale in failed_dimension_points (0x38fd90) comes with task \
-         B.3"
-    );
+    let back = from_start.map(|t| {
+        let mut inverse = Transform2d::IDENTITY;
+        inverse.set_inverse(&t, view.epsilon);
+        inverse
+    });
     let (mut s1, mut s2) = (*g1, *g2);
-    s1.apply_transform(&from_start[0].inverse(view.epsilon), view);
-    s2.apply_transform(&from_start[1].inverse(view.epsilon), view);
+    s1.apply_transform(&back[0], view);
+    s2.apply_transform(&back[1], view);
     let r = get_dimension_points_with_tolerances(&s1, &s2, data, root, h1, h2, view, tol);
     if r == 0 {
         return 0;

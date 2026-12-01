@@ -68,11 +68,8 @@ impl<F: Application> System<F> {
     /// 0 gets this function. Thus each node of the resolved list gets the bit.
     ///
     /// `gdb` measured `b3_comsol_spline` (the step 30) and the CAD model of the seed 100: the mark of the spline marks
-    /// the points of the resolved list that do not have the bit, in the sequence of the list.
-    ///
-    /// # Panics
-    ///
-    /// For a set: no scenario reaches its walk (task K.5).
+    /// the points of the resolved list that do not have the bit, in the sequence of the list. A scalable set walks
+    /// the same list: the set g node is in the lists of its partition.
     pub fn mark_incremental(&mut self, g: Id<GNode>) {
         self.g_nodes[g].flags |= G_INCREMENTAL;
         let geometry = self.geometry(g);
@@ -81,10 +78,6 @@ impl<F: Application> System<F> {
         if !(4..=6).contains(&kind) && !set {
             return;
         }
-        assert!(
-            !set,
-            "the walk of the resolved list in mark_incremental (0x5f3fa0) of a set comes with task K.5"
-        );
         let p = self.partition_of(g);
         for node in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
             if self.g_nodes[node].flags & G_INCREMENTAL == 0 {

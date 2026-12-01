@@ -226,6 +226,10 @@ type Apply = unsafe extern "C" fn(*const RawTransform, *mut [f64; 2]);
 type Compose = unsafe extern "C" fn(*const RawTransform, *mut RawTransform, *const f64, *const f64, bool);
 /// The signature of `inverse(double const &)`, with the result memory first.
 type Inverse = unsafe extern "C" fn(*mut RawTransform, *const RawTransform, *const f64) -> *mut RawTransform;
+/// The signature of `set_inverse(DCM2_transform_2d const *, double const &)`. The result is a C++ `bool` in `al`.
+type SetInverse = unsafe extern "C" fn(*mut RawTransform, *const RawTransform, *const f64) -> u8;
+/// The signature of `operator=(DCM2_transform_2d const &)`.
+type Assign = unsafe extern "C" fn(*mut RawTransform, *const RawTransform) -> *mut RawTransform;
 /// The signature of `set_average(T1, T2, tolL, a4, tolR, tolT)`.
 type SetAverage = unsafe extern "C" fn(
     *mut RawTransform,
@@ -299,6 +303,10 @@ pub struct Transforms {
     compose: Compose,
     /// `inverse(double const &)` (0xb17120)
     inverse: Inverse,
+    /// `set_inverse(DCM2_transform_2d const *, double const &)` (0xb17a40)
+    set_inverse: SetInverse,
+    /// `operator=(DCM2_transform_2d const &)` (0xb16d10)
+    assign: Assign,
     /// `set_average` (0xb180b0)
     set_average: SetAverage,
     /// `then_rotate(P, u, v)` (0xb18430)
@@ -411,6 +419,10 @@ mod names {
     pub const COMPOSE: &str = "_ZNK17DCM2_transform_2d5applyEPS_RKdS2_b";
     /// `DCM2_transform_2d::inverse(double const&) const`
     pub const INVERSE: &str = "_ZNK17DCM2_transform_2d7inverseERKd";
+    /// `DCM2_transform_2d::set_inverse(DCM2_transform_2d const*, double const&)`
+    pub const SET_INVERSE: &str = "_ZN17DCM2_transform_2d11set_inverseEPKS_RKd";
+    /// `DCM2_transform_2d::operator=(DCM2_transform_2d const&)`
+    pub const ASSIGN: &str = "_ZN17DCM2_transform_2daSERKS_";
     /// `DCM2_transform_2d::set_average(...)`
     pub const SET_AVERAGE: &str = "_ZN17DCM2_transform_2d11set_averageEPS_S0_RKdS2_S2_S2_";
     /// `DCM2_transform_2d::then_rotate(DCM2_vec_2d const&, double const&, double const&)`
@@ -453,6 +465,8 @@ impl Transforms {
                 apply: l.function(names::APPLY)?,
                 compose: l.function(names::COMPOSE)?,
                 inverse: l.function(names::INVERSE)?,
+                set_inverse: l.function(names::SET_INVERSE)?,
+                assign: l.function(names::ASSIGN)?,
                 set_average: l.function(names::SET_AVERAGE)?,
                 then_rotate: l.function(names::THEN_ROTATE)?,
                 then_rotate_tolerance: l.function(names::THEN_ROTATE_TOLERANCE)?,
@@ -577,6 +591,28 @@ impl Transforms {
                 raw: result.assume_init(),
             }
         }
+    }
+
+    /// `set_inverse(a, tol)` (0xb17a40) on `target`. The result is the invertible test of the scale of `a`.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`Transforms::scale`].
+    pub unsafe fn set_inverse(&self, target: &mut OriginalTransform, a: &OriginalTransform, tol: f64) -> bool {
+        // SAFETY: the method reads `a` and changes `target`. A kind-0 scale object of `target` is replaced with a
+        // new object of the factory, which `target` then owns.
+        unsafe { (self.set_inverse)(&raw mut target.raw, &raw const a.raw, &raw const tol) != 0 }
+    }
+
+    /// `operator=(src)` (0xb16d10) on `target`.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`Transforms::scale`].
+    pub unsafe fn assign(&self, target: &mut OriginalTransform, src: &OriginalTransform) {
+        // SAFETY: the method reads `src` and changes `target`. A kind-0 scale object of `target` is replaced with a
+        // new object of the factory, which `target` then owns.
+        unsafe { (self.assign)(&raw mut target.raw, &raw const src.raw) };
     }
 
     /// `set_average(T1, T2, tolL, a4, tolR, tolT)` (0xb180b0) on `target`.

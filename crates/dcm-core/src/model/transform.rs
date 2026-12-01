@@ -190,6 +190,47 @@ impl Scale {
         }
     }
 
+    /// Set the inverse of `a` and keep the kind: slot 6 (`set_inverse(a, tol)`). O(1).
+    ///
+    /// - Kind 0 (0x2668e0): nothing.
+    /// - Kind 1 (0xb158d0): λ = 1.0 / (slot 26 of `a`) if `a` is not kind 0, is invertible to `tol`, and is
+    ///   isotropic to `tol` (a kind 2). Else λ = 1.0.
+    /// - Kind 2 (0xb15610): slot 2 if `a` is not kind 0 and not invertible to `tol`. Else e = the slot 21 of `a`,
+    ///   λ1 = 1.0 / (slot 28 of `a`), and λ2 = 1.0 / (slot 29 of `a`), or 1.0 for a kind 0.
+    pub fn set_inverse(&mut self, a: &Self, tol: f64) {
+        match self {
+            Self::Identity => {}
+            Self::Iso(lambda) => {
+                let invert = a.kind() != 0 && a.is_invertible(tol) && (a.kind() <= 1 || a.is_isotropic_to(tol));
+                *lambda = if invert { 1.0 / a.iso_scale() } else { 1.0 };
+            }
+            Self::Orth { lambda1, lambda2, e } => {
+                if a.kind() != 0 && !a.is_invertible(tol) {
+                    self.set_identity();
+                } else if a.kind() == 0 {
+                    (*lambda1, *lambda2, *e) = (1.0, 1.0, a.e1());
+                } else {
+                    (*lambda1, *lambda2, *e) = (1.0 / a.lambda1(), 1.0 / a.lambda2(), a.e1());
+                }
+            }
+        }
+    }
+
+    /// `DCM2_scaling_factory::make_inverse_scaling` (0xb16480) for the kinds 1 and 2: a new scale of the same kind
+    /// with the inverse factors and, for kind 2, the eigenvector of `self`. Kind 0 gives kind 0. O(1).
+    #[must_use]
+    pub fn inverse_scaling(&self) -> Self {
+        match *self {
+            Self::Identity => Self::Identity,
+            Self::Iso(lambda) => Self::Iso(1.0 / lambda),
+            Self::Orth { lambda1, lambda2, e } => Self::Orth {
+                lambda1: 1.0 / lambda1,
+                lambda2: 1.0 / lambda2,
+                e,
+            },
+        }
+    }
+
     /// Apply `other` after this scale: slot 9 (`then_scale`).
     ///
     /// Kind 0 does nothing (0x266900). Kind 1 gives `λ = λ_other · λ` (0xb1b990). Kind 2 multiplies the two
@@ -546,12 +587,8 @@ impl Transform2d {
     /// Return the inverse: `inverse(const double &tol)` (0xb17120).
     ///
     /// A scale that is not invertible to `tol` gives the identity. Kind 0 gives `(c, −s)`, the turned negative
-    /// translation, and negative offsets.
-    ///
-    /// # Panics
-    ///
-    /// For a kind-2 scale. Its inverse comes with the bi-scalable sets (TODO: task B.5, `make_inverse_scaling`
-    /// of kind 2 at 0xb17120).
+    /// translation, and negative offsets. Kind 2 gives the inverse scale (`make_inverse_scaling`, 0xb16480) turned
+    /// by (c, s), and the offsets 0.
     #[must_use]
     pub fn inverse(&self, tol: f64) -> Self {
         if !self.scale.is_invertible(tol) {
@@ -596,8 +633,93 @@ impl Transform2d {
                     ty,
                 }
             }
-            Scale::Orth { .. } => panic!("the inverse of an anisotropic scale is not ported yet (task B.5)"),
+            Scale::Orth { .. } => {
+                // 0xb174e0 thru 0xb175b2: the inverse scale turns by (c, s) and applies to (−tx, −ty) before the
+                // inverse rotation. The offsets become 0.
+                let mut inverse = self.scale.inverse_scaling();
+                inverse.rotate(c, s);
+                let (px, py) = inverse.apply(-self.tx, -self.ty);
+                Self {
+                    offset_1: 0.0,
+                    offset_2: 0.0,
+                    scale: inverse,
+                    c,
+                    s: -s,
+                    tx: (px * c) - (s * py),
+                    ty: (c * py) + (s * px),
+                }
+            }
         }
+    }
+
+    /// Set the inverse of `a`: `set_inverse(const DCM2_transform_2d *a, const double &tol)` (0xb17a40). The result
+    /// is the invertible test of the scale of `a` (`true` for kind 0). O(1).
+    ///
+    /// Unlike [`Self::inverse`], the scale object of `self` keeps its kind if it is not kind 0. The steps, from the
+    /// disassembly, with (c', s') = (c, −s) of `a`, which are written first:
+    ///
+    /// - A kind-0 scale of `a`: the translation `((ty·s) − (tx·c), ((−ty)·c) − (tx·s))`, slot 2 of the scale of
+    ///   `self`, and the negative offsets.
+    /// - A scale of `a` that is not invertible to `tol`: the translation (0.0, 1.0) (the constant at 0xb989a0), slot
+    ///   2, and the offsets 0.
+    /// - Else a kind-0 scale of `self` becomes a copy of the scale of `a` (`make_scaling`), and then its slot 6
+    ///   ([`Scale::set_inverse`]) gets the scale of `a`.
+    ///   - Kind 2 for `self`: slot 11 (`rotate(c, s)` of `a`), the translation (−tx, −ty) of `a` through slot 24,
+    ///     and then the translation `(s'·ty + c'·tx, c'·ty + tx·(−s'))`.
+    ///   - Else the translation `((−tx)·c' + (−ty)·s', s'·tx + (−ty)·c')`. Then slot 2 if `a` is kind 0 or the
+    ///     identity to `tol` (slot 17), else slot 24 on the translation.
+    ///   - The offsets: if `a` is kind 2 and not isotropic (slot 16), they do not change. Else they become the
+    ///     negative offsets of `a`, multiplied by the slot 26 of `self` if it is not kind 0.
+    pub fn set_inverse(&mut self, a: &Self, tol: f64) -> bool {
+        self.c = a.c;
+        self.s = -a.s;
+        if a.scale.kind() == 0 {
+            self.tx = (a.ty * a.s) - (a.tx * a.c);
+            self.ty = ((-a.ty) * a.c) - (a.tx * a.s);
+            self.scale.set_identity();
+            self.offset_1 = -a.offset_1;
+            self.offset_2 = -a.offset_2;
+            return true;
+        }
+        if !a.scale.is_invertible(tol) {
+            self.tx = 0.0;
+            self.ty = 1.0;
+            self.scale.set_identity();
+            self.offset_1 = 0.0;
+            self.offset_2 = 0.0;
+            return false;
+        }
+        if self.scale.kind() == 0 {
+            self.scale = a.scale;
+        }
+        self.scale.set_inverse(&a.scale, tol);
+        let (c, s) = (self.c, self.s);
+        if self.scale.kind() == 2 {
+            self.scale.rotate(a.c, a.s);
+            let (x, y) = self.scale.apply(-a.tx, -a.ty);
+            self.tx = (s * y) + (c * x);
+            self.ty = (c * y) + (x * (-s));
+        } else {
+            let (mtx, mty) = (-a.tx, -a.ty);
+            self.tx = (mtx * c) + (mty * s);
+            self.ty = (s * a.tx) + (mty * c);
+            if a.scale.is_identity(tol) {
+                self.scale.set_identity();
+            } else {
+                (self.tx, self.ty) = self.scale.apply(self.tx, self.ty);
+            }
+        }
+        if a.scale.kind() > 1 && !a.scale.is_isotropic() {
+            return true;
+        }
+        self.offset_1 = -a.offset_1;
+        self.offset_2 = -a.offset_2;
+        if self.scale.kind() != 0 {
+            let lambda = self.scale.iso_scale();
+            self.offset_1 = lambda * self.offset_1;
+            self.offset_2 = lambda * self.offset_2;
+        }
+        true
     }
 
     /// Set the average of two transforms: `set_average(T1, T2, tolL, a4, tolR, tolT)` (0xb180b0).
@@ -664,11 +786,8 @@ impl Transform2d {
     ///
     /// A kind-0 scale object is replaced with a copy of the scale of `src` (`make_scaling`). Another object keeps
     /// its kind and copies with its slot 4 (`set_transform`): kind 1 takes 1.0 from kind 0, λ from kind 1, and
-    /// λ1 from an isotropic kind 2. It keeps its λ for an anisotropic kind 2 (0xb15740).
-    ///
-    /// # Panics
-    ///
-    /// If `self` has a kind-2 scale (TODO: task B.5, `DCM2_orth_scale_transform_2d::set_transform` at 0xb153e0).
+    /// λ1 from an isotropic kind 2. It keeps its λ for an anisotropic kind 2 (0xb15740). Kind 2 takes λ1, λ2, and
+    /// the first eigenvector of each kind (0xb153e0).
     pub fn copy_from(&mut self, src: &Self) {
         let scale = match self.scale {
             Scale::Identity => src.scale,
@@ -678,7 +797,13 @@ impl Transform2d {
                 Scale::Orth { lambda1, lambda2, .. } if lambda1 == lambda2 => lambda1,
                 Scale::Orth { .. } => lambda,
             }),
-            Scale::Orth { .. } => panic!("the copy into an anisotropic scale is not ported yet (task B.5)"),
+            // `DCM2_orth_scale_transform_2d::set_transform` (0xb153e0): e from slot 21, λ1 and λ2 from the slots 28
+            // and 29 (1.0 for a kind 0).
+            Scale::Orth { .. } => Scale::Orth {
+                lambda1: src.scale.lambda1(),
+                lambda2: src.scale.lambda2(),
+                e: src.scale.e1(),
+            },
         };
         *self = *src;
         self.scale = scale;
