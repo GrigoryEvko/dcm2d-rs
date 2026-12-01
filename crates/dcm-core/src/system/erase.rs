@@ -287,7 +287,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with three or four geometries (the hx nodes, 0x61f070) that is not an EQUAL_DISTANCE, a MIDPOINT,
-    /// a SYMMETRIC, a PATTERNED, or a 2D pattern d node: task B.4. For an EQUAL_DISTANCE, refer to
+    /// a SYMMETRIC, an ARC_LENGTH, a PATTERNED, or a 2D pattern d node: task B.4. An ARC_LENGTH first leaves its
+    /// circle (`erase_arc_length`). For an EQUAL_DISTANCE, refer to
     /// `erase_equal_distance_hx_nodes`. A MIDPOINT first leaves g3 (`erase_midpoint_links`), and a SYMMETRIC with its
     /// star or its equal radii stops (task B.4). Then the hx node +304 takes the d node from its third geometry.
     pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
@@ -299,6 +300,7 @@ impl<F: Application> System<F> {
                 || (self.d_nodes[d].extra[1].is_none()
                     && (self.d_nodes[d].extra[0].is_none()
                         || third_kind
+                        || self.is_arc_length(d)
                         || self.patterned.contains_key(&d)
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
@@ -321,6 +323,7 @@ impl<F: Application> System<F> {
                 self.normal_class(d).is_none_or(|c| c.supports.is_none()),
                 "the erase of a NORMAL d node with its support d nodes (0x7403f0) comes with task B.4"
             ),
+            ConstraintKind::ARC_LENGTH if self.is_arc_length(d) => self.erase_arc_length(d),
             _ => {}
         }
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
@@ -329,6 +332,7 @@ impl<F: Application> System<F> {
             // Slot 21 of the hx node +304 of a PATTERNED d node: the pattern node loses the d node (its list +432).
             remove_first(&mut self.g_nodes[third].app_d_nodes, &d);
             self.patterned.remove(&d);
+            self.arc_lengths.remove(&d);
         }
         let [first, second] = self.d_nodes[d].bonds;
         for h in [first, second] {
@@ -437,21 +441,24 @@ impl<F: Application> System<F> {
     /// The three paths of the function are those of [`Self::erase_variable_of_d_node`]. The byte +560 of the variable
     /// is 0 in the port, and slot 129 of an r node (`DCM2_r_node::system`, 0x93de20) is false for an r node in the
     /// radius list of its partition (+160 or +168). Thus `DCM2_g_node::erase` (0x5fb5b0) of the variable runs
-    /// ([`Self::erase_variable_g_node`]): it sends `erased_node(4, v, av)` before the `erased_node` of the r node.
+    /// ([`Self::erase_variable_g_node`]): it sends `erased_node(4, v, av)` before the `erased_node` of the r node. An r
+    /// node of the system radius list (the internal r node of an arc length) takes path 2: the link goes, and the
+    /// variable stays.
     ///
     /// # Panics
     ///
-    /// For an r node that is not in a radius list (path 2), and for a variable with a term of an e node: task B.2
-    /// (the erase of the variables).
+    /// For a variable of an r node of a radius list with a term of an e node: task B.2 (the erase of the variables).
     pub(crate) fn erase_variable_of_r_node(&mut self, r: Id<RNode>) {
         let Some(v) = self.r_nodes[r].variable else {
             return;
         };
-        assert!(
-            !self.r_system(r),
-            "erase_from_v_node_erase (0xb7fa60) of the variable of an r node that is not in a radius list (slot 129 is \
-             true) comes with task B.2 (the erase of the variables)"
-        );
+        if self.r_system(r) {
+            // Path 2: the cf node goes, r +128 becomes null, and the variable stays (the internal r node of an arc
+            // length, whose variable the clean up of the unknown list erases).
+            self.r_nodes[r].variable = None;
+            self.public_variable_mut(v).dimension = None;
+            return;
+        }
         assert!(
             self.public_variable(v).equations.is_empty(),
             "the erase of an r node whose variable is a term of an e node (DCM2_cf_node_list::erase, 0x2d5810, then \

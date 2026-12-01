@@ -1058,16 +1058,19 @@ impl<F: Application> System<F> {
     /// has the base slot 92 ([`Self::measured_kind`] stops for its circles). Measured in `c8_polygon` (step 87): a
     /// DISTANCE between two lines with the circle root 1 gives the value 2 (the path of `DCM2_m_1d`).
     ///
+    /// `DCM2_arc_length_d_node::measured_value` (type 31, 0x284ab0) is [`Self::arc_length_measured_value`], which
+    /// always succeeds.
+    ///
     /// # Panics
     ///
-    /// For the classes with their own slot 92: `DCM2_normal_d_node::measured_value` (type 18, 0x7405a0),
-    /// `DCM2_curve_length_d_node::measured_value` (type 25, 0x2f4150), and `DCM2_arc_length_d_node::measured_value`
-    /// (type 31, 0x284ab0). Also where [`Self::measured_kind`] and the base slot 92 panic.
+    /// For the classes with their own slot 92: `DCM2_normal_d_node::measured_value` (type 18, 0x7405a0) and
+    /// `DCM2_curve_length_d_node::measured_value` (type 25, 0x2f4150). Also where [`Self::measured_kind`] and the
+    /// base slot 92 panic.
     fn d_hit_measured_value(&self, d: Id<DNode>) -> Option<f64> {
         match self.d_nodes[d].kind.0 {
             18 => not_in_slice("DCM2_normal_d_node::measured_value in d_hit", 0x74_05a0, "N.3"),
             CURVE_LENGTH => not_in_slice("DCM2_curve_length_d_node::measured_value in d_hit", 0x2f_4150, "B.3"),
-            31 => not_in_slice("DCM2_arc_length_d_node::measured_value in d_hit", 0x28_4ab0, "N.3"),
+            31 => return Some(self.arc_length_measured_value(d)),
             _ => {}
         }
         let _ = self.measured_kind(d);

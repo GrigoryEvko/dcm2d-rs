@@ -556,7 +556,8 @@ impl<F: Application> System<F> {
     ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
     ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a conic (0x5e5700,
     ///    0x5dff60). Slot 44 of a spline (0x999690) does not read b: it writes `rsi` at 0x9996b3 before a read. The
-    ///    slice has no object +336 and no conic, thus the port does not compute b.
+    ///    port does not compute b: each object +336 gets its update ([`Self::update_geometry_object`]), as for b
+    ///    false.
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: slot 189 of
     ///    each d node, that is the help points (`reset_dimension_help_points`) or the slot of EQUAL_DISTANCE, and the
     ///    reset of the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
@@ -589,7 +590,7 @@ impl<F: Application> System<F> {
         }
         for list in [resolved, unresolved, unknown] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                self.update_concentric_point(g);
+                self.update_geometry_object(g);
                 self.re_initialise(g);
             }
         }

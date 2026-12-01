@@ -554,6 +554,9 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].internal.is_some() {
             self.update_internal_data_cache(d, full);
         }
+        if self.arc_lengths.contains_key(&d) {
+            self.update_arc_length_cache(d, full);
+        }
     }
 
     /// The last step of `DCM2_d_node::update_cache(true)` (0x4080d0, notes section 111.8). O(1) plus the update.

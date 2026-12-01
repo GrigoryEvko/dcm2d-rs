@@ -1007,8 +1007,22 @@ impl<F: Application> System<F> {
         kind: ConstraintKind,
         list: Id<NodeList<DNode>>,
     ) -> Id<DNode> {
+        self.construct_internal_d_node(g1, g2, kind, list, None)
+    }
+
+    /// The d node constructor (0x405980) with no application pointer and the internal `DCM2_dimension` of the value
+    /// `source` (`None` for a null dimension): the d node of the type `kind` between `g1` and `g2`, with its two
+    /// bonds, at the head of the list `list`. O(1).
+    pub(crate) fn construct_internal_d_node(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+        source: Option<f64>,
+    ) -> Id<DNode> {
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
-        let data = DimensionData::new(kind, false, 0.0, 0, None, Some(kinds));
+        let data = DimensionData::new(kind, false, source.unwrap_or(0.0), 0, source, Some(kinds));
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
         let d = self.d_nodes.next_id();
@@ -1061,6 +1075,11 @@ impl<F: Application> System<F> {
     /// d node leaves its list. The counter of the creation numbers does not change.
     pub(crate) fn erase_between_fixed(&mut self, d: Id<DNode>) {
         let _ = self.release_parameter_value_p_node(d);
+        // `erase_from_v_node_erase` (0xb7fa60) of the variable of a system d node (the internal angle d node of an
+        // arc length) takes path 2: the cf node +128 goes, and the variable stays.
+        if let Some(v) = self.dimension_variables.remove(&d) {
+            self.public_variable_mut(v).dimension = None;
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         for h in [h2, h1] {
             // Slot 21 of the p node of the bond (h +88). Measured with gdb in the reset of b3_comsol_spline: the

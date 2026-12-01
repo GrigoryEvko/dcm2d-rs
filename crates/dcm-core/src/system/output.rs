@@ -47,6 +47,7 @@ impl<F: Application> System<F> {
         // 0x634fe0 sends the e statuses (line 30 of the decompiled text) before the pattern values (lines 32 to 34).
         self.output_e_statuses(p, sel);
         self.output_all_pattern_values(p);
+        self.output_winding_angles(p);
         if self.globals.cache_status != 4 {
             self.globals.cache_status = 4;
         }

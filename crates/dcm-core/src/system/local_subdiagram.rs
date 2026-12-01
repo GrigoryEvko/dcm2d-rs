@@ -197,16 +197,18 @@ impl<F: Application> System<F> {
             // An equal size member (slot 267) that `process_members` keeps has all its active hes nodes in the
             // subdiagram. It adds its freedoms, but not 1 to a4 (the decompiled lines 101 to 121).
             let equal_size = self.g_nodes[g].equal_size.is_some();
-            if self.is_public_variable(g) {
-                assert!(
-                    self.public_variable(g).kind != 1,
-                    "DCM2_variable_g_node::angular_freedoms (0xb7c2b0) of an angle variable comes with task N.3"
-                );
-            } else if !equal_size {
+            // `DCM2_variable_g_node::angular_freedoms` (0xb7c2b0): 1 for the variable of an angle d node (slot 105 of
+            // the v node, the kind 1), else 0.
+            let angle_variable = self.is_public_variable(g) && self.public_variable(g).kind == 1;
+            if !self.is_public_variable(g) && !equal_size {
                 counts.plain += 1;
             }
             let kind = self.geometry(g).kind;
-            let angular = super::resolve::angular_freedoms(kind);
+            let angular = if angle_variable {
+                1
+            } else {
+                super::resolve::angular_freedoms(kind)
+            };
             let internal = super::resolve::internal_freedoms(kind);
             let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
             counts.angular += angular;
@@ -235,23 +237,40 @@ impl<F: Application> System<F> {
                     );
                     counts.other -= 1;
                 }
-                EType::NON_LINEAR => {
-                    let dimension_member = self.e_nodes[e].terms.iter().any(|t| {
-                        s.g.iter().any(|r| r.node == t.variable)
-                            && self.is_public_variable(t.variable)
-                            && self.public_variable(t.variable).dimension.is_some()
-                    });
-                    assert!(
-                        !dimension_member,
-                        "remove_non_linear_equation (0x684240) of a dimension variable member comes with task N.3"
-                    );
-                }
+                EType::NON_LINEAR => self.remove_non_linear_equation(s, e, &mut counts),
                 _ => {
                     panic!("an inequality or a rigid linear e node of locate_subdiagram (0x6873a0) comes with task N.3")
                 }
             }
         }
         Some(counts)
+    }
+
+    /// `DCM2_local_subdiagram::remove_non_linear_equation(e, &a2, &a1, &a3)` (0x684240) of a non-linear e node of
+    /// `locate_subdiagram`. O(t·m) in the terms and the members.
+    ///
+    /// For each term of the stack of `e` and each member of `s` that is a variable (slot 310) and is the variable of
+    /// the term, with a v node (`variable_v`): a d node that is not an angle (slot 105) sets the flag of a2, an angle
+    /// d node sets the flag of a1, and an r node (slot 7) sets the flag of a3. Then a2, a1, and a3 each lose 1 for a
+    /// set flag. A free variable sets no flag.
+    fn remove_non_linear_equation(&self, s: &Subdiagram, e: Id<ENode>, counts: &mut LocateCounts) {
+        let (mut other, mut angular, mut internal) = (false, false, false);
+        for term in &self.e_nodes[e].terms {
+            let v = term.variable;
+            if !s.g.iter().any(|r| r.node == v) || !self.is_public_variable(v) {
+                continue;
+            }
+            match self.public_variable(v).dimension {
+                // Slot 105 (`an_angle`, 0x3fe110) is slot 204 (`angle(false)`).
+                Some(VNode::D(d)) if self.d_angle(d) => angular = true,
+                Some(VNode::D(_)) => other = true,
+                Some(VNode::R(_)) => internal = true,
+                None => {}
+            }
+        }
+        counts.other -= i32::from(other);
+        counts.angular -= i32::from(angular);
+        counts.internal -= i32::from(internal);
     }
 
     /// One d record of `locate_subdiagram` (0x6873a0, the decompiled lines 154 thru 312). The result is `false` for

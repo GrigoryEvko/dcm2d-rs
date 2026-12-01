@@ -37,12 +37,12 @@ impl<F: Application> System<F> {
     /// 1. Slot 4 of the node of the cf node (`DCM2_v_node::an_e_node`, 0xb85870) is false for a d node. Thus slot 56
     ///    ([`Self::d_make_readout`]) runs, then slot 85 ([`Self::d_move_supports`]) on the unknown list.
     /// 2. `variable_v` of `v` is `d`. If slot 105 of `d` (`an_angle`, 0x3fe110) is true or `d` has the type 46, the
-    ///    variable gets `set_undo_for_dynamic(0, 0, 1)` (slot 75, 0xb7be10).
+    ///    variable gets `set_undo_for_dynamic(0, 0, 1)` (slot 75, 0xb7be10): the byte +128 of the scalar freedom
+    ///    becomes 0. Slot 75 is 0xb7be10 also in the vtable of `DCM2_arc_length_angle_g_node` (0xda0bf0).
     ///
     /// # Panics
     ///
-    /// For an angle d node or a d node of the type 46: `set_undo_for_dynamic` in the d node branch comes with task
-    /// K.6c. Also for the panics of [`Self::d_make_readout`].
+    /// For the panics of [`Self::d_make_readout`].
     pub fn public_variable_resolve_dimension(
         &mut self,
         p: Id<Partition>,
@@ -53,11 +53,9 @@ impl<F: Application> System<F> {
         debug_assert_eq!(self.public_variable(v).dimension, Some(VNode::D(d)));
         self.d_make_readout(p, d);
         self.d_move_supports(p, d, unknown);
-        assert!(
-            !self.d_an_angle(d) && self.d_nodes[d].kind.0 != TYPE_46,
-            "set_undo_for_dynamic (0xb7be10) of an angle variable or of the type 46 in the d node branch of \
-             DCM2_variable_g_node::resolve (0xb7cbf0) comes with task K.6c"
-        );
+        if self.d_an_angle(d) || self.d_nodes[d].kind.0 == TYPE_46 {
+            self.public_variable_mut(v).undo_for_dynamic = false;
+        }
     }
 
     /// The r node branch of `DCM2_variable_g_node::resolve` (slot 174, 0xb7cbf0, the decompiled lines 69 to 86) for
@@ -220,19 +218,31 @@ impl<F: Application> System<F> {
     /// `d` of the public variable `v`: slot 94 of `d` ([`Self::d_required_value`]). The result is `None` for a
     /// failure. O(1).
     ///
-    /// After a success, the variable has the cf node of its d node (+528). Thus an angle d node (slot 105 of
-    /// `variable_v`) wraps the value into the interval of ±π around the value of the variable.
+    /// After a success, the variable has the cf node of its d node (+528), and slot 3 (`a_d_node`) of the d node is
+    /// true. Thus an angle d node (slot 105 of `variable_v`) wraps the value x around the value c of the variable
+    /// (`DCM2_variable::value(true)`): if x − c is more than π, x becomes x − ⌊(x − c)/2π + 0.5⌋·2π. Then, if x − c
+    /// is less than −π, x becomes ⌊(c − x)/2π + 0.5⌋·2π + x. The rounding is `roundsd` with the mode 9 (down).
     ///
     /// # Panics
     ///
-    /// For an angle d node: the wrap comes with task K.6c. Also for the panics of [`Self::d_required_value`].
+    /// For the panics of [`Self::d_required_value`].
     pub fn public_variable_dimension_value(&mut self, v: Id<GNode>, d: Id<DNode>) -> Option<f64> {
+        const PI: f64 = std::f64::consts::PI;
+        const TWO_PI: f64 = std::f64::consts::TAU;
         debug_assert_eq!(self.public_variable(v).dimension, Some(VNode::D(d)));
-        let value = self.d_required_value(d)?;
-        assert!(
-            !self.d_an_angle(d),
-            "the angle wrap of compute_value_without_inequalities (0xb7d190) for a d node comes with task K.6c"
-        );
+        let mut value = self.d_required_value(d)?;
+        if !self.d_an_angle(d) {
+            return Some(value);
+        }
+        let current = self.public_variable(v).value_in(self.globals.apply_state);
+        let mut difference = value - current;
+        if difference > PI {
+            value -= (difference / TWO_PI + 0.5).floor() * TWO_PI;
+            difference = value - current;
+        }
+        if difference < -PI {
+            value += ((current - value) / TWO_PI + 0.5).floor() * TWO_PI;
+        }
         Some(value)
     }
 

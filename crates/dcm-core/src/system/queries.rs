@@ -299,7 +299,8 @@ impl<F: Application> System<F> {
     /// - `DCM2_d_node::get_g` (0x289540): g1, g2, and the line of a directed distance of the types 2 and 3. Each one
     ///   that [`Self::application_g`] keeps. g2 is not in the result if it is g1.
     /// - `DCM2_symmetric_d_node::get_g` (0x289e40) and `DCM2_midpoint_d_node::get_g` (0x289b40): g1, g2, and g3 (+312
-    ///   or +320) with no filter. g3 is not in the result if it is g1 or g2, or if slot 55 of g3 is true.
+    ///   or +320) with no filter. g3 is not in the result if it is g1 or g2, or if slot 55 of g3 is true. The same for
+    ///   `DCM2_arc_length_d_node::get_g` (0x284360) with the circle (+312).
     ///
     /// # Panics
     ///
@@ -309,11 +310,12 @@ impl<F: Application> System<F> {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
         match node.kind.0 {
-            9 | 14 => {
+            // `DCM2_arc_length_d_node::get_g` (0x284360) has the same rule for its circle (+312, slot 178).
+            9 | 14 | 31 => {
                 let g3 = node.extra[0].filter(|&g3| g3 != g1 && g3 != g2 && !self.system_node(g3));
                 [g1, g2].into_iter().chain(g3).collect()
             }
-            13 | 16 | 17 | 26 | 30 | 31 => not_ported(
+            13 | 16 | 17 | 26 | 30 => not_ported(
                 &format!(
                     "the override of DCM2_d_node::get_g (slot 307) for the d node type {}",
                     node.kind.0

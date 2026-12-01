@@ -41,6 +41,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::system::arc_length::closest_equivalent_angle;
 use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::partition::measures::point_on_curve;
@@ -528,9 +529,12 @@ impl<F: Application> System<F> {
     ///
     /// A variable with a v node (+528) gets the value v of its present state (`DCM2_variable::value(true)`), then
     /// `measure_value_from_vnode(&v, variable_v)` (0xb7d030): if the variable of the v node is the node itself, slot
-    /// 94 of the v node with its cf node (+128) writes the measured value into v ([`Self::d_required_value`]). Slot
-    /// 368 (`preserve_winding`, 0x615c10) gives 0. Then slot 369 (`set_value(v, 0, 0)`). A failed measure keeps the
-    /// value of the present state. A free variable does not change.
+    /// 94 of the v node with its cf node (+128) writes the measured value into v ([`Self::d_required_value`]). For an
+    /// angle d node (slot 105) the measured value becomes `D3U_closest_equivalent_angle(v, c, R)`, with c the value of
+    /// the present state and R the relative resolution (manager globals +104). Slot 368 (`preserve_winding`) gives 0
+    /// (0x615c10), but 1 for the winding angle g node of an arc length (0x287c60): then v becomes
+    /// `D3U_closest_equivalent_angle(v, c, A)` with the angular resolution A (+96). Then slot 369 (`set_value(v, 0,
+    /// 0)`). A failed measure keeps the value of the present state. A free variable does not change.
     ///
     /// Measured with `gdb` in the generated CAD model of seed 3065 (step 137): the first residual of the equation row
     /// reads the variable 27 with the measured value 0x3ff114175672ac61 of its DISTANCE 25, not the value
@@ -538,8 +542,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an angle d node (slot 105, `D3U_closest_equivalent_angle` with the tolerance +104), and for the variable g
-    /// node of a chain (task K.6c). The variable of an r node measures its r node ([`Self::r_required_value`]).
+    /// For the variable g node of a chain (task K.6c). The variable of an r node measures its r node
+    /// ([`Self::r_required_value`]).
     pub fn initialise_variables(&mut self, s: &Subdiagram) {
         let in_subdiagram = |d| s.v.iter().any(|v| v.node == VNode::D(d));
         for r in &s.g {
@@ -557,20 +561,27 @@ impl<F: Application> System<F> {
                 "initialise_variable (0xb7def0) of the variable g node of a chain comes with task K.6c"
             );
             let old = self.public_variable(v).value_in(self.globals.apply_state);
+            let resolutions = self.globals.resolutions;
             let measured = match self.public_variable(v).dimension {
                 None => continue,
                 Some(VNode::D(d)) => {
-                    assert!(
-                        !self.d_an_angle(d),
-                        "the closest equivalent angle of measure_value_from_vnode (0xb7d030) comes with task K.6c"
-                    );
-                    self.d_required_value(d)
+                    let measured = self.d_required_value(d);
+                    if self.d_an_angle(d) {
+                        measured.map(|x| closest_equivalent_angle(x, old, resolutions.relative))
+                    } else {
+                        measured
+                    }
                 }
                 // Slot 94 of an r node is `DCM2_v_node::required_value` (0xb85640). `add_radius_variable` makes no
                 // variable of an angle r node.
                 Some(VNode::R(r)) => self.r_required_value(r),
             };
-            self.public_variable_set_value(v, measured.unwrap_or(old));
+            let mut value = measured.unwrap_or(old);
+            // Slot 368 (`preserve_winding`) is 1 for the winding angle g node of an arc length (0x287c60).
+            if self.arc_lengths.values().any(|a| a.angle_variable == Some(v)) {
+                value = closest_equivalent_angle(value, old, resolutions.angular);
+            }
+            self.public_variable_set_value(v, value);
         }
     }
 
@@ -936,23 +947,28 @@ impl<F: Application> System<F> {
             return;
         }
         // The type 13 (a variable, the case 0xD): `find_associated_p_node` (0xaad550) gives null, because slot 78
-        // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83 > 0) gets the angle
-        // scale, and a variable of the type 46 has a parameter scale. For an equal size (`DCM2_equal_size`, vtable
-        // 0xdc4ea0, and `DCM2_equal_dist`, vtable 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283,
-        // and 287 are the base functions, which give 0. Thus the case goes to its end (LABEL_9) with no change.
+        // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83,
+        // `DCM2_variable_g_node::angular_freedoms` 0xb7c2b0, is 1 for the kind 1) gets the angle scale (+400 of the
+        // subdiagram), also the winding angle g node of an arc length (its vtable 0xda0bf0 has the base slots 83 and
+        // 311). Slot 311 (`a_rho_variable`) is the base function, which gives 0. A variable of the type 46 has a
+        // parameter scale. For an equal size (`DCM2_equal_size`, vtable 0xdc4ea0, and `DCM2_equal_dist`, vtable
+        // 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283, and 287 are the base functions, which
+        // give 0. Thus the case goes to its end (LABEL_9) with no change.
         let equal_size = self.g_nodes[r.node].equal_size.is_some();
+        let angle_variable =
+            kind == 13 && !equal_size && self.is_public_variable(r.node) && self.public_variable(r.node).kind == 1;
         assert!(
             kind != 13
                 || equal_size
-                || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 3)),
-            "init_numeric_g (0xab7f00) of an angle variable or a variable of the type 46 comes with task N.3"
+                || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 1 | 3)),
+            "init_numeric_g (0xab7f00) of a variable of the type 46 comes with task N.3"
         );
         if matches!(kind, 1 | 16) {
             r.reference = centre;
             r.angle_scale = angle_scale;
         } else {
             r.reference = Vec2 { x: 0.0, y: 0.0 };
-            r.angle_scale = 1.0;
+            r.angle_scale = if angle_variable { angle_scale } else { 1.0 };
         }
         if matches!(kind, 2 | 12) {
             set_curvature_scale(r);

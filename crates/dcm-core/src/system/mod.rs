@@ -9,6 +9,7 @@
 //! of the application into the system during a callback.
 
 pub mod accessors;
+pub mod arc_length;
 pub mod balance;
 pub mod chain;
 pub mod changes;
@@ -396,6 +397,10 @@ pub struct Partition {
     /// `clean_up_nodes` (0x640850) erases them. The original makes the list in the constructor. The port makes it at
     /// the first radius drag of the partition, thus `None` is an empty list.
     pub system_radii: Option<Id<NodeList<RNode>>>,
+    /// The system e node list (+200): the e nodes of the arc length constructions
+    /// (`DCM2_arc_length_d_node::create_arc_length_enode`, 0x285fe0). `clean_up_nodes` (0x640850) erases them. The
+    /// original makes the list in the constructor. The port makes it at the first use, thus `None` is an empty list.
+    pub system_equations: Option<Id<NodeList<e_node::ENode>>>,
     /// `pre_res_dim_list` (+120): `DCM2_do_pre_resolve(d)` (0x861690) moves a d node of the dimension list (+104)
     /// here. `prepare_for_resolve` (0x64eaf0) and `clean_up_nodes` (0x640850) move each node back to +104.
     pub pre_res_dimensions: Id<NodeList<DNode>>,
@@ -533,6 +538,7 @@ impl Partition {
             balance_info: balance::BalanceInfo::default(),
             equations: None,
             system_radii: None,
+            system_equations: None,
             pre_res_dimensions: d_lists.insert(NodeList::new()),
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,
@@ -673,6 +679,9 @@ pub struct System<F> {
     /// (+312) and the star (+320). The port keeps the data here, thus the d node has no field for it. Refer to
     /// [`relative_transform`].
     pub equal_relative_transforms: std::collections::HashMap<Id<DNode>, relative_transform::EqualRelativeTransformD>,
+    /// The fields of each `DCM2_arc_length_d_node` (ARC_LENGTH, 31) after the fields of the base class. The port keeps
+    /// the data here, thus the d node has no field for it. Refer to [`arc_length`].
+    pub arc_lengths: std::collections::HashMap<Id<DNode>, arc_length::ArcLengthD>,
     /// The text label of each node that has one (`D3U_text_label` at g node +384 and at v node +152): the bytes
     /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
     /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
@@ -779,6 +788,7 @@ impl<F: Application> System<F> {
             split_nodes: split_off::SplitNodes::default(),
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
+            arc_lengths: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),

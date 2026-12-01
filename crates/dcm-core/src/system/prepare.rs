@@ -890,6 +890,7 @@ impl<F: Application> System<F> {
         self.move_pre_res_lists_back(p);
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);
+        self.erase_system_equations(p);
         // Slot 21 (`DCM2_soft_reference::erase`, 0x980970) of each node of the soft reference list (+216).
         self.partitions[p].soft_references.clear();
         // `initialise_step_handlers(false)` (the decompiled line 209): the two step handlers go.

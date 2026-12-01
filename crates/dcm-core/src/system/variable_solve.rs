@@ -398,9 +398,9 @@ impl<F: Application> System<F> {
     /// 2. More than one active cf node: the t status 0 and `false`.
     /// 3. The head of the active cf list gives the value through slot 94: `required_value` of an e node, or of a d
     ///    node ([`Self::public_variable_dimension_value`]). A failure with an active cf node gives the t status 0 and
-    ///    `false`. An angle variable wraps the value (not ported). A free variable with no active cf node keeps the
-    ///    value of the present state. A dimension variable with no active cf node gets the value of its d node
-    ///    through the passive cf node +128, and keeps its value after a failure.
+    ///    `false`. An angle variable wraps the value of a d node owner, and not the value of an e node. A free variable
+    ///    with no active cf node keeps the value of the present state. A dimension variable with no active cf node
+    ///    gets the value of its d node through the passive cf node +128, and keeps its value after a failure.
     /// 4. An incremental compute marks the node if |new − old| is more than the angular resolution (byte +552 is 0).
     /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0,
     ///    [`Self::public_variable_activate_transient_bonds`]) makes the bonds of a d node active if its cf node is the
@@ -411,7 +411,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an angle variable (task K.6c).
+    /// For the panics of [`Self::public_variable_dimension_value`].
     pub fn public_variable_compute(&mut self, v: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(v) != RESOLVED || self.g_nodes[v].root_number == -1 {
             return true;
@@ -424,11 +424,9 @@ impl<F: Application> System<F> {
         }
         let old = self.public_variable(v).value_in(self.globals.apply_state);
         let value = match (cfs.first(), self.public_variable(v).dimension) {
+            // The angle wrap of `compute_value_without_inequalities` (0xb7d190) needs slot 3 (`a_d_node`) of the owner
+            // of the cf node: an e node gives no wrap, also for an angle variable.
             (Some(&Cf::Equation(e)), _) => {
-                assert!(
-                    self.public_variable(v).kind != 1,
-                    "the angle wrap of compute_value_without_inequalities (0xb7d190) comes with task K.6c"
-                );
                 let Some(value) = self.required_value(e, v) else {
                     self.g_nodes[v].t_status[k] = TStatus::Failed;
                     return false;

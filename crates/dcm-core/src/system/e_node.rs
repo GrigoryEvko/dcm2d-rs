@@ -9,7 +9,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
-use crate::model::list::{Linked, Links, move_to_list};
+use crate::model::list::{Linked, Links, NodeList, move_to_list};
 use crate::options::keys;
 use crate::system::nodes::{DNode, GNode};
 use crate::system::variable_solve::Cf;
@@ -263,6 +263,13 @@ impl<F: Application> System<F> {
     /// `DCM2_v_node` constructor gives the creation number (the counter of the manager globals +40 after its
     /// increment) and the statuses, and the node goes to the head of the e node list (+184) of `p`. O(1).
     fn insert_e_node(&mut self, p: Id<Partition>, equation: Equation) -> Id<ENode> {
+        let list = self.equation_list(p);
+        self.insert_e_node_into(list, equation)
+    }
+
+    /// The constructor of `DCM2_e_node` (0x459360, 0x459530, 0x459690, and 0x459760) with the equation object
+    /// `equation` at the head of the e node list `list`. O(1).
+    pub(crate) fn insert_e_node_into(&mut self, list: Id<NodeList<ENode>>, equation: Equation) -> Id<ENode> {
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let e = self.e_nodes.insert(ENode {
             links: Links::default(),
@@ -277,7 +284,6 @@ impl<F: Application> System<F> {
             number: 0,
             walk: false,
         });
-        let list = self.equation_list(p);
         move_to_list(&mut self.e_nodes, &mut self.e_lists, e, Some(list), None);
         e
     }

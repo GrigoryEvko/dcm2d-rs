@@ -268,6 +268,57 @@ impl<F: Application> System<F> {
         v
     }
 
+    /// The constructor `DCM2_variable_g_node(var, list, v, gd, mg, true)` (0xb7db30) with an internal
+    /// `DCM2_variable(null, g2, mg, true)` (0xb7b740): the variable g node of the v node `v`, with no application
+    /// pointer, at the head of `list`. `angle` is the byte +131 of the variable, which the caller writes before the
+    /// constructor. O(1) plus the measure of `v`.
+    ///
+    /// 1. The g node constructor (type 13, a6 = 1), the freedoms 1, `make_internal` of the dimension data of `v`, and
+    ///    the cf node from the variable to `v` (v +128 and variable +528).
+    /// 2. The kind (+556): 1 if slot 105 of `v` (`an_angle`) is true or `angle` is set, else 2 for the type 46, else 0.
+    /// 3. `initialise_value` (0xb7d8d0): the geometry has no frustum (+32 is 0), thus `DCM2_variable::initialise_value`
+    ///    writes the measured value of `v` with no callback.
+    /// 4. `set_creation_number` ([`Self::set_variable_creation_number`]) and slot 41 of `v`
+    ///    (`set_dimension_properties`).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the measures of `v`.
+    pub(crate) fn new_internal_variable(&mut self, list: Id<NodeList<GNode>>, v: VNode, angle: bool) -> Id<GNode> {
+        let g = self.new_public_variable(AppPtr::NULL, list, Some(v));
+        self.geometry_mut(g).internal = true;
+        match v {
+            VNode::D(d) => {
+                self.d_nodes[d].data.make_internal();
+                self.dimension_variables.insert(d, g);
+                let kind = self.d_nodes[d].kind.0;
+                self.public_variable_mut(g).kind = if angle || kind == ANGLE {
+                    1
+                } else if kind == TYPE_46 {
+                    2
+                } else {
+                    0
+                };
+                self.public_variable_initialise_value(g, d);
+                self.set_variable_creation_number(g);
+                self.set_dimension_properties(d);
+            }
+            VNode::R(r) => {
+                assert!(
+                    !angle && !self.r_an_angle(r),
+                    "the internal variable of an angle r node (0xb7db30) comes with task K.6c"
+                );
+                self.r_nodes[r].data.make_internal();
+                self.r_nodes[r].variable = Some(g);
+                self.public_variable_mut(g).kind = if self.r_nodes[r].kind.0 == TYPE_46 { 2 } else { 0 };
+                self.radius_variable_initialise_value(g, r);
+                self.set_variable_creation_number(g);
+                self.set_r_dimension_properties(r);
+            }
+        }
+        g
+    }
+
     /// The common part of the two constructors (0xb7da80 and 0xb7db30): the g node constructor (0x5e4ee0) with the
     /// type 13 and the application pointer `av`, at the head of `list`, with the freedoms (+136) 1. O(1).
     fn new_public_variable(&mut self, av: AppPtr, list: Id<NodeList<GNode>>, dimension: Option<VNode>) -> Id<GNode> {

@@ -99,7 +99,10 @@ impl<F: Application> System<F> {
             }
             let equation = &e.equation;
             let satisfied_or_terms = !e.terms.is_empty() || (equation.constant + equation.offset).abs() <= near_zero;
-            if equation.flags & 1 != 0 && satisfied_or_terms {
+            // `implicitly_rigid_linear_equation` is false for a non-linear equation (the arc length equations have the
+            // flag bit 0).
+            let linear = equation.kind == super::e_node::EType::LINEAR;
+            if linear && equation.flags & 1 != 0 && satisfied_or_terms {
                 not_ported(
                     "the solve of an implicitly rigid e node with a fixed constant and terms or a residual near 0 \
                      (implicitly_rigid_linear_equation)",

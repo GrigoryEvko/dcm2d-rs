@@ -295,6 +295,8 @@ impl<F: Application> System<F> {
         } else if let Some(class) = &mut self.d_nodes[d].equal_derivative {
             // `DCM2_equal_derivative_d_node::clean_up` (0x45f5e0): null into the equal size (+320).
             class.equal_size = None;
+        } else if self.is_arc_length(d) {
+            self.clean_up_arc_length(d);
         } else {
             self.stop_at_override(d, 37);
         }
