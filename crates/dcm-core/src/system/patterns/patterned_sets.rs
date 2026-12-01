@@ -143,7 +143,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             let mut set = Vec::new();
-            self.collect_patterned_set(gact, pattern, None, &mut flagged, &mut set);
+            self.collect_patterned_set(gact, (Some(pattern), 3), None, &mut flagged, &mut set);
             assert!(
                 set.len() <= 2,
                 "the sort and the walk of a patterned set of more than two nodes in \
@@ -153,23 +153,25 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_g_node::collect_patterned_set(stack, pattern, flag, 3, m, from)` (0x7c0db0) of `g`: push `g` on `out` and
-    /// flag it, then follow its bonds. O(n + b) for the n nodes and the b bonds of the set.
+    /// `DCM2_g_node::collect_patterned_set(stack, pattern, flag, allowed, m, from)` (0x7c0db0) of `g`: push `g` on `out`
+    /// and flag it, then follow its bonds. O(n + b) for the n nodes and the b bonds of the set.
     ///
     /// A node with the flag returns at once. Else it gets the multiplier m at +48 (which the caller sets to 0 again),
     /// the flag, and the push. Then each active bond (the first bonds of the full bond list +168, as many as its active
     /// count +16) with a d node that is not `from`:
     ///
     /// - An identity bond (bit 0 of d +296) to a node with no flag: the same function on that node, with m.
-    /// - A d node of the type 42 whose pattern node (slot 290) is `pattern`: the same function on the star partner
-    ///   (slot 277) if it has no flag, with m plus the multiplier of the bond (slot 293).
+    /// - A d node of the type 42 with the pattern node P (slot 290): with a `pattern`, P must be `pattern`. With no
+    ///   `pattern`, P must be a linear pattern (the type 16) with bit 0 of `allowed`, or a circular pattern (17) with
+    ///   bit 1 of `allowed`. Then the same function on the star partner (slot 277) if it has no flag, with m plus the
+    ///   multiplier of the bond (slot 293) for a `pattern`, else with 0.
     ///
     /// The port does not keep the multipliers, because only the sort of [`Self::pattern_imply_prune_angle_case_one`]
     /// reads them, and that sort is a named panic.
-    fn collect_patterned_set(
+    pub(crate) fn collect_patterned_set(
         &self,
         g: Id<GNode>,
-        pattern: Id<GNode>,
+        (pattern, allowed): (Option<Id<GNode>>, i32),
         from: Option<Id<DNode>>,
         flagged: &mut HashSet<Id<GNode>>,
         out: &mut Vec<Id<GNode>>,
@@ -185,17 +187,29 @@ impl<F: Application> System<F> {
             }
             let other = self.other_node(h);
             if self.d_nodes[d].flags & D_IDENTITY != 0 && !flagged.contains(&other) {
-                self.collect_patterned_set(other, pattern, Some(d), flagged, out);
+                self.collect_patterned_set(other, (pattern, allowed), Some(d), flagged, out);
                 continue;
             }
-            if self.d_nodes[d].kind != PATTERN_STAR_D || self.star_bond_pattern(h) != pattern {
+            if self.d_nodes[d].kind != PATTERN_STAR_D {
+                continue;
+            }
+            let node = self.star_bond_pattern(h);
+            let accepted = match pattern {
+                Some(pattern) => node == pattern,
+                None => match self.geometry(node).kind.0 {
+                    17 => allowed & 2 != 0,
+                    16 => allowed & 1 != 0,
+                    _ => false,
+                },
+            };
+            if !accepted {
                 continue;
             }
             let Some(partner) = self.bond_star_partner(h) else {
                 continue;
             };
             if !flagged.contains(&partner) {
-                self.collect_patterned_set(partner, pattern, Some(d), flagged, out);
+                self.collect_patterned_set(partner, (pattern, allowed), Some(d), flagged, out);
             }
         }
     }
@@ -251,9 +265,20 @@ mod tests {
     fn the_patterned_set_of_one_star_has_its_two_ends() {
         let (s, pattern, [a, b]) = circular_star();
         let mut set = Vec::new();
-        s.collect_patterned_set(a, pattern, None, &mut HashSet::new(), &mut set);
+        s.collect_patterned_set(a, (Some(pattern), 3), None, &mut HashSet::new(), &mut set);
         assert_eq!(set, [a, b]);
         assert!(!s.pattern_imply_prune_angle_case_one(pattern));
+    }
+
+    #[test]
+    fn with_no_pattern_the_allowed_types_select_the_circular_pattern() {
+        let (s, _, [a, b]) = circular_star();
+        let mut set = Vec::new();
+        s.collect_patterned_set(a, (None, 1), None, &mut HashSet::new(), &mut set);
+        assert_eq!(set, [a]);
+        set.clear();
+        s.collect_patterned_set(a, (None, 2), None, &mut HashSet::new(), &mut set);
+        assert_eq!(set, [a, b]);
     }
 
     #[test]

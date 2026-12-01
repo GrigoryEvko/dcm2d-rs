@@ -520,8 +520,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::i_am()` (0x4031b0): the bond type of a d node. An identity (bit 0 of +296) gives 2, a CONCENTRIC 1,
     /// a PARALLEL or a PERPENDICULAR 3, an EQUAL_RADIUS 4, the types 44 and 45 give 5 and 6, a DISTANCE of two lines 0,
-    /// the type 72 gives 7, and the other types 8. O(1).
-    fn i_am(&self, d: Id<DNode>) -> u32 {
+    /// the type 72 gives 7, and the other types 8. The same code is at 0x4066a0. O(1).
+    pub(crate) fn i_am(&self, d: Id<DNode>) -> u32 {
         let node = &self.d_nodes[d];
         if node.flags & D_IDENTITY != 0 {
             return 2;

@@ -55,6 +55,18 @@ const END_LOWER_SIDE: u32 = 0x20;
 /// The side `DCM_PN_DEFAULT` of `DCM2_dim_end::pn_discon_side` (0x389400) for an end with no side
 const PN_DEFAULT: i32 = 2;
 
+/// `DCM2_dim_end::pn_discon_side()` (0x389400) of `end`: 2 if the end has no side (bit 0x10 of +36 clear), else 1 for
+/// the bit 0x20 clear and 0 for the bit 0x20 set. O(1).
+const fn end_discon_side(end: &ParameterEnd) -> i32 {
+    if end.mask & END_HAS_SIDE == 0 {
+        PN_DEFAULT
+    } else if end.mask & END_LOWER_SIDE == 0 {
+        1
+    } else {
+        0
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_artificially_fixed::fix_p_nodes()` (0xb41320) in `do_fix` (0xb43ef0) of the partition `p`. The result is
     /// the result of `do_fix` for the p nodes. O(d) in the d nodes of `system_dimension_list`.
@@ -193,6 +205,22 @@ impl<F: Application> System<F> {
             .unwrap_or_else(|| panic!("DCM2_h_node::dim_end (0x61dc70) of a p node with no help parameter"))
     }
 
+    /// `DCM2_p_node::discon_side()` (0x8543a0) of `p`: `DCM2_dimension_data::pn_discon_side` (slot 10, 0x382930) of
+    /// the end of the bond of the p node. The dimension data of the port is not single-geometry data (slot 6), thus
+    /// the end is the end of the parametric, by the position of the bond in the d node. An end with no help parameter
+    /// gives 2. O(1).
+    pub(crate) fn p_node_discon_side(&self, p: Id<PNode>) -> i32 {
+        let h = self.p_nodes.nodes[p].bond;
+        let node = &self.d_nodes[self.bonds[h].d_node];
+        let i = usize::from(node.bonds[1] == h);
+        node.data.parameters[i].as_ref().map_or(PN_DEFAULT, end_discon_side)
+    }
+
+    /// The internal status of the p node `p` in the slot of the apply state (`DCM2_s_node::status`). O(1).
+    pub(crate) fn p_s_status(&self, p: Id<PNode>) -> i32 {
+        self.p_nodes.nodes[p].s_status[status_slot(self.globals.apply_state.0)]
+    }
+
     /// `DCM2_d_node::enquire_computed_help_parameter(g, &t)` (slot 198, 0x400930) of `d` in the apply state `state`:
     /// the parameter of the help point of the end of `g` (`DCM2_dim_end::parameter_value`, 0x389830: slot 4 of the help
     /// object with `true`). The end is the first end if `g` is the g node of the first bond, else the second end if
@@ -262,11 +290,7 @@ impl<F: Application> System<F> {
         let lg = self.globals.linear_accuracy;
         let mut tolerance = self.spline(g).limits.accuracy(r.relative);
         let end = self.p_node_end(p);
-        let side = if end.mask & END_HAS_SIDE == 0 {
-            PN_DEFAULT
-        } else {
-            i32::from(end.mask & END_LOWER_SIDE == 0)
-        };
+        let side = end_discon_side(&end);
         let t = end.help.parameter(self.globals.apply_state, true);
         let globals = self.bond_globals();
         let first: Vec2 = self

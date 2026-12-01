@@ -252,7 +252,9 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_r_node::system(false)` (r node slot 129, 0x93de20): `true` if the list of the r node is not the radius
-    /// list (+160) of its partition and not the list +168, which the port does not have. O(1).
+    /// list (+160) of its partition and not the list +168, which the port does not have. The port compares the list
+    /// with the radius list of each partition, thus an r node of a system radius list (+152) gives `true`. O(p) in
+    /// the partitions.
     ///
     /// # Panics
     ///
@@ -263,7 +265,8 @@ impl<F: Application> System<F> {
             .links
             .list()
             .unwrap_or_else(|| panic!("DCM2_r_node::system (0x93de20) of the r node {r:?} in no list"));
-        Some(list) != self.partitions[self.partition_of_r(r)].radii
+        // An r node of a system radius list (+152) is in no radius list of a partition.
+        !self.partitions.iter().any(|(_, p)| p.radii == Some(list))
     }
 
     /// `DCM2_r_node::solved_value()` (r node slot 95, 0x93eec0) of an r node with no variable (+128 null): the value

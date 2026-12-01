@@ -160,15 +160,15 @@ impl<F: Application> System<F> {
     ///    `direction(true, true)`) to [`parallel_or_perp`] with the angular resolution (+96) and the tolerance
     ///    (+104) of its manager globals. Then `DCM2_match_parametric_directions` (0x41f150), which gives `false` for
     ///    a geometry that is not an alias parametric. The first match gives the result.
-    /// 2. With pairwise full supports: `DCM2_find_pairwise_bisector_supports_relationship` (0x41f3b0) and
-    ///    `DCM2_find_full_pairwise_line_from_two_points_supports_relationship` (0x41f930), which need two lines or
-    ///    ellipses, or two points. Else the bisector of the angle supports. Refer to
-    ///    [`Self::guard_bisector_supports`].
+    /// 2. With pairwise full supports: [`Self::find_pairwise_bisector_supports_relationship`] of the full supports,
+    ///    then `DCM2_find_full_pairwise_line_from_two_points_supports_relationship` (0x41f930), which needs two
+    ///    points.
+    /// 3. Else [`Self::find_pairwise_bisector_supports_relationship`] of the angle supports.
     ///
     /// # Panics
     ///
-    /// For a parametric support (task B.3), and for two lines or ellipses in the pairwise supports and two points in
-    /// the full supports (the equivalence finders, task T.4).
+    /// For a parametric support (task B.3), and for two points in the full supports (the equivalence finder
+    /// `DCM2_dof_pp_dir_finder`, task T.4).
     pub(super) fn find_matching_trans_dir(
         &self,
         trans: &TransDir,
@@ -191,44 +191,103 @@ impl<F: Application> System<F> {
                 "DCM2_match_parametric_directions (0x41f150) of a parametric support comes with task B.3"
             );
         }
-        if fulls.is_empty() {
-            self.guard_bisector_supports(angles);
-            return None;
+        if !fulls.is_empty() {
+            if let Some(out) = self.find_pairwise_bisector_supports_relationship(trans, fulls) {
+                return Some(out);
+            }
+            // With one point or less, `DCM2_dof_pp_dir_finder::stack_points` gives no partner, thus `false`.
+            let points = fulls
+                .iter()
+                .filter(|&&s| self.geometry(s).kind == GeometryKind::POINT)
+                .count();
+            assert!(
+                points < 2,
+                "DCM2_find_full_pairwise_line_from_two_points_supports_relationship (0x41f930) of two point supports \
+                 (DCM2_dof_pp_dir_finder) comes with task T.4"
+            );
         }
-        self.guard_bisector_supports(fulls);
-        let points = fulls
-            .iter()
-            .filter(|&&s| self.geometry(s).kind == GeometryKind::POINT)
-            .count();
-        assert!(
-            points < 2,
-            "DCM2_find_full_pairwise_line_from_two_points_supports_relationship (0x41f930) of two point supports \
-             (DCM2_dof_pp_dir_finder) comes with task T.4"
-        );
-        None
+        self.find_pairwise_bisector_supports_relationship(trans, angles)
     }
 
-    /// `DCM2_find_pairwise_bisector_supports_relationship(dir, list, …)` (0x41f3b0): the originals (slot 62) of the
-    /// list that are lines or ellipses go into a `DCM2_dof_bisector_lines_finder`. No such original gives `false`.
-    /// One gives `false`, because `stack_lines_ellipses` (`DCM2_equivalence_finder::stack_equivalent`, 0x48b320)
-    /// does not give the geometry of the query. O(s).
+    /// `DCM2_find_pairwise_bisector_supports_relationship(dir, list, out, normal, jiggled)` (0x41f3b0): a direction of
+    /// the bisector of two lines or ellipses of `list` that agrees with the jiggle ([`parallel_or_perp`]). O(s²) in
+    /// the s lines and ellipses of the list.
     ///
-    /// The same holds for one point in `DCM2_find_full_pairwise_line_from_two_points_supports_relationship`
-    /// (`DCM2_dof_pp_dir_finder::stack_points`).
+    /// 1. The originals (slot 62) of the list that are lines or ellipses (the type with bit 1 clear is 1), in the
+    ///    sequence of the list. No such original gives `None`.
+    /// 2. A `DCM2_dof_bisector_lines_finder` of the direction of the jiggle holds them, with the measure of
+    ///    [`Self::bisector_finder_measure`] and the tolerance (slot 1) 100·A, with A the angular resolution
+    ///    (`initialise`, 0x48ac20: the entry i is the original i, sorted with `value_sort`).
+    /// 3. For each original g, `stack_lines_ellipses(g, true, stack, false)` (`stack_equivalent`, 0x48b320, with no
+    ///    test of slot 0) gives the other originals of the band of its measure
+    ///    ([`crate::system::partition::identicals::stack_equivalent_band`]). For each one x, from the top of the
+    ///    stack: if the two curves intersect (`DCM2_bisector_line(g, x, 1, …)`, 0x5cca40), the direction of the
+    ///    bisector is `D3U_vec2::normalised(u + w)`, with u and w the directions of g and x (slot 172 with `(true,
+    ///    true)`). The first bisector that agrees with the jiggle (`DCM2_parallel_or_perp` with A and the tolerance
+    ///    of the manager globals) gives the result.
     ///
     /// # Panics
     ///
-    /// For two lines or ellipses: the equivalences and `DCM2_bisector_line` come with task T.4.
-    fn guard_bisector_supports(&self, list: &[Id<GNode>]) {
-        let curves = list
+    /// For an original with no cache: each measure and each bisector calls the application.
+    fn find_pairwise_bisector_supports_relationship(&self, trans: &TransDir, list: &[Id<GNode>]) -> Option<Vec2> {
+        use crate::system::partition::identicals::{FinderEntry, stack_equivalent_band, value_sort};
+        let curves: Vec<Id<GNode>> = list
             .iter()
-            .filter(|&&s| self.geometry(self.split_original(s)).kind.0 & !2 == 1)
-            .count();
+            .map(|&s| self.split_original(s))
+            .filter(|&o| self.geometry(o).kind.0 & !2 == 1)
+            .collect();
+        if curves.is_empty() {
+            return None;
+        }
         assert!(
-            curves < 2,
-            "DCM2_find_pairwise_bisector_supports_relationship (0x41f3b0) of two line or ellipse supports comes with \
-             task T.4"
+            curves.iter().all(|&c| !self.geometry(c).frustum_reads),
+            "the reads of a line or an ellipse with no cache in DCM2_find_pairwise_bisector_supports_relationship \
+             (0x41f3b0) are not ported: task K.3"
         );
+        let r = &self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let tolerance = 100.0 * r.angular;
+        let mut entries: Vec<FinderEntry> = (0..)
+            .zip(&curves)
+            .map(|(index, &node)| FinderEntry {
+                node,
+                measure: self.bisector_finder_measure(node, trans.direction),
+                index,
+            })
+            .collect();
+        if entries.len() > 1 {
+            d3u::sort::heapsort(&mut entries, value_sort);
+        }
+        for &g in &curves {
+            let own = self.g_nodes[g].geometry;
+            let m = self.bisector_finder_measure(g, trans.direction);
+            let others = stack_equivalent_band(&entries, m, tolerance, |e| self.g_nodes[e.node].geometry != own);
+            for x in others {
+                let (a, b) = (self.bond_geometry(g), self.bond_geometry(x));
+                if crate::construct::midstar::lines_intersect(&a, &b, &view).is_none() {
+                    continue;
+                }
+                let direction = normalised(a.direction(&view) + b.direction(&view));
+                if let Some(out) = parallel_or_perp(trans.direction, direction, r.angular, r.relative, trans.positions)
+                {
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+
+    /// `DCM2_dof_bisector_lines_finder::equivalence_measure(g, &m)` (0x48a290) with the direction `dir` of the finder
+    /// (+48): a = `DCM2_vec_2d::measured_angle(u, dir)` (0xb80130, `atan2(u × dir, u · dir)`), with u the direction
+    /// of g (slot 172 with `(true, true)`). Then b = |`DCM2_map_into_range(a, −π, π)`|, and the measure is `minsd(π −
+    /// b, b)`: the angle between the two directions, in [0, π/2]. O(1).
+    fn bisector_finder_measure(&self, g: Id<GNode>, dir: Vec2) -> f64 {
+        const PI: f64 = std::f64::consts::PI;
+        let view = self.bond_globals().view;
+        let u = self.bond_geometry(g).direction(&view);
+        let a = d3u::maths::atan2(u.cross(dir), u.dot(dir));
+        let b = crate::system::patterns::map_into_range(a, -PI, PI).abs();
+        crate::system::prepare::minsd(PI - b, b)
     }
 
     /// The type test of `DCM2_find_matching_trans_centre` (0x41e0a0) and `DCM2_find_matching_inst_dir` (0x41e5f0):
