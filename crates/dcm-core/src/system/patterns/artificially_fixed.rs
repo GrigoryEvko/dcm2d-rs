@@ -2,8 +2,8 @@
 //! (0xb42a30), `unfix_and_resolve` (0xb41720), and `is_this_AF` (0xb41a50).
 //!
 //! Each partition (`DCM2_idimension_system`) has the object at +3216. Its stack of g nodes (+1024) is
-//! [`crate::system::plan::PlanState::artificially_fixed`]. The stack of p nodes (+2080) stays empty in the port,
-//! because `fix_p_nodes` (refer to `System::fix_p_nodes`) pushes no p node.
+//! [`crate::system::plan::PlanState::artificially_fixed`], and its stack of p nodes (+2080) is
+//! [`crate::system::plan::PlanState::artificially_fixed_p_nodes`] (refer to `System::fix_p_nodes`).
 //!
 //! Measured with `gdb` in `x2_comsol_pattern` (the numbers cN are geometry creation numbers, and the abort count n is
 //! the count of the `abort_dcm` callbacks from the start of the run):
@@ -52,19 +52,15 @@ const JIGGLE_STEP: f64 = 0.1;
 
 impl<F: Application> System<F> {
     /// `DCM2_artificially_fixed::do_fix()` (0xb43ef0) of the partition `p`: [`Self::fix_g_nodes`], then
-    /// `fix_p_nodes` (0xb41320). The result of `fix_p_nodes` comes first if it is `true` (the `cmovnz` at 0xb43f0c).
-    /// O(n + b), as the two functions.
+    /// `fix_p_nodes` (0xb41320, [`Self::fix_p_nodes`]). The result of `fix_p_nodes` comes first if it is `true` (the
+    /// `cmovnz` at 0xb43f0c). O(n + b), as the two functions.
     ///
     /// # Panics
     ///
-    /// Where [`Self::fix_g_nodes`] panics, and for a p node of `fix_p_nodes` (task B.2, part r).
+    /// Where [`Self::fix_g_nodes`] and [`Self::fix_p_nodes`] panic.
     pub fn do_fix(&mut self, p: Id<Partition>) -> bool {
         let fixed = self.fix_g_nodes(p);
-        assert!(
-            !self.fix_p_nodes(p),
-            "a p node of fix_p_nodes (0xb41320) in do_fix comes with task B.2 (part r)"
-        );
-        fixed
+        self.fix_p_nodes(p) || fixed
     }
 
     /// `DCM2_artificially_fixed::fix_g_nodes()` (0xb42a30) of the partition `p`. The result is `true` if the function
@@ -219,10 +215,11 @@ impl<F: Application> System<F> {
     /// `DCM2_artificially_fixed::unfix_and_resolve(last)` (0xb41720) of the partition `p`. The result is `false` if a
     /// `resolve_more` stops. O(n) in the stack, plus the resolves.
     ///
-    /// The stack of p nodes is empty (refer to the module doc), thus its loop and its `resolve_more` do not occur.
-    /// Each node of the stack, from the top, gets [`Self::release_artificially_fixed`] and then `resolve_more(last`
-    /// and the node is the last one`)`. A release while `unresolved_list` (+80) is not empty counts. At the end, the
-    /// counted nodes leave the top of the stack.
+    /// First the stack of p nodes ([`Self::unfix_artificially_fixed_p_nodes`]): with a p node on it,
+    /// `resolve_more(last` and the stack of g nodes is empty`)`. Then each node of the stack of g nodes, from the top,
+    /// gets [`Self::release_artificially_fixed`] and then `resolve_more(last` and the node is the last one`)`. A
+    /// release while `unresolved_list` (+80) is not empty counts. At the end, the counted nodes leave the top of the
+    /// stack.
     ///
     /// # Panics
     ///
@@ -230,6 +227,9 @@ impl<F: Application> System<F> {
     /// measured (task K.3).
     pub fn unfix_artificially_fixed(&mut self, p: Id<Partition>, last: bool) -> bool {
         let stack = self.partitions[p].plan.artificially_fixed.clone();
+        if self.unfix_artificially_fixed_p_nodes(p) && !self.resolve_more(p, last && stack.is_empty()) {
+            return false;
+        }
         let mut counted = 0;
         for (i, &g) in stack.iter().enumerate() {
             let unresolved = self.partitions[p].unresolved;

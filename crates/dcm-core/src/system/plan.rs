@@ -116,6 +116,10 @@ pub struct PlanState {
     /// from the top. `fix_g_nodes` (0xb42a30) writes it, `unfix_and_resolve` (0xb41720) releases each node and takes
     /// the counted nodes off the top, and `is_this_AF` (0xb41a50) reads it. Refer to [`System::fix_g_nodes`].
     pub artificially_fixed: Vec<Id<GNode>>,
+    /// The stack of p nodes of `DCM2_artificially_fixed` (its stack at +2080), in its read order from the top.
+    /// `fix_p_nodes` (0xb41320) pushes each p node that it fixes, and `unfix_and_resolve` (0xb41720) releases each
+    /// node and empties the stack. Refer to [`System::fix_p_nodes`].
+    pub artificially_fixed_p_nodes: Vec<Id<super::p_node::PNode>>,
     /// The `DCM2_constraint_loop` objects ("imply_identical_ellipses_one") that `DCM2_imply_identical_ellipses`
     /// (0xa36ab0) puts into the loop list of the partition (+256): the calls on each loop before the make and the new
     /// IDENTICAL. `clean_up_nodes` (0x640850) empties the loop list.
@@ -407,14 +411,16 @@ impl<F: Application> System<F> {
     /// - Then [`Self::do_fix`] outside the modes 4 and 5 (`solving_for_foa` is false).
     /// - `resolve_more` gets `true` only for an empty list with no fix of `do_fix`, because no spline freedom is
     ///   fixed.
-    /// - With a fix of `do_fix`: [`Self::unfix_artificially_fixed`] with `true` for an empty list. With a drag command
-    ///   (3 or 5): [`Self::unfix_and_resolve`].
+    /// - With a fix of `do_fix`: `DCM2_idimension_system::unfix_and_resolve(n, sf, true)` (0xb42550) calls
+    ///   [`Self::unfix_artificially_fixed`] with `true` for an empty list (n = 0, no spline freedom), else with
+    ///   `false`. Then, with a drag command (3 or 5): its drag part, [`Self::unfix_and_resolve`]. `gdb` measured the
+    ///   `wide` model of the seed 2932: the fixed p node of a NORMAL gives `unfix_and_resolve(false)` in each drag.
     /// - With the second jiggle: geometry slot 27 (`reset_transform(false)`) on each listed node with a drag status
     ///   that is not 4.
     ///
     /// # Panics
     ///
-    /// For a fix of `do_fix` with a drag or in the mode 3, which no scenario measured (task K.3).
+    /// For a fix of `do_fix` in the mode 3, which no scenario measured (task K.3).
     pub fn resolve_geometries_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
         self.resolve_geometries_counted(p, list, !list.is_empty(), jiggle)
     }
@@ -451,13 +457,13 @@ impl<F: Application> System<F> {
         }
         let fixed = !matches!(self.partitions[p].mode, 4 | 5) && self.do_fix(p);
         assert!(
-            !fixed || (!counted && !self.is_dragging(p) && self.partitions[p].mode != 3),
-            "the artificially fixed nodes of do_fix (0xb43ef0) with a drag or in the mode 3 come with task K.3"
+            !fixed || self.partitions[p].mode != 3,
+            "the artificially fixed nodes of do_fix (0xb43ef0) in the mode 3 come with task K.3"
         );
         if !self.resolve_more(p, !fixed && !counted) {
             return false;
         }
-        if fixed && !self.unfix_artificially_fixed(p, true) {
+        if fixed && !self.unfix_artificially_fixed(p, !counted) {
             return false;
         }
         if self.is_dragging(p) && !self.unfix_and_resolve(p) {
