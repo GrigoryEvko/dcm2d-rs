@@ -128,7 +128,7 @@ impl<F: Application> System<F> {
         }
         if status == WELL_DEF {
             if !self.wd_to_ud_case_1(g) && !self.wd_to_ud_case_2(g) {
-                self.wd_to_ud_case_4(g);
+                self.wd_to_ud_case_4(g, flagged);
             }
             return;
         }
@@ -356,28 +356,39 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_ud_wd::wd_to_ud_case_4()` (0xb4b450) of a well-defined `g`: a circle (the types 2 and 12) with the t
-    /// status 1 calls `underdef_supports` ([`Self::underdef_supports`]), and a result `true` makes the supports under
-    /// defined. O(n·b) in the identical set.
+    /// status 1 calls `underdef_supports` ([`Self::underdef_supports`]). A result `true` gives each node of the
+    /// identical set of `g`, from the top of the stack (the sequence of the pushes), that is not in `flagged` (the
+    /// flagged nodes +16 of the `DCM2_ud_wd` object) the flag and `make_under_defined(n, 16)`. O(n·b) in the identical
+    /// set.
     ///
     /// # Panics
     ///
     /// For the panics of [`Self::underdef_supports`].
-    fn wd_to_ud_case_4(&self, g: Id<GNode>) -> bool {
+    fn wd_to_ud_case_4(&mut self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>) -> bool {
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 2 | 12) || self.t_status(g) != TStatus::Resolution {
             return false;
         }
-        self.underdef_supports(g)
+        let Some(set) = self.underdef_supports(g) else {
+            return false;
+        };
+        for n in set {
+            if flagged.insert(n) {
+                self.make_under_defined(n, 16);
+            }
+        }
+        true
     }
 
     /// `DCM2_ud_wd::collect_identical_set(g, flagged, stack)` (0xb477b0): the nodes of the identical set of `g` in
-    /// `flagged`, and the bonds that constrain the set in `bonds` (push sequence). O(n + b).
+    /// `set` (the sequence of the pushes), and the bonds that constrain the set in `bonds` (push sequence). O(n² + b)
+    /// for the n nodes of the set.
     ///
     /// Each bond of the full list +168 from the head that does not have two passive bonds: an identity d node (bit 0
     /// of +296) that is not a CONCENTRIC adds its other node to the set (with the recursion). A CONCENTRIC adds its
     /// other node if it is not a circle, or if it is a circle with a fixed radius. Each other active bond goes on
     /// `bonds`. Then the split children (`child(i)`) join the set with the recursion.
-    fn collect_identical_set(&self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>, bonds: &mut Vec<Id<Bond>>) {
+    fn collect_identical_set(&self, g: Id<GNode>, set: &mut Vec<Id<GNode>>, bonds: &mut Vec<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let pair = self.bond_pair(h);
             if self.bonds[h].passive && self.bonds[pair].passive {
@@ -393,19 +404,21 @@ impl<F: Application> System<F> {
                 continue;
             }
             let other = self.bonds[pair].g_node;
-            if flagged.contains(&other) {
+            if set.contains(&other) {
                 continue;
             }
             let joins =
                 !concentric || !matches!(self.geometry(other).kind.0, 2 | 12) || self.fixed_radius(other).is_some();
-            if joins && flagged.insert(other) {
-                self.collect_identical_set(other, flagged, bonds);
+            if joins {
+                set.push(other);
+                self.collect_identical_set(other, set, bonds);
             }
         }
         let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for c in children {
-            if flagged.insert(c) {
-                self.collect_identical_set(c, flagged, bonds);
+            if !set.contains(&c) {
+                set.push(c);
+                self.collect_identical_set(c, set, bonds);
             }
         }
     }
@@ -420,30 +433,35 @@ impl<F: Application> System<F> {
     /// 3. F = (+136 of `g`) − 2 + (A is clear) + (R is clear). No bond, or more bonds than F, gives `false`.
     /// 4. A PARALLEL or a PERPENDICULAR to a node with `angle_only` gives `false`. The rows of the d nodes of the
     ///    bonds must not be more than F.
-    /// 5. A bond to a node P that is not a system node (slot 55), is a geometry, has no alias 3 and no set bit
-    ///    (0x4000380), has the t status 2 and the internal status 13 is a candidate.
+    /// 5. A bond h to a node P that is not a system node (slot 55), is a geometry, has no alias 3 and no set bit
+    ///    (0x4000380), has the t status 2 and the internal status 13 is a candidate. With U the under-defined bits of P
+    ///    (+508) and h′ the other bond of the d node, the result is `true` for the first candidate with a component in
+    ///    `comp(P, U) & applies_to(h′) & comp(N, U) & applies_to(h)`, with N the node of h and comp
+    ///    [`Self::underdefined_comp_to_gcomp`] (0xb48610).
+    ///
+    /// The bonds go from the top of the stack of `collect_identical_set`. The result `true` is the identical set (the
+    /// stack argument of the original, in the sequence of the pushes of `collect_identical_set`), else `None`.
     ///
     /// # Panics
     ///
-    /// For a candidate of step 5: the components (`DCM2_underdefined_comp_to_gcomp`, 0xb48610, and
-    /// `DCM2_h_node::applies_to`) have no port.
-    fn underdef_supports(&self, g: Id<GNode>) -> bool {
+    /// For the panics of [`Self::underdefined_comp_to_gcomp`].
+    fn underdef_supports(&self, g: Id<GNode>) -> Option<Vec<Id<GNode>>> {
         let geometry = self.geometry(g);
         if geometry.kind.class_alias().0 == 3 || geometry.type_bit & 0x0E70_3B80 != 0 {
-            return false;
+            return None;
         }
-        let mut flagged = BTreeSet::from([g]);
+        let mut set = vec![g];
         let mut bonds = Vec::new();
-        self.collect_identical_set(g, &mut flagged, &mut bonds);
+        self.collect_identical_set(g, &mut set, &mut bonds);
         let (mut fixed_radius, mut angle_only) = (false, false);
-        for &n in &flagged {
+        for &n in &set {
             let status = self.s_status(n);
             if self.my_set(n).is_some()
                 || self.g_nodes[n].fixed.0 <= 1
                 || !self.cf_e_nodes(n).is_empty()
                 || !matches!(status, WELL_DEF | UNDER_DEF)
             {
-                return false;
+                return None;
             }
             let kind = self.geometry(n).kind.0;
             if matches!(kind, 2 | 12) && self.fixed_radius(n).is_some() {
@@ -458,36 +476,101 @@ impl<F: Application> System<F> {
             + i32::from(!fixed_radius);
         let count = i32::try_from(bonds.len()).unwrap_or(i32::MAX);
         if bonds.is_empty() || freedoms < count {
-            return false;
+            return None;
         }
         let mut rows = 0;
         for &h in bonds.iter().rev() {
             let d = self.bonds[h].d_node;
             if matches!(self.d_nodes[d].kind.0, 4 | 5) && self.angle_only(self.other_node(h)) {
-                return false;
+                return None;
             }
             rows += self.d_nodes[d].rows;
         }
         if freedoms < rows {
-            return false;
+            return None;
         }
-        let candidate = bonds.iter().rev().any(|&h| {
+        let found = bonds.iter().rev().any(|&h| {
             let p = self.other_node(h);
             let pg = self.geometry(p);
-            !self.system_node(p)
+            let candidate = !self.system_node(p)
                 && pg.type_bit & NOT_GEOMETRY == 0
                 && pg.kind.class_alias().0 != 3
                 && pg.type_bit & 0x0400_0380 == 0
                 && self.t_status(p) == TStatus::Exact
-                && self.s_status(p) == UNDER_DEF
+                && self.s_status(p) == UNDER_DEF;
+            if !candidate {
+                return false;
+            }
+            let bits = self.g_nodes[p].underdefined;
+            let pair = self.bond_pair(h);
+            let far = self.underdefined_comp_to_gcomp(p, bits) & self.applies_to(pair).0;
+            let near = self.underdefined_comp_to_gcomp(self.bonds[h].g_node, bits);
+            far & near & self.applies_to(h).0 != 0
         });
-        if candidate {
-            not_ported(
-                "the components of a candidate support of DCM2_ud_wd::underdef_supports",
+        found.then_some(set)
+    }
+
+    /// `DCM2_underdefined_comp_to_gcomp(g, bits)` (0xb48610): the components (`DCM2_g_component` bits) of the geometry
+    /// type of `g` that the under-defined bits `bits` (+508) name. The decompiler gives a 16-bit result, but the
+    /// caller reads the 32 bits of `eax`: this port follows the disassembly. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the type 26 with a bit of 0x18: `DCM2_g_node::all_components` (0x5f7990) has no port.
+    fn underdefined_comp_to_gcomp(&self, g: Id<GNode>, bits: i32) -> u32 {
+        // The bits of the register: the shifts of the original are logical shifts of the 32-bit value.
+        let b = u32::from_ne_bytes(bits.to_ne_bytes());
+        let set = |mask: u32| b & mask != 0;
+        let or_if = |r: u32, mask: u32, add: u32| if set(mask) { r | add } else { r };
+        // 0xb4868f: the bits 0x20000 and 0x10000 for the bits 8 and 0x10.
+        let scalar_tail = |r: u32| or_if(or_if(r, 8, 0x2_0000), 0x10, 0x1_0000);
+        // 0xb48802 (the types 4 and 18) and 0xb4885a (the types 5 and 21).
+        let curve_tail = |r: u32, shape: u32| {
+            let r = or_if(or_if(r, 8, 1), 0x10, shape);
+            or_if(r, 0x002F_E000, shape | 1)
+        };
+        // 0xb487c9 (the types 3 and 19): `eax` for the bit 0x10, else `ecx`.
+        let ellipse_tail = |with: u32, without: u32| {
+            let r = if set(0x10) { with } else { without };
+            or_if(or_if(or_if(r, 8, 1), 2, 2), 4, 4)
+        };
+        let kind = self.geometry(g).kind.0;
+        match kind {
+            0 => (b << 5) & 0x200,
+            1 => or_if((b >> 3) & 1, 0x10, 0x400),
+            2 | 12 => or_if((b << 5) & 0x200, 1, 2),
+            3 => ellipse_tail(0x200, 0),
+            4 => curve_tail(0, 0x2000),
+            18 => curve_tail((b >> 4) & 0x80, 0x2000),
+            5 => curve_tail(0, 0x4000),
+            21 => curve_tail((b >> 4) & 0x80, 0x4000),
+            6 | 20 => {
+                // 0xb4877a.
+                let r = if kind == 6 { 0 } else { (b >> 4) & 0x80 };
+                let r = or_if(or_if(or_if(r, 0x1000, 0x100), 8, 1), 0x10, 0x1000);
+                if set(0x002F_E000) { 0x1181 } else { r }
+            }
+            7 => scalar_tail((b >> 1) & 0x20),
+            8 => scalar_tail(b & 0x40),
+            9 => scalar_tail(or_if((b << 14) & 0x10_0000, 0x10_0000, 0x20_0000)),
+            10 => or_if((b << 14) & 0x2_0000, 0x10, 0x1_0000),
+            11 | 13 | 14 | 27 => u32::from(b != 0) << 18,
+            16 => or_if((b >> 3) & 1, 0x200, 8),
+            17 => or_if((b << 5) & 0x200, 0x200, 8),
+            19 => {
+                if set(0x800) {
+                    ellipse_tail(0x2281, 0x2081)
+                } else {
+                    ellipse_tail(0x200, 0)
+                }
+            }
+            25 => or_if(or_if(or_if((b >> 3) & 1, 0x20, 0x800), 0x200, 8), 0x400, 0x10),
+            26 if set(0x18) => not_ported(
+                "DCM2_g_node::all_components of DCM2_underdefined_comp_to_gcomp",
                 0xb4_8610,
-            );
+            ),
+            _ => 0,
         }
-        false
     }
 
     /// The circle branch of `verify_solved_status` (0xb4e439 thru 0xb4ec95): an under-defined circle with more than
@@ -496,12 +579,9 @@ impl<F: Application> System<F> {
     ///
     /// The walk goes through the full bond list of the circle from the head, and only the first such point counts.
     /// If P has no active bond, nothing changes. Else the walk of the active bonds of the circle looks for two
-    /// TANGENT lines with the status 12, then for two COINCIDENT points with the status 12. Two such points and
-    /// [`Self::line_through_two_points`] make the circle well defined ([`Self::make_well_defined_and_supports`]).
-    ///
-    /// # Panics
-    ///
-    /// For two such lines (`DCM2_lines_intersect`, 0xb4ea1e).
+    /// TANGENT lines with the status 12: two such lines and [`Self::line_off_tangent_lines`] make the circle well
+    /// defined ([`Self::make_well_defined_and_supports`]). Else the walk looks for two COINCIDENT points with the
+    /// status 12. Two such points and [`Self::line_through_two_points`] make the circle well defined.
     fn circle_well_defined_by_point(&mut self, g: Id<GNode>, total: i32, flagged: &mut BTreeSet<Id<GNode>>) {
         let circle = matches!(self.geometry(g).kind.0, 2 | 12);
         let active = self.g_nodes[g].bond_counts.0[0];
@@ -521,21 +601,19 @@ impl<F: Application> System<F> {
             if self.g_nodes[point].bond_counts.0[0] == 0 {
                 return;
             }
-            let found = |kind: ConstraintKind, other: GeometryKind| {
-                self.active_bonds(g)
-                    .into_iter()
-                    .filter(|&b| self.d_nodes[self.bonds[b].d_node].kind == kind)
-                    .filter(|&b| {
-                        let n = self.other_node(b);
-                        self.geometry(n).kind == other && self.s_status(n) == WELL_DEF
-                    })
-                    .count()
-            };
-            if found(ConstraintKind::TANGENT, GeometryKind::LINE) >= 2 {
-                not_ported(
-                    "the two tangent lines of the circle branch of DCM2_ud_wd::verify_solved_status",
-                    0xb4_ea1e,
-                );
+            let tangent: Vec<Id<GNode>> = self
+                .active_bonds(g)
+                .into_iter()
+                .filter(|&b| self.d_nodes[self.bonds[b].d_node].kind == ConstraintKind::TANGENT)
+                .map(|b| self.other_node(b))
+                .filter(|&n| self.geometry(n).kind == GeometryKind::LINE && self.s_status(n) == WELL_DEF)
+                .take(2)
+                .collect();
+            if let [l1, l2] = tangent[..]
+                && self.line_off_tangent_lines(g, point, l1, l2)
+            {
+                self.make_well_defined_and_supports(g, flagged);
+                return;
             }
             let coincident: Vec<Id<GNode>> = self
                 .active_bonds(g)
@@ -554,10 +632,55 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The test of the circle branch for the two TANGENT lines `l1` and `l2` of the circle `g` (0xb4e9b1 thru 0xb4ec43,
+    /// and 0xb4ecaf thru 0xb4ed42). O(b) in the bonds of `point` and its identicals.
+    ///
+    /// 1. c is the centre of the circle (slot 53 with `true`). If the two lines intersect (`DCM2_lines_intersect`,
+    ///    0x5caa30) at x, v = x − c. If L > |v| (`comisd` with `ja`, thus a NaN does not stop), the result is `false`.
+    ///    Else the direction is `D3U_normalise(v)`. Two parallel lines give the direction of `l1` (slot 52 with
+    ///    `(true, true)`).
+    /// 2. M is a temporary line (`DCM2_line`) through c with that direction: the line from the centre to the
+    ///    intersection.
+    /// 3. The active COINCIDENT bonds of `point` (`store_all_active(6)`, 0x5ea880), from the top of the stack: the
+    ///    result is `true` at the first line with the status 12 that is not identical to M (`DCM2_geometry::identical`
+    ///    with L, A, and `false`). Else `false`.
+    fn line_off_tangent_lines(&self, g: Id<GNode>, point: Id<GNode>, l1: Id<GNode>, l2: Id<GNode>) -> bool {
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let centre = self.bond_geometry(g).value(&view);
+        let (a, b) = (self.bond_geometry(l1), self.bond_geometry(l2));
+        let direction = match crate::construct::midstar::lines_intersect(&a, &b, &view) {
+            Some(x) => {
+                let v = x - centre;
+                if r.linear > v.length() {
+                    return false;
+                }
+                v.normalised()
+            }
+            None => a.line_direction(&view, true, true),
+        };
+        let line = crate::construct::geometry::BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: centre,
+                direction,
+            },
+        );
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut stack);
+        stack
+            .iter()
+            .rev()
+            .map(|&h| self.other_node(h))
+            .filter(|&n| self.geometry(n).kind == GeometryKind::LINE && self.s_status(n) == WELL_DEF)
+            .any(|n| !rig::identical(&self.bond_geometry(n), &line, r.linear, r.angular, &view))
+    }
+
     /// The test of the circle branch for the two COINCIDENT points `p1` and `p2` of the circle (0xb4ec08 thru
     /// 0xb4ed3f): the first active COINCIDENT bond of `point` to a line L with the status 12 decides. With v = p1 − p2
-    /// (slot 50 with `true`), L must not be parallel to v: |v| ≥ L and |(v.y, −v.x)/|v| · u| ≥ A, with u the direction
-    /// of L (slot 52 with `(true, true)`). The compares are `comisd`: a NaN gives `true`. O(b).
+    /// (slot 50 with `true`), L must not be perpendicular to v: |v| ≥ L and |(v.y, −v.x)/|v| × u| ≥ A, with u the
+    /// direction of L (slot 52 with `(true, true)`) and `×` the cross product (`D3U_vec2::operator*`). The compares are
+    /// `comisd`: a NaN gives `true`. O(b).
     fn line_through_two_points(&self, point: Id<GNode>, p1: Id<GNode>, p2: Id<GNode>) -> bool {
         let line = self
             .active_bonds(point)
@@ -590,9 +713,9 @@ impl<F: Application> System<F> {
             );
         };
         let u = self.line_direction(line, direction);
-        // `D3U_vec2::operator/(double)` divides each component.
+        // `D3U_vec2::operator/(double)` divides each component, and `operator*` (0xb4e66d) is the cross product.
         let normal = d3u::geom::Vec2::new(v.y / length, -v.x / length);
-        crate::branch::jbe(r.angular, normal.dot(u).abs())
+        crate::branch::jbe(r.angular, normal.cross(u).abs())
     }
 
     /// `DCM2_ud_wd::stack_all_constraints(g, stack)` (0xb49a60): the constraints that remove freedoms of `g` and of its
@@ -854,8 +977,8 @@ impl<F: Application> System<F> {
     }
 
     /// `LABEL_71` of `same_freedom` (0xb47d50): `DCM2_d_node::directed_distance(d)` (0x408630). The directed type 1
-    /// gives `true` if A > |v × u|, with v the direction of the record and u the direction of the line in the apply
-    /// state (slot 52 with `(true, true)`). The type 0 gives `false`. O(1).
+    /// gives `true` if A > |v · u| (`D3U_vec2::operator%`, the scalar product), with v the direction of the record and
+    /// u the direction of the line in the apply state (slot 52 with `(true, true)`). The type 0 gives `false`. O(1).
     fn directed_same_freedom(&self, d: Id<DNode>, line: Id<GNode>) -> bool {
         let (kind, v) = self.d_directed_distance(d);
         if kind != 1 {
@@ -865,7 +988,7 @@ impl<F: Application> System<F> {
             not_ported("the direction of a line with no cache in same_freedom", 0xb4_7d50);
         };
         let u = self.line_direction(line, direction);
-        self.globals.resolutions.angular > v.cross(u).abs()
+        self.globals.resolutions.angular > v.dot(u).abs()
     }
 
     /// `DCM2_ud_wd::really_well_defined()` (0xb4d020): `true` if the constraints of [`Self::stack_all_constraints`]
@@ -951,7 +1074,7 @@ impl<F: Application> System<F> {
     ///    a COINCIDENT to a point gives `normalise(p − C)` (slot 50 with `true`), and a TANGENT to a line gives
     ///    `(u.y, −u.x)` (slot 52 with `(true, true)`). Each other d node keeps its place.
     /// 4. The records are the pairs (type of E, v) of step 3 that stay. The search goes from the first record: a
-    ///    record with `A > |v · w|` and the type of E marks the d node, which leaves the stack. Else the pair becomes a
+    ///    record with `A > |v × w|` and the type of E marks the d node, which leaves the stack. Else the pair becomes a
     ///    record.
     ///
     /// # Panics
@@ -1008,9 +1131,10 @@ impl<F: Application> System<F> {
                     }
                     _ => continue,
                 };
+                // `D3U_vec2::operator*` (the decompiled line 505) is the cross product.
                 let repeated = records
                     .iter()
-                    .any(|&(t, w)| r.angular > direction.dot(w).abs() && t == end_kind);
+                    .any(|&(t, w)| r.angular > direction.cross(w).abs() && t == end_kind);
                 if repeated {
                     marked.insert(d);
                 } else {
@@ -1189,5 +1313,17 @@ mod tests {
         assert!(angle_kind(1) && angle_kind(4) && angle_kind(5) && angle_kind(63));
         assert!(!angle_kind(0) && !angle_kind(2));
         assert_eq!([0, 4, 5, 6, 7, 18, 3].map(effective_type), [0, 1, 1, 0, 0, 0, 3]);
+    }
+
+    #[test]
+    fn the_under_defined_bits_give_the_components_of_the_disassembly() {
+        let (mut s, g) = model(false);
+        s.app.shapes.insert(4, Shape::Circle([0.0, 0.0], 1.0));
+        let circle = s.add_g(AppPtr::from_addr(4)).expect("a circle");
+        // The CAD seed 2586 (measured with `gdb`): a point and a circle with the bits 0x10 give the centre.
+        assert_eq!(s.underdefined_comp_to_gcomp(g[2], 0x10), 0x200);
+        assert_eq!(s.underdefined_comp_to_gcomp(circle, 0x10), 0x200);
+        assert_eq!(s.underdefined_comp_to_gcomp(circle, 0x11), 0x202);
+        assert_eq!(s.underdefined_comp_to_gcomp(g[2], 0x8), 0);
     }
 }
