@@ -1246,10 +1246,25 @@ impl Sketch {
 }
 
 /// Make the session of a seed in the profile [`GeneratorProfile::Cad`] or [`GeneratorProfile::Wide`]: the knobs of
-/// the COMSOL profile, the options, a frame, the growth of the sketch, the constraints of the style, and the events.
-/// The profile `wide` adds its options, geometries, features, and events (refer to [`super::wide`]). Each addition
-/// takes its random numbers only in that profile, thus a CAD session does not change. O(n³) in the geometries.
+/// the COMSOL profile, the options, a frame, the growth of the sketch, the constraints of the style, the events, and
+/// the calls of task T.4. The profile `wide` adds its options, geometries, features, and events (refer to
+/// [`super::wide`]). Each addition takes its random numbers only in that profile, thus a CAD session does not change.
+/// O(n³) in the geometries.
 pub(super) fn make(profile: GeneratorProfile, seed: u64, size: usize, exact: bool) -> Scenario {
+    let mut sketch = session(profile, seed, size, exact);
+    sketch.cad_calls();
+    scenario_of(sketch, seed, size, exact)
+}
+
+/// Make the model of the CAD session of a seed with no calls of task T.4 at the end: the scenario of [`make`] in the
+/// profile [`GeneratorProfile::Cad`] up to the last event. The API profile (refer to [`super::api`]) adds its own
+/// calls after it. O(n³) in the geometries.
+pub(super) fn model(seed: u64, size: usize) -> Scenario {
+    scenario_of(session(GeneratorProfile::Cad, seed, size, false), seed, size, false)
+}
+
+/// Make the sketch of the session of a seed in a CAD profile up to the last event. O(n³) in the geometries.
+fn session(profile: GeneratorProfile, seed: u64, size: usize, exact: bool) -> Sketch {
     let wide = profile == GeneratorProfile::Wide;
     let mut rng = Rng::new(seed);
     let knobs = knobs(&mut rng, size, exact);
@@ -1272,7 +1287,14 @@ pub(super) fn make(profile: GeneratorProfile, seed: u64, size: usize, exact: boo
     if wide {
         sketch.wide_events();
     }
-    sketch.cad_calls();
+    sketch
+}
+
+/// Return the scenario of the sketch of a session in a CAD profile. O(n) in the nodes.
+fn scenario_of(sketch: Sketch, seed: u64, size: usize, exact: bool) -> Scenario {
+    let knobs = sketch.knobs;
+    let profile = sketch.profile;
+    let wide = profile == GeneratorProfile::Wide;
     let description = format!(
         "A generated sketch in the calls of a CAD application (dcm_oracle::generate::{}, seed {seed}, size {size}): \
          {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid {:?}, {} \

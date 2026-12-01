@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
 
+pub mod api;
 pub mod cad;
 pub mod host;
 pub mod run;
@@ -51,11 +52,14 @@ pub enum GeneratorProfile {
     Cad,
     /// The CAD sessions with more options, dimension types, and geometry types (refer to [`wide`])
     Wide,
+    /// The CAD model, then calls of the functions of the interface that the other profiles do not call (refer to
+    /// [`api`])
+    Api,
 }
 
 impl GeneratorProfile {
     /// The profiles, in the sequence of their names.
-    pub const ALL: [Self; 3] = [Self::Comsol, Self::Cad, Self::Wide];
+    pub const ALL: [Self; 4] = [Self::Comsol, Self::Cad, Self::Wide, Self::Api];
 
     /// Return the name of the profile, as the JSON and the driver give it.
     #[must_use]
@@ -64,6 +68,7 @@ impl GeneratorProfile {
             Self::Comsol => "comsol",
             Self::Cad => "cad",
             Self::Wide => "wide",
+            Self::Api => "api",
         }
     }
 
@@ -84,7 +89,7 @@ impl GeneratorProfile {
     pub const fn application(self) -> Profile {
         match self {
             Self::Comsol => Profile::ComsolBatch,
-            Self::Cad | Self::Wide => Profile::Oracle,
+            Self::Cad | Self::Wide | Self::Api => Profile::Oracle,
         }
     }
 }
@@ -1236,7 +1241,7 @@ impl Sketch {
     fn solve(&mut self) {
         match self.profile {
             GeneratorProfile::Comsol => self.build(),
-            GeneratorProfile::Cad | GeneratorProfile::Wide => self.cad_solve(),
+            GeneratorProfile::Cad | GeneratorProfile::Wide | GeneratorProfile::Api => self.cad_solve(),
         }
     }
 
@@ -2510,24 +2515,27 @@ pub fn generate_exact(seed: u64, size: usize) -> Scenario {
 }
 
 /// Return the generated model of a seed in a profile. [`GeneratorProfile::Comsol`] gives [`generate`],
-/// [`GeneratorProfile::Cad`] gives a CAD session (refer to [`cad`]), and [`GeneratorProfile::Wide`] gives a CAD
-/// session with more options and types (refer to [`wide`]). The same profile, seed, and size give the same scenario.
-/// O(n³) in the geometries.
+/// [`GeneratorProfile::Cad`] gives a CAD session (refer to [`cad`]), [`GeneratorProfile::Wide`] gives a CAD session
+/// with more options and types (refer to [`wide`]), and [`GeneratorProfile::Api`] gives an API session (refer to
+/// [`api`]). The same profile, seed, and size give the same scenario. O(n³) in the geometries.
 #[must_use]
 pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scenario {
     match profile {
         GeneratorProfile::Comsol => make(seed, size, false),
         GeneratorProfile::Cad | GeneratorProfile::Wide => cad::make(profile, seed, size, false),
+        GeneratorProfile::Api => api::make(seed, size),
     }
 }
 
-/// Return the exact variant of the model of a seed in a profile (refer to [`generate_exact`]). O(n³) in the
-/// geometries.
+/// Return the exact variant of the model of a seed in a profile (refer to [`generate_exact`]). The API profile has no
+/// exact variant of its own: its model is the model of the CAD profile, thus it gives the exact variant of the CAD
+/// profile. O(n³) in the geometries.
 #[must_use]
 pub fn generate_exact_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scenario {
     match profile {
         GeneratorProfile::Comsol => make(seed, size, true),
         GeneratorProfile::Cad | GeneratorProfile::Wide => cad::make(profile, seed, size, true),
+        GeneratorProfile::Api => cad::make(GeneratorProfile::Cad, seed, size, true),
     }
 }
 

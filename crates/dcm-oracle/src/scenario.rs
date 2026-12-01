@@ -948,6 +948,92 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<crate::calls::Arg>,
     },
+    /// `DCM_autoconstrain2(ds, options)` with a `DCM_autocon_options` of these fields. The log gives the fields and
+    /// the `DCM_autocon_result`. Refer to [`crate::calls`] for the mask bits of `DCM_autoconstrain`.
+    Autoconstrain2 {
+        /// The `DCM_autocon_version`
+        version: EnumValue,
+        /// The linear tolerance
+        linear: f64,
+        /// The angular tolerance
+        angular: f64,
+        /// The mask of the constraint types
+        mask: i32,
+        /// The second mask, which the library reads only for `DCM_AUTOCON_VERSION_2`
+        mask2: i32,
+        /// The six lists of geometry ids. An empty list is a null array
+        lists: [Vec<u32>; 6],
+        /// The `DCM_solving_mode`
+        mode: EnumValue,
+        /// The `DCM_autocon_check_movement`
+        check: EnumValue,
+        /// The linear and the angular tolerance of the movement check
+        movement: [f64; 2],
+    },
+    /// `DCM_enquire_spline(ds, g, data)` or `DCM_enquire_conic(ds, g, data)` in two calls: first the scalar fields,
+    /// then the arrays with the sizes that the first call gives. The log gives the status, the bad mask, and the
+    /// fields of each call.
+    EnquireCurve {
+        /// The id of the spline or the conic
+        geometry: u32,
+        /// `true` for `DCM_enquire_conic`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        conic: bool,
+    },
+    /// Make a second system with `DCM_dimension_system` (form 0), `DCM_dimension_system2` (form 2), or
+    /// `DCM_dimension_system4` (form 4, with null memory functions), ask for its evaluated state, and delete it. The
+    /// log gives `true` for a system that is not null, not the pointer.
+    OtherSystem {
+        /// The form: 0, 2, or 4
+        form: i32,
+    },
+    /// `DCM_register_thread()`, then `DCM_unregister_thread()`.
+    Thread,
+    /// `DCM_enquire_frustum_functions(ds, table)`. The log gives the indexes of the fields that are not null, and for
+    /// each of them `true` if it is the registered function.
+    EnquireFrustum,
+    /// `DCM_register_maths_frustum_functions(ds, table)` with a table of the runner, then
+    /// `DCM_enquire_maths_frustum_functions(ds, table)`. The library accepts a table with all three LAPACK functions or
+    /// with none. The log gives the result and, for each of the four fields of the enquired table, `true` if it is
+    /// not null.
+    MathsFrustum {
+        /// `true` for the table with no function, which the library accepts. `false` for a table with `dgels` only,
+        /// which the library rejects. The LAPACK functions of the runner stop the process, thus a step must not give
+        /// a table that the library uses
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        empty: bool,
+    },
+    /// A function of the journal or of the debug transmit file that [`Step::Journal`] and [`Step::DebugXmit`] do not
+    /// call: `DCM_journal`, `DCM_journal2`, `DCM_journal_by_ptr`, `DCM_debug_xmit`, or `DCM_debug_xmit_opts`. The
+    /// runner gives each file in the directory of the journal files. `DCM_journal` and `DCM_debug_xmit` write a fixed
+    /// name in the current directory, thus the runner changes the current directory to that directory for the call.
+    /// `DCM_journal_by_ptr` gets a `DCM2_file` of zeros with the options 0, which closes the journal.
+    FileOutput {
+        /// The C name of the function
+        function: String,
+        /// The argument n of `DCM_debug_xmit_opts`
+        #[serde(default)]
+        n: i32,
+    },
+    /// An exported C++ function of the original that is not a method of `dimension_system`: a backdoor `DCM2_*` of
+    /// the system, of a node, or of the manager, by its mangled name in `crate::runner::backdoors::BACKDOORS`. The log
+    /// gives the demangled name, the inputs, the result, and the outputs.
+    Backdoor {
+        /// The mangled name of the function
+        function: String,
+        /// The arguments after the system or the node, as the row of the function gives them
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<crate::calls::Arg>,
+    },
+    /// A sequence of calls of the exported methods of one C++ class of the original with no system: the constructors,
+    /// the methods, and the destructors on an object of the runner. Refer to `crate::runner::backdoors::CLASSES`.
+    CppObject {
+        /// The name of the class, for example `random_generator`
+        class: String,
+        /// The id of the g node of the class `rigidity`
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<u32>,
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.

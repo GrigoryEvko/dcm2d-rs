@@ -14,6 +14,7 @@ use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::{DNode, GNode};
+use dcm_core::system::queries::Walked;
 use dcm_types::enums::{EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
@@ -25,7 +26,13 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 30] = [
+pub const BOUND: [&str; 36] = [
+    "DCM_help_parameters",
+    "DCM_changed_g",
+    "DCM_changed_d",
+    "DCM_changed_r",
+    "DCM_changed_e",
+    "DCM_spline_parameter_limits",
     "DCM_change_chirality",
     "DCM_check_type",
     "DCM_change_chirality_ex",
@@ -93,6 +100,8 @@ struct Args<'a> {
     nodes: Vec<Option<Vec<Id<GNode>>>>,
     /// The d node or the r node of each node argument of a dimension
     dimensions: Vec<Option<Dimension>>,
+    /// The node of each node argument of any kind but a p node, as a walk gives it
+    walked: Vec<Option<Walked>>,
 }
 
 impl Args<'_> {
@@ -114,6 +123,15 @@ impl Args<'_> {
                 Dimension::R => Err(format!("{} of an r node has no port", self.function)),
             },
         }
+    }
+
+    /// Return the node of the node argument `index`, of any kind but a p node.
+    fn walked(&self, index: usize) -> Result<Walked, String> {
+        self.walked
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("the argument {index} of {} is not a node of the port", self.function))
     }
 
     /// Return the dimension of the node argument `index`.
@@ -291,6 +309,20 @@ impl PortPlay {
                     Arg::Node(id) => match self.nodes.get(id) {
                         Some(PortNode::D(Some(d))) => Some(Dimension::D(*d)),
                         Some(PortNode::R(Some(_))) => Some(Dimension::R),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+            walked: args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Node(id) => match self.nodes.get(id) {
+                        Some(PortNode::G(Some(g))) => Some(Walked::G(*g)),
+                        Some(PortNode::V(v)) => Some(Walked::V(*v)),
+                        Some(PortNode::D(Some(d))) => Some(Walked::D(*d)),
+                        Some(PortNode::R(Some(r))) => Some(Walked::R(*r)),
+                        Some(PortNode::E(Some(e))) => Some(Walked::E(*e)),
                         _ => None,
                     },
                     _ => None,
@@ -555,6 +587,31 @@ impl PortPlay {
                 Box::new(move |s| {
                     let _ = s.set_option2(dcm_core::options::keys::SOLVE_NON_ALGEBRAIC, i32::from(n != 0));
                     Ok((Vec::new(), None))
+                })
+            }
+            "DCM_changed_g" | "DCM_changed_d" | "DCM_changed_r" | "DCM_changed_e" => {
+                let node = typed.walked(0)?;
+                let longevity = typed.enumeration(1, "DCM_changed_longevity")?;
+                Box::new(move |s| {
+                    s.changed_node(node, longevity);
+                    Ok((Vec::new(), None))
+                })
+            }
+            "DCM_help_parameters" => {
+                let Dimension::D(d) = typed.dimension(0)? else {
+                    return Err("DCM_help_parameters of an r node has no port (task B.3)".to_owned());
+                };
+                Box::new(move |s| s.help_parameters(dcm_core::system::curves::HelpDimension::D(d)))
+            }
+            "DCM_spline_parameter_limits" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| {
+                    let (status, limits) = s.spline_parameter_limits(g);
+                    let out = limits.map_or_else(
+                        || vec![unwritten(1), unwritten(1)],
+                        |(low, high)| vec![Value::doubles(&[low]), Value::doubles(&[high])],
+                    );
+                    Ok((out, Some(Value::Int(ffi::DCM_bs_status::from(status).0.into()))))
                 })
             }
             _ => return Err(format!("the port runner has no binding of {name}")),
