@@ -8,8 +8,8 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use dcm_capi::{
-    accessors, balance, curves, edit, enquiries, equations, labels, patterns, query, solve, solve_lists, stubs, system,
-    versions, walks,
+    accessors, balance, curves, edit, enquiries, equations, labels, offsets, patterns, query, solve, solve_lists,
+    stubs, system, versions, walks,
 };
 use dcm_core::manager::Resolutions;
 use dcm_types::ffi;
@@ -260,10 +260,9 @@ forward! {
     /// `dimension_system::add_copy_g(void *, g_node *)` (0x39cdd0). Refer to `DCM_add_copy_g` (0x39a6b0).
     add_copy_g = "_ZN16dimension_system10add_copy_gEPvP6g_node"
         => patterns::DCM_add_copy_g: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
-    /// `dimension_system::add_offset_g(void *, g_node *)` (0x39cc10). Refer to `DCM_add_offset_g` (0x39a6a0), which is
-    /// a stub of `dcm-capi`: the runner of the oracle stops before the call.
+    /// `dimension_system::add_offset_g(void *, g_node *)` (0x39cc10). Refer to `DCM_add_offset_g` (0x39a6a0).
     add_offset_g = "_ZN16dimension_system12add_offset_gEPvP6g_node"
-        => stubs::DCM_add_offset_g: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
+        => offsets::DCM_add_offset_g: fn(app_ptr: *mut c_void, gn: *mut ffi::g_node) -> *mut ffi::g_node;
     /// `dimension_system::add_spline_g(void *, DCM_bs_data *, DCM_bs_status *)` (0x39cf90). Refer to
     /// `DCM_add_spline_g` (0x39a6c0).
     add_spline_g = "_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status"

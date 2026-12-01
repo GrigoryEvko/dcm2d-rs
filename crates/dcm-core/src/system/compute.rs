@@ -210,6 +210,10 @@ impl<F: Application> System<F> {
     /// If the geometry has no cached value and no answers of the application.
     pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         let geometry = self.geometry(g);
+        assert!(
+            geometry.offset.is_none(),
+            "the bond geometry of an offset curve (DCM2_offset_ellipse, vtable 0xdab4a0) has no port (task C.1ew)"
+        );
         // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
             axis: data.axis,

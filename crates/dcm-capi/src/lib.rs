@@ -65,6 +65,7 @@ pub mod globals;
 pub mod handles;
 pub mod journal;
 pub mod labels;
+pub mod offsets;
 pub mod patterns;
 pub mod query;
 pub mod solve;

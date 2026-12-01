@@ -43,22 +43,6 @@ pub unsafe extern "C" fn DCM_add_conic_g(
 ) -> *mut ffi::g_node {
     crate::not_implemented("DCM_add_conic_g")
 }
-/// `DCM_add_offset_g` calls `dimension_system::add_offset_g(void *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_add_offset_g(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    gn: *mut ffi::g_node,
-) -> *mut ffi::g_node {
-    crate::not_implemented("DCM_add_offset_g")
-}
 /// `DCM_autoconstrain` calls `dimension_system::autoconstrain(double, double, int, g_node **, int, g_node **, int, g_node **, int, g_node **, int, g_node **, int, g_node **, int)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -258,22 +242,6 @@ pub unsafe extern "C" fn DCM_enquire_conic(
     conic_data: *mut ffi::DCM_conic_data,
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_enquire_conic")
-}
-/// `DCM_query_offset_distance` calls `dimension_system::query_offset_distance(g_node *, DCM_offset_side *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_query_offset_distance(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    offset_side: *mut ffi::DCM_offset_side,
-) -> f64 {
-    crate::not_implemented("DCM_query_offset_distance")
 }
 /// `DCM_transform_conic` calls `dimension_system::transform_conic(g_node *, double (*)[3])`.
 ///

@@ -100,6 +100,9 @@ pub struct Geometry {
     /// The data of a `DCM2_spline` (type 5) and of its `DCM2_spline_g_node_data`. `None` for each other geometry. Refer
     /// to [`super::spline`].
     pub spline: Option<Box<super::spline::SplineGeometry>>,
+    /// The data of an offset curve (`DCM2_orig_offset_curve`, the types 18 thru 21, +392 thru +456). `None` for each
+    /// other geometry. Refer to [`super::offset`].
+    pub offset: Option<Box<super::offset::OffsetGeometry>>,
 }
 
 impl Geometry {
@@ -145,6 +148,7 @@ impl Geometry {
             pattern_2d: None,
             relative_transform: None,
             spline: None,
+            offset: None,
         }
     }
 
@@ -180,6 +184,7 @@ impl Geometry {
             pattern_2d: None,
             relative_transform: None,
             spline: None,
+            offset: None,
         }
     }
 
@@ -222,6 +227,7 @@ impl Geometry {
             pattern_2d: None,
             relative_transform: None,
             spline: None,
+            offset: None,
         }
     }
 
@@ -450,6 +456,12 @@ pub struct GNode {
     /// The data of a `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98), or `None` for each other node. Refer to
     /// [`super::decomposition::scalable_node`].
     pub scalable: Option<super::decomposition::scalable_node::ScalableData>,
+    /// The parent of an offset node: `DCM2_offset_g_node_data` (vtable 0xdf9c78) +32, which `add_offset_g` (0x76a2d0)
+    /// writes. `None` for each other node. Refer to [`super::offset`].
+    pub offset_parent: Option<Id<GNode>>,
+    /// The offset nodes of a parent: the `DCM2_offset_ref_list` at +192, in the order of `add_offset` (0x76a210).
+    /// Empty for a node with no offset.
+    pub offsets: Vec<Id<GNode>>,
 }
 
 impl GNode {
@@ -525,6 +537,8 @@ impl GNode {
             position: None,
             part_od: None,
             scalable: None,
+            offset_parent: None,
+            offsets: Vec::new(),
         }
     }
 
