@@ -285,7 +285,7 @@ impl<F: Application> System<F> {
     /// partition with no valid balance: the preparation of a solve without the resolve, then `count_constraints`.
     /// The result is `false` after a user abort. O(n log n) in the nodes, as `prune_overconstrained`.
     ///
-    /// 1. The byte +64 of the `DCM2_deduce` object (+2712) has no state in the port. `reset(P, true)`, and
+    /// 1. The changed flag of the `DCM2_deduce` object (+2712, its +64) becomes 1. `reset(P, true)`, and
     ///    `DCM2_global_data::zero`.
     /// 2. `Cache_updater::update_cache(null)` (0x63aae0) with the full refresh, the update options 3, the type 0, and
     ///    the mask 15. The active types table becomes 0.
@@ -312,6 +312,7 @@ impl<F: Application> System<F> {
     /// the stops of the steps that it calls.
     pub fn prepare_balance(&mut self, p: Id<Partition>) -> bool {
         self.use_g2(p);
+        self.partitions[p].deduce.changed = true;
         self.reset(p, true);
         self.partitions[p].global_data.zero();
         self.refresh_partition_with(p, true, 3, 15);

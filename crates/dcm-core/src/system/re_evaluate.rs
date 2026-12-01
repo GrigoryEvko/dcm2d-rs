@@ -133,6 +133,8 @@ impl<F: Application> System<F> {
         }
         let q = &mut self.partitions[p];
         q.changed_status_copy = q.changed_status;
+        // The changed flag of the deduce object (+2712, its +64).
+        q.deduce.changed = true;
         let (unknown, resolved, unresolved) = (q.unknown, q.resolved, q.unresolved);
         for l in [unknown, resolved, unresolved] {
             self.enable_cacheing(l);

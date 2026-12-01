@@ -791,6 +791,9 @@ impl<F: Application> System<F> {
         let p = self
             .partitions
             .insert(Partition::new(&mut self.g_lists, &mut self.d_lists));
+        // The constructor of `DCM2_deduce` (0x34c7f0) reads option 10300.
+        let level = self.globals.options.get(10300);
+        self.partitions[p].deduce = super::deduce::DeduceState::new(level);
         let q = &self.partitions[p];
         for list in [q.unknown, q.resolved, q.unresolved] {
             self.owner.insert(list, p);

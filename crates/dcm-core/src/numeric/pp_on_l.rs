@@ -390,7 +390,7 @@ impl<F: Application> System<F> {
     /// creation number. A node with a bit of 0xA703800 asks slot 310 (`variable_g`, slot 2480): a variable g node
     /// gives the creation number, and each other node gives 0, as `ctf_creation_number` of the constrained-to-fixed
     /// walk.
-    fn g_creation_number(&self, g: Id<GNode>) -> i32 {
+    pub(crate) fn g_creation_number(&self, g: Id<GNode>) -> i32 {
         let geometry = self.geometry(g);
         let node = &self.g_nodes[g];
         if geometry.type_bit & NOT_GEOMETRY_BITS == 0 || node.public_variable.is_some() || node.variable.is_some() {
