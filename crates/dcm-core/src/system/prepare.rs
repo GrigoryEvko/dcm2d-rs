@@ -710,7 +710,7 @@ impl<F: Application> System<F> {
     ///    in the CAD seed 1223: the second `DCM_evaluate` gives the r node of a fixed circle the status 4 again
     ///    (`set_unusable_status` in `passify_unusable_radii`).
     /// 3. `count_dimension` (0x5a62e0) of the type on the global data of the partition (+56).
-    fn activate_r_node(&mut self, r: Id<RNode>) {
+    pub(crate) fn activate_r_node(&mut self, r: Id<RNode>) {
         let bond = self.r_nodes[r].bond;
         self.activate_radius_bond(bond);
         let p = self.partition_of_r(r);

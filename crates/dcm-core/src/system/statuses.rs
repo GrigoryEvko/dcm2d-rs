@@ -617,9 +617,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_output_status(s)` (slot 68, 0x2771c0) and `DCM2_g_node_data::set_output_status(s)` (slot 34
     /// of the node data, 0x5de500). O(1).
     ///
-    /// A fixed node gives `G_FIXED` and a frozen node `G_FROZEN`, else `s`. Then
-    /// [`Self::keep_worse_g_node_status`]. The split parent data (+112) gives no split child, and the slice has no
-    /// lock, thus `fixing_by_lock(1)` is false.
+    /// A fixed node that no lock fixes (`fixing_by_lock(true)`) gives `G_FIXED`, a frozen node gives `G_FROZEN`, and
+    /// each other node gives `s`. Then [`Self::keep_worse_g_node_status`]. The split parent data (+112) gives no
+    /// split child. O(b) in the radius bonds, for `fixing_by_lock`.
     ///
     /// A split child calls slot 68 of its parent with `s` (`DCM2_radius_g_node::set_output_status`, 0x35c8b0). An
     /// angular child has its own slot 68: refer to [`Self::angular_set_output_status`]. A linear pattern node has its
@@ -656,7 +656,7 @@ impl<F: Application> System<F> {
             return;
         }
         let status = match self.g_nodes[g].fixed.0 {
-            0 => G_FIXED,
+            0 if !self.fixing_by_lock(g) => G_FIXED,
             1 => G_FROZEN,
             _ => s,
         };
@@ -838,22 +838,24 @@ impl<F: Application> System<F> {
         super::help_parameters::dimension_data_inter_eq_current(&mut node.data);
     }
 
-    /// `DCM2_g_node::re_initialise(a1)` (0x5e5700) for a node of the slice: +496 and +508 get (1, 0) for a fixed node,
-    /// (2, 0) for a frozen node, and (0, −1) for a free node, with no copy into +504. The flag word +488 loses the
-    /// bits 2, 12, and 20 (the mask 0xFFEFEFFB). O(1).
+    /// `DCM2_g_node::re_initialise(a1)` (0x5e5700) for a node of the slice: +496 and +508 get (1, 0) for a fixed node
+    /// that no lock fixes (`fixing_by_lock(true)`), (2, 0) for a frozen node, and (0, −1) for a free node and for a
+    /// fixed node of a lock, with no copy into +504. The flag word +488 loses the bits 2, 12, and 20 (the mask
+    /// 0xFFEFEFFB). O(b) in the radius bonds, for `fixing_by_lock`.
     ///
-    /// The object at g node +336 is null in the slice, the slice has no lock, and slot 44 of the node data
-    /// (`re_initialise`) has no state in the port.
+    /// The object at g node +336 is null in the slice, and slot 44 of the node data (`re_initialise`) has no state in
+    /// the port.
     ///
     /// A numeric node first clears the byte +370 of its subdiagram (`DCM2_numerical_g_node::re_initialise`, slot
     /// 0x35d700).
     pub fn re_initialise(&mut self, g: Id<GNode>) {
+        let by_lock = self.g_nodes[g].fixed == FixedState::FIXED && self.fixing_by_lock(g);
         let node = &mut self.g_nodes[g];
         if let Some(s) = node.subdiagram.as_mut() {
             s.flag_370 = false;
         }
         (node.status, node.underdefined) = match node.fixed.0 {
-            0 => (G_FIXED, 0),
+            0 if !by_lock => (G_FIXED, 0),
             1 => (G_FROZEN, 0),
             _ => (0, -1),
         };

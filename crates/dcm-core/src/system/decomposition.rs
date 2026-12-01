@@ -1237,20 +1237,25 @@ impl<F: Application> System<F> {
     /// The rows of an r node: `DCM2_r_node::n_constraints()` (slot 64, 0x93dd30) gives 1. A renormalise r node has its
     /// own slot 64 ([`Self::renormalise_n_constraints`]). O(r).
     ///
-    /// # Panics
-    ///
-    /// For a lock r node (the types 32 to 34): `DCM2_lock_r_node::n_constraints` (0x93eb00) comes with the task of the
-    /// locks. The port does not make such a node.
+    /// A lock r node has its own slot 64 (`DCM2_lock_r_node::n_constraints`, 0x93eb00): 2 for `DCM_LOCK_CENTRE`, 1
+    /// for `DCM_LOCK_DIRECTION`, and the freedoms (+136) of the geometry of the radius bond for `DCM_LOCK_WHOLE`.
     #[must_use]
     pub fn r_n_constraints(&self, r: Id<RNode>) -> i32 {
         if let Some(rows) = self.renormalise_n_constraints(r) {
             return rows;
         }
-        let kind = self.r_nodes[r].kind.0;
-        assert!(
-            !(32..=34).contains(&kind),
-            "DCM2_lock_r_node::n_constraints (0x93eb00) of the type {kind} comes with the task of the locks"
-        );
+        let node = &self.r_nodes[r];
+        if node.lock.is_some() {
+            return match node.kind {
+                ConstraintKind::LOCK_CENTRE => 2,
+                ConstraintKind::LOCK_DIRECTION => 1,
+                ConstraintKind::LOCK_WHOLE => {
+                    let g = self.radius_bonds[node.bond].g_node;
+                    i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX)
+                }
+                _ => 0,
+            };
+        }
         1
     }
 
@@ -1696,11 +1701,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_lock_r_node::n_constraints (0x93eb00) of the type 32")]
-    fn the_rows_of_a_lock_r_node_stop() {
+    fn the_rows_of_a_lock_r_node_depend_on_its_type() {
         let (mut s, _, _, r) = arc();
-        s.r_nodes[r].kind = crate::model::kinds::ConstraintKind::LOCK_WHOLE;
-        let _ = s.r_n_constraints(r);
+        let g = s.radius_bonds[s.r_nodes[r].bond].g_node;
+        let freedoms = i32::try_from(s.g_nodes[g].freedoms).expect("a small count");
+        s.r_nodes[r].lock = Some(crate::system::nodes::LockData::default());
+        let rows = |s: &mut System<TestApp>, kind| {
+            s.r_nodes[r].kind = kind;
+            s.r_n_constraints(r)
+        };
+        use crate::model::kinds::ConstraintKind as K;
+        assert_eq!(rows(&mut s, K::LOCK_WHOLE), freedoms);
+        assert_eq!(rows(&mut s, K::LOCK_CENTRE), 2);
+        assert_eq!(rows(&mut s, K::LOCK_DIRECTION), 1);
     }
 
     #[test]

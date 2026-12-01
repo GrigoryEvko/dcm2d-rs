@@ -289,8 +289,10 @@ impl<F: Application> System<F> {
     ///    `DCM2_global_data::zero`.
     /// 2. `Cache_updater::update_cache(null)` (0x63aae0) with the full refresh, the update options 3, the type 0, and
     ///    the mask 15. The active types table becomes 0.
-    /// 3. `activate` on the dimension list, the radius list (`activate_and_do_lock_constraints`), and the unknown list.
-    ///    The e list and the PGM list are empty.
+    /// 3. `activate` on the dimension list, the radius list (`activate_and_do_lock_constraints`, 0x942540: slot 52 of
+    ///    each r node, with the locks last as in `r_node_initialise_sequence`), and the unknown list. Slot 52 of a
+    ///    lock (`activate_lock_r_node`) makes its internal nodes. The e list and the PGM list are
+    ///    empty.
     /// 4. The resolving biases of the unknown list, as in `initialise_nodes`: the propagation flag (+2532) and
     ///    `count_resolving_bias_data`. `initialise_after_constraints` and `initialise_before_preprocess` do nothing
     ///    for the slice, and slot 228 (`set_gnode`, 0x2834d0) of a g node is null.
@@ -306,8 +308,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a lock r node (task K.2 c, 0x942540), for a pattern node or a 2D pattern node (`initialise_after_constraints`
-    /// acts for such a node, task B.4), and for the stops of the steps that it calls.
+    /// For a pattern node or a 2D pattern node (`initialise_after_constraints` acts for such a node, task B.4), and for
+    /// the stops of the steps that it calls.
     pub fn prepare_balance(&mut self, p: Id<Partition>) -> bool {
         self.use_g2(p);
         self.reset(p, true);
@@ -318,14 +320,18 @@ impl<F: Application> System<F> {
             self.activate(d);
         }
         if let Some(radii) = self.partitions[p].radii {
-            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
-                let kind = self.r_nodes[r].kind.0;
-                assert!(
-                    self.r_nodes[r].lock.is_none(),
-                    "the lock r nodes of activate_and_do_lock_constraints (0x942540) come with task K.2 c"
-                );
-                // `DCM2_r_node::activate` (0x943b30): the radius bond of the port has no passive state.
-                self.partitions[p].global_data.count_dimension(kind);
+            // `DCM2_r_node_list::activate_and_do_lock_constraints` (0x942540): slot 52 (`activate(true)`) in the
+            // sequence of `DCM2_r_node_list::initialise` (0x72e8c0), the locks after the other r nodes.
+            let nodes: Vec<_> = nodes_of(&self.r_nodes, &self.r_lists, radii)
+                .into_iter()
+                .map(|r| (r, self.r_nodes[r].lock.map(|_| self.r_nodes[r].kind)))
+                .collect();
+            for r in super::locks::r_node_initialise_sequence(&nodes) {
+                if self.r_nodes[r].lock.is_some() {
+                    self.activate_lock_r_node(r);
+                } else {
+                    self.activate_r_node(r);
+                }
             }
         }
         let unknown = self.partitions[p].unknown;
@@ -456,8 +462,10 @@ impl<F: Application> System<F> {
     /// 2. The system dimension list (+144): each d node with no bit 2 in +296 counts if its first bond is active or
     ///    its internal status is 11. It adds its rows if `star_node` (slot 279) is 0, or if its first end is the third
     ///    node of its star (slot 281). Thus a midpoint star counts 3 d nodes and 1 row.
-    /// 3. The radius list (+160): only a lock r node (type 32) counts here. Then the e node list (+184): each e node
-    ///    that is not an inequality and is active adds 1 to the count and 1 to the rows
+    /// 3. The radius list (+160): only a lock r node of the type 32 (`DCM_LOCK_WHOLE`) counts here, if a lock fixes
+    ///    its geometry (`fixing_by_lock(true)`). A flag on the graph node (the geometry node) counts each geometry
+    ///    one time: it adds 1 to the count and `lock_fixed_freedoms` to the rows. Then the e node list
+    ///    (+184): each e node that is not an inequality and is active adds 1 to the count and 1 to the rows
     ///    ([`Self::active_equation_count`]). The list +200 is empty.
     /// 4. +2448 = 0, then `sum_constraints` (0x62f320) on the resolved list, the unresolved list, and the unknown list.
     /// 5. +2452 = `underdefined_system_nodes` + rows + internal constraints − `n_fixed_end_tangents`. The global data
@@ -466,7 +474,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set geometry (task B.4) and a lock r node (task K.2 c).
+    /// For a set geometry (task B.4).
+    ///
+    /// The flagged geometries of step 3 are a list: O(l²) in the locks of the partition.
     pub fn count_constraints(&mut self, p: Id<Partition>) {
         let (mut count, mut rows) = (0_i32, 0_i32);
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
@@ -501,13 +511,21 @@ impl<F: Application> System<F> {
             }
         }
         if let Some(radii) = self.partitions[p].radii {
-            let lock = nodes_of(&self.r_nodes, &self.r_lists, radii)
-                .into_iter()
-                .any(|r| self.r_nodes[r].kind.0 == LOCK);
-            assert!(
-                !lock,
-                "the lock r nodes of count_constraints (0x64ce10) come with task K.2 c"
-            );
+            let mut flagged: Vec<Id<GNode>> = Vec::new();
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                let node = &self.r_nodes[r];
+                if node.lock.is_none() || node.kind.0 != LOCK {
+                    continue;
+                }
+                // `graph_node` (0x5e52e0) of a node of a partition list is the node.
+                let g = self.radius_bonds[node.bond].g_node;
+                if !self.fixing_by_lock(g) || flagged.contains(&g) {
+                    continue;
+                }
+                flagged.push(g);
+                count += 1;
+                rows = rows.wrapping_add(self.lock_fixed_freedoms(g));
+            }
         }
         let equations = self.active_equation_count(p);
         count += equations;
@@ -605,9 +623,10 @@ impl<F: Application> System<F> {
                 points_and_lines = false;
             }
             sums.g_nodes += 1;
-            // `fixed_freedoms(&f, false)` and `fixed_freedoms(null, true)`: the lock fix (`fixing_by_lock`) needs a
-            // lock r node, which the slice does not have. A node that is not a geometry gets the rigid freedoms 0 and
-            // `fixed_freedoms(&f, true)`: a star g node is free with 0 freedoms, and an equal size has its own slot 88.
+            // `fixed_freedoms(&f, false)` and `fixed_freedoms(null, true)` ([`Self::g_fixed_freedoms`]): a geometry
+            // that a lock fixes gives its freedoms and its rigid freedoms. A node that is not a geometry gets the rigid
+            // freedoms 0 and `fixed_freedoms(&f, true)`: a star g node is free with 0 freedoms, and an equal size has
+            // its own slot 88.
             let node = &self.g_nodes[g];
             let (freedoms, rigid) = if equal {
                 self.equal_size_fixed_freedoms(g)
@@ -619,10 +638,8 @@ impl<F: Application> System<F> {
                     "a star g node with freedoms in sum_constraints (0x62f320) comes with task B.4"
                 );
                 (0, 0)
-            } else if node.fixed == FixedState::FIXED || node.fixed == FixedState::FROZEN {
-                (0, rigid_body_freedoms(geometry.kind.0))
             } else {
-                (i32::try_from(node.freedoms).unwrap_or(i32::MAX), 0)
+                (self.g_fixed_freedoms(g, false).0, self.g_fixed_freedoms(g, true).1)
             };
             sums.fixed_rigid = sums.fixed_rigid.wrapping_add(rigid);
             if self.system_node(g) && geometry.type_bit & SET_BITS == 0 {
@@ -641,6 +658,35 @@ impl<F: Application> System<F> {
             }
         }
         points_and_lines
+    }
+
+    /// `DCM2_g_node::fixed_freedoms(&f, a2)` (slot 88, 0x5e61b0) of a geometry: the pair (f, result). O(b) in the
+    /// radius bonds of the node, for `fixing_by_lock`.
+    ///
+    /// A fixed node (+140 is 0) gives (0, the rigid freedoms of its type), unless `a2` is false and a lock fixes the
+    /// node (`fixing_by_lock(true)`). A frozen node (1) gives the same. Each other node, and a fixed node of a lock
+    /// with `a2` false, gives (the freedoms +136, 0).
+    fn g_fixed_freedoms(&self, g: Id<GNode>, a2: bool) -> (i32, i32) {
+        let node = &self.g_nodes[g];
+        let fixed = match node.fixed {
+            FixedState::FIXED => a2 || !self.fixing_by_lock(g),
+            FixedState::FROZEN => true,
+            _ => false,
+        };
+        if fixed {
+            (0, rigid_body_freedoms(self.geometry(g).kind.0))
+        } else {
+            (i32::try_from(node.freedoms).unwrap_or(i32::MAX), 0)
+        }
+    }
+
+    /// The rows of a geometry that a `DCM_LOCK_WHOLE` fixes, in `count_constraints` (0x64ce10, decompiled lines 233
+    /// thru 262): f of `fixed_freedoms(&f, false)` minus f of `fixed_freedoms(&f, true)`
+    /// ([`Self::g_fixed_freedoms`]). O(b) in the radius bonds of the node.
+    fn lock_fixed_freedoms(&self, g: Id<GNode>) -> i32 {
+        self.g_fixed_freedoms(g, false)
+            .0
+            .wrapping_sub(self.g_fixed_freedoms(g, true).0)
     }
 
     /// `DCM2_idimension_system::underdefined_system_nodes()` (0x636420): the freedoms of the system nodes of the

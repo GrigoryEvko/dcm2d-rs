@@ -11,7 +11,8 @@
 //! on a free line makes an internal fixed line and a PARALLEL between the line and the internal line, in the system
 //! dimension list (+144). Then the radius bond of the lock becomes passive and the lock gets the internal status
 //! `REDUNDANT`. The solve sees only the PARALLEL. `clean_up_nodes` erases the internal nodes, and the lock gets null
-//! pointers again.
+//! pointers again. A lock centre makes an internal fixed point and a CONCENTRIC in the same way. A lock whole makes no
+//! internal node: it fixes its free geometry (the byte +252), and its `clean_up` releases the geometry again.
 //!
 //! Measured in `x2_comsol_model3` with `gdb` (counting breakpoints on the slots above): the constructor, then one
 //! `initialise` from `DCM2_r_node_list::initialise` (0x72ea71) in the first `re_evaluate`, with `lock_direction`,
@@ -118,15 +119,17 @@ impl<F: Application> System<F> {
 
     /// `DCM2_lock_r_node::prepare_for_resolve(a1, a2, a3)` (slot 89, 0x942f10). O(1).
     ///
-    /// A lock with an internal constraint (+256) does not change. Else the type selects `lock_centre` (33),
-    /// [`Self::lock_direction`] (34), or `lock_whole` (32). Then `DCM2_hr_node::passify` (0x61e0d0) of the radius
-    /// bond ([`Self::passify_radius_bond`]) and slot 29 (`DCM2_r_node::set_status`, 0x942a30), which is
+    /// A lock with an internal constraint (+256) does not change. Else the type selects [`Self::lock_centre`] (33),
+    /// [`Self::lock_direction`] (34), or [`Self::lock_whole`] (32). Then `DCM2_hr_node::passify` (0x61e0d0) of the
+    /// radius bond ([`Self::passify_radius_bond`]) and slot 29 (`DCM2_r_node::set_status`, 0x942a30), which is
     /// `DCM2_s_node::set_status(REDUNDANT, false)`: the status 15 in the slot of the state.
+    ///
+    /// A `DCM_LOCK_WHOLE` makes no internal constraint, thus each call runs `lock_whole` again. After the first call
+    /// the geometry is fixed, and `lock_whole` does nothing.
     ///
     /// # Panics
     ///
-    /// For `lock_centre` (0x942160) and `lock_whole` (0x941fd0): the task of the locks (X.5 c), and for the panics of
-    /// [`Self::lock_direction`].
+    /// As [`Self::lock_whole`], [`Self::lock_centre`], and [`Self::lock_direction`].
     pub(crate) fn prepare_lock_for_resolve(&mut self, r: Id<RNode>) {
         let lock = self.r_nodes[r]
             .lock
@@ -135,19 +138,105 @@ impl<F: Application> System<F> {
             return;
         }
         match self.r_nodes[r].kind {
-            ConstraintKind::LOCK_CENTRE => {
-                panic!("lock_centre (0x942160) of a DCM_LOCK_CENTRE r node comes with the task of the locks (X.5 c)")
-            }
+            ConstraintKind::LOCK_CENTRE => self.lock_centre(r),
             ConstraintKind::LOCK_DIRECTION => self.lock_direction(r),
-            ConstraintKind::LOCK_WHOLE => {
-                panic!("lock_whole (0x941fd0) of a DCM_LOCK_WHOLE r node comes with the task of the locks (X.5 c)")
-            }
+            ConstraintKind::LOCK_WHOLE => self.lock_whole(r),
             _ => return,
         }
         let bond = self.r_nodes[r].bond;
         self.passify_radius_bond(bond);
         let k = super::edit::status_slot(self.globals.apply_state.0);
         self.r_nodes[r].s_status[k] = REDUNDANT;
+    }
+
+    /// `DCM2_lock_r_node::lock_whole()` (0x941fd0). O(b) in the radius bonds of the geometry node, for
+    /// `fixing_by_lock`.
+    ///
+    /// A geometry node g that is not free (`DCM2_g_node::free`, 0x5e5510: the fixed state +140 is more than 1) does
+    /// not change. Else:
+    ///
+    /// 1. Slot 149 of g (`external_equal_dist`) is the base function 0x277400 in each g node vtable, and it gives
+    ///    null. Thus the other branch, an internal `DCM2_r_node` at +264 with the size of the external equal
+    ///    distance (slot 377), does not occur, and +264 stays null.
+    /// 2. The byte +252 (`fixing`) becomes 1.
+    /// 3. The byte +272 is 0, because only the constructor writes it. Thus slot 86 of g (`DCM2_g_node::fix`,
+    ///    0x5f74f0, [`Self::fix_by_lock`]), and the fixed count of the global data (+0) increases by 1.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::fix_by_lock`].
+    fn lock_whole(&mut self, r: Id<RNode>) {
+        let g = self.r_nodes[r].g_node;
+        if self.g_nodes[g].fixed.0 <= 1 {
+            return;
+        }
+        if let Some(lock) = &mut self.r_nodes[r].lock {
+            lock.fixing = true;
+        }
+        self.fix_by_lock(g);
+        let p = self.partition_of_r(r);
+        self.partitions[p].global_data.fixed += 1;
+    }
+
+    /// `DCM2_g_node::fix()` (slot 86, 0x5f74f0) of a geometry node that a lock fixes. O(b) in the radius bonds of
+    /// the node, for `fixing_by_lock`.
+    ///
+    /// The first test of `fix` is true, because `fixing_by_lock(true)` is true: the byte +252 of the lock is set.
+    /// Thus `fix` takes the short path. A fixed node becomes free (2), and each other node becomes fixed (0). Slot 93
+    /// (`update_unmovable_status`) changes nothing for a node of a partition list, and `now_fixed` changes only the
+    /// deduce tables (task B.6). The short path sends no status callback.
+    ///
+    /// # Panics
+    ///
+    /// For a set: slot 93 of `DCM2_set_g_node` (0x95c630) writes the unmovable status +528 (task B.4).
+    fn fix_by_lock(&mut self, g: Id<GNode>) {
+        assert!(
+            self.geometry(g).type_bit & SET_BITS == 0,
+            "update_unmovable_status (0x95c630) of a set that a lock fixes comes with task B.4"
+        );
+        let state = if self.g_nodes[g].fixed == FixedState::FIXED {
+            FixedState::FREE
+        } else {
+            FixedState::FIXED
+        };
+        self.set_fixed_state(g, state, 0);
+    }
+
+    /// `DCM2_lock_r_node::lock_centre()` (0x942160). O(1).
+    ///
+    /// A fixed geometry node g (+140 is 0) and a set (the type bits 0x4000380) make nothing. Else:
+    ///
+    /// 1. `DCM2_new_internal_point(g, depth of g, unknown list)` (0x662d10): the internal point F at the centre of g
+    ///    ([`Self::new_internal_point`]). Slot 86 of F (`DCM2_g_node::fix`, 0x5f74f0) writes the fixed state 0. Then
+    ///    the fixed count (global data +0) increases by 1.
+    /// 2. `make_constraint(g, F, CONCENTRIC, +144, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) goes to +256.
+    ///    The `set_alignment` of its slot 51 does nothing for a CONCENTRIC.
+    /// 3. Slot 51 of the CONCENTRIC again, `initialise(false, true, false)`: [`Self::initialise_d_node_with`].
+    /// 4. Bit 21 of +296 ([`D_LOCK_CONSTRAINT`]).
+    ///
+    /// Different from `lock_direction`, `lock_centre` makes no constraint loop and does not change the flags of the
+    /// dimension data.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_constraint`].
+    fn lock_centre(&mut self, r: Id<RNode>) {
+        let g = self.r_nodes[r].g_node;
+        if self.g_nodes[g].fixed == FixedState::FIXED || self.geometry(g).type_bit & SET_BITS != 0 {
+            return;
+        }
+        let p = self.partition_of_r(r);
+        let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let depth = self.g_nodes[g].depth;
+        let point = self.new_internal_point(g, depth, unknown);
+        self.set_fixed_state(point, FixedState::FIXED, 0);
+        self.partitions[p].global_data.fixed += 1;
+        let d = self.make_constraint(g, point, ConstraintKind::CONCENTRIC, list);
+        if let Some(lock) = &mut self.r_nodes[r].lock {
+            lock.constraint = Some(d);
+        }
+        self.initialise_d_node_with(d, Some(false));
+        self.d_nodes[d].flags |= D_LOCK_CONSTRAINT;
     }
 
     /// `DCM2_lock_r_node::lock_direction()` (0x942240) for a geometry that is not a set. O(1).
@@ -294,25 +383,28 @@ impl<F: Application> System<F> {
 
     /// `DCM2_lock_r_node::clean_up()` (slot 37, 0x943aa0). O(1).
     ///
-    /// 1. With the byte +252 (`fixing`): slot 91 (`a3 = 0`) of the geometry node and the bit 31 of +488 cleared, or
-    ///    slot 86, then +252 = 0.
+    /// 1. With the byte +252 (`fixing`, from `lock_whole`): the byte +272 is 0 (only the constructor writes it), thus
+    ///    slot 86 of the geometry node ([`Self::fix_by_lock`]) releases the node, and then +252 = 0. The other
+    ///    branch, slot 91 (`freeze(false)`) and the bit 31 of +488 cleared, does not occur.
     /// 2. The two pointers +256 and +264 become null. The internal nodes are gone: the step 2 of `clean_up_nodes`
-    ///    erased the system lists, and its step 5 erases the internal line.
+    ///    erased the system lists, and its step 5 erases the internal line or point.
     /// 3. `DCM2_v_node::clean_up` has no state in the port. If the radius bond is not on the list of the geometry node
     ///    (+240), `DCM2_hr_node::move_to_g_node` moves it there ([`Self::clean_up_radius_bond`]).
     ///
     /// # Panics
     ///
-    /// For the byte +252 (the fix of `lock_whole`): the task of the locks (X.5 c).
+    /// As [`Self::fix_by_lock`].
     pub(crate) fn clean_up_lock_r_node(&mut self, r: Id<RNode>) {
-        let node = &mut self.r_nodes[r];
-        let lock = node.lock.as_mut().expect("clean_up (0x943aa0) needs a lock r node");
-        assert!(
-            !lock.fixing,
-            "the unfix of clean_up (0x943aa0) after lock_whole comes with the task of the locks (X.5 c)"
-        );
-        lock.constraint = None;
-        lock.internal = None;
+        let lock = self.r_nodes[r].lock.expect("clean_up (0x943aa0) needs a lock r node");
+        if lock.fixing {
+            let g = self.r_nodes[r].g_node;
+            self.fix_by_lock(g);
+        }
+        if let Some(lock) = &mut self.r_nodes[r].lock {
+            lock.fixing = false;
+            lock.constraint = None;
+            lock.internal = None;
+        }
         self.clean_up_radius_bond(r);
     }
 
@@ -322,7 +414,8 @@ impl<F: Application> System<F> {
     /// Each step below is `DCM2_v_node::set_output_status` (0xb854d0): the public status +216 becomes the worse of
     /// +216 and the value ([`worse_d_node_status`]).
     ///
-    /// 1. With an internal r node (+264, `lock_whole`): its `dcm_status`, and no other step.
+    /// 1. With an internal r node (+264): its `dcm_status`, and no other step. `lock_whole` makes no internal r node
+    ///    (refer to [`Self::lock_whole`]), thus this step does not occur.
     /// 2. Else `s`. Then, with an internal constraint (+256): the public status of the constraint (its +216).
     /// 3. Else, with g the geometry node of the radius bond (+120): if g is not fixed (+140 is not 0), `D_UNKNOWN`
     ///    (0), then the test of step 5. The disassembly reads +140 again after the call (0x93ebe5).
@@ -333,18 +426,16 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in the generated CAD model 1692 (the step 26, `evaluate`): a lock direction (type 34) of a
     /// fixed line (+140 is 0, +256 is null) gets `s` = 11 with +216 = 0, and then +216 = 1.
-    ///
-    /// # Panics
-    ///
-    /// For an internal r node (+264, `lock_whole`): the task of the locks (X.5 c).
     pub(crate) fn set_lock_output_status(&mut self, r: Id<RNode>, s: i32) {
         let lock = self.r_nodes[r]
             .lock
             .expect("set_output_status (0x93eb40) needs a lock r node");
-        assert!(
-            lock.internal.is_none(),
-            "set_output_status (0x93eb40) of a lock with an internal r node comes with the task of the locks (X.5 c)"
-        );
+        if let Some(internal) = lock.internal {
+            let k = super::edit::status_slot(self.globals.apply_state.0);
+            let status = crate::model::status::d_node_status_of(self.r_nodes[internal].s_status[k]);
+            self.keep_worse_r_status(r, status);
+            return;
+        }
         self.keep_worse_r_status(r, s);
         if let Some(d) = lock.constraint {
             self.keep_worse_r_status(r, self.d_nodes[d].status);
@@ -370,6 +461,22 @@ impl<F: Application> System<F> {
     fn keep_worse_r_status(&mut self, r: Id<RNode>, s: i32) {
         let node = &mut self.r_nodes[r];
         node.status = worse_d_node_status(node.status, s);
+    }
+
+    /// `DCM2_g_node::has_lock_whole_rnode(true)` (0x5e5850): `true` if an r node of the radius bonds (g node +176,
+    /// active and passive) is a lock r node (slot 153, `lock_r_node`, is not null) of the type 32
+    /// (`DCM_LOCK_WHOLE`). The owner list of a partition has no chain node (slot 10), thus the search stops there.
+    /// O(b) in the radius bonds.
+    #[must_use]
+    pub fn has_lock_whole_rnode(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].radius_bonds.is_some_and(|list| {
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .any(|h| {
+                    let r = &self.r_nodes[self.radius_bonds[h].r_node];
+                    r.lock.is_some() && r.kind == ConstraintKind::LOCK_WHOLE
+                })
+        })
     }
 
     /// `DCM2_s_node::resolved()` (0x9d6ff0) of a g node: the status of the state is 6 thru 15. O(1).
@@ -658,11 +765,76 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "lock_whole (0x941fd0) of a DCM_LOCK_WHOLE r node comes with the task of the locks")]
-    fn the_lock_whole_stops() {
-        let (mut s, _, r) = system();
+    fn the_lock_whole_fixes_the_line_and_the_clean_up_releases_it() {
+        let (mut s, line, r) = system();
+        // A lock direction is not a lock whole.
+        assert!(!s.has_lock_whole_rnode(line));
         s.r_nodes[r].kind = ConstraintKind::LOCK_WHOLE;
+        let p = s.partition_of_r(r);
+        s.app.take_log();
         s.initialise_lock_r_node(r);
+        // The short path of the fix sends no status callback. Measured with `gdb` in the wide model of the seed 4335:
+        // `lock_whole` (0x941fd0) changes +140 from 2 to 0, +252 from 0 to 1, and the fixed count from 0 to 1, and +264
+        // stays null. `clean_up` (0x943aa0) changes +140 from 0 to 2 and +252 from 1 to 0.
+        assert!(s.app.take_log().is_empty());
+        let lock = s.r_nodes[r].lock.expect("a lock");
+        assert!(lock.fixing && lock.constraint.is_none() && lock.internal.is_none());
+        assert_eq!(s.g_nodes[line].fixed, FixedState::FIXED);
+        assert!(s.fixing_by_lock(line) && s.has_lock_whole_rnode(line));
+        assert_eq!(s.partitions[p].global_data.fixed, 1);
+        assert!(s.radius_bonds[s.r_nodes[r].bond].passive);
+        assert_eq!(s.r_nodes[r].s_status[0], REDUNDANT);
+        // The second initialise finds a fixed line: the count does not change.
+        s.initialise_lock_r_node(r);
+        assert_eq!(s.partitions[p].global_data.fixed, 1);
+        s.clean_up_lock_r_nodes(p);
+        assert_eq!(s.g_nodes[line].fixed, FixedState::FREE);
+        assert_eq!(s.r_nodes[r].lock, Some(LockData::default()));
+        assert!(!s.fixing_by_lock(line) && s.has_lock_whole_rnode(line));
+    }
+
+    #[test]
+    fn the_lock_whole_of_a_fixed_line_does_not_fix_it() {
+        let (mut s, line, r) = system();
+        s.r_nodes[r].kind = ConstraintKind::LOCK_WHOLE;
+        s.fix(line);
+        s.initialise_lock_r_node(r);
+        assert!(!s.r_nodes[r].fixing());
+        s.clean_up_lock_r_nodes(s.partition_of_r(r));
+        assert_eq!(s.g_nodes[line].fixed, FixedState::FIXED);
+    }
+
+    #[test]
+    fn the_lock_centre_makes_a_fixed_internal_point_and_a_concentric() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.5, -0.25], 2.0));
+        app.dimensions.insert(10, (DType::LockCentre, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let circle = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let r = s.add_r(AppPtr::from_addr(10), circle).expect("a lock");
+        let p = s.partition_of_r(r);
+        s.initialise_lock_r_node(r);
+        let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::CONCENTRIC);
+        // Measured with `gdb` at the return of `lock_centre` (0x942160) in the wide model of the seed 4229: the type
+        // +236 is 2, the flag word +296 is 0x200100, and the fixed count is 1.
+        assert_eq!(s.d_nodes[d].flags, 0x20_0100);
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert_eq!(s.bonds[h1].g_node, circle);
+        let point = s.bonds[h2].g_node;
+        assert_eq!(s.g_nodes[point].fixed, FixedState::FIXED);
+        assert_eq!(
+            s.geometry(point).cached,
+            Some(GeometryValue::Point {
+                position: Vec2::new(0.5, -0.25)
+            })
+        );
+        assert_eq!(s.partitions[p].global_data.fixed, 1);
+        assert!(!s.r_nodes[r].fixing());
+        assert_eq!(s.r_nodes[r].s_status[0], REDUNDANT);
+        s.clean_up_lock_r_nodes(p);
+        assert_eq!(s.r_nodes[r].lock, Some(LockData::default()));
+        assert_eq!(s.g_nodes[circle].fixed, FixedState::FREE);
     }
 
     #[test]
