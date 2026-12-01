@@ -32,6 +32,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::children::{Record, index_record};
+use super::equal_derivative_row::EqualDerivativeRow;
 use super::parametric_row::ParametricRow;
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
@@ -112,6 +113,9 @@ pub struct MatrixRow {
     /// The star of a `DCM2_midstar_row` (vtable 0xdee000), or `None` for the other rows. The row is a dimension row of
     /// its d node `d` with its own slots: refer to `numeric/midstar_row.rs`.
     pub midstar: Option<Id<GNode>>,
+    /// The fields of a `DCM2_equal_derivative_row` (vtable 0xdf0680) and its subclasses, or `None` for the other rows.
+    /// `d` is the internal d node of the row. Refer to `numeric/equal_derivative_row.rs`.
+    pub equal_derivative: Option<Box<EqualDerivativeRow>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -148,6 +152,7 @@ impl MatrixRow {
             star_records: Vec::new(),
             parametric: None,
             midstar: None,
+            equal_derivative: None,
             occ: false,
         }
     }
@@ -181,6 +186,7 @@ impl MatrixRow {
             star_records: Vec::new(),
             parametric: None,
             midstar: None,
+            equal_derivative: None,
             occ: false,
         }
     }

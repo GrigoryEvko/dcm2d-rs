@@ -291,6 +291,7 @@ impl<F: Application> System<F> {
             star_records: Vec::new(),
             parametric: None,
             midstar: None,
+            equal_derivative: None,
             occ: false,
         }
     }
