@@ -110,7 +110,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each path that the slice does not reach, with the task that ports it: one geometry (`g1 == g2`), the
-    /// replay commands, the types 18 to 22 and 36, and the directed distances with a line.
+    /// replay commands, the types 19 to 22 and 36 with t nodes, and the directed distances with a line.
     pub fn add_d(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
         assert!(g1 != g2, "add_d with one geometry (0x631200) comes with task B.3");
         let [g1, g2] = self.part_replacements([g1, g2]);
@@ -149,9 +149,10 @@ impl<F: Application> System<F> {
             !matches!(self.partitions[p].last_command, 8 | 9),
             "the replay path of add_d comes with task K.4"
         );
+        let equal_derivative = super::equal_derivative::is_equal_derivative_type(kind.0);
         assert!(
-            !matches!(kind.0, 19..=22 | 36),
-            "the equal derivative d nodes (0x45edb0) come with tasks B.3 and B.4"
+            !(equal_derivative && self.use_t_nodes(p)),
+            "DCM2_make_t_equal_derivative_d_node (0xaf5140) of add_d with t nodes comes with task B.2"
         );
         match self.partitions[p].e_status {
             4 => {
@@ -166,6 +167,11 @@ impl<F: Application> System<F> {
             // The constructor of `DCM2_normal_d_node` (0x73ea00) after the base constructor: +312 is null, and +320 is
             // the node itself. With no `DCM2_dimension` argument, the data +84 does not change.
             self.d_nodes[d].normal = Some(super::normal::NormalPart::Normal(Default::default()));
+        }
+        if equal_derivative {
+            // The constructor of `DCM2_equal_derivative_d_node` (0x45edb0) after the base constructor: +320 is null,
+            // and the three bytes +312 thru +314 are 1.
+            self.d_nodes[d].equal_derivative = Some(Default::default());
         }
         self.just_constructed(d);
         self.activate(d);
@@ -243,6 +249,7 @@ impl<F: Application> System<F> {
             equal: None,
             directed_class: None,
             normal: None,
+            equal_derivative: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -272,24 +279,30 @@ impl<F: Application> System<F> {
     /// G2. For the types 0, 6, 7, 18, and 38, each curve end asks `dimension_point`, G1 first. An end with
     /// `requires_parameter` (slot 84: a spline or a parametric curve) gives the bit with no callback. An ellipse end
     /// asks `ellipse_dimension_parameter` first, and the answer `PARAMETER` gives the bit with no `dimension_point`. If
-    /// G1 and G2 are not curves, the result is 0 for all types, before the switch of the type.
+    /// G1 and G2 are not curves, the result is 0 for all types, before the switch of the type. For the types 19 to 22
+    /// and 36, each curve end whose `alias()` (slot 3) is 3 gives its bit with no callback.
     ///
     /// # Panics
     ///
-    /// For a curve end of the types 13, 19 to 22, 36, 49 to 59, and 25 (tasks B.3 and B.4).
+    /// For a curve end of the types 13, 49 to 59, and 25 (tasks B.3 and B.4).
     pub(super) fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if !is_curve(k1) && !is_curve(k2) {
             return 0;
         }
+        let (c1, c2) = (is_curve(k1), is_curve(k2));
         match kind.0 {
             0 | 6 | 7 | 18 | 38 => {}
-            13 | 19..=22 | 25 | 36 | 49..=59 => {
+            19..=22 | 36 => {
+                // Each curve end whose `alias()` (slot 3) is 3 gives its bit, with no callback.
+                let parametric = |c: bool, g: Id<GNode>| u8::from(c && self.alias_is_parametric(g));
+                return parametric(c1, g1) + 2 * parametric(c2, g2);
+            }
+            13 | 25 | 49..=59 => {
                 panic!("the help points of type {} come with tasks B.3 and B.4", kind.0)
             }
             _ => return 0,
         }
-        let (c1, c2) = (is_curve(k1), is_curve(k2));
         if c1 && c2 && kind.0 == 6 {
             return 0;
         }
@@ -619,10 +632,13 @@ impl<F: Application> System<F> {
                 };
                 self.data_mut(v).alignments[0] = filtered;
             }
-            assert!(
-                f & flags::READ_ED_ALIGNMENT == 0,
-                "the equal derivative alignment comes with task B.3"
-            );
+            if f & flags::READ_ED_ALIGNMENT != 0 && !ad.is_null() {
+                // Slot 90 of the frustum (`equal_derivative_alignment`) with no filter of the answer.
+                self.data_mut(v).alignments[1] = self.app.equal_derivative_alignment(ad).0;
+            } else if f & flags::READ_ED_ALIGNMENT != 0 && self.data(v).internal_source.is_some() {
+                // No application pointer and an internal dimension (+136): the alignment is 2 (0x385740).
+                self.data_mut(v).alignments[1] = 2;
+            }
             if f & flags::READ_TAN_ALIGNMENT != 0 && !ad.is_null() {
                 self.data_mut(v).alignments[2] = self.app.tangent_alignment(ad).0;
             } else if f & flags::READ_TAN_ALIGNMENT != 0 && self.data(v).internal_source.is_some() {
@@ -803,6 +819,8 @@ impl<F: Application> System<F> {
     ///   (`ok_for_fixed_al_tan`, 0x603920), and with an application pointer, uses the cached tangent alignment.
     /// - Other types change nothing.
     ///
+    /// An equal derivative d node uses slot 258 of its class: refer to [`Self::equal_derivative_set_alignment`].
+    ///
     /// # Panics
     ///
     /// For the type 9 with an alignment that is not 0: task B.4. The circular patterns (dd slot 5) need a
@@ -811,6 +829,11 @@ impl<F: Application> System<F> {
     /// The full refresh of a d node calls it. `DCM2_d_node::initialise(bool, bool, bool)` (0x414740) also calls it
     /// (slot 258 at 0x41480b), after `activate(true)`, and counts again after the `zero()` of the global data.
     pub(crate) fn set_alignment(&mut self, d: Id<DNode>) {
+        if self.equal_derivative_class(d).is_some() {
+            // Slot 258 of `DCM2_equal_derivative_d_node` (0x45f240).
+            self.equal_derivative_set_alignment(d);
+            return;
+        }
         let t = self.d_nodes[d].kind.0;
         if t == 9 {
             // `directly_pp_aligned` (0x417400) is true for the type 9. With the alignment 0, the counters do not

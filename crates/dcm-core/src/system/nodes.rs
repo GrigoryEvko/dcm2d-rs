@@ -622,6 +622,9 @@ pub struct DNode {
     /// or one of its `DCM2_normal_support_d_node` nodes (vtable 0xdba9c0). Each other d node has `None`. Refer to
     /// [`super::normal`].
     pub normal: Option<super::normal::NormalPart>,
+    /// The fields of a `DCM2_equal_derivative_d_node` (vtable 0xdbf128, the types 19 thru 22 and 36 of `add_d`), or
+    /// `None` for a d node of a different class. Refer to [`super::equal_derivative`].
+    pub equal_derivative: Option<super::equal_derivative::EqualDerivativeClass>,
 }
 
 impl Linked for DNode {

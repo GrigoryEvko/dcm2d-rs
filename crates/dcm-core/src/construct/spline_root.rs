@@ -178,6 +178,52 @@ impl<'a> BondGeometry<'a> {
         out
     }
 
+    /// The third derivative P‴(t) of slot 61 (`DCM2_spline::parametric_evaluator(t, null, null, null, &P‴,
+    /// transformed, side, false)`) of a spline with no extension, as [`Self::spline_evaluator`] gives the lower
+    /// derivatives. O(p²) in the degree.
+    ///
+    /// The smooth evaluator (0x5dc1f0) asks `DCM2_bs2_curve::evaluate` for 3 derivatives when P‴ is not null. The
+    /// derivatives after the degree are zero, and the transform of a state rotates P‴ as the other derivatives.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::spline_evaluator`].
+    #[must_use]
+    pub fn spline_third_derivative(&self, ctx: &ViewContext, t: f64, transformed: bool, side: i32) -> Vec2 {
+        let spline = self.spline_curve();
+        let limits = spline.limits;
+        assert!(
+            limits.limited,
+            "DCM2_spline::parametric_evaluator (0x5dc540) of a periodic spline (map_to_period) comes with task B.3"
+        );
+        assert!(
+            side == PN_DEFAULT,
+            "DCM2_parametric::discon_evaluator of a spline with the side {side} comes with task B.3"
+        );
+        let t = if t > limits.hi {
+            limits.hi
+        } else if limits.lo > t {
+            limits.lo
+        } else {
+            t
+        };
+        let curve = spline.curve;
+        let s = curve.span_index(t, Side::Lower);
+        let mut pairs = curve.evaluate(s, t, curve.degree.min(3));
+        pairs.resize(4, [0.0, 0.0]);
+        let third = Vec2::new(pairs[3][0], pairs[3][1]);
+        if transformed && ctx.state.0 != 0 {
+            let tr = self.transform(ctx);
+            if !tr.am_i_identity(ctx.epsilon, spline.accuracy) {
+                return Vec2::new(
+                    (third.y * tr.s) + (third.x * tr.c),
+                    (third.y * tr.c) + (third.x * -tr.s),
+                );
+            }
+        }
+        third
+    }
+
     /// The direction of the frame of a spline: slot 65, `DCM2_spline::parametric_direction(transformed, normalise)`
     /// (0x5dddb0). Slot 172 (`direction(true, true)`) of a spline calls it. O(p²) in the degree.
     ///
