@@ -1375,7 +1375,8 @@ impl<F: Application> System<F> {
             }
             [e1, e2, e3] if t == GeometryKind::POINT => self.point_three_level(g, [e1, e2, e3], want),
             [e1, e2, e3] if is_circle(t) => self.circle_three_level(g, [e1, e2, e3], want),
-            [_, _, _] if t.0 == 3 => not_in_slice("resolve_level with k = 3 for an ellipse", 0x91_5d00, "K.5"),
+            // 0x915d00: the ellipse goes to the step 3 of the path of a point (0x91497f).
+            [e1, e2, e3] if t.0 == 3 => self.three_partners_level([e1, e2, e3], want),
             [_, _, _] => 0,
             [_, _, _, _] => {
                 let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);

@@ -403,7 +403,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `set_n_constraints()` (slot 158, 0x4028c0): the rows of `DCM2_dm_n_constraints`.
+    /// `set_n_constraints()` (slot 158, 0x4028c0): the rows of `DCM2_dm_n_constraints`. A d node with an equal
+    /// derivative handler (+288, its slot 6) takes the rows of
+    /// [`Self::equal_derivative_handler_set_n_constraints`].
     pub(crate) fn set_n_constraints(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -418,6 +420,13 @@ impl<F: Application> System<F> {
                 node: g2,
             },
         );
+        if matches!(
+            self.d_nodes[d].equal,
+            Some(super::equal_distance::EqualLink::Derivative { .. })
+        ) {
+            self.equal_derivative_handler_set_n_constraints(d, rows);
+            return;
+        }
         self.d_nodes[d].rows = rows;
     }
 
