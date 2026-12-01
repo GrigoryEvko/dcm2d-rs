@@ -207,6 +207,8 @@ impl<F: Application> System<F> {
         if !self.process_chirality_changes(p) {
             return false;
         }
+        // The decompiled lines 183 thru 190: slot 81 (`update_solve_sigs`) of each node of the resolved list.
+        self.update_solve_sigs(p);
         self.update_ambiguous_roots_of_partition(p);
         let post = flag && self.globals.options.get(keys::STATUSES_MODE) == 1;
         if post {
