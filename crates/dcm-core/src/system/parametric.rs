@@ -439,7 +439,7 @@ impl<F: Application> System<F> {
     ///
     /// `collect_external_discontinuities` (0x3bff10) asks `parametric_n_discons`, then for each index from 1
     /// `parametric_discon_data` on the lower side and on the upper side, with only the parameter as output.
-    fn refresh_discontinuity_map(&mut self, g: Id<GNode>) {
+    pub(crate) fn refresh_discontinuity_map(&mut self, g: Id<GNode>) {
         let ag = self.geometry(g).app;
         let n = self.app.parametric_n_discons(ag);
         let mut list = Vec::with_capacity(usize::try_from(n).unwrap_or(0));

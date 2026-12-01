@@ -410,6 +410,27 @@ impl Journaller {
         }
     }
 
+    /// Forget the journal: `D3U_journaller::wipe_memory` (0xb6b000) of the backdoor `DCM2_reset_journalling`. If a file
+    /// is open or the list of the opened names is not empty, the function closes the file with no end lines, and
+    /// clears the name and the list. Thus a subsequent open of a known name starts a new file. The line counter does
+    /// not change.
+    pub fn wipe_memory(&self) {
+        let file = {
+            let mut state = self.lock();
+            if !self.is_open() && state.opened.is_empty() {
+                return;
+            }
+            self.shared.open.store(false, Ordering::Release);
+            state.opened.clear();
+            state.name.clear();
+            state.file.take()
+        };
+        if let Some(mut file) = file {
+            let _ = file.wrapper.end_line(&mut *file.out);
+            let _ = file.out.flush();
+        }
+    }
+
     /// Run `work` on the open file, if a file is open.
     pub fn with_file(&self, work: impl FnOnce(&mut JournalFile)) {
         if let Some(file) = self.lock().file.as_mut() {

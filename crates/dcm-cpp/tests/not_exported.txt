@@ -1,0 +1,75 @@
+# The C++ symbols of the original (type T in nm -D) that the drop-in library does not export yet. The test
+# exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
+# these. Remove a line when its symbol gets a port. Lines that start with # are comments.
+
+# Task C.1ff (autodimension) owns these methods and their C functions.
+_ZN16dimension_system13autodimensionEP19DCM_autodim_options
+_ZN16dimension_system13autodimensionEv
+_ZN16dimension_system22add_autodimension_maskE18DCM_autodim_g_typeS0_18DCM_autodim_d_type23DCM_autodim_mask_optioniPP6g_nodeS5_PdS4_
+
+# Backdoors that read or change the integers of the h nodes (the bonds of a d node or an r node): the port keeps no
+# integer +48 for a bond.
+_Z10DCM2_h_intP11DCM2_d_nodeP11DCM2_g_node
+_Z11DCM2_hr_intP11DCM2_r_node
+_Z14DCM2_set_h_intP11DCM2_d_nodeP11DCM2_g_nodei
+_Z15DCM2_set_hr_intP11DCM2_r_nodei
+
+# Backdoors that order or shuffle the node lists of each partition (DCM2_node_list::set_ints_as_order, order_as_ints,
+# shuffle, 0x730b00, 0x730940, 0x730bc0), or the partitions (+2516 and +2520 of the manager).
+_Z13DCM2_set_intsPv
+_Z15DCM2_reset_intsPv
+_Z16DCM2_order_listsPv
+_Z18DCM2_shuffle_listsPvi
+_Z27DCM2_set_shuffle_partitionsPvji
+
+# Backdoors that read the solve statuses (DCM2_solve_statuses at manager globals +48), which the port does not keep.
+_Z17DCM2_used_num_occPv
+_Z20DCM2_used_lc_solvingPv
+_Z24DCM2_diff_solve_statusesPvRK10D3U_stringS2_PiS3_RS0_S4_
+_Z24DCM2_get_internal_stringv
+_Z26DCM2_erase_internal_stringP10D3U_string
+_Z26DCM2_solve_statuses_outputPvR10D3U_string
+_Z32DCM2_solve_statuses_entry_stringPviR10D3U_string
+_Z42DCM2_get_transformation_achieved_signaturePvPiS0_S0_
+
+# Backdoors with the lists of the partitions of a node (get_part_X_of_node 0x6981c0, my_partition 0x2b26c0).
+_Z17DCM2_my_partitionP11DCM2_g_nodePPPv
+_Z23DCM2_get_part_d_of_nodeP9DCM2_nodePP11DCM2_d_nodePPv
+_Z23DCM2_get_part_e_of_nodeP9DCM2_nodePP11DCM2_e_nodePPv
+_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv
+_Z23DCM2_get_part_r_of_nodeP9DCM2_nodePP11DCM2_r_nodePPv
+_Z23DCM2_get_part_v_of_nodeP9DCM2_nodePP20DCM2_variable_g_nodePPv
+
+# Backdoors with the option table of the manager (get_option_keys, get_option_valid_states, get_option_strings).
+_Z20DCM2_get_option_keysPvPmmPib
+_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb
+_Z28DCM2_get_option_valid_statesPviPmmPi
+
+# Other backdoors with a large callee: the dormant state (0x2b1740), the freeze of a p node (0x2b3050), the generation
+# test of the first order (0x539b30), the jiggled outcome (0x2aec70), the implicit rigidity of an equation (slot 159 of
+# the e node), the rigidity analyser (0x2b2a20), and the PGM interface of the manager (0x817a20).
+_Z16DCM2_enable_itf2P21DCM2_idim_sys_manager
+_Z18DCM2_freeze_p_nodePvP6p_node
+_Z22DCM2_set_dormant_state13DCM_node_typePvi
+_Z23DCM2_test_FO_generationPv16DCM_solving_mode
+_Z25DCM2_set_analyse_rigidityPK11DCM2_g_nodePK26DCM2_rigidity_analyser_app
+_Z32DCM2_get_jiggled_compute_outcomeP11DCM2_g_node
+_Z35DCM2_get_equation_implicit_rigidityP11DCM2_e_node
+
+# The searches of one variable that call virtual functions of a subclass of the application, with a virtual base
+# (brent 0xb66990 and 0xb67280, brent_stepper 0xb66b10, line_search_minimum 0xb67970 and 0xb67630).
+_ZN6DCubed4dcm27utility2v113brent_stepper9take_stepEPdS4_
+_ZN6DCubed4dcm27utility2v119line_search_minimum4doitEi
+_ZN6DCubed4dcm27utility2v119line_search_minimum7do_stepEv
+_ZN6DCubed4dcm27utility2v15brent10initialiseEv
+_ZN6DCubed4dcm27utility2v15brent4doitEPdS4_Pi
+
+# The collections of the rigidity analyser of DCM2_set_analyse_rigidity (0x271070 thru 0x272310).
+_ZNK26DCM2_rigidity_analyser_dcm14add_collectionEPv
+_ZNK26DCM2_rigidity_analyser_dcm16erase_collectionEP22DCM2_g_node_collection
+_ZNK26DCM2_rigidity_analyser_dcm17add_to_collectionEP11DCM2_g_nodeP22DCM2_g_node_collection
+_ZNK26DCM2_rigidity_analyser_dcm17enquire_transformEP22DCM2_g_node_collectionPA3_dPd
+_ZNK26DCM2_rigidity_analyser_dcm22remove_from_collectionEP11DCM2_g_nodeP22DCM2_g_node_collection
+
+# The PGM interface of the manager (0x8179d0): an object with the virtual table 0xd98670 of the profile interface.
+_ZN21DCM2_idim_sys_manager25enquire_dcm_pgm_interfaceEv

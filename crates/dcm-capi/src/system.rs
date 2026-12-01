@@ -158,6 +158,25 @@ pub unsafe fn with_system<R>(
     })
 }
 
+/// Return the application pointer of the system of `manager`, the first word of a `dimension_system` object of this
+/// library (the original keeps the manager there, and its globals +80 hold the application pointer). A null manager
+/// gives null. O(1).
+///
+/// # Safety
+///
+/// `manager` must be null or the inner system of a live object of this library, with no call on the system at the
+/// same time.
+#[must_use]
+pub unsafe fn manager_app_pointer(manager: *const c_void) -> *mut c_void {
+    let c_system = manager.cast::<CSystem>();
+    if c_system.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the caller guarantees a live inner system with no call at the same time, thus a read of one field of the
+    // system is not a data race.
+    unsafe { (*(*c_system).system.get()).ds_app.as_raw() }
+}
+
 /// Return the address of the application of the system `ds`, or null for a null object or an object with no inner
 /// system. The function makes no reference to the system, thus it is correct also during a call on the system. O(1).
 ///
@@ -219,6 +238,7 @@ pub unsafe fn construct_in(
         system.ds_app = ds_app;
         system.app.set_ds_app(ds_app);
         system.app.set_journal_system(ds.addr());
+        system.app.handles().set_system(ds.expose_provenance());
         Box::into_raw(c_system)
     });
     let Some(c_system) = made else { return false };
@@ -500,10 +520,12 @@ pub extern "C" fn DCM_register_thread() {}
 #[unsafe(no_mangle)]
 pub extern "C" fn DCM_unregister_thread() {}
 
-/// `DCM2_set_all_numerical(ds, on)` (0x2aeeb0): the backdoor that writes the byte +237 of the manager globals. Then
-/// `resolve_more` (0x64a0a0) gives each unknown node to the numerical solver. A null system does nothing.
+/// `DCM2_set_all_numerical(ds, on)` (0x2aeeb0): the backdoor that writes the byte +237 of the manager globals, with
+/// the journal lines of a backdoor (`dcm_core::journal::backdoor`). Then `resolve_more` (0x64a0a0) gives each unknown
+/// node to the numerical solver. A null system does nothing.
 ///
-/// The original exports the function with its mangled C++ name only. The test oracle calls it.
+/// The original exports the function with its mangled C++ name only. The test oracle calls it. The other backdoors
+/// are in `dcm-cpp`.
 ///
 /// # Safety
 ///
@@ -513,7 +535,9 @@ pub unsafe extern "C" fn dcm2_set_all_numerical(ds: *mut c_void, on: c_int) {
     if ds.is_null() {
         return;
     }
-    let work = |system: &mut System<CApp>| system.globals.all_numerical = on != 0;
+    let work = |system: &mut System<CApp>| {
+        system.system_int_backdoor(dcm_core::system::backdoors::SystemInt::AllNumerical, on);
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds.cast(), "DCM2_set_all_numerical", (), work) }
 }

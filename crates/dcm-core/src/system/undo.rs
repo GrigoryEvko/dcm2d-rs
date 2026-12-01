@@ -118,16 +118,18 @@ impl<F: Application> System<F> {
     ///
     /// With `regenerate`, after each mode (also a mode that is not a value of the enum),
     /// `regenerate_all_splines_and_conics(true, true)` (0x636040), and `regenerate_parametrics` on the unknown, the
-    /// resolved, and the unresolved list if the global data +20 is not 0. The byte +2533 is 0 during the regeneration
-    /// and 1 after it, and the port does not keep the byte. `gdb` measured the CAD model of the seed 58: in
+    /// resolved, and the unresolved list if the global data +20 is not 0 ([`Self::regenerate_parametrics`]). The byte
+    /// +2533 is 0 during the regeneration and 1 after it, and the port does not keep the byte: only the dependee solver
+    /// of `DCM2_g_node_data::apply_shape_change` (0x5dee00) reads it, and the port has no dependee solver. `gdb`
+    /// measured the CAD model of the seed 58: in
     /// `DCM_undo_evaluation`, `regenerate_all_splines_and_conics` gives `DCM_spline_changed` through
     /// `apply_external_shape_change` and `output_changed_spline`. The undo of the shape changes needs the last command
     /// 4 or 7. Last, the byte +2785 becomes 0.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants), which the port does not have, for
-    /// a parametric curve (`regenerate_parametrics`, task B.3), and for the stops of the regenerate of a spline.
+    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants), which the port does not have, and
+    /// for the stops of the regenerate of a spline and of a parametric curve.
     pub fn undo_partition(&mut self, p: Id<Partition>, mode: UndoMode, regenerate: bool) {
         match mode {
             UndoMode::Previous => {
@@ -155,11 +157,12 @@ impl<F: Application> System<F> {
         }
         if regenerate {
             let _ = self.regenerate_all_splines_and_conics(p, true, true);
-            assert!(
-                self.partitions[p].global_data.parametrics == 0,
-                "DCM2_g_node_list::regenerate_parametrics in DCM2_idimension_system::undo_evaluation (0x641a40) comes \
-                 with task B.3"
-            );
+            if self.partitions[p].global_data.parametrics != 0 {
+                let q = &self.partitions[p];
+                for list in [q.unknown, q.resolved, q.unresolved] {
+                    self.regenerate_parametrics(list, 0);
+                }
+            }
         }
         let q = &mut self.partitions[p];
         assert!(

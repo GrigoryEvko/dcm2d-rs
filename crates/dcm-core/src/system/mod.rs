@@ -12,6 +12,7 @@ pub mod accessors;
 pub mod arc_length;
 pub mod autoconstrain;
 pub mod autodim;
+pub mod backdoors;
 pub mod balance;
 pub mod chain;
 pub mod changes;
@@ -98,6 +99,7 @@ pub mod p_node_status;
 pub mod par_or_perp;
 pub mod parallel_profiles;
 pub mod parametric;
+pub mod parametric_shape;
 pub mod partition;
 pub mod pattern_star;
 pub mod patterns;
@@ -251,6 +253,11 @@ pub struct Globals {
     /// during `degree_of_singularity_after_evaluate` (0x97c3a0), and the backdoor `DCM2_prevent_low_s_index_resolves`
     /// (0x2b1590) writes it. The constructor writes 0. Refer to `system/singular.rs` for its readers.
     pub singular_mode: bool,
+    /// The values that only the backdoors change (refer to [`backdoors`])
+    pub backdoor: backdoors::BackdoorGlobals,
+    /// The random generator (+312): the constructor gives the seed 1, and `DCM2_seed_randomiser` (0x2adcb0) sets a
+    /// different seed
+    pub random: d3u::random::Ran,
 }
 
 impl Globals {
@@ -287,6 +294,8 @@ impl Globals {
             please_check_constraints: false,
             spline_scale: [1.0, 1.0],
             singular_mode: false,
+            backdoor: backdoors::BackdoorGlobals::default(),
+            random: d3u::random::Ran::new(d3u::random::MANAGER_SEED),
         }
     }
 }

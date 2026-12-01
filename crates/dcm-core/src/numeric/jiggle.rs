@@ -419,11 +419,9 @@ impl<F: Application> System<F> {
                     self.equal_scalar_canonical_modify(r.node, increments[0])
                 }
                 EqualSizeKind::Dir => self.equal_dir_canonical_modify(r.node, increments[0], r.angle_scale),
-                EqualSizeKind::Cur => {
-                    panic!("DCM2_equal_cur::canonical_modify_ng (slot 248, 0x4815c0) comes with task C.1fc")
-                }
+                EqualSizeKind::Cur => self.equal_cur_canonical_modify(r.node, increments[0], r.curvature_scale),
                 EqualSizeKind::CurD => {
-                    panic!("DCM2_equal_cur_d::canonical_modify_ng (slot 248, 0x481700) comes with task C.1fc")
+                    self.equal_cur_d_canonical_modify(r.node, increments[0], r.curvature_derivative_scale);
                 }
             },
             13 => self.variable_canonical_modify(r, increments[0]),

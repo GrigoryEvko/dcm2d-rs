@@ -13,4 +13,5 @@ pub mod geom;
 pub mod journal;
 pub mod maths;
 pub mod random;
+pub mod search;
 pub mod sort;

@@ -54,14 +54,28 @@ impl NodeId {
     }
 }
 
-/// The memory behind the C pointer of one node. The library and the application do not read it.
+/// The memory behind the C pointer of one node: the address of the `dimension_system` object of the node. The
+/// application does not read it. A backdoor that takes only a node pointer reads it to find the system, as the original
+/// finds the manager through the node (slot 28 of the node, then +2696).
 #[derive(Debug)]
+#[repr(C)]
 pub struct Anchor {
-    /// One byte, because an allocation of zero bytes has no address of its own
-    _byte: u8,
+    /// The address of the `dimension_system` object of the node, or 0 for a table with no system
+    system: usize,
 }
 
 impl Anchor {
+    /// Return the address of the `dimension_system` object of the node with the C pointer `pointer`.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must be the C pointer of a live node of this library: the address of its anchor.
+    #[must_use]
+    pub const unsafe fn system_of(pointer: *const c_void) -> usize {
+        // SAFETY: the caller guarantees the address of a live anchor, which is `repr(C)` with the address first.
+        unsafe { (*pointer.cast::<Self>()).system }
+    }
+
     /// Return the C pointer that this anchor gives to its node.
     pub fn pointer(self: &mut Box<Self>) -> *mut c_void {
         (&raw mut **self).cast()
@@ -84,9 +98,17 @@ pub struct Handles {
     by_address: HashMap<usize, NodeId>,
     /// The entry of each live node, by its public handle
     by_handle: HashMap<AnyNode, Entry>,
+    /// The address of the `dimension_system` object, which each new anchor keeps
+    system: usize,
 }
 
 impl Handles {
+    /// Set the address of the `dimension_system` object of the nodes. The constructor of the system calls it before
+    /// the first node.
+    pub const fn set_system(&mut self, system: usize) {
+        self.system = system;
+    }
+
     /// Return the C pointer of a node. The first call for a node makes its pointer. O(1) amortized.
     ///
     /// If the slot of the node held a different node that has no `erased_node` callback, that node loses its pointer.
@@ -100,7 +122,7 @@ impl Handles {
         if let Some(mut stale) = self.by_handle.remove(&handle) {
             self.by_address.remove(&stale.anchor.pointer().addr());
         }
-        let mut anchor = Box::new(Anchor { _byte: 0 });
+        let mut anchor = Box::new(Anchor { system: self.system });
         let pointer = anchor.pointer();
         self.by_address.insert(pointer.addr(), id);
         self.by_handle.insert(handle, Entry { id, anchor });

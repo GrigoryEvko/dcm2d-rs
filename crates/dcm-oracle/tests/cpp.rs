@@ -121,6 +121,7 @@ fn play(which: Which, scenario: &Scenario) -> Log {
             let api = DcmApi::load_cpp(oracle.library()).expect("load the C++ methods of the original");
             let label = format!("{} (C++ methods)", oracle.label());
             Runner::with_library(&api, label, oracle.library())
+                .cpp_calls(oracle.library())
                 .run(scenario)
                 .unwrap_or_else(|error| panic!("cannot play {}: {error}", scenario.name))
         }
@@ -129,9 +130,10 @@ fn play(which: Which, scenario: &Scenario) -> Log {
             let library = Library::open(&path)
                 .unwrap_or_else(|error| panic!("cannot open the drop-in library {}: {error}", path.display()));
             let api = DcmApi::load_cpp(&library).expect("load the C++ methods of the drop-in library");
-            // A step `call` calls the C function of the drop-in library, because the drop-in exports no C++ method of
-            // these functions (refer to `dcm_oracle::calls`). A stub stops the run before the call.
+            // A step `call` calls the C++ method of each function of `dcm_oracle::cpp::CALL_METHODS` that the drop-in
+            // library exports, and the C function of the others. A stub stops the run before the call.
             let log = Runner::with_library(&api, "libdcu2d.so (dcm-cpp, C++ methods)", &library)
+                .cpp_calls(&library)
                 .stop_at_stubs()
                 .run(scenario)
                 .unwrap_or_else(|error| panic!("cannot play {}: {error}", scenario.name));
