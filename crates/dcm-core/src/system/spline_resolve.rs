@@ -108,16 +108,19 @@ impl<F: Application> System<F> {
     /// null and does not have the flag follows, for `i` from 0 to `conic_n_points` (slot 158 of the conic). Only a
     /// count that is not 3 then also takes the base function.
     ///
+    /// A parametric curve of the application (the type 4) has the base node data, thus it takes the base function
+    /// on its root curve.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline or a conic (slot 16 of the other node data), for a curve that is not its
-    /// own root curve, for a curve with split children (the slot 16 calls of the children), and for a dependee of the
-    /// type 4 (the recursion of `stack_all_unmarked_dependees`): task B.3.
+    /// For a geometry that is not a spline, a conic, or a parametric curve (slot 16 of the other node data), for a
+    /// curve that is not its own root curve, and for a curve with split children (the slot 16 calls of the children):
+    /// task B.3.
     #[must_use]
     pub fn stack_all_defining_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let kind = self.geometry(g).kind;
         assert!(
-            kind == GeometryKind::SPLINE || kind == GeometryKind::CONIC,
+            kind == GeometryKind::SPLINE || kind == GeometryKind::CONIC || kind == GeometryKind::PARAMETRIC,
             "stack_all_defining_dependees (slot 16 of the node data) of the geometry type {} comes with task B.3",
             kind.0
         );
@@ -143,15 +146,15 @@ impl<F: Application> System<F> {
                 }
             }
             if n != 3 {
-                self.stack_all_unmarked_dependees(g, &mut stack);
+                self.base_defining_dependees(g, &mut stack);
             }
             return stack;
         }
-        let spline = self.spline(g);
-        if spline.dependence != 0 {
-            self.stack_all_unmarked_dependees(g, &mut stack);
+        if kind == GeometryKind::PARAMETRIC || self.spline(g).dependence != 0 {
+            self.base_defining_dependees(g, &mut stack);
             return stack;
         }
+        let spline = self.spline(g);
         for i in 0..spline.control_nodes.len() {
             if let Some(cp) = self.control_point(g, i)
                 && !stack.contains(&cp)
@@ -168,14 +171,28 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a curve with split children, and for a dependee of the type 4: task B.3.
-    fn stack_all_unmarked_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+    /// For a curve with split children: task B.3.
+    fn base_defining_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
         assert!(
             !self.split_nodes.parent.values().any(|&parent| parent == g),
             "stack_children (0x607c40) of a curve with split children in DCM2_g_node_data::stack_all_defining_dependees \
              (0xb4a8a0) comes with task B.3"
         );
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        self.stack_all_unmarked_dependees(g, stack, true);
+    }
+
+    /// `DCM2_g_node::stack_all_unmarked_dependees(stack, flag, all)` (0x5f6380) of `g`: the bonds of the list +168
+    /// from the head, all of them (`node_count`) with `all`, else the active count (+16). Each d node of the type 15
+    /// or 24 gives its dependee (`DCM2_d_node::dependee`, 0x7952b0). A dependee that is not `g` and does not have the
+    /// flag gets the flag and goes onto the stack. A dependee of the type 4 then gets the same function with `all`
+    /// false. O(b·s) in the b bonds and the s nodes of the stack.
+    pub(crate) fn stack_all_unmarked_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>, all: bool) {
+        let bonds = if all {
+            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+        } else {
+            self.active_bonds(g)
+        };
+        for h in bonds {
             let node = &self.d_nodes[self.bonds[h].d_node];
             if !matches!(node.kind.0, 15 | 24) {
                 continue;
@@ -185,11 +202,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             stack.push(dependee);
-            assert!(
-                self.geometry(dependee).kind.0 != 4,
-                "the recursion of stack_all_unmarked_dependees (0x5f6380) into a dependee of the type 4 comes with \
-                 task B.3"
-            );
+            if self.geometry(dependee).kind == GeometryKind::PARAMETRIC {
+                self.stack_all_unmarked_dependees(dependee, stack, false);
+            }
         }
     }
 

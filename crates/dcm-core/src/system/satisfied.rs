@@ -242,6 +242,12 @@ impl<F: Application> System<F> {
         if node.kind == crate::model::kinds::ConstraintKind::EQUAL_DIRECTION && node.equal_derivative.is_some() {
             return self.equal_direction_satisfied(d);
         }
+        if node.kind == crate::model::kinds::ConstraintKind::EQUAL_CURVATURE && node.equal_derivative.is_some() {
+            return self.equal_curvature_satisfied(d);
+        }
+        if node.kind.0 == 36 && node.equal_derivative.is_some() {
+            return self.equal_curvature_derivative_satisfied(d);
+        }
         match node.kind.0 {
             9 | 13 | 46 => {
                 self.assert_no_satisfied_reads(d);
@@ -580,17 +586,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::distance_satisfied`]. Also for a directed distance with no `correct` (task S.3).
+    /// As [`Self::distance_satisfied`].
     fn distance_satisfied_correct(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
         if node.kind == ConstraintKind::DISTANCE && self.split_nodes.renormalised.contains_key(&d) {
             return self.renormalised_distance_satisfied(d, t);
         }
         if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
-            assert!(
-                correct,
-                "measure_directed_distance (0x4157f0) with the satisfied option 1 comes with task S.3"
-            );
+            // `measure_directed_distance` (0x4157f0) gives a2 (`correct`) only to slot 167 of the directed d node,
+            // which does not read it. Thus the two options give the same test.
             self.assert_no_satisfied_reads(d);
             return self.directed_distance_satisfied(d, t);
         }
@@ -605,7 +609,7 @@ impl<F: Application> System<F> {
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
-        if kinds.contains(&GeometryKind::SPLINE) {
+        if kinds.contains(&GeometryKind::SPLINE) || kinds.contains(&GeometryKind::PARAMETRIC) {
             self.assert_no_satisfied_reads(d);
             return self.spline_coincident_satisfied(d, t, correct);
         }
@@ -775,7 +779,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a specified half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, task S.3).
-    fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
         assert!(
             self.d_nodes[d].data.half_spaces == [0, 0],
             "DCM2_d_node_util::half_space_satisfied of DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) \

@@ -78,8 +78,8 @@ impl<F: Application> System<F> {
     ///    type ([`identity_case`]). For the walk, a node with the class 0 gets the next number from 1, and
     ///    `prune_identity_class` (0x48d470, [`Self::prune_identity_class`]) gives the same number to each node that an
     ///    active identity bond connects. A set gets the next number with no walk, and a star node gets −1 and no
-    ///    number. The parametric types 4 to 6 (`DCM2_partition_parametric_identities`) are not in the slice: the port
-    ///    gives them the walk.
+    ///    number. The parametric types 4 to 6 go onto a stack, and `DCM2_partition_parametric_identities` (0x48f190,
+    ///    [`Self::partition_parametric_identities`]) gives their classes after the other nodes of the list.
     /// 5. Each node of the resolved list of main gets the next number.
     ///
     /// # Panics
@@ -115,14 +115,89 @@ impl<F: Application> System<F> {
             self.reset_identity_classes(p);
         }
         let mut next = 1;
+        let mut parametrics = Vec::new();
         for &g in &nodes {
-            next = self.partition_identities(g, next, false);
+            if (4..=6).contains(&self.geometry(g).kind.0) {
+                parametrics.push(g);
+            } else {
+                next = self.partition_identities(g, next, false);
+            }
         }
+        next = self.partition_parametric_identities(parametrics, next);
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
             self.g_nodes[g].identity_class = next;
             next += 1;
         }
         next
+    }
+
+    /// `DCM2_partition_parametric_identities(stack, n)` (0x48f190): the classes of the parametric curves (the types 4
+    /// to 6) of the unknown list, which `prune_identity` puts onto `stack` in the sequence of the list. The result is
+    /// the next class number. O(c²·b) in the curves and their bonds.
+    ///
+    /// Each pass pops the curves from the top. A curve with a class is skipped. A curve that depends (an active bond of
+    /// the type 15 or 24 of which it is not the dependee) on a dependee with no class waits: it goes onto a second
+    /// stack. Else `partition_identical_parametrics(g, n)` (0x48c560, [`Self::partition_identical_parametrics`]) gives
+    /// it the class n, and n increases. After a pass with no class, each waiting curve gets the next number, from the
+    /// top of the second stack. Else the waiting curves go back onto the stack (the top of the second stack first) for
+    /// one more pass.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::partition_identical_parametrics`].
+    fn partition_parametric_identities(&mut self, mut stack: Vec<Id<GNode>>, mut n: i32) -> i32 {
+        loop {
+            let mut progressed = false;
+            let mut waiting = Vec::new();
+            while let Some(g) = stack.pop() {
+                if self.g_nodes[g].identity_class != 0 {
+                    continue;
+                }
+                let waits = self.active_bonds(g).into_iter().any(|h| {
+                    let d = &self.d_nodes[self.bonds[h].d_node];
+                    matches!(d.kind.0, 15 | 24)
+                        && self.other_node(d.bonds[0]) != g
+                        && self.g_nodes[self.partner(h)].identity_class == 0
+                });
+                if waits {
+                    waiting.push(g);
+                    continue;
+                }
+                self.partition_identical_parametrics(g, n);
+                n += 1;
+                progressed = true;
+            }
+            if !progressed {
+                for g in waiting.into_iter().rev() {
+                    self.g_nodes[g].identity_class = n;
+                    n += 1;
+                }
+                return n;
+            }
+            while let Some(g) = waiting.pop() {
+                stack.push(g);
+            }
+        }
+    }
+
+    /// `partition_identical_parametrics(g, n, stack, d_stack, null)` (0x48c560) of the curve `g`: g gets the class n.
+    /// Then each active bond of g (the count +16) with an identity d node (the bit 0 of +296) goes to the curve at its
+    /// other end. O(b) in the bonds of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For an active identity bond: the walk to the identical curve, the status 14 of a redundant identity (slot 58),
+    /// and the reset of a failed walk (slot 203) come with task CB.P.
+    fn partition_identical_parametrics(&mut self, g: Id<GNode>, n: i32) {
+        self.g_nodes[g].identity_class = n;
+        let identity = self
+            .active_bonds(g)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0);
+        assert!(
+            !identity,
+            "partition_identical_parametrics (0x48c560) of a curve with an identity bond comes with task CB.P"
+        );
     }
 
     /// `DCM2_ds_g_node_list::reset_identity_class()` (0x724ef0) on the unknown list of `p`: +144 of each node is 0,
@@ -137,20 +212,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::partition_identities(g, n, a2)` (0x48d7e0) with the case of the type of g ([`identity_case`]).
-    /// The result is the next class number. The parametric types 4 to 6 get the walk (refer to
-    /// [`Self::prune_identity`]). O(n + bonds) in the class.
+    /// The result is the next class number (refer to [`Self::prune_identity`]). O(n + bonds) in the class.
     ///
     /// # Panics
     ///
     /// As [`Self::prune_identity_class`].
     fn partition_identities(&mut self, g: Id<GNode>, n: i32, a2: bool) -> i32 {
-        let kind = self.geometry(g).kind.0;
-        let case = if (4..=6).contains(&kind) {
-            IdentityCase::Walk
-        } else {
-            identity_case(kind)
-        };
-        match case {
+        match identity_case(self.geometry(g).kind.0) {
             IdentityCase::Walk => n + i32::from(self.prune_identity_class(g, n, a2, None)),
             IdentityCase::Own => {
                 self.g_nodes[g].identity_class = n;

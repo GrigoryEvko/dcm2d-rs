@@ -319,8 +319,10 @@ impl<F: Application> System<F> {
             && matches!(bg2.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
             && available == [false, true]
             && data.parameters[1].is_some();
-        // A conic takes the path of a spline (refer to `spline_point_dimension_points`).
-        let curve = |k: GeometryKind| matches!(k, GeometryKind::SPLINE | GeometryKind::CONIC);
+        // A conic and a parametric curve of the application take the path of a spline (refer to
+        // `spline_point_dimension_points`).
+        let curve =
+            |k: GeometryKind| matches!(k, GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC);
         let spline_point = curve(bg1.kind)
             && bg2.kind == GeometryKind::POINT
             && available == [true, false]

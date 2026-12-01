@@ -366,19 +366,24 @@ impl<F: Application> System<F> {
     }
 
     /// `point_resolvable_to_2_identical(h1, h2)` (0x9136f0) of the partners `p1` and `p2`: `false` unless the two
-    /// partners are alias parametrics (`an_alias_parametric`, 0x591380). A point, a line, and a circle are not. O(1).
+    /// partners are alias parametrics (`an_alias_parametric`, 0x591380). A point, a line, and a circle are not. Then
+    /// the result is `DCM2_r_pp_papa(A, B) != −1` of the two bonds, and `DCM2_r_pp_papa` gives 0 for two different
+    /// partners (the compare of the geometry pointers +8). O(1).
     ///
     /// # Panics
     ///
-    /// For two partners of other types: the alias test and `DCM2_r_pp_papa` (task B.3).
+    /// For one curve as the two partners: the relax of the two parameters of `DCM2_r_pp_papa` (0x7885c0, task CB.P).
     fn point_resolvable_to_2_identical(&self, p1: Id<GNode>, p2: Id<GNode>) -> bool {
-        let simple = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 0 | 1 | 2 | 12);
-        if simple(p1) || simple(p2) {
+        if !self.an_alias_parametric(p1) || !self.an_alias_parametric(p2) {
             return false;
         }
-        panic!(
-            "an_alias_parametric and DCM2_r_pp_papa of point_resolvable_to_2_identical (0x9136f0) come with task B.3"
-        )
+        // `DCM2_r_pp_papa` (0x78bbc0) gives 0 for two different partners, thus the result is `true`.
+        assert!(
+            p1 != p2,
+            "DCM2_r_pp_papa (0x7885c0) of one parametric partner in point_resolvable_to_2_identical (0x9136f0) comes \
+             with task CB.P"
+        );
+        true
     }
 
     /// `undesirable_circle_resolve(h1, h2)` (0x913d70) of the ends `e1` and `e2` of a circle. O(n + b) in the nodes

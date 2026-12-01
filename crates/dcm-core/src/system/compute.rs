@@ -2119,15 +2119,16 @@ impl<F: Application> System<F> {
     ///    ([`Self::reset_positioned`]) clears the positioned byte of a split child. Then, with a spline or a conic in
     ///    the global data, `reset_splines_and_conics_in_list(list, true)` (0x62e690) on the three g lists
     ///    (`reset_all_splines_and_conics`, 0x636100).
-    /// 4. Outside the states 12 and 13 (0x638466): [`Self::dynamic_root_update_lists`]. Before it,
-    ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
-    ///    inversion bit (refer to the module doc of `dynamic_root`).
+    /// 4. Outside the states 12 and 13 (0x638466): with a parametric curve in the global data (+20),
+    ///    [`Self::regenerate_parametrics`] with the update type 0 on the unknown list, the resolved list, and the
+    ///    unresolved list. Then [`Self::dynamic_root_update_lists`]. Before it, `reset_inversion_flag_to_inter` runs
+    ///    on the three g lists. It changes only a circle, and the port keeps no inversion bit (refer to the module doc
+    ///    of `dynamic_root`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
     ///    An angular child has its own slot 203 ([`Self::process_unresolved_angular_children`]).
     /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
-    /// The parametric curves (`regenerate_parametrics` with the global data +20) and the snapping have no node in the
-    /// slice.
+    /// The snapping has no node in the slice.
     pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let resolved = self.partitions[p].resolved;
         let unresolved = self.partitions[p].unresolved;
@@ -2180,6 +2181,12 @@ impl<F: Application> System<F> {
         }
         self.reset_all_splines_and_conics(p);
         if !matches!(self.globals.apply_state.0, 12 | 13) {
+            if self.partitions[p].global_data.parametrics != 0 {
+                let q = &self.partitions[p];
+                for list in [q.unknown, q.resolved, q.unresolved] {
+                    self.regenerate_parametrics(list, 0);
+                }
+            }
             self.dynamic_root_update_lists(p);
         }
         self.process_unresolved_angular_children(unresolved);

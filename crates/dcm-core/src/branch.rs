@@ -24,9 +24,32 @@ pub fn jb(a: f64, b: f64) -> bool {
     )
 }
 
+/// `maxsd a, b`: `a` if `a > b`, else `b`. Thus a NaN operand or two equal values give `b`.
+#[must_use]
+#[inline]
+pub fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// `minsd a, b`: `a` if `a < b`, else `b`. Thus a NaN operand or two equal values give `b`.
+#[must_use]
+#[inline]
+pub fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maxsd_and_minsd_give_the_second_operand_for_a_nan() {
+        assert_eq!(maxsd(2.0, 1.0), 2.0);
+        assert_eq!(minsd(2.0, 1.0), 1.0);
+        assert_eq!(maxsd(f64::NAN, 1.0), 1.0);
+        assert!(maxsd(1.0, f64::NAN).is_nan() && minsd(1.0, f64::NAN).is_nan());
+        assert_eq!(maxsd(0.0, -0.0).to_bits(), (-0.0f64).to_bits());
+    }
 
     #[test]
     fn a_nan_takes_the_two_branches() {
