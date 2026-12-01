@@ -464,7 +464,10 @@ impl<F: Application> System<F> {
     pub fn update_extensions(&mut self, g: Id<GNode>) -> u32 {
         let p = self.partition_of(g);
         self.reset(p, true);
-        let result = if self.geometry(g).kind.class_alias() == GeometryKind::ELLIPSE {
+        let kind = self.geometry(g).kind;
+        let result = if kind == GeometryKind::PARAMETRIC {
+            self.update_parametric_extensions(g)
+        } else if kind.class_alias() == GeometryKind::ELLIPSE {
             self.parametric_update_extensions(g)
         } else {
             1

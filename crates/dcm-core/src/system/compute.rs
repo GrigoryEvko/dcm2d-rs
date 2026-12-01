@@ -266,6 +266,15 @@ impl<F: Application> System<F> {
                     accuracy: self.globals.linear_accuracy,
                     axis_direction: conic.active().axis_direction,
                 }),
+            parametric: geometry
+                .parametric
+                .as_deref()
+                .map(|curve| crate::construct::parametric::ParametricRef {
+                    curve,
+                    app: geometry.app,
+                    callbacks: &self.app,
+                    accuracy: self.globals.linear_accuracy,
+                }),
         }
     }
 
@@ -298,6 +307,7 @@ impl<F: Application> System<F> {
                 best_code: self.globals.use_best_code,
             }),
             conic: None,
+            parametric: None,
         }
     }
 

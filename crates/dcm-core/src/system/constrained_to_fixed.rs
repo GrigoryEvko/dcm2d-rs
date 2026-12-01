@@ -399,9 +399,72 @@ impl<F: Application> System<F> {
         }) {
             not_ported("solve_pattern_centres of a circular pattern", 0x4d_f085);
         }
-        // `mark_effectively_fixed_parametrics` returns at once with no parametric curve (the global data +20).
-        if self.partitions[ctf.p].global_data.parametrics != 0 {
-            not_ported("mark_effectively_fixed_parametrics", 0x4e_07a8);
+        self.ctf_mark_effectively_fixed_parametrics(ctf, &nodes);
+    }
+
+    /// `DCM2_constrained_to_fixed::mark_effectively_fixed_parametrics(unknown_list)` (0x4e0750) on the nodes `nodes`
+    /// of the unknown list. O(n · b).
+    ///
+    /// The function returns at once with no parametric curve (the global data +20). Else each free parametric curve
+    /// (the type 4, +140 is not 0) with active dependees (`active_dependees`, 0x795e50): the d nodes of its active
+    /// bonds (the count +16 from the head) that are a DEPENDENCE or a SIMPLE_DEPENDENCE with the curve as their
+    /// dependent go onto a stack. A dependee that does not have all its components fixed (`all_components_fixed`) or
+    /// that is dragged directly stops the work on the curve. The first dependee also gives the transform of its
+    /// geometry, and a transform that is not the identity to E and Lg sets a flag. After the bonds: a curve with no
+    /// fixed components gets `fix_and_solve_identity`, and the d nodes of the stack, from the top, get
+    /// `mark_single_bond_used`.
+    ///
+    /// # Panics
+    ///
+    /// For the flag of a moved dependee (`regenerate_during_compute` of the curve and the flagged nodes +80, task
+    /// CB.P).
+    fn ctf_mark_effectively_fixed_parametrics(&mut self, ctf: &Ctf, nodes: &[Id<GNode>]) {
+        if self.partitions[ctf.p].global_data.parametrics == 0 {
+            return;
+        }
+        for &g in nodes {
+            if self.geometry(g).kind != GeometryKind::PARAMETRIC
+                || self.g_nodes[g].fixed == super::nodes::FixedState::FIXED
+                || !self.active_dependees(g)
+            {
+                continue;
+            }
+            let mut stack = Vec::new();
+            let mut moved = false;
+            let mut stopped = false;
+            for h in self.active_bonds(g) {
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                if !matches!(node.kind.0, 15 | 24) || self.bonds[node.bonds[0]].g_node != g {
+                    continue;
+                }
+                stack.push(d);
+                let pair = self.bonds[node.bonds[0]].pair.expect("a bond of a d node has a pair");
+                let dependee = self.bonds[pair].g_node;
+                if !self.ctf_all_components_fixed(dependee) || self.being_dragged_directly(dependee, false) {
+                    stopped = true;
+                    break;
+                }
+                if !moved {
+                    let view = self.bond_globals().view;
+                    let tr = self.bond_geometry(dependee).transform(&view);
+                    moved = !tr.am_i_identity(view.epsilon, self.globals.linear_accuracy);
+                }
+            }
+            if stopped {
+                continue;
+            }
+            assert!(
+                !moved,
+                "regenerate_during_compute of a parametric curve with a moved dependee in \
+                 mark_effectively_fixed_parametrics (0x4e0750) comes with task CB.P"
+            );
+            if !self.ctf_all_components_fixed(g) {
+                self.ctf_fix_and_solve_identity(g, &mut Vec::new());
+            }
+            for &d in stack.iter().rev() {
+                self.ctf_mark_used(d);
+            }
         }
     }
 

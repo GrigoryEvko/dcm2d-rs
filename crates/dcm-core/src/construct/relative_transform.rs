@@ -103,6 +103,7 @@ mod tests {
             spline: None,
             offset: None,
             conic: None,
+            parametric: None,
         }
     }
 

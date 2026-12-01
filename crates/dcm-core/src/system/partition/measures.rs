@@ -113,6 +113,9 @@ pub fn distance_to_point(p: Vec2, g: GeometryValue) -> Option<f64> {
         }
         GeometryValue::Spline => panic!("DCM2_gm_distance_to_point (0x5c2ec0) of a spline comes with task B.3"),
         GeometryValue::Conic => panic!("DCM2_gm_distance_to_point (0x5c2ec0) of a conic comes with task C.1et"),
+        GeometryValue::Parametric => {
+            panic!("DCM2_gm_distance_to_point (0x5c2ec0) of a parametric curve comes with task CB.P")
+        }
         GeometryValue::RelativeTransform { .. } => {
             panic!("DCM2_gm_distance_to_point (0x5c2ec0) of a relative transform comes with task B.4")
         }
@@ -123,11 +126,11 @@ pub fn distance_to_point(p: Vec2, g: GeometryValue) -> Option<f64> {
 /// `L > distance_to_point` (`comisd` with `setnbe` at 0x5c4b68).
 ///
 /// The types 4 thru 11, 13 thru 18, and more than 19 have no distance function: the distance is the constant 999.0
-/// (`dbl_B99A20`, 0x5c4b60). Thus a point and a spline (5) or a conic (6) give `L > 999.0`.
+/// (`dbl_B99A20`, 0x5c4b60). Thus a point and a parametric curve (4), a spline (5), or a conic (6) give `L > 999.0`.
 #[must_use]
 pub fn point_on_curve(p: Vec2, curve: GeometryValue, linear: f64) -> bool {
     match curve {
-        GeometryValue::Spline | GeometryValue::Conic => linear > 999.0,
+        GeometryValue::Spline | GeometryValue::Conic | GeometryValue::Parametric => linear > 999.0,
         _ => distance_to_point(p, curve).is_some_and(|d| linear > d),
     }
 }

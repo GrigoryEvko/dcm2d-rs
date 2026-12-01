@@ -601,7 +601,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             let g = self.bond_geometry(self.end_g_node(v, i));
-            if g.kind == GeometryKind::SPLINE {
+            if matches!(g.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC) {
                 let globals = self.bond_globals();
                 let state = globals.view.state;
                 let limits = g.spline_limits();

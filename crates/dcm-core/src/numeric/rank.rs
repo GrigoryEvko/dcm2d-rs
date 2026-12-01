@@ -380,6 +380,7 @@ impl<F: Application> System<F> {
             spline: None,
             offset: None,
             conic: None,
+            parametric: None,
         }
     }
 

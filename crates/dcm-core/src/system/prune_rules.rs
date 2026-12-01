@@ -316,7 +316,6 @@ impl<F: Application> System<F> {
     /// |---|---|---|
     /// | 403 | `prune_identity` (+2508) and `DCM2_move_passive_in_set` (before the loop) | +116, +104, +108, or +112 more than 0 |
     /// | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of +104, +108, and +112 is not 0 |
-    /// | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the parametric count (+20) is not 0 |
     ///
     /// The two set rules act only on a set with members: `DCM2_move_passive_in_set` calls
     /// `DCM2_set_g_node::move_passive_set_members` (0x960b20) only for a set with a member, and
@@ -330,7 +329,6 @@ impl<F: Application> System<F> {
     ///
     /// For a set with members in the unknown list, and for an other count that is not 0: tasks B.3 and B.5.
     pub(crate) fn guard_geometry_count_rules(&self, p: Id<Partition>) {
-        let data = &self.partitions[p].global_data;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             assert!(
                 !self.is_app_set(g) || self.set_members(g).is_empty(),
@@ -338,11 +336,6 @@ impl<F: Application> System<F> {
                  in prune_overconstrained (0x644410) come with task C.1ev"
             );
         }
-        let count = data.parametrics;
-        assert!(
-            count == 0,
-            "DCM2_imply_in_parallel_with_dependence (0xa1e2c0): the rule can act with the count {count} (tasks B.3 and B.5)"
-        );
     }
 
     /// `DCM2_prune_identical_parameter_equations(system)` (0xb0bb50, decompiled line 614 of `prune_overconstrained`).
@@ -1132,15 +1125,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_imply_in_parallel_with_dependence (0xa1e2c0): the rule can act with the count 1")]
-    fn a_parametric_count_stops_at_the_geometry_count_rules() {
+    fn a_parametric_count_does_not_stop_at_the_geometry_count_rules() {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         let main = s.main;
-        s.guard_geometry_count_rules(main);
         s.partitions[main]
             .global_data
             .count_geometry(crate::model::kinds::GeometryKind::PARAMETRIC);
         s.guard_geometry_count_rules(main);
+        // With no parametric curve in the unknown list, the rule of the line 909 gives `false`.
+        assert!(!s.imply_in_parallel_with_dependence(main));
     }
 
     #[test]

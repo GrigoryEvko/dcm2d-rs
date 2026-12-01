@@ -1159,9 +1159,10 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 
 /// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
-/// an ellipse, an offset of an ellipse, a spline, a fixed-radius circle, a variable g node, a linear pattern, and a
-/// relative transform). `None`
-/// for the other types (task B.5, part t). O(1).
+/// an ellipse, an offset of an ellipse, a parametric curve, a spline, a fixed-radius circle, a variable g node, a
+/// linear pattern, and a relative transform). `None` for the other types (task B.5, part t). O(1).
+///
+/// A parametric curve (the type 4) gives 1 and then 8193, with the same type class data as a spline.
 ///
 /// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
 /// give `None`. The linear pattern (the type 16) gives 1 and then `9·(i == 1)`. An ellipse (the type 3) reads
@@ -1172,8 +1173,9 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
     match (kind.0, i) {
         (0, 0) | (2 | 12, 0) | (3, 1) => Some(GComp::POSITION),
-        (1 | 3 | 5 | 6 | 16, 0) => Some(GComp::DIRECTION),
+        (1 | 3 | 4 | 5 | 6 | 16, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
+        (4, 1) => Some(GComp::PARAMETRIC),
         (2 | 12, 1) => Some(GComp::CIRCLE),
         (3, 2) | (19, 2) => Some(GComp::ELLIPSE),
         // `CSWTCH.1360` (0xbaa2d0, read with `gdb` on the file): 1, 512, 519, 647.

@@ -827,13 +827,41 @@ impl<F: Application> System<F> {
                 not_ported("the members of a set in DCM2_process_equal_para_fixed_norm", 0x46_c510);
             }
             if matches!(geometry.kind.0, 4..=6) && self.g_nodes[g].fixed == FixedState::FIXED {
-                not_ported(
-                    "process_equal_para_fixed_norm of a fixed parametric curve, spline, or conic",
-                    0x46_bd20,
-                );
+                self.process_equal_para_fixed_norm_of_curve(g);
             }
         }
         false
+    }
+
+    /// The static `process_equal_para_fixed_norm(g, unknown_list, system_dimension_list)` (0x46bd20) of the fixed
+    /// curve `g`. O(b) in the bonds of `g`.
+    ///
+    /// A curve with no limits (slot 66) does nothing. Else `store_all_active(PERPENDICULAR)` of `g`: a bond to a line
+    /// whose d node has the bit 0x40 of +296 (an equal parameter bond) goes on to the p nodes of the bond. Each other
+    /// bond does nothing. A conic has the limits 1 and 0.
+    ///
+    /// # Panics
+    ///
+    /// For a PERPENDICULAR to a line with the bit 0x40 (`find_equal_p_nodes` and the new d nodes of the original,
+    /// task B.2).
+    fn process_equal_para_fixed_norm_of_curve(&self, g: Id<GNode>) {
+        const D_EQUAL_PARAMETER: u32 = 0x40;
+        let limited = self.geometry(g).kind == GeometryKind::CONIC || self.curve_limits(g).limited;
+        if !limited {
+            return;
+        }
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::PERPENDICULAR, None, &mut bonds);
+        for h in bonds {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let partner = self.bonds[pair].g_node;
+            let d = self.bonds[h].d_node;
+            assert!(
+                !(self.geometry(partner).kind == GeometryKind::LINE && self.d_nodes[d].flags & D_EQUAL_PARAMETER != 0),
+                "process_equal_para_fixed_norm (0x46bd20) of a PERPENDICULAR to a line with an equal parameter bond \
+                 comes with task B.2"
+            );
+        }
     }
 }
 
@@ -1059,16 +1087,20 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "process_equal_para_fixed_norm of a fixed parametric curve, spline, or conic")]
-    fn a_fixed_parametric_curve_stops_the_fixed_norm() {
+    fn a_fixed_parametric_curve_with_no_perpendicular_changes_nothing_in_the_fixed_norm() {
         let (mut s, p) = system();
         unknown(&mut s, p);
-        let ellipse = s.g_nodes.iter().map(|(g, _)| g).next().expect("the ellipse");
+        let curve = s.g_nodes.iter().map(|(g, _)| g).next().expect("the ellipse");
         s.partitions[p].global_data.parametrics = 1;
-        s.geometry_mut(ellipse).kind = GeometryKind::PARAMETRIC;
-        s.g_nodes[ellipse].fixed = FixedState::FREE;
+        let geometry = s.geometry_mut(curve);
+        geometry.kind = GeometryKind::PARAMETRIC;
+        geometry.parametric = Some(Box::new(crate::system::parametric::ParametricGeometry::new(1e-8)));
+        s.g_nodes[curve].fixed = FixedState::FREE;
         assert!(!s.process_equal_para_fixed_norm(p), "a free curve");
-        s.g_nodes[ellipse].fixed = FixedState::FIXED;
-        let _ = s.process_equal_para_fixed_norm(p);
+        s.g_nodes[curve].fixed = FixedState::FIXED;
+        assert!(
+            !s.process_equal_para_fixed_norm(p),
+            "a fixed curve with limits and no PERPENDICULAR"
+        );
     }
 }

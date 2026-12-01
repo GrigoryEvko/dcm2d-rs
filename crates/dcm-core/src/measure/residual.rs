@@ -54,6 +54,7 @@ pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
         }
         GeometryValue::Spline => panic!("the residual of a spline comes with task B.3"),
         GeometryValue::Conic => panic!("the residual of a conic comes with task C.1et"),
+        GeometryValue::Parametric => panic!("the residual of a parametric curve comes with task CB.P"),
         GeometryValue::RelativeTransform { .. } => panic!("the residual of a relative transform comes with task B.4"),
     }
 }
@@ -61,13 +62,16 @@ pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
 /// The geometry type +24 of a spline.
 const SPLINE_TYPE: i32 = 5;
 
-/// The geometry type +24 that `DCM2_dm_effective_value` (0x38b0f0) reads: [`geometry_type`], and 5 for a spline.
+/// The geometry type +24 that `DCM2_dm_effective_value` (0x38b0f0) reads: [`geometry_type`], 5 for a spline, and 4 for
+/// a parametric curve of the application.
 ///
 /// `gdb` measured the two calls with a spline in the third `re_evaluate` of `x2_comsol_spline` (step 168, from
 /// `load_into_bond` of a COINCIDENT of a point and a spline): the types 0 and 5, the root 0, and the target 0.
 const fn effective_value_type(g: &GeometryValue) -> i32 {
     match g {
         GeometryValue::Spline => SPLINE_TYPE,
+        // A parametric curve has the type 4 and no radius capability (the type bit 0x10 has no bit of 0x404).
+        GeometryValue::Parametric => 4,
         _ => geometry_type(g),
     }
 }
@@ -93,6 +97,7 @@ pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
         }
         GeometryValue::Spline => panic!("the residual of a spline comes with task B.3"),
         GeometryValue::Conic => panic!("the residual of a conic comes with task C.1et"),
+        GeometryValue::Parametric => panic!("the residual of a parametric curve comes with task CB.P"),
         GeometryValue::RelativeTransform { .. } => panic!("the residual of a relative transform comes with task B.4"),
     }
 }
@@ -111,6 +116,9 @@ pub(crate) const fn position(g: &GeometryValue) -> Vec2 {
         }
         GeometryValue::Spline => panic!("the position (slot 169) of a spline comes with task B.3"),
         GeometryValue::Conic => panic!("the position (slot 169) of a conic in a measure comes with task C.1et"),
+        GeometryValue::Parametric => {
+            panic!("the position (slot 169) of a parametric curve in a measure comes with task CB.P")
+        }
         GeometryValue::RelativeTransform { .. } => {
             panic!("the position (slot 169) of a relative transform comes with task B.4")
         }

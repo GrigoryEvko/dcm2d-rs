@@ -16,6 +16,7 @@
 //! - [`minimum`]: the construction of a point with a distance and a minimum distance (`DCM2_t_1d_1mind`)
 //! - [`circle_three`]: the roots of a variable circle with three bonds (`variable_circle_root_from_three`)
 //! - [`line_curve`]: the root of a line with a parametric partner (`DCM2_r_l_pa`)
+//! - [`parametric`]: the evaluator of a parametric curve of the application, through its evaluation cache
 //! - [`pattern_star`]: the constructions of the bonds of a pattern star, also with an angle (`DCM2_t_1gp_1a`)
 //! - [`direction_point`]: the parameter of a curve with a given tangent direction (`DCM2_parametric_direction_point`)
 
@@ -35,6 +36,7 @@ pub mod midstar;
 pub mod minimum;
 pub mod non_rigid;
 pub mod offset;
+pub mod parametric;
 pub mod pattern_2d;
 pub mod pattern_star;
 pub mod points_lines;

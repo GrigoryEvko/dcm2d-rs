@@ -185,20 +185,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_satisfied_in_parallel_with_dependence::find(e)` (0x8bdfa0) of the object +16 of the prune: `false` if the
-    /// object has no flagged nodes (+16). Only `collect_from` (0x8bdd10) makes them, and `collect` (0x8bdf80) calls it
-    /// only with the parametric count (+20) of the global data. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a partition with a parametric curve (the type 4): `collect` comes with task B.3.
+    /// object has no flagged nodes (+16), else `true` if `e` has the flag of the flagged nodes. Only `collect_from`
+    /// (0x8bdd10) makes them, and `collect` (0x8bdf80) calls it only with the parametric count (+20) of the global
+    /// data (refer to `System::collect_satisfied_in_parallel`). O(k) in the flagged nodes.
     fn satisfied_in_parallel_found(&self, e: Id<DNode>) -> bool {
         let g = self.bonds[self.d_nodes[e].bonds[0]].g_node;
-        assert!(
-            self.partitions[self.partition_of(g)].global_data.parametrics == 0,
-            "DCM2_satisfied_in_parallel_with_dependence::collect (0x8bdf80) of a partition with a parametric curve \
-             comes with task B.3"
-        );
-        false
+        self.partitions[self.partition_of(g)]
+            .satisfied_in_parallel
+            .as_ref()
+            .is_some_and(|flagged| flagged.contains(&e))
     }
 
     /// The d nodes of `DCM2_d_node::parallel_constraints(stack)` (0x409190) of the DEPENDENCE `d`, in the sequence of

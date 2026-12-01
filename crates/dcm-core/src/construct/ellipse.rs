@@ -703,8 +703,12 @@ pub fn dm_relax_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    // The type bits 0x20 (spline) and 0x40 (conic) are in the mask 0xD0070: `DCM2_parametric_turning_point`.
-    if matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::CONIC) {
+    // The type bits 0x10 (parametric), 0x20 (spline), and 0x40 (conic) are in the mask 0xD0070:
+    // `DCM2_parametric_turning_point`.
+    if matches!(
+        curve.kind,
+        GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
+    ) {
         return super::spline_root::dm_relax_parameter(data, first, curve, other, globals);
     }
     let state = globals.view.state;
@@ -794,7 +798,10 @@ pub fn dm_get_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    if matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::CONIC) {
+    if matches!(
+        curve.kind,
+        GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
+    ) {
         return super::spline_root::dm_get_parameter(data, first, curve, other, globals);
     }
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
@@ -831,7 +838,7 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+            GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
         ),
         "DCM2_r_p_pa (0x7892f0) of the partner type {} comes with task G.7",
         curve.kind.0
@@ -896,7 +903,11 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::OFFSET_ELLIPSE
+            GeometryKind::ELLIPSE
+                | GeometryKind::PARAMETRIC
+                | GeometryKind::SPLINE
+                | GeometryKind::CONIC
+                | GeometryKind::OFFSET_ELLIPSE
         ),
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
@@ -1083,7 +1094,7 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+            GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
         ),
         "DCM2_t_p_pa (0x78cc00) of the partner type {} comes with task G.7",
         curve.kind.0
@@ -1532,7 +1543,8 @@ pub fn dm_like_minimum_distance(
         // point (the decompiled label 10).
         return false;
     }
-    if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
+    let parametric = |k: GeometryKind| matches!(k, GeometryKind::PARAMETRIC | GeometryKind::SPLINE);
+    if parametric(g1.kind) || parametric(g2.kind) {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
     }
     let offset = |k: GeometryKind| k == GeometryKind::OFFSET_ELLIPSE;

@@ -13,6 +13,7 @@
 //! - [`list`]: the circular node lists, with the insertion rules of the original
 //! - [`heap`]: the binary heap of the original, with its exact sequence of swaps
 //! - [`kinds`]: the internal geometry types and constraint types
+//! - [`parametric`]: the evaluation cache, the discontinuity map, and the extensions of a parametric curve
 //! - [`status`]: the internal node status and the construction status
 //! - [`geometry`]: the values of the geometry that the application gives
 //! - [`conic`]: the conic curve `DCM2_cc_curve` and its evaluator `DCM2_qc_bezier`
@@ -32,6 +33,7 @@ pub mod help_parameter;
 pub mod help_vector;
 pub mod kinds;
 pub mod list;
+pub mod parametric;
 pub mod scalar_freedom;
 pub mod spline;
 pub mod status;

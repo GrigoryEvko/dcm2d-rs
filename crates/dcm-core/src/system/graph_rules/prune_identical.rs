@@ -84,13 +84,14 @@ impl<F: Application> System<F> {
     /// 1. Each node of `unknown_list` with no type bit of 0xA703800, from the head, that has no flag:
     ///    [`Self::gn_prune_identical`], then the flag on the node and its active identicals (`set_flag_on_identicals`).
     ///    After a set, the same two steps on each of its members.
-    /// 2. Each node of the type 4 (`PARAMETRIC`) of the list: a second DEPENDENCE or SIMPLE_DEPENDENCE to the same
-    ///    dependee gets `prune(14)`.
+    /// 2. Each node of the type 4 (`PARAMETRIC`) of the list: the active bonds (the count +16 of the bond list +168,
+    ///    from the head) whose d node is a DEPENDENCE or a SIMPLE_DEPENDENCE with the node as its dependent. The
+    ///    dependee of the first such d node gets a flag. A second d node to a dependee with the flag goes on a stack.
+    ///    Then each d node of the stack, from the top, gets slot 58 (`prune(14)`), and the dependees lose the flag.
     ///
     /// # Panics
     ///
-    /// For a parametric node with a DEPENDENCE or SIMPLE_DEPENDENCE of which it is the dependent, and for the panics of
-    /// [`Self::gn_prune_identical`].
+    /// For the panics of [`Self::gn_prune_identical`].
     pub(crate) fn prune_identical(&mut self, p: Id<Partition>, offsets: bool) {
         let list = self.partitions[p].unknown;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
@@ -114,18 +115,30 @@ impl<F: Application> System<F> {
             if self.geometry(g).kind != GeometryKind::PARAMETRIC {
                 continue;
             }
-            let dependent = self.active_bonds(g).into_iter().any(|h| {
+            let mut dependees: Vec<Id<GNode>> = Vec::new();
+            let mut pruned = Vec::new();
+            for h in self.active_bonds(g) {
                 let d = self.bonds[h].d_node;
                 let node = &self.d_nodes[d];
-                matches!(
+                let dependence = matches!(
                     node.kind,
                     ConstraintKind::DEPENDENCE | ConstraintKind::SIMPLE_DEPENDENCE
-                ) && self.bonds[node.bonds[0]].g_node == g
-            });
-            assert!(
-                !dependent,
-                "the dependences of a parametric geometry in DCM2_prune_identical (0xa405e0) come with task B.5"
-            );
+                );
+                if !dependence || self.bonds[node.bonds[0]].g_node != g {
+                    continue;
+                }
+                // `DCM2_d_node::dependee` (0x7952b0): the g node of the other bond of the first bond.
+                let pair = self.bonds[node.bonds[0]].pair.expect("a bond of a d node has a pair");
+                let dependee = self.bonds[pair].g_node;
+                if dependees.contains(&dependee) {
+                    pruned.push(d);
+                } else {
+                    dependees.push(dependee);
+                }
+            }
+            for &d in pruned.iter().rev() {
+                self.prune_without_t_nodes(d, NodeStatus::Pruned);
+            }
         }
     }
 
