@@ -54,6 +54,21 @@ pub enum EqualSizeKind {
     /// the fields of a `DCM2_equal_dist` and differs from it in the slots 174, 178, 194, 248, 259, 262, 263, 270, 335,
     /// 367, 368, 370, 374, 375, 378, 380, and 381.
     Dir,
+    /// `DCM2_equal_cur` (constructor 0x485f00, vtable 0xdc9680): the equal size of an EQUAL_CURVATURE (20), with the
+    /// fields of a `DCM2_equal_dir` and the slots 194, 375, 376, and 377 of `DCM2_equal_scalar`
+    Cur,
+    /// `DCM2_equal_cur_d` (constructor 0x486010, vtable 0xdca280): the equal size of an EQUAL_CURVATURE_DERIVATIVE
+    /// (36), with the fields of a `DCM2_equal_dir` and the slots 194, 375, 376, and 377 of `DCM2_equal_scalar`
+    CurD,
+}
+
+impl EqualSizeKind {
+    /// `true` for the classes of the equal derivatives with one scalar freedom (`DCM2_equal_scalar`, slot 268 is not
+    /// null): `DCM2_equal_dir`, `DCM2_equal_cur`, and `DCM2_equal_cur_d`. O(1).
+    #[must_use]
+    pub const fn derivative_scalar(self) -> bool {
+        matches!(self, Self::Dir | Self::Cur | Self::CurD)
+    }
 }
 
 /// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
@@ -1060,8 +1075,9 @@ impl<F: Application> System<F> {
     ///
     /// For an equal size whose configuration is not the measured one (refer to [`Self::assert_measured_equal_size`]).
     ///
-    /// Slot 375 of a `DCM2_equal_dir` is [`Self::equal_scalar_initialise_value`], and the guard does not count it: the
-    /// equal distance rules test slot 270 (`equal_dist`), which is null for a `DCM2_equal_dir`.
+    /// Slot 375 of a `DCM2_equal_dir`, `DCM2_equal_cur`, and `DCM2_equal_cur_d` is
+    /// [`Self::equal_scalar_initialise_value`], and the guard does not count them: the equal distance rules test slot
+    /// 270 (`equal_dist`), which is null for these classes.
     pub fn equal_sizes_at_prune_start(&mut self, p: Id<Partition>) {
         for g in self.equal_sizes_of(p) {
             match self.equal_size(g).kind {
@@ -1069,7 +1085,7 @@ impl<F: Application> System<F> {
                     self.assert_measured_equal_size(g);
                     self.initialise_equal_dist_value_with(g, true);
                 }
-                EqualSizeKind::Dir => self.equal_scalar_initialise_value(g),
+                EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD => self.equal_scalar_initialise_value(g),
             }
         }
     }

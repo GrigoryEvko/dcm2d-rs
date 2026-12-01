@@ -457,7 +457,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// With t nodes, `DCM2_construct_t_equal_derivative` (0xaf6e10, task B.2). For the equal size classes of the
-    /// types 20, 21, 22, and 36 (task C.1ex), and for the stops of [`Self::make_equal_derivative`].
+    /// types 21 and 22 (`DCM2_equal_der`, a vector freedom, task C.1ex), and for the stops of
+    /// [`Self::make_equal_derivative`]. The classes of 20 and 36 have the constructor of `DCM2_equal_dir` with their
+    /// own vtables.
     pub(crate) fn construct_equal_derivative(&mut self, d: Id<DNode>) {
         let p = self.partition_of_d(d);
         assert!(
@@ -467,10 +469,10 @@ impl<F: Application> System<F> {
         let kind = self.d_nodes[d].kind.0;
         let size_kind = match kind {
             19 => EqualSizeKind::Dir,
-            20 => stop_class(kind, "DCM2_equal_cur", 0x48_5f00),
+            20 => EqualSizeKind::Cur,
             21 => stop_class(kind, "DCM2_equal_first", 0x48_62b0),
             22 => stop_class(kind, "DCM2_equal_second", 0x48_6380),
-            _ => stop_class(kind, "DCM2_equal_cur_d", 0x48_6010),
+            _ => EqualSizeKind::CurD,
         };
         self.partitions[p].plan.equal_size_classes += 1;
         let class = self.partitions[p].plan.equal_size_classes;
@@ -521,7 +523,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a p node (task C.1ex), for a help point on a geometry that is not an ellipse (task B.3), and for the
+    /// For a p node (task C.1ex), for a help point on a geometry that is not an ellipse or a spline, or on a copy
+    /// geometry (task B.3), and for the
     /// panics of [`Self::equal_derivative_end_parameter`].
     fn make_equal_derivative(
         &mut self,
@@ -542,13 +545,20 @@ impl<F: Application> System<F> {
         let help = self.alias_is_parametric(g).then(|| {
             let geometry = self.geometry(g);
             assert!(
-                geometry.kind == GeometryKind::ELLIPSE && geometry.original.is_none(),
-                "the help point of make_equal_derivative (0x45f670) on the geometry type {} comes with task B.3",
-                geometry.kind.0
+                geometry.original.is_none(),
+                "the help point of make_equal_derivative (0x45f670) on a copy geometry comes with task B.3"
             );
+            let limits = match geometry.kind {
+                GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+                GeometryKind::SPLINE => self.spline(g).limits,
+                kind => panic!(
+                    "the help point of make_equal_derivative (0x45f670) on the geometry type {} comes with task B.3",
+                    kind.0
+                ),
+            };
             let (t, _) = self.equal_derivative_end_parameter(origin, i);
             let mut help = HelpParameter::new(false);
-            help.new_parameter(t, ParametricLimits::ELLIPSE, self.globals.resolutions.relative);
+            help.new_parameter(t, limits, self.globals.resolutions.relative);
             help
         });
         let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
@@ -868,7 +878,7 @@ impl<F: Application> System<F> {
         }
         let es = self.equal_size(size);
         assert!(
-            es.kind == EqualSizeKind::Dir && !es.scalar_size,
+            es.kind.derivative_scalar() && !es.scalar_size,
             "the measure of DCM2_equal_derivative_handler::satisfied (0x470c00) of an equal size that is not a scalar \
              comes with task C.1ex"
         );
@@ -1052,11 +1062,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_equal_cur (0x485f00) comes with task C.1ex")]
-    fn the_construct_of_an_equal_curvature_stops_at_its_equal_size() {
+    #[should_panic(expected = "DCM2_equal_first (0x4862b0) comes with task C.1ex")]
+    fn the_construct_of_an_equal_first_derivative_stops_at_its_equal_size() {
+        let (mut s, d) = line_and_ellipse([1.0, 0.0], 0.5, None);
+        s.d_nodes[d].kind = ConstraintKind::EQUAL_FIRST_DERIVATIVE;
+        s.construct_equal_derivative(d);
+    }
+
+    #[test]
+    fn the_construct_of_an_equal_curvature_makes_internal_d_nodes_of_the_type_51() {
         let (mut s, d) = line_and_ellipse([1.0, 0.0], 0.5, None);
         s.d_nodes[d].kind = ConstraintKind::EQUAL_CURVATURE;
         s.construct_equal_derivative(d);
+        let size = s
+            .equal_derivative_class(d)
+            .and_then(|c| c.equal_size)
+            .expect("an equal size");
+        let es = s.equal_size(size);
+        assert_eq!(es.kind, EqualSizeKind::Cur);
+        assert!(es.hes.iter().all(|&x| s.d_nodes[x].kind == ConstraintKind(51)));
     }
 
     #[test]
