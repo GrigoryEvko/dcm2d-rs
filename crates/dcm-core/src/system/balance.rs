@@ -444,14 +444,15 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::within_set()` (slot 263, 0x400a40) for the slice: the result is `false`. O(1).
     ///
     /// The object at d node +288 of an internal distance is its equal distance handler: its slot 3
-    /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. For each
+    /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. The equal
+    /// derivative handler of an internal d node of an equal derivative (0x46e8e0) also gives 0 with no set. For each
     /// other d node, +288 is null, and the first end is not a set geometry.
     ///
     /// # Panics
     ///
     /// If the first end is a set geometry (type bits 0x4000380): the sets come with task B.4.
     pub(crate) fn within_set(&self, d: Id<DNode>) -> bool {
-        if self.an_internal_equal_distance(d) {
+        if self.an_internal_equal_dimension(d) {
             return false;
         }
         let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;

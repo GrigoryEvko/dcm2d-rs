@@ -627,8 +627,9 @@ impl<F: Application> System<F> {
         hes[(k + hes.len() - 1) % hes.len()]
     }
 
-    /// The equal size of a d node with a helper object (+288): the equal distance handler of an internal distance.
-    /// `None` for a d node with no helper object. O(1).
+    /// The equal size of a d node with a helper object (+288): the equal distance handler of an internal distance, or
+    /// the equal derivative handler of an internal d node of an equal derivative. `None` for a d node with no helper
+    /// object. O(1).
     ///
     /// # Panics
     ///
@@ -636,7 +637,7 @@ impl<F: Application> System<F> {
     fn helper_equal_size(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         match self.d_nodes[d].equal {
             None => None,
-            Some(EqualLink::Handler { size, .. }) => Some(size),
+            Some(EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. }) => Some(size),
             Some(EqualLink::Owner { .. }) => {
                 panic!(
                     "the helper object (+288) of an EQUAL_DISTANCE d node in a transient bond slot comes with task B.4"

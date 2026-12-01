@@ -226,6 +226,16 @@ impl<F: Application> System<F> {
         {
             return 0;
         }
+        self.three_partners_level(e, want)
+    }
+
+    /// The step 3 of the path k = 3 of `resolve_level` (0x91497f thru 0x914a4b) for the ends `e`: refer to
+    /// [`Self::point_three_level`]. The path k = 3 of an ellipse (0x915d00) goes directly to this step. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For slot 151 of a partner that is not a plain geometry node (task K.5).
+    pub(super) fn three_partners_level(&mut self, e: [End; 3], want: bool) -> i32 {
         if !want {
             return 1;
         }

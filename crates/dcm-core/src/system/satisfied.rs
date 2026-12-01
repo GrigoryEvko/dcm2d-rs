@@ -227,8 +227,16 @@ impl<F: Application> System<F> {
             // Slot 107 of a `DCM2_normal_d_node` (0x741280) does not call the base function.
             return self.normal_satisfied(d, option);
         }
+        // Decompiled lines 260 thru 265: a handler (+288) with slot 6 (`equal_derivative_handler`) gives its own
+        // `satisfied` (0x470c00).
+        if self.an_internal_equal_derivative(d) {
+            return self.equal_derivative_handler_satisfied(d, option);
+        }
         if node.equal.is_none() && self.is_a_minimum(d) {
             return true;
+        }
+        if node.kind == crate::model::kinds::ConstraintKind::EQUAL_DIRECTION && node.equal_derivative.is_some() {
+            return self.equal_direction_satisfied(d);
         }
         match node.kind.0 {
             9 | 13 | 46 => {
