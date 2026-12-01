@@ -61,7 +61,7 @@ const fn angle_kind(kind: i32) -> bool {
 
 /// A constraint of the stack of `stack_all_constraints` (0xb49a60): a `DCM2_v_node` of the three kinds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Constraint {
+pub(super) enum Constraint {
     /// A d node of a bond
     D(Id<DNode>),
     /// An r node of a radius bond
@@ -210,7 +210,7 @@ impl<F: Application> System<F> {
     }
 
     /// The internal status of an r node in the slot of the apply state. O(1).
-    fn r_status(&self, r: Id<RNode>) -> i32 {
+    pub(super) fn r_status(&self, r: Id<RNode>) -> i32 {
         self.r_nodes[r].s_status[status_slot(self.globals.apply_state.0)]
     }
 
@@ -268,7 +268,7 @@ impl<F: Application> System<F> {
     }
 
     /// The internal status of an e node in the slot of the apply state. O(1).
-    fn e_status(&self, e: Id<ENode>) -> i32 {
+    pub(super) fn e_status(&self, e: Id<ENode>) -> i32 {
         self.e_nodes[e].s_status[status_slot(self.globals.apply_state.0)]
     }
 
@@ -780,7 +780,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_ud_wd::freedoms_removed(g, r)` (0xb49020) of an r node (slot 7, `an_r_node`): 1, or with a variable
     /// (`variable_g`) 1 only if the variable has the status 12. O(1).
-    fn r_freedoms_removed(&self, r: Id<RNode>) -> i32 {
+    pub(super) fn r_freedoms_removed(&self, r: Id<RNode>) -> i32 {
         i32::from(
             self.v_variable_g(VNode::R(r))
                 .is_none_or(|v| self.s_status(v) == WELL_DEF),
