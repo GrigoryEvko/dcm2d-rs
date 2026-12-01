@@ -44,6 +44,21 @@ pub enum Walked {
     E(Id<ENode>),
 }
 
+/// The kind of the nodes of a list function of a partition, and of the backdoors `DCM2_get_part_X_of_node`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PartKind {
+    /// The g nodes (`list_g_nodes` 0x277c60 with the list type 0)
+    G,
+    /// The d nodes (`list_d_nodes` 0x277e40)
+    D,
+    /// The r nodes (`list_r_nodes` 0x278110)
+    R,
+    /// The e nodes (`list_e_nodes` 0x2783e0)
+    E,
+    /// The public variables (`list_v_nodes` 0x278650)
+    V,
+}
+
 /// The result of a walk: the count that the C function returns, and the entries that it writes.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Walk {
@@ -587,26 +602,23 @@ impl<F: Application> System<F> {
         Walk::default()
     }
 
-    /// Return the g lists of each partition in the sequence of the list walks: the partitions from the head of the
-    /// list of the manager (+24), and in each partition the lists +56 thru +96. The port keeps only the unknown list
-    /// (+56), the resolved list (+72), and the unresolved list (+80): the lists +64, +88, and +96 are empty. O(p).
-    fn partition_g_lists(&self) -> Vec<Id<crate::model::list::NodeList<GNode>>> {
-        (self.partition_list.iter())
-            .flat_map(|&p| {
-                let partition = &self.partitions[p];
-                [partition.unknown, partition.resolved, partition.unresolved]
-            })
-            .collect()
+    /// Return the g lists of the partition `p` in the sequence of the list walks: the lists +56 thru +96. The port
+    /// keeps only the unknown list (+56), the resolved list (+72), and the unresolved list (+80): the lists +64, +88,
+    /// and +96 are empty outside a solve. O(1).
+    fn partition_g_lists(&self, p: Id<super::Partition>) -> [Id<crate::model::list::NodeList<GNode>>; 3] {
+        let partition = &self.partitions[p];
+        [partition.unknown, partition.resolved, partition.unresolved]
     }
 
-    /// Return the nodes of the g lists of [`Self::partition_g_lists`], in sequence. O(n) in the g nodes.
+    /// Return the nodes of the g lists of the partition `p` ([`Self::partition_g_lists`]), in sequence. O(n) in the
+    /// g nodes.
     ///
     /// # Panics
     ///
     /// For a set of the application (the type bits 0x4000380): `list_g_nodes_in_list` (0x277b00) then walks the
     /// lists of the set, which the port does not have (task X.1, part r).
-    fn listed_g_nodes(&self) -> Vec<Id<GNode>> {
-        let nodes: Vec<_> = (self.partition_g_lists().into_iter())
+    fn listed_g_nodes(&self, p: Id<super::Partition>) -> Vec<Id<GNode>> {
+        let nodes: Vec<_> = (self.partition_g_lists(p).into_iter())
             .flat_map(|list| crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list))
             .collect();
         if nodes.iter().any(|&g| self.geometry(g).type_bit & 0x0400_0380 != 0) {
@@ -615,17 +627,120 @@ impl<F: Application> System<F> {
         nodes
     }
 
+    /// The entries of one partition `p` of the list functions of the partition (`list_g_nodes` 0x277c60 with the list
+    /// type 0, `list_d_nodes` 0x277e40, `list_r_nodes` 0x278110, `list_e_nodes` 0x2783e0, `list_v_nodes` 0x278650),
+    /// for the nodes of `kind`. Refer to the functions `list_of_*` for the filters. O(n) in the nodes of the
+    /// partition.
+    #[must_use]
+    pub fn partition_entries(&self, p: Id<super::Partition>, kind: PartKind) -> Vec<(Walked, AppPtr)> {
+        let partition = &self.partitions[p];
+        match kind {
+            PartKind::G => (self.listed_g_nodes(p).into_iter())
+                .filter(|&g| self.part_parent(g) == g && self.application_g(g))
+                .map(|g| self.g_entry(g))
+                .collect(),
+            PartKind::V => (self.listed_g_nodes(p).into_iter())
+                .filter(|&v| self.g_nodes[v].public_variable.is_some() && !self.system_node(v))
+                .map(|v| self.g_entry(v))
+                .collect(),
+            PartKind::D => {
+                let mut entries = Vec::new();
+                for (list, external) in [(partition.dimensions, true), (partition.system_dimensions, false)] {
+                    for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list) {
+                        let data = &self.d_nodes[d].data;
+                        if data.has_app
+                            || (external && data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0)
+                        {
+                            entries.push((Walked::D(d), self.d_nodes[d].app));
+                        }
+                    }
+                }
+                entries
+            }
+            PartKind::R => {
+                let mut entries = Vec::new();
+                for list in [partition.radii, partition.system_radii].into_iter().flatten() {
+                    let listed = crate::model::list::nodes_of(&self.r_nodes, &self.r_lists, list);
+                    entries.extend(
+                        (listed.into_iter())
+                            .filter(|&r| self.r_nodes[r].data.has_app)
+                            .map(|r| (Walked::R(r), self.r_nodes[r].app)),
+                    );
+                }
+                entries
+            }
+            PartKind::E => partition.equations.map_or_else(Vec::new, |list| {
+                let listed = crate::model::list::nodes_of(&self.e_nodes, &self.e_lists, list);
+                (listed.into_iter())
+                    .map(|e| (Walked::E(e), self.e_nodes[e].app()))
+                    .collect()
+            }),
+        }
+    }
+
+    /// Return the entries of `kind` of each partition from the head of the list of the manager (+24). O(n).
+    fn all_partition_entries(&self, kind: PartKind) -> Vec<(Walked, AppPtr)> {
+        (self.partition_list.iter())
+            .flat_map(|&p| self.partition_entries(p, kind))
+            .collect()
+    }
+
+    /// `DCM2_idim_sys_manager::get_part_X_of_node(node, nodes, apps)` (0x6981c0, 0x698310, 0x698460, 0x6985b0,
+    /// 0x6986f0) of the backdoors `DCM2_get_part_X_of_node`: the entries of `kind` of the partition of `node` (slot 28,
+    /// `idim_sys`), and for a g node or a variable (slot 5, `a_g_node`) the entries of the partition of each part child
+    /// in the sequence of its part children. The original writes all entries (it has no count argument), and two part
+    /// children of one partition give its entries two times. The result is the count of all entries. O(n) in the nodes
+    /// of the partitions.
+    ///
+    /// Slot 28 of an r node is the partition of its circle (+240), and slot 28 of a d node or an e node is the owner of
+    /// its list.
+    ///
+    /// # Panics
+    ///
+    /// If the node is stale.
+    #[must_use]
+    pub fn part_nodes(&self, node: Walked, kind: PartKind) -> Walk {
+        let p = match node {
+            Walked::R(r) => self.partition_of(self.r_nodes[r].g_node),
+            _ => self.partition_of_walked(node),
+        };
+        let mut entries = self.partition_entries(p, kind);
+        if let Walked::G(g) | Walked::V(g) = node {
+            for &child in &self.g_nodes[g].part_children {
+                entries.extend(self.partition_entries(self.partition_of(child), kind));
+            }
+        }
+        Walk::first(entries, i32::MAX)
+    }
+
+    /// `DCM2_my_partition(g, out)` (0x2b2960): `DCM2_idimension_system::my_partition(out)` (0x2b26c0) of the partition
+    /// of `g` (slot 28). The walk takes the nodes of the lists +56, +72, and +80 that are not system nodes (slot 55) and
+    /// have no type bit of 0xA703800, with no test of the part parent, onto a stack. The result is the application pointer of the geometry of each node
+    /// (slot 10 of the geometry, +40) in the sequence of the pops: the reverse of the walk. The count is the length.
+    /// O(n) in the g nodes of the partition.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale.
+    #[must_use]
+    pub fn my_partition(&self, g: Id<GNode>) -> Vec<AppPtr> {
+        let p = self.partition_of(g);
+        let mut walked: Vec<AppPtr> = (self.partition_g_lists(p).into_iter())
+            .flat_map(|list| crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list))
+            .filter(|&node| self.application_g(node))
+            .map(|node| self.geometry(node).app)
+            .collect();
+        walked.reverse();
+        walked
+    }
+
     /// `DCM2_idim_sys_manager::list_g_nodes(n, ...)` (0x693d40) with the list type 0: `collect_g_list` (0x277980)
     /// for each g list of each partition (`listed_g_nodes`). A node is in the result if it is its own part parent (slot 316),
     /// slot 57 is false (the port uses slot 55, `system(false)`), and its type bit has no bit of 0xA703800. The
     /// original writes the entry k if k < n. O(n) in the g nodes.
     #[must_use]
     pub fn list_of_g_nodes(&self, n: i32) -> Walk {
-        let entries = (self.listed_g_nodes().into_iter())
-            .filter(|&g| self.part_parent(g) == g && self.application_g(g))
-            .map(|g| self.g_entry(g))
-            .collect();
-        Walk::first(entries, n)
+        Walk::first(self.all_partition_entries(PartKind::G), n)
     }
 
     /// `DCM2_idim_sys_manager::list_v_nodes(n, ...)` (0x693fa0): `list_v_nodes_in_list` (0x278460) for each list of
@@ -634,11 +749,7 @@ impl<F: Application> System<F> {
     /// O(n) in the g nodes.
     #[must_use]
     pub fn list_of_v_nodes(&self, n: i32) -> Walk {
-        let entries = (self.listed_g_nodes().into_iter())
-            .filter(|&v| self.g_nodes[v].public_variable.is_some() && !self.system_node(v))
-            .map(|v| self.g_entry(v))
-            .collect();
-        Walk::first(entries, n)
+        Walk::first(self.all_partition_entries(PartKind::V), n)
     }
 
     /// `DCM2_idim_sys_manager::list_d_nodes(n, ...)` (0x693dd0) with the list type 0: `list_d_nodes` of each partition
@@ -649,20 +760,7 @@ impl<F: Application> System<F> {
     /// (`DCM2_v_node::variable_g`), in [`Walk::variables`]. O(n) in the d nodes, plus O(g) for each variable.
     #[must_use]
     pub fn list_of_d_nodes(&self, n: i32) -> Walk {
-        let mut nodes = Vec::new();
-        for &p in &self.partition_list {
-            let partition = &self.partitions[p];
-            for (list, external) in [(partition.dimensions, true), (partition.system_dimensions, false)] {
-                for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list) {
-                    let data = &self.d_nodes[d].data;
-                    if data.has_app || (external && data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0) {
-                        nodes.push(d);
-                    }
-                }
-            }
-        }
-        let entries = (nodes.iter()).map(|&d| (Walked::D(d), self.d_nodes[d].app)).collect();
-        let mut walk = Walk::first(entries, n);
+        let mut walk = Walk::first(self.all_partition_entries(PartKind::D), n);
         walk.variables = (walk.written.iter())
             .map(|&(_, node, _)| match node {
                 Walked::D(d) => self.dimension_variable(VNode::D(d)).map(Walked::V),
@@ -678,16 +776,7 @@ impl<F: Application> System<F> {
     /// pointer bit of the dimension data). Each entry also gives the variable of the r node. O(n) in the r nodes.
     #[must_use]
     pub fn list_of_r_nodes(&self, n: i32) -> Walk {
-        let mut nodes = Vec::new();
-        for &p in &self.partition_list {
-            let partition = &self.partitions[p];
-            for list in [partition.radii, partition.system_radii].into_iter().flatten() {
-                let listed = crate::model::list::nodes_of(&self.r_nodes, &self.r_lists, list);
-                nodes.extend(listed.into_iter().filter(|&r| self.r_nodes[r].data.has_app));
-            }
-        }
-        let entries = (nodes.iter()).map(|&r| (Walked::R(r), self.r_nodes[r].app)).collect();
-        let mut walk = Walk::first(entries, n);
+        let mut walk = Walk::first(self.all_partition_entries(PartKind::R), n);
         walk.variables = (walk.written.iter())
             .map(|&(_, node, _)| match node {
                 Walked::R(r) => self.dimension_variable(VNode::R(r)).map(Walked::V),
@@ -702,14 +791,7 @@ impl<F: Application> System<F> {
     /// of the v node flag +232. O(n) in the e nodes.
     #[must_use]
     pub fn list_of_e_nodes(&self, n: i32) -> Walk {
-        let mut entries = Vec::new();
-        for &p in &self.partition_list {
-            if let Some(list) = self.partitions[p].equations {
-                let listed = crate::model::list::nodes_of(&self.e_nodes, &self.e_lists, list);
-                entries.extend(listed.into_iter().map(|e| (Walked::E(e), self.e_nodes[e].app())));
-            }
-        }
-        Walk::first(entries, n)
+        Walk::first(self.all_partition_entries(PartKind::E), n)
     }
 
     /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the p nodes of the g nodes of the lists. With no p

@@ -101,7 +101,13 @@ const PORTED_BACKDOORS: [&str; 15] = [
 
 /// The backdoors `DCM2_*` that take no line number and write no line: they call no method of `dimension_system`, and
 /// they have no `D3U_journal` object.
-const NO_LINE: [&str; 23] = [
+const NO_LINE: [&str; 29] = [
+    "DCM2_get_part_g_of_node",
+    "DCM2_get_part_d_of_node",
+    "DCM2_get_part_r_of_node",
+    "DCM2_get_part_e_of_node",
+    "DCM2_get_part_v_of_node",
+    "DCM2_my_partition",
     "DCM2_h_int",
     "DCM2_hr_int",
     "DCM2_get_graph_pictures_level",

@@ -6,6 +6,7 @@
 
 use dcm_core::system::backdoors::{self as core_backdoors, EnumKind, ErrorOutput, IntNode, SystemInt, SystemOnly};
 use dcm_core::system::list_ints::ListBackdoor;
+use dcm_core::system::queries::{PartKind, Walked};
 
 use super::{PortNode, PortPlay, PortPointer, StepOutcome};
 use crate::calls::Arg;
@@ -167,6 +168,45 @@ impl PortPlay {
                 let seed = number(0).unsigned_abs();
                 self.guarded(|s| s.set_shuffle_partitions(seed, number(1)))?;
                 self.finish_return(name, None);
+                Ok(())
+            }
+            Form::Parts => self.parts_backdoor(name, args),
+            Form::MyPartition => {
+                let Some(object) = self.backdoor_object(args.first()) else {
+                    return Ok(());
+                };
+                let (PortPointer::G(g) | PortPointer::V(g)) = object else {
+                    return Err(format!("the backdoor {name} gets a node that is not a g node"));
+                };
+                let pointer = self.system.app.number(object);
+                self.backdoor_call(name, vec![pointer, Value::Null]);
+                let apps = self.guarded(|s| s.my_partition(g))?;
+                self.finish_return(name, Some(int(i32::try_from(apps.len()).unwrap_or(i32::MAX))));
+                Ok(())
+            }
+            Form::OptionKeys | Form::OptionValidStates => {
+                self.option_list_backdoor(name, form, number(0));
+                Ok(())
+            }
+            Form::OptionStrings => {
+                let key = number(0);
+                self.backdoor_call(name, vec![int(key)]);
+                let strings = self.system.globals.options.strings(key);
+                let text = |text: &str, cap: usize| Value::Text(text.chars().take(cap).collect());
+                let (result, out) = match strings {
+                    None => (0, vec![text("", 0), text("", 0), int(-7), int(7)]),
+                    Some(s) => {
+                        // The buffers have 256 bytes: each name and each value of the table is shorter.
+                        let out = vec![
+                            text(s.name, 255),
+                            text(&s.value, 255),
+                            int(s.transmit_type),
+                            int(i32::from(s.flag)),
+                        ];
+                        (i32::from(!s.value.is_empty()), out)
+                    }
+                };
+                self.finish_with(name, out, Some(int(result)));
                 Ok(())
             }
             Form::DGG if name == "DCM2_help_tag" => {
@@ -367,6 +407,75 @@ impl PortPlay {
             self.finish_return(name, None);
         }
         Ok(())
+    }
+
+    /// `DCM2_get_part_X_of_node(node, nodes, apps) -> int` with the two calls of the C runner (`Form::Parts`): first
+    /// with null arrays for the count, then with arrays of the count, if it is 1 to 256.
+    fn parts_backdoor(&mut self, name: &str, args: &[Arg]) -> StepOutcome {
+        let Some(object) = self.backdoor_object(args.first()) else {
+            return Ok(());
+        };
+        let node = match object {
+            PortPointer::G(g) => Walked::G(g),
+            PortPointer::V(v) => Walked::V(v),
+            PortPointer::D(d) => Walked::D(d),
+            PortPointer::R(r) => Walked::R(r),
+            PortPointer::E(e) => Walked::E(e),
+            _ => {
+                return Err(format!(
+                    "the backdoor {name} gets a node that is not a g, d, r, e, or v node"
+                ));
+            }
+        };
+        let kind = match name {
+            "DCM2_get_part_g_of_node" => PartKind::G,
+            "DCM2_get_part_d_of_node" => PartKind::D,
+            "DCM2_get_part_r_of_node" => PartKind::R,
+            "DCM2_get_part_e_of_node" => PartKind::E,
+            "DCM2_get_part_v_of_node" => PartKind::V,
+            _ => return no_port(name),
+        };
+        let pointer = self.system.app.number(object);
+        self.backdoor_call(name, vec![pointer.clone(), Value::Null]);
+        let walk = self.guarded(|s| s.part_nodes(node, kind))?;
+        self.finish_return(name, Some(int(walk.count)));
+        if !(1..=256).contains(&walk.count) {
+            return Ok(());
+        }
+        self.backdoor_call(name, vec![pointer, int(walk.count)]);
+        let mut out: Vec<Value> = (walk.written.iter())
+            .map(|&(_, node, _)| self.system.app.number(super::walked_pointer(node)))
+            .collect();
+        out.extend((walk.written.iter()).map(|&(_, _, app)| self.system.app.app_value(app)));
+        self.finish_with(name, out, Some(int(walk.count)));
+        Ok(())
+    }
+
+    /// `DCM2_get_option_keys` or `DCM2_get_option_valid_states` with the two calls of the C runner (`two_call_list`):
+    /// first with no buffer for the count, then with a buffer of the count, if it is 1 to 4096.
+    fn option_list_backdoor(&self, name: &str, form: Form, number: i32) {
+        let values: Option<Vec<i32>> = if form == Form::OptionKeys {
+            Some(dcm_core::options::Options::keys(number != 0))
+        } else {
+            dcm_core::options::Options::valid_states(number).map(<[i32]>::to_vec)
+        };
+        self.backdoor_call(name, vec![int(number), int(0)]);
+        let count = values.as_ref().map_or(0, Vec::len);
+        // `get_option_keys` with a null buffer gives `cap == 0`, and `get_option_valid_states` gives 1 for `cap` 0
+        // and a null buffer. A key that the table does not have gives 0 and no count.
+        let result = i32::from(values.is_some());
+        let count_value = Value::Int(i64::try_from(count).unwrap_or(-1));
+        self.finish_with(name, vec![count_value.clone()], Some(int(result)));
+        let Some(values) = values else {
+            return;
+        };
+        if count == 0 || count > 4096 {
+            return;
+        }
+        self.backdoor_call(name, vec![int(number), int(i32::try_from(count).unwrap_or(0))]);
+        let mut out = vec![count_value];
+        out.extend(values.into_iter().map(int));
+        self.finish_with(name, out, Some(int(1)));
     }
 
     /// Add a call entry and its return entry with no output.

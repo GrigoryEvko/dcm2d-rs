@@ -19,6 +19,7 @@ use dcm_capi::system::{app_address, with_system};
 use dcm_core::system::System;
 use dcm_core::system::backdoors::{self as core_backdoors, EnumKind, ErrorOutput, IntNode, SystemInt, SystemOnly};
 use dcm_core::system::list_ints::ListBackdoor;
+use dcm_core::system::queries::{PartKind, Walked};
 use dcm_types::ffi;
 
 use crate::fatal;
@@ -638,4 +639,309 @@ pub extern "C" fn enum_to_string_d_node_status(value: c_int) -> *const c_char {
 #[unsafe(export_name = "_Z22DCM2_bd_enum_to_string20DCM2_abort_test_type")]
 pub extern "C" fn enum_to_string_abort_test_type(value: c_int) -> *const c_char {
     text_pointer(core_backdoors::enum_text(EnumKind::AbortTestType, value))
+}
+
+/// Return the walked node of a C node.
+fn walked(name: &str, id: NodeId) -> Walked {
+    match id {
+        NodeId::G(g) => Walked::G(g),
+        NodeId::V(v) => Walked::V(v),
+        NodeId::D(d) => Walked::D(d),
+        NodeId::R(r) => Walked::R(r),
+        NodeId::E(e) => Walked::E(e),
+        _ => fatal(name, "the node is not a g, d, r, e, or v node"),
+    }
+}
+
+/// Return the C node of a walked node.
+const fn walked_id(node: Walked) -> NodeId {
+    match node {
+        Walked::G(g) => NodeId::G(g),
+        Walked::V(v) => NodeId::V(v),
+        Walked::D(d) => NodeId::D(d),
+        Walked::R(r) => NodeId::R(r),
+        Walked::E(e) => NodeId::E(e),
+    }
+}
+
+/// The work of `DCM2_get_part_X_of_node(node, nodes, apps)`: refer to `System::part_nodes`. The original writes all
+/// entries into each array that is not null, and gives the count. A null node stops the process: the original calls
+/// slot 28 of the node before its test of null.
+///
+/// # Safety
+///
+/// `node` must be the C pointer of a live node of this library. Each array must be null or have room for each entry.
+unsafe fn part_of_node(
+    name: &str,
+    kind: PartKind,
+    node: *mut c_void,
+    nodes: *mut *mut c_void,
+    apps: *mut *mut c_void,
+) -> c_int {
+    if node.is_null() {
+        fatal(
+            name,
+            "the node is null, and the original calls slot 28 of the node with no check",
+        );
+    }
+    let work = |s: &mut System<CApp>, id: NodeId| {
+        let walk = s.part_nodes(walked(name, id), kind);
+        for &(index, node, app) in &walk.written {
+            if !nodes.is_null() {
+                // SAFETY: the caller guarantees room for each entry.
+                unsafe { nodes.add(index).write(s.app.pointer(walked_id(node))) };
+            }
+            if !apps.is_null() {
+                // SAFETY: as above.
+                unsafe { apps.add(index).write(app.as_raw()) };
+            }
+        }
+        walk.count
+    };
+    // SAFETY: the caller guarantees a live node.
+    unsafe { on_node(node, name, 0, work) }
+}
+
+/// Define the backdoors `DCM2_get_part_X_of_node`.
+macro_rules! part_of_node {
+    ($($name:ident = $symbol:literal, $text:literal => $kind:ident;)*) => {$(
+        #[doc = concat!("`", $text, "(node, nodes, apps)`: the nodes of the kind of the partition of the node and of its")]
+        /// part children (refer to `System::part_nodes`).
+        ///
+        /// # Safety
+        ///
+        /// `node` must be the C pointer of a live node of this library. Each array must be null or have room for each
+        /// entry.
+        #[unsafe(export_name = $symbol)]
+        pub unsafe extern "C" fn $name(node: *mut c_void, nodes: *mut *mut c_void, apps: *mut *mut c_void) -> c_int {
+            // SAFETY: the caller obeys the contract.
+            unsafe { part_of_node($text, PartKind::$kind, node, nodes, apps) }
+        }
+    )*};
+}
+
+part_of_node! {
+    get_part_g_of_node = "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "DCM2_get_part_g_of_node" => G;
+    get_part_d_of_node = "_Z23DCM2_get_part_d_of_nodeP9DCM2_nodePP11DCM2_d_nodePPv", "DCM2_get_part_d_of_node" => D;
+    get_part_r_of_node = "_Z23DCM2_get_part_r_of_nodeP9DCM2_nodePP11DCM2_r_nodePPv", "DCM2_get_part_r_of_node" => R;
+    get_part_e_of_node = "_Z23DCM2_get_part_e_of_nodeP9DCM2_nodePP11DCM2_e_nodePPv", "DCM2_get_part_e_of_node" => E;
+    get_part_v_of_node
+        = "_Z23DCM2_get_part_v_of_nodeP9DCM2_nodePP20DCM2_variable_g_nodePPv", "DCM2_get_part_v_of_node" => V;
+}
+
+unsafe extern "C" {
+    /// The C function `malloc`. The original makes the array of `DCM2_my_partition` with `operator new[]`, which is
+    /// `malloc` in the C++ library of glibc systems, and its `operator delete[]` is `free`. This library does not link
+    /// the C++ library.
+    fn malloc(size: usize) -> *mut c_void;
+}
+
+/// `DCM2_my_partition(g, out)` (0x2b2960): refer to `System::my_partition`. If `out` is not null, it gets a new array
+/// with the application pointer of each node (with at least one byte, as `operator new[](0)` gives a pointer). The
+/// result is the count. A null node stops the process: the original calls slot 28 of the node with no check.
+///
+/// # Safety
+///
+/// `g` must be the C pointer of a live g node of this library, and `out` null or writable.
+#[unsafe(export_name = "_Z17DCM2_my_partitionP11DCM2_g_nodePPPv")]
+pub unsafe extern "C" fn my_partition(g: *mut c_void, out: *mut *mut *mut c_void) -> c_int {
+    const NAME: &str = "DCM2_my_partition";
+    if g.is_null() {
+        fatal(
+            NAME,
+            "the node is null, and the original calls slot 28 of the node with no check",
+        );
+    }
+    let work = |s: &mut System<CApp>, id: NodeId| {
+        let apps = s.my_partition(g_node(NAME, id));
+        if !out.is_null() {
+            let bytes = (apps.len() * core::mem::size_of::<*mut c_void>()).max(1);
+            // SAFETY: `malloc` has no precondition.
+            let array: *mut *mut c_void = unsafe { malloc(bytes) }.cast();
+            if array.is_null() {
+                fatal(NAME, "the allocation of the array failed");
+            }
+            for (index, app) in apps.iter().enumerate() {
+                // SAFETY: the array has room for each pointer.
+                unsafe { array.add(index).write(app.as_raw()) };
+            }
+            // SAFETY: the caller guarantees a writable `out`.
+            unsafe { out.write(array) };
+        }
+        c_int::try_from(apps.len()).unwrap_or(c_int::MAX)
+    };
+    // SAFETY: the caller guarantees a live node.
+    unsafe { on_node(g, NAME, 0, work) }
+}
+
+/// `DCM2_get_option_keys(ds, &n, cap, keys, all)` (0x2b3400): `DCM2_idim_sys_manager::get_option_keys` (0x696550).
+/// With a null `n`: 0. Else `n` gets the count of `Options::keys(all)`. With a null `keys`, the result is `cap == 0`.
+/// With a count less than `cap`, the result is 0. Else the original writes all keys, whatever `cap` is, and gives 1.
+/// A null object gives 0.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library. `n` must be null or writable, and `keys` null or
+/// with room for each key.
+#[unsafe(export_name = "_Z20DCM2_get_option_keysPvPmmPib")]
+pub unsafe extern "C" fn get_option_keys(
+    ds: *mut c_void,
+    n: *mut usize,
+    cap: usize,
+    keys: *mut c_int,
+    all: bool,
+) -> bool {
+    let work = |_: &mut System<CApp>| {
+        if n.is_null() {
+            return false;
+        }
+        let listed = dcm_core::options::Options::keys(all);
+        // SAFETY: the caller guarantees a writable `n`.
+        unsafe { n.write(listed.len()) };
+        if keys.is_null() {
+            return cap == 0;
+        }
+        if listed.len() < cap {
+            return false;
+        }
+        for (index, key) in listed.into_iter().enumerate() {
+            // SAFETY: the caller guarantees room for each key.
+            unsafe { keys.add(index).write(key) };
+        }
+        true
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_system(ds, "DCM2_get_option_keys", false, work) }
+}
+
+/// `DCM2_get_option_valid_states(ds, key, &n, cap, states)` (0x2b3480): `D3U_options_manager_base::
+/// get_option_valid_states` (0x330380). A key that the table does not have, or a null `n`, gives 0. Else `n` gets the
+/// count of the permitted values. With `cap` 0 and a null array, the result is 1. With an array and a `cap` of at least
+/// the count, the array gets the values and the result is 1. Else 0. A null object gives 0.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library. `n` must be null or writable, and `states` null or
+/// with room for `cap` values.
+#[unsafe(export_name = "_Z28DCM2_get_option_valid_statesPviPmmPi")]
+pub unsafe extern "C" fn get_option_valid_states(
+    ds: *mut c_void,
+    key: c_int,
+    n: *mut usize,
+    cap: usize,
+    states: *mut c_int,
+) -> bool {
+    let work = |_: &mut System<CApp>| {
+        let Some(valid) = dcm_core::options::Options::valid_states(key) else {
+            return false;
+        };
+        if n.is_null() {
+            return false;
+        }
+        // SAFETY: the caller guarantees a writable `n`.
+        unsafe { n.write(valid.len()) };
+        if cap == 0 && states.is_null() {
+            return true;
+        }
+        if states.is_null() || cap < valid.len() {
+            return false;
+        }
+        for (index, &state) in valid.iter().enumerate() {
+            // SAFETY: the caller guarantees room for `cap` values, and `cap` is at least the count.
+            unsafe { states.add(index).write(state) };
+        }
+        true
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_system(ds, "DCM2_get_option_valid_states", false, work) }
+}
+
+/// `strncpy(target, text, cap)`: the bytes of the text, then null bytes until `cap` bytes.
+///
+/// # Safety
+///
+/// `target` must have room for `cap` bytes, and `cap` must be more than the length of the text.
+unsafe fn copy_padded(target: *mut c_char, text: &str, cap: usize) {
+    for index in 0..cap {
+        let byte = text.as_bytes().get(index).copied().unwrap_or(0);
+        // SAFETY: the caller guarantees room for `cap` bytes.
+        unsafe { target.add(index).write(c_char::from_ne_bytes([byte])) };
+    }
+}
+
+/// `DCM2_get_option_strings(ds, key, name_cap, name, value_cap, value, &type, &flag)` (0x2b3500):
+/// `D3U_options_manager_base::get_option_strings` (0x330230) with `Options::strings`. A null object, a key that the
+/// table does not have, or an option with no name gives 0 with no output. Else:
+///
+/// 1. `type` and `flag` get their values if they are not null.
+/// 2. With `name_cap` 1 or less, or a name of `name_cap` bytes or more, the result is 0. Else `strncpy` of the name.
+/// 3. With `value_cap` more than 1: a null `value` gives 0. A text of the function to text (+104) goes with `strncpy`
+///    if `value_cap` is more than its length, and the result is 1 for a text that is not empty. A `%d` text goes with
+///    its null byte and no padding. A text that is too long gives a null byte at the start of `value` and 0.
+/// 4. With `value_cap` 0 or 1: a non-null `value` gets a null byte and the result is 1, and a null `value` gives 1 for
+///    `value_cap` 0 and 0 for `value_cap` 1.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library. The buffers must have room for their capacities,
+/// and `kind` and `flag` must be null or writable.
+#[unsafe(export_name = "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb")]
+pub unsafe extern "C" fn get_option_strings(
+    ds: *mut c_void,
+    key: c_int,
+    name_cap: usize,
+    name: *mut c_char,
+    value_cap: usize,
+    value: *mut c_char,
+    kind: *mut c_int,
+    flag: *mut bool,
+) -> bool {
+    const NAME: &str = "DCM2_get_option_strings";
+    let work = |s: &mut System<CApp>| {
+        let Some(strings) = s.globals.options.strings(key) else {
+            return false;
+        };
+        // SAFETY (of each write below): the caller guarantees the buffers and the outputs.
+        unsafe {
+            if !kind.is_null() {
+                kind.write(strings.transmit_type);
+            }
+            if !flag.is_null() {
+                flag.write(strings.flag);
+            }
+            if name_cap <= 1 || strings.name.len() >= name_cap {
+                return false;
+            }
+            if name.is_null() {
+                fatal(
+                    NAME,
+                    "the name buffer is null, and the original writes it with no check",
+                );
+            }
+            copy_padded(name, strings.name, name_cap);
+            if value_cap <= 1 {
+                if value.is_null() {
+                    return value_cap == 0;
+                }
+                value.write(0);
+                return true;
+            }
+            if value.is_null() {
+                return false;
+            }
+            let text = strings.value.as_str();
+            if value_cap <= text.len() {
+                value.write(0);
+                return false;
+            }
+            if dcm_core::options::Options::has_value_function(key) {
+                copy_padded(value, text, value_cap);
+            } else {
+                copy_padded(value, text, text.len() + 1);
+            }
+            !text.is_empty()
+        }
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_system(ds, NAME, false, work) }
 }

@@ -212,10 +212,65 @@ const LIST_SCENARIO: &str = r#"{
   ]
 }"#;
 
-/// Each scenario of the test, and a text that the first journal of the original must contain.
-const SCENARIOS: [(&str, &str); 2] = [
-    (SCENARIO, "ABORT_FROM_CREATE_CANDIDATE_DIM"),
-    (LIST_SCENARIO, "DCM2_set_shuffle_partitions"),
+/// The partition lists of a node and the option table of task C.1fm: `DCM2_get_part_X_of_node` and
+/// `DCM2_my_partition` before and after the first solve (the fixed line gets a part child for the second point), and
+/// the three option queries before and after a change of an option.
+const PARTS_SCENARIO: &str = r#"{
+  "name": "c1fm_parts_and_options",
+  "geometry": [
+    {"id": 1, "line": {"point": [0.0, 0.0], "direction": [1.0, 0.0]}},
+    {"id": 2, "point": [2.0, 3.0]},
+    {"id": 3, "point": [8.0, -4.0]},
+    {"id": 9, "circle": {"center": [20.0, 1.0], "radius": 1.5}}
+  ],
+  "dimensions": [
+    {"id": 10, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2]},
+    {"id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 3]},
+    {"id": 12, "type": "DCM_RADIUS", "value": 2.0, "geometry": [9]}
+  ],
+  "steps": [
+    {"op": "add_all"},
+    {"op": "fix", "id": 1},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 1}]},
+    {"op": "backdoor", "function": "_Z17DCM2_my_partitionP11DCM2_g_nodePPPv", "args": [{"node": 1}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_d_of_nodeP9DCM2_nodePP11DCM2_d_nodePPv", "args": [{"node": 10}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_r_of_nodeP9DCM2_nodePP11DCM2_r_nodePPv", "args": [{"node": 12}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_e_of_nodeP9DCM2_nodePP11DCM2_e_nodePPv", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_v_of_nodeP9DCM2_nodePP20DCM2_variable_g_nodePPv", "args": [{"node": 2}]},
+    {"op": "re_evaluate"},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 1}]},
+    {"op": "backdoor", "function": "_Z17DCM2_my_partitionP11DCM2_g_nodePPPv", "args": [{"node": 1}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z17DCM2_my_partitionP11DCM2_g_nodePPPv", "args": [{"node": 3}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 9}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_g_of_nodeP9DCM2_nodePP11DCM2_g_nodePPv", "args": [{"node": 12}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_d_of_nodeP9DCM2_nodePP11DCM2_d_nodePPv", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_part_r_of_nodeP9DCM2_nodePP11DCM2_r_nodePPv", "args": [{"node": 12}]},
+    {"op": "backdoor", "function": "_Z20DCM2_get_option_keysPvPmmPib", "args": [{"int": 1}]},
+    {"op": "backdoor", "function": "_Z20DCM2_get_option_keysPvPmmPib", "args": [{"int": 0}]},
+    {"op": "backdoor", "function": "_Z28DCM2_get_option_valid_statesPviPmmPi", "args": [{"int": 10060}]},
+    {"op": "backdoor", "function": "_Z28DCM2_get_option_valid_statesPviPmmPi", "args": [{"int": 1038300}]},
+    {"op": "backdoor", "function": "_Z28DCM2_get_option_valid_statesPviPmmPi", "args": [{"int": 99}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 10060}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 10130}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 17703}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 1038300}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 99}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 10180}]},
+    {"op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON"},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 10180}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 10290}]},
+    {"op": "backdoor", "function": "_Z23DCM2_get_option_stringsPvimPcmS0_PN15D3U_option_base8xmt_typeEPb", "args": [{"int": 10270}]},
+    {"op": "evaluate"}
+  ]
+}"#;
+
+/// Each scenario of the test, and a text that the first journal of the original must contain, or `None` for a
+/// scenario with no journal (the backdoors of the partition lists and of the options write no journal line).
+const SCENARIOS: [(&str, Option<&str>); 3] = [
+    (SCENARIO, Some("ABORT_FROM_CREATE_CANDIDATE_DIM")),
+    (LIST_SCENARIO, Some("DCM2_set_shuffle_partitions")),
+    (PARTS_SCENARIO, None),
 ];
 
 /// The exported backdoors of the drop-in `libdcu2d.so` give the log and the journals of the port. Cargo writes the
@@ -280,12 +335,14 @@ fn the_backdoors_agree_with_the_original() {
         let theirs: Vec<String> = journals.iter().map(|text| normal_form(text)).collect();
         let ours: Vec<String> = port.journals.iter().map(|text| normal_form(text)).collect();
         assert_eq!(theirs.len(), ours.len(), "{name}: the number of journals");
-        assert!(
-            theirs
-                .first()
-                .is_some_and(|text| text.contains("Backdoor call") && text.contains(marker)),
-            "{name}: the journal of the original has the lines of the backdoors"
-        );
+        if let Some(marker) = marker {
+            assert!(
+                theirs
+                    .first()
+                    .is_some_and(|text| text.contains("Backdoor call") && text.contains(marker)),
+                "{name}: the journal of the original has the lines of the backdoors"
+            );
+        }
         for (index, (theirs, ours)) in theirs.iter().zip(&ours).enumerate() {
             let line = theirs.lines().zip(ours.lines()).position(|(a, b)| a != b);
             assert!(
