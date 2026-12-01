@@ -35,8 +35,9 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 
-/// The bit of the circle flag word +488 that stops `DCM2_ig_concentric_point::update_geometry` (0x661610).
-const G_NO_CONCENTRIC_UPDATE: u32 = 0x20;
+/// The bit of the circle flag word +488 that stops `DCM2_ig_concentric_point::update_geometry` (0x661610). The same
+/// bit of the circle or of the point stops `DCM2_ig_arc_length_line::update_geometry` (0x661a30).
+pub(super) const G_NO_CONCENTRIC_UPDATE: u32 = 0x20;
 
 /// The splittable state 2 that `add_minimum_constraint` (0x433b70) gives to the two ends of the minimum d node.
 const SPLITTABLE_2: i32 = 2;
@@ -157,24 +158,35 @@ impl<F: Application> System<F> {
         point
     }
 
-    /// `DCM2_ig_concentric_point::update_geometry(geometry)` (0x661610), which `DCM2_g_node::re_initialise` (0x5e5700)
-    /// calls through the object at +336: if bit 5 of the flag word +488 of the circle is clear, the point gets the
-    /// centre of the circle (slot 169, `value(true)`, in the present view) as its cached position
-    /// (`DCM2_point::set_fvalue`, +392). A node that is not a concentric point does not change. O(1).
+    /// Slot 2 (`update_geometry`) of the object at g node +336, which `DCM2_g_node::re_initialise` (0x5e5700) calls
+    /// with the geometry of the node. The original calls it with `re_initialise(false)`, and with
+    /// `re_initialise(true)` only if no node is incremental (`any_incremental`, 0x659c50), in the state 0. A node with
+    /// no object does not change. O(1).
     ///
-    /// The original calls it with `re_initialise(false)`, and with `re_initialise(true)` only if no node is
-    /// incremental, in the state 0. Only `reset_for_compute_for_drag` calls it in the port: the concentric point lives
-    /// from `unfix_circle_position` to the next reset.
-    pub fn update_concentric_point(&mut self, g: Id<GNode>) {
+    /// - A concentric point: [`Self::update_concentric_point`] (0x661610).
+    /// - A line of an arc length: [`Self::update_arc_length_line`] (0x661a30).
+    ///
+    /// # Panics
+    ///
+    /// For a line of a directed distance: `DCM2_ig_dir_dist_line::update_geometry` (0x661b40) comes with task B.4
+    /// (part p).
+    pub fn update_geometry_object(&mut self, g: Id<GNode>) {
         assert!(
             self.g_nodes[g].dir_dist_line.is_none(),
             "DCM2_ig_dir_dist_line::update_geometry (0x661b40) of a line of a directed distance comes with task B.4 \
              (part p)"
         );
-        assert!(
-            self.g_nodes[g].arc_length_line.is_none(),
-            "DCM2_ig_arc_length_line::update_geometry (0x661a30) of a line of an arc length comes with task C.1ey"
-        );
+        if let Some(line) = self.g_nodes[g].arc_length_line {
+            self.update_arc_length_line(g, line);
+            return;
+        }
+        self.update_concentric_point(g);
+    }
+
+    /// `DCM2_ig_concentric_point::update_geometry(geometry)` (0x661610): if bit 5 of the flag word +488 of the circle
+    /// is clear, the point gets the centre of the circle (slot 169, `value(true)`, in the present view) as its cached
+    /// position (`DCM2_point::set_fvalue`, +392). A node that is not a concentric point does not change. O(1).
+    pub fn update_concentric_point(&mut self, g: Id<GNode>) {
         let Some(circle) = self.g_nodes[g].concentric_circle else {
             return;
         };

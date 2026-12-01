@@ -14,6 +14,7 @@ use super::effectively_fixed::geometries_coincident;
 use super::nodes::{DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
@@ -118,8 +119,9 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> ArcLe
 /// The port functions of the ported rows: `System::erase_arc_length` (21), `System::clean_up_arc_length` (37),
 /// `System::arc_length_compute_output_status` (42), `System::update_arc_length_cache` (50), the field
 /// [`DNode::extra`] (174 and 178), the map `System::arc_lengths` (218), `System::output_winding_angles` (171), and
-/// the arm of the type 31 in `d_node_g` (307). The measure (92) and the solved value (95) have ports only in the
-/// satisfied test (`System::arc_length_satisfied`).
+/// the arm of the type 31 in `d_node_g` (307). The measure (92) has a port in the satisfied test
+/// (`System::arc_length_satisfied`) and in `d_hit` of the scalable search. The solved value (95) has a port only in
+/// the satisfied test.
 pub const ARC_LENGTH_D_SLOTS: &[ArcLengthSlot] = &[
     row(21, "DCM2_arc_length_d_node::erase", 0x28_3f10, true),
     row(37, "DCM2_arc_length_d_node::clean_up", 0x28_3880, true),
@@ -808,6 +810,29 @@ impl<F: Application> System<F> {
             point,
         });
         line
+    }
+
+    /// `DCM2_ig_arc_length_line::update_geometry(geometry)` (0x661a30) of the line `line` with the object `object`
+    /// (g node +336). O(1).
+    ///
+    /// If bit 5 of the flag word +488 is clear for the circle (+16) and for the point (+24): with c the centre of the
+    /// circle (slot 53, `circle_centre(true)`) and p the value of the point (slot 50, `point_value(true)`), if the
+    /// length of c − p is more than the linear resolution (manager globals +88), the line gets the base point p
+    /// (slot 206, `initialise_line_base_point`) and the direction `D3U_normalise(p − c)` (slot 207,
+    /// `initialise_line_direction`). Measured with `gdb` in the wide model of seed 13544: `re_initialise` in the
+    /// `prepare` of a re-evaluate calls it for the two lines of the arc length.
+    pub fn update_arc_length_line(&mut self, line: Id<GNode>, object: ArcLengthLine) {
+        let mask = super::drag_circle::G_NO_CONCENTRIC_UPDATE;
+        if (self.g_nodes[object.circle].flags | self.g_nodes[object.point].flags) & mask != 0 {
+            return;
+        }
+        let view = self.bond_globals().view;
+        let c = self.bond_geometry(object.circle).value(&view);
+        let p = self.bond_geometry(object.point).value(&view);
+        if (c - p).length() > self.globals.resolutions.linear {
+            let direction = (p - c).normalised();
+            self.geometry_mut(line).cached = Some(GeometryValue::Line { point: p, direction });
+        }
     }
 
     /// The radius variable of a circle in `construct` (0x286670): `variable_g` of `radius_node` of each radius bond

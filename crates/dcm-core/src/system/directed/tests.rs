@@ -667,7 +667,7 @@ fn reset_chirality_of_the_original_stops() {
 #[should_panic(expected = "DCM2_ig_dir_dist_line::update_geometry (0x661b40)")]
 fn the_update_of_a_line_of_the_construction_stops() {
     let (mut s, _, _, [_, l1, _], _) = constructed();
-    s.update_concentric_point(l1);
+    s.update_geometry_object(l1);
 }
 
 #[test]

@@ -864,8 +864,8 @@ impl<F: Application> System<F> {
     /// fixed node of a lock, with no copy into +504. The flag word +488 loses the bits 2, 12, and 20 (the mask
     /// 0xFFEFEFFB). O(b) in the radius bonds, for `fixing_by_lock`.
     ///
-    /// The object at g node +336 is null in the slice, and slot 44 of the node data (`re_initialise`) has no state in
-    /// the port.
+    /// The caller first gives the object at g node +336 its update ([`Self::update_geometry_object`]) if `a1` lets it.
+    /// Slot 44 of the node data (`re_initialise`) has no state in the port.
     ///
     /// A numeric node first clears the byte +370 of its subdiagram (`DCM2_numerical_g_node::re_initialise`, slot
     /// 0x35d700).
@@ -889,8 +889,11 @@ impl<F: Application> System<F> {
     /// (`System::splines_undo_control_points`). Then `inter_eq_current` on the unresolved, the resolved, and the unknown
     /// list, on the dimension list, on the radius list, and on the e node list. If the spline count or the conic count
     /// of the global data (+28, +32) is not 0, `splines_and_conics_inter_eq_current` on the unknown, the resolved, and
-    /// the unresolved list (`System::splines_inter_eq_current`). Then `re_initialise` on the resolved, the unknown, and
-    /// the unresolved list in the state 0. The system equation list and the high-level PGM list are empty in the port.
+    /// the unresolved list (`System::splines_inter_eq_current`). Then `re_initialise(command != 2)` on the resolved,
+    /// the unknown, and the unresolved list in the state 0: the object at g node +336 gets its update
+    /// ([`Self::update_geometry_object`]) for the command 2, and for the other commands only if the incremental compute
+    /// status (+2816, `any_incremental`) is 0. A line of a directed distance gets no update in this path (task B.4,
+    /// part p). The system equation list and the high-level PGM list are empty in the port.
     /// The result is the selector (+2820) that `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the
     /// command is 2. O(n).
     pub fn incremental_statuses(&mut self, p: Id<Partition>, command: i32) -> bool {
@@ -914,8 +917,15 @@ impl<F: Application> System<F> {
         }
         let state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
+        let update = command == 2 || self.partitions[p].incremental_status == 0;
         for list in [resolved, unknown, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                // TODO(task B.4, part p): `DCM2_ig_dir_dist_line::update_geometry` (0x661b40) of a line of a directed
+                // distance has no port. This path skips it, as the port did before the other objects got their
+                // update here.
+                if update && self.g_nodes[g].dir_dist_line.is_none() {
+                    self.update_geometry_object(g);
+                }
                 self.re_initialise(g);
             }
         }
