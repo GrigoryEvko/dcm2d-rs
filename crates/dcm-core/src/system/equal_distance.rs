@@ -1414,17 +1414,23 @@ impl<F: Application> System<F> {
     /// member that is an equal size (slot 267) and is not [`Self::all_active_in_subdiagram`] leaves the g records. The
     /// result is `true` if a member left (the original then clears +357). O(n·h·v).
     ///
-    /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400, thus no node goes on the
-    /// stack of the external equal distances, and the fixed records do not change. The port has no
-    /// `DCM2_external_equal_dist`: the add of its partition stops with task B.5. Measured with `gdb` in the step 362
-    /// of `x2_comsol_polygon`: the walk of the points 4, 8, and 16 gives two members (the equal size and the point),
-    /// and `process_members` keeps only the point.
+    /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400. A size of the
+    /// application that leaves the g records goes on the stack of the external equal distances, and the stack goes to
+    /// the end of the fixed records with new records (the decompiled lines 291 thru 373): the stack fills from its
+    /// top, and the copy reads it from the top, thus the last size first. Measured with `gdb` in the step 362 of
+    /// `x2_comsol_polygon`: the walk of the points 4, 8, and 16 gives two members (the equal size and the point), and
+    /// `process_members` keeps only the point.
     pub fn remove_partial_equal_size_members(&self, s: &mut crate::numeric::subdiagram::Subdiagram) -> bool {
         let partial: Vec<Id<GNode>> = (s.g.iter())
             .map(|r| r.node)
             .filter(|&g| self.g_nodes[g].equal_size.is_some() && !self.all_active_in_subdiagram(g, s))
             .collect();
         s.g.retain(|r| !partial.contains(&r.node));
+        for &g in partial.iter().rev() {
+            if self.is_external_equal_dist(g) {
+                s.fixed.push(crate::numeric::subdiagram::NumericG::new(g));
+            }
+        }
         !partial.is_empty()
     }
 
