@@ -2,21 +2,6 @@
 # exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
 # these. Remove a line when its symbol gets a port. Lines that start with # are comments.
 
-# Backdoors that read or change the integers of the h nodes (the bonds of a d node or an r node): the port keeps no
-# integer +48 for a bond.
-_Z10DCM2_h_intP11DCM2_d_nodeP11DCM2_g_node
-_Z11DCM2_hr_intP11DCM2_r_node
-_Z14DCM2_set_h_intP11DCM2_d_nodeP11DCM2_g_nodei
-_Z15DCM2_set_hr_intP11DCM2_r_nodei
-
-# Backdoors that order or shuffle the node lists of each partition (DCM2_node_list::set_ints_as_order, order_as_ints,
-# shuffle, 0x730b00, 0x730940, 0x730bc0), or the partitions (+2516 and +2520 of the manager).
-_Z13DCM2_set_intsPv
-_Z15DCM2_reset_intsPv
-_Z16DCM2_order_listsPv
-_Z18DCM2_shuffle_listsPvi
-_Z27DCM2_set_shuffle_partitionsPvji
-
 # Backdoors that read the solve statuses (DCM2_solve_statuses at manager globals +48), which the port does not keep.
 _Z17DCM2_used_num_occPv
 _Z20DCM2_used_lc_solvingPv

@@ -18,6 +18,7 @@ use dcm_capi::handles::{Anchor, NodeId};
 use dcm_capi::system::{app_address, with_system};
 use dcm_core::system::System;
 use dcm_core::system::backdoors::{self as core_backdoors, EnumKind, ErrorOutput, IntNode, SystemInt, SystemOnly};
+use dcm_core::system::list_ints::ListBackdoor;
 use dcm_types::ffi;
 
 use crate::fatal;
@@ -343,6 +344,148 @@ set_node_int! {
     set_d_int = "_Z14DCM2_set_d_intP11DCM2_d_nodei", "DCM2_set_d_int" => 'd';
     set_r_int = "_Z14DCM2_set_r_intP11DCM2_r_nodei", "DCM2_set_r_int" => 'r';
     set_e_int = "_Z14DCM2_set_e_intP11DCM2_e_nodei", "DCM2_set_e_int" => 'e';
+}
+
+/// Return the g node of the C pointer `g` in the system `s`, or stop the process.
+fn g_of(s: &System<CApp>, name: &str, g: *mut c_void) -> dcm_core::model::arena::Id<dcm_core::system::nodes::GNode> {
+    match s.app.handles().find(g) {
+        Some(id) => g_node(name, id),
+        None => fatal(name, "the g node is not a live node of the system of the d node"),
+    }
+}
+
+/// `DCM2_h_int(d, g)` (0x2ad960): the integer of the bond of `d` at `g`, or 0 if a node is null. Refer to
+/// `System::h_int`.
+///
+/// # Safety
+///
+/// `d` and `g` must be null or the C pointers of a live d node and a live g node of one system of this library.
+#[unsafe(export_name = "_Z10DCM2_h_intP11DCM2_d_nodeP11DCM2_g_node")]
+pub unsafe extern "C" fn h_int(d: *mut c_void, g: *mut c_void) -> c_int {
+    const NAME: &str = "DCM2_h_int";
+    if d.is_null() || g.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller guarantees a live node.
+    unsafe {
+        on_node(d, NAME, 0, |s, id| match id {
+            NodeId::D(d) => s.h_int(d, g_of(s, NAME, g)),
+            _ => fatal(NAME, "the first node is not a d node"),
+        })
+    }
+}
+
+/// `DCM2_set_h_int(d, g, n)` (0x2ad540): refer to `System::set_h_int`. A null node does nothing.
+///
+/// # Safety
+///
+/// `d` and `g` must be null or the C pointers of a live d node and a live g node of one system of this library.
+#[unsafe(export_name = "_Z14DCM2_set_h_intP11DCM2_d_nodeP11DCM2_g_nodei")]
+pub unsafe extern "C" fn set_h_int(d: *mut c_void, g: *mut c_void, n: c_int) {
+    const NAME: &str = "DCM2_set_h_int";
+    if d.is_null() || g.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees a live node.
+    unsafe {
+        on_node(d, NAME, (), |s, id| match id {
+            NodeId::D(d) => {
+                let g = g_of(s, NAME, g);
+                s.set_h_int(d, g, n);
+            }
+            _ => fatal(NAME, "the first node is not a d node"),
+        });
+    }
+}
+
+/// `DCM2_hr_int(r)` (0x2ad990): the integer of the radius bond of the r node, or 0 for a null node. Refer to
+/// `System::hr_int`.
+///
+/// # Safety
+///
+/// `r` must be null or the C pointer of a live r node of this library.
+#[unsafe(export_name = "_Z11DCM2_hr_intP11DCM2_r_node")]
+pub unsafe extern "C" fn hr_int(r: *mut c_void) -> c_int {
+    const NAME: &str = "DCM2_hr_int";
+    if r.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller guarantees a live node.
+    unsafe {
+        on_node(r, NAME, 0, |s, id| match id {
+            NodeId::R(r) => s.hr_int(r),
+            _ => fatal(NAME, "the node is not an r node"),
+        })
+    }
+}
+
+/// `DCM2_set_hr_int(r, n)` (0x2ad730): refer to `System::set_hr_int`. A null node does nothing.
+///
+/// # Safety
+///
+/// `r` must be null or the C pointer of a live r node of this library.
+#[unsafe(export_name = "_Z15DCM2_set_hr_intP11DCM2_r_nodei")]
+pub unsafe extern "C" fn set_hr_int(r: *mut c_void, n: c_int) {
+    const NAME: &str = "DCM2_set_hr_int";
+    if r.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees a live node.
+    unsafe {
+        on_node(r, NAME, (), |s, id| match id {
+            NodeId::R(r) => s.set_hr_int(r, n),
+            _ => fatal(NAME, "the node is not an r node"),
+        });
+    }
+}
+
+/// Define the backdoors with the system only of [`ListBackdoor`].
+macro_rules! list_backdoor {
+    ($($name:ident = $symbol:literal => $backdoor:ident;)*) => {$(
+        #[doc = concat!("The backdoor `", $symbol, "`: refer to [`ListBackdoor::", stringify!($backdoor), "`].")]
+        ///
+        /// # Safety
+        ///
+        /// `ds` must be null or an object of a constructor of this library.
+        #[unsafe(export_name = $symbol)]
+        pub unsafe extern "C" fn $name(ds: *mut c_void) {
+            let backdoor = ListBackdoor::$backdoor;
+            // SAFETY: the caller obeys the contract.
+            unsafe { on_system(ds, backdoor.name(), (), |s| s.list_backdoor(backdoor)) }
+        }
+    )*};
+}
+
+list_backdoor! {
+    set_ints = "_Z13DCM2_set_intsPv" => SetInts;
+    reset_ints = "_Z15DCM2_reset_intsPv" => ResetInts;
+    order_lists = "_Z16DCM2_order_listsPv" => OrderLists;
+}
+
+/// `DCM2_shuffle_lists(ds, n)` (0x2ade50): refer to `System::shuffle_lists`.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library.
+#[unsafe(export_name = "_Z18DCM2_shuffle_listsPvi")]
+pub unsafe extern "C" fn shuffle_lists(ds: *mut c_void, n: c_int) {
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_system(ds, "DCM2_shuffle_lists", (), |s| s.shuffle_lists(n)) }
+}
+
+/// `DCM2_set_shuffle_partitions(ds, seed, n)` (0x2afa20): refer to `System::set_shuffle_partitions`.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library.
+#[unsafe(export_name = "_Z27DCM2_set_shuffle_partitionsPvji")]
+pub unsafe extern "C" fn set_shuffle_partitions(ds: *mut c_void, seed: c_uint, n: c_int) {
+    // SAFETY: the caller obeys the contract.
+    unsafe {
+        on_system(ds, "DCM2_set_shuffle_partitions", (), |s| {
+            s.set_shuffle_partitions(seed, n);
+        });
+    }
 }
 
 /// `DCM2_get_depth(g)` (0x2b0c60): the depth of the g node (+272), or −1 for a null node.

@@ -698,6 +698,9 @@ pub struct Bond {
     /// The passive state (+52): `DCM2_h_node::passify` (0x61db80) writes 1, and `activate` (0x61dbf0) writes 0.
     /// A passive bond is after the active bonds of its list, and the active count (+16) does not count it.
     pub passive: bool,
+    /// The integer of the node (+48). The node constructor (0x730330) writes 0. Only the backdoors of the module
+    /// `list_ints` read and write it.
+    pub number: i32,
 }
 
 impl Linked for Bond {
@@ -822,6 +825,8 @@ pub struct RadiusBond {
     /// The dword +52: 1 after `DCM2_hr_node::passify` (0x61e0d0), 0 after `DCM2_ap_node::activate` (0x61dab0). A
     /// passive bond is at the tail of the list, after the active bonds.
     pub passive: bool,
+    /// The integer of the node (+48), as for [`Bond::number`]
+    pub number: i32,
 }
 
 impl Linked for RadiusBond {

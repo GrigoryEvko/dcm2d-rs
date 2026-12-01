@@ -118,6 +118,8 @@ impl<F: Application> System<F> {
     ///    `clean_up_nodes` (0x640850) erases each between-fixed d node. Thus the list is empty after the call, and
     ///    the bond counters have their values from before the call. Only the creation numbers of the erased d
     ///    nodes stay used.
+    /// 10. `shuffle_partitions` (0x6a6320): the random order of the partitions of `DCM2_set_shuffle_partitions`
+    ///     (refer to `Self::shuffle_partitions` in the module `list_ints`).
     ///
     /// # Panics
     ///
@@ -185,6 +187,7 @@ impl<F: Application> System<F> {
             }
             self.reset_with_clean_up(main);
         }
+        self.shuffle_partitions();
         true
     }
 

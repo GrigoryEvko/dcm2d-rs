@@ -5,6 +5,7 @@
 //! A backdoor with no port stops the run before the call, with its name.
 
 use dcm_core::system::backdoors::{self as core_backdoors, EnumKind, ErrorOutput, IntNode, SystemInt, SystemOnly};
+use dcm_core::system::list_ints::ListBackdoor;
 
 use super::{PortNode, PortPlay, PortPointer, StepOutcome};
 use crate::calls::Arg;
@@ -101,9 +102,10 @@ impl PortPlay {
             Form::System => {
                 let work: Work = match name {
                     "DCM2_reset_journalling" => Box::new(|s| s.reset_journalling()),
-                    _ => match SystemOnly::from_name(name) {
-                        Some(backdoor) => Box::new(move |s| s.system_backdoor(backdoor)),
-                        None => return no_port(name),
+                    _ => match (SystemOnly::from_name(name), ListBackdoor::from_name(name)) {
+                        (Some(backdoor), _) => Box::new(move |s| s.system_backdoor(backdoor)),
+                        (None, Some(backdoor)) => Box::new(move |s| s.list_backdoor(backdoor)),
+                        (None, None) => return no_port(name),
                     },
                 };
                 self.backdoor_call(name, Vec::new());
@@ -157,6 +159,16 @@ impl PortPlay {
             }
             Form::Node(letter) => self.node_backdoor(name, letter, args),
             Form::NodeInt(letter) => self.node_int_backdoor(name, letter, args, number(1)),
+            Form::DG | Form::DGInt if matches!(name, "DCM2_h_int" | "DCM2_set_h_int") => {
+                self.h_int_backdoor(name, args, number(2))
+            }
+            Form::SystemUnsignedInt if name == "DCM2_set_shuffle_partitions" => {
+                self.backdoor_call(name, vec![int(number(0)), int(number(1))]);
+                let seed = number(0).unsigned_abs();
+                self.guarded(|s| s.set_shuffle_partitions(seed, number(1)))?;
+                self.finish_return(name, None);
+                Ok(())
+            }
             Form::DGG if name == "DCM2_help_tag" => {
                 let mut values = Vec::with_capacity(3);
                 for index in 0..3 {
@@ -214,6 +226,7 @@ impl PortPlay {
             "DCM2_set_journal_replay" => Box::new(move |s| s.set_journal_replay(n)),
             // The function of the original has no body (0x2b0ac0).
             "DCM2_set_force_dnodes_to_be_satisfied" => Box::new(|_| ()),
+            "DCM2_shuffle_lists" => Box::new(move |s| s.shuffle_lists(n)),
             _ => match SystemInt::from_name(name) {
                 Some(backdoor) => Box::new(move |s| s.system_int_backdoor(backdoor, n)),
                 None => return no_port(name),
@@ -237,6 +250,7 @@ impl PortPlay {
                 | "DCM2_force_fail"
                 | "DCM2_get_equation_type"
                 | "DCM2_tag"
+                | "DCM2_hr_int"
         );
         if !supported {
             return no_port(name);
@@ -255,6 +269,10 @@ impl PortPlay {
         };
         let work: IntWork = match name {
             "DCM2_tag" => Box::new(|_| 0),
+            "DCM2_hr_int" => match object {
+                PortPointer::R(r) => Box::new(move |s| s.hr_int(r)),
+                _ => return wrong(),
+            },
             "DCM2_get_depth" => match g {
                 Some(g) => Box::new(move |s| s.depth_of(g)),
                 None => return wrong(),
@@ -283,7 +301,12 @@ impl PortPlay {
     fn node_int_backdoor(&mut self, name: &str, letter: char, args: &[Arg], n: i32) -> StepOutcome {
         if !matches!(
             name,
-            "DCM2_set_g_int" | "DCM2_set_d_int" | "DCM2_set_r_int" | "DCM2_set_e_int" | "DCM2_set_force_fail"
+            "DCM2_set_g_int"
+                | "DCM2_set_d_int"
+                | "DCM2_set_r_int"
+                | "DCM2_set_e_int"
+                | "DCM2_set_force_fail"
+                | "DCM2_set_hr_int"
         ) {
             return no_port(name);
         }
@@ -300,6 +323,11 @@ impl PortPlay {
                 PortPointer::G(g) | PortPointer::V(g) => Box::new(move |s| s.set_force_fail(g, n)),
                 _ => return wrong(),
             }
+        } else if name == "DCM2_set_hr_int" {
+            match object {
+                PortPointer::R(r) => Box::new(move |s| s.set_hr_int(r, n)),
+                _ => return wrong(),
+            }
         } else {
             match int_node(object, letter) {
                 Some(node) => Box::new(move |s| s.set_node_int(node, n)),
@@ -310,6 +338,34 @@ impl PortPlay {
         self.backdoor_call(name, vec![pointer, int(n)]);
         self.guarded(work)?;
         self.finish_return(name, None);
+        Ok(())
+    }
+
+    /// `DCM2_h_int(d, g) -> int` and `DCM2_set_h_int(d, g, n)`: a d node and one of its geometries.
+    fn h_int_backdoor(&mut self, name: &str, args: &[Arg], n: i32) -> StepOutcome {
+        let Some(d) = self.backdoor_object(args.first()) else {
+            return Ok(());
+        };
+        let Some(g) = self.backdoor_object(args.get(1)) else {
+            return Ok(());
+        };
+        let (PortPointer::D(d_id), PortPointer::G(g_id) | PortPointer::V(g_id)) = (d, g) else {
+            return Err(format!(
+                "the backdoor {name} gets nodes that are not a d node and a g node"
+            ));
+        };
+        let pointers = vec![self.system.app.number(d), self.system.app.number(g)];
+        if name == "DCM2_h_int" {
+            self.backdoor_call(name, pointers);
+            let result = self.guarded(|s| s.h_int(d_id, g_id))?;
+            self.finish_return(name, Some(int(result)));
+        } else {
+            let mut args = pointers;
+            args.push(int(n));
+            self.backdoor_call(name, args);
+            self.guarded(|s| s.set_h_int(d_id, g_id, n))?;
+            self.finish_return(name, None);
+        }
         Ok(())
     }
 

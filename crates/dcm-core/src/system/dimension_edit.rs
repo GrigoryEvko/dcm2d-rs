@@ -277,6 +277,7 @@ impl<F: Application> System<F> {
             d_node: d,
             pair: None,
             passive: false,
+            number: 0,
         });
         move_to_list(&mut self.bonds, &mut self.bond_lists, bond, Some(list), None);
         let counts = &mut self.g_nodes[g].bond_counts.0;

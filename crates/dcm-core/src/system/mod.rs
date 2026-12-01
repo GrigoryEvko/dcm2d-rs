@@ -70,6 +70,7 @@ pub mod help_point;
 pub mod interface;
 pub mod internal_geometry;
 pub mod jiggle;
+pub mod list_ints;
 pub mod local_subdiagram;
 pub mod locks;
 pub mod manager;
@@ -642,6 +643,8 @@ pub struct System<F> {
     pub re_evaluate_checker: Option<manager::ReEvaluateChecker>,
     /// Manager byte +1121: a partition has a changed status of 1, 2, or 3 at the start of `re_evaluate`
     pub changes_marked: bool,
+    /// The partition shuffle of the manager (+2516 and +2520): `DCM2_set_shuffle_partitions` writes it
+    pub partition_shuffle: list_ints::PartitionShuffle,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
     /// pushes at the top and searches from the top. Never the main partition.
     pub repartition: Vec<Id<Partition>>,
@@ -811,6 +814,7 @@ impl<F: Application> System<F> {
             last_result: dcm_types::enums::EvaluationType::NotEval,
             re_evaluate_checker: None,
             changes_marked: false,
+            partition_shuffle: list_ints::PartitionShuffle::default(),
             repartition: Vec::new(),
             cache_optimiser: None,
             app: crate::frustum_adapter::AppFrustum::new(app),

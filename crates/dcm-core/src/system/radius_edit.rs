@@ -175,6 +175,7 @@ impl<F: Application> System<F> {
             g_node: g,
             r_node: r,
             passive: false,
+            number: 0,
         });
         move_to_list(
             &mut self.radius_bonds,
