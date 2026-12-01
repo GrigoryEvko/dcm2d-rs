@@ -709,10 +709,11 @@ impl<F: Application> System<F> {
             "estimate_3rd_derivative (0x77ae00) of the help parameter of the geometry type {} comes with task N.3",
             kind.0
         );
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let geometry = self.bond_geometry(g);
         let second = |x: f64| match kind {
-            GeometryKind::ELLIPSE => geometry.ellipse_evaluator(&view, x, true).second,
+            GeometryKind::ELLIPSE => geometry.slot_61_ellipse(&view, x, true, globals.accuracy).second,
             _ => geometry.spline_evaluator(&view, x, true, PN_DEFAULT).second,
         };
         if self.globals.use_best_code {
@@ -721,7 +722,7 @@ impl<F: Application> System<F> {
                 "slot 61 of a spline with the third derivative (DCM2_parametric_derivatives, 0x77c850, with \
                  use_best_code) comes with task N.3"
             );
-            return geometry.ellipse_evaluator(&view, t, true).third;
+            return geometry.slot_61_ellipse(&view, t, true, globals.accuracy).third;
         }
         let here = second(t);
         let relative = self.globals.resolutions.relative;

@@ -549,10 +549,11 @@ impl<F: Application> System<F> {
     /// For a geometry other than an ellipse or a spline (task N.3), and for the panics of the spline evaluator.
     #[must_use]
     pub fn zero_curvature(&self, g: Id<GNode>, t: f64) -> bool {
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let geometry = self.bond_geometry(g);
         let second = match geometry.kind {
-            GeometryKind::ELLIPSE => geometry.ellipse_evaluator(&view, t, true).second,
+            GeometryKind::ELLIPSE => geometry.slot_61_ellipse(&view, t, true, globals.accuracy).second,
             GeometryKind::SPLINE => geometry.spline_evaluator(&view, t, true, PN_DEFAULT).second,
             other => panic!(
                 "DCM2_g_misc::zero_curvature (0x5d5a70) of the geometry type {} comes with task N.3",
@@ -695,6 +696,30 @@ impl<F: Application> System<F> {
         let data = &self.d_nodes[d].data;
         if crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[p.end] {
             self.dim_end_set_help_parameter(d, p.end, t);
+        }
+    }
+
+    /// `DCM2_parametric_row::variables_at_compute_success()` (slot 49, 0x6cf810): slot 10 of the first, then of the
+    /// second help parameter, `DCM2_subdiagram_parameter::variables_at_compute_success()` (0xace840). O(1).
+    ///
+    /// A help parameter with the alias byte (+72) and no t node (+48, which the port does not have) gives its value
+    /// (+8 of the numeric parameter +80) to `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0). Thus the help
+    /// parameter of the dimension gets the value after the last `post_iteration_check`, which maps the value of an
+    /// ellipse into the period. Measured with `gdb` in the CAD model of the seed 23227: at the end of the first numeric
+    /// solve, `compute_succeeded` (0x75e170) calls `set_value(0x3E619426B0000000)` (slot 30) after the last
+    /// `update_variables` wrote `0x401921FB5676B1EE` (2π plus the same value). The next last chance reads the mapped
+    /// value.
+    pub fn parametric_variables_at_compute_success(&mut self, s: &Subdiagram, row: &ParametricRow) {
+        for p in &row.parameters {
+            if !p.alias {
+                continue;
+            }
+            let kind = self.g_kind(s.record(p.record).node);
+            let d = self.bonds[p.bond].d_node;
+            let data = &self.d_nodes[d].data;
+            if crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[p.end] {
+                self.dim_end_set_help_parameter(d, p.end, p.numeric.value);
+            }
         }
     }
 

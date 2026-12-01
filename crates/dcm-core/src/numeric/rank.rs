@@ -337,8 +337,49 @@ impl<F: Application> System<F> {
     /// ellipse, or a spline.
     pub fn numeric_geometry(&self, r: &NumericG) -> NumericGeometry {
         let bond = self.numeric_bond_geometry(r);
+        NumericGeometry {
+            value: self.present_value(&bond),
+            fixed_radius: bond.kind == GeometryKind::FIXED_RADIUS_CIRCLE,
+            reference: r.reference,
+            angle_scale: r.angle_scale,
+            reversed: r.reversed,
+        }
+    }
+
+    /// The value of `copy_base()` (slot 121) of the geometry of a record in the present view. O(1).
+    ///
+    /// The geometry of a node with an original is a `DCM2_copy_geometry`: its `copy_base` (0x5d3c80) is the
+    /// `copy_base` of its original (slot 177), which is the root geometry (`DCM2_geometry::copy_base`, 0x5d3c10, gives
+    /// the geometry itself). The root has the raw value of the copy and its own transform slots. A geometry that is
+    /// not a copy is its own base, thus the result is the value of [`Self::numeric_geometry`].
+    ///
+    /// `DCM2_ellipse_radii_derivatives` (0x440ac0) reads the direction and the radii of the base, and
+    /// `copy_transform` (slot 125) of a `DCM2_copy_geometry` is the base function 0x5d3ce0, which gives 0. Thus the
+    /// derivatives in a last chance use the ellipse of the base, not the ellipse of the copy that the Newton steps
+    /// move. Measured with `gdb` in the CAD model of the seed 4008: the second iteration of the 8 × 8 solve gives
+    /// dP/da = `(0x3F2A6CF4680C4168, 0xBFD9B1E0F0B4DD56)`, the direction of the base times cos t.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::numeric_geometry`].
+    pub fn numeric_base_value(&self, r: &NumericG) -> GeometryValue {
+        let mut bond = self.numeric_bond_geometry(r);
+        if let Some(root) = self.geometry(r.node).original {
+            bond.slots = self.geometries[root].slots;
+            bond.copy = self.geometries[root].original.is_some();
+        }
+        self.present_value(&bond)
+    }
+
+    /// The values of a bond geometry in the present view that the numeric geometry keeps: refer to
+    /// [`Self::numeric_geometry`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a type other than a point, a line, a circle, an ellipse, or a spline.
+    fn present_value(&self, bond: &BondGeometry<'_>) -> GeometryValue {
         let view = self.bond_globals().view;
-        let value = match bond.kind {
+        match bond.kind {
             GeometryKind::POINT => GeometryValue::Point {
                 position: bond.value(&view),
             },
@@ -361,13 +402,6 @@ impl<F: Application> System<F> {
             // The curve of a spline is in the spline data of the system: the measures read it there.
             GeometryKind::SPLINE => GeometryValue::Spline,
             kind => panic!("the numeric geometry of the type {kind} is not in the slice"),
-        };
-        NumericGeometry {
-            value,
-            fixed_radius: bond.kind == GeometryKind::FIXED_RADIUS_CIRCLE,
-            reference: r.reference,
-            angle_scale: r.angle_scale,
-            reversed: r.reversed,
         }
     }
 

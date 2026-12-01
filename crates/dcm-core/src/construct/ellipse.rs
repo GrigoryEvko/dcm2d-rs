@@ -215,6 +215,17 @@ impl BondGeometry<'_> {
         }
     }
 
+    /// Slot 61 of an ellipse or of a copy of an ellipse: [`Self::copy_ellipse_evaluator`] for a `DCM2_copy_geometry`
+    /// ([`BondGeometry::copy`]), else [`Self::ellipse_evaluator`]. `lg` is Lg (g2 globals +88). O(1).
+    #[must_use]
+    pub fn slot_61_ellipse(&self, ctx: &ViewContext, t: f64, transformed: bool, lg: f64) -> EllipseDerivatives {
+        if self.copy {
+            self.copy_ellipse_evaluator(ctx, t, transformed, lg)
+        } else {
+            self.ellipse_evaluator(ctx, t, transformed)
+        }
+    }
+
     /// `DCM2_ellipse_vectors(g, &A, &B)` (0x43fbb0): A = a·d and B = (−b)·(d.y, −d.x), with d =
     /// `ellipse_direction(true, true)`, a and b the transformed radii. No test of the radii. O(1).
     #[must_use]

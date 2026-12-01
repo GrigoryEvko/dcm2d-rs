@@ -1238,7 +1238,7 @@ impl<F: Application> System<F> {
         let (_, t) = dm_get_parameter(&self.d_nodes[d].data, first, &curve, &other, &globals);
         let (point, first) = match curve.kind {
             GeometryKind::ELLIPSE => {
-                let at = curve.ellipse_evaluator(&globals.view, t, true);
+                let at = curve.slot_61_ellipse(&globals.view, t, true, globals.accuracy);
                 (at.point, at.first)
             }
             GeometryKind::SPLINE => {

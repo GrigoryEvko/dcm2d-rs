@@ -75,6 +75,7 @@ impl<F: Application> System<F> {
             range: self.numeric_parameter_range(r.node),
             kind: geometry.kind.0,
             value: ng.value,
+            base: self.numeric_base_value(r),
             reference: r.reference,
             angle_scale: r.angle_scale,
             parameter_scale: r.parameter_scale,
@@ -181,8 +182,10 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
         let (point, first, second) = match kind {
+            // Slot 61 of a `DCM2_copy_geometry` is the evaluator of a copy (0x775fe0). Measured with `gdb` in the last
+            // chance of the CAD model of the seed 4008: the residuals of the third iteration agree only with it.
             GeometryKind::ELLIPSE => {
-                let e = geometry.ellipse_evaluator(&view, t, true);
+                let e = geometry.slot_61_ellipse(&view, t, true, self.bond_globals().accuracy);
                 (e.point, e.first, e.second)
             }
             // The map of a spline has no discontinuity (refer to `help_parameter_limits`), thus slot 227 gives t. The
