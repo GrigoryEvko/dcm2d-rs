@@ -9,6 +9,7 @@
 //! of the application into the system during a callback.
 
 pub mod accessors;
+pub mod arc_length;
 pub mod balance;
 pub mod chain;
 pub mod changes;
@@ -668,6 +669,9 @@ pub struct System<F> {
     /// (+312) and the star (+320). The port keeps the data here, thus the d node has no field for it. Refer to
     /// [`relative_transform`].
     pub equal_relative_transforms: std::collections::HashMap<Id<DNode>, relative_transform::EqualRelativeTransformD>,
+    /// The fields of each `DCM2_arc_length_d_node` (ARC_LENGTH, 31) after the fields of the base class. The port keeps
+    /// the data here, thus the d node has no field for it. Refer to [`arc_length`].
+    pub arc_lengths: std::collections::HashMap<Id<DNode>, arc_length::ArcLengthD>,
     /// The text label of each node that has one (`D3U_text_label` at g node +384 and at v node +152): the bytes
     /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
     /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
@@ -771,6 +775,7 @@ impl<F: Application> System<F> {
             split_nodes: split_off::SplitNodes::default(),
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
+            arc_lengths: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),

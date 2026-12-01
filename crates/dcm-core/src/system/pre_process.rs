@@ -132,13 +132,14 @@ impl<F: Application> System<F> {
     /// 18. `process_non_rigid_sets`: only if the global data counts +104, +108, and +112 (the sets) are not all 0.
     /// 19. `process_curve_length_dimensions` (0x2f4bc0): it acts only on the active type 25.
     /// 20. `mark_unresolvable_equal_distances` (0x4653e0): refer to [`Self::mark_unresolvable_equal_distances`].
-    /// 21. `mark_unresolvable_arc_length_dimensions` (0x284d10): slot 218 (`arc_length_d_node`, 0x2876c0) of a plain
-    ///     d node is null.
+    /// 21. `mark_unresolvable_arc_length_dimensions` (0x284d10): it acts only on the arc length d nodes (slot 218,
+    ///     `arc_length_d_node`). Refer to `System::mark_unresolvable_arc_length_dimensions` (module `arc_length`).
     /// 22. `process_offset_dependees` (0x632840): it acts only on the type 15 (OFFSET).
     /// 23. `process_copy_g_nodes` (0x632ad0): slot 304 (`a_copy_g_node`) is false and slot 26 (`glist`) is null for
     ///     a node of the slice.
     /// 24. `preprocess_pp_aligned` (0x85b970): refer to [`Self::preprocess_pp_aligned`].
-    /// 25. `process_arc_length_dimensions` (0x2871b0): it acts only on the type 31.
+    /// 25. `process_arc_length_dimensions` (0x2871b0): it acts only on the type 31. Refer to
+    ///     `System::process_arc_length_dimensions` (module `arc_length`).
     /// 26. `DCM2_g_node_list::initialise_after_constraints` (0x726c70): only with manager globals byte +16 (the t
     ///     nodes), which is 0.
     /// 27. `DCM2_box::reset` and `box_constraints` (0x72e4f0): only if slot 21 of the manager is not
@@ -159,7 +160,9 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.process_spline_g_nodes(p);
         self.mark_unresolvable_equal_distances(p);
+        self.mark_unresolvable_arc_length_dimensions(p);
         self.preprocess_pp_aligned(p);
+        self.process_arc_length_dimensions(p);
     }
 
     /// `DCM2_idimension_system::process_midpoint_constraints()` (0x6e5560): each MIDPOINT d node of the dimension list

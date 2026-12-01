@@ -145,7 +145,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replay commands 8 and 9 (task K.4), and for the type 31 (tasks B.3 and B.5). The type 16 (PATTERNED)
+    /// For the replay commands 8 and 9 (task K.4). The type 31 (ARC_LENGTH) gets its own constructor
+    /// (`System::new_arc_length_d_node`) and its own slot 50 (`System::update_arc_length_cache`). The type 16 (PATTERNED)
     /// gets the data of `System::init_patterned_d_node` after its hx node. The type 26 (PATTERNED_2D) gives `None`
     /// after the reset if `DCM2_patt2d_g_node::allows_d_node` (0x7a9b50) is false, and else it gets the data of
     /// `System::init_patterned_2d_d_node` after its hx node. The type 30 (EQUAL_RELATIVE_TRANSFORM) gets the data of
@@ -175,15 +176,20 @@ impl<F: Application> System<F> {
         );
         self.reset(p, true);
         assert!(
-            matches!(kind.0, 9 | 14 | 16 | 26 | 30),
+            matches!(kind.0, 9 | 14 | 16 | 26 | 30 | 31),
             "the d node of type {} on three geometries (0x642db0) comes with tasks B.3, B.4, and B.5",
             kind.0
         );
         if kind == ConstraintKind::PATTERNED_2D && !self.allows_pattern_2d_d_node(g3, g1, g2) {
             return None;
         }
-        let d = self.new_d_node(p, ad, g1, g2, kind);
-        self.new_hx_node(d, g3, 0);
+        let d = if kind == ConstraintKind::ARC_LENGTH {
+            self.new_arc_length_d_node(p, ad, g1, g2, g3)
+        } else {
+            let d = self.new_d_node(p, ad, g1, g2, kind);
+            self.new_hx_node(d, g3, 0);
+            d
+        };
         if kind == ConstraintKind::PATTERNED {
             self.init_patterned_d_node(d, g3);
         }
@@ -307,7 +313,7 @@ impl<F: Application> System<F> {
     /// The constructor puts the hx node in the list +432 of `g`. Then, if `DCM2_d_node::system(false)` (0x3fe2b0) is
     /// false, `g` gets `d` in its list of application d nodes. A new d node is in the dimension list of its
     /// partition, thus `system` is false.
-    fn new_hx_node(&mut self, d: Id<DNode>, g: Id<GNode>, slot: usize) {
+    pub(super) fn new_hx_node(&mut self, d: Id<DNode>, g: Id<GNode>, slot: usize) {
         self.d_nodes[d].extra[slot] = Some(g);
         self.add_application_d_node(g, d);
     }
