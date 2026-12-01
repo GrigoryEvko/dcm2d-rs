@@ -56,10 +56,10 @@ fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
 ///
 /// - The count of the passes (`[rbp−0x1AE0]`). Only `DCM2_constraints_implied_by_midstars` (decompiled line 1009)
 ///   reads it, and that rule acts only with a MIDSTAR_CEN count (+92).
-/// - `[rbp−0x1AE8]` and `[rbp−0x1AF8]`. After a start again from `LABEL_335`, they stop
-///   `DCM2_imply_in_parallel_with_dependence` (line 909) and `create_lines_between_equal_dist_ends` (line 931). The
-///   port has no port of these two rules: the guard of the parametric count and the shape guard of the EQUAL_DISTANCE
-///   stop before they can act.
+/// - `[rbp−0x1AF8]`. After a start again from `LABEL_335`, it stops `create_lines_between_equal_dist_ends` (line
+///   931). The port has no port of this rule: the shape guard of the EQUAL_DISTANCE stops before it can act. The port
+///   keeps `[rbp−0x1AE8]`, which stops `DCM2_imply_in_parallel_with_dependence` (line 909), in
+///   [`RuleFlags::parallel_dependence`].
 /// - `[rbp−0x1B42]`, the result of `type_class_snap_shot`, which occurs only with the manager globals byte +19.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuleFlags {
@@ -79,6 +79,14 @@ pub(crate) struct RuleFlags {
     /// 253 (line 709) to the end of the loop. If it is set, the pass does not do the loop of slot 253 and its abort
     /// test (the `jnz` at 0x644db1 goes to 0x644f01).
     pub(crate) last_result: bool,
+    /// The byte `[rbp−0x1AE8]`. If it is set, the pass does not call `DCM2_imply_in_parallel_with_dependence` (line
+    /// 909). A start again from `DCM2_imply_in_parallel_with_dependence`, from
+    /// `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, the write of the line 925), or from a rule of the
+    /// lines 931 to 1513 (`LABEL_335`, line 1556) sets it. The other start again keeps it.
+    pub(crate) parallel_dependence: bool,
+    /// `true` in a pass after the abort tests before the line 909: a start again then sets
+    /// [`Self::parallel_dependence`]. Each pass starts with `false`.
+    pub(crate) late_rules: bool,
 }
 
 impl RuleFlags {
@@ -86,14 +94,18 @@ impl RuleFlags {
     /// at the decompiled lines 709 to 885 (0x647f90) or at the lines 931 to 1513 (0x646afc, `LABEL_335`). O(1).
     ///
     /// The two sites write the result `true` into r14, `[rbp−0x1AC0]`, `[rbp−0x1AE4]`, and `[rbp−0x1AD0]`. The second
-    /// site also writes `[rbp−0x1AE8]` and `[rbp−0x1AF8]`, which the port does not keep. The other sites (0x646945,
-    /// 0x64694b, 0x646956, 0x6468df, 0x647faa, and the `jnz` at 0x644b1a and 0x644ba4) come after rules that have no
-    /// port.
+    /// site also writes `[rbp−0x1AE8]` ([`Self::parallel_dependence`], with the write of the line 925) and
+    /// `[rbp−0x1AF8]`, which the port does not keep. The other sites (0x646945, 0x64694b, 0x646956, 0x6468df, 0x647faa,
+    /// and the `jnz` at 0x644b1a and 0x644ba4) come after rules that have no port.
     pub(crate) fn start_again(&mut self) {
         self.last_result = true;
         self.alignments = true;
         self.equivalents = true;
         self.simple_constraints = true;
+        if self.late_rules {
+            self.parallel_dependence = true;
+        }
+        self.late_rules = false;
     }
 }
 
@@ -165,6 +177,8 @@ impl<F: Application> System<F> {
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.guard_geometry_count_rules(p);
+        // The constructor of `DCM2_satisfied_in_parallel_with_dependence` (0x8bdcc0) writes null into +16.
+        self.partitions[p].satisfied_in_parallel = None;
         // Slot 8 of the unknown list (0x64447c): `DCM2_ds_g_node_list::reset_identity_class`.
         self.reset_identity_classes(p);
         let fixed_eq = BetweenFixed {
@@ -430,6 +444,7 @@ impl<F: Application> System<F> {
         handler: &mut PpAlignmentHandler,
     ) -> Pass<EquivalenceCounts> {
         let best = self.globals.use_best_code;
+        flags.late_rules = false;
         // The walk of `unknown_list` with slot 375 at the start of the rules (0x6447d0 thru 0x644821), the apply of
         // the line 527, then the test of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to
         // 576, the rules of the lines 578 to 589, and the test of the line 594. The guards and the rows with no guard
@@ -508,7 +523,15 @@ impl<F: Application> System<F> {
         // of the lines 846 to 914.
         self.aborts(2)?;
         again(self.imply_identical_concentric_points(p))?;
-        self.aborts(7)?;
+        self.aborts(6)?;
+        // A start again from here on writes the result into `[rbp−0x1AE8]` (lines 924 and 1556).
+        flags.late_rules = true;
+        // `DCM2_satisfied_in_parallel_with_dependence::collect` and `DCM2_imply_in_parallel_with_dependence` (line
+        // 909) occur only if `[rbp−0x1AE8]` is clear.
+        if !flags.parallel_dependence {
+            again(self.imply_in_parallel_with_dependence(p))?;
+        }
+        self.aborts(1)?;
         again(self.imply_constraints_to_pseudo_fixed_lines(p))?;
         self.aborts(1)?;
         self.reset_roots_of_the_prune(p);
@@ -895,8 +918,8 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_radii(g, *a2, a4);
                 class
             }
-            // The spline (5), the conic (6), and the linear pattern (16) share the case of the types 4 to 6.
-            5 | 6 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
+            // The parametric curve (4), the spline (5), the conic (6), and the linear pattern (16) share one case.
+            4..=6 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
             3 => {
                 let parallel = a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None));
                 let class = parallel + i32::from(self.partition_concentrics(g, parallel, a4, None));
@@ -905,11 +928,6 @@ impl<F: Application> System<F> {
                 class
             }
             7..=10 => self.partition_set_geometry(g, a1, a2, a3, a4, a5),
-            t @ 4 => not_in_slice(
-                &format!("DCM2_g_node::partition_geometry of the type {t}"),
-                0x49_3ac0,
-                "B.3 to B.5",
-            ),
             _ => a1,
         }
     }
@@ -1167,11 +1185,12 @@ impl<F: Application> System<F> {
                 return false;
             }
         } else {
-            // `partition_geometry` gives the lines, the ellipses (3), the splines (5), the conics (6), and the linear
-            // patterns (16) to this function. The 27 type tests of the original are tests for a line (1). Slot 12 of
-            // the node data of a spline (vtable 0xE17478) and of a conic (vtable 0xDA7A88) is the base
-            // `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
-            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16) {
+            // `partition_geometry` gives the lines, the ellipses (3), the parametric curves (4), the splines (5), the
+            // conics (6), and the linear patterns (16) to this function. The 27 type tests of the original are tests
+            // for a line (1). Slot 12 of the node data of a spline (vtable 0xE17478), of a conic (vtable 0xDA7A88),
+            // and of a parametric curve (the base node data) is the base `DCM2_g_node_data::offset_node` (0x2813e0),
+            // which gives null.
+            if !matches!(self.geometry(g).kind.0, 1 | 3..=6 | 16) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
@@ -1707,7 +1726,11 @@ mod tests {
         let mut handler = PpAlignmentHandler::default();
         assert!(s.rule_pass(p, eq, ne, &mut flags, &mut handler).is_ok());
         let first = abort_count(&mut s);
-        assert_eq!(flags, RuleFlags::default(), "the first pass writes false into r14");
+        let late = RuleFlags {
+            late_rules: true,
+            ..RuleFlags::default()
+        };
+        assert_eq!(flags, late, "the first pass writes false into r14");
         // The first pass does `alignment_specified_stage`. With no pp alignment, it writes only the stage byte.
         let staged = PpAlignmentHandler {
             specified_stage: true,
@@ -1715,11 +1738,14 @@ mod tests {
         };
         assert_eq!(handler, staged);
         flags.start_again();
+        // A start again after the abort tests before the line 909 also sets `[rbp−0x1AE8]`.
         let all = RuleFlags {
             simple_constraints: true,
             alignments: true,
             equivalents: true,
             last_result: true,
+            parallel_dependence: true,
+            late_rules: false,
         };
         assert_eq!(flags, all);
         handler = PpAlignmentHandler::default();
@@ -1734,6 +1760,8 @@ mod tests {
         // `DCM2_identities_implied_by_equal_distances`. The byte of the alignments stays.
         let after = RuleFlags {
             alignments: true,
+            parallel_dependence: true,
+            late_rules: true,
             ..RuleFlags::default()
         };
         assert_eq!(flags, after);

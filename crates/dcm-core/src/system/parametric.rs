@@ -26,9 +26,11 @@ use dcm_types::ffi;
 
 use super::System;
 use super::nodes::GNode;
+use crate::construct::parametric::POINT_ONLY;
+use crate::construct::spline_root::PN_DEFAULT;
 use crate::model::arena::Id;
 use crate::model::help_parameter::ParametricLimits;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::parametric::{CurveExtension, DisconParams, DiscontinuityMap, EvaluationCache};
 
 /// The parametric limits that the constructor writes (+408 and +416 from 0xba2050, and the byte +424): 1 and −1, with
@@ -210,6 +212,168 @@ impl<F: Application> System<F> {
             geometry.kind.0
         );
         self.spline(g).limits
+    }
+
+    /// The cases 4, 5, 6, and 18 thru 21 of `DCM2_gm_box(g, box, false)` (0x5bf330) for the parametric curve `g`: five
+    /// points of the curve. O(1), and a maximum of 5 callbacks.
+    ///
+    /// The limits of slot 66 give hi (the first output) and lo (the second output). An extension object gives its
+    /// first parameter (+24) in place of the limit of its end. Slot 67 (`loop_gnode_exterior_parametric_limits`) has
+    /// no effect with no profile frustum. Then hi becomes its mapped parameter (slot 225), d = (hi − lo)·0.25, and for
+    /// t = lo, lo + d, … (5 values) the box gets P of slot 61 (P only, `transformed`, the side 2) at the unmapped
+    /// parameter of t (slot 226).
+    ///
+    /// # Panics
+    ///
+    /// For an extension object (task CB.P), and for the panics of the evaluator.
+    pub(crate) fn box_parametric_curve(&self, g: Id<GNode>, b: &mut super::prepare::Box2) {
+        let curve = self.parametric_curve(g);
+        assert!(
+            curve.lower.is_none() && curve.upper.is_none(),
+            "DCM2_gm_box (0x5bf330) of a parametric curve with an extension comes with task CB.P"
+        );
+        let limits = curve.limits();
+        let hi = curve.discontinuities.mapped_parameter(limits.hi);
+        let lo = limits.lo;
+        let d = (hi - lo) * 0.25;
+        let geometry = self.bond_geometry(g);
+        let view = self.bond_globals().view;
+        let mut t = lo;
+        for _ in 0..5 {
+            let u = curve.discontinuities.unmapped_parameter(t);
+            b.add(
+                geometry
+                    .parametric_app_evaluator(&view, u, true, PN_DEFAULT, POINT_ONLY)
+                    .point,
+            );
+            t += d;
+        }
+    }
+
+    /// `DCM2_satisfied_in_parallel_with_dependence::collect()` (0x8bdf80) and `DCM2_imply_in_parallel_with_dependence
+    /// (unknown_list, system_dimension_list)` (0xa1e2c0, decompiled line 909 of `prune_overconstrained`) on the
+    /// partition `p`. The result is `false`. O(n + b) in the nodes and their bonds.
+    ///
+    /// The two act only with the parametric count (global data +20). The function of the line 909
+    /// (`imply_in_parallel_with_dependence`, 0xa1d790) skips a curve whose bonds are all dependence bonds (the types
+    /// 15 and 24). Else `store_all_active(DEPENDENCE)` of the curve, and with a bond: slot 66 of the curve. With limits,
+    /// P of slot 61 (P only, `transformed`, the side 2) at the first and at the second limit. Then each dependence
+    /// bond of the stack, from the top, whose dependent has the identity class (+144) of the curve, more than 0, and
+    /// whose dependee is a point with no flag: the point is near P at one limit if L (the linear resolution) is more
+    /// than the distance. A near point that is not coincident with the curve (`all_coincident_to`) goes on a stack for
+    /// a jiggle and a COINCIDENT at the limit.
+    ///
+    /// The dependent of a DEPENDENCE of a curve is the curve, thus the class test is true when `prune_identity` gives
+    /// the curve a class.
+    ///
+    /// # Panics
+    ///
+    /// For a near point (the jiggle and the COINCIDENT of the original, task CB.P), and for the panics of
+    /// [`Self::collect_satisfied_in_parallel`].
+    pub(crate) fn imply_in_parallel_with_dependence(&mut self, p: Id<super::Partition>) -> bool {
+        if self.partitions[p].global_data.parametrics == 0 {
+            return false;
+        }
+        let unknown = self.partitions[p].unknown;
+        let curves: Vec<_> = crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, unknown)
+            .into_iter()
+            .filter(|&g| self.geometry(g).kind == GeometryKind::PARAMETRIC)
+            .collect();
+        self.collect_satisfied_in_parallel(&curves);
+        let dependence = |kind: i32| matches!(kind, 15 | 24);
+        for g in curves {
+            let bonds = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+            if bonds
+                .iter()
+                .all(|&h| dependence(self.d_nodes[self.bonds[h].d_node].kind.0))
+            {
+                continue;
+            }
+            let mut stack = Vec::new();
+            self.store_active_bonds_of_kind(g, crate::model::kinds::ConstraintKind::DEPENDENCE, None, &mut stack);
+            if stack.is_empty() {
+                continue;
+            }
+            let limits = self.curve_limits(g);
+            if !limits.limited {
+                continue;
+            }
+            let geometry = self.bond_geometry(g);
+            let view = self.bond_globals().view;
+            let [first, second] = [limits.hi, limits.lo].map(|t| {
+                geometry
+                    .parametric_app_evaluator(&view, t, true, PN_DEFAULT, POINT_ONLY)
+                    .point
+            });
+            let class = self.g_nodes[g].identity_class;
+            let linear = self.globals.resolutions.linear;
+            for &h in stack.iter().rev() {
+                let d = self.bonds[h].d_node;
+                if !dependence(self.d_nodes[d].kind.0) {
+                    continue;
+                }
+                let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                let dependent_class = self.g_nodes[dependent].identity_class;
+                if !(dependent_class > 0 && dependent_class == class) {
+                    continue;
+                }
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let point = self.bonds[pair].g_node;
+                let Some(crate::model::geometry::GeometryValue::Point { position }) = self.read_value(point) else {
+                    continue;
+                };
+                let q = self.transformed_position(point, position);
+                let near = linear > (q - first).length() || linear > (q - second).length();
+                assert!(
+                    !near || self.all_coincident_to(point, g),
+                    "the jiggle and the COINCIDENT at a limit of DCM2_imply_in_parallel_with_dependence (0xa1d790) \
+                     come with task CB.P"
+                );
+            }
+        }
+        false
+    }
+
+    /// `DCM2_satisfied_in_parallel_with_dependence::collect_from(unknown_list)` (0x8bdd10) on the parametric curves
+    /// `curves` of the unknown list, in their order. O(b²) in the bonds of the curves and of their dependees.
+    ///
+    /// Each active bond (the count +16 of the bond list +168, from the head) with a DEPENDENCE or a SIMPLE_DEPENDENCE
+    /// d node whose dependent has the identity class (+144) of the curve, more than 0: the parallel constraints of the
+    /// d node (`DCM2_d_node::parallel_constraints`, 0x409190, refer to [`Self::parallel_dependence_constraints`]),
+    /// from the top of their stack. With no t node, each one with no bit 0x20 of +296 that is not an internal equal
+    /// PARAMETER_VALUE (`an_internal_equal_parameter_value`, 0x40caa0) and that slot 107 (`satisfied(0, 0, 0)`) gives
+    /// satisfied goes into the flagged nodes of the partition. The first push makes them (`DCM2_flagged_nodes`,
+    /// 0x448 bytes).
+    ///
+    /// The nodes of the slice have no member list (slot 26), thus the recursion of the original has no effect.
+    fn collect_satisfied_in_parallel(&mut self, curves: &[Id<GNode>]) {
+        const D_PARAMETER_BOND: u32 = 0x20;
+        for &g in curves {
+            let class = self.g_nodes[g].identity_class;
+            for h in self.active_bonds(g) {
+                let d = self.bonds[h].d_node;
+                if !matches!(self.d_nodes[d].kind.0, 15 | 24) {
+                    continue;
+                }
+                let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                let dependent_class = self.g_nodes[dependent].identity_class;
+                if !(dependent_class > 0 && dependent_class == class) {
+                    continue;
+                }
+                for e in self.parallel_dependence_constraints(d) {
+                    let node = &self.d_nodes[e];
+                    let internal_equal = node.equal.is_some() && node.kind == ConstraintKind::PARAMETER_VALUE;
+                    if node.flags & D_PARAMETER_BOND != 0 || internal_equal || !self.d_node_satisfied(e) {
+                        continue;
+                    }
+                    let p = self.partition_of(g);
+                    let flagged = self.partitions[p].satisfied_in_parallel.get_or_insert_with(Vec::new);
+                    if !flagged.contains(&e) {
+                        flagged.push(e);
+                    }
+                }
+            }
+        }
     }
 
     /// Slot 175, `DCM2_parametric::update_cached_value(all)` (0x771ea0), of an application curve. O(n) in the

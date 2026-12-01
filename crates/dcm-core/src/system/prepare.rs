@@ -203,8 +203,8 @@ impl GlobalData {
     }
 }
 
-/// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 4,
-/// 11, 18 to 21, and 24. The original counts them. A conic (6) goes on to its own stops (task C.1et), and the sets (7
+/// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 11,
+/// 18 to 21, and 24. The original counts them. A parametric curve (4) counts, and goes on to its own stops (task CB.P). A conic (6) goes on to its own stops (task C.1et), and the sets (7
 /// thru 10) count. O(1).
 ///
 /// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
@@ -215,7 +215,7 @@ impl GlobalData {
 /// For these types: tasks B.3, B.4, and B.5.
 pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
     assert!(
-        !matches!(kind.0, 4 | 11 | 18..=21 | 24),
+        !matches!(kind.0, 11 | 18..=21 | 24),
         "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
         kind.0
     );
@@ -371,9 +371,7 @@ impl<F: Application> System<F> {
             }
             Some(GeometryValue::Spline) => self.box_spline(g, b),
             Some(GeometryValue::Conic) => self.box_conic(g, b),
-            Some(GeometryValue::Parametric) => {
-                panic!("DCM2_gm_box (0x5bf330) of a parametric curve comes with task CB.P")
-            }
+            Some(GeometryValue::Parametric) => self.box_parametric_curve(g, b),
             Some(GeometryValue::RelativeTransform { .. }) => {
                 panic!("DCM2_gm_box (0x5bf330) of a relative transform comes with task B.4")
             }

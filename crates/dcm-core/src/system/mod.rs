@@ -423,6 +423,10 @@ pub struct Partition {
     /// child, and `clear_transform_substitutions` (0x63c030) deletes the stack. The constructor writes null, and an
     /// empty vector is the null stack. `regenerate_during_compute` (0x8fd980) of a spline adds and clears them.
     pub transform_substitutions: Vec<Id<GNode>>,
+    /// The flagged d nodes (+16) of the `DCM2_satisfied_in_parallel_with_dependence` of the running
+    /// `prune_overconstrained` (0x644410): `collect_from` (0x8bdd10) makes them at its first push, and `find`
+    /// (0x8bdfa0) reads them. `None` is the null object. `prune_overconstrained` starts with `None`
+    pub satisfied_in_parallel: Option<Vec<Id<DNode>>>,
     /// The model changes of a move (+2664): the move form of `prepare` (0x6fee30) makes them, and
     /// `reset_drag_and_move_arrays` (0x437ef0) deletes them
     pub model_changes: Option<move_evaluate::ModelChanges>,
@@ -541,6 +545,7 @@ impl Partition {
             step_count: 0,
             singularity_degree: 0,
             transform_substitutions: Vec::new(),
+            satisfied_in_parallel: None,
             model_changes: None,
             move_transforms_applied: false,
             move_inexact: false,

@@ -72,6 +72,9 @@ impl GComp {
     pub const CIRCLE: Self = Self(514);
     /// An ellipse (the type 3): the direction, the two radii, and the centre. The table of the index 4.
     pub const ELLIPSE: Self = Self(519);
+    /// A parametric curve of the application (the type 4): the direction and the shape bit 0x2000. The table of the
+    /// index 5.
+    pub const PARAMETRIC: Self = Self(8193);
     /// A spline (the type 5): the direction and the shape bit 0x4000. The table of the index 6.
     pub const SPLINE: Self = Self(16385);
     /// A conic (the type 6): the direction and the conic bits 0x1100. The table of the index 9.
