@@ -367,6 +367,51 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_g_node::get_what_will_be_resolved(stack)` (slot 172, 0x8ffe10): the nodes that the resolve of `g` resolves,
+    /// in the push order. The result depends on the resolvable code (+288). O(n·b) in the members of a set and their
+    /// bonds, else O(b) in the bonds of `g`.
+    ///
+    /// - The code 0 gives no node.
+    /// - The code 6 gives the members of the walk of `get_possibly_resolvable_set(stack, flag, +292, false, ...)`
+    ///   ([`Self::get_possibly_resolvable_set`] with no row count). The result of the walk has no effect.
+    /// - The code 8 gives `g`, then the star partner (`DCM2_h_node::star_partner`, 0x61dd70) of the first bond of the
+    ///   bond list (+168, from the head) whose d node has the type 40.
+    /// - The other codes give `g`.
+    ///
+    /// A chain g node (slot 172 is `DCM2_chain_g_node::get_what_will_be_resolved`, 0x2d70c0) gives `g` for the code 4,
+    /// else no node. `worst_depth` (0x62d7d0) reads the depths of these nodes. `gdb` measured the code 6 in the
+    /// `DCM_move_and_evaluate` of the CAD seed 16991: the circle 33 with its concentric centre point 32 at the depth 33
+    /// gives the worst depth 33.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::get_possibly_resolvable_set`] (the kind 4 and the type 66), and for a star bond of
+    /// the code 8 with no symmetry star.
+    pub(crate) fn get_what_will_be_resolved(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let node = &self.g_nodes[g];
+        let code = node.resolvable_type;
+        if node.chain.is_some() {
+            return if code == 4 { vec![g] } else { Vec::new() };
+        }
+        match code {
+            0 => Vec::new(),
+            6 => {
+                let mut walk = SetWalk::default();
+                let _ = self.get_possibly_resolvable_set(g, &mut walk, node.set_bond_type, false, 0, None);
+                walk.members
+            }
+            8 => {
+                let star_bond = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, node.bonds)
+                    .into_iter()
+                    .find(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 40);
+                std::iter::once(g)
+                    .chain(star_bond.map(|h| self.star_partner(h)))
+                    .collect()
+            }
+            _ => vec![g],
+        }
+    }
+
     /// `DCM2_g_node::check_set_resolvable(kind, u, write_v)` (0x900300): the head of a set of the kind that contains
     /// `g`, or `None`. O(n·b) in the members and their bonds.
     ///
@@ -856,6 +901,31 @@ mod tests {
         assert_eq!(s.internal_to_resolvable_set(distance, 2), 2);
         assert!(s.equivalent_by_bond_type(m.g[&1], m.g[&2], 0));
         assert!(!s.equivalent_by_bond_type(m.g[&2], m.g[&3], 0));
+    }
+
+    /// Slot 172 (`get_what_will_be_resolved`, 0x8ffe10) of the code 6 gives the members of the set walk, the code 0
+    /// gives no node, and the other codes give the node itself. Thus the worst depth of a set member is the depth of
+    /// the deepest member.
+    #[test]
+    fn the_code_6_resolves_the_members_of_the_set_walk() {
+        let mut m = concentric_radius();
+        let (c1, c2, p3) = (m.g[&1], m.g[&2], m.g[&3]);
+        let s = &mut m.s;
+        s.g_nodes[c1].resolvable_type = 6;
+        s.g_nodes[c1].set_bond_type = 0;
+        assert_eq!(s.get_what_will_be_resolved(c1), [c1, c2]);
+        s.g_nodes[c1].resolvable_type = 0;
+        assert!(s.get_what_will_be_resolved(c1).is_empty());
+        s.g_nodes[p3].resolvable_type = 4;
+        assert_eq!(s.get_what_will_be_resolved(p3), [p3]);
+        s.g_nodes[c1].depth = 1;
+        s.g_nodes[c2].depth = 33;
+        s.g_nodes[c1].resolvable_type = 6;
+        let worst = crate::resolve::level1::worst_depth(
+            s.g_nodes[c1].depth,
+            s.get_what_will_be_resolved(c1).into_iter().map(|g| s.g_nodes[g].depth),
+        );
+        assert_eq!(worst, 33);
     }
 
     /// The kind 3 reads the distance class (+160): `DCM2_g_node::distanced` (0x48d2f0).
