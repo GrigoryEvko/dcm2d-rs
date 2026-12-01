@@ -210,6 +210,14 @@ impl<F: Application> System<F> {
     /// If the geometry has no cached value and no answers of the application.
     pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         let geometry = self.geometry(g);
+        // A copy of an offset curve (a split child) reads the offset data of its original with its own slots.
+        let offset = geometry
+            .offset
+            .as_deref()
+            .or_else(|| geometry.original.and_then(|o| self.geometries[o].offset.as_deref()));
+        if let Some(offset) = offset {
+            return self.offset_bond_geometry(geometry, offset);
+        }
         // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
             axis: data.axis,
@@ -249,6 +257,7 @@ impl<F: Application> System<F> {
                     linear: self.globals.resolutions.linear,
                     accuracy: self.globals.linear_accuracy,
                 }),
+            offset: None,
             conic: geometry
                 .conic
                 .as_deref()
@@ -257,6 +266,38 @@ impl<F: Application> System<F> {
                     accuracy: self.globals.linear_accuracy,
                     axis_direction: conic.active().axis_direction,
                 }),
+        }
+    }
+
+    /// The bond geometry of an offset curve: the type and the slots of the offset, the value of the base curve (+392,
+    /// the cached value of its root geometry), and the transforms of the base with the distance +416. O(k) in the copies
+    /// of the base.
+    ///
+    /// # Panics
+    ///
+    /// If the base curve has no cached value, or if it is an offset curve of a type with no port.
+    fn offset_bond_geometry(
+        &self,
+        geometry: &super::nodes::Geometry,
+        offset: &super::offset::OffsetGeometry,
+    ) -> BondGeometry<'static> {
+        let base = &self.geometries[offset.base];
+        BondGeometry {
+            kind: geometry.kind,
+            value: super::cached_value_of(&self.geometries, offset.base)
+                .expect("the base curve of an offset curve has a cached value"),
+            slots: geometry.slots,
+            copy: geometry.original.is_some(),
+            frustum: None,
+            spline: None,
+            offset: Some(crate::construct::offset::OffsetCurve {
+                base_kind: base.kind,
+                base_slots: base.slots,
+                distance: offset.distance,
+                parent_is_base: offset.parent == offset.base,
+                best_code: self.globals.use_best_code,
+            }),
+            conic: None,
         }
     }
 
@@ -1411,24 +1452,13 @@ impl<F: Application> System<F> {
         let d = self.bonds[h].d_node;
         let n = self.bonds[h].g_node;
         if self.d_nodes[d].flags & 1 != 0 {
-            // The original ignores the result of the loader in this path.
-            let w = self.load_into_bond_writes(h, true);
-            let (bond, _) = self.load_written_into_bond(h, true, &w);
-            let mut solver = GeometrySolver::new(vec![bond]);
-            solver.geometry = SolverGeometry::Moving;
-            let partner = self.partner(h);
-            solver.circle_inversions = Some([n, partner].map(|g| self.geometry(g).inversion_376));
-            let r = solver.compute_geometry();
-            let (slots, dimension) = (solver.bonds[0].moving.map(|g| g.slots), solver.bonds[0].dimension);
-            let word = solver.circle_inversions.map(|[word, _]| word);
-            if let Some(slots) = slots {
-                self.geometry_mut(n).slots = slots;
-            }
-            if let Some(word) = word {
-                self.geometry_mut(n).inversion_376 = word;
-            }
-            self.store_bond_help_parameters(h, dimension);
-            return r;
+            return self.g_g_compute_with_solver(h, None);
+        }
+        if self.g_nodes[n].offset_parent.is_some() {
+            // Slot 12 of `DCM2_offset_g_node_data` is not the base `offset_node` (0x2813e0) and gives `true`. The
+            // solver gets the root number of the node (+1644).
+            let root = self.g_nodes[n].root_number;
+            return self.g_g_compute_with_solver(h, Some(root));
         }
         let kind = self.d_nodes[d].kind;
         let prop = prop && kind != ConstraintKind::DIRECTED_DISTANCE && kind != ConstraintKind::CONCENTRIC;
@@ -1438,6 +1468,39 @@ impl<F: Application> System<F> {
         if r != TStatus::Failed {
             self.transform_geometry(n, &t);
         }
+        r
+    }
+
+    /// The solver paths of `DCM2_g_g_compute` (0x5613d0): the geometry solver `(1, geometry)` loads the bond (slot 326
+    /// of the d node with `(solver, h, 0, 1)`) and runs `compute()`. The geometry of the solver is the geometry of the
+    /// node, thus a construction that writes the geometry writes the node. `root` is the root number that the offset
+    /// path writes to +1644. O(1), plus the construction.
+    ///
+    /// The solver gets the inversion words (+376) of the node and of its partner, and the node gets the first word back
+    /// ([`GeometrySolver::circle_inversions`], which `DCM2_c_circle_circle` changes). The help parameters of the bond
+    /// go back to the d node.
+    fn g_g_compute_with_solver(&mut self, h: Id<Bond>, root: Option<i32>) -> TStatus {
+        let n = self.bonds[h].g_node;
+        // The original ignores the result of the loader in this path.
+        let w = self.load_into_bond_writes(h, true);
+        let (bond, _) = self.load_written_into_bond(h, true, &w);
+        let mut solver = GeometrySolver::new(vec![bond]);
+        solver.geometry = SolverGeometry::Moving;
+        if let Some(root) = root {
+            solver.root = root;
+        }
+        let partner = self.partner(h);
+        solver.circle_inversions = Some([n, partner].map(|g| self.geometry(g).inversion_376));
+        let r = solver.compute_geometry();
+        let (slots, dimension) = (solver.bonds[0].moving.map(|g| g.slots), solver.bonds[0].dimension);
+        let word = solver.circle_inversions.map(|[word, _]| word);
+        if let Some(slots) = slots {
+            self.geometry_mut(n).slots = slots;
+        }
+        if let Some(word) = word {
+            self.geometry_mut(n).inversion_376 = word;
+        }
+        self.store_bond_help_parameters(h, dimension);
         r
     }
 

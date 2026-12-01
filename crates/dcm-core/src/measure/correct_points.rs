@@ -199,11 +199,13 @@ pub fn find_help_points(
 /// The result is 0 if |target| ≥ L (`comisd` with `jnb`: a NaN goes on), or if the two ends are not points. Then the
 /// end that is not a point must be a curve with ends: the alias (slot 3) is 3, and `parametric_limits` (slot 66) gives
 /// `true`. A point, a line, or a circle gives 0. An ellipse has the alias 3, but `DCM2_ellipse::parametric_limits`
-/// (0x43c250) gives `false` with no extension (+472 and +480 null), thus the result is also 0.
+/// (0x43c250) gives `false` with no extension (+472 and +480 null), thus the result is also 0. An offset of an ellipse
+/// with no extension gives the limits of its base (`DCM2_offset_curve::parametric_limits`, 0x5d7e90), thus also 0.
 ///
 /// # Panics
 ///
-/// For an end that is not a point, a line, a circle, or an ellipse: the ends of a curve come with task B.3.
+/// For an end that is not a point, a line, a circle, an ellipse, or an offset of an ellipse: the ends of a curve come
+/// with task B.3.
 #[must_use]
 pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64) -> i32 {
     if target.abs() >= linear || (g1.kind != GeometryKind::POINT && g2.kind != GeometryKind::POINT) {
@@ -218,6 +220,7 @@ pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64
                 | GeometryKind::CIRCLE
                 | GeometryKind::FIXED_RADIUS_CIRCLE
                 | GeometryKind::ELLIPSE
+                | GeometryKind::OFFSET_ELLIPSE
         ),
         "the ends of a curve of the type {} in check_ends (0x389c80) come with task B.3",
         end.kind
@@ -464,6 +467,12 @@ pub fn dm_distance(
     (ok, m)
 }
 
+/// Return `true` for an end that takes the ellipse path of `DCM2_dm_distance` (0x395570) in the port: an ellipse or an
+/// offset of an ellipse. Each of the two has a help parameter at its end. O(1).
+fn is_ellipse_end(kind: GeometryKind) -> bool {
+    matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+}
+
 /// [`dm_distance`] with the globals of the bonds, which the correction of an ellipse end reads (the projection of
 /// [`crate::construct::ellipse::point_ellipse_dm_distance`]). The other ends go to [`dm_distance`] with the view of
 /// `globals`. O(1), plus the projection.
@@ -490,7 +499,7 @@ pub fn dm_distance_with_globals(
     if crate::measure::m_1d::takes_m_1d(g1, g2, data, root) {
         return crate::measure::m_1d::dm_distance_m_1d(g1, g2, data, root, *globals);
     }
-    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
+    if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {
         return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, globals);
     }
     dm_distance(g1, g2, data, root, correct, target, &globals.view, tol)
@@ -519,7 +528,7 @@ pub fn dm_distance_with_side(
     tol: PointTolerances,
     localising: Option<bool>,
 ) -> (bool, f64, bool) {
-    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
+    if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {
         assert!(
             localising.is_none(),
             "the side flag of DCM2_dm_distance (0x395570) for an ellipse comes with task B.3"

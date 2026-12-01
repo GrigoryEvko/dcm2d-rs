@@ -289,12 +289,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::store_all_active_inc_offsets(stack, d)` (0x5e88b0): push the active bonds of `g` in the order of
     /// the list. The function continues on the other node of each identity bond (bit 0 of d +296) and of each
-    /// COINCIDENT with the bit 2 of +296, without the d node of that bond. A bond to a node of the same identity class
-    /// (+144, more than 0) is not pushed. O(n + b) in the identicals.
-    ///
-    /// # Panics
-    ///
-    /// For a COINCIDENT with the bit 2 and no identity bit: no scenario has one (task B.5).
+    /// COINCIDENT with the bit 2 of +296 (two nodes of one offset tree), without the d node of that bond. A bond to a
+    /// node of the same identity class (+144, more than 0) is not pushed. O(n + b) in the identicals.
     fn store_active_bonds_inc_offsets(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
         let class = self.g_nodes[g].identity_class;
         for h in self.active_bonds(g) {
@@ -304,13 +300,8 @@ impl<F: Application> System<F> {
             }
             let node = &self.d_nodes[d];
             let other = self.other_node(h);
-            let offset =
-                node.flags & D_IDENTITY == 0 && node.kind == ConstraintKind::COINCIDENT && node.flags & D_OFFSET != 0;
-            assert!(
-                !offset,
-                "the COINCIDENT of an offset in store_all_active_inc_offsets (0x5e88b0) comes with task B.5"
-            );
-            if node.flags & D_IDENTITY != 0 {
+            let offset = node.kind == ConstraintKind::COINCIDENT && node.flags & D_OFFSET != 0;
+            if node.flags & D_IDENTITY != 0 || offset {
                 self.store_active_bonds_inc_offsets(other, Some(d), out);
             } else if class <= 0 || self.g_nodes[other].identity_class != class {
                 out.push(h);
@@ -684,13 +675,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the COINCIDENT of an offset in store_all_active_inc_offsets (0x5e88b0)")]
-    fn the_walk_with_offsets_stops_at_an_offset_coincident() {
+    fn the_walk_with_offsets_goes_through_an_offset_coincident() {
         let (mut s, g, d) = shape();
+        let identity = s.identity_rule_bonds(g[0], false);
         s.d_nodes[d[4]].flags = D_OFFSET;
         // Without offsets, the bond to B has the class of A and is not pushed.
         assert_eq!(s.identity_rule_bonds(g[0], false).len(), 2);
-        let _ = s.identity_rule_bonds(g[0], true);
+        // With offsets, the COINCIDENT with the bit 2 goes on to B as the identity bond did.
+        assert_eq!(s.identity_rule_bonds(g[0], true), identity);
     }
 
     #[test]

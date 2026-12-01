@@ -44,6 +44,8 @@ pub const RADIUS_BIT: i32 = 1;
 pub const ANGLE_BIT: i32 = 8;
 /// The under-defined bit of the position.
 pub const POSITION_BIT: i32 = 16;
+/// The under-defined bit of the distance of an offset curve (0x800)
+pub const OFFSET_DISTANCE_BIT: i32 = 0x800;
 /// The under-defined bits (+508) of an under-defined equal size: `DCM2_equal_scalar::set_solved_status` (0xb4bf7a)
 /// writes 0x400000.
 pub const EQUAL_SCALAR_UNDERDEFINED: i32 = 0x40_0000;
@@ -246,6 +248,9 @@ impl<F: Application> System<F> {
         if self.is_app_set(g) {
             return self.set_underdefined_calculate(g, d, a, at);
         }
+        if self.geometry(g).offset.is_some() {
+            return self.offset_underdefined_calculate(g, d, a, at, a5);
+        }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
         let jiggled = self.underdefined_reads(g);
@@ -280,6 +285,42 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The case of the offset curves (the types 18 thru 21) of `DCM2_underdef_g_status_calc::calculate()` (0xb60640).
+    /// O(1), plus the calculate of the base curve.
+    ///
+    /// d′ is slot 129 (`offset_distance(true)`) in the state `at`, and d₀ the same in the current state s0 (the
+    /// `DCM2_apply_transforms` of `at`, then `set_value(s0)`). The bit 0x800 goes in if |d′ − d₀| > d (`comisd` with
+    /// `seta`, thus a NaN gives no bit). The result is that bit plus `calculate()` of the base curve (slot 114,
+    /// `offset_base`) with the same thresholds, state, and a5.
+    ///
+    /// # Panics
+    ///
+    /// For a parent that is not the base curve (an offset of an offset, task C.1ew), and for the panics of the
+    /// calculate of the base.
+    fn offset_underdefined_calculate(&mut self, g: Id<GNode>, d: f64, a: f64, at: ApplyState, a5: bool) -> i32 {
+        let s0 = self.globals.apply_state;
+        self.globals.apply_state = at;
+        let jiggled = self.offset_distance(g, true);
+        self.globals.apply_state = s0;
+        let solved = self.offset_distance(g, true);
+        let bit = if (jiggled - solved).abs() > d {
+            OFFSET_DISTANCE_BIT
+        } else {
+            0
+        };
+        let base = self.offset_geometry(g).base;
+        let parent = self.g_nodes[g]
+            .offset_parent
+            .filter(|&p| self.g_nodes[p].geometry == base)
+            .unwrap_or_else(|| {
+                panic!(
+                    "DCM2_underdef_g_status_calc::calculate (0xb60640) of the base of an offset of an offset curve \
+                     comes with task C.1ew"
+                )
+            });
+        self.underdefined_calculate(parent, d, a, at, a5) + bit
+    }
+
     /// `DCM2_g_node::calculate_underdefined_statuses(f, at, a3, a4, a5)` (slot 103, 0xb4c490) for the slice (notes
     /// section 117.4). O(1).
     ///
@@ -310,7 +351,17 @@ impl<F: Application> System<F> {
         if self.regenerated_anywhere(g) {
             return self.regenerated_underdefined_statuses(g, at, false, d, a);
         }
-        self.underdefined_calculate(g, d, a, at, a5)
+        let bits = self.underdefined_calculate(g, d, a, at, a5);
+        // An offset node with a regenerated parametric base (`a_regenerated_parametric(base, true)`, with the base of
+        // slot 13 of the node data, which is the root of the offset tree) adds slot 103 of the base, with no bit 0x1000.
+        if self.g_nodes[g].offset_parent.is_some() {
+            assert!(
+                !self.a_regenerated_parametric(self.offset_root(g), true),
+                "calculate_underdefined_statuses (0xb4c490) of an offset of a regenerated parametric comes with task \
+                 C.1ew"
+            );
+        }
+        bits
     }
 
     /// `DCM2_g_node::set_solved_status(f, at)` (slot 102, 0xb4b960): the internal status 13 if the under-defined

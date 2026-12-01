@@ -2545,8 +2545,7 @@ impl PortPlay {
         let node = self.system.app.state.borrow().model.node(id).cloned();
         match node {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
-            // `DCM_add_offset_g` is a stub of `dcm-capi`: the port stops before the call, as the runner of the C path does.
-            Some(Node::Geometry(Shape::Offset(_))) => return Err(crate::calls::stub_cause("DCM_add_offset_g")),
+            Some(Node::Geometry(Shape::Offset(offset))) => return self.add_offset(id, offset.parent),
             Some(Node::Geometry(Shape::Conic(conic))) => return self.add_conic(id, &conic),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
@@ -2854,6 +2853,29 @@ impl PortPlay {
             interp_n,
             ..SplineInput::default()
         })
+    }
+
+    /// Add the offset curve `id` of the curve `parent`: `DCM_add_offset_g`, with the entries of the C runner (the
+    /// application pointer and the parent g node, then the new g node).
+    fn add_offset(&mut self, id: u32, parent: u32) -> StepOutcome {
+        let Some(g) = self.g_node(parent, "add") else {
+            return Ok(());
+        };
+        let args = vec![Value::App(id), self.system.app.number(PortPointer::G(g))];
+        self.call("DCM_add_offset_g", args);
+        let added = self.guarded(|system| {
+            let pointer = journal_pointer(system, g_handle(g)).addr();
+            let mut added = None;
+            journal::add_offset_g(system, app_ptr(id).addr(), pointer, |s| {
+                added = s.add_offset_g(app_ptr(id), g);
+                added.map_or(std::ptr::null_mut(), |g| journal_pointer(s, g_handle(g)))
+            });
+            added
+        })?;
+        let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+        self.finish_return("DCM_add_offset_g", Some(result));
+        self.nodes.insert(id, PortNode::G(added));
+        Ok(())
     }
 
     /// Add the spline `id`: `DCM_add_spline_g`, as the C runner records it. The return gives the status and the second

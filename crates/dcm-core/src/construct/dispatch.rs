@@ -373,7 +373,7 @@ impl<'a> GeometrySolver<'a> {
     ///
     /// # Panics
     ///
-    /// If the solver has no bond, for an offset–offset bond (task B.3), for the cases of other tasks in the table,
+    /// If the solver has no bond, for the cases of other tasks in the table,
     /// and for the cases of other tasks in [`Self::root_from_one_three_ended`] for a bond with a third end.
     pub fn root_from_one(&mut self) -> i32 {
         let b = &mut self.bonds[0];
@@ -382,7 +382,7 @@ impl<'a> GeometrySolver<'a> {
             return self.root_from_one_three_ended();
         }
         if b.offset_offset {
-            not_ported("DCM2_r_offset_offset", 0x76_93d0, "B.3");
+            return super::offset::r_offset_offset(b);
         }
         let index = Self::one_bond_index(b);
         let circle_centre = matches!(b.kind, ConstraintKind::CONIC_CONSTRAINT | ConstraintKind::CONCENTRIC);
@@ -475,11 +475,11 @@ impl<'a> GeometrySolver<'a> {
             return super::three_ended::compute_from_one_three_ended(b, t, apply);
         }
         if b.offset_offset {
-            not_ported("DCM2_c_offset_offset", 0x76_9450, "B.3");
+            return super::offset::c_offset_offset(&mut self.bonds[0]);
         }
         let an_offset = b.moving.is_some_and(|g| g.type_bit() & OFFSET_TYPE_BITS != 0);
         if an_offset && !self.apply {
-            not_ported("DCM2_c_offset_g", 0x76_9590, "B.3");
+            return super::offset::c_offset_g(&mut self.bonds[0]);
         }
         if !b.to_centre {
             b.value = b.effective_value;

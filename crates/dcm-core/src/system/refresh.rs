@@ -185,6 +185,11 @@ impl<F: Application> System<F> {
     /// second refresh. Thus the first partition of the call that holds the parent or one of its children reads the
     /// parent. Without the flagged object, slot 45 of the node runs.
     fn update_listed_g_cache(&mut self, node: Id<GNode>, full: bool, opts: u32) {
+        // `valid_type_for_update_cache` (0x5e3d60): slot 12 of the node data of an offset node (`offset_node`,
+        // 0x76af20) is true, thus the walk skips it. Its parent reads it ([`Self::update_offset_tree_cache`]).
+        if self.g_nodes[node].offset_parent.is_some() {
+            return;
+        }
         let Some(flagged) = &mut self.flagged_parents else {
             self.update_g_cache(node, full, opts);
             return;

@@ -309,11 +309,16 @@ impl<F: Application> System<F> {
             return false;
         }
         self.mark_unresolvable_relative_transforms(p);
-        // The tests of the lines 1646 and 1650, `DCM2_mark_unresolvable_splits` (line 1652), the tests of the lines
-        // 1654 to 1672, `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the test of the line 1680,
+        // The test of the line 1646, `DCM2_prune_bonds_between_offsets` (line 1648), the test of the line 1650,
+        // `DCM2_mark_unresolvable_splits` (line 1652), the tests of the lines 1654 to 1672,
+        // `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the test of the line 1680,
         // `DCM2_prune_imply_perpendiculars_from_circles_ellipses` with no system dimension list (line 1683), and the
         // tests of the lines 1689 to 1723. The caller reads no result of the two rules.
-        if self.abort_tests(2) {
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.prune_bonds_between_offsets(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.mark_unresolvable_splits(p);
@@ -327,7 +332,13 @@ impl<F: Application> System<F> {
         // `DCM2_prune_equal_distance_consistencies` (line 1682, the module `equal_distance_consistencies`).
         let _ = self.prune_equal_distance_consistencies(p);
         let _ = self.prune_imply_perpendiculars(p, false);
-        if self.abort_tests(7) {
+        // The test of the line 1688, `DCM2_prune_offset_equal_distances` in its prune form (line 1691), and the tests of
+        // the lines 1692 to 1723.
+        if self.abort_tests(1) {
+            return false;
+        }
+        let _ = self.prune_offset_equal_distances(p, false);
+        if self.abort_tests(6) {
             return false;
         }
         self.class_buckets(p, counts.classes);
@@ -401,6 +412,9 @@ impl<F: Application> System<F> {
         if self.abort_tests(5) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
+        // `DCM2_prune_offset_t_nodes` (line 2185) acts only through t nodes, which the port does not have. Then
+        // `DCM2_mark_not_resolvable_offsets` on the dimension list (line 2226).
+        self.mark_not_resolvable_offsets(p);
         self.post_process_bf_bonds(p);
         let system = self.partitions[p].system_dimensions;
         self.bulk_d(fixed_eq.list, system);
@@ -476,6 +490,9 @@ impl<F: Application> System<F> {
         self.guard_imply_equal_radii_from_rigid_radii(p);
         flags.equivalents = false;
         let counts = self.prune_equivalent(p, false);
+        // `DCM2_process_offset_angle_constraints` (line 660). With `true`, the original does not write the class counts
+        // (line 665) and starts the rules again.
+        again(self.process_offset_angle_constraints(p))?;
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
         // The 18 tests of the lines 679 to 939, with the rules of the lines 682 to 696, and the reads of the part
@@ -580,12 +597,21 @@ impl<F: Application> System<F> {
         // `equal_distance_implied`), and 13 tests.
         self.aborts(1)?;
         again(self.constraints_implied_by_equal_distances(p))?;
-        self.aborts(13)?;
+        // The tests of the lines 1289, 1302, and 1311, `DCM2_constraints_implied_by_offsets` (line 1314), the tests of
+        // the lines 1322 and 1328, `DCM2_prune_offset_equal_distances` (line 1331), and the 8 tests of the lines 1337
+        // to 1419.
+        self.aborts(3)?;
+        again(self.constraints_implied_by_offsets(p, false))?;
+        self.aborts(2)?;
+        again(self.prune_offset_equal_distances(p, true))?;
+        self.aborts(8)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
-        // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth.
-        // The function gives only `false`.
+        // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The
+        // original calls it there only if `use_t_nodes` is true.
         self.aborts(5)?;
-        again(self.add_offset_equal_parameters(p))?;
+        if self.use_t_nodes(p) {
+            again(self.add_offset_equal_parameters(p))?;
+        }
         self.aborts(2)?;
         // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
         self.apply_prune_move_transforms(p);
@@ -1140,13 +1166,13 @@ impl<F: Application> System<F> {
     /// call. A PARALLEL or a PERPENDICULAR to a line with no class recurses. ANGLE, DISTANCE, and the identities
     /// have no effect, because the identity test (0x4902db) acts only for a node that is not a line.
     ///
+    /// Then the nodes of an offset tree get the class ([`Self::offset_tree_parallels`], decompiled lines 548 to 605).
     /// In the second pass, a fixed or frozen line then runs [`Self::fixed_parallels`] (decompiled lines 701 to 747).
-    /// The slice has no offset node (lines 550 to 605) and no set. Refer to [`Self::parallel_bonds`] for the loop
-    /// over the bonds and for a redundant bond.
+    /// The slice has no set. Refer to [`Self::parallel_bonds`] for the loop over the bonds and for a redundant bond.
     ///
     /// # Panics
     ///
-    /// For a node that is not a line, an ellipse, a spline, or a linear pattern (task L.3), and where
+    /// For a node that is not a line, an ellipse, a spline, a linear pattern, or an offset curve (task L.3), and where
     /// [`Self::parallel_bonds`] panics.
     fn partition_parallels(
         &mut self,
@@ -1171,17 +1197,51 @@ impl<F: Application> System<F> {
             // patterns (16) to this function. The 27 type tests of the original are tests for a line (1). Slot 12 of
             // the node data of a spline (vtable 0xE17478) and of a conic (vtable 0xDA7A88) is the base
             // `DCM2_g_node_data::offset_node` (0x2813e0), which gives null.
-            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16) {
+            if !matches!(self.geometry(g).kind.0, 1 | 3 | 5 | 6 | 16 | 18..=21) {
                 not_in_slice("partition_parallels of a node that is not a line", 0x49_0130, "L.3");
             }
             self.parallel_unbreakable_class(g, mark, &mut HashSet::new());
         }
         self.g_nodes[g].classes[0] = cls;
+        self.offset_tree_parallels(g, cls, mark, perpendicular, first_pass);
         if !first_pass && (0..=1).contains(&self.g_nodes[g].fixed.0) {
             self.fixed_parallels(g, cls, perpendicular);
         }
         self.parallel_bonds(g, cls, mark, perpendicular, first_pass, from);
         true
+    }
+
+    /// The offset steps of `partition_parallels` (0x490130, decompiled lines 548 thru 605), after the write of the
+    /// class `cls` to `g`. An offset tree keeps one parallel class. O(t) for the t nodes of the tree, plus the
+    /// recursion.
+    ///
+    /// 1. An offset node (slot 12 of the node data): `partition_parallels(base, cls, perpendicular, first_pass, null)`
+    ///    of the root of its tree (slot 13, `offset_base`).
+    /// 2. Each offset of `g`, from the head of the list +192 (the reverse sequence of the adds): in the second pass,
+    ///    `partition_parallels(offset, cls, perpendicular, false, null)`. In the first pass, only if `g` and the
+    ///    offset are fixed (+140 is 0), and the class of the offset is the mark (then `cls`) or the negated mark (then
+    ///    −`cls`), with the second pass (`false`).
+    fn offset_tree_parallels(&mut self, g: Id<GNode>, cls: i32, mark: i32, perpendicular: &mut i32, first_pass: bool) {
+        if self.g_nodes[g].offset_parent.is_some() {
+            let base = self.offset_root(g);
+            self.partition_parallels(base, cls, perpendicular, first_pass, None);
+        }
+        let offsets: Vec<Id<GNode>> = self.g_nodes[g].offsets.iter().rev().copied().collect();
+        for o in offsets {
+            if !first_pass {
+                self.partition_parallels(o, cls, perpendicular, false, None);
+                continue;
+            }
+            if self.g_nodes[g].fixed != FixedState::FIXED || self.g_nodes[o].fixed != FixedState::FIXED {
+                continue;
+            }
+            let class = self.g_nodes[o].classes[0];
+            if class != 0 && class == mark {
+                self.partition_parallels(o, cls, perpendicular, false, None);
+            } else if class != 0 && class == -mark {
+                self.partition_parallels(o, -cls, perpendicular, false, None);
+            }
+        }
     }
 
     /// The loop of `partition_parallels` (0x490130, decompiled lines 609 thru 699) over the active bonds of `g` from

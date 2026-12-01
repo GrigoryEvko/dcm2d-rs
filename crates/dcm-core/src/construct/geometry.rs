@@ -115,6 +115,9 @@ pub struct BondGeometry<'a> {
     /// The curve of a spline, borrowed from the spline data of the system, or `None`. The original reads the curve
     /// through the pointer of the geometry. Refer to [`super::spline_root`].
     pub spline: Option<super::spline_root::SplineRef<'a>>,
+    /// The base curve and the distance of an offset curve, or `None`. The value of an offset curve is the value of its
+    /// base curve. Refer to [`super::offset`].
+    pub offset: Option<super::offset::OffsetCurve>,
     /// The curve of the active cache of a conic (the pointer +720, else "app-con"), borrowed from the conic data of the
     /// system, or `None`. Refer to [`ConicRef`].
     pub conic: Option<ConicRef<'a>>,
@@ -153,6 +156,7 @@ impl BondGeometry<'_> {
             copy: false,
             frustum: None,
             spline: None,
+            offset: None,
             conic: None,
         }
     }
@@ -182,6 +186,7 @@ impl BondGeometry<'_> {
             copy: self.copy,
             frustum: self.frustum,
             spline: None,
+            offset: self.offset,
             conic: None,
         }
     }

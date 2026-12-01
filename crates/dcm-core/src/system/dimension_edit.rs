@@ -203,9 +203,19 @@ impl<F: Application> System<F> {
         g2: Id<GNode>,
         kind: ConstraintKind,
     ) -> Id<DNode> {
-        let code = self.encode_help_points(ad, kind, g1, g2);
+        // `make_dimension_data` (0x405700): two nodes of one offset tree (`shares_offset_tree`, 0x76a180) get a
+        // dimension data with no help point and the flag 0x01000000 (+120), with no callback.
+        let shared = !matches!(kind.0, 16 | 26 | 78) && self.shares_offset_tree(g1, g2);
+        let code = if shared {
+            0
+        } else {
+            self.encode_help_points(ad, kind, g1, g2)
+        };
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let mut data = DimensionData::new(kind, true, 0.0, 0, None, Some(kinds));
+        if shared {
+            data.flags |= 0x0100_0000;
+        }
         data.help_points = [code & 1 != 0, code & 2 != 0];
         for (i, g) in [g1, g2].into_iter().enumerate() {
             if data.help_points[i] {
@@ -386,6 +396,11 @@ impl<F: Application> System<F> {
         // `DCM2_dimension_data::initialise(g2 byte +138, false)` (0x4131df).
         self.d_nodes[d].data.initialise_roots(false);
         self.initialise_dimension_ends(VNode::D(d), false);
+        // The end: bit 2 of +296 for two g nodes of one offset tree (`shares_offset_tree`, 0x76a180).
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if self.shares_offset_tree(self.bonds[h1].g_node, self.bonds[h2].g_node) {
+            self.d_nodes[d].flags |= 4;
+        }
     }
 
     /// `set_n_constraints()` (slot 158, 0x4028c0): the rows of `DCM2_dm_n_constraints`. A d node with an equal
@@ -771,7 +786,7 @@ impl<F: Application> System<F> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let help = self.d_nodes[d].data.help_points;
-        let want = self.half_space_rule(g1, g2, help);
+        let want = self.half_space_rule(t, g1, g2, help);
         if !want.0 && !want.1 {
             return;
         }
@@ -791,11 +806,18 @@ impl<F: Application> System<F> {
     }
 
     /// The two half-space rules of `update_cached_half_spaces` (0x3850e0) for the geometries G1 and G2 of a
-    /// dimension data: `g_can_have_half_space(G1, G2)` and the rule of G2. `help` gives the help point of each end.
-    /// No callback.
-    pub(super) fn half_space_rule(&self, g1: Id<GNode>, g2: Id<GNode>, help: [bool; 2]) -> (bool, bool) {
-        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+    /// dimension data of the type `kind`: `g_can_have_half_space(G1, G2)` (0x384d10) and the rule of G2. `help` gives
+    /// the help point of each end. No callback.
+    ///
+    /// Two geometries with the same base curve (slot 114, the two ends of one offset tree) get a half space for the
+    /// types 0, 38, and 43, and the answer of option 10600 for the type 13, before the type rule.
+    pub(super) fn half_space_rule(&self, kind: i32, g1: Id<GNode>, g2: Id<GNode>, help: [bool; 2]) -> (bool, bool) {
         let options = &self.globals.options;
+        if self.offset_root(g1) == self.offset_root(g2) {
+            let same = if kind == 13 { options.flag(10_600) } else { true };
+            return (same, same);
+        }
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         let circle = options.flag(1_038_100) || options.flag(1_000_560);
         (
             can_have_half_space(k1, k2, circle || help[0]),

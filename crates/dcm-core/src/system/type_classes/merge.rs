@@ -841,7 +841,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For an unmovable member with the last command 4 or 7 of its partition (`DCM2_temp_move_transforms::apply_to`,
-    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line, for a scalar class
+    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line or an ellipse, for a scalar class
     /// (`DCM2_scalar_type_class::satisfied`, 0xb31680, not ported), and for the errors of [`Self::pos_satisfied`].
     pub(crate) fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
         let c = &self.type_classes.classes[class];
@@ -867,7 +867,11 @@ impl<F: Application> System<F> {
                         .to_owned(),
                 );
             }
-            let Some(GeometryValue::Line { direction, .. }) = self.read_value(g) else {
+            // `DCM2_ellipse::direction` (slot 172, then slot 56 `ellipse_direction`) turns and normalises the major
+            // direction (+552) as the line does. An ellipse with a cache sends no callback.
+            let (Some(GeometryValue::Line { direction, .. }) | Some(GeometryValue::Ellipse { direction, .. })) =
+                self.read_value(g)
+            else {
                 return Err(format!(
                     "slot 172 of the geometry type {} in DCM2_dir_type_class::satisfied (0xb30e40) (task B.5, part u)",
                     self.geometry(g).kind.0

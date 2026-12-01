@@ -221,7 +221,7 @@ impl<F: Application> System<F> {
     /// g1 and g2 are the geometries of the first and the second bond (+120, then its +64), the data is slot 40, and
     /// the root is the circle root +244. The steps:
     ///
-    /// 1. An offset tree (+296 bit 2) gives `measure_offset_dimension` (0x409e80).
+    /// 1. An offset tree (+296 bit 2) gives `measure_offset_dimension` (0x409e80, [`Self::measure_offset_dimension`]).
     /// 2. The type 46 gives `relaxed_parameter_value` of the p node of the first end (0x853940), or 0.0.
     /// 3. The effective type ANGLE (slot 155) gives `DCM2_dm_measured_angle(g1, g2)` (0x38d830,
     ///    [`Self::dm_measured_angle`]).
@@ -237,15 +237,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps 1, 2, and 6, and for step 3 of an angle d node that is not the internal angle d node of an arc
-    /// length (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
+    /// For the steps 2 and 6, and for step 3 of an angle d node that is not the internal angle d node of an arc length
+    /// (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
     /// [`dm_distance_m_1d`], and [`dm_distance`].
     #[must_use]
     pub fn d_measured_value_in_present_state(&self, d: Id<DNode>) -> (bool, f64) {
         let node = &self.d_nodes[d];
         let kind = node.kind;
         if node.flags & OFFSET_TREE != 0 {
-            not_ported_measure("DCM2_d_node::measure_offset_dimension", 0x40_9e80);
+            return self.measure_offset_dimension(d);
         }
         if kind.0 == TYPE_46 {
             not_ported_measure("DCM2_p_node::relaxed_parameter_value of the type 46", 0x85_3940);

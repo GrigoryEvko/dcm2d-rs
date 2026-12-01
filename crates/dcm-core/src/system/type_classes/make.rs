@@ -524,15 +524,18 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_list::merge_implicit_equivalents()` (0x27e6b0) on `unknown_list`, as far as the port has it. O(n).
     ///
-    /// The function does no work if no node of the list has an offset base (the offset geometries, the types 18
-    /// thru 21) and if the list has less than two fixed relative transform nodes (the type 26 with +140 = 0, whose
-    /// classes `can_be_merged`). The other case marks the tables.
+    /// An offset node (its root, slot 13 of the node data, is a different node) joins the classes of its root (the
+    /// decompiled lines 64 thru 87). The other offset types (18, 20, and 21) mark the tables. Two or more fixed
+    /// relative transform nodes (the type 26 with +140 = 0, whose classes `can_be_merged`) also mark the tables. A
+    /// list with no such node gets no change.
     pub fn merge_implicit_equivalents(&mut self, p: Id<Partition>) {
         let tt = self.active_tt(p);
         let mut fixed_transforms = 0;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let kind = self.geometry(g).kind;
-            if (18..=21).contains(&kind.0) {
+            if kind == GeometryKind::OFFSET_ELLIPSE && self.g_nodes[g].original.is_none() {
+                self.merge_offset_type_classes(p, g, tt);
+            } else if (18..=21).contains(&kind.0) {
                 self.mark_type_classes_unported(
                     p,
                     tt,
@@ -550,6 +553,51 @@ impl<F: Application> System<F> {
                 "merge_implicit_equivalents (0x27e6b0) of two fixed relative transform nodes (task B.5, part t)",
             );
         }
+    }
+
+    /// The offset branch of `merge_implicit_equivalents` (0x27e6b0, decompiled lines 64 thru 87) for the offset node
+    /// `g` with the root `b` (slot 13 of the node data). Slot 35 (`include`) of each class of `b` takes the class of
+    /// `g` of the same component (`type_class`, slot 334), in this sequence: the position (512, because the component
+    /// 647 of the type 19 has the bit 0x200), the direction (1), then the direction alignment class
+    /// (`DCM2_direction_alignment_class::include(.., 0)`), and last the class of the component of the type of `b`
+    /// (`DCM2_g_component(type of b)`, 519 for an ellipse). O(m + b) for m members and b items.
+    ///
+    /// A missing class, or a case of the include that the port does not have, marks the tables.
+    fn merge_offset_type_classes(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
+        let b = self.offset_root(g);
+        if b == g {
+            return;
+        }
+        let include = |s: &mut Self, comp: GComp| {
+            let this = s.type_classes.type_class_unchecked(b, comp, tt);
+            let a1 = s.type_classes.type_class_unchecked(g, comp, tt);
+            let result = match (this, a1) {
+                (Some(this), Some(a1)) => s.include_type_class(this, a1),
+                _ => Err(format!(
+                    "merge_implicit_equivalents (0x27e6b0) of an offset node with no class of the component {} \
+                     (task B.5, part t)",
+                    comp.0
+                )),
+            };
+            if let Err(reason) = result {
+                s.mark_type_classes_unported(p, tt, reason);
+            }
+        };
+        include(self, GComp::POSITION);
+        include(self, GComp::DIRECTION);
+        match (self.alignment_node(p, tt, b), self.alignment_node(p, tt, g)) {
+            (Some(this), Some(a1)) => {
+                let _ = self.include_alignment_class(p, tt, this.class, a1.class, 0);
+            }
+            _ => self.mark_type_classes_unported(
+                p,
+                tt,
+                "merge_implicit_equivalents (0x27e6b0) of an offset node with no direction alignment class (task B.5, \
+                 part t)",
+            ),
+        }
+        let base_comp = GComp::of_kind(self.geometry(b).kind);
+        include(self, base_comp);
     }
 
     /// `DCM2_d_node_list::update_type_classes(false, true)` (0x27e4f0). O(d) for d d nodes, plus slot 210.
@@ -1104,7 +1152,8 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 
 /// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
-/// an ellipse, a spline, a fixed-radius circle, a variable g node, a linear pattern, and a relative transform). `None`
+/// an ellipse, an offset of an ellipse, a spline, a fixed-radius circle, a variable g node, a linear pattern, and a
+/// relative transform). `None`
 /// for the other types (task B.5, part t). O(1).
 ///
 /// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
@@ -1119,7 +1168,11 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (1 | 3 | 5 | 6 | 16, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
         (2 | 12, 1) => Some(GComp::CIRCLE),
-        (3, 2) => Some(GComp::ELLIPSE),
+        (3, 2) | (19, 2) => Some(GComp::ELLIPSE),
+        // `CSWTCH.1360` (0xbaa2d0, read with `gdb` on the file): 1, 512, 519, 647.
+        (19, 0) => Some(GComp::DIRECTION),
+        (19, 1) => Some(GComp::POSITION),
+        (19, 3) => Some(GComp::OFFSET_ELLIPSE),
         (5, 1) => Some(GComp::SPLINE),
         (6, 1) => Some(GComp::CONIC),
         (13, 0) => Some(GComp::SCALAR),

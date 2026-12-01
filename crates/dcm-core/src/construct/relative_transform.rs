@@ -101,6 +101,7 @@ mod tests {
             copy: false,
             frustum: None,
             spline: None,
+            offset: None,
             conic: None,
         }
     }

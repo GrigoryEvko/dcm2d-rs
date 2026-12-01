@@ -55,17 +55,38 @@ impl<F: Application> System<F> {
 
     /// `DCM2_add_offset_equal_parameters(unknown_list, system_dimension_list, global_data)` (0x46b680) of the
     /// partition `p` (decompiled lines 1477 and 2106 of `prune_overconstrained`): the result is `false` with no other
-    /// step if the global data count +36 (the offset curves) is 0. O(1).
+    /// step if the global data count +36 (the offset curves) is 0. O(n·b) for n nodes and b bonds.
+    ///
+    /// Else each offset node of the unknown list (slot 12 of the node data) gets `add_offset_equal_para_case_1`
+    /// (0x46abe0) and `_case_2` (0x466900). The two cases first need `any_equal_distances(g, base)` (0x4649b0): an
+    /// active internal equal distance of the offset node whose other node has the identity class of the root of the
+    /// tree (more than 0). With no such bond, the two cases give `false` and change nothing.
     ///
     /// # Panics
     ///
-    /// If the count +36 is not 0: `add_offset_equal_para_case_1` and `add_offset_equal_para_case_2` have no port.
+    /// For an offset node with such a bond: the walks and the p nodes of the two cases have no port.
     pub fn add_offset_equal_parameters(&self, p: Id<Partition>) -> bool {
-        if self.partitions[p].global_data.offsets != 0 {
-            not_ported(
-                "DCM2_add_offset_equal_parameters of a partition with offset curves",
-                0x46_b680,
-            );
+        if self.partitions[p].global_data.offsets == 0 {
+            return false;
+        }
+        let unknown = self.partitions[p].unknown;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.g_nodes[g].offset_parent.is_none() {
+                continue;
+            }
+            let class = self.g_nodes[self.offset_root(g)].identity_class;
+            let equal = self.active_bonds(g).into_iter().any(|h| {
+                self.an_internal_equal_distance(self.bonds[h].d_node)
+                    && class > 0
+                    && self.g_nodes[self.other_node(h)].identity_class == class
+            });
+            if equal {
+                not_ported(
+                    "add_offset_equal_para_case_1 and _case_2 of DCM2_add_offset_equal_parameters with an internal \
+                     equal distance between an offset node and its base",
+                    0x46_b680,
+                );
+            }
         }
         false
     }
@@ -135,25 +156,11 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_g_node_data::offset_base()` (slot 13 of the node data, 0x2813f0) of the g node `g`: the g node of the
-    /// node data (+8). O(1).
-    ///
-    /// # Panics
-    ///
-    /// For an offset curve (the geometry types 18 to 21): `DCM2_offset_g_node_data::offset_base` (0x769730) has no
-    /// port.
+    /// Slot 13 of the node data (`offset_base`) of the g node `g`: the g node of the node data (+8, 0x2813f0), or for
+    /// an offset node the root of its tree (`DCM2_offset_g_node_data::offset_base`, 0x769730, refer to
+    /// [`Self::offset_root`]). O(k) in the depth of the tree.
     pub(crate) fn offset_base(&self, g: Id<GNode>) -> Id<GNode> {
-        let kind = self.geometry(g).kind;
-        if matches!(
-            kind,
-            GeometryKind::OFFSET_PARAMETRIC
-                | GeometryKind::OFFSET_ELLIPSE
-                | GeometryKind::OFFSET_CONIC
-                | GeometryKind::OFFSET_SPLINE
-        ) {
-            not_ported("DCM2_offset_g_node_data::offset_base of an offset curve", 0x76_9730);
-        }
-        g
+        self.offset_root(g)
     }
 
     /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the bond `h`. The original first reads the t node of the
@@ -172,7 +179,8 @@ impl<F: Application> System<F> {
     /// 2064 to 2093). The result is `true` at an abort, and the tests and rules after it do not occur. O(n (n + b)) in
     /// the nodes of `unknown_list` and their bonds.
     ///
-    /// The sequence of the original: [`Self::prune_redundant_equal_d_nodes`] (line 2095), 2 tests,
+    /// The sequence of the original: [`Self::prune_redundant_equal_d_nodes`] (line 2095), 1 test,
+    /// `DCM2_constraints_implied_by_offsets` in its prune form (line 2099), 1 test,
     /// [`Self::add_offset_equal_parameters`] (line 2106), 1 test, [`Self::mark_effectively_fixed_p_nodes`] (line
     /// 2110), 1 test, [`Self::process_equal_parameters`] (line 2115, without t nodes), 1 test,
     /// [`Self::prune_fixed_pnode_identities`] (line 2120), 1 test, [`Self::prune_equal_derivative_cases`] (line 2127,
@@ -186,7 +194,12 @@ impl<F: Application> System<F> {
     pub(crate) fn p_node_rules_at_prune_end(&mut self, p: Id<Partition>) -> bool {
         let tests = |s: &mut Self, n: usize| (0..n).any(|_| s.user_abort(false));
         self.prune_redundant_equal_d_nodes(p);
-        if tests(self, 2) {
+        if tests(self, 1) {
+            return true;
+        }
+        // `DCM2_constraints_implied_by_offsets` in its prune form (line 2099): the caller does not read the result.
+        let _ = self.constraints_implied_by_offsets(p, true);
+        if tests(self, 1) {
             return true;
         }
         let _ = self.add_offset_equal_parameters(p);
@@ -868,11 +881,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_add_offset_equal_parameters of a partition with offset curves")]
-    fn an_offset_count_stops_the_offset_rule() {
+    fn an_offset_count_with_no_offset_node_gives_false() {
         let (mut s, p) = system();
         s.partitions[p].global_data.offsets = 1;
-        let _ = s.add_offset_equal_parameters(p);
+        assert!(!s.add_offset_equal_parameters(p));
     }
 
     /// Put each g node of the partition `p` into its unknown list, and give the global data one ellipse.

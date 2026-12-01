@@ -197,7 +197,8 @@ impl<F: Application> System<F> {
     }
 
     /// The refresh of one g node: `DCM2_g_node::update_cache(true, true, all, opts)` (0x5e41e0) for an
-    /// application node with no offset or copy.
+    /// application node with no copy. A node with offset curves reads them at the end
+    /// ([`Self::update_offset_tree_cache`]).
     ///
     /// A part child refreshes its parent in its place (slot 316, a tail call). The cache status becomes 2, then the
     /// geometry read runs. Then the node data refresh (slot 39): a spline refreshes its control points
@@ -261,6 +262,9 @@ impl<F: Application> System<F> {
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
         }
+        if !self.g_nodes[node].offsets.is_empty() {
+            self.update_offset_tree_cache(node, all, opts);
+        }
     }
 
     /// `DCM2_idimension_system::update_cache_status(P, s)` (0x63a870): the cache status (g2 globals +108) becomes
@@ -296,6 +300,11 @@ impl<F: Application> System<F> {
             geometry.flags_372 &= 0xFFFF_FFF1;
         }
         if geometry.internal {
+            return;
+        }
+        if geometry.offset.is_some() {
+            // Slot 175 of an offset curve is its own function (0x5d8020).
+            self.read_offset(node);
             return;
         }
         if geometry.relative_transform.is_some() {
@@ -357,7 +366,7 @@ impl<F: Application> System<F> {
     /// they have a record. Else the callback `g_transform_bias` (through slot 298 and the wrapper 0x55dfb0)
     /// decides: the answer 1 gives {0, w} and the answer 2 gives {2, w}, with a new record if necessary. Other
     /// answers give {1, w} only to an existing record.
-    fn update_resolving_bias(&mut self, node: Id<GNode>) {
+    pub(crate) fn update_resolving_bias(&mut self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         // `should_update_resolving_bias` for an application geometry of the slice: not fixed and not internal.
         if g.fixed == FixedState::FIXED || self.geometries[g.geometry].internal {

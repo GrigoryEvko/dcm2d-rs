@@ -29,8 +29,9 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 51] = [
+pub const BOUND: [&str; 52] = [
     "DCM_help_parameters",
+    "DCM_query_offset_distance",
     "DCM_conic_evaluator",
     "DCM_transform_conic",
     "DCM_changed_g",
@@ -569,6 +570,13 @@ impl PortPlay {
                     let mut out = vec![Value::doubles(enquiry.matrix.as_flattened())];
                     out.extend(enquiry.values[..count].iter().map(|value| Value::doubles(&[*value])));
                     Ok((out, Some(Value::Int(enquiry.flags.into()))))
+                })
+            }
+            "DCM_query_offset_distance" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| {
+                    let (distance, side) = s.query_offset_distance(g);
+                    Ok((vec![Value::Int(side.0.into())], Some(Value::F64(distance.into()))))
                 })
             }
             "DCM_pattern_value" => {

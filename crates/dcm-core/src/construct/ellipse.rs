@@ -722,12 +722,29 @@ pub fn dm_relax_parameter(
                 }
                 (true, he.parameter(state, true))
             }
-            GeometryKind(19) => not_ported("the offset ellipse of dm_relax_parameter", 0x39_1ac0, "B.3"),
+            GeometryKind::OFFSET_ELLIPSE if data.kind.0 == 18 => not_ported(
+                "DCM2_ellipse_normal_near_point of an offset ellipse in dm_relax_parameter",
+                0x39_1ac0,
+                "C.1ew",
+            ),
+            GeometryKind::OFFSET_ELLIPSE => {
+                // The decompiled lines 255 thru 271: the near point of the base ellipse (slot 114) with a new help
+                // parameter of the base (the byte "unmapped" clear), then `new_parameter` of the help parameter of the
+                // offset, and slot 227 (`snapped_parameter`, 0x2745c0) gives the parameter without a change.
+                let base = curve.offset_base();
+                let mut hb = HelpParameter::new(false);
+                if super::ellipse_near::ellipse_near_point(&base, other, &mut hb, globals) == 0 {
+                    return (false, 0.0);
+                }
+                new_parameter(&mut he, hb.parameter(state, true), globals);
+                (true, he.parameter(state, true))
+            }
             _ => (false, 0.0),
         };
     }
     assert!(
-        curve.kind == GeometryKind::ELLIPSE && curve.type_bit() & PARAMETRIC_RELAX_BITS == 0,
+        matches!(curve.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+            && curve.type_bit() & PARAMETRIC_RELAX_BITS == 0,
         "DCM2_dm_relax_parameter (0x391ac0) of the geometry type {} comes with task B.3",
         curve.kind.0
     );
@@ -744,7 +761,14 @@ pub fn dm_relax_parameter(
     );
     let mut he_out = HelpParameter::new(he.unmapped);
     let mut hp_out = HelpVector::default();
-    let ok = ellipse_point_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals);
+    // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
+    // extension on the offset or on its base, the turning point of the base ellipse (slot 114).
+    let ok = if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+        let base = curve.offset_base();
+        ellipse_point_turning_point(&base, &he, other, &mut he_out, &mut hp_out, globals)
+    } else {
+        ellipse_point_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals)
+    };
     let t = if ok {
         he_out.parameter(state, true)
     } else {
@@ -805,7 +829,10 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+        ),
         "DCM2_r_p_pa (0x7892f0) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -869,7 +896,7 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::OFFSET_ELLIPSE
         ),
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
@@ -892,8 +919,26 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
     }
     let v = (q - point).cross(first);
     b.set_alignment_on_dim_data((-l) * l > v, false);
+    let v = if anti_aligned_offset(&curve, &ctx, t, l) { -v } else { v };
     b.set_root(i32::from(v < 0.0) + 1);
     0
+}
+
+/// `anti_aligned_offset(g, t)` (0x785540, static): `true` for an offset of an ellipse (slot 114 of the type 3, not the
+/// geometry itself) whose tangent at t points against the tangent of its base: P′ of the offset and P′ of the base
+/// (slot 61 with `true` and the side 2) with P′·P′ᵦ < −L·L (`comisd` with `jbe`, thus a NaN gives `false`). Each other
+/// geometry gives `false`. O(1).
+pub(crate) fn anti_aligned_offset(g: &BondGeometry, ctx: &ViewContext, t: f64, l: f64) -> bool {
+    if g.kind != GeometryKind::OFFSET_ELLIPSE {
+        return false;
+    }
+    let base = g.offset_base();
+    if base.kind != GeometryKind::ELLIPSE {
+        return false;
+    }
+    let first = g.offset_evaluator(ctx, t, true, false).first;
+    let base_first = base.ellipse_evaluator(ctx, t, true).first;
+    !crate::branch::jbe((-l) * l, first.dot(base_first))
 }
 
 /// `DCM2_bond_data::pn_discon_side()` (0x2be120): slot 10 of the dimension data with the geometry that moves, that is
@@ -1016,11 +1061,13 @@ pub fn dm_set_help_parameter(
 ///    translation is (P − p) + (s·v)·(u.y, −u.x).
 /// 6. `then_translate`, then [`dm_set_help_parameter`] of the partner with t, and the result 2.
 ///
-/// The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an ellipse.
+/// The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an ellipse. An offset of an ellipse
+/// takes the same steps with its own evaluator: the static `t_p_pa` (0x788c50) has no test of `anti_aligned_offset`.
 ///
 /// # Panics
 ///
-/// For `t_p_pa_minimum`, for a partner that is not an ellipse (task G.7), for a bond with no dimension data, and for
+/// For `t_p_pa_minimum`, for a partner that is not an ellipse, an offset of an ellipse, or a spline (task G.7), for a
+/// bond with no dimension data, and for
 /// the panics of [`dm_get_parameter`].
 pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     // `DCM2_bond_data::help_point_available` asks for the geometry that moves (+0), at the end `b.order`.
@@ -1034,7 +1081,10 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+        ),
         "DCM2_t_p_pa (0x78cc00) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -1150,7 +1200,7 @@ pub fn point_ellipse_dimension_points(
     ctx: &ViewContext,
 ) -> (i32, Vec2, Vec2) {
     assert!(
-        g1.kind == GeometryKind::POINT && g2.kind == GeometryKind::ELLIPSE,
+        g1.kind == GeometryKind::POINT && matches!(g2.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE),
         "DCM2_get_dimension_points (0x38dea0) of the types {} and {} comes with task B.3",
         g1.kind.0,
         g2.kind.0
@@ -1229,6 +1279,13 @@ pub fn point_ellipse_correct_dimension_points(
     }
     let mut h2 = HelpParameter::new(false);
     if !crate::branch::jbe(linear, target.abs()) {
+        if g2.kind == GeometryKind::OFFSET_ELLIPSE {
+            not_ported(
+                "DCM2_gm_projected_point of an offset ellipse in DCM2_correct_dimension_points",
+                0x5c_4bb0,
+                "C.1ew",
+            );
+        }
         let p = g1.value(ctx);
         let (q, _) = ellipse_projected_point_of(p, g2, globals);
         if agrees((p - q).length()) {
@@ -1413,12 +1470,14 @@ pub fn ellipse_near_projected_point(p: Vec2, g: &BondGeometry, globals: &BondGlo
     (t, status)
 }
 
-/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse: P at
-/// `parameter(transformed)` (slot 61 with `true` and the side 2), because an ellipse has no discontinuity. O(1).
+/// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse or of an offset of
+/// an ellipse: P at `parameter(transformed)` (slot 61 with `true` and the side 2), because the two curves have no
+/// discontinuity. O(1).
 ///
 /// # Panics
 ///
-/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3).
+/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3), and
+/// for the panics of the evaluator.
 #[must_use]
 pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewContext) -> Vec2 {
     assert!(
@@ -1426,7 +1485,11 @@ pub fn help_parameter_point(g: &BondGeometry, help: &HelpParameter, ctx: &ViewCo
         "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
         ctx.state.0
     );
-    g.ellipse_evaluator(ctx, help.parameter(ctx.state, true), true).point
+    let t = help.parameter(ctx.state, true);
+    if g.kind == GeometryKind::OFFSET_ELLIPSE {
+        return g.offset_evaluator(ctx, t, true, false).point;
+    }
+    g.ellipse_evaluator(ctx, t, true).point
 }
 
 /// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for a point g1 (end 0) and an ellipse g2 (end 1)
@@ -1471,6 +1534,12 @@ pub fn dm_like_minimum_distance(
     }
     if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
+    }
+    let offset = |k: GeometryKind| k == GeometryKind::OFFSET_ELLIPSE;
+    if (offset(g1.kind) || offset(g2.kind)) && g1.kind != GeometryKind::ELLIPSE && g2.kind != GeometryKind::ELLIPSE {
+        // The type 19 is the larger type of the pair (the branch `v7 > v8` or its mirror), and its type bit 0x20000 has
+        // no bit of 0xD0070, thus the label 10 gives 0.
+        return false;
     }
     let plain = |k: GeometryKind| matches!(k, GeometryKind::POINT | GeometryKind::LINE);
     if g1.kind == GeometryKind::ELLIPSE && plain(g2.kind) {

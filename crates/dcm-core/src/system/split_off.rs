@@ -588,8 +588,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::splittable_geometry(translation)` (0x9b2ed0). O(1).
     ///
     /// The types 0, 2, and 12 give `true`. The types 1, 3, and 10 (`LABEL_8`) give `false` with `translation`, and
-    /// `true` without it: the port has no offset tree (slot 26), thus `unresolved_offsets` of a dragged node gives
-    /// `false`. Each other type that is not 4 to 6 or 18 to 21 gives `false`.
+    /// `true` without it, unless a direct drag has unresolved offsets (`unresolved_offsets`, also for the nodes of the
+    /// list of slot 26). Each other type that is not 4 to 6 or 18 to 21 gives `false`.
     ///
     /// A spline or a conic (the types 5 and 6), with `solving_for_foa` (0x535d80, the g2 globals byte +104) false and
     /// no offset node (slot 12 of the node data):
@@ -602,13 +602,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 4 and 18 to 21 (task B.5), and where `a_regenerated_parametric` (a conic) and
-    /// [`Self::split_locally_solved_spline`] panic.
+    /// For the types 4 and 18 to 21 (task B.5), for a direct drag of a node with offsets (task C.1fb), and where
+    /// `a_regenerated_parametric` (a conic) and [`Self::split_locally_solved_spline`] panic.
     #[must_use]
     pub fn split_splittable_geometry(&self, g: Id<GNode>, translation: bool) -> bool {
         match self.geometry(g).kind.0 {
             0 | 2 | 12 => true,
-            1 | 3 | 10 => !translation,
+            1 | 3 | 10 => {
+                assert!(
+                    translation || self.g_nodes[g].offsets.is_empty() || !self.being_dragged_directly(g, false),
+                    "unresolved_offsets of a dragged node in splittable_geometry (0x9b2ed0) comes with task C.1fb"
+                );
+                !translation
+            }
             4 | 18 | 20 | 21 => not_ported("splittable_geometry of the types 4, 18, 20, and 21", 0x9b_2ed0),
             5 | 6 => {
                 let regenerated = self.a_regenerated_parametric(g, false);

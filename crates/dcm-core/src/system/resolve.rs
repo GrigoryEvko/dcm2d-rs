@@ -150,6 +150,9 @@ pub struct ResolvingUtil {
     pub c73: i32,
     /// e1, the internal equal parameter values of p1 (+1140)
     pub e1: i32,
+    /// The offsets of the node of `resolvable` (not a field of the original util, the locals of 0x90a110):
+    /// `unresolved_offsets` (line 194), and `true` if the last offset of the tree is fixed or frozen (line 218)
+    pub offsets: (bool, bool),
 }
 
 /// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
@@ -663,7 +666,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the type 71: `DCM2_t_node::invalid_discontinuity` of the t star comes with task K.5.
-    fn util_not_resolvable(&self, u: &ResolvingUtil) -> bool {
+    pub(super) fn util_not_resolvable(&self, u: &ResolvingUtil) -> bool {
         u.bonds.iter().any(|&h| {
             let d = self.bonds[h].d_node;
             if self.d_status(d) == STATUS_2 {
@@ -941,6 +944,11 @@ impl<F: Application> System<F> {
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::resolvable (0xb7c6c0) comes with task K.6c"
         );
+        if self.g_nodes[g].offset_parent.is_some() {
+            // Slot 4 of the node data of an offset node is its own function (0x769760).
+            let (code, bonds) = self.offset_resolvable(g, with_stack);
+            return (code, bonds, g);
+        }
         self.g_nodes[g].flags &= !DANGLING;
         self.g_nodes[g].set_bond_type = 5;
         // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
@@ -954,14 +962,26 @@ impl<F: Application> System<F> {
         if self.g_status(g) == STATUS_2 {
             return (0, Vec::new(), g);
         }
+        // `unresolved_offsets(null)` (0x76a510, decompiled line 194), and the last offset of the tree of the node
+        // (`gather_offset_tree(.., true, false)`): `true` if it is fixed or frozen (+140 ≤ 1, line 218).
+        let unresolved = self.unresolved_offsets(g);
+        let last_fixed = self
+            .offset_tree(g)
+            .last()
+            .is_some_and(|&o| self.g_nodes[o].fixed.0 <= FixedState::FROZEN.0);
         if self.g_nodes[g].fixed.0 <= FixedState::FROZEN.0 {
-            // Step 13: `n_constraints(true)` (slot 199) ≤ 0 gives 4, because `curve_length_defining` and the
-            // unresolved offsets are false.
-            let code = if self.n_constraints(g, true) <= 0 { 4 } else { 0 };
+            // Step 13: `n_constraints(true)` (slot 199) ≤ 0 gives 4, if `curve_length_defining` (false in the port)
+            // and the unresolved offsets are false (line 442).
+            let code = if self.n_constraints(g, true) <= 0 && !unresolved {
+                4
+            } else {
+                0
+            };
             return (code, Vec::new(), g);
         }
         let mut u = self.resolving_util(g);
         u.alt = alt.then_some(g);
+        u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
         let code = self.resolvable_tree(g, &mut u, want, with_stack);
         if code == 6 {
@@ -992,6 +1012,17 @@ impl<F: Application> System<F> {
         if u.dep > 0 && t == 0 {
             let one = u.dep == 1 && self.g_nodes[g].bond_counts.0[0] == 1;
             return if one { 4 } else { 0 };
+        }
+        // The offsets of the node (decompiled lines 261 thru 268): the last offset of the tree fixed or frozen gives 0
+        // at once. Else an unresolved offset gives `resolvable_within_set` (the set kind 4 for a curve), and its code 0
+        // goes to `locally_resolvable` (`LABEL_94`).
+        let (unresolved, last_fixed) = u.offsets;
+        if last_fixed {
+            return 0;
+        }
+        if unresolved {
+            let code = self.resolvable_within_set(g, u, with_stack);
+            return if code != 0 { code } else { self.locally_resolvable(g, u) };
         }
         let ir = self.internally_resolvable(g, u);
         u.ic += u.er;
@@ -2120,6 +2151,10 @@ impl<F: Application> System<F> {
     /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
     /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if self.g_nodes[g].offset_parent.is_some() {
+            self.offset_move_supports(p, g, unknown);
+            return;
+        }
         if let Some(radius_list) = self.g_nodes[g].radius_bonds
             && self.g_nodes[g].radius_bond_counts.0[0] > 0
         {
@@ -2155,6 +2190,43 @@ impl<F: Application> System<F> {
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
         }
+    }
+
+    /// Slot 6 of the node data of an offset node: `DCM2_offset_g_node_data::move_supports(U)` (0x769f20). O(n) in the
+    /// bonds, with a `resolvable` call for each.
+    ///
+    /// For each active bond of the node, from the head (the count is read again after each bond): a bond with the bit
+    /// 2 at d +296 counts but does nothing. A d node of the type 46 gets slot 63 (`move_dependent`) only if it is an
+    /// internal equal dimension. Each other d node gets slot 63, and then the partner (`DCM2_h_node::graph_node` of the
+    /// other bond) gets slot 177 ([`Self::move_now_resolvable_to_unknown_list`]). At the end, the base of the offset
+    /// tree (slot 13 of the node data of the parent, `offset_base`), or its set, gets slot 177. The radius bonds and
+    /// the concentric point of the base function do not occur.
+    fn offset_move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        let list = self.g_nodes[g].bonds;
+        let mut h = self.bond_lists[list].head();
+        let mut i = 0;
+        let mut n = self.g_nodes[g].bond_counts.0[0];
+        while i < n {
+            let Some(cur) = h else { break };
+            h = self.bonds[cur].links.next();
+            let d = self.bonds[cur].d_node;
+            if self.d_nodes[d].flags & D_FLAG_2 == 0 {
+                if self.d_nodes[d].kind.0 == 46 {
+                    if self.an_internal_equal_dimension(d) {
+                        self.d_move_dependent(p, d, unknown);
+                    }
+                } else {
+                    self.d_move_dependent(p, d, unknown);
+                    let partner = self.other_node(cur);
+                    self.move_now_resolvable_to_unknown_list(p, partner, unknown);
+                }
+                n = self.g_nodes[g].bond_counts.0[0];
+            }
+            i += 1;
+        }
+        let base = self.offset_root(g);
+        let target = self.my_set(base).unwrap_or(base);
+        self.move_now_resolvable_to_unknown_list(p, target, unknown);
     }
 
     /// Slot 63 of the d node `d` (`move_dependent(U)`): the implementations of the d node classes that the port has.

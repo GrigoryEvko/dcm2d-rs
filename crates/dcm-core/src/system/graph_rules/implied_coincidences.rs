@@ -419,6 +419,7 @@ impl<F: Application> System<F> {
             copy: true,
             frustum: None,
             spline: None,
+            offset: None,
             conic: None,
         };
         let [h1, h2] = stack;

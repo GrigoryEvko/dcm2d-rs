@@ -292,7 +292,8 @@ impl<F: Application> System<F> {
         if !full {
             return;
         }
-        let want = self.half_space_rule(g3, g4, help);
+        // The internal dimension data of the second pair has the type 13 (EQUAL_DISTANCE).
+        let want = self.half_space_rule(13, g3, g4, help);
         let mut half_spaces = [0, 0];
         if want.0 || want.1 {
             let (ad, a3, a4) = (self.d_nodes[d].app, self.geometry(g3).app, self.geometry(g4).app);

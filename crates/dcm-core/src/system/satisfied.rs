@@ -550,6 +550,8 @@ impl<F: Application> System<F> {
     ///   `DCM2_m_1d`, thus it uses [`dm_measured_value`] of the two ends.
     /// - An end with a radius: [`dm_distance`] with the correction of the dimension points. The tolerances are L and
     ///   the linear accuracy of the g2 globals. A flag `false` of [`dm_distance`] gives the result `false`.
+    /// - A d node of an offset tree (+296 bit 2) that is not an angle: `measure_offset_dimension` (0x409e80,
+    ///   [`Self::measure_offset_dimension`]) with the flag `true`.
     ///
     /// Then a DISTANCE with a circle and a minimum-distance root asks `verify_min_dist_satisfied` (0x40a650):
     /// L > ||m| − |`DCM2_dm_measured_distance`(root, g1, g2, true)||. The result is L > ||m| − |t||. A DISTANCE that
@@ -561,7 +563,7 @@ impl<F: Application> System<F> {
     ///
     /// - For ||m| − |t|| in [L/2, 2L] with `DCM2_m_1d`: its last bits can change the result there (task N.3).
     ///   Also for two lines that are not parallel, for which [`dm_measured_value`] has no value.
-    /// - For an offset (+296 bit 2), a directed distance, the readout bit of the dimension data (bit 0x40 of +122) with
+    /// - For an angle or a directed distance of an offset tree, a directed distance, the readout bit of the dimension data (bit 0x40 of +122) with
     ///   no circle end or with an ellipse end, a specified half space, and the alignment flag of a TANGENT (task S.3).
     /// - For the panics of [`dm_distance`], for example a circle with the root 0 (task N.3).
     #[must_use]
@@ -590,9 +592,10 @@ impl<F: Application> System<F> {
         }
         let distance = node.kind == ConstraintKind::DISTANCE;
         assert!(
-            node.flags & 4 == 0 && node.data.directed.is_none(),
-            "satisfied (0x40f150) of an offset or a directed distance comes with task S.3"
+            node.data.directed.is_none(),
+            "satisfied (0x40f150) of a directed distance comes with task S.3"
         );
+        let offset_tree = node.flags & 4 != 0;
         let globals = self.bond_globals();
         let view = globals.view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
@@ -604,8 +607,9 @@ impl<F: Application> System<F> {
         }
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
         let root = node.circle_roots[1];
-        // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
-        let ellipse = kinds.contains(&GeometryKind::ELLIPSE);
+        // An ellipse end and the end of an offset of an ellipse have a help parameter, thus `DCM2_dm_distance` does not
+        // go to `DCM2_m_1d`.
+        let ellipse = kinds.contains(&GeometryKind::ELLIPSE) || kinds.contains(&GeometryKind::OFFSET_ELLIPSE);
         let circle = is_circle(kinds[0]) || is_circle(kinds[1]);
         // `DCM2_dm_distance` (0x395570) reads the bit only after its `DCM2_m_1d` path, which two points always take.
         // `DCM2_d_node::make_readout` (0x413620) sets the bit for the d node of a measured variable. With a circle end
@@ -616,10 +620,21 @@ impl<F: Application> System<F> {
         // 467): the DISTANCE 47 of the point 9 and the circle 12. The measures of a line end and of an ellipse end do
         // not read the bit, thus they stop.
         assert!(
-            two_points || node.data.flags & DATA_HELP_POINTS == 0 || (circle && !ellipse),
+            offset_tree || two_points || node.data.flags & DATA_HELP_POINTS == 0 || (circle && !ellipse),
             "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end comes with task S.3"
         );
-        let m = if circle || ellipse {
+        let m = if offset_tree {
+            // Slot 93 (`DCM2_d_node::measure_dimension`, 0x415ac0) of a d node of an offset tree (the bit 2 of +296):
+            // an effective type other than ANGLE gives `measure_offset_dimension`, whose flag is `true`.
+            // `verify_min_dist_satisfied` acts only with a circle end, which an offset tree does not have.
+            assert!(
+                crate::construct::bond::effective_type(node.data.kind) != ConstraintKind::ANGLE
+                    && self.d_directed_distance(d).0 == 0,
+                "satisfied (0x40f150) of an angle or a directed distance of an offset tree comes with task S.3"
+            );
+            self.assert_no_satisfied_reads(d);
+            self.measure_offset_dimension(d).1
+        } else if circle || ellipse {
             self.assert_no_satisfied_reads(d);
             let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
             let tol = PointTolerances {

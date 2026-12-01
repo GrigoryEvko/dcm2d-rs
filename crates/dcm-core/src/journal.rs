@@ -21,7 +21,8 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 32] = [
+pub const PORTED_API: [&str; 33] = [
+    "DCM_add_offset_g",
     "DCM_dynamic_evaluateg",
     "DCM_re_evaluate_mode",
     "DCM_re_evaluate_sr",
@@ -718,6 +719,24 @@ pub fn add_r<F, T>(s: &mut System<F>, app: usize, g: usize, work: impl FnOnce(&m
         l.pointer(app).pointer(g);
     };
     api(s, "DCM_add_r", write, work, |l, result| {
+        write(l);
+        l.returning().pointer(result.addr());
+    })
+}
+
+/// `dimension_system::add_offset_g(void *, g_node *)` (0x39cc10): the entry `DCM_add_offset_g`. The work gives the C
+/// pointer of the new node, or null. The two lines write the application pointer and the parent with `operator<<`,
+/// and the second line adds the result, as the lines of `add_r`.
+pub fn add_offset_g<F, T>(
+    s: &mut System<F>,
+    app: usize,
+    parent: usize,
+    work: impl FnOnce(&mut System<F>) -> *mut T,
+) -> *mut T {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(app).pointer(parent);
+    };
+    api(s, "DCM_add_offset_g", write, work, |l, result| {
         write(l);
         l.returning().pointer(result.addr());
     })
