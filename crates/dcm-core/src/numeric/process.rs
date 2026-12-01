@@ -600,6 +600,7 @@ impl<F: Application> System<F> {
                     EqualSizeKind::Dir => self.equal_dir_initialise_variable(v),
                     EqualSizeKind::Cur => self.equal_cur_initialise_variable(v),
                     EqualSizeKind::CurD => self.equal_cur_d_initialise_variable(v),
+                    EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_initialise_variable(v),
                 }
                 continue;
             }
@@ -975,7 +976,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a size, a scalar (13), a pattern star,
+    /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a size, a scalar (13), a vector (14,
+    /// the default of the switch), a pattern star,
     /// a linear pattern, or a bi-scalable set. Measured with `gdb` in the wide model 17773: the record of a fixed
     /// bi-scalable set with no member has the reference point (0, 0), +40 = S/(2π), +72 = 1.0, and +80 = S. The
     /// constructor of `DCM2_numeric_geometry` (0x74dca0) does not call `init_for_foa` for it.
@@ -1001,9 +1003,16 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 9 | 11 | 12 | 13 | 15 | 16),
+            matches!(kind, 0..=3 | 5 | 9 | 11..=16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
+        if kind == 14 {
+            // The type 14 (`VECTOR`, the `DCM2_equal_der` of an equal derivative) has no case: the default of the
+            // switch (LABEL_9) keeps the reference point (0, 0) and the angle scale 1.0 of the constructor.
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = 1.0;
+            return;
+        }
         if kind == 9 {
             r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.angle_scale = angle_scale;
@@ -1783,10 +1792,15 @@ impl<F: Application> System<F> {
             }
             if let Some(d) = state.equal_derivative.take() {
                 // The constructors (0x6e0900, 0x6e0ed0): the base `DCM2_matrix_row` with the v record of the d node and
-                // one row, the regenerate of the two ends, then the fields of the row. The constructor of a
-                // `DCM2_equal_curvature_row` then calls `set_scale_factor(true)` (0x6dc5b0).
+                // one row (two rows for the types 53 and 54, 0x6e0be0 and 0x6e0790), the regenerate of the two ends,
+                // then the fields of the row. The constructor of a `DCM2_equal_curvature_row` then calls
+                // `set_scale_factor(true)` (0x6dc5b0).
                 self.regenerate_row_ends(s, d, &mut regenerated);
-                s.v[j].set_nrows(1);
+                s.v[j].set_nrows(if matches!(self.d_nodes[d].kind.0, 53 | 54) {
+                    2
+                } else {
+                    1
+                });
                 let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
                 let e = self.make_equal_derivative_row(s, d);
                 if e.row_type == super::equal_curvature_row::EQUAL_CURVATURE_ROW_TYPE {
@@ -2030,14 +2044,12 @@ impl<F: Application> System<F> {
                 state.equal_derivative = Some(d);
                 Some(1)
             }
-            // The rows of the other internal d nodes of the equal derivatives: `DCM2_equal_first_derivative_row`
-            // (0x6e0be0) and `DCM2_equal_second_derivative_row` (0x6e0790).
+            // Cases 0x35 and 0x36 with `an_internal_equal_derivative`: a `DCM2_equal_first_derivative_row(first, d, list)`
+            // (0x6e0be0) or a `DCM2_equal_second_derivative_row` (0x6e0790) with two rows. Refer to
+            // `numeric/equal_vector_row.rs`.
             53 | 54 if self.an_internal_equal_derivative(d) => {
-                let (class, address) = match node.kind.0 {
-                    53 => ("DCM2_equal_first_derivative_row", 0x6e_0be0),
-                    _ => ("DCM2_equal_second_derivative_row", 0x6e_0790),
-                };
-                panic!("d_node_row (0xab1720): the {class} ({address:#x}) of an equal derivative comes with task C.1fi")
+                state.equal_derivative = Some(d);
+                Some(2)
             }
             25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
