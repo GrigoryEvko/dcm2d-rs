@@ -257,12 +257,24 @@ impl<F: Application + Automatic> System<F> {
 
     /// The destructor of `DCM2_autocon_status_cache` (0x296d80): for each saved node, in the order of the save, slot
     /// 209 (`frustum_change_status(saved, now)`, 0x5ee710) if the status changed, then slot 210
-    /// (`frustum_change_underdef_status(saved, now)`, 0x5ee740) if the under-defined bit set changed. O(n).
+    /// (`frustum_change_underdef_status(saved, now)`, 0x5ee740) if the under-defined bit set changed. A variable node
+    /// has its own two slots: the callback `v_status`, and no under-defined status. O(n).
     fn autocon_status_output(&mut self, cache: StatusCache) {
         for (g, status, underdefined) in cache.nodes {
             let node = &self.g_nodes[g];
             let (now_status, now_underdefined) = (node.status, node.underdefined);
             let ag = self.geometry(g).app;
+            if self.is_variable_g(g) {
+                // Slots 209 and 210 of `DCM2_variable_g_node` (0xb7e180, 0xb7e1e0): `DCM2_variable::output_status`
+                // (the callback `v_status`) and no under-defined status.
+                assert!(
+                    self.is_public_variable(g),
+                    "DCM2_variable::output_status of an internal variable in the auto-constrain (0xb7e180) comes \
+                     with task C.1fl"
+                );
+                self.change_v_status(status, now_status, ag);
+                continue;
+            }
             if now_status != status {
                 self.change_status(status, now_status, ag);
             }
@@ -366,6 +378,9 @@ pub(crate) struct Candidate {
     pub(crate) measured: Option<f64>,
     /// A measure of `DCM2_candidate_constraint::measure` that the port does not have: a stop at its first read
     pub(crate) measure_stop: Option<&'static str>,
+    /// The help points of a `DCM2_help_point_dimension` (`create_candidate_coin_or_tan`), or none for a plain
+    /// dimension
+    pub(crate) help: candidates::Help,
     /// The g nodes (+40 thru +64)
     pub(crate) nodes: [Option<Id<GNode>>; 4],
     /// The d node in the model (+72)

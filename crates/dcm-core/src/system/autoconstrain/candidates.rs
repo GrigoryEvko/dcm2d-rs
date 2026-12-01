@@ -21,6 +21,13 @@ const AUTOCON_EQUIV_CLASS: i32 = 10320;
 /// The types of the pair walk of `generate_constraints`: the bits of 0x411F4 (2, 4 thru 8, 12, and 18).
 const PAIR_TYPES: u32 = 0x4_11F4;
 
+/// The key of option 10090 (`FAUTOCON_HELP_POINTS`).
+const AUTOCON_HELP_POINTS: i32 = 10090;
+
+/// The help points of a `DCM2_help_point_dimension` at the index of the end: the position of the help point of a
+/// circle (a help vector), or `None`.
+pub(crate) type Help = [Option<[f64; 2]>; 2];
+
 /// The class types of the equivalence classes: the bits of 0x3114 (2, 4, 8, 12, and 13).
 pub(super) const CLASS_TYPES: u32 = 0x3114;
 
@@ -192,7 +199,8 @@ impl<F: Application + Automatic> System<F> {
     fn create_candidate_coin_or_tan(&mut self, run: &mut AutoconRun, a: Id<GNode>, b: Id<GNode>, t: i32, linear: f64) {
         let (ka, kb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
         if (ka | kb) as u32 > 1 {
-            not_ported("the help point candidates of create_candidate_coin_or_tan", 0x29_f270);
+            self.create_help_point_candidates(run, a, b, t, linear);
+            return;
         }
         let (p, other) = if kb < ka { (b, a) } else { (a, b) };
         let view = self.bond_globals().view;
@@ -200,6 +208,44 @@ impl<F: Application + Automatic> System<F> {
         let distance = crate::measure::geometries::gm_distance_to_point(position, &self.bond_geometry(other), &view);
         if linear > distance {
             self.check_and_add_constraint(run, t, a, b);
+        }
+    }
+
+    /// The help point path of `create_candidate_coin_or_tan` (0x29f270, the decompiled lines 39 thru 112) for a
+    /// geometry type more than 1: the pairs of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, 20, false)` (0x5aca50).
+    /// O(k) checks for k pairs.
+    ///
+    /// With option 10090 (`FAUTOCON_HELP_POINTS`) at 1, or one pair or less: each pair with |h1 − h2| less than L (the
+    /// vectors of slot 3 with `true`) gives a `DCM2_help_point_dimension` of T (0x3880d0). The help point of a
+    /// geometry type more than 1 goes into it (`set_help_point_1`, slot 7 for the second), and the dimension goes to
+    /// `check_and_add_constraint(a, b)`.
+    ///
+    /// # Panics
+    ///
+    /// For TANGENT of two ellipses and for the nearest pair of option 10090 off (task C.1fl), and for the pairs of
+    /// `DCM2_gm_generate_dimensions` that the port does not have.
+    fn create_help_point_candidates(&mut self, run: &mut AutoconRun, a: Id<GNode>, b: Id<GNode>, t: i32, linear: f64) {
+        let globals = self.bond_globals();
+        let state = globals.view.state;
+        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let (ka, kb) = (ga.kind.0, gb.kind.0);
+        let pairs = crate::measure::generate_dimensions::gm_generate_dimensions(&ga, &gb, false, &globals);
+        if self.globals.options.get(AUTOCON_HELP_POINTS) != 1 && pairs.len() > 1 {
+            not_ported("the nearest pair of create_candidate_coin_or_tan", 0x29_f270);
+        }
+        for (h1, h2) in pairs {
+            let (v2, v1) = (h2.vector(state, true), h1.vector(state, true));
+            if crate::branch::jbe(linear, (v1 - v2).length()) {
+                continue;
+            }
+            if t == 7 && ka == 3 && kb == 3 {
+                not_ported("the TANGENT of two ellipses in create_candidate_coin_or_tan", 0x29_f270);
+            }
+            let help = [
+                (ka > 1).then_some([h1.base.x, h1.base.y]),
+                (kb > 1).then_some([h2.base.x, h2.base.y]),
+            ];
+            self.check_and_add_with_help(run, t, help, a, b);
         }
     }
 
@@ -211,10 +257,22 @@ impl<F: Application + Automatic> System<F> {
     /// 1), then `DCM2_idimension_system::check(D, T, g1, g2, null, null)` (0x2dcf90). A spline gets
     /// `set_from_previous` after the check (task C.1fl).
     pub(super) fn check_constraint(&mut self, p: Id<Partition>, dimension: i32, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        self.check_constraint_with(p, dimension, [None, None], g1, g2)
+    }
+
+    /// [`Self::check_constraint`] with the help points of a `DCM2_help_point_dimension`. O(n) plus the check.
+    fn check_constraint_with(
+        &mut self,
+        p: Id<Partition>,
+        dimension: i32,
+        help: Help,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) -> bool {
         if self.globals.options.get(AUTOCON_MAX_CONSTRAINTS) == 1 {
             not_ported("existing_constraint of check_constraint", 0x29_a5c0);
         }
-        let result = self.autocon_check_d(p, dimension, g1, g2);
+        let result = self.autocon_check_d(p, dimension, help, g1, g2);
         if self.geometry(g1).kind == GeometryKind::SPLINE || self.geometry(g2).kind == GeometryKind::SPLINE {
             not_ported("DCM2_spline::set_from_previous of check_constraint", 0x29_a5c0);
         }
@@ -222,8 +280,15 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// `DCM2_idimension_system::check_d(null, D, g1, g2)` (0x2dd0d0). The result is a `DCM_check_result` value. O(n)
-    /// plus the check.
-    pub(super) fn autocon_check_d(&mut self, p: Id<Partition>, dimension: i32, g1: Id<GNode>, g2: Id<GNode>) -> i32 {
+    /// plus the check. The help points of a help point dimension go to the check d node.
+    pub(super) fn autocon_check_d(
+        &mut self,
+        p: Id<Partition>,
+        dimension: i32,
+        help: Help,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) -> i32 {
         let mut kind = ConstraintKind(dimension);
         let executing = self.partitions[p].last_command == 9;
         let result = self.pre_check_d_node(&mut kind, executing, [g1, g2], [None, None], None);
@@ -233,7 +298,8 @@ impl<F: Application + Automatic> System<F> {
         if !self.allowed_pair_of(kind, g1, g2) {
             return super::super::check::UNKNOWN;
         }
-        self.idim_check(p, kind, g1, g2, false, CheckDimension::Plain(kind))
+        let vectors = help.map(|h| h.map(|[x, y]| d3u::geom::Vec2::new(x, y)));
+        self.idim_check_with_value(p, kind, g1, g2, false, CheckDimension::Plain(kind), 0.0, vectors)
     }
 
     /// `DCM2_idimension_system::check_and_add_constraint(D, g1, g2)` (0x29a6e0 and 0x29eb80). O(n) plus the check.
@@ -254,24 +320,47 @@ impl<F: Application + Automatic> System<F> {
         g1: Id<GNode>,
         g2: Id<GNode>,
     ) {
-        if !self.check_constraint(run.p, dimension, g1, g2) {
+        self.check_and_add_with_help(run, dimension, [None, None], g1, g2);
+    }
+
+    /// [`Self::check_and_add_constraint`] of a `DCM2_help_point_dimension` with the help points `help` (the position
+    /// of the help point of a circle at the index of its end). The help points go to the check, to the weight, and to
+    /// the candidate. O(n) plus the check.
+    ///
+    /// # Panics
+    ///
+    /// For a pair of the identity classes that is not (g1, g2) with help points: slot 32 of the help points and slots
+    /// 14 and 15 of the dimension move them to the new geometries (task C.1fl).
+    fn check_and_add_with_help(
+        &mut self,
+        run: &mut AutoconRun,
+        dimension: i32,
+        help: Help,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) {
+        if !self.check_constraint_with(run.p, dimension, help, g1, g2) {
             return;
         }
         let v49 = self.globals.options.flag(AUTOCON_V49);
         let max = self.globals.options.get(AUTOCON_MAX_CONSTRAINTS) == 1;
         let angular = self.globals.resolutions.angular;
-        let (g1, g2, weight) = if !v49 && !max && matches!(dimension, 6 | 7 | 18) {
-            match self.identity_pair(run, dimension, g1, g2) {
+        let (n1, n2, weight) = if !v49 && !max && matches!(dimension, 6 | 7 | 18) {
+            match self.identity_pair(run, dimension, help, g1, g2) {
                 Some(found) => found,
                 None => return,
             }
         } else {
-            let w = self.candidate_weight(dimension, g1, g2);
+            let w = self.candidate_weight(dimension, help, g1, g2);
             if w < -angular {
                 return;
             }
             (g1, g2, if w < 0.0 { 0.0 } else { w })
         };
+        if help != [None, None] && (n1, n2) != (g1, g2) {
+            not_ported("the help points of an other pair of the identity classes", 0x29_a6e0);
+        }
+        let (g1, g2) = (n1, n2);
         let priority = self.autocon_priority(&run.lists[2], g1, g2);
         self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
         run.candidates.push(Candidate {
@@ -280,6 +369,7 @@ impl<F: Application + Automatic> System<F> {
             priority,
             measured: None,
             measure_stop: None,
+            help,
             nodes: [Some(g1), Some(g2), None, None],
             node: None,
             creation: self.globals.geometry_counter,
@@ -292,7 +382,7 @@ impl<F: Application + Automatic> System<F> {
     /// # Panics
     ///
     /// For SYMMETRIC: the original stops (`BUG()`).
-    fn candidate_weight(&self, dimension: i32, g1: Id<GNode>, g2: Id<GNode>) -> f64 {
+    fn candidate_weight(&self, dimension: i32, help: Help, g1: Id<GNode>, g2: Id<GNode>) -> f64 {
         let same = self.geometry(g1).kind == self.geometry(g2).kind;
         if same && dimension == 6 {
             return 0.0;
@@ -302,7 +392,7 @@ impl<F: Application + Automatic> System<F> {
             "check_and_add_constraint (0x29a6e0) of a SYMMETRIC stops the original (BUG)"
         );
         if matches!(dimension, 6 | 7 | 18) {
-            self.autocon_weight(dimension, g1, g2)
+            self.autocon_weight(dimension, help, g1, g2)
         } else {
             0.0
         }
@@ -316,6 +406,7 @@ impl<F: Application + Automatic> System<F> {
         &self,
         run: &AutoconRun,
         dimension: i32,
+        help: Help,
         g1: Id<GNode>,
         g2: Id<GNode>,
     ) -> Option<(Id<GNode>, Id<GNode>, f64)> {
@@ -331,7 +422,7 @@ impl<F: Application + Automatic> System<F> {
         let angular = self.globals.resolutions.angular;
         for &n1 in entry(g1) {
             for &n2 in entry(g2) {
-                let w = self.candidate_weight(dimension, n1, n2);
+                let w = self.candidate_weight(dimension, help, n1, n2);
                 if -angular <= w {
                     return Some((n1, n2, if w > 0.0 { w } else { 0.0 }));
                 }
@@ -360,12 +451,14 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// Slot 22 of a plain `DCM2_dimension`, `autocon_weight(g1, g2, G1, G2)` (0x380c70): the callback
-    /// `autocon_weight(T, g1, g2, ag1, ag2, 0.0, null, null)`. O(1).
-    fn autocon_weight(&self, dimension: i32, g1: Id<GNode>, g2: Id<GNode>) -> f64 {
+    /// `autocon_weight(T, g1, g2, ag1, ag2, null, null, 0.0, 0.0)`. The slot of a `DCM2_help_point_dimension`
+    /// (0x381140) gives the help points of `set_output_vars_1` and `set_output_vars_2` (the position of the help point
+    /// of a circle, and the parameter 0.0). O(1).
+    fn autocon_weight(&self, dimension: i32, help: Help, g1: Id<GNode>, g2: Id<GNode>) -> f64 {
         let d_type = DType::try_from(ffi::DCM_d_type(dimension)).expect("a candidate has a public type");
         let nodes = [Some(g1), Some(g2)].map(|g| g.map(super::super::delete::g_node_handle));
         let apps: [AppPtr; 2] = [self.geometry(g1).app, self.geometry(g2).app];
-        self.app.autocon_weight(d_type, nodes, apps, [None, None], [0.0, 0.0])
+        self.app.autocon_weight(d_type, nodes, apps, help, [0.0, 0.0])
     }
 
     /// `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the geometries of two g nodes. O(1).

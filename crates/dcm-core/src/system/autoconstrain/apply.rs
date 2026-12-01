@@ -154,7 +154,7 @@ impl<F: Application + Automatic> System<F> {
                 if let Some(d) = c.node
                     && !class
                 {
-                    self.output_constraint(d);
+                    self.output_constraint(d, c.help);
                     self.erase_d_node(d);
                     run.current = None;
                     evaluate = true;
@@ -331,6 +331,7 @@ impl<F: Application + Automatic> System<F> {
         let [g1, g2, ..] = c.nodes;
         let (g1, g2) = (g1.expect("a first node"), g2.expect("a second node"));
         let d = self.construct_internal_d_node(g1, g2, ConstraintKind(c.kind), list, Some(0.0));
+        self.set_help_vector_sources(d, c.help.map(|h| h.map(|[x, y]| Vec2::new(x, y))));
         self.just_constructed(d);
         self.initialise_d_node_with(d, Some(false));
         d
@@ -401,7 +402,7 @@ impl<F: Application + Automatic> System<F> {
     /// # Panics
     ///
     /// For SYMMETRIC (task C.1fl).
-    fn output_constraint(&mut self, d: Id<DNode>) {
+    fn output_constraint(&mut self, d: Id<DNode>, help: super::candidates::Help) {
         let p = self.partition_of_d(d);
         self.use_g2(p);
         let saved = self.globals.apply_state;
@@ -417,8 +418,7 @@ impl<F: Application + Automatic> System<F> {
         let nodes = [Some(g1), Some(g2)].map(|g| g.map(super::super::delete::g_node_handle));
         let apps: [AppPtr; 2] = [self.geometry(g1).app, self.geometry(g2).app];
         self.send_frustum_reads();
-        self.app
-            .automatic_constraint(d_type, nodes, apps, [None, None], [0.0, 0.0]);
+        self.app.automatic_constraint(d_type, nodes, apps, help, [0.0, 0.0]);
         self.set_apply_transforms(p, saved);
     }
 
@@ -457,7 +457,7 @@ impl<F: Application + Automatic> System<F> {
                 }
                 let [g1, g2, ..] = c.nodes;
                 let (g1, g2) = (g1.expect("a first node"), g2.expect("a second node"));
-                if self.autocon_check_d(p, c.kind, g1, g2) == super::super::check::NOT_POSSIBLE {
+                if self.autocon_check_d(p, c.kind, c.help, g1, g2) == super::super::check::NOT_POSSIBLE {
                     continue;
                 }
             }
@@ -479,7 +479,7 @@ impl<F: Application + Automatic> System<F> {
                 continue;
             }
             if !class {
-                self.output_constraint(d);
+                self.output_constraint(d, c.help);
                 self.re_initialise_partition(p);
                 self.erase_d_node(d);
                 run.current = None;
