@@ -174,6 +174,76 @@ fn comsol_imports_agree() {
     assert_eq!(imported, expected);
 }
 
+/// The number of exported C++ functions of the original: the symbols `_Z...` of type `T` in `nm -D`.
+const ORIGINAL_CPP_FUNCTIONS: usize = 354;
+
+/// The C++ functions of the original that the drop-in library does not export yet, with the reason of each group.
+const NOT_EXPORTED: &str = include_str!("not_exported.txt");
+
+/// Return the symbols of [`NOT_EXPORTED`]: each line that is not empty and not a comment. O(lines).
+fn not_exported() -> BTreeSet<&'static str> {
+    NOT_EXPORTED
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// Return the exported C++ functions of an ELF file: the global symbols `_Z...` that are defined, not weak, and code.
+/// The weak symbols of the original are inline functions of templates, and the data symbols are type information and
+/// virtual tables. O(symbols).
+fn cpp_functions(path: &Path) -> BTreeSet<String> {
+    let data = read(path);
+    let file = ElfFile64::<object::Endianness>::parse(&*data)
+        .unwrap_or_else(|error| panic!("{} is not a 64-bit ELF file: {error}", path.display()));
+    file.dynamic_symbols()
+        .filter(|symbol| symbol.is_global() && !symbol.is_undefined() && !symbol.is_weak())
+        .filter(|symbol| symbol.kind() == object::SymbolKind::Text)
+        .filter_map(|symbol| symbol.name().ok().map(str::to_owned))
+        .filter(|name| name.starts_with("_Z"))
+        .collect()
+}
+
+/// The drop-in library exports each C++ function of the original but the functions of `not_exported.txt`, and none of
+/// those. Thus the list must only become shorter. With the original at its path, the test also compares the two sets
+/// of symbols.
+#[test]
+fn exports_the_cpp_functions_of_the_original() {
+    let missing = not_exported();
+    let ours = cpp_functions(&drop_in());
+    let exported: Vec<&String> = ours.iter().filter(|name| missing.contains(name.as_str())).collect();
+    assert!(
+        exported.is_empty(),
+        "the drop-in library exports these functions: remove them from not_exported.txt: {exported:?}"
+    );
+    assert_eq!(
+        ours.len() + missing.len(),
+        ORIGINAL_CPP_FUNCTIONS,
+        "{} exported C++ functions and {} lines of not_exported.txt",
+        ours.len(),
+        missing.len()
+    );
+    let original = path_from("DCM_ORACLE_LIB", ORIGINAL);
+    if !original.exists() {
+        eprintln!(
+            "the original is not at {}: the test compares only the counts",
+            original.display()
+        );
+        return;
+    }
+    let theirs = cpp_functions(&original);
+    assert_eq!(theirs.len(), ORIGINAL_CPP_FUNCTIONS);
+    let not_ours: BTreeSet<&str> = theirs
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !ours.contains(*name))
+        .collect();
+    assert_eq!(
+        not_ours, missing,
+        "the C++ functions that the drop-in library does not export"
+    );
+}
+
 /// Each symbol of the drop-in library is also a symbol of the original. The test does nothing if the original is not
 /// at its path.
 #[test]

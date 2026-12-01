@@ -1,6 +1,7 @@
-//! The C++ methods of `dimension_system` that call the core: the 50 COMSOL imports, and more symbols of the original for
-//! the test oracle: the second names of the constructors and the destructor, the constructors with two resolution
-//! values, `evaluate`, `update_spline`, and the accessors of `dcm_capi::accessors`.
+//! The C++ methods of `dimension_system` that call the core: the 50 COMSOL imports, and the other methods of the
+//! original: the second names of the constructors and the destructor, the constructors with two resolution values,
+//! `evaluate`, and each method whose C function of `dcm-capi` has an implementation. The crate test `exports.rs` and its
+//! file `not_exported.txt` give the methods that are not here, with the reasons.
 //!
 //! Each method takes `this` as its first argument: the address of the object of 8 bytes (refer to the crate
 //! documentation).
@@ -726,4 +727,279 @@ forward! {
     /// (0x39b220).
     debug_xmit = "_ZN16dimension_system10debug_xmitEPKcii" => dcm_capi::journal::DCM_debug_xmit_opts2:
         fn(text: *const core::ffi::c_char, n1: c_int, n2: c_int) -> c_int;
+}
+
+// The methods of this block have a C wrapper that is only a jump to the method (`jmp` with no change of a register).
+// Where more C functions call the same method, the comment names the C function that is the jump, and the others,
+// which set an argument to a constant value.
+forward! {
+    /// `dimension_system::add_d(void *, g_node *, v_node *)` (0x39f5f0). Refer to `DCM_add_dv` (0x39a7b0).
+    add_dv = "_ZN16dimension_system5add_dEPvP6g_nodeP6v_node" => equations::DCM_add_dv:
+        fn(app_ptr: *mut c_void, gn: *mut ffi::g_node, vn: *mut ffi::v_node) -> *mut ffi::d_node;
+    /// `dimension_system::add_e(double)` (0x3a06e0). Refer to `DCM_add_e_value` (0x39a840).
+    add_e_value = "_ZN16dimension_system5add_eEd" => equations::DCM_add_e_value:
+        fn(value: f64) -> *mut ffi::e_node;
+    /// `dimension_system::add_e(void *, double)` (0x3a0890). Refer to `DCM_add_e_pointer_value` (0x39a850).
+    add_e_pointer_value = "_ZN16dimension_system5add_eEPvd" => equations::DCM_add_e_pointer_value:
+        fn(app_ptr: *mut c_void, value: f64) -> *mut ffi::e_node;
+    /// `dimension_system::add_v_to_e(double, e_node *, v_node *)` (0x3a0c40). Refer to `DCM_add_v_to_e_value`
+    /// (0x39a870).
+    add_v_to_e_value = "_ZN16dimension_system10add_v_to_eEdP6e_nodeP6v_node" => equations::DCM_add_v_to_e_value:
+        fn(value: f64, en: *mut ffi::e_node, vn: *mut ffi::v_node) -> c_int;
+    /// `dimension_system::change_chirality(d_node *, g_node *, g_node *)` (0x3b0e00). Refer to
+    /// `DCM_change_chirality_ex` (0x39aef0). `DCM_change_chirality` (0x39aee0) gives null for the second g node.
+    change_chirality = "_ZN16dimension_system16change_chiralityEP6d_nodeP6g_nodeS3_"
+        => dcm_capi::dimension_enquiries::DCM_change_chirality_ex:
+        fn(dn: *mut ffi::d_node, gn1: *mut ffi::g_node, gn2: *mut ffi::g_node) -> ffi::DCM_chirality_status;
+    /// `dimension_system::check(DCM_d_type, g_node *, g_node *, g_node *, g_node *)` (0x3a1b80). Refer to
+    /// `DCM_check_type` (0x39a8f0).
+    check_type = "_ZN16dimension_system5checkE10DCM_d_typeP6g_nodeS2_S2_S2_"
+        => dcm_capi::dimension_enquiries::DCM_check_type: fn(
+            d_type: ffi::DCM_d_type,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node,
+            gn3: *mut ffi::g_node,
+            gn4: *mut ffi::g_node
+        ) -> ffi::DCM_check_result;
+    /// `dimension_system::check(g_node *, g_node *, double *)` (0x3a1db0). Refer to `DCM_check_directed` (0x39a900).
+    check_directed = "_ZN16dimension_system5checkEP6g_nodeS1_Pd"
+        => dcm_capi::dimension_enquiries::DCM_check_directed:
+        fn(gn1: *mut ffi::g_node, gn2: *mut ffi::g_node, values: *mut f64) -> ffi::DCM_check_result;
+    /// `dimension_system::check(void *, g_node *, g_node *, g_node *, g_node *)` (0x3a1930). Refer to
+    /// `DCM_check_dimension` (0x39a8e0).
+    check_dimension = "_ZN16dimension_system5checkEPvP6g_nodeS2_S2_S2_"
+        => dcm_capi::dimension_enquiries::DCM_check_dimension: fn(
+            app_ptr: *mut c_void,
+            gn1: *mut ffi::g_node,
+            gn2: *mut ffi::g_node,
+            gn3: *mut ffi::g_node,
+            gn4: *mut ffi::g_node
+        ) -> ffi::DCM_check_result;
+    /// `dimension_system::conic_evaluator(g_node *, double, int, double *)` (0x39f1d0). Refer to `DCM_conic_evaluator`
+    /// (0x39a790).
+    conic_evaluator = "_ZN16dimension_system15conic_evaluatorEP6g_nodediPd" => conics::DCM_conic_evaluator:
+        fn(gn: *mut ffi::g_node, value: f64, n: c_int, values: *mut f64) -> ffi::DCM_conic_status;
+    /// `dimension_system::enquire_conic(g_node *, DCM_conic_data *)` (0x39ee30). Refer to `DCM_enquire_conic`
+    /// (0x39a770).
+    enquire_conic = "_ZN16dimension_system13enquire_conicEP6g_nodeP14DCM_conic_data" => conics::DCM_enquire_conic:
+        fn(gn: *mut ffi::g_node, conic_data: *mut ffi::DCM_conic_data) -> ffi::DCM_conic_status;
+    /// `dimension_system::transform_conic(g_node *, double (*)[3])` (0x39f010). Refer to `DCM_transform_conic`
+    /// (0x39a780).
+    transform_conic = "_ZN16dimension_system15transform_conicEP6g_nodePA3_d" => conics::DCM_transform_conic:
+        fn(gn: *mut ffi::g_node, mat: *mut [f64; 3]) -> ffi::DCM_conic_status;
+    /// `dimension_system::enquire_maths_frustum_functions(DCM_maths_frustum_functions *)` (0x3b1cc0). Refer to
+    /// `DCM_enquire_maths_frustum_functions` (0x39af70).
+    enquire_maths_frustum_functions
+        = "_ZN16dimension_system31enquire_maths_frustum_functionsEP27DCM_maths_frustum_functions"
+        => system::DCM_enquire_maths_frustum_functions:
+        fn(maths_frustum_functions: *mut ffi::DCM_maths_frustum_functions);
+    /// `dimension_system::register_maths_frustum_functions(DCM_maths_frustum_functions *)` (0x3b18f0). Refer to
+    /// `DCM_register_maths_frustum_functions` (0x39af50).
+    register_maths_frustum_functions
+        = "_ZN16dimension_system32register_maths_frustum_functionsEP27DCM_maths_frustum_functions"
+        => system::DCM_register_maths_frustum_functions:
+        fn(maths_frustum_functions: *mut ffi::DCM_maths_frustum_functions) -> c_int;
+    /// `dimension_system::equal_distance_help_parameter(g_node *, g_node *, d_node *, double *)` (0x3a5900). Refer to
+    /// `DCM_equal_distance_help_parameter` (0x39ab30).
+    equal_distance_help_parameter = "_ZN16dimension_system29equal_distance_help_parameterEP6g_nodeS1_P6d_nodePd"
+        => dcm_capi::dimension_enquiries::DCM_equal_distance_help_parameter:
+        fn(gn1: *mut ffi::g_node, gn2: *mut ffi::g_node, dn: *mut ffi::d_node, value: *mut f64) -> c_int;
+    /// `dimension_system::equal_distance_help_point(g_node *, g_node *, d_node *, double *)` (0x3a5710). Refer to
+    /// `DCM_equal_distance_help_point` (0x39ab20).
+    equal_distance_help_point = "_ZN16dimension_system25equal_distance_help_pointEP6g_nodeS1_P6d_nodePd"
+        => dcm_capi::dimension_enquiries::DCM_equal_distance_help_point:
+        fn(gn1: *mut ffi::g_node, gn2: *mut ffi::g_node, dn: *mut ffi::d_node, point: *mut f64);
+    /// `dimension_system::help_point(g_node *, d_node *, double *)` (0x3a5160). Refer to `DCM_help_point` (0x39aaf0).
+    help_point = "_ZN16dimension_system10help_pointEP6g_nodeP6d_nodePd"
+        => dcm_capi::dimension_enquiries::DCM_help_point:
+        fn(gn: *mut ffi::g_node, dn: *mut ffi::d_node, point: *mut f64);
+    /// `dimension_system::underdefined_dof(g_node *, int *, int *, int *, int *, DCM_dof_info_type *, double *,
+    /// DCM_dof_info_type *, double *)` (0x3a46b0). Refer to `DCM_underdefined_dof` (0x39aa90).
+    underdefined_dof = "_ZN16dimension_system16underdefined_dofEP6g_nodePiS2_S2_S2_P17DCM_dof_info_typePdS4_S5_"
+        => dcm_capi::dimension_enquiries::DCM_underdefined_dof: fn(
+            gn: *mut ffi::g_node,
+            counts1: *mut c_int,
+            counts2: *mut c_int,
+            counts3: *mut c_int,
+            counts4: *mut c_int,
+            dof_info_type1: *mut ffi::DCM_dof_info_type,
+            values1: *mut f64,
+            dof_info_type2: *mut ffi::DCM_dof_info_type,
+            values2: *mut f64
+        ) -> ffi::DCM_dof_result_status;
+    /// `dimension_system::evaluate_partitions(int, void **, int, g_node **, DCM_solving_mode)` (0x3a9690). Refer to
+    /// `DCM_evaluate_partitions` (0x39abc0).
+    evaluate_partitions = "_ZN16dimension_system19evaluate_partitionsEiPPviPP6g_node16DCM_solving_mode"
+        => solve_lists::DCM_evaluate_partitions: fn(
+            n1: c_int,
+            app_ptrs: *mut *mut c_void,
+            n2: c_int,
+            gns: *mut *mut ffi::g_node,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::re_evaluate_partitions(int, void **, int, g_node **, int, DCM_solving_mode)` (0x3aa130).
+    /// Refer to `DCM_re_evaluate_partitions` (0x39ac50).
+    re_evaluate_partitions = "_ZN16dimension_system22re_evaluate_partitionsEiPPviPP6g_nodei16DCM_solving_mode"
+        => solve_lists::DCM_re_evaluate_partitions: fn(
+            n1: c_int,
+            app_ptrs: *mut *mut c_void,
+            n2: c_int,
+            gns: *mut *mut ffi::g_node,
+            n3: c_int,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::undo_evaluation_partitions(int, void **, DCM_undo_mode)` (0x3aad90). Refer to
+    /// `DCM_undo_evaluation_partitions` (0x39add0).
+    undo_evaluation_partitions = "_ZN16dimension_system26undo_evaluation_partitionsEiPPv13DCM_undo_mode"
+        => solve_lists::DCM_undo_evaluation_partitions:
+        fn(n: c_int, app_ptrs: *mut *mut c_void, undo_mode: ffi::DCM_undo_mode);
+    /// `dimension_system::dynamic_evaluate_partitions(int, void **, int, g_node **, double (**)[3], double *,
+    /// DCM_dragging_transformation *, DCM_dragging_result *, DCM_dragging_option, DCM_solving_mode)` (0x3a7bf0).
+    /// Refer to `DCM_dynamic_evaluate_partitionsg` (0x39ada0).
+    dynamic_evaluate_partitions = "_ZN16dimension_system27dynamic_evaluate_partitionsEiPPviPP6g_nodePPA3_dPdP27DCM_dragging_transformationP19DCM_dragging_result19DCM_dragging_option16DCM_solving_mode"
+        => solve_lists::DCM_dynamic_evaluate_partitionsg: fn(
+            n1: c_int,
+            app_ptrs: *mut *mut c_void,
+            n2: c_int,
+            gns: *mut *mut ffi::g_node,
+            mats: *mut *mut [f64; 3],
+            values: *mut f64,
+            dragging_transformation: *mut ffi::DCM_dragging_transformation,
+            dragging_result: *mut ffi::DCM_dragging_result,
+            dragging_option: ffi::DCM_dragging_option,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::move_and_evaluate(int, g_node **, double (**)[3], double *, double *, DCM_solving_mode)`
+    /// (0x3a8320). Refer to `DCM_move_and_evaluate` (0x39adb0).
+    move_and_evaluate = "_ZN16dimension_system17move_and_evaluateEiPP6g_nodePPA3_dPdS6_16DCM_solving_mode"
+        => solve_lists::DCM_move_and_evaluate: fn(
+            n: c_int,
+            gns: *mut *mut ffi::g_node,
+            mats: *mut *mut [f64; 3],
+            values1: *mut f64,
+            values2: *mut f64,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> ffi::DCM_m_and_e_outcome;
+    /// `dimension_system::next_re_evaluate_type(int, g_node **, DCM_solving_mode)` (0x3b6350). Refer to
+    /// `DCM_next_re_evaluate_type_mode` (0x39adf0).
+    next_re_evaluate_type = "_ZN16dimension_system21next_re_evaluate_typeEiPP6g_node16DCM_solving_mode"
+        => solve_lists::DCM_next_re_evaluate_type_mode:
+        fn(n: c_int, gns: *mut *mut ffi::g_node, solving_mode: ffi::DCM_solving_mode) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::old_re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9a40). Refer to
+    /// `DCM_old_re_evaluate_mode` (0x39ac00). `DCM_old_re_evaluate` (0x39abd0) and `DCM_old_re_evaluate_sr`
+    /// (0x39abf0) give `DCM_STANDARD_SOLVE`, and the first also gives no list.
+    old_re_evaluate = "_ZN16dimension_system15old_re_evaluateEiPP6g_nodei16DCM_solving_mode"
+        => solve_lists::DCM_old_re_evaluate_mode:
+        fn(n1: c_int, gns: *mut *mut ffi::g_node, n2: c_int, solving_mode: ffi::DCM_solving_mode) -> c_int;
+    /// `dimension_system::old_transform_and_evaluate(int, g_node **, double (*)[3], double *, DCM_dragging_option,
+    /// DCM_dragging_result *, DCM_solving_mode)` (0x3a6460). Refer to `DCM_old_transform_and_evaluate_mode`
+    /// (0x39ad40). `DCM_old_transform_and_evaluate` (0x39ad20) gives `DCM_STANDARD_SOLVE`.
+    old_transform_and_evaluate = "_ZN16dimension_system26old_transform_and_evaluateEiPP6g_nodePA3_dPd19DCM_dragging_optionP19DCM_dragging_result16DCM_solving_mode"
+        => solve_lists::DCM_old_transform_and_evaluate_mode: fn(
+            n: c_int,
+            gns: *mut *mut ffi::g_node,
+            mat: *mut [f64; 3],
+            values: *mut f64,
+            dragging_option: ffi::DCM_dragging_option,
+            dragging_result: *mut ffi::DCM_dragging_result,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> c_int;
+    /// `dimension_system::old_transform_and_evaluate(int, g_node **, double (**)[3], double *, DCM_dragging_option,
+    /// DCM_dragging_result *, DCM_solving_mode)` (0x3a6910). Refer to `DCM_old_transform_and_eval2_mode` (0x39ad70).
+    /// `DCM_old_transform_and_evaluate2` (0x39ad50) gives `DCM_STANDARD_SOLVE`.
+    old_transform_and_evaluate2 = "_ZN16dimension_system26old_transform_and_evaluateEiPP6g_nodePPA3_dPd19DCM_dragging_optionP19DCM_dragging_result16DCM_solving_mode"
+        => solve_lists::DCM_old_transform_and_eval2_mode: fn(
+            n: c_int,
+            gns: *mut *mut ffi::g_node,
+            mats: *mut *mut [f64; 3],
+            values: *mut f64,
+            dragging_option: ffi::DCM_dragging_option,
+            dragging_result: *mut ffi::DCM_dragging_result,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> c_int;
+    /// `dimension_system::old_transform_and_evaluate(int, g_node **, double (**)[3], double *,
+    /// DCM_dragging_transformation *, DCM_dragging_option, DCM_dragging_result *, DCM_solving_mode)` (0x3a6e80). Refer
+    /// to `DCM_old_transform_and_evaluate3` (0x39ad80).
+    old_transform_and_evaluate3 = "_ZN16dimension_system26old_transform_and_evaluateEiPP6g_nodePPA3_dPdP27DCM_dragging_transformation19DCM_dragging_optionP19DCM_dragging_result16DCM_solving_mode"
+        => solve_lists::DCM_old_transform_and_evaluate3: fn(
+            n: c_int,
+            gns: *mut *mut ffi::g_node,
+            mats: *mut *mut [f64; 3],
+            values: *mut f64,
+            dragging_transformation: *mut ffi::DCM_dragging_transformation,
+            dragging_option: ffi::DCM_dragging_option,
+            dragging_result: *mut ffi::DCM_dragging_result,
+            solving_mode: ffi::DCM_solving_mode
+        ) -> c_int;
+    /// `dimension_system::journal(const char *)` (0x3b2670). Refer to `DCM_journal2` (0x39b240). `DCM_journal`
+    /// (0x39b230) gives the file name `dcm.jou`.
+    journal = "_ZN16dimension_system7journalEPKc" => dcm_capi::journal::DCM_journal2: fn(text: *const c_char) -> c_int;
+    /// `dimension_system::journal_by_ptr(DCM2_file *, unsigned int, int)` (0x3b22d0). Refer to `DCM_journal_by_ptr`
+    /// (0x39b260).
+    journal_by_ptr = "_ZN16dimension_system14journal_by_ptrEP9DCM2_fileji" => dcm_capi::journal::DCM_journal_by_ptr:
+        fn(file: *mut ffi::DCM2_file, n1: core::ffi::c_uint, n2: c_int) -> c_int;
+    /// `dimension_system::move_to_set(g_node *, g_node *)` (0x3a15d0). Refer to `DCM_move_to_set` (0x39a8c0).
+    move_to_set = "_ZN16dimension_system11move_to_setEP6g_nodeS1_" => edit::DCM_move_to_set:
+        fn(gn: *mut ffi::g_node, set: *mut ffi::g_node) -> c_int;
+    /// `dimension_system::pattern_value(g_node *)` (0x3a37b0). Refer to `DCM_pattern_value` (0x39aa00).
+    pattern_value = "_ZN16dimension_system13pattern_valueEP6g_node" => dcm_capi::transforms::DCM_pattern_value:
+        fn(gn: *mut ffi::g_node) -> f64;
+    /// `dimension_system::pattern_2d_value(g_node *, double *, double *)` (0x3a3960). Refer to `DCM_pattern_2d_value`
+    /// (0x39a9f0).
+    pattern_2d_value = "_ZN16dimension_system16pattern_2d_valueEP6g_nodePdS2_"
+        => dcm_capi::transforms::DCM_pattern_2d_value:
+        fn(gn: *mut ffi::g_node, values1: *mut f64, values2: *mut f64);
+    /// `dimension_system::query_copy_transform(g_node *, double (*)[3])` (0x3a35f0). Refer to
+    /// `DCM_query_copy_transform` (0x39a9e0).
+    query_copy_transform = "_ZN16dimension_system20query_copy_transformEP6g_nodePA3_d"
+        => dcm_capi::transforms::DCM_query_copy_transform: fn(gn: *mut ffi::g_node, mat: *mut [f64; 3]) -> c_int;
+    /// `dimension_system::transform(g_node *, double (*)[3], double *, double *, double *, double *)` (0x3a4b00). Refer
+    /// to `DCM_enquire_transform2` (0x39aab0). `DCM_enquire_transform` (0x39aaa0) gives null for the last value.
+    transform = "_ZN16dimension_system9transformEP6g_nodePA3_dPdS4_S4_S4_"
+        => dcm_capi::transforms::DCM_enquire_transform2: fn(
+            gn: *mut ffi::g_node,
+            mat: *mut [f64; 3],
+            values1: *mut f64,
+            values2: *mut f64,
+            values3: *mut f64,
+            values4: *mut f64
+        ) -> c_int;
+    /// `dimension_system::transform_from_initial(g_node *, double (*)[3], double *, double *, double *, double *)`
+    /// (0x3a4d80). Refer to `DCM_enquire_transform_from_initial2` (0x39aad0). `DCM_enquire_transform_from_initial`
+    /// (0x39aac0) gives null for the last value.
+    transform_from_initial = "_ZN16dimension_system22transform_from_initialEP6g_nodePA3_dPdS4_S4_S4_"
+        => dcm_capi::transforms::DCM_enquire_transform_from_initial2: fn(
+            gn: *mut ffi::g_node,
+            mat: *mut [f64; 3],
+            values1: *mut f64,
+            values2: *mut f64,
+            values3: *mut f64,
+            values4: *mut f64
+        ) -> c_int;
+    /// `dimension_system::query_offset_distance(g_node *, DCM_offset_side *)` (0x3a33d0). Refer to
+    /// `DCM_query_offset_distance` (0x39a9d0).
+    query_offset_distance = "_ZN16dimension_system21query_offset_distanceEP6g_nodeP15DCM_offset_side"
+        => offsets::DCM_query_offset_distance: fn(gn: *mut ffi::g_node, side: *mut ffi::DCM_offset_side) -> f64;
+    /// `dimension_system::run_single_task(void *, int)` (0x3abc20). Refer to `DCM_run_single_task` (0x39afe0).
+    run_single_task = "_ZN16dimension_system15run_single_taskEPvi" => dcm_capi::tasks::DCM_run_single_task:
+        fn(tasks: *mut c_void, n: c_int) -> ffi::DCM_task_outcome;
+    /// `dimension_system::set_non_algebraic(int)` (0x3b0a80). Refer to `DCM_set_non_algebraic` (0x39ad10).
+    set_non_algebraic = "_ZN16dimension_system17set_non_algebraicEi" => query::DCM_set_non_algebraic: fn(n: c_int);
+    /// `dimension_system::spline_discontinuities(g_node *, int, int *, double *)` (0x39e780). Refer to
+    /// `DCM_spline_discontinuities` (0x39a740).
+    spline_discontinuities = "_ZN16dimension_system22spline_discontinuitiesEP6g_nodeiPiPd"
+        => curves::DCM_spline_discontinuities:
+        fn(gn: *mut ffi::g_node, n: c_int, counts: *mut c_int, values: *mut f64) -> ffi::DCM_bs_status;
+    /// `dimension_system::spline_parameter_limits(g_node *, double *, double *)` (0x39e350). Refer to
+    /// `DCM_spline_parameter_limits` (0x39a720).
+    spline_parameter_limits = "_ZN16dimension_system23spline_parameter_limitsEP6g_nodePdS2_"
+        => curves::DCM_spline_parameter_limits:
+        fn(gn: *mut ffi::g_node, min: *mut f64, max: *mut f64) -> ffi::DCM_bs_status;
+    /// `dimension_system::transform_spline(g_node *, double (*)[3])` (0x39e190). Refer to `DCM_transform_spline`
+    /// (0x39a710).
+    transform_spline = "_ZN16dimension_system16transform_splineEP6g_nodePA3_d" => curves::DCM_transform_spline:
+        fn(gn: *mut ffi::g_node, mat: *mut [f64; 3]) -> ffi::DCM_bs_status;
+    /// `dimension_system::update_extensions(g_node *)` (0x3a1790). Refer to `DCM_update_extensions` (0x39a8d0).
+    update_extensions = "_ZN16dimension_system17update_extensionsEP6g_node" => curves::DCM_update_extensions:
+        fn(gn: *mut ffi::g_node) -> core::ffi::c_uint;
 }
