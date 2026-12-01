@@ -869,7 +869,8 @@ impl<F: Application> System<F> {
         for r in &s.v {
             let ends = match r.node {
                 VNode::D(d) => self.d_ends(d).to_vec(),
-                VNode::R(r) => vec![self.r_nodes[r].g_node],
+                // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the node +240.
+                VNode::R(r) => vec![self.radius_bond_owner(r)],
             };
             assert!(
                 ends.iter().all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),

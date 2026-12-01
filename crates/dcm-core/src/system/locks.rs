@@ -434,7 +434,8 @@ impl<F: Application> System<F> {
             self.keep_worse_r_status(r, self.d_nodes[d].status);
             return;
         }
-        let g = self.r_nodes[r].g_node;
+        // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the node +240.
+        let g = self.radius_bond_owner(r);
         let mut test_resolved = false;
         if self.g_nodes[g].fixed != FixedState::FIXED {
             self.keep_worse_r_status(r, D_UNKNOWN);
@@ -518,7 +519,8 @@ impl<F: Application> System<F> {
         if lock.constraint.is_some() {
             return;
         }
-        let g = self.r_nodes[r].g_node;
+        // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the node +240.
+        let g = self.radius_bond_owner(r);
         let whole = self.r_nodes[r].kind == ConstraintKind::LOCK_WHOLE;
         if self.g_nodes[g].fixed != FixedState::FIXED && whole {
             let _ = self.fixing_by_lock(g);

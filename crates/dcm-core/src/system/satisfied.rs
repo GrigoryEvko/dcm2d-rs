@@ -905,7 +905,9 @@ impl<F: Application> System<F> {
         let node = &self.r_nodes[r];
         match node.kind.0 {
             3 | 10 | 11 | 28 | 29 | 39 => SatisfiedMeasure::Measured,
-            27 if self.geometry(node.g_node).kind == GeometryKind::LINEAR_PATTERN => SatisfiedMeasure::Measured,
+            27 if self.geometry(self.radius_bond_owner(r)).kind == GeometryKind::LINEAR_PATTERN => {
+                SatisfiedMeasure::Measured
+            }
             27 => SatisfiedMeasure::NotMeasured,
             kind => panic!("satisfied (slot 107, 0x93fc50) of the r node type {kind} comes with task S.3"),
         }
@@ -962,17 +964,19 @@ impl<F: Application> System<F> {
         if self.r_satisfied_measure(r) == SatisfiedMeasure::NotMeasured {
             return true;
         }
-        let node = &self.r_nodes[r];
-        let m = match node.kind.0 {
+        // The measure reads the g node of the list of the radius bond (`*(*(r +120) +8) +24`, the decompiled line 75),
+        // which is a position child after `split_position`, and not the geometry node +240.
+        let g = self.radius_bond_owner(r);
+        let m = match self.r_nodes[r].kind.0 {
             28 | 29 => self.pattern_2d_step_measure(r),
-            27 => self.pattern_value(node.g_node, true),
+            27 => self.pattern_value(g, true),
             // DISTANCE_SIZE_VALUE: slot 268 of the size (the node itself), then slot 377 (`size`).
-            39 => self.equal_scalar_size(node.g_node),
-            10 => self.ellipse_major_radius(node.g_node, true),
-            11 => self.ellipse_minor_radius(node.g_node, true),
+            39 => self.equal_scalar_size(g),
+            10 => self.ellipse_major_radius(g, true),
+            11 => self.ellipse_minor_radius(g, true),
             _ => {
                 let view = self.bond_globals().view;
-                self.quiet_geometry(node.g_node).radius(&view)
+                self.quiet_geometry(g).radius(&view)
             }
         };
         self.globals.resolutions.linear > (self.r_solved_value(r) - m).abs()

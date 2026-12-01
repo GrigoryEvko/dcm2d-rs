@@ -634,8 +634,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node in a set with no variable, an internal equal dimension, a curve length on one node, and an
-    /// r node with a variable (task B.5).
+    /// For a d node in a set with no variable, an internal equal dimension, and a curve length on one node (task
+    /// B.5).
     fn point_walk(
         &mut self,
         data: &PointData,
@@ -691,14 +691,12 @@ impl<F: Application> System<F> {
         {
             self.point_walk(data, parent, None, walked);
         }
-        if let Some(list) = self.g_nodes[g].radius_bonds {
-            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
-                let r = self.radius_bonds[h].r_node;
-                if self.v_variable_g(VNode::R(r)).is_some() {
-                    not_ported("all_con_hr of an r node with a variable", 0x5d_f600);
-                }
-            }
-        }
+        // `all_con_hr` (0x5df600) of an r node with a variable (+128): `v_hit` of a point data (0x269dd0, 0x269e20)
+        // with the cf node of the variable (`cf_of_variable_v`) needs slot 309 (`variable_g`) of the owner of the cf
+        // list to be null. That owner is the variable g node, and its slot 309 gives the node itself, thus `v_hit`
+        // gives `false`. Slot 77 (`equal_size`) of each r node class is the base `DCM2_v_node::equal_size`
+        // (0x287490, the vtables 0xe0fa80, 0xe0fff8, 0xe11670, and 0xe110f8), thus no equal size follows. The step
+        // has no effect.
     }
 
     /// `DCM2_two_point_data::g_hit(g)` (0x26b750) and `DCM2_one_point_data::g_hit(g)` (0x26b6b0). The result is `true`
@@ -913,11 +911,12 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_equivalent(a, b)` (0x5c4240): the two geometries have the same class alias (slot 3) and are at
     /// the same place. Two points (alias 0): `L > |value(a) − value(b)|` (slot 169). Two lines (alias 1): `A >
     /// |direction(a) × direction(b)|` (slot 172 with `(true, true)`). L and A are the linear and the angular resolution
-    /// of the manager globals (+88, +96). The other aliases give `false`. O(1).
+    /// of the manager globals (+88, +96). The alias 3 (an ellipse or a curve): `DCM2_geometry::identical(a, b, L, A,
+    /// false)` (0x5c35e0). The other aliases give `false`. O(1).
     ///
     /// # Panics
     ///
-    /// For the alias 3 (`DCM2_geometry::identical`, task B.5).
+    /// Where `DCM2_geometry::identical` panics: the curves of the alias 3 (task B.3).
     #[must_use]
     pub fn geometries_equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let alias = self.geometry(a).kind.class_alias();
@@ -937,7 +936,14 @@ impl<F: Application> System<F> {
                 let d = self.bond_geometry(a).line_direction(&view, true, true);
                 r.angular > d.cross(e).abs()
             }
-            GeometryKind::ELLIPSE => not_ported("DCM2_geometry::identical in DCM2_geometries_equivalent", 0x5c_4240),
+            GeometryKind::ELLIPSE => crate::construct::identical::identical(
+                &self.bond_geometry(a),
+                &self.bond_geometry(b),
+                r.linear,
+                r.angular,
+                false,
+                &view,
+            ),
             _ => false,
         }
     }

@@ -858,12 +858,13 @@ impl<F: Application> System<F> {
                         self.member_next(walk, self.bonds[h].g_node, None);
                     }
                 }
-                // `DCM2_r_node::all_connected` (0x93ddc0) gives `next` of its geometry with no caller bond.
+                // `DCM2_r_node::all_connected` (0x93ddc0) gives `next` of the g node of the list of its radius bond
+                // (`*(*(r +120) +8) +24`) with no caller bond.
                 Cf::Radius(r) => {
                     if self.s_status(g) != STATUS_11 {
                         self.member_cf_r_hit(walk, r);
                     }
-                    self.member_next(walk, self.r_nodes[r].g_node, None);
+                    self.member_next(walk, self.radius_bond_owner(r), None);
                 }
             }
         }
