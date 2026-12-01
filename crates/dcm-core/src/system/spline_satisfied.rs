@@ -11,10 +11,12 @@ use super::System;
 use super::nodes::{DNode, GNode};
 use crate::construct::geometry::BondGeometry;
 use crate::construct::spline_root::{
-    dm_relax_parameter, point_spline_correct_dimension_points, spline_point_correct_dimension_points,
+    dm_relax_parameter, help_parameter_point, point_spline_correct_dimension_points,
+    spline_line_correct_dimension_points, spline_line_dimension_points, spline_point_correct_dimension_points,
 };
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
+use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 
 /// The bit 4 of the flag word +36 of a dimension end: `DCM2_dimension_data::is_discon_side_specified` (0x3874d0).
@@ -143,10 +145,17 @@ impl<F: Application> System<F> {
     /// read. `gdb` measured `cb_parametric_open`: the root test calls `DCM2_r_p_pa`, which asks the evaluator for P and
     /// P′. A satisfied DISTANCE that is not between two points also asks `specified_half_spaces_satisfied` (0x40efa0).
     ///
+    /// A TANGENT (7) of a spline g1 and a line g2 takes the same path with the target 0.0:
+    /// [`spline_line_correct_dimension_points`] and the measure of [`spline_line_dimension_points`]. Then
+    /// `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) gives `true` with no alignment flag (+120 bit 0x40), and the
+    /// result is the test of the measure. `gdb` measured 565 such calls with the option 1 in 30 generated `wide`
+    /// models: each gives 1.
+    ///
     /// # Panics
     ///
-    /// For an other type, for other ends, and for the readout bit of the data: task B.3. Also for the panics of
-    /// [`spline_point_correct_dimension_points`] and [`Self::spline_point_measured_distance`].
+    /// For an other type, for other ends, and for the readout bit of the data: task B.3. For the alignment flag of a
+    /// TANGENT: task S.3. Also for the panics of [`spline_point_correct_dimension_points`],
+    /// [`spline_line_correct_dimension_points`], and [`Self::spline_point_measured_distance`].
     pub(crate) fn spline_coincident_satisfied(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
@@ -154,6 +163,13 @@ impl<F: Application> System<F> {
         let curve = |k: GeometryKind| k == GeometryKind::SPLINE || k == GeometryKind::PARAMETRIC;
         let spline_first = curve(kinds[0]) && kinds[1] == GeometryKind::POINT;
         let distance = node.kind == ConstraintKind::DISTANCE;
+        let tangent_line = node.kind == ConstraintKind::TANGENT
+            && kinds == [GeometryKind::SPLINE, GeometryKind::LINE]
+            && node.flags & 1 == 0
+            && node.data.flags & DATA_HELP_POINTS == 0;
+        if tangent_line {
+            return self.spline_line_tangent_satisfied(d, t, correct);
+        }
         assert!(
             (node.kind == ConstraintKind::COINCIDENT || (distance && kinds.contains(&GeometryKind::PARAMETRIC)))
                 && (spline_first || (kinds[0] == GeometryKind::POINT && curve(kinds[1])))
@@ -205,6 +221,42 @@ impl<F: Application> System<F> {
             };
         }
         satisfied
+    }
+
+    /// The TANGENT case of [`Self::spline_coincident_satisfied`] for the TANGENT `d` of a spline g1 and a line g2, with
+    /// the value t (slot 95). O(k) in the iterations of the solves.
+    ///
+    /// 1. With `correct`, [`spline_line_correct_dimension_points`] with the target 0.0: a result other than 0 gives
+    ///    m = 0.0.
+    /// 2. Else `DCM2_dm_distance` (0x395570) calls [`spline_line_dimension_points`] again: the result 3 gives
+    ///    m = |v(h2) − v(h1)|, with `vector(true)` of the two help points. The result 0 makes slot 93 give `false`, thus
+    ///    the result is `false`.
+    /// 3. The result is L > ||m| − |t||.
+    ///
+    /// # Panics
+    ///
+    /// For the alignment flag of the TANGENT (the test of `DCM2_dm_tangent_alignment_satisfied`, task S.3), and for
+    /// the panics of the two `dimension_points` functions.
+    fn spline_line_tangent_satisfied(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.data.flags & ALIGNMENT_SPECIFIED == 0,
+            "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with task S.3"
+        );
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let globals = self.bond_globals();
+        let (spline, line) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        let m = if correct && spline_line_correct_dimension_points(&spline, &line, &node.data, 0.0, &globals) != 0 {
+            0.0
+        } else {
+            let (result, h1, h2) = spline_line_dimension_points(&spline, &line, &node.data, &globals);
+            if result == 0 {
+                return false;
+            }
+            let ctx = &globals.view;
+            (h2.vector(ctx.state, true) - help_parameter_point(&spline, &h1, ctx)).length()
+        };
+        globals.linear > (m.abs() - t.abs()).abs()
     }
 
     /// The measure of `DCM2_dm_distance` (0x395570) after a correction with the result 0, for a spline and a point in

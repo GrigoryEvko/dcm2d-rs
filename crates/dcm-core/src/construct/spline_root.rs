@@ -1725,6 +1725,122 @@ fn spline_point_check_ends(
     (0, h1)
 }
 
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a spline g1 with a help parameter at end 0
+/// and a line g2 with no help object. The result is the result of the original (3, or 0 for a failure), the help
+/// parameter h1, and the help vector h2. O(k) in the iterations of the solve.
+///
+/// The steps 1 thru 3 of [`spline_point_dimension_points`] give the new help parameter w1 of the spline. Then:
+///
+/// - With the bit 0 of the flag word +36 of end 0 (a solve wrote the parameter): the manager globals byte +19
+///   (`use_best_code`) is 0, thus h1 gets a copy of w1 (slot 6), and h2 gets `DCM2_gm_projected_point` of P(t) onto
+///   the line (`new_vector`), which does not fail. The type bits of the line are not in the mask 0x405, thus the
+///   original reads the two tangent directions (`DCM2_geometry::tangent_direction`) and their cross product, which no
+///   step uses. The result is 3.
+/// - Without the bit, the decompiled label 42 (the line has no type bit of 0x404): `DCM2_dm_help_point` gives 1 for
+///   w1 and 0 for the help vector w2 of the line, thus w2 gets `DCM2_gm_projected_point` of `vector(true)` of w1 onto
+///   the line. Then `DCM2_gm_turning_point(g1, w1, g2, w2, h1, h2, null)` (0x5cf0e0): the type 5 goes to the line
+///   case of `DCM2_parametric_turning_point` (0x781de0, [`parametric_line_turning_point`] with the mode 0), which
+///   does not read w2. A failure gives h1 and h2 `new_value` of w1 and w2 (slot 6), and the result 0. Else
+///   `find_help_points(g1, g2, root, h1, h2, 0)` (0x38a0b0): two ends with no radius give 3.
+///
+/// Measured with `gdb` in 30 generated `wide` models (565 calls from `satisfied` of a TANGENT of a spline and a line
+/// with the option 1): the label 42, `DCM2_gm_turning_point` 1, and `find_help_points` 3.
+///
+/// # Panics
+///
+/// For other types or other help points (task B.3), for an end 0 with no help parameter, for the bit 0 with
+/// `use_best_code` (the turning point with an `nr_info`, task B.3), and for the panics of [`help_parameter_point`]
+/// and [`parametric_line_turning_point`].
+#[must_use]
+pub fn spline_line_dimension_points(
+    spline: &BondGeometry,
+    line: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (i32, HelpParameter, HelpVector) {
+    assert!(
+        spline.kind == GeometryKind::SPLINE
+            && line.kind == GeometryKind::LINE
+            && help_point_available_at(data, true, spline.kind)
+            && !help_point_available_at(data, false, line.kind),
+        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} with these help points comes with task B.3",
+        spline.kind.0,
+        line.kind.0
+    );
+    let Some(end) = data.parameters[0] else {
+        panic!("DCM2_get_dimension_points (0x38dea0) of a spline end with no help parameter comes with task G.7")
+    };
+    let ctx = &globals.view;
+    let limits = spline.spline_limits();
+    if end.mask & 1 != 0 {
+        assert!(
+            !globals.best_code,
+            "DCM2_get_dimension_points (0x38dea0) of a spline and a line with use_best_code comes with task B.3"
+        );
+        let mut h1 = HelpParameter::new(end.help.unmapped);
+        h1.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
+        let (q, _) =
+            crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &h1, ctx), line, ctx);
+        let mut h2 = HelpVector::default();
+        h2.new_vector(q);
+        return (3, h1, h2);
+    }
+    let mut w1 = HelpParameter::new(end.help.unmapped);
+    let _ = spline_end_help_point(data, true, &mut w1, limits, globals);
+    let (q, _) =
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), line, ctx);
+    let mut w2 = HelpVector::default();
+    w2.new_vector(q);
+    match parametric_line_turning_point(spline, &w1, line, globals, 0) {
+        Some((h1, h2)) => (3, h1, h2),
+        None => {
+            let mut h1 = HelpParameter::new(end.help.unmapped);
+            h1.new_value(&w1, ctx.state);
+            let mut h2 = HelpVector::default();
+            h2.new_vector(w2.vector(ctx.state, true));
+            (0, h1, h2)
+        }
+    }
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a spline g1 with a help
+/// parameter at end 0 and a line g2. The result is the result of the original. O(k) in the iterations of the solve.
+///
+/// The result 3 of [`spline_line_dimension_points`] gives s = 1.0 and e = |w1 − w2|·s, with `vector(true)` of the two
+/// help points. If L > |e − target|, the result is 1. The two types have no radius (the mask 0x404), thus if L > |−e −
+/// target|, the result is −1. Each compare is `comisd` with `ja`: a NaN does not agree. Else the type bit 0x20 of the
+/// spline is in the mask 0xD0070, thus the near point test does not run, and `check_ends` (0x389c80) gives 0, because
+/// no end is a point. The result 0 of [`spline_line_dimension_points`] also goes to `check_ends`.
+///
+/// The callers do not read the help points of the result.
+///
+/// # Panics
+///
+/// For the panics of [`spline_line_dimension_points`].
+#[must_use]
+pub fn spline_line_correct_dimension_points(
+    spline: &BondGeometry,
+    line: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    globals: &BondGlobals,
+) -> i32 {
+    let ctx = &globals.view;
+    let (points, h1, h2) = spline_line_dimension_points(spline, line, data, globals);
+    if points == 0 {
+        return 0;
+    }
+    let e = (help_parameter_point(spline, &h1, ctx) - h2.vector(ctx.state, true)).length() * 1.0;
+    let agrees = |e: f64| globals.linear > (e - target).abs();
+    if agrees(e) {
+        1
+    } else if agrees(-e) {
+        -1
+    } else {
+        0
+    }
+}
+
 /// The decompiled lines 404 thru 423 of `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a point
 /// g1 with no help object and a spline g2 with a help parameter at end 1 that a solve wrote (the bit 0 of the flag word
 /// +36 is 1). The result is the result of the original (3, or 0 for a failed turning point of the bit 0 at 0), the
@@ -2182,6 +2298,54 @@ mod tests {
         let (result, p, help) = point_spline_dimension_points(&point(q.x, q.y), &cubic(), &coincident(1, 0.4), &g);
         assert_eq!((result, p), (3, q));
         assert!((help.parameter(g.view.state, true) - 0.5).abs() < 1.0e-9);
+    }
+
+    /// A TANGENT of the cubic (end 0) and a line (end 1) with the help parameter `t` of the cubic, and the bit 0 of the
+    /// flag word +36 of the end if `solved`.
+    fn tangent(t: f64, solved: bool) -> DimensionData {
+        let kinds = (GeometryKind::SPLINE, GeometryKind::LINE);
+        let mut data = DimensionData::new(ConstraintKind::TANGENT, false, 0.0, 0, None, Some(kinds));
+        let mut end = ParameterEnd::new(false);
+        end.help.new_parameter(t, UNIT, globals().epsilon);
+        end.mask |= u32::from(solved);
+        data.parameters[0] = Some(end);
+        data.help_points[0] = true;
+        data
+    }
+
+    #[test]
+    fn a_tangent_line_that_no_solve_wrote_gets_the_turning_point_of_the_line() {
+        // The cubic has the horizontal tangent at P(0.5) = (2, 1.5).
+        let g = globals();
+        let line = crate::construct::bond::tests::line((0.0, 1.5), (1.0, 0.0));
+        let data = tangent(0.4, false);
+        let (result, h1, h2) = spline_line_dimension_points(&cubic(), &line, &data, &g);
+        assert_eq!(result, 3);
+        assert!((h1.parameter(g.view.state, true) - 0.5).abs() < 1.0e-9);
+        assert!((h2.vector(g.view.state, true) - Vec2::new(2.0, 1.5)).length() < 1.0e-9);
+        assert_eq!(spline_line_correct_dimension_points(&cubic(), &line, &data, 0.0, &g), 1);
+        // A parallel line at the distance 1.5 has the same turning point, and the distance does not agree with 0.
+        let above = crate::construct::bond::tests::line((0.0, 3.0), (1.0, 0.0));
+        let (result, _, h2) = spline_line_dimension_points(&cubic(), &above, &data, &g);
+        assert_eq!(result, 3);
+        assert!((h2.vector(g.view.state, true) - Vec2::new(2.0, 3.0)).length() < 1.0e-9);
+        assert_eq!(
+            spline_line_correct_dimension_points(&cubic(), &above, &data, 0.0, &g),
+            0
+        );
+        assert_eq!(
+            spline_line_correct_dimension_points(&cubic(), &above, &data, -1.5, &g),
+            -1
+        );
+    }
+
+    #[test]
+    fn a_tangent_line_with_a_solved_help_parameter_gets_the_projection_of_the_point() {
+        let g = globals();
+        let line = crate::construct::bond::tests::line((0.0, 1.0), (1.0, 0.0));
+        let (result, h1, h2) = spline_line_dimension_points(&cubic(), &line, &tangent(0.5, true), &g);
+        assert_eq!((result, h1.parameter(g.view.state, true)), (3, 0.5));
+        assert_eq!(h2.vector(g.view.state, true), Vec2::new(2.0, 1.0));
     }
 
     #[test]
