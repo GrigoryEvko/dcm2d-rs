@@ -137,6 +137,12 @@ impl<F: Application> System<F> {
     /// A parametric curve of the application (the type 4) takes the same path in the place of the spline: the masks of
     /// `DCM2_get_dimension_points` and `DCM2_correct_dimension_points` hold the type bits of the parametric types.
     ///
+    /// A DISTANCE (0) of a point and a parametric curve goes through `measure_undirected_distance` (0x40a310) to
+    /// `DCM2_dm_distance` with the target t. A correction gives m = t. Then, with no circle end and not two lines,
+    /// `DCM2_dimension_root_changed(g1, g2, dd, 1)` (0x38d540) can change the sign of m, which the result does not
+    /// read. `gdb` measured `cb_parametric_open`: the root test calls `DCM2_r_p_pa`, which asks the evaluator for P and
+    /// P′. A satisfied DISTANCE that is not between two points also asks `specified_half_spaces_satisfied` (0x40efa0).
+    ///
     /// # Panics
     ///
     /// For an other type, for other ends, and for the readout bit of the data: task B.3. Also for the panics of
@@ -147,8 +153,9 @@ impl<F: Application> System<F> {
         let kinds = [g1, g2].map(|g| self.geometry(g).kind);
         let curve = |k: GeometryKind| k == GeometryKind::SPLINE || k == GeometryKind::PARAMETRIC;
         let spline_first = curve(kinds[0]) && kinds[1] == GeometryKind::POINT;
+        let distance = node.kind == ConstraintKind::DISTANCE;
         assert!(
-            node.kind == ConstraintKind::COINCIDENT
+            (node.kind == ConstraintKind::COINCIDENT || (distance && kinds.contains(&GeometryKind::PARAMETRIC)))
                 && (spline_first || (kinds[0] == GeometryKind::POINT && curve(kinds[1])))
                 && node.flags & 1 == 0
                 && node.data.flags & DATA_HELP_POINTS == 0,
@@ -157,25 +164,47 @@ impl<F: Application> System<F> {
             kinds[0].0,
             kinds[1].0
         );
+        assert!(
+            !distance || self.d_directed_distance(d).0 == 0,
+            "satisfied (0x40f150) of a directed distance of a point and a parametric curve comes with task S.3"
+        );
         let globals = self.bond_globals();
         let (first, second) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        let target = if distance { t } else { 0.0 };
         let corrected = correct && {
             let (corrected, _) = if spline_first {
-                spline_point_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+                spline_point_correct_dimension_points(&first, &second, &node.data, target, &globals)
             } else {
-                point_spline_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+                point_spline_correct_dimension_points(&first, &second, &node.data, target, &globals)
             };
             corrected != 0
         };
         let m = if corrected {
-            0.0
+            target
         } else {
             match self.spline_point_measured_distance(&first, &second, &node.data, spline_first) {
                 Some(m) => m,
                 None => return false,
             }
         };
-        globals.linear > (m.abs() - t.abs()).abs()
+        if distance {
+            // `measure_undirected_distance` (0x40a310) with a3: no circle end and not two lines, thus the root test.
+            // Its result changes only the sign of m.
+            let _ = super::dynamic_root::dimension_root_changed(&first, &second, &node.data, 1, globals);
+        }
+        let satisfied = globals.linear > (m.abs() - t.abs()).abs();
+        if satisfied && distance {
+            return if node.equal.is_some() {
+                self.equal_distance_half_spaces_satisfied(d)
+            } else {
+                assert!(
+                    node.data.half_spaces == [0, 0],
+                    "half_space_satisfied of specified_half_spaces_satisfied (0x40efa0) comes with task S.3"
+                );
+                true
+            };
+        }
+        satisfied
     }
 
     /// The measure of `DCM2_dm_distance` (0x395570) after a correction with the result 0, for a spline and a point in

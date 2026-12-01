@@ -331,12 +331,15 @@ fn changed_root_function(t1: GeometryKind, t2: GeometryKind) -> Option<ChangedRo
 /// The original changes the dimension data itself, and `DCM2_preserve_base_root_information` (0x2b6f20 and
 /// 0x2b6fd0) writes back the two roots and the flags 0x10, 0x10000, 0x20000, and 0x40000. The root functions change
 /// only these values, and the restore obeys the same lock and byte +138 as the writes. Thus the copy gives the same
-/// result. `DCM2_parametric_disable_cache` has no effect for a point, a line, or a circle.
+/// result. `DCM2_parametric_disable_cache` (`disable_parametric_cache`) turns the evaluation cache of a parametric
+/// curve of the application off around the root function, and has no effect for the other types. A point and a curve
+/// take `DCM2_r_p_pa` or `DCM2_r_pa_p` ([`crate::construct::ellipse::r_p_pa`] and
+/// [`crate::construct::ellipse::r_pa_p`]).
 ///
 /// # Panics
 ///
 /// For the panics of [`dm_measurable_dimension`] and [`dm_measure_dimension`] in step 2, and for a root function
-/// with a curve end (task B.3). `DCM2_r_p_l` and `DCM2_r_l_p` also stop when the centre of the circle is nearer than A
+/// of a curve with a curve or a line (task B.3). `DCM2_r_p_l` and `DCM2_r_l_p` also stop when the centre of the circle is nearer than A
 /// to the line (`|c| < A`): that branch reads the dimension point of a dimension end (task G.7).
 #[must_use]
 pub fn dimension_root_changed(
@@ -360,6 +363,7 @@ pub fn dimension_root_changed(
         }
     }
     let stored = data.root(chirality);
+    let disabled = [g1, g2].map(disable_parametric_cache);
     let mut bond = BondData::with_root(Some(*g1), Some(*g2), Some(*data), true, 0, 0.0, globals);
     let mut flag = false;
     match changed_root_function(g1.kind, g2.kind) {
@@ -369,13 +373,40 @@ pub fn dimension_root_changed(
         Some(ChangedRoot::LinePoint) => {
             r_l_p(&mut bond);
         }
+        Some(ChangedRoot::PointCurve) => {
+            let _ = crate::construct::ellipse::r_p_pa(&mut bond);
+        }
+        Some(ChangedRoot::CurvePoint) => {
+            let _ = crate::construct::ellipse::r_pa_p(&mut bond);
+        }
         Some(curve) => panic!("{curve:?} of DCM2_dimension_root_changed (0x38d540) comes with task B.3"),
         None => {}
+    }
+    for (g, was_disabled) in [g1, g2].into_iter().zip(disabled) {
+        if was_disabled && let Some(curve) = g.parametric {
+            curve.curve.cache.borrow_mut().set_enabled(true);
+        }
     }
     if flag {
         return false;
     }
     stored != bond.kept_root()
+}
+
+/// `DCM2_parametric_disable_cache(g)` (0x7730b0): slot 177 of `g` gives the geometry, and a parametric curve of the
+/// application (the type 4) whose evaluation cache is on (slot 193, `param_cache_cacheing_enabled`, 0x76d370) turns
+/// the cache off (slot 197, 0x76de40, which also resets it). The result is `true` if the cache was turned off: the
+/// destructor (0x773100) then turns it on again (slot 198, 0x76de20), with no other change. O(1).
+fn disable_parametric_cache(g: &BondGeometry) -> bool {
+    let Some(curve) = g.parametric.filter(|_| g.kind == GeometryKind::PARAMETRIC) else {
+        return false;
+    };
+    let mut cache = curve.curve.cache.borrow_mut();
+    if !cache.enabled {
+        return false;
+    }
+    cache.set_enabled(false);
+    true
 }
 
 /// `DCM2_dimension_data::root_changed_due_to_loop_parametric_edge_reversal()` (dd slot 30, 0x81fd80): the XOR of

@@ -775,7 +775,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a specified half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, task S.3).
-    fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn equal_distance_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
         assert!(
             self.d_nodes[d].data.half_spaces == [0, 0],
             "DCM2_d_node_util::half_space_satisfied of DCM2_equal_distance_handler::half_spaces_satisfied (0x46f230) \

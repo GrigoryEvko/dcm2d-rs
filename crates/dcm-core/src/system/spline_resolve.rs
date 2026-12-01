@@ -186,7 +186,7 @@ impl<F: Application> System<F> {
     /// or 24 gives its dependee (`DCM2_d_node::dependee`, 0x7952b0). A dependee that is not `g` and does not have the
     /// flag gets the flag and goes onto the stack. A dependee of the type 4 then gets the same function with `all`
     /// false. O(b·s) in the b bonds and the s nodes of the stack.
-    fn stack_all_unmarked_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>, all: bool) {
+    pub(crate) fn stack_all_unmarked_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>, all: bool) {
         let bonds = if all {
             nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
         } else {
