@@ -36,6 +36,10 @@ pub const DIRECTED_D_OVERRIDES: [(u16, &str, u32); 14] = [
     (211, "DCM2_directed_d_node::mark_unresolvable", 0x41_4190),
 ];
 
+/// The pushes of `coi_to_parallel_fixed_line` (0x403c70): the two g nodes of the g stack and the d nodes of the d
+/// stack, each in the sequence of the pushes.
+pub type StackPushes = ([Id<GNode>; 2], Vec<Id<DNode>>);
+
 /// The slots that `DCM2_directed_support_d_node` (vtable 0xdb9f50) replaces, read with `gdb`: (slot, name,
 /// address).
 pub const SUPPORT_D_OVERRIDES: [(u16, &str, u32); 6] = [
@@ -103,15 +107,18 @@ impl<F: Application> System<F> {
     ///
     /// With no variable of the original DISTANCE (+312): F1 = `find_fixed_in_set(L1, 3)` and the parallel class of F1
     /// and L1 (`DCM2_g_node::parallel`, [`Self::same_parallel_class`]), then the same for F2 and L2. Then
-    /// `coi_to_parallel_fixed_line` of the second end of each support with F1 and F2. Only if the two give `true`, the
-    /// original and the nodes of the two stacks get the status `NOT_RESOLVABLE`.
+    /// `coi_to_parallel_fixed_line` of the second end of each support with F1 and F2, onto two shared stacks. Only if
+    /// the two give `true`, slot 29 (`set_status`) gives the original the status `NOT_RESOLVABLE`, then each d node of
+    /// the d stack from its top, and slot 29 of each g node of the g stack from its top gets the status 2. The
+    /// manager of the port has no `evaluation_exit_opportunity` of its own, thus the status `NOT_RESOLVABLE` has no
+    /// other effect.
     ///
     /// Measured with `gdb` in `x2_fixed_direction`: F1 and F2 are the fixed line F, the two parallel tests are true,
     /// and the first `coi_to_parallel_fixed_line` gives `false`.
     ///
     /// # Panics
     ///
-    /// For the two results `true` (the statuses of the stacks): task B.4 (part p). Also as the called functions.
+    /// As the called functions.
     pub fn mark_directed_unresolvable(&mut self, d: Id<DNode>) {
         let (original, [s1, s2]) = self.directed_parts(d);
         if self.dimension_has_variable(original) {
@@ -130,17 +137,20 @@ impl<F: Application> System<F> {
         if !self.same_parallel_class(f2, l2) {
             return;
         }
-        if !self.coi_to_parallel_fixed_line(self.ends_of(s1)[1], f1) {
+        let Some((g1, d1)) = self.coi_to_parallel_fixed_line(self.ends_of(s1)[1], f1) else {
             return;
-        }
-        if !self.coi_to_parallel_fixed_line(self.ends_of(s2)[1], f2) {
+        };
+        let Some((g2, d2)) = self.coi_to_parallel_fixed_line(self.ends_of(s2)[1], f2) else {
             return;
+        };
+        let status = crate::model::status::NodeStatus::NotResolvable as i32;
+        self.set_d_status(original, status);
+        for &x in d1.iter().chain(&d2).rev() {
+            self.set_d_status(x, status);
         }
-        not_ported(
-            "the NOT_RESOLVABLE statuses of mark_unresolvable",
-            0x41_4190,
-            "B.4 (part p)",
-        );
+        for &g in g1.iter().chain(&g2).rev() {
+            self.set_node_status(g, status);
+        }
     }
 
     /// `DCM2_g_node::find_fixed_in_set(3, flag)` (0x5f3da0): a fixed node (+140 is 0) that the d nodes with the
@@ -194,53 +204,89 @@ impl<F: Application> System<F> {
             .find_map(|&offset| self.find_fixed_in_set(offset, path))
     }
 
-    /// `coi_to_parallel_fixed_line(g, F, &g stack, &d stack)` (0x403c70): `true` if a COINCIDENT joins `g` to a
-    /// line whose direction two fixed points of the line give, and that direction is parallel to F. O(b²) in the
+    /// `coi_to_parallel_fixed_line(g, F, &g stack, &d stack)` (0x403c70): a COINCIDENT that joins `g` to a line L
+    /// with a fixed direction that is parallel to F. The result is `None` (`false`), or the pushes of the two stacks:
+    /// `g` and L onto the g stack, and the d nodes onto the d stack, in the sequence of the pushes. O(b²) in the
     /// COINCIDENT bonds.
     ///
-    /// The active COINCIDENT bonds of `g` (`store_all_active(6)`, 0x5ea880) come from
-    /// the last push. For a partner L that is a line, with no fixed set (`fixed_set`), the active COINCIDENT bonds of
-    /// L give the fixed points of L, from the last push. With less than two fixed points, the next bond follows.
+    /// The active COINCIDENT bonds of `g` (`store_all_active(6)`, 0x5ea880) come from the last push. For a partner L
+    /// that is a line (each other partner gives the next bond), the direction e of L is:
+    ///
+    /// - With a fixed set of L (`DCM2_g_node::fixed_set`, 0x5e6aa0): slot 52 (`direction(true, true)`) of the fixed
+    ///   set.
+    /// - Else the active COINCIDENT bonds of L, from the last push, give the fixed points of L (the geometry type 0,
+    ///   +140 is 0). The first is p1 with its d node s1. A second point p2 with the identity class (+144) of p1, if
+    ///   it is more than 0, is skipped. Else e = p1 − p2 (the positions of slot 50), and s2 is its d node. If L > |e|
+    ///   (the linear resolution, `comisd`, thus a NaN continues), or with less than two points, the next bond of `g`
+    ///   follows. Else e = `D3U_normalise(e)`.
+    ///
+    /// If |e × f| > A for the direction f of F (slot 172, the angular resolution A, a NaN continues), the next bond
+    /// follows. Else the pushes are `g` and L, then the COINCIDENT of `g` and L, s1, and s2 (s1 and s2 only from the
+    /// fixed points), and the result is `true`.
     ///
     /// Measured with `gdb` in `x2_fixed_direction`: the point p1 has one COINCIDENT (the support with L1), and L1 has
     /// one fixed point (p1). The result is `false`.
-    ///
-    /// # Panics
-    ///
-    /// For a line of a set, and for a line with two fixed points (the direction test and the pushes): task B.4 (part
-    /// p).
-    pub fn coi_to_parallel_fixed_line(&self, g: Id<GNode>, _line: Id<GNode>) -> bool {
+    #[must_use]
+    pub fn coi_to_parallel_fixed_line(&self, g: Id<GNode>, fixed: Id<GNode>) -> Option<StackPushes> {
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
         for &h in bonds.iter().rev() {
-            let other = self.partner(h);
-            if self.geometry(other).kind != GeometryKind::LINE {
+            let line = self.partner(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
                 continue;
             }
-            if self.my_set(other).is_some() {
-                not_ported(
-                    "fixed_set of a line in coi_to_parallel_fixed_line",
-                    0x40_3c70,
-                    "B.4 (part p)",
-                );
+            let mut d_pushes = vec![self.bonds[h].d_node];
+            let direction = match self.fixed_set_node(line, None) {
+                Some(set) => self.bond_geometry(set).direction(&view),
+                None => {
+                    let Some((e, s1, s2)) = self.direction_of_two_fixed_points(line, linear) else {
+                        continue;
+                    };
+                    d_pushes.extend([s1, s2]);
+                    e
+                }
+            };
+            let f = self.bond_geometry(fixed).direction(&view);
+            if direction.cross(f).abs() > angular {
+                continue;
             }
-            let mut line_bonds = Vec::new();
-            self.store_active_bonds_of_kind(other, ConstraintKind::COINCIDENT, None, &mut line_bonds);
-            let fixed_points = line_bonds
-                .iter()
-                .rev()
-                .map(|&q| self.partner(q))
-                .filter(|&q| self.geometry(q).kind == GeometryKind::POINT && self.g_nodes[q].fixed == FixedState::FIXED)
-                .count();
-            if fixed_points >= 2 {
-                not_ported(
-                    "the direction of two fixed points in coi_to_parallel_fixed_line",
-                    0x40_3c70,
-                    "B.4 (part p)",
-                );
-            }
+            return Some(([g, line], d_pushes));
         }
-        false
+        None
+    }
+
+    /// The direction of the line `line` from two of its fixed points, with the d nodes of the two points: the steps of
+    /// [`Self::coi_to_parallel_fixed_line`] for a line with no fixed set. `None` for less than two points, or for two
+    /// points nearer than `linear`. O(b) in the COINCIDENT bonds of the line.
+    fn direction_of_two_fixed_points(&self, line: Id<GNode>, linear: f64) -> Option<(Vec2, Id<DNode>, Id<DNode>)> {
+        let view = self.bond_globals().view;
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let mut first: Option<(Id<GNode>, Id<DNode>)> = None;
+        for &q in bonds.iter().rev() {
+            let p = self.partner(q);
+            if self.geometry(p).kind != GeometryKind::POINT || self.g_nodes[p].fixed != FixedState::FIXED {
+                continue;
+            }
+            let Some((p1, s1)) = first else {
+                first = Some((p, self.bonds[q].d_node));
+                continue;
+            };
+            let class = self.g_nodes[p1].identity_class;
+            if class > 0 && class == self.g_nodes[p].identity_class {
+                continue;
+            }
+            // The original reads the second point first.
+            let second = self.bond_geometry(p).value(&view);
+            let e = self.bond_geometry(p1).value(&view) - second;
+            if linear > e.length() {
+                return None;
+            }
+            return Some((e.normalised(), s1, self.bonds[q].d_node));
+        }
+        None
     }
 
     /// The test of `DCM2_directed_d_node::reset_for_compute(a1)` (slot 189, 0x3feaa0) after the base

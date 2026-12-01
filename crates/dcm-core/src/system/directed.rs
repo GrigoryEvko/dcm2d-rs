@@ -635,39 +635,62 @@ impl<F: Application> System<F> {
     /// line of a lock direction, and it is perpendicular. The XDistance tests three lines, and the third is
     /// perpendicular.
     ///
-    /// # Panics
-    ///
-    /// For the last commands 4 and 7 with model changes (the move transform, `set_move_transform` and slot 241):
-    /// task B.4 (part p).
-    fn find_fixed_line(&self, c: &Constructor, v: Vec2, kind: ConstraintKind, aligned: bool) -> Option<Id<GNode>> {
-        if matches!(self.partitions[c.p].last_command, 4 | 7) {
-            not_ported("the move transform of find_fixed_line", 0x3b_b980, "B.4 (part p)");
+    /// With the last command 4 or 7 (a move) and an entry of the line in the model changes of the partition (+2664,
+    /// with a count more than 0), the line gets the transform of its entry for the test (`set_move_transform`,
+    /// 0x5f4280), and slot 241 (`reset_geometry_transform(false)`) after the test.
+    fn find_fixed_line(&mut self, c: &Constructor, v: Vec2, kind: ConstraintKind, aligned: bool) -> Option<Id<GNode>> {
+        let moving = matches!(self.partitions[c.p].last_command, 4 | 7);
+        for g in nodes_of(&self.g_nodes, &self.g_lists, c.unknown) {
+            if self.g_nodes[g].fixed != FixedState::FIXED || self.geometry(g).kind != GeometryKind::LINE {
+                continue;
+            }
+            if self.being_dragged_directly(g, false) {
+                continue;
+            }
+            let moved = self.partitions[c.p]
+                .model_changes
+                .as_ref()
+                .filter(|_| moving)
+                .and_then(|changes| {
+                    changes
+                        .nodes
+                        .iter()
+                        .position(|&x| x == g)
+                        .map(|i| changes.transforms[i])
+                });
+            let passes = match moved {
+                Some(t) => {
+                    self.set_move_transform(g, &t);
+                    let passes = self.fixed_line_test(g, v, kind, aligned);
+                    self.temp_move_reset_geometry_transform(g);
+                    passes
+                }
+                None => self.fixed_line_test(g, v, kind, aligned),
+            };
+            if passes {
+                return Some(g);
+            }
         }
+        None
+    }
+
+    /// The test of [`Self::find_fixed_line`] for the fixed line `g`. O(1).
+    fn fixed_line_test(&self, g: Id<GNode>, v: Vec2, kind: ConstraintKind, aligned: bool) -> bool {
         let view = self.bond_globals().view;
         let angular = self.globals.resolutions.angular;
-        nodes_of(&self.g_nodes, &self.g_lists, c.unknown)
-            .into_iter()
-            .find(|&g| {
-                if self.g_nodes[g].fixed != FixedState::FIXED || self.geometry(g).kind != GeometryKind::LINE {
-                    return false;
+        let d = self.bond_geometry(g).direction(&view);
+        match kind {
+            ConstraintKind::PERPENDICULAR => !jbe(angular, v.dot(d).abs()),
+            ConstraintKind::PARALLEL => {
+                let parallel = !jbe(angular, v.cross(d).abs());
+                if aligned {
+                    parallel && !jbe(v.normalised().dot(d), angular)
+                } else {
+                    parallel
                 }
-                if self.being_dragged_directly(g, false) {
-                    return false;
-                }
-                let d = self.bond_geometry(g).direction(&view);
-                match kind {
-                    ConstraintKind::PERPENDICULAR => !jbe(angular, v.dot(d).abs()),
-                    ConstraintKind::PARALLEL => {
-                        let parallel = !jbe(angular, v.cross(d).abs());
-                        if aligned {
-                            parallel && !jbe(v.normalised().dot(d), angular)
-                        } else {
-                            parallel
-                        }
-                    }
-                    _ => false,
-                }
-            })
+            }
+            _ => false,
+        }
     }
 
     /// `DCM2_dimension_data::dm_directed_help_vectors(u, G1, G2, &h1, &h2)` (0x391010): the result flag and the two

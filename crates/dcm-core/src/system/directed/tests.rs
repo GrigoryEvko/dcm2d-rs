@@ -378,8 +378,41 @@ fn find_fixed_in_set_finds_the_fixed_line_through_the_parallels() {
 #[test]
 fn a_line_with_one_fixed_point_is_not_a_parallel_fixed_line() {
     let (s, _, _, [f, ..], [p1, p2]) = constructed();
-    assert!(!s.coi_to_parallel_fixed_line(p1, f));
-    assert!(!s.coi_to_parallel_fixed_line(p2, f));
+    assert!(s.coi_to_parallel_fixed_line(p1, f).is_none());
+    assert!(s.coi_to_parallel_fixed_line(p2, f).is_none());
+}
+
+/// The fixed points 1 at (0, 0) and 2 at (2, 0), the line 3 through them with the COINCIDENT d nodes 4 and 5, the
+/// free point 6 with the COINCIDENT 7 to the line, and the two fixed lines 8 (horizontal) and 9 (vertical).
+#[test]
+fn two_fixed_points_give_the_direction_of_a_line() {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+    app.shapes.insert(2, Shape::Point([2.0, 0.0]));
+    app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    app.shapes.insert(6, Shape::Point([1.0, 0.0]));
+    app.shapes.insert(8, Shape::Line([0.0, 2.0], [1.0, 0.0]));
+    app.shapes.insert(9, Shape::Line([0.0, 2.0], [0.0, 1.0]));
+    for k in [4, 5, 7] {
+        app.dimensions.insert(k, (DType::Coincident, 0.0));
+    }
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let [a, b, line, g, horizontal, vertical] =
+        [1, 2, 3, 6, 8, 9].map(|k| s.add_g(AppPtr::from_addr(k)).expect("a geometry"));
+    for x in [a, b, horizontal, vertical] {
+        s.fix(x);
+    }
+    let sa = s.add_d(AppPtr::from_addr(4), a, line).expect("a COINCIDENT");
+    let sb = s.add_d(AppPtr::from_addr(5), b, line).expect("a COINCIDENT");
+    let coincident = s.add_d(AppPtr::from_addr(7), g, line).expect("a COINCIDENT");
+    let (nodes, d_nodes) = s
+        .coi_to_parallel_fixed_line(g, horizontal)
+        .expect("a line parallel to the fixed line");
+    assert_eq!(nodes, [g, line]);
+    assert_eq!(d_nodes.len(), 3);
+    assert_eq!(d_nodes[0], coincident);
+    assert!(d_nodes.contains(&sa) && d_nodes.contains(&sb));
+    assert!(s.coi_to_parallel_fixed_line(g, vertical).is_none());
 }
 
 #[test]
