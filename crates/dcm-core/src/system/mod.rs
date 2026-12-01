@@ -498,6 +498,10 @@ pub struct Partition {
     /// that it cannot resolve, and `initialise_nodes` (0x640540) writes 0. The solve of a subdiagram reads the system
     /// only through `&self`, thus it is a cell.
     pub dependence_unresolvable: core::cell::Cell<bool>,
+    /// The fourth argument of `resolve_geometries` (0x64f210) in `autocon_evaluate(flag)` (0x2975e0): it goes through
+    /// `prepare_for_resolve` to `prune_overconstrained(flag)` (0x644410), which gives it to `prune_equivalent`. The
+    /// other callers give `false`.
+    pub autocon_prune: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -592,6 +596,7 @@ impl Partition {
             auto_radii: None,
             autodim_masks: autodim::Masks::default(),
             dependence_unresolvable: core::cell::Cell::new(false),
+            autocon_prune: false,
         }
     }
 }
