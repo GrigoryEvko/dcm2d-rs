@@ -126,6 +126,10 @@ pub struct NumericG {
     /// The record +120: the record whose minor radius this record shares (the minor radius step of
     /// `remove_equivalence_with`), as its index (+64). 0 for the null pointer, which `initialise` writes.
     pub minor_radius_to: i32,
+    /// The double +80 of the numeric geometry (+136): `init_numeric_g` (0xab7f00) writes the scale S of the subdiagram
+    /// (+432) there for an anisotropically scalable set (the types 8 and 9). The constructor of
+    /// `DCM2_numeric_geometry` (0x74dca0) writes the pair at +72 and +80 with the same constant as +40.
+    pub scale_scale: f64,
 }
 
 impl NumericG {
@@ -153,6 +157,7 @@ impl NumericG {
             parameter_scale: 1.0,
             radius_to: 0,
             minor_radius_to: 0,
+            scale_scale: 1.0,
         }
     }
 }
@@ -453,6 +458,11 @@ pub struct Subdiagram {
     /// writes that result to the byte +359. The base slot 8 is not called, thus the field stays 0 for each other
     /// subdiagram.
     pub last_chance_drag_mode: i32,
+    /// `true` for a `DCM2_scalable_set_subdiagram` (vtable 0xe161f8, constructor 0x955180): its slot 16
+    /// (`should_use_homotopy`, 0x9569f0) gives 0. Its slot 8 (`scaling_centre_fixed`, 0x9569d0) gives the byte +3672,
+    /// which is 0 in the port, because the compute of a set with a scaling centre geometry is a named stop. Thus its
+    /// slot 2 (`set_too_many_constraints`, 0x9569e0) does not occur, and the byte +3673 stays 0.
+    pub scalable_set: bool,
 }
 
 impl Subdiagram {
@@ -542,6 +552,7 @@ impl Subdiagram {
             singular_count: 0,
             singular_list: Vec::new(),
             last_chance_drag_mode: 0,
+            scalable_set: false,
         }
     }
 
@@ -680,6 +691,12 @@ impl<F: Application> System<F> {
     /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
     /// `all_connected` read the children, the sets, and the renormalised nodes ([`Self::member_renormalised`]).
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+        // Slot 36 (`all_connected`) of an equal size is `DCM2_equal_size::all_connected` (0x269950), also for a size of
+        // the application (measured with `gdb` in the vtable of `DCM2_external_equal_dist`).
+        if self.g_nodes[g].equal_size.is_some() {
+            self.member_equal_size(walk, g, arriving);
+            return;
+        }
         if !walk.visited.insert(g) {
             return;
         }
@@ -997,22 +1014,29 @@ impl<F: Application> System<F> {
                 let size = self
                     .equal_size_of_d(d)
                     .expect("an internal distance of an EQUAL_DISTANCE has its equal size (slot 77)");
-                self.member_equal_size(walk, size);
+                self.member_equal_size(walk, size, None);
             }
         }
     }
 
-    /// `DCM2_equal_size::all_connected(search, hes)` (0x269950) with `DCM2_subdiagram_data`, from an internal equal
-    /// dimension (LABEL_19 of `all_con_hn`: slot 77 gives the equal size, slot 76 the hes node as the caller). O(h +
-    /// b + r) in the hes nodes, the bonds, and the radius bonds of the equal size, plus the walk below them.
+    /// `DCM2_equal_size::all_connected(search, caller)` (0x269950) with `DCM2_subdiagram_data`. The walk gets to an
+    /// equal size from an internal equal dimension (LABEL_19 of `all_con_hn`: slot 77 gives the equal size, slot 76
+    /// the hes node as the caller), or through `next` (slot 36 of the size, for a seed or a bond of the size, with
+    /// the bond `arriving`). O(h + b + r) in the hes nodes, the bonds, and the radius bonds of the equal size, plus
+    /// the walk below them.
     ///
     /// 1. `second_visit` (0x269860): an equal size with the flag of the walk stops (slot 22, `flag_equal_size`, is
     ///    the base function). Else it gets the flag. The hes caller goes to `hes_hit` (0x26a080), which calls `g_hit`
-    ///    of the g node of the hes node, the equal size. With `false`, the equal size gives nothing.
+    ///    of the g node of the hes node, the equal size. Each other caller goes to `g_hit` of the size. With `false`,
+    ///    the equal size gives nothing.
     /// 2. For each hes node of the list (+528) from the head, slot 17 (0x269ae0) gives `true`, also for a passive
     ///    hes node. The g nodes of the two bonds of its d node get `next` with no caller bond.
-    /// 3. `all_con_hn` and `all_con_hr` of the node data of the equal size.
-    fn member_equal_size(&self, walk: &mut MemberWalk, size: Id<GNode>) {
+    /// 3. `all_con_hn` (with the caller, which is a bond only through `next`) and `all_con_hr` of the node data of
+    ///    the equal size.
+    ///
+    /// Measured with `gdb` in the generated `wide` model 17538 (the `re_evaluate` after the freeze of the line 6): a
+    /// walk of `seek_numerical` from the size of the application goes through its EQUAL to the point 4.
+    fn member_equal_size(&self, walk: &mut MemberWalk, size: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(size) || !self.member_g_hit(walk, size) {
             return;
         }
@@ -1022,7 +1046,7 @@ impl<F: Application> System<F> {
                 self.member_next(walk, self.bonds[h].g_node, None);
             }
         }
-        self.member_bonds(walk, size, None);
+        self.member_bonds(walk, size, arriving);
         self.member_radius_bonds(walk, size);
     }
 
@@ -1313,9 +1337,13 @@ impl<F: Application> System<F> {
     /// `box_copy_parametric` (0xaa8f00) does not run. The flagged d nodes of the callers are the d nodes of the v
     /// records (slot 65, `actual_d_node`, of each record with slot 3, `a_d_node`).
     ///
+    /// A set (the type bits 0x4000380) first boxes each of its members (slot 26) with this function. The types of a set
+    /// are not in the two masks, thus the set itself adds nothing.
+    ///
     /// # Panics
     ///
-    /// For a set (the recursion into its members) and for the panics of [`Self::box_parametric`].
+    /// For a set in the solving mode 5 (`box_set_perpendicular_line_intersections`) and for the panics of
+    /// [`Self::box_parametric`].
     pub(super) fn box_except_lines(
         &self,
         s: &Subdiagram,
@@ -1325,10 +1353,16 @@ impl<F: Application> System<F> {
         parametric: Option<&mut i32>,
     ) {
         let geometry = self.geometry(g);
-        assert!(
-            geometry.type_bit & SET_TYPE_BITS == 0,
-            "the box of a set (box_geometry_except_lines, 0xabcff0) comes with task N.3"
-        );
+        let mut parametric = parametric;
+        if geometry.type_bit & SET_TYPE_BITS != 0 {
+            for member in self.set_members(g) {
+                self.box_except_lines(s, member, bbox, boxed, parametric.as_deref_mut());
+            }
+            assert!(
+                self.partitions[self.subdiagram_partition(s)].mode != 5,
+                "box_set_perpendicular_line_intersections (0xabcff0) of the solving mode 5 comes with task N.3"
+            );
+        }
         let Ok(kind) = u32::try_from(geometry.kind.0) else {
             return;
         };

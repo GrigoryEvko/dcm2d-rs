@@ -97,8 +97,8 @@ fn library_path() -> PathBuf {
 /// The file name of the request that calls a stub of the C library, not a scenario.
 const STUB_REQUEST: &str = "stub";
 
-/// The name of a function that is a stub of the C library: `DCM_deduce_constraints0(ds, value1, value2, d_type)`.
-const STUB_FUNCTION: &std::ffi::CStr = c"DCM_deduce_constraints0";
+/// The name of a function that is a stub of the C library: `DCM_autodimension2(ds, options)`.
+const STUB_FUNCTION: &std::ffi::CStr = c"DCM_autodimension2";
 
 /// Call [`STUB_FUNCTION`] of the C library with null arguments. The stub reads no argument and stops the process.
 fn call_stub() -> ! {
@@ -107,14 +107,12 @@ fn call_stub() -> ! {
     let library =
         Library::open(&path).unwrap_or_else(|error| panic!("cannot open the C library {}: {error}", path.display()));
     let address = library.symbol(STUB_FUNCTION).expect("the C library exports the stub");
-    // SAFETY: the symbol is a C function with a system, two doubles, and a constraint type. The stub reads no argument.
+    // SAFETY: the symbol is a C function with a system and a pointer to the options. The stub reads no argument.
     let stub = unsafe {
-        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, f64, f64, c_int) -> c_int>(
-            address.as_ptr(),
-        )
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>(address.as_ptr())
     };
     // SAFETY: refer to the transmute. The stub does not return.
-    unsafe { stub(std::ptr::null_mut(), 0.0, 0.0, 0) };
+    unsafe { stub(std::ptr::null_mut(), std::ptr::null_mut()) };
     panic!("the stub {} returned", STUB_FUNCTION.to_string_lossy())
 }
 
@@ -323,16 +321,19 @@ fn each_scenario_file_has_a_test() {
 /// error entry with the name of the stub, and the runner deletes the system.
 #[test]
 fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
-    let log = run_child("cb_autocon", false, usize::MAX).expect("the runner stops before the stub");
+    let log = run_child("cb_autodim", false, usize::MAX).expect("the runner stops before the stub");
     let stop = log
         .errors()
         .find(|entry| matches!(entry, Entry::Error { context, .. } if context == "call"))
         .unwrap_or_else(|| panic!("the log has no stop of the step call:\n{log}"));
-    assert!(stop.to_string().contains("DCM_autoconstrain has no port"), "{stop}");
+    assert!(
+        stop.to_string().contains("DCM_add_autodimension_mask has no port"),
+        "{stop}"
+    );
     assert!(
         !log.entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "DCM_autoconstrain")),
+            .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "DCM_add_autodimension_mask")),
         "the runner called the stub:\n{log}"
     );
     assert!(
@@ -344,11 +345,10 @@ fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // The child calls `DCM_deduce_constraints0`, which is a stub of the C library.
-    let cause =
-        run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_deduce_constraints0 stops the child process");
+    // The child calls `DCM_autodimension2`, which is a stub of the C library.
+    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_autodimension2 stops the child process");
     assert!(
-        cause.contains("DCM_deduce_constraints0 has no implementation yet"),
+        cause.contains("DCM_autodimension2 has no implementation yet"),
         "{cause}"
     );
 }

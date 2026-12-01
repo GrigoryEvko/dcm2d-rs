@@ -97,7 +97,10 @@ impl<F: Application> System<F> {
     /// 2. With no D: the stack of the prunes, from the top. Each d node with an active first bond gets slot 58
     ///    (`prune`, the status 14), then `DCM2_prune_repeated_constraint(d, stack, true)` (0x8e72d0) and
     ///    `DCM2_prune_repeated_equal_distance(d, stack)` (0x8e62a0) with the second stack
-    ///    ([`Self::guard_prune_repeated`]).
+    ///    ([`Self::prune_repeated_constraint_of_stack`] with the self symmetry byte `true`, and
+    ///    [`Self::prune_repeated_equal_distance_of_used`]). The first function returns at once for an EQUAL_DISTANCE
+    ///    (the type 13), and calls `prune_symmetric` (0x8e6530) and `prune_all_pinned` (0x84e980) for the two ends of
+    ///    `d`. The second calls `prune_equal_distance` (0x8e5dc0) for the two ends.
     /// 3. With D: the walk of the circles of lines 162 to 397 (the decompiled text), which can make a COINCIDENT in
     ///    D.
     ///
@@ -134,7 +137,9 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 self.prune_without_t_nodes(d, NodeStatus::Pruned);
-                self.guard_prune_repeated(p, d);
+                let repeated = stacks.repeated.clone();
+                self.prune_repeated_constraint_of_stack(d, &repeated, true);
+                self.prune_repeated_equal_distance_of_used(d, &repeated);
             }
         }
         result
@@ -392,34 +397,6 @@ impl<F: Application> System<F> {
         };
         stacks.repeated.extend(repeated.map(d));
         stacks.prune.push(d(prune));
-    }
-
-    /// The guard of `DCM2_prune_repeated_constraint(d, stack, true)` (0x8e72d0) and
-    /// `DCM2_prune_repeated_equal_distance(d, stack)` (0x8e62a0) after the prune of `d`. O(1).
-    ///
-    /// The first function returns at once for an EQUAL_DISTANCE (the type 13). For the types 73 and 75 to 77, it
-    /// calls `propagate_teqd`. Else it calls `prune_symmetric` (0x8e6530, on the star d nodes of a symmetry, the
-    /// type 40) and `prune_all_pinned` (0x84e980, on the pins of the patterns) for the two ends of `d`. The second
-    /// function calls `prune_equal_distance` (0x8e5dc0) for the two ends. Interpretation: with no SYMMETRIC (global
-    /// data +52), no PATTERNED (+80), no constraint of the type 30 (+168), and no EQUAL_DISTANCE (+60), these
-    /// functions find nothing. Measured in `x2_comsol_model1`: no change.
-    ///
-    /// # Panics
-    ///
-    /// For a count that is not 0, and for the types 73 and 75 to 77: task B.5.
-    fn guard_prune_repeated(&self, p: Id<Partition>, d: Id<DNode>) {
-        let data = self.partitions[p].global_data;
-        let kind = self.d_nodes[d].kind.0;
-        assert!(
-            kind == 13
-                || (!matches!(kind, 73 | 75..=77)
-                    && data.symmetric == 0
-                    && data.patterned == 0
-                    && data.type_30 == 0
-                    && data.equal_distances == 0),
-            "DCM2_prune_repeated_constraint (0x8e72d0) and DCM2_prune_repeated_equal_distance (0x8e62a0) with \
-             symmetries, patterns, or equal distances come with task B.5"
-        );
     }
 }
 

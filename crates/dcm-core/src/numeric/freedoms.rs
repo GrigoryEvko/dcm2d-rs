@@ -60,11 +60,11 @@ impl<F: Application> System<F> {
     /// With `translations` clear, the loop of the v records (LABEL_15) looks for an e node (slot 4) that is dragged.
     /// No v record of the port is an e node. Thus the first member that is a concentric geometry
     /// (`a_concentric_geometry`) or a set gets the fixed type 2 in its components 0 and 1 (LABEL_28). A subdiagram with
-    /// no such member stays as it is.
+    /// no such member stays as it is. A set record gets the same two fixed types (LABEL_28 does not test the type).
     ///
     /// # Panics
     ///
-    /// For `translations` (the flags of the linear patterns, task N.3), and for a set member.
+    /// For `translations` (the flags of the linear patterns, task N.3).
     pub fn fix_translational_freedom(&self, s: &mut Subdiagram, translations: bool) {
         assert!(
             !translations,
@@ -80,10 +80,6 @@ impl<F: Application> System<F> {
         let Some(i) = found else {
             return;
         };
-        assert!(
-            self.geometry(s.g[i].node).type_bit & SET_TYPE_BITS == 0,
-            "a set member in fix_translational_freedom (0xac6b40) comes with task N.3"
-        );
         set_fixed(&mut s.g[i], 0, RIGID_MOTION);
         set_fixed(&mut s.g[i], 1, RIGID_MOTION);
     }

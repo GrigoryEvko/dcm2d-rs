@@ -356,6 +356,8 @@ impl<F: Application> System<F> {
         self.use_g2(p);
         self.set_solving_mode(p, mode);
         self.partitions[p].compute_statuses = true;
+        // The changed flag of the deduce object (+2712, its +64).
+        self.partitions[p].deduce.changed = true;
         let post = self.globals.options.get(keys::STATUSES_MODE);
         self.partitions[p].jiggle_mode = post == 0;
         let solved = self.move_steps(p, data, post == 1);

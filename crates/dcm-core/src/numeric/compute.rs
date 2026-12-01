@@ -160,8 +160,14 @@ impl<F: Application> System<F> {
             quick: s.quick,
         };
         self.store_transform_substitutions(s);
+        // `regenerate_scalable_parametrics` (0xab8e50): slot 226 of each member of the types 7 to 9. Slot 226 of a
+        // bi-scalable set is `DCM2_set_g_node::regenerate_parametrics` (0x95ccd0), which walks only the members of
+        // the set.
         assert!(
-            s.g.iter().all(|r| !(7..=9).contains(&self.geometry(r.node).kind.0)),
+            s.g.iter().all(|r| {
+                let kind = self.geometry(r.node).kind.0;
+                !(7..=9).contains(&kind) || (kind == 9 && self.set_members(r.node).is_empty())
+            }),
             "regenerate_scalable_parametrics (compute, 0x762f50) is not in the slice"
         );
         // v93 and v110: two caches of the same state. A pass with f3 = 1 saves its failed state into the second.
@@ -377,12 +383,14 @@ impl<F: Application> System<F> {
         if !regenerated {
             result = 0;
         }
+        // Slot 76 of a set (`DCM2_set_g_node::unacceptable_geometry_solution`, 0x95cf70) walks the members, thus a set
+        // with no member gives `false`.
         for &g in &members {
             let geometry = self.geometry(g);
             assert!(
-                geometry.kind.0 != 6 && geometry.type_bit & 0x0400_0380 == 0,
-                "unacceptable_geometry_solution (slot 76, 0x5e8160) of a conic or a set in compute (0x762f50) comes \
-                 with task B.3"
+                geometry.kind.0 != 6 && (geometry.type_bit & 0x0400_0380 == 0 || self.set_members(g).is_empty()),
+                "unacceptable_geometry_solution (slot 76, 0x5e8160) of a conic or a set with members in compute \
+                 (0x762f50) comes with task B.3"
             );
         }
         if result == SOLVED_LOOSE && !s.flag_371 {
@@ -489,7 +497,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. No user abort (`DCM2_user_abort` with option 10040).
     /// 2. Option 10260 (`FLARGE_CHANGE_SOLVING`) is on.
-    /// 3. `should_use_homotopy` (slot 16): the base function gives `true` with no call, and a last chance gives 0.
+    /// 3. `should_use_homotopy` (slot 16): the base function gives `true` with no call, and a last chance and a
+    ///    scalable set subdiagram (0x9569f0) give 0.
     /// 4. The dword +384 is −1: the constructor writes −1, and the port has no writer.
     /// 5. No regenerated parametric (`contains_a_regenerated_parametric`, 0xaaffd0).
     /// 6. The dimension system byte +2753 (`compute_in_steps`) is clear, or +2754 (`try_harder_steps`, the try-harder
@@ -497,7 +506,8 @@ impl<F: Application> System<F> {
     /// 7. No v record is a linear inequality (`compute` stops at them before the passes).
     #[must_use]
     pub fn try_homotopy_solving(&mut self, p: Id<Partition>, s: &Subdiagram) -> bool {
-        if self.user_abort(false) || !self.globals.options.flag(LARGE_CHANGE_SOLVING) || s.last_chance {
+        if self.user_abort(false) || !self.globals.options.flag(LARGE_CHANGE_SOLVING) || s.last_chance || s.scalable_set
+        {
             return false;
         }
         let partition = &self.partitions[p];

@@ -144,8 +144,8 @@ impl<F: Application> System<F> {
     /// node (refer to [`Self::isolated`]) gets no reset: the partition keeps its solve state. The original then calls
     /// slot 21 of each soft reference (+216) to the node (the port has none), removes the node from the state check
     /// (`DCM2_state_check::remove`, 0x9cd490), and clears the byte +2428. A node that is not isolated gets `reset(1, 0,
-    /// 1, 0)`. Then slot 21 of the node ([`Self::erase_g_node`]), the deduce byte (+2712, its +64, no state in the port),
-    /// and the changed status 4.
+    /// 1, 0)`. Then slot 21 of the node ([`Self::erase_g_node`]), the changed flag of the deduce object (+2712, its
+    /// +64), and the changed status 4.
     pub(crate) fn erase_g_in(&mut self, p: Id<Partition>, g: Id<GNode>) {
         if self.isolated(g) {
             let partition = &mut self.partitions[p];
@@ -157,6 +157,7 @@ impl<F: Application> System<F> {
             self.reset_with(p, true, false, true, false);
         }
         self.erase_g_node(g);
+        self.partitions[p].deduce.changed = true;
         self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
     }
 

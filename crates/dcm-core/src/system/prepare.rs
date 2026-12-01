@@ -1107,6 +1107,14 @@ impl<F: Application> System<F> {
         partition.balance_valid = false;
         partition.changed_status = 4;
         partition.solved_statuses_set = false;
+        // `unset_all_singular` (0x97c300): the status of the degree of singularity (manager +2508) becomes 4
+        // (`DCM_DOS_UNKNOWN`), and with the byte +3092 the singular bits (+228 bit 0x10) of the d, r, and e nodes go.
+        // Measured with a watchpoint in `api_3998_30`: the reset of `erase_node(d)` writes the 4.
+        if partition.singular_set {
+            partition.singular_vs.clear();
+            partition.singular_set = false;
+        }
+        self.dos_status = 4;
     }
 
     /// `DCM2_idimension_system::prepare(command, &last, a3)` (0x6413f0) with no out-parameter: the result of
@@ -1374,11 +1382,12 @@ impl<F: Application> System<F> {
 
     /// The steps of `evaluate` (0x64f570) before `resolve_geometries`: `set_solving_mode`, the byte +2436 = 1,
     /// `save_state` with the new mode, `enable_cacheing` on the unknown, the resolved, and the unresolved list, and
-    /// `prepare(1, &last, false)`. The bytes +3272 = 0 and +64 of the object at +2712 = 1 have no reader in the
-    /// port. The result is the result of `prepare`. O(n log n), as `prepare`.
+    /// `prepare(1, &last, false)`. The byte +3272 = 0 has no reader in the port, and the changed flag of the deduce
+    /// object (+2712, its +64) becomes 1. The result is the result of `prepare`. O(n log n), as `prepare`.
     pub fn evaluate_prepare(&mut self, p: Id<Partition>, mode: i32, list: &[Id<GNode>]) -> bool {
         self.set_solving_mode(p, mode);
         self.partitions[p].compute_statuses = true;
+        self.partitions[p].deduce.changed = true;
         let mode = self.partitions[p].mode;
         self.save_state(p, mode, list);
         let partition = &self.partitions[p];

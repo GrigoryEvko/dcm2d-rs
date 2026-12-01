@@ -502,6 +502,10 @@ impl<F: Application> System<F> {
             self.activate_equal_relative_transform(d);
             return;
         }
+        if self.is_external_equal_d(d) {
+            self.activate_external_equal_d(d);
+            return;
+        }
         self.d_nodes[d].unusable = false;
         self.set_n_constraints(d);
         let [h1, h2] = self.d_nodes[d].bonds;

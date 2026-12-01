@@ -150,6 +150,8 @@ impl<F: Application> System<F> {
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
         self.set_creation_number(node);
+        // The plain g node of the default case sets the changed flag of the deduce object (+2712, its +64).
+        self.partitions[p].deduce.changed = true;
         self.update_g_cache(node, true, 0);
         if matches!(self.partitions[p].e_status, 1 | 2) {
             self.resolve_new_g_node(p, node);

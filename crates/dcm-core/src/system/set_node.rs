@@ -340,8 +340,9 @@ impl<F: Application> System<F> {
     /// members.
     ///
     /// - A scalable, a uni-, or a bi-scalable set (`DCM2_non_rigid_set::jiggle`, 0x7345c0): no move if the global
-    ///   fixed state is not 2, or if the fixed freedoms of `fixed_freedoms` are 0. A set with no member has no freedom
-    ///   (`analyse_symmetries`), thus it does not move.
+    ///   fixed state is not 2, or if the free freedoms of slot 88 (`fixed_freedoms`, the base 0x733160 with `true`,
+    ///   [`Self::non_rigid_set_freedoms`]) are 0. A set with no member has no freedom (`analyse_symmetries`), thus it
+    ///   does not move.
     /// - A rigid set (`DCM2_set_g_node::jiggle`, 0x9638c0): no move if the set is unmovable (slot 94). Else the
     ///   perturbation generator of `size` and `rotate` makes `make_transform1((0, 0), factor)` with the factor of the
     ///   jiggler, and the jiggler counts one more. With no fixed member (slot 87), slot 236 (`transform_geometry`,
@@ -349,7 +350,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a scalable set with members, and for a rigid set with a fixed member (the transform from the fixed member,
+    /// For a scalable set with free freedoms, and for a rigid set with a fixed member (the transform from the fixed member,
     /// 0x963a6a): task C.1ev.
     pub(crate) fn jiggle_set(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
         let data = self.app_set_data(g);
@@ -357,9 +358,11 @@ impl<F: Application> System<F> {
             if self.global_fixed_state(g) != 2 {
                 return false;
             }
+            let (free, _, _) = self.non_rigid_set_freedoms(g, true);
             assert!(
-                self.analyse_set_symmetries(g).total() == 0,
-                "DCM2_non_rigid_set::jiggle (0x7345c0) of a set with members comes with task C.1ev"
+                free.total() == 0,
+                "the move of DCM2_non_rigid_set::jiggle (0x7345c0) of a set with free freedoms (slot 374, \
+                 make_appropriate_jiggle, and fixed_axis) comes with task C.1fg"
             );
             return false;
         }
@@ -472,9 +475,8 @@ impl<F: Application> System<F> {
     /// - `DCM2_ani_scalable_set_g_node` (0x274b50): slot 88 (`fixed_freedoms(&free, true)`) gives a count that is
     ///   not 0 and no free freedom ([`Self::non_rigid_set_fixed_freedoms`]).
     ///
-    /// # Panics
-    ///
-    /// For a free set with a fixed member: `analyse_fixed_dofs` (0x9698a0) has no port.
+    /// The fixed freedoms of `DCM2_set_g_node` are the dwords +4 and +8 of the description (`sar rax, 20h` and `add
+    /// eax, edx` at 0x95d707), and those of the scalable set are the dwords +0, +4, and +8.
     fn calculate_set_unmovable(&self, set: Id<GNode>) -> bool {
         let data = self.app_set_data(set);
         if data.kind.anisotropic() {
@@ -487,19 +489,21 @@ impl<F: Application> System<F> {
         if data.fixed_members <= 0 {
             return false;
         }
-        panic!("DCM2_set_utils::analyse_fixed_dofs (0x9698a0) of a set with a fixed member comes with task C.1ev")
+        let fixed = self.analyse_fixed_dofs(set, true);
+        if data.kind == SetKind::Rigid {
+            fixed.rotations.wrapping_add(fixed.scales) == 3
+        } else {
+            fixed.total() == 4
+        }
     }
 
     /// Slot 88 of a set g node (`fixed_freedoms(&free, a2)`): the pair (free, result). O(m) in the members, plus the
     /// radius bonds for `fixing_by_lock`.
     ///
     /// - A rigid set (`DCM2_set_g_node::fixed_freedoms`, 0x95d0c0): a fixed set (unless `a2` is false and a lock fixes
-    ///   it) and a frozen set give (0, 3). Each other set with no member gives (3, 0).
+    ///   it) and a frozen set give (0, 3). Each other set with no member gives (3, 0). A set with members gives the
+    ///   result r = the dwords +4 and +8 of `analyse_fixed_dofs(a2)`, and the free count 3 − r.
     /// - A scalable, a uni-, or a bi-scalable set: [`Self::non_rigid_set_fixed_freedoms`] gives (0, 0) with no member.
-    ///
-    /// # Panics
-    ///
-    /// For a free rigid set with members: `analyse_fixed_dofs` (0x9698a0) has no port.
     pub(crate) fn set_fixed_freedoms(&self, g: Id<GNode>, a2: bool) -> (i32, i32) {
         if self.app_set_data(g).kind != SetKind::Rigid {
             let (count, free) = self.non_rigid_set_fixed_freedoms(g, a2);
@@ -513,12 +517,12 @@ impl<F: Application> System<F> {
         if fixed {
             return (0, 3);
         }
-        assert!(
-            self.set_members(g).is_empty(),
-            "DCM2_set_utils::analyse_fixed_dofs (0x9698a0) in DCM2_set_g_node::fixed_freedoms (0x95d0c0) comes with task \
-             C.1ev"
-        );
-        (3, 0)
+        if self.set_members(g).is_empty() {
+            return (3, 0);
+        }
+        let dofs = self.analyse_fixed_dofs(g, a2);
+        let count = dofs.rotations.wrapping_add(dofs.scales);
+        (3_i32.wrapping_sub(count), count)
     }
 
     /// Slot 200 of a set g node (`n_internal_constraints`, 0x966d20, 0x732130, and the anisotropic version): the
@@ -537,41 +541,42 @@ impl<F: Application> System<F> {
         0
     }
 
-    /// `DCM2_non_rigid_set::fixed_freedoms(&free, a2)` (slot 88, 0x732ad0): the fixed freedoms of a uni- or a
-    /// bi-scalable set, and the free freedoms. O(m) in the members.
-    ///
-    /// The freedoms of the members come from `analyse_symmetries` ([`Self::analyse_set_symmetries`]). With no
-    /// freedom, the two results are 0.
-    ///
-    /// # Panics
-    ///
-    /// For a set with a freedom: `analyse_fixed_dofs` (0x9698a0) and `fixing_by_lock` have no port here.
+    /// `DCM2_non_rigid_set::fixed_freedoms(&free, a2)` (slot 88, 0x732ad0): the fixed freedoms of a scalable, a uni-,
+    /// or a bi-scalable set, and the free freedoms, as (count, free). O(m + l² + p) in the members.
     fn non_rigid_set_fixed_freedoms(&self, set: Id<GNode>, a2: bool) -> (i32, i32) {
-        let _ = a2;
-        let symmetries = self.analyse_set_symmetries(set);
-        if symmetries.total() == 0 {
-            return (0, 0);
-        }
-        panic!("DCM2_non_rigid_set::fixed_freedoms (0x732ad0) of a set with members comes with task C.1ev")
+        let (free, _, count) = self.non_rigid_set_freedoms(set, a2);
+        (count, free.total())
     }
 
-    /// `DCM2_set_utils::analyse_symmetries(set, type, tolerance)` (0x969ee0): the freedoms of the members of a set.
-    /// A set with no member gives {0, 0, 0, 1} (the registers rax and rdx at 0x96a140). O(m) in the members.
+    /// `DCM2_non_rigid_set::fixed_freedoms(&free, &fixed, a2)` (0x733160, and the same steps in 0x732ad0): the free
+    /// description, the fixed description, and the result. O(m + l² + p) in the members.
     ///
-    /// # Panics
-    ///
-    /// For a set with members: `geometry_stacks::classify_members` and the counts of the freedoms have no port.
-    fn analyse_set_symmetries(&self, set: Id<GNode>) -> DofDescription {
-        assert!(
-            self.set_members(set).is_empty(),
-            "DCM2_set_utils::analyse_symmetries (0x969ee0) of a set with members comes with task C.1ev"
-        );
-        DofDescription {
+    /// 1. The free description is `analyse_symmetries` ([`Self::analyse_symmetries`]), and the fixed description is
+    ///    {0, 0, 0, 1}. With no freedom, the result is 0.
+    /// 2. A fixed set (+140 is 0) with `a2`, or with no lock that fixes it, gives the result of the freedom count, and
+    ///    the free description becomes {0, 0, 0, 1}.
+    /// 3. Else the fixed description is `analyse_fixed_dofs(a2)` ([`Self::analyse_fixed_dofs`]). The free description
+    ///    loses it (`dof_description::operator-=`, 0x968eb0, the dwords +0 to +8), and the result is its count.
+    pub(crate) fn non_rigid_set_freedoms(&self, set: Id<GNode>, a2: bool) -> (DofDescription, DofDescription, i32) {
+        let none = DofDescription {
             translations: 0,
             rotations: 0,
             scales: 0,
             word_12: 1,
+        };
+        let mut free = self.analyse_symmetries(set);
+        let total = free.total();
+        if total == 0 {
+            return (free, none, 0);
         }
+        if self.g_nodes[set].fixed == FixedState::FIXED && (a2 || !self.fixing_by_lock(set)) {
+            return (none, none, total);
+        }
+        let fixed = self.analyse_fixed_dofs(set, a2);
+        free.translations = free.translations.wrapping_sub(fixed.translations);
+        free.rotations = free.rotations.wrapping_sub(fixed.rotations);
+        free.scales = free.scales.wrapping_sub(fixed.scales);
+        (free, fixed, fixed.total())
     }
 
     /// The data of a set g node.

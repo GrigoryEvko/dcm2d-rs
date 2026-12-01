@@ -5,22 +5,32 @@
 //! The functions of the original walk the member list (slot 26) at each step: the depths, the statuses, the passive
 //! bonds, the supports, and the transforms of the members. A set with members stops by name, because the set solvers
 //! of the members (`split_off_set`, `compute_set`, and the scaling bonds) have no port here.
+//!
+//! The compute of a bi-scalable set is numeric: a `DCM2_scalable_set_subdiagram` (task C.1fg) with the set as its
+//! only member.
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{GNode, VNode};
 use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::TStatus;
+use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::resolve::s_index::SIndexCase;
 
 /// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
 const SCALING_CENTRE_OPTION: i32 = 10210;
 /// The option 10350: `scale_disallowed` of a uni-scalable set lets a negative scale through.
 const NEGATIVE_UNI_SCALE_OPTION: i32 = 10350;
+/// The option 10370 (`FBI_NEGATIVE_SCALING1`): `scale_disallowed` of a bi-scalable set lets a negative first scale
+/// through.
+const NEGATIVE_BI_SCALE_1_OPTION: i32 = 10370;
+/// The option 10380 (`FBI_NEGATIVE_SCALING2`): `scale_disallowed` of a bi-scalable set lets a negative second scale
+/// through.
+const NEGATIVE_BI_SCALE_2_OPTION: i32 = 10380;
 
 /// The internal status `RESOLVED`.
 const RESOLVED: i32 = 11;
@@ -149,12 +159,13 @@ impl<F: Application> System<F> {
     ///   226 (`regenerate_parametrics`, which acts on the members) before `compute_set` (0x275d00), and slot 378
     ///   (`scale_disallowed`) in place of slot 76. `compute_set` goes to slot 376 (`compute_set_with_centre`) when
     ///   the option 10210 is off or the set has no centre geometry. A uni-scalable set (0x73a090) with no bond on the
-    ///   set and no active radius bond gives `true`. A set whose scale is disallowed gives `false` with no status.
+    ///   set and no active radius bond gives `true`. A bi-scalable set (0x2b9170) goes to
+    ///   [`Self::compute_ani_scalable_set_numerically`]. A set whose scale is disallowed gives `false` with no status.
     ///
     /// # Panics
     ///
-    /// For a bi-scalable set (`compute_ani_scalable_set_numerically`, 0x275b50), for a scalable or a uni-scalable set
-    /// with an active radius bond, for the option 10210 with a scaling centre geometry, and for a set with members.
+    /// For a scalable or a uni-scalable set with an active radius bond, for the option 10210 with a scaling centre
+    /// geometry, for a set with members, and for the panics of [`Self::compute_ani_scalable_set_numerically`].
     pub(crate) fn set_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         let kind = self.app_set_data(g).kind;
         self.assert_set_has_no_members(g, "the compute of a set", 0x96_3ca0);
@@ -192,14 +203,118 @@ impl<F: Application> System<F> {
                     return false;
                 }
             }
-            _ => panic!(
-                "DCM2_ani_scalable_set_g_node::compute_ani_scalable_set_numerically (0x275b50) of a bi-scalable set \
-                 comes with task C.1ez"
-            ),
+            SetKind::BiScalable => {
+                if !self.compute_ani_scalable_set_numerically(g, args) || self.bi_scale_disallowed(g) {
+                    return false;
+                }
+            }
+            SetKind::Rigid => unreachable!("a rigid set returns before the compute of a scalable set"),
         }
         self.set_node_status(g, UNDER_DEF);
         self.set_worst_t_status(g, TStatus::Resolution);
         true
+    }
+
+    /// `DCM2_ani_scalable_set_g_node::compute_ani_scalable_set_numerically(normal, propagate, false)` (0x275b50) of a
+    /// bi-scalable set with no member: slot 376 (`DCM2_bi_scalable_set_g_node::compute_set_with_centre`, 0x2b9170)
+    /// of `compute_set` (0x275d00) without the scaling centre geometry. O(n + m) and the cost of the numeric solve.
+    ///
+    /// 1. A `DCM2_scalable_set_subdiagram(g, false)` (0x955180): a subdiagram with the flag 1 (+176), and the bytes
+    ///    +3672 (the scaling centre is fixed) and +3673 (too many constraints) 0.
+    /// 2. `DCM2_scalable_set_subdiagram::compute_set` (0x955660): slot 12 (`collect_members`, 0x955e80), then
+    ///    `process_members`, `estimate_size`, `set_minimized`, and `DCM2_subdiagram::compute(normal, propagate, true,
+    ///    true)`. The compute results 2 and 3 give the code 2, the result 1 gives 1, and the result 0 gives 1, because
+    ///    +3673 is 0.
+    /// 3. The code 2: `get_transform` of the set, then `set_transforms_on_geometry` (0x275a90). That function walks
+    ///    the members, then calls slot 226 (`regenerate_parametrics`, 0x95ccd0), which also walks the members. Thus a
+    ///    set with no member does not change, and the result is `true`.
+    /// 4. The code 1: the set gets the identity transform (`set_transform_on_geometry(I, false)`, 0x591720), and the
+    ///    result is `false`.
+    ///
+    /// Measured with `gdb` in the wide models 17773, 16998, 9143, 13845, and others: each compute of a fixed set with
+    /// no member and no radius bond gives n = 0, m = 0, and the result 3.
+    ///
+    /// # Panics
+    ///
+    /// For the code 1 (`DCM2_geometry::set_transform`, 0x5b5ce0, task C.1fg), and for the panics of
+    /// [`Self::collect_scalable_set_members`] and of the numeric compute.
+    fn compute_ani_scalable_set_numerically(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+        let mut s = Subdiagram::new(g, true);
+        s.scalable_set = true;
+        self.collect_scalable_set_members(&mut s);
+        s.flag_357 = self.process_members(&mut s);
+        self.estimate_size(&mut s);
+        s.minimum =
+            s.v.iter()
+                .any(|r| matches!(r.node, VNode::D(d) if self.is_a_minimum(d)));
+        let p = self.subdiagram_partition(&s);
+        let result = self.subdiagram_compute(
+            p,
+            &mut s,
+            args.normal_pass,
+            args.transform_propagation,
+            true,
+            true,
+            None,
+        );
+        assert!(
+            matches!(result, 2 | 3),
+            "the identity transform of a bi-scalable set after the compute result {result} \
+             (compute_ani_scalable_set_numerically, 0x275b50, DCM2_geometry::set_transform 0x5b5ce0) comes with task \
+             C.1fg"
+        );
+        true
+    }
+
+    /// `DCM2_scalable_set_subdiagram::collect_members` (slot 12, 0x955e80) of a set with no member. O(b) in the radius
+    /// bonds.
+    ///
+    /// The function pushes the r node of each active radius bond (+52 is 0) of the set, in the order of the list
+    /// (+176), onto the v stack. Then it walks the members (slot 26), which are none, and pushes the set onto the
+    /// member stack. `initialise_arrays` copies each stack from its top: the member array is the set, and the v array
+    /// has the r nodes in the reverse order of the list. The fixed array is empty.
+    ///
+    /// # Panics
+    ///
+    /// For a set with members (the member walk, task C.1fg).
+    fn collect_scalable_set_members(&self, s: &mut Subdiagram) {
+        let g = s.seed;
+        assert!(
+            self.set_members(g).is_empty(),
+            "the member walk of DCM2_scalable_set_subdiagram::collect_members (0x955e80) comes with task C.1fg"
+        );
+        let radius: Vec<_> = self.g_nodes[g].radius_bonds.map_or_else(Vec::new, |list| {
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .filter(|&h| !self.radius_bonds[h].passive)
+                .map(|h| self.radius_bonds[h].r_node)
+                .collect()
+        });
+        s.g = vec![NumericG::new(g)];
+        s.fixed = Vec::new();
+        s.v = radius.iter().rev().map(|&r| NumericV::new(VNode::R(r))).collect();
+    }
+
+    /// `DCM2_bi_scalable_set_g_node::scale_disallowed` (slot 378, 0x2b9180). O(1).
+    ///
+    /// λ1 and λ2 are the two scale factors of the set geometry ([`TransformSlots::scale_transform1`] and
+    /// [`TransformSlots::scale_transform2`] with the angular resolution), and the limit is `min_scaling` (0x967240):
+    /// 100 times the angular resolution. The result is `true` if λ1 is less than 0 without the option 10370, if λ2 is
+    /// less than 0 without the option 10380, or if the limit is more than |λ1| or more than |λ2|. Each compare is a
+    /// `comisd` with `ja`, thus a NaN gives `false`.
+    ///
+    /// [`TransformSlots::scale_transform1`]: crate::model::view::TransformSlots::scale_transform1
+    /// [`TransformSlots::scale_transform2`]: crate::model::view::TransformSlots::scale_transform2
+    fn bi_scale_disallowed(&self, g: Id<GNode>) -> bool {
+        let angular = self.globals.resolutions.angular;
+        let slots = &self.geometry(g).slots;
+        let lambda1 = slots.scale_transform1(self.globals.apply_state, angular);
+        let lambda2 = slots.scale_transform2(self.globals.apply_state, angular);
+        let limit = angular * 100.0;
+        (!self.globals.options.flag(NEGATIVE_BI_SCALE_1_OPTION) && 0.0 > lambda1)
+            || (!self.globals.options.flag(NEGATIVE_BI_SCALE_2_OPTION) && 0.0 > lambda2)
+            || limit > lambda1.abs()
+            || limit > lambda2.abs()
     }
 
     /// `true` if the list of the radius bonds of `g` (+176) has a bond that is not passive (+52 is 0). O(b).
