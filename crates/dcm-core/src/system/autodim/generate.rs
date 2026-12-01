@@ -18,7 +18,7 @@ use super::super::check::NOT_POSSIBLE;
 use super::super::nodes::{GNode, VNode};
 use super::masks::{Mask, MaskDirection, MaskKind, SET_TYPE_BITS};
 use super::{AutodimRun, S_UNDERDEFINED};
-use crate::measure::dimension_points::gm_near_point;
+use crate::measure::dimension_points::{gm_near_point, gm_projected_point};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, nodes_of};
@@ -56,6 +56,11 @@ pub struct AutoDimension {
     /// The vector of a `DCM2_directed_dimension` of the directed type 1 (0x387ec0, its +16), or `None` for a plain
     /// `DCM2_dimension`. A directed dimension is a DISTANCE.
     pub direction: Option<[f64; 2]>,
+    /// The help points of a `DCM2_help_point_dimension` (0x388080) at the index of the end: the help point 1 (+8) on
+    /// the first geometry and the help point 2 (+24) on the second. Only a geometry type more than 1 gets its help
+    /// point (`create_candidate_distances`, 0x2a4450). The port has only the help points of a circle, which are help
+    /// vectors: the position in the present view.
+    pub help: [Option<[f64; 2]>; 2],
 }
 
 impl AutoDimension {
@@ -66,7 +71,13 @@ impl AutoDimension {
             kind,
             value,
             direction: None,
+            help: [None, None],
         }
+    }
+
+    /// The help points as vectors.
+    pub(crate) fn help_vectors(&self) -> [Option<d3u::geom::Vec2>; 2] {
+        self.help.map(|h| h.map(|[x, y]| d3u::geom::Vec2::new(x, y)))
     }
 }
 
@@ -347,10 +358,14 @@ impl<F: Application + Automatic> System<F> {
     /// (0x387ec0) with d = (P1 − P2) · vector, the positions in the present view (slot 50 with `true`). Then
     /// [`Self::check_and_add`].
     ///
+    /// Other geometries get the pairs (h1, h2) of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, vector, 20)`
+    /// (0x5af950). Each pair gives a `DCM2_directed_hp_dimension(1, vector, |d|)` with d = (h1 − h2) · vector, and
+    /// the help point of each geometry with a type that is not 0. A point and a circle give two pairs: p, the
+    /// position of the point, and c ± r·u, with c the centre, r the radius (slot 54 with `true`), and u the vector.
+    ///
     /// # Panics
     ///
-    /// For a geometry other than a point: the help points of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, vector,
-    /// 20)` (0x5af950) have no port.
+    /// For the other pairs of types: the other cases of 0x5af950 have no port.
     fn create_candidate_vector_distances(
         &mut self,
         run: &mut AutodimRun,
@@ -359,24 +374,35 @@ impl<F: Application + Automatic> System<F> {
         g2: Id<GNode>,
     ) {
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
-        let (g1, g2) = if t1 > t2 { (g2, g1) } else { (g1, g2) };
-        if t1 != 0 || t2 != 0 {
-            not_ported(
-                "DCM2_gm_generate_dimensions of the candidate distances along a vector of a curve",
+        let (g1, g2, t1, t2) = if t1 > t2 { (g2, g1, t2, t1) } else { (g1, g2, t1, t2) };
+        let u = d3u::geom::Vec2::new(vector[0], vector[1]);
+        let view = self.bond_globals().view;
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let p = b1.value(&view);
+        let pairs = match (t1, t2) {
+            (0, 0) => vec![[p, b2.value(&view)]],
+            (0, 2 | 12) => {
+                let (c, r) = (b2.value(&view), b2.radius(&view));
+                vec![[p, c + u * r], [p, c - u * r]]
+            }
+            _ => not_ported(
+                &format!(
+                    "DCM2_gm_generate_dimensions of the candidate distances along a vector of the types {t1} and {t2}"
+                ),
                 0x5a_f950,
                 "part c",
-            );
-        }
-        let view = self.bond_globals().view;
-        let p1 = self.bond_geometry(g1).value(&view);
-        let p2 = self.bond_geometry(g2).value(&view);
-        let d = (p1 - p2).dot(d3u::geom::Vec2::new(vector[0], vector[1]));
-        let dimension = AutoDimension {
-            kind: ConstraintKind::DISTANCE,
-            value: d.abs(),
-            direction: Some(vector),
+            ),
         };
-        self.check_and_add(run, dimension, g1, Some(g2));
+        for [h1, h2] in pairs {
+            let help = |t: i32, h: d3u::geom::Vec2| (t != 0).then_some([h.x, h.y]);
+            let dimension = AutoDimension {
+                kind: ConstraintKind::DISTANCE,
+                value: (h1 - h2).dot(u).abs(),
+                direction: Some(vector),
+                help: [help(t1, h1), help(t2, h2)],
+            };
+            self.check_and_add(run, dimension, g1, Some(g2));
+        }
     }
 
     /// `DCM2_idimension_system::create_candidate_dimension(type, g)` (0x2a4f00) of a mask: the candidate of the
@@ -473,13 +499,14 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// The node whose offset base has the lower geometry type comes first. With a type more than 1 (a curve):
     /// two nodes of one offset tree get a DISTANCE of |d2 − d1| with slot 129 of each geometry (the offset
-    /// distance), and other curves get the help point candidates of `DCM2_gm_generate_dimensions`. Two points, a point
-    /// and a line, or two parallel lines get a DISTANCE of |p − q| with `DCM2_gm_near_point(&q, G2, G1, null)`
-    /// (0x5ccef0) and q = (0, 0) before the call.
+    /// distance), and other curves get the help point candidates of [`Self::gm_generate_dimensions`]: each pair (h1,
+    /// h2) gives a `DCM2_help_point_dimension` with the value |h1 − h2| (slot 3 of each help point with `true`), and
+    /// the help point of each geometry with a type more than 1. Two points, a point and a line, or two parallel lines
+    /// get a DISTANCE of |p − q| with `DCM2_gm_near_point(&q, G2, G1, null)` (0x5ccef0) and q = (0, 0) before the call.
     ///
     /// # Panics
     ///
-    /// For the help point candidates of two curves (`DCM2_gm_generate_dimensions`, 0x5aca50).
+    /// Where [`Self::gm_generate_dimensions`] panics.
     fn create_candidate_distances(&mut self, run: &mut AutodimRun, g1: Id<GNode>, g2: Id<GNode>) {
         let base_type = |s: &Self, g: Id<GNode>| s.geometry(s.offset_root(g)).kind.0;
         let (g1, g2) = if base_type(self, g1) > base_type(self, g2) {
@@ -500,11 +527,16 @@ impl<F: Application + Automatic> System<F> {
                 self.check_and_add(run, dimension, g1, Some(g2));
                 return;
             }
-            not_ported(
-                "DCM2_gm_generate_dimensions of the candidate distances of two curves",
-                0x5a_ca50,
-                "part c",
-            );
+            for [h1, h2] in self.gm_generate_dimensions(g1, g2) {
+                let dimension = AutoDimension {
+                    kind: ConstraintKind::DISTANCE,
+                    value: (h1 - h2).length(),
+                    direction: None,
+                    help: [(u1 > 1).then_some([h1.x, h1.y]), (u2 > 1).then_some([h2.x, h2.y])],
+                };
+                self.check_and_add(run, dimension, g1, Some(g2));
+            }
+            return;
         }
         if (u1 & u2) == 0 || self.same_parallel_class(g1, g2) {
             let view = self.bond_globals().view;
@@ -513,6 +545,43 @@ impl<F: Application + Automatic> System<F> {
             let dimension = AutoDimension::plain(ConstraintKind::DISTANCE, (p - q).length());
             self.check_and_add(run, dimension, g1, Some(g2));
         }
+    }
+
+    /// `DCM2_gm_generate_dimensions(G1, G2, h1, h2, 20, false)` (0x5aca50) of the candidate distances: the pairs of
+    /// help points (h1 on G1, h2 on G2), in the present view. O(1).
+    ///
+    /// The type 12 counts as a circle (2). A point or a line G1 and a circle G2 give two pairs. The help point on G2
+    /// is q, the near point of G1 on the circle, and then 2c − q (`operator*(2.0, c) − q`), with c the centre (slot
+    /// 53 with `true`). The help point on G1 is p in the two pairs:
+    ///
+    /// - A point: p is its position (slot 50 with `true`), and q = `DCM2_gm_projected_point(p, G2, null)`.
+    /// - A line: `DCM2_gm_near_point(&p, G1, G2, null)` (0x5ccef0) with p = (0, 0) before the call gives q, and p.
+    ///
+    /// # Panics
+    ///
+    /// For the other pairs of types: the other cases of the function (an ellipse, two circles in `generate_c_c`, the
+    /// curves with turning points) have no port.
+    fn gm_generate_dimensions(&self, g1: Id<GNode>, g2: Id<GNode>) -> Vec<[d3u::geom::Vec2; 2]> {
+        let circle = |t: i32| t == 2 || t == 12;
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        if !(t1 <= 1 && circle(t2)) {
+            not_ported(
+                &format!("DCM2_gm_generate_dimensions of the candidate distances of the geometry types {t1} and {t2}"),
+                0x5a_ca50,
+                "part c",
+            );
+        }
+        let view = self.bond_globals().view;
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let (p, q) = if t1 == 0 {
+            let p = b1.value(&view);
+            (p, gm_projected_point(p, &b2, &view).0)
+        } else {
+            let (q, p, _) = gm_near_point(&b1, &b2, &view, self.globals.resolutions.linear);
+            (p, q)
+        };
+        let c = b2.value(&view);
+        vec![[p, q], [p, c * 2.0 - q]]
     }
 
     /// `DCM2_idimension_system::check_and_add(dimension, g1, g2)` (0x2a4300). O(n) plus the check.
@@ -527,7 +596,10 @@ impl<F: Application + Automatic> System<F> {
     /// One geometry (a radius) gets `check(dimension, type, g, null)` (0x2dd6c0, [`Self::idim_check_r`]) in step 1,
     /// and the weight has a null second application pointer. A directed dimension gets the weight of slot 3 of
     /// `DCM2_directed_dimension` (0x381590): `autodim_dir_weight(1, value, ag1, ag2, vector, null, null, null, 0.0,
-    /// 0.0)`.
+    /// 0.0)`. A help point dimension gets slot 3 of `DCM2_help_point_dimension` (0x380e10): `set_output_vars_1` and
+    /// `set_output_vars_2` give the position of the help point of a circle (slot 3 with `true`) and the parameter 0.0,
+    /// and null and 0.0 for a point or a line. A `DCM2_directed_hp_dimension` (0x381cb0) gives the help points to
+    /// `autodim_dir_weight` in the same manner.
     fn check_and_add(&mut self, run: &mut AutodimRun, dimension: AutoDimension, g1: Id<GNode>, g2: Option<Id<GNode>>) {
         if self.check_candidate(run.p, dimension, g1, g2) == NOT_POSSIBLE {
             return;
@@ -542,14 +614,14 @@ impl<F: Application + Automatic> System<F> {
                 apps,
                 Some(vector),
                 null,
-                [None, None],
+                dimension.help,
                 [0.0, 0.0],
             )
         } else {
             let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
                 .expect("a candidate dimension has a public type");
             self.app
-                .autodim_weight(d_type, dimension.value, apps, [None, None], [0.0, 0.0])
+                .autodim_weight(d_type, dimension.value, apps, dimension.help, [0.0, 0.0])
         };
         if weight >= 0.0 {
             self.globals.geometry_counter = self.globals.geometry_counter.wrapping_add(1);
@@ -585,7 +657,8 @@ impl<F: Application + Automatic> System<F> {
             .map_or(CheckDimension::Plain(dimension.kind), |[x, y]| {
                 CheckDimension::Directed(d3u::geom::Vec2::new(x, y))
             });
-        self.idim_check_with_value(p, dimension.kind, g1, second, false, check, dimension.value)
+        let help = dimension.help_vectors();
+        self.idim_check_with_value(p, dimension.kind, g1, second, false, check, dimension.value, help)
     }
 
     /// `dim_heap_sort_fn(a, b)` (0x2a37d0), the comparison of the heap: `true` if the candidate `a` goes after `b`.

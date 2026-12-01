@@ -657,28 +657,20 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension_data::dm_directed_help_vectors(u, G1, G2, &h1, &h2)` (0x391010) with
     /// `DCM2_dim_end::dm_directed_help_vectors` (0x390870) of each end. O(1).
     ///
-    /// The direction gets `D3U_vec2::normalised` in the end function. A point end (type 0) gives one vector: its
-    /// position (geometry slot 50, `point_value(true)`) with the count 1. With the count 1 at the two ends, the
-    /// result is the two positions. `construct_fixed_direction` ignores the boolean result.
+    /// Refer to [`Self::data_directed_help_vectors`]. `construct_fixed_direction` ignores the boolean result.
     ///
     /// # Panics
     ///
-    /// For an end that is not a point (the circles, the ellipses, the curves, and the help points): task B.4
-    /// (part p).
-    fn directed_help_vectors(&self, d: Id<DNode>, _u: Vec2) -> (Vec2, Vec2) {
-        let view = self.bond_globals().view;
-        let [a, b] = self.d_nodes[d].bonds.map(|h| {
-            let g = self.bonds[h].g_node;
-            if self.geometry(g).kind != GeometryKind::POINT {
-                not_ported(
-                    "dm_directed_help_vectors of an end that is not a point",
-                    0x39_0870,
-                    "B.4 (part p)",
-                );
-            }
-            self.bond_geometry(g).value(&view)
-        });
-        (a, b)
+    /// For a false result (a line end), where the original keeps the vectors of its caller: task B.4 (part p). Also
+    /// for the panics of [`Self::data_directed_help_vectors`].
+    fn directed_help_vectors(&self, d: Id<DNode>, u: Vec2) -> (Vec2, Vec2) {
+        self.data_directed_help_vectors(d, u).unwrap_or_else(|| {
+            not_ported(
+                "dm_directed_help_vectors with a false result in construct_fixed_direction",
+                0x39_1010,
+                "B.4 (part p)",
+            )
+        })
     }
 
     /// `DCM2_directed_distance_constructor::create_fixed_direction_line(h1, h2, v, depth)` (0x3bb460): the fixed

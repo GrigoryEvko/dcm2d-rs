@@ -305,10 +305,13 @@ impl<F: Application> System<F> {
     /// slot 93 (`measure_dimension`) of `satisfied`: the result of slot 167 of the directed d node (+272),
     /// [`Self::measure_support_hp_dist`], with the direction of the record. O(1).
     ///
+    /// A d node with no directed d node (an internal directed dimension of the auto-dimension) gets
+    /// [`Self::dm_measured_directed_distance`].
+    ///
     /// # Panics
     ///
-    /// For a reference line (the types 2 and 3) and for a d node with no directed d node
-    /// (`DCM2_dm_measured_directed_distance`, 0x391320): task B.4 (part p).
+    /// For a reference line (the types 2 and 3): task B.4 (part p). Also for the panics of
+    /// [`Self::dm_measured_directed_distance`].
     pub fn measure_directed_distance(&self, d: Id<DNode>) -> (bool, f64) {
         let (kind, direction) = self.d_directed_distance(d);
         if kind != super::FIXED_DIRECTION {
@@ -319,13 +322,134 @@ impl<F: Application> System<F> {
             );
         }
         let Some(directed) = self.directed_d_node_of(d) else {
-            not_ported(
-                "DCM2_dm_measured_directed_distance with no construction",
-                0x39_1320,
-                "B.4 (part p)",
-            );
+            return self.dm_measured_directed_distance(d, direction);
         };
         self.measure_support_hp_dist(directed, direction)
+    }
+
+    /// `DCM2_dm_measured_directed_distance(G1, G2, data, u, &m, null, null)` (0x391320) of the d node `d` with the
+    /// direction u. The result is the flag of [`Self::data_directed_help_vectors`] and m. O(1).
+    ///
+    /// A false flag gives m = 0.0. Else m = p2 · û − p1 · û, with (p1, p2) the help vectors and û =
+    /// `D3U_normalise(u)`. The dd alignment state of the data (+56): 2 gives −m, 0 and 3 give |m|, and the other
+    /// values m.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::dim_end_directed_help_vectors`] panics.
+    pub fn dm_measured_directed_distance(&self, d: Id<DNode>, u: Vec2) -> (bool, f64) {
+        let Some((p1, p2)) = self.data_directed_help_vectors(d, u) else {
+            return (false, 0.0);
+        };
+        let unit = u.normalised();
+        let m = p2.dot(unit) - p1.dot(unit);
+        let m = match self.d_nodes[d].data.dd_alignment_state {
+            2 => -m,
+            0 | 3 => m.abs(),
+            _ => m,
+        };
+        (true, m)
+    }
+
+    /// `DCM2_dimension_data::dm_directed_help_vectors(u, G1, G2, &h1, &h2)` (0x391010) of the d node `d`: `None` for
+    /// a false result, else the help vectors (p1, p2). O(1).
+    ///
+    /// 1. Each end gives one or two points ([`Self::dim_end_directed_help_vectors`]). A false result of an end gives
+    ///    `None`.
+    /// 2. Two points at one end (the flag 2) give the pair (p1, p2) with the smallest |p1 · u − p2 · u|, with `>`
+    ///    tests in the sequence of the original: (a1, b1), (a1, b2), (a2, b1), (a2, b2). Two flags 1 give (a1, b1).
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::dim_end_directed_help_vectors`] panics.
+    #[must_use]
+    pub fn data_directed_help_vectors(&self, d: Id<DNode>, u: Vec2) -> Option<(Vec2, Vec2)> {
+        let ends = self.ends_of(d);
+        let (a, flag_a) = self.dim_end_directed_help_vectors(d, 0, ends[0], u)?;
+        let (b, flag_b) = self.dim_end_directed_help_vectors(d, 1, ends[1], u)?;
+        let a0 = a[0].dot(u);
+        let (p1, p2) = if flag_a == 2 {
+            let (a1, b0) = (a[1].dot(u), b[0].dot(u));
+            if flag_b == 2 {
+                let b1 = b[1].dot(u);
+                let mut best = ((a0 - b0).abs(), a[0], b[0]);
+                for (gap, p, q) in [
+                    ((a0 - b1).abs(), a[0], b[1]),
+                    ((a1 - b0).abs(), a[1], b[0]),
+                    ((a1 - b1).abs(), a[1], b[1]),
+                ] {
+                    if best.0 > gap {
+                        best = (gap, p, q);
+                    }
+                }
+                (best.1, best.2)
+            } else if (a0 - b0).abs() > (a1 - b0).abs() {
+                (a[1], b[0])
+            } else {
+                (a[0], b[0])
+            }
+        } else if flag_b == 2 {
+            let (b0, b1) = (b[0].dot(u), b[1].dot(u));
+            (a[0], if (a0 - b0).abs() > (a0 - b1).abs() { b[1] } else { b[0] })
+        } else {
+            (a[0], b[0])
+        };
+        Some((p1, p2))
+    }
+
+    /// `DCM2_dim_end::dm_directed_help_vectors(u, G, &p1, &p2, &flag)` (0x390870) of the end `i` of `d` on the g node
+    /// `g`: `None` for a false result, else the points and the flag (1 for one point, 2 for two). O(1).
+    ///
+    /// - A point: its position (slot 50 with `true`).
+    /// - A line: `false`.
+    /// - A circle (the types 2 and 12): c + r·û and c − r·û, with c the centre and r the radius in the present view,
+    ///   and û = `D3U_vec2::normalised(u)` (0xb5f7f0). With a help point h at the end (`dm_help_point`), the point
+    ///   nearest to h: c − r·û if |c − r·û − h| − L ≤ |c + r·û − h| (`jbe`), with L the linear resolution. With no
+    ///   help point, the two points and the flag 2.
+    ///
+    /// The member `normalised` gives (1, 0) for a length of 1e-20 or less, as [`Vec2::normalised`] does. For a NaN
+    /// length it divides, and [`Vec2::normalised`] gives (1, 0): no measured session has a NaN direction.
+    ///
+    /// # Panics
+    ///
+    /// For the other geometry types (an ellipse, the parametric curves, and the types more than 26): task B.4 (part
+    /// p).
+    #[must_use]
+    pub fn dim_end_directed_help_vectors(
+        &self,
+        d: Id<DNode>,
+        i: usize,
+        g: Id<GNode>,
+        u: Vec2,
+    ) -> Option<([Vec2; 2], i32)> {
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        match geometry.kind.0 {
+            0 => Some(([geometry.value(&view), Vec2::ZERO], 1)),
+            1 => None,
+            2 | 12 => {
+                let unit = u.normalised();
+                let (c, r) = (geometry.value(&view), geometry.radius(&view));
+                let (h1, h2) = (c + unit * r, c - unit * r);
+                let data = &self.d_nodes[d].data;
+                let Some(end) = data.vectors[i].filter(|_| data.help_points[i]) else {
+                    return Some(([h1, h2], 2));
+                };
+                let h = end.vector(self.globals.apply_state, true);
+                let linear = self.globals.resolutions.linear;
+                let near = if crate::branch::jbe((h2 - h).length() - linear, (h1 - h).length()) {
+                    h2
+                } else {
+                    h1
+                };
+                Some(([near, Vec2::ZERO], 1))
+            }
+            t => not_ported(
+                &format!("DCM2_dim_end::dm_directed_help_vectors of the geometry type {t}"),
+                0x39_0870,
+                "B.4 (part p)",
+            ),
+        }
     }
 
     /// `DCM2_directed_d_node::measure_support_hp_dist(&m, a2, u, null, null)` (slot 167, 0x3ffa40). O(1).

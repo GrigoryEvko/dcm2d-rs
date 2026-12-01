@@ -332,6 +332,7 @@ impl<F: Application + Automatic> System<F> {
         let d = self.construct_internal_d_node(candidate.g1, g2, dimension.kind, list, Some(dimension.value));
         // A `DCM2_directed_dimension` gives its type 1 and its vector to slot 9 of the source (`directed_distance`).
         self.d_nodes[d].data.internal_direction = dimension.direction.map(|[x, y]| d3u::geom::Vec2::new(x, y));
+        self.set_help_vector_sources(d, dimension.help_vectors());
         self.just_constructed(d);
         self.update_d_cache(d, true);
         self.initialise_d_node_with(d, Some(false));
@@ -388,7 +389,10 @@ impl<F: Application + Automatic> System<F> {
     /// g node and application pointer. O(1).
     ///
     /// A directed dimension has its own slot 4 (`DCM2_directed_dimension::output_auto_dimension`, 0x381720): the
-    /// callback `automatic_dir_dimension(1, value, g1, g2, ag1, ag2, vector, null, null, null, null, 0.0, 0.0)`.
+    /// callback `automatic_dir_dimension(1, value, g1, g2, ag1, ag2, vector, null, null, null, null, 0.0, 0.0)`. A help
+    /// point dimension (0x380f90) gives the help points of [`AutoDimension::help`] in the place of the two nulls.
+    ///
+    /// [`AutoDimension::help`]: super::generate::AutoDimension::help
     fn send_automatic_dimension(&self, candidate: &Candidate) {
         let dimension = candidate.dimension;
         let nodes = [Some(candidate.g1), candidate.g2].map(|g| g.map(g_node_handle));
@@ -404,7 +408,7 @@ impl<F: Application + Automatic> System<F> {
                 apps,
                 Some(vector),
                 line,
-                [None, None],
+                dimension.help,
                 [0.0, 0.0],
             );
             return;
@@ -412,7 +416,7 @@ impl<F: Application + Automatic> System<F> {
         let d_type = DType::try_from(dcm_types::ffi::DCM_d_type(dimension.kind.0))
             .expect("a candidate dimension has a public type");
         self.app
-            .automatic_dimension(d_type, dimension.value, nodes, apps, [None, None], [0.0, 0.0]);
+            .automatic_dimension(d_type, dimension.value, nodes, apps, dimension.help, [0.0, 0.0]);
     }
 
     /// `autodim_evaluate`, then on success `DCM2_g_node_list::output_status(0, false)` of the resolved list (+72).

@@ -10,6 +10,7 @@
 
 use core::f64::consts::TAU;
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, GNode};
@@ -121,19 +122,22 @@ impl<F: Application> System<F> {
         changed: bool,
         dimension: super::check::CheckDimension,
     ) -> i32 {
-        self.idim_check_with_value(p, kind, g1, g2, changed, dimension, 0.0)
+        self.idim_check_with_value(p, kind, g1, g2, changed, dimension, 0.0, [None, None])
     }
 
     /// [`Self::idim_check`] with the value `value` of the dimension (+16 of the `DCM2_dimension`): the candidates of
     /// the auto-dimension (`check_and_add`, 0x2a4300) have the measured value of the model, and the checks of the
     /// manager the value 0.0. O(n) plus the measures.
     ///
+    /// `help` gives the help points of a `DCM2_help_point_dimension` (a candidate of a curve, 0x2a4450) at the index
+    /// of the end: refer to [`Self::set_help_vector_sources`].
+    ///
     /// # Panics
     ///
     /// As [`Self::idim_check`].
     #[expect(
         clippy::too_many_arguments,
-        reason = "the arguments of the C++ method and the value of the dimension"
+        reason = "the arguments of the C++ method, the value and the help points of the dimension"
     )]
     pub(crate) fn idim_check_with_value(
         &mut self,
@@ -144,6 +148,7 @@ impl<F: Application> System<F> {
         changed: bool,
         dimension: super::check::CheckDimension,
         value: f64,
+        help: [Option<Vec2>; 2],
     ) -> i32 {
         assert!(
             kind != ConstraintKind::NORMAL,
@@ -161,6 +166,7 @@ impl<F: Application> System<F> {
         if let super::check::CheckDimension::Directed(vector) = dimension {
             self.d_nodes[d].data.internal_direction = Some(vector);
         }
+        self.set_help_vector_sources(d, help);
         self.just_constructed(d);
         self.activate(d);
         self.make_passive(d);
@@ -172,6 +178,26 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.internal_direction = None;
         self.erase_d_node(d);
         result
+    }
+
+    /// The help points of a `DCM2_help_point_dimension` (+136 of the data of `d`) for `DCM2_encode_help_points` of the
+    /// d node constructor (0x405980): slot 19 of the dimension (`n_help_points`, 0x37f8c0) is not 0, and slot 20
+    /// (`dimension_point(null, g)`, 0x380800) gives the help point on the geometry of each end. Each position in
+    /// `help` (the help point of a circle, which is a help vector) makes a help vector at that end, with the source
+    /// of the dimension at the same position. O(1).
+    pub(crate) fn set_help_vector_sources(&mut self, d: Id<DNode>, help: [Option<Vec2>; 2]) {
+        for (i, h) in help.into_iter().enumerate() {
+            let Some(h) = h else { continue };
+            let g = self.bonds[self.d_nodes[d].bonds[i]].g_node;
+            let kind = self.geometry(g).kind;
+            let mut source =
+                crate::model::help_vector::VectorEnd::new(kind).expect("a help point dimension has a help vector");
+            source.new_vector(h);
+            let data = &mut self.d_nodes[d].data;
+            data.help_points[i] = true;
+            data.vectors[i] = crate::model::help_vector::VectorEnd::new(kind);
+            data.vector_source[i] = Some(source);
+        }
     }
 
     /// `DCM2_idimension_system::check(dimension, type, g, null)` (0x2dd6c0) in the partition `p` for a dimension of the
