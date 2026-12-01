@@ -11,7 +11,12 @@
 //! fuzz --print-exact SEED [--size N] [--profile P]
 //! fuzz --record [--seeds A..B] [--size N] [--profile P] [--hosts H,...] [--jobs J] [--out DIR] [--timeout SECONDS]
 //! fuzz --check CASES.jsonl [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
+//! fuzz --cpp [--seeds A..B] [--size N] [--profile P] [--jobs J] [--out DIR] [--timeout SECONDS]
 //! ```
+//!
+//! `--cpp` plays each generated model on the original two times: through the C functions, and through the C++ methods
+//! of `dimension_system` (`DcmApi::load_cpp` with `Runner::cpp_calls`). It writes `cpp.jsonl` into the output directory,
+//! one line for each model with the first difference of the two logs, and prints the number of models that agree.
 //!
 //! `--record` plays each generated model on the original only, and writes `cases.jsonl` into the output directory: one
 //! [`Case`] on each line, with the scenario and the log of the original. The lines come in the sequence in which the
@@ -23,7 +28,7 @@
 //!
 //! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
 //!
-//! `--profile` selects the profile of the generator: `comsol` (the default) or `cad` (refer to
+//! `--profile` selects the profile of the generator: `comsol` (the default), `cad`, or `api` (refer to
 //! `dcm_oracle::generate::GeneratorProfile`).
 //!
 //! `--hosts` gives the behaviours of the host as a list with commas, or `all` (refer to
@@ -67,7 +72,7 @@ use dcm_oracle::generate::run::{
 use dcm_oracle::generate::{GeneratorProfile, generate, generate_exact_with};
 use dcm_oracle::log::Entry;
 use dcm_oracle::scenario::{EnumValue, Step};
-use dcm_oracle::{Runner, Scenario, acquire};
+use dcm_oracle::{DcmApi, Runner, Scenario, acquire, first_difference};
 
 /// The mark that a child writes after the run of the original.
 const ORIGINAL_DONE: &str = "original done";
@@ -80,6 +85,9 @@ const EXACT: &str = "exact ";
 
 /// The prefix of the line of a recorded case of a child in the record mode.
 const RECORD: &str = "record ";
+
+/// The prefix of the line of the result of a child in the C++ mode.
+const CPP: &str = "cpp ";
 
 /// The number of characters of the standard error stream of a child that an outcome keeps.
 const STDERR_TAIL: usize = 600;
@@ -111,6 +119,8 @@ struct Arguments {
     record: bool,
     /// The file of cases of the check mode, or `-` for the standard input stream
     check: Option<PathBuf>,
+    /// The C++ mode: the C path and the C++ path of the original
+    cpp: bool,
 }
 
 /// Return the value after an option, or an error.
@@ -167,6 +177,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
         results: false,
         record: false,
         check: None,
+        cpp: false,
     };
     let mut index = 0;
     while index < arguments.len() {
@@ -212,6 +223,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
             "--exact" => parsed.exact = true,
             "--results" => parsed.results = true,
             "--record" => parsed.record = true,
+            "--cpp" => parsed.cpp = true,
             "--check" => {
                 parsed.check = Some(PathBuf::from(value(arguments, index, option)?));
                 index += 1;
@@ -263,10 +275,11 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
     let mut command = Command::new(std::env::current_exe()?);
     match &job {
         Job::Seed(seed, host) => {
-            let mode = match (arguments.exact, arguments.record) {
-                (true, _) => "--exact-one",
-                (false, true) => "--record-one",
-                (false, false) => "--one",
+            let mode = match (arguments.exact, arguments.record, arguments.cpp) {
+                (true, ..) => "--exact-one",
+                (false, true, _) => "--record-one",
+                (false, false, true) => "--cpp-one",
+                (false, false, false) => "--one",
             };
             command.args([mode, &seed.to_string(), "--size", &arguments.size.to_string()]);
             command.args(["--profile", arguments.profile.name(), "--host", host.name()]);
@@ -308,7 +321,7 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if line == ORIGINAL_DONE {
                 done.store(true, Ordering::SeqCst);
-            } else if let Some(text) = [OUTCOME, EXACT, RECORD]
+            } else if let Some(text) = [OUTCOME, EXACT, RECORD, CPP]
                 .iter()
                 .find_map(|prefix| line.strip_prefix(prefix))
             {
@@ -697,6 +710,109 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
     Ok(())
 }
 
+/// Play the model of a seed on the original through the C++ methods of `dimension_system` (`DcmApi::load_cpp` and
+/// `Runner::cpp_calls`), and return the log as JSON.
+fn cpp_log(variant: Variant, seed: u64, size: usize) -> Result<String, String> {
+    let scenario = variant.scenario(seed, size);
+    let oracle = acquire()
+        .map_err(|e| e.to_string())?
+        .ok_or("the original library is not available")?;
+    let library = oracle.library();
+    let api = DcmApi::load_cpp(library).map_err(|e| e.to_string())?;
+    let log = Runner::with_library(&api, oracle.label(), library)
+        .cpp_calls(library)
+        .run(&scenario)
+        .map_err(|e| e.to_string())?;
+    log.to_json().map_err(|e| e.to_string())
+}
+
+/// The child of the C++ mode: play the model of a seed on the original through the C functions, then through the C++
+/// methods of `dimension_system` in a second process ([`cpp_log`]), and return the line of the result as JSON: the
+/// seed, the number of entries, and the first difference of the two logs, if any. The two runs are in two processes,
+/// because some outputs of the original (for example `DCM_last_evaluation_type_p`) depend on an earlier system of the
+/// same process.
+fn cpp_child(variant: Variant, seed: u64, size: usize) -> Result<String, String> {
+    let scenario = variant.scenario(seed, size);
+    let oracle = acquire()
+        .map_err(|e| e.to_string())?
+        .ok_or("the original library is not available")?;
+    let c_log = Runner::original(&oracle).run(&scenario).map_err(|e| e.to_string())?;
+    println!("{ORIGINAL_DONE}");
+    let _ = std::io::stdout().flush();
+    let output = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["--cpp-log", &seed.to_string(), "--size", &size.to_string()])
+        .args(["--profile", variant.profile.name(), "--host", variant.host.name()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run the process of the C++ path: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("the process of the C++ path stopped with {}", output.status));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let cpp_log = dcm_oracle::Log::from_json(&text).map_err(|e| e.to_string())?;
+    let difference = first_difference(&c_log, &cpp_log).map(|difference| {
+        serde_json::json!({
+            "index": difference.index,
+            "detail": difference.detail,
+            "expected": difference.expected.map(|entry| entry.to_string()),
+            "actual": difference.actual.map(|entry| entry.to_string()),
+        })
+    });
+    let line = serde_json::json!({
+        "seed": seed,
+        "entries": c_log.entries.len(),
+        "agree": difference.is_none(),
+        "difference": difference,
+    });
+    Ok(line.to_string())
+}
+
+/// The parent process of the C++ mode: play each model of the seeds through the C path and the C++ path of the
+/// original in a child process, write `cpp.jsonl` into the output directory, and print the number of models that agree,
+/// that are different, and that failed. O(n) in the models, plus the runs.
+fn cpp(arguments: &Arguments) -> Result<(), String> {
+    std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
+    let path = arguments.out.join("cpp.jsonl");
+    let file = File::create(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    let (mut agree, mut different, mut failed, mut problem) = (0_usize, Vec::new(), Vec::new(), None);
+    run_jobs(seed_jobs(arguments), arguments, |job, result| match result {
+        Ok(text) => {
+            if text.contains("\"agree\":true") {
+                agree += 1;
+            } else if let Job::Seed(seed, _) = job {
+                different.push(*seed);
+            }
+            if let Err(error) = writeln!(writer, "{text}") {
+                problem.get_or_insert(format!("cannot write {}: {error}", path.display()));
+            }
+        }
+        Err(outcome) => failed.push((outcome.seed, outcome.class)),
+    })
+    .map_err(|error| format!("cannot run a child process: {error}"))?;
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    println!(
+        "C path and C++ path of the original: {agree} agree, {} different, {} failed",
+        different.len(),
+        failed.len()
+    );
+    different.sort_unstable();
+    for seed in different.iter().take(20) {
+        println!("  different: seed {seed}");
+    }
+    for (seed, class) in failed.iter().take(20) {
+        println!("  failed: seed {seed}: {class:?}");
+    }
+    println!("the results are in {}", path.display());
+    Ok(())
+}
+
 /// The child of the differential mode: play one model and write the mark and the outcome.
 fn child(variant: Variant, seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
     install_panic_hook();
@@ -722,7 +838,9 @@ fn child(variant: Variant, seed: Option<u64>, size: usize, file: Option<&Path>) 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match arguments.first().map(String::as_str) {
-        Some(mode @ ("--one" | "--exact-one" | "--record-one" | "--print" | "--print-exact")) => {
+        Some(
+            mode @ ("--one" | "--exact-one" | "--record-one" | "--cpp-one" | "--cpp-log" | "--print" | "--print-exact"),
+        ) => {
             let seed = arguments.get(1).and_then(|s| s.parse().ok());
             let size = option_value(&arguments, "--size")
                 .and_then(|s| s.parse().ok())
@@ -741,6 +859,10 @@ fn main() -> ExitCode {
                     .map_err(|error| error.to_string())
                     .and_then(|case| serde_json::to_string(&case).map_err(|error| error.to_string()))
                     .map(|text| println!("{RECORD}{text}")),
+                ("--cpp-one", Some(seed), Ok(chosen)) => {
+                    cpp_child(chosen, seed, size).map(|line| println!("{CPP}{line}"))
+                }
+                ("--cpp-log", Some(seed), Ok(chosen)) => cpp_log(chosen, seed, size).map(|text| println!("{text}")),
                 ("--print-exact", Some(seed), Ok(chosen)) => {
                     serde_json::to_string_pretty(&generate_exact_with(chosen.profile, seed, size))
                         .map(|text| println!("{text}"))
@@ -759,6 +881,8 @@ fn main() -> ExitCode {
         _ => parse(&arguments).and_then(|parsed| {
             if parsed.exact {
                 exact(&parsed)
+            } else if parsed.cpp {
+                cpp(&parsed)
             } else if parsed.record {
                 record(&parsed)
             } else if let Some(path) = &parsed.check {

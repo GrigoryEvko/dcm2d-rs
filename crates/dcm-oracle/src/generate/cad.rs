@@ -1241,8 +1241,21 @@ impl Sketch {
 }
 
 /// Make the CAD session of a seed: the knobs of the COMSOL profile, the options, a frame, the growth of the sketch,
-/// the constraints of the style, and the events. O(n³) in the geometries.
+/// the constraints of the style, the events, and the calls of task T.4. O(n³) in the geometries.
 pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
+    let mut sketch = session(seed, size, exact);
+    sketch.cad_calls();
+    scenario_of(sketch, seed, size, exact)
+}
+
+/// Make the model of the CAD session of a seed with no calls of task T.4 at the end: the scenario of [`make`] up to
+/// the last event. The API profile (refer to [`super::api`]) adds its own calls after it. O(n³) in the geometries.
+pub(super) fn model(seed: u64, size: usize) -> Scenario {
+    scenario_of(session(seed, size, false), seed, size, false)
+}
+
+/// Make the sketch of the CAD session of a seed up to the last event. O(n³) in the geometries.
+fn session(seed: u64, size: usize, exact: bool) -> Sketch {
     let mut rng = Rng::new(seed);
     let knobs = knobs(&mut rng, size, exact);
     let mut sketch = Sketch::new(rng, knobs);
@@ -1258,7 +1271,12 @@ pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         sketch.solve();
     }
     sketch.cad_events();
-    sketch.cad_calls();
+    sketch
+}
+
+/// Return the scenario of the sketch of a CAD session. O(n) in the nodes.
+fn scenario_of(sketch: Sketch, seed: u64, size: usize, exact: bool) -> Scenario {
+    let knobs = sketch.knobs;
     let description = format!(
         "A generated sketch in the calls of a CAD application (dcm_oracle::generate::cad, seed {seed}, size {size}): \
          {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid {:?}, {} \

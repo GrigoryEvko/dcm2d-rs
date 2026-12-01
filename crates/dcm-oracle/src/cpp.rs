@@ -33,6 +33,129 @@ use crate::loader::{Error, Library};
 /// The mangled name of the constructor C1 `dimension_system(void *, DCM_MEMORY_FUNCTIONS *)` (0x39c5a0).
 const CONSTRUCTOR: &CStr = c"_ZN16dimension_systemC1EPvP20DCM_MEMORY_FUNCTIONS";
 
+/// The C++ methods of `dimension_system` with the arguments of their C wrapper, for the functions of the step `call`
+/// ([`crate::calls::CALLS`]) and of the steps of the API profile ([`crate::calls::STEP_FUNCTIONS`]): the C name and the
+/// mangled name of the method. `spec/capi.json` gives each of these wrappers with no fixed argument, thus the method
+/// with `this` first has the signature of the C function. `Runner::cpp_calls` calls the methods in place of the C
+/// functions. A wrapper with a fixed argument (for example `DCM_enquire_transform`, which gives null for the fourth
+/// value) is not in the table, and its step calls the C function.
+pub const CALL_METHODS: [(&str, &CStr); 60] = [
+    (
+        "DCM_add_autodimension_mask",
+        c"_ZN16dimension_system22add_autodimension_maskE18DCM_autodim_g_typeS0_18DCM_autodim_d_type23DCM_autodim_mask_optioniPP6g_nodeS5_PdS4_",
+    ),
+    ("DCM_add_dv", c"_ZN16dimension_system5add_dEPvP6g_nodeP6v_node"),
+    ("DCM_add_e_pointer_value", c"_ZN16dimension_system5add_eEPvd"),
+    ("DCM_add_e_value", c"_ZN16dimension_system5add_eEd"),
+    ("DCM_add_v_to_e_value", c"_ZN16dimension_system10add_v_to_eEdP6e_nodeP6v_node"),
+    ("DCM_autoconstrain", c"_ZN16dimension_system13autoconstrainEddiPP6g_nodeiS2_iS2_iS2_iS2_iS2_i"),
+    ("DCM_autoconstrain2", c"_ZN16dimension_system13autoconstrainEP19DCM_autocon_options"),
+    ("DCM_autodimension", c"_ZN16dimension_system13autodimensionEv"),
+    ("DCM_autodimension2", c"_ZN16dimension_system13autodimensionEP19DCM_autodim_options"),
+    ("DCM_change_chirality_ex", c"_ZN16dimension_system16change_chiralityEP6d_nodeP6g_nodeS3_"),
+    ("DCM_changed_d", c"_ZN16dimension_system7changedEP6d_node21DCM_changed_longevity"),
+    ("DCM_changed_e", c"_ZN16dimension_system7changedEP6e_node21DCM_changed_longevity"),
+    ("DCM_changed_g", c"_ZN16dimension_system7changedEP6g_node21DCM_changed_longevity"),
+    ("DCM_changed_r", c"_ZN16dimension_system7changedEP6r_node21DCM_changed_longevity"),
+    ("DCM_check_dimension", c"_ZN16dimension_system5checkEPvP6g_nodeS2_S2_S2_"),
+    ("DCM_check_directed", c"_ZN16dimension_system5checkEP6g_nodeS1_Pd"),
+    ("DCM_check_type", c"_ZN16dimension_system5checkE10DCM_d_typeP6g_nodeS2_S2_S2_"),
+    ("DCM_conic_evaluator", c"_ZN16dimension_system15conic_evaluatorEP6g_nodediPd"),
+    ("DCM_deduce_constraints0", c"_ZN16dimension_system18deduce_constraintsEdd10DCM_d_type"),
+    ("DCM_deduce_constraints1", c"_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_node"),
+    ("DCM_deduce_constraints2", c"_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_"),
+    ("DCM_deduce_constraints3", c"_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_S2_"),
+    ("DCM_deduce_constraints4", c"_ZN16dimension_system18deduce_constraintsEdd10DCM_d_typeP6g_nodeS2_S2_S2_"),
+    (
+        "DCM_dynamic_evaluate_partitionsg",
+        c"_ZN16dimension_system27dynamic_evaluate_partitionsEiPPviPP6g_nodePPA3_dPdP27DCM_dragging_transformationP19DCM_dragging_result19DCM_dragging_option16DCM_solving_mode",
+    ),
+    ("DCM_enquire_conic", c"_ZN16dimension_system13enquire_conicEP6g_nodeP14DCM_conic_data"),
+    (
+        "DCM_enquire_frustum_functions",
+        c"_ZN16dimension_system25enquire_frustum_functionsEP21DCM_frustum_functions",
+    ),
+    (
+        "DCM_enquire_maths_frustum_functions",
+        c"_ZN16dimension_system31enquire_maths_frustum_functionsEP27DCM_maths_frustum_functions",
+    ),
+    ("DCM_enquire_spline", c"_ZN16dimension_system14enquire_splineEP6g_nodeP11DCM_bs_data"),
+    ("DCM_enquire_transform2", c"_ZN16dimension_system9transformEP6g_nodePA3_dPdS4_S4_S4_"),
+    (
+        "DCM_enquire_transform_from_initial2",
+        c"_ZN16dimension_system22transform_from_initialEP6g_nodePA3_dPdS4_S4_S4_",
+    ),
+    (
+        "DCM_equal_distance_help_parameter",
+        c"_ZN16dimension_system29equal_distance_help_parameterEP6g_nodeS1_P6d_nodePd",
+    ),
+    (
+        "DCM_equal_distance_help_point",
+        c"_ZN16dimension_system25equal_distance_help_pointEP6g_nodeS1_P6d_nodePd",
+    ),
+    ("DCM_evaluate_mode", c"_ZN16dimension_system8evaluateEiPP6g_node16DCM_solving_mode"),
+    (
+        "DCM_evaluate_partitions",
+        c"_ZN16dimension_system19evaluate_partitionsEiPPviPP6g_node16DCM_solving_mode",
+    ),
+    ("DCM_help_point", c"_ZN16dimension_system10help_pointEP6g_nodeP6d_nodePd"),
+    ("DCM_help_parameters", c"_ZN16dimension_system15help_parametersEP6d_nodePd"),
+    ("DCM_journal2", c"_ZN16dimension_system7journalEPKc"),
+    ("DCM_journal_by_ptr", c"_ZN16dimension_system14journal_by_ptrEP9DCM2_fileji"),
+    (
+        "DCM_move_and_evaluate",
+        c"_ZN16dimension_system17move_and_evaluateEiPP6g_nodePPA3_dPdS6_16DCM_solving_mode",
+    ),
+    ("DCM_move_to_set", c"_ZN16dimension_system11move_to_setEP6g_nodeS1_"),
+    (
+        "DCM_next_re_evaluate_type_mode",
+        c"_ZN16dimension_system21next_re_evaluate_typeEiPP6g_node16DCM_solving_mode",
+    ),
+    ("DCM_old_re_evaluate_mode", c"_ZN16dimension_system15old_re_evaluateEiPP6g_nodei16DCM_solving_mode"),
+    (
+        "DCM_old_transform_and_eval2_mode",
+        c"_ZN16dimension_system26old_transform_and_evaluateEiPP6g_nodePPA3_dPd19DCM_dragging_optionP19DCM_dragging_result16DCM_solving_mode",
+    ),
+    (
+        "DCM_old_transform_and_evaluate3",
+        c"_ZN16dimension_system26old_transform_and_evaluateEiPP6g_nodePPA3_dPdP27DCM_dragging_transformation19DCM_dragging_optionP19DCM_dragging_result16DCM_solving_mode",
+    ),
+    (
+        "DCM_old_transform_and_evaluate_mode",
+        c"_ZN16dimension_system26old_transform_and_evaluateEiPP6g_nodePA3_dPd19DCM_dragging_optionP19DCM_dragging_result16DCM_solving_mode",
+    ),
+    ("DCM_pattern_2d_value", c"_ZN16dimension_system16pattern_2d_valueEP6g_nodePdS2_"),
+    ("DCM_pattern_value", c"_ZN16dimension_system13pattern_valueEP6g_node"),
+    ("DCM_query_copy_transform", c"_ZN16dimension_system20query_copy_transformEP6g_nodePA3_d"),
+    (
+        "DCM_query_offset_distance",
+        c"_ZN16dimension_system21query_offset_distanceEP6g_nodeP15DCM_offset_side",
+    ),
+    ("DCM_re_evaluate_mode", c"_ZN16dimension_system11re_evaluateEiPP6g_nodei16DCM_solving_mode"),
+    (
+        "DCM_re_evaluate_partitions",
+        c"_ZN16dimension_system22re_evaluate_partitionsEiPPviPP6g_nodei16DCM_solving_mode",
+    ),
+    (
+        "DCM_register_maths_frustum_functions",
+        c"_ZN16dimension_system32register_maths_frustum_functionsEP27DCM_maths_frustum_functions",
+    ),
+    ("DCM_set_non_algebraic", c"_ZN16dimension_system17set_non_algebraicEi"),
+    ("DCM_spline_discontinuities", c"_ZN16dimension_system22spline_discontinuitiesEP6g_nodeiPiPd"),
+    ("DCM_spline_parameter_limits", c"_ZN16dimension_system23spline_parameter_limitsEP6g_nodePdS2_"),
+    ("DCM_transform_conic", c"_ZN16dimension_system15transform_conicEP6g_nodePA3_d"),
+    ("DCM_transform_spline", c"_ZN16dimension_system16transform_splineEP6g_nodePA3_d"),
+    (
+        "DCM_underdefined_dof",
+        c"_ZN16dimension_system16underdefined_dofEP6g_nodePiS2_S2_S2_P17DCM_dof_info_typePdS4_S5_",
+    ),
+    (
+        "DCM_undo_evaluation_partitions",
+        c"_ZN16dimension_system26undo_evaluation_partitionsEiPPv13DCM_undo_mode",
+    ),
+    ("DCM_update_extensions", c"_ZN16dimension_system17update_extensionsEP6g_node"),
+];
+
 /// The methods that the adapters call, and the address of the constructor, which identifies the library.
 #[derive(Clone, Copy, Debug)]
 struct Adapted {
