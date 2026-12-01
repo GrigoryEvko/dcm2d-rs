@@ -1,0 +1,317 @@
+//! The relax of the two help parameters of an equal curvature: `DCM2_dm_relax_derivative_parameters` (0x393ad0) with
+//! `DCM2_parametric_curvature_points` (0x783340) and `DCM2_parametric_radius_points` (0x783060). The two solves use
+//! the 2-D Newton solve ([`Newton2d`]) with the interfaces `DCM2_curv_points_data` (vtable 0xd97bd0) and
+//! `DCM2_radius_points_data` (vtable 0xd97c70), which derive from `DCM2_parasolve_NR2D`.
+//!
+//! The relocations of the vtable 0xd97bd0 give the slots: 0 is `DCM2_parasolve_NR2D::NR2_data` (0x76e8c0, the two
+//! curve data with `DCM_PN_DEFAULT`, then slot 17), 1 and 2 are the bounds of the two curves (slot 199 of each), 3 and
+//! 4 are the base maximum steps (no maximum), 5 and 6 are `NR2_solved` (0x76d660) and `NR2_solved_low` (0x76d680), 13
+//! and 14 are the base minimum steps, 15 and 16 are the two curves, and 17 is `get_data` (0x77b4e0). The vtable
+//! 0xd97c70 has the slots 5, 6, and 17 of the radius (0x76d6a0, 0x76d6c0, 0x77b900).
+
+use super::bond::BondGlobals;
+use super::direction_point::{RelaxKind, third_derivative};
+use super::geometry::BondGeometry;
+use super::spline_root::{parametric_derivatives, relax_keeps_help_parameter};
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
+use crate::model::kinds::GeometryKind;
+use crate::system::newton_1d::{Nr1Geometry, Nr1Limits};
+use crate::system::newton_2d::{Newton2d, Nr2Derivs, Nr2Interface};
+
+/// The side `DCM_PN_DEFAULT` (2) of the two curve data of `NR2_data` (0x76e8c0).
+const PN_DEFAULT: i32 = 2;
+
+/// The type bits of `DCM2_nr_info::hit_maximum` (0x74c620) and `hit_minimum` (0x74c4a0) for which the geometry has
+/// parametric limits (slot 66): 0xF0078.
+const LIMITED_TYPE_BITS: u32 = 0xF_0078;
+
+/// The `nr_info` of a 2-D solve: the fields +4 thru +56 of `DCM2_nr_info` in the solver (+96 of `DCM2_newtraph_2D`).
+/// The solver kind (+4) is 2, and the two geometries (+32 and +40) are the two curves.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Nr2Info {
+    /// The status of the solve (+8)
+    pub status: i32,
+    /// The result of the solve (+48 and +56)
+    pub result: [f64; 2],
+}
+
+/// The parametric limits (slot 66) and the parametric accuracy (slot 187) of an ellipse or a spline. O(1).
+///
+/// # Panics
+///
+/// For a geometry that is not an ellipse or a spline (task B.3).
+fn curve_limits(curve: &BondGeometry, globals: &BondGlobals) -> (ParametricLimits, f64) {
+    let limits = match curve.kind {
+        GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+        GeometryKind::SPLINE => curve.spline_limits(),
+        kind => panic!(
+            "the limits of DCM2_parasolve_NR2D of the geometry type {} come with task B.3",
+            kind.0
+        ),
+    };
+    (limits, limits.accuracy(globals.epsilon))
+}
+
+/// The data of the 2-D solve of the curvatures (or the radii of curvature) of two curves: `DCM2_curv_points_data` or
+/// `DCM2_radius_points_data`. The curves are +8 and +16, the byte +25 is `aligned`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurvPointsData<'a> {
+    /// The measure: [`RelaxKind::Curvature`] or [`RelaxKind::Radius`]
+    pub kind: RelaxKind,
+    /// The first curve (+8), the variable u
+    pub first: BondGeometry<'a>,
+    /// The second curve (+16), the variable v
+    pub second: BondGeometry<'a>,
+    /// The byte +25: the measured side of the dimension data
+    pub aligned: bool,
+    /// The globals of the curves
+    pub globals: BondGlobals,
+}
+
+/// The curvature of a curve and its derivative by the parameter, for the residual of `DCM2_curv_points_data::get_data`
+/// (0x77b4e0). With l = |P′|: if l > Lg (`comisd` with `ja`), m = (l·l)·l, κ = (P′ × P″)/m, and κ′ = (m·(P′ × P‴) −
+/// ((P′ × P″)·3.0·l)·(P′ · P″))/(m·m). Else κ = 0 and κ′ = 1.0. O(p²) in the degree of a spline.
+fn curvature_and_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> (f64, f64) {
+    let e = parametric_derivatives(curve, t, PN_DEFAULT, globals);
+    let p3 = third_derivative(curve, t, globals);
+    let (p1, p2) = (e.first, e.second);
+    let l = p1.length();
+    if l > globals.accuracy {
+        let m = l * l * l;
+        let k = p1.cross(p2) / m;
+        let a = m * p1.cross(p3);
+        let b = p1.cross(p2) * 3.0 * l;
+        (k, (a - b * p1.dot(p2)) / (m * m))
+    } else {
+        (0.0, 1.0)
+    }
+}
+
+/// The radius of curvature of a curve and its derivative by the parameter, for the residual of
+/// `DCM2_radius_points_data::get_data` (0x77b900). With l = |P′| and c = P′ × P″: if c > Lg·Lg (`comisd` with `ja`,
+/// with no absolute value), R = ((l·l)·l)/c and R′ = (((c·3.0)·l)·(P′ · P″) − ((l·l)·l)·(P′ × P‴))/(c·c). Else R = 0
+/// and R′ = 1.0. O(p²) in the degree of a spline.
+fn radius_and_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> (f64, f64) {
+    let e = parametric_derivatives(curve, t, PN_DEFAULT, globals);
+    let p3 = third_derivative(curve, t, globals);
+    let (p1, p2) = (e.first, e.second);
+    let l = p1.length();
+    let c = p1.cross(p2);
+    let lg = globals.accuracy;
+    if c > lg * lg {
+        let m = l * l * l;
+        let a = c * 3.0 * l * p1.dot(p2);
+        (m / c, (a - m * p1.cross(p3)) / (c * c))
+    } else {
+        (0.0, 1.0)
+    }
+}
+
+impl Nr2Interface for CurvPointsData<'_> {
+    /// `NR2_data(derivs, u, v)` (0x76e8c0) and `get_data` (0x77b4e0, or 0x77b900 for the radius). O(p²) in the degree
+    /// of a spline.
+    ///
+    /// The measure m₁ and its derivative d₁ of the first curve at u, then m₂ and d₂ of the second curve at v. With
+    /// `aligned`, m₂ and d₂ are negated. r1 = m₂ + m₁, r2 = 0, ∂r1/∂u = d₁, ∂r1/∂v = d₂, and ∂r2/∂u = ∂r2/∂v = 1.0.
+    /// The result is `true`.
+    fn data(&mut self, derivs: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+        let measure = if self.kind == RelaxKind::Curvature {
+            curvature_and_derivative
+        } else {
+            radius_and_derivative
+        };
+        let (m1, d1) = measure(&self.first, u, &self.globals);
+        let (mut m2, mut d2) = measure(&self.second, v, &self.globals);
+        if self.aligned {
+            (m2, d2) = (-m2, -d2);
+        }
+        *derivs = Nr2Derivs {
+            r1: m2 + m1,
+            r2: 0.0,
+            r1_u: d1,
+            r1_v: d2,
+            r2_u: 1.0,
+            r2_v: 1.0,
+        };
+        true
+    }
+
+    /// `NR2_solved(r1, r2)` (0x76d660 and 0x76d6a0): Lg (g2 globals +88 of the first curve) ≥ |r1|.
+    fn solved(&self, r1: f64, _: f64) -> bool {
+        self.globals.accuracy >= r1.abs()
+    }
+
+    /// `NR2_solved_low(r1, r2)` (0x76d680 and 0x76d6c0): L (manager globals +88 of the first curve) ≥ |r1|.
+    fn solved_low(&self, r1: f64, _: f64) -> bool {
+        self.globals.linear >= r1.abs()
+    }
+
+    /// `NR2_bounds_u` (0x76d400): slot 199 of the first curve. An ellipse has no bound handler, a spline has its
+    /// limits.
+    fn bounds_u(&self) -> Option<Nr1Limits> {
+        curve_bounds(&self.first)
+    }
+
+    /// `NR2_bounds_v` (0x76d410): slot 199 of the second curve.
+    fn bounds_v(&self) -> Option<Nr1Limits> {
+        curve_bounds(&self.second)
+    }
+
+    /// `u_geom` (0x7847e0): the first curve.
+    fn u_geometry(&self) -> Option<Nr1Geometry> {
+        Some(nr_geometry(&self.first, &self.globals))
+    }
+
+    /// `v_geom` (0x7847f0): the second curve.
+    fn v_geometry(&self) -> Option<Nr1Geometry> {
+        Some(nr_geometry(&self.second, &self.globals))
+    }
+}
+
+/// Slot 199 (`bounds_handler`) of a curve: `None` for an ellipse (the handler +456 is null), the limits of a spline.
+/// O(1).
+fn curve_bounds(curve: &BondGeometry) -> Option<Nr1Limits> {
+    (curve.kind == GeometryKind::SPLINE).then(|| {
+        let limits = curve.spline_limits();
+        Nr1Limits::Curve {
+            lo: limits.lo.to_bits(),
+            hi: limits.hi.to_bits(),
+        }
+    })
+}
+
+/// The geometry of a variable of the solve: the type and the parametric accuracy (slot 187). O(1).
+fn nr_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
+    Nr1Geometry {
+        kind: curve.kind,
+        accuracy: curve_limits(curve, globals).1,
+    }
+}
+
+/// `DCM2_nr_info::hit_maximum(g)` (0x74c620) and `hit_minimum(g)` (0x74c4a0) of the `nr_info` of a 2-D solve for the
+/// variable `i` (0 for u, 1 for v), whose curve is `curve`. O(1).
+///
+/// With the limits of slot 66 (a curve with no limits gives `false`): the statuses 8, 11, and 12 for u (13, 10, and
+/// 11 for v) are a maximum, and the statuses 7, 13, and 14 for u (9, 12, and 14 for v) are a minimum. Else the
+/// result of the solve is at the limit if the parametric accuracy is more than its distance to the limit (`comisd`
+/// with `jbe`, thus a NaN is not at the limit).
+fn hit_limit(info: Nr2Info, i: usize, maximum: bool, curve: &BondGeometry, globals: &BondGlobals) -> bool {
+    let (limits, accuracy) = curve_limits(curve, globals);
+    if curve.type_bit() & LIMITED_TYPE_BITS != 0 && !limits.limited {
+        return false;
+    }
+    let statuses: [i32; 3] = match (maximum, i) {
+        (true, 0) => [8, 11, 12],
+        (true, _) => [13, 10, 11],
+        (false, 0) => [7, 13, 14],
+        (false, _) => [9, 12, 14],
+    };
+    if statuses.contains(&info.status) {
+        return true;
+    }
+    let limit = if maximum { limits.hi } else { limits.lo };
+    curve.type_bit() & LIMITED_TYPE_BITS != 0 && accuracy > (info.result[i] - limit).abs()
+}
+
+/// `DCM2_dm_relax_derivative_parameters(&t1, &t2, g1, g2, data, is_curvature, null)` (0x393ad0) of the type 20 with
+/// `DCM2_parametric_curvature_points` (0x783340) or `DCM2_parametric_radius_points` (0x783060): the success, t1, and
+/// t2. `start` holds the two help points of `DCM2_dm_help_point` (0x38c5c0) of the two ends. O(k) in the iterations
+/// of the solve, a maximum of 40.
+///
+/// 1. t1 and t2 are the parameters of the two start help points (`parameter(true)`).
+/// 2. `run_solver(&u, &v, t1, t2)` of [`Newton2d`] with [`CurvPointsData`]. A failure gives the start values. The two
+///    results go into new help points of the curves (`new_parameter`, slot 64).
+/// 3. A success gives the parameters of the two new help points. A failure gives t1 and t2, but in a state that
+///    [`relax_keeps_help_parameter`] does not accept, a variable at the maximum (or the minimum) of its curve
+///    (`hit_limit`) gets that limit (slot 66). The test of the maximum comes first.
+///
+/// # Panics
+///
+/// For a curve that is not an ellipse or a spline (task B.3), and for the panics of the solve.
+#[must_use]
+pub fn relax_curvature_points(
+    kind: RelaxKind,
+    aligned: bool,
+    curves: [&BondGeometry; 2],
+    start: [&HelpParameter; 2],
+    globals: &BondGlobals,
+) -> (bool, f64, f64) {
+    let state = globals.view.state;
+    let t = start.map(|h| h.parameter(state, true));
+    let mut data = CurvPointsData {
+        kind,
+        first: *curves[0],
+        second: *curves[1],
+        aligned,
+        globals: *globals,
+    };
+    let mut solver = Newton2d::default();
+    let solved = solver.run_solver(&mut data, t, globals.angular, globals.epsilon);
+    let info = Nr2Info {
+        status: solver.status,
+        result: solver.result,
+    };
+    if let Some(x) = solved {
+        let snapped = |i: usize| {
+            let mut help = HelpParameter::new(false);
+            help.new_parameter(x[i], curve_limits(curves[i], globals).0, globals.epsilon);
+            help.parameter(state, true)
+        };
+        return (true, snapped(0), snapped(1));
+    }
+    let mut out = t;
+    if !relax_keeps_help_parameter(state.0) {
+        for (i, curve) in curves.iter().enumerate() {
+            let limits = curve_limits(curve, globals).0;
+            if hit_limit(info, i, true, curve, globals) {
+                out[i] = limits.hi;
+            } else if hit_limit(info, i, false, curve, globals) {
+                out[i] = limits.lo;
+            }
+        }
+    }
+    (false, out[0], out[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+
+    use super::*;
+    use crate::construct::bond::tests::globals;
+    use crate::model::geometry::GeometryValue;
+
+    /// An ellipse with the centre `centre` and the radii a and b along the axes.
+    fn ellipse(centre: Vec2, a: f64, b: f64) -> BondGeometry<'static> {
+        BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre,
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: a,
+                minor_radius: b,
+            },
+        )
+    }
+
+    #[test]
+    fn the_curvature_points_find_two_points_of_equal_curvature() {
+        let g = globals();
+        let (e1, e2) = (
+            ellipse(Vec2::new(0.0, 0.0), 3.0, 1.5),
+            ellipse(Vec2::new(5.0, 0.0), 2.0, 1.0),
+        );
+        let start = [0.3, 0.4].map(|t| {
+            let mut h = HelpParameter::new(false);
+            h.new_parameter(t, ParametricLimits::ELLIPSE, g.epsilon);
+            h
+        });
+        let (ok, t1, t2) = relax_curvature_points(RelaxKind::Curvature, true, [&e1, &e2], [&start[0], &start[1]], &g);
+        let k = |e: &BondGeometry, t: f64| crate::measure::curvature::curvature(e, t, PN_DEFAULT, &g);
+        assert!(ok && (k(&e1, t1) - k(&e2, t2)).abs() < 1.0e-6, "{ok} {t1} {t2}");
+        // The radius solve gives the same points of equal radius of curvature.
+        let (ok, t1, t2) = relax_curvature_points(RelaxKind::Radius, true, [&e1, &e2], [&start[0], &start[1]], &g);
+        let r = |e: &BondGeometry, t: f64| crate::measure::curvature::radius_of_curvature(e, t, PN_DEFAULT, &g);
+        assert!(ok && (r(&e1, t1) - r(&e2, t2)).abs() < 1.0e-6, "{ok} {t1} {t2}");
+    }
+}

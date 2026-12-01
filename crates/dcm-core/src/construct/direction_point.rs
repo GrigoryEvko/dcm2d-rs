@@ -7,7 +7,8 @@ use d3u::geom::Vec2;
 
 use super::bond::BondGlobals;
 use super::geometry::BondGeometry;
-use super::spline_root::{NrSolveInfo, failed_relax_parameter, improve_curve_solution, parametric_derivatives};
+use super::spline_root::{NrSolveInfo, improve_curve_solution, parametric_derivatives};
+use crate::measure::curvature::{curvature, radius_of_curvature};
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
@@ -166,8 +167,8 @@ pub fn aligned_target(aligned: bool, s: f64) -> f64 {
 ///
 /// With the side `side` of the curve end not `DCM_PN_DEFAULT`, no solve runs: the result is `true` and the start t.
 /// Else the solve of [`solve_direction_point`] from t. A success gives the result in a new help parameter of the curve
-/// (`new_parameter`, slot 8). A failure gives `false` and the parameter of [`failed_relax_parameter`] in the apply
-/// state (g2 globals +0): the start t, or the limit of the statuses 7 and 8.
+/// (`new_parameter`, slot 8). Then [`relax_result`] in the apply state (g2 globals +0) gives the parameter: a failure
+/// gives the start t, or the limit of the statuses 7 and 8.
 ///
 /// # Panics
 ///
@@ -234,11 +235,121 @@ pub fn relax_derivative_parameter(
         RelaxKind::Curvature => solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals),
         RelaxKind::Radius => solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals),
     };
-    if ok {
-        (true, snapped(t))
-    } else {
-        (false, failed_relax_parameter(state.0, info, t0))
+    (ok, relax_result(state.0, ok, Some(info), t0, snapped(t)))
+}
+
+/// The tail of `DCM2_dm_relax_derivative_parameter` (0x3922b0) and of `DCM2_dim_end::
+/// dm_relax_derivative_parameter_double` (0x3927c0): the parameter of the end after the solve. `info` is the
+/// `nr_info` of the 1-D solve, or `None` if no solve ran (the solver kind +4 of the `nr_info` is 0, thus its status
+/// is read as 0). `start` is the parameter of the start help point, and `solved` the parameter of the result help
+/// point. O(1).
+///
+/// - In a state that [`crate::construct::spline_root::relax_keeps_help_parameter`] accepts: `start` for the status 5
+///   or a failed solve, else `solved`.
+/// - In each other state: `solved` for a success. A failure gives the result of the solve (+48 of the `nr_info`) for
+///   the statuses 7 and 8, else `start`.
+#[must_use]
+pub fn relax_result(state: i32, ok: bool, info: Option<NrSolveInfo>, start: f64, solved: f64) -> f64 {
+    let status = info.map_or(0, |i| i.status);
+    if crate::construct::spline_root::relax_keeps_help_parameter(state) {
+        return if status == 5 || !ok { start } else { solved };
     }
+    match info {
+        _ if ok => solved,
+        Some(i) if matches!(status, 7 | 8) => i.result,
+        _ => start,
+    }
+}
+
+/// The curvature (or the radius of curvature) of the geometry `g` at t for the curvature relaxes: [`curvature`] for
+/// [`RelaxKind::Curvature`], else [`radius_of_curvature`], each with `true` and the side `side`. O(p²) in the degree
+/// of a spline.
+#[must_use]
+pub fn curvature_measure(kind: RelaxKind, g: &BondGeometry, t: f64, side: i32, globals: &BondGlobals) -> f64 {
+    if kind == RelaxKind::Curvature {
+        curvature(g, t, side, globals)
+    } else {
+        radius_of_curvature(g, t, side, globals)
+    }
+}
+
+/// `DCM2_parametric_curvature_point(aligned, g, hp, g2, hp2, out, out2, nr, side, side2)` (0x77e8e0) and
+/// `DCM2_parametric_radius_point` (0x77edb0) with the tail of `DCM2_dm_relax_derivative_parameter` (0x3922b0): the
+/// relax of the parameter of the curve `curve` (the start help point `start` and the side `side`) to the curvature
+/// of the other geometry `other` (its parameter `other_t` and its side `other_side`). The result is the success and
+/// the parameter of the curve. O(k) in the iterations of the solve.
+///
+/// The target s of the solve:
+///
+/// - An other geometry whose `alias()` is 3: the measure of `other` at `other_t` with `other_side`.
+/// - A circle (only the type 2): the measure of the circle at 0.0 with `DCM_PN_DEFAULT`.
+/// - A line: 0.0 for a curvature, and the radius of curvature of the line for a radius.
+/// - Each other geometry: no solve, `false`, and the start parameter.
+///
+/// The target is −s if `aligned` is `false`, but the curvature 0.0 of a line is not negated. With the side
+/// `DCM_PN_DEFAULT`, the 1-D solve of [`CurvPointData`] (or [`RadiusPointData`]) from the start parameter gives the
+/// result. With a different side, the result is the start parameter with no solve. Then [`relax_result`] with the
+/// result in a new help point of the curve (`new_parameter`, slot 64).
+///
+/// # Panics
+///
+/// For [`RelaxKind::Direction`], for a curve that is not an ellipse or a spline, and for the panics of the measures
+/// and of the solve.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn relax_curvature_against(
+    kind: RelaxKind,
+    aligned: bool,
+    curve: &BondGeometry,
+    start: &HelpParameter,
+    side: i32,
+    other: &BondGeometry,
+    other_t: f64,
+    other_side: i32,
+    globals: &BondGlobals,
+) -> (bool, f64) {
+    assert!(
+        kind != RelaxKind::Direction,
+        "relax_curvature_against is the relax of a curvature or of a radius"
+    );
+    let limits = match curve.kind {
+        GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+        GeometryKind::SPLINE => curve.spline_limits(),
+        k => panic!(
+            "DCM2_parametric_curvature_point (0x77e8e0) of the geometry type {} comes with task B.3",
+            k.0
+        ),
+    };
+    let state = globals.view.state;
+    let t0 = start.parameter(state, true);
+    let snapped = |t: f64| {
+        let mut help = HelpParameter::new(false);
+        help.new_parameter(t, limits, globals.epsilon);
+        help.parameter(state, true)
+    };
+    let signed = |s: f64| if aligned { s } else { -s };
+    let target = if other.alias() == GeometryKind::ELLIPSE {
+        signed(curvature_measure(kind, other, other_t, other_side, globals))
+    } else if other.kind == GeometryKind::CIRCLE {
+        signed(curvature_measure(kind, other, 0.0, PN_DEFAULT, globals))
+    } else if other.kind == GeometryKind::LINE {
+        if kind == RelaxKind::Curvature {
+            0.0
+        } else {
+            signed(radius_of_curvature(other, 0.0, PN_DEFAULT, globals))
+        }
+    } else {
+        return (false, relax_result(state.0, false, None, t0, t0));
+    };
+    if side != PN_DEFAULT {
+        return (true, relax_result(state.0, true, None, t0, snapped(t0)));
+    }
+    let (ok, t, info) = if kind == RelaxKind::Curvature {
+        solve_point(&mut CurvPointData::new(curve, target, globals), t0, globals)
+    } else {
+        solve_point(&mut RadiusPointData::new(curve, target, globals), t0, globals)
+    };
+    (ok, relax_result(state.0, ok, Some(info), t0, snapped(t)))
 }
 
 /// The angle of the direction of a line or of the tangent of a curve for the tests of the equal directions:
@@ -330,7 +441,7 @@ pub fn estimate_third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlo
 /// # Panics
 ///
 /// With "use best code" (the exact P‴ of slot 61, task C.1fc), and for the panics of [`estimate_third_derivative`].
-fn third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> Vec2 {
+pub(crate) fn third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> Vec2 {
     assert!(
         !globals.best_code,
         "the third derivative of slot 61 with \"use best code\" in DCM2_curv_point_data::get_data (0x77afd0) comes \
