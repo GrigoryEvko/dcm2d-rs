@@ -273,7 +273,7 @@ impl<F: Application> System<F> {
         next.extend(self.cf_list(g).into_iter().map(|(owner, _)| match owner {
             CfOwner::E(e) => (WalkNode::E(e), None),
             CfOwner::D(d) => (WalkNode::D(d), None),
-            CfOwner::R(r) => (WalkNode::G(self.r_nodes[r].g_node), None),
+            CfOwner::R(r) => (WalkNode::G(self.radius_bond_owner(r)), None),
         }));
     }
 

@@ -1,25 +1,28 @@
-//! The scalable g node of `DCM2_scalable` (0x95b740): `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98, the
-//! constructor 0x360940) and the `perform` of a scalable search (`DCM2_scalable_search::perform`, 0x95b360).
+//! The scalable g nodes of `DCM2_scalable` (0x95b740): `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98, the
+//! constructor 0x360940), `DCM2_r_scalable_g_node` (0x230 bytes, vtable 0xdb2850, the constructor 0x360760), and the
+//! `perform` of a scalable search (`DCM2_scalable_search::perform`, 0x95b360).
 //!
 //! # The node
 //!
 //! A scalable search finds a subdiagram of free nodes that has exactly one dimension that is not scale invariant: the
-//! scale d node. The subdiagram is the walk from the start node of the search. `perform` makes a g node of the type 23
-//! (`NOT_GEOMETRY`) for it, at the head of the resolved list, with the next sequence number of the plan. The resolve of
-//! the scale d node (`DCM2_d_node::resolve`, d node slot 250) makes its two bonds passive. Thus the resolve of the
+//! scale node, a d node or an r node. The subdiagram is the walk from the start node of the search. `perform` makes a
+//! g node of the type 23 (`NOT_GEOMETRY`) for it, at the head of the resolved list, with the next sequence number of
+//! the plan. The resolve of a scale d node (`DCM2_d_node::resolve`, d node slot 250) makes its two bonds passive. The
+//! resolve of a scale r node (`resolve_alone`, r node slot 156) makes its radius bond passive. Thus the resolve of the
 //! subdiagram continues with no scale dimension, and the members of the subdiagram go into the plan before the node.
 //!
 //! The compute of the plan computes the members first, at the scale of their present positions. Then the compute of
 //! the node (`DCM2_scalable_g_node::compute`, 0x360a60) scales each member about an origin, so that the measured value
-//! of the scale d node becomes its solved value.
+//! of the scale node becomes its solved value.
 //!
 //! # The fields
 //!
 //! The byte +536 and the node +528 come from the byte +40 and the qword +48 of the search. The searches of the port
 //! have the byte +40 clear, and no function of the port writes +48, thus the two are false and null. The 2D pattern
-//! node +560 comes from +120 of the search, which `d_hit` writes only for a linear pattern node with a 2D pattern node
-//! (a stop of the port). Thus `scaling` always takes the midpoint of the two ends of the scale d node as the origin,
-//! and the port keeps only the start node (+544) and the scale d node (+552).
+//! node +560 of a d node class comes from +120 of the search, which `d_hit` writes only for a linear pattern node
+//! with a 2D pattern node (a stop of the port). Thus `scaling` of a d node class always takes the midpoint of the two
+//! ends of the scale d node as the origin, and the port keeps only the start node (+544) and the scale node (+552).
+//! The r node class has no +560.
 //!
 //! # The walks
 //!
@@ -35,13 +38,14 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::Search;
+use crate::branch::jbe;
 use crate::compute::ComputeArgs;
-use crate::construct::circle_centre::then_offset_1;
+use crate::construct::circle_centre::{then_offset_1, valid_radius};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::transform::Transform2d;
-use crate::system::nodes::{Bond, DNode, GNode, Geometry};
+use crate::system::nodes::{Bond, DNode, GNode, Geometry, RNode};
 use crate::system::{Partition, System};
 
 /// The internal status 11 (`RESOLVED`).
@@ -60,13 +64,22 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
-/// The data of a `DCM2_d_scalable_g_node`.
+/// The scale node (+552) of a scalable g node: `scalable_bond` (slot 371, 0x35c950 and 0x35ca70) gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScaleNode {
+    /// The scale d node of a `DCM2_d_scalable_g_node`
+    D(Id<DNode>),
+    /// The scale r node of a `DCM2_r_scalable_g_node`
+    R(Id<RNode>),
+}
+
+/// The data of a `DCM2_d_scalable_g_node` or a `DCM2_r_scalable_g_node`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ScalableData {
     /// The start node of the search (+544): the walks of the node start at it
     pub start: Id<GNode>,
-    /// The scale d node (+552): `scalable_bond` (slot 371, 0x35c950) gives it
-    pub d_node: Id<DNode>,
+    /// The scale node (+552), which also gives the class of the node
+    pub scale: ScaleNode,
 }
 
 impl<F: Application> System<F> {
@@ -82,11 +95,19 @@ impl<F: Application> System<F> {
     /// 4. The g node of the first bond (+120) and then the g node of its pair go to the head of the list `ds` (slot
     ///    20, `move_to_list(ds, null)`). Thus the second end is at the head.
     ///
+    /// Else the r branch, with the last r node (+104):
+    ///
+    /// 1. The constructor of the node ([`Self::make_r_scalable_node`]) at the head of R.
+    /// 2. The node gets the next sequence number of the plan at +320.
+    /// 3. `resolve_alone` (r node slot 156, [`Self::r_resolve_alone`]) and `move_dependent(U)` (r node slot 63,
+    ///    [`Self::r_move_dependent`]) of the scale r node.
+    /// 4. The g node of the list of the radius bond of the r node goes to the head of `ds`.
+    ///
     /// The result is always `true`.
     ///
     /// # Panics
     ///
-    /// For a search with an r node (`DCM2_r_scalable_g_node`, 0x360760, task N.3), and where the steps panic.
+    /// Where the steps panic.
     pub(super) fn scalable_perform(
         &mut self,
         p: Id<Partition>,
@@ -94,18 +115,25 @@ impl<F: Application> System<F> {
         start: Id<GNode>,
         ds: Id<NodeList<GNode>>,
     ) -> bool {
+        let unknown = self.partitions[p].unknown;
         let (true, Some(d)) = (search.d_count == 1, search.last_d) else {
-            not_ported(
-                "the constructor of DCM2_r_scalable_g_node in DCM2_scalable_search::perform",
-                0x36_0760,
-                "N.3",
-            );
+            let r = search
+                .last_r
+                .expect("a search with one row of an r node has its last r node (+104)");
+            let end = self.radius_bond_owner(r);
+            let node = self.make_r_scalable_node(p, r, start);
+            let partition = &mut self.partitions[p];
+            self.g_nodes[node].sequence = partition.plan_counter;
+            partition.plan_counter += 1;
+            self.r_resolve_alone(r);
+            self.r_move_dependent(p, r, unknown);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, end, Some(ds), None);
+            return true;
         };
         let node = self.make_d_scalable_node(p, d, start);
         let partition = &mut self.partitions[p];
         self.g_nodes[node].sequence = partition.plan_counter;
         partition.plan_counter += 1;
-        let unknown = self.partitions[p].unknown;
         self.d_node_resolve(p, d, unknown);
         for h in self.d_nodes[d].bonds {
             let end = self.bonds[h].g_node;
@@ -124,19 +152,49 @@ impl<F: Application> System<F> {
     /// 3. The status 11 (`RESOLVED`, slot 29).
     /// 4. `DCM2_g_g_root(d +120, false, null)` (0x613cd0, [`Self::g_g_root`]) writes the roots of the first bond.
     pub(super) fn make_d_scalable_node(&mut self, p: Id<Partition>, d: Id<DNode>, start: Id<GNode>) -> Id<GNode> {
+        let node = self.make_scalable_node(p, start, ScaleNode::D(d));
+        let h = self.d_nodes[d].bonds[0];
+        self.g_g_root(h);
+        node
+    }
+
+    /// The constructor `DCM2_r_scalable_g_node(R, r, start, false, null)` (0x360760) of the scale r node `r`: the
+    /// steps 1 to 3 of [`Self::make_d_scalable_node`]. The r node goes into +552 after the walk. No root changes.
+    /// O(n + b) in the nodes and the bonds of the walk from `start`.
+    pub(super) fn make_r_scalable_node(&mut self, p: Id<Partition>, r: Id<RNode>, start: Id<GNode>) -> Id<GNode> {
+        self.make_scalable_node(p, start, ScaleNode::R(r))
+    }
+
+    /// The common part of the two constructors: the base g node at the head of the resolved list R, the walk of the
+    /// computing object, and the status 11. The walk does not read +552, thus the port writes it first. O(n + b).
+    fn make_scalable_node(&mut self, p: Id<Partition>, start: Id<GNode>, scale: ScaleNode) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());
         let node = self.insert_g_node(geometry, bonds);
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(resolved), None);
-        self.g_nodes[node].scalable = Some(ScalableData { start, d_node: d });
+        self.g_nodes[node].scalable = Some(ScalableData { start, scale });
         let mut walk = ScalableWalk::new(WalkData::ComputingObject(node));
         self.scalable_walk(&mut walk, start, WalkCaller::None);
         self.set_node_status(node, RESOLVED);
-        let h = self.d_nodes[d].bonds[0];
-        self.g_g_root(h);
         node
+    }
+
+    /// Slot 156 of an r node (`resolve_alone`). O(r) in the hren list.
+    ///
+    /// - `DCM2_r_node::resolve_alone` (0x942a90, also of the lock and the directed r nodes): the status 11 (slot 29,
+    ///   `DCM2_s_node::set_status`), then `DCM2_hr_node::passify` of the radius bond (+120).
+    /// - `DCM2_renormalise_r_node::resolve_alone` (0x943320): first `DCM2_ap_node::passify` of its hren node (+256),
+    ///   then the same steps.
+    pub(crate) fn r_resolve_alone(&mut self, r: Id<RNode>) {
+        if self.r_renormalised(r) {
+            self.passify_hren(r);
+        }
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = RESOLVED;
+        let bond = self.r_nodes[r].bond;
+        self.passify_radius_bond(bond);
     }
 
     /// The erase of a scalable g node in `DCM2_g_node::clean_up` (0x5fb440): `system(true)` (slot 55, 0x35c7b0) gives
@@ -161,14 +219,17 @@ impl<F: Application> System<F> {
         self.geometries.remove(node.geometry);
     }
 
-    /// Panic if `g` is a scalable g node: the port of its own slot `slot` (`function` at `address`) comes with task
-    /// N.3. The callers of the slots that the port has not ported call this function first. O(1).
+    /// Panic if `g` is a `DCM2_d_scalable_g_node`: the port of its own slot `slot` (`function` at `address`) comes
+    /// with task N.3. The callers of the slots that the port has not ported call this function first. O(1).
     ///
     /// # Panics
     ///
-    /// If `g` is a scalable g node.
+    /// If `g` is a `DCM2_d_scalable_g_node`.
     pub(crate) fn stop_at_scalable_slot(&self, g: Id<GNode>, slot: u32, function: &str, address: u32) {
-        if self.g_nodes[g].scalable.is_some() {
+        if let Some(ScalableData {
+            scale: ScaleNode::D(_), ..
+        }) = self.g_nodes[g].scalable
+        {
             not_ported(
                 &format!("slot {slot} of a scalable g node (DCM2_d_scalable_g_node::{function})"),
                 address,
@@ -410,14 +471,14 @@ impl<F: Application> System<F> {
     /// - `DCM2_scalable_set_computing_object::d_hit` (0x269fa0): `false` for a passive bond (+52 is 1) and for an
     ///   angle (slot 204, `angle(false)`).
     /// - `DCM2_scale_base::d_hit` (0x26a9b0): `false` for a d node with two passive bonds that is not the scale d node
-    ///   (+32 of the data). Else `true` if the d node does not block a scale (`scale_blocking`, 0x408350).
+    ///   (+32 of the data, which is an r node for the r class). Else `true` if the d node does not block a scale (`scale_blocking`, 0x408350).
     fn scalable_walk_d_hit(&self, walk: &ScalableWalk, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         match walk.data {
             WalkData::ComputingObject(_) => !self.bonds[h].passive && !self.d_angle(d),
             WalkData::Scale(ref scale) => {
                 let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
-                let other_passive = self.bonds[h].passive && self.bonds[pair].passive && d != scale.d_node;
+                let other_passive = self.bonds[h].passive && self.bonds[pair].passive && ScaleNode::D(d) != scale.node;
                 !other_passive && !self.scale_blocking(d)
             }
         }
@@ -427,17 +488,17 @@ impl<F: Application> System<F> {
     /// nodes and the bonds of the walk.
     ///
     /// 1. A node that is not `RESOLVED`: `restore_graph` ([`Self::scalable_restore_graph`]), and the result is `true`.
-    /// 2. s = `scalable_status(normal)` (slot 369, 0x35d0e0), then `restore_graph`.
-    /// 3. s = 0: in the normal pass, `set_non_algebraic` (slot 372: the status 0 of the d node). The result is
+    /// 2. s = `scalable_status(normal)` (slot 369, `Self::scalable_status`), then `restore_graph`.
+    /// 3. s = 0: in the normal pass, `set_non_algebraic` (slot 372: the status 0 of the scale node). The result is
     ///    `true`. s from 6 thru 10: in the normal pass, `set_not_changed(true)` (slot 69). The result is `true`. s =
     ///    11: `false`.
-    /// 4. Else the scale transform S = (1.0, (0.0, 0.0)) and `scaling(&S, propagation)` (slot 367, 0x35e890). A
-    ///    `false` gives `false`. `non_application_node` (slot 370, 0x35c7c0) gives 1.
+    /// 4. Else the scale transform S = (1.0, (0.0, 0.0)) and `scaling(&S, propagation)` (slot 367,
+    ///    `Self::scalable_scaling`). A `false` gives `false`. `non_application_node` (slot 370, 0x35c7c0) gives 1.
     /// 5. If S is the identity to E (manager globals +104, `am_i_identity`, 0xb26ea0: E > |s − 1|), the result is
     ///    `true`.
     /// 6. An incremental compute marks the node (`mark_incremental`).
-    /// 7. The walk of a `DCM2_scale_data` with S, the scale d node, and the sequence number (+320) from the start node
-    ///    (`DCM2_g_node_util::all_connected`, 0x60cc00). The result is `true`.
+    /// 7. The walk of a `DCM2_scale_data` with S, the scale node (slot 371), and the sequence number (+320) from the
+    ///    start node (`DCM2_g_node_util::all_connected`, 0x60cc00). The result is `true`.
     ///
     /// # Panics
     ///
@@ -451,10 +512,12 @@ impl<F: Application> System<F> {
         self.scalable_restore_graph(g);
         match status {
             0 => {
-                // `DCM2_d_scalable_g_node::set_non_algebraic` (slot 372, 0x35c960): slot 29 of the scale d node with 0.
+                // `set_non_algebraic` (slot 372, 0x35c960 and 0x35ca80): slot 29 of the scale node with 0.
                 if args.normal_pass {
-                    let d = self.scalable_data(g).d_node;
-                    self.set_d_status(d, 0);
+                    match self.scalable_data(g).scale {
+                        ScaleNode::D(d) => self.set_d_status(d, 0),
+                        ScaleNode::R(r) => self.set_r_status(r, 0),
+                    }
                 }
                 return true;
             }
@@ -481,7 +544,7 @@ impl<F: Application> System<F> {
         let mut walk = ScalableWalk::new(WalkData::Scale(ScaleData {
             scale,
             origin,
-            d_node: data.d_node,
+            node: data.scale,
             sequence: self.g_nodes[g].sequence,
         }));
         self.scalable_walk(&mut walk, data.start, WalkCaller::None);
@@ -491,9 +554,8 @@ impl<F: Application> System<F> {
     /// `DCM2_scalable_g_node::restore_graph()` (slot 186, 0x35cde0) of the scalable g node `g`. O(h + b) in the hes
     /// nodes and the bonds of the equal sizes of the scale d node.
     ///
-    /// 1. `activate_transient_bonds` (slot 214, 0x35c980): slot 53 (`make_active`) and slot 272
-    ///    (`activate_transient_bonds`) of the scale d node.
-    /// 2. `restore_subgraphs` (slot 187, 0x35c910): slot 62 (`restore_subgraph`) of the scale d node.
+    /// 1. `activate_transient_bonds` (slot 214, [`Self::scalable_activate_transient_bonds`]).
+    /// 2. `restore_subgraphs` (slot 187, [`Self::scalable_restore_subgraphs`]).
     /// 3. A node with the status 11 gets the status 13 (slot 29).
     pub fn scalable_restore_graph(&mut self, g: Id<GNode>) {
         self.scalable_activate_transient_bonds(g);
@@ -503,37 +565,85 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_scalable_g_node::activate_transient_bonds()` (slot 214, 0x35c980): slot 53 (`make_active`) and slot
-    /// 272 (`activate_transient_bonds`) of the scale d node. O(h + b).
-    pub fn scalable_activate_transient_bonds(&mut self, g: Id<GNode>) {
-        let d = self.scalable_data(g).d_node;
-        self.make_active_internal(d);
-        self.d_activate_transient_bonds(d);
-    }
-
-    /// `DCM2_d_scalable_g_node::passify_transient_bonds()` (slot 213, 0x35d5d0): `make_passive` (0x4077b0) and slot
-    /// 271 (`passify_transient_bonds`) of the scale d node. O(1).
-    pub fn scalable_passify_transient_bonds(&mut self, g: Id<GNode>) {
-        let d = self.scalable_data(g).d_node;
-        self.make_passive(d);
-        self.d_passify_transient_bonds(d);
-    }
-
-    /// `DCM2_d_scalable_g_node::restore_subgraphs()` (slot 187, 0x35c910): slot 62 (`restore_subgraph`) of the scale
-    /// d node. O(h + b).
-    pub fn scalable_restore_subgraphs(&mut self, g: Id<GNode>) {
-        let d = self.scalable_data(g).d_node;
-        self.restore_subgraph(d);
-    }
-
-    /// `DCM2_d_scalable_g_node::scalable_status(a1)` (slot 369, 0x35d0e0). The result is the smaller status of the two
-    /// ends of the scale d node (the g node of the bond +120, then of its pair). O(1).
+    /// `activate_transient_bonds()` (slot 214) of a scalable g node. O(h + b).
     ///
-    /// If that status is 10 or less and `a1` is set: a status that is 10 or not consistent (`DCM2_not_consistent`,
-    /// 0x7310c0: 6 thru 9) becomes 10, and the d node gets the status 10 (slot 29). Then the two ends get that status
-    /// (slot 29 of a g node), the first end first.
+    /// - `DCM2_d_scalable_g_node` (0x35c980): slot 53 (`make_active`) and slot 272 (`activate_transient_bonds`) of the
+    ///   scale d node.
+    /// - `DCM2_r_scalable_g_node` (0x35caa0): slot 53 of the scale r node (`DCM2_r_node::make_active`, 0x93e060), which
+    ///   is `DCM2_ap_node::activate` of its radius bond (+120).
+    pub fn scalable_activate_transient_bonds(&mut self, g: Id<GNode>) {
+        match self.scalable_data(g).scale {
+            ScaleNode::D(d) => {
+                self.make_active_internal(d);
+                self.d_activate_transient_bonds(d);
+            }
+            ScaleNode::R(r) => self.activate_radius_bond(self.r_nodes[r].bond),
+        }
+    }
+
+    /// `passify_transient_bonds()` (slot 213) of a scalable g node. O(1).
+    ///
+    /// - `DCM2_d_scalable_g_node` (0x35d5d0): `make_passive` (0x4077b0) and slot 271 (`passify_transient_bonds`) of the
+    ///   scale d node.
+    /// - `DCM2_r_scalable_g_node` (0x35d640): `DCM2_r_node::make_passive` (0x940460), which is `DCM2_hr_node::passify`
+    ///   of the radius bond (+120) of the scale r node.
+    pub fn scalable_passify_transient_bonds(&mut self, g: Id<GNode>) {
+        match self.scalable_data(g).scale {
+            ScaleNode::D(d) => {
+                self.make_passive(d);
+                self.d_passify_transient_bonds(d);
+            }
+            ScaleNode::R(r) => self.passify_radius_bond(self.r_nodes[r].bond),
+        }
+    }
+
+    /// `restore_subgraphs()` (slot 187) of a scalable g node. O(h + b).
+    ///
+    /// - `DCM2_d_scalable_g_node` (0x35c910): slot 62 (`restore_subgraph`) of the scale d node.
+    /// - `DCM2_r_scalable_g_node`: the base `DCM2_g_node::restore_subgraphs` (0x8fc7c0) goes through the bond list
+    ///   (+168) of the node, which is empty. Thus nothing changes.
+    pub fn scalable_restore_subgraphs(&mut self, g: Id<GNode>) {
+        if let ScaleNode::D(d) = self.scalable_data(g).scale {
+            self.restore_subgraph(d);
+        }
+    }
+
+    /// The g node of the list of the radius bond (+120) of the scale r node of the `DCM2_r_scalable_g_node` `g`, or
+    /// `None` for a `DCM2_d_scalable_g_node`. The slots 72 to 74, 69, 224, and 369 of the r class read it. O(1).
+    pub(crate) fn r_scalable_end(&self, g: Id<GNode>) -> Option<(Id<RNode>, Id<GNode>)> {
+        match self.g_nodes[g].scalable?.scale {
+            ScaleNode::R(r) => Some((r, self.radius_bond_owner(r))),
+            ScaleNode::D(_) => None,
+        }
+    }
+
+    /// The scale d node of the `DCM2_d_scalable_g_node` `g`, or `None` for a different node. O(1).
+    pub(crate) fn d_scalable_node(&self, g: Id<GNode>) -> Option<Id<DNode>> {
+        match self.g_nodes[g].scalable?.scale {
+            ScaleNode::D(d) => Some(d),
+            ScaleNode::R(_) => None,
+        }
+    }
+
+    /// `scalable_status(a1)` (slot 369) of a scalable g node. O(1).
+    ///
+    /// `DCM2_d_scalable_g_node` (0x35d0e0): the result is the smaller status of the two ends of the scale d node (the
+    /// g node of the bond +120, then of its pair). If that status is 10 or less and `a1` is set: a status that is 10
+    /// or not consistent (`DCM2_not_consistent`, 0x7310c0: 6 thru 9) becomes 10, and the d node gets the status 10
+    /// (slot 29). Then the two ends get that status (slot 29 of a g node), the first end first.
+    ///
+    /// `DCM2_r_scalable_g_node` (0x35d1b0): the result is the status of the g node of the radius bond of the scale r
+    /// node. If that status is 6 thru 10 and `a1` is set, the r node gets the status 10 (slot 29 with 10 for a status
+    /// that is not consistent, else with the status, which is then 10).
     fn scalable_status(&mut self, g: Id<GNode>, a1: bool) -> i32 {
-        let d = self.scalable_data(g).d_node;
+        if let Some((r, end)) = self.r_scalable_end(g) {
+            let status = self.s_status(end);
+            if (6..=10).contains(&status) && a1 {
+                self.set_r_status(r, 10);
+            }
+            return status;
+        }
+        let d = self.d_scalable_node(g).expect("a scalable g node has a scale node");
         let [h1, h2] = self.d_nodes[d].bonds;
         let (e1, e2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let status = self.s_status(e1).min(self.s_status(e2));
@@ -560,10 +670,14 @@ impl<F: Application> System<F> {
     ///    `patt2d_master_origin` (0x4f8f30) gives `false`. The origin is the midpoint of the two ends: slot 169
     ///    (`value(true)`) of the geometry of the second end, then of the first end, and (first + second)·0.5.
     ///
-    /// The argument `a2` is not read on this path.
+    /// The argument `a2` is not read on this path. For a `DCM2_r_scalable_g_node`, refer to
+    /// [`Self::r_scalable_scaling`].
     fn scalable_scaling(&mut self, g: Id<GNode>, a2: bool) -> Option<(f64, Vec2)> {
         let _ = a2;
-        let d = self.scalable_data(g).d_node;
+        let d = match self.scalable_data(g).scale {
+            ScaleNode::D(d) => d,
+            ScaleNode::R(r) => return self.r_scalable_scaling(r),
+        };
         let [h1, h2] = self.d_nodes[d].bonds;
         let (e1, e2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let (measured, m) = self.d_measured_value_in_present_state(d);
@@ -581,6 +695,116 @@ impl<F: Application> System<F> {
         let first = self.bond_geometry(e1).value(&view);
         let sum = Vec2::new(first.x + second.x, first.y + second.y);
         Some((scale, Vec2::new(sum.x * 0.5, sum.y * 0.5)))
+    }
+
+    /// `DCM2_r_scalable_g_node::scaling(&S, a2)` (slot 367, 0x35f880) of the scale r node `r`: the scale and the
+    /// origin of S, or `None` for the result `false`. O(r) in the hren list of a renormalise r node.
+    ///
+    /// Let G be the geometry of the g node of the radius bond of `r`, and L the linear resolution (manager globals
+    /// +88).
+    ///
+    /// 1. The type t and the value v of slot 158 (`effective_value`, [`Self::r_effective_type_value`]).
+    /// 2. m = `DCM2_dm_measured_radius(t, &m, G)` (0x38a9a0), or slot 86 of G (`pattern_value(true)`) if that gives
+    ///    `false` ([`Self::r_scalable_measure`]).
+    /// 3. If L > |m|: L > |v| is necessary (`comisd` with `ja` at 0x35f917, thus a NaN gives `None`). Then
+    ///    `DCM2_g_misc::valid_radius(G, v)` gives S = (1.0, origin), else `None`.
+    /// 4. An ellipse (the type 3) needs L ≤ |m| and L ≤ |v| (`jbe` at 0x35fa00). A circle (the type 2) needs L ≤ |m|
+    ///    and `valid_radius(G, v)`. Each other type goes on.
+    /// 5. The scale is v / m. The byte +536 is clear, thus `set_origin` ([`Self::r_scalable_origin`]) gives the
+    ///    origin.
+    fn r_scalable_scaling(&mut self, r: Id<RNode>) -> Option<(f64, Vec2)> {
+        let (kind, v) = self.r_effective_type_value(r);
+        let end = self.radius_bond_owner(r);
+        let m = self.r_scalable_measure(kind, end);
+        let l = self.globals.resolutions.linear;
+        if l > m.abs() {
+            if jbe(l, v.abs()) || !valid_radius(v, l) {
+                return None;
+            }
+            return Some((1.0, self.r_scalable_origin(end)));
+        }
+        match self.geometry(end).kind {
+            GeometryKind::ELLIPSE if !jbe(l, v.abs()) => return None,
+            GeometryKind::CIRCLE if !valid_radius(v, l) => return None,
+            _ => {}
+        }
+        Some((v / m, self.r_scalable_origin(end)))
+    }
+
+    /// Slot 158 of the r node `r` (`effective_value(&t, &v)`): the type t and the value v. O(r) in the hren list.
+    ///
+    /// - `DCM2_r_node::effective_value` (0x93e070, also of the lock r node): the type (+8) and the value of the
+    ///   dimension data (slot 40).
+    /// - `DCM2_directed_r_node::effective_value` (0x93ec10): the type and the value of the data of the original d node
+    ///   (+256). The value is negated if the bit 0x20 of the byte +123 of that data is clear
+    ///   ([`Self::r_effective_value`]).
+    /// - `DCM2_renormalise_r_node::effective_value` (0x93f750): the type of the r node (+236), and the value of
+    ///   [`Self::renormalise_effective_value`].
+    pub(crate) fn r_effective_type_value(&self, r: Id<RNode>) -> (ConstraintKind, f64) {
+        let node = &self.r_nodes[r];
+        if let Some(v) = self.renormalise_effective_value(r) {
+            return (node.kind, v);
+        }
+        let kind = node.directed.map_or(node.data.kind, |d| self.d_nodes[d].data.kind);
+        (kind, self.r_effective_value(r))
+    }
+
+    /// The measure m of [`Self::r_scalable_scaling`] on the geometry of `g`: `DCM2_dm_measured_radius(t, &m, G)`
+    /// (0x38a9a0). The types 3, 10, and 11 give the slots 54, 57, and 58 with `true` ([`Self::dm_measured_radius`]),
+    /// and the type 27 gives slot 86 (`pattern_value(true)`). The types 0 thru 2, and each other type that is not 35
+    /// or `SET_SCALE_FACTOR`, give `false`, and then the caller reads slot 86 of G. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 35 (slot 156 of G) and `SET_SCALE_FACTOR` (`DCM2_scalable_set_scale_factor`), for the types 10
+    /// and 11 on a geometry that is not an ellipse, and for slot 86 of a geometry that is not a pattern (task N.3).
+    fn r_scalable_measure(&self, kind: ConstraintKind, g: Id<GNode>) -> f64 {
+        match kind.0 {
+            3 | 10 | 11 => self.dm_measured_radius(kind, g).unwrap_or_else(|| {
+                not_ported(
+                    &format!(
+                        "DCM2_dm_measured_radius of the type {} on the geometry type {}",
+                        kind.0,
+                        self.geometry(g).kind.0
+                    ),
+                    0x38_a9a0,
+                    "N.3",
+                )
+            }),
+            27 => self.pattern_value(g, true),
+            k if k >= 35 => not_ported(
+                &format!("DCM2_dm_measured_radius of the type {k} in DCM2_r_scalable_g_node::scaling"),
+                0x38_a9a0,
+                "N.3",
+            ),
+            _ if matches!(
+                self.geometry(g).kind,
+                GeometryKind::CIRCULAR_PATTERN | GeometryKind::LINEAR_PATTERN
+            ) =>
+            {
+                self.pattern_value(g, true)
+            }
+            k => not_ported(
+                &format!(
+                    "slot 86 of the geometry type {} for the r node type {k} in DCM2_r_scalable_g_node::scaling",
+                    self.geometry(g).kind.0
+                ),
+                0x35_f880,
+                "N.3",
+            ),
+        }
+    }
+
+    /// `DCM2_r_scalable_g_node::set_origin(G, &S)` (0x35f760): the origin of the scale transform for the geometry of
+    /// `g`. Slot 171 of an r node (`int_patt_val_r_node`) gives null for each r node class of the port
+    /// (0x287b60): the port makes no `DCM2_int_patt_val_r_node`. Thus a geometry with a type bit of 0xF847F gives slot
+    /// 169 (`value(true)`), and each other geometry gives (0.0, 0.0). O(1).
+    fn r_scalable_origin(&self, g: Id<GNode>) -> Vec2 {
+        if self.geometry(g).type_bit & 0xF_847F == 0 {
+            return Vec2::new(0.0, 0.0);
+        }
+        let view = self.bond_globals().view;
+        self.bond_geometry(g).value(&view)
     }
 
     /// `DCM2_scale_data::g_hit(g)` (0x26a9f0). The result `true` lets the walk go through the bonds of `g`. O(1).
@@ -630,32 +854,47 @@ impl<F: Application> System<F> {
     /// For a point, a line, and a circular pattern (the types 0, 1, and 17): q = slot 169 (`value(true)`), and the
     /// geometry moves by `S.apply(q) − q` (`DCM2_geometry::then_translate(v, true)`, 0x5ba830). `apply` (0xb26ec0) is
     /// `(q − o)·s + o`. A circle (the type 2) moves in the same way, and then its offset 1 changes by `r·s − r`, with r
-    /// = slot 54 (`circle_radius(true)`) after the move (`DCM2_geometry::then_offset_1(delta, true)`, 0x5bad50). Each
-    /// other type that is not an ellipse (3), a linear pattern (16), or the type 19 does not change.
+    /// = slot 54 (`circle_radius(true)`) after the move (`DCM2_geometry::then_offset_1(delta, true)`, 0x5bad50). An
+    /// ellipse (the type 3) moves in the same way. Then its offset 1 changes by `s·a − a`, with a = slot 57
+    /// (`ellipse_major_radius(true)`), and then its offset 2 by `b·s − b`, with b = slot 58 (`ellipse_minor_radius(true)`)
+    /// after that change. A linear pattern (the type 16) does not move: its offset 1 changes by `v·s − v`, with v =
+    /// slot 86 (`pattern_value(true)`). Each other type that is not the type 19 does not change.
+    ///
+    /// Measured with `gdb` in the wide model of the seed 29 (size 30): the compute of a `DCM2_r_scalable_g_node` calls
+    /// `DCM2_gm_scale` on two ellipses.
     ///
     /// # Panics
     ///
-    /// For the types 3, 16, and 19 (task N.3).
+    /// For the type 19 (slot 129 of the geometry, task N.3), and for a transform with a scale that is not of kind 0
+    /// (task B.5).
     fn gm_scale(&mut self, walk: &ScaleData, g: Id<GNode>) {
         let kind = self.geometry(g).kind;
+        let s = walk.scale;
         match kind.0 {
-            0 | 1 | 2 | 17 => {}
-            3 | 16 | 19 => not_ported(
-                &format!("DCM2_gm_scale of the geometry type {}", kind.0),
-                0x5b_f690,
-                "N.3",
-            ),
+            0 | 1 | 2 | 3 | 17 => {}
+            16 => {
+                // Slot 86 (`pattern_value(true)`) and `then_offset_1(v·s − v, true)`, with no translation.
+                let v = self.pattern_value(g, true);
+                self.geometry_then_offset_1(g, v * s - v);
+                return;
+            }
+            19 => not_ported("DCM2_gm_scale of the geometry type 19", 0x5b_f690, "N.3"),
             _ => return,
         }
         let view = self.bond_globals().view;
         let q = self.bond_geometry(g).value(&view);
-        let (s, o) = (walk.scale, walk.origin);
+        let o = walk.origin;
         let applied = Vec2::new((q.x - o.x) * s + o.x, (q.y - o.y) * s + o.y);
         self.geometry_then_translate(g, Vec2::new(applied.x - q.x, applied.y - q.y));
         if kind == GeometryKind::CIRCLE {
             let view = self.bond_globals().view;
             let r = self.bond_geometry(g).radius(&view);
             self.geometry_then_offset_1(g, r * s - r);
+        } else if kind == GeometryKind::ELLIPSE {
+            let major = self.ellipse_major_radius(g, true);
+            self.geometry_then_offset_1(g, s * major - major);
+            let minor = self.ellipse_minor_radius(g, true);
+            self.geometry_then_offset_2(g, minor * s - minor);
         }
     }
 
@@ -687,6 +926,18 @@ impl<F: Application> System<F> {
     fn geometry_then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
         self.rigid_and_state_transforms(g, |t| then_offset_1(t, delta));
     }
+
+    /// The offset 2 step of the ellipse case of `DCM2_gm_scale` (0x5bf690, inline): in the state 4,
+    /// `DCM2_geometry::rigid_offset_2(delta)` (0x5b6940) on the rigid concatenation, then
+    /// `DCM2_transform_2d::then_offset_2(delta, E)` (0xb18b70) on the slot of the state, as for
+    /// [`Self::rigid_and_state_transforms`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a transform with a scale that is not of kind 0 (task B.5).
+    fn geometry_then_offset_2(&mut self, g: Id<GNode>, delta: f64) {
+        self.rigid_and_state_transforms(g, |t| crate::numeric::identity::then_offset_2(t, delta));
+    }
 }
 
 /// The fields of a `DCM2_scale_data` (0x38 bytes, vtable 0xd8b478).
@@ -696,8 +947,8 @@ struct ScaleData {
     scale: f64,
     /// The origin of the scale transform (+40, its +8)
     origin: Vec2,
-    /// The scale d node (+32, a `DCM2_v_node`)
-    d_node: Id<DNode>,
+    /// The scale node (+32, a `DCM2_v_node`: slot 371 of the scalable g node)
+    node: ScaleNode,
     /// The sequence number of the scalable g node (+48): `leaving_equal_size` compares it with the hes nodes
     sequence: i32,
 }

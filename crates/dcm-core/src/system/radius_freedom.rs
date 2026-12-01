@@ -316,19 +316,26 @@ impl<F: Application> System<F> {
     /// Slot 158 of a renormalise r node (`effective_value(&t, &v)`, 0x93f750), or `None` for an r node of a different
     /// class: `DCM2_dm_measured_radius` (0x38a9a0) of the type of the radius freedom (+544) on the geometry of the
     /// circle of its defining r node ([`Self::radius_freedom_defining`]). For `RADIUS` that is slot 54
-    /// (`circle_radius(true)`), the radius in the present view. O(r) in the hren list.
+    /// (`circle_radius(true)`), the radius in the present view. For `MAJOR_RADIUS` and `MINOR_RADIUS` of an ellipse,
+    /// it is slot 57 or slot 58 with `true` (`Self::dm_measured_radius`). O(r) in the hren list.
     ///
     /// # Panics
     ///
-    /// For the types `MAJOR_RADIUS` and `MINOR_RADIUS` of an ellipse (slots 57 and 58, task B.3).
+    /// For a different type, or a type 10 or 11 on a geometry that is not an ellipse (task B.5).
     #[must_use]
     pub fn renormalise_effective_value(&self, r: Id<RNode>) -> Option<f64> {
         let freedom = self.r_radius_freedom(r)?;
         let kind = self.radius_freedom_data(freedom).kind;
-        if kind != ConstraintKind::RADIUS {
-            not_ported("the effective value of a renormalise r node of an ellipse", 0x93_f750);
-        }
         let circle = self.radius_bond_owner(self.radius_freedom_defining(freedom));
+        if kind != ConstraintKind::RADIUS {
+            return Some(self.dm_measured_radius(kind, circle).unwrap_or_else(|| {
+                not_ported(
+                    "the effective value of a renormalise r node of a type that is not RADIUS, MAJOR_RADIUS, or \
+                     MINOR_RADIUS on an ellipse",
+                    0x93_f750,
+                )
+            }));
+        }
         let view = self.bond_globals().view;
         Some(self.bond_geometry(circle).radius(&view))
     }
@@ -343,7 +350,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_ap_node::passify()` (0x61da80) of the hren node of `r`: an active node goes to the tail and gets the
     /// dword +52 = 1, and the counter +16 decreases by 1. O(r).
-    fn passify_hren(&mut self, r: Id<RNode>) {
+    pub(crate) fn passify_hren(&mut self, r: Id<RNode>) {
         let (freedom, index, passive) = self.hren_of(r);
         if passive {
             return;
