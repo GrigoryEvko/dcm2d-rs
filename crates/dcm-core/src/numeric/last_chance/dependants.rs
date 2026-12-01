@@ -1163,8 +1163,11 @@ impl<F: Application> System<F> {
             return self.d_nodes[d].flags & D_BIT_0 == 0 && status != 14;
         }
         if self.lc_defining_equal_size(d)
-            && let Some(EqualLink::Handler { pruned, .. } | EqualLink::Derivative { pruned, .. }) =
-                self.d_nodes[d].equal
+            && let Some(
+                EqualLink::Handler { pruned, .. }
+                | EqualLink::Derivative { pruned, .. }
+                | EqualLink::Parameter { pruned, .. },
+            ) = self.d_nodes[d].equal
         {
             // The byte +32 of the equal handler (+288): `prune` (0x46e940) sets it.
             return !pruned;

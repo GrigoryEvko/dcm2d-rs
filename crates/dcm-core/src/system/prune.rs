@@ -179,6 +179,8 @@ impl<F: Application> System<F> {
         self.guard_geometry_count_rules(p);
         // The constructor of `DCM2_satisfied_in_parallel_with_dependence` (0x8bdcc0) writes null into +16.
         self.partitions[p].satisfied_in_parallel = None;
+        // The constructor of `DCM2_equal_para_imply` (0x469780, decompiled line 396) makes its two stacks empty.
+        self.partitions[p].equal_para_implied.clear();
         // Slot 8 of the unknown list (0x64447c): `DCM2_ds_g_node_list::reset_identity_class`.
         self.reset_identity_classes(p);
         let fixed_eq = BetweenFixed {

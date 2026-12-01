@@ -289,8 +289,9 @@ impl<F: Application> System<F> {
             external.internal = None;
         } else if self.clean_up_patterned_2d(d) {
             // `DCM2_patt2d_ext_d_node::clean_up` (0x7a5c70): null into +320 (the star).
-        } else if self.p_nodes.equal_parameters.contains_key(&d) {
-            // `DCM2_equal_parameter_d_node::clean_up` (0x46a9a0): null into +344, which the port does not keep.
+        } else if let Some(equal) = self.p_nodes.equal_parameters.get_mut(&d) {
+            // `DCM2_equal_parameter_d_node::clean_up` (0x46a9a0): null into +344.
+            equal.size = None;
         } else if let Some(crate::system::normal::NormalPart::Normal(class)) = &mut self.d_nodes[d].normal {
             // `DCM2_normal_d_node::clean_up` (0x7403c0): the support array (+312) goes, and +320 becomes the node
             // itself. The clean up of the nodes erases the support d nodes from the system dimension list.

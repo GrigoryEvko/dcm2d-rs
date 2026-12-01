@@ -36,19 +36,192 @@ const EQUAL_PARAMETER_BOND: u32 = 0x40;
 
 impl<F: Application> System<F> {
     /// `DCM2_equal_para_imply::imply(global_data)` (0x46a320) of the partition `p` (decompiled line 1003 of
-    /// `prune_overconstrained`): the result is `false` with no other step if the global data count +68 (the
-    /// EQUAL_PARAMETER d nodes) is 0. O(1).
+    /// `prune_overconstrained`). O(n + h²) in the system dimension list and the hes nodes of each class.
+    ///
+    /// The result is `false` with no other step if the global data count +68 (the EQUAL_PARAMETER d nodes) is 0.
+    /// Else the walk of the system dimension list (+144), from the head: each internal equal parameter value
+    /// (`an_internal_equal_parameter_value`) whose equal parameter (slot 77) has no walk flag gets the flag. Then
+    /// `imply_ep_case_1` (0x4698e0) or the result so far calls `imply_ep_case_2` (0x46a060), and the result becomes
+    /// `true`. Else the result is the result of `imply_ep_case_2`. At the end the flags go.
     ///
     /// # Panics
     ///
-    /// If the count +68 is not 0: the walk of the internal equal parameter values of the system dimension list has no
-    /// port.
-    pub fn equal_para_imply(&self, p: Id<Partition>) -> bool {
-        if self.partitions[p].global_data.equal_parameters != 0 {
-            not_ported(
-                "DCM2_equal_para_imply::imply of a partition with EQUAL_PARAMETER d nodes",
-                0x46_a320,
-            );
+    /// For the panics of the two cases.
+    pub fn equal_para_imply(&mut self, p: Id<Partition>) -> bool {
+        if self.partitions[p].global_data.equal_parameters == 0 {
+            return false;
+        }
+        let mut flagged: Vec<Id<GNode>> = Vec::new();
+        let mut result = false;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
+            let Some(size) = self.internal_equal_parameter_value_size(d) else {
+                continue;
+            };
+            if flagged.contains(&size) {
+                continue;
+            }
+            flagged.push(size);
+            if self.imply_ep_case_1(size) || result {
+                let _ = self.imply_ep_case_2(size);
+                result = true;
+            } else {
+                result = self.imply_ep_case_2(size);
+            }
+        }
+        result
+    }
+
+    /// The equal parameter of `d` if `d` is an internal equal parameter value: `an_internal_equal_parameter_value`
+    /// (0x40caa0, the handler +288 is not null and the type is 46), then slot 77 (`equal_size`). O(1).
+    fn internal_equal_parameter_value_size(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        match self.d_nodes[d].equal {
+            Some(EqualLink::Parameter { size, .. }) if self.d_nodes[d].kind.0 == 46 => Some(size),
+            _ => None,
+        }
+    }
+
+    /// The parts of a hes node `x` of an equal parameter for `imply_ep_case_1` and `imply_ep_case_2`: the d node of
+    /// the p node of `x` (the support d node), the g node of the first bond of `x` (the curve), and the g node of the
+    /// second bond (the other end). O(1).
+    fn equal_parameter_hes_parts(&self, x: Id<DNode>) -> (Id<DNode>, Id<GNode>, Id<GNode>) {
+        let p = self
+            .equal_para_pnode(x)
+            .expect("an internal equal parameter value has a p node");
+        let owner = self.bonds[self.p_nodes.nodes[p].bond].d_node;
+        let [h1, h2] = self.d_nodes[x].bonds;
+        (owner, self.bonds[h1].g_node, self.bonds[h2].g_node)
+    }
+
+    /// `DCM2_equal_para_imply::imply_ep_case_1(d, D)` (0x4698e0) of the equal parameter `size` of an internal equal
+    /// parameter value. O(h² + b) in the active hes nodes.
+    ///
+    /// 1. The first active hes node, from the head, whose other end Q is a point, whose support d node S has a status
+    ///    that is not 4 or 5, and the type 6 or 7. With no such node, the result is `false`.
+    /// 2. Each active hes node Y, from the head, with its other end R, its curve C, and its support d node T: Y goes
+    ///    if Q has an identity class (+144) and R has the same class, if C has no identity class or a class that is
+    ///    not the class of the curve of step 1, if Q has a set and R has the same set, if T has the status 4 or 5 or
+    ///    a type that is not 6 or 7, or if S and T have each a bit of 0xA0 in +296.
+    /// 3. Else Y also goes if a COINCIDENT bond of Q (`store_all_bonds(6)`) has a partner with an identity class equal
+    ///    to the class of R. Else a line, a circle, or an ellipse R gets `make_constraint(Q, COINCIDENT, R, D, null,
+    ///    null, NOT_SPECIFIED, false, true)` (0x5f12d0): the d node goes onto the first stack of the imply object
+    ///    (+1024), and Y onto the second (+2080, [`super::Partition::equal_para_implied`]). The result becomes `true`.
+    ///
+    /// `gdb` measured step 3 in the wide session of the seed 19533: R is the line T of the NORMAL, the bonds of P give
+    /// no class 3 of T in the first call, and the COINCIDENT of P and T follows. The second call finds it.
+    ///
+    /// # Panics
+    ///
+    /// For a point R (an IDENTICAL, whose make ends the function) and a curve R (a COINCIDENT with a help parameter),
+    /// task B.3.
+    fn imply_ep_case_1(&mut self, size: Id<GNode>) -> bool {
+        let es = self.equal_size(size);
+        let active = es.hes[..es.active.min(es.hes.len())].to_vec();
+        let first = active.iter().find_map(|&x| {
+            let (owner, curve, other) = self.equal_parameter_hes_parts(x);
+            let status = self.d_status(owner);
+            let found = self.geometry(other).kind == GeometryKind::POINT
+                && !matches!(status, 4 | 5)
+                && matches!(self.d_nodes[owner].kind.0, 6 | 7);
+            found.then_some((owner, curve, other))
+        });
+        let Some((s, c, q)) = first else {
+            return false;
+        };
+        let p = self.partition_of(q);
+        let list = self.partitions[p].system_dimensions;
+        let mut result = false;
+        for y in active {
+            let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+            let (t, curve, r) = self.equal_parameter_hes_parts(y);
+            let status = self.d_status(t);
+            let skip = (class(self, q) > 0 && class(self, r) == class(self, q))
+                || class(self, curve) <= 0
+                || class(self, c) != class(self, curve)
+                || (self.my_set(q).is_some() && self.my_set(r) == self.my_set(q))
+                || matches!(status, 4 | 5)
+                || !matches!(self.d_nodes[t].kind.0, 6 | 7)
+                || (self.d_nodes[s].flags & 0xA0 != 0 && self.d_nodes[t].flags & 0xA0 != 0);
+            if skip {
+                continue;
+            }
+            let mut bonds = Vec::new();
+            self.store_all_bonds_of_kind(q, ConstraintKind::COINCIDENT, None, &mut bonds);
+            let target = class(self, r);
+            let joined = bonds.iter().any(|&h| {
+                let other = self.partner(h);
+                class(self, other) > 0 && class(self, other) == target
+            });
+            if joined {
+                continue;
+            }
+            match self.geometry(r).kind.0 {
+                1 | 2 | 3 | 12 => {
+                    let made = self.make_constraint(q, r, ConstraintKind::COINCIDENT, list);
+                    self.update_type_classes_of_new_d(p, made);
+                    self.partitions[p].equal_para_implied.push((made, y));
+                    result = true;
+                }
+                0 => not_ported(
+                    "the IDENTICAL of two points of DCM2_equal_para_imply::imply_ep_case_1 (make_constraint(8))",
+                    0x46_98e0,
+                ),
+                4..=6 | 18..=21 => not_ported(
+                    "the COINCIDENT with a help parameter of DCM2_equal_para_imply::imply_ep_case_1",
+                    0x46_98e0,
+                ),
+                _ => {}
+            }
+        }
+        result
+    }
+
+    /// `DCM2_equal_para_imply::imply_ep_case_2(d, D)` (0x46a060) of the equal parameter `size` of an internal equal
+    /// parameter value. O(h²) in the active hes nodes.
+    ///
+    /// 1. The first active hes node, from the head, whose other end L is a line and whose support d node S has a
+    ///    status that is not 4 or 5 and the type 7 (TANGENT). With no such node, the result is `false`.
+    /// 2. Each active hes node Y, from the head, with its other end M: Y can imply a PARALLEL of L and M if M is a
+    ///    line, L has no identity class (+144) or M has a different class, the curve of Y has an identity class equal
+    ///    to the class of the curve of step 1, L has no set or M has a different set, the support d node T of Y has a
+    ///    status that is not 4 or 5 and the type 7, and S or T has no bit of 0xA0 in +296.
+    ///
+    /// The result is `false` if no Y can.
+    ///
+    /// # Panics
+    ///
+    /// For a Y that can: the PARALLEL of L and M (`make_constraint(8)`), task B.3.
+    fn imply_ep_case_2(&self, size: Id<GNode>) -> bool {
+        let es = self.equal_size(size);
+        let active = &es.hes[..es.active.min(es.hes.len())];
+        let first = active.iter().find_map(|&x| {
+            let (owner, curve, other) = self.equal_parameter_hes_parts(x);
+            let status = self.d_status(owner);
+            let found = self.geometry(other).kind == GeometryKind::LINE
+                && !matches!(status, 4 | 5)
+                && self.d_nodes[owner].kind.0 == 7;
+            found.then_some((owner, curve, other))
+        });
+        let Some((s, c, l)) = first else {
+            return false;
+        };
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        for &y in active {
+            let (t, curve, m) = self.equal_parameter_hes_parts(y);
+            let status = self.d_status(t);
+            let can = self.geometry(m).kind == GeometryKind::LINE
+                && (class(l) <= 0 || class(l) != class(m))
+                && class(curve) > 0
+                && class(curve) == class(c)
+                && (self.my_set(l).is_none() || self.my_set(m) != self.my_set(l))
+                && !matches!(status, 4 | 5)
+                && self.d_nodes[t].kind.0 == 7
+                && (self.d_nodes[s].flags & 0xA0 == 0 || self.d_nodes[t].flags & 0xA0 == 0);
+            if can {
+                not_ported(
+                    "the implied PARALLEL of DCM2_equal_para_imply::imply_ep_case_2 (make_constraint)",
+                    0x46_a060,
+                );
+            }
         }
         false
     }
@@ -251,20 +424,25 @@ impl<F: Application> System<F> {
     /// `DCM2_equal_para_imply::prune_redundant_equal_d_nodes()` (0x469840, decompiled line 2095 of
     /// `prune_overconstrained`) of the partition `p`. O(1).
     ///
-    /// The function takes the d nodes of the stack +1032 of the `DCM2_equal_para_imply` object, and gives slot 58
-    /// (the status 14) to the paired d node of each one with the status 14. Only `imply` (0x46a320) fills the stack,
-    /// and [`Self::equal_para_imply`] stops for each partition with an EQUAL_PARAMETER d node. `gdb` measured an empty
-    /// stack in `e2_p_node_term` and `b3_comsol_spline`.
+    /// The function takes the d nodes of the first stack (+1024) of the `DCM2_equal_para_imply` object from the top,
+    /// each with the top of the second stack (+2080), and gives slot 58 (`prune(14)`) to the paired d node of each one
+    /// with the status 14. Only `imply_ep_case_1` (0x4698e0) fills the stacks ([`Self::equal_para_imply`]). `gdb`
+    /// measured an empty stack in `e2_p_node_term` and `b3_comsol_spline`.
     ///
     /// # Panics
     ///
-    /// If the global data count +68 (the EQUAL_PARAMETER d nodes) is not 0.
-    pub fn prune_redundant_equal_d_nodes(&self, p: Id<Partition>) {
-        if self.partitions[p].global_data.equal_parameters != 0 {
-            not_ported(
-                "DCM2_equal_para_imply::prune_redundant_equal_d_nodes of a partition with EQUAL_PARAMETER d nodes",
-                0x46_9840,
-            );
+    /// For a COINCIDENT of the stack with the status 14: the prune of its internal equal parameter value comes with
+    /// task B.3.
+    pub fn prune_redundant_equal_d_nodes(&mut self, p: Id<Partition>) {
+        let implied = core::mem::take(&mut self.partitions[p].equal_para_implied);
+        for &(d, _value) in implied.iter().rev() {
+            if self.d_status(d) == 14 {
+                not_ported(
+                    "slot 58 (prune(14)) of an internal equal parameter value in \
+                     DCM2_equal_para_imply::prune_redundant_equal_d_nodes",
+                    0x46_9840,
+                );
+            }
         }
     }
 
@@ -463,10 +641,11 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::equal_para_pnode()` (0x40b7c0) of `d`: null if the handler +288 is null, else the field +40 of
     /// slot 8 of the handler (`equal_parameter_handler`). Slot 8 of the equal distance handler (0x471360 in the vtable
-    /// 0xdc26f8) gives null, and slot 8 of the equal derivative handler (vtable 0xdc2798) is the base function. The port
-    /// has no equal parameter handler (slot 8 at 0x471430), thus the result is always `None`. O(1).
+    /// 0xdc26f8) gives null, and slot 8 of the equal derivative handler (vtable 0xdc2798) is the base function. Slot 8
+    /// of the equal parameter handler (0x471430) gives the handler, whose +40 is its p node. O(1).
     pub(super) fn equal_para_pnode(&self, d: Id<DNode>) -> Option<Id<PNode>> {
         match self.d_nodes[d].equal {
+            Some(EqualLink::Parameter { p_node, .. }) => Some(p_node),
             Some(EqualLink::Handler { .. } | EqualLink::Owner { .. } | EqualLink::Derivative { .. }) | None => None,
         }
     }
@@ -895,17 +1074,19 @@ mod tests {
 
     #[test]
     fn the_rules_with_a_count_of_0_give_false() {
-        let (s, p) = system();
+        let (mut s, p) = system();
         assert!(!s.equal_para_imply(p));
         assert!(!s.add_offset_equal_parameters(p));
     }
 
+    /// With an EQUAL_PARAMETER count and no internal equal parameter value in the system dimension list, the walk of
+    /// the imply finds nothing.
     #[test]
-    #[should_panic(expected = "DCM2_equal_para_imply::imply of a partition with EQUAL_PARAMETER d nodes")]
-    fn an_equal_parameter_count_stops_the_imply() {
+    fn an_equal_parameter_count_with_no_internal_value_gives_false() {
         let (mut s, p) = system();
         s.partitions[p].global_data.equal_parameters = 1;
-        let _ = s.equal_para_imply(p);
+        assert!(!s.equal_para_imply(p));
+        assert!(s.partitions[p].equal_para_implied.is_empty());
     }
 
     #[test]
@@ -1076,14 +1257,15 @@ mod tests {
         assert!(!s.prune_equal_derivative_cases(p));
     }
 
+    /// An implied COINCIDENT that is not pruned (the status is not 14) leaves its equal parameter value, and the stack
+    /// becomes empty.
     #[test]
-    #[should_panic(
-        expected = "DCM2_equal_para_imply::prune_redundant_equal_d_nodes of a partition with EQUAL_PARAMETER"
-    )]
-    fn an_equal_parameter_count_stops_the_redundant_equal_d_nodes() {
+    fn an_implied_coincident_that_is_not_pruned_changes_nothing() {
         let (mut s, p) = system();
-        s.partitions[p].global_data.equal_parameters = 1;
+        let d = crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].dimensions)[0];
+        s.partitions[p].equal_para_implied.push((d, d));
         s.prune_redundant_equal_d_nodes(p);
+        assert!(s.partitions[p].equal_para_implied.is_empty());
     }
 
     #[test]

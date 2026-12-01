@@ -213,6 +213,9 @@ pub struct EqualParameterD {
     pub geometries: [Id<GNode>; 2],
     /// The two p nodes (+328, +336: slots 180 and 181, `eq_para_pn1` and `eq_para_pn2`)
     pub p_nodes: [Id<PNode>; 2],
+    /// The equal parameter g node (+344, slot 77 `equal_size`): `construct` (0x46b750) writes it, and `clean_up`
+    /// (0x46a9a0) writes null. A d node of `DCM_add_dp` gets no construct.
+    pub size: Option<Id<GNode>>,
 }
 
 /// The p nodes of a system and their links to the other nodes. The original keeps the links in the nodes. The port
@@ -407,10 +410,6 @@ impl<F: Application> System<F> {
     ///    is a bond of `d`. With no such node, the result is null.
     ///
     /// The search occurs for a d node whose p node `DCM_erase_p` erased: the bit 0x10 stays on the d node.
-    ///
-    /// # Panics
-    ///
-    /// For an internal equal parameter value (step 1): `equal_para_pnode` has no port.
     #[must_use]
     pub fn existing_p_node(&self, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
         let node = &self.d_nodes[d];
@@ -427,11 +426,11 @@ impl<F: Application> System<F> {
                 return None;
             }
         }
-        if node.kind.0 == 46 && node.equal.is_some() && g == first {
-            not_ported(
-                "equal_para_pnode of an internal equal parameter value in DCM2_g_node::parameter_node(d)",
-                0x85_4dc0,
-            );
+        if node.kind.0 == 46
+            && g == first
+            && let Some(super::equal_distance::EqualLink::Parameter { p_node, .. }) = node.equal
+        {
+            return Some(p_node);
         }
         if node.kind.0 == 46 && g != first {
             return None;
@@ -925,6 +924,7 @@ impl<F: Application> System<F> {
             EqualParameterD {
                 geometries: [g3, g4],
                 p_nodes: [p1, p2],
+                size: None,
             },
         );
         self.just_constructed(d);

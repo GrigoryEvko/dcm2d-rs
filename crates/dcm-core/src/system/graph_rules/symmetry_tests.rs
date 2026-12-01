@@ -263,7 +263,11 @@ impl<F: Application> System<F> {
     pub(crate) fn class_number(&self, d: Id<DNode>) -> i32 {
         match self.d_nodes[d].equal {
             None => 0,
-            Some(EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. }) => self.equal_size(size).class,
+            Some(
+                EqualLink::Handler { size, .. }
+                | EqualLink::Derivative { size, .. }
+                | EqualLink::Parameter { size, .. },
+            ) => self.equal_size(size).class,
             Some(EqualLink::Owner { .. }) => {
                 panic!("class_number (0x40b820) of an EQUAL_DISTANCE d node reads its +288, which comes with task B.4")
             }

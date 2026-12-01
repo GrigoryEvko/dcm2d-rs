@@ -75,6 +75,12 @@ pub enum EqualSizeKind {
     /// `DCM2_equal_second` (constructor 0x486380, vtable 0xdcc620): the equal size of an EQUAL_SECOND_DERIVATIVE (22),
     /// a `DCM2_equal_der` with its own slots 259 (0x481110), 277 (`equal_second`), and 367 (0x480f50)
     Second,
+    /// `DCM2_equal_para` (constructor 0x4847f0, 0xa78 bytes, vtable 0xdc7e80): the equal parameter of the p nodes of
+    /// an EQUAL_PARAMETER d node, with one scalar freedom of the type 13 (`NUMBER`). It is a `DCM2_equal_scalar` with
+    /// the byte +561 (0) and two stacks of 128 entries (+568 and +1624), and its own slots 185 (`compute`,
+    /// 0x488070), 272 (`equal_para`), 371 (`mark_unresolvable`, 0x46ab00), and the resolve slots. Refer to the module
+    /// `equal_para`.
+    Para,
 }
 
 impl EqualSizeKind {
@@ -202,6 +208,18 @@ pub enum EqualLink {
         /// The byte +32 of the handler: the constructor writes 0
         pruned: bool,
     },
+    /// An internal PARAMETER_VALUE d node (46) of `DCM2_g_node::make_equal_parameter` (0x4692c0): its
+    /// `DCM2_equal_parameter_handler` (0x30 bytes, vtable 0xdc28b8) at +288.
+    Parameter {
+        /// The equal parameter g node (`DCM2_equal_para`) of the hes node (handler +16)
+        size: Id<GNode>,
+        /// The EQUAL_PARAMETER d node (handler +24, `make_equal`)
+        origin: Id<DNode>,
+        /// The p node of the handler (+40): `equal_para_pnode` gives it
+        p_node: Id<super::p_node::PNode>,
+        /// The byte +32 of the handler: the constructor writes 0
+        pruned: bool,
+    },
 }
 
 impl<F: Application> System<F> {
@@ -257,19 +275,21 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn equal_size_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         match self.d_nodes[d].equal? {
-            EqualLink::Owner { size, .. } | EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. } => {
-                Some(size)
-            }
+            EqualLink::Owner { size, .. }
+            | EqualLink::Handler { size, .. }
+            | EqualLink::Derivative { size, .. }
+            | EqualLink::Parameter { size, .. } => Some(size),
         }
     }
 
     /// `DCM2_d_node::an_internal_equal_dimension()` (0x40b6e0): `true` for a d node with an equal handler (+288 is
-    /// not null): an internal distance or an internal d node of an equal derivative. O(1).
+    /// not null): an internal distance, an internal d node of an equal derivative, or an internal PARAMETER_VALUE of
+    /// an equal parameter. O(1).
     #[must_use]
     pub fn an_internal_equal_dimension(&self, d: Id<DNode>) -> bool {
         matches!(
             self.d_nodes[d].equal,
-            Some(EqualLink::Handler { .. } | EqualLink::Derivative { .. })
+            Some(EqualLink::Handler { .. } | EqualLink::Derivative { .. } | EqualLink::Parameter { .. })
         )
     }
 
@@ -1228,7 +1248,10 @@ impl<F: Application> System<F> {
                     self.assert_measured_equal_size(g);
                     self.initialise_equal_dist_value_with(g, true);
                 }
-                EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD => self.equal_scalar_initialise_value(g),
+                // Slot 375 of a `DCM2_equal_para` is also `DCM2_equal_scalar::initialise_value`.
+                EqualSizeKind::Dir | EqualSizeKind::Cur | EqualSizeKind::CurD | EqualSizeKind::Para => {
+                    self.equal_scalar_initialise_value(g);
+                }
                 EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_initialise_value(g),
                 // Slot 375 of a `DCM2_external_equal_dist` (0x4bfa20) does nothing. Refer to
                 // `assert_measured_external_size` in the module `external_equal` for the rules.

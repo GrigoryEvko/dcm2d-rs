@@ -338,7 +338,9 @@ impl<F: Application> System<F> {
         self.set_node_status(g1, OVER_DEFINED);
         self.set_node_status(g2, OVER_DEFINED);
         self.set_v_node_status(VNode::D(d), OVER_DEFINED);
-        if let Some(EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. }) = self.d_nodes[d].equal
+        if let Some(
+            EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. } | EqualLink::Parameter { size, .. },
+        ) = self.d_nodes[d].equal
             && Self::subdiagram_record(s, size).is_some()
         {
             self.set_node_status(size, OVER_DEFINED);

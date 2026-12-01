@@ -72,12 +72,8 @@ impl<F: Application> System<F> {
     /// (the d node +288 is not null) to `g2` whose `equal_para_pnode` is `p` gives slot 275 of its d node
     /// (`DCM2_d_node::equal_para`, 0x402050: slot 272 of the equal size of its hes node). Else the result is null.
     ///
-    /// The equal distance handler gives a null `equal_para_pnode` (0x471360), and the port has no equal parameter
-    /// handler. Thus the result is `None` for each p node of the port.
-    ///
-    /// # Panics
-    ///
-    /// For a bond whose handler gives `p`: slot 275 needs the class `DCM2_equal_para`.
+    /// The equal distance handler gives a null `equal_para_pnode` (0x471360). The equal parameter handler of an internal
+    /// PARAMETER_VALUE gives its p node.
     #[must_use]
     pub fn find_equal_para(&self, g1: Id<GNode>, g2: Id<GNode>, p: Id<PNode>, active_only: bool) -> Option<Id<GNode>> {
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds);
@@ -92,11 +88,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let internal = self.d_nodes.get(d).is_some() && self.an_internal_equal_dimension(d);
             if internal && self.partner(h) == g2 && self.equal_para_pnode(d) == Some(p) {
-                not_ported(
-                    "slot 275 (DCM2_d_node::equal_para) of an internal equal parameter d node in \
-                     DCM2_g_node::find_equal_para",
-                    0x46_93c0,
-                );
+                return self.equal_para_of(d);
             }
         }
         None

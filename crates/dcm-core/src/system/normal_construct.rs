@@ -534,27 +534,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The EQUAL_PARAMETER d node of the p nodes `p1` and `p2` of `construct_half` (0x7426a0, decompiled lines 345 to
-    /// 350): `DCM2_equal_parameter_d_node(p1, p2, D, null)` (0x469220), slots 39 and 51 (`initialise(0, 1, 0)`), and
-    /// `construct(U, D)` (0x46b750).
-    ///
-    /// # Panics
-    ///
-    /// The d node and its `DCM2_equal_para` come with task B.3.
-    fn make_internal_equal_parameter(
-        &mut self,
-        p1: Id<PNode>,
-        p2: Id<PNode>,
-        lists: (Id<NodeList<GNode>>, Id<NodeList<DNode>>),
-    ) {
-        let _ = (p1, p2, lists);
-        not_ported(
-            "DCM2_equal_parameter_d_node(p1, p2, D, null) and its construct (0x46b750) of the p nodes of a curve end \
-             in DCM2_normal_d_node::construct_half",
-            0x46_9220,
-        );
-    }
-
     /// `DCM2_p_node::get_discon_side(q)` (0x856b60) of the p node `p` with the second p node `q`. O(b) in the bonds of
     /// the walk of `DCM2_p_node_util::fixed_set`.
     ///
@@ -881,12 +860,25 @@ mod tests {
         assert!((t.base - core::f64::consts::FRAC_PI_6).abs() < 1.0e-12);
     }
 
-    /// The curve end makes the point P, its COINCIDENT and TANGENT supports, and their p nodes, then stops at the
-    /// EQUAL_PARAMETER d node.
+    /// The curve end makes the point P, its COINCIDENT and TANGENT supports, their p nodes, and the EQUAL_PARAMETER d
+    /// node of the two p nodes: a passive d node with the status 15 and an equal parameter with two hes nodes.
     #[test]
-    #[should_panic(expected = "DCM2_equal_parameter_d_node(p1, p2, D, null)")]
-    fn the_normal_of_a_line_and_an_ellipse_stops_at_the_equal_parameter() {
+    fn the_normal_of_a_line_and_an_ellipse_makes_an_equal_parameter() {
         let (mut s, d) = line_and_ellipse();
         s.prepare_normal_for_resolve(d);
+        let (&equal, fields) = s
+            .p_nodes
+            .equal_parameters
+            .iter()
+            .next()
+            .expect("an EQUAL_PARAMETER d node");
+        let size = fields.size.expect("the equal parameter");
+        assert!(s.is_equal_para(size));
+        assert_eq!(s.equal_size(size).hes.len(), 2);
+        assert!(s.d_nodes[equal].bonds.iter().all(|&h| s.bonds[h].passive));
+        let supports = s.normal_class(d).and_then(|c| c.supports).expect("a support array");
+        // The second end (the ellipse) has no COINCIDENT of P and T (support 5).
+        assert_eq!(supports[5], None);
+        assert!(supports[1].is_some() && supports[3].is_some());
     }
 }
