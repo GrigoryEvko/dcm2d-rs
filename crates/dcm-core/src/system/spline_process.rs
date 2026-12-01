@@ -1061,14 +1061,21 @@ mod tests {
         s.g_set_p_node_statuses(g);
     }
 
+    /// An application p node sends `p_status` with the old status of the index of `sel` (+252 for `false`).
     #[test]
-    #[should_panic(expected = "the p_status callback of DCM2_p_node_list::output_status")]
-    fn the_p_status_callback_of_an_application_p_node_stops() {
+    fn the_p_status_callback_of_an_application_p_node() {
         let (mut s, g, _, pn) = spline_p_node();
         s.p_nodes.nodes[pn].flags |= crate::system::p_node::APPLICATION;
         s.p_nodes.nodes[pn].app = AppPtr::from_addr(20);
         s.p_nodes.nodes[pn].previous_status = [1, 2];
+        s.p_nodes.nodes[pn].status = 10;
+        let _ = s.app.take_log();
         s.p_node_list_output_status(g, false);
+        assert_eq!(s.app.take_log(), vec!["p_status(1, 10, 20)".to_owned()]);
+        // The same status sends nothing.
+        s.p_nodes.nodes[pn].previous_status = [10, 2];
+        s.p_node_list_output_status(g, false);
+        assert!(s.app.take_log().is_empty());
     }
 
     /// The box flag scales the tolerance by L / (10 Lg), and the two equal help parameters do not differ.

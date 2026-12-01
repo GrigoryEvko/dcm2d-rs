@@ -346,6 +346,20 @@ impl BondGeometry<'_> {
     /// task B.3), or if the cached value does not agree with the type.
     #[must_use]
     pub fn value(&self, ctx: &ViewContext) -> Vec2 {
+        if self.parametric.is_some() {
+            // `DCM2_parametric::value(transformed)` (0x76d280): slot 66 gives the limits (hi, lo), then P of slot 61 at
+            // lo (P only, `transformed`, the side `DCM_PN_DEFAULT`). The evaluator applies the transform itself.
+            let lo = self.spline_limits().lo;
+            return self
+                .parametric_app_evaluator(
+                    ctx,
+                    lo,
+                    true,
+                    super::spline_root::PN_DEFAULT,
+                    super::parametric::POINT_ONLY,
+                )
+                .point;
+        }
         let raw = match (self.kind, self.value) {
             (GeometryKind::POINT, GeometryValue::Point { position }) => position,
             (GeometryKind::LINE, GeometryValue::Line { point, .. }) => {

@@ -928,8 +928,9 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_data::inter_eq_current()` (slot 49 of the node data, 0x5de6c0): the s node +88 gets the current
-    /// internal status (`current_status`, 0x9d6fe0, the slot +72), +500 = +496, and +512 = +508. The slice has no p
-    /// nodes.
+    /// internal status (`current_status`, 0x9d6fe0, the slot +72), +500 = +496, and +512 = +508. Then each p node of
+    /// the p node list (+184), from the head, gets `DCM2_p_node::inter_eq_current` (0x853420): +88 gets the current
+    /// internal status, and +260 = +256.
     ///
     /// The node data of a spline has its own slot 49 (`DCM2_spline_g_node_data::inter_eq_current`, 0x9894e0): before
     /// the base function, each condition of the list +344, from the head, gets `DCM2_ic_node::inter_eq_current`
@@ -944,6 +945,11 @@ impl<F: Application> System<F> {
         node.stored_status[1] = node.s_status[0];
         node.previous_status[0] = node.status;
         node.previous_underdefined[0] = node.underdefined;
+        for p in self.p_nodes_of_g(g) {
+            let node = &mut self.p_nodes.nodes[p];
+            node.stored_status[1] = node.s_status[0];
+            node.previous_status[1] = node.status;
+        }
     }
 
     /// `DCM2_v_node::inter_eq_current()` (0xb86220): +88 gets the current internal status (the slot +72), and +220 =

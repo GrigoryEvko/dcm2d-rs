@@ -298,9 +298,12 @@ impl<F: Application> System<F> {
             "DCM2_splines_identical (0x5c1400) of two fixed splines in add_identicals (0x259230) comes with task B.3"
         );
         // `filter` reads the measure of each node from the top, and `initialise` reads it again. A geometry with a cache
-        // gives the same value two times. A part child calls the application at each read (0x5b4110).
+        // gives the same value two times. A part child calls the application at each read (0x5b4110), and so does a
+        // parametric curve of the application (`DCM2_parametric::value`, 0x76d280, evaluates the curve at its lower
+        // limit, measured with `gdb` in `cb_parametric_closed`).
         for &g in &held {
-            if self.geometry(g).kind != GeometryKind::SPLINE && self.geometry(g).frustum_reads {
+            let kind = self.geometry(g).kind;
+            if kind != GeometryKind::SPLINE && (self.geometry(g).frustum_reads || kind == GeometryKind::PARAMETRIC) {
                 let _ = self.equivalence_measure(g);
             }
         }

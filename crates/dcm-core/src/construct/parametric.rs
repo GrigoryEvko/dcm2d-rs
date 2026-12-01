@@ -37,6 +37,10 @@ pub trait ParametricCallbacks {
     /// the values of the curve `g` at `t`, for the outputs of `requested`. The port sends the deferred reads of the
     /// geometries with no cache first, because they come before the callback in the original.
     fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: Wanted) -> CurveValues;
+
+    /// `DCM_parametric_discon_data(&t, P, P′, P″, g, n, side)` with no parameter output: the values of the side
+    /// `upper` of the discontinuity `n` of the curve `g`, for the outputs of `requested`.
+    fn parametric_discon_data(&self, g: AppPtr, n: i32, upper: bool, requested: Wanted) -> CurveValues;
 }
 
 /// The parametric curve that a bond reads: the data of the `DCM2_parametric` of the system, its application pointer,
