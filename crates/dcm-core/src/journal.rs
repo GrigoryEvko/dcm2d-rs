@@ -144,6 +144,19 @@ const NO_LINE: [&str; 38] = [
     "DCM2_tag",
 ];
 
+/// The backdoors of the solve statuses and of the transformation achieved signature (task C.1fm). The first five
+/// take no line number and write no line, as [`NO_LINE`]. `DCM2_get_transformation_achieved_signature` (0x2b3590)
+/// takes its line number in its work and writes only a comment (refer to
+/// `System::transformation_achieved_signature`).
+const STATUS_BACKDOORS: [&str; 6] = [
+    "DCM2_get_internal_string",
+    "DCM2_erase_internal_string",
+    "DCM2_solve_statuses_output",
+    "DCM2_solve_statuses_entry_string",
+    "DCM2_diff_solve_statuses",
+    "DCM2_get_transformation_achieved_signature",
+];
+
 /// Return `true` if the API entry `name` has a port of its lines. O(n) in the names.
 #[must_use]
 pub fn ported(name: &str) -> bool {
@@ -152,6 +165,7 @@ pub fn ported(name: &str) -> bool {
         || PORTED_METHODS.contains(&name)
         || PORTED_BACKDOORS.contains(&name)
         || NO_LINE.contains(&name)
+        || STATUS_BACKDOORS.contains(&name)
         || SystemInt::from_name(name).is_some()
         || SystemOnly::from_name(name).is_some()
 }

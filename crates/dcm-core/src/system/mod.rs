@@ -129,6 +129,7 @@ mod set_utils;
 pub mod sets;
 pub mod singular;
 pub mod soft_reference;
+pub mod solve_statuses;
 pub mod spline;
 pub mod spline_balance;
 pub mod spline_enquiry;
@@ -514,6 +515,9 @@ pub struct Partition {
     /// that it cannot resolve, and `initialise_nodes` (0x640540) writes 0. The solve of a subdiagram reads the system
     /// only through `&self`, thus it is a cell.
     pub dependence_unresolvable: core::cell::Cell<bool>,
+    /// The solve statuses of the g2 globals of the partition (g2 +112, `DCM2_idim_sys_solve_statuses`). Refer to
+    /// [`solve_statuses`].
+    pub solve_statuses: solve_statuses::SolveStatuses,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -609,6 +613,7 @@ impl Partition {
             auto_radii: None,
             autodim_masks: autodim::Masks::default(),
             dependence_unresolvable: core::cell::Cell::new(false),
+            solve_statuses: solve_statuses::SolveStatuses::default(),
         }
     }
 }
@@ -786,6 +791,10 @@ pub struct System<F> {
     /// The set g node of each member list (`DCM2_set_g_node_list`, slot 10 of the list): the owner of the list. A g
     /// node in such a list is a member of the set (`my_set`). Refer to [`set_node`].
     pub set_lists: std::collections::HashMap<Id<NodeList<GNode>>, Id<GNode>>,
+    /// The master solve statuses (`DCM2_master_solve_statuses` at manager globals +48). Refer to [`solve_statuses`].
+    pub master_statuses: solve_statuses::SolveStatuses,
+    /// The transformation achieved signature (manager +2408). Refer to [`solve_statuses::AchievedSignature`].
+    pub signature: solve_statuses::AchievedSignature,
 }
 
 impl<F: Application> System<F> {
@@ -808,6 +817,8 @@ impl<F: Application> System<F> {
         ];
         // A system of this thread that stopped with a panic can leave reads in the log of a geometry with no cache.
         let _ = crate::construct::geometry::take_frustum_reads();
+        // The same for the writes of the Newton solvers into the solve statuses.
+        solve_statuses::discard_pending();
         Self {
             globals: Globals::new(linear, size),
             g_nodes: Arena::new(),
@@ -870,6 +881,8 @@ impl<F: Application> System<F> {
             second_jiggle_starts_set: false,
             no_satisfied_check: std::collections::HashSet::new(),
             set_lists: std::collections::HashMap::new(),
+            master_statuses: solve_statuses::SolveStatuses::default(),
+            signature: solve_statuses::AchievedSignature::default(),
         }
     }
 }

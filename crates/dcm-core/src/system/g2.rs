@@ -102,6 +102,8 @@ impl<F: Application> System<F> {
         if self.g2_owner == p {
             return;
         }
+        // The writes of the Newton solvers go to the statuses of the g2 globals that were active at their time.
+        self.flush_solve_statuses();
         let saved = G2Globals::save(&self.globals);
         if let Some(owner) = self.partitions.get_mut(self.g2_owner) {
             owner.g2 = Some(saved);

@@ -291,6 +291,21 @@ impl<F: Application> System<F> {
         nodes: &[Id<GNode>],
         mode: SolvingMode,
     ) -> EvaluationType {
+        self.open_master_statuses();
+        let result = self.evaluate_internal_window(partitions, nodes, mode);
+        self.close_master_statuses();
+        result
+    }
+
+    /// The steps of [`Self::evaluate_internal`] between the unlock of the master solve statuses and their lock. The
+    /// stack of the partitions gets `DCM2_unlock_ids_stack_solve_statuses` (0x63cfd0, 0x63d040) from the refresh
+    /// to the output, also after an abort.
+    fn evaluate_internal_window(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        nodes: &[Id<GNode>],
+        mode: SolvingMode,
+    ) -> EvaluationType {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
@@ -305,11 +320,19 @@ impl<F: Application> System<F> {
             Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
             _ => self.stack_partitions(),
         };
+        self.unlock_partition_statuses(&stack);
+        let result = self.evaluate_stack(&stack, nodes, mode);
+        self.lock_partition_statuses(&stack);
+        result
+    }
+
+    /// The steps of [`Self::evaluate_internal`] on the stack: the refresh, the solves, and the output.
+    fn evaluate_stack(&mut self, stack: &[Id<Partition>], nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
-        self.update_cache(&stack, ManagerCall::EVALUATE, FULL_MASK);
+        self.update_cache(stack, ManagerCall::EVALUATE, FULL_MASK);
         // The solve of the inequalities has no port (task B.2).
         self.stop_at_equation_solve();
-        let lists = self.listed_by_partition(&stack, nodes);
+        let lists = self.listed_by_partition(stack, nodes);
         let byte_56 = self.depths_from_driving;
         if !nodes.is_empty() {
             self.depths_from_driving = false;
@@ -324,7 +347,7 @@ impl<F: Application> System<F> {
                 return EvaluationType::EvalAborted;
             }
         }
-        self.output_data(&stack);
+        self.output_data(stack);
         self.depths_from_driving = byte_56;
         self.last_result = EvaluationType::FullEval;
         self.last_result
@@ -404,6 +427,22 @@ impl<F: Application> System<F> {
         flag: bool,
         mode: SolvingMode,
     ) -> EvaluationType {
+        self.open_master_statuses();
+        let result = self.re_evaluate_internal_window(partitions, nodes, flag, mode);
+        self.close_master_statuses();
+        result
+    }
+
+    /// The steps of [`Self::re_evaluate_internal`] between the unlock of the master solve statuses and their lock. The
+    /// stack gets `DCM2_unlock_ids_stack_solve_statuses` (0x63cfd0, 0x63d040) from before the last commands of its
+    /// partitions to the output, also after an abort. A skipped partition stays locked.
+    fn re_evaluate_internal_window(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        nodes: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> EvaluationType {
         // `reset_checkers_excluding(0)`: the dynamic evaluate checker goes.
         self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
@@ -444,19 +483,35 @@ impl<F: Application> System<F> {
                 stack
             }
         };
-        for &p in &stack {
+        self.unlock_partition_statuses(&stack);
+        let result = self.re_evaluate_stack(&stack, skipped, nodes, flag, mode);
+        self.lock_partition_statuses(&stack);
+        result
+    }
+
+    /// The steps of [`Self::re_evaluate_internal`] on the stack: the last commands, the refresh, the solves, and the
+    /// output. `skipped` is the count of the partitions that stay out of the stack.
+    fn re_evaluate_stack(
+        &mut self,
+        stack: &[Id<Partition>],
+        skipped: usize,
+        nodes: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> EvaluationType {
+        for &p in stack {
             if !self.next_re_evaluate_type(p, mode) {
                 self.partitions[p].last_command = 0;
             }
         }
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
-        self.update_cache(&stack, ManagerCall::RE_EVALUATE, FULL_MASK);
+        self.update_cache(stack, ManagerCall::RE_EVALUATE, FULL_MASK);
         let kept: Vec<Id<GNode>> = nodes
             .iter()
             .copied()
             .filter(|&g| stack.contains(&self.partition_of(g)) || !self.g_nodes[g].part_children.is_empty())
             .collect();
-        let lists = self.listed_by_partition(&stack, &kept);
+        let lists = self.listed_by_partition(stack, &kept);
         let byte_56 = self.depths_from_driving;
         if !kept.is_empty() {
             self.depths_from_driving = false;
@@ -484,7 +539,7 @@ impl<F: Application> System<F> {
             .collect();
         let total = skipped + counted.len();
         let reused = skipped + counted.iter().filter(|&&b| b).count();
-        self.output_data(&stack);
+        self.output_data(stack);
         self.last_result = match reused {
             0 => EvaluationType::FullEval,
             r if total <= r => EvaluationType::FullyIncrementalEval,
@@ -593,6 +648,16 @@ impl<F: Application> System<F> {
 
     /// The body of [`Self::old_re_evaluate`] (0x69ede0) after the clear of the solve signatures.
     fn old_re_evaluate_internal(&mut self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> bool {
+        self.open_master_statuses();
+        let result = self.old_re_evaluate_window(nodes, flag, mode);
+        self.close_master_statuses();
+        result
+    }
+
+    /// The steps of [`Self::old_re_evaluate`] between the unlock of the master solve statuses and their lock. After
+    /// `partition()`, the partition list gets `DCM2_unlock_ids_list_solve_statuses` (0x63cf20, 0x63cf70) until the
+    /// output, also after an abort.
+    fn old_re_evaluate_window(&mut self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> bool {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
@@ -605,14 +670,30 @@ impl<F: Application> System<F> {
             return false;
         }
         let order = self.partition_list.clone();
-        for &p in &order {
+        self.unlock_partition_statuses(&order);
+        let result = self.old_re_evaluate_list(&order, nodes, flag, mode);
+        let list = self.partition_list.clone();
+        self.lock_partition_statuses(&list);
+        result
+    }
+
+    /// The steps of [`Self::old_re_evaluate`] on the partition list `order`: the last commands, the refresh, the
+    /// solves, and the output.
+    fn old_re_evaluate_list(
+        &mut self,
+        order: &[Id<Partition>],
+        nodes: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> bool {
+        for &p in order {
             if !self.next_re_evaluate_type(p, mode) {
                 self.partitions[p].last_command = 0;
             }
         }
         let output = self.stack_partitions();
         self.update_cache(&output, ManagerCall::OLD_RE_EVALUATE, FULL_MASK);
-        let lists = self.listed_by_partition(&order, nodes);
+        let lists = self.listed_by_partition(order, nodes);
         let byte_56 = self.depths_from_driving;
         if !nodes.is_empty() {
             self.depths_from_driving = false;

@@ -2,16 +2,6 @@
 # exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
 # these. Remove a line when its symbol gets a port. Lines that start with # are comments.
 
-# Backdoors that read the solve statuses (DCM2_solve_statuses at manager globals +48), which the port does not keep.
-_Z17DCM2_used_num_occPv
-_Z20DCM2_used_lc_solvingPv
-_Z24DCM2_diff_solve_statusesPvRK10D3U_stringS2_PiS3_RS0_S4_
-_Z24DCM2_get_internal_stringv
-_Z26DCM2_erase_internal_stringP10D3U_string
-_Z26DCM2_solve_statuses_outputPvR10D3U_string
-_Z32DCM2_solve_statuses_entry_stringPviR10D3U_string
-_Z42DCM2_get_transformation_achieved_signaturePvPiS0_S0_
-
 # The generation test of the first order (0x539b30): its first-order analysis (create_first_order_representation,
 # 0x539430, and the DCM2_foa_* classes) has no port.
 _Z23DCM2_test_FO_generationPv16DCM_solving_mode

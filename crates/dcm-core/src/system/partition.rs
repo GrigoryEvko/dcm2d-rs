@@ -107,6 +107,8 @@ impl<F: Application> System<F> {
     ///    of the unknown list of main (notes 120.1). `add_simple_constraints`, `add_equivalents`, and
     ///    `add_equivalents_to_sets` make the between-fixed d nodes in `system_dimension_list` of main, and put the
     ///    fixed circles first, then the lines, then the points. Step 10 erases a parallel between two fixed lines.
+    ///    The solve statuses of main are unlocked and reset from step 4 to this end, and then go into the master
+    ///    (`DCM2_unlock_ids_solve_statuses`, module `solve_statuses`).
     /// 6. The abort test with option 10040 (a callback, if the option is on).
     /// 7. The seed loop and the fixed-node loop give the groups their numbers (notes 120.3 and 120.4). The fill
     ///    follows the bonds of the between-fixed d nodes, thus they join groups. A fixed line that two groups share
@@ -119,7 +121,8 @@ impl<F: Application> System<F> {
     ///    the bond counters have their values from before the call. Only the creation numbers of the erased d
     ///    nodes stay used.
     /// 10. `shuffle_partitions` (0x6a6320): the random order of the partitions of `DCM2_set_shuffle_partitions`
-    ///     (refer to `Self::shuffle_partitions` in the module `list_ints`).
+    ///     (refer to `Self::shuffle_partitions` in the module `list_ints`). Then `update_partition_solve_sigs`
+    ///     (0x68c3d0), as at the stop of step 2 (refer to `Self::update_partition_solve_sigs`).
     ///
     /// # Panics
     ///
@@ -135,6 +138,8 @@ impl<F: Application> System<F> {
         self.partitioned = true;
         let main = self.main;
         if self.repartition.is_empty() && self.is_empty_partition(main) {
+            // LABEL_10: `update_partition_solve_sigs` (0x68c3d0).
+            self.update_partition_solve_sigs();
             return false;
         }
         self.reset_partition(main, true);
@@ -144,6 +149,8 @@ impl<F: Application> System<F> {
             self.safe_delete(p);
         }
         self.undo_splits(main);
+        // `DCM2_unlock_ids_solve_statuses(main)` (0x63cea0) until the abort test (its destructor 0x63ced0 at LABEL_55).
+        self.unlock_partition_statuses(&[main]);
         self.write_identity_classes();
         let b = BetweenFixed {
             system: main,
@@ -156,6 +163,7 @@ impl<F: Application> System<F> {
         self.add_equivalents_to_sets(b);
         self.assert_no_midpoint_block();
         self.erase_outside_bounded_lines();
+        self.lock_partition_statuses(&[main]);
         if self.user_abort(false) {
             return true;
         }
@@ -188,12 +196,13 @@ impl<F: Application> System<F> {
             self.reset_with_clean_up(main);
         }
         self.shuffle_partitions();
+        self.update_partition_solve_sigs();
         true
     }
 
     /// `DCM2_idimension_system::empty` (0x63c270) for the lists of the port: no g node, no d node (also in
     /// `system_dimension_list`), no r node, and no e node. The g lists include the dormant list (+96).
-    fn is_empty_partition(&self, p: Id<Partition>) -> bool {
+    pub(crate) fn is_empty_partition(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         [q.unknown, q.resolved, q.unresolved]
             .iter()
