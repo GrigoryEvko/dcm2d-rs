@@ -94,31 +94,35 @@ fn library_path() -> PathBuf {
         .join("libdcm_capi.so")
 }
 
-/// The file name of the request that calls a stub of the C library, not a scenario.
-const STUB_REQUEST: &str = "stub";
+/// The file name of the request that calls a function of the C library with a null system, not a scenario.
+const STOP_REQUEST: &str = "null-system";
 
-/// The name of a function that is a stub of the C library: `DCM_autodimension2(ds, options)`.
-const STUB_FUNCTION: &std::ffi::CStr = c"DCM_autodimension2";
+/// The function that the request [`STOP_REQUEST`] calls: `DCM_autodimension2(ds, options)`.
+const STOP_FUNCTION: &std::ffi::CStr = c"DCM_autodimension2";
 
-/// Call [`STUB_FUNCTION`] of the C library with null arguments. The stub reads no argument and stops the process.
-fn call_stub() -> ! {
+/// Call [`STOP_FUNCTION`] of the C library with null arguments. The library reads the null system first and stops
+/// the process, as for a stub. Refer to the stops in the documentation of `dcm-capi`.
+fn call_with_null_system() -> ! {
     use std::ffi::{c_int, c_void};
     let path = library_path();
     let library =
         Library::open(&path).unwrap_or_else(|error| panic!("cannot open the C library {}: {error}", path.display()));
-    let address = library.symbol(STUB_FUNCTION).expect("the C library exports the stub");
-    // SAFETY: the symbol is a C function with a system and a pointer to the options. The stub reads no argument.
-    let stub = unsafe {
+    let address = library
+        .symbol(STOP_FUNCTION)
+        .expect("the C library exports the function");
+    // SAFETY: the symbol is a C function with a system and a pointer to the options. The function reads the null
+    // system first and stops the process.
+    let function = unsafe {
         std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>(address.as_ptr())
     };
-    // SAFETY: refer to the transmute. The stub does not return.
-    unsafe { stub(std::ptr::null_mut(), std::ptr::null_mut()) };
-    panic!("the stub {} returned", STUB_FUNCTION.to_string_lossy())
+    // SAFETY: refer to the transmute. The function does not return.
+    unsafe { function(std::ptr::null_mut(), std::ptr::null_mut()) };
+    panic!("{} returned with a null system", STOP_FUNCTION.to_string_lossy())
 }
 
 /// The work of the child process: play the first steps of one scenario through the C library, and write the log as
 /// JSON between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing. The file name
-/// [`STUB_REQUEST`] calls a stub of the C library.
+/// [`STOP_REQUEST`] calls a function of the C library with a null system.
 #[test]
 #[ignore = "a test of the scenarios starts this test in a child process"]
 fn child_process() {
@@ -129,8 +133,8 @@ fn child_process() {
     let &[file, queries, steps] = parts.as_slice() else {
         panic!("{CHILD_VARIABLE} must be file:queries:steps, not {request}");
     };
-    if file == STUB_REQUEST {
-        call_stub();
+    if file == STOP_REQUEST {
+        call_with_null_system();
     }
     let mut scenario = scenario(file, queries == "1");
     let steps: usize = steps
@@ -317,38 +321,33 @@ fn each_scenario_file_has_a_test() {
     assert_eq!(files, tested, "add each new scenario file to dcm_oracle::scenario_list");
 }
 
-/// A step `call` of a stub stops the runner of the C library before the call, and not the process: the log gets an
-/// error entry with the name of the stub, and the runner deletes the system.
+/// The runner of the C library plays the steps `call` of the auto-dimension functions, which were the last stubs:
+/// the log has their calls and no error entry, and the runner deletes the system at the end.
 #[test]
-fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
-    let log = run_child("cb_autodim", false, usize::MAX).expect("the runner stops before the stub");
-    let stop = log
-        .errors()
-        .find(|entry| matches!(entry, Entry::Error { context, .. } if context == "call"))
-        .unwrap_or_else(|| panic!("the log has no stop of the step call:\n{log}"));
-    assert!(
-        stop.to_string().contains("DCM_add_autodimension_mask has no port"),
-        "{stop}"
-    );
-    assert!(
-        !log.entries
-            .iter()
-            .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "DCM_add_autodimension_mask")),
-        "the runner called the stub:\n{log}"
-    );
+fn the_runner_plays_the_calls_of_the_auto_dimension() {
+    let log = run_child("cb_autodim", false, usize::MAX).expect("the runner plays the scenario");
+    assert!(log.errors().next().is_none(), "the log has an error entry:\n{log}");
+    for function in ["DCM_add_autodimension_mask", "DCM_autodimension"] {
+        assert!(
+            log.entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Call { name, .. } if name == function)),
+            "the log has no call of {function}:\n{log}"
+        );
+    }
     assert!(
         matches!(log.entries.last(), Some(Entry::Return { name, .. }) if name == "DCM_delete_dimension_system"),
-        "the runner deletes the system after the stop:\n{log}"
+        "the runner deletes the system at the end:\n{log}"
     );
 }
 
-/// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
+/// A stop of the C library (here a null system) stops the child process, and the parent gets the cause from the
+/// standard error stream.
 #[test]
-fn a_stub_stops_only_the_child_process() {
-    // The child calls `DCM_autodimension2`, which is a stub of the C library.
-    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_autodimension2 stops the child process");
+fn a_stop_of_the_library_stops_only_the_child_process() {
+    let cause = run_child(STOP_REQUEST, false, 0).expect_err("the null system stops the child process");
     assert!(
-        cause.contains("DCM_autodimension2 has no implementation yet"),
+        cause.contains("DCM_autodimension2") && cause.contains("the dimension system is null"),
         "{cause}"
     );
 }

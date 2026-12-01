@@ -478,6 +478,67 @@ impl<F: Application> System<F> {
         group
     }
 
+    /// The walks of the strategy of the radii of the auto-dimension (`DCM2_autodim_AAO_single_radii_strategy`,
+    /// 0x2a6480): `DCM2_all_associated::find_associated(g)` (0x6a80c0) of a `DCM2_part_associated` with the flag of
+    /// the strategy, from each node of `seeds` in sequence while `accept` takes it. The flag stays from one walk to
+    /// the next, thus a node of an earlier group is not walked again. The result is the count of the accepted seeds.
+    /// O(nodes + bonds) of the groups, plus O(n) for the flags.
+    ///
+    /// `accept(s, g)` gets the flag of `g` as the walk flag. The port uses the walk flag of `partition()` as the flag:
+    /// the function keeps the walk flags of each node, clears them for the walks, and puts them back at the end.
+    /// `DCM2_part_associated::hit` (0x6a2a30) is the `split` test of [`Self::fill`].
+    pub(crate) fn part_associated_walks(
+        &mut self,
+        seeds: &[Id<GNode>],
+        mut accept: impl FnMut(&Self, Id<GNode>) -> bool,
+    ) -> usize {
+        let kept_g: Vec<(Id<GNode>, bool)> = self.g_nodes.iter().map(|(id, n)| (id, n.walk)).collect();
+        let kept_d: Vec<(Id<DNode>, bool)> = self.d_nodes.iter().map(|(id, n)| (id, n.walk)).collect();
+        let kept_r: Vec<(Id<RNode>, bool)> = self.r_nodes.iter().map(|(id, n)| (id, n.walk)).collect();
+        let kept_e: Vec<(Id<ENode>, bool)> = self.e_nodes.iter().map(|(id, n)| (id, n.walk)).collect();
+        let kept_p: Vec<(Id<crate::system::p_node::PNode>, bool)> =
+            self.p_nodes.nodes.iter().map(|(id, n)| (id, n.walk)).collect();
+        for &(id, _) in &kept_g {
+            self.g_nodes[id].walk = false;
+        }
+        for &(id, _) in &kept_d {
+            self.d_nodes[id].walk = false;
+        }
+        for &(id, _) in &kept_r {
+            self.r_nodes[id].walk = false;
+        }
+        for &(id, _) in &kept_e {
+            self.e_nodes[id].walk = false;
+        }
+        for &(id, _) in &kept_p {
+            self.p_nodes.nodes[id].walk = false;
+        }
+        let mut count = 0;
+        for &g in seeds {
+            if !accept(self, g) {
+                break;
+            }
+            let _ = self.fill(g, true);
+            count += 1;
+        }
+        for (id, walk) in kept_g {
+            self.g_nodes[id].walk = walk;
+        }
+        for (id, walk) in kept_d {
+            self.d_nodes[id].walk = walk;
+        }
+        for (id, walk) in kept_r {
+            self.r_nodes[id].walk = walk;
+        }
+        for (id, walk) in kept_e {
+            self.e_nodes[id].walk = walk;
+        }
+        for (id, walk) in kept_p {
+            self.p_nodes.nodes[id].walk = walk;
+        }
+        count
+    }
+
     /// `fill_stacks(e)` (0x6a7780) of the loop of the e node list: the flood fill from an e node with no walk flag,
     /// without `split`. O(nodes + bonds) of the group.
     fn fill_from_equation(&mut self, e: Id<ENode>) -> Group {
@@ -803,6 +864,7 @@ impl<F: Application> System<F> {
             q.system_dimensions,
             q.pre_res_dimensions,
             q.pre_res_system_dimensions,
+            q.auto_dimensions,
         ] {
             self.d_owner.insert(list, p);
         }
@@ -832,7 +894,7 @@ impl<F: Application> System<F> {
             self.owner.remove(&list);
             self.g_lists.remove(list);
         }
-        for list in [q.dimensions, q.system_dimensions] {
+        for list in [q.dimensions, q.system_dimensions, q.auto_dimensions] {
             assert!(self.d_lists[list].is_empty(), "safe_delete of a partition with d nodes");
             self.d_owner.remove(&list);
             self.d_lists.remove(list);

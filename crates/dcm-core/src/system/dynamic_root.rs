@@ -21,7 +21,8 @@
 //!   Each writer that sets the bit acts only on a circle, and the port has none of these writers. Thus the bit is 0,
 //!   the code goes to 0x439ce6, and the branch with `min_dist_bond`, `replaced_by`, and
 //!   `inverted_through_infinity` does not run. A set bit stops the update with a named panic.
-//! - The auto-dimension list (partition +2912): the port has no auto-dimensioning, thus the list is empty.
+//! - The auto-dimension list (partition +2912): it holds the candidate of the auto-dimension
+//!   (`DCM2_autodim_applier::add_dimension`, 0x2a8870), a plain d node.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::HalfSpace;
@@ -697,10 +698,11 @@ impl<F: Application> System<F> {
     /// `jiggle_nodes` (0x64cda0) calls it in the pre-jiggle mode after the jiggle of the resolved and the unresolved
     /// list. Option 17703 = 0 (`FDCM_OPKEY_STATUSES_MODE`, partition +2786) selects that mode: the variant
     /// `g7_two_points_statuses_mode` gets to this function, and the variants with only option 10200 or only option
-    /// 10440 do not. `reset_for_compute` (0x638420) also calls it outside the states 12 and 13. The port has no
-    /// auto-dimension list.
+    /// 10440 do not. `reset_for_compute` (0x638420) also calls it outside the states 12 and 13. The auto-dimension
+    /// list holds the candidate of the auto-dimension.
     pub fn dynamic_root_update_lists(&mut self, p: Id<Partition>) {
-        for list in [self.partitions[p].dimensions, self.partitions[p].system_dimensions] {
+        let q = &self.partitions[p];
+        for list in [q.dimensions, q.system_dimensions, q.auto_dimensions] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 self.dynamic_root_update_non_regenerated(d);
             }

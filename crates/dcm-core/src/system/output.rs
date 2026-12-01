@@ -201,16 +201,22 @@ impl<F: Application> System<F> {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
-            for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                let g = &self.g_nodes[node];
-                if self.geometries[g.geometry].internal {
-                    continue;
-                }
-                if g.part_parent.is_none() {
-                    self.output_g_status(node, sel);
-                }
-                self.spline_output_status(node, sel);
+            self.g_list_output_status(list, sel);
+        }
+    }
+
+    /// `DCM2_g_node_list::output_status(sel, false)` (0x729c50): the status callbacks of each application node of
+    /// `list`, from the head, as in [`Self::output_all_g_statuses`]. O(n) in the nodes and their p nodes.
+    pub(crate) fn g_list_output_status(&mut self, list: Id<crate::model::list::NodeList<GNode>>, sel: bool) {
+        for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let g = &self.g_nodes[node];
+            if self.geometries[g.geometry].internal {
+                continue;
             }
+            if g.part_parent.is_none() {
+                self.output_g_status(node, sel);
+            }
+            self.spline_output_status(node, sel);
         }
     }
 

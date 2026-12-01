@@ -1235,7 +1235,7 @@ mod tests {
     #[test]
     fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
         let stubs = capi_stubs();
-        assert!(stubs.contains("DCM_autodimension"));
+        assert!(!stubs.contains("DCM_autodimension") && !stubs.contains("DCM_add_autodimension_mask"));
         assert!(!stubs.contains("DCM_add_conic_g") && !stubs.contains("DCM_conic_evaluator"));
         assert!(!stubs.contains("DCM_add_offset_g") && !stubs.contains("DCM_query_offset_distance"));
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
@@ -1243,9 +1243,9 @@ mod tests {
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
         assert!(!stubs.contains("DCM_deduce_constraints0") && !stubs.contains("DCM_deduce_constraints4"));
         assert!(!stubs.contains("DCM_autoconstrain") && !stubs.contains("DCM_autoconstrain2"));
-        assert!(!stubs.is_empty(), "{stubs:?}");
-        assert!(is_capi_stub("DCM_autodimension") && !is_capi_stub("DCM_evaluate"));
-        assert!(stub_cause("DCM_autodimension").starts_with("DCM_autodimension has no port"));
+        // Each C function of the original has a port: the generated stub file has no stub.
+        assert!(stubs.is_empty(), "{stubs:?}");
+        assert!(!is_capi_stub("DCM_autodimension") && !is_capi_stub("DCM_evaluate"));
     }
 
     /// Return the class of a parameter or a return type of `spec/capi.json`.

@@ -247,13 +247,11 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_r_node_list::reset_status()` (0x72ed60) on the radius list (+160) and then the system radius list (+152):
-    /// [`Self::reset_r_status`] for each r node from the head. O(n).
+    /// `DCM2_r_node_list::reset_status()` (0x72ed60) on the radius list (+160), the auto-dimension r list (+2920), and
+    /// the system radius list (+152): [`Self::reset_r_status`] for each r node from the head. O(n).
     pub fn reset_r_statuses(&mut self, p: Id<Partition>) {
-        for list in [self.partitions[p].radii, self.partitions[p].system_radii]
-            .into_iter()
-            .flatten()
-        {
+        let q = &self.partitions[p];
+        for list in [q.radii, q.auto_radii, q.system_radii].into_iter().flatten() {
             for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
                 self.reset_r_status(r);
             }
