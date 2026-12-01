@@ -759,6 +759,10 @@ impl<F: Application> System<F> {
         if self.set_pattern_output_status(d, s) {
             return;
         }
+        if self.is_arc_length(d) {
+            self.d_nodes[d].status = self.arc_length_compute_output_status(d, s);
+            return;
+        }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }

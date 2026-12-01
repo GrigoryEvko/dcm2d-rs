@@ -112,6 +112,16 @@ impl<F: Application> System<F> {
     /// Measured in `c8_circle_tangent_lines`: the point has the classes (6, 0, 3) and the depth 1, and the CONCENTRIC
     /// has the flag word 0x100.
     pub fn make_concentric_point(&mut self, circle: Id<GNode>, list: Id<NodeList<DNode>>) -> Id<GNode> {
+        self.make_concentric_point_with_d(circle, list).0
+    }
+
+    /// [`Self::make_concentric_point`] with the output `d` of `make_concentric_point(D, &d)` (0x5f16b0): the new point
+    /// and the new CONCENTRIC. O(1).
+    pub fn make_concentric_point_with_d(
+        &mut self,
+        circle: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+    ) -> (Id<GNode>, Id<DNode>) {
         let p = self.d_owner[&list];
         let unknown = self.partitions[p].unknown;
         let point = self.new_internal_point(circle, self.g_nodes[circle].depth, unknown);
@@ -120,7 +130,7 @@ impl<F: Application> System<F> {
         self.g_nodes[point].classes[1] = self.g_nodes[circle].classes[1];
         self.partitions[p].plan.identity_count += 1;
         self.g_nodes[point].identity_class = self.partitions[p].plan.identity_count;
-        point
+        (point, d)
     }
 
     /// `DCM2_new_internal_point(g, depth, U)` (0x662d10): an internal point at slot 169 (`value(true)`) of `g` in the
@@ -160,6 +170,10 @@ impl<F: Application> System<F> {
             self.g_nodes[g].dir_dist_line.is_none(),
             "DCM2_ig_dir_dist_line::update_geometry (0x661b40) of a line of a directed distance comes with task B.4 \
              (part p)"
+        );
+        assert!(
+            self.g_nodes[g].arc_length_line.is_none(),
+            "DCM2_ig_arc_length_line::update_geometry (0x661a30) of a line of an arc length comes with task C.1ey"
         );
         let Some(circle) = self.g_nodes[g].concentric_circle else {
             return;

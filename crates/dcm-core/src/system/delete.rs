@@ -175,6 +175,12 @@ impl<F: Application> System<F> {
                         "the erase of a NORMAL d node with its support d nodes (0x7403f0) comes with task B.4"
                     );
                 }
+                // `DCM2_arc_length_d_node::erase` (0x283f10): the circle loses the d node, then the base erase, whose
+                // hx node (+304) finds no other occurrence of the d node on the circle.
+                crate::model::kinds::ConstraintKind::ARC_LENGTH if self.is_arc_length(d) => {
+                    self.erase_arc_length(d);
+                    self.arc_lengths.remove(&d);
+                }
                 _ => self.stop_at_override(d, 21),
             }
             self.erase_dimension_variable(d);

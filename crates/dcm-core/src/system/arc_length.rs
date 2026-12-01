@@ -8,12 +8,13 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
+use super::e_node::ENode;
 use super::effectively_fixed::geometries_coincident;
-use super::nodes::{DNode, GNode};
+use super::nodes::{DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -24,28 +25,60 @@ const NOT_RESOLVABLE: i32 = 2;
 /// 0x400921FB54442D18).
 pub const DEFAULT_WINDING_ANGLE: f64 = std::f64::consts::PI;
 
-/// The fields of a `DCM2_arc_length_d_node` after the fields of the base class.
+/// The fields of a `DCM2_arc_length_d_node` after the fields of the base class. The constructor writes null into
+/// each node field. `construct` (0x286670) writes the node fields, and `clean_up` (0x283880) writes null into each of
+/// them except +320 and +328.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ArcLengthD {
-    /// The three qwords +320, +328, and +336. The constructor writes 0.
-    pub qwords_320: [u64; 3],
+    /// The internal r node of the radius (+320): a `DCM2_internal_arc_length_r_node` (vtable 0xd9fc08), if the
+    /// circle has no radius variable
+    pub radius_node: Option<Id<RNode>>,
+    /// The internal angle d node (+328): a `DCM2_internal_arc_length_angle_d_node` (vtable 0xda0180) between the two
+    /// lines
+    pub angle_node: Option<Id<DNode>>,
+    /// The `DCM2_arc_length_equation` (+336): slot 19 (`arc_equation`, 0x45d8f0) of the equation of the e node
+    /// (+360). The port keeps the e node of the equation.
+    pub equation: Option<Id<ENode>>,
     /// The winding angle (+344): π after the constructor, or the start value of the application
     pub winding_angle: f64,
     /// The byte +352: `true` if `winding_angle_start_value` gave a start value in the last refresh
     pub has_start_value: bool,
-    /// The five qwords +360 thru +392. The constructor writes 0. The qword +368 is the g node of the winding angle.
-    pub qwords_360: [u64; 5],
+    /// The e node of the arc length equation (+360)
+    pub e_node: Option<Id<ENode>>,
+    /// The variable g node of the angle (+368): a `DCM2_arc_length_angle_g_node` (vtable 0xda0bf0)
+    pub angle_variable: Option<Id<GNode>>,
+    /// The variable g node of the radius (+376): the variable of an r node of the circle, or of the internal r node
+    pub radius_variable: Option<Id<GNode>>,
+    /// The two lines from the centre through the points g1 and g2 (+384 and +392)
+    pub lines: [Option<Id<GNode>>; 2],
 }
 
 impl Default for ArcLengthD {
     fn default() -> Self {
         Self {
-            qwords_320: [0; 3],
+            radius_node: None,
+            angle_node: None,
+            equation: None,
             winding_angle: DEFAULT_WINDING_ANGLE,
             has_start_value: false,
-            qwords_360: [0; 5],
+            e_node: None,
+            angle_variable: None,
+            radius_variable: None,
+            lines: [None, None],
         }
     }
+}
+
+/// The object `DCM2_ig_arc_length_line` (0x20 bytes, vtable 0xd96bb8) at g node +336 of a line of the construction
+/// of an arc length d node (`new_arc_length_line`, 0x286500).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ArcLengthLine {
+    /// The arc length d node (+8)
+    pub d_node: Id<DNode>,
+    /// The circle (+16)
+    pub circle: Id<GNode>,
+    /// The point g1 or g2 of the d node that the line goes through (+24)
+    pub point: Id<GNode>,
 }
 
 /// One slot of `DCM2_arc_length_d_node` (0xd9f198) that differs from `DCM2_d_node` (0xdb7590).
@@ -74,12 +107,13 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> ArcLe
 /// The slots of `DCM2_arc_length_d_node` (0xd9f198) that differ from `DCM2_d_node` (0xdb7590), slots 2 to 332,
 /// measured in the relocations of `.data.rel.ro`. The destructors (slots 0 and 1) are not in the table.
 ///
-/// The port functions of the ported rows: `System::update_arc_length_cache` (50), the field [`DNode::extra`] (174
-/// and 178), and the map `System::arc_lengths` (218).
+/// The port functions of the ported rows: `System::erase_arc_length` (21), `System::clean_up_arc_length` (37),
+/// `System::arc_length_compute_output_status` (42), `System::update_arc_length_cache` (50), the field
+/// [`DNode::extra`] (174 and 178), and the map `System::arc_lengths` (218).
 pub const ARC_LENGTH_D_SLOTS: &[ArcLengthSlot] = &[
-    row(21, "DCM2_arc_length_d_node::erase", 0x28_3f10, false),
-    row(37, "DCM2_arc_length_d_node::clean_up", 0x28_3880, false),
-    row(42, "DCM2_arc_length_d_node::compute_output_status", 0x28_39a0, false),
+    row(21, "DCM2_arc_length_d_node::erase", 0x28_3f10, true),
+    row(37, "DCM2_arc_length_d_node::clean_up", 0x28_3880, true),
+    row(42, "DCM2_arc_length_d_node::compute_output_status", 0x28_39a0, true),
     row(50, "DCM2_arc_length_d_node::update_cache", 0x28_4560, true),
     row(56, "DCM2_arc_length_d_node::make_readout", 0x28_38b0, false),
     row(85, "DCM2_arc_length_d_node::move_supports", 0x28_35e0, false),
@@ -149,7 +183,7 @@ impl<F: Application> System<F> {
         let (code, value) = self.app.winding_angle_start_value(ad);
         let data = self.arc_lengths.get_mut(&d).expect("the class of an arc length d node");
         assert!(
-            data.qwords_360[1] == 0,
+            data.angle_variable.is_none(),
             "the start value of the winding angle g node of an arc length d node (0x284560) comes with task C.1ey"
         );
         data.has_start_value = code != 0;
@@ -158,6 +192,52 @@ impl<F: Application> System<F> {
         } else {
             data.winding_angle = DEFAULT_WINDING_ANGLE;
         }
+    }
+
+    /// `DCM2_arc_length_d_node::clean_up()` (slot 37, 0x283880) before the base clean up: null into +336, +360, +368,
+    /// +376, +384, and +392. The internal r node (+320) and the internal angle d node (+328) stay. O(1).
+    pub(crate) fn clean_up_arc_length(&mut self, d: Id<DNode>) {
+        let data = self.arc_lengths.get_mut(&d).expect("the class of an arc length d node");
+        data.equation = None;
+        data.e_node = None;
+        data.angle_variable = None;
+        data.radius_variable = None;
+        data.lines = [None, None];
+    }
+
+    /// The step of `DCM2_arc_length_d_node::erase()` (slot 21, 0x283f10) before the base erase:
+    /// `DCM2_g_node::remove_application_d_node(circle, d)`, which removes the first occurrence of `d`. O(k) in the
+    /// application v nodes of the circle.
+    pub(crate) fn erase_arc_length(&mut self, d: Id<DNode>) {
+        let circle = self.arc_length_circle(d);
+        let list = &mut self.g_nodes[circle].app_d_nodes;
+        if let Some(i) = list.iter().position(|&x| x == d) {
+            list.remove(i);
+        }
+    }
+
+    /// `DCM2_arc_length_d_node::compute_output_status(s)` (slot 42, 0x2839a0): the status of
+    /// `DCM2_v_node::compute_output_status` (0xb85600), the worse of +216 and `s`. If the winding angle g node (+368)
+    /// has the cf node of its v node (`cf_of_variable_v`), the result is the worse of that status and the status +216 of
+    /// the actual d node (slot 65) of the v node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a winding angle g node (task C.1ey).
+    pub(crate) fn arc_length_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
+        let status = super::statuses::worse_d_node_status(self.d_nodes[d].status, s);
+        assert!(
+            self.arc_lengths[&d].angle_variable.is_none(),
+            "DCM2_arc_length_d_node::compute_output_status (0x2839a0) with a winding angle g node comes with task \
+             C.1ey"
+        );
+        status
+    }
+
+    /// `true` if `d` is the internal angle d node (+328) of an arc length d node: a
+    /// `DCM2_internal_arc_length_angle_d_node` (vtable 0xda0180). O(a) in the arc length d nodes.
+    pub(crate) fn is_arc_length_angle_node(&self, d: Id<DNode>) -> bool {
+        self.arc_lengths.values().any(|data| data.angle_node == Some(d))
     }
 
     /// The arc length d node of `d`: slot 218 (`arc_length_d_node`) gives `d` for the class (0x287c00) and null for
@@ -276,9 +356,166 @@ impl<F: Application> System<F> {
                 self.set_node_status(circle, NOT_RESOLVABLE);
                 continue;
             }
-            panic!("DCM2_arc_length_d_node::construct (0x286670) comes with task C.1ey");
+            self.construct_arc_length(p, d);
+            panic!("slot 58 (prune(14)) of an arc length d node after its construction comes with task C.1ey");
         }
         false
+    }
+
+    /// `DCM2_arc_length_d_node::construct(U, D, E, R)` (0x286670) with the unknown list U, the system dimension
+    /// list D (+144), the e node list E (+200), and the system radius list R (+152) of `p`. O(b) in the bonds of the
+    /// centre and the circle, plus the callees.
+    ///
+    /// 1. The depth is the signed maximum of the depths (+272) of g1 and g2 (`pmaxsd`). C is
+    ///    `concentric_point(circle, false)` (0x5ffc30). With C, L1 and L2 are `line_through_points(C, g1)` and
+    ///    `line_through_points(C, g2)` ([`Self::arc_length_line_through_points`]). With no C,
+    ///    `make_concentric_point(D, &c)` (0x5f16b0) gives C, the CONCENTRIC c goes onto the d stack, and L1 and L2
+    ///    are null.
+    /// 2. For g1 and then g2 with no line: `new_arc_length_line` ([`Self::new_arc_length_line`]), then
+    ///    `make_constraint(L, g, COINCIDENT, D, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` and the same for (L, C)
+    ///    (0x5f0ff0). The two d nodes go onto the d stack.
+    /// 3. +384 = L1 and +392 = L2.
+    /// 4. The radius variable (+376): the variable of the first r node of the circle (the list +176 from the head)
+    ///    that has one. Else the internal r node (+320): `DCM2_dimension(RADIUS, 0.0, NON_RIGID)`, the r node
+    ///    constructor (0x9401d0) at the head of R with the vtable 0xd9fc08, `make_readout` (empty), and slot 51
+    ///    (`initialise(0, 1, 0)`). Then its variable g node (0xb7db30) at the head of U and a second
+    ///    `initialise_value` (0xb7d8d0).
+    /// 5. The internal angle d node (+328): `DCM2_dimension(ANGLE, 0.0, NON_RIGID)` and the d node constructor
+    ///    (0x405980) between L1 and L2 at the head of D with the vtable 0xda0180, then `just_constructed` and slot
+    ///    51 (`initialise(0, 1, 0)`).
+    /// 6. The winding angle g node (+368): a `DCM2_variable` with the byte +131 set, the variable g node constructor
+    ///    with the angle d node at the head of U, the vtable 0xda0bf0, and `set_angle` (0xb7dd20). With a start value
+    ///    (+352), `set_start_value` of the winding angle (+344), else slot 370 (`initialise_value`).
+    /// 7. `create_arc_length_enode(E)` (0x285fe0) gives the e node (+360), its equation (+336), and slot 51 of the e
+    ///    node. Then a `DCM2_constraint_loop` if `collect_constraint_loops(2)` is true.
+    ///
+    /// # Panics
+    ///
+    /// For step 7 (task C.1ey), and for the panics of the measures of the internal r node and of the angle d node.
+    pub(crate) fn construct_arc_length(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        let unknown = self.partitions[p].unknown;
+        let list = self.partitions[p].system_dimensions;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let depth = self.g_nodes[g1].depth.max(self.g_nodes[g2].depth);
+        let circle = self.arc_length_circle(d);
+        let mut stack = Vec::new();
+        let (centre, mut lines) = if let Some(c) = self.concentric_point(circle, false) {
+            let lines = [
+                self.arc_length_line_through_points(c, g1),
+                self.arc_length_line_through_points(c, g2),
+            ];
+            (c, lines)
+        } else {
+            let (c, concentric) = self.make_concentric_point_with_d(circle, list);
+            stack.push(concentric);
+            (c, [None, None])
+        };
+        for (i, g) in [g1, g2].into_iter().enumerate() {
+            if lines[i].is_some() {
+                continue;
+            }
+            let line = self.new_arc_length_line(d, g, circle, depth, unknown);
+            stack.push(self.make_constraint(line, g, ConstraintKind::COINCIDENT, list));
+            stack.push(self.make_constraint(line, centre, ConstraintKind::COINCIDENT, list));
+            lines[i] = Some(line);
+        }
+        let [Some(l1), Some(l2)] = lines else {
+            unreachable!("construct (0x286670) has the two lines after step 2");
+        };
+        self.arc_lengths
+            .get_mut(&d)
+            .expect("the class of an arc length d node")
+            .lines = [Some(l1), Some(l2)];
+        let radius_variable = match self.circle_radius_variable(circle) {
+            Some(v) => v,
+            None => {
+                let radii = self.system_radius_list(p);
+                let r = self.insert_r_node(radii, AppPtr::NULL, circle, ConstraintKind::RADIUS, Some(0.0));
+                self.arc_lengths.get_mut(&d).expect("the class").radius_node = Some(r);
+                self.initialise_r_node(r);
+                let v = self.new_internal_variable(unknown, VNode::R(r), false);
+                self.radius_variable_initialise_value(v, r);
+                v
+            }
+        };
+        self.arc_lengths.get_mut(&d).expect("the class").radius_variable = Some(radius_variable);
+        let angle = self.construct_internal_d_node(l1, l2, ConstraintKind::ANGLE, list, Some(0.0));
+        self.arc_lengths.get_mut(&d).expect("the class").angle_node = Some(angle);
+        self.just_constructed(angle);
+        self.initialise_new_d_node(angle);
+        let v = self.new_internal_variable(unknown, VNode::D(angle), true);
+        let data = self.arc_lengths.get_mut(&d).expect("the class");
+        data.angle_variable = Some(v);
+        let (has_start, winding) = (data.has_start_value, data.winding_angle);
+        if has_start {
+            self.set_start_value(v, winding);
+        } else {
+            self.public_variable_initialise_value(v, angle);
+        }
+        let _ = stack;
+        panic!("DCM2_arc_length_d_node::create_arc_length_enode (0x285fe0) comes with task C.1ey");
+    }
+
+    /// `line_through_points(C, P)` (0x2836a0, anonymous namespace): the first line L with an active COINCIDENT to C
+    /// (the active bonds of C from the head) that has an active COINCIDENT to P, and whose direction (slot 172,
+    /// `direction(true, true)`) has a scalar product more than 0 with P − C (slot 169, `value(true)`). Else `None`.
+    /// O(b²) in the bonds of C and of its lines.
+    fn arc_length_line_through_points(&self, centre: Id<GNode>, point: Id<GNode>) -> Option<Id<GNode>> {
+        let view = self.bond_globals().view;
+        let coincident = |s: &Self, h| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+        for h in self.active_bonds(centre) {
+            let line = self.other_node(h);
+            if !coincident(self, h) || self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            for k in self.active_bonds(line) {
+                if !coincident(self, k) || self.other_node(k) != point {
+                    continue;
+                }
+                let direction = self.bond_geometry(line).direction(&view);
+                let v = self.bond_geometry(point).value(&view) - self.bond_geometry(centre).value(&view);
+                if direction.dot(v) > 0.0 {
+                    return Some(line);
+                }
+            }
+        }
+        None
+    }
+
+    /// `new_arc_length_line(d, P, circle, depth, U, gd, mg)` (0x286500, static): a free internal line through P with
+    /// the direction P − c, with P and c the values (slot 169, `value(true)`) of the point and of the circle. The
+    /// direction is not normalised. O(1).
+    ///
+    /// The steps are the steps of `DCM2_new_internal_line` (`System::new_internal_line`): the `DCM2_line(P, P − c)`
+    /// constructor, the g node constructor (a6 = 1) at the head of U, `DCM2_g_node::initialise`, and the depth
+    /// (+272). Then the object `DCM2_ig_arc_length_line` {d, circle, P} at +336 and `store_in_cache`.
+    fn new_arc_length_line(
+        &mut self,
+        d: Id<DNode>,
+        point: Id<GNode>,
+        circle: Id<GNode>,
+        depth: i32,
+        unknown: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(point).value(&view);
+        let c = self.bond_geometry(circle).value(&view);
+        let line = self.new_internal_line(p - c, p, depth, unknown);
+        self.g_nodes[line].arc_length_line = Some(ArcLengthLine {
+            d_node: d,
+            circle,
+            point,
+        });
+        line
+    }
+
+    /// The radius variable of a circle in `construct` (0x286670): `variable_g` of `radius_node` of each radius bond
+    /// of the list +176 from the head, also a passive bond. The first variable is the result. O(r) in the bonds.
+    fn circle_radius_variable(&self, circle: Id<GNode>) -> Option<Id<GNode>> {
+        let list = self.g_nodes[circle].radius_bonds?;
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .find_map(|h| self.r_nodes[self.radius_bonds[h].r_node].variable)
     }
 
     /// `end_point_coincident(point, circle)` (0x283a70, static): `coincident_to(circle, null, null)` of the point, or
@@ -369,12 +606,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "DCM2_arc_length_d_node::compute_output_status (0x2839a0, slot 42 of an ARC_LENGTH d node)"
-    )]
+    #[should_panic(expected = "DCM2_arc_length_d_node::measured_value (0x284ab0, slot 92 of an ARC_LENGTH d node)")]
     fn a_base_function_stops_at_an_override() {
         let (s, _, d) = system(3.0);
         s.stop_at_override(d, 42);
+        s.stop_at_override(d, 92);
+    }
+
+    #[test]
+    fn the_erase_takes_the_arc_length_from_its_three_geometries() {
+        let (mut s, g, d) = system(3.0);
+        s.erase_d_node(d);
+        assert!(s.arc_lengths.is_empty());
+        for &x in &g {
+            assert!(s.g_nodes[x].app_d_nodes.is_empty(), "the g node {x:?}");
+        }
     }
 
     #[test]
@@ -389,13 +635,36 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_arc_length_d_node::construct (0x286670)")]
     fn two_fixed_points_on_a_fixed_circle_get_the_construction() {
-        let (mut s, g, _) = system(3.0);
+        let (mut s, g, d) = system(3.0);
         for &x in &g {
             s.fix(x);
         }
         let main = s.main;
-        s.process_arc_length_dimensions(main);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_arc_length_dimensions(main)));
+        let message = stopped.expect_err("the e node of the construction stops");
+        let text = message.downcast_ref::<&str>().map(|t| (*t).to_owned());
+        let text = text
+            .or_else(|| message.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        assert!(text.contains("create_arc_length_enode (0x285fe0)"), "{text}");
+        let data = s.arc_lengths[&d];
+        let [Some(l1), Some(l2)] = data.lines else {
+            panic!("the construction has two lines");
+        };
+        for (line, point) in [(l1, g[0]), (l2, g[1])] {
+            assert_eq!(s.g_nodes[line].arc_length_line.map(|x| x.point), Some(point));
+        }
+        // The circle has no concentric point: make_concentric_point gives the centre.
+        let centre = s.concentric_point(g[2], false).expect("the new centre");
+        assert_ne!(centre, g[0]);
+        // The directions (0, 2) and (2, 0) give atan2(−4, 0) + 2π.
+        let angle = data.angle_variable.expect("the winding angle g node");
+        let expected = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU;
+        assert_eq!(s.public_variable(angle).start.to_bits(), expected.to_bits());
+        let radius = data.radius_variable.expect("the radius variable");
+        assert_eq!(s.public_variable(radius).start.to_bits(), 2.0_f64.to_bits());
+        assert!(data.radius_node.is_some(), "the circle has no r node with a variable");
+        assert_eq!(s.d_nodes[data.angle_node.expect("the angle d node")].kind.0, 1);
     }
 }

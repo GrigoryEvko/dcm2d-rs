@@ -946,8 +946,22 @@ impl<F: Application> System<F> {
         kind: ConstraintKind,
         list: Id<NodeList<DNode>>,
     ) -> Id<DNode> {
+        self.construct_internal_d_node(g1, g2, kind, list, None)
+    }
+
+    /// The d node constructor (0x405980) with no application pointer and the internal `DCM2_dimension` of the value
+    /// `source` (`None` for a null dimension): the d node of the type `kind` between `g1` and `g2`, with its two
+    /// bonds, at the head of the list `list`. O(1).
+    pub(crate) fn construct_internal_d_node(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+        source: Option<f64>,
+    ) -> Id<DNode> {
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
-        let data = DimensionData::new(kind, false, 0.0, 0, None, Some(kinds));
+        let data = DimensionData::new(kind, false, source.unwrap_or(0.0), 0, source, Some(kinds));
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
         let d = self.d_nodes.next_id();

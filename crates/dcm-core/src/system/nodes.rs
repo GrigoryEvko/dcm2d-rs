@@ -426,6 +426,9 @@ pub struct GNode {
     /// The object `DCM2_ig_dir_dist_line` at +336 of a line of a directed distance construction, or `None` for each
     /// other node. Refer to [`super::directed`].
     pub dir_dist_line: Option<super::directed::DirDistLine>,
+    /// The object `DCM2_ig_arc_length_line` at +336 of a line of the construction of an arc length d node, or `None`
+    /// for each other node. Refer to [`super::arc_length`].
+    pub arc_length_line: Option<super::arc_length::ArcLengthLine>,
     /// The object `DCM2_ig_normal_point` or `DCM2_ig_normal_line` at +336 of a point or a line of the construction of
     /// a normal d node, or `None` for each other node. Refer to [`super::normal`].
     pub normal_ig: Option<super::normal::NormalIg>,
@@ -518,6 +521,7 @@ impl GNode {
             relative_transform: None,
             angular: None,
             dir_dist_line: None,
+            arc_length_line: None,
             normal_ig: None,
             pp_class: 0,
             radius_freedom: None,

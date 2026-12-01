@@ -32,6 +32,8 @@ use crate::system::{Partition, System};
 
 /// The status 11 (`RESOLVED`) of a node.
 const RESOLVED: i32 = 11;
+/// 2π, the double 6.283185307179586 that `DCM2_m_l_l_a` (0xb236c0) adds to a negative angle.
+const TWO_PI: f64 = std::f64::consts::TAU;
 /// The bit of the d node flag word +296 of an offset tree: slot 92 then calls `measure_offset_dimension`.
 const OFFSET_TREE: u32 = 4;
 /// The constraint type 38, which measures a directed distance as a DISTANCE does.
@@ -221,7 +223,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. An offset tree (+296 bit 2) gives `measure_offset_dimension` (0x409e80).
     /// 2. The type 46 gives `relaxed_parameter_value` of the p node of the first end (0x853940), or 0.0.
-    /// 3. The effective type ANGLE (slot 155) gives `DCM2_dm_measured_angle(g1, g2)` (0x38d830).
+    /// 3. The effective type ANGLE (slot 155) gives `DCM2_dm_measured_angle(g1, g2)` (0x38d830,
+    ///    [`Self::dm_measured_angle`]).
     /// 4. An ic node (slot 254) gives `DCM2_ic_node::measured_vector`. The port makes no ic node.
     /// 5. A type other than 0 and 38, or a directed d node (slot 166, [`Self::d_is_directed`]), goes to step 7.
     /// 6. `directed_distance` (0x408630, [`Self::d_directed_distance`]): the directed types 1, 2, and 3 give
@@ -234,7 +237,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps 1, 2, 3, and 6 (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
+    /// For the steps 1, 2, and 6, and for step 3 of an angle d node that is not the internal angle d node of an arc
+    /// length (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
     /// [`dm_distance_m_1d`], and [`dm_distance`].
     #[must_use]
     pub fn d_measured_value_in_present_state(&self, d: Id<DNode>) -> (bool, f64) {
@@ -247,7 +251,16 @@ impl<F: Application> System<F> {
             not_ported_measure("DCM2_p_node::relaxed_parameter_value of the type 46", 0x85_3940);
         }
         if effective_type(node.data.kind) == ConstraintKind::ANGLE {
-            not_ported_measure("DCM2_dm_measured_angle", 0x38_d830);
+            // Only the internal angle d node of an arc length is measured: the public angle variables read the
+            // callback `variable_angle_value` after the measure (task K.6).
+            if !self.is_arc_length_angle_node(d) {
+                not_ported_measure("DCM2_dm_measured_angle", 0x38_d830);
+            }
+            let [h1, h2] = node.bonds;
+            return (
+                true,
+                self.dm_measured_angle(self.bonds[h1].g_node, self.bonds[h2].g_node),
+            );
         }
         if matches!(kind.0, 0 | TYPE_38) && !self.d_is_directed(d) && matches!(self.d_directed_distance(d).0, 1..=3) {
             not_ported_measure("DCM2_dm_measured_directed_distance", 0x39_1320);
@@ -269,6 +282,18 @@ impl<F: Application> System<F> {
             circle_help_points: globals.circle_help_points,
         };
         dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
+    }
+
+    /// `DCM2_dm_measured_angle(G1, G2)` (0x38d830): `DCM2_m_l_l_a` (0xb236c0) of the bond data of the geometries of
+    /// `g1` and `g2`. With the directions d1 and d2 of slot 172 (`direction(true, true)`, `gm_direction` and
+    /// `gm_direction_f`), the angle is `atan2(d1 × d2, d1 · d2)`, plus 2π if it is less than 0. O(1).
+    #[must_use]
+    pub fn dm_measured_angle(&self, g1: Id<GNode>, g2: Id<GNode>) -> f64 {
+        let view = self.bond_globals().view;
+        let d1 = self.bond_geometry(g1).direction(&view);
+        let d2 = self.bond_geometry(g2).direction(&view);
+        let angle = d3u::maths::atan2(d1.cross(d2), d1.dot(d2));
+        if angle < 0.0 { angle + TWO_PI } else { angle }
     }
 
     /// `DCM2_variable_g_node::resolve(R, U, D)` (slot 174, 0xb7cbf0). The result is `true`. O(b) in the bonds of the

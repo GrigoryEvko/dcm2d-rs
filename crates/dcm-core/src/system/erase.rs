@@ -286,7 +286,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with three or four geometries (the hx nodes, 0x61f070) that is not an EQUAL_DISTANCE, a MIDPOINT,
-    /// a SYMMETRIC, a PATTERNED, or a 2D pattern d node: task B.4. For an EQUAL_DISTANCE, refer to
+    /// a SYMMETRIC, an ARC_LENGTH, a PATTERNED, or a 2D pattern d node: task B.4. An ARC_LENGTH first leaves its
+    /// circle (`erase_arc_length`). For an EQUAL_DISTANCE, refer to
     /// `erase_equal_distance_hx_nodes`. A MIDPOINT first leaves g3 (`erase_midpoint_links`), and a SYMMETRIC with its
     /// star or its equal radii stops (task B.4). Then the hx node +304 takes the d node from its third geometry.
     pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
@@ -298,6 +299,7 @@ impl<F: Application> System<F> {
                 || (self.d_nodes[d].extra[1].is_none()
                     && (self.d_nodes[d].extra[0].is_none()
                         || third_kind
+                        || self.is_arc_length(d)
                         || self.patterned.contains_key(&d)
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
@@ -320,6 +322,7 @@ impl<F: Application> System<F> {
                 self.normal_class(d).is_none_or(|c| c.supports.is_none()),
                 "the erase of a NORMAL d node with its support d nodes (0x7403f0) comes with task B.4"
             ),
+            ConstraintKind::ARC_LENGTH if self.is_arc_length(d) => self.erase_arc_length(d),
             _ => {}
         }
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
@@ -328,6 +331,7 @@ impl<F: Application> System<F> {
             // Slot 21 of the hx node +304 of a PATTERNED d node: the pattern node loses the d node (its list +432).
             remove_first(&mut self.g_nodes[third].app_d_nodes, &d);
             self.patterned.remove(&d);
+            self.arc_lengths.remove(&d);
         }
         let [first, second] = self.d_nodes[d].bonds;
         for h in [first, second] {
