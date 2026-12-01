@@ -254,6 +254,9 @@ impl<F: Application> System<F> {
         if self.geometry(g).offset.is_some() {
             return self.offset_underdefined_calculate(g, d, a, at, a5);
         }
+        if self.geometry(g).kind == crate::model::kinds::GeometryKind::PARAMETRIC {
+            return self.transform_underdefined_calculate(g, d, a, at);
+        }
         let s0 = self.globals.apply_state;
         self.globals.apply_state = at;
         let jiggled = self.underdefined_reads(g);
@@ -285,6 +288,41 @@ impl<F: Application> System<F> {
             }
             (Reads::Ellipse(x1), Reads::Ellipse(x0)) => super::ellipse::ellipse_underdefined_bits(x1, x0, d, a),
             _ => unreachable!("the two reads of one geometry have the same kind"),
+        }
+    }
+
+    /// The cases 4, 5, 6, 10, and 26 of `DCM2_underdef_g_status_calc::calculate()` (0xb60640, the jump table entry
+    /// 0xb60750) for a parametric curve of the application: the transforms of the geometry, with no callback. O(1).
+    ///
+    /// T' is `DCM2_geometry::transform` (0x5b4480) in the state `at`, or the identity for `at` = 0. T is the same in
+    /// the current state s0. The rotation of a transform (`DCM2_transform_2d::rotation`, 0xb1a6d0) with E (manager
+    /// globals +104) is 0.0 if E is more than |s| and |c|, else `atan2(s, c)`. If |rot(T') − rot(T)| ≤ a (`comisd`
+    /// with `jbe` at 0xb607f9, thus a NaN takes this branch), the result is 16 if the length of the difference of the
+    /// two translations is more than d, else 0. Else the result is 24.
+    fn transform_underdefined_calculate(&self, g: Id<GNode>, d: f64, a: f64, at: ApplyState) -> i32 {
+        let r = self.globals.resolutions;
+        let read = |state: ApplyState| {
+            if state.0 == 0 {
+                crate::model::transform::Transform2d::IDENTITY
+            } else {
+                self.geometry(g).slots.read(state, r.angular, r.relative)
+            }
+        };
+        let rotation = |t: &crate::model::transform::Transform2d| {
+            if r.relative > t.s.abs() && r.relative > t.c.abs() {
+                0.0
+            } else {
+                d3u::maths::atan2(t.s, t.c)
+            }
+        };
+        let (jiggled, solved) = (read(at), read(self.globals.apply_state));
+        if !crate::branch::jbe((rotation(&jiggled) - rotation(&solved)).abs(), a) {
+            return POSITION_BIT | ANGLE_BIT;
+        }
+        if (jiggled.translation() - solved.translation()).length() > d {
+            POSITION_BIT
+        } else {
+            0
         }
     }
 

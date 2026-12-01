@@ -139,23 +139,22 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::regenerated_anywhere` (0x5df430). O(b) in the bonds of `g`.
     ///
     /// A geometry type outside 4 to 6 gives `false`. A regenerated parametric ([`Self::a_regenerated_parametric`] with
-    /// `false`) gives `true`.
-    ///
-    /// # Panics
-    ///
-    /// For a type 4 to 6 that is not a regenerated parametric: the walk of the null-terminated list at +16 of the
-    /// object at +112 of the g node (0x5df46c) comes with task B.3.
+    /// `false`) gives `true`. Else the walk of the null-terminated array +16 of the split data +112 (0x5df46c): the
+    /// split children of a `DCM2_split_parent_data` (0x9ae2a0, the array is null with no child). A child that is
+    /// regenerated anywhere (slot 126) gives `true`. The array +16 of a `DCM2_split_child_data` is null (0x9ae470),
+    /// thus a split child has no walk. O(c) in the split children, plus the bonds of each one.
     #[must_use]
     pub fn regenerated_anywhere(&self, g: Id<GNode>) -> bool {
         if !(4..=6).contains(&self.geometry(g).kind.0) {
             return false;
         }
-        assert!(
-            self.a_regenerated_parametric(g, false),
-            "the walk of the list +112 in DCM2_g_node_data::regenerated_anywhere (0x5df430) of a parametric that is \
-             not regenerated comes with task B.3"
-        );
-        true
+        if self.a_regenerated_parametric(g, false) {
+            return true;
+        }
+        self.split_nodes
+            .parent
+            .iter()
+            .any(|(&child, &parent)| parent == g && self.regenerated_anywhere(child))
     }
 
     /// The position of a point dependee in the present apply-transforms state: slot 50 (`point_value(true)`). O(1).
@@ -816,11 +815,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "regenerated_anywhere (0x5df430) of a parametric that is not regenerated")]
-    fn regenerated_anywhere_of_a_fixed_spline_stops() {
+    fn a_fixed_spline_with_no_split_child_is_not_regenerated_anywhere() {
         let (mut s, _, g, _) = processed();
         s.fix(g);
-        let _ = s.regenerated_anywhere(g);
+        assert!(!s.regenerated_anywhere(g));
     }
 
     #[test]

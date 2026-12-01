@@ -605,7 +605,7 @@ impl<F: Application> System<F> {
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
-        if kinds.contains(&GeometryKind::SPLINE) {
+        if kinds.contains(&GeometryKind::SPLINE) || kinds.contains(&GeometryKind::PARAMETRIC) {
             self.assert_no_satisfied_reads(d);
             return self.spline_coincident_satisfied(d, t, correct);
         }

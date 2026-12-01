@@ -134,6 +134,9 @@ impl<F: Application> System<F> {
     /// the measure is the measure of [`Self::spline_point_measured_distance`]. `gdb` measured the CAD model of the
     /// seed 1031 (`failing_constraints`, 0x4359f0, in the incremental compute of a drag).
     ///
+    /// A parametric curve of the application (the type 4) takes the same path in the place of the spline: the masks of
+    /// `DCM2_get_dimension_points` and `DCM2_correct_dimension_points` hold the type bits of the parametric types.
+    ///
     /// # Panics
     ///
     /// For an other type, for other ends, and for the readout bit of the data: task B.3. Also for the panics of
@@ -142,10 +145,11 @@ impl<F: Application> System<F> {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
         let kinds = [g1, g2].map(|g| self.geometry(g).kind);
-        let spline_first = kinds == [GeometryKind::SPLINE, GeometryKind::POINT];
+        let curve = |k: GeometryKind| k == GeometryKind::SPLINE || k == GeometryKind::PARAMETRIC;
+        let spline_first = curve(kinds[0]) && kinds[1] == GeometryKind::POINT;
         assert!(
             node.kind == ConstraintKind::COINCIDENT
-                && (spline_first || kinds == [GeometryKind::POINT, GeometryKind::SPLINE])
+                && (spline_first || (kinds[0] == GeometryKind::POINT && curve(kinds[1])))
                 && node.flags & 1 == 0
                 && node.data.flags & DATA_HELP_POINTS == 0,
             "satisfied (0x40f150) of the d node type {} of the geometry types {} and {} comes with task B.3",
