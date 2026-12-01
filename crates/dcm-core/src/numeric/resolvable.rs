@@ -861,9 +861,10 @@ impl<F: Application> System<F> {
     ///    a set (the port has no set), and the result is `true`. For a G of the type 6, c 8 or 9 gives `true`.
     /// 3. A fixed state (+140) of G that is 0 or 1 (`jbe`), or a set of G: `true`.
     ///
-    /// Each `true` result also writes 1 into the system byte +2534. Only
-    /// `DCM2_autodim_applier::overdefined_due_to_angled_dependent_parametric` (0x2a6df0) reads it, thus the port
-    /// does not keep it.
+    /// Each `true` result of step 2 also writes 1 into the system byte +2534 (LABEL_85 and LABEL_81 of 0xab9bb0,
+    /// [`Partition::dependence_unresolvable`](crate::system::Partition::dependence_unresolvable)).
+    /// `DCM2_autodim_applier::apply_one_at_a_time` (0x2a8980) and `overdefined_due_to_angled_dependent_parametric`
+    /// (0x2a6df0) read it.
     ///
     /// # Panics
     ///
@@ -881,14 +882,14 @@ impl<F: Application> System<F> {
             return true;
         }
         if self.subdiagram_has_angle(s, dependent) && matches!(last, 5 | 6 | 8 | 9) {
-            if kind.0 != 6 {
-                return true;
-            }
             assert!(
-                matches!(last, 8 | 9),
+                kind.0 != 6 || matches!(last, 8 | 9),
                 "DCM2_g_node::rotating_line_bond (0x42fea0) of a dependent of the type 6 in not_resolvable (0xab9bb0) \
                  comes with task G.7"
             );
+            // LABEL_85 of 0xab9bb0: the system byte +2534, which `apply_one_at_a_time` (0x2a8980) reads.
+            let p = self.subdiagram_partition(s);
+            self.partitions[p].dependence_unresolvable.set(true);
             return true;
         }
         let fixed = u32::from_ne_bytes(self.g_nodes[dependent].fixed.0.to_ne_bytes());

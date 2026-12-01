@@ -20,6 +20,7 @@
 
 pub mod apply;
 pub mod generate;
+pub mod heap;
 pub mod masks;
 
 use dcm_frustum::app::Application;
@@ -128,7 +129,7 @@ pub struct AutodimRun {
     pub p: Id<Partition>,
     /// The candidates (`DCM2_heap` at +2896): `initialise_autodimensioning` makes the heap, and `autodim_completed`
     /// or `clean_up_autodim` deletes it. `None` is the null heap.
-    pub heap: Option<Vec<Candidate>>,
+    pub heap: Option<heap::Heap<Candidate>>,
     /// The candidate geometries (`DCM2_ds_g_node_list` "autodim_list" at +2904), or `None`
     pub list: Option<Id<NodeList<GNode>>>,
     /// The current auto-dimension v node (+2944)
@@ -506,7 +507,7 @@ impl<F: Application + Automatic> System<F> {
     fn initialise_autodimensioning(&mut self, run: &mut AutodimRun) -> bool {
         let p = run.p;
         self.partitions[p].last_command = 8;
-        run.heap = Some(Vec::new());
+        run.heap = Some(heap::Heap::default());
         let list = self.g_lists.insert(NodeList::new());
         self.owner.insert(list, p);
         run.list = Some(list);
@@ -680,6 +681,23 @@ mod tests {
         let resolved = nodes_of(&s.g_nodes, &s.g_lists, p.resolved);
         assert!(g.iter().all(|node| resolved.contains(node)));
         assert!(p.autodim_masks.none());
+    }
+
+    #[test]
+    fn two_free_points_get_their_distance_and_the_candidate_goes() {
+        let (mut s, _) = points(&[[0.0, 0.0], [3.0, 4.0]]);
+        s.evaluate(SolvingMode::StandardSolve);
+        s.app.take_log();
+        assert_eq!(s.autodimension(false), COMPLETED);
+        let log = s.app.take_log();
+        let outputs: Vec<&String> = log
+            .iter()
+            .filter(|line| line.starts_with("automatic_dimension"))
+            .collect();
+        assert_eq!(outputs, ["automatic_dimension Distance 5"]);
+        let main = s.main;
+        assert!(s.d_lists[s.partitions[main].auto_dimensions].is_empty());
+        assert_eq!(s.partitions[main].e_status, 1);
     }
 
     #[test]

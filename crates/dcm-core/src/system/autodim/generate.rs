@@ -516,10 +516,111 @@ impl<F: Application + Automatic> System<F> {
                 creation: self.globals.geometry_counter,
                 node: None,
             };
-            run.heap
-                .as_mut()
-                .expect("initialise_autodimensioning makes the heap")
-                .push(candidate);
+            let heap = run.heap.as_mut().expect("initialise_autodimensioning makes the heap");
+            heap.insert(candidate, |a, b| self.dim_heap_sort(a, b));
+        }
+    }
+
+    /// `dim_heap_sort_fn(a, b)` (0x2a37d0), the comparison of the heap: `true` if the candidate `a` goes after `b`.
+    /// The tolerance t is the angular resolution (manager globals +96, through the g node +64 of the first node of
+    /// `a`). O(1), plus `relative_rank`.
+    ///
+    /// 1. The weights: |wa − wb| > t gives wb > wa.
+    /// 2. The priority of the type (`type_priority`, 0xb88520): the distance 0, the angle 1, the minor radius 4, the
+    ///    major radius 5, and the radius 6. Two nodes of one offset tree add 3 if one is the offset parent of the other
+    ///    (slot 14 of the node data), else 2. The lower priority goes first.
+    /// 3. The count of the lines of the nodes: the lower count goes first. The second nodes count only if `a` has
+    ///    two nodes.
+    /// 4. The first nodes: a node that is not fixed (+140 is not 0) goes after a fixed node. With two nodes, the same
+    ///    for the second nodes, then each pair puts first its better node (`relative_rank` −1 changes the two places).
+    /// 5. The ranks: the first nodes with one identity class (+144 more than 0) compare the second nodes (no compare
+    ///    for one node, or for second nodes of one class), else the first nodes compare. A rank that is not 0 gives
+    ///    `rank == −1`.
+    /// 6. The values: |va − vb| > t gives va > vb.
+    /// 7. The creation numbers: the same first node compares the second nodes (slot 22), and the same nodes compare
+    ///    the creation numbers of the candidates (+72): the newer candidate goes after.
+    pub(crate) fn dim_heap_sort(&self, a: &Candidate, b: &Candidate) -> bool {
+        /// `type_priority` (0xb88520) for the types 0 thru 12: −1 for the types with no candidate.
+        const TYPE_PRIORITY: [i32; 13] = [0, 1, -1, 6, -1, -1, -1, -1, -1, -1, 5, 4, -1];
+        let tolerance = self.globals.resolutions.angular;
+        if (a.weight - b.weight).abs() > tolerance {
+            return b.weight > a.weight;
+        }
+        let priority = |c: &Candidate| {
+            let mut p = usize::try_from(c.dimension.kind.0)
+                .ok()
+                .and_then(|k| TYPE_PRIORITY.get(k))
+                .copied()
+                .unwrap_or(-1);
+            if let Some(g2) = c.g2
+                && self.shares_offset_tree(c.g1, g2)
+            {
+                let parent =
+                    self.g_nodes[c.g1].offset_parent == Some(g2) || self.g_nodes[g2].offset_parent == Some(c.g1);
+                p += if parent { 3 } else { 2 };
+            }
+            p
+        };
+        let (pa, pb) = (priority(a), priority(b));
+        if pa != pb {
+            return pa < pb;
+        }
+        let line = |g: Id<GNode>| i32::from(self.geometry(g).kind == crate::model::kinds::GeometryKind::LINE);
+        let (mut la, mut lb) = (line(a.g1), line(b.g1));
+        if let Some(a2) = a.g2 {
+            la += line(a2);
+            lb += b.g2.map_or(0, line);
+        }
+        if la != lb {
+            return la < lb;
+        }
+        let free = |g: Id<GNode>| self.g_nodes[g].fixed != super::super::nodes::FixedState::FIXED;
+        if free(a.g1) != free(b.g1) {
+            return free(a.g1);
+        }
+        let (mut a1, mut a2, mut b1, mut b2) = (a.g1, a.g2, b.g1, b.g2);
+        if let Some(second) = a.g2 {
+            let other =
+                b.g2.expect("dim_heap_sort_fn (0x2a37d0) reads the second node of b for a second node of a");
+            if free(second) != free(other) {
+                return free(second);
+            }
+            if self.g_relative_rank(a.g1, second) == -1 {
+                (a1, a2) = (second, Some(a.g1));
+            }
+        }
+        if let Some(second) = b.g2
+            && self.g_relative_rank(b.g1, second) == -1
+        {
+            (b1, b2) = (second, Some(b.g1));
+        }
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let same_class = |x: Id<GNode>, y: Id<GNode>| class(x) > 0 && class(x) == class(y);
+        let rank = if same_class(a1, b1) {
+            match (a2, b2) {
+                (None, _) => 0,
+                (Some(x), Some(y)) if same_class(x, y) => 0,
+                (Some(x), y) => self.g_relative_rank(x, y.expect("a second node of b")),
+            }
+        } else {
+            self.g_relative_rank(a1, b1)
+        };
+        if rank != 0 {
+            return rank == -1;
+        }
+        let (va, vb) = (a.dimension.value, b.dimension.value);
+        if (va - vb).abs() > tolerance {
+            return va > vb;
+        }
+        let creation = |g: Id<GNode>| self.geometry(g).creation_number;
+        if b1 == a1 {
+            match (a2, b2) {
+                (None, _) => b.creation < a.creation,
+                (Some(x), Some(y)) if x == y => b.creation < a.creation,
+                (Some(x), y) => creation(x) > creation(y.expect("a second node of b")),
+            }
+        } else {
+            creation(a1) > creation(b1)
         }
     }
 }

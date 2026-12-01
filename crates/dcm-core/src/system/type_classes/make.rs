@@ -193,7 +193,7 @@ impl<F: Application> System<F> {
     /// 1. `set_status(1)` on the active types tables.
     /// 2. The classes of `unknown_list` ([`Self::create_new_type_classes_of_list`]), then
     ///    `merge_implicit_equivalents` ([`Self::merge_implicit_equivalents`]).
-    /// 3. Slot 210 on the d nodes of `dimension_list`, of the empty list +2912 (`auto_dimension_list`), of
+    /// 3. Slot 210 on the d nodes of `dimension_list`, of the list +2912 (`auto_dimension_list`), of
     ///    `system_dimension_list`, of `a1`, and of `a2` ([`Self::update_type_classes_of_d_list`]).
     ///    `update_alignment_classes_for_x2d(a1)` (0x27e330) between the second and the third list does no work,
     ///    because the partition object +3280 is null in the port.
@@ -219,6 +219,7 @@ impl<F: Application> System<F> {
         self.merge_implicit_equivalents(p);
         let lists = [
             self.partitions[p].dimensions,
+            self.partitions[p].auto_dimensions,
             self.partitions[p].system_dimensions,
             a1,
             a2,

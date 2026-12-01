@@ -482,6 +482,10 @@ pub struct Partition {
     pub auto_radii: Option<Id<NodeList<RNode>>>,
     /// The two mask tables of the auto-dimension (+2928 and +2936). Refer to [`autodim::masks`].
     pub autodim_masks: autodim::Masks,
+    /// The byte +2534: `DCM2_subdiagram::not_resolvable` (0xab9bb0) writes 1 for a dependence of an angled geometry
+    /// that it cannot resolve, and `initialise_nodes` (0x640540) writes 0. The solve of a subdiagram reads the system
+    /// only through `&self`, thus it is a cell.
+    pub dependence_unresolvable: core::cell::Cell<bool>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -573,6 +577,7 @@ impl Partition {
             auto_dimensions: d_lists.insert(NodeList::new()),
             auto_radii: None,
             autodim_masks: autodim::Masks::default(),
+            dependence_unresolvable: core::cell::Cell::new(false),
         }
     }
 }

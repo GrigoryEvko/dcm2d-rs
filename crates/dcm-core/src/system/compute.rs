@@ -2138,8 +2138,14 @@ impl<F: Application> System<F> {
             }
         }
         self.reset_d_statuses(p);
-        // `DCM2_d_node_list::reset_for_compute` on the list +2912 (no d node in the port) and on
-        // `system_dimension_list` (+144): `DCM2_v_node::reset_status`, then the help points.
+        // `DCM2_d_node_list::reset_for_compute` on the auto-dimension list (+2912) and on `system_dimension_list`
+        // (+144): `DCM2_v_node::reset_status`, then the help points. The candidate of the auto-dimension is a plain
+        // d node.
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].auto_dimensions) {
+            self.stop_at_override(d, 189);
+            self.reset_d_status(d);
+            self.reset_dimension_help_points(p, d, a1);
+        }
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
             // Slot 189 of a directed d node (0x3feaa0) calls the base first, then tests its p nodes.
             if !self.d_is_directed(d) {

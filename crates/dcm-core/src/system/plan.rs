@@ -996,6 +996,13 @@ impl<F: Application> System<F> {
                 node.stored_status = [node.s_status[k]; 2];
             }
         }
+        // `DCM2_s_node_list::copy_status_to_computing_slots` (0x9d75c0) of the auto-dimension r list (+2920, empty in
+        // the port) and d list (+2912): the status of the slot of the state goes into the three slots. The stored
+        // statuses do not change.
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].auto_dimensions) {
+            let node = &mut self.d_nodes[d];
+            node.s_status = [node.s_status[k]; 3];
+        }
         for list in [unknown, resolved, unresolved] {
             // `DCM2_g_node_list::end_of_resolving` (0x72d470) also walks the member list of each set.
             for g in self.g_list_tree(list) {

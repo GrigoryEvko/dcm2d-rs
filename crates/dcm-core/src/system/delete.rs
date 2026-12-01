@@ -40,7 +40,13 @@ fn handle_index<T>(id: Id<T>) -> u32 {
 /// Return the public handle of a g node: the node argument of `erased_node` for the node type 0. O(1).
 #[must_use]
 pub fn g_handle(g: Id<GNode>) -> AnyNode {
-    AnyNode::G(handles::GNode::new(handle_index(g)).expect("an arena index is not 0"))
+    AnyNode::G(g_node_handle(g))
+}
+
+/// Return the public g node handle of a g node: the node arguments of the callbacks of the auto-dimension. O(1).
+#[must_use]
+pub fn g_node_handle(g: Id<GNode>) -> handles::GNode {
+    handles::GNode::new(handle_index(g)).expect("an arena index is not 0")
 }
 
 /// Return the public handle of a d node: the node argument of `erased_node` for the node type 1. O(1).

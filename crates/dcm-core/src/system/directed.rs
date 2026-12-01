@@ -177,15 +177,16 @@ impl Constructor {
 
 impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_directed_distances()` (0x3ba540): the walk of `dimension_list` (+104) and
-    /// then of the list +2912, which the port does not have (it holds the d nodes of the sets). The result goes
-    /// only to `debug_plot`. O(d) in the d nodes, plus the constructions.
+    /// then of the auto-dimension list (+2912). The result goes only to `debug_plot`. O(d) in the d nodes, plus the
+    /// constructions.
     ///
     /// # Panics
     ///
     /// As [`Self::process_directed_distances_of`].
     pub fn process_directed_distances(&mut self, p: Id<Partition>) {
-        let list = self.partitions[p].dimensions;
-        self.process_directed_distances_of(list);
+        for list in [self.partitions[p].dimensions, self.partitions[p].auto_dimensions] {
+            self.process_directed_distances_of(list);
+        }
     }
 
     /// `DCM2_idimension_system::process_directed_distances(list)` (0x3ba4b0): from the head, an active d node (the

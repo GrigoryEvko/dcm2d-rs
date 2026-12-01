@@ -781,7 +781,8 @@ impl<F: Application> System<F> {
     /// The calls of the original that do nothing for the slice, with their conditions:
     ///
     /// - `DCM2_r_node_list::initialise` (+2920) and `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists
-    ///   are empty. The second d list, `auto_dimension_list` (+2912), is also empty. The radius list (+160) gets
+    ///   are empty. The second d list, `auto_dimension_list` (+2912), gets the same initialise as the dimension list:
+    ///   it holds the candidate of the auto-dimension (`DCM2_autodim_applier::add_dimension`). The radius list (+160) gets
     ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
     ///   gets `initialise_value` after the base of the g node.
     /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
@@ -808,6 +809,8 @@ impl<F: Application> System<F> {
         let partition = &mut self.partitions[p];
         partition.unambiguous_watermark = false;
         partition.eqd_resolution_issues = false;
+        // The byte +2534 (decompiled line 94, after the heaps): no reader comes between, thus the port writes it here.
+        partition.dependence_unresolvable.set(false);
         // `DCM2_g_node_list::initialise` (0x7258c0) also initialises the members of each set after the set.
         let nodes = self.g_list_tree(unknown);
         for &g in &nodes {
@@ -820,6 +823,15 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.initialise_d_node_with(d, Some(a1));
         }
+        // `DCM2_d_node_list::initialise(a1)` of the auto-dimension list (+2912): the candidate of the auto-dimension.
+        let auto = self.partitions[p].auto_dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, auto) {
+            self.initialise_d_node_with(d, Some(a1));
+        }
+        assert!(
+            self.partitions[p].auto_radii.is_none_or(|l| self.r_lists[l].is_empty()),
+            "DCM2_r_node_list::initialise of the auto-dimension r list (+2920) comes with task C.1ff (part c)"
+        );
         self.initialise_r_nodes(p);
         self.initialise_equations(p);
         self.p_nodes_before_preprocess(p);
@@ -904,6 +916,10 @@ impl<F: Application> System<F> {
         // The byte +2537 of `apply_move_transforms` (the decompiled line 210).
         self.partitions[p].move_transforms_applied = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            self.clean_up_d_node(d);
+        }
+        // `DCM2_d_node_list::clean_up` of the auto-dimension list (+2912), after the list +112 (empty in the port).
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].auto_dimensions) {
             self.clean_up_d_node(d);
         }
         self.clean_up_lock_r_nodes(p);
