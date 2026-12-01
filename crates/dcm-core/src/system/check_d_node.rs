@@ -15,6 +15,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
+use crate::measure::generate_dimensions::HelpEnd;
 use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -130,7 +131,7 @@ impl<F: Application> System<F> {
     /// manager the value 0.0. O(n) plus the measures.
     ///
     /// `help` gives the help points of a `DCM2_help_point_dimension` (a candidate of a curve, 0x2a4450) at the index
-    /// of the end: refer to [`Self::set_help_vector_sources`].
+    /// of the end: refer to [`Self::set_help_sources`].
     ///
     /// # Panics
     ///
@@ -148,7 +149,7 @@ impl<F: Application> System<F> {
         changed: bool,
         dimension: super::check::CheckDimension,
         value: f64,
-        help: [Option<Vec2>; 2],
+        help: [Option<HelpEnd>; 2],
     ) -> i32 {
         assert!(
             kind != ConstraintKind::NORMAL,
@@ -166,7 +167,7 @@ impl<F: Application> System<F> {
         if let super::check::CheckDimension::Directed(vector) = dimension {
             self.d_nodes[d].data.internal_direction = Some(vector);
         }
-        self.set_help_vector_sources(d, help);
+        self.set_help_sources(d, help);
         self.just_constructed(d);
         self.activate(d);
         self.make_passive(d);
@@ -183,11 +184,24 @@ impl<F: Application> System<F> {
     /// The help points of a `DCM2_help_point_dimension` (+136 of the data of `d`) for `DCM2_encode_help_points` of the
     /// d node constructor (0x405980): slot 19 of the dimension (`n_help_points`, 0x37f8c0) is not 0, and slot 20
     /// (`dimension_point(null, g)`, 0x380800) gives the help point on the geometry of each end. Each position in
-    /// `help` (the help point of a circle, which is a help vector) makes a help vector at that end, with the source
-    /// of the dimension at the same position. O(1).
-    pub(crate) fn set_help_vector_sources(&mut self, d: Id<DNode>, help: [Option<Vec2>; 2]) {
+    /// `help` makes a help point at that end, with the source of the dimension at the same position: the help point of
+    /// a circle is a help vector, and the help point of an ellipse a help parameter (the end and the source get the
+    /// parameter, as `make_help_coincident` does). O(1).
+    pub(crate) fn set_help_sources(&mut self, d: Id<DNode>, help: [Option<HelpEnd>; 2]) {
         for (i, h) in help.into_iter().enumerate() {
             let Some(h) = h else { continue };
+            if let Some(t) = h.parameter {
+                let mut source = crate::model::help_parameter::HelpParameter::new(false);
+                source.base = t;
+                let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+                end.help = source;
+                let data = &mut self.d_nodes[d].data;
+                data.help_points[i] = true;
+                data.parameters[i] = Some(end);
+                data.help_point_source[i] = Some(source);
+                continue;
+            }
+            let h = Vec2::new(h.point[0], h.point[1]);
             let g = self.bonds[self.d_nodes[d].bonds[i]].g_node;
             let kind = self.geometry(g).kind;
             let mut source =

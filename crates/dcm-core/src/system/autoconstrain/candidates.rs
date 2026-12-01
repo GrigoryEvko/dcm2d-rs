@@ -11,6 +11,7 @@ use super::super::nodes::GNode;
 use super::super::{Partition, System};
 use super::frame::AutoconRun;
 use super::{AUTOCON_MAX_CONSTRAINTS, AUTOCON_V49, Candidate, S_UNDERDEFINED, not_ported};
+use crate::measure::generate_dimensions::HelpEnd;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
@@ -24,9 +25,9 @@ const PAIR_TYPES: u32 = 0x4_11F4;
 /// The key of option 10090 (`FAUTOCON_HELP_POINTS`).
 const AUTOCON_HELP_POINTS: i32 = 10090;
 
-/// The help points of a `DCM2_help_point_dimension` at the index of the end: the position of the help point of a
-/// circle (a help vector), or `None`.
-pub(crate) type Help = [Option<[f64; 2]>; 2];
+/// The help points of a `DCM2_help_point_dimension` at the index of the end: the help vector of a circle or the help
+/// parameter of an ellipse, or `None`.
+pub(crate) type Help = [Option<HelpEnd>; 2];
 
 /// The class types of the equivalence classes: the bits of 0x3114 (2, 4, 8, 12, and 13).
 pub(super) const CLASS_TYPES: u32 = 0x3114;
@@ -230,25 +231,27 @@ impl<F: Application + Automatic> System<F> {
     /// `DCM2_gm_generate_dimensions` that the port does not have.
     fn create_help_point_candidates(&mut self, run: &mut AutoconRun, a: Id<GNode>, b: Id<GNode>, t: i32, linear: f64) {
         let globals = self.bond_globals();
-        let state = globals.view.state;
+        let view = globals.view;
         let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
         let (ka, kb) = (ga.kind.0, gb.kind.0);
         let pairs = crate::measure::generate_dimensions::gm_generate_dimensions(&ga, &gb, false, &globals);
         if self.globals.options.get(AUTOCON_HELP_POINTS) != 1 && pairs.len() > 1 {
             not_ported("the nearest pair of create_candidate_coin_or_tan", 0x29_f270);
         }
-        for (h1, h2) in pairs {
-            let (v2, v1) = (h2.vector(state, true), h1.vector(state, true));
+        let ends: Vec<[HelpEnd; 2]> = pairs
+            .iter()
+            .map(|(h1, h2)| [HelpEnd::of(h1, &ga, &view), HelpEnd::of(h2, &gb, &view)])
+            .collect();
+        for [e1, e2] in ends {
+            let point = |e: HelpEnd| d3u::geom::Vec2::new(e.point[0], e.point[1]);
+            let (v2, v1) = (point(e2), point(e1));
             if crate::branch::jbe(linear, (v1 - v2).length()) {
                 continue;
             }
             if t == 7 && ka == 3 && kb == 3 {
                 not_ported("the TANGENT of two ellipses in create_candidate_coin_or_tan", 0x29_f270);
             }
-            let help = [
-                (ka > 1).then_some([h1.base.x, h1.base.y]),
-                (kb > 1).then_some([h2.base.x, h2.base.y]),
-            ];
+            let help = [(ka > 1).then_some(e1), (kb > 1).then_some(e2)];
             self.check_and_add_with_help(run, t, help, a, b);
         }
     }
@@ -302,8 +305,7 @@ impl<F: Application + Automatic> System<F> {
         if !self.allowed_pair_of(kind, g1, g2) {
             return super::super::check::UNKNOWN;
         }
-        let vectors = help.map(|h| h.map(|[x, y]| d3u::geom::Vec2::new(x, y)));
-        self.idim_check_with_value(p, kind, g1, g2, false, CheckDimension::Plain(kind), 0.0, vectors)
+        self.idim_check_with_value(p, kind, g1, g2, false, CheckDimension::Plain(kind), 0.0, help)
     }
 
     /// `DCM2_idimension_system::check_and_add_constraint(D, g1, g2)` (0x29a6e0 and 0x29eb80). O(n) plus the check.
@@ -456,13 +458,14 @@ impl<F: Application + Automatic> System<F> {
 
     /// Slot 22 of a plain `DCM2_dimension`, `autocon_weight(g1, g2, G1, G2)` (0x380c70): the callback
     /// `autocon_weight(T, g1, g2, ag1, ag2, null, null, 0.0, 0.0)`. The slot of a `DCM2_help_point_dimension`
-    /// (0x381140) gives the help points of `set_output_vars_1` and `set_output_vars_2` (the position of the help point
-    /// of a circle, and the parameter 0.0). O(1).
+    /// (0x381140) gives the help points of `set_output_vars_1` and `set_output_vars_2` ([`HelpEnd::outputs`]: the
+    /// position of the help point of a circle or an ellipse, and the parameter of an ellipse). O(1).
     fn autocon_weight(&self, dimension: i32, help: Help, g1: Id<GNode>, g2: Id<GNode>) -> f64 {
         let d_type = DType::try_from(ffi::DCM_d_type(dimension)).expect("a candidate has a public type");
         let nodes = [Some(g1), Some(g2)].map(|g| g.map(super::super::delete::g_node_handle));
         let apps: [AppPtr; 2] = [self.geometry(g1).app, self.geometry(g2).app];
-        self.app.autocon_weight(d_type, nodes, apps, help, [0.0, 0.0])
+        let (points, values) = HelpEnd::outputs(help);
+        self.app.autocon_weight(d_type, nodes, apps, points, values)
     }
 
     /// `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the geometries of two g nodes. O(1).

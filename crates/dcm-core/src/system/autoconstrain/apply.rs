@@ -337,7 +337,7 @@ impl<F: Application + Automatic> System<F> {
             self.just_constructed(d);
             return d;
         }
-        self.set_help_vector_sources(d, c.help.map(|h| h.map(|[x, y]| Vec2::new(x, y))));
+        self.set_help_sources(d, c.help);
         self.just_constructed(d);
         self.initialise_d_node_with(d, Some(false));
         d
@@ -453,7 +453,8 @@ impl<F: Application + Automatic> System<F> {
             let nodes = [Some(g1), Some(g2)].map(|g| g.map(super::super::delete::g_node_handle));
             let apps: [AppPtr; 2] = [self.geometry(g1).app, self.geometry(g2).app];
             self.send_frustum_reads();
-            self.app.automatic_constraint(d_type, nodes, apps, help, [0.0, 0.0]);
+            let (points, values) = crate::measure::generate_dimensions::HelpEnd::outputs(help);
+            self.app.automatic_constraint(d_type, nodes, apps, points, values);
         }
         self.set_apply_transforms(p, saved);
     }
