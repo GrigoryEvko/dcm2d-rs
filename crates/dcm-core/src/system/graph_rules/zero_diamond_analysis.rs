@@ -1653,7 +1653,7 @@ impl<F: Application> System<F> {
     /// (slot 172, `a2` first; `comisd` with `jbe` at 0x5c028a). Then b = slot 51 of `a1` minus slot 51 of `a2`, and m
     /// = 0.5 · (d1 + d2) with slot 52 (`line_direction(true, true)`). If `A > |m|` (`jbe` at 0x5c038b), m becomes
     /// 0.5 · (d1 − d2). The result is `|b × m|`. Each pair of reads has `a2` first.
-    fn distance_between_lines(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<f64> {
+    pub(crate) fn distance_between_lines(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<f64> {
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
         if !line(a1) || !line(a2) {
             return None;
