@@ -897,7 +897,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a pattern star, or a linear pattern.
+    /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a size, a scalar (13), a pattern star,
+    /// or a linear pattern.
     fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, scales: RecordScales, flagged: &[Id<DNode>]) {
         let RecordScales {
             centre, angle_scale, ..
@@ -920,7 +921,7 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 12 | 13 | 15 | 16),
+            matches!(kind, 0..=3 | 5 | 11 | 12 | 13 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
         if kind == 3 {
@@ -939,7 +940,8 @@ impl<F: Application> System<F> {
         // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83 > 0) gets the angle
         // scale, and a variable of the type 46 has a parameter scale. For an equal size (`DCM2_equal_size`, vtable
         // 0xdc4ea0, and `DCM2_equal_dist`, vtable 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283,
-        // and 287 are the base functions, which give 0. Thus the case goes to its end (LABEL_9) with no change.
+        // and 287 are the base functions, which give 0. Thus the case goes to its end (LABEL_9) with no change. A size
+        // of the application (the type 11, the same case 0xB, vtable 0xdce8e0) has the same base functions.
         let equal_size = self.g_nodes[r.node].equal_size.is_some();
         assert!(
             kind != 13

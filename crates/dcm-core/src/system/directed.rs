@@ -202,7 +202,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an external equal d node (the type 38): task B.4. Also as [`Self::prepare_distance_for_resolve`].
+    /// As [`Self::prepare_distance_for_resolve`].
     pub fn process_directed_distances_of(&mut self, list: Id<NodeList<DNode>>) -> bool {
         let mut acted = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
@@ -210,14 +210,7 @@ impl<F: Application> System<F> {
             if self.bonds[node.bonds[0]].passive {
                 continue;
             }
-            if node.kind == ConstraintKind::EQUAL {
-                not_ported(
-                    "slot 244 (external_equal_d_node) in process_directed_distances",
-                    0x3b_a4b0,
-                    "B.4",
-                );
-            }
-            if self.d_directed_distance(d).0 == 0 {
+            if self.is_external_equal_d(d) || self.d_directed_distance(d).0 == 0 {
                 continue;
             }
             acted = true;

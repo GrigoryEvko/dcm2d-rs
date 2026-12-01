@@ -55,6 +55,7 @@ pub mod equal_size;
 pub mod equations;
 pub mod erase;
 pub mod ert_star;
+pub mod external_equal;
 pub mod failure;
 pub mod g2;
 pub mod graph_rules;
@@ -655,6 +656,10 @@ pub struct System<F> {
     /// The data of each `DCM2_patterned_d_node` (PATTERNED, 16): the pattern node (+312) and the patterned dimension
     /// data. The port keeps the data here, thus the d node has no field for it. Refer to [`patterns`].
     pub patterned: std::collections::HashMap<Id<DNode>, patterns::PatternedD>,
+    /// The data of each `DCM2_external_equal_d_node` (EQUAL, 38): the size (+328), the type of the internal d node
+    /// (+312), and the internal d node (+320). The port keeps the data here, thus the d node has no field for it.
+    /// Refer to [`external_equal`].
+    pub external_equal: std::collections::HashMap<Id<DNode>, external_equal::ExternalEqualD>,
     /// The partition of each e node list: the list +16 of the original, as for [`Self::owner`]
     pub e_owner: std::collections::HashMap<Id<NodeList<e_node::ENode>>, Id<Partition>>,
     /// The d nodes of the class `DCM2_minimum_d_node` (the vtable 0xDF5210): slot `is_a_minimum` (0x6f2670) gives
@@ -773,6 +778,7 @@ impl<F: Application> System<F> {
             dimension_variables: std::collections::HashMap::new(),
             chain_variables: std::collections::HashMap::new(),
             patterned: std::collections::HashMap::new(),
+            external_equal: std::collections::HashMap::new(),
             e_owner: std::collections::HashMap::new(),
             minimum_d_nodes: std::collections::HashSet::new(),
             split_nodes: split_off::SplitNodes::default(),

@@ -44,10 +44,10 @@ impl<F: Application> System<F> {
     /// node changes. O(b) in the bonds, with a `resolvable` call at most.
     ///
     /// 1. Slot 165 ([`Self::equal_size_resolvable`]) gives the resolvable type. The type 0 gives the level 0.
-    /// 2. With one active hes node: 4, because slot 149 (`external_equal_dist`, the base function 0x277400) is null for
-    ///    each node of the port. A node of slot 149 would give 2 or 6 from the system byte +2432.
+    /// 2. With one active hes node: 4 if slot 149 (`external_equal_dist`) is null. A size of the application gives 2
+    ///    for the solving mode (+2432) 1 or 3, else 6.
     /// 3. With no active hes node and no active bond: 1 if the partition is not in a localising mode
-    ///    (`solving_mode_localising`, [`Self::solving_mode_localising`]), else 6 (slot 149 is null).
+    ///    (`solving_mode_localising`, [`Self::solving_mode_localising`]) or for a size of the application, else 6.
     /// 4. Else slot 262 (`equal_distance_chain_resolvable`, 0x4746f0, [`Self::equal_size_chain_resolvable`]) can give
     ///    the type 26 and the level 1.
     /// 5. Else, with one active bond: 2 if slot 165 (`resolvable(null, null, true, null)`) of the other node of the
@@ -67,12 +67,21 @@ impl<F: Application> System<F> {
         }
         let active = self.equal_size(g).active;
         let bonds = self.g_nodes[g].bond_counts.0[0];
+        let external = self.is_external_equal_dist(g);
         if active == 1 {
-            return 4;
+            if !external {
+                return 4;
+            }
+            let p = self.partition_of(g);
+            return if self.partitions[p].mode & !2 == 1 { 2 } else { 6 };
         }
         if active == 0 && bonds == 0 {
             let p = self.partition_of(g);
-            return if self.solving_mode_localising(p) { 6 } else { 1 };
+            return if self.solving_mode_localising(p) && !external {
+                6
+            } else {
+                1
+            };
         }
         if self.equal_size_chain_resolvable(g) {
             self.g_nodes[g].resolvable_type = CHAIN_TYPE;
@@ -197,10 +206,10 @@ impl<F: Application> System<F> {
         }
         let es = self.equal_size(g);
         let active = es.active;
-        assert!(
-            active > 0,
-            "move_equal_v_dependent (0x489450) of an equal size with no active hes node comes with task B.4"
-        );
+        if active == 0 {
+            self.move_equal_v_dependent_no_hes(p, g, unknown);
+            return;
+        }
         if active == 1 && self.g_nodes[g].bond_counts.0[0] == 0 {
             let first = es.hes[0];
             if self.equal_size_resolvable(g) != 4 {
@@ -227,6 +236,44 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// The branch of `move_equal_v_dependent(U)` (0x489450) with no active hes node in `DCM2_equal_size_util` (+1064
+    /// is 0, the decompiled lines from `LABEL_30`). O(r) in the radius bonds.
+    ///
+    /// If slot 165 ([`Self::equal_size_resolvable`]) gives 4: the array +536 gets the active hes nodes (none), and
+    /// `resolve_common(R)` (0x902ef0) puts the equal size into the resolved list with the status 11. Then, with one
+    /// active radius bond (+176), its r node gets slot 157 (`DCM2_r_node::resolve`, 0x942ae0: the status 11) and slot
+    /// 63 ([`Self::r_move_dependent`]). Measured with `gdb` in `wide_19971_30`: the size of an EQUAL with a
+    /// DISTANCE_SIZE_VALUE r node gets this call from `passify_all_active` of the resolve of a point.
+    ///
+    /// # Panics
+    ///
+    /// For no active radius bond and one active bond: slot 181 (`passify_all_active`) and slot 176 (`move_supports`)
+    /// of the equal size come with task C.1ez.
+    fn move_equal_v_dependent_no_hes(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if self.equal_size_resolvable(g) != 4 {
+            return;
+        }
+        self.equal_size_mut_for_resolve(g).defining = Some(Vec::new());
+        self.chain_resolve_common(p, g);
+        let node = &self.g_nodes[g];
+        if let Some(list) = node.radius_bonds
+            && node.radius_bond_counts.0[0] == 1
+        {
+            let head = self.radius_bond_lists[list]
+                .head()
+                .expect("a radius bond list with one active bond has a head");
+            let r = self.radius_bonds[head].r_node;
+            self.r_resolve(r);
+            self.r_move_dependent(p, r, unknown);
+            return;
+        }
+        assert!(
+            self.g_nodes[g].bond_counts.0[0] != 1,
+            "passify_all_active and move_supports of an equal size with one bond in move_equal_v_dependent (0x489450) \
+             come with task C.1ez"
+        );
+    }
+
     /// `DCM2_equal_scalar::compute(args)` (slot 185, 0x4826d0) of an equal size. The result is the success of the
     /// compute. O(h) in the hes nodes.
     ///
@@ -238,13 +285,22 @@ impl<F: Application> System<F> {
     /// 3. Slot 186 (`DCM2_equal_size::restore_graph`, 0x480320) is the base, thus a node with the status 11 gets slot
     ///    29 (`set_status(13, 0)`).
     ///
+    /// With the byte +560 (a size of the application): the root −1 gives `true`, with the status 13 for the status
+    /// 11. Else, without the byte 3 of the arguments, slot 187 (`non_incremental_compute`, 0x47f7c0), then slot 367.
+    /// With the incremental byte, a transform of the scalar freedom with |t| more than slot 378 (`accuracy_threshold`,
+    /// 0x47f880: the linear accuracy) gives [`Self::mark_incremental`]. Then step 3, and the result of slot 367.
+    ///
     /// # Panics
     ///
-    /// For the byte +560 (the x2d workflow or the localised solve, task K.5).
+    /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
+    /// solve, task K.5), and for `non_incremental_compute` of an array +536 with one hes node (task C.1ez).
     pub fn equal_scalar_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         let root = self.g_nodes[g].root_number;
         if self.unmovable(g) || (root != -1 && self.s_status(g) != RESOLVED) {
             return true;
+        }
+        if self.is_external_equal_dist(g) {
+            return self.external_equal_dist_compute(g, args);
         }
         assert!(
             !self.equal_size(g).scalar_size,
@@ -255,6 +311,37 @@ impl<F: Application> System<F> {
         }
         // The original reads the root number again after slot 367 (decompiled line 23).
         let ok = self.equal_dist_compute_size(g) || self.g_nodes[g].root_number == -1;
+        if self.s_status(g) == RESOLVED {
+            self.set_g_status(g, COMPUTED);
+        }
+        ok
+    }
+
+    /// The branch of [`Self::equal_scalar_compute`] with the byte +560, for a size of the application. O(h) in the hes
+    /// nodes.
+    fn external_equal_dist_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        if self.g_nodes[g].root_number == -1 {
+            if self.s_status(g) == RESOLVED {
+                self.set_g_status(g, COMPUTED);
+            }
+            return true;
+        }
+        if !args.status_only {
+            // `DCM2_equal_size::non_incremental_compute` (0x47f7c0): slot 53 of the d node of an array +536 with one
+            // hes node.
+            assert!(
+                self.equal_size(g).defining.as_ref().is_none_or(|a| a.len() != 1),
+                "non_incremental_compute (0x47f7c0) of a size with one defining hes node comes with task C.1ez"
+            );
+        }
+        let ok = self.equal_dist_compute_size(g);
+        if args.incremental {
+            let es = self.equal_size(g);
+            let t = crate::model::scalar_freedom::transform(&es.transforms, self.globals.apply_state);
+            if t.abs() > self.globals.linear_accuracy {
+                self.mark_incremental(g);
+            }
+        }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, COMPUTED);
         }
@@ -275,18 +362,36 @@ impl<F: Application> System<F> {
     /// The port measures m with [`dm_measured_value`] of the two ends in the present view, as
     /// [`Self::equal_dist_sensible_value`] does.
     ///
+    /// Before the hes nodes: with one active radius bond (+176), the size is slot 95 of its r node (`solved_value`),
+    /// and the scalar freedom and +552 get it, with the result `true`. With one active bond, the size comes from the
+    /// other end of the bond (slot 268, then slot 377).
+    ///
     /// # Panics
     ///
-    /// For an equal size with a bond or a radius bond (task B.4), and for a defining d node that is not a DISTANCE of
-    /// two points.
+    /// For an equal size with one active bond (task B.4), and for a defining d node that is not a DISTANCE of two
+    /// points.
     pub fn equal_dist_compute_size(&mut self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.fixed != super::nodes::FixedState::FREE {
             return true;
         }
+        if let Some(list) = node.radius_bonds
+            && node.radius_bond_counts.0[0] == 1
+        {
+            // One active radius bond: slot 95 of its r node (`solved_value`) is the size.
+            let head = self.radius_bond_lists[list]
+                .head()
+                .expect("a radius bond list with one active bond has a head");
+            let size = self.r_solved_value(self.radius_bonds[head].r_node);
+            let state = self.globals.apply_state;
+            let es = self.equal_size_mut_for_resolve(g);
+            es.set_value_in(state, size);
+            es.size = size;
+            return true;
+        }
         assert!(
-            node.bond_counts.0[0] == 0 && node.radius_bonds.is_none(),
-            "the bond paths of DCM2_equal_dist::compute_size (0x4803e0) come with task B.4"
+            node.bond_counts.0[0] != 1,
+            "the bond path of DCM2_equal_dist::compute_size (0x4803e0) comes with task B.4"
         );
         let es = self.equal_size(g);
         let first = match &es.defining {
@@ -454,15 +559,23 @@ impl<F: Application> System<F> {
         self.equal_scalar_size(g)
     }
 
-    /// Slot 377 of an equal size `g` (`DCM2_equal_scalar::size`, 0x480350): +552, because the byte +560 is clear in
-    /// the port. O(1).
+    /// Slot 377 of an equal size `g` (`DCM2_equal_scalar::size`, 0x480350): +552 with the byte +560 clear, else
+    /// `DCM2_scalar_freedom::value(true)`. O(1).
+    ///
+    /// The byte +560 is set only for a size of the application. Its slot 377 (`DCM2_external_equal_dist::size`,
+    /// 0x4be4a0) calls `size_start_value` only with the manager globals byte +146, which is 0 in the port: thus it is
+    /// the base function.
     ///
     /// # Panics
     ///
-    /// For the byte +560 (the x2d workflow or the localised solve, task K.5), and if `g` is not an equal size.
+    /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
+    /// solve, task K.5), and if `g` is not an equal size.
     #[must_use]
     pub fn equal_scalar_size(&self, g: Id<GNode>) -> f64 {
         let es = self.equal_size(g);
+        if es.kind == super::equal_distance::EqualSizeKind::External {
+            return es.value_in(self.globals.apply_state);
+        }
         assert!(
             !es.scalar_size,
             "slot 377 (0x480350) of an equal size with the byte +560 comes with task K.5"

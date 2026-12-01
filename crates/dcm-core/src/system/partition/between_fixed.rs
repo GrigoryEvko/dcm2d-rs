@@ -1061,6 +1061,7 @@ impl<F: Application> System<F> {
     /// d node leaves its list. The counter of the creation numbers does not change.
     pub(crate) fn erase_between_fixed(&mut self, d: Id<DNode>) {
         let _ = self.release_parameter_value_p_node(d);
+        self.erase_hes_node_of(d);
         let [h1, h2] = self.d_nodes[d].bonds;
         for h in [h2, h1] {
             // Slot 21 of the p node of the bond (h +88). Measured with gdb in the reset of b3_comsol_spline: the

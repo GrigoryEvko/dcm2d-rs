@@ -104,8 +104,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the size type 11 and for a parametric curve (4), which have no port. The set types 7 thru 10 make a set g
-    /// node: refer to `add_set_g_node` in the module `set_node`.
+    /// For a parametric curve (4), which has no port. The set types 7 thru 10 make a set g node: refer to
+    /// `add_set_g_node` in the module `set_node`. The size type 11 makes a `DCM2_external_equal_dist`: refer to the
+    /// module `external_equal`.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let node = self.add_g_to_partition(ag);
         // The manager deletes the two checkers after each add, also after a null result.
@@ -139,13 +140,9 @@ impl<F: Application> System<F> {
         if let Some(set) = SetKind::of(kind) {
             return self.add_set_g_node(p, ag, set);
         }
-        // The partition `add_g` (0x650250) makes a `DCM2_external_equal_dist` (0x4be340) for the type 11 if the
-        // application has `size_start_value`, and else it sends "missing frustum function" and gives null.
-        assert!(
-            kind.0 != 11,
-            "the size geometry (the type 11, DCM2_external_equal_dist 0x4be340) of the partition add_g (0x650250) \
-             comes with task C.1ev"
-        );
+        if kind == GeometryKind::DISTANCE_SIZE {
+            return Some(self.add_external_equal_dist(p, ag));
+        }
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::new());
         let node = self.insert_g_node(Geometry::new(kind, ag, caching), bonds);
@@ -237,6 +234,10 @@ impl<F: Application> System<F> {
             if all && opts & 2 == 2 {
                 self.update_resolving_bias(node);
             }
+            return;
+        }
+        if self.is_external_equal_dist(node) {
+            self.update_external_equal_dist_cache(node);
             return;
         }
         if self.geometry(node).is_not_geometry() {

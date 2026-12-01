@@ -435,7 +435,8 @@ impl<F: Application> System<F> {
             6 | 16 | 26 => (k1 == k2) && matches!(k1.0, 1 | 3),
             _ => false,
         };
-        let pp = matches!(t, 4 | 5) || (lin && t == 9) || implies_pp;
+        // Slot 244 (`external_equal_d_node`) of an EQUAL constraint is not null.
+        let pp = matches!(t, 4 | 5) || self.is_external_equal_d(d) || (lin && t == 9) || implies_pp;
         // Slot 123, `DCM2_d_node::can_be_rigid_dimension` (0x400de0): false for a d node with a variable.
         let rigid = !self.dimension_has_variable(d)
             && match t {

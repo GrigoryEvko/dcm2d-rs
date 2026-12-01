@@ -709,23 +709,19 @@ impl<F: Application> System<F> {
     /// The internal equal distance part of `DCM2_ud_wd::freedoms_removed` (0xb49020, the decompiled lines 297 thru
     /// 340): `true` if the size of the internal equal distance `d` is known. O(b) in the bonds of one end.
     ///
-    /// Slot 273 (`equal_scalar`) of `d` gives its equal size S. The byte +560 of S is 0 in the port. Then the defining
-    /// hes node of S (`DCM2_equal_size::defining`) gives the d node X with the ends N1 and N2. No defining hes node
-    /// gives `false`. N1 and N2 with the status 12 give `true`. Else an active bond of N1, from the head, with a
-    /// DISTANCE that is not an internal equal distance, is not renormalised (slot 82), has N2 as its other end, and
-    /// has no variable or a variable with the status 12, gives `true`.
-    ///
-    /// # Panics
-    ///
-    /// For the byte +560 of S: slot 268 of the equal size has no port.
+    /// Slot 273 (`equal_scalar`) of `d` gives its equal size S. With the byte +560 of S (a size of the application),
+    /// the result is `true` if S has the status 12. Else the defining hes node of S (`DCM2_equal_size::defining`)
+    /// gives the d node X with the ends N1 and N2. No defining hes node gives `false`. N1 and N2 with the status 12
+    /// give `true`. Else an active bond of N1, from the head, with a DISTANCE that is not an internal equal distance,
+    /// is not renormalised (slot 82), has N2 as its other end, and has no variable or a variable with the status 12,
+    /// gives `true`.
     fn internal_equal_distance_known(&self, d: Id<DNode>) -> bool {
         let size = self
             .equal_size_of_d(d)
             .expect("an internal equal distance has the equal size of its handler");
-        assert!(
-            !self.equal_size(size).scalar_size,
-            "slot 268 of an equal size with the byte +560 in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task G.7"
-        );
+        if self.equal_size(size).scalar_size {
+            return self.s_status(size) == 12;
+        }
         let Some(x) = self.equal_size_defining(size) else {
             return false;
         };

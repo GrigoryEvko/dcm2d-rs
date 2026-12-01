@@ -161,6 +161,10 @@ impl<F: Application> System<F> {
         if g1 == g2 || g1 == g3 || g2 == g3 || ad.is_null() {
             return None;
         }
+        // Slot 149 of g3 (`external_equal_dist`): a size geometry gets an EQUAL constraint.
+        if self.is_external_equal_dist(g3) {
+            return self.add_equal_constraint_d(p, ad, g1, g2, g3);
+        }
         let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
         let facts = |g: Id<GNode>| Facts {
             geometry: self.geometry(g),
@@ -307,14 +311,14 @@ impl<F: Application> System<F> {
     /// The constructor puts the hx node in the list +432 of `g`. Then, if `DCM2_d_node::system(false)` (0x3fe2b0) is
     /// false, `g` gets `d` in its list of application d nodes. A new d node is in the dimension list of its
     /// partition, thus `system` is false.
-    fn new_hx_node(&mut self, d: Id<DNode>, g: Id<GNode>, slot: usize) {
+    pub(super) fn new_hx_node(&mut self, d: Id<DNode>, g: Id<GNode>, slot: usize) {
         self.d_nodes[d].extra[slot] = Some(g);
         self.add_application_d_node(g, d);
     }
 
     /// `DCM2_g_node::add_application_d_node(d)`: `g` gets `d` at the end of its list of application d nodes, if the
     /// list does not have it. O(n) in the list.
-    fn add_application_d_node(&mut self, g: Id<GNode>, d: Id<DNode>) {
+    pub(super) fn add_application_d_node(&mut self, g: Id<GNode>, d: Id<DNode>) {
         let list = &mut self.g_nodes[g].app_d_nodes;
         if !list.contains(&d) {
             list.push(d);

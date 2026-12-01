@@ -227,6 +227,10 @@ impl<F: Application> System<F> {
             // Slot 107 of a `DCM2_normal_d_node` (0x741280) does not call the base function.
             return self.normal_satisfied(d, option);
         }
+        if self.is_external_equal_d(d) {
+            // Slot 107 of a `DCM2_external_equal_d_node` (0x4bf0d0) does not read the option.
+            return self.external_equal_satisfied(d);
+        }
         // Decompiled lines 260 thru 265: a handler (+288) with slot 6 (`equal_derivative_handler`) gives its own
         // `satisfied` (0x470c00).
         if self.an_internal_equal_derivative(d) {
@@ -859,7 +863,7 @@ impl<F: Application> System<F> {
     /// Tell if the port measures slot 107 of an r node. O(1).
     ///
     /// The port measures RADIUS (3), MAJOR_RADIUS (10), MINOR_RADIUS (11), PATTERN_2D_VALUE_1 (28), PATTERN_2D_VALUE_2
-    /// (29), and PATTERN_VALUE (27) of a linear pattern. It does not measure PATTERN_VALUE of a circular pattern: slot
+    /// (29), DISTANCE_SIZE_VALUE (39), and PATTERN_VALUE (27) of a linear pattern. It does not measure PATTERN_VALUE of a circular pattern: slot
     /// 138 of the circular pattern node
     /// (0x79daa0) gives the node, and its slot 372 (`DCM2_circular_pattern_node::equal_values`, 0x79e0b0) needs
     /// `DCM2_g_misc::map_to_period` (task B.4).
@@ -871,7 +875,7 @@ impl<F: Application> System<F> {
     pub fn r_satisfied_measure(&self, r: Id<RNode>) -> SatisfiedMeasure {
         let node = &self.r_nodes[r];
         match node.kind.0 {
-            3 | 10 | 11 | 28 | 29 => SatisfiedMeasure::Measured,
+            3 | 10 | 11 | 28 | 29 | 39 => SatisfiedMeasure::Measured,
             27 if self.geometry(node.g_node).kind == GeometryKind::LINEAR_PATTERN => SatisfiedMeasure::Measured,
             27 => SatisfiedMeasure::NotMeasured,
             kind => panic!("satisfied (slot 107, 0x93fc50) of the r node type {kind} comes with task S.3"),
@@ -933,6 +937,8 @@ impl<F: Application> System<F> {
         let m = match node.kind.0 {
             28 | 29 => self.pattern_2d_step_measure(r),
             27 => self.pattern_value(node.g_node, true),
+            // DISTANCE_SIZE_VALUE: slot 268 of the size (the node itself), then slot 377 (`size`).
+            39 => self.equal_scalar_size(node.g_node),
             10 => self.ellipse_major_radius(node.g_node, true),
             11 => self.ellipse_minor_radius(node.g_node, true),
             _ => {
