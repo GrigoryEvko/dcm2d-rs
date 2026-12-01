@@ -245,6 +245,67 @@ impl<F: Application> System<F> {
         self.offset_root(a) == self.offset_root(b)
     }
 
+    /// `DCM2_g_node::unresolved_offsets(null)` (0x76a510): `true` if an offset of the tree of `g` has an internal status
+    /// other than 11 (`RESOLVED`). The port has no set, thus the test of the set of the offset does not occur. O(n) in
+    /// the tree.
+    #[must_use]
+    pub fn unresolved_offsets(&self, g: Id<GNode>) -> bool {
+        self.offset_tree(g).into_iter().any(|o| self.s_status(o) != 11)
+    }
+
+    /// Slot 4 of the node data of an offset node: `DCM2_offset_g_node_data::resolvable(alt, stack, want, null)`
+    /// (0x769760). The result is the code and the active bonds of the util. O(b) in the bonds.
+    ///
+    /// The internal status 2 gives 0. A fixed or frozen node (+140 ≤ 1) gives 4 if `n_constraints(true)` (slot 199) is
+    /// 0 or less, else 0. Else the util (`stack_active`, `not_resolvable`) and the walk of the bond list (+168) from its
+    /// head: a d node with the status 2, an angle (slot 204), the types 15, 24, and 46, or an effective type other than
+    /// 0 gives 0. A bond with the bit 2 of +296 (to a node of the tree) and a different bond count apart: a second bond
+    /// of one kind, or one of each, goes to `resolvable_within_set`. One bond to a node outside the tree gives 4, because
+    /// the base ellipse has no parameter limits (slot 66, 0x43c250). No bond gives 4.
+    ///
+    /// # Panics
+    ///
+    /// For the set path (`resolvable_within_set`, 0x9014c0, the set kind 4) and for a d node of the type 66 (task
+    /// C.1ew).
+    pub(crate) fn offset_resolvable(&self, g: Id<GNode>) -> (i32, Vec<Id<crate::system::nodes::Bond>>) {
+        if self.g_status(g) == 2 {
+            return (0, Vec::new());
+        }
+        if self.g_nodes[g].fixed.0 <= super::nodes::FixedState::FROZEN.0 {
+            let code = if self.n_constraints(g, true) <= 0 { 4 } else { 0 };
+            return (code, Vec::new());
+        }
+        let u = self.resolving_util(g);
+        if self.util_not_resolvable(&u) {
+            return (0, Vec::new());
+        }
+        let (mut tree, mut other) = (false, false);
+        for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
+            if self.d_status(d) == 2 || self.d_angle(d) || matches!(kind.0, 15 | 24 | 46) {
+                return (0, Vec::new());
+            }
+            assert!(
+                kind.0 != 66,
+                "DCM2_offset_g_node_data::resolvable (0x769760) of a d node of the type 66 has no port (task C.1ew)"
+            );
+            if crate::measure::residual::effective_type(kind) != crate::model::kinds::ConstraintKind::DISTANCE {
+                return (0, Vec::new());
+            }
+            let second = if self.d_nodes[d].flags & 4 != 0 {
+                std::mem::replace(&mut tree, true)
+            } else {
+                std::mem::replace(&mut other, true)
+            };
+            assert!(
+                !(second || (tree && other)),
+                "resolvable_within_set (0x9014c0) of an offset node (the set kind 4) has no port (task C.1ew)"
+            );
+        }
+        (4, u.bonds)
+    }
+
     /// The offset nodes of the tree of `node`, in the sequence of `gather_offset_tree(stack, true, true)` (0x76aa90)
     /// and its stack: the walk pushes the subtree of each offset of the list +192 from its head, then the node, and
     /// `update_cache_for_tree` pops the node first and skips it. The list puts a new offset at its head (the
@@ -271,6 +332,168 @@ impl<F: Application> System<F> {
             if all && opts & 2 == 2 {
                 self.update_resolving_bias(g);
             }
+        }
+    }
+
+    /// The case 19 of `DCM2_gm_box(geometry, box, true)` (0x5bf330): five points of the offset curve `g`. O(1).
+    ///
+    /// Slot 66 (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the limits of the base ellipse with no extension
+    /// (0x43c250): hi = 2π and lo = 0. Slot 67 (0x76f230) and the two parameter maps of `DCM2_geometry` (0x2745a0,
+    /// 0x2745b0) change nothing. The step is (hi − lo)·0.25, and the loop starts at lo and adds the step after each
+    /// point. Each point is slot 61 with `true` and the side 2 ([`crate::construct::geometry::BondGeometry::offset_evaluator`]).
+    pub(crate) fn box_offset(&self, g: Id<GNode>, b: &mut super::prepare::Box2) {
+        let (curve, ctx) = (self.bond_geometry(g), self.bond_globals().view);
+        let (hi, lo) = (core::f64::consts::TAU, 0.0);
+        let step = (hi - lo) * 0.25;
+        let mut t = lo;
+        for _ in 0..5 {
+            b.add(curve.offset_evaluator(&ctx, t, true, false).point);
+            t += step;
+        }
+    }
+
+    /// `DCM2_g_node::has_zero_transform()` (slot 206, 0x5ee5d0): `true` for a geometry whose transform of the present
+    /// state is the identity with no offset (`am_i_offset_identity(E, Lg)`). A node that is not a geometry gives
+    /// `false`. O(1).
+    #[must_use]
+    pub fn has_zero_transform(&self, g: Id<GNode>) -> bool {
+        let geometry = self.geometry(g);
+        if geometry.is_not_geometry() {
+            return false;
+        }
+        let r = &self.globals.resolutions;
+        let t = geometry.slots.read(self.globals.apply_state, r.angular, r.relative);
+        t.am_i_offset_identity(r.relative, self.globals.linear_accuracy)
+    }
+
+    /// `DCM2_g_node::transformed_during_compute()` (0x5ee0e0): `true` if the node, or a node that it moves with,
+    /// has a transform. A node with a transform (slot 206 false) gives `true`. Else the walk of 0x5ee350 follows the
+    /// part children: one of them with a transform gives `true`. Each node takes part in the walk one time (the flag of
+    /// the walk). O(n) in the part children.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the types 15 and 24 of which the node is the dependent geometry: the walk of 0x5ee350 follows it
+    /// (task C.1ew).
+    #[must_use]
+    pub fn transformed_during_compute(&self, g: Id<GNode>) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.transformed_walk(g, &mut seen)
+    }
+
+    /// One node of the walk of [`Self::transformed_during_compute`].
+    fn transformed_walk(&self, g: Id<GNode>, seen: &mut std::collections::HashSet<Id<GNode>>) -> bool {
+        if !seen.insert(g) {
+            return false;
+        }
+        if !self.has_zero_transform(g) {
+            return true;
+        }
+        for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
+            assert!(
+                !matches!(kind, 15 | 24),
+                "transformed_during_compute (0x5ee350) of a node with a d node of the type {kind} has no port (task \
+                 C.1ew)"
+            );
+        }
+        let children = self.g_nodes[g].part_children.clone();
+        children.into_iter().any(|child| self.transformed_walk(child, seen))
+    }
+
+    /// The offset part of `DCM2_g_node_data::apply_transform` (0x5deb90) for the node `node` that sends its own
+    /// transform: the walk `gather_offset_tree(node, stack, true, false)` gives the node and its offset tree. If the tree
+    /// has more than one node, the flag `moved` is [`Self::transformed_during_compute`] of `node`. Each offset of the
+    /// tree for which slot 55 is false and that has the application frustum gets `DCM2_gm_apply_transform(g, moved,
+    /// false)` (0x5c1e40), which calls slot 126 of the offset curve ([`Self::output_offset_data`]). O(n) in the tree.
+    pub(crate) fn output_offset_tree(&self, node: Id<GNode>) {
+        let tree = self.offset_tree(node);
+        if tree.is_empty() {
+            return;
+        }
+        let moved = self.transformed_during_compute(node);
+        for g in tree {
+            if !self.geometry(g).internal {
+                self.output_offset_data(g, moved);
+            }
+        }
+    }
+
+    /// Slot 126 of an offset curve: `DCM2_orig_offset_curve::output_offset_data(moved, false)` (0x5d7bb0). O(1).
+    ///
+    /// The flags start at 4 if `moved` is set. v is the offset 1 of the transform of the present state of the offset
+    /// curve. A parent that is an offset curve (the parent +400 is not the base +392) gives the flag 4 if the offset 1
+    /// of its own transform is not 0 to Lg (`am_i_zero_offset_1`), and v becomes v minus that offset 1. Then if |v| ≥
+    /// ε₁₀ (the manager globals +104), the flag 2 goes in. With a flag, slot 232 sends the data
+    /// ([`Self::output_offset_specific`]).
+    pub(crate) fn output_offset_data(&self, g: Id<GNode>, moved: bool) {
+        let mut flags = if moved { 4 } else { 0 };
+        let r = &self.globals.resolutions;
+        let state = self.globals.apply_state;
+        let offset = self.offset_geometry(g);
+        let mut v = self.geometry(g).slots.read(state, r.angular, r.relative).offset_1;
+        if offset.parent != offset.base {
+            let t = self.geometries[offset.parent].slots.read(state, r.angular, r.relative);
+            if !t.am_i_zero_offset_1(self.globals.linear_accuracy) {
+                flags = 4;
+            }
+            v -= t.offset_1;
+        }
+        if crate::branch::jbe(r.relative, v.abs()) {
+            flags |= 2;
+        } else if flags == 0 {
+            return;
+        }
+        self.output_offset_specific(g, flags);
+    }
+
+    /// The distance of the parent geometry of the offset curve `g` with slot 129: the distance of an offset parent
+    /// (with `transformed`), or 0.0 (0x5d6d30). O(1).
+    fn parent_offset_distance(&self, g: Id<GNode>, transformed: bool) -> f64 {
+        self.g_nodes[g]
+            .offset_parent
+            .filter(|&parent| self.geometry(parent).offset.is_some())
+            .map_or(0.0, |parent| self.offset_distance(parent, transformed))
+    }
+
+    /// Slot 232 of an offset ellipse: `DCM2_offset_ellipse::output_specific(flags, false)` (0x5d9680): the callback
+    /// `update_offset_data`. An internal geometry sends nothing. O(1).
+    ///
+    /// d₀ is the distance of the offset less the distance of the parent (slot 129 with `true`) in the apply state 0
+    /// (`DCM2_apply_transforms(0, g2, true)`, which gives the distances +416 with no transform), and d the same in the
+    /// present state. With −L (the manager globals +88),
+    /// the flag 1 goes in if the sign changes: −L > d₀ and d ≥ −L, or d₀ ≥ −L and −L > d (each compare with its
+    /// branch of the original, thus a NaN gives no flag). The side is `OUTSIDE` (3) if −L ≤ d (`setbe`, thus also for a
+    /// NaN), else `INSIDE` (2). The callback gets |d|.
+    pub(crate) fn output_offset_specific(&self, g: Id<GNode>, flags: i32) {
+        if self.geometry(g).internal {
+            return;
+        }
+        let d0 = self.offset_distance(g, false) - self.parent_offset_distance(g, false);
+        let d = self.offset_distance(g, true) - self.parent_offset_distance(g, true);
+        let l = -self.globals.resolutions.linear;
+        let mut n = flags;
+        let flip = (!crate::branch::jbe(l, d0) && !crate::branch::jb(d, l))
+            || (!crate::branch::jb(d0, l) && !crate::branch::jbe(l, d));
+        if flip {
+            n |= 1;
+        }
+        let side = ffi::DCM_offset_side(i32::from(crate::branch::jbe(l, d)) + 2);
+        let parent = self.offset_geometry(g).parent;
+        let (ag, parent_ag) = (self.geometry(g).app, self.geometries[parent].app);
+        self.app.update_offset_data(ag, parent_ag, side, d.abs(), n);
+    }
+
+    /// `DCM2_offset_g_node_data::store_offset_distance()` (0x769b40), slot 205 of an offset node: unless slot 55 is
+    /// true (an internal geometry), the distance +416 gets slot 129 with `true` (`set_foffset_distance`, 0x5d6cd0, slot
+    /// 216). Each other node does nothing. O(1).
+    pub(crate) fn store_offset_distance(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].offset_parent.is_none() || self.geometry(g).internal {
+            return;
+        }
+        let d = self.offset_distance(g, true);
+        if let Some(offset) = self.geometry_mut(g).offset.as_mut() {
+            offset.distance = d;
         }
     }
 

@@ -450,9 +450,9 @@ impl<F: Application> System<F> {
     /// (0x6a95c0), or the pattern forms (refer to [`Self::pattern_associated`]). O(b) in the bonds and the v nodes of
     /// `x`.
     ///
-    /// The g stack gets the pattern nodes of the origins, the g node at the other end of each bond, and last the
-    /// references of a pattern node (`DCM2_pattern_node::associated`, 0x6a9120, runs the function of the node data
-    /// first). The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
+    /// The g stack gets the pattern nodes of the origins, the offset nodes of the offset list (+192), the g node at the
+    /// other end of each bond, and last the references of a pattern node (`DCM2_pattern_node::associated`, 0x6a9120,
+    /// runs the function of the node data first) or the parent of an offset node. The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
     /// nodes of the list +184.
     fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
         for i in 0..self.g_nodes[x].app_d_nodes.len() {
@@ -488,6 +488,11 @@ impl<F: Application> System<F> {
             let g = self.g_nodes[x].app_g_nodes[i];
             found(&mut self.g_nodes, g, &mut walk.g);
         }
+        // The offset list (+192) from its head: the last offset that the application added comes first.
+        for i in (0..self.g_nodes[x].offsets.len()).rev() {
+            let g = self.g_nodes[x].offsets[i];
+            found(&mut self.g_nodes, g, &mut walk.g);
+        }
         for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
             if let Some(pair) = self.bonds[bond].pair {
                 found(&mut self.g_nodes, self.bonds[pair].g_node, &mut walk.g);
@@ -497,6 +502,10 @@ impl<F: Application> System<F> {
         let origins = self.g_nodes[x].app_g_nodes.len();
         for &g in &references[origins..] {
             found(&mut self.g_nodes, g, &mut walk.g);
+        }
+        // `DCM2_offset_g_node_data::associated` (0x6a9160): the base function, then the parent (+32).
+        if let Some(parent) = self.g_nodes[x].offset_parent {
+            found(&mut self.g_nodes, parent, &mut walk.g);
         }
     }
 

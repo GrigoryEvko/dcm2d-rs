@@ -202,7 +202,7 @@ impl GlobalData {
 }
 
 /// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 4,
-/// 6 to 11, 18 to 21, and 24. The original counts them. O(1).
+/// 6 to 11, 18, 20, 21, and 24. The original counts them. The offset of an ellipse (19) has a port. O(1).
 ///
 /// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
 /// correct also without this stop.
@@ -212,7 +212,7 @@ impl GlobalData {
 /// For these types: tasks B.3, B.4, and B.5.
 pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
     assert!(
-        !matches!(kind.0, 4 | 6..=11 | 18..=21 | 24),
+        !matches!(kind.0, 4 | 6..=11 | 18 | 20 | 21 | 24),
         "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
         kind.0
     );
@@ -348,6 +348,10 @@ impl<F: Application> System<F> {
         }
         if geometry.pattern_2d.is_some() || geometry.relative_transform.is_some() {
             // `DCM2_gm_box` (0x5bf330) has no case for the types 25 and 26: the default case adds nothing.
+            return;
+        }
+        if geometry.kind == GeometryKind::OFFSET_ELLIPSE {
+            self.box_offset(g, b);
             return;
         }
         match self.read_value(g) {
@@ -1493,12 +1497,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the geometry type 19 in a solve comes with tasks B.3, B.4, and B.5")]
-    fn an_offset_curve_stops_before_the_count() {
-        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 25, 26] {
+    #[should_panic(expected = "the geometry type 21 in a solve comes with tasks B.3, B.4, and B.5")]
+    fn an_offset_of_a_spline_stops_before_the_count() {
+        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 19, 25, 26] {
             assert_counted_geometry(GeometryKind(kind));
         }
-        assert_counted_geometry(GeometryKind::OFFSET_ELLIPSE);
+        assert_counted_geometry(GeometryKind::OFFSET_SPLINE);
     }
 
     #[test]

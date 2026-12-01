@@ -185,6 +185,10 @@ fn parametric_derivatives(curve: &BondGeometry, ctx: &ViewContext, t: f64) -> (V
             let e = curve.spline_evaluator(ctx, t, true, PN_DEFAULT);
             (e.first, e.second)
         }
+        GeometryKind::OFFSET_ELLIPSE => {
+            let e = curve.offset_evaluator(ctx, t, true, true);
+            (e.first, e.second)
+        }
         other => not_ported(
             &format!(
                 "the evaluator (slot 61) of the parametric type {} in DCM2_singular_vector",

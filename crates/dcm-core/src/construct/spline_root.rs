@@ -361,7 +361,7 @@ pub fn parametric_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i
             (e.point, e.first)
         }
         GeometryKind::OFFSET_ELLIPSE => {
-            let e = curve.offset_evaluator(ctx, t, true, None);
+            let e = curve.offset_evaluator(ctx, t, true, false);
             (e.point, e.first)
         }
         other => panic!(
@@ -412,7 +412,7 @@ pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: 
             second: d.second,
         }
     } else if curve.kind == GeometryKind::OFFSET_ELLIPSE {
-        curve.offset_evaluator(&globals.view, t, true, Some(globals.best_code))
+        curve.offset_evaluator(&globals.view, t, true, true)
     } else {
         curve.spline_evaluator(&globals.view, t, true, side)
     };

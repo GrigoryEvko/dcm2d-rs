@@ -302,11 +302,16 @@ impl<F: Application> System<F> {
             return false;
         }
         self.mark_unresolvable_relative_transforms(p);
-        // The tests of the lines 1646 and 1650, `DCM2_mark_unresolvable_splits` (line 1652), the tests of the lines
-        // 1654 to 1672, `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the test of the line 1680,
+        // The test of the line 1646, `DCM2_prune_bonds_between_offsets` (line 1648), the test of the line 1650,
+        // `DCM2_mark_unresolvable_splits` (line 1652), the tests of the lines 1654 to 1672,
+        // `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the test of the line 1680,
         // `DCM2_prune_imply_perpendiculars_from_circles_ellipses` with no system dimension list (line 1683), and the
         // tests of the lines 1689 to 1723. The caller reads no result of the two rules.
-        if self.abort_tests(2) {
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.prune_bonds_between_offsets(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.mark_unresolvable_splits(p);
@@ -320,7 +325,13 @@ impl<F: Application> System<F> {
         // `DCM2_prune_equal_distance_consistencies` (line 1682, the module `equal_distance_consistencies`).
         let _ = self.prune_equal_distance_consistencies(p);
         let _ = self.prune_imply_perpendiculars(p, false);
-        if self.abort_tests(7) {
+        // The test of the line 1688, `DCM2_prune_offset_equal_distances` in its prune form (line 1691), and the tests of
+        // the lines 1692 to 1723.
+        if self.abort_tests(1) {
+            return false;
+        }
+        let _ = self.prune_offset_equal_distances(p, false);
+        if self.abort_tests(6) {
             return false;
         }
         self.class_buckets(p, counts.classes);
@@ -394,6 +405,9 @@ impl<F: Application> System<F> {
         if self.abort_tests(5) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
+        // `DCM2_prune_offset_t_nodes` (line 2185) acts only through t nodes, which the port does not have. Then
+        // `DCM2_mark_not_resolvable_offsets` on the dimension list (line 2226).
+        self.mark_not_resolvable_offsets(p);
         self.post_process_bf_bonds(p);
         let system = self.partitions[p].system_dimensions;
         self.bulk_d(fixed_eq.list, system);
@@ -469,6 +483,9 @@ impl<F: Application> System<F> {
         self.guard_imply_equal_radii_from_rigid_radii(p);
         flags.equivalents = false;
         let counts = self.prune_equivalent(p, false);
+        // `DCM2_process_offset_angle_constraints` (line 660). With `true`, the original does not write the class counts
+        // (line 665) and starts the rules again.
+        again(self.process_offset_angle_constraints(p))?;
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
         // The 18 tests of the lines 679 to 939, with the rules of the lines 682 to 696, and the reads of the part
@@ -573,12 +590,21 @@ impl<F: Application> System<F> {
         // `equal_distance_implied`), and 13 tests.
         self.aborts(1)?;
         again(self.constraints_implied_by_equal_distances(p))?;
-        self.aborts(13)?;
+        // The tests of the lines 1289, 1302, and 1311, `DCM2_constraints_implied_by_offsets` (line 1314), the tests of
+        // the lines 1322 and 1328, `DCM2_prune_offset_equal_distances` (line 1331), and the 8 tests of the lines 1337
+        // to 1419.
+        self.aborts(3)?;
+        again(self.constraints_implied_by_offsets(p, false))?;
+        self.aborts(2)?;
+        again(self.prune_offset_equal_distances(p, true))?;
+        self.aborts(8)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
-        // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth.
-        // The function gives only `false`.
+        // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The
+        // original calls it there only if `use_t_nodes` is true.
         self.aborts(5)?;
-        again(self.add_offset_equal_parameters(p))?;
+        if self.use_t_nodes(p) {
+            again(self.add_offset_equal_parameters(p))?;
+        }
         self.aborts(2)?;
         // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
         self.apply_prune_move_transforms(p);

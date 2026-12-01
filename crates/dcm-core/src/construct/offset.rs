@@ -25,6 +25,9 @@ pub struct OffsetCurve {
     pub base_slots: TransformSlots,
     /// The signed distance from the parent (+416)
     pub distance: f64,
+    /// The manager globals byte +19 (`use_best_code`): the second derivative of [`build_offset_data`] reads the third
+    /// derivative of the base with slot 61 if it is set
+    pub best_code: bool,
 }
 
 /// Return `s·v`: the operator `operator*(double, D3U_vec2 const&)` rounds each product. O(1).
@@ -115,21 +118,16 @@ impl BondGeometry<'_> {
     /// transformed, side, false)` (0x5d8b60). O(1).
     ///
     /// d = `offset_distance(transformed)`, then `DCM2_curve_data(base, t, transformed, side)` (0x2c0370) gives P, P′, and
-    /// P″ of the base curve, then [`build_offset_data`]. For Q″, the base gives P‴ with slot 61 and `transformed` =
-    /// `true` if the manager globals byte +19 (`best_code`) is set. The side has no effect on an ellipse.
+    /// P″ of the base curve, then [`build_offset_data`]. With `second`, the base gives P‴ for Q″ with slot 61 and
+    /// `transformed` = `true` if the manager globals byte +19 ([`OffsetCurve::best_code`]) is set. The side has no
+    /// effect on an ellipse.
     ///
     /// # Panics
     ///
     /// If the geometry is not an offset of an ellipse, and for Q″ with `best_code` clear
     /// (`DCM2_geometry::estimate_3rd_derivative`, 0x5bb6c0, task C.1ew).
     #[must_use]
-    pub fn offset_evaluator(
-        &self,
-        ctx: &ViewContext,
-        t: f64,
-        transformed: bool,
-        second: Option<bool>,
-    ) -> CurveDerivatives {
+    pub fn offset_evaluator(&self, ctx: &ViewContext, t: f64, transformed: bool, second: bool) -> CurveDerivatives {
         let base = self.offset_base();
         assert!(
             base.kind == GeometryKind::ELLIPSE,
@@ -143,9 +141,9 @@ impl BondGeometry<'_> {
             first: e.first,
             second: e.second,
         };
-        let third = second.map(|best_code| {
+        let third = second.then(|| {
             assert!(
-                best_code,
+                self.offset_curve().best_code,
                 "estimate_3rd_derivative (0x5bb6c0) of build_offset_data (0x5d8540) has no port (task C.1ew)"
             );
             base.ellipse_evaluator(ctx, t, true).third

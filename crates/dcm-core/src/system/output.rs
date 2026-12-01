@@ -63,6 +63,11 @@ impl<F: Application> System<F> {
                     self.output_public_variable(node);
                     continue;
                 }
+                // `DCM2_g_node_list::apply_transform` (0x729700) skips an offset node (slot 12 of its node data): the
+                // node of its base sends its data ([`Self::output_offset_tree`]).
+                if self.g_nodes[node].offset_parent.is_some() {
+                    continue;
+                }
                 self.apply_transform_output(node);
             }
         }
@@ -73,6 +78,13 @@ impl<F: Application> System<F> {
                 for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                     self.update_internal_geometry(node);
                 }
+            }
+        }
+        // `DCM2_g_node_list::store_offset_distances` (0x729650) on the three lists: slot 205 of each node, which only
+        // an offset node changes (`DCM2_offset_g_node_data::store_offset_distance`, 0x769b40).
+        for list in lists {
+            for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                self.store_offset_distance(node);
             }
         }
         if self.globals.cache_status != 4 {
@@ -125,6 +137,7 @@ impl<F: Application> System<F> {
             self.app
                 .set_radius(self.geometries[g.geometry].app, self.circle_radius(node, true));
         }
+        self.output_offset_tree(node);
     }
 
     /// `DCM2_circle::circle_radius(transformed)` (slot 54, 0x5b8b40): the cached radius (+440). With `transformed`

@@ -286,6 +286,7 @@ impl<F: Application> System<F> {
                 base_kind: base.kind,
                 base_slots: base.slots,
                 distance: offset.distance,
+                best_code: self.globals.use_best_code,
             }),
         }
     }
