@@ -81,7 +81,9 @@ const OPTION_ORDER: [i32; 5] = [10440, 10180, 10200, 10040, 17703];
 
 /// The backdoors `DCM2_*` with a port of their lines that are not in [`crate::system::backdoors::SystemInt`] and
 /// [`crate::system::backdoors::SystemOnly`] (refer to [`backdoor`]).
-const PORTED_BACKDOORS: [&str; 8] = [
+const PORTED_BACKDOORS: [&str; 17] = [
+    "DCM2_set_dormant_state",
+    "DCM2_freeze_p_node",
     "DCM2_set_max_partition_size",
     "DCM2_seed_randomiser",
     "DCM2_set_timing",
@@ -90,11 +92,35 @@ const PORTED_BACKDOORS: [&str; 8] = [
     "DCM2_set_r_int",
     "DCM2_set_e_int",
     "DCM2_set_force_fail",
+    "DCM2_set_h_int",
+    "DCM2_set_hr_int",
+    "DCM2_set_ints",
+    "DCM2_reset_ints",
+    "DCM2_order_lists",
+    "DCM2_shuffle_lists",
+    "DCM2_set_shuffle_partitions",
 ];
 
 /// The backdoors `DCM2_*` that take no line number and write no line: they call no method of `dimension_system`, and
 /// they have no `D3U_journal` object.
-const NO_LINE: [&str; 21] = [
+const NO_LINE: [&str; 38] = [
+    "DCM2_set_analyse_rigidity",
+    "DCM2_rigidity_analyser_dcm::add_collection",
+    "DCM2_rigidity_analyser_dcm::add_to_collection",
+    "DCM2_rigidity_analyser_dcm::remove_from_collection",
+    "DCM2_rigidity_analyser_dcm::erase_collection",
+    "DCM2_rigidity_analyser_dcm::enquire_transform",
+    "DCM2_get_jiggled_compute_outcome",
+    "DCM2_get_equation_implicit_rigidity",
+    "DCM2_idim_sys_manager::enquire_dcm_pgm_interface",
+    "DCM2_get_part_g_of_node",
+    "DCM2_get_part_d_of_node",
+    "DCM2_get_part_r_of_node",
+    "DCM2_get_part_e_of_node",
+    "DCM2_get_part_v_of_node",
+    "DCM2_my_partition",
+    "DCM2_h_int",
+    "DCM2_hr_int",
     "DCM2_get_graph_pictures_level",
     "DCM2_set_graph_pictures_level",
     "DCM2_set_journal_replay",
@@ -118,6 +144,19 @@ const NO_LINE: [&str; 21] = [
     "DCM2_tag",
 ];
 
+/// The backdoors of the solve statuses and of the transformation achieved signature (task C.1fm). The first five
+/// take no line number and write no line, as [`NO_LINE`]. `DCM2_get_transformation_achieved_signature` (0x2b3590)
+/// takes its line number in its work and writes only a comment (refer to
+/// `System::transformation_achieved_signature`).
+const STATUS_BACKDOORS: [&str; 6] = [
+    "DCM2_get_internal_string",
+    "DCM2_erase_internal_string",
+    "DCM2_solve_statuses_output",
+    "DCM2_solve_statuses_entry_string",
+    "DCM2_diff_solve_statuses",
+    "DCM2_get_transformation_achieved_signature",
+];
+
 /// Return `true` if the API entry `name` has a port of its lines. O(n) in the names.
 #[must_use]
 pub fn ported(name: &str) -> bool {
@@ -126,6 +165,7 @@ pub fn ported(name: &str) -> bool {
         || PORTED_METHODS.contains(&name)
         || PORTED_BACKDOORS.contains(&name)
         || NO_LINE.contains(&name)
+        || STATUS_BACKDOORS.contains(&name)
         || SystemInt::from_name(name).is_some()
         || SystemOnly::from_name(name).is_some()
 }

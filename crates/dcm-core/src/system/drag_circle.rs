@@ -165,17 +165,16 @@ impl<F: Application> System<F> {
     ///
     /// - A concentric point: [`Self::update_concentric_point`] (0x661610).
     /// - A line of an arc length: [`Self::update_arc_length_line`] (0x661a30).
+    /// - A line of a directed distance: [`Self::update_dir_dist_line`] (0x661b40).
     ///
     /// # Panics
     ///
-    /// For a line of a directed distance: `DCM2_ig_dir_dist_line::update_geometry` (0x661b40) comes with task B.4
-    /// (part p).
+    /// As [`Self::update_dir_dist_line`].
     pub fn update_geometry_object(&mut self, g: Id<GNode>) {
-        assert!(
-            self.g_nodes[g].dir_dist_line.is_none(),
-            "DCM2_ig_dir_dist_line::update_geometry (0x661b40) of a line of a directed distance comes with task B.4 \
-             (part p)"
-        );
+        if let Some(object) = self.g_nodes[g].dir_dist_line {
+            self.update_dir_dist_line(g, object);
+            return;
+        }
         if let Some(line) = self.g_nodes[g].arc_length_line {
             self.update_arc_length_line(g, line);
             return;

@@ -160,9 +160,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. Slot 107 (`satisfied(0, 1, false)`) of the node of each item of the stack +23888, from the top. The first
     ///    item that is not satisfied gives 2. The second argument 1 only stops the warning of an r node.
-    /// 2. With `main_compute` (0x634bc0: the state is 1 or 4), the original writes the counts of the g and v records
-    ///    into the solve statuses (`set_used_last_chance_solving`, 0x981f70). The port does not keep the solve
-    ///    statuses.
+    /// 2. With `main_compute` (0x634bc0: the state is 1 or 4), the counts of the g and v records go into the solve
+    ///    statuses of the partition of the seed (`set_used_last_chance_solving`, 0x981f70).
     /// 3. The t status t: with the result 3, 1 if a fixed record has the t status 1, else 2. With the result 2, 1.
     ///    Each member of the stack +24944 and the root get t (`DCM2_g_node::set_t_status`, 0x5f54f0).
     /// 4. `set_increm` ([`Self::lc_set_increm`]), slot 29 of the root with the status 13 (`UNDER_DEF`), and
@@ -181,6 +180,15 @@ impl<F: Application> System<F> {
             if !satisfied {
                 return 2;
             }
+        }
+        // `main_compute` (0x634bc0) of the dimension system (+32): the apply state 1 or 4. Then the statuses of the
+        // partition of the seed (+40, slot 224) get the g and the v record counts (+48, +64). The v records of the
+        // original also hold the e records (`Subdiagram::v_array`).
+        if matches!(self.globals.apply_state.0, 1 | 4) {
+            let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+            let v = lc.sub.v.len() + lc.sub.equations.len();
+            self.subdiagram_statuses(&lc.sub)
+                .set_used_last_chance_solving(count(lc.sub.g.len()), count(v));
         }
         let resolution = lc
             .sub

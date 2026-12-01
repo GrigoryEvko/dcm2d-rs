@@ -13,10 +13,12 @@
 //!
 //! A step that gets to a bound (the `DCM2_nr2_step` actions of `generate_step`), a bound action of
 //! `check_parameters` or `update_bounds`, and a step with a small determinant (`generate_zero_curvature_step`) stop
-//! with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 are not in the port,
-//! as in [`super::newton_1d`]. The field documentation gives the offset of each field in `DCM2_newtraph_2D`.
+//! with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and the worst counter 4 go to the log of the
+//! thread (`solve_statuses::record`), as in [`super::newton_1d`]. The field documentation gives the offset of each
+//! field in `DCM2_newtraph_2D`.
 
 use super::newton_1d::{BOUND, Nr1Geometry, Nr1Limits, bracket_limits};
+use super::solve_statuses::{Stat, Write, record};
 
 /// The minimum step of the base functions `DCM2_SI_newtraph_2D::NR2_min_step_u` (0x449fb0) and `NR2_min_step_v`
 /// (0x449fc0): the double 1e-14 at 0xb90cd8.
@@ -201,11 +203,16 @@ impl Newton2d {
             self.result = self.x;
             return Some(self.x);
         }
+        // The solve status 27 of the g2 globals of the caller gets 1. Each end of the loop gives the iteration count to
+        // the status 26 and to the worst value 4 (refer to `solve_statuses::record`).
+        record(Write::Increment(Stat::Nr2Calls, 1));
         let mut iteration = 0;
         loop {
             if si.solved(self.derivs.r1, self.derivs.r2) {
                 (self.status, self.failure) = (SOLVED, 0);
                 self.result = self.x;
+                record(Write::Increment(Stat::Nr2TotLoops, iteration));
+                record(Write::Worst(Stat::WorstNr2Steps, iteration));
                 return Some(self.x);
             }
             if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds() {
@@ -216,6 +223,8 @@ impl Newton2d {
                 break;
             }
         }
+        record(Write::Increment(Stat::Nr2TotLoops, iteration));
+        record(Write::Worst(Stat::WorstNr2Steps, iteration));
         if self.status == 5 {
             self.result = self.x;
             return Some(self.x);
@@ -246,13 +255,35 @@ impl Newton2d {
     }
 
     /// The two brackets of [`Self::initialise`] and [`Self::check_parameters`]: u, then v if u succeeds. O(1).
+    ///
+    /// The limits of a curve (`DCM2_para_limits`) use the base `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00)
+    /// with the accuracy of [`Self::parameter_accuracy`] ([`crate::construct::spline_root::bracket_parameter`]).
     fn bracket(&mut self, si: &impl Nr2Interface, relative: f64) -> bool {
         let handlers = [
             si.bounds_u().unwrap_or(Nr1Limits::Default),
             si.bounds_v().unwrap_or(Nr1Limits::Default),
         ];
         for (i, limits) in handlers.into_iter().enumerate() {
-            let b = bracket_limits(limits, self.x[i], -BOUND, BOUND, relative);
+            let b = if let Nr1Limits::Curve { lo, hi } = limits {
+                let (lo, hi) = (f64::from_bits(lo), f64::from_bits(hi));
+                let a = Self::parameter_accuracy(si, i, limits, relative);
+                let x = self.x[i];
+                let (ok, x) = if !crate::branch::jbe(x, hi + a) {
+                    (false, hi)
+                } else if lo - a > x {
+                    (false, lo)
+                } else {
+                    (true, x)
+                };
+                super::newton_1d::Bracketed {
+                    ok,
+                    x,
+                    lower: lo,
+                    upper: hi,
+                }
+            } else {
+                bracket_limits(limits, self.x[i], -BOUND, BOUND, relative)
+            };
             (self.x[i], self.lower[i], self.upper[i]) = (b.x, b.lower, b.upper);
             if !b.ok {
                 return false;
@@ -261,29 +292,37 @@ impl Newton2d {
         true
     }
 
-    /// `DCM2_newtraph_2D::check_parameters(u0, v0, &u, &v, mg)` (0x74aeb0): x gets the start values, and the two
-    /// brackets of [`Self::initialise`] run again. A failed bracket gives `false`. Then, with the accuracy
-    /// `BH_parameter_accuracy(ε₁₀)` (slot 11, which gives its argument), u is near a bound if the accuracy is more
-    /// than |u − lower| or |u − upper| (`comisd` with `jbe` to the next test, thus a NaN is not near), and the same
-    /// for v. The result is `false` if no value is near a bound. O(1).
+    /// `BH_parameter_accuracy(relative)` (slot 11) of the limit handler of the variable `i`: the parametric accuracy
+    /// (slot 187) of the geometry of the variable (`u_geom` or `v_geom`) for the limits of a curve
+    /// (`DCM2_para_limits`, 0x2b9c60), else `relative`. O(1).
     ///
     /// # Panics
     ///
-    /// For a value near a bound: the bound action (slot 9 of the bound, with the `DCM2_bound_action` vtables
-    /// 0xd97448 and 0xd97490) comes with task B.3.
+    /// For the limits of a curve on an interface with no geometry of the variable.
+    fn parameter_accuracy(si: &impl Nr2Interface, i: usize, limits: Nr1Limits, relative: f64) -> f64 {
+        if !matches!(limits, Nr1Limits::Curve { .. }) {
+            return relative;
+        }
+        let geometry = if i == 0 { si.u_geometry() } else { si.v_geometry() };
+        geometry
+            .expect("an interface with the limits of a curve has the geometry of the variable")
+            .accuracy
+    }
+
+    /// `DCM2_newtraph_2D::check_parameters(u0, v0, &u, &v, mg)` (0x74aeb0): x gets the start values, and the two
+    /// brackets of [`Self::initialise`] run again. A failed bracket gives `false`. Then, with the accuracy
+    /// `BH_parameter_accuracy(ε₁₀)` (slot 11, [`Self::parameter_accuracy`]), u is near a bound if the accuracy is more
+    /// than |u − lower| or |u − upper| (`comisd` with `jbe` to the next test, thus a NaN is not near), and the same
+    /// for v. A value near a bound gets the bound action (slot 9 of the bound, `accept_action`) with
+    /// `DCM2_check_u_discontinuity` (vtable 0xd97448) or `DCM2_check_v_discontinuity` (vtable 0xd97490). These two
+    /// actions replace only `handle_g1_dcon` (0x744e80 and 0x744ee0). The bounds of the port are a
+    /// `DCM2_function_bound` (the default handler and [`Nr1Limits::Bounds`]), a `DCM2_ellipse_limit`, and a
+    /// `DCM2_parametric_limit` (the limits of a curve), whose `accept_action` (0x2bf9d0, 0x2bf910, 0x2bf970) calls the
+    /// base `handle_bnd`, `handle_elim`, or `handle_plim` of the action, which do nothing. Thus the byte +16 of the action
+    /// stays 0, and the result is `false`. O(1).
     fn check_parameters(&mut self, si: &impl Nr2Interface, start: [f64; 2], relative: f64) -> bool {
         self.x = start;
-        if !self.bracket(si, relative) {
-            return false;
-        }
-        for i in 0..2 {
-            let x = self.x[i];
-            assert!(
-                !(relative > (x - self.lower[i]).abs() || relative > (x - self.upper[i]).abs()),
-                "the bound action of DCM2_newtraph_2D::check_parameters (0x74aeb0) for the variable {i} comes with \
-                 task B.3"
-            );
-        }
+        let _ = self.bracket(si, relative);
         false
     }
 

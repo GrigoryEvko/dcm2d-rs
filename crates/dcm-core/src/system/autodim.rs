@@ -184,6 +184,16 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// For the steps that have no port: refer to [`generate`] and [`apply`].
     pub fn autodimension(&mut self, block: bool) -> i32 {
+        self.open_master_statuses();
+        let result = self.autodimension_window(block);
+        self.close_master_statuses();
+        result
+    }
+
+    /// The steps of [`Self::autodimension`] between the unlock of the master solve statuses and their lock. After
+    /// `merge_all`, the main partition gets `DCM2_unlock_ids_solve_statuses` (0x63cea0, 0x63ced0) until the options go
+    /// back.
+    fn autodimension_window(&mut self, block: bool) -> i32 {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         self.last_result = dcm_types::enums::EvaluationType::NotEval;
@@ -205,6 +215,7 @@ impl<F: Application + Automatic> System<F> {
         }
         let merged = self.merge_all();
         let main = self.main;
+        self.unlock_partition_statuses(&[main]);
         let options = self.enter_autodim_options(block);
         self.use_g2(main);
         self.refresh_partition_with(main, true, 3, 15);
@@ -218,6 +229,7 @@ impl<F: Application + Automatic> System<F> {
         }
         let result = self.partition_autodimension(main, initial, evaluated, block);
         self.exit_autodim_options(options);
+        self.lock_partition_statuses(&[main]);
         result
     }
 

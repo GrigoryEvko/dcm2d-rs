@@ -372,23 +372,27 @@ impl<F: Application> System<F> {
     /// the two bonds) with an application pointer (the data +24). Without the pointer, the test goes to the directed
     /// d node (slot 80), which is null (0x2874b0) for each d node that is not a `DCM2_directed_d_node`. O(1).
     ///
-    /// # Panics
-    ///
-    /// For a `DCM2_directed_d_node`: its slot 80 (0x416d90) and its passive test are not ported.
+    /// Slot 80 of a `DCM2_directed_d_node` (0x416d90) gives the node itself. Its slot 106 (`passive`) is the base
+    /// slot, thus the second passive test gives the result of the first. Then the result is the application pointer
+    /// of the data of the original DISTANCE (+312).
     fn valid_stepping_d(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         if node.kind != ConstraintKind::DISTANCE {
             return false;
         }
-        assert!(
-            !self.d_is_directed(d),
-            "valid_dnode (0x9d4730) of a DCM2_directed_d_node (slot 80, 0x416d90) is not ported"
-        );
         let [h1, h2] = node.bonds;
         if self.bonds[h1].passive && self.bonds[h2].passive {
             return false;
         }
-        node.data.has_app
+        if node.data.has_app {
+            return true;
+        }
+        match node.directed_class {
+            Some(crate::system::directed::DirectedClass::Directed { original, .. }) => {
+                self.d_nodes[original].data.has_app
+            }
+            _ => false,
+        }
     }
 
     /// `DCM2_distance_step_handler::valid_rnode(r)` (0x9d4840): an r node that is not passive (slot 106, the radius
