@@ -76,7 +76,7 @@ fn two_partners_of_a_line_in_one_identity_class_stop() {
     let main = s.main;
     s.g_nodes[e1.other].identity_class = 4;
     s.g_nodes[e2.other].identity_class = 4;
-    let _ = s.level_two_bonds(main, line, e1, e2, false);
+    let _ = s.level_two_bonds(main, line, (e1, e2), false, false);
 }
 
 /// Two ellipses (alias parametrics) in one identity class as the partners of a line go to the relax parameter test,
@@ -114,9 +114,13 @@ fn an_internal_equal_distance_gives_the_level_2_in_gen() {
         other: g[2],
     };
     let e2 = End { d: d12, other: g[0] };
-    assert_eq!(s.level_two_bonds(main, g[3], e1, e2, true), 2);
-    assert_eq!(s.level_two_bonds(main, g[3], e2, e1, true), 2);
-    assert_eq!(s.level_two_bonds(main, g[3], e1, e2, false), 1, "no want gives 1 first");
+    assert_eq!(s.level_two_bonds(main, g[3], (e1, e2), false, true), 2);
+    assert_eq!(s.level_two_bonds(main, g[3], (e2, e1), false, true), 2);
+    assert_eq!(
+        s.level_two_bonds(main, g[3], (e1, e2), false, false),
+        1,
+        "no want gives 1 first"
+    );
 }
 
 /// From the disassembly (0x914f01 thru 0x91681a), measured with `gdb` in the generated model of the seed 2093: the GEN

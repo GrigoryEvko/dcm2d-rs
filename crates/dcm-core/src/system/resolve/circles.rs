@@ -1008,7 +1008,7 @@ mod tests {
         assert!(s.identical_partners_level(ea, eb));
         assert!(s.identical_partners_level(eb, ea));
         let main = s.main;
-        assert_eq!(s.level_two_bonds(main, p, ea, eb, true), 0);
+        assert_eq!(s.level_two_bonds(main, p, (ea, eb), false, true), 0);
         s.g_nodes[a].identity_class = -2;
         s.g_nodes[b].identity_class = -2;
         assert!(!s.identical_partners_level(ea, eb), "a negative class is not a class");

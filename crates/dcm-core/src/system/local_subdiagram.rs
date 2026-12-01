@@ -215,10 +215,11 @@ impl<F: Application> System<F> {
             counts.other += freedoms - (internal + angular);
             counts.internal += internal;
         }
+        let mut seen = Vec::new();
         for v in &s.v {
             match v.node {
                 VNode::D(d) => {
-                    if !self.locate_d_record(d, &mut counts) {
+                    if !self.locate_d_record(d, &mut counts, &mut seen) {
                         return None;
                     }
                 }
@@ -280,6 +281,11 @@ impl<F: Application> System<F> {
     ///   angular, internal, and other freedoms.
     /// - An angle d node (slot 204, `angle(false)`) subtracts 1 from a1.
     /// - The types 15 and 24 give the result 0 (the byte +3676 is clear).
+    /// - A `PARAMETER_VALUE` (46) subtracts 1 from a1 if the g node of its second bond is a line, else from a2
+    ///   (LABEL_64). An internal equal parameter value (`an_internal_equal_parameter_value`, 0x40caa0) first looks
+    ///   at its equal parameter (slot 77) in `seen`, the local array of the original: if a g node of `seen` has the
+    ///   same identity class (+144), and the class is more than 0, the d node subtracts nothing. Else its equal
+    ///   parameter goes into `seen`.
     /// - Each other d node subtracts its rows (`n_constraints`) from a2. The bytes +3676 and +3677 are clear.
     ///
     /// In `x2_comsol_params` (step 130, measured with `gdb`) the COINCIDENT 10, the DISTANCE 44, and the DISTANCE 47
@@ -287,8 +293,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 8 (the table `CSWTCH_606`), 46 (`PARAMETER_VALUE`), and 66 (the flag of its dependee).
-    fn locate_d_record(&self, d: Id<DNode>, counts: &mut LocateCounts) -> bool {
+    /// For the types 8 (the table `CSWTCH_606`) and 66 (the flag of its dependee).
+    fn locate_d_record(&self, d: Id<DNode>, counts: &mut LocateCounts, seen: &mut Vec<Id<GNode>>) -> bool {
         let node = &self.d_nodes[d];
         if node.flags & D_IDENTITY != 0 {
             let g = self.bonds[node.bonds[0]].g_node;
@@ -307,7 +313,32 @@ impl<F: Application> System<F> {
         }
         match node.kind.0 {
             15 | 24 => false,
-            t @ (8 | 46 | 66) => {
+            46 => {
+                if node.equal.is_some() {
+                    // `an_internal_equal_parameter_value` (0x40caa0) and slot 77 (`equal_size`): the equal parameter
+                    // of an internal d node counts one time for each identity class (+144) that is more than 0.
+                    let size = self
+                        .equal_size_of_d(d)
+                        .expect("an internal equal parameter value has its equal size");
+                    let class = self.g_nodes[size].identity_class;
+                    if seen.iter().any(|&s| {
+                        let c = self.g_nodes[s].identity_class;
+                        c > 0 && c == class
+                    }) {
+                        return true;
+                    }
+                    seen.push(size);
+                }
+                // LABEL_64: the geometry of the second bond (d +120, then +64) is a line (type 1): a1, else a2.
+                let other = self.bonds[node.bonds[1]].g_node;
+                if self.geometry(other).kind == GeometryKind::LINE {
+                    counts.angular -= 1;
+                } else {
+                    counts.other -= 1;
+                }
+                true
+            }
+            t @ (8 | 66) => {
                 panic!("the d record of the type {t} of locate_subdiagram (0x6873a0) comes with task N.3")
             }
             _ => {
@@ -993,6 +1024,32 @@ mod tests {
         assert_eq!((counts, sub.g.len(), sub.equations.len()), (measured, 1, 1));
         assert_eq!(s.local_subdiagram_resolvable(c), 23);
         assert!(s.active_term_component(c, 2) && !s.active_term_component(c, 3));
+    }
+
+    /// The point 2 at (3, 1) and a PARAMETER_VALUE d node from the curve 1 (`curve`) to the point.
+    fn point_with_parameter_value(curve: Shape) -> (System<TestApp>, Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, curve);
+        app.shapes.insert(2, Shape::Point([3.0, 1.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a curve");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let list = s.partitions[s.partition_of(p)].system_dimensions;
+        let d = s.construct_plain_d_node(p, c, crate::model::ConstraintKind::PARAMETER_VALUE, list);
+        s.activate(d);
+        (s, d)
+    }
+
+    #[test]
+    fn a_parameter_value_subtracts_from_a1_for_a_line_and_from_a2_for_each_other_geometry() {
+        let (s, d) = point_with_parameter_value(Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let mut counts = LocateCounts::default();
+        assert!(s.locate_d_record(d, &mut counts, &mut Vec::new()));
+        assert_eq!((counts.angular, counts.other), (-1, 0));
+        let (s, d) = point_with_parameter_value(Shape::Circle([0.0, 0.0], 1.0));
+        let mut counts = LocateCounts::default();
+        assert!(s.locate_d_record(d, &mut counts, &mut Vec::new()));
+        assert_eq!((counts.angular, counts.other), (0, -1));
     }
 
     /// The solve of `e2_equation_g_node` without the distance: the rank test gives 12 residual callbacks before the

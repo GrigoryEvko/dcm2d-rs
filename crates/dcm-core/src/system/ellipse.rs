@@ -399,10 +399,18 @@ impl<F: Application> System<F> {
     /// 2. The active bonds from the head, by the type of the d node: 0 and 7 (and 6 after its count) count one
     ///    position constraint, and `an_alias_parametric` of the partner. A third one goes to `locally_resolvable`. 1, 4,
     ///    and 5 count one constraint. 2 counts two (a second one gives 0). 44 and 45 count one, with the radius of the
-    ///    same type. 73, 75, 76, 77, and 80 give 0. Each other type counts nothing. A COINCIDENT (6) with bit 0 of
-    ///    +296 gives 4 if it is the only constraint.
-    /// 3. After each bond: more than 5 constraints, two of the types 1, 4, and 5, or two of a radius gives 0.
-    /// 4. The end: the tests of the decompiled lines 239 to 294 give 4, 3, 0, or `locally_resolvable`.
+    ///    same type. 73, 75, 76, 77, and 80 give 0. A DEPENDENCE (15) or a SIMPLE_DEPENDENCE (24) whose dependee is
+    ///    `g` gives 0. Each other type counts nothing. A COINCIDENT (6) with bit 0 of +296 gives 4 if it is the only
+    ///    constraint.
+    /// 3. A PARAMETER_VALUE (46) goes to `locally_resolvable` if an earlier one has `g` as its first end and is not
+    ///    an internal equal parameter value. Else, with `g` as its first end, it counts in v80, an internal equal
+    ///    parameter value also counts in v47, and v88 gets the geometry type of its second end. With `g` as its
+    ///    second end, it counts in v79. A PARAMETER_VALUE that is not an internal equal dimension counts one
+    ///    constraint.
+    /// 4. After each bond: more than 5 constraints, two of the types 1, 4, and 5, two of a radius, or two internal
+    ///    equal parameter values (v47) give 0.
+    /// 5. The end: the tests of the decompiled lines 239 to 294 give 4, 3, 0, or `locally_resolvable`. LABEL_92 gives
+    ///    4 if v80 is 0, or if v80 is 1 and v88 is not a line (type 1).
     ///
     /// `locally_resolvable(alt, 0)` (0x9095e0) of an ellipse is `locally_numerical_resolvable(0)` (0x909090). Measured
     /// with `gdb` in the generated CAD model of seed 12854: `star_set_resolvable`, `partial_star_resolvable`, and
@@ -410,7 +418,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the d node types 15, 24, 40, 42, 46, 64, and 71, for two position constraints with all the partners of
+    /// For the d node types 40, 42, 64, and 71, for two position constraints with all the partners of
     /// the line test (`line_through_points`, task B.3), and for the panics of `locally_numerical_resolvable`.
     #[must_use]
     pub(crate) fn ellipse_resolvable(&self, g: Id<GNode>) -> i32 {
@@ -444,8 +452,11 @@ impl<F: Application> System<F> {
         }
         let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);
         // The names of the decompiled text: v13 (types 1, 4, 5), v18 (44), v16 (45), v49 (2), v50 (6), v48 (0, 6,
-        // 7), v86 (a parametric partner), and the partners v82 (2), v83 (4, 5), v84 and v81 (6).
+        // 7), v86 (a parametric partner), and the partners v82 (2), v83 (4, 5), v84 and v81 (6). For the type 46:
+        // v80 (g is the first end), v79 (g is the second end), v47 (an internal equal parameter value with g as the
+        // first end), and v88 (the geometry type of the second end of the last type 46 with g as the first end).
         let (mut v13, mut v18, mut v16, mut v49, mut v50, mut v48) = (0, 0, 0, 0, 0, 0);
+        let (mut v79, mut v80, mut v47, mut v88) = (0, 0, 0, 23);
         let mut v86 = false;
         let (mut v81, mut v82, mut v83, mut v84) = (None, None, None, None);
         for &h in bonds.iter().take(usize::try_from(count).unwrap_or(0)) {
@@ -480,7 +491,26 @@ impl<F: Application> System<F> {
                 45 if minor == 1 => return 0,
                 45 => (v16, n) = (v16 + 1, n + 1),
                 73 | 75 | 76 | 77 | 80 => return 0,
-                15 | 24 | 40 | 42 | 46 | 64 | 71 => {
+                // The case 0x2E: v22 is v47 ^ 1 & (v80 > 0), and the test of LABEL_13 keeps v47 at 0 or 1.
+                46 if v47 == 0 && v80 > 0 => return locally(self),
+                46 => {
+                    let node = &self.d_nodes[d];
+                    if self.bonds[node.bonds[0]].g_node == g {
+                        // `an_internal_equal_parameter_value` (0x40caa0): the handler +288 of a type 46.
+                        v47 += i32::from(node.equal.is_some());
+                        v80 += 1;
+                        v88 = self.geometry(self.bonds[node.bonds[1]].g_node).kind.0;
+                    } else {
+                        v79 += 1;
+                    }
+                    if !self.an_internal_equal_dimension(d) {
+                        n += 1;
+                    }
+                }
+                // The cases 0xF and 0x18: v22 is set if g is the dependee (the g node of the second bond).
+                15 | 24 if self.d_dependee(d) == Some(g) => return 0,
+                15 | 24 => {}
+                40 | 42 | 64 | 71 => {
                     panic!("the d node type {kind} in DCM2_g_node::ellipse_resolvable (0x9096c0) comes with task B.3")
                 }
                 _ => {}
@@ -493,11 +523,19 @@ impl<F: Application> System<F> {
                 v48 += 1;
                 v86 = self.an_alias_parametric(partner);
             }
-            if n > 5 || v13 > 1 || v18 + major > 1 || v16 + minor > 1 {
+            if n > 5 || v13 > 1 || v18 + major > 1 || v16 + minor > 1 || v47 > 1 {
                 return 0;
             }
         }
         let (v14, v15, v23, v24) = (major, minor, v18 + major, v16 + minor);
+        // LABEL_92: no type 46 with g as the first end, or one whose second end is not a line, gives 4.
+        let label_92 = |s: &Self| {
+            if v80 == 0 || (v80 == 1 && v88 != 1) {
+                4
+            } else {
+                locally(s)
+            }
+        };
         match v48 {
             2 => {
                 if n != 5 || v83.is_none() || v81.is_none() || v84.is_none() || v82.is_none() {
@@ -507,31 +545,40 @@ impl<F: Application> System<F> {
                     "DCM2_g_node::line_through_points in DCM2_g_node::ellipse_resolvable (0x9096c0) comes with task B.3"
                 )
             }
-            // With no type 46 or 71 (v79 = v80 = 0), the tests of v13 and LABEL_92 give 4.
             1 if v49 == 0 => {
-                if v13 + v15 + v16 + v23 != n - 1 && v16 | v18 | v15 | v14 != 0 {
-                    locally(self)
-                } else {
+                if v13 + v15 + v16 + v23 == n - 1 {
                     4
+                } else if v16 | v18 | v15 | v14 != 0 {
+                    locally(self)
+                } else if v13 == 0 {
+                    if v79 + v80 > 1 { locally(self) } else { 4 }
+                } else {
+                    label_92(self)
                 }
             }
             1 => {
-                if v86 || v16 | v18 | v14 | v15 != 0 {
+                if v86 || (v16 | v18 | v14 | v15 | (v80 + v79)) != 0 {
                     locally(self)
+                } else if v13 != 0 {
+                    label_92(self)
                 } else {
                     4
                 }
             }
             _ => {
-                if v15 + v16 + v14 + v18 + v49 + v13 != n && (v18 > 1 || v16 > 1) {
-                    if v49 != 0 && v23 != 1 && v13 == 0 && v24 == 0 {
-                        0
-                    } else {
-                        3
+                if v15 + v16 + v14 + v18 + v49 + v13 != n {
+                    if v79 + v80 != 0 {
+                        return 0;
                     }
-                } else {
-                    4
+                    if v18 > 1 || v16 > 1 {
+                        return if v49 != 0 && v23 != 1 && v13 == 0 && v24 == 0 {
+                            0
+                        } else {
+                            3
+                        };
+                    }
                 }
+                4
             }
         }
     }
@@ -1167,6 +1214,43 @@ mod tests {
         // A second MAJOR_RADIUS gives 0.
         s.add_r(AppPtr::from_addr(13), e).expect("a major radius");
         assert_eq!(s.ellipse_resolvable(e), 0);
+    }
+
+    /// The ellipse 1, the point 2, and a PARAMETER_VALUE d node from the ellipse to the point (or from the point to
+    /// the ellipse, with `reversed`). The d node is not an internal equal parameter value.
+    fn system_with_parameter_value(reversed: bool) -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+        use crate::model::ConstraintKind;
+        let mut s = system();
+        s.app.shapes.insert(2, Shape::Point([3.5, 1.0]));
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let list = s.partitions[s.partition_of(e)].system_dimensions;
+        let (g1, g2) = if reversed { (p, e) } else { (e, p) };
+        let d = s.construct_plain_d_node(g1, g2, ConstraintKind::PARAMETER_VALUE, list);
+        s.activate(d);
+        (s, e, p)
+    }
+
+    #[test]
+    fn a_parameter_value_with_no_other_constraint_gives_0() {
+        // v6 = 1 is not the sum 0 of the counts, and v80 (the ellipse first) or v79 (the ellipse second) is 1.
+        for reversed in [false, true] {
+            let (s, e, _) = system_with_parameter_value(reversed);
+            assert_eq!(s.g_nodes[e].bond_counts.0[0], 1);
+            assert_eq!(s.ellipse_resolvable(e), 0);
+        }
+    }
+
+    #[test]
+    fn a_second_parameter_value_from_the_ellipse_goes_to_the_local_subdiagram() {
+        // The first PARAMETER_VALUE sets v80, and it is not an internal equal parameter value (v47 is 0). Thus the
+        // second one goes to `locally_resolvable`.
+        use crate::model::ConstraintKind;
+        let (mut s, e, p) = system_with_parameter_value(false);
+        let list = s.partitions[s.partition_of(e)].system_dimensions;
+        let d = s.construct_plain_d_node(e, p, ConstraintKind::PARAMETER_VALUE, list);
+        s.activate(d);
+        assert_eq!(s.ellipse_resolvable(e), s.locally_numerical_resolvable(e, 0));
     }
 
     #[test]
