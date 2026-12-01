@@ -156,7 +156,10 @@ impl<F: Application> System<F> {
         };
         end.dword_32 = 0;
         let v = end.vector(state, true);
-        if !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
+        // A help point dimension at +136 with a help vector on the geometry of the end (slot 20, `dimension_point(null,
+        // g)`, 0x380800) gives the status 0 at once: no callback.
+        let sourced = self.d_nodes[d].data.vector_source[i].is_some();
+        if !sourced && !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
             let data = &self.d_nodes[d].data;
             assert!(
                 data.internal_source.is_none() || self.dimension_has_variable(d),

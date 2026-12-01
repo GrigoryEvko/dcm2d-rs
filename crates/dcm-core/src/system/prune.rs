@@ -432,7 +432,19 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         // The original writes the result into +2508 (0x64488f), and the constructor of a split child reads it.
         self.partitions[p].plan.identity_count = self.prune_identity(p);
-        self.aborts(6)?;
+        // The rules of the normals (lines 542 to 571), each one after an abort test. The original ignores their
+        // results.
+        self.aborts(1)?;
+        self.prune_identical_normals(p);
+        self.aborts(1)?;
+        self.prune_circle_normals(p);
+        self.aborts(1)?;
+        self.prune_circle_normals_2(p);
+        self.aborts(1)?;
+        self.prune_circle_normals_3(p);
+        self.aborts(1)?;
+        self.process_normal_constraints(p);
+        self.aborts(1)?;
         self.guard_process_zero_distance_rigid(p);
         self.imply_ellipse_cardinal_points(p);
         self.prune_reflexive(p);

@@ -272,7 +272,8 @@ impl<F: Application> System<F> {
     /// 4. A TANGENT with a tangent alignment a that is not 2 or 3 (an unsigned compare of a − 2 with 1): with s = 1
     ///    for a = 0, else −1, and the directions t3 and t4 of [`direction_at_hp`] at h3 on g1 and at h4 on g2, the
     ///    result is 1 if s·(t3 · t4) ≤ 0.
-    /// 5. Slot 208 (`normal_d_node`, 0x287630) of the base class gives null.
+    /// 5. Slot 208 (`normal_d_node`): for a NORMAL, the test of [`Self::normal_alignment_sign`]. The base class
+    ///    (0x287630) gives null.
     /// 6. [`Self::half_spaces_satisfied`] of h3 and h4 `false` gives 1. Else the result is 3 if e1 ≤ L and e2 ≤ L, or
     ///    if option 10270 (`FMS_CHECK_HP`) is off, else 4 (`DCM_SS_HELP_POINTS_NOT_SATISFIED`).
     ///
@@ -284,13 +285,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a NORMAL d node (`DCM2_normal_d_node::normal_d_node`, 0x743eb0, task S.3), for a part child at an end
+    /// For a NORMAL that is not a `DCM2_normal_d_node` (task S.3), for a part child at an end
     /// (task K.3), and for the panics of [`relaxed_hps`], [`direction_at_hp`], and [`Self::half_spaces_satisfied`].
     pub(super) fn help_points_model_satisfied(&self, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
         assert!(
-            node.kind != ConstraintKind::NORMAL,
-            "DCM2_normal_d_node::normal_d_node (0x743eb0) in DCM2_d_node::model_satisfied (0x6fc570) comes with task S.3"
+            node.kind != ConstraintKind::NORMAL || self.is_normal_d(d),
+            "a NORMAL that is not a DCM2_normal_d_node in DCM2_d_node::model_satisfied (0x6fc570) comes with task S.3"
         );
         self.assert_no_satisfied_reads(d);
         let globals = self.bond_globals();
@@ -329,6 +330,12 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        if let Some(s) = self.normal_alignment_sign(d) {
+            let (t3, t4) = (direction_at_hp(&h3, &g1, &view), direction_at_hp(&h4, &g2, &view));
+            if t3.cross(t4) * s <= 0.0 {
+                return SS_NOT_SATISFIED;
+            }
+        }
         if !self.half_spaces_satisfied(d) {
             return SS_NOT_SATISFIED;
         }
@@ -336,6 +343,30 @@ impl<F: Application> System<F> {
             SS_SATISFIED
         } else {
             SS_HELP_POINTS_NOT_SATISFIED
+        }
+    }
+
+    /// The sign of the normal alignment test of `DCM2_d_node::model_satisfied` (0x6fc570, decompiled lines 222 to 263)
+    /// for the d node `d`: slot 208 (`normal_d_node`) gives the node itself for a `DCM2_normal_d_node`, and null for
+    /// each other d node (`None`). O(1).
+    ///
+    /// With the normal alignment (data +84) 3, or 2 with no support array (+312, also through +320) or a PERPENDICULAR
+    /// support (7) with the circle root 0 of the chirality 1, there is no test (`None`). The alignment 1 gives 1.0, the
+    /// alignment 2 gives −1.0 if `(root − 1) & 2` is not 0, else 1.0, and each other alignment gives −1.0. The caller
+    /// then gives the result 1 if `s·(t3 × t4) ≤ 0` for the directions t3 and t4 of the curves at the turning points.
+    fn normal_alignment_sign(&self, d: Id<DNode>) -> Option<f64> {
+        let class = self.normal_class(d)?;
+        match self.d_nodes[d].data.alignments[3] {
+            3 => None,
+            2 => {
+                let supports = class
+                    .real
+                    .map_or(class.supports, |r| self.normal_class(r).and_then(|c| c.supports))?;
+                let root = self.d_nodes[supports[7]?].circle_roots[1];
+                (root != 0).then_some(if (root - 1) & 2 != 0 { -1.0 } else { 1.0 })
+            }
+            1 => Some(1.0),
+            _ => Some(-1.0),
         }
     }
 

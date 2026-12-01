@@ -150,8 +150,8 @@ impl<F: Application> System<F> {
             "the replay path of add_d comes with task K.4"
         );
         assert!(
-            !matches!(kind.0, 18..=22 | 36),
-            "the normal and the equal derivative d nodes come with tasks B.3 and B.4"
+            !matches!(kind.0, 19..=22 | 36),
+            "the equal derivative d nodes (0x45edb0) come with tasks B.3 and B.4"
         );
         match self.partitions[p].e_status {
             4 => {
@@ -162,6 +162,11 @@ impl<F: Application> System<F> {
             _ => self.reset(p, true),
         }
         let d = self.new_d_node(p, ad, g1, g2, kind);
+        if kind == ConstraintKind::NORMAL {
+            // The constructor of `DCM2_normal_d_node` (0x73ea00) after the base constructor: +312 is null, and +320 is
+            // the node itself. With no `DCM2_dimension` argument, the data +84 does not change.
+            self.d_nodes[d].normal = Some(super::normal::NormalPart::Normal(Default::default()));
+        }
         self.just_constructed(d);
         self.activate(d);
         self.update_d_cache(d, true);
@@ -237,6 +242,7 @@ impl<F: Application> System<F> {
             star: None,
             equal: None,
             directed_class: None,
+            normal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
@@ -415,11 +421,13 @@ impl<F: Application> System<F> {
                 0 | 1 | 31 => self.globals.options.get(10340) != 0,
                 _ => false,
             };
+        // Slot 207 (`normal_constraint`): 1 for a `DCM2_normal_d_node` (0x743ea0), 0 in the base class.
+        let normal = self.is_normal_d(d);
         let f = &mut self.d_nodes[d].data.flags;
         for (bit, on) in [
             (flags::READ_PP_ALIGNMENT, pp),
             (flags::READ_TAN_ALIGNMENT, t == 7),
-            (flags::READ_NORM_ALIGNMENT, false),
+            (flags::READ_NORM_ALIGNMENT, normal),
             (flags::READ_RIGIDITY, rigid),
             (flags::READ_ED_ALIGNMENT, matches!(t, 19..=22 | 36)),
         ] {
@@ -472,9 +480,11 @@ impl<F: Application> System<F> {
         self.activate_roots(d);
         let node = &mut self.d_nodes[d];
         node.flags &= !2;
-        // `classify_help_point_type` (0x40b020): 0 with no help point.
+        // `classify_help_point_type` (0x40b020): 0 with no help point. Slot 261 of a normal support d node (0x3fe3b0)
+        // writes 0.
         match node.data.help_points {
             [false, false] => node.help_point_class = 0,
+            _ if matches!(node.normal, Some(super::normal::NormalPart::Support { .. })) => node.help_point_class = 0,
             _ => self.classify_help_point_type(d),
         }
         // Decompiled lines 38 thru 52: a d node with a handler (+288) gets the value of its measure.
@@ -626,8 +636,20 @@ impl<F: Application> System<F> {
             }
             if let VNode::D(d) = v {
                 self.read_half_spaces(d, ad);
+                if f & flags::READ_NORM_ALIGNMENT != 0 {
+                    // `DCM2_frustum_wrapper::normal_alignment` (0x55d440) with the application pointers of the
+                    // geometries of the two ends. It does not filter the answer.
+                    assert!(
+                        !ad.is_null() && f & flags::VALUE_ARGUMENT == 0,
+                        "the normal alignment with no application pointer (slot 26 of the internal dimension) or from \
+                         the PGM frustum (0x55d440) comes with task B.4"
+                    );
+                    let [h1, h2] = self.d_nodes[d].bonds;
+                    let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+                    let (a1, a2) = (self.geometry(g1).app, self.geometry(g2).app);
+                    self.d_nodes[d].data.alignments[3] = self.app.normal_alignment(ad, a1, a2).0;
+                }
             }
-            // F bit 0x40000000 (normal alignment) is never set for a plain d node or an r node.
         }
         let option_10430 = self.globals.options.flag(10430);
         let data = match v {
@@ -835,7 +857,7 @@ impl<F: Application> System<F> {
     ///
     /// The cached pp alignment writes the logicals. Then the pp counter (global data +172) increases if the
     /// constraint solvability state is 2 or 4, the alignment is not 0, and bit 2 of d node +296 is clear.
-    fn set_logicals_from_cached_pp_alignment(&mut self, d: Id<DNode>) {
+    pub(crate) fn set_logicals_from_cached_pp_alignment(&mut self, d: Id<DNode>) {
         let a = self.d_nodes[d].data.pp_alignment();
         self.d_nodes[d].data.set_pp_alignment_logicals(a);
         // The original calls slot 276 before the other tests. The state has no side effect.

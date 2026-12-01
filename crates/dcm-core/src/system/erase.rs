@@ -298,6 +298,12 @@ impl<F: Application> System<F> {
                 self.d_nodes[d].star.is_none() && !self.symmetric_equal_radii.contains_key(&d),
                 "the erase of a SYMMETRIC d node with its star or its equal radii (0x415110) comes with task B.4"
             ),
+            // `DCM2_normal_d_node::erase` (0x7403f0): slot 37 (`clean_up`), then the base erase. The reset before
+            // cleaned up the node.
+            ConstraintKind::NORMAL => assert!(
+                self.normal_class(d).is_none_or(|c| c.supports.is_none()),
+                "the erase of a NORMAL d node with its support d nodes (0x7403f0) comes with task B.4"
+            ),
             _ => {}
         }
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.

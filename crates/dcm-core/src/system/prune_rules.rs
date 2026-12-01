@@ -10,11 +10,6 @@
 //!
 //! | Line | Rule | Entry test | Stop of the port |
 //! |---|---|---|---|
-//! | 542 | `DCM2_prune_identical_normals` (0x73f080) | the NORMAL count (+96) is not 0 | `add_d` stops for the type 18 |
-//! | 549 | `DCM2_prune_circle_normals` (0x7423e0) | the circle count (+12) and +96 are not 0 | the same |
-//! | 556 | `DCM2_prune_circle_normals_2` (0x73f190) | +96 is more than 1 | the same |
-//! | 563 | `DCM2_prune_circle_normals_3` (0x73f7a0) | +96 is more than 1 | the same |
-//! | 571 | `process_normal_constraints` (0x73e7f0) | +96 is not 0 | the same |
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
 //! | 403, 660, 666, 909, 1314, 2099 | the rules of the geometry counts | refer to `guard_geometry_count_rules` | `assert_counted_geometry` (module `prepare`) and the guard |
@@ -54,6 +49,8 @@
 //! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | none |
 //! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
+//!
+//! The five rules of the normals (lines 542 to 571) have a port with guards: refer to the module `normal_rules`.
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a port: refer to the module
 //! `graph_rules::identical_ellipses`. Its make of an IDENTICAL of two ellipses stops in `make_identical` (task B.4).

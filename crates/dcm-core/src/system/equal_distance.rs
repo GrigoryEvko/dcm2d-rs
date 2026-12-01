@@ -440,6 +440,7 @@ impl<F: Application> System<F> {
                 pruned: false,
             }),
             directed_class: None,
+            normal: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].system_dimensions;

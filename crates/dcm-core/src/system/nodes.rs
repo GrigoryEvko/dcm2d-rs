@@ -426,6 +426,9 @@ pub struct GNode {
     /// The object `DCM2_ig_dir_dist_line` at +336 of a line of a directed distance construction, or `None` for each
     /// other node. Refer to [`super::directed`].
     pub dir_dist_line: Option<super::directed::DirDistLine>,
+    /// The object `DCM2_ig_normal_point` or `DCM2_ig_normal_line` at +336 of a point or a line of the construction of
+    /// a normal d node, or `None` for each other node. Refer to [`super::normal`].
+    pub normal_ig: Option<super::normal::NormalIg>,
     /// The pp alignment class (+164) of `DCM2_pp_alignment_handler`: a multiple of 4 for the class, plus the rotation
     /// in quarter turns. The constructor (0x5e4ee0, the qword +160 at 0x5e505a) writes 0. Refer to
     /// [`super::pp_alignment`].
@@ -515,6 +518,7 @@ impl GNode {
             relative_transform: None,
             angular: None,
             dir_dist_line: None,
+            normal_ig: None,
             pp_class: 0,
             radius_freedom: None,
             ladder_set: None,
@@ -614,6 +618,10 @@ pub struct DNode {
     /// The part of the d node in the construction of a directed distance (+272 of the original DISTANCE, +312 thru
     /// +328 of the internal nodes), or `None` for each other d node. Refer to [`super::directed`].
     pub directed_class: Option<super::directed::DirectedClass>,
+    /// The part of the d node in a NORMAL constraint: a `DCM2_normal_d_node` (vtable 0xdf9000, the NORMAL of `add_d`)
+    /// or one of its `DCM2_normal_support_d_node` nodes (vtable 0xdba9c0). Each other d node has `None`. Refer to
+    /// [`super::normal`].
+    pub normal: Option<super::normal::NormalPart>,
 }
 
 impl Linked for DNode {

@@ -86,6 +86,10 @@ pub struct PlanState {
     /// of P and the line M, and of the COINCIDENT of M and the centre of C. `clean_up_nodes` (0x640850) empties the
     /// loop list.
     pub circle_on_line_loops: Vec<[Id<super::nodes::DNode>; 5]>,
+    /// The `DCM2_constraint_loop` objects ("implied_circle_on_line_1") of the make of `implied_circle_on_line_1`
+    /// (0x9e6900, `LABEL_49`): the calls of `add_implied_circle_on_line_1_loop` (0x9d8b70) with each path resolved to
+    /// its d nodes, and the new COINCIDENT of `add_implied`. `clean_up_nodes` (0x640850) empties the loop list.
+    pub circle_on_line_make_loops: Vec<super::graph_rules::IdenticalCircleLoop>,
     /// The `DCM2_constraint_loop` objects ("imply_identical_concentric_points") that
     /// `DCM2_imply_identical_concentric_points` (0xa3ed10) puts into the loop list of the partition (+256): the d
     /// nodes of the path between the two points and the new IDENTICAL. `clean_up_nodes` (0x640850) empties the loop

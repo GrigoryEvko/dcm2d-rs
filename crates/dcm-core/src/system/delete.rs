@@ -166,6 +166,15 @@ impl<F: Application> System<F> {
                         "the erase of a SYMMETRIC d node with its star or its equal radii (0x415110) is not in the slice"
                     );
                 }
+                // `DCM2_normal_d_node::erase` (0x7403f0) runs its slot 37 (`clean_up`, 0x7403c0) and then the base
+                // erase. The reset before cleaned up the node: it has no support array, and its bonds are on their
+                // initial g nodes.
+                crate::model::kinds::ConstraintKind::NORMAL if self.is_normal_d(d) => {
+                    assert!(
+                        self.normal_class(d).is_some_and(|c| c.supports.is_none()),
+                        "the erase of a NORMAL d node with its support d nodes (0x7403f0) comes with task B.4"
+                    );
+                }
                 _ => self.stop_at_override(d, 21),
             }
             self.erase_dimension_variable(d);

@@ -64,7 +64,7 @@ impl<F: Application> System<F> {
 
     /// The bond geometry of a g node with no read log. Each measure records the reads of a part child in the
     /// sequence of the original ([`LineRead`]), thus the readers do not record them again. O(1).
-    fn quiet_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
+    pub(super) fn quiet_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         BondGeometry {
             frustum: None,
             ..self.bond_geometry(g)
@@ -150,7 +150,7 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 26 | 40 | 41 | 42 | 46 | 47 | 48 | 63 => {
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 26 | 40 | 41 | 42 | 46 | 47 | 48 | 63 => {
                 SatisfiedMeasure::Measured
             }
             16 => SatisfiedMeasure::NotMeasured,
@@ -223,6 +223,10 @@ impl<F: Application> System<F> {
         // Decompiled lines 324 thru 328: after the handler +288 and the transforms of the two ends, slot 122
         // (`is_a_minimum`, 0x6f2670 of a `DCM2_minimum_d_node`) goes to LABEL_20, the result `true`. Measured with `gdb`
         // in the CAD model 1168: the minimum d node of a last chance after `minimise` gives 1.
+        if self.is_normal_d(d) {
+            // Slot 107 of a `DCM2_normal_d_node` (0x741280) does not call the base function.
+            return self.normal_satisfied(d, option);
+        }
         if node.equal.is_none() && self.is_a_minimum(d) {
             return true;
         }
