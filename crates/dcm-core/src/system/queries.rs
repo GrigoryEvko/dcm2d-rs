@@ -423,26 +423,15 @@ impl<F: Application> System<F> {
         Walk::first(entries, n)
     }
 
-    /// Return the public variable whose dimension is `node` (`DCM2_v_node::variable_g`): the v node of the first cf
-    /// node of the cf list +128 of the dimension. A d node reads `System::dimension_variables` in O(1). An r node
-    /// reads the g nodes in O(n): the port has no `DCM_add_vr` (task B.2), thus it finds none.
-    ///
-    /// # Panics
-    ///
-    /// If two variables have the same r node: the port does not keep the sequence of the cf list of a dimension
-    /// (task X.1, part r).
-    fn dimension_variable(&self, node: VNode, address: u32) -> Option<Id<GNode>> {
-        if let VNode::D(d) = node {
-            return self.dimension_variables.get(&d).copied();
+    /// Return the public variable whose dimension is `node` (`DCM2_v_node::variable_g`): the variable of the cf node
+    /// +128 of the dimension. A d node reads `System::dimension_variables`, and an r node its field
+    /// [`RNode::variable`](super::nodes::RNode::variable). `add_radius_variable` gives a second add the same variable,
+    /// thus an r node has one variable at most. O(1).
+    fn dimension_variable(&self, node: VNode) -> Option<Id<GNode>> {
+        match node {
+            VNode::D(d) => self.dimension_variables.get(&d).copied(),
+            VNode::R(r) => self.r_nodes[r].variable,
         }
-        let mut found = (self.g_nodes.iter())
-            .filter(|(_, g)| (g.public_variable.as_ref()).is_some_and(|variable| variable.dimension == Some(node)))
-            .map(|(v, _)| v);
-        let first = found.next();
-        if found.next().is_some() {
-            not_ported("the cf list of a dimension with two variables", address, WALKS);
-        }
-        first
     }
 
     /// `DCM2_idim_sys_manager::get_v_of_d(d, ...)` (0x697c60): `DCM2_d_node::get_v` (0x28a2e0) gives the variable of
@@ -454,7 +443,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn get_v_of_d(&self, d: Id<DNode>) -> Walk {
         let _ = &self.d_nodes[d];
-        let v = self.dimension_variable(VNode::D(d), 0x28_a2e0);
+        let v = self.dimension_variable(VNode::D(d));
         Walk::single(v.map(|v| self.g_entry(v)))
     }
 
@@ -467,7 +456,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn get_v_of_r(&self, r: Id<RNode>) -> Walk {
         let _ = &self.r_nodes[r];
-        let v = self.dimension_variable(VNode::R(r), 0x28_a6f0);
+        let v = self.dimension_variable(VNode::R(r));
         Walk::single(v.map(|v| self.g_entry(v)))
     }
 
@@ -673,7 +662,7 @@ impl<F: Application> System<F> {
         let mut walk = Walk::first(entries, n);
         walk.variables = (walk.written.iter())
             .map(|&(_, node, _)| match node {
-                Walked::D(d) => self.dimension_variable(VNode::D(d), 0x27_7e40).map(Walked::V),
+                Walked::D(d) => self.dimension_variable(VNode::D(d)).map(Walked::V),
                 _ => None,
             })
             .collect();
@@ -698,7 +687,7 @@ impl<F: Application> System<F> {
         let mut walk = Walk::first(entries, n);
         walk.variables = (walk.written.iter())
             .map(|&(_, node, _)| match node {
-                Walked::R(r) => self.dimension_variable(VNode::R(r), 0x27_8110).map(Walked::V),
+                Walked::R(r) => self.dimension_variable(VNode::R(r)).map(Walked::V),
                 _ => None,
             })
             .collect();

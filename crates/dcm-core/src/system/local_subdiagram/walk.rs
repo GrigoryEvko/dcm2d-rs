@@ -193,7 +193,8 @@ impl<F: Application> System<F> {
     ///    - The partner goes onto the fixed neighbours, if the d node has no bit 4 at +296. Then the walk of the
     ///      variable of the d node, or with a regenerating seed, the variable goes onto the fixed neighbours.
     ///    - The d node goes onto the v nodes, and its rows add to the dword +24 (`count_v`).
-    /// 5. The first (active count) radius bonds: the r node goes onto the v nodes (one row), and each adds 1 to a6.
+    /// 5. The first (active count) radius bonds: the r node goes onto the v nodes (one row). An r node with a variable
+    ///    (r +128) calls the walk of its variable. Each other r node adds 1 to a6.
     /// 6. The first (`n_active_cf`) cf nodes: a new e node goes onto the v nodes, and adds 1 to a6.
     /// 7. The first (active count) bonds again: a bond that is not passive, has no bit 2 at +296, and is not the
     ///    bond of the caller, goes on to its partner if the d node is a set bond of the kind, or if it is inside the
@@ -204,8 +205,8 @@ impl<F: Application> System<F> {
     /// For the paths that the scenarios do not reach: a variable of a chain. A partner of the star type 15 also puts
     /// the other two nodes of the star d node onto the fixed neighbours (refer to [`Self::star_other_two_nodes`]).
     /// An internal equal dimension (d +288) adds its equal size: refer to
-    /// [`Self::local_walk_equal_size`]. The port has no variable r node and no FOA solve
-    /// (`solving_for_foa` is false), thus the walk does not test them.
+    /// [`Self::local_walk_equal_size`]. The port has no FOA solve (`solving_for_foa` is false), thus the walk does not
+    /// test it.
     ///
     /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
     /// with offset curves. The port has no such node: the geometry types of the offset curves stop in the prepare (for
@@ -319,8 +320,10 @@ impl<F: Application> System<F> {
                 if data.push_v(LocalV::V(VNode::R(r))) {
                     data.rows += 1;
                 }
-                // The port has no variable r node (`DCM_add_vr`, task B.2).
-                if limit > 0 {
+                // An r node with a variable (+128, `DCM_add_vr`) calls the walk of its variable and adds nothing to a6.
+                if let Some(v) = self.r_nodes[r].variable {
+                    self.local_walk_variable(v, data);
+                } else if limit > 0 {
                     a6 += 1;
                     if a6 > limit {
                         return false;

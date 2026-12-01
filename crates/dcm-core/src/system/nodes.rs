@@ -697,6 +697,8 @@ pub struct RNode {
     /// The fields of a `DCM2_renormalise_r_node` (0x110 bytes, constructor 0x940a80, vtable 0xe0fff8), or `None` for
     /// each other r node. Refer to [`super::radius_freedom`].
     pub renormalise: Option<super::radius_freedom::Renormalise>,
+    /// The public variable of the cf node at +128 (`DCM2_v_node::variable_g`), from `DCM_add_vr`, or `None`
+    pub variable: Option<Id<GNode>>,
 }
 
 impl RNode {

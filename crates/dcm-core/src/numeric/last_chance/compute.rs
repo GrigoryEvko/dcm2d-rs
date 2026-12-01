@@ -307,13 +307,8 @@ impl<F: Application> System<F> {
         }
         match self.lc_variable_v(g) {
             None => false,
-            Some(v) => {
-                cf.owner
-                    != Cf::Dimension(match v {
-                        VNode::D(d) => d,
-                        VNode::R(_) => return true,
-                    })
-            }
+            Some(VNode::D(d)) => cf.owner != Cf::Dimension(d),
+            Some(VNode::R(r)) => cf.owner != Cf::Radius(r),
         }
     }
 
@@ -342,6 +337,8 @@ impl<F: Application> System<F> {
                 );
                 self.set_dimension_cf_passive(g, passive);
             }
+            // The cf node of the r node of a public variable (`DCM_add_vr`).
+            Cf::Radius(_) => self.set_dimension_cf_passive(g, passive),
         }
     }
 

@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::{CURVE_LENGTH, NOT_GEOMETRY_BITS, SET_TYPE_BITS, Search, SearchKind, not_in_slice};
+use super::{CURVE_LENGTH, NOT_GEOMETRY_BITS, SET_TYPE_BITS, Search, SearchKind};
 use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -242,9 +242,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with a search: the radius bonds of `g`. O(r).
     ///
     /// For each radius bond of the list (+176), also the passive bonds, `r_hit` ([`Self::search_r_hit`]). With
-    /// `true`, the variable of the r node (+128) would go into `next`. The port makes no variable of an r node
-    /// (`DCM_add_vr`, task B.2), and slot 77 (`equal_size`) of a plain r node is the base function. Thus no r node
-    /// gives a next node.
+    /// `true`, the variable of the r node (+128, `DCM_add_vr`) goes into `next` with no caller node. Slot 77
+    /// (`equal_size`) of a plain r node is the base function, thus an r node with no variable gives no next node.
     fn search_all_con_hr(&self, g: Id<GNode>, search: &mut Search, next: &mut NextNodes) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
@@ -267,15 +266,14 @@ impl<F: Application> System<F> {
     /// slot 8 of the two searches (0x269ae0) gives `true`, and the owner of the cf node (+56) goes into `next` with
     /// no caller node (`next(v_node)`, 0x26d580). O(t) in the cf nodes of `g`, and O(e·t) for a geometry.
     ///
-    /// The cf list and its sequence come from [`Self::cf_list`].
-    ///
-    /// # Panics
-    ///
-    /// For the variable of an r node (`DCM_add_vr`, task B.2).
+    /// The cf list and its sequence come from [`Self::cf_list`]. An r node (`DCM2_r_node::all_connected`, 0x93ddc0)
+    /// gives only its geometry (+120, its g node) to slot 2 of the search with its caller node, thus the port puts that
+    /// geometry into `next` in the place of the r node.
     fn search_cf_list(&self, g: Id<GNode>, next: &mut NextNodes) {
         next.extend(self.cf_list(g).into_iter().map(|(owner, _)| match owner {
             CfOwner::E(e) => (WalkNode::E(e), None),
             CfOwner::D(d) => (WalkNode::D(d), None),
+            CfOwner::R(r) => (WalkNode::G(self.r_nodes[r].g_node), None),
         }));
     }
 
@@ -342,7 +340,7 @@ impl<F: Application> System<F> {
         if equation.kind == EType::NON_LINEAR {
             return false;
         }
-        if !node.terms.is_empty() && node.terms.iter().any(|t| self.angle_freedom(t.variable)) {
+        if self.e_angle_equation(e) {
             return true;
         }
         let rigid = equation.kind == EType::RIGID_LINEAR;
@@ -359,17 +357,28 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `DCM2_e_node::angle_equation()` (slot 153, 0x458c70): an e node with terms, whose equation is a linear
+    /// expression (slot 7 of the equation, `DCM2_equation::linear_equation`, 0x45d760: not a non-linear equation),
+    /// and with a term of an angle freedom (`angle_freedom`, 0x2d3ec0). O(t) in the terms of `e`.
+    #[must_use]
+    pub fn e_angle_equation(&self, e: Id<ENode>) -> bool {
+        let node = &self.e_nodes[e];
+        node.equation.kind != EType::NON_LINEAR
+            && !node.terms.is_empty()
+            && node.terms.iter().any(|t| self.angle_freedom(t.variable))
+    }
+
     /// `DCM2_cf_node::angle_freedom()` (0x2d3ec0) of a term on `g`: slot 309 (`variable_g`) gives a variable, and
     /// `DCM2_variable_g_node::angular_freedoms` (0xb7c2b0) is more than 0. The variable of a dimension has an angular
-    /// freedom if its dimension is an angle (slot 105). A free variable has one only with an ic node of the type 5
-    /// (+536), which the port does not make. A geometry term gives `false`. O(n) in the g nodes for the variable of a
-    /// chain.
+    /// freedom if its dimension is an angle (slot 105, of a d node or of an r node). A free variable has one only with
+    /// an ic node of the type 5 (+536), which the port does not make. A geometry term gives `false`. O(n) in the g
+    /// nodes for the variable of a chain.
     fn angle_freedom(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if let Some(public) = node.public_variable.as_ref() {
             return match public.dimension {
                 Some(VNode::D(d)) => self.d_an_angle(d),
-                Some(VNode::R(_)) => not_in_slice("angular_freedoms of the variable of an r node", 0xb7_c2b0, "B.2"),
+                Some(VNode::R(r)) => self.r_an_angle(r),
                 None => false,
             };
         }

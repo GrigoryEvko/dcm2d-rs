@@ -26,9 +26,6 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) of the equations and variables comes with task {task}")
 }
 
-/// The task of the variables and of the linear equations.
-const EQUATIONS: &str = "B.2 (part a)";
-
 impl<F: Application> System<F> {
     /// Stop at an entry whose path with variables and equations has no port. The entry `function` (with its
     /// address) continues only if the system has no e node and no public variable. O(n) in the g nodes.
@@ -125,14 +122,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM_add_vr(ds, av, r)` (0x39a820): the variable of the dimension `r` on one geometry,
-    /// `DCM2_idimension_system::add_v(void *, DCM2_v_node *, bool *)` (0x62cb90).
+    /// `DCM2_idimension_system::add_v(void *, DCM2_v_node *, bool *)` (0x62cb90). Refer to
+    /// [`Self::add_radius_variable`].
     ///
     /// # Panics
     ///
-    /// Always: the port has no variables of an r node (task B.2).
+    /// As [`Self::add_radius_variable`].
     pub fn add_vr(&mut self, av: AppPtr, r: Id<RNode>) -> Id<GNode> {
-        let _ = (av, r);
-        not_ported("DCM_add_vr", 0x39_a820, EQUATIONS)
+        self.add_radius_variable(av, r)
     }
 
     /// `DCM_add_e(ds, ae)` (0x39a830): an equation, `DCM2_idimension_system::add_e(void *, bool)` (0x62cc90). Refer to

@@ -10,7 +10,7 @@ use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
 use crate::model::list::{Linked, Links, move_to_list};
-use crate::system::nodes::{DNode, GNode, VNode};
+use crate::system::nodes::{DNode, GNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
 
@@ -139,6 +139,8 @@ pub(crate) enum CfOwner {
     E(Id<ENode>),
     /// The d node of a dimension variable or of the variable of a chain
     D(Id<DNode>),
+    /// The r node of the variable of an r node (`DCM_add_vr`)
+    R(Id<super::nodes::RNode>),
 }
 
 impl<F: Application> System<F> {
@@ -152,23 +154,16 @@ impl<F: Application> System<F> {
     /// - A geometry: one cf node (`DCM2_gcf_node`) for each freedom of each g node term of a non-linear equation. The
     ///   port keeps no list in the geometry. It takes the e nodes from the newest creation number, and assumes that
     ///   the terms of the e nodes come in the sequence of the e nodes.
-    ///
-    /// # Panics
-    ///
-    /// For the variable of an r node (`DCM_add_vr`, task B.2).
     pub(crate) fn cf_list(&self, g: Id<GNode>) -> Vec<(CfOwner, bool)> {
         let node = &self.g_nodes[g];
-        if let Some(public) = node.public_variable.as_ref() {
-            assert!(
-                !matches!(public.dimension, Some(VNode::R(_))),
-                "the cf node of the variable of an r node in all_connected (0x5df9b0) comes with task B.2"
-            );
+        if node.public_variable.is_some() {
             return self
                 .public_cf_list(g)
                 .into_iter()
                 .map(|(cf, passive)| match cf {
                     Cf::Equation(e) => (CfOwner::E(e), passive),
                     Cf::Dimension(d) => (CfOwner::D(d), passive),
+                    Cf::Radius(r) => (CfOwner::R(r), passive),
                 })
                 .collect();
         }

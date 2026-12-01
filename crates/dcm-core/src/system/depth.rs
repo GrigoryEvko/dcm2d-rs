@@ -184,11 +184,12 @@ impl<F: Application> System<F> {
     ///    that is not this cf node, from the head. The port walks the active cf nodes and then the passive ones
     ///    ([`Self::active_cfs`] and the passive terms): the original moves a passive cf node to the tail of the list.
     /// 3. Then the d node of the cf node (+528, `variable_v`): its two ends (the g node of its first bond +120, then of
-    ///    the pair +64) get `d + 1`. The variable of a chain has only the cf node of its d node.
+    ///    the pair +64) get `d + 1`. The variable of a chain has only the cf node of its d node. An r node (slot 7,
+    ///    `an_r_node`) gives `d + 1` to the geometry of its actual r node (slot 67, the r node itself).
     ///
     /// # Panics
     ///
-    /// For the variable of an r node (`DCM_add_vr`, task B.2). Also for the panics of [`Self::g_set_depth`].
+    /// For the panics of [`Self::g_set_depth`].
     pub fn variable_set_depth(
         &mut self,
         v: Id<GNode>,
@@ -209,21 +210,15 @@ impl<F: Application> System<F> {
                 .into_iter()
                 .filter_map(|cf| match cf {
                     super::variable_solve::Cf::Equation(e) => Some(e),
-                    super::variable_solve::Cf::Dimension(_) => None,
+                    super::variable_solve::Cf::Dimension(_) | super::variable_solve::Cf::Radius(_) => None,
                 })
                 .collect();
             let passive = data.equations.iter().copied().filter(|e| !equations.contains(e));
             equations.extend(passive.collect::<Vec<_>>());
-            let dimension = match data.dimension {
-                None => None,
-                Some(super::nodes::VNode::D(dn)) => Some(dn),
-                Some(super::nodes::VNode::R(_)) => {
-                    panic!("set_depth (0xb7fb60) of the variable of an r node comes with task B.2")
-                }
-            };
-            (equations, dimension)
+            (equations, data.dimension)
         } else {
-            (Vec::new(), self.g_nodes[v].variable.as_ref().map(|chain| chain.d_node))
+            let chain = self.g_nodes[v].variable.as_ref();
+            (Vec::new(), chain.map(|chain| super::nodes::VNode::D(chain.d_node)))
         };
         for e in equations {
             for index in 0..self.e_nodes[e].terms.len() {
@@ -233,12 +228,19 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if let Some(dn) = dimension {
-            let [h1, h2] = self.d_nodes[dn].bonds;
-            for h in [h1, h2] {
-                let end = self.bonds[h].g_node;
+        match dimension {
+            Some(super::nodes::VNode::D(dn)) => {
+                let [h1, h2] = self.d_nodes[dn].bonds;
+                for h in [h1, h2] {
+                    let end = self.bonds[h].g_node;
+                    self.set_depth(end, d + 1, origin, rc, level + 1);
+                }
+            }
+            Some(super::nodes::VNode::R(r)) => {
+                let end = self.r_nodes[r].g_node;
                 self.set_depth(end, d + 1, origin, rc, level + 1);
             }
+            None => {}
         }
         true
     }

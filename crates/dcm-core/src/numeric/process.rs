@@ -538,8 +538,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an angle d node (slot 105, `D3U_closest_equivalent_angle` with the tolerance +104), for the variable of an
-    /// r node, and for the variable g node of a chain (task K.6c).
+    /// For an angle d node (slot 105, `D3U_closest_equivalent_angle` with the tolerance +104), and for the variable g
+    /// node of a chain (task K.6c). The variable of an r node measures its r node ([`Self::r_required_value`]).
     pub fn initialise_variables(&mut self, s: &Subdiagram) {
         let in_subdiagram = |d| s.v.iter().any(|v| v.node == VNode::D(d));
         for r in &s.g {
@@ -556,20 +556,21 @@ impl<F: Application> System<F> {
                 self.is_public_variable(v),
                 "initialise_variable (0xb7def0) of the variable g node of a chain comes with task K.6c"
             );
-            let d = match self.public_variable(v).dimension {
-                None => continue,
-                Some(VNode::D(d)) => d,
-                Some(VNode::R(_)) => {
-                    panic!("initialise_variable (0xb7def0) of the variable of an r node comes with task B.2")
-                }
-            };
-            assert!(
-                !self.d_an_angle(d),
-                "the closest equivalent angle of measure_value_from_vnode (0xb7d030) comes with task K.6c"
-            );
             let old = self.public_variable(v).value_in(self.globals.apply_state);
-            let value = self.d_required_value(d).unwrap_or(old);
-            self.public_variable_set_value(v, value);
+            let measured = match self.public_variable(v).dimension {
+                None => continue,
+                Some(VNode::D(d)) => {
+                    assert!(
+                        !self.d_an_angle(d),
+                        "the closest equivalent angle of measure_value_from_vnode (0xb7d030) comes with task K.6c"
+                    );
+                    self.d_required_value(d)
+                }
+                // Slot 94 of an r node is `DCM2_v_node::required_value` (0xb85640). `add_radius_variable` makes no
+                // variable of an angle r node.
+                Some(VNode::R(r)) => self.r_required_value(r),
+            };
+            self.public_variable_set_value(v, measured.unwrap_or(old));
         }
     }
 
@@ -1172,7 +1173,7 @@ impl<F: Application> System<F> {
     ///
     /// With "use best code" (`correct_fix_scaling_freedom`), and for the panics of
     /// `old_fix_scaling_freedom`.
-    pub fn fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
+    pub fn fix_scaling_freedom(&self, s: &mut Subdiagram) -> bool {
         if !s.flag_192 {
             return true;
         }
@@ -1192,7 +1193,10 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident` (0x5c4ab0, decompiled lines 79 to 101) with L and A (manager globals +88 and +96)
     /// before it reads the v records. If they are not coincident, the result is 1: a point first returns at once, and
     /// a line first goes to LABEL_47 with a type that is not 1. Each other pair of types gives 1. Else the v records
-    /// decide (LABEL_6, decompiled lines 118 to 185). An r node record goes to [`Self::r_node_scaling_record`]. Each d
+    /// decide (LABEL_6, decompiled lines 118 to 185), in the sequence of the v array (+72), which also holds the e
+    /// records ([`Subdiagram::v_array`]). An e record that is not scale invariant
+    /// ([`Self::e_scale_invariant`]) gives 1, and else it makes v57 its angle equation test
+    /// ([`Self::e_angle_equation`]). An r node record goes to [`Self::r_node_scaling_record`]. Each d
     /// node record with constraints (slot 64, +248) goes into the tests: a record with a variable that is not a member
     /// of the subdiagram gives 1, and a record that is not `scale_invariant` (0x401b60) gives 1. An internal equal
     /// distance whose equal size (slot 77) is not a member, and is not the set of a member, gives 1. v57 starts at 1 and
@@ -1208,7 +1212,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::old_fix_scaling_members`]. An internal equal distance whose equal size is a member
     /// goes on to the angle test (the `break` of the decompiled line 160).
-    fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
+    fn old_fix_scaling_freedom(&self, s: &mut Subdiagram) -> bool {
         match s.fixed.len() {
             0 => {}
             1 => {
@@ -1235,15 +1239,30 @@ impl<F: Application> System<F> {
             }
             _ => return true,
         }
-        // LABEL_6: a subdiagram with no v record (+64) gives 1.
-        if s.v.is_empty() {
+        // LABEL_6: a subdiagram with no v record (+64, the d, r, and e records) gives 1.
+        if s.v.is_empty() && s.equations.is_empty() {
             return true;
         }
         let mut all_angles = true;
-        for r in &s.v {
-            let d = match r.node {
+        for record in s.v_array() {
+            let node = match record {
+                super::subdiagram::VRecord::V(node) => node,
+                // An e record: slot 64 (`DCM2_e_node::n_constraints`, 0x270d10) gives 1, and an e node has no cf node
+                // at +128. Slot 108 (`DCM2_e_node::scale_invariant`, 0x458d50) must be true, else the result is 1.
+                // While v57 is 1, slot 4 (`an_e_node`) makes v57 slot 153 (`DCM2_e_node::angle_equation`, 0x458c70).
+                super::subdiagram::VRecord::E(e) => {
+                    if !self.e_scale_invariant(e) {
+                        return true;
+                    }
+                    if all_angles {
+                        all_angles = self.e_angle_equation(e);
+                    }
+                    continue;
+                }
+            };
+            let d = match node {
                 VNode::D(d) => d,
-                VNode::R(n) => match self.r_node_scaling_record(n, all_angles) {
+                VNode::R(n) => match self.r_node_scaling_record(s, n, all_angles) {
                     Some(angle) => {
                         all_angles = angle;
                         continue;
@@ -1256,7 +1275,7 @@ impl<F: Application> System<F> {
             }
             // Decompiled lines 137 to 142: with a cf node (+128), the variable g node needs a record (+296) whose index
             // (+64) is not negative (`js` at 0xaaeb79), thus a member. A fixed neighbour or no record gives 1.
-            if let Some(v) = self.v_variable_g(r.node)
+            if let Some(v) = self.v_variable_g(node)
                 && s.record_of(v).is_none_or(|record| s.record(record).index < 0)
             {
                 return true;
@@ -2514,7 +2533,7 @@ mod tests {
         s.estimate_size(&mut sub);
         s.init_numerics(&mut sub);
         s.process_children(&mut sub);
-        assert!(s.old_fix_scaling_freedom(&sub));
+        assert!(s.old_fix_scaling_freedom(&mut sub));
         s.r_nodes[r14].g_node = c2;
         // Two plain r nodes on one circle: slot 82 (`renormalised`) of a plain r node is false, thus no duplicate.
         let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&mut sub)));
@@ -2525,7 +2544,7 @@ mod tests {
         s.geometry_mut(p4).cached = Some(GeometryValue::Point {
             position: Vec2 { x: 2.0, y: 0.0 },
         });
-        assert!(s.old_fix_scaling_freedom(&sub));
+        assert!(s.old_fix_scaling_freedom(&mut sub));
     }
 
     /// A plain g node gets the curvature scale 1.0, also after a different value.
@@ -2567,7 +2586,7 @@ mod tests {
         let (s, [l1, l2, p3, p4], _) = free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         sub.fixed = [p4, p3, l1].map(crate::numeric::subdiagram::NumericG::new).to_vec();
-        assert!(s.old_fix_scaling_freedom(&sub));
+        assert!(s.old_fix_scaling_freedom(&mut sub));
     }
 
     /// The model of [`free_angle_lines`] and the subdiagram of the line 2.
@@ -2686,11 +2705,11 @@ mod tests {
     fn the_distances_fix_the_scaling_freedom() {
         let (mut s, mut sub, _, d) = prepared();
         s.init_numerics(&mut sub);
-        assert!(s.fix_scaling_freedom(&sub));
+        assert!(s.fix_scaling_freedom(&mut sub));
         for &x in &d {
             s.d_nodes[x].rows = 0;
         }
-        assert!(s.fix_scaling_freedom(&sub));
+        assert!(s.fix_scaling_freedom(&mut sub));
     }
 
     /// The point 3 has a distance, and the line 2 a coincident (the effective type 0). A point with only an angle is
@@ -2818,13 +2837,13 @@ mod tests {
         let mut sub = Subdiagram::new(g[0], false);
         s.collect_members(&mut sub);
         assert!(sub.fixed.is_empty() && sub.v.len() == 1);
-        assert!(s.old_fix_scaling_freedom(&sub));
+        assert!(s.old_fix_scaling_freedom(&mut sub));
         let d = sub.v[0].d_node("the test");
         s.d_nodes[d].rows = 0;
-        assert!(s.old_fix_scaling_freedom(&sub));
+        assert!(s.old_fix_scaling_freedom(&mut sub));
         // With no v record, LABEL_6 gives 1 at once.
         sub.v.clear();
-        assert!(s.old_fix_scaling_freedom(&sub));
+        assert!(s.old_fix_scaling_freedom(&mut sub));
     }
 
     /// The subdiagram of the points 6 and 5 of `k2_over_defined_point` after `process_for_resolve(false)`, with +374

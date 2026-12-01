@@ -324,7 +324,9 @@ impl<F: Application> System<F> {
                     self.r_nodes[r].lock.is_none(),
                     "the lock r nodes of activate_and_do_lock_constraints (0x942540) come with task K.2 c"
                 );
-                // `DCM2_r_node::activate` (0x943b30): the radius bond of the port has no passive state.
+                // `DCM2_r_node::activate` (0x943b30): the radius bond of the port has no passive state. The cf node
+                // of a variable of the r node becomes active.
+                self.activate_r_variable_cf(r);
                 self.partitions[p].global_data.count_dimension(kind);
             }
         }

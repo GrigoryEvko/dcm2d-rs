@@ -277,10 +277,8 @@ impl<F: Application> System<F> {
     /// The g node of the r node (its bond +120, then +8 and +24) gives the record (`use_numericg`, 0xab0670). For a
     /// node that is not in a numerical set (`in_numerical_set`: a record of the types 7 to 10), the component c is
     /// [`Self::internal_freedom_component`]. If the record has more than c components and c is free (fixed type 0),
-    /// `J[row][column]` increases by 1.0. The r node has no variable g node, thus `write_variable_derivative`
-    /// (0x7098d0) does nothing: the port cannot make the variable of an r node, because `DCM_add_vr` (0x39a820)
-    /// stops with a named panic (task B.2). The same is true for each r node path of `numeric/pattern_rows.rs`. The
-    /// row writes no step limit.
+    /// `J[row][column]` increases by 1.0. Then `write_variable_derivative` (0x7098d0, [`Self::write_variable_derivative`])
+    /// with the variable of the r node (+128, `DCM_add_vr`) at the same row. The row writes no step limit.
     ///
     /// # Panics
     ///
@@ -294,10 +292,13 @@ impl<F: Application> System<F> {
             !(7..=10).contains(&self.geometry(record.node).kind.0),
             "the numerical set of DCM2_radius_row::write_derivative (0x70a290) is not in the slice"
         );
+        let number = || usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
         if record.columns.len() > c && record.fixed[c] == 0 {
             let column = usize::try_from(record.columns[c]).expect("a free component has a column");
-            let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
-            *j.get_mut(number, column).expect("the row and the column are in J") += 1.0;
+            *j.get_mut(number(), column).expect("the row and the column are in J") += 1.0;
+        }
+        if let Some(v) = self.r_nodes[n].variable {
+            self.write_variable_derivative(s, Some(v), number(), j);
         }
     }
 

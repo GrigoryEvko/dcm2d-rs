@@ -211,14 +211,17 @@ impl<F: Application> System<F> {
         2
     }
 
-    /// `DCM2_r_node::set_value(v)` (slot 166, 0x93e830). The result is `false` for an r node with a variable (+128,
-    /// none in the port) or with no internal source (an application r node). O(1).
+    /// `DCM2_r_node::set_value(v)` (slot 166, 0x93e830). The result is `false` for an r node with a variable (+128)
+    /// or with no internal source (an application r node). O(1).
     ///
     /// The value goes into the `DCM2_dimension` (its +16). Then slot 12 of the dimension data (`update_cache(true)`,
     /// 0x385740). Its alignment and rigidity reads call the frustum only with an application pointer (+24). The port
     /// does only the refresh of the cached value, which gets the value of the source. The rest of `update_cache`
     /// after the rigidity read is not read.
     pub fn set_r_value(&mut self, r: Id<RNode>, v: f64) -> bool {
+        if self.r_nodes[r].variable.is_some() {
+            return false;
+        }
         let option_10430 = self.globals.options.flag(10430);
         let data = &mut self.r_nodes[r].data;
         let Some(source) = &mut data.internal_source else {

@@ -13,12 +13,12 @@ use dcm_types::AppPtr;
 
 use super::System;
 use super::e_node::{ENode, EType};
-use super::nodes::{DNode, GNode, Geometry, VNode};
+use super::nodes::{DNode, GNode, Geometry, RNode, VNode};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list};
 use crate::model::scalar_freedom;
-use crate::model::view::ApplyState;
+use crate::model::view::{ApplyState, ViewModelMode, view_state};
 
 /// The kind (+556) of a free variable.
 pub const FREE: i32 = 3;
@@ -208,6 +208,63 @@ impl<F: Application> System<F> {
         v
     }
 
+    /// `DCM2_idim_sys_manager::add_v(av, r)` (0x68f7b0) and the partition `add_v(av, r, &found)` (0x62cb90) for an r
+    /// node: the variable of the r node `r`. `DCM_add_vr` (0x39a820) calls the same manager function as `DCM_add_vd`.
+    /// O(n) in the nodes of the partition reset.
+    ///
+    /// 1. If `r` has a variable (+128), the result is that variable, with no other step.
+    /// 2. `reset(0, 0, 1, 0)` of the partition of `r`. Slot 121 (`a_pgm_loop_d_node`) of an r node is the base
+    ///    function, which gives `false`.
+    /// 3. The constructor 0xb7db30 with `a6 = 0`: the g node of the type 13 at the head of the unknown list, the
+    ///    freedoms 1, `make_internal` of the dimension data, and the cf node from the variable to `r` (r +128 and
+    ///    v +528). The kind (+556) is 2 for the type 46, else 0.
+    /// 4. `initialise_value` (0xb7d8d0) with the cf node: slot 60 of an r node is `DCM2_v_node::set_root_number`
+    ///    (0xb85410), which does nothing. Then the measured value m of `r` in the view model mode 0 (slot 92,
+    ///    `DCM2_r_node::measured_value`, 0x93e1f0). `distance_variable` (0xb7c3e0) of a plain r node is `false`: slot 3
+    ///    (`a_d_node`) is `false`, slot 7 (`an_r_node`) is `true`, and slot 170 (`from_directed`, 0x287b50) of the
+    ///    actual r node (slot 67, the node itself) is `false`. Thus the start value is m, with no start sign, and the
+    ///    dimension data gets m.
+    /// 5. `set_creation_number` ([`Self::set_variable_creation_number`]), then slot 41 of `r`
+    ///    (`DCM2_r_node::set_dimension_properties`, 0x93f150): with a variable (+128), the bit `READ_RIGIDITY` of the
+    ///    dimension data becomes clear.
+    /// 6. `reset_cached_rigidity` of the dimension data: the rigidity (+88) becomes 0.
+    /// 7. The manager deletes the two checkers. Slot 29 (`new_g_node`) is the base function.
+    ///
+    /// # Panics
+    ///
+    /// For an angle r node (slot 105, the kind 1 sets the byte +131 of the variable: task K.6c), for a directed r node
+    /// (`distance_variable` asks the original distance: task B.2), and for the panics of
+    /// [`Self::removed_measured_value`].
+    pub fn add_radius_variable(&mut self, av: AppPtr, r: Id<RNode>) -> Id<GNode> {
+        if let Some(v) = self.r_nodes[r].variable {
+            self.re_evaluate_checker = None;
+            self.dynamic_checker = None;
+            return v;
+        }
+        assert!(
+            !self.r_an_angle(r),
+            "the variable of an angle r node (the byte +131 of DCM2_variable_g_node, 0xb7db30) comes with task K.6c"
+        );
+        assert!(
+            self.r_nodes[r].directed.is_none(),
+            "distance_variable (0xb7c3e0) of the variable of a directed r node comes with task B.2"
+        );
+        let p = self.partition_of_r(r);
+        self.reset(p, true);
+        let unknown = self.partitions[p].unknown;
+        let v = self.new_public_variable(av, unknown, Some(VNode::R(r)));
+        self.r_nodes[r].data.make_internal();
+        self.r_nodes[r].variable = Some(v);
+        self.public_variable_mut(v).kind = if self.r_nodes[r].kind.0 == TYPE_46 { 2 } else { 0 };
+        self.radius_variable_initialise_value(v, r);
+        self.set_variable_creation_number(v);
+        self.r_nodes[r].data.flags &= !crate::model::dimension::flags::READ_RIGIDITY;
+        self.r_nodes[r].data.rigidity = 0;
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        v
+    }
+
     /// The common part of the two constructors (0xb7da80 and 0xb7db30): the g node constructor (0x5e4ee0) with the
     /// type 13 and the application pointer `av`, at the head of `list`, with the freedoms (+136) 1. O(1).
     fn new_public_variable(&mut self, av: AppPtr, list: Id<NodeList<GNode>>, dimension: Option<VNode>) -> Id<GNode> {
@@ -299,6 +356,27 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.set_value(measured);
     }
 
+    /// `DCM2_variable_g_node::initialise_value()` (0xb7d8d0) for a public variable of the r node `r`. O(1).
+    ///
+    /// 1. Slot 60 of an r node is `DCM2_v_node::set_root_number` (0xb85410), which does nothing.
+    /// 2. The measured value m of `r` in the view model mode 0 (slot 92, `DCM2_r_node::measured_value`, 0x93e1f0, refer
+    ///    to [`Self::removed_measured_value`]). A failure gives m = 0.0.
+    /// 3. `distance_variable` of the variable of a plain r node is `false`: no start sign.
+    /// 4. `DCM2_variable::initialise_value` (0xb7b850): the byte +132 is 0, thus `set_start_value` writes m.
+    /// 5. The dimension data of `r` gets m (`set_value`).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::removed_measured_value`].
+    pub(crate) fn radius_variable_initialise_value(&mut self, v: Id<GNode>, r: Id<RNode>) {
+        let old = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        let measured = self.removed_measured_value(VNode::R(r)).unwrap_or(0.0);
+        self.globals.apply_state = old;
+        self.set_start_value(v, measured);
+        self.r_nodes[r].data.set_value(measured);
+    }
+
     /// `DCM2_g_node::set_creation_number()` (0x5e46c0) of a variable g node. O(1).
     ///
     /// The type bit 0x800 of a `DCM2_variable` has a bit of 0xA703800, thus the function asks slot 310. For a variable
@@ -375,17 +453,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_v_node::variable_g()` of the v node `v`: the variable g node of the cf node at +128 of the node, or
-    /// `None` for a null cf node. The variable is a public variable or the variable g node of a chain. An r node has
-    /// no variable in the port (`DCM_add_vr`, task B.2). O(1).
+    /// `None` for a null cf node. The variable of a d node is a public variable or the variable g node of a chain, and
+    /// the variable of an r node is a public variable (`DCM_add_vr`). O(1).
     #[must_use]
     pub fn v_variable_g(&self, v: VNode) -> Option<Id<GNode>> {
-        let VNode::D(d) = v else {
-            return None;
-        };
-        self.dimension_variables
-            .get(&d)
-            .or_else(|| self.chain_variables.get(&d))
-            .copied()
+        match v {
+            VNode::D(d) => self
+                .dimension_variables
+                .get(&d)
+                .or_else(|| self.chain_variables.get(&d))
+                .copied(),
+            VNode::R(r) => self.r_nodes[r].variable,
+        }
     }
 
     /// The passive dword (+52) of the cf node of the d node of the variable `v` (the cf node +128 of the d node):
@@ -455,19 +534,24 @@ impl<F: Application> System<F> {
     /// A free variable (no cf node at +528) gives `false`. For the variable of a d node (slot 24), the result is
     /// `false` for an angle (slot 105, [`Self::d_an_angle`]). Else the type (+236) is an unsigned compare with 46: a
     /// type of 46 or less gives the bit of the mask 0xFFFFBFFF7DFFFFFF (thus the types 25, 31, and 46 give `false`),
-    /// and a larger type gives `true`.
+    /// and a larger type gives `true`. The variable of an r node (slot 7, `an_r_node`) gives `false` if slot 170
+    /// (`from_directed`, 0x287b50) of its actual r node is `false`: thus a plain r node gives `false`.
     ///
     /// # Panics
     ///
-    /// If `v` is not a variable g node.
+    /// If `v` is not a variable g node, and for the variable of a directed r node (task B.2).
     #[must_use]
     pub fn distance_variable(&self, v: Id<GNode>) -> bool {
         let node = &self.g_nodes[v];
         let d = match (&node.public_variable, &node.variable) {
             (Some(public), _) => match public.dimension {
                 Some(VNode::D(d)) => d,
-                Some(VNode::R(_)) => {
-                    panic!("distance_variable (0xb7c3e0) of the variable of an r node comes with task B.2")
+                Some(VNode::R(r)) => {
+                    assert!(
+                        self.r_nodes[r].directed.is_none(),
+                        "distance_variable (0xb7c3e0) of the variable of a directed r node comes with task B.2"
+                    );
+                    return false;
                 }
                 None => return false,
             },
@@ -603,6 +687,37 @@ mod tests {
             s.d_nodes[d].kind = crate::model::kinds::ConstraintKind(kind);
             assert_eq!(s.distance_variable(v), expected, "the type {kind}");
         }
+    }
+
+    /// The variable of a RADIUS (`DCM_add_vr`) measures the radius of its circle with no callback, is not a distance
+    /// variable, makes the r node scale invariant and not rigid, and a second add gives the same node.
+    #[test]
+    fn a_radius_variable_measures_its_circle_and_a_second_add_gives_the_same_node() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.5, 0.25], 1.5));
+        app.dimensions.insert(2, (DType::Radius, 1.75));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("the circle");
+        let r = s.add_r(AppPtr::from_addr(2), c).expect("the radius");
+        let _ = s.app.take_log();
+        let v = s.add_vr(AppPtr::from_addr(3), r);
+        assert!(s.app.take_log().is_empty(), "add_vr makes no callback");
+        let data = s.public_variable(v);
+        assert_eq!((data.kind, data.start, data.start_sign), (0, 1.5, 0));
+        assert_eq!(data.dimension, Some(VNode::R(r)));
+        assert_eq!(s.r_nodes[r].data.value(), 1.5);
+        assert_eq!(s.r_nodes[r].data.rigidity, 0);
+        assert_eq!(
+            s.r_nodes[r].data.flags & crate::model::dimension::flags::READ_RIGIDITY,
+            0
+        );
+        assert_eq!(s.v_variable_g(VNode::R(r)), Some(v));
+        assert!(!s.distance_variable(v));
+        assert!(s.r_scale_invariant(r));
+        assert_eq!(s.geometry(v).creation_number, 2);
+        assert_eq!(s.add_vr(AppPtr::from_addr(4), r), v);
+        // The cf list of the variable holds the cf node of the r node.
+        assert_eq!(s.active_cfs(v), vec![crate::system::variable_solve::Cf::Radius(r)]);
     }
 
     #[test]

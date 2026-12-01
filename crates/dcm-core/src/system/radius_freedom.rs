@@ -430,8 +430,9 @@ impl<F: Application> System<F> {
     /// `resolvable` call.
     ///
     /// `DCM2_r_node::move_dependent` (0x93dd50, also of the lock and the directed r nodes) acts only with a variable
-    /// (+128), which an r node of the port does not have. `DCM2_renormalise_r_node::move_dependent` (0x943610) reads
-    /// the radius freedom F of `r` (slot 163):
+    /// (+128, `DCM_add_vr`): slot 177 (`move_now_resolvable_to_unknown_list`) of the variable on `unknown`. A
+    /// renormalise r node has no variable. `DCM2_renormalise_r_node::move_dependent` (0x943610) reads the radius
+    /// freedom F of `r` (slot 163):
     ///
     /// 1. With the byte +549 of F: if F is not in `unknown` (its list +8), slot 202 of F (`move_to_unknown_list(U,
     ///    true)`).
@@ -445,6 +446,10 @@ impl<F: Application> System<F> {
     /// The owner of the radius bond can be a position child (`split_position` moves the radius bonds of a circle), and
     /// not the geometry node of R (+240).
     pub fn r_move_dependent(&mut self, p: Id<super::Partition>, r: Id<RNode>, unknown: Id<NodeList<GNode>>) {
+        if let Some(v) = self.r_nodes[r].variable {
+            self.move_now_resolvable_to_unknown_list(p, v, unknown);
+            return;
+        }
         let Some(freedom) = self.r_radius_freedom(r) else {
             return;
         };
