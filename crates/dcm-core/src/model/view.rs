@@ -160,6 +160,31 @@ impl TransformSlots {
         }
     }
 
+    /// The second scale factor of the transform of the present state: `DCM2_geometry::scale_transform2` (0x5b4810).
+    /// O(1).
+    ///
+    /// The steps of [`Self::scale_transform1`], with λ2 (slot 29 of a scale, or 1.0 for a kind 0) in place of λ1.
+    #[must_use]
+    pub fn scale_transform2(&self, state: ApplyState, tol: f64) -> f64 {
+        let s = &self.slots;
+        let v = state.slot();
+        match state.0 {
+            6 | 9 => {
+                if s[0].scale.kind() != 0 && !s[0].scale.is_invertible(tol) {
+                    return 1.0;
+                }
+                let lambda = s[v].scale.lambda2();
+                if s[0].scale.kind() == 0 {
+                    lambda
+                } else {
+                    lambda / s[0].scale.lambda2()
+                }
+            }
+            4 | 5 | 8 | 13 => s[1].scale.lambda2() * s[v].scale.lambda2(),
+            _ => s[v].scale.lambda2(),
+        }
+    }
+
     /// Apply a transform to the geometry: `DCM2_geometry::apply_transform(T, rigid)` (0x5b1990).
     ///
     /// In the state 4 with `rigid`, the rigid concatenation first becomes `T ∘ rigid` (slot 40,

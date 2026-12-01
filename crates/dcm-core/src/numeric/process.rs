@@ -79,6 +79,8 @@ struct RecordScales {
     angle_scale: f64,
     /// The size S (+240)
     size: f64,
+    /// The last derivative scale (+432): S
+    scale: f64,
 }
 
 /// The effective types that `component_constrained` (0xab5fc0) accepts at once (the mask 0x8005: 0, 2, and 15).
@@ -695,7 +697,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. A circle (type 2) with no radial constraint and two constraints or less gets the fixed component 2. The
     ///    types 8 and 9 with fewer constraints (`n_constraints(true)`) than k have their own cases. A geometry that is
-    ///    not an alias parametric (`an_alias_parametric`) gives `false`.
+    ///    not an alias parametric (`an_alias_parametric`) gives `false`. The cases of the types 8 and 9 read slot 200
+    ///    (`n_internal_constraints`) and give `true`: a uni-scalable set fixes the component 3 with no internal
+    ///    constraint, else the component 2. A bi-scalable set fixes the components 3 and 4 with no internal constraint,
+    ///    the component 3 with one, else the component 2.
     /// 2. The count c starts with the fixed components from 2 to k − 1, and each component i of them marks f\[i\].
     ///    Each v record adds: an r node 1 (f\[3\] for the type 10, MAJOR_RADIUS, else f\[4\]), an angle d node 1
     ///    (f\[2\]), and each other d node its rows (+248). A d node with the bit 4 of +296 collects its ends.
@@ -708,7 +713,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circle (`n_radial_constraints`), for the types 8 and 9, for more than one member, for a d node with the
+    /// For a circle (`n_radial_constraints`), for a set with members (slot 200), for more than one member, for a d node with the
     /// bit 4 of +296 (the other members of the step 5), and for a record with k ≤ 3 (task N.3).
     pub fn limit_dofs(&self, s: &mut Subdiagram) -> bool {
         assert!(
@@ -723,10 +728,20 @@ impl<F: Application> System<F> {
         );
         let k = s.g[0].columns.len();
         let constraints = usize::try_from(self.n_constraints(g, true)).unwrap_or(0);
-        assert!(
-            !(constraints < k && matches!(kind, 8 | 9)),
-            "limit_dofs (0xab3e10) of the type {kind} comes with task N.3"
-        );
+        if constraints < k && matches!(kind, 8 | 9) {
+            // Slot 200 (`n_internal_constraints`) selects the components. A uni-scalable set fixes its scale (3) with
+            // no internal constraint, else its angle (2). A bi-scalable set fixes its two scales (3 and 4) with no
+            // internal constraint, its first scale with one, else its angle.
+            let components: &[i32] = match (kind, self.set_n_internal_constraints(g)) {
+                (8, 0) | (9, 1) => &[3],
+                (9, 0) => &[3, 4],
+                _ => &[2],
+            };
+            for &c in components {
+                super::freedoms::set_fixed(&mut s.g[0], c, 2);
+            }
+            return true;
+        }
         if !self.an_alias_parametric(g) {
             return false;
         }
@@ -865,6 +880,7 @@ impl<F: Application> System<F> {
             centre: size.centre,
             angle_scale: s.scales.scales[0],
             size: size.size,
+            scale: s.scales.scales[4],
         };
         // The flag of the v records (the auto-reset flag of 0xacc330): `set_parameter_scale` reads it.
         let flagged: Vec<Id<DNode>> =
@@ -949,13 +965,16 @@ impl<F: Application> System<F> {
     /// parameter scale of [`Self::spline_parameter_scale`] with the d nodes `flagged` of the v records, the curvature
     /// scale, and the angle scale, and keeps the reference point (0, 0). A pattern star (type 15)
     /// goes to the default of the switch: it keeps (0, 0) and 1.0 (measured with `gdb` in
-    /// `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). The byte +382 (`fix_components`) is clear in
-    /// the slice.
+    /// `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). An anisotropically scalable set (the types 8
+    /// and 9) gets the angle scale (+40) and the scale S (+80, [`NumericG::scale_scale`]). The byte +382
+    /// (`fix_components`) is clear in the slice.
     ///
     /// # Panics
     ///
     /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a size, a scalar (13), a pattern star,
-    /// or a linear pattern.
+    /// a linear pattern, or a bi-scalable set. Measured with `gdb` in the wide model 17773: the record of a fixed
+    /// bi-scalable set with no member has the reference point (0, 0), +40 = S/(2π), +72 = 1.0, and +80 = S. The
+    /// constructor of `DCM2_numeric_geometry` (0x74dca0) does not call `init_for_foa` for it.
     fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, scales: RecordScales, flagged: &[Id<DNode>]) {
         let RecordScales {
             centre, angle_scale, ..
@@ -978,9 +997,15 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 11 | 12 | 13 | 15 | 16),
+            matches!(kind, 0..=3 | 5 | 9 | 11 | 12 | 13 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
+        if kind == 9 {
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = angle_scale;
+            r.scale_scale = scales.scale;
+            return;
+        }
         if kind == 3 {
             self.init_numeric_ellipse(r, scales.size);
             return;
@@ -1133,13 +1158,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set record, which `collapse_children` can change, and where [`Self::remove_children`] panics. O(m²) in
+    /// For a set record in a subdiagram with two records or more, which `collapse_children` can change (the pairs of a
+    /// fixed record and a member, and the pairs of two members), and where [`Self::remove_children`] panics. O(m²) in
     /// the v records.
     pub fn process_children(&mut self, s: &mut Subdiagram) {
         assert!(
-            s.g.iter()
-                .chain(&s.fixed)
-                .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
+            s.g.len() + s.fixed.len() <= 1
+                || s.g
+                    .iter()
+                    .chain(&s.fixed)
+                    .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
             "remove_children (0xac7520) of a set is not in the slice"
         );
         self.remove_children(s);
@@ -1181,14 +1209,21 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of the types 4, 6 to 10, 18 to 21, and 26 (the evaluators of the other parametrics, the average
-    /// of a set, and the relative transform), and for an offset ellipse (type 19).
-    pub fn initialise_rigid_centres(&self, s: &mut Subdiagram) {
+    /// A set member (the cases 7 to 10) gets `DCM2_set_g_node::average_value(true)` (0x960bd0) of slot 228 (the set
+    /// itself): the mean of the members, which the function also writes into +584. The byte +368 of the subdiagram,
+    /// which selects slot 372 in place of the average, is 0 in the port. A set with no member gives (0, 0).
+    ///
+    /// # Panics
+    ///
+    /// For a member of the types 4, 6, 18 to 21, and 26 (the evaluators of the other parametrics and the relative
+    /// transform), for an offset ellipse (type 19), and for a set record with members (the average with the flag
+    /// `true`, and the ends of the v records in step 2, task C.1fg).
+    pub fn initialise_rigid_centres(&mut self, s: &mut Subdiagram) {
         assert!(
             s.g.iter()
                 .chain(&s.fixed)
-                .all(|r| self.geometry(r.node).type_bit & 0x0400_0380 == 0),
-            "the set records of initialise_rigid_centres (0xab0710) are not in the slice"
+                .all(|r| self.geometry(r.node).type_bit & 0x0400_0380 == 0 || self.set_members(r.node).is_empty()),
+            "the set records with members of initialise_rigid_centres (0xab0710) come with task C.1fg"
         );
         let view = self.bond_globals().view;
         // Only the parametric case reads the sizes (+240 and +288).
@@ -1196,7 +1231,7 @@ impl<F: Application> System<F> {
         for r in &mut s.g {
             let kind = self.geometry(r.node).kind.0;
             assert!(
-                !matches!(kind, 4 | 6..=10 | 18..=21 | 26),
+                !matches!(kind, 4 | 6 | 18..=21 | 26),
                 "initialise_rigid_centre (0xaaf3e0) of the type {kind} comes with task N.3"
             );
             match kind {
@@ -1205,6 +1240,7 @@ impl<F: Application> System<F> {
                     let (size, centre) = size.expect("estimate_size runs before initialise_rigid_centres");
                     r.reference = self.spline_rigid_centre(r.node, size, centre);
                 }
+                7..=10 => r.reference = self.set_average_value(r.node),
                 _ => {}
             }
         }
@@ -2511,6 +2547,7 @@ mod tests {
             centre: Vec2::new(1.0, 1.0),
             angle_scale: 0.5,
             size: 4.0,
+            scale: 4.0,
         };
         s.init_numeric_g(&mut r, 5, 0, scales, &[]);
         assert_eq!((r.index, r.columns.len(), r.reference), (1, 5, Vec2::ZERO));
@@ -2534,6 +2571,7 @@ mod tests {
             centre,
             angle_scale: scale,
             size: 1.0,
+            scale: 1.0,
         };
         s.init_numeric_g(&mut pattern, 2, 0, scales, &[]);
         assert_eq!(
