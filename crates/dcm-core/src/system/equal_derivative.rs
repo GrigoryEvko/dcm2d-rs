@@ -175,6 +175,64 @@ fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &crate:
     if x < 0.0 { -lg } else { lg }
 }
 
+/// `DCM2_geometry::curvature_derivative(&k′, t, true, side)` (0x7757e0), that is `curvature_derivatives(&k′, null, t,
+/// true, side)` (0x775000), of an ellipse or of a spline with no extension. The result is k′. O(p²) in the degree of
+/// a spline.
+///
+/// - An ellipse (the type 3): t′ = `map_to_period(t, E, 2π, 0)` with the limits of slot 66, and a and b the radii
+///   (slots 57 and 58 with `true`). If not a > Lg and b ≤ Lg (`comisd` with `ja` and `jbe`), k′ = 0. Else, with
+///   Lg ≤ a and Lg ≤ b: w = (c·c)·(b·b) + (s·s)·(a·a) with (s, c) = `sincos(t′)`, and k′ = ((b·b)·(b·a) −
+///   (b·a)·(a·a))·sin(t′ + t′)·1.5 / (w·(w·w)) if √w > Lg, else 0.
+/// - A spline (`alias()` is 3, the type 5 is not in the mask 0x240010): P′, P″, and P‴ of slot 61. If |P′| > Lg
+///   (`ja`), with u = `normalised(P′)`: k′ = (P′ × P‴ − (u × P″)·((u · P″)·3)) / ((P′ · P′)·(P′ · P′)). Else 0.
+///
+/// # Panics
+///
+/// For an ellipse with a radius less than Lg (`parametric_accuracy`, slot 187) and for other geometries (task B.3).
+/// Also for the panics of the evaluators.
+fn curvature_derivative(b: &BondGeometry<'_>, t: f64, side: i32, globals: &crate::construct::bond::BondGlobals) -> f64 {
+    let (ctx, lg) = (&globals.view, globals.accuracy);
+    match b.kind {
+        GeometryKind::ELLIPSE if !b.copy => {
+            let limits = crate::model::help_parameter::ParametricLimits::ELLIPSE;
+            let t = crate::model::help_parameter::map_to_period(t, globals.epsilon, limits.hi, limits.lo);
+            let a = b.ellipse_major_radius(ctx, true);
+            let r = b.ellipse_minor_radius(ctx, true);
+            if crate::branch::jbe(a, lg) && crate::branch::jbe(r, lg) {
+                return 0.0;
+            }
+            assert!(
+                crate::branch::jbe(lg, a) && crate::branch::jbe(lg, r),
+                "DCM2_geometry::curvature_derivatives (0x775000) of an ellipse with a radius less than Lg comes with \
+                 task B.3"
+            );
+            let (s, c) = d3u::maths::sincos(t);
+            let w = (c * c) * (r * r) + (s * s) * (a * a);
+            if d3u::maths::sqrt(w) > lg {
+                ((r * r) * (r * a) - (r * a) * (a * a)) * d3u::maths::sin(t + t) * 1.5 / (w * (w * w))
+            } else {
+                0.0
+            }
+        }
+        GeometryKind::SPLINE => {
+            let e = b.spline_evaluator(ctx, t, true, side);
+            let third = b.spline_third_derivative(ctx, t, true, side);
+            if e.first.length() > lg {
+                let u = e.first.normalised();
+                let square = e.first.dot(e.first);
+                let along = u.dot(e.second);
+                (e.first.cross(third) - u.cross(e.second) * (along * 3.0)) / (square * square)
+            } else {
+                0.0
+            }
+        }
+        kind => panic!(
+            "DCM2_geometry::curvature_derivatives (0x775000) of the geometry type {} comes with task B.3",
+            kind.0
+        ),
+    }
+}
+
 impl<F: Application> System<F> {
     /// Return the fields of the equal derivative class of `d`, or `None` for a d node of a different class. O(1).
     #[must_use]
@@ -264,11 +322,11 @@ impl<F: Application> System<F> {
     ///   result is R₁·R₂ < 0 with R₂ of g2. Else κ₁·κ₂ < 0 with [`curvature`], g1 first.
     /// - `EQUAL_FIRST_DERIVATIVE` (21) and `EQUAL_SECOND_DERIVATIVE` (22): P′ (or P″) of slot 61 of each end, and
     ///   the result is the scalar product < 0.
+    /// - `EQUAL_CURVATURE_DERIVATIVE` (36): k′₁·k′₂ < 0 with [`curvature_derivative`], g1 first.
     ///
     /// # Panics
     ///
-    /// For the type 36 (`curvature_derivative`, 0x7757e0, task B.3), and for the panics of [`derivatives`],
-    /// [`curvature`], and [`radius_of_curvature`].
+    /// For the panics of [`derivatives`], [`curvature`], [`radius_of_curvature`], and [`curvature_derivative`].
     pub(crate) fn current_ed_alignment(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind.0;
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
@@ -309,10 +367,78 @@ impl<F: Application> System<F> {
                 let v2 = pick(derivatives(&b2, &view, t2, side2, globals.accuracy));
                 negative(v1.dot(v2))
             }
+            36 => {
+                let k1 = curvature_derivative(&b1, t1, side1, &globals);
+                negative(k1 * curvature_derivative(&b2, t2, side2, &globals))
+            }
             _ => panic!(
                 "DCM2_equal_derivative_d_node::current_alignment (0x45ee00) of the type {kind} comes with task B.3"
             ),
         }
+    }
+
+    /// `DCM2_idimension_system::process_equal_derivative_constraints()` (0x45fcb0) of the partition `p`. O(d) in the
+    /// d nodes.
+    ///
+    /// The function returns if the global data count +76 (the equal derivative d nodes of `count_dimension`) is 0.
+    /// Else `process_eq_der_list` (0x45fbf0) walks `dimension_list` from the head: a d node whose two bonds are passive
+    /// (slot 106, the base `passive`) does not change, and a d node whose slot 242 (`equal_derivative_d_node`) is not
+    /// null gets `construct` ([`Self::construct_equal_derivative`]). The result (a construct occurred) goes nowhere.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::construct_equal_derivative`].
+    pub(crate) fn process_equal_derivative_constraints(&mut self, p: Id<super::Partition>) {
+        if self.partitions[p].global_data.equal_derivatives == 0 {
+            return;
+        }
+        let list = self.partitions[p].dimensions;
+        for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list) {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            if self.bonds[h1].passive && self.bonds[h2].passive {
+                continue;
+            }
+            if self.equal_derivative_class(d).is_some() {
+                self.construct_equal_derivative(d);
+            }
+        }
+    }
+
+    /// `DCM2_equal_derivative_d_node::construct(unknown_list, system_dimension_list)` (0x45f8a0) of the d node `d`.
+    ///
+    /// The original makes the equal size g node of the type (`DCM2_equal_dir` for 19, `DCM2_equal_cur` for 20,
+    /// `DCM2_equal_first` for 21, `DCM2_equal_second` for 22, and `DCM2_equal_cur_d` for 36) in a new equal size
+    /// class, and slot 194 (`initialise`) of it. Then `DCM2_g_node::make_equal_derivative` (0x45f670) on each end makes
+    /// an internal d node of the type 49, 51, 52, 53, or 54 between the geometry of the end and the geometry of the
+    /// other end, with a `DCM2_equal_derivative_handler` (0x470130) whose hes node is in the list of the equal size,
+    /// and with a `DCM2_help_point_dimension` of the help parameter of the end on a geometry whose `alias()` is 3. The
+    /// byte +64 of the hes node of the second end gets 0 if the measured side (bit 0x10 of +120) is clear. Then a
+    /// constraint loop of the two internal d nodes (`collect_constraint_loops(2)`), and slot 58 (`prune(15)`) of `d`.
+    /// `gdb` measured the line and the ellipse of the wide session of the seed 14197: the solve after this function
+    /// reads the equal size in `DCM2_equal_size::resolve_numerically` and `DCM2_equal_dir::compute_size`.
+    ///
+    /// # Panics
+    ///
+    /// Always: with t nodes, `DCM2_construct_t_equal_derivative` (0xaf6e10, task B.2). Else the equal size classes of
+    /// the equal derivatives and their internal d nodes come with task B.4.
+    pub(crate) fn construct_equal_derivative(&mut self, d: Id<DNode>) {
+        let p = self.partition_of_d(d);
+        assert!(
+            !self.use_t_nodes(p),
+            "DCM2_construct_t_equal_derivative (0xaf6e10) of an equal derivative d node comes with task B.2"
+        );
+        let kind = self.d_nodes[d].kind.0;
+        let class = match kind {
+            19 => "DCM2_equal_dir (0x485e10)",
+            20 => "DCM2_equal_cur",
+            21 => "DCM2_equal_first",
+            22 => "DCM2_equal_second",
+            _ => "DCM2_equal_cur_d",
+        };
+        panic!(
+            "DCM2_equal_derivative_d_node::construct (0x45f8a0) of the type {kind} with the equal size {class} comes \
+             with task B.4"
+        );
     }
 
     /// `alias()` (slot 3 of the geometry, 0x5b03c0) is 3: the types 3 thru 6 and 18 thru 21. The types 2 and 12 give
@@ -386,6 +512,45 @@ mod tests {
         assert_eq!(s.d_nodes[d].data.flags & flags::MEASURED_SIDE, 0);
         let (s, d) = line_and_ellipse([1.0, 0.0], core::f64::consts::FRAC_PI_2, Some(0));
         assert_ne!(s.d_nodes[d].data.flags & flags::MEASURED_SIDE, 0);
+    }
+
+    #[test]
+    fn the_curvature_derivative_of_an_ellipse_agrees_with_a_difference_of_the_curvature() {
+        let (s, d) = line_and_ellipse([1.0, 0.0], 0.5, None);
+        let g = s.bonds[s.d_nodes[d].bonds[1]].g_node;
+        let (b, globals) = (s.bond_geometry(g), s.bond_globals());
+        let (t, h) = (0.7, 1.0e-6);
+        let k = |t: f64| curvature(&b, t, PN_DEFAULT, &globals);
+        let speed = derivatives(&b, &globals.view, t, PN_DEFAULT, globals.accuracy)
+            .0
+            .length();
+        let numeric = (k(t + h) - k(t - h)) / (2.0 * h) / speed;
+        let exact = curvature_derivative(&b, t, PN_DEFAULT, &globals);
+        assert!(
+            (exact - numeric).abs() < 1.0e-6 * exact.abs().max(1.0),
+            "{exact} {numeric}"
+        );
+        // The radius of curvature is the inverse of the curvature.
+        let r = radius_of_curvature(&b, t, PN_DEFAULT, &globals);
+        assert!((r * k(t) - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn the_pre_process_skips_an_equal_derivative_with_two_passive_bonds() {
+        let (mut s, d) = line_and_ellipse([1.0, 0.0], 0.5, None);
+        for h in s.d_nodes[d].bonds {
+            s.bonds[h].passive = true;
+        }
+        let p = s.main;
+        s.process_equal_derivative_constraints(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_equal_derivative_d_node::construct (0x45f8a0) of the type 19")]
+    fn the_pre_process_constructs_an_active_equal_derivative() {
+        let (mut s, _) = line_and_ellipse([1.0, 0.0], 0.5, None);
+        let p = s.main;
+        s.process_equal_derivative_constraints(p);
     }
 
     #[test]

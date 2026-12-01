@@ -116,7 +116,8 @@ impl<F: Application> System<F> {
     /// 9. `DCM2_g_node_list::apply` with the member pointer 2401: slot 300 (`process_discon_sides`, 0x856e10) of
     ///    each node of `unknown_list`. It walks the p list (+184). Refer to `process_discon_sides` (module
     ///    `p_node_solve`).
-    /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0.
+    /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0. Refer to
+    ///     `process_equal_derivative_constraints` in the module `equal_derivative`.
     /// 11. `process_midpoint_constraints` (0x6e5560): it acts only on the active type 14 (MIDPOINT).
     /// 12. `process_pgm_loop_dimensions` (0x82b960): it walks the PGM loop d nodes of the list +2392. The slice has
     ///     none.
@@ -152,10 +153,7 @@ impl<F: Application> System<F> {
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);
         self.process_discon_sides(p);
-        assert!(
-            self.partitions[p].global_data.equal_derivatives == 0,
-            "process_equal_derivative_constraints (0x45fcb0) with an equal derivative d node comes with task B.4"
-        );
+        self.process_equal_derivative_constraints(p);
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
