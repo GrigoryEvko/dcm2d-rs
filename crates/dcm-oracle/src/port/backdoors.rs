@@ -171,6 +171,28 @@ impl PortPlay {
                 Ok(())
             }
             Form::Parts => self.parts_backdoor(name, args),
+            Form::SystemP if name == "DCM2_freeze_p_node" => {
+                let Some(object) = self.backdoor_object(args.first()) else {
+                    return Ok(());
+                };
+                let PortPointer::P(p) = object else {
+                    return Err(format!("the backdoor {name} gets a node that is not a p node"));
+                };
+                let pointer = self.system.app.number(object);
+                self.backdoor_call(name, vec![pointer]);
+                let result = self.guarded(|s| s.freeze_p_node_backdoor(Some(p)))?;
+                self.finish_return(name, Some(int(result)));
+                Ok(())
+            }
+            Form::Manager => {
+                // The first call makes the object, and the second call gives the same object: the C runner logs 1
+                // and 1.
+                for _ in 0..2 {
+                    self.backdoor_call(name, Vec::new());
+                    self.finish_return(name, Some(int(1)));
+                }
+                Ok(())
+            }
             Form::MyPartition => {
                 let Some(object) = self.backdoor_object(args.first()) else {
                     return Ok(());
@@ -291,6 +313,8 @@ impl PortPlay {
                 | "DCM2_get_equation_type"
                 | "DCM2_tag"
                 | "DCM2_hr_int"
+                | "DCM2_get_jiggled_compute_outcome"
+                | "DCM2_get_equation_implicit_rigidity"
         );
         if !supported {
             return no_port(name);
@@ -309,6 +333,14 @@ impl PortPlay {
         };
         let work: IntWork = match name {
             "DCM2_tag" => Box::new(|_| 0),
+            "DCM2_get_jiggled_compute_outcome" => match g {
+                Some(g) => Box::new(move |s| s.jiggled_compute_outcome(g)),
+                None => return wrong(),
+            },
+            "DCM2_get_equation_implicit_rigidity" => match object {
+                PortPointer::E(e) => Box::new(move |s| i32::from(s.equation_implicit_rigidity(e))),
+                _ => return wrong(),
+            },
             "DCM2_hr_int" => match object {
                 PortPointer::R(r) => Box::new(move |s| s.hr_int(r)),
                 _ => return wrong(),

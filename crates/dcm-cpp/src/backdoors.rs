@@ -641,6 +641,133 @@ pub extern "C" fn enum_to_string_abort_test_type(value: c_int) -> *const c_char 
     text_pointer(core_backdoors::enum_text(EnumKind::AbortTestType, value))
 }
 
+/// `DCM2_freeze_p_node(ds, p)` (0x2b3050): refer to `System::freeze_p_node_backdoor`. A null object gives 0, and a
+/// null p node gives 1 with no work.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library, and `p` null or the C pointer of a live p node of
+/// that system.
+#[unsafe(export_name = "_Z18DCM2_freeze_p_nodePvP6p_node")]
+pub unsafe extern "C" fn freeze_p_node(ds: *mut c_void, p: *mut c_void) -> c_int {
+    const NAME: &str = "DCM2_freeze_p_node";
+    let work = |s: &mut System<CApp>| {
+        let node = if p.is_null() {
+            None
+        } else {
+            match s.app.handles().find(p) {
+                Some(NodeId::P(p)) => Some(p),
+                _ => fatal(NAME, "the pointer is not a live p node of the system"),
+            }
+        };
+        s.freeze_p_node_backdoor(node)
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_system(ds, NAME, 0, work) }
+}
+
+/// `DCM2_get_jiggled_compute_outcome(g)` (0x2aec70): refer to `System::jiggled_compute_outcome`. A null node gives 0.
+///
+/// # Safety
+///
+/// `g` must be null or the C pointer of a live g node of this library.
+#[unsafe(export_name = "_Z32DCM2_get_jiggled_compute_outcomeP11DCM2_g_node")]
+pub unsafe extern "C" fn get_jiggled_compute_outcome(g: *mut c_void) -> c_int {
+    const NAME: &str = "DCM2_get_jiggled_compute_outcome";
+    if g.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller guarantees a live node.
+    unsafe { on_node(g, NAME, 0, |s, id| s.jiggled_compute_outcome(g_node(NAME, id))) }
+}
+
+/// `DCM2_get_equation_implicit_rigidity(e)` (0x2b2d00): refer to `System::equation_implicit_rigidity`. The original
+/// calls slot 159 of the node with no check, thus a null node stops the process.
+///
+/// # Safety
+///
+/// `e` must be the C pointer of a live e node of this library.
+#[unsafe(export_name = "_Z35DCM2_get_equation_implicit_rigidityP11DCM2_e_node")]
+pub unsafe extern "C" fn get_equation_implicit_rigidity(e: *mut c_void) -> c_int {
+    const NAME: &str = "DCM2_get_equation_implicit_rigidity";
+    if e.is_null() {
+        fatal(
+            NAME,
+            "the node is null, and the original calls slot 159 of the node with no check",
+        );
+    }
+    // The original gives a `bool` in `al`. This function gives 0 or 1 in the full `eax`, which a caller of the `bool`
+    // reads in the same way.
+    // SAFETY: the caller guarantees a live node.
+    unsafe {
+        on_node(e, NAME, 0, |s, id| match id {
+            NodeId::E(e) => c_int::from(s.equation_implicit_rigidity(e)),
+            _ => fatal(NAME, "the node is not an e node"),
+        })
+    }
+}
+
+/// A virtual function of the PGM interface (`DCM2_profile_itf_impl`, 225 slots): the PGM engine has no port, thus a
+/// call stops the process.
+unsafe extern "C" fn pgm_slot(this: *mut c_void) {
+    let _ = this;
+    fatal(
+        "DCM2_profile_itf_impl",
+        "the virtual functions of the PGM interface (vtable 0xd98670) have no port (task C.1fm)",
+    );
+}
+
+/// The virtual table of the PGM interface: the offset to the top and the type information (both 0), then the 225
+/// slots.
+#[repr(C)]
+struct PgmTable {
+    /// The offset to the top and the type information
+    prefix: [usize; 2],
+    /// The virtual functions
+    slots: [unsafe extern "C" fn(*mut c_void); 225],
+}
+
+/// The one virtual table of the PGM interface objects of this library.
+static PGM_TABLE: PgmTable = PgmTable {
+    prefix: [0; 2],
+    slots: [pgm_slot; 225],
+};
+
+/// `DCM2_idim_sys_manager::enquire_dcm_pgm_interface()` (0x8179d0): the PGM interface of the manager (+2448). The first
+/// call makes the object of 24 bytes (the virtual table, the manager, and 0), and each call gives its address. The
+/// object goes with the system. In this library the manager is the inner system of the object (the first word of a
+/// `dimension_system`), and a call through the virtual table stops the process.
+///
+/// # Safety
+///
+/// `manager` must be the inner system of a live object of this library (`*(void **)ds`).
+#[unsafe(export_name = "_ZN21DCM2_idim_sys_manager25enquire_dcm_pgm_interfaceEv")]
+pub unsafe extern "C" fn enquire_dcm_pgm_interface(manager: *mut c_void) -> *mut c_void {
+    const NAME: &str = "DCM2_idim_sys_manager::enquire_dcm_pgm_interface";
+    // The word holds the inner system as the first word of a `dimension_system` does.
+    let mut object = manager;
+    let work = |s: &mut System<CApp>| {
+        let table = (&raw const PGM_TABLE.slots).expose_provenance();
+        let interface = s
+            .pgm_interface
+            .get_or_insert_with(|| Box::new([table, manager.expose_provenance(), 0]));
+        core::ptr::from_mut::<[usize; 3]>(interface).cast::<c_void>()
+    };
+    // SAFETY: the caller guarantees a live inner system, thus the word is a `dimension_system` of this library.
+    unsafe { on_system((&raw mut object).cast(), NAME, core::ptr::null_mut(), work) }
+}
+
+/// `DCM2_enable_itf2(manager)` (0x817a20): a jump to `enquire_dcm_pgm_interface` (0x8179d0).
+///
+/// # Safety
+///
+/// As for [`enquire_dcm_pgm_interface`].
+#[unsafe(export_name = "_Z16DCM2_enable_itf2P21DCM2_idim_sys_manager")]
+pub unsafe extern "C" fn enable_itf2(manager: *mut c_void) -> *mut c_void {
+    // SAFETY: the caller obeys the contract.
+    unsafe { enquire_dcm_pgm_interface(manager) }
+}
+
 /// Return the walked node of a C node.
 fn walked(name: &str, id: NodeId) -> Walked {
     match id {

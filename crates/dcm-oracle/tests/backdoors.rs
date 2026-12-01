@@ -265,12 +265,43 @@ const PARTS_SCENARIO: &str = r#"{
   ]
 }"#;
 
+/// The small backdoors of task C.1fm with a variable and a linear equation (the model of `e2_variable_distance`): the
+/// implicit rigidity of the equation, the jiggled outcome of a g node before and after a solve, and the PGM interface.
+const EQUATION_SCENARIO: &str = r#"{
+  "name": "c1fm_equation_backdoors",
+  "callbacks": ["variable_start_value", "variable_new_value", "equation_type", "equation_constant_value",
+    "equation_coefficient_value"],
+  "geometry": [{"id": 1, "point": [0.0, 0.0]}, {"id": 2, "point": [3.0, 4.0]}],
+  "dimensions": [{"id": 3, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2]}],
+  "variables": [{"id": 4, "dimension": 3, "value": 5.0}],
+  "equations": [{"id": 5, "constant": -7.0, "terms": [{"id": 6, "node": 4, "coefficient": 1.0}]}],
+  "steps": [
+    {"op": "add", "id": 1},
+    {"op": "add", "id": 2},
+    {"op": "add", "id": 3},
+    {"op": "fix", "id": 1},
+    {"op": "add", "id": 4},
+    {"op": "add", "id": 5},
+    {"op": "add", "id": 6},
+    {"op": "backdoor", "function": "_Z35DCM2_get_equation_implicit_rigidityP11DCM2_e_node", "args": [{"node": 5}]},
+    {"op": "backdoor", "function": "_Z32DCM2_get_jiggled_compute_outcomeP11DCM2_g_node", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_ZN21DCM2_idim_sys_manager25enquire_dcm_pgm_interfaceEv"},
+    {"op": "backdoor", "function": "_Z16DCM2_enable_itf2P21DCM2_idim_sys_manager"},
+    {"op": "re_evaluate"},
+    {"op": "backdoor", "function": "_Z35DCM2_get_equation_implicit_rigidityP11DCM2_e_node", "args": [{"node": 5}]},
+    {"op": "backdoor", "function": "_Z32DCM2_get_jiggled_compute_outcomeP11DCM2_g_node", "args": [{"node": 2}]},
+    {"op": "backdoor", "function": "_Z32DCM2_get_jiggled_compute_outcomeP11DCM2_g_node", "args": [{"node": 1}]},
+    {"op": "status", "id": 5}
+  ]
+}"#;
+
 /// Each scenario of the test, and a text that the first journal of the original must contain, or `None` for a
 /// scenario with no journal (the backdoors of the partition lists and of the options write no journal line).
-const SCENARIOS: [(&str, Option<&str>); 3] = [
+const SCENARIOS: [(&str, Option<&str>); 4] = [
     (SCENARIO, Some("ABORT_FROM_CREATE_CANDIDATE_DIM")),
     (LIST_SCENARIO, Some("DCM2_set_shuffle_partitions")),
     (PARTS_SCENARIO, None),
+    (EQUATION_SCENARIO, None),
 ];
 
 /// The exported backdoors of the drop-in `libdcu2d.so` give the log and the journals of the port. Cargo writes the

@@ -81,7 +81,8 @@ const OPTION_ORDER: [i32; 5] = [10440, 10180, 10200, 10040, 17703];
 
 /// The backdoors `DCM2_*` with a port of their lines that are not in [`crate::system::backdoors::SystemInt`] and
 /// [`crate::system::backdoors::SystemOnly`] (refer to [`backdoor`]).
-const PORTED_BACKDOORS: [&str; 15] = [
+const PORTED_BACKDOORS: [&str; 16] = [
+    "DCM2_freeze_p_node",
     "DCM2_set_max_partition_size",
     "DCM2_seed_randomiser",
     "DCM2_set_timing",
@@ -101,7 +102,10 @@ const PORTED_BACKDOORS: [&str; 15] = [
 
 /// The backdoors `DCM2_*` that take no line number and write no line: they call no method of `dimension_system`, and
 /// they have no `D3U_journal` object.
-const NO_LINE: [&str; 29] = [
+const NO_LINE: [&str; 32] = [
+    "DCM2_get_jiggled_compute_outcome",
+    "DCM2_get_equation_implicit_rigidity",
+    "DCM2_idim_sys_manager::enquire_dcm_pgm_interface",
     "DCM2_get_part_g_of_node",
     "DCM2_get_part_d_of_node",
     "DCM2_get_part_r_of_node",
