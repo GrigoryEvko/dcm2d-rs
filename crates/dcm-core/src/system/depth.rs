@@ -664,18 +664,33 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::non_rigid_bond()` (0x40b3b0) with the manager globals byte +19 clear and no equal derivative
-    /// handler (+288): the types 12, 25, 44, 45, and 75. O(1).
+    /// `DCM2_d_node::non_rigid_bond()` (0x40b3b0) with the manager globals byte +19 clear. O(1).
+    ///
+    /// An internal d node of an equal derivative (slot 6 of the handler +288, [`Self::an_internal_equal_derivative`])
+    /// tests its type: the types 49 and 53 give `true` if the bit 5 of +296 is clear, the types 51, 52, and 54 give
+    /// `true`, and each other type gives `false`. Each other d node gives `true` for the types 12, 25, 44, 45, and 75.
+    ///
+    /// Measured with `gdb` in the wide model 14850: the d node of the type 49 between a line and the equal size of an
+    /// EQUAL_DIRECTION on a spline gives 0 in `DCM2_two_point_data::d_hit` (0x26a8b0), thus the walk of a split
+    /// marker does not go to the line.
     ///
     /// # Panics
     ///
     /// For the manager globals byte +19 (the localised modes, task K.5).
-    pub(super) fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
         assert!(
             !self.globals.use_best_code,
             "non_rigid_bond (0x40b3b0) with the manager globals byte +19 comes with task K.5"
         );
-        let kind = self.d_nodes[d].kind.0;
+        let node = &self.d_nodes[d];
+        let kind = node.kind.0;
+        if self.an_internal_equal_derivative(d) {
+            return match kind {
+                49 | 53 => (node.flags >> 5) & 1 == 0,
+                51 | 52 | 54 => true,
+                _ => false,
+            };
+        }
         (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
     }
 

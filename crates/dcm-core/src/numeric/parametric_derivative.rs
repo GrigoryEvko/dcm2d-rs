@@ -19,7 +19,8 @@ use super::process::MatrixRow;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::measure::parametric::{
     CurveData, EndInput, FootFlags, ParameterState, ParametricContext, ParametricDerivatives, ParametricEnd,
-    Scalability, dm_parametric_derivatives, dm_parametric_residual, parametric_derivative, parametric_residual,
+    Scalability, dm_parametric_derivatives, dm_parametric_residual, parameter_range, parametric_derivative,
+    parametric_residual,
 };
 use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
@@ -66,11 +67,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::numeric_geometry`].
+    /// For the panics of [`Self::numeric_geometry`] and of [`Self::numeric_parameter_range`].
     pub fn parametric_end(&self, r: &NumericG) -> ParametricEnd {
         let geometry = self.geometry(r.node);
         let ng = self.numeric_geometry(r);
         ParametricEnd {
+            range: self.numeric_parameter_range(r.node),
             kind: geometry.kind.0,
             value: ng.value,
             reference: r.reference,
@@ -79,6 +81,17 @@ impl<F: Application> System<F> {
             accuracy: self.bond_globals().accuracy,
             offset: geometry.type_bit & OFFSET_TYPE_BITS != 0,
         }
+    }
+
+    /// `DCM2_numeric_geometry::parameter_range()` (0x74f5d0) of the numeric geometry of the g node `g`: slot 66 of a
+    /// curve of the mask 0x340070 reads the limits of its bond geometry ([`parameter_range`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`parameter_range`], and for a curve of the mask 0x340070 with no curve data.
+    #[must_use]
+    pub fn numeric_parameter_range(&self, g: Id<GNode>) -> f64 {
+        parameter_range(self.geometry(g).kind.0, || self.bond_geometry(g).spline_limits())
     }
 
     /// The values of the solver for the parametric measures: L, A, and 10ε of the manager globals, and the angle

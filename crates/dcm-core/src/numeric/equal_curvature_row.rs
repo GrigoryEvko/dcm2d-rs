@@ -676,7 +676,7 @@ impl<F: Application> System<F> {
                 let l = first.length();
                 let m = l * l * l;
                 let parameter_scale = r1.parameter_scale;
-                let range = || 0.5 * parameter_range(ng.kind()) * parameter_scale;
+                let range = || 0.5 * parameter_range(ng.kind(), || b.spline_limits()) * parameter_scale;
                 let mut derivative = 0.0;
                 let limit = if is_curvature {
                     if l > globals.accuracy {
@@ -1033,7 +1033,7 @@ impl<F: Application> System<F> {
                      comes with task C.1fi"
                 );
                 let derivative = scale * k2;
-                let limit = parameter_range(ng.kind()) * 0.5 * r1.parameter_scale;
+                let limit = parameter_range(ng.kind(), || b.spline_limits()) * 0.5 * r1.parameter_scale;
                 let c = column();
                 *j.get_mut(number, c).expect("the row and the column are in J") += derivative / r1.parameter_scale;
                 if limits[c] > limit {

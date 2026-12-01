@@ -302,7 +302,7 @@ impl<F: Application> System<F> {
                 let m = if l < res.relative { 1.0 } else { l };
                 let second_length = second.length();
                 let limit = if crate::branch::jbe(second_length, res.relative) {
-                    0.5 * parameter_range(ng.kind()) * parameter_scale
+                    0.5 * parameter_range(ng.kind(), || b.spline_limits()) * parameter_scale
                 } else {
                     m * 0.5 / second_length * parameter_scale
                 };

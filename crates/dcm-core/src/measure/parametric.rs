@@ -21,6 +21,7 @@ use d3u::geom::Vec2;
 use crate::measure::derivative::{COMPONENTS, GeometryDerivatives, normalise};
 use crate::measure::roots::CircleRoot;
 use crate::model::geometry::GeometryValue;
+use crate::model::help_parameter::ParametricLimits;
 
 pub mod second;
 
@@ -158,6 +159,9 @@ pub struct ParametricEnd {
     pub accuracy: f64,
     /// The geometry has an offset type bit (0xF0000 of slot 121): `offset_derivatives` (0x74efd0) applies
     pub offset: bool,
+    /// The range of [`parameter_range`] (0x74f5d0): 2π for an ellipse, hi − lo of the limits of a spline, and 1.0 for
+    /// a geometry that is not parametric
+    pub range: f64,
 }
 
 /// The state of a `DCM2_numeric_parameter` that the parametric functions read.
@@ -244,21 +248,29 @@ pub fn zero_parametric_derivatives(end: &ParametricEnd, linear: f64, angular: f6
 }
 
 /// `DCM2_numeric_geometry::parameter_range()` (0x74f5d0): 2π for an ellipse and the type 19, 1.0 for each type that
-/// is not parametric. O(1).
+/// is not parametric. O(1) plus `limits`.
+///
+/// The types 4, 5, 6, 18, 20, and 21 (the mask 0x340070) read slot 66 (`parametric_limits(&hi, &lo)`) of the
+/// geometry, which `limits` gives. With limits, the range is hi − lo.
 ///
 /// # Panics
 ///
-/// For the types 4, 5, 6, 18, 20, and 21: slot 66 (`parametric_limits`) or slot 71 (`parametric_period`) of the
-/// geometry, task N.3.
+/// For a curve of the mask 0x340070 with no limits: slot 71 (`parametric_period`) of a periodic curve comes with
+/// task B.3.
 #[must_use]
-pub fn parameter_range(kind: i32) -> f64 {
+pub fn parameter_range(kind: i32, limits: impl FnOnce() -> ParametricLimits) -> f64 {
     let Some(bit) = u32::try_from(kind).ok().filter(|&k| k <= 21).map(|k| 1_u64 << k) else {
         return 1.0;
     };
-    assert!(
-        bit & LIMITED_TYPES == 0,
-        "the limits of parameter_range (0x74f5d0) of the type {kind} come with task N.3"
-    );
+    if bit & LIMITED_TYPES != 0 {
+        let limits = limits();
+        assert!(
+            limits.limited,
+            "parametric_period (slot 71) in parameter_range (0x74f5d0) of a periodic curve of the type {kind} comes \
+             with task B.3"
+        );
+        return limits.hi - limits.lo;
+    }
     if bit & PERIODIC_TYPES != 0 { TAU } else { 1.0 }
 }
 
@@ -385,7 +397,7 @@ fn unit_tangent(curve: &CurveData, zero: f64) -> (Vec2, Vec2, f64) {
 fn parameter_limit(end: &ParametricEnd, second: Vec2, length: f64, zero: f64) -> f64 {
     let l = second.length();
     if l <= zero {
-        parameter_range(end.kind) * 0.5 * end.parameter_scale
+        end.range * 0.5 * end.parameter_scale
     } else {
         length * 0.5 / l * end.parameter_scale
     }
@@ -703,7 +715,7 @@ pub fn parametric_derivative(
             d1.parameter = (q - p).dot(kappa) - curve.first.dot(u);
             let l = curve.second.length();
             d1.parameter_limit = if l <= ctx.zero {
-                e1.parameter_scale * 0.5 * parameter_range(e1.kind)
+                e1.parameter_scale * 0.5 * e1.range
             } else {
                 e1.parameter_scale * 0.5 * length / l
             };
@@ -871,6 +883,7 @@ mod tests {
             parameter_scale: 2.0,
             accuracy: 1.0e-8,
             offset: false,
+            range: TAU,
         }
     }
 
@@ -886,6 +899,7 @@ mod tests {
             parameter_scale: 1.0,
             accuracy: 1.0e-8,
             offset: false,
+            range: 1.0,
         }
     }
 
@@ -995,6 +1009,13 @@ mod tests {
         );
         let u = div(curve(0.7).first, curve(0.7).first.length());
         assert_eq!([d2.end.values[0], d2.end.values[1]], [u.x, u.y]);
-        assert_eq!(parameter_range(3), TAU);
+        let no_limits = || unreachable!("an ellipse does not read its limits");
+        assert_eq!(parameter_range(3, no_limits), TAU);
+        let limits = || ParametricLimits {
+            limited: true,
+            hi: 2.5,
+            lo: 0.5,
+        };
+        assert_eq!(parameter_range(5, limits), 2.0);
     }
 }
