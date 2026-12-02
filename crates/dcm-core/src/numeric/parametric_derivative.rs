@@ -81,6 +81,7 @@ impl<F: Application> System<F> {
             parameter_scale: r.parameter_scale,
             accuracy: self.bond_globals().accuracy,
             offset: geometry.type_bit & OFFSET_TYPE_BITS != 0,
+            reversed: r.reversed,
         }
     }
 
@@ -261,15 +262,15 @@ impl<F: Application> System<F> {
     ///    the two help parameters (with `false`, `false`), `write_variable_derivative`, and
     ///    `write_equal_dist_and_angle_derivative`. The port has no offset node, thus
     ///    `write_offset_scale_derivatives` does not run.
-    /// 3. With more than one row and an active second row number: slot 86 for a first help parameter that writes a
-    ///    row, then slot 87 (`write_2nd_parameter_row_derivatives`, 0x70cab0) for a second help parameter that writes
-    ///    a row, with the next row number.
+    /// 3. With more than one row and an active second row number: slot 86
+    ///    (`write_1st_parameter_row_derivatives`, 0x70c5a0) for a first help parameter that writes a row, then slot 87
+    ///    (`write_2nd_parameter_row_derivatives`, 0x70cab0) for a second help parameter that writes a row, with the
+    ///    next row number.
     ///
     /// # Panics
     ///
     /// For a zero curvature (`dm_parametric_zero_curvature_derivatives`, 0x3e95b0), for a fixed end tangent (+96),
-    /// for a first help parameter that writes a row (slot 86, `write_1st_parameter_row_derivatives`, 0x70c5a0), and
-    /// for the panics of the steps.
+    /// and for the panics of the steps.
     pub fn parametric_write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let p = row.parametric.as_deref().expect("a parametric row");
         assert!(
@@ -303,13 +304,67 @@ impl<F: Application> System<F> {
         let Ok(number) = usize::try_from(row.numbers[1]) else {
             return;
         };
-        // Slot 86 increments the row number for slot 87.
+        // Slot 86 gets the second row number (+56, its index 1), which then increments for slot 87.
+        let mut number = number;
         if p.parameters[0].write_row() {
-            panic!("DCM2_parametric_row::write_1st_parameter_row_derivatives (slot 86, 0x70c5a0) comes with task N.3");
+            self.write_1st_parameter_row_derivatives(s, p, &ends, j, limits, number);
+            number += 1;
         }
         if row.numbers[p.count - 1] >= 0 && p.parameters[1].write_row() {
             self.write_2nd_parameter_row_derivatives(s, p, &ends, j, limits, number);
         }
+    }
+
+    /// `DCM2_parametric_row::write_1st_parameter_row_derivatives(J, limits, row)` (slot 86, 0x70c5a0): the row of the
+    /// first help parameter. O(n) in the records.
+    ///
+    /// With l1 (l2) the lock of the first (second) help parameter with the side 2 of its end:
+    ///
+    /// 1. [`parametric_derivative`] with the first end first (the byte +97, l1, l2).
+    /// 2. Without l1: `write_derivative_terms` for the first end and then the second end. The offset node of the
+    ///    first end (slot 12 of its node data) is not in the port. Then [`Self::write_parameter_derivative`] of the two
+    ///    help parameters (with `true`, `false`).
+    /// 3. With l1: a fixed first help parameter goes to the writes of the help parameters of step 2. Else the column
+    ///    of the first help parameter gets 1.0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`parametric_derivative`], and for a record in a numerical set.
+    fn write_1st_parameter_row_derivatives(
+        &self,
+        s: &Subdiagram,
+        p: &ParametricRow,
+        ends: &RowEnds,
+        j: &mut Matrix,
+        limits: &mut [f64],
+        number: usize,
+    ) {
+        let [first, second] = &p.parameters;
+        let locked = ends.states[0].locked && ends.states[0].side == 2;
+        let flags = FootFlags {
+            both: p.byte_97,
+            locked_other: locked,
+            locked: ends.states[1].locked && ends.states[1].side == 2,
+            data_flags: self.d_nodes[p.d].data.flags,
+        };
+        let ctx = self.parametric_context(s);
+        let [d1, d2] = parametric_derivative(ends.input(0), ends.input(1), flags, &ctx);
+        let [r1, r2] = p.parameters.map(|q| s.record(q.record));
+        if !locked {
+            for (r, d) in [(r1, &d1), (r2, &d2)] {
+                self.assert_not_in_numerical_set(
+                    r,
+                    "DCM2_parametric_row::write_1st_parameter_row_derivatives (0x70c5a0)",
+                );
+                self.write_derivative_terms(s, r, number, &d.end, j, limits);
+            }
+        } else if first.numeric.fixed != PARAMETER_FIXED {
+            let column = usize::try_from(first.numeric.column).expect("a help parameter with a row has a column");
+            *j.get_mut(number, column).expect("the row and the column are in J") += 1.0;
+            return;
+        }
+        Self::write_parameter_derivative(s, first, &d1, number, j, limits, true, false);
+        Self::write_parameter_derivative(s, second, &d2, number, j, limits, true, false);
     }
 
     /// `DCM2_parametric_row::write_2nd_parameter_row_derivatives(J, limits, row)` (slot 87, 0x70cab0): the row of the
@@ -419,15 +474,15 @@ impl<F: Application> System<F> {
     ///    measure m is [`dm_parametric_residual`] of the two ends with the curve data of the help parameters. A
     ///    circle end of a d node with no minimum distance bond goes through `DCM2_dm_distance_to_circle`. Without
     ///    the fixed end tangent (+96), r of the row becomes m − t.
-    /// 2. With more than one row and an active second row number: slot 88 for a first help parameter that writes a
-    ///    row, then slot 89 (`write_2nd_parameter_residual`, 0x71b780) for a second help parameter that writes a row.
+    /// 2. With more than one row and an active second row number: slot 88 (`write_1st_parameter_residual`) for a
+    ///    first help parameter that writes a row, then slot 89 (`write_2nd_parameter_residual`, 0x71b780) for a second
+    ///    help parameter that writes a row, with the next row number.
     ///
     /// # Panics
     ///
     /// For an internal equal distance (slot 274 and slot 377), for a zero curvature
     /// (`dm_parametric_zero_curvature_residual`, 0x3ecd50), for a circle end (`DCM2_dm_distance_to_circle`), for a
-    /// fixed end tangent, for a first help parameter that writes a row (slot 88, `write_1st_parameter_residual`,
-    /// 0x71b5f0), and for the panics of the measures.
+    /// fixed end tangent, and for the panics of the measures.
     pub fn parametric_write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let p = row.parametric.as_deref().expect("a parametric row");
         assert!(
@@ -477,12 +532,41 @@ impl<F: Application> System<F> {
         let Ok(number) = usize::try_from(row.numbers[1]) else {
             return;
         };
+        // Slot 88 gets the second row number (+56, its index 1), which then increments for slot 89.
+        let mut number = number;
         if p.parameters[0].write_row() {
-            panic!("DCM2_parametric_row::write_1st_parameter_residual (slot 88, 0x71b5f0) comes with task N.3");
+            self.write_1st_parameter_residual(s, p, &ends, r, number);
+            number += 1;
         }
         if row.numbers[p.count - 1] >= 0 && p.parameters[1].write_row() {
             self.write_2nd_parameter_residual(s, p, &ends, r, number);
         }
+    }
+
+    /// `DCM2_parametric_row::write_1st_parameter_residual(r, row)` (slot 88, 0x71b5f0). O(1).
+    ///
+    /// If the side of the first end is 2 and its help parameter is locked, r of the row becomes 0. Else r of the row
+    /// becomes [`parametric_residual`] with the first end first (the byte +97, `false`, and the lock of the second
+    /// help parameter with the side 2 of the second end).
+    fn write_1st_parameter_residual(
+        &self,
+        s: &Subdiagram,
+        p: &ParametricRow,
+        ends: &RowEnds,
+        r: &mut [f64],
+        number: usize,
+    ) {
+        if ends.states[0].side == 2 && ends.states[0].locked {
+            r[number] = 0.0;
+            return;
+        }
+        let flags = FootFlags {
+            both: p.byte_97,
+            locked_other: false,
+            locked: ends.states[1].locked && ends.states[1].side == 2,
+            data_flags: self.d_nodes[p.d].data.flags,
+        };
+        r[number] = parametric_residual(ends.input(0), ends.input(1), flags, &self.parametric_context(s));
     }
 
     /// `DCM2_parametric_row::write_2nd_parameter_residual(r, row)` (slot 89, 0x71b780). O(1).

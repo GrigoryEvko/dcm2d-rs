@@ -332,14 +332,22 @@ impl<F: Application> System<F> {
     ///
     /// At `analyse_rigid_rnode`: no measured model reaches it (task K.3).
     fn ctf_rigid_radii(&self, g: Id<GNode>) {
-        let mut radii = Vec::new();
-        self.ctf_store_active_radii(g, &mut HashSet::new(), &mut radii);
+        let radii = self.store_all_active_radii(g);
         for &hr in radii.iter().rev() {
             let r = &self.r_nodes[self.radius_bonds[hr].r_node];
             if !self.radius_bonds[hr].passive && r.rigid && r.number & 1 == 0 {
                 not_ported("analyse_rigid_rnode in analyse_node", 0x4f_64a7);
             }
         }
+    }
+
+    /// `DCM2_g_node::store_all_active_radii(stack)` (0x5ed4d0) on `g`: a `DCM2_flagged_nodes` and
+    /// [`Self::ctf_store_active_radii`]. The result is the stack, from the bottom. O(n + b) in the identicals.
+    #[must_use]
+    pub(crate) fn store_all_active_radii(&self, g: Id<GNode>) -> Vec<Id<RadiusBond>> {
+        let mut radii = Vec::new();
+        self.ctf_store_active_radii(g, &mut HashSet::new(), &mut radii);
+        radii
     }
 
     /// `store_all_active_radii_internal(g, stack, flagged)` (0x5e0030): the active radius bonds of `g` (the list +176,

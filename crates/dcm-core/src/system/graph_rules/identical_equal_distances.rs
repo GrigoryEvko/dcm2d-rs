@@ -15,6 +15,13 @@
 //! `DCM2_equal_distance_handler::calculate_relative_measuring_definition` (0x46f820). Thus two equal sizes of
 //! different classes stop with a named panic (task B.4). Two internal distances of one equal size class take the full
 //! path.
+//!
+//! The path of `make_equal`, measured with `gdb` in the wide models of the seeds 19930, 14547, 1508, 18878, and 6166
+//! (each call of each prune): `calculate_relative_measuring_definition` gives 1 for the first hes node and 2 for the
+//! second one, thus `relative_measuring_definition` gives 0, with the sign 0 and no d node. Slot 149 of the argument
+//! E_i gives null. Thus `make_equal` moves each hes node of E_i to the list +528 of E_j (and the equal size +336 of
+//! its EQUAL_DISTANCE from E_i to E_j), and then erases E_i (slot 21, `DCM2_equal_dist::erase`, 0x488f50). The
+//! result is null.
 
 use std::collections::HashSet;
 

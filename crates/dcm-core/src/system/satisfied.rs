@@ -42,6 +42,16 @@ const DATA_HELP_POINTS: u32 = 0x40_0000;
 /// The flag of the dimension data (+120, 0x40) with which the alignment of two lines is specified.
 const PP_ALIGNMENT: u32 = 0x40;
 
+/// The measure m of a CURVE_LENGTH r node (the type 25) in `DCM2_r_node::satisfied` (slot 107, 0x93fc50).
+///
+/// `DCM_add_r` (0x650d00) makes a plain `DCM2_r_node` for the type 25. Its slot 92 (`DCM2_r_node::measured_value`,
+/// 0x93e1f0) has no case for the type 25: the default case gives 1 and does not write m. Thus slot 107 compares the
+/// solved value t with the old contents of the local m (`[rsp+8]`). Measured with `gdb` in the wide models of the
+/// seeds 13507, 15080, 16549, and 2989 (`model_satisfied` thru `check_rl`): the slot holds a pointer (0x7ffff53f3ca5
+/// or a heap address such as 0x55555612caa0), a subnormal `double` of less than 7e-310. Then L > |t − m| has the
+/// result of L > |t|, except for a t within 7e-310 of ±L. Thus the port uses 0.0.
+const CURVE_LENGTH_MEASURE: f64 = 0.0;
+
 /// The measure of slot 107 that the port has for a node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SatisfiedMeasure {
@@ -937,7 +947,7 @@ impl<F: Application> System<F> {
     pub fn r_satisfied_measure(&self, r: Id<RNode>) -> SatisfiedMeasure {
         let node = &self.r_nodes[r];
         match node.kind.0 {
-            3 | 10 | 11 | 28 | 29 | 39 => SatisfiedMeasure::Measured,
+            3 | 10 | 11 | 25 | 28 | 29 | 39 => SatisfiedMeasure::Measured,
             27 if self.geometry(self.radius_bond_owner(r)).kind == GeometryKind::LINEAR_PATTERN => {
                 SatisfiedMeasure::Measured
             }
@@ -1007,6 +1017,8 @@ impl<F: Application> System<F> {
             39 => self.equal_scalar_size(g),
             10 => self.ellipse_major_radius(g, true),
             11 => self.ellipse_minor_radius(g, true),
+            // CURVE_LENGTH: refer to `CURVE_LENGTH_MEASURE`.
+            25 => CURVE_LENGTH_MEASURE,
             _ => {
                 let view = self.bond_globals().view;
                 self.quiet_geometry(g).radius(&view)

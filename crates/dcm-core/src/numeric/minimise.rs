@@ -806,6 +806,7 @@ impl<F: Application> System<F> {
     ///   `write_2nd_derivative_terms` and the step limits of `zero_derivatives` of the three numeric geometries.
     /// - A parametric row: [`Self::parametric_write_2nd_derivatives`] (0x706f30).
     /// - An equal derivative row: 0x704cb0 writes only the flag.
+    /// - A parameter row: 0x703930 writes nothing.
     ///
     /// # Panics
     ///
@@ -823,8 +824,9 @@ impl<F: Application> System<F> {
             self.parametric_write_2nd_derivatives(s, row, k, m, limits);
             return;
         }
-        // Slot 288 of an equal derivative row is 0x704cb0: the flag becomes 1, and no entry changes.
-        if row.equal_derivative.is_some() {
+        // Slot 288 of an equal derivative row is 0x704cb0: the flag becomes 1, and no entry changes. Slot 288 of a
+        // parameter row (0x703930) is empty.
+        if row.equal_derivative.is_some() || row.parameter.is_some() {
             return;
         }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, k) {

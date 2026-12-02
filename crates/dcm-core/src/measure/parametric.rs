@@ -162,6 +162,8 @@ pub struct ParametricEnd {
     pub accuracy: f64,
     /// The geometry has an offset type bit (0xF0000 of slot 121): `offset_derivatives` (0x74efd0) applies
     pub offset: bool,
+    /// The byte +120 of the numeric geometry: the derivative of the offset of a line changes its sign
+    pub reversed: bool,
     /// The range of [`parameter_range`] (0x74f5d0): 2π for an ellipse, hi − lo of the limits of a spline, and 1.0 for
     /// a geometry that is not parametric
     pub range: f64,
@@ -492,12 +494,13 @@ fn circle_radius_derivative(
 ///    each radius, and `divide_by_angle_scale`.
 /// 4. A circle end gets its radius derivative (`circle_radius_derivative`).
 ///
-/// The scale kinds 1 to 3 add their terms to the components 3 and 4.
+/// The scale kinds 1 to 3 add their terms to the components 3 and 4. A line with a parametric geometry, in the two
+/// orders, gets the derivatives of the decompiled lines 690 to 1205 (the line first) or 1837 to 2083 (the line second).
 ///
 /// # Panics
 ///
-/// For a line with a parametric geometry (the case entry 0x3e3d93), for two parametric geometries, for the types more
-/// than 21, and for an offset geometry.
+/// For a line with a geometry that is not parametric, for two parametric geometries, for the types more than 21, and
+/// for an offset geometry.
 #[must_use]
 pub fn dm_parametric_derivatives(
     first: EndInput<'_>,
@@ -521,14 +524,12 @@ pub fn dm_parametric_derivatives(
                 circle_radius_derivative(&mut d2, &mut d1, root, false);
             }
         }
+        (Class::Line, Class::Parametric) => line_and_parametric(first, second, data_root, ctx, [&mut d1, &mut d2]),
         (Class::Line, _) => panic!(
-            "the case of a line with a parametric geometry of dm_parametric_derivatives (0x3e3cc0) comes with task \
-             N.3"
+            "the case of a line with a geometry that is not parametric of dm_parametric_derivatives (0x3e3cc0) is not \
+             in the slice"
         ),
-        (Class::Parametric, Class::Line) => panic!(
-            "the case of a parametric geometry with a line of dm_parametric_derivatives (0x3e3cc0) comes with task \
-             N.3"
-        ),
+        (Class::Parametric, Class::Line) => parametric_and_line(first, second, data_root, ctx, [&mut d1, &mut d2]),
         (Class::Parametric, Class::Parametric) => {
             panic!("the case of two parametric geometries of dm_parametric_derivatives (0x3e3cc0) comes with task N.3")
         }
@@ -658,6 +659,134 @@ fn parametric_and_point(
     divide_by_angle_scale(d1, e1, first.scale);
 }
 
+/// The step limit +32 of the help parameter in the two line cases of [`dm_parametric_derivatives`]:
+/// (0.5·range)·S_p if |P″| ≤ `zero`, else ((m·0.5)/|P″|)·S_p, with m the length of P′ that the case selects. O(1).
+fn line_parameter_limit(end: &ParametricEnd, second: Vec2, m: f64, zero: f64) -> f64 {
+    let l = second.length();
+    if l <= zero {
+        0.5 * end.range * end.parameter_scale
+    } else {
+        m * 0.5 / l * end.parameter_scale
+    }
+}
+
+/// The case of a line `first` with a parametric `second` of [`dm_parametric_derivatives`] (the decompiled lines 690
+/// to 1205, then the labels 52 and 74). O(1).
+///
+/// With d the direction of the line (slot 52), P, P′, and P″ the curve data of the parametric end, and σ = −1 for
+/// the data root 1 (else 1, and the root becomes −1):
+///
+/// 1. The line gets σ for its component 0 (−σ with the byte +120) and ((P − ref1)·σ)·d for its angle component.
+/// 2. The parametric end gets (σ·d.y, root·d.x) and the angle component (σ·d)·(P − ref2). The scale kinds give the
+///    component 3 (and 4): (v × d)·(((P − ref2)·v)·σ) for the scale vector v (and its turn (v.y, −v.x)), or
+///    ((P − ref2)·σ) × d for the kind 1.
+/// 3. +24 of the parametric end is (σ·P′) × d. With m = 1.0 if |P′| < 10ε (`cmpltsd`), else |P′|, +32 is
+///    [`line_parameter_limit`].
+/// 4. The radii derivatives give the components 3 and 4: (σ·dP/da) × d and (σ·dP/db) × d.
+/// 5. The angle component of the line divides by its angle scale, and the parametric end gets `divide_by_angle_scale`.
+fn line_and_parametric(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    data_root: i32,
+    ctx: &ParametricContext,
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let e1 = first.end;
+    let e2 = second.end;
+    let (_, d) = line_value(e1);
+    let curve = second.curve;
+    let p = curve.point;
+    let (sigma, root) = if data_root == 1 { (-1.0, 1.0) } else { (1.0, -1.0) };
+    d1.end.values[0] = if e1.reversed { -sigma } else { sigma };
+    d1.end.values[1] = ((p - e1.reference) * sigma).dot(d);
+    d2.end.values[0] = sigma * d.y;
+    d2.end.values[1] = root * d.x;
+    let w = p - e2.reference;
+    d2.end.values[2] = (d * sigma).dot(w);
+    let v = second.scale.vector;
+    match second.scale.kind {
+        2 => d2.end.values[3] = v.cross(d) * (w.dot(v) * sigma),
+        3 => {
+            d2.end.values[3] = v.cross(d) * (w.dot(v) * sigma);
+            let t = perp(v);
+            d2.end.values[4] = t.cross(d) * (w.dot(t) * sigma);
+        }
+        1 => d2.end.values[3] = (w * sigma).cross(d),
+        _ => {}
+    }
+    let l = curve.first.length();
+    let m = if l < ctx.zero { 1.0 } else { l };
+    d2.parameter = (curve.first * sigma).cross(d);
+    d2.parameter_limit = line_parameter_limit(e2, curve.second, m, ctx.zero);
+    if let Some(r) = radii_derivatives(e2, curve.t) {
+        d2.end.values[3] = (r.point_major * sigma).cross(d);
+        d2.end.values[4] = (r.point_minor * sigma).cross(d);
+    }
+    assert_no_offset(e2, "dm_parametric_derivatives (0x3e3cc0)");
+    d1.end.values[1] /= e1.angle_scale;
+    divide_by_angle_scale(d2, e2, second.scale);
+}
+
+/// The case of a parametric `first` with a line `second` of [`dm_parametric_derivatives`] (the decompiled lines 1837
+/// to 2083, then the labels 140 and 64). O(1).
+///
+/// With d the direction of the line (slot 52), P, P′, and P″ the curve data of the parametric end, and (a, b, σ) =
+/// (1, −1, −1) for the data root 1, else (−1, 1, 1):
+///
+/// 1. The parametric end gets (b·d.y, a·d.x) and the angle component (σ·d)·(P − ref1). The scale kinds give the
+///    component 3 (and 4) as in [`line_and_parametric`].
+/// 2. The line gets σ for its component 0 (−σ with the byte +120) and ((P − ref2)·d)·σ for its angle component.
+/// 3. +24 of the parametric end is (σ·P′) × d. With m = |P′| if |P′| ≥ 10ε (`cmpgesd`, thus a NaN gives 1.0), else
+///    1.0, +32 is [`line_parameter_limit`].
+/// 4. The radii derivatives give the components 3 and 4: (σ·dP/da) × d and (σ·dP/db) × d.
+/// 5. The angle component of the line divides by its angle scale, and the parametric end gets `divide_by_angle_scale`.
+fn parametric_and_line(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    data_root: i32,
+    ctx: &ParametricContext,
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let e1 = first.end;
+    let e2 = second.end;
+    let (_, d) = line_value(e2);
+    let curve = first.curve;
+    let p = curve.point;
+    let (a, b, sigma) = if data_root == 1 {
+        (1.0, -1.0, -1.0)
+    } else {
+        (-1.0, 1.0, 1.0)
+    };
+    d1.end.values[0] = b * d.y;
+    d1.end.values[1] = a * d.x;
+    let w = p - e1.reference;
+    d1.end.values[2] = (d * sigma).dot(w);
+    let v = first.scale.vector;
+    match first.scale.kind {
+        2 => d1.end.values[3] = v.cross(d) * (w.dot(v) * sigma),
+        3 => {
+            d1.end.values[3] = v.cross(d) * (w.dot(v) * sigma);
+            let t = perp(v);
+            d1.end.values[4] = t.cross(d) * (w.dot(t) * sigma);
+        }
+        1 => d1.end.values[3] = (w * sigma).cross(d),
+        _ => {}
+    }
+    d2.end.values[0] = if e2.reversed { -sigma } else { sigma };
+    d2.end.values[1] = (p - e2.reference).dot(d) * sigma;
+    let l = curve.first.length();
+    let m = if l >= ctx.zero { l } else { 1.0 };
+    d1.parameter = (curve.first * sigma).cross(d);
+    d1.parameter_limit = line_parameter_limit(e1, curve.second, m, ctx.zero);
+    if let Some(r) = radii_derivatives(e1, curve.t) {
+        d1.end.values[3] = (r.point_major * sigma).cross(d);
+        d1.end.values[4] = (r.point_minor * sigma).cross(d);
+    }
+    assert_no_offset(e1, "dm_parametric_derivatives (0x3e3cc0)");
+    d2.end.values[1] /= e2.angle_scale;
+    divide_by_angle_scale(d1, e1, first.scale);
+}
+
 /// The flags of `parametric_derivative` (0x777ff0) and `parametric_residual` (0x77ab90).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FootFlags {
@@ -741,15 +870,74 @@ pub fn parametric_derivative(
             assert_no_offset(e1, "parametric_derivative (0x777ff0)");
             divide_by_angle_scale(&mut d1, e1, first.scale);
         }
-        Class::Line => {
-            panic!("the case of a line of parametric_derivative (0x777ff0) comes with task N.3")
-        }
+        Class::Line => foot_on_line(first, second, ctx, (u, kappa, length), [&mut d1, &mut d2]),
         Class::Parametric => {
             panic!("the case of two parametric geometries of parametric_derivative (0x777ff0) comes with task N.3")
         }
         Class::Other => divide_by_angle_scale(&mut d1, e1, first.scale),
     }
     [d1, d2]
+}
+
+/// The case of a line `second` of [`parametric_derivative`] (the decompiled lines 806 to 937): the derivatives of the
+/// row of the help parameter of the parametric end `first` for a line with the direction d (slot 52). `tangent` is
+/// (u, κ, l) of `unit_tangent`. O(1).
+///
+/// 1. +24 of `first` is d × κ, and +32 is (S_p·0.5)·range if |P″| ≤ 10ε, else ((S_p·0.5)·l)/|P″|.
+/// 2. The components 0 and 1 of `first` are 0.0, and its angle component is (−d)·u.
+/// 3. The scale kinds 2 and 3 give d × (v·(v·u) − (u·(v·u))·(v·u)) for the scale vector v (and its turn
+///    (v.y, −v.x)) in the component 3 (and 4). The kind 1 gives 0.0.
+/// 4. The line gets 0.0 for its component 0, and the angle component of `first` (before the division) for its
+///    component 1.
+/// 5. The radii derivatives give d × dTa and d × dTb in the components 3 and 4. The original asks no
+///    `offset_derivatives` here.
+/// 6. The component 1 of the line divides by its angle scale, and `first` gets `divide_by_angle_scale`.
+/// 7. +24 and the six components of the two ends multiply by the angle scale S/(2π) of the derivative scales
+///    (LABEL_14).
+fn foot_on_line(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    ctx: &ParametricContext,
+    (u, kappa, length): (Vec2, Vec2, f64),
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let e1 = first.end;
+    let (_, d) = line_value(second.end);
+    d1.parameter = d.cross(kappa);
+    let l = first.curve.second.length();
+    d1.parameter_limit = if l <= ctx.zero {
+        e1.parameter_scale * 0.5 * e1.range
+    } else {
+        e1.parameter_scale * 0.5 * length / l
+    };
+    d1.end.values[1] = 0.0;
+    d1.end.values[0] = 0.0;
+    d1.end.values[2] = (-d).dot(u);
+    let w = |v: Vec2| v * v.dot(u) - (u * v.dot(u)) * v.dot(u);
+    let v = first.scale.vector;
+    match first.scale.kind {
+        2 => d1.end.values[3] = d.cross(w(v)),
+        3 => {
+            d1.end.values[3] = d.cross(w(v));
+            d1.end.values[4] = d.cross(w(perp(v)));
+        }
+        1 => d1.end.values[3] = 0.0,
+        _ => {}
+    }
+    d2.end.values[0] = 0.0;
+    d2.end.values[1] = d1.end.values[2];
+    if let Some(r) = radii_derivatives(e1, first.curve.t) {
+        d1.end.values[3] = d.cross(r.tangent_major);
+        d1.end.values[4] = d.cross(r.tangent_minor);
+    }
+    d2.end.values[1] /= second.end.angle_scale;
+    divide_by_angle_scale(d1, e1, first.scale);
+    let s = ctx.angle_scale;
+    d1.parameter *= s;
+    d2.parameter *= s;
+    for value in d1.end.values.iter_mut().chain(d2.end.values.iter_mut()) {
+        *value *= s;
+    }
 }
 
 /// `DCM2_derivatives::dm_parametric_residual(g1, g2, c1, c2, p1, p2, data)` (0x3ec750): the measure of the dimension
@@ -889,6 +1077,7 @@ mod tests {
             parameter_scale: 2.0,
             accuracy: 1.0e-8,
             offset: false,
+            reversed: false,
             range: TAU,
         }
     }
@@ -907,6 +1096,7 @@ mod tests {
             parameter_scale: 1.0,
             accuracy: 1.0e-8,
             offset: false,
+            reversed: false,
             range: 1.0,
         }
     }
@@ -939,6 +1129,87 @@ mod tests {
             parameter: ParameterState { locked: false, side: 2 },
             scale: Scalability::NONE,
         }
+    }
+
+    /// The line through (1, −1) with the direction (0.8, 0.6).
+    fn line() -> ParametricEnd {
+        let value = GeometryValue::Line {
+            point: Vec2::new(1.0, -1.0),
+            direction: Vec2::new(0.8, 0.6),
+        };
+        ParametricEnd {
+            kind: 1,
+            value,
+            base: value,
+            reference: Vec2::new(1.0, -1.0),
+            angle_scale: 1.5,
+            parameter_scale: 1.0,
+            accuracy: 1.0e-8,
+            offset: false,
+            reversed: false,
+            range: 1.0,
+        }
+    }
+
+    /// In the two orders of a line and an ellipse, +24 of the ellipse is the derivative of the measure of
+    /// `dm_parametric_residual` for its help parameter (a central difference), and the line gets σ at its component 0.
+    #[test]
+    fn the_line_cases_give_the_derivative_of_the_measure() {
+        let (e, l) = (ellipse(), line());
+        let h = 1.0e-6;
+        for root in [1, 2] {
+            let c = curve(0.7);
+            let [dl, de] = dm_parametric_derivatives(input(&l, &c), input(&e, &c), CircleRoot(0), root, &CTX);
+            let measure = |t: f64| {
+                let ct = curve(t);
+                dm_parametric_residual(input(&l, &ct), input(&e, &ct), root, CTX.zero)
+            };
+            let difference = (measure(0.7 + h) - measure(0.7 - h)) / (2.0 * h);
+            assert!(
+                (de.parameter - difference).abs() < 1.0e-6,
+                "{} {difference}",
+                de.parameter
+            );
+            let sigma = if root == 1 { -1.0 } else { 1.0 };
+            assert_eq!(dl.end.values[0], sigma);
+            let [ee, ll] = dm_parametric_derivatives(input(&e, &c), input(&l, &c), CircleRoot(0), root, &CTX);
+            let measure = |t: f64| {
+                let ct = curve(t);
+                dm_parametric_residual(input(&e, &ct), input(&l, &ct), root, CTX.zero)
+            };
+            let difference = (measure(0.7 + h) - measure(0.7 - h)) / (2.0 * h);
+            assert!(
+                (ee.parameter - difference).abs() < 1.0e-6,
+                "{} {difference}",
+                ee.parameter
+            );
+            assert_eq!(ll.end.values[0], sigma);
+        }
+    }
+
+    /// `parametric_derivative` of an ellipse with a line: +24 is d × κ times the angle scale, the line gets the angle
+    /// component of the ellipse (before its division) at its component 1, and the components 0 and 1 of the ellipse
+    /// are zero.
+    #[test]
+    fn the_foot_on_a_line_writes_the_turn_of_the_tangent() {
+        let (e, l) = (ellipse(), line());
+        let c = curve(0.7);
+        let flags = FootFlags {
+            both: false,
+            locked_other: false,
+            locked: false,
+            data_flags: 0,
+        };
+        let ctx = ParametricContext {
+            angle_scale: 2.0,
+            ..CTX
+        };
+        let [de, dl] = parametric_derivative(input(&e, &c), input(&l, &c), flags, &ctx);
+        let (u, kappa, _) = unit_tangent(&c, CTX.zero);
+        let d = Vec2::new(0.8, 0.6);
+        assert_eq!(de.parameter, d.cross(kappa) * 2.0);
+        assert_eq!(de.end.values[..2], [0.0, 0.0]);
+        assert_eq!(dl.end.values[1], (-d).dot(u) / 1.5 * 2.0);
     }
 
     /// The radii derivatives of an ellipse agree with a central difference of the point and of the unit tangent.

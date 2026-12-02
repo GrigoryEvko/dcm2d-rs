@@ -246,6 +246,8 @@ impl<F: Application> System<F> {
     ///   of `gact_node` or `goth_node` of the star (+72). The port has no offset node and no copy, thus the base is
     ///   the node itself.
     /// - `DCM2_radius_row` and `DCM2_pp_on_l_row`: the slot is the base function 0x6cf2c0, which gives `false`.
+    /// - `DCM2_equal_parameter_row` (0x6d3d00): [`Self::equal_parameter_affected_by_regeneration`]. A
+    ///   `DCM2_fixed_parameter_row` has the slot of the dimension row.
     ///
     /// # Panics
     ///
@@ -272,6 +274,11 @@ impl<F: Application> System<F> {
         };
         if row.pp_on_l.is_some() {
             return false;
+        }
+        if let Some(p) = row.parameter.as_deref()
+            && p.kind == super::parameter_row::ParameterRowKind::Equal
+        {
+            return self.equal_parameter_affected_by_regeneration(p, g);
         }
         let root = |mut n: Id<GNode>| loop {
             let o = self.split_original(n);

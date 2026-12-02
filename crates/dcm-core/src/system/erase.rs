@@ -295,7 +295,8 @@ impl<F: Application> System<F> {
     /// a SYMMETRIC, an ARC_LENGTH, a PATTERNED, or a 2D pattern d node: task B.4. An ARC_LENGTH first leaves its
     /// circle (`erase_arc_length`). For an EQUAL_DISTANCE, refer to
     /// `erase_equal_distance_hx_nodes`. A MIDPOINT first leaves g3 (`erase_midpoint_links`), and a SYMMETRIC with its
-    /// star or its equal radii stops (task B.4). Then the hx node +304 takes the d node from its third geometry.
+    /// star or its equal radii stops (task B.4). Then the hx node +304 takes the d node from its third geometry. An
+    /// EQUAL_PARAMETER d node first leaves its p nodes and g3 and g4 ([`Self::erase_equal_parameter_links`]).
     pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
         let kind = self.d_nodes[d].kind;
         let equal_distance = kind == ConstraintKind::EQUAL_DISTANCE;
@@ -311,7 +312,8 @@ impl<F: Application> System<F> {
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
-        self.stop_at_equal_parameter_erase(d);
+        // `DCM2_equal_parameter_d_node::erase` (0x46a9b0) before the base erase.
+        self.erase_equal_parameter_links(d);
         match kind {
             ConstraintKind::EQUAL_DISTANCE => self.erase_equal_distance_hx_nodes(d),
             // `DCM2_midpoint_d_node::erase` (0x6e48c0) before the base erase.
