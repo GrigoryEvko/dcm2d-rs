@@ -474,7 +474,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_s_node::resolved()` (0x9d6ff0) of a g node: the status of the state is 6 thru 15. O(1).
-    fn g_resolved(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn g_resolved(&self, g: Id<GNode>) -> bool {
         (6..=15).contains(&self.g_status(g))
     }
 

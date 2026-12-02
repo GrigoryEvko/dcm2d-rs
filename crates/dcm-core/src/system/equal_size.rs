@@ -122,8 +122,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_equal_size::resolvable(alt, stack, want, stack2)` (slot 165, 0x489110): 4 if the active hes nodes plus
     /// the rows of the active bonds (`n_constraints(true)`) are not more than the freedoms (+136) of a free node.
-    /// Else 0. `active_hes_has_active_parameter_constraint` is false, because the slice has no equal parameter. O(b)
-    /// in the bonds.
+    /// Else 0. O(b) in the bonds.
+    ///
+    /// `active_hes_has_active_parameter_constraint` (0x486a00) returns `false` at once if slot 149
+    /// (`external_equal_dist`) of the node is null. Each equal size of the port other than a size of the application
+    /// (`DCM2_equal_para` included) has the base slot 149 (0x277400), which gives null. The walk of the hes nodes of a
+    /// size of the application is not ported: the function gives `false` for it.
     pub fn equal_size_resolvable(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
         let free = if node.fixed == super::nodes::FixedState::FREE {
@@ -179,23 +183,20 @@ impl<F: Application> System<F> {
     /// Slot 63 (`DCM2_d_node::move_dependent(U)`, 0x400c20) of an internal distance `d`: slot 369 of its equal size,
     /// `DCM2_equal_size::move_equal_v_dependent(U)` (0x489450). O(h + b).
     ///
-    /// The equal size with the status 11 does not change. With one active hes node, no bond, and no merged class
-    /// (the `DCM2_equal_size_util` counts 1, 0, and 1), and if [`Self::equal_size_resolvable`] gives 4:
+    /// The equal size with the status 11 does not change. Else the counts of `DCM2_equal_size_util` (0x486770: the
+    /// active hes nodes +1064, the active radius bonds +1068, and the free byte +1076) select the branch:
     ///
-    /// 1. `suspend_graph_depths` (no state in the port), then the array +536 gets the active hes nodes.
-    /// 2. The d node of the active hes node gets slot 29 (`set_status(11, 0)`) and `make_passive` (0x4077b0). Its hes
-    ///    node becomes passive and gets the plan sequence counter.
-    /// 3. If no end is an ellipse (the type 3): `resolve_common(R)` (0x902ef0) of the equal size, then slot 177
-    ///    (`move_now_resolvable_to_unknown_list`) of g1 and then of g2 of the d node.
+    /// - No active hes node: `move_equal_v_dependent_no_hes`.
+    /// - One active hes node, no active radius bond, and a free node: `move_equal_v_dependent_one_hes`.
+    /// - Else, if slot 165 ([`Self::equal_size_resolvable`]) gives 4, slot 20 (`DCM2_g_node::move_to_list(U, null)`,
+    ///   0x5fae20) puts the equal size at the head of U. Then `move_unresolved_hes_ends`.
     ///
-    /// Not ported: the other counts of the util (a reading of 0x489450 gives, for the resolvable type 0, slot 177
-    /// of the two ends of each active hes node whose two ends are not resolved). The constructor of
-    /// `DCM2_equal_size_util` is not read, and no record reaches this path.
+    /// Measured with `gdb` in `wide_19533_30`: the equal parameter of a NORMAL of a line and an ellipse has the counts
+    /// 2 hes nodes, 1 active hes node, 0 radius bonds, and free, from `move_supports` of the resolve of a geometry.
     ///
     /// # Panics
     ///
-    /// For no active hes node, for an ellipse end (the offset bases, task B.3), and for the paths that call slot 20
-    /// (task B.4).
+    /// For an equal size with identicals (task B.4), and for the panics of the branches.
     pub fn move_equal_v_dependent(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
         let g = self
             .equal_size_of_d(d)
@@ -213,36 +214,94 @@ impl<F: Application> System<F> {
         if self.s_status(g) == RESOLVED {
             return;
         }
-        let es = self.equal_size(g);
-        let active = es.active;
-        if active == 0 {
+        // The counts +1064, +1068, and +1076 of `DCM2_equal_size_util` (0x486770).
+        let counts = self.equal_size_util_counts(g);
+        if counts.active_hes == 0 {
             self.move_equal_v_dependent_no_hes(p, g, unknown);
             return;
         }
-        if active == 1 && self.g_nodes[g].bond_counts.0[0] == 0 {
-            let first = es.hes[0];
-            if self.equal_size_resolvable(g) != 4 {
-                return;
-            }
-            self.equal_size_mut_for_resolve(g).defining = Some(vec![first]);
-            self.set_d_status(first, RESOLVED);
-            self.make_passive(first);
-            self.equal_d_resolved(first);
-            let ends = self.equal_ends_of(first);
-            assert!(
-                ends.iter().all(|&x| self.geometry(x).kind.0 != 3),
-                "the offset bases of an ellipse end in move_equal_v_dependent (0x489450) come with task B.3"
-            );
-            self.chain_resolve_common(p, g);
-            for x in ends {
-                self.move_now_resolvable_to_unknown_list(p, x, unknown);
-            }
+        if counts.active_hes == 1 && counts.active_radius == 0 && counts.free {
+            self.move_equal_v_dependent_one_hes(p, g, unknown);
             return;
         }
-        panic!(
-            "move_equal_v_dependent (0x489450) of an equal size with {active} active hes nodes or a bond comes with \
-             task B.4 (the counts of DCM2_equal_size_util are not read)"
-        );
+        // Slot 165 is the base `DCM2_equal_size::resolvable` (0x489110) for each equal size. The code 4 gives slot 20
+        // (`DCM2_g_node::move_to_list(U, null)`, 0x5fae20): the node goes to the head of U. The update of the global
+        // data has no effect in the port.
+        if self.equal_size_resolvable(g) == 4 {
+            crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        }
+        self.move_unresolved_hes_ends(p, g, unknown);
+    }
+
+    /// The branch of `move_equal_v_dependent(U)` (0x489450) for one active hes node, no active radius bond, and a free
+    /// node (the `DCM2_equal_size_util` counts 1, 0, and 1). The equal size has no identicals in the port, thus the
+    /// loop over the identicals (slot 174 of each node until the g node of the hes node) does not run. O(h + b).
+    ///
+    /// If slot 165 ([`Self::equal_size_resolvable`]) gives 4:
+    ///
+    /// 1. `suspend_graph_depths` (no state in the port), then the array +536 gets the active hes node.
+    /// 2. The d node of the hes node gets slot 29 (`set_status(11, 0)`) and `make_passive` (0x4077b0). Its hes node
+    ///    becomes passive and gets the plan sequence counter (+2524).
+    /// 3. If slot 3 (`alias`) of the geometry of an end is 3 (an ellipse or a parametric curve) and slot 13 (`offset_base`) of the node data of the two ends gives
+    ///    different nodes: slot 114 of the d node (`set_undo_for_dynamic(false)`).
+    /// 4. `resolve_common(R)` (0x902ef0) of the equal size. A PARAMETER_VALUE d node whose p node has a CURVE_LENGTH
+    ///    d node with an active first bond calls slot 177 of the solve object of that d node: a named stop.
+    /// 5. Slot 177 (`move_now_resolvable_to_unknown_list`) of the graph node of g1 and then of g2 of the d node.
+    ///
+    /// # Panics
+    ///
+    /// For the solve object of a CURVE_LENGTH d node (task B.3).
+    fn move_equal_v_dependent_one_hes(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if self.equal_size_resolvable(g) != 4 {
+            return;
+        }
+        let first = self.equal_size(g).hes[0];
+        self.equal_size_mut_for_resolve(g).defining = Some(vec![first]);
+        self.set_d_status(first, RESOLVED);
+        self.make_passive(first);
+        self.equal_d_resolved(first);
+        let ends = self.equal_ends_of(first);
+        if ends
+            .iter()
+            .any(|&x| self.geometry(x).kind.class_alias() == GeometryKind::ELLIPSE)
+            && self.offset_root(ends[0]) != self.offset_root(ends[1])
+        {
+            self.set_v_undo_for_dynamic(super::nodes::VNode::D(first), false);
+        }
+        self.chain_resolve_common(p, g);
+        if self.d_nodes[first].kind == ConstraintKind::PARAMETER_VALUE
+            && let Some(pn) = self.equal_para_pnode(first)
+        {
+            let owner = self.bonds[self.p_nodes.nodes[pn].bond].d_node;
+            let h = self.d_nodes[owner].bonds[0];
+            assert!(
+                self.d_nodes[owner].kind != ConstraintKind::CURVE_LENGTH || self.bonds[h].passive,
+                "slot 177 of the solve object of a CURVE_LENGTH d node in move_equal_v_dependent (0x489450) comes \
+                 with task B.3"
+            );
+        }
+        for x in ends {
+            let graph = self.my_set(x).unwrap_or(x);
+            self.move_now_resolvable_to_unknown_list(p, graph, unknown);
+        }
+    }
+
+    /// The loop of `move_equal_v_dependent(U)` (0x489450, the decompiled lines from `LABEL_10`): for each active hes
+    /// node of `g`, from the head, if the graph nodes (`DCM2_h_node::graph_node`, 0x61db60) of the two ends of its d
+    /// node are not resolved (`DCM2_s_node::resolved`, 0x9d6ff0: the status 6 thru 15), slot 177
+    /// (`move_now_resolvable_to_unknown_list`) of the two graph nodes, g1 first. The loop reads the active count again
+    /// after each hes node. O(h) in the hes nodes, with two `resolvable` calls for each.
+    fn move_unresolved_hes_ends(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        let mut k = 0;
+        while k < self.equal_size(g).active {
+            let d = self.equal_size(g).hes[k];
+            let [g1, g2] = self.equal_ends_of(d).map(|x| self.my_set(x).unwrap_or(x));
+            if !self.g_resolved(g1) && !self.g_resolved(g2) {
+                self.move_now_resolvable_to_unknown_list(p, g1, unknown);
+                self.move_now_resolvable_to_unknown_list(p, g2, unknown);
+            }
+            k += 1;
+        }
     }
 
     /// The branch of `move_equal_v_dependent(U)` (0x489450) with no active hes node in `DCM2_equal_size_util` (+1064

@@ -54,7 +54,7 @@ impl<F: Application> System<F> {
             };
             let value = self.bonds[parameter].d_node;
             if self.d_status(value) != NodeStatus::Pruned as i32 {
-                self.prune_without_t_nodes(value, NodeStatus::Pruned);
+                self.prune_d_node(value, NodeStatus::Pruned);
             }
         }
     }

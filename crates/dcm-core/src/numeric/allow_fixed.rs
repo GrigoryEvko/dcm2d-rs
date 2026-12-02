@@ -9,9 +9,10 @@ use dcm_frustum::app::Application;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
+use crate::numeric::subdiagram::Subdiagram;
 use crate::system::System;
-use crate::system::equal_distance::EqualLink;
-use crate::system::nodes::{Bond, DNode, FixedState, GNode};
+use crate::system::equal_distance::{EqualLink, EqualSizeKind};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
 use crate::system::p_node::{D_HAS_P_NODE, EFFECTIVELY_FIXED, PNode};
 
 /// The bit 0x80 of the byte +296 of a d node, which `allow_parameter_to_be_fixed` (0x71f875) tests.
@@ -19,55 +20,102 @@ const D_BIT_7: u32 = 0x80;
 
 impl<F: Application> System<F> {
     /// `DCM2_mr_util::allow_parameter_to_be_fixed(h, subdiagram)` (0x71f750) with the subdiagram byte +368 clear.
-    /// O(b) in the bonds of the g node of `h`, plus O(n) in its p nodes.
+    /// O(b) in the bonds of the g node of `h`, plus O(h·n) in the hes nodes and the p nodes.
     ///
     /// 1. An end that is not an alias parametric (`an_alias_parametric` of the g node of `h`) gives `true`.
-    /// 2. `DCM2_find_equal_d_node(h, subdiagram)` (0x40d080) gives no d node ([`Self::find_equal_d_node`]). Thus the
-    ///    equal size tests (slot 77 and `DCM2_equal_size::defining`) and the walk of the hes nodes do not run.
+    /// 2. `DCM2_find_equal_d_node(h, subdiagram)` (0x40d080, [`Self::find_equal_d_node`]) gives E or null. With E,
+    ///    its equal size (slot 77) gives `false` if `DCM2_equal_size::defining` (0x487770,
+    ///    [`Self::equal_size_defining`]) is not null, or if its slot 373 is not the base function and gives `true`.
+    ///    Only `DCM2_equal_para` has its own slot 373 (`any_between_fixed`, 0x47f9d0, [`Self::any_between_fixed`]).
     /// 3. `DCM2_d_node::parameter_in_equation` (0x40cb60) of the d node of `h` gives `false`
     ///    ([`Self::parameter_in_equation`]).
     /// 4. A d node with the bit 0x80 of +296 gives `false`.
     /// 5. The p node of the end ([`Self::g_parameter_node`]) that is fixed (+248 is 0) or effectively fixed (the bit 2
     ///    of +184) gives `false`.
-    /// 6. Else the result is `true`.
+    /// 6. With E: each hes node of the equal parameter of E (slot 275), from the head, whose d node gives a fixed or
+    ///    effectively fixed p node of the end (`parameter_node`) gives `false`.
+    /// 7. Else the result is `true`.
     ///
     /// # Panics
     ///
-    /// For the panics of the three callees.
+    /// For the panics of the callees.
     #[must_use]
-    pub fn allow_parameter_to_be_fixed(&self, h: Id<Bond>) -> bool {
+    pub fn allow_parameter_to_be_fixed(&self, s: &Subdiagram, h: Id<Bond>) -> bool {
         let g = self.bonds[h].g_node;
         if !self.an_alias_parametric(g) {
             return true;
         }
         let d = self.bonds[h].d_node;
-        self.find_equal_d_node(g);
+        let size = self.find_equal_d_node(h, Some(s)).map(|e| {
+            self.equal_size_of_d(e)
+                .expect("an internal equal parameter value has its equal size")
+        });
+        if let Some(size) = size
+            && (self.equal_size_defining(size).is_some()
+                || (self.equal_size(size).kind == EqualSizeKind::Para && self.any_between_fixed(size)))
+        {
+            return false;
+        }
         if self.parameter_in_equation(d) || self.d_nodes[d].flags & D_BIT_7 != 0 {
             return false;
         }
-        !self.g_parameter_node(g, d).is_some_and(|p| {
+        let fixed = |p: Id<PNode>| {
             let node = &self.p_nodes.nodes[p];
             node.fixed == FixedState::FIXED || node.flags & EFFECTIVELY_FIXED != 0
+        };
+        if self.g_parameter_node(g, d).is_some_and(fixed) {
+            return false;
+        }
+        size.is_none_or(|size| {
+            !self
+                .equal_size(size)
+                .hes
+                .iter()
+                .any(|&x| self.g_parameter_node(g, x).is_some_and(fixed))
         })
     }
 
-    /// `DCM2_find_equal_d_node(h, subdiagram)` (0x40d080) for the g node `g` of `h`: the walk of the bonds of `g` (the
-    /// list +168) gives null. O(b) in the bonds.
-    ///
-    /// The original looks only at a d node of the type 46 (PARAMETER_VALUE) with an equal handler (+288). The port
-    /// makes an equal handler only for an internal distance, thus the result is null.
+    /// `DCM2_equal_para::any_between_fixed()` (slot 373, 0x47f9d0) of the equal parameter `size`: `true` if the two
+    /// geometries of the d node of a hes node (all hes nodes, from the head) are fixed (+140 is 0). O(h).
+    #[must_use]
+    pub fn any_between_fixed(&self, size: Id<GNode>) -> bool {
+        self.equal_size(size).hes.iter().any(|&x| {
+            self.d_ends(x)
+                .iter()
+                .all(|&e| self.g_nodes[e].fixed == FixedState::FIXED)
+        })
+    }
+
+    /// `DCM2_find_equal_d_node(h, subdiagram)` (0x40d080): the first internal equal parameter value (a PARAMETER_VALUE
+    /// d node with an equal parameter handler, +288) of a bond of the g node of `h` (the list +168, from the head)
+    /// whose p node has the bond (+112) `h`. A bond whose pair is also passive does not count. With a subdiagram,
+    /// the d node must also be in it (`DCM2_subdiagram::contains(v)`, 0xab0370). O(b) in the bonds, plus O(v) in the
+    /// v records.
     ///
     /// # Panics
     ///
-    /// For a PARAMETER_VALUE with an equal handler (slot 8 of the handler, task N.3).
-    pub fn find_equal_d_node(&self, g: Id<GNode>) {
-        for k in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            let d = self.bonds[k].d_node;
-            assert!(
-                self.d_nodes[d].kind != ConstraintKind::PARAMETER_VALUE || self.d_nodes[d].equal.is_none(),
-                "DCM2_find_equal_d_node (0x40d080) of a PARAMETER_VALUE with an equal handler comes with task N.3"
-            );
-        }
+    /// For a PARAMETER_VALUE with a handler that is not an equal parameter handler (the original has a `BUG`).
+    #[must_use]
+    pub fn find_equal_d_node(&self, h: Id<Bond>, s: Option<&Subdiagram>) -> Option<Id<DNode>> {
+        let g = self.bonds[h].g_node;
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .find_map(|k| {
+                let pair = self.bonds[k].pair.expect("a bond of a d node has a pair");
+                if self.bonds[k].passive && self.bonds[pair].passive {
+                    return None;
+                }
+                let d = self.bonds[k].d_node;
+                let node = &self.d_nodes[d];
+                if node.kind != ConstraintKind::PARAMETER_VALUE || node.equal.is_none() {
+                    return None;
+                }
+                let Some(EqualLink::Parameter { p_node, .. }) = node.equal else {
+                    panic!("slot 8 of the handler of a PARAMETER_VALUE in DCM2_find_equal_d_node (0x40d080) is null");
+                };
+                let found = self.p_nodes.nodes[p_node].bond == h && s.is_none_or(|s| subdiagram_contains(s, self, d));
+                found.then_some(d)
+            })
     }
 
     /// `DCM2_d_node::parameter_in_equation()` (0x40cb60). O(1) for the d nodes that give `false`.
@@ -144,4 +192,15 @@ impl<F: Application> System<F> {
                 bond.is_some_and(|b| self.bonds[b].d_node == d)
             })
     }
+}
+
+/// `DCM2_subdiagram::contains(v)` (0xab0370) of the d node `d`: `true` if a v record of `s` is `d`, or if the d node
+/// of a v record is an internal d node of an equal derivative whose slot 81 (`my_equal_derivative_d_node`) is `d`.
+/// O(v) in the v records.
+fn subdiagram_contains<F: Application>(s: &Subdiagram, system: &System<F>, d: Id<DNode>) -> bool {
+    s.v.iter().any(|v| match v.node {
+        VNode::D(x) if x == d => true,
+        VNode::D(x) => matches!(system.d_nodes[x].equal, Some(EqualLink::Derivative { origin, .. }) if origin == d),
+        _ => false,
+    })
 }
