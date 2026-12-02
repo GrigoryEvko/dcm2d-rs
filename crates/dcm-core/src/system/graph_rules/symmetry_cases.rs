@@ -29,7 +29,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
-use crate::system::nodes::DNode;
+use crate::system::nodes::{DNode, GNode};
 use crate::system::{Partition, System};
 
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
@@ -45,8 +45,83 @@ impl<F: Application> System<F> {
         let dimensions = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions);
         let mut local = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions);
         local.reverse();
+        for &d in dimensions.iter().chain(&local) {
+            self.guard_prune_midpoint_case_5(d);
+        }
         self.equal_distance_coincident_points(&dimensions);
         self.equal_distance_coincident_points(&local);
+    }
+
+    /// The guard of `prune_midpoint_case_5(d)` (0xa58a60) in `midpoint_occs` (0xa6f8c0) of step 1. O(b²) in the
+    /// COINCIDENT and star bonds of the walk.
+    ///
+    /// `midpoint_occs` calls the case for each d node of the type 41 with an active first bond that does not
+    /// `ignore`, and whose first end A (slot 282) is a point. With B the second end (slot 283), the case needs the
+    /// line M through A and B (the static `line_through_points(A, B, &M, true)`) and more than one line through A and
+    /// through B (`gather_lines_through`). Then, for a line through A outside the class of M that is the axis of a
+    /// different star S1 (`store_all_bonds(41)`) with a point end P, the line N1 through A and P must exist, and the
+    /// second end of S1 must be coincident to N1. The same is necessary at B with a star S2. Then the tests of the
+    /// parallel lines through the ends give `prune(14)` (slot 58) of a COINCIDENT.
+    ///
+    /// The guard reads the tests up to the two stars S1 and S2, thus it can stop also where the original does not
+    /// act. Measured with `gdb` (task C.1gp): the case prunes two d nodes only in the CAD seed 29103 (size 30), which
+    /// stops before at `DCM2_prune_reflexive`.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with the two stars S1 and S2: the parallel tests and the prune come with task B.4.
+    fn guard_prune_midpoint_case_5(&self, d: Id<DNode>) {
+        let first = self.d_nodes[d].bonds[0];
+        if self.d_nodes[d].kind.0 != SYMMETRY_STAR || self.bonds[first].passive || self.d_ignore(d) {
+            return;
+        }
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("a d node of the type 41 is a star d node of a symmetry star");
+        let (a, b) = (self.gact_node(star), self.goth_node(star));
+        if self.geometry(a).kind != GeometryKind::POINT {
+            return;
+        }
+        let Some(m) = self.line_through_points(a, b) else {
+            return;
+        };
+        let lines = |g: Id<GNode>| -> Vec<Id<GNode>> {
+            self.active_stack(g, ConstraintKind::COINCIDENT)
+                .into_iter()
+                .map(|h| self.other_node(h))
+                .filter(|&l| self.geometry(l).kind == GeometryKind::LINE)
+                .collect()
+        };
+        let (at_a, at_b) = (lines(a), lines(b));
+        if at_a.len() <= 1 || at_b.len() <= 1 {
+            return;
+        }
+        let class_m = self.g_nodes[m].identity_class;
+        let other_star = |end: Id<GNode>, through: &[Id<GNode>]| {
+            through.iter().any(|&l| {
+                let class = self.g_nodes[l].identity_class;
+                if class > 0 && class == class_m {
+                    return false;
+                }
+                let mut stack = Vec::new();
+                self.store_all_bonds_of_kind(l, ConstraintKind(SYMMETRY_STAR), None, &mut stack);
+                stack.iter().any(|&h| {
+                    let s = self
+                        .symmetry_star_of_d(self.bonds[h].d_node)
+                        .expect("a d node of the type 41 is a star d node of a symmetry star");
+                    let (p, q) = (self.gact_node(s), self.goth_node(s));
+                    self.geometry(p).kind == GeometryKind::POINT
+                        && self
+                            .line_through_points_all(end, p)
+                            .is_some_and(|n| self.coincident_to(q, n))
+                })
+            })
+        };
+        assert!(
+            !(other_star(a, &at_a) && other_star(b, &at_b)),
+            "prune_midpoint_case_5 (0xa58a60) of midpoint_occs in DCM2_prune_symmetry_cases (0xa78760) comes with task \
+             B.4"
+        );
     }
 
     /// `equal_distance_coincident_points_(list, null)` (0xa59750) on the d nodes `list` (from the head), in its prune
