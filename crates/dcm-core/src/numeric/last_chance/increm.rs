@@ -59,7 +59,6 @@ impl GetDepWalk<'_> {
 /// The slots of `DCM2_lc_get_dep_data` (vtable 0xde72d0).
 impl LcVisitor for GetDepWalk<'_> {
     const NAME: &'static str = "DCM2_lc_get_dep_data";
-    const CALLER: &'static str = "set_increm";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }
@@ -132,7 +131,7 @@ impl LcVisitor for GetDepWalk<'_> {
         !s.lc_defining_equal_size(d)
     }
     /// `DCM2_lc_dep_data::variable_v_hit` (0x67d310, `mov eax, 1`)
-    fn variable_v_hit<F: Application>(&mut self, _s: &System<F>, _d: Id<DNode>, _v: Id<GNode>) -> bool {
+    fn variable_v_hit<F: Application>(&mut self, _s: &System<F>, _owner: VNode, _v: Id<GNode>) -> bool {
         true
     }
     /// `DCM2_lc_dep_data::v_hit` (0x67d320, `mov eax, 1`)

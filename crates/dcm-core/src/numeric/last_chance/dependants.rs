@@ -157,8 +157,6 @@ impl LcFlags {
 pub(super) trait LcVisitor {
     /// The name of the class of the visitor, for the named stops of the walk
     const NAME: &'static str;
-    /// The name of the function that makes the walk, for the named stops of the walk
-    const CALLER: &'static str;
     /// The g nodes with the flag of the walk (+8 of the visitor)
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>>;
     /// The e nodes with the flag of the walk (+8 of the visitor), which `DCM2_e_node::all_connected` (0x458b10) sets
@@ -190,9 +188,9 @@ pub(super) trait LcVisitor {
     fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool;
     /// Slot 17 (`leaving_equal_size`) of the hes node of the d node `d`
     fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool;
-    /// Slot 7 (`variable_v_hit`) of the cf node (+128) of the d node `d`, whose variable g node is `v`: `true` if
-    /// `all_con_hn` goes on to the variable
-    fn variable_v_hit<F: Application>(&mut self, s: &System<F>, d: Id<DNode>, v: Id<GNode>) -> bool;
+    /// Slot 7 (`variable_v_hit`) of the cf node (+128) of the v node `owner` (a d node in `all_con_hn`, an r node in
+    /// `all_con_hr`), whose variable g node is `v`: `true` if the walk goes on to the variable
+    fn variable_v_hit<F: Application>(&mut self, s: &System<F>, owner: VNode, v: Id<GNode>) -> bool;
     /// Slot 8 (`v_hit`) of the cf node `cf` of the cf list (+344) of the g node `v`: `true` if `all_connected` goes
     /// on to the owner of the cf node (+56)
     fn v_hit<F: Application>(&mut self, s: &System<F>, v: Id<GNode>, cf: LcCf) -> bool;
@@ -247,7 +245,6 @@ struct LcWalk<'a> {
 /// The slots of `DCM2_last_chance_data` (vtable 0xde7130). `abort` is the base (0x269aa0), which gives 0.
 impl LcVisitor for LcWalk<'_> {
     const NAME: &'static str = "DCM2_last_chance_data";
-    const CALLER: &'static str = "add_dependants";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }
@@ -290,8 +287,9 @@ impl LcVisitor for LcWalk<'_> {
     fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
         s.lc_leaving_equal_size(self, d)
     }
-    fn variable_v_hit<F: Application>(&mut self, s: &System<F>, d: Id<DNode>, v: Id<GNode>) -> bool {
-        s.lc_variable_v_hit(self, d, v)
+    fn variable_v_hit<F: Application>(&mut self, s: &System<F>, owner: VNode, v: Id<GNode>) -> bool {
+        let _ = owner;
+        s.lc_variable_v_hit(self, v)
     }
     fn v_hit<F: Application>(&mut self, s: &System<F>, v: Id<GNode>, cf: LcCf) -> bool {
         let _ = v;
@@ -535,8 +533,9 @@ impl<F: Application> System<F> {
     ///
     /// `next(v_node)` calls slot 36 of the owner with no arriving cf node. A d node (`DCM2_d_node::all_connected`,
     /// 0x3fe1c0) gives `next` of the node of its first bond, and then of the node of its second bond, each with no
-    /// arriving bond. An e node gives [`Self::lc_e_walk`]. The push of `next` onto the stack +1048 of the search has
-    /// no reader in the port.
+    /// arriving bond. An r node (`DCM2_r_node::all_connected`, 0x93ddc0) gives `next` of the node of its radius bond
+    /// (+120), with no arriving bond. An e node gives [`Self::lc_e_walk`]. The push of `next` onto the stack +1048 of
+    /// the search has no reader in the port.
     fn lc_cf_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>) {
         for cf in self.lc_cf_list(g) {
             if !w.v_hit(self, g, cf) {
@@ -549,7 +548,7 @@ impl<F: Application> System<F> {
                     self.lc_next(w, self.bonds[b1].g_node, None);
                 }
                 Cf::Equation(e) => self.lc_e_walk(w, e),
-                Cf::Radius(_) => not_ported("the cf node of the variable of an r node", 0x5d_f9b0, "B.2"),
+                Cf::Radius(r) => self.lc_next(w, self.radius_bond_owner(r), None),
             }
         }
     }
@@ -606,11 +605,8 @@ impl<F: Application> System<F> {
     /// node of the e node, thus the d node goes onto the v stack first. The variable of a chain has the cf node of its d
     /// node, which is active. A geometry has one cf node (`DCM2_gcf_node`) for each g node term of an equation: the
     /// port gives one item for each term, the e node with the newest creation number first (as the walk of the
-    /// decomposition, `search_cf_list`).
-    ///
-    /// # Panics
-    ///
-    /// For the variable of an r node (`DCM_add_vr`, task B.2).
+    /// decomposition, `search_cf_list`). The variable of an r node (`DCM_add_vr`, and the internal radius variable of
+    /// an arc length) has the cf node of its r node in the same list ([`Self::public_cf_list`]).
     pub(super) fn lc_cf_list(&self, v: Id<GNode>) -> Vec<LcCf> {
         let node = &self.g_nodes[v];
         if !self.is_variable_g(v) {
@@ -632,7 +628,7 @@ impl<F: Application> System<F> {
             terms.sort_by_key(|&(number, _)| std::cmp::Reverse(number));
             return terms.into_iter().map(|(_, cf)| cf).collect();
         }
-        let Some(public) = node.public_variable.as_ref() else {
+        if node.public_variable.is_none() {
             return node
                 .variable
                 .as_ref()
@@ -642,9 +638,6 @@ impl<F: Application> System<F> {
                 })
                 .into_iter()
                 .collect();
-        };
-        if matches!(public.dimension, Some(VNode::R(_))) {
-            not_ported("the cf node of the variable of an r node", 0x5d_f9b0, "B.2");
         }
         self.public_cf_list(v)
             .into_iter()
@@ -652,16 +645,17 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// `DCM2_last_chance_data::variable_v_hit(cf)` (0x66e9f0) of the cf node of the d node `d`, whose variable g node
-    /// (slot 309 of the g node of the cf node) is `v`. O(1).
+    /// `DCM2_last_chance_data::variable_v_hit(cf)` (0x66e9f0) of the cf node (+528) of the variable g node `v` (slot
+    /// 309 of the g node of the cf node). The owner of the cf node is a d node or an r node. O(1).
     ///
     /// 1. A variable with bit 14 of +488 gives `false`.
-    /// 2. A passive cf node (+52 is 1) without the byte +147 gives `false`: slot 78 (`var_para_d_node`) of the d node
-    ///    is the base 0x270ba0 for each d node class of the port. `inequality_variable` (0xb7e380) with the byte +150
-    ///    would go on, but the port has no inequality e node (`add_e` stops at the types 2 and 4).
+    /// 2. A passive cf node (+52 is 1) without the byte +147 gives `false`: slot 78 (`var_para_d_node`) of the owner
+    ///    is the base 0x270ba0 for each d node class of the port, and for the four r node classes (read with `gdb` in
+    ///    the vtables of `DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`, and `DCM2_renormalise_r_node`).
+    ///    `inequality_variable` (0xb7e380) with the byte +150 would go on, but the port has no inequality e node
+    ///    (`add_e` stops at the types 2 and 4).
     /// 3. A variable that is under-defined (13), has the status 12, is unmovable, or is `lc_fixed` gives `true`.
-    fn lc_variable_v_hit(&self, w: &LcWalk<'_>, d: Id<DNode>, v: Id<GNode>) -> bool {
-        let _ = d;
+    fn lc_variable_v_hit(&self, w: &LcWalk<'_>, v: Id<GNode>) -> bool {
         if self.g_nodes[v].flags & NO_LC_BOND != 0 {
             return false;
         }
@@ -675,8 +669,10 @@ impl<F: Application> System<F> {
     ///
     /// An active cf node (+52 is 0) without the byte +147 gives `false`. For a d node (slot 65, `actual_d_node`, gives
     /// the d node, and null for an e node), the nodes of its two bonds must be under-defined (13), have the status
-    /// 12, be unmovable, or be `lc_fixed`. Slot 67 (0xb85430) gives null for a d node and an e node. Then the result
-    /// is `true`.
+    /// 12, be unmovable, or be `lc_fixed`. Slot 67 (`actual_r_node`) gives null for a d node and an e node
+    /// (0xb85430), and the node itself for an r node (0x93de10, and slot 65 gives null for it: read with `gdb` in the
+    /// vtables of the four r node classes). The node of the radius bond (+120) of the r node must also be
+    /// under-defined, have the status 12, be unmovable, or be `lc_fixed`. Then the result is `true`.
     fn lc_v_hit(&self, w: &LcWalk<'_>, cf: LcCf) -> bool {
         if !cf.passive && !w.towards {
             return false;
@@ -687,33 +683,32 @@ impl<F: Application> System<F> {
                 self.lc_support_like(self.bonds[b0].g_node) && self.lc_support_like(self.bonds[b1].g_node)
             }
             Cf::Equation(_) => true,
-            Cf::Radius(_) => not_ported("v_hit of the cf node of the variable of an r node", 0x66_ec40, "B.2"),
+            Cf::Radius(r) => self.lc_support_like(self.radius_bond_owner(r)),
         }
     }
 
     /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with a visitor of the last chance: for each radius bond of
     /// the list +176, from the head, also the passive bonds, `r_hit` of the visitor. O(r) in the radius bonds.
     ///
-    /// After an `r_hit` that gives `true`, the variable of the r node (+128) goes to `cf_hit` (slot 7) of its cf
-    /// node, and then the equal size of the r node (slot 77) is the next node. Slot 77 of each r node class of the
-    /// port (`DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`, and `DCM2_renormalise_r_node`) is the base
-    /// `DCM2_v_node::equal_size` (0x287490), which the original does not call (measured with `gdb` in the vtables).
-    /// Thus only the variable can give a next node.
-    ///
-    /// # Panics
-    ///
-    /// For an r node with a variable: the port makes no such variable (`DCM_add_vr`, task B.2).
+    /// After an `r_hit` that gives `true`, an r node with a variable (+128) gives the cf node of the variable
+    /// (`cf_of_variable_v`, +528 of the variable g node) to `variable_v_hit` (slot 7). With `true`, the variable g node
+    /// is the next node, with no arriving bond. Then the equal size of the r node (slot 77) would be the next node.
+    /// Slot 77 of each r node class of the port (`DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`, and
+    /// `DCM2_renormalise_r_node`) is the base `DCM2_v_node::equal_size` (0x287490), which the original does not call
+    /// (measured with `gdb` in the vtables). Thus only the variable can give a next node.
     fn lc_hr<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>) {
         let Some(list) = self.g_nodes[g].radius_bonds else {
             return;
         };
         for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
-            if w.r_hit(self, h) && self.v_variable_g(VNode::R(self.radius_bonds[h].r_node)).is_some() {
-                not_ported(
-                    &format!("all_con_hr of an r node with a variable in {} (cf_hit)", V::CALLER),
-                    0x5d_f600,
-                    "B.2",
-                );
+            if !w.r_hit(self, h) {
+                continue;
+            }
+            let r = self.radius_bonds[h].r_node;
+            if let Some(v) = self.v_variable_g(VNode::R(r))
+                && w.variable_v_hit(self, VNode::R(r), v)
+            {
+                self.lc_next(w, v, None);
             }
         }
     }
@@ -801,7 +796,7 @@ impl<F: Application> System<F> {
             if let Some(v) = self.v_variable_g(VNode::D(d)) {
                 // LABEL_10: `variable_v_hit` (slot 7) of the cf node, and then the variable (slot 309 of the g node
                 // of the cf node). A d node with a variable does not go to its equal size.
-                if w.variable_v_hit(self, d, v) {
+                if w.variable_v_hit(self, VNode::D(d), v) {
                     self.lc_next(w, v, None);
                 }
                 continue;
