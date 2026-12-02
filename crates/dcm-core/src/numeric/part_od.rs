@@ -94,9 +94,11 @@ impl<F: Application> System<F> {
     /// rows, and the cost of the walks with `propagate`.
     ///
     /// 1. Each member gets `set_g_node_status(10)` (0xaa3540), and each v record (the array +72, with the e records)
-    ///    gets slot 232 with 10. [`Self::subdiagram_set_status`] with 10 gives the same writes: its slot 120 is the
-    ///    base `allowed_to_overwrite_status` for a subdiagram that is not a last-chance subdiagram, and min(10, 11)
-    ///    is 10.
+    ///    gets slot 232 with 10. [`Self::subdiagram_set_status`] with 10 gives the same writes to these nodes: its
+    ///    slot 120 is the base `allowed_to_overwrite_status` for a subdiagram that is not a last-chance subdiagram,
+    ///    and min(10, 11) is 10. But this function does not call `DCM2_subdiagram::set_p_node_compute_statuses`, thus
+    ///    the p nodes keep their statuses (`gdb` on wide seed 19740: the p node app#41 keeps the status 1 of
+    ///    `store_part_od_set`).
     /// 2. `DCM2_row_list::set_od_statuses_from_row_dependence(+200)` (0x6dbdd0) of the row list +304, from its head:
     ///    a row with slot 31 (`included_in_matrix`, 0x6cecc0: a row number that is not negative) and a row number
     ///    that is not independent in the dependence +200 (slot 3) gets slot 408 ([`Self::row_set_overdefined`]).
@@ -116,7 +118,7 @@ impl<F: Application> System<F> {
             !s.last_chance,
             "set_od_statuses_from_row_dependence (0xac3570) of a last-chance subdiagram is not in the slice"
         );
-        self.subdiagram_set_status(s, NOT_CHANGED);
+        self.subdiagram_write_statuses(s, NOT_CHANGED, false);
         let dependent = |k: &i32| usize::try_from(*k).is_ok_and(|k| !s.dependence.independent(k));
         // Each write of slot 408 is the status 3 with no callback, thus the e records can go before the other rows.
         for (i, &number) in s.nl_rows.iter().enumerate() {
