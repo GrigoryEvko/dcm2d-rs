@@ -1205,19 +1205,29 @@ impl<F: Application> System<F> {
             "remove_children (0xac7520) of a set is not in the slice"
         );
         self.remove_children(s);
-        // `solve_rigid_distances_with` (0xab5420): in the diagnostic mode, a distance from a fixed line to a line
-        // (with slot 824 and the bit 1 of +232) moves the other line (`DCM2_t_l_l_d` and `update_components`).
+        // `solve_rigid_distances_with` (0xab5420): with +376 clear and in the diagnostic mode, each bond of a fixed line
+        // from the head whose other bond (+64) does not have the passive state 1, whose d node has a v record (slot
+        // 824), the type 0 (DISTANCE), and the rigid bit (bit 0 of +232), and whose other node is a line (its own
+        // graph node) moves that line (`DCM2_t_l_l_d` and `update_components`). `gdb` measured six wide sessions
+        // (17900, 6928, 7604, 18331, 1236, and 4062) with a DISTANCE of two lines in the diagnostic mode: the call of
+        // `DCM2_t_l_l_d` at 0xab5578 does not occur.
         for r in &s.fixed {
             if !s.diagnostic || self.geometry(r.node).kind.0 != 1 {
                 continue;
             }
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[r.node].bonds) {
                 let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-                let other = self.bonds[pair].g_node;
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                let moves = !self.bonds[pair].passive
+                    && s.v.iter().any(|v| v.node == VNode::D(d))
+                    && node.kind == ConstraintKind::DISTANCE
+                    && node.rigid
+                    && self.geometry(self.bonds[pair].g_node).kind.0 == 1;
                 assert!(
-                    self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::DISTANCE
-                        || self.geometry(other).kind.0 != 1,
-                    "solve_rigid_distances_with (0xab5420) of two lines is not in the slice"
+                    !moves,
+                    "solve_rigid_distances_with (0xab5420) of a rigid distance of two lines (DCM2_t_l_l_d and \
+                     update_components) comes with task N.6"
                 );
             }
         }
