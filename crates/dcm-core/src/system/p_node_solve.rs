@@ -15,6 +15,7 @@
 //! `DCM2_equal_para_imply` (0x469780). Refer to the module `p_node_rules`.
 
 use dcm_frustum::app::Application;
+use dcm_types::ffi;
 
 use super::nodes::{FixedState, GNode};
 use super::p_node::{PNode, not_ported};
@@ -29,6 +30,14 @@ pub const D_HAS_PARAMETER_BOND: u32 = 0x20;
 
 /// The constraint type `PARAMETER_VALUE` (46) of the d node of `make_parameter_bond` (0x858440).
 pub const PARAMETER_VALUE: i32 = 46;
+
+/// The bit 0x10 of the flag word +36 of a dimension end: the side of the discontinuity is specified
+/// (`DCM2_dimension_data::set_discon_side_specified`, 0x387370).
+const DISCON_SIDE_SPECIFIED: u32 = 0x10;
+
+/// The bit 0x20 of the flag word +36 of a dimension end: the specified side is the upper side
+/// (`DCM2_dimension_data::set_discon_side_upper`, 0x3873e0).
+const DISCON_SIDE_UPPER: u32 = 0x20;
 
 impl<F: Application> System<F> {
     /// Return the p nodes of the p node list of the g node `g` (+184), from the head. O(n) in the p nodes of `g`.
@@ -142,17 +151,9 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::lock_help_points(d, g)` (0x856560) for a geometry `g` of the d node `d` with dimension data
-    /// that is not single-geometry data: if `help_point_available(g)`, the help object of the end of `g` (the first
-    /// end with `g`) gets 1 at +28. O(1).
+    /// that is not single-geometry data: refer to [`Self::set_help_point_lock`]. O(1).
     fn lock_help_point(&mut self, d: Id<super::nodes::DNode>, g: Id<GNode>) {
-        let first = g == self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        let kind = self.geometry(g).kind;
-        let data = &mut self.d_nodes[d].data;
-        if crate::construct::ellipse::help_point_available_at(data, first, kind)
-            && let Some(end) = data.parameters[usize::from(!first)].as_mut()
-        {
-            end.help.dword_28 = 1;
-        }
+        self.set_help_point_lock(d, g, true);
     }
 
     /// `DCM2_p_node::make_parameter_bond()` (0x858440) of the p node `p`: the PARAMETER_VALUE (46) d node with no
@@ -250,6 +251,24 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Step 8 of `pre_process_constraints` (0x644050): `DCM2_idimension_system::reset_discon_sides` (0x63c350) of the
+    /// partition `p`. `DCM2_d_node_list::reset_discon_sides` (0x72dec0) on the dimension list (+104), then on the
+    /// system dimension list (+144), clears the bit 0x10 of the flag word +36 of the two end records (+40, then +32)
+    /// of the dimension data of each d node (`set_discon_side_specified(end, 0)`, 0x387450). O(d) in the d nodes.
+    pub(crate) fn reset_discon_sides(&mut self, p: Id<Partition>) {
+        for list in [self.partitions[p].dimensions, self.partitions[p].system_dimensions] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let data = &mut self.d_nodes[d].data;
+                for e in data.parameters.iter_mut().flatten() {
+                    e.mask &= !DISCON_SIDE_SPECIFIED;
+                }
+                for e in data.vectors.iter_mut().flatten() {
+                    e.mask &= !DISCON_SIDE_SPECIFIED;
+                }
+            }
+        }
+    }
+
     /// Step 9 of `pre_process_constraints` (0x644050) for the p nodes of the partition `p`: `DCM2_g_node_list::apply`
     /// with slot 300 (`DCM2_g_node::process_discon_sides`, 0x856e10). Each g node of the unknown list calls
     /// [`Self::get_discon_side`] on each p node of its list +184, from the head. O(n + q) in the g nodes and the p
@@ -257,7 +276,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the stops of [`Self::get_discon_side`].
+    /// For the panics of [`Self::p_node_get_discon_side`].
     pub(crate) fn process_discon_sides(&mut self, p: Id<Partition>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             for q in self.p_nodes_of_g(g) {
@@ -266,29 +285,77 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_p_node::get_discon_side(null)` (0x856b60) of the p node `p`. O(b) in the bonds of the walk of
-    /// [`Self::fixed_set`].
+    /// `DCM2_p_node::get_discon_side(null)` (0x856b60) of the p node `p`: [`Self::p_node_get_discon_side`] with no
+    /// second p node.
+    pub(crate) fn get_discon_side(&mut self, p: Id<PNode>) {
+        self.p_node_get_discon_side(p, None);
+    }
+
+    /// `DCM2_p_node::get_discon_side(q)` (0x856b60) of the p node `p`, with the second p node `q` or null. O(b) in
+    /// the bonds of the walk of [`Self::fixed_set`].
     ///
-    /// The function first calls `DCM2_p_node_util::fixed_set(p, false, false)`. With a null application pointer
-    /// (+192) or with no fixed set, it calls `DCM2_dimension_data::set_discon_side_specified(g, 0)` on the dimension
-    /// data of the d node of the bond. That call clears the bit 0x10 of +36 of the end record of the geometry. The
-    /// port keeps no field for the bit, because `reset_discon_sides` (0x72dec0, step 8) clears it before, and only
-    /// this function sets it.
+    /// The end of the dimension data of the d node of the bond of `p` is the end of the geometry of `p` (the port
+    /// data is not single-geometry data, slot 6). The steps are:
+    ///
+    /// 1. F is `DCM2_p_node_util::fixed_set(p, false, false)` ([`Self::fixed_set`]).
+    /// 2. With a null application pointer (+192) and no `q`, with no F, or if the parameter of F
+    ///    (`DCM2_p_node::parameter_value`, 0x853440) is not at a discontinuity of the geometry
+    ///    (`DCM2_geometry::is_discon(t, null, null)`, 0x774ae0), the function clears the bit 0x10 (the side is
+    ///    specified) of the flag word +36 of the end (`set_discon_side_specified(g, 0)`, 0x387370) and returns.
+    /// 3. Else the side S is the side of the end of `q` (slot 10 of its dimension data, `pn_discon_side`, 0x382930)
+    ///    or, with no `q`, the callback `p_node_discon_side` of `p` (slot 45 of the frustum wrapper).
+    /// 4. S = 2 (`DCM_PN_DEFAULT`) is the step 2. S = 1 (`DCM_PN_LOWER`) sets the bit 0x10 and clears the bit 0x20
+    ///    (`set_discon_side_upper(g, 0)`, 0x3873e0). S = 0 (`DCM_PN_UPPER`) sets the two bits. Other values change
+    ///    no bit.
+    /// 5. For each S other than 2: slot 60 of the d node (`set_root_number(0)`), then slot 258
+    ///    (`set_alignment(null)`) if slot 242 (`equal_derivative_d_node`) is not null.
     ///
     /// # Panics
     ///
-    /// For a p node with an application pointer and a fixed set: `parameter_value` (0x853440), `is_discon`, and the
-    /// callback `p_node_discon_side` (slot 45 of the frustum wrapper).
-    pub(crate) fn get_discon_side(&mut self, p: Id<PNode>) {
+    /// For the panics of [`Self::is_discon`] (a parametric curve, or a spline with a discontinuity: task N.3), and
+    /// for an F whose end has no help parameter (`parameter_value` reads a null help object).
+    pub(crate) fn p_node_get_discon_side(&mut self, p: Id<PNode>, q: Option<Id<PNode>>) {
+        let h = self.p_nodes.nodes[p].bond;
+        let d = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[d].bonds[1] == h);
+        let app = self.p_nodes.nodes[p].app;
         let fixed = self.fixed_set(p);
-        if self.p_nodes.nodes[p].app.is_null() || fixed.is_none() {
-            return;
+        let side = match fixed {
+            Some(f) if !app.is_null() || q.is_some() => {
+                // The ported types of `is_discon` give their result before the first read of t.
+                let _t = self.p_node_parameter_value(f);
+                if self
+                    .is_discon(self.parametric(p), "DCM2_p_node::get_discon_side (0x856b60)")
+                    .is_some()
+                {
+                    match q {
+                        Some(q) => ffi::DCM_pn_discon_side(self.p_node_discon_side(q)),
+                        None => self.app.p_node_discon_side(app),
+                    }
+                } else {
+                    ffi::DCM_pn_discon_side::DCM_PN_DEFAULT
+                }
+            }
+            _ => ffi::DCM_pn_discon_side::DCM_PN_DEFAULT,
+        };
+        // The setters change nothing for an end with no record.
+        let mut no_record = 0;
+        let mask = self.d_nodes[d].data.parameters[end]
+            .as_mut()
+            .map_or(&mut no_record, |e| &mut e.mask);
+        match side {
+            ffi::DCM_pn_discon_side::DCM_PN_DEFAULT => {
+                *mask &= !DISCON_SIDE_SPECIFIED;
+                return;
+            }
+            ffi::DCM_pn_discon_side::DCM_PN_LOWER => *mask = (*mask | DISCON_SIDE_SPECIFIED) & !DISCON_SIDE_UPPER,
+            ffi::DCM_pn_discon_side::DCM_PN_UPPER => *mask |= DISCON_SIDE_SPECIFIED | DISCON_SIDE_UPPER,
+            _ => {}
         }
-        not_ported(
-            "get_discon_side of a p node with an application pointer and a fixed set (parameter_value, is_discon, and \
-             p_node_discon_side)",
-            0x85_6b60,
-        );
+        self.set_root_number(d);
+        if self.equal_derivative_class(d).is_some() {
+            self.set_alignment(d);
+        }
     }
 
     /// `DCM2_p_node_util::fixed_set(p, false, false)` (0x856a90): `p` if it is fixed (+248 is 0). Else the first
@@ -548,10 +615,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "get_discon_side of a p node with an application pointer and a fixed set")]
-    fn a_fixed_application_p_node_stops_in_get_discon_side() {
+    fn a_fixed_application_p_node_on_an_ellipse_gets_no_discontinuity_side() {
         let (mut s, _, [p20, _]) = system();
         s.fix_p_node(p20);
+        let h = s.p_nodes.nodes[p20].bond;
+        let d = s.bonds[h].d_node;
+        let end = usize::from(s.d_nodes[d].bonds[1] == h);
+        s.d_nodes[d].data.parameters[end].as_mut().expect("the end").mask |= DISCON_SIDE_SPECIFIED;
+        let _ = s.app.take_log();
+        // An ellipse has no discontinuity: the side is not specified, and the callback is not called.
         s.get_discon_side(p20);
+        assert!(s.app.take_log().is_empty());
+        let mask = s.d_nodes[d].data.parameters[end].expect("the end").mask;
+        assert_eq!(mask & DISCON_SIDE_SPECIFIED, 0);
     }
 }
