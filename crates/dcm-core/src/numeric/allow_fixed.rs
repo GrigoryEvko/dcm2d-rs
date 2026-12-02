@@ -10,6 +10,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::p_node::{D_HAS_P_NODE, EFFECTIVELY_FIXED, PNode};
 
@@ -106,7 +107,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal PARAMETER_VALUE (`equal_para_pnode`, task N.3).
+    /// For a PARAMETER_VALUE with a helper object (+288) that is not an equal parameter handler.
     #[must_use]
     pub fn g_parameter_node(&self, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
         let node = &self.d_nodes[d];
@@ -124,11 +125,12 @@ impl<F: Application> System<F> {
                 return None;
             }
         }
-        if value && node.equal.is_some() {
-            assert!(
-                g != first,
-                "equal_para_pnode of DCM2_g_node::parameter_node (0x854dc0) comes with task N.3"
-            );
+        if value && g == first {
+            match node.equal {
+                Some(EqualLink::Parameter { p_node, .. }) => return Some(p_node),
+                Some(_) => panic!("an internal equal dimension of the type 46 has the handler of an equal parameter"),
+                None => {}
+            }
         }
         if value && g != first {
             return None;

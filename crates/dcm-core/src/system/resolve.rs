@@ -1361,20 +1361,60 @@ impl<F: Application> System<F> {
     }
 
     /// `process_active_bond_stack(stack)` (0x8ff1f0), which the default case of `determine_resolve_level` (0x908ab3)
-    /// calls. The function removes each bond of the type 12 (`EQUAL_RADIUS`) from the stack. The other bonds keep
-    /// their sequence. O(b) in the bonds of the stack.
-    ///
-    /// # Panics
-    ///
-    /// For a bond of the type 46 (`PARAMETER_VALUE`): the original keeps that bond only for an internal equal
-    /// parameter value (`an_internal_equal_parameter_value`, 0x40caa0) or a variable parameter d node (slot 78). These
-    /// come with task B.3.
+    /// calls. The function removes each bond of the type 12 (`EQUAL_RADIUS`) from the stack. A bond of the type 46
+    /// (`PARAMETER_VALUE`) stays only for an internal equal parameter value (`an_internal_equal_parameter_value`,
+    /// 0x40caa0, the handler +288 is not null) or a variable parameter d node (slot 78, the base function
+    /// `var_para_d_node` gives `false` for each d node of the port). The other bonds keep their sequence. O(b) in the
+    /// bonds of the stack.
     pub fn process_active_bond_stack(&self, stack: &mut Vec<Id<Bond>>) {
-        stack.retain(|&h| match self.d_nodes[self.bonds[h].d_node].kind.0 {
-            12 => false,
-            46 => not_in_slice("process_active_bond_stack of the type 46", 0x8f_f1f0, "B.3"),
-            _ => true,
+        stack.retain(|&h| {
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            match node.kind.0 {
+                12 => false,
+                46 => node.equal.is_some(),
+                _ => true,
+            }
         });
+    }
+
+    /// `DCM2_equal_para::any_resolvable(g)` (slot 372, 0x469590) of the equal parameter `size`: `true` if the second
+    /// end E (the g node of the second bond) of the d node of one of its first (active count) hes nodes, from the
+    /// head, is not `g`, is not in a set (`my_set`), and has R(E) ≠ 0 ([`Self::resolvable_code`]). O(h·n).
+    fn equal_para_any_resolvable(&mut self, size: Id<GNode>, g: Id<GNode>) -> bool {
+        let es = self.equal_size(size);
+        let hes: Vec<Id<DNode>> = es.hes.iter().take(es.active).copied().collect();
+        hes.into_iter().any(|d| {
+            let end = self.bonds[self.d_nodes[d].bonds[1]].g_node;
+            end != g && self.my_set(end).is_none() && self.resolvable_code(end) != 0
+        })
+    }
+
+    /// The equal-size test of the path k = 1 of `resolve_level` (0x9141f0, decompiled lines 621 thru 706) with the
+    /// internal equal parameter values `values` (e > 0, in the sequence of their pushes onto the stack of the
+    /// filter). A walk of that stack from its top puts each new equal size (slot 77) onto a second stack. Each equal
+    /// size from the top of the second stack gets slot 372 ([`Self::equal_para_any_resolvable`]). A result `true`
+    /// gives the level 3, else the level is 1. O(e·h·n).
+    fn equal_values_level(&mut self, g: Id<GNode>, values: &[Id<DNode>]) -> i32 {
+        let mut sizes = Vec::new();
+        for &d in values.iter().rev() {
+            let size = self
+                .equal_size_of_d(d)
+                .expect("an internal equal parameter value has its equal size");
+            if !sizes.contains(&size) {
+                sizes.push(size);
+            }
+        }
+        for size in sizes.into_iter().rev() {
+            assert!(
+                self.is_equal_para(size),
+                "slot 372 of an equal size that is not an equal parameter in resolve_level (0x9141f0) comes with \
+                 task B.3"
+            );
+            if self.equal_para_any_resolvable(size, g) {
+                return 3;
+            }
+        }
+        1
     }
 
     /// `DCM2_g_node::support_resolvable(this, p)` (0x914070): for a plain partner, R(p) ≠ 0. A midpoint star
@@ -1393,22 +1433,28 @@ impl<F: Application> System<F> {
     /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`]. The path k = 3 of a
     /// point starts at 0x91489b: refer to [`Self::point_three_level`].
     fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
-        // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
-        // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.
-        let ends: Vec<End> = stack
-            .iter()
-            .rev()
-            .map(|&h| End {
-                d: self.bonds[h].d_node,
-                other: self.other_node(h),
-            })
-            .filter(|e| !matches!(self.d_nodes[e.d].kind.0, 66 | 71))
-            .collect();
+        // The filter, from the top of the stack: an internal equal parameter value (`an_internal_equal_parameter_value`,
+        // 0x40caa0) goes onto the stack of e. Slots 78 and 79 are the base functions, thus v = 0. The types 66 (with
+        // this node as `dependent`) and 71 leave the stack.
+        let mut values = Vec::new();
+        let mut ends = Vec::new();
+        for &h in stack.iter().rev() {
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            if node.kind == ConstraintKind::PARAMETER_VALUE && node.equal.is_some() {
+                values.push(d);
+            } else if !matches!(node.kind.0, 66 | 71) {
+                ends.push(End {
+                    d,
+                    other: self.other_node(h),
+                });
+            }
+        }
         let t = self.geometry(g).kind;
         match ends[..] {
             [] => 1,
-            [e1] => self.level_one_bond(p, g, e1, want),
-            [e1, e2] => self.level_two_bonds(p, g, e1, e2, want),
+            [e1] => self.level_one_bond(p, g, e1, &values, want),
+            [e1, e2] => self.level_two_bonds(p, g, (e1, e2), !values.is_empty(), want),
             _ if t == GeometryKind::LINE => self.level_line_many(g, &ends, want),
             [_, _, _, _] if t.0 != 3 && !is_circle(t) && t != GeometryKind::POINT => {
                 let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
@@ -1427,8 +1473,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The path k = 1 of `resolve_level` (0x914a70 thru 0x915f33, notes section 114.2).
-    fn level_one_bond(&mut self, p: Id<Partition>, g: Id<GNode>, e1: End, want: bool) -> i32 {
+    /// The path k = 1 of `resolve_level` (0x914a70 thru 0x915f33, notes section 114.2). `values` are the internal
+    /// equal parameter values of the filter (e).
+    fn level_one_bond(&mut self, p: Id<Partition>, g: Id<GNode>, e1: End, values: &[Id<DNode>], want: bool) -> i32 {
         let d1 = &self.d_nodes[e1.d];
         let (t1, flags1) = (d1.kind.0, d1.flags);
         if t1 == 55 {
@@ -1454,9 +1501,13 @@ impl<F: Application> System<F> {
         if t1 == 64 {
             return 2;
         }
-        // The node is not an offset node. With e = v = 0, the offset and equal-size tests give 1.
+        // The node is not an offset node. With v = 0, the equal-size test of e gives the level (1 for e = 0).
         if self.d_rows(e1.d) != dof {
-            return 1;
+            return if values.is_empty() {
+                1
+            } else {
+                self.equal_values_level(g, values)
+            };
         }
         match t1 {
             42 if self.pattern_star_of_d(e1.d).is_some() => self.level_pattern_star_partner(g, e1.d),
@@ -1569,8 +1620,10 @@ impl<F: Application> System<F> {
             })
     }
 
-    /// The path k = 2 of `resolve_level` (0x914d2c and later, notes section 114.3).
-    fn level_two_bonds(&mut self, p: Id<Partition>, g: Id<GNode>, e1: End, e2: End, want: bool) -> i32 {
+    /// The path k = 2 of `resolve_level` (0x914d2c and later, notes section 114.3) of the two ends `pair`. `values` is
+    /// `true` if the filter found an internal equal parameter value (e > 0).
+    fn level_two_bonds(&mut self, p: Id<Partition>, g: Id<GNode>, pair: (End, End), values: bool, want: bool) -> i32 {
+        let (e1, e2) = pair;
         let t = self.geometry(g).kind;
         let (g1, g2) = (e1.other, e2.other);
         if t == GeometryKind::LINE {
@@ -1608,7 +1661,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        // GEN (0x914d58). e = v = 0 in the slice.
+        // GEN (0x914d58). v = 0 in the slice.
         if !want {
             return 1;
         }
@@ -1619,8 +1672,8 @@ impl<F: Application> System<F> {
             return 2;
         }
         // 0x914db7 thru 0x914de2: an internal equal dimension (`an_internal_equal_dimension`, 0x40b6e0, d +288 is not
-        // null) gives the level 2. The port has the handler +288 only for an internal DISTANCE.
-        if self.an_internal_equal_distance(e1.d) || self.an_internal_equal_distance(e2.d) {
+        // null), or e | v not 0, gives the level 2.
+        if self.an_internal_equal_dimension(e1.d) || self.an_internal_equal_dimension(e2.d) || values {
             return 2;
         }
         // 0x914de8 thru 0x914e11 and 0x9168d1: a variable circle with the code 6 takes the path of a variable circle
@@ -2222,8 +2275,15 @@ impl<F: Application> System<F> {
                 i += 1;
                 continue;
             }
+            // A PARAMETER_VALUE gets slot 63 only with a helper object (+288) or a variable (+128), and its partner
+            // does not move.
             if self.d_nodes[d].kind.0 == 46 {
-                not_in_slice("move_supports of the type 46", 0x90_e690, "B.3");
+                if self.an_internal_equal_dimension(d) || self.dimension_has_variable(d) {
+                    self.d_move_dependent(p, d, unknown);
+                }
+                n = self.g_nodes[g].bond_counts.0[0];
+                i += 1;
+                continue;
             }
             self.d_move_dependent(p, d, unknown);
             let partner = self.other_node(cur);
@@ -2276,8 +2336,9 @@ impl<F: Application> System<F> {
     /// O(n) in the nodes that the slot moves, with a `resolvable` call for each.
     ///
     /// - A star d node (0x9cada0) resolves the star and moves its ends ([`Self::star_move_dependent`]).
-    /// - An internal distance (0x400c20) calls `move_equal_v_dependent` of its equal size
-    ///   ([`Self::move_equal_v_dependent`]).
+    /// - An internal distance or an internal equal parameter value (0x400c20, the helper object +288 is not null)
+    ///   calls slot 369 (`move_equal_v_dependent`) of its equal size ([`Self::move_equal_v_dependent`]). Slot 369
+    ///   of `DCM2_equal_para` is the base function 0x489450.
     /// - A d node with a public variable (0x400c20) moves the variable (`move_dependent_variable`).
     /// - A renormalised d node (0x3fe920) moves the ends of the last active member of its ring
     ///   ([`Self::renormalised_move_dependent`]).
@@ -2287,7 +2348,9 @@ impl<F: Application> System<F> {
         if let Some(star) = self.star_of_d(d) {
             self.star_move_dependent(p, star, unknown);
         }
-        if self.an_internal_equal_distance(d) {
+        let node = &self.d_nodes[d];
+        let equal_value = node.kind == ConstraintKind::PARAMETER_VALUE && node.equal.is_some();
+        if self.an_internal_equal_distance(d) || equal_value {
             self.move_equal_v_dependent(p, d, unknown);
         }
         self.move_dependent_variable(p, d, unknown);

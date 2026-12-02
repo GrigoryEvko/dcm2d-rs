@@ -166,9 +166,9 @@ mod tests {
         let (mut s, circle, e1, e2) = circle_with_centre([-1.0, 0.0]);
         let p = s.main;
         assert!(s.centre_test(circle, e1, e2));
-        assert_eq!(s.level_two_bonds(p, circle, e1, e2, true), 2);
+        assert_eq!(s.level_two_bonds(p, circle, (e1, e2), false, true), 2);
         // Without want, GEN gives the level 1 before the centre test.
-        assert_eq!(s.level_two_bonds(p, circle, e1, e2, false), 1);
+        assert_eq!(s.level_two_bonds(p, circle, (e1, e2), false, false), 1);
     }
 
     #[test]
