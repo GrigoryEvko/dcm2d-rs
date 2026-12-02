@@ -336,16 +336,33 @@ impl<F: Application> System<F> {
         self.public_variable(v).value_in(self.globals.apply_state)
     }
 
-    /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add the p node `p` to the equation `e`,
-    /// `DCM2_idim_sys_manager::add_v_to_e(void *, e, p)` (0x68fec0), then `DCM2_idimension_system::add_p_to_e`
-    /// (0x62d260). The manager gives 0 for a null e node or a null p node, with no other step: the C function does
-    /// this test. Refer to [`Self::add_p_term`]. O(t) in the terms.
+    /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add the p node `p` to the equation `e`. O(n) in the partitions and
+    /// the nodes, plus O(t) in the terms.
+    ///
+    /// The C function is a thunk of `dimension_system::add_p_to_e` (0x3a1010). That function first calls slot 13 of
+    /// the manager with (0, 0): `DCM2_idim_sys_manager::reset(false, false)` (0x689710, [`Self::reset_manager`]).
+    /// Thus each partition with an evaluation gets `clean_up_nodes`, and its nodes go back to the unknown list. Then
+    /// `DCM2_idim_sys_manager::add_v_to_e(void *, e, p)` (0x68fec0) and `DCM2_idimension_system::add_p_to_e`
+    /// (0x62d260), refer to [`Self::add_p_term`]. The manager gives 0 for a null e node or a null p node, with no
+    /// other step: the C function does this test after the reset ([`Self::reset_for_add_p_to_e`]).
+    ///
+    /// Measured with `gdb` in the api session of the seed 4889 (size 30): at `DCM_add_p_to_e` (step 1075),
+    /// `DCM2_idim_sys_manager::reset` calls `clean_up_nodes` of the partition of the last evaluation. Its unknown list
+    /// gives the sequence of the reads of the next `DCM_re_evaluate`.
     ///
     /// # Panics
     ///
     /// If `e` or `p` is stale.
     pub fn add_p_to_e(&mut self, ac: AppPtr, e: Id<ENode>, p: Id<PNode>) -> i32 {
+        self.reset_for_add_p_to_e();
         self.add_p_term(ac, e, p)
+    }
+
+    /// The reset of `dimension_system::add_p_to_e` (0x3a1010) before the manager: `DCM2_idim_sys_manager::reset(false,
+    /// false)` (slot 13, 0x689710). The C function of a null e node or a null p node calls only this. O(n) in the
+    /// partitions and the nodes.
+    pub fn reset_for_add_p_to_e(&mut self) {
+        self.reset_manager(false, false);
     }
 
     /// `DCM_erase_p(ds, p)` (0x39a960): the erase of the p node `p`, `DCM2_idim_sys_manager::erase(DCM2_p_node *)`

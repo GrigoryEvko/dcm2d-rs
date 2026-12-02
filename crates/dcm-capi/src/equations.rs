@@ -283,8 +283,8 @@ pub unsafe extern "C" fn DCM_add_g_to_e(
 }
 
 /// `DCM_add_p_to_e(ds, app_ptr, en, pn)` (0x39a890): add a p node to an equation. Refer to `System::add_p_to_e` of
-/// the core, which makes no p node. The manager (0x68fec0) gives 0 for a null e node or a null p node, with no other
-/// step.
+/// the core, which makes no p node. The manager (0x68fec0) gives 0 for a null e node or a null p node, after the
+/// reset of `dimension_system::add_p_to_e` (0x3a1010, `System::reset_for_add_p_to_e`).
 ///
 /// # Safety
 ///
@@ -300,6 +300,7 @@ pub unsafe extern "C" fn DCM_add_p_to_e(
     const NAME: &str = "DCM_add_p_to_e";
     let work = |system: &mut System<CApp>| {
         if en.is_null() || pn.is_null() {
+            system.reset_for_add_p_to_e();
             return 0;
         }
         let e = e_node(system, NAME, en);
