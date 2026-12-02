@@ -102,6 +102,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Return the g node of the geometry of the help object of the end `i` of a v node (`DCM2_help_parameter` +64).
+    /// If the geometry of the end g node ([`Self::end_g_node`]) is a copy (`DCM2_copy_geometry` +392), the g node of
+    /// its original, else the end g node. O(n) in the g nodes for a copy, else O(1).
+    ///
+    /// The constructor of the help object keeps the geometry, and `DCM2_help_parameter::reset_parametric` (slot 32,
+    /// 0x61d3a0) is the only other writer of +64. Thus a bond that moves onto a copy does not change it. Measured with
+    /// `gdb` in the generated model of the seed 29 (the profile `wide`): the COINCIDENT of a point and an ellipse, and
+    /// an internal d node of the type 53 on the same ellipse, have a copy of the ellipse at their bond, and
+    /// `DCM2_help_parameter::jiggle` (0x61b850) evaluates the ellipse, not the copy.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::end_g_node`].
+    fn help_g_node(&self, v: VNode, i: usize) -> Id<GNode> {
+        let end = self.end_g_node(v, i);
+        let Some(original) = self.geometries[self.g_nodes[end].geometry].original else {
+            return end;
+        };
+        self.g_nodes
+            .iter()
+            .find_map(|(g, node)| (node.geometry == original).then_some(g))
+            .unwrap_or(end)
+    }
+
     /// The help parameter part of `DCM2_dimension_data::initialise(a1, a2)` (0x384ae0) after the roots: slot 17
     /// (`reset_help_points(true, a2)`, 0x37fe20) on the two ends, then `DCM2_dim_end::initialise` (0x3892f0) on the
     /// two ends. O(1).
@@ -565,7 +589,8 @@ impl<F: Application> System<F> {
     /// increments its factor. The jiggle of an ellipse parameter t (`mapped_parameter` and `unmapped_parameter` have no
     /// effect with no discontinuity):
     ///
-    /// 1. v = |P′(t)| (slot 61 with `true`). If Lg > v, v = (2π − 0) × 0.01.
+    /// 1. v = |P′(t)| (slot 61 with `true`) of the geometry of the help object ([`Self::help_g_node`]). If Lg > v,
+    ///    v = (2π − 0) × 0.01.
     /// 2. s = ((factor + 1) × 1.97865342) × (size / v). If s > π/2, s = `map_into_range(s, 0, π/4)`.
     /// 3. s is negated if 0.5 < factor. Then `set_value(map_to_parametric_limits(s + t))`.
     ///
@@ -600,7 +625,7 @@ impl<F: Application> System<F> {
             if end.help.locked() {
                 continue;
             }
-            let g = self.bond_geometry(self.end_g_node(v, i));
+            let g = self.bond_geometry(self.help_g_node(v, i));
             if matches!(g.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC) {
                 let globals = self.bond_globals();
                 let state = globals.view.state;
