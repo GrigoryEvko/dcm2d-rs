@@ -153,6 +153,7 @@ impl<F: Application> System<F> {
             directed: None,
             renormalise: None,
             variable: None,
+            int_patt_val: None,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
         move_to_list(&mut self.r_nodes, &mut self.r_lists, r, Some(list), None);

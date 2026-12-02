@@ -234,8 +234,12 @@ impl<F: Application> System<F> {
     /// - A `DCM2_directed_r_node` (0x93ec10): `DCM2_dimension_data::value` of the data (slot 40) of the original d
     ///   node (`from_directed`, +256). The value is negated if bit 29 (`NOT_NEGATIVE`, the bit 0x20 of the byte +123)
     ///   of that data is clear.
+    /// - A `DCM2_int_patt_val_r_node` (0x7a6650): [`Self::int_patt_val_value`].
     #[must_use]
     pub(crate) fn r_effective_value(&self, r: Id<RNode>) -> f64 {
+        if let Some(value) = self.int_patt_val_value(r, false) {
+            return value;
+        }
         let node = &self.r_nodes[r];
         let Some(original) = node.directed else {
             return node.data.value();
@@ -247,12 +251,21 @@ impl<F: Application> System<F> {
     }
 
     /// The stop of a ported function of the base class `DCM2_r_node` (slot `slot`) for a `DCM2_directed_r_node`, with
-    /// the table [`DIRECTED_R_OVERRIDES`]. O(k) in the rows of the table.
+    /// the table [`DIRECTED_R_OVERRIDES`], and for a `DCM2_int_patt_val_r_node`, with the table
+    /// [`crate::system::patterns::INT_PATT_VAL_R_OVERRIDES`]. O(k) in the rows of the tables.
     ///
     /// # Panics
     ///
-    /// If `r` is a directed r node and its class replaces `slot`: task B.4 (part t).
+    /// If `r` is a directed r node and its class replaces `slot`: task B.4 (part t). If `r` is an int patt val r node
+    /// and its class replaces `slot` with a function that the port does not have: task C.1gk.
     pub(crate) fn stop_at_directed_r_override(&self, r: Id<RNode>, slot: u16) {
+        if self.r_nodes[r].int_patt_val.is_some()
+            && let Some(&(_, name, address)) = crate::system::patterns::INT_PATT_VAL_R_OVERRIDES
+                .iter()
+                .find(|o| o.0 == slot)
+        {
+            not_ported(&format!("{name} (slot {slot})"), address, "C.1gk");
+        }
         if self.r_nodes[r].directed.is_none() {
             return;
         }

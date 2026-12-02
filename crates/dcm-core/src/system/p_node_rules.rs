@@ -359,8 +359,9 @@ impl<F: Application> System<F> {
     /// [`Self::add_offset_equal_parameters`] (line 2106), 1 test, [`Self::mark_effectively_fixed_p_nodes`] (line
     /// 2110), 1 test, [`Self::process_equal_parameters`] (line 2115, without t nodes), 1 test,
     /// [`Self::prune_fixed_pnode_identities`] (line 2120), 1 test, [`Self::prune_equal_derivative_cases`] (line 2127,
-    /// without t nodes), 10 tests, [`Self::process_equal_para_fixed_norm`] (line 2168), and 6 tests. The other rules of
-    /// these lines are not p node rules: the port does only their abort tests.
+    /// without t nodes), 2 tests, [`Self::transfer_patt_dist_to_val`] (line 2136), 8 tests,
+    /// [`Self::process_equal_para_fixed_norm`] (line 2168), and 6 tests. The other rules of these lines are not p node
+    /// rules: refer to the table of the module `prune_rules`.
     ///
     /// # Panics
     ///
@@ -401,7 +402,13 @@ impl<F: Application> System<F> {
         if !self.use_t_nodes(p) {
             let _ = self.prune_equal_derivative_cases(p);
         }
-        if tests(self, 10) {
+        // `DCM2_simplify_patterned_configuration` (line 2132) comes after the first test, and
+        // `DCM2_transfer_patt_dist_to_val` (line 2136) after the second.
+        if tests(self, 2) {
+            return true;
+        }
+        let _ = self.transfer_patt_dist_to_val(p);
+        if tests(self, 8) {
             return true;
         }
         let _ = self.process_equal_para_fixed_norm(p);

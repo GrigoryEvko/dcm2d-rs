@@ -303,9 +303,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_r_node::solved_value()` (r node slot 95, 0x93eec0): with a variable (+128, `DCM_add_vr`), the value of
     /// the variable in the present state (`DCM2_variable_g_node::value`, 0xb7d720). Else the value of its dimension
-    /// data. Then `fabs` for a type t whose bit t − 27 of 0x14001E0001007 is clear. O(1).
+    /// data. Then `fabs` for a type t whose bit t − 27 of 0x14001E0001007 is clear. A `DCM2_int_patt_val_r_node` has
+    /// its own slot 95 ([`Self::int_patt_val_value`]). O(1).
     #[must_use]
     pub(crate) fn r_solved_value(&self, r: Id<RNode>) -> f64 {
+        if let Some(value) = self.int_patt_val_value(r, true) {
+            return value;
+        }
         self.stop_at_directed_r_override(r, 95);
         let node = &self.r_nodes[r];
         let value = match node.variable {
