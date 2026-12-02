@@ -1075,6 +1075,32 @@ mod tests {
         assert_eq!((counts.angular, counts.other), (0, -1));
     }
 
+    /// `make_position_only` keeps the non-angle records and the first angle record, in their sequence: the v records
+    /// A1 D1 A2 D2 A3 become A1 D1 D2.
+    #[test]
+    fn make_position_only_keeps_only_the_first_angle_record() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let a = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let b = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        let list = s.partitions[s.partition_of(a)].system_dimensions;
+        let kinds = [
+            crate::model::ConstraintKind::ANGLE,
+            crate::model::ConstraintKind::DISTANCE,
+            crate::model::ConstraintKind::PARALLEL,
+            crate::model::ConstraintKind::DISTANCE,
+            crate::model::ConstraintKind::PERPENDICULAR,
+        ];
+        let d = kinds.map(|k| s.construct_plain_d_node(a, b, k, list));
+        let mut sub = Subdiagram::new(a, true);
+        sub.v = d.iter().map(|&x| NumericV::new(VNode::D(x))).collect();
+        s.make_position_only(&mut sub);
+        let kept: Vec<VNode> = sub.v.iter().map(|v| v.node).collect();
+        assert_eq!(kept, [d[0], d[1], d[3]].map(VNode::D));
+    }
+
     /// The solve of `e2_equation_g_node` without the distance: the rank test gives 12 residual callbacks before the
     /// first derivative callback, its row has the measured n, m, and s, and the Newton solve gives v = 1.5.
     #[test]
