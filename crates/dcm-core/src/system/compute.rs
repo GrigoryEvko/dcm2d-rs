@@ -569,8 +569,14 @@ impl<F: Application> System<F> {
         let [h1, h2] = self.d_nodes[owner].bonds;
         let view = self.bond_globals().view;
         let value = |h: Id<Bond>| self.bond_geometry(self.bonds[h].g_node).value(&view);
-        let (p1, p2) = (value(h1), value(h2));
-        if order { p1 - p2 } else { p2 - p1 }
+        // `DCM2_dm_measured_vector(a1, a2)` reads slot 169 of a1, then of a2, and gives a2 − a1.
+        if order {
+            let p2 = value(h2);
+            value(h1) - p2
+        } else {
+            let p1 = value(h1);
+            value(h2) - p1
+        }
     }
 
     /// Write the dimension data of a bond (its copy [`BondData::dimension`]) back to the d node of `h`, after a root

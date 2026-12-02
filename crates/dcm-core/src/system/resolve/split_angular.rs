@@ -940,11 +940,11 @@ impl<F: Application> System<F> {
             if already_computed(self.s_status(v48)) {
                 return None;
             }
-            self.set_node_status(g, STATUS_3);
-            self.set_node_status(partner, STATUS_3);
-            self.set_d_status(v67, STATUS_3);
+            self.set_worse_g_status(g, STATUS_3);
+            self.set_worse_g_status(partner, STATUS_3);
+            self.set_worse_d_status(v67, STATUS_3);
             for d in self.star_d_nodes(star) {
-                self.set_d_status(d, STATUS_3);
+                self.set_worse_d_status(d, STATUS_3);
             }
         } else {
             let view = self.bond_globals().view;
@@ -952,10 +952,10 @@ impl<F: Application> System<F> {
             if geometries_parallel(&self.bond_geometry(partner), &self.bond_geometry(v48), angular, &view) {
                 return None;
             }
-            self.set_node_status(g, STATUS_3);
-            self.set_d_status(v46, STATUS_3);
-            self.set_node_status(partner, STATUS_3);
-            self.set_d_status(v67, STATUS_3);
+            self.set_worse_g_status(g, STATUS_3);
+            self.set_worse_d_status(v46, STATUS_3);
+            self.set_worse_g_status(partner, STATUS_3);
+            self.set_worse_d_status(v67, STATUS_3);
         }
         if args.incremental {
             not_in_slice("invalidate_incremental in DCM2_g_node::compute", 0x8f_dd60, "K.5");
@@ -1152,17 +1152,25 @@ mod tests {
             incremental: false,
             status_only: false,
         };
-        // The line 2 is the other end of the COINCIDENT, and the child is the other end of the PARALLEL. The
-        // directions (1.6, 0.35) and (1, 0) are not parallel.
-        assert_eq!(s.parallel_line_pair_compute(line, &args), Some(true));
-        assert_eq!(s.s_status(line), STATUS_3);
         let d = s.g_nodes[child]
             .angular
             .as_deref()
             .and_then(|a| a.parallel)
             .expect("+544");
         let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        // A compute starts with the status 11 (resolved). Slot 30 (`set_worse_status`) writes 3 only over a status
+        // that is more than 3.
+        s.set_node_status(line, 11);
+        s.d_nodes[d].s_status[k] = 11;
+        // The line 2 is the other end of the COINCIDENT, and the child is the other end of the PARALLEL. The
+        // directions (1.6, 0.35) and (1, 0) are not parallel.
+        assert_eq!(s.parallel_line_pair_compute(line, &args), Some(true));
+        assert_eq!(s.s_status(line), STATUS_3);
         assert_eq!(s.d_nodes[d].s_status[k], STATUS_3);
+        // A status of 3 or less does not change.
+        s.d_nodes[d].s_status[k] = 1;
+        assert_eq!(s.parallel_line_pair_compute(line, &args), Some(true));
+        assert_eq!(s.d_nodes[d].s_status[k], 1);
         // The two active bonds of the child are PARALLEL bonds. No bond is a line distance, thus no test.
         assert_eq!(s.parallel_line_pair_compute(child, &args), None);
     }
