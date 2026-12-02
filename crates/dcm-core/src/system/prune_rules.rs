@@ -348,7 +348,7 @@
 //! | 1981 | `DCM2_prune_spline_and_conic_coi` (0xa07620) | 0 | 0 | 0 | none |
 //! | 1989, 2005, 2009, 2013, 2030 | `process_non_rigid_sets` (0x738130), `prune_non_rigid_sets` (0x73ba80), `prune_conic_constraint_cases` (0x30f300), `process_scalable_sets(.., 0)` (0x93d270), `process_rigid_sets` (0x9383d0) | 0 | 0 | 0 | none |
 //! | 2026 | `DCM2_prune_constrained_to_fixed` (0x4fc030) | 168 | 195 | 423 | port (`constrained_to_fixed`) |
-//! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | 0 | 0 | none |
+//! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | 0 | 0 | port (`set_parallels`): it acts only with a set in the unknown list |
 //! | 2054 | `DCM2_prune_sym_fixed_occ` (0xa96b70) | 1: 7725 (`prune_occ_to_fixed_3`) | 0 | 0 | guard |
 //! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | none |
 //! | 2060, 2062 | `prune_scal_spline_tan` (0xa07990), `prune_spline_cp_dep_symmetries` (0xa66390) | 0 | 0 | 0 | none |

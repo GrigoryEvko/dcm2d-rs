@@ -131,6 +131,7 @@ pub mod rigid_star;
 pub mod rigidity;
 pub mod satisfied;
 pub mod set_node;
+mod set_parallels;
 mod set_resolvable;
 mod set_solve;
 mod set_utils;

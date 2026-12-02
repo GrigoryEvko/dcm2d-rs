@@ -441,6 +441,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(2) {
             return false;
         }
+        self.prune_set_parallels(p);
         self.reset_prune_move_transforms(p);
         // The test of the line 2051, the guard of `DCM2_prune_sym_fixed_occ` (line 2054), and the tests of the lines
         // 2056 to 2064.

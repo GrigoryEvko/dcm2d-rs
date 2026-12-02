@@ -341,7 +341,7 @@ impl<F: Application> System<F> {
     /// 2. `resolve_set_internal(keep)` ([`Self::resolve_set_internal`]), with the flag `keep` of step 1.
     /// 3. For each support (the loop 0x912e10 thru 0x912e66): slot 63 of the d node (`move_dependent`, the call at
     ///    0x912e29, [`Self::d_move_dependent`]). The member of the support moves to the head of U (slot 202). The
-    ///    partner goes to U if it is resolvable now (slot 177).
+    ///    graph node of the partner (the set of a set member) goes to U if it is resolvable now (slot 177).
     /// 4. The byte +541 gets 0. For the kind 3, it gets 1 only with internal equal distances, which the port does not
     ///    have.
     /// 5. `passify_transient_bonds` (slot 213, 0x911890): each support becomes passive.
@@ -362,7 +362,9 @@ impl<F: Application> System<F> {
             self.d_move_dependent(p, self.bonds[h].d_node, unknown);
             let member = self.bonds[h].g_node;
             self.move_to_unknown_list(p, member, unknown);
+            // `DCM2_h_node::graph_node` (0x61db60) of the other bond: the set of a set member.
             let partner = self.other_node(h);
+            let partner = self.my_set(partner).unwrap_or(partner);
             self.move_now_resolvable_to_unknown_list(p, partner, unknown);
         }
         if let Some(data) = self.g_nodes[set].set.as_deref_mut() {

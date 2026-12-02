@@ -1935,7 +1935,8 @@ impl<F: Application> System<F> {
     /// 3. An `other` with a different vertex and no edge between the two vertices gets `make_fake_frond` (0x9ba4b0)
     ///    of the type 1, from the vertex with the higher number (or the same number).
     ///
-    /// `DCM2_g_node::graph_node` (0x5e52e0) of `other` is `other`, because the port has no set.
+    /// The node of the tests and of the vertex is `DCM2_g_node::graph_node(other)` (0x5e52e0): the set of a set
+    /// member, else `other`.
     #[allow(clippy::too_many_arguments)]
     fn split_connect(
         &self,
@@ -1948,6 +1949,7 @@ impl<F: Application> System<F> {
         depth: i32,
     ) -> bool {
         let (count, found) = state;
+        let other = self.my_set(other).unwrap_or(other);
         if g == other {
             if *count <= 1 {
                 *found = true;
