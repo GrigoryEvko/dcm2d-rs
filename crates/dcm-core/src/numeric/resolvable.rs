@@ -194,19 +194,21 @@ impl<F: Application> System<F> {
         if !s.params_374 {
             // Without `always_solve`, the test of `globally_overconstrained` comes before LABEL_73. With it, the code
             // goes to LABEL_73 at once (decompiled line 517).
-            assert!(
-                always
-                    || s.fixed_components != 0
-                    || !s.flag_192
-                    || s.m + 2 < s.n
-                    || !self.subdiagram_globally_overconstrained(s),
-                "LABEL_96 of resolvable (0xaca400) after globally_overconstrained is not in the slice"
-            );
-            // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0) looks for a d record that is renormalised (slot 82).
-            assert!(
-                !s.single || !self.renormalised_angle_loop(s),
-                "LABEL_96 of resolvable (0xaca400) after renormalised_angle_loop is not in the slice"
-            );
+            // LABEL_96 with a member: LABEL_56 (v21 = 1) and LABEL_26 with the state 0.
+            let label_96 = (!always
+                && s.fixed_components == 0
+                && s.flag_192
+                && s.m + 2 >= s.n
+                && self.subdiagram_globally_overconstrained(s))
+                // LABEL_73: with +176, `renormalised_angle_loop` (0xab88b0).
+                || (s.single && self.renormalised_angle_loop(s));
+            if label_96 {
+                assert!(
+                    !s.g.is_empty(),
+                    "LABEL_81 of resolvable (0xaca400) without members is not in the slice"
+                );
+                return self.resolvable_end(s);
+            }
         }
         // LABEL_75: with n < m, n above `get_large_system_n_dof_threshold` goes to LABEL_55, then LABEL_56 with
         // v21 = 1.
@@ -488,13 +490,53 @@ impl<F: Application> System<F> {
         s.state
     }
 
-    /// `DCM2_subdiagram::renormalised_angle_loop()` (0xab88b0): the walk starts only at a d record whose slot 656
-    /// (slot 82, `renormalised`) is true. Slot 656 of a `DCM2_d_node` and of a `DCM2_directed_d_node` returns 0
-    /// (0x3fe240), and the port has no `DCM2_renormalise_d_node`. Thus the result is `false`. O(m) in the v records.
+    /// `DCM2_subdiagram::renormalised_angle_loop()` (0xab88b0): `true` if a loop of angle bonds goes through the first
+    /// renormalised d record. O(m + n + b) in the records, the nodes, and the bonds of the walk.
+    ///
+    /// The first d record (slot 3) whose slot 82 (`renormalised`, [`Self::d_renormalised`]) is true gives the d node
+    /// D. With no such record the result is `false`. The g node G of the first bond of D gets the flag of a new
+    /// `DCM2_flagged_nodes`. Then each active bond of G (the count +16 of the list +168, from the head) whose d node
+    /// is not D and has the property bit 3 (+284, the value 8) gives `equivalence_angle_loop(other, d, flag)`
+    /// (0xaa4b80) of its other g node (a walk in depth). A loop gives `true`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of the seed 1952 (size 30): in the drag of the step 155, the
+    /// second subdiagram of `seek_numerical` (n = m = 29) gets 1 here, thus `resolvable` gives 0 and the next
+    /// subdiagram follows.
     #[must_use]
     pub fn renormalised_angle_loop(&self, s: &Subdiagram) -> bool {
-        let _ = s;
-        false
+        let Some(d) = s.v.iter().find_map(|r| match r.node {
+            VNode::D(d) if self.d_renormalised(d) => Some(d),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let start = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let mut flagged = std::collections::HashSet::from([start]);
+        self.active_bonds(start).into_iter().any(|h| {
+            let e = self.bonds[h].d_node;
+            e != d
+                && self.d_nodes[e].properties & 8 != 0
+                && self.equivalence_angle_loop(self.other_node(h), e, &mut flagged)
+        })
+    }
+
+    /// The static `equivalence_angle_loop(g, d, flag)` (0xaa4b80), a walk in depth: a node with the flag gives `true`
+    /// (a loop). Else `g` gets the flag, and each active bond of `g` whose d node is not `d` and has the property bit 3
+    /// (+284) gives the walk of its other g node with its d node. A `true` of a walk gives `true`. O(n + b) in the
+    /// nodes and the bonds of the walk.
+    fn equivalence_angle_loop(
+        &self,
+        g: Id<GNode>,
+        d: Id<DNode>,
+        flagged: &mut std::collections::HashSet<Id<GNode>>,
+    ) -> bool {
+        if !flagged.insert(g) {
+            return true;
+        }
+        self.active_bonds(g).into_iter().any(|h| {
+            let e = self.bonds[h].d_node;
+            e != d && self.d_nodes[e].properties & 8 != 0 && self.equivalence_angle_loop(self.other_node(h), e, flagged)
+        })
     }
 
     /// `DCM2_subdiagram::just_angles()` (0xab8a00): `true` if each v record is a d node (slot 24, `a_d_node`) whose

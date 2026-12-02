@@ -237,8 +237,8 @@ impl<F: Application> System<F> {
     /// - `possible_cp_parametric_row`: the byte +376 clear, a TANGENT without the bit 0x20, and a first end of the types
     ///   4 to 6.
     ///
-    /// The bytes +368, +376 (`use_t_nodes`), and +448 of the subdiagram are clear in the port: only the t nodes, the
-    /// first-order analysis (`process_for_foa`), the fixed help point pass, and the homotopy write them.
+    /// The bytes +368 and +376 (`use_t_nodes`) of the subdiagram are clear in the port: only the t nodes and the
+    /// first-order analysis (`process_for_foa`) write them. The byte +448 is [`Subdiagram::fixed_hp_pass`].
     ///
     /// Measured with `gdb` in the generated CAD model of seed 11949: the four tests run and give 0 for the COINCIDENT
     /// of a point and an ellipse.
@@ -261,9 +261,15 @@ impl<F: Application> System<F> {
         if self.possible_end_tangent_row(s, d) {
             return true;
         }
+        // With the byte +448, `possible_fixed_sing_tang_row` gives 0 at its gate, and `possible_cp_parametric_row`
+        // follows.
         assert!(
-            node.flags & 0x20 != 0 || !(regenerated(g1) || regenerated(g2)),
+            s.fixed_hp_pass || node.flags & 0x20 != 0 || !(regenerated(g1) || regenerated(g2)),
             "the body of possible_fixed_sing_tang_row (0xac3c30) comes with task N.3"
+        );
+        assert!(
+            !s.fixed_hp_pass || node.flags & 0x20 != 0 || !regenerated(g1),
+            "the body of possible_cp_parametric_row (0xabe3c0) in the fixed help-point pass comes with task N.3"
         );
         false
     }
