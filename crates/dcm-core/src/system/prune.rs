@@ -265,8 +265,10 @@ impl<F: Application> System<F> {
     ///    bonds active. The d nodes of "d_fixed_ne" become passive and go to +144 after them (lines 2248 to 2251).
     ///    `clean_up_nodes` erases them at the next reset of the partition. Then `DCM2_internal_freedom_list::prune`
     ///    (line 2255, [`Self::prune_internal_freedom_list`]).
-    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308). The other rules after
-    ///     the test are not read.
+    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308).
+    ///
+    /// The state of each rule from the line 1283 (a port, a guard, no change in the measure, or open) is in the
+    /// table of the module `prune_rules`.
     ///
     /// Measured with `abort_dcm` (`tests/abort.rs` of `dcm-oracle`): 76 tests in a partition with no class, and 164
     /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. To these, the

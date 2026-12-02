@@ -45,10 +45,9 @@
 //! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | the alignment counts +172 and +180 |
 //! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
 //! | 1085, 1102, 1134 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0), `_2` (0x92a5a0), and `_p2` (0x929370) | none |
-//! | 1232, 1249, 1348 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400), `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | none |
-//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | none |
-//! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
-//! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
+//! | 1232, 1249 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400) | none |
+//!
+//! The rules from the line 1283 are in the table of the section "The rules of the lines 1283 to 2308".
 //!
 //! The five rules of the normals (lines 542 to 571) have a port with guards: refer to the module `normal_rules`.
 //!
@@ -266,8 +265,114 @@
 //! The handler has a port (the module `pp_alignment`). The type 41 loop has none: it prunes a symmetry star only if
 //! its two star geometries are offset nodes, which the port does not have.
 //!
-//! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
-//! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
+//! The guard of `DCM2_prune_identical_pins` (0x847510, line 696) reads the pins of the PATTERNED and of the
+//! EQUAL_RELATIVE_TRANSFORM constraints.
+//!
+//! ## The rules of the lines 1283 to 2308 (task C.1gk)
+//!
+//! Measured with `gdb` on the original, on the generated profiles of `dcm-cases-40k`: a breakpoint on each function
+//! that changes the graph, enabled from the entry to the `retn` of `prune_overconstrained` (0x6468a4). At each hit,
+//! the walk of the frames gives the return address of the call site of the rule in `prune_overconstrained` and the
+//! function that the rule called. The functions are the node counter (`DCM2_io_handled`, 0x663950), `prune` of
+//! `DCM2_d_node`, `DCM2_star_d_node`, `DCM2_v_node`, `DCM2_r_node`, `DCM2_e_node`, and `DCM2_curve_length_d_node`,
+//! `prune_without_t_nodes`, `passify` of `DCM2_h_node`, `DCM2_ap_node`, and `DCM2_hr_node`, `make_passive` of
+//! `DCM2_d_node`, `DCM2_r_node`, and `DCM2_d_node_list`, `set_status` of `DCM2_s_node`, `DCM2_d_node`,
+//! `DCM2_g_node`, `DCM2_r_node`, and `DCM2_s_node_list`, `erase` of `DCM2_node`, `DCM2_d_node`, `DCM2_g_node`,
+//! `DCM2_r_node`, `DCM2_e_node`, `DCM2_v_node`, and `DCM2_h_node`, `DCM2_bond_data::set_root`, the three
+//! `DCM2_d_node::set_circle_root` functions, and the merges of the type classes, the internal freedom classes, and
+//! the direction alignment classes. The CAD profile has 39,996 models (size 30). The column "CAD" gives the count of
+//! the models with a change in the rule, and the measured seeds.
+//!
+//! The states: "port" (the module or the function of the port), "none" (no change in the measure, thus the port
+//! has no port of the rule), "guard" (a named panic where the rule acts, in the module `prune_late_guards`), and
+//! "open" (the rule acts in the measure, and the port has no port and no guard: refer to the end of this section).
+//! The abort tests between the rules have a port (the module `prune`).
+//!
+//! | Line | Rule | CAD | State |
+//! |---|---|---|---|
+//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | 156 | port (`equal_distance_implied`) |
+//! | 1292 | `DCM2_imply_redundant_tangents_to_profile` (0x8baba0) | 0 | none |
+//! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | 5: 1054, 9280, 13921, 20783, 39458 | guard of the cases 2 and 3 |
+//! | 1305 | `DCM2_add_implied_symmetries` (0xa08c10) | 0 | none |
+//! | 1314 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | 0 | port |
+//! | 1325 | `DCM2_imply_fixed_al_tan(.., 0)` (0xa12ef0) | 0 | none |
+//! | 1331 | `DCM2_prune_offset_equal_distances` (0x8e2110) | 0 | port |
+//! | 1340 | `DCM2_imply_spline_interp_point_constraints` (0x9a8550) | 0 | none |
+//! | 1348 | `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | 1: 13921 | guard |
+//! | 1361 | `DCM2_equal_distances_from_rigid_dimensions(.., 0, ..)` (0x8b9040), without the byte +19 | 0 | none |
+//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | 0 | none |
+//! | 1378 | `DCM2_constraints_implied_by_circle_normals` (0xa13c70) | 0 | none |
+//! | 1390 | `DCM2_constraints_implied_by_circle_tangents` (0xa14450) | 0 | none |
+//! | 1402 | `DCM2_constraints_implied_by_parametric_tangents` (0xa1ca00) | 0 | none |
+//! | 1414 | `DCM2_imply_rt` (0x94ece0) | 0 | none |
+//! | 1425 | `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) | 0 | port |
+//! | 1434, 1802 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | 0 | none |
+//! | 1445, 2017 | `DCM2_imply_from_rigid_sets` (0xa16630) | 0 | none |
+//! | 1456 | `DCM2_imply_ert_angles` (0x94ed10) | 0 | none |
+//! | 1467 | `DCM2_imply_more_from_t_nodes` (0xb0f300) | 0 | none |
+//! | 1477, 2106 | `DCM2_add_offset_equal_parameters` (0x46b680) | 0 | port |
+//! | 1488 | `DCM2_imply_zero_radii` (0xa1ef80) | 1: 13921 (`add_zero_radius_constraint`) | open |
+//! | 1498 | `DCM2_imply_half_hotdogs` (0xa0e6c0) | 1: 31895 (the EQUAL_RADIUS of 0xa0f763) | open |
+//! | 1513, 1985 | `DCM2_separate_rigid_splines` (0x93c250) | 0 | none |
+//! | 1568, 2304 | `modify_type_classes` (0xb32240) | 0 | none (reads only) |
+//! | 1570, 1571 | `erase_empty_classes` of the types tables and of the direction alignment table | many | port |
+//! | 1577 | `DCM2_prune_identical(.., true)` (0xa405e0) | 0 | port (`graph_rules::prune_identical`) |
+//! | 1578 | `DCM2_prune_rigid_radii` (0xa19930) | 0 | none |
+//! | 1579 | `DCM2_occ_circle_radius_distances(.., 0)` (0xa10d50) | 0 | guard (`guard_occ_circle_radius_distances`) |
+//! | 1610 | `DCM2_pp_alignment_handler::free_stage` (0x85de10) | many | port (`pp_alignment`) |
+//! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | none, and open for the line 1619 |
+//! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 183 | port of its case 2 |
+//! | 1637, 1644, 1648, 1652 | the directed distances, the relative transforms, the bonds between offsets, the splits | 0 | port |
+//! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | none |
+//! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | none |
+//! | 1664 | `DCM2_imply_fixed_al_tan(.., 1)` (0xa12ef0) | 0 | none |
+//! | 1668 to 1675 | `prune_circular_conic_constraints` (0x314630), `prune_interpolation_conditions1` (0x625de0), `prune_fixed_pnode_misc` (0xa20840), `prune_tangent_circle_and_ellipse_cases` (0xa44f30), `prune_priority_offset_cases` (0x8c92a0) | 0 | none |
+//! | 1676, 1682, 1683, 1691 | the circle cases, the equal distance consistencies, the perpendiculars, the offset equal distances | 10, 136, 0, 0 | port |
+//! | 1695 to 1721 | `prune_equal_radii_consistencies` (0x8db410), `prune_excess_tangents` (0x9e93a0), `prune_excess_coincidents` (0x9e9ca0), `prune_singular_tangents` (0x9e3890), `prune_patterned_erts` (0x7e1b60), `prune_overconstrained_lines` (0x9e8a80) | 0 | none |
+//! | 1760 | `DCM2_prune_parallel_profiles` (0xa30f00), with the class buckets | 0 | none, the buckets have a port |
+//! | 1793, 1794 | `DCM2_prune_rigid_spline_teds` (0xb0b280), `DCM2_prune_t_values` (0xb0d120) | 0 | none |
+//! | 1801 | `DCM2_imply_spline_control_constraints(.., 1)` (0x9ab940) | many | port |
+//! | 1811 to 1830 | `pre_process_symmetry_loops` (0xa9a430), `prune_symmetric_cpatterns` (0x7dd210), `prune_symmetries_between_patterned` (0xa75760) | 0 | none |
+//! | 1839 | `DCM2_prune_symmetry_cases` (0xa78760) | 20 (19 in `equal_distance_coincident_points_`, 1: 29103 in `midpoint_occs`) | port of `equal_distance_coincident_points_` (`graph_rules::symmetry_cases`), open for `midpoint_occs` |
+//! | 1850 | `DCM2_prune_miscellaneous_over_rigid` (0x76c780) | 0 | none |
+//! | 1851, 1852, 1863 | `rt_spider`, `prune_implied_by_pin`, `prune_implied_by_symmetry` | many | port |
+//! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | guard: the guard of the bond restorer in `prune_implied_by_pin` (line 1852) stops first, with the same PATTERNED count |
+//! | 1885 to 1911 | `prune_symmetry_loops` (0xa9d470), `prune_symmetry_fans` (0xa9ab80), `prune_set_symmetry_cases` (0xa67ec0), `prune_implied_concentric_circles` (0xa36eb0), `prune_tangents_extra` (0xa19ae0) | 0 | none |
+//! | 1915, 1923, 1931, 1937 | the part symmetries, the fixed rt nodes, `pattern_implies_coincident`, the part pins | 0 | port |
+//! | 1927 | `DCM2_prune_rt` (0x94e6d0) | 0 | none |
+//! | 1945 to 1965 | `prune_pins_between_sets` (0x84bb80), `prune_constraints_to_pseudo_fixed_lines` (0x9eb830), `prune_rigid` (0x938170), `prune_hotdogs` (0xa0e5c0), `prune_fixed_spline_parallels` (0xa12480) | 0 | none |
+//! | 1971, 1995, 2036 | `prune_equivalent` after a `true` of the line 1965, 1989, or 2030 | 0 | none |
+//! | 1981 | `DCM2_prune_spline_and_conic_coi` (0xa07620) | 0 | none |
+//! | 1989, 2005, 2009, 2013, 2030 | `process_non_rigid_sets` (0x738130), `prune_non_rigid_sets` (0x73ba80), `prune_conic_constraint_cases` (0x30f300), `process_scalable_sets(.., 0)` (0x93d270), `process_rigid_sets` (0x9383d0) | 0 | none |
+//! | 2026 | `DCM2_prune_constrained_to_fixed` (0x4fc030) | 153 | port (`constrained_to_fixed`) |
+//! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | none |
+//! | 2054 | `DCM2_prune_sym_fixed_occ` (0xa96b70) | 1: 7725 (`prune_occ_to_fixed_3`) | guard |
+//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | none |
+//! | 2060, 2062 | `prune_scal_spline_tan` (0xa07990), `prune_spline_cp_dep_symmetries` (0xa66390) | 0 | none |
+//! | 2071, 2075 | `prune_between_parametric_bonds` (0x6332a0) | many | port |
+//! | 2079 to 2091 | `prune_over_rigid_ts` (0xb0b020), `prune_parametric_tangents` (0xa188c0), `prune_tangent_cases` (0x8e93e0), `prune_equal_directions` (0xa0df00) | 0 | none |
+//! | 2095 to 2127 | the p node rules (`p_node_rules_at_prune_end`) | 0 | port |
+//! | 2132 | `DCM2_simplify_patterned_configuration` (0x7d3970) | 0 | none |
+//! | 2136 | `DCM2_transfer_patt_dist_to_val` (0x7fc970) | 45 | port (`patterns::transfer`) |
+//! | 2140 to 2164 | `prune_simple_concentric_patterns` (0x7d7960), `concentric_pins` (0x847d10), `patterned_eq_dist` (0x7e6080), `prune_between_set_members_bonds` (0x73a9a0), `mark_singular_geometries` (0x750fa0), `prune_interpolation_conditions2` (0x6261b0), `imply_spline_interp_point_constraints(.., null)` (0x9a8550) | 0 | none |
+//! | 2168 | `DCM2_process_equal_para_fixed_norm` (0x46c510) | 0 | port |
+//! | 2172 to 2189 | `prune_implied_by_midstars` (0x6ec550), `prune_patterned_symmetries` (0x80abf0), `prune_patterned_rigid_sets(.., 1, 0)` (0x7ef420), `prune_patterned_rigid_sets_general` (0x8082f0), `prune_offset_t_nodes` (0xb13260), `prune_from_zero_radii` (0xa0d0e0) | 0 | none |
+//! | 2193 to 2240 | the loops of the regenerated parametrics, the `dependee` d nodes, and `mark_not_resolvable_degenerate_conic` (0x30dc80) | 0 | none |
+//! | 2226 | `DCM2_mark_not_resolvable_offsets` (0x76ac50) | 0 | port |
+//! | 2246 to 2255 | `post_process_bf_bonds`, the moves of "d_fixed_eq" and "d_fixed_ne", `DCM2_internal_freedom_list::prune` | many | port |
+//! | 2249 | `process_bf_ted_constraints` (0xb148c0) | 0 | none (t nodes only) |
+//! | 2258 to 2274 | `process_defined_classes(3, ..)` (0x4bb430) and `DCM2_prune_excess_angle_constraints` (0xaed060) | 0 | none |
+//! | 2276 to 2308 | the rules of the table of the lines 2278 to 2307 above, and [`System::equal_sizes_at_prune_end`] | 51 and 18 | port of `mark_unresolvable_equal_distances` and `mark_not_resolvable_parallelograms`, none for the others |
+//!
+//! The open rules: `DCM2_imply_zero_radii` (line 1488), `DCM2_constraints_implied_by_circle_tangents` with a null
+//! list (line 1619), and `midpoint_occs` of `DCM2_prune_symmetry_cases` (line 1839) act only in the CAD seeds 13921
+//! and 29103, which stop before (at the zero radius test of `valid_radius` and in `DCM2_prune_reflexive`).
+//! `DCM2_imply_half_hotdogs` (line 1498) acts in the CAD seed 31895, a difference: its tests read the type classes
+//! (the radius classes, the TANGENT and COINCIDENT items, and `DCM2_internal_freedom::fixed`), and it runs in each
+//! measured CAD model, thus a guard needs the port of these tests. Three rules before the line 1283 with no guard also
+//! act: `DCM2_tangency_implies_identical` (0x9ee180, line 798, 4 CAD seeds), `DCM2_equivalent_and_symmetric`
+//! (0xa62220, line 813, 8 CAD seeds, 4 of them agree), and `DCM2_symmetry_implies_identical` (0xa6bbd0, line 858, 22
+//! CAD seeds).
 
 use std::collections::HashSet;
 
