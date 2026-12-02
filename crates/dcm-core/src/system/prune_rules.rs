@@ -38,7 +38,6 @@
 //! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |
 //! | 983, 1683 | `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690) | the TANGENT count (+44) or +12 is not 0 |
 //! | 994, 1235 | `DCM2_imply_prune_circle_tan_from_rigid_dist` (0xa35df0), `DCM2_process_circle_ellipse_concentrics` (0xa0fb40) | `use_type_classes` |
-//! | 997, 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | +16 is not 0 |
 //! | 1023 | `DCM2_imply_alignments_from_circular_pattern_q_classes` (0x8f48b0) | none |
 //! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | the alignment counts +172 and +180 |
 //! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
@@ -130,8 +129,15 @@
 //! `b3_ellipse_point_radii`, and 8 in the generated CAD model of seed 12854). The module `graph_rules::ellipse_cases`
 //! has the port, with the reads of a part child in the `satisfied` calls of `prune_ellipse_rigid_distances`.
 //!
-//! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, 0x2677a0, and 0x454620 do not
-//! run, because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.
+//! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, and 0x2677a0 do not run,
+//! because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.
+//!
+//! `DCM2_process_ellipse_cardinal_points` (0x454620, lines 997 and 1660) has a port: refer to the module
+//! `graph_rules::ellipse_cardinal`. Measured with `gdb` (task C.1he): in the 173 `wide` models with an ellipse and a fixed help parameter,
+//! `process` (0x454070) runs only in the seeds 8464, 15345, and 16792, and only 15345 changes the graph (a PARALLEL
+//! of `imply_case_5` at line 997 and a prune of a COINCIDENT of `imply_case_5` at line 1660). The 45 `api` models of
+//! the same kind and 25 CAD models with an ellipse give no call of `process`. The CAD profile fixes no help
+//! parameter, and the COMSOL profile has no ellipse, thus they have no cardinal point.
 //!
 //! These rules give `true` (a start of the rules again) or hit the breakpoints of the graph functions in the eleven
 //! scenarios. The other rules of the table of the bodies give no `true` result and no hit on these functions. The
@@ -331,7 +337,7 @@
 //! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 198: 191 in the case 2, 6 in the case 12 (5324, 6584, 6825, 10051, 12134, 33468), 1 in the case 6 (38800) | 0 | 41: 13 in the case 3, 28 in the case 2 | port of the cases 2, 3, 6, and 12 and of the parallel lines case; the other cases do not act in the measure |
 //! | 1637, 1644, 1648, 1652 | the directed distances, the relative transforms, the bonds between offsets, the splits | 0 | 0 | 5 (line 1637) | port |
 //! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | none |
-//! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | 0 | 0 | none |
+//! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | 0 | 0 (the measure stopped before the seed 15345, which prunes a COINCIDENT here) | port (`graph_rules::ellipse_cardinal`) |
 //! | 1664 | `DCM2_imply_fixed_al_tan(.., 1)` (0xa12ef0) | 0 | 0 | 0 | none |
 //! | 1668 to 1675 | `prune_circular_conic_constraints` (0x314630), `prune_interpolation_conditions1` (0x625de0), `prune_fixed_pnode_misc` (0xa20840), `prune_tangent_circle_and_ellipse_cases` (0xa44f30), `prune_priority_offset_cases` (0x8c92a0) | 0 | 0 | 0 | none |
 //! | 1676, 1682, 1683, 1691 | the circle cases, the equal distance consistencies, the perpendiculars, the offset equal distances | 11, 144, 0, 0 | 6, 232, 0, 0 | 2,188, 26, 0, 0 | port |
