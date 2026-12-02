@@ -71,6 +71,7 @@ mod self_pattern_triangles;
 mod self_symmetry_triangle;
 mod spline_controls;
 mod spline_tangents;
+mod symmetry_cases;
 mod symmetry_diamonds;
 mod symmetry_identicals;
 mod symmetry_ladder;

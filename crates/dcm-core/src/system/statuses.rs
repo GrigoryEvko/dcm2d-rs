@@ -1219,12 +1219,16 @@ impl<F: Application> System<F> {
     }
 
     /// The walk of one r list in step 4 of `process_statuses` (0x6480f0): slot 43 with `dcm_status()` on each r node
-    /// from the head. A lock r node has its own slot 43 (0x93eb40). O(n) in the length of the list.
+    /// from the head. A lock r node has its own slot 43 (0x93eb40), and so has a `DCM2_int_patt_val_r_node`
+    /// ([`Self::int_patt_val_set_output_status`]). O(n) in the length of the list.
     pub(crate) fn set_r_list_output_statuses(&mut self, list: Id<NodeList<RNode>>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+            let s = crate::model::status::d_node_status_of(self.r_nodes[r].s_status[k]);
+            if self.int_patt_val_set_output_status(r, s) {
+                continue;
+            }
             let node = &mut self.r_nodes[r];
-            let s = crate::model::status::d_node_status_of(node.s_status[k]);
             if node.lock.is_some() {
                 // Slot 43 of a lock r node is its own function (0x93eb40).
                 self.set_lock_output_status(r, s);

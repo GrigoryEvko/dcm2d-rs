@@ -1,0 +1,508 @@
+//! The guards of five rules of `prune_overconstrained` (0x644410) after the decompiled line 1283 that the port does
+//! not have (tasks C.1gk and C.1gp). Each guard reads the tests of its rule up to the act that the measure of task
+//! C.1gk saw, and stops there with a named panic. A guard can stop also where the original does not act, because it
+//! does not do the last tests of the act (refer to each guard).
+//!
+//! The measure: `gdb` on the original with a breakpoint on each function that changes the graph, between the call and
+//! the return of the rule, on the generated CAD and COMSOL profiles (size 30) and on the first 10,222 models of the
+//! `wide` profile. Refer to the table of the module `prune_rules`.
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{Bond, GNode};
+use super::type_classes::FcState;
+use super::type_classes::internal_freedom::RADIUS;
+use super::zero_tangent_triangle::touch_point;
+use super::{Partition, System};
+use crate::branch::jbe;
+use crate::construct::bond::BondData;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
+
+/// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
+const SYMMETRY_STAR: i32 = 41;
+/// The d node type 40: a bond of a symmetry star.
+const SYMMETRY: ConstraintKind = ConstraintKind(40);
+
+/// `DCM2_st_prune_imply_er_case_3(a1, a2)` (0xa88190): `true` if the centres of the two circles that move are at
+/// the same side of the line through the two touch points. `a1` is the bond data of the COINCIDENT of the circle C to
+/// the point P, and `a2` of the COINCIDENT of the circle E to the point Q. O(1).
+///
+/// 1. p1 and p2 are the touch points of `a1` and of `a2` ([`touch_point`]), in this sequence. c1 and c2 are the
+///    centres of the geometries that move (slot 53 with `true`), `a1` first.
+/// 2. v = p2 − p1. If the linear resolution L is not more than |v| (`comisd` with `jbe`, thus also for a NaN), u is
+///    `D3U_normalise(v)`. Else u is `!D3U_normalise(c1 − c2)` = (y, −x), with the two centres read again.
+/// 3. a = `D3U_normalise(c1 − p1)` and b = `D3U_normalise(c2 − p1)`. The result is `(u × a)·(u × b) > −A` (`comisd`
+///    with `setnbe`, thus a NaN gives `false`). A is the angular resolution, and `×` is `D3U_vec2::operator*`.
+///
+/// # Panics
+///
+/// As [`touch_point`].
+fn st_prune_imply_er_case_3(a1: &BondData, a2: &BondData) -> bool {
+    let (linear, angular) = (a1.globals.linear, a1.globals.angular);
+    let p1 = touch_point(a1);
+    let p2 = touch_point(a2);
+    let c1 = a1.moving().value(a1.view());
+    let c2 = a2.moving().value(a2.view());
+    let v = p2 - p1;
+    let u = if jbe(linear, v.length()) {
+        v.normalised()
+    } else {
+        let n = (c1 - c2).normalised();
+        d3u::geom::Vec2::new(n.y, -n.x)
+    };
+    let a = (c1 - p1).normalised();
+    let b = (c2 - p1).normalised();
+    u.cross(a) * u.cross(b) > -angular
+}
+
+/// `DCM2_st_implied_parallel_case_1(a1, a2)` (0xa86f60): `true` if the two circles that move touch their tangent
+/// line at the same side of the line through their centres. `a1` and `a2` are the bond data of the TANGENT bonds of
+/// the two circles. O(1).
+///
+/// 1. c1 and c2 are the centres of the geometries that move (slot 53 with `true`), `a1` first. v = c1 − c2. If the
+///    linear resolution L is more than |v| (`comisd` with `jbe`, thus also for a NaN), the result is `false`.
+/// 2. u = `D3U_normalise(v)`. p1 and p2 are the touch points of `a1` and of `a2` ([`touch_point`]).
+/// 3. The result is `L² <= ((p2 − c2) × u)·((p1 − c1) × u)` (`comisd` with `jbe`, thus a NaN gives `false`), with
+///    `×` the `D3U_vec2::operator*` of two vectors.
+///
+/// # Panics
+///
+/// As [`touch_point`].
+fn st_implied_parallel_case_1(a1: &BondData, a2: &BondData) -> bool {
+    let linear = a1.globals.linear;
+    let c1 = a1.moving().value(a1.view());
+    let c2 = a2.moving().value(a2.view());
+    let v = c1 - c2;
+    if !jbe(linear, v.length()) {
+        return false;
+    }
+    let u = v.normalised();
+    let p1 = touch_point(a1);
+    let p2 = touch_point(a2);
+    jbe(linear * linear, (p2 - c2).cross(u) * (p1 - c1).cross(u))
+}
+
+impl<F: Application> System<F> {
+    /// `true` for a circle type (2 or 12). O(1).
+    fn circle_type(&self, g: Id<GNode>) -> bool {
+        matches!(self.geometry(g).kind.0, 2 | 12)
+    }
+
+    /// The guard of `DCM2_constraints_implied_by_equal_radii(unknown_list, system_dimension_list, +56, global)`
+    /// (0x8db5f0, decompiled line 1295 of `prune_overconstrained`). O(c·b³) for c circles with b COINCIDENT bonds.
+    ///
+    /// The rule acts only with an EQUAL_RADIUS count (global data +56) that is not 0. For each circle C (the types 2
+    /// and 12) of `unknown_list`:
+    ///
+    /// - `prune_imply_er_case_2` (decompiled lines 41 thru 330): an active TANGENT of C to a circle D of a different
+    ///   identity class with the equal radius class of C (`DCM2_g_node::equal_radius`, 0x48d110). The original then
+    ///   tests `tangent_alignment` and `DCM2_dm_circle_root_tangent_outside` of the TANGENT, and makes the IDENTICAL
+    ///   of C and D (`make_constraint` at 0x8dbe55). Measured: the CAD seed 13921.
+    /// - `prune_imply_er_case_3` (lines 345 thru 515): an active COINCIDENT of C to a point P, an active COINCIDENT of P
+    ///   to a circle E of a different identity class with the equal radius class of C (not two fixed sets), and an
+    ///   active COINCIDENT of E to a point Q of a different identity class from P that is coincident to C. If no line
+    ///   goes through P and Q, or C and E are not symmetric about it, and if [`st_prune_imply_er_case_3`] of the bond
+    ///   data of the two COINCIDENT bonds (C to P, E to Q) is `true`, the original makes the IDENTICAL of C and E
+    ///   (`make_constraint` at 0x8dc237). Measured: the CAD seeds 1054, 9280, 20783, and 39458. Without the
+    ///   geometry test, the guard stopped the agreeing CAD seed 32184.
+    ///
+    /// The other cases of the rule (`prune_imply_er_case_1`, the concentric point case, and the tangent line case)
+    /// change nothing in the measure.
+    ///
+    /// # Panics
+    ///
+    /// Before the act of the case 2 (without the root tests) and at the act of the case 3: task C.1gk. Also as
+    /// [`st_prune_imply_er_case_3`].
+    pub(crate) fn guard_constraints_implied_by_equal_radii(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.equal_radii == 0 {
+            return;
+        }
+        for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.circle_type(c) {
+                continue;
+            }
+            for h in self.active_stack(c, ConstraintKind::TANGENT) {
+                let d = self.other_node(h);
+                assert!(
+                    !(self.circle_type(d) && !self.same_identity(d, c) && self.equal_radius_classes(d, c)),
+                    "the IDENTICAL of two tangent circles with equal radii of prune_imply_er_case_2 in \
+                     DCM2_constraints_implied_by_equal_radii (0x8db5f0) comes with task C.1gk"
+                );
+            }
+            for hp in self.active_stack(c, ConstraintKind::COINCIDENT) {
+                let point = self.other_node(hp);
+                if self.geometry(point).kind != GeometryKind::POINT {
+                    continue;
+                }
+                self.guard_equal_radii_case_3(c, hp);
+            }
+        }
+    }
+
+    /// The case 3 of [`Self::guard_constraints_implied_by_equal_radii`] for the circle `c` and its COINCIDENT bond `hp`
+    /// to a point. O(b²).
+    fn guard_equal_radii_case_3(&self, c: Id<GNode>, hp: Id<Bond>) {
+        let point = self.other_node(hp);
+        for he in self.active_stack(point, ConstraintKind::COINCIDENT) {
+            let e = self.other_node(he);
+            if !self.circle_type(e) || self.same_identity(e, c) || !self.equal_radius_classes(e, c) {
+                continue;
+            }
+            if self.fixed_set_node(c, None).is_some() && self.fixed_set_node(e, None).is_some() {
+                continue;
+            }
+            for hq in self.active_stack(e, ConstraintKind::COINCIDENT) {
+                let q = self.other_node(hq);
+                if self.geometry(q).kind != GeometryKind::POINT
+                    || self.same_identity(q, point)
+                    || !self.coincident_to(q, c)
+                {
+                    continue;
+                }
+                let symmetric = self
+                    .line_through_points(point, q)
+                    .is_some_and(|line| self.g_symmetric(c, e, line));
+                if symmetric {
+                    continue;
+                }
+                let b1 = self.load_into_bond(hp, false).0;
+                let b2 = self.load_into_bond(hq, false).0;
+                assert!(
+                    !st_prune_imply_er_case_3(&b1, &b2),
+                    "the IDENTICAL of two circles with equal radii through two points of prune_imply_er_case_3 in \
+                     DCM2_constraints_implied_by_equal_radii (0x8db5f0) comes with task C.1gk"
+                );
+            }
+        }
+    }
+
+    /// The guard of `DCM2_constraints_implied_by_zero_radius_circles(unknown_list, system_dimension_list, global)`
+    /// (0xa0d600, decompiled line 1348 of `prune_overconstrained`). O(c·b) for c circles with b bonds.
+    ///
+    /// For each circle C (the types 2 and 12) of `unknown_list` with no fixed set, or with a fixed set whose radius
+    /// is not more than the linear resolution, the rule takes the concentric point CP of C
+    /// (`concentric_point(false)`). If CP is coincident to C (a circle of the radius 0), each active COINCIDENT of C
+    /// to a point P of a different identity class from CP gets the IDENTICAL of P and CP if
+    /// `DCM2_g_node::allowed_implication` (0x5ef3e0) is true ("imply_zero_radius_circle_case_1"). Measured: the CAD
+    /// seed 13921, which stops before at the zero radius test of `valid_radius`.
+    ///
+    /// # Panics
+    ///
+    /// Before the act, without the radius test of a fixed set and without `allowed_implication`: task C.1gk.
+    pub(crate) fn guard_constraints_implied_by_zero_radius_circles(&self, p: Id<Partition>) {
+        for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.circle_type(c) {
+                continue;
+            }
+            let Some(centre) = self.concentric_point(c, false) else {
+                continue;
+            };
+            if !self.coincident_to(centre, c) {
+                continue;
+            }
+            for h in self.active_stack(c, ConstraintKind::COINCIDENT) {
+                let point = self.other_node(h);
+                assert!(
+                    self.geometry(point).kind != GeometryKind::POINT || self.same_identity(point, centre),
+                    "the IDENTICAL of a point and the centre of a circle of the radius 0 in \
+                     DCM2_constraints_implied_by_zero_radius_circles (0xa0d600) comes with task C.1gk"
+                );
+            }
+        }
+    }
+
+    /// The guard of `DCM2_imply_zero_radii(system)` (0xa1ef80, decompiled line 1488 of `prune_overconstrained`). O(c·b)
+    /// for c circles with b bonds, plus the walks of `concentric_point`.
+    ///
+    /// The rule acts only with `use_type_classes`. It walks the circle classes (the list +40 of the active types
+    /// table). Each of its three acts makes the radius of a circle C zero:
+    ///
+    /// 1. The centre class of C (`DCM2_g_node::point_class`) is COINCIDENT to the class of C (slot 32):
+    ///    `add_zero_radius_constraint` (0xa1eda0). Measured: the CAD seed 13921 (size 30), which stops before at the
+    ///    zero radius test of `valid_radius`.
+    /// 2. An active TANGENT item of the class of C to a class X (the kinds 514 and 1025) to which the centre class is
+    ///    COINCIDENT: the same act, for X of the kind 514 only with the tests of slot 126 and with a radius that is
+    ///    not more than the linear resolution.
+    /// 3. A fixed radius (the state 3 of the constrained value of the internal freedom) less than the linear
+    ///    resolution, and no concentric point: `DCM2_g_node::make_concentric_point`.
+    ///
+    /// The guard reads the graph and not the classes: the concentric point (`concentric_point(false)`) of C for the
+    /// centre class, and the internal freedom of the radius of C.
+    ///
+    /// # Panics
+    ///
+    /// Where one of the three acts can occur, before the last tests of the act: task C.1gp.
+    pub(crate) fn guard_imply_zero_radii(&self, p: Id<Partition>) {
+        if !self.use_type_classes() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let linear = self.globals.resolutions.linear;
+        for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.circle_type(c) {
+                continue;
+            }
+            if let Some(centre) = self.concentric_point(c, false) {
+                if self.zero_radius_refused(c, tt) {
+                    continue;
+                }
+                let view = self.bond_globals().view;
+                let small = jbe(self.bond_geometry(c).radius(&view), linear);
+                let tangent_through_centre = self.active_stack(c, ConstraintKind::TANGENT).into_iter().any(|h| {
+                    let x = self.other_node(h);
+                    (!self.circle_type(x) || small) && self.coincident_to(centre, x)
+                });
+                assert!(
+                    !self.coincident_to(centre, c) && !tangent_through_centre,
+                    "the zero radius of a circle through its centre of DCM2_imply_zero_radii (0xa1ef80) comes with task \
+                     C.1gp"
+                );
+            } else if let Some(f) = self.internal_freedom_of(c, RADIUS, tt) {
+                let value = &self.type_classes.freedoms[f].value;
+                assert!(
+                    !(value.state == FcState::Fixed && linear > value.values[0]),
+                    "the concentric point of a circle with a fixed zero radius of DCM2_imply_zero_radii (0xa1ef80) \
+                     comes with task C.1gp"
+                );
+            }
+        }
+    }
+
+    /// The first test of `add_zero_radius_constraint(c, ..)` (0xa1eda0): it makes nothing if the internal freedom of
+    /// the index 0 of `c` (the radius) is contradicted (the state 5) or `directly_fixed` (0x65fa00). The guard reads
+    /// `directly_fixed` as the state 3 (fixed) with a member that is not free (+140 is not 0) or that has an active
+    /// rigid radius r node of its type: the original reads slot 94 (`unmovable`) and `my_set` of the member, and the
+    /// variable (+128) of the r node. O(m·r) for m members with r radius bonds.
+    fn zero_radius_refused(&self, c: Id<GNode>, tt: u8) -> bool {
+        let Some(f) = self.internal_freedom_of(c, RADIUS, tt) else {
+            return false;
+        };
+        let freedom = &self.type_classes.freedoms[f];
+        match freedom.value.state {
+            FcState::Contradicted => true,
+            FcState::Fixed => freedom.members.iter().any(|m| {
+                self.g_nodes[m.g].fixed.0 != 0
+                    || self.store_all_active_radii(m.g).into_iter().any(|hr| {
+                        let r = &self.r_nodes[self.radius_bonds[hr].r_node];
+                        r.rigid && r.kind.0 == m.dim
+                    })
+            }),
+            _ => false,
+        }
+    }
+
+    /// `true` if the lines `a` and `b` have one direction class (`DCM2_g_node::direction_class`), or, without the
+    /// classes, one parallel class (+148). O(1).
+    fn same_direction(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        match (self.direction_class(a), self.direction_class(b)) {
+            (Ok(Some(x)), Ok(Some(y))) => x == y,
+            _ => self.g_parallel(a, b),
+        }
+    }
+
+    /// The guard of `DCM2_imply_half_hotdogs(system)` (0xa0e6c0, decompiled line 1498 of `prune_overconstrained`).
+    /// O(c²·b²) for c circles with b TANGENT bonds, plus the walks of `concentric_point` and `line_through_points`.
+    ///
+    /// The rule acts only with `use_type_classes`. For a circle C (a class of the list +40 of the active types table
+    /// with a radius freedom that is not contradicted and not fixed at a zero value) with an active TANGENT item to a
+    /// line L, the class flags give the lines M through the centre of C (COINCIDENT items of the centre class) and the
+    /// points on these lines. Then:
+    ///
+    /// 1. For a circle E with an active TANGENT to L, whose centre is on a line M, and with the same radius freedom
+    ///    as C: if M is not parallel to L (the direction class), the original makes a PARALLEL of L and M
+    ///    (`make_constraint` with 4). Measured: the CAD seed 31895 and the COMSOL seed 14899.
+    /// 2. The same with a different radius freedom of E: if M is parallel to L, the original makes an EQUAL_RADIUS of
+    ///    C and E (`make_constraint` with 12).
+    /// 3. A circle F with the radius freedom of C and no TANGENT to L, whose centre is on a line M parallel to L: the
+    ///    original makes a TANGENT of F and L with a help point (`make_constraint` with 7), and COINCIDENT constraints
+    ///    of the lines tangent to C.
+    ///
+    /// The guard does the test of the side of the two circles of the acts 1 and 2 ([`st_implied_parallel_case_1`]).
+    /// It does not do the tests of the radii against the linear resolution, `allowed_implication`, and
+    /// `causes_tc_contradiction`. It reads the concentric points of the circles for the centre classes, the line
+    /// through two centres (`line_through_points(true)`) for the line classes, the direction classes, and the radius
+    /// freedoms (`equal_internal_freedom`). Without the direction classes, it reads the parallel classes (+148): the
+    /// guard of the first version, with the parallel classes and without the test of the side, stopped the agreeing
+    /// CAD seed 20841.
+    ///
+    /// # Panics
+    ///
+    /// Where one of the three acts can occur, before the last tests of the act: task C.1gp.
+    pub(crate) fn guard_imply_half_hotdogs(&mut self, p: Id<Partition>) {
+        if !self.use_type_classes() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let circles: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .filter(|&g| self.circle_type(g))
+            .collect();
+        for &c in &circles {
+            let Some(cc) = self.concentric_point(c, false) else {
+                continue;
+            };
+            for h in self.active_stack(c, ConstraintKind::TANGENT) {
+                let line = self.other_node(h);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                for &e in &circles {
+                    if e == c || self.same_identity(e, c) {
+                        continue;
+                    }
+                    let Some(ce) = self.concentric_point(e, false).filter(|&x| !self.same_identity(x, cc)) else {
+                        continue;
+                    };
+                    let Some(m) = self.line_through_points(cc, ce) else {
+                        continue;
+                    };
+                    let parallel = self.same_direction(m, line);
+                    let equal = self.equal_internal_freedom(c, RADIUS, e, tt);
+                    let tangent = self
+                        .active_stack(e, ConstraintKind::TANGENT)
+                        .into_iter()
+                        .find(|&x| self.same_node_or_identity(self.other_node(x), line));
+                    let acts = match tangent {
+                        Some(he) => {
+                            let (allowed, contradiction) = if equal {
+                                (self.allowed_implication(m, line), self.parallel_contradiction(m, line))
+                            } else {
+                                (
+                                    self.allowed_implication(c, e),
+                                    self.equal_radius_contradiction(c, e, tt),
+                                )
+                            };
+                            equal != parallel && allowed && !contradiction && {
+                                let b1 = self.load_into_bond(h, false).0;
+                                let b2 = self.load_into_bond(he, false).0;
+                                st_implied_parallel_case_1(&b1, &b2)
+                            }
+                        }
+                        None => equal && parallel && self.allowed_implication(e, line),
+                    };
+                    assert!(
+                        !acts,
+                        "the PARALLEL, EQUAL_RADIUS, or TANGENT of two circles with a common tangent line of \
+                         DCM2_imply_half_hotdogs (0xa0e6c0) comes with task C.1gp"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `DCM2_g_node::causes_tc_contradiction(b, PARALLEL)` (0x5e6ac0) of the line `a`: with the two direction classes,
+    /// `!can_be_merged` (slot 36) of the class of `a` and the class of `b`. Without a class, `false`. O(m) in the
+    /// items of the classes.
+    ///
+    /// # Panics
+    ///
+    /// For an error of slot 36 (a case that the port does not have): task C.1gp.
+    fn parallel_contradiction(&mut self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (Ok(Some(x)), Ok(Some(y))) = (self.direction_class(a), self.direction_class(b)) else {
+            return false;
+        };
+        let merged = self.can_be_merged(x, y).unwrap_or_else(|e| {
+            panic!(
+                "causes_tc_contradiction (0x5e6ac0) in the guard of DCM2_imply_half_hotdogs stops at {e}: task C.1gp"
+            )
+        });
+        !merged
+    }
+
+    /// `DCM2_g_node::causes_tc_contradiction(b, EQUAL_RADIUS)` (0x5e6ac0) of the circle `a`: with the two internal
+    /// freedoms of the component 2 (the radius, the index 0), `!DCM2_internal_freedom::can_be_merged` (0x65ebc0).
+    /// Without one of them, `false`. O(1).
+    fn equal_radius_contradiction(&self, a: Id<GNode>, b: Id<GNode>, tt: u8) -> bool {
+        match (
+            self.internal_freedom_of(a, RADIUS, tt),
+            self.internal_freedom_of(b, RADIUS, tt),
+        ) {
+            (Some(x), Some(y)) => {
+                let freedoms = &self.type_classes.freedoms;
+                !super::patterns::internal_freedoms_can_be_merged(&freedoms[x], &freedoms[y])
+            }
+            _ => false,
+        }
+    }
+
+    /// `true` if `a` and `b` are one node or have the same identity class (+144, more than 0). O(1).
+    fn same_node_or_identity(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        a == b || self.same_identity(a, b)
+    }
+
+    /// The guard of `DCM2_prune_sym_fixed_occ(system_dimension_list)` (0xa96b70, decompiled line 2054 of
+    /// `prune_overconstrained`). O(s·b³) for s symmetry star d nodes.
+    ///
+    /// For each d node S of the type 41 of the list that does not `ignore`, with a point as its first star geometry
+    /// (slot 282), the rule calls `prune_occ_to_fixed_1` to `_6` on the first star d node of the star. Only
+    /// `prune_occ_to_fixed_3` (0xa8e2d0) changes the graph in the measure (the CAD seed 7725):
+    ///
+    /// 1. The axis X (`symmetry_axis`, slot 287) must be a line. With A the g node of the first bond of the star d
+    ///    node and B its star partner (slot 277), exactly one of A and B must have a fixed set F
+    ///    (`DCM2_g_node::fixed_set`). Let G be the other one.
+    /// 2. For each active COINCIDENT of G to a line L, each active COINCIDENT of L to a point Q of a different identity
+    ///    class from G, and each active SYMMETRY (40) bond of Q whose axis has the identity class of X: the star
+    ///    partner of the bond must have a fixed set.
+    /// 3. Then the original tests `angle_to_fixed` of X and L and the geometry, and gives `prune(14)` (slot 58) to the
+    ///    COINCIDENT of L and Q.
+    ///
+    /// # Panics
+    ///
+    /// At the step 3, before its tests: task C.1gk.
+    pub(crate) fn guard_prune_sym_fixed_occ(&self, p: Id<Partition>) {
+        for s in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
+            if self.d_nodes[s].kind.0 != SYMMETRY_STAR || self.d_ignore(s) {
+                continue;
+            }
+            let Some(star) = self.symmetry_star_of_d(s) else {
+                continue;
+            };
+            if self.geometry(self.gact_node(star)).kind != GeometryKind::POINT {
+                continue;
+            }
+            let [first, _, _] = self.star_d_nodes(star);
+            self.guard_prune_occ_to_fixed_3(first);
+        }
+    }
+
+    /// The steps 1 and 2 of [`Self::guard_prune_sym_fixed_occ`] for the first star d node `d`. O(b³).
+    fn guard_prune_occ_to_fixed_3(&self, d: Id<super::nodes::DNode>) {
+        let Some(axis) = self.symmetry_axis(d) else {
+            return;
+        };
+        if self.geometry(axis).kind != GeometryKind::LINE {
+            return;
+        }
+        let h = self.d_nodes[d].bonds[0];
+        let a = self.bonds[h].g_node;
+        let b = self.star_partner(h);
+        let (fa, fb) = (self.fixed_set_node(a, None), self.fixed_set_node(b, None));
+        if fa.is_some() == fb.is_some() {
+            return;
+        }
+        let free = if fb.is_some() { a } else { b };
+        for hl in self.active_stack(free, ConstraintKind::COINCIDENT) {
+            let line = self.other_node(hl);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            for hq in self.active_stack(line, ConstraintKind::COINCIDENT) {
+                let q = self.other_node(hq);
+                if self.geometry(q).kind != GeometryKind::POINT || self.same_identity(q, free) {
+                    continue;
+                }
+                for hs in self.active_stack(q, SYMMETRY) {
+                    let ds = self.bonds[hs].d_node;
+                    let same_axis = self.symmetry_axis(ds).is_some_and(|x| self.same_identity(x, axis));
+                    assert!(
+                        !same_axis || self.fixed_set_node(self.star_partner(hs), None).is_none(),
+                        "the prune of a COINCIDENT of prune_occ_to_fixed_3 in DCM2_prune_sym_fixed_occ (0xa96b70) \
+                         comes with task C.1gk"
+                    );
+                }
+            }
+        }
+    }
+}
