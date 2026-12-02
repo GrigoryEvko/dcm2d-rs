@@ -149,6 +149,9 @@ pub struct ParametricEnd {
     /// The values of the geometry in the present view: slot 169 (`value(true)`) of a point and a centre, the slots 51
     /// and 52 of a line, and the slots 55 to 58 of an ellipse
     pub value: GeometryValue,
+    /// The values of `copy_base` (slot 121) of the geometry in the present view, as [`Self::value`]: the root geometry
+    /// of a `DCM2_copy_geometry`, else the geometry itself. Only [`radii_derivatives`] reads it.
+    pub base: GeometryValue,
     /// The reference point (+8)
     pub reference: Vec2,
     /// The angle scale (+40)
@@ -291,9 +294,10 @@ pub struct RadiiDerivatives {
 /// `DCM2_numeric_geometry::radii_derivatives(t, …)` (0x74efc0), that is `DCM2_ellipse_radii_derivatives` (0x440ac0)
 /// of the geometry, for a plain ellipse. `None` for the other types. O(1).
 ///
-/// The base geometry (slot 121, `copy_base`) must be an ellipse (the type 3 or 19). `copy_transform` (slot 125,
-/// 0x5d3ce0) of a geometry that is not a copy gives 0, thus no rotation applies. With d the direction (slot 56 with
-/// `true`, `true`), e = (−d.y, d.x), a and b the radii (the slots 57 and 58), and (s, c) = `sincos(t)`:
+/// The base geometry (slot 121, `copy_base`, [`ParametricEnd::base`]) must be an ellipse (the type 3 or 19).
+/// `copy_transform` (slot 125) of a plain geometry and of a `DCM2_copy_geometry` is the base function 0x5d3ce0, which
+/// gives 0, thus no rotation applies. With d the direction of the base (slot 56 with `true`, `true`), e = (−d.y, d.x),
+/// a and b the radii of the base (the slots 57 and 58), and (s, c) = `sincos(t)`:
 ///
 /// - dP/da = d·c and dP/db = e·s
 /// - x = `maxsd`(L_g², ((a·a)·s)·s + ((b·b)·c)·c) and q = √x, T = ((−a)·d)·s + (b·e)·c
@@ -316,7 +320,7 @@ pub fn radii_derivatives(end: &ParametricEnd, t: f64) -> Option<RadiiDerivatives
         major_radius: a,
         minor_radius: b,
         ..
-    } = end.value
+    } = end.base
     else {
         panic!("DCM2_ellipse_radii_derivatives (0x440ac0) of a geometry with no ellipse value")
     };
@@ -870,14 +874,16 @@ mod tests {
 
     /// The ellipse with the centre (2, 1), the direction (0.6, 0.8), and the radii 3 and 2.
     fn ellipse() -> ParametricEnd {
+        let value = GeometryValue::Ellipse {
+            centre: Vec2::new(2.0, 1.0),
+            direction: Vec2::new(0.6, 0.8),
+            major_radius: 3.0,
+            minor_radius: 2.0,
+        };
         ParametricEnd {
             kind: 3,
-            value: GeometryValue::Ellipse {
-                centre: Vec2::new(2.0, 1.0),
-                direction: Vec2::new(0.6, 0.8),
-                major_radius: 3.0,
-                minor_radius: 2.0,
-            },
+            value,
+            base: value,
             reference: Vec2::new(2.0, 1.0),
             angle_scale: 1.5,
             parameter_scale: 2.0,
@@ -889,11 +895,13 @@ mod tests {
 
     /// The point (3, 3).
     fn point() -> ParametricEnd {
+        let value = GeometryValue::Point {
+            position: Vec2::new(3.0, 3.0),
+        };
         ParametricEnd {
             kind: 0,
-            value: GeometryValue::Point {
-                position: Vec2::new(3.0, 3.0),
-            },
+            value,
+            base: value,
             reference: Vec2::new(3.0, 3.0),
             angle_scale: 1.5,
             parameter_scale: 1.0,

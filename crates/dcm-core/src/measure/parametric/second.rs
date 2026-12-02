@@ -422,14 +422,16 @@ mod tests {
 
     /// The ellipse with the centre (2, 1), the direction (0.6, 0.8), and the radii 3 and 2.
     fn ellipse() -> ParametricEnd {
+        let value = GeometryValue::Ellipse {
+            centre: Vec2::new(2.0, 1.0),
+            direction: Vec2::new(0.6, 0.8),
+            major_radius: 3.0,
+            minor_radius: 2.0,
+        };
         ParametricEnd {
             kind: 3,
-            value: GeometryValue::Ellipse {
-                centre: Vec2::new(2.0, 1.0),
-                direction: Vec2::new(0.6, 0.8),
-                major_radius: 3.0,
-                minor_radius: 2.0,
-            },
+            value,
+            base: value,
             reference: Vec2::new(2.0, 1.0),
             angle_scale: 1.5,
             parameter_scale: 2.0,
@@ -441,11 +443,13 @@ mod tests {
 
     /// The point (3, 3).
     fn point() -> ParametricEnd {
+        let value = GeometryValue::Point {
+            position: Vec2::new(3.0, 3.0),
+        };
         ParametricEnd {
             kind: 0,
-            value: GeometryValue::Point {
-                position: Vec2::new(3.0, 3.0),
-            },
+            value,
+            base: value,
             reference: Vec2::new(3.0, 3.0),
             angle_scale: 1.5,
             parameter_scale: 1.0,
@@ -508,6 +512,7 @@ mod tests {
             if let GeometryValue::Ellipse { major_radius, .. } = &mut e.value {
                 *major_radius = a;
             }
+            e.base = e.value;
             radii_derivatives(&e, t).expect("an ellipse")
         };
         let h = 1e-6;
