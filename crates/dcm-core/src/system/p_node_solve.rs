@@ -27,6 +27,10 @@ use crate::model::list::nodes_of;
 /// PARAMETER_VALUE d node of the p node (`make_parameter_bond`, 0x858440).
 pub const D_HAS_PARAMETER_BOND: u32 = 0x20;
 
+/// The bit 0x80 of the d node flag word +296: `initialise_before_preprocess` (0x858500) made the variable of the
+/// terms of the p node of a bond of the d node ([`System::make_terms_variable`]).
+pub const D_HAS_VARIABLE: u32 = 0x80;
+
 /// The constraint type `PARAMETER_VALUE` (46) of the d node of `make_parameter_bond` (0x858440).
 pub const PARAMETER_VALUE: i32 = 46;
 
@@ -109,36 +113,194 @@ impl<F: Application> System<F> {
     /// 3. Slot 135 (`dormant`, 0x3fe510) is false: the port has no dormant list. Slot 106 is the base function
     ///    `DCM2_d_node::passive`, thus the function does not call it.
     /// 4. [`Self::make_parameter_bond`], and the bit 0x20 of the d node flag word +296.
-    /// 5. +144 gets null (the variable g node of the terms, which the port does not keep). Slot 207
-    ///    (`normal_constraint`, 0x287620) gives 0, thus a node with no term returns.
+    /// 5. +144 gets null (the variable g node of the terms). Slot 207 (`normal_constraint`, 0x287620) gives 0, thus
+    ///    a node with no term returns. A node with terms gets [`Self::make_terms_variable`].
+    ///
+    /// A free node with terms also goes to step 2 and then to step 5.
     ///
     /// # Panics
     ///
-    /// For a d node of the type 0 or 38 (the directed distance), and for a node with terms (the
-    /// `DCM2_var_para_d_node` and its `DCM2_variable_g_node`).
+    /// For a d node of the type 0 or 38 (the directed distance), and for the panics of
+    /// [`Self::make_terms_variable`].
     pub(crate) fn p_node_before_preprocess(&mut self, p: Id<PNode>) {
         let node = &mut self.p_nodes.nodes[p];
         node.parametric_end = 0;
-        let (fixed, terms) = (node.fixed, !node.terms.is_empty());
+        let (fixed, terms) = (node.fixed == FixedState::FIXED, !node.terms.is_empty());
         let d = self.bonds[node.bond].d_node;
         self.d_nodes[d].flags |= super::p_node::D_HAS_P_NODE;
-        if fixed == FixedState::FIXED {
-            self.lock_help_point(d, self.parametric(p));
-            if matches!(self.d_nodes[d].kind.0, 0 | 38) {
-                not_ported(
-                    "DCM2_d_node::directed_distance (0x408630) in initialise_before_preprocess of a fixed p node",
-                    0x85_8500,
-                );
-            }
-            self.make_parameter_bond(p);
-            self.d_nodes[d].flags |= D_HAS_PARAMETER_BOND;
+        if !fixed && !terms {
+            return;
         }
-        if terms {
+        if fixed {
+            self.lock_help_point(d, self.parametric(p));
+        }
+        if matches!(self.d_nodes[d].kind.0, 0 | 38) {
             not_ported(
-                "initialise_before_preprocess of a p node with terms (DCM2_var_para_d_node and its variable g node)",
+                "DCM2_d_node::directed_distance (0x408630) in initialise_before_preprocess of a p node",
                 0x85_8500,
             );
         }
+        if fixed {
+            self.make_parameter_bond(p);
+            self.d_nodes[d].flags |= D_HAS_PARAMETER_BOND;
+        }
+        self.p_nodes.nodes[p].variable = None;
+        if terms {
+            self.make_terms_variable(p);
+        }
+    }
+
+    /// The terms part of `DCM2_p_node::initialise_before_preprocess()` (0x858500, the decompiled lines 102 thru 189):
+    /// the variable of the terms of the p node `p`. O(t) in the terms of `p`, plus the terms of their e nodes.
+    ///
+    /// 1. The `DCM2_var_para_d_node(p, list)` (0xb7fdc0): a PARAMETER_VALUE (46) d node between the parametric g node
+    ///    of `p` and the g node of the pair of its bond, at the head of the system dimension list (+144) of the
+    ///    partition, with `p` at +312. Then `just_constructed` and slot 51 (`initialise(0, true, false)`).
+    /// 2. The d node D of the bond of `p` gets the bit 0x80 of +296, and `set_variable_help_parameter(active_end)`
+    ///    (0x387190) sets the bit 3 of the flag word +36 of the end of the bond.
+    /// 3. A `DCM2_variable(null, g2, mg, true)` with the application pointer of `p` at +40, then the
+    ///    `DCM2_variable_g_node(var, unknown, v, gd, mg, true)` (0xb7db30) of the new d node at the head of the
+    ///    unknown list (+56), and its `initialise` (0xb7f7f0). `p` +144 gets the variable.
+    /// 4. A free `p` (+248 is not 0): `make_internal` of the dimension data of D.
+    /// 5. For each term of `p` (the pncf list +136, from the head): `DCM2_variable_g_node::add_reference(e, pncf)`
+    ///    (0xb7bfb0) makes a `DCM2_cfp_node` with the coefficient of the term at the head of the cf list of the
+    ///    variable, and the function pushes it onto the start of the stack (+240) of the e node of the term.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the measure of the new d node in the variable constructor.
+    pub fn make_terms_variable(&mut self, p: Id<PNode>) {
+        let h = self.p_nodes.nodes[p].bond;
+        let d = self.bonds[h].d_node;
+        let g = self.parametric(p);
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let other = self.bonds[pair].g_node;
+        let partition = self.partition_of_d(d);
+        let list = self.partitions[partition].system_dimensions;
+        let vp = self.make_unpruned_constraint(g, other, ConstraintKind(PARAMETER_VALUE), list);
+        self.p_nodes.var_para.insert(vp, p);
+        self.d_nodes[d].flags |= D_HAS_VARIABLE;
+        let end = usize::from(self.d_nodes[d].bonds[0] != h);
+        let data = &mut self.d_nodes[d].data;
+        if let Some(e) = data.parameters[end].as_mut() {
+            e.mask |= 8;
+        }
+        if let Some(e) = data.vectors[end].as_mut() {
+            e.mask |= 8;
+        }
+        let unknown = self.partitions[partition].unknown;
+        let v = self.new_internal_variable(unknown, super::nodes::VNode::D(vp), false);
+        self.geometry_mut(v).app = self.p_nodes.nodes[p].app;
+        self.initialise_g_node(partition, v);
+        self.initialise_public_variable(v);
+        self.p_nodes.nodes[p].variable = Some(v);
+        if self.p_nodes.nodes[p].fixed != FixedState::FIXED {
+            self.d_nodes[d].data.make_internal();
+        }
+        for term in self.p_nodes.nodes[p].terms.clone() {
+            let cf_stamp = self.next_cf_stamp(v);
+            self.e_nodes[term.equation].terms.insert(
+                0,
+                super::e_node::Term {
+                    variable: v,
+                    app: term.app,
+                    value: 0.0,
+                    offset: 0.0,
+                    fixed: false,
+                    passive: false,
+                    component: None,
+                    cf_stamp,
+                },
+            );
+            self.public_variable_mut(v).equations.insert(0, term.equation);
+        }
+    }
+
+    /// `DCM2_g_node::parameter_node(g1, h1)` (0x854f50) for the first bond h1 (+120) of the PARAMETER_VALUE (46) d
+    /// node `d`, as `DCM2_d_node::measured_value` (0x409f90) calls it: the p node of a `DCM2_var_para_d_node` (slot
+    /// 182), else the first p node of the original of g1 (slot 63, the list +184) whose bond +120
+    /// ([`PNode::parameter_bond`]) is h1. O(n) in the p nodes of the original of g1.
+    #[must_use]
+    pub fn parameter_value_p_node(&self, d: Id<super::nodes::DNode>) -> Option<Id<PNode>> {
+        if let Some(p) = self.var_para_pnode(d) {
+            return Some(p);
+        }
+        let h1 = self.d_nodes[d].bonds[0];
+        let owner = self.split_original(self.bonds[h1].g_node);
+        let list = *self.p_nodes.by_g.get(&owner)?;
+        nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list)
+            .into_iter()
+            .find(|&p| self.p_nodes.nodes[p].parameter_bond == Some(h1))
+    }
+
+    /// `DCM2_p_node::relaxed_parameter_value(&t)` (0x853940) of the p node `p` in the present apply state: the
+    /// parameter of the projection of the other geometry of the bond of `p` onto the parametric g node. O(k) in the
+    /// iterations of the projection.
+    ///
+    /// The d node D of the bond is not an external equal d node (slot 244 is null) and not a NORMAL (slot 207). Thus
+    /// the data is that of D, the curve is the geometry of the g node of `p`, the other geometry is that of the pair
+    /// bond, and the end is the end of the bond of `p`. With no dependence bond (+128), no equal derivative handler
+    /// (+288), and a type other than 25, the result is `DCM2_dim_end::dm_relax_parameter(&t, curve, other, null)`
+    /// (0x392270): `DCM2_dm_relax_parameter` (0x391ac0) with the end of the bond. The function ignores the success.
+    ///
+    /// # Panics
+    ///
+    /// For an external equal d node, a NORMAL, a dependence bond, an equal derivative handler, or a CURVE_LENGTH (the
+    /// type 25): task K.6. Also for the panics of `dm_relax_parameter`.
+    #[must_use]
+    pub fn relaxed_parameter_value(&self, p: Id<PNode>) -> f64 {
+        let node = &self.p_nodes.nodes[p];
+        let h = node.bond;
+        let d = self.bonds[h].d_node;
+        let kind = self.d_nodes[d].kind;
+        if self.is_external_equal_d(d)
+            || kind == ConstraintKind::NORMAL
+            || node.dependence.is_some()
+            || self.d_nodes[d].equal.is_some()
+            || kind.0 == 25
+        {
+            not_ported(
+                "DCM2_p_node::relaxed_parameter_value of an external equal d node, a NORMAL, a dependence bond, an \
+                 equal derivative handler, or a CURVE_LENGTH",
+                0x85_3940,
+            );
+        }
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let curve = self.bond_geometry(self.bonds[h].g_node);
+        let other = self.bond_geometry(self.bonds[pair].g_node);
+        let first = self.d_nodes[d].bonds[0] == h;
+        let globals = self.bond_globals();
+        crate::construct::ellipse::dm_relax_parameter(&self.d_nodes[d].data, first, &curve, &other, &globals).1
+    }
+
+    /// Stop if `d` is a `DCM2_var_para_d_node`: the function `function` (at `address`) reads slot 78
+    /// (`var_para_d_node`, 0xb7fe40) or slot 182 (`var_para_pnode`, 0xb7fe30) of `d`, and its port takes the base
+    /// functions (`false` and null). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is a `DCM2_var_para_d_node` (task B.2, part p).
+    #[track_caller]
+    pub(crate) fn stop_at_var_para(&self, d: Id<super::nodes::DNode>, function: &str, address: u32) {
+        if self.p_nodes.var_para.contains_key(&d) {
+            not_ported(&format!("{function} of a DCM2_var_para_d_node"), address);
+        }
+    }
+
+    /// `true` if the term of `v` is a `DCM2_cfp_node`: `v` is the variable of the terms of a p node, whose d node
+    /// is a `DCM2_var_para_d_node`. O(1).
+    #[must_use]
+    pub fn is_var_para_variable(&self, v: Id<GNode>) -> bool {
+        self.g_nodes[v].public_variable.as_deref().is_some_and(
+            |data| matches!(data.dimension, Some(super::nodes::VNode::D(d)) if self.p_nodes.var_para.contains_key(&d)),
+        )
+    }
+
+    /// Slot 182 (`var_para_pnode`) of the d node `d`: the p node of a `DCM2_var_para_d_node` (0xb7fe30), else null
+    /// (the base function). O(1).
+    #[must_use]
+    pub fn var_para_pnode(&self, d: Id<super::nodes::DNode>) -> Option<Id<PNode>> {
+        self.p_nodes.var_para.get(&d).copied()
     }
 
     /// `DCM2_d_node::lock_help_points(d, g)` (0x856560) for a geometry `g` of the d node `d` with dimension data
@@ -447,13 +609,42 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "initialise_before_preprocess of a p node with terms")]
-    fn a_p_node_with_terms_stops_before_the_preprocess() {
-        let (mut s, _, [p20, _]) = system();
+    fn a_p_node_with_terms_gets_a_variable_and_a_var_para_d_node() {
+        let (mut s, ellipse, [p20, _]) = system();
         s.app.equations.insert(30, (1, 0.0));
         let e = s.add_e(AppPtr::from_addr(30)).expect("an equation");
         assert_eq!(s.add_p_term(AppPtr::from_addr(31), e, p20), 1);
+        let h = s.p_nodes.nodes[p20].bond;
+        let d = s.bonds[h].d_node;
         s.p_node_before_preprocess(p20);
+        let v = s.p_nodes.nodes[p20].variable.expect("the variable +144");
+        let partition = s.partition_of(ellipse);
+        let system_list = s.partitions[partition].system_dimensions;
+        let vp = s.d_lists[system_list].head().expect("the var para d node");
+        assert_eq!(s.var_para_pnode(vp), Some(p20));
+        assert_eq!(s.d_nodes[vp].kind, ConstraintKind(PARAMETER_VALUE));
+        assert_eq!(s.parameter_value_p_node(vp), Some(p20));
+        assert_eq!(s.constraint_solvability_state(vp, 0), 4);
+        assert!(s.is_var_para_variable(v));
+        assert_eq!(s.geometry(v).app, s.p_nodes.nodes[p20].app);
+        assert_eq!(s.d_lists[system_list].head(), Some(vp));
+        assert_eq!(s.g_lists[s.partitions[partition].unknown].head(), Some(v));
+        // The term of the variable is at the start of the stack of the e node, with the coefficient of the term.
+        let term = s.e_nodes[e].terms[0];
+        assert_eq!((term.variable, term.app), (v, AppPtr::from_addr(31)));
+        assert_eq!(s.d_nodes[d].flags & D_HAS_VARIABLE, D_HAS_VARIABLE);
+        // The ellipse is the second geometry of the coincident 10: the end 1 gets the bit 3, and the free node makes
+        // the dimension data internal.
+        assert_eq!(s.d_nodes[d].data.parameters[1].expect("the end").mask & 8, 8);
+        assert!(s.d_nodes[d].data.internal_source.is_some());
+        // The erase of the var para d node releases the p node and keeps the variable.
+        s.erase_between_fixed(vp);
+        assert_eq!(s.p_nodes.nodes[p20].variable, None);
+        assert_eq!(s.d_nodes[d].data.parameters[1].expect("the end").mask & 8, 0);
+        assert!(s.public_variable(v).dimension.is_none());
+        s.clean_up_listed_g_node(v);
+        assert!(s.g_nodes.get(v).is_none());
+        assert!(s.e_nodes[e].terms.iter().all(|t| t.variable != v));
     }
 
     #[test]

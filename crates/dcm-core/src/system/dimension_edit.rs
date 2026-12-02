@@ -958,9 +958,14 @@ impl<F: Application> System<F> {
     /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a fourth geometry (the hx node
     /// +360) and no free end among g1 and g2: task B.4.
     ///
-    /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`].
+    /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`]. A
+    /// `DCM2_var_para_d_node` uses 0xb7fd70, which gives 4.
     #[must_use]
     pub fn constraint_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
+        // Slot 276 of a `DCM2_var_para_d_node` (0xb7fd70) gives 4.
+        if self.var_para_pnode(d).is_some() {
+            return 4;
+        }
         if self.star_of_d(d).is_some() {
             return self.star_solvability_state(d, graph);
         }

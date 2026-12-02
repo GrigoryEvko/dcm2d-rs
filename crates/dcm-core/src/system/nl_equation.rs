@@ -204,9 +204,17 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the callback does not give `DCM_EQUATION_OK`: the finite difference of the residual (`step_in_variable`,
-    /// 0x2d4090) comes with task B.2 (the finite difference of a non-linear term).
+    /// 0x2d4090) comes with task B.2 (the finite difference of a non-linear term). Also for the term of the variable of
+    /// a p node (`DCM2_cfp_node::derivative_value`, task B.2, part p).
     #[must_use]
     pub fn cf_derivative_value(&self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
+        // The term of the variable of a p node is a `DCM2_cfp_node`: its slot 30 is 0x2d4a10, a finite difference
+        // of the residual with `set_value` steps of the variable.
+        assert!(
+            !self.is_var_para_variable(v),
+            "DCM2_cfp_node::derivative_value (0x2d4a10) of the term of a p node comes with task B.2 (part p, the p \
+             nodes on curves)"
+        );
         let node = &self.e_nodes[e];
         let term = node
             .terms

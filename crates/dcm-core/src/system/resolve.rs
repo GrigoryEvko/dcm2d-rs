@@ -1370,15 +1370,15 @@ impl<F: Application> System<F> {
     /// `process_active_bond_stack(stack)` (0x8ff1f0), which the default case of `determine_resolve_level` (0x908ab3)
     /// calls. The function removes each bond of the type 12 (`EQUAL_RADIUS`) from the stack. A bond of the type 46
     /// (`PARAMETER_VALUE`) stays only for an internal equal parameter value (`an_internal_equal_parameter_value`,
-    /// 0x40caa0, the handler +288 is not null) or a variable parameter d node (slot 78, the base function
-    /// `var_para_d_node` gives `false` for each d node of the port). The other bonds keep their sequence. O(b) in the
-    /// bonds of the stack.
+    /// 0x40caa0, the handler +288 is not null) or a `DCM2_var_para_d_node` (slot 78, `var_para_d_node`). The other
+    /// bonds keep their sequence. O(b) in the bonds of the stack.
     pub fn process_active_bond_stack(&self, stack: &mut Vec<Id<Bond>>) {
         stack.retain(|&h| {
-            let node = &self.d_nodes[self.bonds[h].d_node];
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
             match node.kind.0 {
                 12 => false,
-                46 => node.equal.is_some(),
+                46 => node.equal.is_some() || self.var_para_pnode(d).is_some(),
                 _ => true,
             }
         });

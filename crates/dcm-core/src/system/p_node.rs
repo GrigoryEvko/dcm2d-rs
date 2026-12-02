@@ -179,6 +179,9 @@ pub struct PNode {
     /// The dependence bond +128: `add_implied_equal_para` (0x467500) writes the dependence bond of a passive
     /// COINCIDENT (the d node type 15 or 24) into the p node of that COINCIDENT. The constructor writes null.
     pub dependence: Option<Id<Bond>>,
+    /// The variable g node +144 of the terms: `initialise_before_preprocess` (0x858500) of a node with terms makes it,
+    /// with its `DCM2_var_para_d_node` ([`PNodes::var_para`]). The erase of that d node or of the variable writes null.
+    pub variable: Option<Id<GNode>>,
 }
 
 impl Linked for PNode {
@@ -234,6 +237,10 @@ pub struct PNodes {
     pub equal_parameters: HashMap<Id<DNode>, EqualParameterD>,
     /// The p node terms of each e node (the stack +248 of the e node), the newest first
     pub e_terms: HashMap<Id<ENode>, Vec<Id<PNode>>>,
+    /// The p node (+312, slot 182 `var_para_pnode`) of each `DCM2_var_para_d_node` (0x140 bytes, vtable 0xe30000):
+    /// the PARAMETER_VALUE d node of the variable of the terms of a p node. Slot 78 (`var_para_d_node`) of a d node
+    /// is `true` only for these d nodes.
+    pub var_para: HashMap<Id<DNode>, Id<PNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -403,8 +410,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. `an_internal_equal_parameter_value` (0x40caa0: the handler +288 is not null and the type is 46) with `g`
     ///    as the g node of the first h node gives `equal_para_pnode`.
-    /// 2. Slot 78 (`var_para_d_node`, the base function 0x270ba0) gives null for each d node of the port. Then the
-    ///    type 46 with a `g` that is not the g node of the first h node gives null.
+    /// 2. Slot 78 (`var_para_d_node`) is `true` only for a `DCM2_var_para_d_node`: with `g` as the g node of the
+    ///    first h node, it gives slot 182 (`var_para_pnode`). Then the type 46 with a `g` that is not the g node of the
+    ///    first h node gives null.
     /// 3. The walk of the p node list of slot 63 of `g` (`original`, 0x5eef90), from the head: for the type 46, the
     ///    first p node whose bond +120 ([`PNode::parameter_bond`]) is a bond of `d`, else the first p node whose bond
     ///    is a bond of `d`. With no such node, the result is null.
@@ -431,6 +439,11 @@ impl<F: Application> System<F> {
             && let Some(super::equal_distance::EqualLink::Parameter { p_node, .. }) = node.equal
         {
             return Some(p_node);
+        }
+        if g == first
+            && let Some(p) = self.var_para_pnode(d)
+        {
+            return Some(p);
         }
         if node.kind.0 == 46 && g != first {
             return None;
@@ -484,6 +497,7 @@ impl<F: Application> System<F> {
             parametric_end: 0,
             parameter_bond: None,
             dependence: None,
+            variable: None,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
         self.p_nodes.by_bond.insert(h, p);
@@ -834,10 +848,11 @@ impl<F: Application> System<F> {
     /// d node `d`: a type 46 with no equal derivative handler (+288) releases the p nodes of `find_pnodes` (0x8564b0).
     /// The result is the released p node. O(n) in the p nodes of the g node of the first bond.
     ///
-    /// `DCM2_g_node::parameter_node(g, h)` (0x854f50) gives null for the second h node of a type 46, and slot 78
-    /// (`var_para_d_node`) is the base function. Thus only the first h node h1 can give a p node: the first p node of
-    /// the original of its g node (slot 63, the list +184) whose bond +120 ([`PNode::parameter_bond`]) is h1. That p
-    /// node gets +144 = null (no state in the port), then `unset_variable_help_parameter(active_end)` (0x3871c0) on the
+    /// `DCM2_g_node::parameter_node(g, h)` (0x854f50) gives null for the second h node of a type 46. Thus only the
+    /// first h node h1 can give a p node ([`Self::parameter_value_p_node`]): the p node of a `DCM2_var_para_d_node`
+    /// (slot 78 is `true`, then slot 182), else the first p node of the original of its g node (slot 63, the list
+    /// +184) whose bond +120 ([`PNode::parameter_bond`]) is h1. That p node gets +144 = null
+    /// ([`PNode::variable`]), then `unset_variable_help_parameter(active_end)` (0x3871c0) on the
     /// dimension data of the d node of its bond: the bit 3 of the flag word +36 of the end of the bond clears. Then
     /// +120 becomes null.
     ///
@@ -846,14 +861,12 @@ impl<F: Application> System<F> {
     pub(crate) fn release_parameter_value_p_node(&mut self, d: Id<DNode>) -> Option<Id<PNode>> {
         let node = &self.d_nodes[d];
         if node.kind.0 != 46 || node.equal.is_some() {
+            self.p_nodes.var_para.remove(&d);
             return None;
         }
-        let h1 = node.bonds[0];
-        let owner = self.split_original(self.bonds[h1].g_node);
-        let list = *self.p_nodes.by_g.get(&owner)?;
-        let p = crate::model::list::nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list)
-            .into_iter()
-            .find(|&p| self.p_nodes.nodes[p].parameter_bond == Some(h1))?;
+        let p = self.parameter_value_p_node(d)?;
+        self.p_nodes.var_para.remove(&d);
+        self.p_nodes.nodes[p].variable = None;
         let h = self.p_nodes.nodes[p].bond;
         let pd = self.bonds[h].d_node;
         let end = usize::from(self.d_nodes[pd].bonds[0] != h);

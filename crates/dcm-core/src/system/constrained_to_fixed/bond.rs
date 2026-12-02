@@ -534,8 +534,8 @@ impl<F: Application> System<F> {
     /// `DCM2_constrained_to_fixed::analyse_parameter_value(g, h, o)` (0x4d7e50): a PARAMETER_VALUE (46) between a
     /// fixed point or line g and a fixed parametric o (`an_alias_parametric`). O(p) in the p nodes of o.
     ///
-    /// An internal equal parameter value gives 0, and so does slot 78 (`var_para_d_node`), which is the base function
-    /// for each d node of the port. Then 0 unless the two nodes are fixed, o is an alias parametric, and g is a point or
+    /// An internal equal parameter value gives 0, and so does a `DCM2_var_para_d_node` (slot 78, `var_para_d_node`, is
+    /// `true`). Then 0 unless the two nodes are fixed, o is an alias parametric, and g is a point or
     /// a line. The p node of the other bond (`DCM2_g_node::parameter_node(o, h +64)`) must exist and be fixed (+248 is
     /// 0), and the d node of its bond (+120) must have no used mark. Then 0 if the d node is in parallel with a
     /// dependence, else 2 if `satisfied_with_parameter_constraints(d)` and 5 if not.
@@ -548,6 +548,10 @@ impl<F: Application> System<F> {
         let d = self.bonds[h].d_node;
         if self.d_nodes[d].equal.is_some() {
             // `an_internal_equal_parameter_value` (0x40caa0): the type 46 with an equal parameter handler.
+            return BondResult::Nothing;
+        }
+        if self.var_para_pnode(d).is_some() {
+            // Slot 78 (`var_para_d_node`, 0xb7fe40) gives `true`.
             return BondResult::Nothing;
         }
         if !self.ctf_all_components_fixed(g)
