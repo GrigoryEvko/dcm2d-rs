@@ -919,6 +919,19 @@ impl<F: Application> System<F> {
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
         }
+        let para_scales: Vec<(bool, usize, f64)> = (s.g.iter().map(|r| (false, r.node)))
+            .enumerate()
+            .chain(s.fixed.iter().map(|r| (true, r.node)).enumerate())
+            .filter(|&(_, (_, g))| self.is_equal_para(g))
+            .filter_map(|(i, (fixed, g))| {
+                self.equal_para_parameter_scale(s, g, &flagged, scales.size)
+                    .map(|scale| (fixed, i, scale))
+            })
+            .collect();
+        for (fixed, i, scale) in para_scales {
+            let records = if fixed { &mut s.fixed } else { &mut s.g };
+            records[i].parameter_scale = scale;
+        }
         // The first loop of the v records (the decompiled lines 223 to 260): in a subdiagram that is not a last chance
         // (slot 14), an r record whose slot 64 or slot 169 gives 0 gets the status 0 in all its rows.
         if !s.last_chance {
@@ -1087,6 +1100,11 @@ impl<F: Application> System<F> {
                     };
                 }
                 EqualSizeKind::CurD => r.curvature_derivative_scale = scales.curvature_derivative_scale,
+                // Slot 272 (`equal_para`) of a `DCM2_equal_para` gives the node itself, thus the case goes to
+                // `set_parameter_scale` with the curve of `DCM2_equal_para::parametric(true)`, and the angle scale
+                // keeps the 1.0 of the constructor. That curve needs the records of the subdiagram, thus
+                // [`Self::init_numerics`] writes the parameter scale.
+                EqualSizeKind::Para => {}
                 _ => r.angle_scale = angle_scale,
             }
         } else {
@@ -1130,15 +1148,54 @@ impl<F: Application> System<F> {
         let largest = if linear > larger { linear } else { larger };
         r.reference = Vec2 { x: 0.0, y: 0.0 };
         r.angle_scale = std::f64::consts::FRAC_1_PI * largest;
+        r.parameter_scale = self.ellipse_parameter_scale(size);
+        set_curvature_scale(r);
+    }
+
+    /// `DCM2_subdiagram::set_parameter_scale(g, record, flag)` (0xaad050) of an ellipse with no extension, with the
+    /// size S (+240): slot 66 (`parametric_limits`, 0x43c250) gives 0, thus the range is the period (slot 71, 2π) plus
+    /// the lower limit 0.0, minus 0.0. The result is S·10 if the range is 10ε or less, else S/range. O(1).
+    fn ellipse_parameter_scale(&self, size: f64) -> f64 {
         let lower = 0.0;
         let upper = ELLIPSE_PERIOD + lower;
         let range = upper - lower;
-        r.parameter_scale = if range <= self.globals.resolutions.relative {
+        if range <= self.globals.resolutions.relative {
             size * 10.0
         } else {
             size / range
-        };
-        set_curvature_scale(r);
+        }
+    }
+
+    /// The parameter scale (+48) of the record of the equal parameter `g` in `s`: the last step of the case 0xD of
+    /// `init_numeric_g` (0xab7f00). `DCM2_equal_para::parametric(true)` (0x485880, [`Self::equal_para_parametric`])
+    /// gives the first curve of a hes node that has a record, and `set_parameter_scale` (0xaad050) of that curve gives
+    /// the scale. With no such curve, the scale keeps the 1.0 of the constructor. O(h·n) in the hes nodes and the
+    /// records.
+    ///
+    /// Measured with `gdb` in the wide session of the seed 1734 (a NORMAL of a line and an ellipse, with the
+    /// MAJOR_RADIUS and the MINOR_RADIUS): `DCM2_equal_para::canonical_modify_ng` (0x481660) reads the scale
+    /// `0x3FD150E92A1EB73D` (S/2π) at +48 of the record, the scale of the ellipse.
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse or a spline (task B.3), and for the panics of
+    /// [`Self::spline_parameter_scale`].
+    fn equal_para_parameter_scale(
+        &self,
+        s: &Subdiagram,
+        g: Id<GNode>,
+        flagged: &[Id<DNode>],
+        size: f64,
+    ) -> Option<f64> {
+        let curve = self.equal_para_parametric(s, g)?;
+        Some(match self.geometry(curve).kind {
+            GeometryKind::ELLIPSE => self.ellipse_parameter_scale(size),
+            GeometryKind::SPLINE => self.spline_parameter_scale(curve, flagged, size),
+            kind => panic!(
+                "set_parameter_scale (0xaad050) of the curve of an equal parameter of the type {} comes with task B.3",
+                kind.0
+            ),
+        })
     }
 
     /// `DCM2_subdiagram::n_freedoms(g)` (0xab7560): the freedoms of the node (+136). O(b) in the bonds of a node of

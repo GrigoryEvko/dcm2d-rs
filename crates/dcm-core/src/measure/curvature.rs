@@ -34,6 +34,12 @@ fn ellipse_accuracy(globals: &BondGlobals) -> f64 {
 ///   1/Lg.
 /// - A line: 0. Each other type: 1/Lg.
 ///
+/// The test of the ellipse reads the type +24 of the geometry, which a `DCM2_copy_geometry` of an ellipse also has
+/// (3), thus a copy takes the ellipse case too. The same test starts `radius_of_curvature` and
+/// `curvature_derivatives`. Measured with `gdb` in the wide session of the seed 13930: `DCM2_equal_cur::compute_size`
+/// (0x482e30) calls this function for a `DCM2_copy_geometry` with the type 3, and the result is the bits of the
+/// ellipse case.
+///
 /// # Panics
 ///
 /// For the panics of the evaluators of slot 61.
@@ -41,7 +47,7 @@ fn ellipse_accuracy(globals: &BondGlobals) -> f64 {
 pub fn curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals) -> f64 {
     let (ctx, lg) = (&globals.view, globals.accuracy);
     let inverse = 1.0 / lg;
-    if b.kind == GeometryKind::ELLIPSE && !b.copy {
+    if b.kind == GeometryKind::ELLIPSE {
         let t = map_to_period(t, globals.epsilon, core::f64::consts::TAU, 0.0);
         let (s, c) = d3u::maths::sincos(t);
         let a = b.ellipse_major_radius(ctx, true);
@@ -108,7 +114,7 @@ pub fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &Bo
     let (ctx, lg) = (&globals.view, globals.accuracy);
     let ratio = globals.linear / globals.angular;
     let line = (ratio * ratio) / (8.0 * lg) + lg * 0.5;
-    if b.kind == GeometryKind::ELLIPSE && !b.copy {
+    if b.kind == GeometryKind::ELLIPSE {
         let t = map_to_period(t, globals.epsilon, core::f64::consts::TAU, 0.0);
         let a = b.ellipse_major_radius(ctx, true);
         let r = b.ellipse_minor_radius(ctx, true);
@@ -206,7 +212,7 @@ pub fn curvature_derivatives(
 ) -> (bool, f64, f64) {
     let (ctx, lg) = (&globals.view, globals.accuracy);
     match b.kind {
-        GeometryKind::ELLIPSE if !b.copy => {
+        GeometryKind::ELLIPSE => {
             let limits = ParametricLimits::ELLIPSE;
             let t = map_to_period(t, globals.epsilon, limits.hi, limits.lo);
             let a = b.ellipse_major_radius(ctx, true);
