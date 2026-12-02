@@ -712,8 +712,8 @@ impl<F: Application> System<F> {
     /// (`equal_scalar_update_internal_values`), and each internal distance of the size with a v record in the
     /// subdiagram gets the size as its value. The slot of the radius, singular tangent, pattern, and symmetry rows is
     /// empty (0x6cf370, read in the vtables of the loaded library). The slot of a `DCM2_parametric_row` (0x6cf810) calls
-    /// slot 10 of its two help parameters (+80, +88), which the port does not have. The slot of an equal derivative
-    /// row is [`Self::equal_derivative_variables_at_compute_success`] (0x6d3bb0).
+    /// slot 10 of its two help parameters (+80, +88): [`Self::parametric_variables_at_compute_success`]. The slot of an
+    /// equal derivative row is [`Self::equal_derivative_variables_at_compute_success`] (0x6d3bb0).
     ///
     /// The subdiagram has no row in the list +320 and no inequality
     /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
@@ -731,11 +731,14 @@ impl<F: Application> System<F> {
     /// For a set member of the types 7 to 9 with members, and for a member of the types 11, 13, or 27 that is not an
     /// equal size or a variable g node.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
-        // TODO(task N.4): port slot 10 of the help parameters of `DCM2_parametric_row::variables_at_compute_success`.
         let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
         for row in s.rows.iter().rev() {
             if let Some(e) = &row.equal_derivative {
                 self.equal_derivative_variables_at_compute_success(e);
+                continue;
+            }
+            if let Some(p) = &row.parametric {
+                self.parametric_variables_at_compute_success(s, p);
                 continue;
             }
             let dimension_row = row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none();
