@@ -61,6 +61,9 @@ impl<F: Application> System<F> {
         if self.g_status(g) == 2 {
             return 0;
         }
+        if self.app_set_data(g).kind == SetKind::Rigid && !self.set_members(g).is_empty() {
+            return self.rigid_set_resolvable(g);
+        }
         self.assert_set_has_no_members(g, "the resolvable test of a set", 0x95_f4e0);
         if self.app_set_data(g).kind == SetKind::Rigid {
             self.set_s_index_case(g, SIndexCase::LARGE);
@@ -131,6 +134,10 @@ impl<F: Application> System<F> {
             code == 4,
             "DCM2_set_g_node::split_off_set (0x966c80) with the code {code} comes with task C.1ev"
         );
+        if !self.set_members(g).is_empty() {
+            self.rigid_set_resolve(p, g, unknown);
+            return true;
+        }
         self.g_nodes[g].root_number = 0;
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
@@ -168,6 +175,9 @@ impl<F: Application> System<F> {
     /// geometry, for a set with members, and for the panics of [`Self::compute_ani_scalable_set_numerically`].
     pub(crate) fn set_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         let kind = self.app_set_data(g).kind;
+        if kind == SetKind::Rigid && !self.set_members(g).is_empty() {
+            return self.rigid_set_compute(g, args);
+        }
         self.assert_set_has_no_members(g, "the compute of a set", 0x96_3ca0);
         if kind != SetKind::Rigid && args.incremental {
             self.mark_incremental(g);
@@ -318,7 +328,7 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if the list of the radius bonds of `g` (+176) has a bond that is not passive (+52 is 0). O(b).
-    fn has_active_radius_bond(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn has_active_radius_bond(&self, g: Id<GNode>) -> bool {
         self.g_nodes[g].radius_bonds.is_some_and(|list| {
             nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
                 .into_iter()

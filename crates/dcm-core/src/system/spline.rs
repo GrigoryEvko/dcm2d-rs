@@ -990,11 +990,12 @@ impl<F: Application> System<F> {
     /// or a conic that is its own original (slot 62, the conic arm reads slot 63, which is the same function), or
     /// `None` for each other node. The caller tells a spline from a conic by the type. O(1).
     ///
-    /// A split child and each other node read their member list (slot 26), which only a set has.
+    /// A split child and each other node read their member list (slot 26), which only a set has: refer to
+    /// [`Self::incremental_splines_of`].
     ///
     /// # Panics
     ///
-    /// For a set (the walk of its members, task B.5).
+    /// For a relative transform node (the port keeps no member list for it, task B.5).
     pub(super) fn incremental_spline(&self, g: Id<GNode>, step: &str) -> Option<Id<GNode>> {
         let geometry = self.geometry(g);
         let original = self.split_original(g) == g;
@@ -1002,10 +1003,26 @@ impl<F: Application> System<F> {
             return Some(g);
         }
         assert!(
-            geometry.type_bit & 0x400_0380 == 0,
-            "{step} of the members of a set in the incremental prepare (0x6413f0) comes with task B.5"
+            geometry.type_bit & 0x400_0380 == 0 || self.is_app_set(g),
+            "{step} of the members of a relative transform node in the incremental prepare (0x6413f0) comes with \
+             task B.5"
         );
         None
+    }
+
+    /// The splines and the conics of the list walks `splines_and_conics_*` (for example 0x72c980) on `list`, from the
+    /// head: [`Self::incremental_spline`] of each node, and the same walk on the member list of a set. O(n) in the
+    /// nodes and the members.
+    pub(super) fn incremental_splines_of(&self, list: Id<NodeList<GNode>>, step: &str) -> Vec<Id<GNode>> {
+        let mut out = Vec::new();
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(s) = self.incremental_spline(g, step) {
+                out.push(s);
+            } else if let Some(members) = self.g_nodes[g].app_set.as_deref().map(|d| d.members) {
+                out.extend(self.incremental_splines_of(members, step));
+            }
+        }
+        out
     }
 
     /// `DCM2_g_node_list::splines_and_conics_undo_control_points(false)` (0x72cc20) of the list `list`:
@@ -1021,10 +1038,7 @@ impl<F: Application> System<F> {
     ///
     /// For a spline (`DCM2_spline::undo`, task B.3), and for the stops of [`Self::incremental_spline`].
     pub(crate) fn splines_undo_control_points(&mut self, list: Id<NodeList<GNode>>) {
-        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
-            let Some(g) = self.incremental_spline(g, "splines_and_conics_undo_control_points") else {
-                continue;
-            };
+        for g in self.incremental_splines_of(list, "splines_and_conics_undo_control_points") {
             assert!(
                 self.geometry(g).kind == GeometryKind::CONIC,
                 "DCM2_spline::undo (0x5ddf80) in splines_and_conics_undo_control_points (0x72cc20) comes with task B.3"
@@ -1053,7 +1067,7 @@ impl<F: Application> System<F> {
     /// For a condition of the type `COI` (`update_internal_geometry` with a bond at +144, no scenario reaches it), and
     /// for option 17701 off (`spline_update_int` in `re_initialise`): task B.3.
     pub(crate) fn check_incremental_splines(&self, list: Id<NodeList<GNode>>) {
-        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             let Some(spline) = self.geometry(g).spline.as_deref() else {
                 continue;
             };
@@ -1081,10 +1095,7 @@ impl<F: Application> System<F> {
     ///
     /// For the stops of [`Self::incremental_spline`].
     pub(crate) fn splines_inter_eq_current(&mut self, list: Id<NodeList<GNode>>) {
-        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
-            let Some(g) = self.incremental_spline(g, "splines_and_conics_inter_eq_current") else {
-                continue;
-            };
+        for g in self.incremental_splines_of(list, "splines_and_conics_inter_eq_current") {
             if self.geometry(g).kind == GeometryKind::CONIC {
                 self.conic_reload_copy(g, super::conic::INTER);
             } else {

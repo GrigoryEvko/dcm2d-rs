@@ -292,32 +292,78 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// Slot 257 of each node of `unresolved_list` with a set type bit (0x4000380), from the head. O(n).
+    /// Slot 257 of each node of `unresolved_list` with a set type bit (0x4000380), from the head. O(n + m·b) in the
+    /// nodes, the members, and their bonds.
+    ///
+    /// For a set g node, slot 257 is `DCM2_set_g_node::unsplit_directed_distances` (0x95f260): for each member from
+    /// the head, the first of its active bonds (the active count +16) whose d node gives `true` in slot 251
+    /// (`unresolvable_renormalised_bond`) stops the walk. With no such bond, the slot changes nothing.
     ///
     /// # Panics
     ///
-    /// For a set node (task B.5).
+    /// For a set node with no member list (task B.5), and for a member with an unresolvable renormalised bond: slot
+    /// 161 of the d node and `unsplit_translation_only` come with task C.1gm.
     fn prepare_set_nodes(&self, p: Id<Partition>) {
-        self.assert_no_set_node(p, "slot 257 of a set node in subdiagram_decomposition (0x649990)");
+        for g in self.unresolved_set_nodes(p, "slot 257 of a set node in subdiagram_decomposition (0x649990)") {
+            for m in self.set_members(g) {
+                let renormalised = self
+                    .active_bonds(m)
+                    .into_iter()
+                    .any(|h| self.unresolvable_renormalised_bond(self.bonds[h].d_node));
+                assert!(
+                    !renormalised,
+                    "slot 161 of an unresolvable renormalised bond in DCM2_set_g_node::unsplit_directed_distances \
+                     (0x95f260) comes with task C.1gm"
+                );
+            }
+        }
     }
 
     /// Slot 258 (`split_out_fixed`, 0x95e7b0 for a set) of each set node of `unresolved_list`. A success gives the
     /// result `true` to `subdiagram_decomposition`. O(n).
     ///
+    /// `DCM2_set_g_node::split_out_fixed` gives `false` for a fixed set (+140 is 0), for a set with the unmovable
+    /// status 1 (+528, slot 94 `unmovable`), and for a set with no fixed member (+568, slot 87 `contains_fixed`). The
+    /// unmovable status 2 goes to the test of the fixed members.
+    ///
     /// # Panics
     ///
-    /// For a set node (task B.5).
+    /// For a set node with no member list (task B.5). For the unmovable status 0 (`calculate_unmoveable_status` and
+    /// `analyse_fixed_dofs`), and for a set with fixed members (the `DCM2_rigid_freedoms` of the members and
+    /// `split_fixed`): task C.1gm.
     fn split_out_fixed(&self, p: Id<Partition>) {
-        self.assert_no_set_node(p, "DCM2_set_g_node::split_out_fixed (0x95e7b0)");
+        for g in self.unresolved_set_nodes(p, "DCM2_set_g_node::split_out_fixed (0x95e7b0)") {
+            if self.g_nodes[g].fixed == FixedState::FIXED {
+                continue;
+            }
+            let data = self.app_set_data(g);
+            assert!(
+                data.unmovable != 0,
+                "calculate_unmoveable_status of DCM2_set_g_node::split_out_fixed (0x95e7b0) comes with task C.1gm"
+            );
+            assert!(
+                data.unmovable == 1 || data.fixed_members <= 0,
+                "DCM2_set_g_node::split_out_fixed (0x95e7b0) of a set with fixed members comes with task C.1gm"
+            );
+        }
     }
 
-    /// Panic with `what` if `unresolved_list` has a node with a set type bit. O(n).
-    fn assert_no_set_node(&self, p: Id<Partition>, what: &str) {
+    /// The nodes of `unresolved_list` with a set type bit (0x4000380), from the head. O(n).
+    ///
+    /// # Panics
+    ///
+    /// With `what` for a set node with no member list (a relative transform node, task B.5).
+    fn unresolved_set_nodes(&self, p: Id<Partition>, what: &str) -> Vec<Id<GNode>> {
         let unresolved = self.partitions[p].unresolved;
-        let set = nodes_of(&self.g_nodes, &self.g_lists, unresolved)
+        let sets: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, unresolved)
             .into_iter()
-            .any(|g| self.geometry(g).type_bit & SET_TYPE_BITS != 0);
-        assert!(!set, "{what} comes with task B.5");
+            .filter(|&g| self.geometry(g).type_bit & SET_TYPE_BITS != 0)
+            .collect();
+        assert!(
+            sets.iter().all(|&g| self.is_app_set(g)),
+            "{what} of a set node with no member list comes with task B.5"
+        );
+        sets
     }
 
     /// LABEL_36 of `subdiagram_decomposition` (0x649990): the numeric step. The result is the result of the function

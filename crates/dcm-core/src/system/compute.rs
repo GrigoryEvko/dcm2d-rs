@@ -2126,8 +2126,10 @@ impl<F: Application> System<F> {
     ///
     /// 0. With a spline or a conic in the global data (the qword +28): `update_rigid_splines_and_conics` (0x636150) on
     ///    the three g lists (refer to `system::spline_reset`).
-    /// 1. `DCM2_g_node_list::reset_status` on `resolved_list`: each node gets the status `RESOLVED`.
-    ///    `set_member_statuses` (slot 96, 0x283430) of a plain node has no body.
+    /// 1. `DCM2_g_node_list::reset_status` on `resolved_list`: each node and each member of a set gets the status
+    ///    `RESOLVED`. `set_member_statuses` (slot 96, 0x283430) of a plain node has no body. Measured with `gdb` in
+    ///    the `wide` model of the seed 98: the incremental compute of an internal rigid set gives its members 11 here,
+    ///    and `restore_graph` of the set then gives them 13.
     /// 2. [`Self::reset_d_statuses`] on the dimension list. `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) then
     ///    writes the same d status again, and calls slot 17 (`reset_help_points(false, a1)`) and slot 20
     ///    (`reset_all_locked_help`) of the dimension data. These two have no effect with no help point. A d node with
@@ -2157,7 +2159,9 @@ impl<F: Application> System<F> {
         let resolved = self.partitions[p].resolved;
         let unresolved = self.partitions[p].unresolved;
         self.update_rigid_splines_and_conics(p);
-        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+        // The list walk (0x72a3c0) also walks the member list of a set, after the set. Slot 96 of a set
+        // (`set_member_statuses(11)`, 0x95c830) gives its members the same status first.
+        for g in self.g_list_tree(resolved) {
             self.set_g_status(g, RESOLVED);
         }
         // Slot 189 of EQUAL_DISTANCE (0x4658e0) is not the base `reset_for_compute`.
@@ -2197,8 +2201,9 @@ impl<F: Application> System<F> {
         // port), and the system radius list (+152).
         self.reset_r_statuses(p);
         self.reset_e_statuses(p);
+        // The two list walks (0x728670, 0x727e10) also walk the member list of a set, after the set.
         for list in [resolved, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 self.reset_geometry_for_compute(g);
                 self.reset_positioned(g);
             }

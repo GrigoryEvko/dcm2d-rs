@@ -110,12 +110,15 @@ impl<F: Application> System<F> {
     ///
     /// The original runs this part also with no fixed g node (the global data +0 is 0).
     ///
+    /// With a set count in the global data (+104 thru +116), the block of the sets ([`Self::fo_set_pre_resolve`] and
+    /// [`Self::fo_analyse_sets`]) comes first, and the walk skips the pre-resolved nodes (the flag v325, the test at
+    /// the decompiled line 894). `fixed_sets` holds the sets that have all their components fixed at the end of the
+    /// analysis (the flag v323). After `fixed_occ_case_7`, [`Self::fo_set_member_identicals`].
+    ///
     /// # Panics
     ///
-    /// With a set node in the partition (the global data +104 thru +116, or a node with the type bits 0x4000380): the
-    /// analysis of the sets (decompiled lines 385 thru 882 and 1838 thru 1987) comes with task K.3. Also for the
-    /// panics of the cases.
-    pub(super) fn ctf_fixed_occ_walk(&mut self, p: Id<Partition>) {
+    /// For the panics of the block of the sets and of the cases.
+    pub(super) fn ctf_fixed_occ_walk(&mut self, p: Id<Partition>, fixed_sets: &HashSet<Id<GNode>>) {
         let partition = &self.partitions[p];
         let data = partition.global_data;
         let unknown = partition.unknown;
@@ -124,12 +127,16 @@ impl<F: Application> System<F> {
             return;
         }
         let sets = data.sets != 0 || data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets != 0;
-        if sets {
-            self.fo_set_pre_resolve(&nodes);
-        }
+        let pre_resolved = if sets {
+            let pre_resolved = self.fo_set_pre_resolve(p);
+            self.fo_analyse_sets(unknown, &pre_resolved, fixed_sets);
+            pre_resolved
+        } else {
+            HashSet::new()
+        };
         let mut walked = HashSet::new();
         for &g in &nodes {
-            if walked.contains(&g) {
+            if walked.contains(&g) || pre_resolved.contains(&g) {
                 continue;
             }
             self.ctf_set_flag_on_identicals(g, None, false, &mut walked);
@@ -161,42 +168,173 @@ impl<F: Application> System<F> {
             }
         }
         self.fo_case_7(&nodes);
+        if sets {
+            self.fo_set_member_identicals(unknown);
+        }
     }
 
-    /// The block of the sets of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 385 thru 882), with a set
-    /// count in the global data (+104 thru +116). `nodes` is the unknown list from the head. O(n) in the nodes.
+    /// The block of the sets of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 385 thru 852), with a set
+    /// count in the global data (+104 thru +116). The result is the nodes with the flag of the block (v325): the
+    /// pre-resolved nodes. O(n · b) in the nodes and their bonds, plus slot 165 of each node.
     ///
-    /// Each node of the list, from the head, leaves the list: a node that is not a rigid set (the type 10), a point, or
-    /// a line goes to "g_ignore". A rigid set with no member gets slot 165 (`DCM2_set_g_node::resolvable`, 0x95f4e0):
-    /// with the internal status 2 the result is 0, and the set goes to "g_done". Else the s index gets the case 4, the
-    /// result is 4, and the set goes to "g_pre_resolved" with the flag of the block. At the end, each node goes back to
-    /// the head of the unknown list from the last node of `nodes`, thus the list has its sequence again.
+    /// The nodes of the unknown list go onto a stack from the head. Then each head X of the unknown list leaves the
+    /// list:
     ///
-    /// After the block, each set with members and with no flag gets `prune_redundant_constraints` of the set if no
-    /// member is frozen (lines 853 thru 878). Then the walk of the members after the fixed occ cases (lines 1838 thru
-    /// 1987), and `regenerate_parametrics` (slot 226) of each set that is not rigid (lines 1989 thru 2003), act only
-    /// on members.
+    /// 1. A node that is not a rigid set (the type 10), a point, or a line goes to "g_ignore".
+    /// 2. The members of a set (from the head of the member list), or X itself, go onto a stack S. Each node of S, from
+    ///    the top, walks its active bonds from the head: a bond to a node whose set is not X adds the rows of its d
+    ///    node (slot 64, `n_constraints`) and goes onto the stack B. If the rows become more than the freedoms of X
+    ///    (+136), X goes to "g_done".
+    /// 3. Slot 165 of X (`resolvable(null, null, true, null)`) gives the code c. X goes to "g_done" unless c is 4 or 6,
+    ///    or c is 16 for a set with at most two rows, or c is 18 for a set with at most its freedoms in rows.
+    /// 4. Else X gets the flag and goes to "g_pre_resolved". Each bond of B, from the top: its pair bond (+64) goes onto
+    ///    a stack with its next bond (or null for the head of its list) and becomes passive (`DCM2_h_node::passify`).
+    ///    The graph node of the g node of the pair (`DCM2_g_node::graph_node`) goes back to the head of the unknown list
+    ///    if it is in "g_done".
+    ///
+    /// At the end, each passive pair from the top of its stack becomes active (`DCM2_h_node::activate`) and goes back to
+    /// its position (slot 20 before its next bond). Then each node of the first stack, from the top, goes to the head of
+    /// the unknown list, thus the list has its sequence again.
+    pub(super) fn fo_set_pre_resolve(&mut self, p: Id<Partition>) -> HashSet<Id<GNode>> {
+        let unknown = self.partitions[p].unknown;
+        let original = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        let lists = [(); 3].map(|()| self.g_lists.insert(crate::model::list::NodeList::new()));
+        let [pre, done, ignore] = lists;
+        let mut pre_resolved = HashSet::new();
+        let mut passified: Vec<(Id<Bond>, Option<Id<Bond>>)> = Vec::new();
+        while let Some(x) = self.g_lists[unknown].head() {
+            let kind = self.geometry(x).kind.0;
+            if kind != 10 && kind > 1 {
+                crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, x, Some(ignore), None);
+                continue;
+            }
+            let is_set = self.is_app_set(x);
+            let stack = if is_set { self.set_members(x) } else { vec![x] };
+            let freedoms = i32::try_from(self.g_nodes[x].freedoms).unwrap_or(i32::MAX);
+            let mut rows = 0;
+            let mut bonds = Vec::new();
+            let mut over = false;
+            'walk: for &n in stack.iter().rev() {
+                for h in self.active_bonds(n) {
+                    if self.my_set(self.other_node(h)) == Some(x) {
+                        continue;
+                    }
+                    rows += self.d_nodes[self.bonds[h].d_node].rows;
+                    if freedoms < rows {
+                        over = true;
+                        break 'walk;
+                    }
+                    bonds.push(h);
+                }
+            }
+            let accepted = !over && {
+                let code = self.resolvable(x, true, false).0;
+                match code {
+                    16 => is_set && rows <= 2,
+                    18 => is_set && rows <= freedoms,
+                    c if c > 16 => false,
+                    c => c & !2 == 4,
+                }
+            };
+            if !accepted {
+                crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, x, Some(done), None);
+                continue;
+            }
+            pre_resolved.insert(x);
+            crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, x, Some(pre), None);
+            for &h in bonds.iter().rev() {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let g = self.bonds[pair].g_node;
+                let list = self.g_nodes[g].bonds;
+                let next = if self.bond_lists[list].head() == Some(pair) {
+                    None
+                } else {
+                    self.bonds[pair].links.next()
+                };
+                passified.push((pair, next));
+                self.passify_bond(pair);
+                let graph = self.my_set(g).unwrap_or(g);
+                if self.g_nodes[graph].links.list_field() == Some(done) {
+                    crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, graph, Some(unknown), None);
+                }
+            }
+        }
+        for &(h, next) in passified.iter().rev() {
+            self.activate_bond(h);
+            let list = self.g_nodes[self.bonds[h].g_node].bonds;
+            crate::model::list::move_to_list(&mut self.bonds, &mut self.bond_lists, h, Some(list), next);
+        }
+        for &x in original.iter().rev() {
+            crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, x, Some(unknown), None);
+        }
+        for list in lists {
+            assert!(
+                self.g_lists[list].is_empty(),
+                "a temporary list of the pre-resolve is empty"
+            );
+            self.g_lists.remove(list);
+        }
+        pre_resolved
+    }
+
+    /// The analysis of each set of the unknown list after the block of the sets (decompiled lines 853 thru 878): a set
+    /// (the type bits 0x4000380) with no flag of the block and with all its components fixed in the analysis
+    /// (`fixed_sets`, the flag v323), and with no frozen member, gets its own `DCM2_constrained_to_fixed` and
+    /// `prune_redundant_constraints`. O(n · m).
     ///
     /// # Panics
     ///
-    /// For a point, a line, or a set with members in the list: the counts of the bonds, slot 165 of a point or a line,
-    /// and the passive bonds of the block come with task C.1ev.
-    fn fo_set_pre_resolve(&mut self, nodes: &[Id<GNode>]) {
-        for &g in nodes {
-            let kind = self.geometry(g).kind.0;
-            let set_members = self.is_app_set(g) && !self.set_members(g).is_empty();
-            assert!(
-                !(kind <= 1 || set_members),
-                "the pre-resolve of the points, the lines, and the set members of DCM2_prune_constrained_to_fixed \
-                 (0x4fc33a) comes with task C.1ev"
-            );
-            if kind != 10 {
+    /// For such a set: the analysis of one set comes with task C.1gm.
+    fn fo_analyse_sets(
+        &self,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+        pre_resolved: &HashSet<Id<GNode>>,
+        fixed_sets: &HashSet<Id<GNode>>,
+    ) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if !self.is_app_set(g) || pre_resolved.contains(&g) || fixed_sets.contains(&g) {
                 continue;
             }
-            let k = crate::system::edit::status_slot(self.globals.apply_state.0);
-            if self.g_nodes[g].s_status[k] != 2 {
-                self.set_s_index_case(g, crate::resolve::s_index::SIndexCase::LARGE);
+            let frozen = self
+                .set_members(g)
+                .iter()
+                .any(|&m| self.g_nodes[m].fixed == FixedState::FROZEN);
+            assert!(
+                frozen || self.set_members(g).is_empty(),
+                "the DCM2_constrained_to_fixed of one set in DCM2_prune_constrained_to_fixed (0x4fc030) comes with \
+                 task C.1gm"
+            );
+        }
+    }
+
+    /// The walk of the members of the sets after `fixed_occ_case_7` (decompiled lines 1838 thru 1987): each point
+    /// member of a set (the type bits 0x4000380) with more than one node in its identicals (`stack_identicals`) looks
+    /// for a COINCIDENT to a line of a different set, and prunes it. O(n · m).
+    ///
+    /// # Panics
+    ///
+    /// For a point member with identicals: the walk of its COINCIDENT bonds comes with task C.1gm. Also for a set that
+    /// is not rigid with members: `regenerate_parametrics` (slot 226, decompiled lines 1989 thru 2003) comes with task
+    /// C.1gm.
+    fn fo_set_member_identicals(&mut self, unknown: Id<crate::model::list::NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if !self.is_app_set(g) {
+                continue;
             }
+            for m in self.set_members(g) {
+                if self.geometry(m).kind == GeometryKind::POINT {
+                    assert!(
+                        self.stack_identicals(m).len() <= 1,
+                        "the COINCIDENT walk of a point member with identicals in DCM2_prune_constrained_to_fixed \
+                         (0x4fc030) comes with task C.1gm"
+                    );
+                }
+            }
+            assert!(
+                self.geometry(g).kind.0 == 10 || self.set_members(g).is_empty(),
+                "regenerate_parametrics (slot 226) of a set that is not rigid in DCM2_prune_constrained_to_fixed \
+                 (0x4fc030) comes with task C.1gm"
+            );
         }
     }
 

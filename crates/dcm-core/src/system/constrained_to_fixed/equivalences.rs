@@ -42,6 +42,8 @@ const X2D_BEHAVIOUR: i32 = 1_038_100;
 
 /// Bit 0 of the flag word +296 of a d node: an identity
 const D_IDENTITY: u32 = 1;
+/// Bit 1 of the flag word +296 of a d node: a d node between fixed geometries
+const D_BETWEEN_FIXED: u32 = 2;
 
 /// The function that moves a free geometry onto its equivalent: the member function pointer of
 /// `solve_equivalences_matching`.
@@ -171,13 +173,19 @@ impl<F: Application> System<F> {
     /// O(b) in the bonds of the walk.
     ///
     /// 1. A visited node gives 0. Else it becomes visited.
-    /// 2. If its integer +48 has the component, the result is 0. Else the result is 1, the node goes on `stack` (if
-    ///    there is one), and its integer gets the component. `my_set(g)` is null for each node of the port.
+    /// 2. A node in a free set S (`my_set`, +140 is not 0) whose slot 233 (`single_active_node`,
+    ///    [`Self::single_active_node`]) gives `false` is "in a set with several active nodes". Such a node that is
+    ///    free gets no component: with no `d`, or with a `d` with the bit 1 of +296, it goes to the walk of its bonds
+    ///    with the result 0, else the result is 0 with no walk.
+    /// 3. Else, if its integer +48 has the component, the result is 0. Else the result is 1, the node goes on `stack`
+    ///    (if there is one), and its integer gets the component. A node in a set that is not "in a set with several
+    ///    active nodes" also gives the component to the integer +48 of its set.
     /// 3. Each of the active bonds, from the head, except the bond of `d`: an ANGLE carries the bond type 3 only if it
     ///    is rigid (with the manager globals byte +235) or has the property bit 3. In each other case, the d node
     ///    carries the bond types of its property bits (+284). A directed `g` and a PARALLEL or a PERPENDICULAR need
     ///    `alignment_specified(g, partner, d is not a PERPENDICULAR)`. A partner that is not visited and is free
-    ///    moves onto `g` (`make`), and the walk continues from it. A walk with a result marks its d node.
+    ///    moves onto `g` (`make`), and the walk continues from it. A partner in a free set whose slot 233 gives
+    ///    `false` does not move. A walk with a result marks its d node.
     #[allow(clippy::too_many_arguments)]
     fn ctf_equiv_match(
         &mut self,
@@ -192,12 +200,26 @@ impl<F: Application> System<F> {
         if !visited.insert(g) {
             return false;
         }
-        let number = self.g_nodes[g].number;
-        let mut result = number & component == 0;
-        if result && let Some(stack) = stack.as_deref_mut() {
-            stack.push(g);
+        let set = self.my_set(g);
+        let several = set.is_some_and(|s| self.g_nodes[s].fixed != FixedState::FIXED && !self.single_active_node(s));
+        let mut result = false;
+        if several && self.g_nodes[g].fixed != FixedState::FIXED {
+            if d.is_some_and(|e| self.d_nodes[e].flags & D_BETWEEN_FIXED == 0) {
+                return false;
+            }
+        } else {
+            let number = self.g_nodes[g].number;
+            result = number & component == 0;
+            if result && let Some(stack) = stack.as_deref_mut() {
+                stack.push(g);
+            }
+            self.g_nodes[g].number = number | component;
+            if let Some(s) = set
+                && !several
+            {
+                self.g_nodes[s].number |= component;
+            }
         }
-        self.g_nodes[g].number = number | component;
         for h in self.active_bonds(g) {
             let e = self.bonds[h].d_node;
             if Some(e) == d {
@@ -225,7 +247,10 @@ impl<F: Application> System<F> {
             if visited.contains(&partner) {
                 continue;
             }
-            if self.g_nodes[partner].fixed != FixedState::FIXED {
+            let movable_in_set = self
+                .my_set(partner)
+                .is_none_or(|s| self.g_nodes[s].fixed == FixedState::FIXED || self.single_active_node(s));
+            if movable_in_set && self.g_nodes[partner].fixed != FixedState::FIXED {
                 if self.g_nodes[partner].equal_size.is_some() {
                     not_ported("DCM2_equal_scalar::set_size in solve_equiv_match", 0x4d_a4c5);
                 }

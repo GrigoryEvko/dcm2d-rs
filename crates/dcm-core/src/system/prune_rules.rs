@@ -449,13 +449,22 @@ impl<F: Application> System<F> {
     /// The stop [`super::prepare::assert_counted_geometry`] stops before an other count, thus this guard stops only
     /// without that stop.
     ///
+    /// `DCM2_move_passive_in_set` skips a set whose slot 55 (`system(false)`) is `true`: the internal rigid set of a
+    /// spline (`process_spline_and_set_stack`, 0x9a1ad0). `gdb` measured the `wide` model of the seed 6615: the
+    /// count +116 is 1 at the second `prune_overconstrained`, and `move_passive_set_members` has no hit.
+    ///
     /// # Panics
     ///
-    /// For a set with members in the unknown list, and for an other count that is not 0: tasks B.3 and B.5.
+    /// For a set with members in the unknown list that is not a system node, with a set count that is not 0: task
+    /// C.1ev.
     pub(crate) fn guard_geometry_count_rules(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.sets == 0 && data.scalable_sets == 0 && data.uni_scalable_sets == 0 && data.bi_scalable_sets == 0 {
+            return;
+        }
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             assert!(
-                !self.is_app_set(g) || self.set_members(g).is_empty(),
+                !self.is_app_set(g) || self.system_node(g) || self.set_members(g).is_empty(),
                 "DCM2_move_passive_in_set (0x79a370) and DCM2_process_scalable_sets (0x93d270) of a set with members \
                  in prune_overconstrained (0x644410) come with task C.1ev"
             );

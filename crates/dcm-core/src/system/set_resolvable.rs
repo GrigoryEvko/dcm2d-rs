@@ -1,0 +1,454 @@
+//! `DCM2_set_g_node::resolvable(alt, stack, want, stack2)` (slot 165, 0x95f4e0) of a rigid set with members (task
+//! C.1gm).
+//!
+//! The function walks the members of the set from the head of the member list. It counts the bonds of the members to
+//! geometries outside the set: the rows of the rigid bonds that are not angles, the angles, and the non-rigid bonds.
+//! The members that the bonds can split off (`splittable_geometry`) go into an array of at most two "parts". The
+//! counts then select the code: 4 for a set that the resolve can treat as one rigid body, the codes 16 thru 21 for
+//! the split cases, or 0.
+//!
+//! `gdb` measured the `wide` model of the seed 6615: the three calls (in `DCM2_prune_constrained_to_fixed`,
+//! `mark_resolved`, and `resolve`) give 4. The internal set has the fixed spline as its only part, and no member has an
+//! active bond.
+
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{DNode, FixedState, GNode};
+use crate::model::arena::Id;
+use crate::resolve::s_index::SIndexCase;
+
+/// The bit 1 of d node +296: a between-fixed d node.
+const D_BETWEEN_FIXED: u32 = 2;
+/// The d node type 66, whose dependee in the set gives the code 0.
+const TYPE_66: i32 = 66;
+/// The internal status `RESOLVED`.
+const RESOLVED: i32 = 11;
+/// The internal status `UNDER_DEF`.
+const UNDER_DEF: i32 = 13;
+
+/// Panic for a path of the function that no measured model reaches.
+fn not_ported(what: &str) -> ! {
+    panic!("{what} of DCM2_set_g_node::resolvable (0x95f4e0) comes with task C.1gm")
+}
+
+/// The counts of the walk of the members.
+#[derive(Default)]
+struct Counts {
+    /// v50: a member is a regenerated parametric with a fixed shape that is not resolved
+    regenerated: bool,
+    /// v54: the non-rigid bonds of a free member
+    non_rigid: i32,
+    /// v53: the unresolvable renormalised bonds
+    renormalised: i32,
+    /// v63: the parts that are not globally free
+    held: i32,
+    /// v66 and v60: the parts, and their count (at most 3, the array has two items)
+    parts: Vec<Id<GNode>>,
+    /// v60
+    part_count: i32,
+    /// v59: the rows of the rigid bonds that are not angles
+    rows: i32,
+    /// v55: the angles
+    angles: i32,
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_set_g_node::resolvable` (0x95f4e0) of the rigid set `set` with members, with no alt and no stack. The
+    /// result is the code. O(m · b) in the members and their bonds.
+    ///
+    /// For each member m, from the head (the port has no hub, and slots 304 and 306 are the base
+    /// `rigid_copy_base`, which gives null):
+    ///
+    /// 1. Unresolved offsets of m (`unresolved_offsets`) give 0. A regenerated parametric whose fixed shapes are not
+    ///    resolved sets the flag R.
+    /// 2. A globally free member (`global_fixed_state` 2) with no active bond and no active radius bond goes to the
+    ///    next member. Let S be `true` if m is not globally free and the set is free (+140 is 2).
+    /// 3. Each active bond of m, from the head, with no bit 1 of +296: the type 66 gives 0 if m is its dependee. Else a
+    ///    set that is not free gives 0. A non-rigid bond (`non_rigid_bond`) gives 0 with no t nodes (the manager
+    ///    globals byte +19 is 0), and with no S it counts as non-rigid. Else a bond whose two graph nodes are the same
+    ///    gives 0, an angle (slot 204, `angle(false)`) counts as an angle, and each other bond needs
+    ///    `splittable_geometry(m, false)` (else 0), and adds its rows (slot 64, `n_constraints`) to the rows. S becomes
+    ///    the result of `splittable_geometry`.
+    /// 4. Internal constraints of m (slot 200) give 0. With S, m becomes a part: a new part, or the part that is
+    ///    splitting equivalent to it.
+    ///
+    /// Then the counts select the code: refer to [`Self::rigid_set_code`]. The s index of the set gets the case 4.
+    ///
+    /// # Panics
+    ///
+    /// For an unresolvable renormalised bond (a directed d node in the set), for two splitting equivalent parts, for
+    /// a third part with rows, for the walk of the angles (decompiled lines 120 thru 218), and where
+    /// [`Self::rigid_set_code`] panics: task C.1gm.
+    pub(crate) fn rigid_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
+        let set_free = self.g_nodes[set].fixed == FixedState::FREE;
+        let p = self.partition_of(set);
+        let mut c = Counts::default();
+        for m in self.set_members(set) {
+            if self.unresolved_offsets(m) {
+                return 0;
+            }
+            if self.a_regenerated_parametric(m, false) && !self.all_fixed_shapes_resolved(m) {
+                c.regenerated = true;
+            }
+            let free = self.global_fixed_state(m) == 2;
+            if free && self.active_bonds(m).is_empty() && !self.has_active_radius_bond(m) {
+                continue;
+            }
+            let held_in_free_set = !free && set_free;
+            let mut part = held_in_free_set;
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                if node.flags & D_BETWEEN_FIXED != 0 {
+                    continue;
+                }
+                if node.kind.0 == TYPE_66 {
+                    if self.bonds[node.bonds[1]].g_node == m {
+                        return 0;
+                    }
+                    continue;
+                }
+                if !set_free {
+                    return 0;
+                }
+                if self.non_rigid_bond(d) {
+                    if !self.use_t_nodes(p) {
+                        return 0;
+                    }
+                    if !held_in_free_set {
+                        c.non_rigid += 1;
+                        continue;
+                    }
+                }
+                if self.unresolvable_renormalised_bond(d) {
+                    not_ported("an unresolvable renormalised bond");
+                }
+                let [h1, h2] = self.d_nodes[d].bonds;
+                let graph = |s: &Self, h| {
+                    let g = s.bonds[h].g_node;
+                    s.my_set(g).unwrap_or(g)
+                };
+                if graph(self, h1) == graph(self, h2) {
+                    return 0;
+                }
+                if d_angle(self.d_nodes[d].kind.0, false) {
+                    c.angles += 1;
+                    continue;
+                }
+                part = self.split_splittable_geometry(m, false);
+                if !part {
+                    return 0;
+                }
+                c.rows += self.d_nodes[d].rows;
+            }
+            if self.n_internal_constraints(m) > 0 {
+                return 0;
+            }
+            if !part {
+                continue;
+            }
+            self.add_set_part(&mut c, m, free, set_free);
+        }
+        // `LABEL_17`: v13 of the decompiled function.
+        let few_parts = if set_free {
+            match c.part_count {
+                2 => not_ported("the concentric test of two parts"),
+                n => n <= 2,
+            }
+        } else if c.part_count != 0 {
+            return 0;
+        } else {
+            true
+        };
+        if few_parts && c.angles > 0 {
+            not_ported("the walk of the angles");
+        }
+        let code = self.rigid_set_code(&c);
+        self.set_s_index_case(set, SIndexCase::LARGE);
+        code
+    }
+
+    /// Step 4 of [`Self::rigid_set_resolvable`]: the member `m` becomes a part (`LABEL_112`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a part that is splitting equivalent to `m`, and for a third part with rows (`LABEL_57`): task C.1gm.
+    fn add_set_part(&self, c: &mut Counts, m: Id<GNode>, free: bool, _set_free: bool) {
+        if c.parts.iter().any(|&x| self.splitting_equivalent(m, x)) {
+            not_ported("a part that is splitting equivalent to a member");
+        }
+        c.part_count += 1;
+        c.held += i32::from(!free);
+        if c.parts.len() < 2 {
+            c.parts.push(m);
+        } else if c.rows > 0 {
+            not_ported("a third part with rows");
+        }
+    }
+
+    /// The code of [`Self::rigid_set_resolvable`] after the walk of the members, with no walk of the angles
+    /// (decompiled `LABEL_20`, `LABEL_60`, `LABEL_62`, `LABEL_129`, and `LABEL_131`). O(1).
+    ///
+    /// Let A be `true` with no flag R and no non-rigid or renormalised bond (v65\[1\]).
+    ///
+    /// - With no A: two renormalised bonds give 21 with no angle and at most one part, else 0. One renormalised bond or
+    ///   more than two give 0. With none, the tail ([`Self::rigid_set_tail`]) gets the flags "last" = no R, "held" =
+    ///   `false`, and "no rows" = the rows are 0.
+    /// - With A: no part, no angle, and no rows give 4. If the rows are 0 and each part is held (the held count is
+    ///   the part count), no angle gives 4. Else the tail gets "last" = `true`, "held" = `true`, and "no rows" =
+    ///   the rows are 0.
+    fn rigid_set_code(&self, c: &Counts) -> i32 {
+        let a = !c.regenerated && c.non_rigid == 0 && c.renormalised == 0;
+        if !a {
+            return match c.renormalised {
+                0 => self.rigid_set_tail(c, !c.regenerated, false, c.rows == 0),
+                2 if c.angles == 0 && c.part_count <= 1 => 21,
+                _ => 0,
+            };
+        }
+        if c.part_count == 0 && c.angles == 0 && c.rows == 0 {
+            return 4;
+        }
+        if c.rows == 0 && c.part_count == c.held && c.angles == 0 {
+            return 4;
+        }
+        self.rigid_set_tail(c, true, true, c.rows == 0)
+    }
+
+    /// The tail `LABEL_65` of [`Self::rigid_set_code`]. `last` is v65\[2\], `held` is v64, and `no_rows` is v35. The
+    /// flag v65\[0\] is `true` on each path of the port. O(1).
+    ///
+    /// - No part and no angle: 4 with `last` and no non-rigid bond, else `line_set_resolvable` (`LABEL_138`).
+    /// - No part and one angle: with `last` and no non-rigid bond, 4 if the bit 0 of +228 of the angle is clear, else
+    ///   `LABEL_138`.
+    /// - One part and no angle: 16 if the part is splittable (`splittable_geometry(false)`), else 0. One part and
+    ///   angles: 17 if `is_splittable_geometry(part, true)`, else 0.
+    /// - Two parts that are not globally free: 4 with `held`, `no_rows`, and no angle, else 0. Else `splittable_with`
+    ///   gives 19 or 18, then `is_splittable_geometry` gives 17.
+    /// - Each other count: `LABEL_138`.
+    ///
+    /// # Panics
+    ///
+    /// For `line_set_resolvable`, the bit 0 of +228, `is_splittable_geometry`, and `splittable_with`: task C.1gm.
+    fn rigid_set_tail(&self, c: &Counts, last: bool, held: bool, no_rows: bool) -> i32 {
+        match (c.part_count, c.angles) {
+            (0, 0) if last && c.non_rigid == 0 => 4,
+            (0, 1) if last && c.non_rigid == 0 => not_ported("the bit 0 of +228 of an angle"),
+            (1, 0) => 16 * i32::from(self.split_splittable_geometry(c.parts[0], false)),
+            (1, _) => not_ported("is_splittable_geometry of one part with angles"),
+            (2, _) => {
+                let free = |g: Id<GNode>| self.global_fixed_state(g) == 2;
+                if !free(c.parts[0]) && !free(c.parts[1]) {
+                    4 * i32::from(held && no_rows && c.angles == 0)
+                } else {
+                    not_ported("splittable_with of two parts")
+                }
+            }
+            _ => not_ported("line_set_resolvable"),
+        }
+    }
+
+    /// `DCM2_set_g_node::resolve(R, U, D)` (slot 174, 0x966aa0) of the rigid set `set` with members and the code 4.
+    /// O(m · b) in the members and their bonds.
+    ///
+    /// 1. `process_complete_resolve` (0x960330): `remove_depth` of each member (no member has a depth +448 in the
+    ///    port), `set_root_number(0)`, then each member with a really active bond (`no_really_active(false)` gives
+    ///    `false`), from the head, goes to the head of the member list (`DCM2_node::move_to_head`). Slot 96
+    ///    (`set_member_statuses(11, false)`): slot 29 of each member. Slot 181 (`passify_all_active`, 0x9600e0) is
+    ///    `DCM2_set_utils::passify_active_bonds` (0x9671a0) of the member list: slot 111 of the set
+    ///    (`a_non_rigid_set`) gives `false`, thus slot 181 of each member ([`Self::passify_all_active`]).
+    /// 2. `DCM2_g_node::resolve_common(R)` (0x902ef0): the set goes to the head of the resolved list, gets the next plan
+    ///    sequence number and the status 11.
+    /// 3. Slot 173 (`DCM2_set_g_node::resolve_internal`, 0x963440): the base function, then slot 173 of each member
+    ///    with a list of radius bonds (+176).
+    /// 4. `DCM2_g_node::resolve_between_fixed_bonds` (0x904ac0) of each member: each bond of its list (also the passive
+    ///    bonds) with the bit 1 of +296 gives its d node the status 11.
+    /// 5. Slot 176 (`DCM2_set_g_node::move_supports(U)`, 0x95ce40): refer to [`Self::rigid_set_move_supports`].
+    pub(crate) fn rigid_set_resolve(
+        &mut self,
+        p: Id<super::Partition>,
+        set: Id<GNode>,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+    ) {
+        self.g_nodes[set].root_number = 0;
+        for m in self.set_members(set) {
+            if !self.no_really_active(m) {
+                crate::model::list::move_to_head(&mut self.g_nodes, &mut self.g_lists, m);
+            }
+        }
+        for m in self.set_members(set) {
+            self.set_node_status(m, RESOLVED);
+        }
+        for m in self.set_members(set) {
+            self.passify_all_active(m);
+        }
+        let resolved = self.partitions[p].resolved;
+        crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, set, Some(resolved), None);
+        let partition = &mut self.partitions[p];
+        self.g_nodes[set].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+        self.set_node_status(set, RESOLVED);
+        self.resolve_internal(set);
+        for m in self.set_members(set) {
+            if self.g_nodes[m].radius_bonds.is_some() {
+                self.resolve_internal(m);
+            }
+        }
+        for m in self.set_members(set) {
+            let list = self.g_nodes[m].bonds;
+            for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, list) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
+                    self.set_d_status(d, RESOLVED);
+                }
+            }
+        }
+        self.rigid_set_move_supports(p, set, unknown);
+    }
+
+    /// `DCM2_set_g_node::move_supports(U)` (slot 176, 0x95ce40) of the rigid set `set`. O(m + b) in the members and
+    /// the bonds.
+    ///
+    /// The walk of the members from the head stops at the first member M with a really active bond. Each member
+    /// before M with an active radius bond (+176, the count +16) gets `DCM2_g_node_data::move_radial_supports(U)`
+    /// (0x9035a0): slot 63 (`move_dependent(U)`) of the r node of each of the first (active count) radius bonds. With
+    /// no M, the function ends. Else the first bond of M, from the head, whose d node has no bit 1 of +296: slot 63 of
+    /// the d node (`move_dependent(U)`), then slot 177 (`move_now_resolvable_to_unknown_list(U)`) of the graph node of
+    /// its pair bond.
+    fn rigid_set_move_supports(
+        &mut self,
+        p: Id<super::Partition>,
+        set: Id<GNode>,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+    ) {
+        for m in self.set_members(set) {
+            if self.no_really_active(m) {
+                if let Some(list) = self.g_nodes[m].radius_bonds
+                    && self.g_nodes[m].radius_bond_counts.0[0] > 0
+                {
+                    let n = self.g_nodes[m].radius_bond_counts.0[0];
+                    let mut next = self.radius_bond_lists[list].head();
+                    for _ in 0..n {
+                        let Some(h) = next else { break };
+                        next = self.radius_bonds[h].links.next();
+                        let r = self.radius_bonds[h].r_node;
+                        self.r_move_dependent(p, r, unknown);
+                    }
+                }
+                continue;
+            }
+            let list = self.g_nodes[m].bonds;
+            let h = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, list)
+                .into_iter()
+                .find(|&h| self.d_nodes[self.bonds[h].d_node].flags & D_BETWEEN_FIXED == 0)
+                .expect("a member with a really active bond has a bond with no bit 1");
+            let d = self.bonds[h].d_node;
+            self.d_move_dependent(p, d, unknown);
+            let other = self.other_node(h);
+            let graph = self.my_set(other).unwrap_or(other);
+            let _ = self.move_now_resolvable_to_unknown_list(p, graph, unknown);
+            return;
+        }
+    }
+
+    /// `DCM2_set_g_node::compute(args)` (slot 185, 0x963ca0) of the rigid set `set` with members. O(m) in the members.
+    ///
+    /// 1. The root −1 gives the status 13 and `true`.
+    /// 2. With the internal status 0, the d node of the first bond of the head member gets the status 0, if that
+    ///    member has an active bond.
+    /// 3. A set that is not `RESOLVED` gives `true`.
+    /// 4. `compute_set(T)` (0x960080) with T the identity: `single_bond_compute_case` (0x95ffa0) finds the first member
+    ///    with a really active bond, and its first bond with no bit 1 of +296. With no such member, T stays the
+    ///    identity and the members do not move.
+    /// 5. `reshape_parametrics(incremental)` (0x960570): each member that is a regenerated parametric
+    ///    (`a_regenerated_parametric(false)`) gets `regenerate_during_compute(true, false)`, and with the incremental
+    ///    argument (the byte +2 of the arguments) the set and the member get `mark_incremental`.
+    /// 6. Slot 76 (`unacceptable_geometry_solution`, 0x95cf70) of the set walks the members: the base function
+    ///    (0x5e8160) gives `false` for a member with no conic node data. Then slot 186 (`restore_graph`, 0x95d000):
+    ///    the set and each member with the status 11 get the status 13. The result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a member with a really active bond (the transforms of `compute_set`), and for a conic member (its
+    /// `degenerate_conic` test): task C.1gm.
+    pub(crate) fn rigid_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        if self.g_nodes[set].root_number == -1 {
+            self.set_node_status(set, UNDER_DEF);
+            return true;
+        }
+        let members = self.set_members(set);
+        if self.g_status(set) == 0
+            && let Some(&head) = members.first()
+            && self.g_nodes[head].bond_counts.0[0] > 0
+            && let Some(h) = self.bond_lists[self.g_nodes[head].bonds].head()
+        {
+            let d = self.bonds[h].d_node;
+            self.set_d_status(d, 0);
+        }
+        if self.g_status(set) != RESOLVED {
+            return true;
+        }
+        assert!(
+            members.iter().all(|&m| self.no_really_active(m)),
+            "the transform of DCM2_set_g_node::compute_set (0x960080) of a member with a really active bond comes \
+             with task C.1gm"
+        );
+        for &m in &members {
+            if self.a_regenerated_parametric(m, false) {
+                let _ = self.regenerate_during_compute(m, true, false);
+                if args.incremental {
+                    self.mark_incremental(set);
+                    self.mark_incremental(m);
+                }
+            }
+        }
+        assert!(
+            members.iter().all(|&m| self.geometry(m).kind.0 != 6),
+            "degenerate_conic of a conic member in DCM2_set_g_node::unacceptable_geometry_solution (0x95cf70) comes \
+             with task C.1gm"
+        );
+        if self.g_status(set) == RESOLVED {
+            self.set_node_status(set, UNDER_DEF);
+        }
+        for m in self.set_members(set) {
+            if self.g_status(m) == RESOLVED {
+                self.set_node_status(m, UNDER_DEF);
+            }
+        }
+        true
+    }
+
+    /// `DCM2_g_node::splitting_equivalent(other)` (0x48d310): the same geometry type, and for a point or a circle
+    /// the same concentric class (+152, not 0), for a line or an ellipse the same identity class (+144, more than 0),
+    /// and for the types 4 thru 10 and 18 thru 21 the same node. O(1).
+    pub(crate) fn splitting_equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let kind = self.geometry(a).kind.0;
+        if kind != self.geometry(b).kind.0 {
+            return false;
+        }
+        let (x, y) = (&self.g_nodes[a], &self.g_nodes[b]);
+        match kind {
+            0 | 2 | 12 => x.classes[1] != 0 && y.classes[1] == x.classes[1],
+            1 | 3 => x.identity_class > 0 && y.identity_class == x.identity_class,
+            4..=10 | 18..=21 => a == b,
+            _ => false,
+        }
+    }
+
+    /// `DCM2_d_node::unresolvable_renormalised_bond()` (slot 251, 0x4005a0): a directed d node (slot 82) whose two
+    /// ends are in one set, and slot 369 of that set gives `false` (a rigid set: 0x95bf90 gives 0). O(1).
+    pub(crate) fn unresolvable_renormalised_bond(&self, d: Id<DNode>) -> bool {
+        if !self.d_directed(d) {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let set = self.my_set(self.bonds[h1].g_node);
+        set.is_some() && set == self.my_set(self.bonds[h2].g_node)
+    }
+}
+
+/// `DCM2_d_node::angle(a1)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63, and with `a1` also 49 and 73. O(1).
+const fn d_angle(kind: i32, a1: bool) -> bool {
+    (a1 && matches!(kind, 49 | 73)) || matches!(kind, 1 | 4 | 5 | 63)
+}

@@ -408,10 +408,21 @@ impl<F: Application> System<F> {
     ///
     /// The analyser accepts each node with no set. The flag of the `DCM2_auto_reset_flag` that each node gets has no
     /// effect after the step.
+    ///
+    /// # Panics
+    ///
+    /// For a member of the internal rigid set of a spline (`process_spline_and_set_stack`, 0x9a1ad0): the analyser
+    /// (`DCM2_set_freedom_info::add`, 0x42a6c0) and the drag of a member of a set come with task C.1gm. Measured in the
+    /// `wide` model of the seed 5618: the original does not move the dragged control point.
     pub fn apply_drags(&mut self, p: Id<Partition>) {
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         for (g, kind) in pairs {
+            assert!(
+                self.my_set(g).is_none_or(|s| !self.system_node(s)),
+                "the drag of a member of the internal rigid set of a spline (DCM2_set_freedom_info::add, 0x42a6c0) \
+                 comes with task C.1gm"
+            );
             self.apply_drag(g, kind);
         }
     }

@@ -477,26 +477,28 @@ impl<F: Application> System<F> {
         self.g_nodes[g].flags &= !0x8000;
     }
 
-    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40) for the slice: the result is `false`. O(1).
+    /// `DCM2_d_node::within_set()` (slot 263, 0x400a40). O(1).
     ///
     /// The object at d node +288 of an internal distance is its equal distance handler: its slot 3
     /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. The equal
-    /// derivative handler of an internal d node of an equal derivative (0x46e8e0) also gives 0 with no set. For each
-    /// other d node, +288 is null, and the first end is not a set geometry.
-    ///
-    /// # Panics
-    ///
-    /// If the first end is a set geometry (type bits 0x4000380): the sets come with task B.4.
+    /// parameter handler has the same slot 3 (vtable 0xdc28b8). The equal derivative handler of an internal d node of
+    /// an equal derivative (0x46e8e0) reads the d node of its hes node (the handler +16, then slot 65 of +56), which is
+    /// `d`: `true` if the first end of `d` has a set and the second end has the same set. For each other d node (+288
+    /// is null), the result is `true` if the graph node of the first bond (`DCM2_h_node::graph_node`: the set of its g
+    /// node, or the g node) has a set type bit (0x4000380), and the graph node of the second bond is the same node.
     pub(crate) fn within_set(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let (s1, s2) = (self.my_set(g1), self.my_set(g2));
         if self.an_internal_equal_dimension(d) {
-            return false;
+            let derivative = matches!(
+                self.d_nodes[d].equal,
+                Some(super::equal_distance::EqualLink::Derivative { .. })
+            );
+            return derivative && s1.is_some() && s1 == s2;
         }
-        let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        assert!(
-            self.geometry(g).type_bit & SET_BITS == 0,
-            "within_set (0x400a40) of a d node on a set geometry comes with task B.4"
-        );
-        false
+        let graph = s1.unwrap_or(g1);
+        self.geometry(graph).type_bit & SET_BITS != 0 && s2.unwrap_or(g2) == graph
     }
 
     /// `DCM2_idimension_system::count_constraints()` (0x64ce10, notes section 119.6): the balance of the partition.

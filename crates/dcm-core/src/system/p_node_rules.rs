@@ -697,7 +697,8 @@ impl<F: Application> System<F> {
     ///
     /// For a table of turning points in walk 1 (`DCM2_create_turning_points_table` and `DCM2_newtraph_1D` have no
     /// port), and for the dependees of a conic in walk 1 (`DCM2_conic_g_node_data::set_flag_on_dependees`, 0x309b30).
-    /// Also for a set in walk 2, for the panics of [`Self::add_implied_equal_para`], and for the panics of
+    /// Also for a relative transform node in walk 2, for the panics of [`Self::add_implied_equal_para`], and for the
+    /// panics of
     /// `equal_parameters_walk_3` (an equal parameter class in walk 3).
     pub fn process_equal_parameters(&mut self, p: Id<Partition>) {
         let data = &self.partitions[p].global_data;
@@ -714,8 +715,18 @@ impl<F: Application> System<F> {
         for &g in &nodes {
             if self.geometry(self.offset_base(g)).kind.class_alias() == GeometryKind::ELLIPSE {
                 let _ = self.add_implied_equal_para(g);
+            } else if self.geometry(g).type_bit & SET_TYPE_BITS != 0 && self.is_app_set(g) {
+                // The members of the set (slot 26), from the head: the same test of the offset base.
+                for m in self.set_members(g) {
+                    if self.geometry(self.offset_base(m)).kind.class_alias() == GeometryKind::ELLIPSE {
+                        let _ = self.add_implied_equal_para(m);
+                    }
+                }
             } else if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-                not_ported("the members of a set in DCM2_process_equal_parameters", 0x46_c5d0);
+                not_ported(
+                    "the members of a relative transform node in DCM2_process_equal_parameters",
+                    0x46_c5d0,
+                );
             }
         }
         for &g in &nodes {
@@ -1076,22 +1087,33 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set (the port has no member list), and for a fixed node of the type 4 to 6: 0x46bd20 has no port.
+    /// For a relative transform node (the port keeps no member list for it), and where
+    /// `process_equal_para_fixed_norm_of_curve` panics.
     pub fn process_equal_para_fixed_norm(&self, p: Id<Partition>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.parametrics == 0 && data.splines == 0 && data.tangents == 0 {
             return false;
         }
-        for g in self.unknown_nodes(p) {
+        self.process_equal_para_fixed_norm_of_list(&self.unknown_nodes(p));
+        false
+    }
+
+    /// The walk of `DCM2_process_equal_para_fixed_norm` (0x46c510) on the nodes `nodes` of a list, from the head: a set
+    /// walks its member list with the same function. O(n).
+    fn process_equal_para_fixed_norm_of_list(&self, nodes: &[Id<GNode>]) {
+        for &g in nodes {
             let geometry = self.geometry(g);
-            if geometry.type_bit & SET_TYPE_BITS != 0 {
-                not_ported("the members of a set in DCM2_process_equal_para_fixed_norm", 0x46_c510);
-            }
-            if matches!(geometry.kind.0, 4..=6) && self.g_nodes[g].fixed == FixedState::FIXED {
+            if self.is_app_set(g) {
+                self.process_equal_para_fixed_norm_of_list(&self.set_members(g));
+            } else if geometry.type_bit & SET_TYPE_BITS != 0 {
+                not_ported(
+                    "the members of a relative transform node in DCM2_process_equal_para_fixed_norm",
+                    0x46_c510,
+                );
+            } else if matches!(geometry.kind.0, 4..=6) && self.g_nodes[g].fixed == FixedState::FIXED {
                 self.process_equal_para_fixed_norm_of_curve(g);
             }
         }
-        false
     }
 
     /// The static `process_equal_para_fixed_norm(g, unknown_list, system_dimension_list)` (0x46bd20) of the fixed
