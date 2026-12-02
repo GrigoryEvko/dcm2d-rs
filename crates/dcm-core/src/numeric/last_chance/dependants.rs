@@ -659,6 +659,11 @@ impl<F: Application> System<F> {
         if self.g_nodes[v].flags & NO_LC_BOND != 0 {
             return false;
         }
+        assert!(
+            !self.is_var_para_variable(v),
+            "variable_v_hit (0x66ec40) of the variable of a DCM2_var_para_d_node comes with task B.2 (part p, the p \
+             nodes on curves)"
+        );
         if self.dimension_cf_passive(v) && !w.towards {
             return false;
         }

@@ -491,7 +491,36 @@ impl<F: Application> System<F> {
     /// `variable_v` and of the d node of the cf node). The variable of an r node is not a distance variable: it writes
     /// the value two times into the dimension data of its r node (slot 117, `DCM2_v_node::set_dimension_value`,
     /// 0xb85b00).
+    ///
+    /// # Panics
+    ///
+    /// For the variable of the terms of a p node: refer to [`Self::public_variable_set_value_with`].
     pub fn public_variable_set_value(&mut self, v: Id<GNode>, value: f64) {
+        self.public_variable_set_value_with(v, value, false);
+    }
+
+    /// [`Self::public_variable_set_value`] with the argument a3 of `set_value(value, a2, a3)`, which the variable
+    /// gives to `DCM2_d_node::set_dimension_value(value, a3)` (slot 117, 0x404660). O(1).
+    ///
+    /// The d node of the variable of the terms of a p node is a PARAMETER_VALUE (46): its slot 117 does not write the
+    /// dimension data. With a3 `true` it does nothing. With a3 `false` and a free p node, it writes the value into
+    /// the help parameter of the end of the bond of the p node (`DCM2_dim_end::set_locked_help_parameter`, 0x389970).
+    /// Only `reset_geometry_for_compute` (0xb7e280) and `initialise_for_resolve` (0xb7e220) give a3 `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the variable of the terms of a p node with a3 `false` (task B.2, part p).
+    pub fn public_variable_set_value_with(&mut self, v: Id<GNode>, value: f64, a3: bool) {
+        if self.is_var_para_variable(v) {
+            assert!(
+                a3,
+                "DCM2_variable_g_node::set_value (0xb7d820) of the variable of a p node with set_locked_help_parameter \
+                 (0x389970) comes with task B.2 (part p, the p nodes on curves)"
+            );
+            let state = self.globals.apply_state;
+            self.public_variable_mut(v).set_value_in(state, value);
+            return;
+        }
         let state = self.globals.apply_state;
         let data = self.public_variable_mut(v);
         data.set_value_in(state, value);
@@ -515,12 +544,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `v` is not a variable g node.
+    /// If `v` is not a variable g node, and for the panics of [`Self::public_variable_set_value_with`].
     pub fn variable_g_set_value(&mut self, v: Id<GNode>, value: f64) {
+        self.variable_g_set_value_with(v, value, false);
+    }
+
+    /// [`Self::variable_g_set_value`] with the argument a3 of `set_value(value, a2, a3)`: refer to
+    /// [`Self::public_variable_set_value_with`]. O(1).
+    fn variable_g_set_value_with(&mut self, v: Id<GNode>, value: f64, a3: bool) {
         if self.g_nodes[v].rho_variable.is_some() {
             self.rho_variable_set_value(v, value);
         } else if self.is_public_variable(v) {
-            self.public_variable_set_value(v, value);
+            self.public_variable_set_value_with(v, value, a3);
         } else {
             self.variable_set_value(v, value);
         }
@@ -537,7 +572,7 @@ impl<F: Application> System<F> {
         let (transforms, undo_for_dynamic) = self.variable_g_transforms_mut(v);
         crate::model::scalar_freedom::reset_for_compute(transforms, state, undo_for_dynamic, undone);
         let value = self.variable_g_value_in(v, state);
-        self.variable_g_set_value(v, value);
+        self.variable_g_set_value_with(v, value, true);
         self.g_nodes[v].t_status[state.slot()] = TStatus::Exact;
     }
 
@@ -551,7 +586,7 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         crate::model::scalar_freedom::initialise_for_resolve(self.variable_g_transforms_mut(v).0);
         let value = self.variable_g_value_in(v, state);
-        self.variable_g_set_value(v, value);
+        self.variable_g_set_value_with(v, value, true);
     }
 
     /// `DCM2_variable_g_node::set_solved_status(f, at)` (slot 102, 0xb4bb30) of a public variable or of the variable

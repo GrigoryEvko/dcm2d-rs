@@ -147,8 +147,9 @@ impl<F: Application> System<F> {
     ///    bond if `g` is the first geometry +256 or the g node of the first bond, else the second bond) if its g
     ///    node (`DCM2_p_node::parametric`) is `g`. Else, a d node without the bit 0x10 of +296 gives `None`.
     /// 2. An internal equal PARAMETER_VALUE (`an_internal_equal_parameter_value`, the type 46 with an equal handler)
-    ///    on its first geometry gives `equal_para_pnode`. Slot 78 (`var_para_d_node`) of a d node of the port is
-    ///    the base function, which gives `false`. A PARAMETER_VALUE gives `None` if `g` is not its first geometry.
+    ///    on its first geometry gives `equal_para_pnode`. Then a `DCM2_var_para_d_node` (slot 78 is `true`) on its
+    ///    first geometry gives slot 182 (`var_para_pnode`). A PARAMETER_VALUE gives `None` if `g` is not its first
+    ///    geometry.
     /// 3. The p node list (+184) of the original of `g` (slot 63), from its head: for a PARAMETER_VALUE the first p
     ///    node whose parameter bond (+120) is a bond of `d`, else the first p node whose bond (+112) is a bond of
     ///    `d`.
@@ -178,6 +179,10 @@ impl<F: Application> System<F> {
                 Some(EqualLink::Parameter { p_node, .. }) => return Some(p_node),
                 Some(_) => panic!("an internal equal dimension of the type 46 has the handler of an equal parameter"),
                 None => {}
+            }
+            // Slot 78 (`var_para_d_node`, 0xb7fe40) of a `DCM2_var_para_d_node` gives `true`: slot 182.
+            if let Some(p) = self.var_para_pnode(d) {
+                return Some(p);
             }
         }
         if value && g != first {

@@ -109,9 +109,8 @@ impl<F: Application> System<F> {
     ///    to [`Self::process_equal_distance_constraints`].
     /// 7. `DCM2_pre_pre_processing::process_unusable_in_set` (0x85eb10): `process_unusable_distances` (0x85e7b0)
     ///    and `process_unusable_radii` (0x85e980) act only on a node with `inside_set`. The slice has no set.
-    /// 8. `DCM2_d_node_list::reset_discon_sides` (0x72dec0) on `dimension_list` and `system_dimension_list`: it
-    ///    clears bit 0x10 of +36 of the two end records (dimension data +32 and +40). Only
-    ///    `DCM2_p_node::get_discon_side` of a help point sets the bit, thus the port keeps no field for it.
+    /// 8. `DCM2_idimension_system::reset_discon_sides` (0x63c350): refer to `reset_discon_sides` (module
+    ///    `p_node_solve`).
     /// 9. `DCM2_g_node_list::apply` with the member pointer 2401: slot 300 (`process_discon_sides`, 0x856e10) of
     ///    each node of `unknown_list`. It walks the p list (+184). Refer to `process_discon_sides` (module
     ///    `p_node_solve`).
@@ -154,6 +153,7 @@ impl<F: Application> System<F> {
         self.process_directed_distances(p);
         self.process_equal_parameter_constraints(p);
         self.process_equal_distance_constraints(p);
+        self.reset_discon_sides(p);
         self.process_discon_sides(p);
         self.process_equal_derivative_constraints(p);
         self.process_midpoint_constraints(p);

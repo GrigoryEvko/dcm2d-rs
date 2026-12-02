@@ -534,25 +534,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_p_node::get_discon_side(q)` (0x856b60) of the p node `p` with the second p node `q`. O(b) in the bonds of
-    /// the walk of `DCM2_p_node_util::fixed_set`.
-    ///
-    /// With no fixed set of `p` ([`Self::fixed_set`]), the function calls
-    /// `DCM2_dimension_data::set_discon_side_specified(g, 0)` on the data of the d node of the bond of `p`. The port
-    /// keeps no field for that bit (refer to [`Self::get_discon_side`]).
-    ///
-    /// # Panics
-    ///
-    /// For a fixed set: `parameter_value` (0x853440), `is_discon`, and the sides of `q`.
-    fn pair_discon_side(&self, p: Id<PNode>, q: Id<PNode>) {
-        let _ = q;
-        if self.fixed_set(p).is_some() {
-            not_ported(
-                "DCM2_p_node::get_discon_side(q) of a p node with a fixed set (parameter_value, is_discon, and the \
-                 sides of q)",
-                0x85_6b60,
-            );
-        }
+    /// `DCM2_p_node::get_discon_side(q)` (0x856b60) of the p node `p` with the second p node `q`: refer to
+    /// [`Self::p_node_get_discon_side`].
+    fn pair_discon_side(&mut self, p: Id<PNode>, q: Id<PNode>) {
+        self.p_node_get_discon_side(p, Some(q));
     }
 
     /// The point P of the normal on the end `a1` and its COINCIDENT support: the steps 2 and 3 of
