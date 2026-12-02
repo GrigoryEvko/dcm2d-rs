@@ -230,7 +230,8 @@ impl<F: Application> System<F> {
     /// - `possible_common_dependee_tangent_row`: a TANGENT (type 7) with the bit 0x20 of +296 and two ends of the types
     ///   4 to 6.
     /// - `possible_end_tangent_row`: no t nodes, the bytes +368 and +448 clear, a TANGENT, and an alias parametric
-    ///   end. Then slot 66 (`parametric_limits`) of the alias ends must give limits. An ellipse has no limits.
+    ///   end. Then slot 66 (`parametric_limits`) of the alias ends must give limits. An ellipse has no limits. Refer
+    ///   to [`Self::possible_end_tangent_row`].
     /// - `possible_fixed_sing_tang_row`: the byte +448 clear, a TANGENT without the bit 0x20, no fixed parameter of the
     ///   two bonds, no t node, and an end of the types 4 to 6.
     /// - `possible_cp_parametric_row`: the byte +376 clear, a TANGENT without the bit 0x20, and a first end of the types
@@ -244,10 +245,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the body of a test after its gates (task N.3), and for the limits of an alias parametric end of a TANGENT
-    /// other than an ellipse.
+    /// At the body of a test after its gates (task N.3), and for the panics of [`Self::possible_end_tangent_row`].
     pub fn special_parametric_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
-        let _ = s;
         let node = &self.d_nodes[d];
         if node.kind != ConstraintKind::TANGENT {
             return false;
@@ -258,14 +257,10 @@ impl<F: Application> System<F> {
             node.flags & 0x20 == 0 || !(regenerated(g1) && regenerated(g2)),
             "the body of possible_common_dependee_tangent_row (0xac63b0) comes with task N.3"
         );
-        // `possible_end_tangent_row`: slot 66 of an alias end. An ellipse with no extension has no limits.
-        assert!(
-            [g1, g2]
-                .iter()
-                .all(|&g| !self.an_alias_parametric(g) || self.geometry(g).kind == GeometryKind::ELLIPSE),
-            "the limits of possible_end_tangent_row (0x457bb0) of a parametric geometry other than an ellipse come \
-             with task N.3"
-        );
+        // `possible_end_tangent_row` stops before it can give `true` (a `DCM2_end_tangent_row`).
+        if self.possible_end_tangent_row(s, d) {
+            return true;
+        }
         assert!(
             node.flags & 0x20 != 0 || !(regenerated(g1) || regenerated(g2)),
             "the body of possible_fixed_sing_tang_row (0xac3c30) comes with task N.3"

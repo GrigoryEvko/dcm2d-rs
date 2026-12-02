@@ -452,7 +452,7 @@ impl<F: Application> System<F> {
         let d48 = self.data_d(data.coincident, "+48");
         let d56 = self.data_d(data.other, "+56");
         let tangent = self.data_d(data.tangent, "+64");
-        if self.possible_end_tangent_row(tangent) {
+        if self.possible_end_tangent_row(s, tangent) {
             return None;
         }
         let bits = |x: Id<DNode>| self.d_nodes[x].flags & 0xE0;
@@ -974,28 +974,55 @@ impl<F: Application> System<F> {
         Some(h)
     }
 
-    /// `DCM2_subdiagram::possible_end_tangent_row(first, d, null, null)` (0x457bb0): `false` for a d node that is
-    /// not a TANGENT, and for a TANGENT with no alias parametric end. O(1).
+    /// `DCM2_subdiagram::possible_end_tangent_row(first, d, list, row)` (0x457bb0), the gates before the first
+    /// `dm_parametric_dimension_point`: `false` if the d node cannot have an end tangent row. O(k) in the knots of a
+    /// spline end.
     ///
-    /// `use_t_nodes`, the bytes +368 and +448 of the subdiagram, and the type also give `false` first.
+    /// 1. `use_t_nodes` of the partition, the byte +368, a type other than 7 (a TANGENT), or the byte +448 give
+    ///    `false`. The port does not write the two bytes.
+    /// 2. With no alias parametric end, the result is `false`.
+    /// 3. If only one end is an alias parametric, the other end must be a line or a circle (the types 1, 2, and 12).
+    /// 4. Slot 66 (`parametric_limits`) of each alias end must give `true`: an ellipse writes 2π and 0.0 and gives
+    ///    `false` (refer to [`Self::help_parameter_limits`]), thus an ellipse end always gives `false`.
+    ///
+    /// The steps 3 and 4 have no side effect, thus their order does not change the result.
     ///
     /// # Panics
     ///
-    /// For a TANGENT with an alias parametric end (the end tangents, task N.3, part s).
+    /// For an alias end that is not an ellipse or a spline (the panic of [`Self::help_parameter_limits`]), and for
+    /// the steps after the gates: `dm_parametric_dimension_point` (0x395140), `find_common_coi` (0x456e20),
+    /// `end_tangent` (0x4576e0), and the `DCM2_end_tangent_row` (0x6e0450) of a spline end with limits (task N.3,
+    /// part s).
     #[must_use]
-    pub fn possible_end_tangent_row(&self, d: Id<DNode>) -> bool {
-        if self.d_nodes[d].kind != ConstraintKind::TANGENT {
+    pub fn possible_end_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        if self.use_t_nodes(self.subdiagram_partition(s)) || self.d_nodes[d].kind != ConstraintKind::TANGENT {
             return false;
         }
         let first = self.d_nodes[d].bonds[0];
-        if self.an_alias_parametric(self.bonds[first].g_node) || self.an_alias_parametric(self.far_end(first)) {
-            not_ported(
-                "the alias parametric ends of possible_end_tangent_row",
-                0x45_7bb0,
-                "N.3 (part s)",
-            );
+        let ends = [self.bonds[first].g_node, self.far_end(first)];
+        let alias = ends.map(|g| self.an_alias_parametric(g));
+        if !alias[0] && !alias[1] {
+            return false;
         }
-        false
+        let line_or_circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 1 | 2 | 12);
+        for i in 0..2 {
+            if alias[i] {
+                if !self
+                    .help_parameter_limits(ends[i], "possible_end_tangent_row (0x457bb0)")
+                    .limited
+                {
+                    return false;
+                }
+            } else if !line_or_circle(ends[i]) {
+                return false;
+            }
+        }
+        not_ported(
+            "dm_parametric_dimension_point, find_common_coi, and end_tangent of possible_end_tangent_row of a spline \
+             end with limits",
+            0x45_7bb0,
+            "N.3 (part s)",
+        )
     }
 
     /// `DCM2_subdiagram::zero_curvature_line_tangent(d)` (0xac5db0): `false` for a d node that is not a TANGENT, and
@@ -1479,7 +1506,7 @@ mod tests {
                 tangent: Some(at_c3),
             }
         );
-        assert!(!s.possible_end_tangent_row(d[0]));
+        assert!(!s.possible_end_tangent_row(&sub, d[0]));
         assert!(!s.zero_curvature_line_tangent(d[0]));
         assert!(!s.zero_curvature_line_tangent(d[3]));
     }
