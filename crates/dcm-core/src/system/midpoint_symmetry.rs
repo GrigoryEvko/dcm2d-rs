@@ -39,11 +39,13 @@
 //! call makes a new line (the flag of `get_midpt_axis` is 1) and the PERPENDICULAR, and no call reaches
 //! `class_now_defined` (0x4a3910).
 
+use std::collections::HashSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{DNode, GNode, Geometry};
+use super::nodes::{Bond, DNode, GNode, Geometry};
 use super::type_classes::{FcState, GComp};
 use super::{Partition, System};
 use crate::branch::{jb, jbe};
@@ -61,6 +63,10 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The double at 0xba0cd8 (0x3fe6a09e667f3bcc) of `get_midpt_axis`: one bit less than the nearest double to the
 /// square root of 0.5.
 const AXIS_COSINE: f64 = f64::from_bits(0x3fe6_a09e_667f_3bcc);
+/// The depth at which `mstar_check_resolvable` (0x6e50e0) gives 0
+const MSTAR_DEPTH_LIMIT: i32 = 6;
+/// The code 4 of slot 165 (`resolvable`): the node is resolvable
+const RESOLVABLE: i32 = 4;
 
 impl<F: Application> System<F> {
     /// `DCM2_replace_midpoints_with_symmetry(dimension_list, system_dimension_list)` (0x6ef160) on the partition `p`.
@@ -139,8 +145,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set graph node and the path of `mstar_check_resolvable` (task
-    /// B.4). As [`Self::circular_closed_patterned`] and slot 165.
+    /// For a set graph node (task B.4). As [`Self::circular_closed_patterned`], [`Self::mstar_check_resolvable`],
+    /// and slot 165.
     fn leave_as_midpoint(&mut self, star: Id<GNode>) -> bool {
         let data = self.g_nodes[star].star.as_ref().expect("a star g node has its data");
         let centre_d = data.d_nodes[2].expect("a midpoint star has its third star d node (+544)");
@@ -177,7 +183,140 @@ impl<F: Application> System<F> {
         if !self.coincident_to(centre, line) {
             return false;
         }
-        panic!("mstar_check_resolvable (0x6e50e0) of DCM2_midpt_star::leave_as_midpoint (0x6eee49) comes with task B.4")
+        let mut flagged = HashSet::new();
+        for g in [gact, goth, line] {
+            flagged.extend(self.stack_identicals(g));
+        }
+        let mut passive = Vec::new();
+        let acted = self.mstar_check_resolvable(centre, &mut passive, &mut flagged, 0);
+        while let Some((h, before)) = passive.pop() {
+            self.activate_bond(h);
+            let list = self.g_nodes[self.bonds[h].g_node].bonds;
+            move_to_list(&mut self.bonds, &mut self.bond_lists, h, Some(list), before);
+        }
+        acted && self.midpoint_bias_test(resolved, gact, goth)
+    }
+
+    /// The static `mstar_check_resolvable(g, bonds, places, flag, nodes, depth)` (0x6e50e0) of
+    /// `DCM2_midpt_star::leave_as_midpoint`: `true` if `g` becomes resolvable after the passive steps of
+    /// [`Self::mstar_resolve_node`] on it or on the nodes after it. O(b⁶) in the bonds, plus slot 165.
+    ///
+    /// 1. The depth 6 gives `false`. Else `g` gets the flag (and goes on the stack of the nodes to reset). A set of
+    ///    `g` (`my_set`) gives `false`.
+    /// 2. With n the active count of `g` (+16): if the freedoms of its geometry (`DCM2_gm_degrees_of_freedom`) are n
+    ///    or more and slot 165 (`resolvable(null, null, true, null)`) gives 4, `mstar_resolve_node(g)`, and the result
+    ///    is `true`.
+    /// 3. Else each of the first n bonds of the list of `g`, the last first: a bond that is not passive, to a node
+    ///    with no flag, whose d node has the type 1, 2, or 4 to 7, or the type 0 and is not a system d node (slot
+    ///    129), gives the function on the other node at the depth plus 1. The results are not read.
+    /// 4. Then with m the new active count: if n is more than m, the freedoms are m or more, and slot 165 gives 4,
+    ///    `mstar_resolve_node(g)`, and the result is `true`. Else `false`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::resolvable_code`].
+    fn mstar_check_resolvable(
+        &mut self,
+        g: Id<GNode>,
+        passive: &mut Vec<(Id<Bond>, Option<Id<Bond>>)>,
+        flagged: &mut HashSet<Id<GNode>>,
+        depth: i32,
+    ) -> bool {
+        if depth == MSTAR_DEPTH_LIMIT {
+            return false;
+        }
+        flagged.insert(g);
+        if self.my_set(g).is_some() {
+            return false;
+        }
+        let freedoms = i64::from(self.geometry(g).kind.freedoms());
+        let n = self.g_nodes[g].bond_counts.0[0];
+        if freedoms >= i64::from(n) && self.resolvable_code(g) == RESOLVABLE {
+            self.mstar_resolve_node(g, passive);
+            return true;
+        }
+        for h in self.active_bonds(g).into_iter().rev() {
+            if self.bonds[h].passive {
+                continue;
+            }
+            let other = self.other_node(h);
+            if flagged.contains(&other) {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let go = match self.d_nodes[d].kind.0 {
+                0 => {
+                    let p = self.partition_of_d(d);
+                    self.d_nodes[d].links.list_field() != Some(self.partitions[p].system_dimensions)
+                }
+                1 | 2 | 4..=7 => true,
+                _ => false,
+            };
+            if go {
+                self.mstar_check_resolvable(other, passive, flagged, depth + 1);
+            }
+        }
+        let m = self.g_nodes[g].bond_counts.0[0];
+        if n > m && freedoms >= i64::from(m) && self.resolvable_code(g) == RESOLVABLE {
+            self.mstar_resolve_node(g, passive);
+            return true;
+        }
+        false
+    }
+
+    /// The static `mstar_resolve_node(g, bonds, places)` (0x6e4b00): each of the first n bonds of the list of `g`
+    /// (n the active count, +16), from the head. O(b).
+    ///
+    /// - For a star d node (slot 324): `DCM2_star_d_node::other_two_bonds` (0x9cc0a0) gives the two other star d nodes
+    ///   of its star, and the bond of each on its end geometry becomes passive.
+    /// - Else the pair of the bond (the bond on the other node) becomes passive.
+    ///
+    /// Each passive step is `passify_bond` (0x6e4920): the place of the bond (its next bond, or null for the head of
+    /// its list) and the bond go on the two stacks, and then `DCM2_h_node::passify`. The caller makes the bonds active
+    /// again, the last first, each at its place.
+    fn mstar_resolve_node(&mut self, g: Id<GNode>, passive: &mut Vec<(Id<Bond>, Option<Id<Bond>>)>) {
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let targets = match self.star_of_d(d) {
+                Some(star) => self.star_other_two(star, d).map(|x| self.d_nodes[x].bonds[0]).to_vec(),
+                None => vec![self.bonds[h].pair.expect("a bond of a d node has a pair")],
+            };
+            for t in targets {
+                let list = self.g_nodes[self.bonds[t].g_node].bonds;
+                let place = (self.bond_lists[list].head() != Some(t))
+                    .then(|| self.bonds[t].links.next())
+                    .flatten();
+                self.passify_bond(t);
+                passive.push((t, place));
+            }
+        }
+    }
+
+    /// `DCM2_star_d_node::other_two_bonds(&a, &b)` (0x9cc0a0) of the star d node `d` of `star`: with C the end of the
+    /// third star d node (+544), the two end d nodes (+528, +536) if the end of `d` is C, else the partner d node of
+    /// `d` (`DCM2_star_node::partner_bond`) and the third d node. O(1).
+    fn star_other_two(&self, star: Id<GNode>, d: Id<DNode>) -> [Id<DNode>; 2] {
+        let nodes = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("a star g node has its data")
+            .d_nodes;
+        let [d1, d2, d3] = nodes.map(|x| x.expect("a star g node has three star d nodes"));
+        let end = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        if self.bonds[self.d_nodes[d3].bonds[0]].g_node == end {
+            [d1, d2]
+        } else {
+            let partner = if d == d1 {
+                d2
+            } else {
+                assert!(
+                    d == d2,
+                    "partner_bond (DCM2_star_node, 0x9cd2b0) of a d node that is not an end of the star gives null"
+                );
+                d1
+            };
+            [partner, d3]
+        }
     }
 
     /// `DCM2_midpt_star::find_common_circle(null)` (0x6e5a70) of the midpoint star `star`: `true` if a circle is

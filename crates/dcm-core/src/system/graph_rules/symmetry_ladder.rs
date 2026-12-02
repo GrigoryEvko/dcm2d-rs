@@ -941,9 +941,10 @@ impl<F: Application> System<F> {
     /// `equivalent(s1, s2)` is `true`, the bond of `DCM2_g_node_util::constrained_by_type(s1, type, s2, class)`
     /// (0x608980) also goes onto the stack. The result is the stack.
     ///
-    /// # Panics
-    ///
-    /// For a contradiction (the state 5) in a class: task B.4.
+    /// With a contradiction (the state 5) in a class, the walk of the items does not occur, and the bond of
+    /// `constrained_by_type` goes onto the stack with no test of `equivalent` (`LABEL_16`). The original calls
+    /// `equivalent` there, but it does not read the result. Measured in the CAD seed 24218 after the MIDPOINT of
+    /// `imply_midpoints_from_equal_distances` (task C.1gt).
     fn find_rung_bonds(&self, ladder: &Ladder, s1: Id<GNode>, s2: Id<GNode>) -> Option<Vec<Id<Bond>>> {
         let tt = self.active_tt(ladder.p);
         let t1 = self
@@ -954,11 +955,13 @@ impl<F: Application> System<F> {
             .type_class(s2, GComp::of_kind(self.geometry(s2).kind), tt);
         let classes = &self.type_classes;
         let c1 = &classes.classes[t1];
-        assert!(
-            !c1.includes_contradiction() && t2.is_none_or(|t| !classes.classes[t].includes_contradiction()),
-            "find_rung_bonds (0xa994a0) of a type class with a contradiction comes with task B.4"
-        );
         let mut stack = Vec::new();
+        // A contradiction in a class (0xa99504 and 0xa99530): no walk of the items, and the bond of
+        // `constrained_by_type` goes onto the stack also if the two sides are not equivalent.
+        if c1.includes_contradiction() || t2.is_some_and(|t| classes.classes[t].includes_contradiction()) {
+            stack.extend(self.constrained_by_type(s1, ladder.kind, s2, ladder.class));
+            return Some(stack);
+        }
         for &i in &c1.items {
             let Some(item) = classes.item(i) else {
                 continue;
