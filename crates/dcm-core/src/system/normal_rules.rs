@@ -65,8 +65,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a candidate pair: the measure of the two normals and the `DCM2_id_pruner` come with task B.4. For a node
-    /// with members (task B.5).
+    /// For a candidate pair: the measure of the two normals and the `DCM2_id_pruner` come with task B.4. For a
+    /// relative transform node with members (task B.5). A set (the type bits 0x4000380) gets the static function,
+    /// then each of its members.
     pub(crate) fn prune_identical_normals(&self, p: Id<Partition>) {
         if self.partitions[p].global_data.normals == 0 {
             return;
@@ -75,25 +76,42 @@ impl<F: Application> System<F> {
             if self.geometry(a).type_bit & NOT_GEOMETRY != 0 {
                 continue;
             }
-            self.assert_no_members(a, "DCM2_prune_identical_normals (0x73f080)");
-            let class = self.g_nodes[self.offset_base(a)].identity_class;
-            if class <= 0 {
-                continue;
-            }
-            for h1 in self.normal_bonds_from_top(a) {
-                let b = self.other_node(h1);
-                let pair = self.bonds[h1].pair;
-                for h2 in self.normal_bonds_from_top(b) {
-                    if Some(h2) == pair {
-                        continue;
-                    }
-                    let far = self.offset_base(self.other_node(h2));
-                    assert!(
-                        self.g_nodes[far].identity_class != class,
-                        "two NORMAL d nodes between the same identity classes in DCM2_prune_identical_normals \
-                         (0x73da50, DCM2_st_same_normal and DCM2_id_pruner) come with task B.4"
-                    );
+            self.identical_normals_of(a);
+            if self.is_app_set(a) {
+                // The members of the set (slot 26), from the head, get the static function too.
+                for m in self.set_members(a) {
+                    self.identical_normals_of(m);
                 }
+            } else {
+                self.assert_no_members(a, "DCM2_prune_identical_normals (0x73f080)");
+            }
+        }
+    }
+
+    /// The static `prune_identical_normals(g, flag)` (0x73da50) of the node `a` for [`Self::prune_identical_normals`].
+    /// O(b²) in the NORMAL bonds.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate pair (task B.4).
+    fn identical_normals_of(&self, a: Id<GNode>) {
+        let class = self.g_nodes[self.offset_base(a)].identity_class;
+        if class <= 0 {
+            return;
+        }
+        for h1 in self.normal_bonds_from_top(a) {
+            let b = self.other_node(h1);
+            let pair = self.bonds[h1].pair;
+            for h2 in self.normal_bonds_from_top(b) {
+                if Some(h2) == pair {
+                    continue;
+                }
+                let far = self.offset_base(self.other_node(h2));
+                assert!(
+                    self.g_nodes[far].identity_class != class,
+                    "two NORMAL d nodes between the same identity classes in DCM2_prune_identical_normals \
+                     (0x73da50, DCM2_st_same_normal and DCM2_id_pruner) come with task B.4"
+                );
             }
         }
     }

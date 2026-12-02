@@ -650,23 +650,47 @@ impl<F: Application> System<F> {
     /// points. The new d nodes go into D. O(n) nodes, plus O(f²) pairs.
     ///
     /// The nodes of an identity class after the first one ("gfil", the test at 0x25de1a) get no test. They come
-    /// after the other fixed nodes. `a2` goes into the byte +33, which acts only on nodes that are not fixed: refer
-    /// to [`BetweenFixed`].
+    /// after the other fixed nodes. `a2` goes into the byte +33: refer to [`Self::keep_free_nodes`].
+    ///
+    /// A set g node that is not dragged goes to the list "g_sets" (decompiled line 466). After the first loop, each
+    /// set of "g_sets", from the head, gives its members (from the head of the member list): a fixed member (+140 is
+    /// 0) gets the number minus the number of the set and goes to "g_fixed". A free member of a free set goes to "gt",
+    /// which goes back into the member list. After the steps of "g_fixed", `restore_set_members(g_fixed, g_sets)`
+    /// (0x257760) puts the members back into their sets. With the byte +32 equal to 0, each free set then gets
+    /// `add_angular_constraints` and `add_concentrics` of its member list. At the end "g_fixed", "g_sets", and
+    /// "g_drag_fixed" go to the head of the unknown list.
+    ///
+    /// # Panics
+    ///
+    /// For a member of a fixed set that is not fixed (the drag tests of the decompiled lines 489 thru 506), and for a
+    /// dragged set with members (the decompiled lines 373 thru 430): task C.1gm.
     pub(crate) fn add_equivalents(&mut self, b: BetweenFixed) {
         let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
             return;
         }
         let (fixed, temp, gfil) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
-        let (drag_fixed, trans_only) = (self.temporary_list(), self.temporary_list());
+        let (drag_fixed, trans_only, sets) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
             self.g_nodes[g].number = counter;
             counter += 1;
-            let target = self.equivalents_list(g, [fixed, drag_fixed, trans_only, temp]);
+            let target = if self.is_app_set(g) && !self.being_dragged_directly(g, true) {
+                sets
+            } else {
+                assert!(
+                    !self.is_app_set(g) || self.set_members(g).is_empty(),
+                    "the members of a dragged set in DCM2_between_fixed::add_equivalents (0x25d930) come with task \
+                     C.1gm"
+                );
+                self.equivalents_list(g, [fixed, drag_fixed, trans_only, temp])
+            };
             self.ph(g, target);
         }
         self.bulk(temp, unknown);
+        for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
+            self.take_fixed_members_for_equivalents(set, fixed);
+        }
         let mut flagged = HashSet::new();
         while let Some(g) = self.g_lists[fixed].head() {
             let target = if flagged.contains(&g) { gfil } else { temp };
@@ -680,14 +704,62 @@ impl<F: Application> System<F> {
         self.add_angular_constraints(b, drag_fixed);
         self.add_concentrics(b, drag_fixed);
         self.bulk(gfil, fixed);
+        self.restore_set_members(fixed, sets);
+        if !b.in_partition {
+            for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
+                if self.g_nodes[set].fixed != FixedState::FIXED {
+                    let members = self.set_members_list(set);
+                    self.add_angular_constraints(b, members);
+                    self.add_concentrics(b, members);
+                }
+            }
+        }
         self.bulk(fixed, unknown);
+        self.bulk(sets, unknown);
         self.bulk(drag_fixed, unknown);
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             self.g_nodes[g].number = 0;
         }
-        for list in [fixed, temp, gfil, drag_fixed, trans_only] {
+        for list in [fixed, temp, gfil, drag_fixed, trans_only, sets] {
             self.drop_list(list);
         }
+    }
+
+    /// The loop of the members of the set `set` in `add_equivalents` (0x25d930, decompiled lines 466 thru 510). O(m).
+    ///
+    /// # Panics
+    ///
+    /// For a free member of a fixed set: task C.1gm.
+    fn take_fixed_members_for_equivalents(&mut self, set: Id<GNode>, fixed: Id<NodeList<GNode>>) {
+        let members = self.set_members_list(set);
+        let gt = self.temporary_list();
+        let number = self.g_nodes[set].number;
+        while let Some(m) = self.g_lists[members].head() {
+            if self.g_nodes[m].fixed == FixedState::FIXED {
+                self.g_nodes[m].number = number.wrapping_neg();
+                self.ph(m, fixed);
+                continue;
+            }
+            assert!(
+                self.g_nodes[set].fixed != FixedState::FIXED,
+                "a free member of a fixed set in DCM2_between_fixed::add_equivalents (0x25d930) comes with task C.1gm"
+            );
+            self.ph(m, gt);
+        }
+        self.bulk(gt, members);
+        self.drop_list(gt);
+    }
+
+    /// `true` for the first test of `add_concentrics` and `add_angular_constraints` (0x25d4a0 lines 29 to 36, 0x259ec0
+    /// lines 128 to 158): a node with no active bond that is free (+140 is not 0) goes to "g_done" with no test, if
+    /// the manager globals byte +19 and the byte +33 (the argument `a2` of `add_equivalents`, the argument of
+    /// `prune_overconstrained` in the prune, and 0 in `partition()`) are 0. O(1).
+    fn keep_free_nodes(&self, b: BetweenFixed, g: Id<GNode>) -> bool {
+        let byte_33 = !b.in_partition && self.partitions[b.system].autocon_prune;
+        !self.globals.use_best_code
+            && self.g_nodes[g].bond_counts.0[0] == 0
+            && self.g_nodes[g].fixed != FixedState::FIXED
+            && !byte_33
     }
 
     /// The list of the first loop of `add_equivalents` (0x25d930, decompiled lines 313 thru 460) for the node `g`:
@@ -699,8 +771,8 @@ impl<F: Application> System<F> {
     ///   angular geometry (`an_angular_geometry(false)`) with the drag type 1 (translation) goes to
     ///   "g_trans_only_fixed", and each other node goes to "g_temp".
     ///
-    /// A set g node keeps the path of the port before the drag branch (the fixed state only): the list "g_sets" and
-    /// the walk of its members (decompiled lines 466 thru 510) are not in the port.
+    /// A dragged set g node with no member keeps the path of the port before the drag branch (the fixed state only).
+    /// A set that is not dragged goes to "g_sets" in [`Self::add_equivalents`].
     fn equivalents_list(
         &self,
         g: Id<GNode>,
@@ -729,8 +801,8 @@ impl<F: Application> System<F> {
     /// points go to "g_points" in the order of L. Then the points with the circles, and the circles with the circles
     /// (0x25ce40). At the end L is [the lines] ++ [the points and the circles with their partners]. O(f²).
     ///
-    /// The first test of the loop (decompiled lines 29 to 36) moves a node that is not fixed and has no active bond
-    /// to "g_done". L holds only fixed nodes, thus the test is always false.
+    /// The first test of the loop (decompiled lines 29 to 36, [`Self::keep_free_nodes`]) moves a node that is not
+    /// fixed and has no active bond to "g_done". It acts on the member list of a set.
     fn add_concentrics(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() < 2 {
@@ -740,7 +812,7 @@ impl<F: Application> System<F> {
         let (done, temp, points) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
             let kind = self.geometry(g).kind;
-            if !has_type(CONCENTRIC_TYPES, kind) {
+            if self.keep_free_nodes(b, g) || !has_type(CONCENTRIC_TYPES, kind) {
                 self.ph(g, done);
             } else if kind != GeometryKind::POINT {
                 self.ph(g, temp);
@@ -834,22 +906,36 @@ impl<F: Application> System<F> {
     /// with gdb: L is [the spline, the point] at the call, and the unknown list of main is [the spline, the point, the
     /// free point] at the next step (`add_equivalents_to_sets`). Thus the refresh reads the spline first.
     ///
-    /// The tests that the port does not do, because L holds only fixed nodes and no set: the move of a node that is
-    /// not fixed and has no active bond (decompiled lines 128 to 158), the frozen state of `global_fixed_state`, and
-    /// the tests of `my_set` (lines 168 to 189 and 205 to 210).
+    /// The first loop moves a node that is not fixed and has no active bond to "g_done" ([`Self::keep_free_nodes`],
+    /// decompiled lines 128 to 158). Before the tests of a pair (g, h), h goes to "g_done" with no test if the global
+    /// fixed state of g or of h is 1 (frozen), if g and h are fixed and L is the member list of a set S (`my_set` of
+    /// the head of L), or if g is a line with an identity class (+144 more than 0) that h shares, with S (decompiled
+    /// lines 168 to 189). The two members of a set get no local type class (refer to `add_to_set`).
     ///
     /// # Panics
     ///
-    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), and where
-    /// [`crate::construct::geometry::BondGeometry::direction`] panics.
+    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), where
+    /// [`crate::construct::geometry::BondGeometry::direction`] panics, and for the member list of an anisotropically
+    /// scalable set (task C.1gm).
     fn add_angular_constraints(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
-        if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+        if nodes.len() < 2 {
             return;
         }
+        let set = self.my_set(nodes[0]);
+        assert!(
+            set.is_none_or(|s| !self.app_set_data(s).kind.anisotropic()),
+            "the perpendiculars of the members of an anisotropically scalable set in add_angular_constraints \
+             (0x259ec0) come with task C.1gm"
+        );
         let angular = self.globals.resolutions.angular;
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let target = if self.an_angular_geometry(g) { temp } else { done };
+            let target = if self.keep_free_nodes(b, g) || !self.an_angular_geometry(g) {
+                done
+            } else {
+                temp
+            };
             self.ph(g, target);
         }
         self.bulk(temp, list);
@@ -865,6 +951,18 @@ impl<F: Application> System<F> {
             let mut ok = !perpendicular_done.contains(&g);
             let mut u = None;
             while let Some(h) = self.g_lists[list].head() {
+                let frozen = self.global_fixed_state(h) == 1 || self.global_fixed_state(g) == 1;
+                let held = |s: &Self, x: Id<GNode>| s.g_nodes[x].fixed == FixedState::FIXED;
+                let fixed_in_set = held(self, h) && held(self, g) && set.is_some();
+                let class = self.g_nodes[g].identity_class;
+                let same_line = class > 0
+                    && self.g_nodes[h].identity_class == class
+                    && self.geometry(g).kind == GeometryKind::LINE
+                    && set.is_some();
+                if frozen || fixed_in_set || same_line {
+                    self.ph(h, done);
+                    continue;
+                }
                 let v = direction(self, h);
                 let u = *u.get_or_insert_with(|| direction(self, g));
                 // `DCM2_geometries_parallel(g, h)` and `DCM2_geometries_perpendicular(g, h)` (0x5c00e0 and 0x5c0160)

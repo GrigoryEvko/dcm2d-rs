@@ -426,7 +426,8 @@ impl<F: Application> System<F> {
     /// 2), or `BI_SCALABLE` (slot 27) spline goes into its stack. A `FLEXIBLE` spline goes into no stack.
     pub(crate) fn process_splines_wrt_sets(&mut self, list: Id<NodeList<GNode>>) {
         let mut stacks: [Vec<Id<GNode>>; 4] = Default::default();
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        // `DCM2_g_node_iter` (0x5f9970) walks the members of a set after the set.
+        for g in self.g_list_tree(list) {
             if self.geometry(g).kind != GeometryKind::SPLINE {
                 continue;
             }

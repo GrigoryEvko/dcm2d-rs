@@ -585,17 +585,21 @@ impl<F: Application> System<F> {
     /// `set_p_node_statuses(list)` (0x62e1e0) at the end of `process_g_node_statuses` (0x633df0):
     /// [`Self::g_set_p_node_statuses`] on each node of `list`, from the head. O(n) in the nodes and their p nodes.
     ///
-    /// A node with a set type bit (0x4000380) also gives the call to each member of slot 26. The port has no member
-    /// list, thus it stops for such a node in a partition with a p node.
+    /// A node with a set type bit (0x4000380) also gives the call to each member of slot 26, from the head.
     ///
     /// # Panics
     ///
-    /// For a set node in a partition with p nodes (task B.5), and for the panics of [`Self::g_set_p_node_statuses`].
+    /// For a relative transform node in a partition with p nodes (the port keeps no member list for it, task B.5),
+    /// and for the panics of [`Self::g_set_p_node_statuses`].
     pub fn set_p_node_statuses(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>) {
         const SET_TYPE_BITS: u32 = 0x0400_0380;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             self.g_set_p_node_statuses(g);
-            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            if self.is_app_set(g) {
+                for m in self.set_members(g) {
+                    self.g_set_p_node_statuses(m);
+                }
+            } else if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
                 self.stop_at_p_nodes_in(p, "set_p_node_statuses of the members of a set", 0x62_e1e0);
             }
         }

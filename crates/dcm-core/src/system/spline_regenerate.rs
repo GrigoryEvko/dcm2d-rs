@@ -104,15 +104,28 @@ impl<F: Application> System<F> {
     /// base node data (0x277120) gives `true`. A spline uses [`Self::spline_regenerate_spline_or_conic`], and a conic
     /// uses [`Self::conic_regenerate_spline_or_conic`].
     ///
+    /// A set node gives the result of the same function on its member list (slot 26).
+    ///
     /// # Panics
     ///
-    /// For a set node (its member list, task B.5), and for the stops of the two regenerate functions.
+    /// For a relative transform node (the port keeps no member list for it, task B.5), and for the stops of the two
+    /// regenerate functions.
     fn regenerate_splines_and_conics(&mut self, list: Id<NodeList<GNode>>, a1: bool, a2: bool) -> bool {
         let mut result = true;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let (kind, type_bit) = (self.geometry(g).kind, self.geometry(g).type_bit);
+            if self.is_app_set(g) {
+                let members = self.set_members_list(g);
+                if !self.regenerate_splines_and_conics(members, a1, a2) {
+                    result = false;
+                }
+                continue;
+            }
             if type_bit & SET_TYPE_BITS != 0 {
-                panic!("the members of a set in regenerate_splines_and_conics (0x62edd0) come with task B.5");
+                panic!(
+                    "the members of a relative transform node in regenerate_splines_and_conics (0x62edd0) come with \
+                     task B.5"
+                );
             }
             let ok = match kind {
                 GeometryKind::SPLINE => self.spline_regenerate_spline_or_conic(g, a1, a2),

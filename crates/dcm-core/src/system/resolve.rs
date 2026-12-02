@@ -2213,8 +2213,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::passify_all_active()` (slot 181, 0x904990). O(n) in the bonds.
     ///
-    /// A fixed or frozen node with more than one active bond gets `rearrange_between_fixed` first (the call at
-    /// 0x904a73, `System::rearrange_between_fixed`). `my_set` is null in the port. Then each active bond of the node,
+    /// A fixed or frozen node, or a node in a fixed set (`my_set` with +140 equal to 0), with more than one active
+    /// bond gets `rearrange_between_fixed` first (the call at 0x904a73, `System::rearrange_between_fixed`). Then each
+    /// active bond of the node,
     /// from the head: its d node gets the status 11. `valid_within_scalable_set`
     /// (slot 264) is false in the slice, thus the pair bond (h +64) in the list of the partner becomes passive.
     /// `free_subgraph` (slot 61, 0x400cc0) does nothing without a variable (d +128). For a star d node it is
@@ -2225,7 +2226,8 @@ impl<F: Application> System<F> {
     ///
     /// Where `rearrange_between_fixed` panics.
     pub fn passify_all_active(&mut self, g: Id<GNode>) {
-        if self.g_nodes[g].fixed.0 <= 1 && self.g_nodes[g].bond_counts.0[0] > 1 {
+        let fixed_set = self.my_set(g).is_some_and(|s| self.g_nodes[s].fixed.0 == 0);
+        if (self.g_nodes[g].fixed.0 <= 1 || fixed_set) && self.g_nodes[g].bond_counts.0[0] > 1 {
             self.rearrange_between_fixed(g);
         }
         for h in self.active_bonds(g) {
