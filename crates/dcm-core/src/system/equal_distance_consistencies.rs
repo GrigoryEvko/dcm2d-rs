@@ -277,7 +277,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::any_equal_distances()` (0x464930): `true` if `store_all_active_equal_dist` of `g` pushes a bond.
     /// O(b) in the bonds of the identicals of `g`.
-    fn any_equal_distances(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn any_equal_distances(&self, g: Id<GNode>) -> bool {
         let mut stack = Vec::new();
         self.store_all_active_equal_dist(g, None, &mut stack);
         !stack.is_empty()
