@@ -1054,23 +1054,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::constraint_solvability_state(1, 2, 0)` (slot 276, 0x3ffe90) of an internal distance. O(1).
     ///
-    /// A free end (with no bit 27 of +488 and no bit 3 of +492) gives 4, as with each graph of
-    /// [`Self::constraint_solvability_state`]. The measure of `b4_equal_distance` sees the path of a result more than
-    /// 1 for each internal distance (two calls of `distance_in_parallel`).
-    ///
-    /// # Panics
-    ///
-    /// If no end is free: the graph 2 needs `effective_fixed_state` (0x5e63a0), task L.3.
+    /// The handler of an internal distance gives a null `equal_parameter_handler` (slot 8, 0x471360), thus the
+    /// computer (0x540420) holds only the two ends (the bond members 1), with the graph 2: `effective_fixed_state`
+    /// (0x5e63a0) gives the fixed state of each end. The measure of `b4_equal_distance` sees the path of a result
+    /// more than 1 for each internal distance (two calls of `distance_in_parallel`).
     fn equal_solvability_state(&self, d: Id<DNode>) -> i32 {
-        let free = self.equal_ends(d).iter().any(|&x| {
-            let node = &self.g_nodes[x];
-            node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == super::nodes::FixedState::FREE
-        });
-        assert!(
-            free,
-            "constraint_solvability_state(1, 2) (0x3ffe90) of an internal distance with no free end comes with task L.3"
-        );
-        4
+        self.computer_solvability_state(d, None, &[], 2, false)
     }
 
     /// `DCM2_g_node_util::distance_in_parallel(d)` (0x6041b0): a DISTANCE d node from g1 to a g node of the identity
