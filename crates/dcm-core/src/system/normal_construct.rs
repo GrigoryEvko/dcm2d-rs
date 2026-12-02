@@ -222,7 +222,7 @@ impl<F: Application> System<F> {
         let [h1, h2] = if circle {
             self.normal_help_points(d).map(EndHelp::Vector)
         } else {
-            self.curve_normal_help_points(d)
+            self.curve_normal_help_points(d, true)
         };
         let alignment = self.d_nodes[d].data.alignments[3];
         let mut stack = Vec::new();
@@ -828,11 +828,17 @@ mod tests {
         assert_eq!(tangent, Some(Vec2::new(0.0, 1.0)));
     }
 
-    /// A NORMAL of a line and an ellipse with the help parameter 0.3, and option 10290 at 1.
+    /// A NORMAL of the line y = 0.5 and an ellipse with the help parameter 0.3, and option 10290 at 1.
     fn line_and_ellipse() -> (System<TestApp>, Id<DNode>) {
+        line_at_and_ellipse(0.5)
+    }
+
+    /// A NORMAL of the horizontal line y = `y` and the ellipse with the centre (0, 0), the major radius 2 along x, and
+    /// the minor radius 1, with the help parameter 0.3 on the ellipse, and option 10290 at 1.
+    fn line_at_and_ellipse(y: f64) -> (System<TestApp>, Id<DNode>) {
         let mut app = TestApp::default();
         app.shapes.extend([
-            (1, Shape::Line([-5.0, 0.5], [1.0, 0.0])),
+            (1, Shape::Line([-5.0, y], [1.0, 0.0])),
             (2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0)),
         ]);
         app.dimensions.insert(9, (DType::Normal, 0.0));
@@ -850,7 +856,7 @@ mod tests {
     #[test]
     fn the_help_points_of_a_line_and_an_ellipse_are_their_intersection() {
         let (s, d) = line_and_ellipse();
-        let [hl, he] = s.curve_normal_help_points(d);
+        let [hl, he] = s.curve_normal_help_points(d, true);
         let EndHelp::Vector(p) = hl else {
             panic!("the line has a help vector")
         };
@@ -859,6 +865,34 @@ mod tests {
         };
         assert!((p - Vec2::new(d3u::maths::sqrt(3.0), 0.5)).length() < 1.0e-12);
         assert!((t.base - core::f64::consts::FRAC_PI_6).abs() < 1.0e-12);
+    }
+
+    /// `satisfied` with no supports: `get_help_points(false)` gives the normal turning point of the ellipse near the
+    /// help parameter 0.3, the parameter 0 at the point (2, 0), where the tangent is perpendicular to the line. The
+    /// NORMAL is satisfied only if that point is on the line.
+    #[test]
+    fn a_line_through_the_normal_point_of_the_ellipse_satisfies_the_normal() {
+        let (s, d) = line_at_and_ellipse(0.0);
+        let [_, he] = s.curve_normal_help_points(d, false);
+        let EndHelp::Parameter(t) = he else {
+            panic!("the ellipse has a help parameter")
+        };
+        assert!(t.base.abs() < 1.0e-12, "{t:?}");
+        assert!(s.d_node_satisfied(d));
+        let (s, d) = line_at_and_ellipse(0.5);
+        assert!(!s.d_node_satisfied(d));
+    }
+
+    /// `l_pa_normal_satisfied` gives `true` with no help parameter on the curve end, or with a discontinuity side that
+    /// is not 2.
+    #[test]
+    fn the_normal_test_needs_a_help_parameter_and_the_default_side() {
+        let (s, d) = line_at_and_ellipse(0.5);
+        let [line, ellipse] = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        let [_, he] = s.curve_normal_help_points(d, false);
+        assert!(!s.l_pa_normal_satisfied(line, ellipse, Some(he), PN_DEFAULT));
+        assert!(s.l_pa_normal_satisfied(line, ellipse, Some(he), 1));
+        assert!(s.l_pa_normal_satisfied(line, ellipse, None, PN_DEFAULT));
     }
 
     /// The curve end makes the point P, its COINCIDENT and TANGENT supports, their p nodes, and the EQUAL_PARAMETER d

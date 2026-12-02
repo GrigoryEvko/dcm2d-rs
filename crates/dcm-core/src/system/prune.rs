@@ -107,6 +107,19 @@ impl RuleFlags {
         }
         self.late_rules = false;
     }
+
+    /// The writes of the flags before the jump to the start of the rules (0x6447d0) after
+    /// `DCM2_prune_identical_equal_distances` (line 684) gives `true`. O(1).
+    ///
+    /// The call site (0x644cdd) writes the result into `[rbp−0x1AD0]`, and the site 0x646945 writes it into
+    /// `[rbp−0x1AC0]` and `[rbp−0x1AE4]`. The register r14 and `[rbp−0x1AE8]` keep their values. The rule comes before
+    /// the line 909, thus [`Self::late_rules`] is false.
+    pub(crate) fn start_again_after_equal_distances(&mut self) {
+        self.simple_constraints = true;
+        self.alignments = true;
+        self.equivalents = true;
+        self.late_rules = false;
+    }
 }
 
 /// The stop of one pass of the rules of `prune_overconstrained` (0x644410) before the end of the loop.
@@ -116,6 +129,9 @@ pub(crate) enum PassStop {
     Abort,
     /// A rule gave `true`: the rules start again at 0x6447d0, after [`RuleFlags::start_again`]
     Again,
+    /// `DCM2_prune_identical_equal_distances` (line 684) gave `true`: the rules start again at 0x6447d0, after
+    /// [`RuleFlags::start_again_after_equal_distances`]
+    AgainAfterEqualDistances,
 }
 
 /// The result of a part of one pass of the rules.
@@ -281,6 +297,7 @@ impl<F: Application> System<F> {
                 Ok(counts) => break counts,
                 Err(PassStop::Abort) => return false,
                 Err(PassStop::Again) => flags.start_again(),
+                Err(PassStop::AgainAfterEqualDistances) => flags.start_again_after_equal_distances(),
             }
         };
         // The reset of the line 1562, the test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the
@@ -517,6 +534,11 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         if !flags.alignments {
             self.alignment_specified_stage(p, handler);
+        }
+        // `DCM2_prune_identical_equal_distances(unknown_list, global data)` (line 684, 0x644cd8). The call site writes
+        // the result into `[rbp−0x1AD0]`: the result `false` keeps the value `false` of the line 601.
+        if self.prune_identical_equal_distances(p) {
+            return Err(PassStop::AgainAfterEqualDistances);
         }
         self.guard_occ_circle_radius_distances(p);
         self.guard_prune_identical_pins(p);

@@ -22,6 +22,8 @@
 //! - `concentric_points`: `DCM2_imply_identical_concentric_points` (0xa3ed10, decompiled line 843) with
 //!   `collect_concentric_points` (0xa2b710).
 //! - `identical_circles`: `DCM2_prune_implied_identical_circles` (0xa3bd00, decompiled line 819).
+//! - `identical_equal_distances`: `DCM2_prune_identical_equal_distances` (0x8c59b0, decompiled line 684) with
+//!   `DCM2_prune_equal_distance_case_2` (0x87e600).
 //! - `prune_identical`: `DCM2_prune_identical` (0xa405e0, decompiled lines 616 and 1577) with `gn_prune_identical`
 //!   (0xa3f4e0) and `DCM2_id_pruner::do_prune` (0xa3e740).
 //! - `symmetry_diamonds`: the diamond rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled line 1199), with the
@@ -51,6 +53,7 @@ mod concentric_points;
 mod ellipse_cases;
 mod identical_circles;
 mod identical_ellipses;
+mod identical_equal_distances;
 mod implied_by_symmetry;
 mod implied_coincidences;
 mod implied_parallels;

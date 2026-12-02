@@ -151,7 +151,8 @@ impl<F: Application> System<F> {
     ///    equivalence. Slot 175 of the d node gives the midpoint (only the type 14), which gets d'. Else the variable of
     ///    the d node (+128), if it has one, gets `d` with a null rigid collection ([`Self::variable_set_depth`]), and
     ///    the node at the other end gets d'.
-    /// 4. Each radius bond (+176): the circle of the r node gets `d + 1`.
+    /// 4. Each radius bond (+176): the circle of the r node gets `d + 1`, then the variable of the r node (+128), if
+    ///    it has one, gets `d + 1` with the same rigid collection.
     /// 5. The set of the node (`my_set`) gets `d`. A dragged node gets `set_profile_depths` (0x42e870), which acts only
     ///    if the global data has an EQUAL_DISTANCE (+60).
     ///
@@ -326,6 +327,11 @@ impl<F: Application> System<F> {
                 let r = self.radius_bonds[hr].r_node;
                 let owner = self.radius_bonds[self.r_nodes[r].bond].g_node;
                 self.set_depth(owner, d + 1, Some(origin), rc, level + 1);
+                // The decompiled lines 209 thru 216: the variable of the r node (`DCM2_v_node::variable_g`) gets
+                // `d + 1` with the same rigid collection.
+                if let Some(v) = self.v_variable_g(super::nodes::VNode::R(r)) {
+                    self.set_depth(v, d + 1, Some(origin), rc, level + 1);
+                }
             }
         }
         if let Some(set) = self.my_set(g) {
@@ -992,6 +998,24 @@ mod tests {
         assert!(!s.set_depth(g[1], 3, Some(g[3]), None, 0));
         assert!(s.set_depth(g[1], 2, Some(g[3]), None, 0));
         assert_eq!(s.g_nodes[g[1]].depth, 2);
+    }
+
+    #[test]
+    fn set_depth_gives_the_variable_of_a_radius_the_next_depth() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Point([3.0, 0.0]));
+        app.dimensions.insert(10, (DType::Radius, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=2)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let r = s.add_r(AppPtr::from_addr(10), g[0]).expect("a radius");
+        // The point has no bond to the circle. It stands in for the variable (+128) of the r node, which the walk
+        // of the radius bonds reaches.
+        s.r_nodes[r].variable = Some(g[1]);
+        assert!(s.set_depth(g[0], 1, Some(g[0]), None, 0));
+        assert_eq!((s.g_nodes[g[0]].depth, s.g_nodes[g[1]].depth), (1, 2));
     }
 
     #[test]

@@ -172,3 +172,37 @@ fn an_ellipse_with_a_major_and_a_minor_radius_is_internally_resolvable() {
     u.er = 1;
     assert!(!s.internally_resolvable(e, &u));
 }
+
+/// The circle 1 with the CONCENTRIC 4 to the point 2 and the COINCIDENT 5 to the point 3 (the case of the `wide` seed
+/// 10342). Only a dragged COINCIDENT point gives the CONCENTRIC and COINCIDENT test of DIV.
+#[test]
+fn a_dragged_coincident_point_with_a_concentric_point_gives_the_test_of_div() {
+    let mut app = TestApp::default();
+    app.shapes.extend([
+        (1, Shape::Circle([0.0, 0.0], 1.0)),
+        (2, Shape::Point([0.0, 0.0])),
+        (3, Shape::Point([1.0, 0.0])),
+    ]);
+    app.dimensions
+        .extend([(4, (DType::Concentric, 0.0)), (5, (DType::Coincident, 0.0))]);
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let [circle, centre, on] = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+    let concentric = s.add_d(AppPtr::from_addr(4), circle, centre).expect("a CONCENTRIC");
+    let coincident = s.add_d(AppPtr::from_addr(5), circle, on).expect("a COINCIDENT");
+    let e1 = super::End {
+        d: concentric,
+        other: centre,
+    };
+    let e2 = super::End {
+        d: coincident,
+        other: on,
+    };
+    assert!(!s.dragged_coincident_with_concentric(circle, e1, e2));
+    s.init_drag(on, 0);
+    s.set_drag_status(on, 3);
+    assert!(s.dragged_coincident_with_concentric(circle, e1, e2));
+    assert!(s.dragged_coincident_with_concentric(circle, e2, e1));
+    // A dragged CONCENTRIC point does not count, and the circle must be the node.
+    assert!(!s.dragged_coincident_with_concentric(circle, e2, e2));
+    assert!(!s.dragged_coincident_with_concentric(centre, e1, e2));
+}

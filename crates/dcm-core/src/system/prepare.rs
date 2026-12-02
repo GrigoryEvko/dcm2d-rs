@@ -1339,8 +1339,11 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_d_node_list::initialise_help_point_transforms()` (0x72e1d0) on the dimension list: slot 115
-    /// (0xb859e0) of each d node calls `DCM2_dimension_data::initialise_help_point_transforms`.
+    /// `DCM2_d_node_list::initialise_help_point_transforms()` (0x72e1d0) on the dimension list (+104), then on the
+    /// system dimension list (+144), as each caller of the original does: slot 115 (0xb859e0) of each d node calls
+    /// `DCM2_dimension_data::initialise_help_point_transforms`. The system dimension list holds the internal d nodes,
+    /// for example the support d nodes of a NORMAL (measured with `gdb` in `wide_112_30`: the help parameter of the
+    /// TANGENT support on a spline gets `initialise` from `re_evaluate_compute`).
     ///
     /// `DCM2_dimension_data::initialise_help_point_transforms` (0x387250) calls
     /// `DCM2_dim_end::initialise_help_point_transforms` (0x389340) on the two ends: slot 22 of the help object. For a
@@ -1355,8 +1358,12 @@ impl<F: Application> System<F> {
     ///
     /// For a help point bit with no help object (task G.7).
     pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
-        let dimensions = self.partitions[p].dimensions;
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+        let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
+        let nodes: Vec<_> = lists
+            .into_iter()
+            .flat_map(|l| nodes_of(&self.d_nodes, &self.d_lists, l))
+            .collect();
+        for d in nodes {
             let node = &mut self.d_nodes[d];
             for data in core::iter::once(&mut node.data).chain(node.internal.as_deref_mut()) {
                 for i in 0..2 {

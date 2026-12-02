@@ -1704,7 +1704,8 @@ pub(crate) mod tests {
         let scalar = super::super::ClassFlavour::Scalar(0);
         assert_eq!(rows, [(scalar, 1, vec![v[0]]), (scalar, 2, vec![v[1]])]);
         let [a, b] = v.map(|x| tc.type_class(x, GComp::SCALAR, 0).expect("a scalar class"));
-        assert!(s.can_be_merged(a, b).is_err_and(|e| e.contains("0xb33100")));
+        // `DCM2_scalar_type_class::can_be_merged` (0xb33100): the same scalar type 0, free freedoms, and no fixed class.
+        assert_eq!(s.can_be_merged(a, b), Ok(true));
         assert!(s.satisfied(a).is_err_and(|e| e.contains("0xb31680")));
     }
 }
