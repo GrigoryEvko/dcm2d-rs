@@ -1883,7 +1883,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a curve length d node (task N.6, part b), and where `System::within_set` panics.
-    fn lc_within_set(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn lc_within_set(&self, d: Id<DNode>) -> bool {
         if let Some(star) = self.star_of_d(d) {
             let set = self.my_set(self.gact_node(star));
             return set.is_some()

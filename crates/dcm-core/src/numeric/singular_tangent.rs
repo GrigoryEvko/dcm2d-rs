@@ -805,7 +805,7 @@ impl<F: Application> System<F> {
         }
         let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part s)") };
         let coincident = data.coincident.expect("the data has a COINCIDENT (+48)");
-        let v20 = match self.find_repeated_constraint(coincident) {
+        let v20 = match self.find_repeated_constraint(s, coincident) {
             Some(r) => {
                 data.hcoi1 = Some(r);
                 data.coincident = Some(r);
@@ -814,7 +814,7 @@ impl<F: Application> System<F> {
             None => implied(),
         };
         let tangent = data.tangent.expect("the data has a TANGENT (+64)");
-        let v21 = match self.find_repeated_constraint(tangent) {
+        let v21 = match self.find_repeated_constraint(s, tangent) {
             Some(r) => {
                 data.tangent = Some(r);
                 r
@@ -827,7 +827,7 @@ impl<F: Application> System<F> {
             }
         };
         let other = data.other.expect("the data has a second COINCIDENT (+56)");
-        let v22 = match self.find_repeated_constraint(other) {
+        let v22 = match self.find_repeated_constraint(s, other) {
             Some(r) if r != v20 => {
                 data.hcoi2 = Some(r);
                 data.other = Some(r);
@@ -947,31 +947,6 @@ impl<F: Application> System<F> {
             7 => node.kind == ConstraintKind::EQUAL_T,
             _ => false,
         }
-    }
-
-    /// `DCM2_subdiagram::find_repeated_constraint(&h)` (0xaac2e0): the bond of `h` itself if
-    /// `DCM2_repeated_constraint_finder::acceptable_bond` (0xaab5f0) accepts its d node at once, because the two
-    /// bonds of the d node (+120) are active. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a d node with a passive bond: the other tests of `acceptable_bond` and the search
-    /// `DCM2_repeated_constraint_finder::find` are not in the port (task N.3, part s).
-    #[must_use]
-    pub fn find_repeated_constraint(&self, h: Id<Bond>) -> Option<Id<Bond>> {
-        let d = self.bonds[h].d_node;
-        let first = self.d_nodes[d].bonds[0];
-        let pair = self.bonds[first]
-            .pair
-            .expect("a bond of a d node has the other bond (+64)");
-        if self.bonds[first].passive || self.bonds[pair].passive {
-            not_ported(
-                "acceptable_bond of a passive bond (find_repeated_constraint)",
-                0xaa_b5f0,
-                "N.3 (part s)",
-            );
-        }
-        Some(h)
     }
 
     /// `DCM2_subdiagram::possible_end_tangent_row(first, d, list, row)` (0x457bb0), the gates before the first
@@ -1727,9 +1702,49 @@ mod tests {
 
     #[test]
     fn find_repeated_constraint_keeps_a_bond_with_two_active_bonds() {
-        let (s, _, _, d) = fillet();
+        let (s, sub, _, d) = fillet();
         let h = s.d_nodes[d[2]].bonds[1];
-        assert_eq!(s.find_repeated_constraint(h), Some(h));
+        assert_eq!(s.find_repeated_constraint(&sub, h), Some(h));
+    }
+
+    /// The passive COINCIDENT 14 of the point 5 and the fixed line 2: the line is a fixed record, the point is not.
+    /// Out of the diagnostic mode, a passive line end is sufficient, and else only the identity classes of the two
+    /// ends in the fixed records, or bit 1 of +296, make the bond acceptable.
+    #[test]
+    fn acceptable_bond_reads_the_passive_end_and_the_fixed_records() {
+        let (mut s, mut sub, [_, l2, _, _, p5], d) = fillet();
+        let coi = d[4];
+        let [b0, b1] = s.d_nodes[coi].bonds;
+        assert_eq!((s.bonds[b0].g_node, s.bonds[b1].g_node), (p5, l2));
+        assert!(s.acceptable_bond(&sub, coi));
+        // Only the bond on the line is passive: the line is a fixed record.
+        s.bonds[b1].passive = true;
+        assert!(s.acceptable_bond(&sub, coi));
+        sub.diagnostic = true;
+        assert!(!s.acceptable_bond(&sub, coi));
+        // A fixed record with the identity class of the point.
+        let class = s.g_nodes[p5].identity_class;
+        s.g_nodes[sub.fixed[0].node].identity_class = class;
+        assert!(s.acceptable_bond(&sub, coi));
+        s.g_nodes[sub.fixed[0].node].identity_class = 1;
+        s.d_nodes[coi].flags |= 2;
+        assert!(s.acceptable_bond(&sub, coi));
+    }
+
+    /// The passive COINCIDENT 14 with no other COINCIDENT between the classes of its ends: `flag_rung` flags its d
+    /// node, and `find_direct` tests the bond itself. `find_coi_implied_by_pnodes` needs a COINCIDENT of the point to
+    /// a parametric curve, and `between_effectively_fixed_case` a symmetry star of the point. Thus the result is
+    /// `None`.
+    #[test]
+    fn find_repeated_constraint_of_a_passive_bond_with_no_repeat_gives_none() {
+        let (mut s, mut sub, _, d) = fillet();
+        sub.diagnostic = true;
+        let coi = d[4];
+        let [b0, b1] = s.d_nodes[coi].bonds;
+        s.bonds[b0].passive = true;
+        s.bonds[b1].passive = true;
+        assert!(!s.acceptable_bond(&sub, coi));
+        assert_eq!(s.find_repeated_constraint(&sub, b0), None);
     }
 
     /// The point 1 is on the line 4, and the points 1 and 2 are symmetric about the fixed line 3. The SYMMETRY star
