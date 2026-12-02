@@ -154,10 +154,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The walk of the members of the set `g` in step 3 of [`Self::prune_set_parallels`]: the first member, from the
-    /// head, that is a fixed geometry (+140 is 0, no type bit of 0xA703800), that the user does not drag, and that
-    /// has a type bit of 0xF407A decides. The result is `direction_fixed_relative_to_set(g, member)`. A member whose
-    /// direction is not fixed relative to the set does not stop the walk. O(m).
+    /// The walk of the members of the set `g` in step 3 of [`Self::prune_set_parallels`], from the head: each member
+    /// that is a fixed geometry (+140 is 0, no type bit of 0xA703800), that the user does not drag, and that has a
+    /// type bit of 0xF407A gets `direction_fixed_relative_to_set(g, member)`. The first `true` stops the walk with the
+    /// result `true`. With no such member, the result is `false`. O(m).
     fn set_has_fixed_directed_member(&self, g: Id<GNode>) -> bool {
         for m in self.set_members(g) {
             let type_bit = self.geometry(m).type_bit;
