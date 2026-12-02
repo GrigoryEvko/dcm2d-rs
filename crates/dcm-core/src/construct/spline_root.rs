@@ -1363,6 +1363,27 @@ pub fn dm_relax_parameter_in_mode(
     globals: &BondGlobals,
     mode: i32,
 ) -> (bool, f64) {
+    let (ok, t, _) = dm_relax_parameter_with_info(data, first, curve, other, globals, mode);
+    (ok, t)
+}
+
+/// [`dm_relax_parameter_in_mode`] with the `nr_info` of the caller as the third value: the 1-D solve of the turning
+/// point copies its `nr_info` into it (refer to [`NrSolveInfo`]). Measured with `gdb` at `set_parametric_end`
+/// (0x409820) in the CAD model of the seed 570: +4 is 1, +8 is the status of the solve, +32 is the curve, and +48 is
+/// the result of the solve. O(k) in the iterations of the solve.
+///
+/// # Panics
+///
+/// As [`dm_relax_parameter`].
+#[must_use]
+pub fn dm_relax_parameter_with_info(
+    data: &DimensionData,
+    first: bool,
+    curve: &BondGeometry,
+    other: &BondGeometry,
+    globals: &BondGlobals,
+    mode: i32,
+) -> (bool, f64, NrSolveInfo) {
     let state = globals.view.state;
     let limits = curve.spline_limits();
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
@@ -1380,10 +1401,13 @@ pub fn dm_relax_parameter_in_mode(
         data.kind.0 != 18,
         "DCM2_parametric_normal_tp in DCM2_dm_relax_parameter (0x391ac0) of a spline comes with task B.3"
     );
-    let failed = |info: NrSolveInfo| (false, failed_relax_parameter(state.0, info, he.parameter(state, true)));
+    let failed = |info: NrSolveInfo| {
+        let t = failed_relax_parameter(state.0, info, he.parameter(state, true));
+        (false, t, info)
+    };
     if other.kind == GeometryKind::LINE {
         return match line_turning_point_with_info(curve, &he, other, globals, mode) {
-            (Some((he_out, _)), _) => (true, he_out.parameter(state, true)),
+            (Some((he_out, _)), info) => (true, he_out.parameter(state, true), info),
             (None, info) => failed(info),
         };
     }
@@ -1401,7 +1425,7 @@ pub fn dm_relax_parameter_in_mode(
         return failed(info);
     }
     he_out.new_parameter(t, limits, globals.epsilon);
-    (true, he_out.parameter(state, true))
+    (true, he_out.parameter(state, true), info)
 }
 
 /// The four help points of `relaxed_hps` (0x6fbcb0) with a spline at one end: the help parameter and the help vector

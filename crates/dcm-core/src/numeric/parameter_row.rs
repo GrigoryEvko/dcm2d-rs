@@ -44,7 +44,7 @@
 use dcm_frustum::app::Application;
 use dcm_matrix::Matrix;
 
-use super::parametric_row::NumericParameter;
+use super::parametric_row::{NumericParameter, SubdiagramParameter};
 use super::process::MatrixRow;
 use super::solve::RowAt;
 use super::subdiagram::Subdiagram;
@@ -233,6 +233,16 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The subdiagram parameter that holds the numeric parameter (+88) of the parameter row `row` in its owner row of
+    /// `s`, or `None` before `get_parameters`. O(m) in the rows.
+    #[must_use]
+    pub fn parameter_row_owner<'a>(&self, s: &'a Subdiagram, row: &ParameterRow) -> Option<&'a SubdiagramParameter> {
+        let (d, h) = row.shared?;
+        s.rows
+            .iter()
+            .find_map(|x| owned_parameter(self, x, d, h).map(|i| &x.numeric_parameters()[i]))
+    }
+
     /// The numeric parameter (+88) of the parameter row `row` in its owner row of `s` (refer to
     /// [`Self::parameter_get_parameters`]). O(m) in the rows.
     ///
@@ -299,7 +309,17 @@ impl<F: Application> System<F> {
                 let q = p
                     .p_node
                     .expect("DCM2_parameter_row::write_residual (0x71c9c0) of a row with no p node (+80)");
-                (self.parametric(q), self.d_ends(p.d)[0], self.p_node_parameter_value(q))
+                let curve = self.parametric(q);
+                // With the byte +448 and slot 13 (`parametric_end`) of the help object of the p node, the target is
+                // the limit of slot 69 (`effective_limits`): the lower limit for the end 1, else the upper limit.
+                let end = self.p_node_help_parametric_end(q);
+                let target = if s.fixed_hp_pass && end != 0 {
+                    let limits = self.help_parameter_limits(curve, "write_residual of a fixed help point");
+                    if end == 1 { limits.lo } else { limits.hi }
+                } else {
+                    self.p_node_parameter_value(q)
+                };
+                (curve, self.d_ends(p.d)[0], target)
             }
             ParameterRowKind::Equal => {
                 let equal = p.equal.expect("an equal parameter row has its equal parameter (+112)");

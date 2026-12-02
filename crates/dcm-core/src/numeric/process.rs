@@ -475,8 +475,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, a
-    /// dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    /// For the panics of [`Self::limit_dofs`], [`Self::prune_subdiagram_for_fixed_hp_pass`] (with `fixed_hp` and the
+    /// byte +448), `translations`, a dimension with the bit 4 of +296, a scale row, and the panics of the steps. With
+    /// the byte +448, the records of the fixed help points come first ([`Self::add_fixed_hp_records`]).
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -485,13 +486,14 @@ impl<F: Application> System<F> {
         fixed_hp: bool,
         translations: bool,
     ) -> (bool, bool) {
+        // The start of `init_numerics` (0xacc330): the records of the fixed help points with the byte +448.
+        self.add_fixed_hp_records(s);
         self.init_numerics(s);
         s.n = 0;
         s.m = 0;
-        assert!(
-            !fixed_hp,
-            "prune_subdiagram_for_fixed_hp_pass (process_for_compute, 0xac8e20) is not in the slice"
-        );
+        if fixed_hp && s.fixed_hp_pass {
+            self.prune_subdiagram_for_fixed_hp_pass(s);
+        }
         self.process_children(s);
         self.fix_translational_freedom(s, translations);
         let _ = self.fix_rotational_freedom(s);

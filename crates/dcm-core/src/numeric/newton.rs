@@ -816,7 +816,7 @@ const OFFSET_LOOP_JIGGLE: f64 = 0.1;
 /// 1. `skip_if_no_constraints` (slot 8, 0xad09c0): m (+152) = 0 gives the status 3, the limit −1, and `true`.
 /// 2. With m equal to +156 and m > n (+148) (`jg`):
 ///    - The out flag (the byte +0 of the parameters) gives the limit 0. The status stays 0.
-///    - Else the byte +448 (the fixed help point pass, which the port does not have) gives the status 0 and the
+///    - Else the byte +448 (the fixed help-point pass, [`Subdiagram::fixed_hp_pass`]) gives the status 0 and the
 ///      limit 0.
 ///    - Else, with the byte +1 of the parameters clear, slot 112 of the subdiagram (`is_last_chance`) runs if it is
 ///      not the base function, but the code does not use its result. Then the status 0 and the limit 0.
