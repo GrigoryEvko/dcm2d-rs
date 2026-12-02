@@ -125,6 +125,7 @@ pub mod re_evaluate;
 pub mod refresh;
 pub mod relative_transform;
 pub mod resolve;
+mod rigid_freedoms;
 pub mod rigid_star;
 pub mod rigidity;
 pub mod satisfied;

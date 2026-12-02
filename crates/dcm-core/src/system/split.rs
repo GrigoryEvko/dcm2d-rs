@@ -1592,9 +1592,13 @@ impl<F: Application> System<F> {
     /// ([`Self::split_fixed`]). With `a3`, each node gets the flags of its equivalent node before the recursion
     /// ([`Self::split_copy_flags`]). `flags` is the flag object of the walk. O(n) in the class.
     ///
+    /// For a set (the type bits 0x4000380), the bonds are the active bonds of each member, from the head of the
+    /// member list (`split_bond_owners`). The partner of a bond is its graph node (`DCM2_h_node::graph_node`):
+    /// the set of a member.
+    ///
     /// # Panics
     ///
-    /// For a set (task B.5).
+    /// For a set node with no member list (task B.5).
     pub fn split_set_all_equivalent(
         &self,
         s: &mut Split,
@@ -1608,22 +1612,44 @@ impl<F: Application> System<F> {
         }
         s.vertex_of.insert(g, v);
         let mut fixed = self.split_fixed(g);
-        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-            not_ported("set_all_equivalent of a set", 0x9b_7760);
-        }
-        for h in self.split_active_bonds(g) {
-            if !self.splitting_equivalence(self.bonds[h].d_node) {
-                continue;
-            }
-            let (_, partner) = self.split_partner(h);
-            if a3 {
-                self.split_copy_flags(s, flags, g, partner);
-            }
-            if s.vertex_of.get(&partner) != Some(&v) {
-                fixed |= self.split_set_all_equivalent(s, flags, partner, v, a3);
+        for owner in self.split_bond_owners(g, "set_all_equivalent of a set", 0x9b_7760) {
+            for h in self.split_active_bonds(owner) {
+                if !self.splitting_equivalence(self.bonds[h].d_node) {
+                    continue;
+                }
+                let partner = self.split_graph_partner(h);
+                if a3 {
+                    self.split_copy_flags(s, flags, g, partner);
+                }
+                if s.vertex_of.get(&partner) != Some(&v) {
+                    fixed |= self.split_set_all_equivalent(s, flags, partner, v, a3);
+                }
             }
         }
         fixed
+    }
+
+    /// The nodes whose bonds the split walks for `g`: the members of a set (the type bits 0x4000380, slot 26 from the
+    /// head), else `g`. O(m).
+    ///
+    /// # Panics
+    ///
+    /// With `what` for a set node with no member list (a relative transform node, task B.5).
+    fn split_bond_owners(&self, g: Id<GNode>, what: &str, address: u32) -> Vec<Id<GNode>> {
+        if self.geometry(g).type_bit & SET_TYPE_BITS == 0 {
+            return vec![g];
+        }
+        if !self.is_app_set(g) {
+            not_ported(what, address);
+        }
+        self.set_members(g)
+    }
+
+    /// The graph node of the other bond of `h` (`DCM2_h_node::graph_node(h +64)`, 0x61db60): the set of a member
+    /// (`my_set`), else the node. O(1).
+    fn split_graph_partner(&self, h: Id<Bond>) -> Id<GNode> {
+        let (_, partner) = self.split_partner(h);
+        self.my_set(partner).unwrap_or(partner)
     }
 
     /// `DCM2_split::create_fixed_tree(g, flags)` (0x9bb8d0): the two virtual vertices A and B of the fixed geometry
@@ -1680,9 +1706,13 @@ impl<F: Application> System<F> {
     ///    `connect_equation_variables` (0x9bb0e0) does nothing in the port: it has no active equation variable (g
     ///    +344).
     ///
+    /// For a set, the steps 2 thru 4 run for each member, from the head of the member list, and the partner of a bond
+    /// is its graph node (the set of a member).
+    ///
     /// # Panics
     ///
-    /// When the recursion budget of the system (+2672) becomes negative, and for a set. These come with task B.5.
+    /// When the recursion budget of the system (+2672) becomes negative, for a set node with no member list, and for a
+    /// set member with an offset tree. These come with task B.5.
     pub fn split_create_tree(
         &self,
         s: &mut Split,
@@ -1737,62 +1767,66 @@ impl<F: Application> System<F> {
             RECURSION_BUDGET - (depth + 1) * LEVEL_COST >= 0,
             "the stop of DCM2_split::create_tree (0x9ba830) at the recursion budget comes with task B.5"
         );
-        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-            not_ported("create_tree of a set", 0x9b_a830);
-        }
         // The stack of the parametric dependees (+4424). The lock of the original makes the part of this level a
-        // separate stack, thus a local vector is equivalent.
-        let mut dependees = Vec::new();
-        for h in self.split_active_bonds(g) {
-            if !self.split_propagate_down(h, false) {
-                continue;
-            }
-            let d = self.bonds[h].d_node;
-            let (pair, partner) = self.split_partner(h);
-            if self.splitting_equivalence(d) {
-                if !flags.contains(partner) {
-                    self.split_create_tree(s, partner, flags, Some(pair), depth + 1);
+        // separate stack, thus a local vector is equivalent. For a set, each member in its turn gives the bonds, the
+        // dependees, and the offset tree (the loop at LABEL_19).
+        for owner in self.split_bond_owners(g, "create_tree of a set", 0x9b_a830) {
+            let mut dependees = Vec::new();
+            for h in self.split_active_bonds(owner) {
+                if !self.split_propagate_down(h, false) {
+                    continue;
                 }
-                continue;
-            }
-            let target = s.vertex_of.get(&partner).copied();
-            if !self.split_d_allowed(s.kind, d) || target == Some(v) {
-                continue;
-            }
-            if self.split_dependee_bond(h) {
-                dependees.push(h);
-            }
-            s.vertices[v].degree += 1;
-            if Some(h) == from {
-                continue;
-            }
-            match target {
-                None => {
-                    let child = self.split_create_tree(s, partner, flags, Some(pair), depth + 1);
-                    s.vertices[v].descendants += s.vertices[child].descendants;
-                    s.lowpts_on_tree_arc(v, child);
-                    let e = s.new_edge(v, child, Some(h));
-                    s.vertices[v].adjacency_count += 1;
-                    s.vertices[child].father = Some(e);
+                let d = self.bonds[h].d_node;
+                let (pair, _) = self.split_partner(h);
+                let partner = self.split_graph_partner(h);
+                if self.splitting_equivalence(d) {
+                    if !flags.contains(partner) {
+                        self.split_create_tree(s, partner, flags, Some(pair), depth + 1);
+                    }
+                    continue;
                 }
-                Some(w) if s.blocking(w) || s.number(w) <= s.number(v) => {
-                    s.lowpts_on_frond(v, w);
-                    s.new_edge(v, w, Some(h));
-                    s.vertices[v].adjacency_count += 1;
+                let target = s.vertex_of.get(&partner).copied();
+                if !self.split_d_allowed(s.kind, d) || target == Some(v) {
+                    continue;
                 }
-                Some(_) => {}
+                if self.split_dependee_bond(h) {
+                    dependees.push(h);
+                }
+                s.vertices[v].degree += 1;
+                if Some(h) == from {
+                    continue;
+                }
+                match target {
+                    None => {
+                        let child = self.split_create_tree(s, partner, flags, Some(pair), depth + 1);
+                        s.vertices[v].descendants += s.vertices[child].descendants;
+                        s.lowpts_on_tree_arc(v, child);
+                        let e = s.new_edge(v, child, Some(h));
+                        s.vertices[v].adjacency_count += 1;
+                        s.vertices[child].father = Some(e);
+                    }
+                    Some(w) if s.blocking(w) || s.number(w) <= s.number(v) => {
+                        s.lowpts_on_frond(v, w);
+                        s.new_edge(v, w, Some(h));
+                        s.vertices[v].adjacency_count += 1;
+                    }
+                    Some(_) => {}
+                }
             }
+            while let Some(h) = dependees.pop() {
+                let d = self.bonds[h].d_node;
+                // The type 15 and 24 bonds on the stack are on the dependee. A shaping constraint gives the node of
+                // its first bond (+120).
+                let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                if dependent != g {
+                    self.split_connect_parametric_dependees(s, g, dependent, flags, depth);
+                }
+            }
+            if owner != g && (self.g_nodes[owner].offset_parent.is_some() || !self.g_nodes[owner].offsets.is_empty()) {
+                not_ported("connect_offset_tree of a set member", 0x9b_a580);
+            }
+            self.split_connect_offset_tree(s, owner, v, flags, depth);
         }
-        while let Some(h) = dependees.pop() {
-            let d = self.bonds[h].d_node;
-            // The type 15 and 24 bonds on the stack are on the dependee. A shaping constraint gives the node of its
-            // first bond (+120).
-            let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-            if dependent != g {
-                self.split_connect_parametric_dependees(s, g, dependent, flags, depth);
-            }
-        }
-        self.split_connect_offset_tree(s, g, v, flags, depth);
         v
     }
 
