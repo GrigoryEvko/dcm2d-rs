@@ -862,6 +862,21 @@ impl<F: Application> System<F> {
             let mut next = NextNodes::new();
             match node {
                 WalkNode::G(g) => self.g_all_connected(g, caller, walk, &mut next),
+                // `DCM2_renormalise_d_node::all_connected` (slot 36, 0x3fe3f0) of a renormalised d node: for each other
+                // d node of the ring (+312, from the partner), the g node of its first bond with the first bond of
+                // `d` as the caller, then the g node of its second bond with the second bond of `d`. The ends of `d`
+                // get no call. Measured with `gdb` in the CAD model of the seed 26077: the walk of
+                // `not_consistent_propagation` from the rigid support R1 goes to the split children of R2.
+                WalkNode::D(d) if self.split_nodes.renormalised.contains_key(&d) => {
+                    let [b1, b2] = self.d_nodes[d].bonds;
+                    let mut i = self.split_nodes.renormalised[&d].partner;
+                    while i != d {
+                        let [h1, h2] = self.d_nodes[i].bonds;
+                        next.push((WalkNode::G(self.bonds[h1].g_node), Some(Caller::Bond(b1))));
+                        next.push((WalkNode::G(self.bonds[h2].g_node), Some(Caller::Bond(b2))));
+                        i = self.split_nodes.renormalised[&i].partner;
+                    }
+                }
                 // `DCM2_d_node::all_connected` (slot 36, 0x3fe1c0): the g nodes of the two bonds, with the caller
                 // bond of the d node.
                 WalkNode::D(d) => {

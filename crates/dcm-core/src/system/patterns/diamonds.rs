@@ -14,7 +14,10 @@
 //! - The tail reads 18 points of the trees. Five COINCIDENT bonds to a circle get to `allowed_implication`, and each of
 //!   these circles has 5 or fewer active COINCIDENT bonds.
 //!
-//! Each branch that the scenario does not reach is a named panic. The rule makes no constraint in the port, thus its
+//! `another_pattern_pair` has all its tests. A second pair that it finds (the result 1) goes to the tests of the
+//! implied PATTERNED in the caller, which is a named panic.
+//!
+//! Each other branch that the scenario does not reach is a named panic. The rule makes no constraint in the port, thus its
 //! result is always `false`.
 //!
 //! The rule, the tree, and the grid read only the active bonds of a bond list: the first bonds from the head, as many as
@@ -34,10 +37,8 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
-/// The ends of one pattern star in the diamond search: the pattern node (v27), the gact (v29), and the goth (v162).
-///
-/// The multiplier of the star (v155, slot 293 of the first star d node) is read only in the branches that are named
-/// panics, thus the port does not keep it.
+/// The ends of one pattern star in the diamond search: the pattern node (v27), the gact (v29), and the goth (v162),
+/// with the multiplier of the star (v155).
 #[derive(Clone, Copy, Debug)]
 struct StarEnds {
     /// The pattern node
@@ -46,6 +47,9 @@ struct StarEnds {
     gact: Id<GNode>,
     /// The goth of the star
     goth: Id<GNode>,
+    /// Slot 293 of the first star d node (`DCM2_pattern_d_node::pattern_multiplier(gact, goth)`, 0x7be5b0): the
+    /// signed multiplier of the PATTERNED d node of the star ([`System::signed_pattern_multiplier`])
+    multiplier: i32,
 }
 
 impl<F: Application> System<F> {
@@ -109,15 +113,21 @@ impl<F: Application> System<F> {
     }
 
     /// The ends of the pattern star of the star d node `d`: slot 291 (`pattern_star`), and slot 290 (`pattern_node`) of
-    /// its first star d node (+528). O(1).
+    /// its first star d node (+528). The multiplier is slot 293 of that first star d node, which reads the PATTERNED
+    /// d node of the star (+560). O(1).
     fn pattern_star_ends_of(&self, d: Id<DNode>) -> StarEnds {
         let star = self
             .pattern_star_of_d(d)
             .expect("a d node of the type 42 is a star d node of a pattern star");
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let origin = self
+            .pattern_star_origin(d)
+            .expect("a pattern star has its PATTERNED d node (+560)");
         StarEnds {
             pattern: self.star_third_node(star),
-            gact: self.gact_node(star),
-            goth: self.goth_node(star),
+            gact,
+            goth,
+            multiplier: self.signed_pattern_multiplier(origin, gact, goth),
         }
     }
 
@@ -257,29 +267,25 @@ impl<F: Application> System<F> {
     /// active bond of X to X2 and an active bond of Y to Y2 make a second pair of the pattern. O(a·b) for the active
     /// bonds a of X and b of Y.
     ///
-    /// The bonds of X come from its stack (from the top), and the bonds of Y in the sequence of its stack. A bond of X
-    /// must have a diamond type 2 to 7, and X2 must be a point or a line (or a circle for the type 7 of a linear
-    /// pattern). X2 must not be in the positive identity class of Y, the gact, or the goth. A bond of Y must have the
-    /// type of the bond of X. Y2 must have the type of X2 and must not be in the positive identity class of X, the
-    /// gact, or the goth. Then the pair is a pair if X2 and Y2 are in one positive identity class and X2 is self
-    /// patterned, or if `mult(X2, Y2)` of the tree is true and slot 367 (`equal_multipliers(m, mult, false)`) is true.
-    ///
-    /// # Panics
-    ///
-    /// For the branches that no scenario reaches: a bond of the type 0, a class number, one identity class of X2 and
-    /// Y2, and a true `mult` (task B.4).
+    /// The bonds of X and of Y come from their stacks, from the top. A bond of X must have a diamond type
+    /// ([`Self::diamond_type`]: the types 2 and 4 to 7, or the type 0 with a class number), and X2 must be a point or a
+    /// line (or a circle for the type 7 of a linear pattern). X2 must not be in the positive identity class of Y, the
+    /// gact, or the goth. A bond of Y must have the type of the bond of X and a diamond type, and the class number of
+    /// the bond of X if that number is not 0. Y2 must have the type of X2 and must not be in the positive identity
+    /// class of X, the gact, or the goth. Then the pair is a pair if X2 and Y2 are in one positive identity class and
+    /// X2 is self patterned ([`Self::self_patterned`]), or if `mult(X2, Y2, &m)` of the tree is true and slot 367 of
+    /// the pattern node (`equal_multipliers(m, mult, false)`, [`Self::equal_multipliers`]) is true.
     fn another_pattern_pair(&self, [x, y]: [Id<GNode>; 2], ends: StarEnds, tree: &PatternTree) -> bool {
         let StarEnds {
-            pattern, gact, goth, ..
+            pattern,
+            gact,
+            goth,
+            multiplier,
         } = ends;
         let ys = self.active_bonds_from_top(y);
         for hx in self.active_bonds_from_top(x) {
             let d = self.bonds[hx].d_node;
             let kind = self.d_nodes[d].kind;
-            assert!(
-                kind.0 != 0,
-                "another_pattern_pair (0x7cc960) with a bond of the type 0 comes with task B.4"
-            );
             if !self.diamond_type(d) {
                 continue;
             }
@@ -297,23 +303,22 @@ impl<F: Application> System<F> {
                 if self.d_nodes[dy].kind != kind || !self.diamond_type(dy) {
                     continue;
                 }
-                assert!(
-                    self.class_number(d) == 0,
-                    "another_pattern_pair (0x7cc960) with a class number comes with task B.4"
-                );
+                let class = self.class_number(d);
+                if class != 0 && class != self.class_number(dy) {
+                    continue;
+                }
                 let y2 = self.other_node(hy);
                 let c3 = self.g_nodes[y2].identity_class;
                 if self.geometry(y2).kind != k2 || self.in_identity_class(c3, &[x, goth, gact]) {
                     continue;
                 }
-                assert!(
-                    !(c3 == c2 && c2 > 0),
-                    "another_pattern_pair (0x7cc960) with one identity class of the two nodes comes with task B.4"
-                );
-                assert!(
-                    tree.mult(c2, c3).is_none(),
-                    "equal_multipliers (slot 367) in another_pattern_pair (0x7cc960) comes with task B.4"
-                );
+                if (c3 == c2 && c2 > 0 && self.self_patterned(x2, pattern))
+                    || tree
+                        .mult(c2, c3)
+                        .is_some_and(|m| self.equal_multipliers(pattern, m, multiplier))
+                {
+                    return true;
+                }
             }
         }
         false
@@ -439,12 +444,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "another_pattern_pair (0x7cc960) with a bond of the type 0")]
-    fn a_distance_of_the_line_of_a_pair_stops_another_pattern_pair() {
+    fn a_distance_of_the_line_of_a_pair_with_no_class_number_is_not_a_second_pair() {
         let (mut s, g, [x, y]) = distance_lines();
         constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
         constrain(&mut s, g[2], y, ConstraintKind::COINCIDENT);
-        s.pattern_diamonds(s.main);
+        let before = s.d_nodes.len();
+        assert!(!s.pattern_diamonds(s.main));
+        assert_eq!(s.d_nodes.len(), before);
     }
 
     #[test]
@@ -457,13 +463,12 @@ mod tests {
         assert_eq!(s.d_nodes.len(), before);
     }
 
-    #[test]
-    #[should_panic(expected = "another_pattern_pair (0x7cc960) with one identity class of the two nodes")]
-    fn a_second_pair_in_one_identity_class_stops() {
+    /// The model of [`diamond_lines`] with a COINCIDENT of the points 2 and 3 to the lines, and a COINCIDENT of each
+    /// line to a point of the identity class 7: X2 and Y2 of a second pair.
+    fn second_pair_lines() -> System<TestApp> {
         let (mut s, g, [x, y]) = diamond_lines();
         constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
         constrain(&mut s, g[2], y, ConstraintKind::COINCIDENT);
-        // The lines get a COINCIDENT to the points 6 and 7, which are in one identity class: X2 and Y2.
         s.app.shapes.insert(6, Shape::Point([7.0, 1.0]));
         s.app.shapes.insert(7, Shape::Point([8.0, 1.0]));
         let (p6, p7) = (
@@ -474,6 +479,25 @@ mod tests {
         s.g_nodes[p7].identity_class = 7;
         constrain(&mut s, x, p6, ConstraintKind::COINCIDENT);
         constrain(&mut s, y, p7, ConstraintKind::COINCIDENT);
+        s
+    }
+
+    #[test]
+    fn a_second_pair_in_one_identity_class_with_another_multiplier_is_not_a_pair() {
+        // X2 is a point, thus it is not self patterned. `mult(X2, Y2)` gives 0, and the star has the multiplier 2.
+        let s = second_pair_lines();
+        let before = s.d_nodes.len();
+        assert!(!s.pattern_diamonds(s.main));
+        assert_eq!(s.d_nodes.len(), before);
+    }
+
+    #[test]
+    #[should_panic(expected = "the second pattern pair of DCM2_pattern_diamonds (0x7e2030)")]
+    fn a_second_pair_in_one_identity_class_with_the_multiplier_0_stops() {
+        let mut s = second_pair_lines();
+        for data in s.patterned.values_mut() {
+            data.multiplier = 0;
+        }
         s.pattern_diamonds(s.main);
     }
 

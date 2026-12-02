@@ -683,10 +683,12 @@ impl<F: Application> System<F> {
     /// `DCM2_split::virtual_bond_type(translation, c, other, a, b)` (0x9beff0): the type of the renormalised bond
     /// between `a` and `b`. O(b + e) in the bonds of `a` and the edges of the two components.
     ///
-    /// 1. If the two ends are fixed (`split_bond_end_fixed`): with `translation` and two points or circles
-    ///    (the types 0, 2, 12), 43. Else a bond of `a` with the bit 2 of +296 (between fixed), with no
-    ///    `equivalence`, with a type that is not 12, with no third node (+304), and with `b` at its other end gives the
-    ///    type of its d node. The walk covers all bonds of the list.
+    /// 1. If the originals (slot 62) of the two ends are fixed (`split_bond_end_fixed`): with `translation` and two
+    ///    points or circles (the types 0, 2, 12), 43. Else a bond of the original of `a` with the bit 2 of +296
+    ///    (between fixed), with no `equivalence`, with a type that is not 12, with no third node (+304), and with the
+    ///    original of `b` at its other end gives the type of its d node. The walk covers all bonds of the list.
+    ///    Measured with `gdb` in the CAD model of the seed 13663: the split parents of a fixed point and a fixed line
+    ///    are split children, and the between-fixed COINCIDENT of their originals gives 6.
     /// 2. Else (`LABEL_23`): with `translation` and two points or circles, 43.
     /// 3. `LABEL_28`: two lines give [`Self::split_two_lines_bond_type`]. For each other pair, `c` and then `other`, if
     ///    its split-off type
@@ -718,12 +720,15 @@ impl<F: Application> System<F> {
         b: Id<GNode>,
     ) -> i32 {
         let round = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 0 | 2 | 12);
-        let fixed = self.split_bond_end_fixed(a) && self.split_bond_end_fixed(b);
+        // Slot 62 (`original`) of the two ends: the fixed test and the walk of the between-fixed bonds read the
+        // originals, not the split parents.
+        let (original_a, original_b) = (self.split_original(a), self.split_original(b));
+        let fixed = self.split_bond_end_fixed(original_a) && self.split_bond_end_fixed(original_b);
         if fixed {
             if translation && round(a) && round(b) {
                 return TRANSLATION_BOND;
             }
-            let list = self.g_nodes[a].bonds;
+            let list = self.g_nodes[original_a].bonds;
             for h in nodes_of(&self.bonds, &self.bond_lists, list) {
                 let d = self.bonds[h].d_node;
                 let node = &self.d_nodes[d];
@@ -731,7 +736,7 @@ impl<F: Application> System<F> {
                     && !self.equivalence(d)
                     && node.kind.0 != 12
                     && node.extra[0].is_none()
-                    && self.bond_partner_g(h) == b
+                    && self.bond_partner_g(h) == original_b
                 {
                     return node.kind.0;
                 }
@@ -1480,35 +1485,90 @@ impl<F: Application> System<F> {
     pub(super) fn check_split_equivalents(&mut self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
             0 | 2 | 12 => self.check_identical_circle_radii(g),
-            1 => self.check_line_set_parallels(g),
+            1 => self.check_line_set_parallels(g, true),
             _ => {}
         }
     }
 
-    /// `DCM2_g_node::check_line_set_parallels(g_new, true)` (0x5fedd0) of a split line `g`: if the splitting
-    /// equivalence class of `g` (`get_splitting_equivalent`, [`Self::split_equivalent_class`]) has more than one node,
-    /// [`Self::add_required_parallels`] on `g` and then on its last child (`child(0)`), with the system dimension list
-    /// (+144) of the partition of `g`. O(n·b) in the class.
+    /// `DCM2_g_node::check_line_set_parallels(list, a2)` (0x5fedd0) of a line `g`. O(n·b) in the class of `g`.
     ///
-    /// The argument a2 is `true` in the call of `check_split_equivalents`, thus the part of a2 = `false`
-    /// (`collect_system_parallels` and the erase of the system PARALLEL d nodes) does not occur.
+    /// Only a line (the type 1) goes on. If the splitting equivalence class of `g` (`get_splitting_equivalent`,
+    /// [`Self::split_equivalent_class`]) has more than one node, the list D is the system dimension list (+144) of the
+    /// partition of `g`, and:
+    ///
+    /// 1. With a2 = `false` (the call of `DCM2_split_child_data::unsplit`): the system PARALLEL d nodes of the class
+    ///    ([`Self::collect_system_parallels`]) go, from the top of their stack. A d node with the bit 1 or the bit 21
+    ///    of +296 (the mask 0x200002) stays. The erase is `DCM2_depth_root_seed_list::erasing` (no seed in the port)
+    ///    and slot 21.
+    /// 2. [`Self::add_required_parallels`] on `g` with D.
+    /// 3. With a2 = `true` (the call of `check_split_equivalents` after a split), the same on the last child of `g`
+    ///    (`child(0)`).
     ///
     /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the line cn 22 in the class of the line cn 1.
     ///
     /// # Panics
     ///
-    /// Where [`Self::add_required_parallels`] panics.
-    fn check_line_set_parallels(&mut self, g: Id<GNode>) {
-        if self.split_equivalent_class(g).len() == 1 {
+    /// For the erase of an application d node (task B.5), and where [`Self::add_required_parallels`] panics.
+    fn check_line_set_parallels(&mut self, g: Id<GNode>, a2: bool) {
+        if self.geometry(g).kind != GeometryKind::LINE || self.split_equivalent_class(g).len() == 1 {
             return;
         }
         let p = self.partition_of(g);
         let list = self.partitions[p].system_dimensions;
+        if !a2 {
+            let mut parallels = Vec::new();
+            self.collect_system_parallels(g, None, &mut parallels);
+            for &d in parallels.iter().rev() {
+                if self.d_nodes[d].flags & 0x20_0002 != 0 {
+                    continue;
+                }
+                if !self.d_nodes[d].app.is_null() {
+                    not_ported(
+                        "the erase of an application d node in check_line_set_parallels",
+                        0x5f_edd0,
+                    );
+                }
+                self.split_nodes.copies.remove(&d);
+                self.erase_between_fixed(d);
+            }
+        }
         self.add_required_parallels(p, g, list);
-        let child = self
-            .split_child(g)
-            .expect("a split line has its child (check_line_set_parallels, 0x5fedd0)");
-        self.add_required_parallels(p, child, list);
+        if a2 {
+            let child = self
+                .split_child(g)
+                .expect("a split line has its child (check_line_set_parallels, 0x5fedd0)");
+            self.add_required_parallels(p, child, list);
+        }
+    }
+
+    /// `collect_system_parallels(g, stack, exclude)` (0x5e0430): the system PARALLEL d nodes between the nodes of
+    /// the identity class of `g`, through the splitting equivalences. The d nodes go to `out` in the push sequence,
+    /// thus the top of the stack is the last item. O(n·b) in the nodes and the active bonds of the walk.
+    ///
+    /// For each active bond h of `g` (from the head) that is not `exclude`, with the other bond h2 of its d node: if
+    /// the g node of h2 has the identity class of `g` (more than 0), then a system d node (slot 129) of the type
+    /// PARALLEL whose first bond is h goes to `out`. Else a splitting equivalence continues the walk from the g node of
+    /// h2, with h2 as the excluded bond. The walk has no flag: the bond to the previous node is the only exclusion.
+    fn collect_system_parallels(&self, g: Id<GNode>, exclude: Option<Id<Bond>>, out: &mut Vec<Id<DNode>>) {
+        let class = self.g_nodes[g].identity_class;
+        for h in self.active_bonds(g) {
+            if Some(h) == exclude {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let other = if h1 == h { h2 } else { h1 };
+            let og = self.bonds[other].g_node;
+            let c = self.g_nodes[og].identity_class;
+            if c <= 0 || c != class {
+                continue;
+            }
+            if self.d_system(d) && self.d_nodes[d].kind == ConstraintKind::PARALLEL && h1 == h {
+                out.push(d);
+            } else if self.splitting_equivalence(d) {
+                self.collect_system_parallels(og, Some(other), out);
+            }
+        }
     }
 
     /// `add_required_parallels(g, D)` (0x5fdd30): a PARALLEL between two lines of the splitting equivalence class of
@@ -2131,12 +2191,12 @@ impl<F: Application> System<F> {
     ///    ([`Self::unsplit_member`]). The walk stops when one stack is empty.
     /// 4. The flood of `flood_equivalence_angles(flag, false, null)` (0x5edbc0) from the last p, then the same flood
     ///    with `true`, which removes the flags. A loop of angles in the flood gives `check_line_set_parallels(p,
-    ///    list, false)`.
+    ///    list, false)` ([`Self::check_line_set_parallels`]).
     ///
     /// # Panics
     ///
-    /// For a child of a set, a frozen child (`set_fixed_state`), a loop of angles in the flood
-    /// (`check_line_set_parallels` with `false`), and where [`Self::unsplit_member`] panics: task B.5.
+    /// For a child of a set, a frozen child (`set_fixed_state`), and where [`Self::unsplit_member`] and
+    /// [`Self::check_line_set_parallels`] panic: task B.5.
     fn unsplit_child(&mut self, child: Id<GNode>, parent: Id<GNode>) {
         let direct = *self
             .split_nodes
@@ -2164,7 +2224,7 @@ impl<F: Application> System<F> {
             last = p;
         }
         if self.flood_equivalence_angles(last) {
-            not_ported("check_line_set_parallels with false after an unsplit", 0x5f_edd0);
+            self.check_line_set_parallels(last, false);
         }
     }
 
@@ -2789,6 +2849,28 @@ pub(crate) mod tests {
         assert!(s.split_required_parallel(d));
         // The new PARALLEL closes a loop of angles through the line 3.
         assert!(s.flood_equivalence_angles(l[0]));
+    }
+
+    #[test]
+    fn check_line_set_parallels_after_an_unsplit_erases_the_system_parallels_of_the_class() {
+        let (mut s, l) = coincident_lines(true);
+        let main = s.main;
+        let list = s.partitions[main].system_dimensions;
+        let class = s.g_nodes[l[0]].identity_class.max(1);
+        s.g_nodes[l[0]].identity_class = class;
+        s.g_nodes[l[1]].identity_class = class;
+        let kept = s.make_constraint(l[0], l[1], ConstraintKind::PARALLEL, list);
+        s.d_nodes[kept].flags |= super::D_BETWEEN_FIXED;
+        let erased = s.make_constraint(l[0], l[1], ConstraintKind::PARALLEL, list);
+        let mut found = Vec::new();
+        s.collect_system_parallels(l[0], None, &mut found);
+        assert_eq!(found, [erased, kept], "the walk reads the bonds from the head");
+        let nodes = s.globals.node_counter;
+        s.check_line_set_parallels(l[0], false);
+        assert!(!s.d_nodes.contains(erased));
+        assert!(s.d_nodes.contains(kept), "the bit 1 of +296 keeps the d node");
+        // The chain of parallels through the line 3 joins the class, thus no required PARALLEL.
+        assert_eq!(s.globals.node_counter, nodes);
     }
 
     #[test]

@@ -161,14 +161,19 @@ impl<F: Application> System<F> {
                 self.refresh_partition_with(p, true, 1, 15);
             }
         }
-        match g {
+        let result = match g {
             [_, None, _, _] => panic!("check_r (0x2dd6c0) of DCM_check_type with one geometry comes with task T.4"),
             [_, _, Some(_), _] => {
                 panic!("the check of three or four geometries (0x690530) of DCM_check_type comes with task T.4")
             }
             [Some(g1), Some(g2), None, _] => check_result(self.check_two(ConstraintKind(kind), g1, g2, dimension)),
             [None, ..] => unreachable!("DCM2_part_replacement (0x797290) gives a first g node that is not null"),
-        }
+        };
+        // The measures of `check_d_node` read a geometry with no cache through the application (measured with `gdb`
+        // in the CAD model of the seed 16123: `line_direction` and `line_point` of a part child in
+        // `DCM2_dm_distance`). These reads are callbacks of this call, thus they go before the return.
+        self.send_frustum_reads();
+        result
     }
 
     /// The tail of `DCM2_idim_sys_manager::check` (0x690530, the decompiled lines 604 thru 717) for the two g nodes

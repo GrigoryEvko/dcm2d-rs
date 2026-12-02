@@ -87,15 +87,16 @@ const TYPE_15: ConstraintKind = ConstraintKind(15);
 /// The internal type 40: a star d node of a symmetry star
 const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
 
-/// One `DCM2_patt_con_d_heap_object` of the heaps of 0x7e9c80: the d node (+16), its key (+24), and the count of its
-/// pattern masters (+48). The transform bias (+40) is 0 in the port (refer to
-/// [`System::guard_transform_bias_weight`]), and the byte +32 is not read.
+/// One `DCM2_patt_con_d_heap_object` of the heaps of 0x7e9c80: the d node (+16), its key (+24), its transform bias
+/// weight (+40), and the count of its pattern masters (+48). The byte +32 is not read.
 #[derive(Debug)]
 struct PattConItem {
     /// The d node
     d: Id<DNode>,
     /// The key. The original keeps it as a double and rounds it with `floor(key + 0.5)`, which gives the integer.
     key: i32,
+    /// The transform bias weight (`transform_bias_weight`, refer to [`System::transform_bias_weight`])
+    bias: f64,
     /// The count of the pattern masters (`n_pattern_master`)
     master: i32,
     /// The index in the heap
@@ -364,8 +365,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node of the local list with t node d nodes (the types 73 and 75 thru 77), as
-    /// [`Self::guard_transform_bias_weight`] and [`Self::guard_n_pattern_master`], and as
-    /// [`Self::prune_repeated_constraint`].
+    /// [`Self::guard_n_pattern_master`], and as [`Self::prune_repeated_constraint`].
     fn pin_prune_simple_constraints(&mut self, p: Id<Partition>, local: &[Id<DNode>]) {
         let (unknown, dimensions) = (self.partitions[p].unknown, self.partitions[p].dimensions);
         let flagged = self.self_patterned_flags(unknown);
@@ -469,30 +469,44 @@ impl<F: Application> System<F> {
         key
     }
 
-    /// A heap object of 0x7e9c80 for `d` with `key`: the transform bias (refer to
-    /// [`Self::guard_transform_bias_weight`]) and the pattern master ([`Self::guard_n_pattern_master`]). O(1).
+    /// A heap object of 0x7e9c80 for `d` with `key`: the transform bias weight ([`Self::transform_bias_weight`]) and
+    /// the pattern master ([`Self::guard_n_pattern_master`]). O(n + b) in the identicals of the ends of `d`.
     fn patt_con_item(&self, p: Id<Partition>, d: Id<DNode>, key: i32) -> PattConItem {
-        self.guard_transform_bias_weight(p);
         PattConItem {
             d,
             key,
+            bias: self.transform_bias_weight(p, d),
             master: self.guard_n_pattern_master(p),
             index: -1,
         }
     }
 
-    /// The static `transform_bias_weight(d)` (0x7c4a40): 0 if the count of the biased nodes (global data +160) is 0.
-    /// O(1).
+    /// The static `transform_bias_weight(d)` (0x7c4a40). O(n + b) in the identicals of the ends of `d`.
     ///
-    /// # Panics
-    ///
-    /// If the count is not 0 (the resolving biases of the identicals of the ends): task B.4.
-    fn guard_transform_bias_weight(&self, p: Id<Partition>) {
-        assert!(
-            self.partitions[p].global_data.biased == 0,
-            "transform_bias_weight (0x7c4a40) with a resolving bias in DCM2_prune_simple_constraints (0x7e9c80) comes \
-             with task B.4"
-        );
+    /// The result is 0.0 if the count of the biased nodes (global data +160) is 0. Else the function stacks the
+    /// identicals of the first end and then of the second end in one stack (`DCM2_g_node::stack_identicals`, a new
+    /// flag for each end, thus a node can occur two times). It reads the stack from its top. The result is the
+    /// largest weight of the nodes with a resolving bias of the kind 2 (`DCM2_g_node::resolving_bias`, 0x5f60d0), or
+    /// -1.0 if no node has that kind. The first such weight is the start value, and a later weight replaces it only if
+    /// `comisd` with `jbe` finds it larger. Thus a NaN replaces nothing.
+    fn transform_bias_weight(&self, p: Id<Partition>, d: Id<DNode>) -> f64 {
+        if self.partitions[p].global_data.biased == 0 {
+            return 0.0;
+        }
+        let h = self.d_nodes[d].bonds[0];
+        let mut stack = self.stack_identicals(self.bonds[h].g_node);
+        stack.extend(self.stack_identicals(self.other_node(h)));
+        let mut best: Option<f64> = None;
+        for &g in stack.iter().rev() {
+            let bias = self.bias_of(g);
+            if bias.kind.0 != 2 {
+                continue;
+            }
+            if best.is_none_or(|w| bias.weight > w) {
+                best = Some(bias.weight);
+            }
+        }
+        best.unwrap_or(-1.0)
     }
 
     /// The static `n_pattern_master(d)` (0x7c31f0): 0 if the count of the 2D patterns (global data +84) is 0. O(1).
@@ -513,8 +527,8 @@ impl<F: Application> System<F> {
     /// `patt_con_sort_fn(a, b)` (0x7cc6e0), the comparison of the heaps (`a_greater_than_b`): `true` if `b` must stay
     /// nearer to the root. O(1).
     ///
-    /// 1. The transform biases are 0 (refer to [`Self::guard_transform_bias_weight`]), thus the test of their
-    ///    difference gives no result.
+    /// 1. If the transform bias weights differ by more than the angular resolution (manager globals +96 of the first
+    ///    end of `a`, `comisd` with `ja`, thus a NaN difference goes on): `true` if the weight of `b` is more.
     /// 2. If the bit 0x20 of +296 of the two d nodes is different, the result is the bit of `b`.
     /// 3. If the help point classes (+280) are different and only one of them is 1 or 2: `true` if that is the class
     ///    of `b`.
@@ -525,6 +539,9 @@ impl<F: Application> System<F> {
     /// 7. If a pattern master count is not 0: `true` if the count of `b` is more.
     /// 8. The object of the partition +3280 is null in the port: slot 141 (`relative_rank`) of the first ends gives 1.
     fn patt_con_greater(&self, a: &PattConItem, b: &PattConItem) -> bool {
+        if (a.bias - b.bias).abs() > self.globals.resolutions.angular {
+            return b.bias > a.bias;
+        }
         let (da, db) = (&self.d_nodes[a.d], &self.d_nodes[b.d]);
         if (da.flags & D_FIXED_PARAMETER == 0) != (db.flags & D_FIXED_PARAMETER == 0) {
             return db.flags & D_FIXED_PARAMETER != 0;
