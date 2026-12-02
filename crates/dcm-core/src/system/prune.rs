@@ -679,7 +679,12 @@ impl<F: Application> System<F> {
         if self.use_t_nodes(p) {
             again(self.add_offset_equal_parameters(p))?;
         }
-        self.aborts(2)?;
+        // The guard of `DCM2_imply_zero_radii` (line 1488) after the sixth test, and the guard of
+        // `DCM2_imply_half_hotdogs` (line 1498) after the seventh.
+        self.aborts(1)?;
+        self.guard_imply_zero_radii(p);
+        self.aborts(1)?;
+        self.guard_imply_half_hotdogs(p);
         // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
         self.apply_prune_move_transforms(p);
         Ok(counts)

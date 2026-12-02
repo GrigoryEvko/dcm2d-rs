@@ -549,7 +549,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an ellipse or an offset ellipse at a point.
-    fn geometries_coincident(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+    pub(crate) fn geometries_coincident(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);

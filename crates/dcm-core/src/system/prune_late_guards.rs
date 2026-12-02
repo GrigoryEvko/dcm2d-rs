@@ -10,6 +10,8 @@
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, GNode};
+use super::type_classes::FcState;
+use super::type_classes::internal_freedom::RADIUS;
 use super::zero_tangent_triangle::touch_point;
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -53,6 +55,33 @@ fn st_prune_imply_er_case_3(a1: &BondData, a2: &BondData) -> bool {
     let a = (c1 - p1).normalised();
     let b = (c2 - p1).normalised();
     u.cross(a) * u.cross(b) > -angular
+}
+
+/// `DCM2_st_implied_parallel_case_1(a1, a2)` (0xa86f60): `true` if the two circles that move touch their tangent
+/// line at the same side of the line through their centres. `a1` and `a2` are the bond data of the TANGENT bonds of
+/// the two circles. O(1).
+///
+/// 1. c1 and c2 are the centres of the geometries that move (slot 53 with `true`), `a1` first. v = c1 − c2. If the
+///    linear resolution L is more than |v| (`comisd` with `jbe`, thus also for a NaN), the result is `false`.
+/// 2. u = `D3U_normalise(v)`. p1 and p2 are the touch points of `a1` and of `a2` ([`touch_point`]).
+/// 3. The result is `L² <= ((p2 − c2) × u)·((p1 − c1) × u)` (`comisd` with `jbe`, thus a NaN gives `false`), with
+///    `×` the `D3U_vec2::operator*` of two vectors.
+///
+/// # Panics
+///
+/// As [`touch_point`].
+fn st_implied_parallel_case_1(a1: &BondData, a2: &BondData) -> bool {
+    let linear = a1.globals.linear;
+    let c1 = a1.moving().value(a1.view());
+    let c2 = a2.moving().value(a2.view());
+    let v = c1 - c2;
+    if !jbe(linear, v.length()) {
+        return false;
+    }
+    let u = v.normalised();
+    let p1 = touch_point(a1);
+    let p2 = touch_point(a2);
+    jbe(linear * linear, (p2 - c2).cross(u) * (p1 - c1).cross(u))
 }
 
 impl<F: Application> System<F> {
@@ -182,6 +211,225 @@ impl<F: Application> System<F> {
                 );
             }
         }
+    }
+
+    /// The guard of `DCM2_imply_zero_radii(system)` (0xa1ef80, decompiled line 1488 of `prune_overconstrained`). O(c·b)
+    /// for c circles with b bonds, plus the walks of `concentric_point`.
+    ///
+    /// The rule acts only with `use_type_classes`. It walks the circle classes (the list +40 of the active types
+    /// table). Each of its three acts makes the radius of a circle C zero:
+    ///
+    /// 1. The centre class of C (`DCM2_g_node::point_class`) is COINCIDENT to the class of C (slot 32):
+    ///    `add_zero_radius_constraint` (0xa1eda0). Measured: the CAD seed 13921 (size 30), which stops before at the
+    ///    zero radius test of `valid_radius`.
+    /// 2. An active TANGENT item of the class of C to a class X (the kinds 514 and 1025) to which the centre class is
+    ///    COINCIDENT: the same act, for X of the kind 514 only with the tests of slot 126 and with a radius that is
+    ///    not more than the linear resolution.
+    /// 3. A fixed radius (the state 3 of the constrained value of the internal freedom) less than the linear
+    ///    resolution, and no concentric point: `DCM2_g_node::make_concentric_point`.
+    ///
+    /// The guard reads the graph and not the classes: the concentric point (`concentric_point(false)`) of C for the
+    /// centre class, and the internal freedom of the radius of C.
+    ///
+    /// # Panics
+    ///
+    /// Where one of the three acts can occur, before the last tests of the act: task C.1gp.
+    pub(crate) fn guard_imply_zero_radii(&self, p: Id<Partition>) {
+        if !self.use_type_classes() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let linear = self.globals.resolutions.linear;
+        for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.circle_type(c) {
+                continue;
+            }
+            if let Some(centre) = self.concentric_point(c, false) {
+                if self.zero_radius_refused(c, tt) {
+                    continue;
+                }
+                let view = self.bond_globals().view;
+                let small = jbe(self.bond_geometry(c).radius(&view), linear);
+                let tangent_through_centre = self.active_stack(c, ConstraintKind::TANGENT).into_iter().any(|h| {
+                    let x = self.other_node(h);
+                    (!self.circle_type(x) || small) && self.coincident_to(centre, x)
+                });
+                assert!(
+                    !self.coincident_to(centre, c) && !tangent_through_centre,
+                    "the zero radius of a circle through its centre of DCM2_imply_zero_radii (0xa1ef80) comes with task \
+                     C.1gp"
+                );
+            } else if let Some(f) = self.internal_freedom_of(c, RADIUS, tt) {
+                let value = &self.type_classes.freedoms[f].value;
+                assert!(
+                    !(value.state == FcState::Fixed && linear > value.values[0]),
+                    "the concentric point of a circle with a fixed zero radius of DCM2_imply_zero_radii (0xa1ef80) \
+                     comes with task C.1gp"
+                );
+            }
+        }
+    }
+
+    /// The first test of `add_zero_radius_constraint(c, ..)` (0xa1eda0): it makes nothing if the internal freedom of
+    /// the index 0 of `c` (the radius) is contradicted (the state 5) or `directly_fixed` (0x65fa00). The guard reads
+    /// `directly_fixed` as the state 3 (fixed) with a member that is not free (+140 is not 0) or that has an active
+    /// rigid radius r node of its type: the original reads slot 94 (`unmovable`) and `my_set` of the member, and the
+    /// variable (+128) of the r node. O(m·r) for m members with r radius bonds.
+    fn zero_radius_refused(&self, c: Id<GNode>, tt: u8) -> bool {
+        let Some(f) = self.internal_freedom_of(c, RADIUS, tt) else {
+            return false;
+        };
+        let freedom = &self.type_classes.freedoms[f];
+        match freedom.value.state {
+            FcState::Contradicted => true,
+            FcState::Fixed => freedom.members.iter().any(|m| {
+                self.g_nodes[m.g].fixed.0 != 0
+                    || self.store_all_active_radii(m.g).into_iter().any(|hr| {
+                        let r = &self.r_nodes[self.radius_bonds[hr].r_node];
+                        r.rigid && r.kind.0 == m.dim
+                    })
+            }),
+            _ => false,
+        }
+    }
+
+    /// `true` if the lines `a` and `b` have one direction class (`DCM2_g_node::direction_class`), or, without the
+    /// classes, one parallel class (+148). O(1).
+    fn same_direction(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        match (self.direction_class(a), self.direction_class(b)) {
+            (Ok(Some(x)), Ok(Some(y))) => x == y,
+            _ => self.g_parallel(a, b),
+        }
+    }
+
+    /// The guard of `DCM2_imply_half_hotdogs(system)` (0xa0e6c0, decompiled line 1498 of `prune_overconstrained`).
+    /// O(c²·b²) for c circles with b TANGENT bonds, plus the walks of `concentric_point` and `line_through_points`.
+    ///
+    /// The rule acts only with `use_type_classes`. For a circle C (a class of the list +40 of the active types table
+    /// with a radius freedom that is not contradicted and not fixed at a zero value) with an active TANGENT item to a
+    /// line L, the class flags give the lines M through the centre of C (COINCIDENT items of the centre class) and the
+    /// points on these lines. Then:
+    ///
+    /// 1. For a circle E with an active TANGENT to L, whose centre is on a line M, and with the same radius freedom
+    ///    as C: if M is not parallel to L (the direction class), the original makes a PARALLEL of L and M
+    ///    (`make_constraint` with 4). Measured: the CAD seed 31895 and the COMSOL seed 14899.
+    /// 2. The same with a different radius freedom of E: if M is parallel to L, the original makes an EQUAL_RADIUS of
+    ///    C and E (`make_constraint` with 12).
+    /// 3. A circle F with the radius freedom of C and no TANGENT to L, whose centre is on a line M parallel to L: the
+    ///    original makes a TANGENT of F and L with a help point (`make_constraint` with 7), and COINCIDENT constraints
+    ///    of the lines tangent to C.
+    ///
+    /// The guard does the test of the side of the two circles of the acts 1 and 2 ([`st_implied_parallel_case_1`]).
+    /// It does not do the tests of the radii against the linear resolution, `allowed_implication`, and
+    /// `causes_tc_contradiction`. It reads the concentric points of the circles for the centre classes, the line
+    /// through two centres (`line_through_points(true)`) for the line classes, the direction classes, and the radius
+    /// freedoms (`equal_internal_freedom`). Without the direction classes, it reads the parallel classes (+148): the
+    /// guard of the first version, with the parallel classes and without the test of the side, stopped the agreeing
+    /// CAD seed 20841.
+    ///
+    /// # Panics
+    ///
+    /// Where one of the three acts can occur, before the last tests of the act: task C.1gp.
+    pub(crate) fn guard_imply_half_hotdogs(&mut self, p: Id<Partition>) {
+        if !self.use_type_classes() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let circles: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .filter(|&g| self.circle_type(g))
+            .collect();
+        for &c in &circles {
+            let Some(cc) = self.concentric_point(c, false) else {
+                continue;
+            };
+            for h in self.active_stack(c, ConstraintKind::TANGENT) {
+                let line = self.other_node(h);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                for &e in &circles {
+                    if e == c || self.same_identity(e, c) {
+                        continue;
+                    }
+                    let Some(ce) = self.concentric_point(e, false).filter(|&x| !self.same_identity(x, cc)) else {
+                        continue;
+                    };
+                    let Some(m) = self.line_through_points(cc, ce) else {
+                        continue;
+                    };
+                    let parallel = self.same_direction(m, line);
+                    let equal = self.equal_internal_freedom(c, RADIUS, e, tt);
+                    let tangent = self
+                        .active_stack(e, ConstraintKind::TANGENT)
+                        .into_iter()
+                        .find(|&x| self.same_node_or_identity(self.other_node(x), line));
+                    let acts = match tangent {
+                        Some(he) => {
+                            let (allowed, contradiction) = if equal {
+                                (self.allowed_implication(m, line), self.parallel_contradiction(m, line))
+                            } else {
+                                (
+                                    self.allowed_implication(c, e),
+                                    self.equal_radius_contradiction(c, e, tt),
+                                )
+                            };
+                            equal != parallel && allowed && !contradiction && {
+                                let b1 = self.load_into_bond(h, false).0;
+                                let b2 = self.load_into_bond(he, false).0;
+                                st_implied_parallel_case_1(&b1, &b2)
+                            }
+                        }
+                        None => equal && parallel && self.allowed_implication(e, line),
+                    };
+                    assert!(
+                        !acts,
+                        "the PARALLEL, EQUAL_RADIUS, or TANGENT of two circles with a common tangent line of \
+                         DCM2_imply_half_hotdogs (0xa0e6c0) comes with task C.1gp"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `DCM2_g_node::causes_tc_contradiction(b, PARALLEL)` (0x5e6ac0) of the line `a`: with the two direction classes,
+    /// `!can_be_merged` (slot 36) of the class of `a` and the class of `b`. Without a class, `false`. O(m) in the
+    /// items of the classes.
+    ///
+    /// # Panics
+    ///
+    /// For an error of slot 36 (a case that the port does not have): task C.1gp.
+    fn parallel_contradiction(&mut self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (Ok(Some(x)), Ok(Some(y))) = (self.direction_class(a), self.direction_class(b)) else {
+            return false;
+        };
+        let merged = self.can_be_merged(x, y).unwrap_or_else(|e| {
+            panic!(
+                "causes_tc_contradiction (0x5e6ac0) in the guard of DCM2_imply_half_hotdogs stops at {e}: task C.1gp"
+            )
+        });
+        !merged
+    }
+
+    /// `DCM2_g_node::causes_tc_contradiction(b, EQUAL_RADIUS)` (0x5e6ac0) of the circle `a`: with the two internal
+    /// freedoms of the component 2 (the radius, the index 0), `!DCM2_internal_freedom::can_be_merged` (0x65ebc0).
+    /// Without one of them, `false`. O(1).
+    fn equal_radius_contradiction(&self, a: Id<GNode>, b: Id<GNode>, tt: u8) -> bool {
+        match (
+            self.internal_freedom_of(a, RADIUS, tt),
+            self.internal_freedom_of(b, RADIUS, tt),
+        ) {
+            (Some(x), Some(y)) => {
+                let freedoms = &self.type_classes.freedoms;
+                !super::patterns::internal_freedoms_can_be_merged(&freedoms[x], &freedoms[y])
+            }
+            _ => false,
+        }
+    }
+
+    /// `true` if `a` and `b` are one node or have the same identity class (+144, more than 0). O(1).
+    fn same_node_or_identity(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        a == b || self.same_identity(a, b)
     }
 
     /// The guard of `DCM2_prune_sym_fixed_occ(system_dimension_list)` (0xa96b70, decompiled line 2054 of
