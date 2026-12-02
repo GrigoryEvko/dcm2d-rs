@@ -346,12 +346,12 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The value of `copy_base()` (slot 121) of the geometry of a record in the present view. O(1).
+    /// The value of `copy_base()` (slot 121) of the geometry of the g node `g` in the present view. O(1).
     ///
     /// The geometry of a node with an original is a `DCM2_copy_geometry`: its `copy_base` (0x5d3c80) is the
     /// `copy_base` of its original (slot 177), which is the root geometry (`DCM2_geometry::copy_base`, 0x5d3c10, gives
     /// the geometry itself). The root has the raw value of the copy and its own transform slots. A geometry that is
-    /// not a copy is its own base, thus the result is the value of [`Self::numeric_geometry`].
+    /// not a copy is its own base, thus the result is the value of [`Self::node_present_value`].
     ///
     /// `DCM2_ellipse_radii_derivatives` (0x440ac0) reads the direction and the radii of the base, and
     /// `copy_transform` (slot 125) of a `DCM2_copy_geometry` is the base function 0x5d3ce0, which gives 0. Thus the
@@ -362,9 +362,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::numeric_geometry`].
-    pub fn numeric_base_value(&self, r: &NumericG) -> GeometryValue {
-        let mut bond = self.numeric_bond_geometry(r);
-        if let Some(root) = self.geometry(r.node).original {
+    pub fn node_base_value(&self, g: Id<GNode>) -> GeometryValue {
+        let mut bond = self.node_bond_geometry(g);
+        if let Some(root) = self.geometry(g).original {
             bond.slots = self.geometries[root].slots;
             bond.copy = self.geometries[root].original.is_some();
         }
@@ -417,14 +417,33 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no value (`System::read_value`).
     fn numeric_bond_geometry(&self, r: &NumericG) -> BondGeometry<'_> {
-        let geometry = self.geometry(r.node);
+        self.node_bond_geometry(r.node)
+    }
+
+    /// The values of the geometry of the g node `g` in the present view, as [`Self::numeric_geometry`] gives them
+    /// for a record of `g`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::numeric_geometry`].
+    pub fn node_present_value(&self, g: Id<GNode>) -> GeometryValue {
+        self.present_value(&self.node_bond_geometry(g))
+    }
+
+    /// The bond geometry of [`Self::numeric_bond_geometry`] for the g node `g`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry has no value (`System::read_value`).
+    fn node_bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
+        let geometry = self.geometry(g);
         assert!(
             geometry.offset.is_none(),
             "the numeric geometry of an offset curve in the rank (DCM2_offset_ellipse) has no port (task C.1ew)"
         );
         BondGeometry {
             kind: geometry.kind,
-            value: self.read_value(r.node).expect("a geometry of a subdiagram has a value"),
+            value: self.read_value(g).expect("a geometry of a subdiagram has a value"),
             slots: geometry.slots,
             copy: geometry.original.is_some(),
             frustum: None,

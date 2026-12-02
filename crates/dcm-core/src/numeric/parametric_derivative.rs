@@ -75,7 +75,7 @@ impl<F: Application> System<F> {
             range: self.numeric_parameter_range(r.node),
             kind: geometry.kind.0,
             value: ng.value,
-            base: self.numeric_base_value(r),
+            base: self.node_base_value(r.node),
             reference: r.reference,
             angle_scale: r.angle_scale,
             parameter_scale: r.parameter_scale,
@@ -214,11 +214,22 @@ impl<F: Application> System<F> {
     }
 
     /// The inputs of the two ends of the parametric row `p` in `s`. O(n) in the records.
+    ///
+    /// The values of each end are the values of the g node of its bond (+40 of the help parameter), and the other
+    /// fields come from its record (+24, `use_numericg`). The two differ for a child node, whose record is the record
+    /// of its parent (+60). The residual (`dm_parametric_residual`, 0x3ec750) reads the geometry (+208) of the g node of
+    /// each bond, and the derivatives read the same values. Measured with `gdb` in the CAD model of the seed 33751: the
+    /// point of the residual has the x value 0x3FE4F98FA1E0AA53 of the bond, and the record of the parent gives
+    /// 0x3FE4F98FA1E0AA52. The angle and radius derivatives of the same row agree only with the value of the bond.
     fn row_ends(&self, s: &Subdiagram, p: &ParametricRow) -> RowEnds {
         let [g1, g2] = self.d_ends(p.d);
         let [a, b] = &p.parameters;
         RowEnds {
-            ends: [a, b].map(|q| self.parametric_end(s.record(q.record))),
+            ends: [a, b].map(|q| ParametricEnd {
+                value: self.node_present_value(q.g),
+                base: self.node_base_value(q.g),
+                ..self.parametric_end(s.record(q.record))
+            }),
             curves: [a, b].map(|q| self.pt_on_curve(s, q)),
             states: [a, b].map(|q| ParameterState {
                 locked: q.numeric.locked,
