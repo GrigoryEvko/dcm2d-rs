@@ -87,6 +87,14 @@ impl<F: Application> System<F> {
     ///
     /// For a member that is a set.
     pub fn subdiagram_set_status(&mut self, s: &Subdiagram, status: i32) {
+        self.subdiagram_write_statuses(s, status, true);
+    }
+
+    /// The writes of [`Self::subdiagram_set_status`]. With `p_nodes` false, the d records do not get
+    /// `DCM2_subdiagram::set_p_node_compute_statuses`: the first loops of
+    /// `DCM2_subdiagram::set_od_statuses_from_row_dependence` (0xac3570) write only the members (with
+    /// `set_g_node_status`) and the v records (slot 232). O(n + m) and the radius bonds of the members.
+    pub(crate) fn subdiagram_write_statuses(&mut self, s: &Subdiagram, status: i32, p_nodes: bool) {
         let allowed = |old: i32| !s.last_chance || !matches!(old, 1 | 2);
         for r in &s.g {
             let g = r.node;
@@ -105,7 +113,9 @@ impl<F: Application> System<F> {
         for v in &s.v {
             if allowed(self.v_node_status(v.node)) {
                 self.set_v_node_status(v.node, status.min(LARGEST_V_STATUS));
-                if let VNode::D(d) = v.node {
+                if let VNode::D(d) = v.node
+                    && p_nodes
+                {
                     self.subdiagram_set_p_node_compute_statuses(s, d, status);
                 }
             }

@@ -237,4 +237,20 @@ impl<F: Application> System<F> {
             .as_ref()
             .is_some_and(|es| es.kind == EqualSizeKind::Para)
     }
+
+    /// `DCM2_equal_para::mark_resolved(alt, want, prune)` (slot 178, 0x480380) of the equal parameter `g` in the
+    /// partition `p`. The result is the level. O(1).
+    ///
+    /// An equal parameter with an active hes node (the count +16 of the hes list +528) gives the level 0, and its
+    /// resolvable type (+288) does not change. Else the resolvable type becomes 4, and the level is 6 in a localising
+    /// solving mode ([`Self::solving_mode_localising`]), else 4. The function does not call slot 165 (`resolvable`),
+    /// unlike `DCM2_equal_size::mark_resolved` (0x4891a0). `gdb` on wide seed 6938: the first `resolve_level` of the
+    /// equal parameter in the third evaluate gives 4, thus it is the first node of the resolved list.
+    pub(crate) fn equal_para_mark_resolved(&mut self, p: Id<super::Partition>, g: Id<GNode>) -> i32 {
+        if self.equal_size(g).active != 0 {
+            return 0;
+        }
+        self.g_nodes[g].resolvable_type = 4;
+        if self.solving_mode_localising(p) { 6 } else { 4 }
+    }
 }
