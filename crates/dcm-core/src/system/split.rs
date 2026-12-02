@@ -2284,7 +2284,8 @@ impl<F: Application> System<F> {
                 flags.push(g);
                 return;
             };
-            let (_, partner) = self.split_partner(h);
+            // `DCM2_h_node::graph_node` (0x61db60) of the other bond: the set of a member.
+            let partner = self.split_graph_partner(h);
             if self.geometry(partner).kind.0 != LINE {
                 start = partner;
             }
@@ -2330,9 +2331,6 @@ impl<F: Application> System<F> {
             RECURSION_BUDGET - (depth + 1) * LINE_SET_LEVEL_COST >= 0,
             "the stop of get_max_line_set (0x9b8390) at the recursion budget comes with task B.5"
         );
-        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-            not_ported("get_max_line_set of a set", 0x9b_8390);
-        }
         walk.path.push(g);
         flags.push(g);
         let mut max = if self.geometry(g).kind.0 == LINE {
@@ -2340,10 +2338,13 @@ impl<F: Application> System<F> {
         } else {
             0
         };
-        // The walk tests each bond at the time of its visit: a deeper level can change the path and the d flags.
-        for h in self.split_active_bonds(g) {
-            if let Some(partner) = self.split_next_partner(s, h, walk) {
-                max = max.max(self.split_get_max_line_set(s, partner, walk, flags, depth + 1));
+        // The walk tests each bond at the time of its visit: a deeper level can change the path and the d flags. A set
+        // walks the bonds of its members (slot 26, from the head).
+        for owner in self.split_bond_owners(g, "get_max_line_set of a set", 0x9b_8390) {
+            for h in self.split_active_bonds(owner) {
+                if let Some(partner) = self.split_next_partner(s, h, walk) {
+                    max = max.max(self.split_get_max_line_set(s, partner, walk, flags, depth + 1));
+                }
             }
         }
         walk.path.pop();
@@ -2351,9 +2352,10 @@ impl<F: Application> System<F> {
     }
 
     /// The test of one bond `h` of the walks of the line set object (see [`Self::split_line_set_bonds`]): the partner
-    /// to visit, or `None`. The test toggles the flag of the d node. O(n) for the path.
+    /// to visit, or `None`. The partner is the graph node of the other bond (`DCM2_h_node::graph_node`, 0x61db60): the
+    /// set of a member. The test toggles the flag of the d node. O(n) for the path.
     fn split_next_partner(&self, s: &Split, h: Id<Bond>, walk: &mut LineSetWalk) -> Option<Id<GNode>> {
-        let (_, partner) = self.split_partner(h);
+        let partner = self.split_graph_partner(h);
         let d = self.bonds[h].d_node;
         if self.s_status(partner) == 11 || !self.split_d_allowed(s.kind, d) {
             return None;
@@ -2380,13 +2382,13 @@ impl<F: Application> System<F> {
         fixed: &mut Vec<Id<GNode>>,
         walk: &mut LineSetWalk,
     ) {
-        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-            not_ported("record_line_sets of a set", 0x9b_8dd0);
-        }
         walk.path.push(g);
-        for h in self.split_active_bonds(g) {
-            if let Some(partner) = self.split_next_partner(s, h, walk) {
-                self.split_record_line_sets(s, partner, max, counts, others, fixed, walk);
+        // A set walks the bonds of its members (slot 26, from the head).
+        for owner in self.split_bond_owners(g, "record_line_sets of a set", 0x9b_8dd0) {
+            for h in self.split_active_bonds(owner) {
+                if let Some(partner) = self.split_next_partner(s, h, walk) {
+                    self.split_record_line_sets(s, partner, max, counts, others, fixed, walk);
+                }
             }
         }
         if self.split_fixed(g) {

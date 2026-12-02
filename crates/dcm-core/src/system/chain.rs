@@ -124,8 +124,8 @@ impl<F: Application> System<F> {
     /// with its identicals. Then each bond of the node stack starts a walk (`find_chain`, 0x637440). A walk of three
     /// g nodes or less makes nothing.
     ///
-    /// The slice has no set: `DCM2_g_node::my_set(g, 0)` is null, thus the set tests of `is_node` and of
-    /// `resolvable_tree_rec` are not ported.
+    /// A set member (`DCM2_g_node::my_set(g, 0)`) is a node. In `resolvable_tree_rec`, a bond to a set member asks
+    /// the resolvable test of the set.
     pub fn chain_walks(&mut self, p: Id<Partition>, mut on_walk: impl FnMut(&mut Self, FoundChain)) {
         let unknown = self.partitions[p].unknown;
         let Some(head) = self.g_lists[unknown].head() else {
@@ -392,7 +392,8 @@ impl<F: Application> System<F> {
     /// `out` gets the bonds of the chains from `g`, and `from` is the bond of the walk on the node before. O(b) in the
     /// bonds, plus the trees of [`Self::chain_resolvable_tree`].
     ///
-    /// 1. A fixed set (`fixed_set`), a resolving bias of 2, or the mask 0x20 of +488 makes a node. `out` gets the
+    /// 1. A fixed set (`fixed_set`), a set member (`my_set`), a resolving bias of 2, or the mask 0x20 of +488 makes a
+    ///    node. `out` gets the
     ///    active DISTANCE bonds of the identicals, and the result is `true`.
     /// 2. Else the active DISTANCE bonds to a point go on a stack in the order of the list. With two or less, `out`
     ///    gets them all. With three or more, `out` does not get a bond to a free leaf: a point with one DISTANCE bond
@@ -408,6 +409,7 @@ impl<F: Application> System<F> {
     ) -> bool {
         let node = &self.g_nodes[g];
         if self.fixed_set_node(g, None).is_some()
+            || self.my_set(g).is_some()
             || self.resolving_bias_kind(g) == 2
             || node.flags & CHAIN_NODE_MASK != 0
         {
@@ -504,6 +506,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_chain_finder::resolvable_tree_rec(h, stack, depth)` (0x6366e0) on the bond `h` of the node g. O(b⁵).
     ///
+    /// A set member g asks its set (`my_set`): a set that is not resolvable gives `false` (and the flag on `h`), with
+    /// no walk of the other bonds. Else `h` becomes passive and goes on `passive`.
+    ///
     /// If g is not resolvable (slot 165 does not give 4), each other active bond of the identicals, from the top of
     /// the stack of `store_all_active`, must start a resolvable tree, and then g must be resolvable. Then `h` becomes
     /// passive and goes on `passive`. A result of `false` puts the flag on `h`. The depth 5 and a bond with the flag
@@ -519,7 +524,13 @@ impl<F: Application> System<F> {
             return false;
         }
         let g = self.bonds[h].g_node;
-        if self.resolvable_code(g) != RESOLVABLE {
+        if let Some(set) = self.my_set(g) {
+            // A set member asks its set, and the walk does not go through the member.
+            if self.resolvable_code(set) != RESOLVABLE {
+                flags.bonds.insert(h);
+                return false;
+            }
+        } else if self.resolvable_code(g) != RESOLVABLE {
             let mut bonds = Vec::new();
             self.store_active_bonds(g, None, &mut bonds);
             while let Some(b) = bonds.pop() {
