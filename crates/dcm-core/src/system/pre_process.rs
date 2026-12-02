@@ -105,8 +105,8 @@ impl<F: Application> System<F> {
     /// 4. `process_directed_distances` (0x3ba540) on `dimension_list` and the list +2912: an active DISTANCE or type
     ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). Refer to the module `directed`
     ///    ([`Self::process_directed_distances`]).
-    /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The port
-    ///    stops for a count that is not 0 in `process_discon_sides` (module `p_node_solve`), before step 9.
+    /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. Refer to
+    ///    `process_equal_parameter_constraints` in the module `p_node_solve`.
     /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE). Refer
     ///    to [`Self::process_equal_distance_constraints`].
     /// 7. `DCM2_pre_pre_processing::process_unusable_in_set` (0x85eb10): `process_unusable_distances` (0x85e7b0)
@@ -154,6 +154,7 @@ impl<F: Application> System<F> {
         self.process_conic_constraints(p);
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
+        self.process_equal_parameter_constraints(p);
         self.process_equal_distance_constraints(p);
         self.process_discon_sides(p);
         self.process_equal_derivative_constraints(p);

@@ -344,7 +344,7 @@ impl<F: Application> System<F> {
             "slot 170 (dimension_data) of a renormalised d node in DCM2_subdiagram_parameter (0xacf030) comes with task B.5"
         );
         let alias = self.an_alias_parametric(g);
-        let allow_fixed = self.allow_parameter_to_be_fixed(h);
+        let allow_fixed = self.allow_parameter_to_be_fixed(s, h);
         let fixed = !alias || (allow_fixed && zero_curvature);
         let data = &self.d_nodes[d].data;
         let help = data.parameters[end];
