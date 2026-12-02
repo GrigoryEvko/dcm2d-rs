@@ -11,8 +11,8 @@
 //! The rule runs in 14 prunes with a PATTERNED count (+80) of 5, 10, or 12, the type 30 count (+168) 0, two circles
 //! or none, and the TANGENT count (+44) 0. In each run:
 //!
-//! - `DCM2_self_pattern_triangles` (0x7f2e50) gives `false` and makes no node. The port does not have its body (the
-//!   policy of the weight table of `prune_rules`).
+//! - `DCM2_self_pattern_triangles` (0x7f2e50) gives `false` and makes no node (refer to the module
+//!   `self_pattern_triangles`).
 //! - [`System::concentric_pins`] gives `false`. With two circles, the only hub with circle ends (the linear pattern of
 //!   the Array) gives two calls of `process_int`: refer to the function.
 //! - [`System::tangent_pins`] gives `false`: each of the three hubs returns at the TANGENT count.
@@ -85,8 +85,8 @@ impl<F: Application> System<F> {
     /// The function returns `false` if the counts +80 (PATTERNED) and +168 (EQUAL_RELATIVE_TRANSFORM) of the global
     /// data are 0. Else it stacks the pattern nodes of `unknown_list` and calls these parts:
     ///
-    /// 1. `DCM2_self_pattern_triangles(stack, sys_dims)` (0x7f2e50). A result `true` returns `true` at once. The port
-    ///    does not have its body: measured, it gives `false` and makes no node (refer to the module doc).
+    /// 1. `DCM2_self_pattern_triangles(stack, sys_dims)` (0x7f2e50, the module `self_pattern_triangles`). A result
+    ///    `true` returns `true` at once.
     /// 2. `concentric_pins` (0x847d10) and `tangent_pins` (0x848620) of this module.
     /// 3. `DCM2_spline_cp_ip_pin(unknown, false)` (0x7d7be0) and `DCM2_conic_cp_pin(unknown)` (0x7d8230): refer to
     ///    `guard_spline_and_conic_pins` of this module.
@@ -102,6 +102,9 @@ impl<F: Application> System<F> {
         let data = &self.partitions[p].global_data;
         if data.patterned + data.type_30 == 0 {
             return false;
+        }
+        if self.self_pattern_triangles(p) {
+            return true;
         }
         let concentric = self.concentric_pins(p);
         let tangent = self.tangent_pins(p);

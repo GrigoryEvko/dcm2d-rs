@@ -61,8 +61,9 @@
 //! needs a rigid linear equation: refer to `prune_identical_parameter_equations`. `DCM2_prune_identical` (0xa405e0,
 //! lines 616 and 1577) has a port of its measured paths: refer to the module `graph_rules::prune_identical`.
 //! `DCM2_constraints_implied_by_pin` (0x84ea50, line 1038) has a port of its measured paths: refer to the module
-//! `graph_rules::pins`. Its part `DCM2_self_pattern_triangles` (0x7f2e50) has no port: measured with `gdb`, it runs in
-//! 14 prunes of `x2_comsol_pattern`, gives `false`, and makes no node.
+//! `graph_rules::pins`. Its part `DCM2_self_pattern_triangles` (0x7f2e50) has a port of its PARALLEL path: refer to the
+//! module `graph_rules::self_pattern_triangles`. Measured with `gdb`, it runs in 14 prunes of `x2_comsol_pattern`, gives
+//! `false`, and makes no node.
 //!
 //! ## The measured weight of the rules (task B.5, part w)
 //!
