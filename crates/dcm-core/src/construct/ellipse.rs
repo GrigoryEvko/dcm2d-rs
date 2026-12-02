@@ -551,7 +551,8 @@ fn turn_towards(t0: f64, x: f64) -> f64 {
 /// 3. hc′ gets `new_parameter(x)` (slot 8, into the period). hl′ gets the projection of `hc′.vector(true)` onto the
 ///    line (`DCM2_gm_projected_point`). The result of the original is 1.
 ///
-/// In `get_help_points` (0x73fa20), hc′ is hc and hl′ is hl: thus hc′ keeps the other fields of hc.
+/// The argument `out` is the help parameter hc′ before the call, which keeps its other fields. In `get_help_points`
+/// (0x73fa20), hc′ is hc and hl′ is hl. In `l_pa_normal_satisfied` (0x741030), hc′ is a new help parameter.
 ///
 /// Measured with `gdb` at the return of 0x4485a0 in the wide sessions of the seeds 371 and 413 (size 30, option
 /// 10290 at 0): the base of hc′ `0x400B638307041F8A` and hl′ (`0x400148BE4A7DFC5F`, `0x400DBB30128BBE89`) in 371,
@@ -566,6 +567,7 @@ pub fn ellipse_line_normal_tp(
     hc: &HelpParameter,
     line: &BondGeometry,
     globals: &BondGlobals,
+    out: HelpParameter,
 ) -> (HelpParameter, Vec2) {
     let ctx = &globals.view;
     let t0 = hc.parameter(ctx.state, true);
@@ -573,7 +575,7 @@ pub fn ellipse_line_normal_tp(
     let n = Vec2::new(d.y, -d.x);
     let (major, minor) = ellipse.ellipse_vectors(ctx);
     let x = turn_towards(t0, d3u::maths::atan2(minor.cross(n), major.cross(n)));
-    let mut out = *hc;
+    let mut out = out;
     new_parameter(&mut out, x, globals);
     let p = help_parameter_point(ellipse, &out, ctx);
     (
@@ -2286,7 +2288,7 @@ mod tests {
             let mut hc = HelpParameter::new(false);
             hc.base = start;
             hc.dword_28 = 1;
-            let (out, hl) = ellipse_line_normal_tp(&ellipse(), &hc, &l, &g);
+            let (out, hl) = ellipse_line_normal_tp(&ellipse(), &hc, &l, &g, hc);
             let e = ellipse().ellipse_evaluator(&ctx, out.base, true);
             assert!(e.first.dot(Vec2::new(1.0, 0.0)).abs() < 1.0e-12, "{start} {e:?}");
             assert_eq!(hl, crate::system::compute::ln_projected_point(e.point, &l, &ctx));
