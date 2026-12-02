@@ -286,7 +286,7 @@ impl<F: Application> System<F> {
             for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
                 if self.is_app_set(g) {
                     let members = self.set_members_list(g);
-                    self.add_set_coincidents(members);
+                    self.add_set_coincidents(b, members);
                     self.add_set_tangents(members);
                 }
             }
@@ -333,11 +333,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a pair that gets to `make_coi`: task C.1gm.
-    fn add_set_coincidents(&mut self, list: Id<NodeList<GNode>>) {
+    /// Where [`Self::set_member_make_coi`] panics.
+    fn add_set_coincidents(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let Some(ext) = self.split_set_members(list) else {
             return;
         };
+        // The list "gext" has the dimension system of the object (+24): slot 28 (`idim_sys`) of its nodes reads it.
+        self.owner.insert(ext, b.system);
         let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0;
         let pair = |a: i32, b: i32, upper: i32| {
             let curve = |t: i32| (1..=upper).contains(&t) || t == 12;
@@ -346,16 +348,197 @@ impl<F: Application> System<F> {
         let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
         let others = nodes_of(&self.g_nodes, &self.g_lists, list);
         for (i, &g) in outer.iter().enumerate() {
-            let first = others.iter().any(|&h| pair(kind(self, g), kind(self, h), 3));
-            let second = outer[i + 1..].iter().any(|&h| pair(kind(self, g), kind(self, h), 6));
-            assert!(
-                !first && !second,
-                "DCM2_between_fixed::make_coi (0x25fa40) of the members of a set in add_set_coincidents (0x25fb80) \
-                 comes with task C.1gm"
-            );
+            for &h in &others {
+                if pair(kind(self, g), kind(self, h), 3) {
+                    self.set_member_make_coi(b, g, h);
+                }
+            }
+            for &h in &outer[i + 1..] {
+                if pair(kind(self, g), kind(self, h), 6) {
+                    self.set_member_make_coi(b, g, h);
+                }
+            }
         }
         self.bulk(ext, list);
+        self.owner.remove(&ext);
         self.drop_list(ext);
+    }
+
+    /// `DCM2_between_fixed::make_coi(a1, a2)` (0x25fa40) of a pair of members of a set: a point and a curve. O(b) in
+    /// the COINCIDENT bonds of the curve, plus the evaluation of a spline.
+    ///
+    /// - A curve of the types 4 thru 6: `make_para_point_coi(curve, point)` (0x25f690). An existing COINCIDENT of
+    ///   the pair ([`Self::bf_coincident`]) with a fixed parameter (`DCM2_h_node::has_fixed_parameter`, 0x859d90) of
+    ///   its bond on the curve gives no bond. Else, with parametric limits (slot 66), the point at the lower limit and
+    ///   then at the upper limit (slot 61, the side 2) are compared with the point (slot 50): a distance less than
+    ///   the linear resolution gives the parameter t of the limit, and [`Self::make_para_point_bond`].
+    /// - An ellipse: `make_ellipse_point_coi(curve, point)` (0x25f8f0). The same test of an existing COINCIDENT, with
+    ///   the fixed parameter of its pair bond. Then a point on the ellipse (`DCM2_ellipse_coincident_to_point`,
+    ///   0x445eb0) makes a bond with help points.
+    /// - The other curves: `existing_bond(a1, a2, COINCIDENT)` and `DCM2_geometries_coincident` (0x5c4ab0). A point
+    ///   that is not on the curve gives no bond, thus the port does no test of an existing bond for it.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse or a curve of the types 1, 2, and 12 that gets a bond: the ellipse bond with help points and the
+    /// `existing_bond` test with the type classes come with task C.1gm. Also where [`Self::make_para_point_bond`]
+    /// panics.
+    fn set_member_make_coi(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
+        let (curve, point) = if self.geometry(a1).kind.0 == 0 {
+            (a2, a1)
+        } else {
+            (a1, a2)
+        };
+        let GeometryValue::Point { position } = self.value(point) else {
+            unreachable!("a pair of make_coi has a point")
+        };
+        let globals = self.bond_globals();
+        let linear = globals.linear;
+        let kind = self.geometry(curve).kind.0;
+        let made = match kind {
+            4..=6 => {
+                if self.bf_coincident(curve, point).is_some_and(|h| {
+                    self.p_nodes
+                        .by_bond
+                        .get(&h)
+                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+                }) {
+                    return;
+                }
+                let geometry = self.bond_geometry(curve);
+                let limits = geometry.spline_limits();
+                if !limits.limited {
+                    return;
+                }
+                let at = |t: f64| {
+                    crate::construct::spline_root::curve_point(
+                        &geometry,
+                        &globals.view,
+                        t,
+                        crate::construct::spline_root::PN_DEFAULT,
+                    )
+                };
+                let t = if linear > (at(limits.lo) - position).length() {
+                    limits.lo
+                } else if linear > (at(limits.hi) - position).length() {
+                    limits.hi
+                } else {
+                    return;
+                };
+                self.make_para_point_bond(b, curve, point, position, t);
+                return;
+            }
+            3 => {
+                if self.bf_coincident(curve, point).is_some_and(|h| {
+                    self.bonds[h]
+                        .pair
+                        .and_then(|pair| self.p_nodes.by_bond.get(&pair))
+                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+                }) {
+                    return;
+                }
+                ellipse_coincident_to_point(position, &self.bond_geometry(curve), linear, &globals)
+            }
+            _ => point_on_curve(position, self.value(curve), linear),
+        };
+        assert!(
+            !made,
+            "DCM2_between_fixed::make_coi (0x25fa40) of a point on a curve of the geometry type {kind} in the members \
+             of a set (add_set_coincidents, 0x25fb80): the ellipse bond with help points or the existing_bond test \
+             comes with task C.1gm"
+        );
+    }
+
+    /// The bond of `make_para_point_coi` (0x25f690) at the parameter `t` of the curve `curve`, and
+    /// `make_bond_with_help_points(curve, point, h1, h2, COINCIDENT, a6)` (0x25f4d0) with `a6` = not `in_partition`.
+    /// O(n) in the p nodes of the two geometries.
+    ///
+    /// 1. A `DCM2_help_point_dimension` of the type 6: the help point 1 on the curve gets `new_parameter(t)` (slot 8),
+    ///    and the help point 2 on the point gets `new_vector(position)`. Then `new_value` of each help point with
+    ///    itself (slot 6) and `reset_transform(false)`: the transforms of a new help point are 0, thus these two do
+    ///    not change it.
+    /// 2. The d node constructor (0x405980) with the dimension, at the head of the list D (+40), `just_constructed`,
+    ///    slot 51 (`initialise(0, true, false)`, with slot 210 `update_type_classes(true, true)`), and the bit 1 (the
+    ///    value 2) of +296.
+    /// 3. With `a6`: the first bond, then its pair, if its g node is an alias parametric (slot 3 gives 3):
+    ///    `make_fixed_parameter(end 0)` (0x85a5a0), and with no t nodes, the d node of the parameter bond (+120) of
+    ///    the p node gets the bit 1 of +296.
+    ///
+    /// `make_para_point_coi` calls `use_t_nodes` before the make, and does not use the result.
+    ///
+    /// # Panics
+    ///
+    /// With t nodes (the bit of the parameter bond is not written then, task C.1gm). Also if the p node has no
+    /// parameter bond: the original then stops (`BUG`).
+    fn make_para_point_bond(&mut self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>, position: Vec2, t: f64) {
+        let limits = self.bond_geometry(curve).spline_limits();
+        let tol = self.globals.resolutions.relative;
+        let mut help = crate::model::help_parameter::HelpParameter::new(false);
+        help.new_parameter(t, limits, tol);
+        let kind = self.geometry(point).kind;
+        let mut source = crate::model::help_vector::VectorEnd::new(kind).expect("a point has a help vector");
+        source.new_vector(position);
+        let d = self.construct_plain_d_node(curve, point, ConstraintKind::COINCIDENT, b.list);
+        self.just_constructed(d);
+        let data = &mut self.d_nodes[d].data;
+        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+        end.help = help;
+        data.help_points = [true, true];
+        data.parameters[0] = Some(end);
+        data.help_point_source[0] = Some(help);
+        data.vectors[1] = crate::model::help_vector::VectorEnd::new(kind);
+        data.vector_source[1] = Some(source);
+        self.initialise_new_d_node(d);
+        self.update_type_classes_of_new_d(b.system, d);
+        self.d_nodes[d].flags |= BETWEEN_FIXED;
+        if b.in_partition {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        for h in [h1, h2] {
+            let g = self.bonds[h].g_node;
+            if !self.alias_is_parametric(g) {
+                continue;
+            }
+            let p = self.make_fixed_parameter(h, 0);
+            assert!(
+                !self.use_t_nodes(b.system),
+                "make_bond_with_help_points (0x25f4d0) of the members of a set with t nodes comes with task C.1gm"
+            );
+            let Some(parameter) = self.p_nodes.nodes[p].parameter_bond else {
+                panic!(
+                    "the p node of make_bond_with_help_points (0x25f4d0) has no parameter bond: the original stops (BUG)"
+                )
+            };
+            let pd = self.bonds[parameter].d_node;
+            self.d_nodes[pd].flags |= BETWEEN_FIXED;
+        }
+    }
+
+    /// `DCM2_between_fixed::coincident(a1, a2, &h)` (0x25bdb0): the first active COINCIDENT bond h of `a1`, from the
+    /// top of the stack of `store_all_active(6)`, whose other node is in the identity class (+144, more than 0) of
+    /// `a2`. If `a1` and `a2` are in one set, the two nodes of the bond must also be in the sets of `a1` and `a2`. Else
+    /// the fixed states (+140) of `a1` and of the node of h, and of `a2` and of the other node, must be both 0 or both
+    /// not 0. O(b) in the bonds of `a1`.
+    fn bf_coincident(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<crate::system::nodes::Bond>> {
+        let set = self.my_set(a1);
+        let same_set = set.is_some() && set == self.my_set(a2);
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED;
+        self.active_stack(a1, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .find(|&h| {
+                let other = self.other_node(h);
+                let class = self.g_nodes[other].identity_class;
+                if class <= 0 || self.g_nodes[a2].identity_class != class {
+                    return false;
+                }
+                let own = self.bonds[h].g_node;
+                if same_set {
+                    self.my_set(own) == set && self.my_set(other) == self.my_set(a2)
+                } else {
+                    fixed(a1) == fixed(own) && fixed(a2) == fixed(other)
+                }
+            })
     }
 
     /// `DCM2_between_fixed::add_set_tangents(L)` (0x25ea60) on the member list L of a set. O(m²) in the members.

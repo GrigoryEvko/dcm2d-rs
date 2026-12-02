@@ -438,7 +438,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::unresolvable_renormalised_bond()` (slot 251, 0x4005a0): a directed d node (slot 82) whose two
     /// ends are in one set, and slot 369 of that set gives `false` (a rigid set: 0x95bf90 gives 0). O(1).
-    fn unresolvable_renormalised_bond(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn unresolvable_renormalised_bond(&self, d: Id<DNode>) -> bool {
         if !self.d_directed(d) {
             return false;
         }

@@ -481,30 +481,21 @@ impl<F: Application> System<F> {
     ///
     /// The object at d node +288 of an internal distance is its equal distance handler: its slot 3
     /// (`DCM2_equal_dimension_handler::within_set`, 0x46e890) calls `my_set` of the two ends and gives 0. The equal
-    /// derivative handler of an internal d node of an equal derivative (0x46e8e0) gives 0 with no set. For each other
-    /// d node (+288 is null), the result is `true` if the graph node of the first bond (`DCM2_h_node::graph_node`: the
-    /// set of its g node, or the g node) has a set type bit (0x4000380), and the graph node of the second bond is the
-    /// same node.
-    ///
-    /// # Panics
-    ///
-    /// For an equal derivative or an equal parameter handler with an end in a set: the d node of slot 65 of the
-    /// handler comes with task C.1gm.
+    /// parameter handler has the same slot 3 (vtable 0xdc28b8). The equal derivative handler of an internal d node of
+    /// an equal derivative (0x46e8e0) reads the d node of its hes node (the handler +16, then slot 65 of +56), which is
+    /// `d`: `true` if the first end of `d` has a set and the second end has the same set. For each other d node (+288
+    /// is null), the result is `true` if the graph node of the first bond (`DCM2_h_node::graph_node`: the set of its g
+    /// node, or the g node) has a set type bit (0x4000380), and the graph node of the second bond is the same node.
     pub(crate) fn within_set(&self, d: Id<DNode>) -> bool {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let (s1, s2) = (self.my_set(g1), self.my_set(g2));
         if self.an_internal_equal_dimension(d) {
-            let handler = matches!(
+            let derivative = matches!(
                 self.d_nodes[d].equal,
-                Some(super::equal_distance::EqualLink::Handler { .. })
+                Some(super::equal_distance::EqualLink::Derivative { .. })
             );
-            assert!(
-                handler || (s1.is_none() && s2.is_none()),
-                "within_set of the handler of an equal derivative or an equal parameter with an end in a set comes \
-                 with task C.1gm"
-            );
-            return false;
+            return derivative && s1.is_some() && s1 == s2;
         }
         let graph = s1.unwrap_or(g1);
         self.geometry(graph).type_bit & SET_BITS != 0 && s2.unwrap_or(g2) == graph

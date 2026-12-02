@@ -2278,8 +2278,9 @@ impl<F: Application> System<F> {
     /// count at the start (0x90eb30 thru 0x90eb5a). The list is the list of the g node of the node data (its +8),
     /// which is the node itself. For each active bond of the node (the count is read again after each bond): a bond
     /// with the bit 2 at d +296 counts but does nothing. `move_dependent` (slot 63) does nothing without a variable,
-    /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
-    /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
+    /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner (the graph node of the
+    /// pair bond: the set of a set member) moves to U if it is resolvable now, and a concentric point of a circle
+    /// partner can follow it (`move_concentric_point`).
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[g].offset_parent.is_some() {
             self.offset_move_supports(p, g, unknown);
@@ -2320,7 +2321,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.d_move_dependent(p, d, unknown);
-            let partner = self.other_node(cur);
+            // `DCM2_h_node::graph_node` (0x61db60) of the pair bond: the set of a member, or the g node.
+            let other = self.other_node(cur);
+            let partner = self.my_set(other).unwrap_or(other);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);
             }

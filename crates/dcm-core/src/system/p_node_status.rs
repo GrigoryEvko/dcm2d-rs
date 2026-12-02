@@ -153,8 +153,9 @@ impl<F: Application> System<F> {
     /// 3. The help object of the end of q (`DCM2_p_node::enquire_help_point`, 0x853070): a locked object (+28 or +32
     ///    is 1) gets 0 at +28, and +32 gets 0.
     /// 4. The bit 0x20 of the d node of the bond of q (+112) becomes 0.
-    /// 5. The g node of the parameter bond and then the g node of its pair: a node with a status that is not 11 moves
-    ///    to the head of `unknown_list` (slot 20). The p node has no s node at +144 in the port.
+    /// 5. The graph node (`DCM2_g_node::graph_node`: the set of a set member, or the node) of the g node of the
+    ///    parameter bond and then of its pair: a node with a status that is not 11 moves to the head of
+    ///    `unknown_list` (slot 20). The p node has no s node at +144 in the port.
     ///
     /// The caller then calls `resolve_more`.
     pub fn unfix_artificially_fixed_p_nodes(&mut self, p: Id<Partition>) -> bool {
@@ -184,6 +185,8 @@ impl<F: Application> System<F> {
             self.d_nodes[d].flags &= !FIXED_PARAMETER;
             let first = self.bonds[parameter].g_node;
             for g in [first, self.other_node(parameter)] {
+                // `DCM2_g_node::graph_node` (0x5e52e0): the set of a set member, or the node.
+                let g = self.my_set(g).unwrap_or(g);
                 if self.s_status(g) != RESOLVED {
                     let unknown = self.partitions[p].unknown;
                     crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);

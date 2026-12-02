@@ -17,7 +17,7 @@
 use d3u::geom::Vec2;
 
 use super::bond::BondGlobals;
-use super::ellipse::{help_point_available_at, plain_end_help_point};
+use super::ellipse::help_point_available_at;
 use super::geometry::{BondGeometry, ViewContext};
 use super::parametric_bounds::GenBounds;
 use crate::branch::jbe;
@@ -1372,8 +1372,10 @@ pub fn dm_relax_parameter_in_mode(
         "DCM2_dm_relax_parameter (0x391ac0) of a spline end with no help point comes with task G.7"
     );
     spline_end_help_point(data, first, &mut he, limits, globals);
-    // The help point of the other end is not read in the case of a point. Its asserts give the stops.
-    let _other_help = plain_end_help_point(data, !first, other, &globals.view);
+    // The help point of the other end (`dm_help_point`, 0x38c340) is not read in the case of a point. Its asserts give
+    // the stops. The COINCIDENT of a spline end and a member point of a set (`make_para_point_coi`, 0x25f690) has a
+    // help vector at the point end.
+    let _other_help = super::ellipse::dim_end_help_point(data, !first, other, globals);
     assert!(
         data.kind.0 != 18,
         "DCM2_parametric_normal_tp in DCM2_dm_relax_parameter (0x391ac0) of a spline comes with task B.3"
@@ -2114,11 +2116,13 @@ pub fn dm_like_minimum_distance(
     let limits = curve.spline_limits();
     let mut he = HelpParameter::new(false);
     // The help points in the order of the two ends: a line with no cache logs the read of its value.
+    // An end with a help vector (the member point of `make_para_point_coi`, 0x25f690) gets `dm_help_point` of the help
+    // vector.
     let mut hp = if spline_first {
         spline_end_help_point(data, true, &mut he, limits, globals);
-        plain_end_help_point(data, false, other, ctx)
+        super::ellipse::dim_end_help_point(data, false, other, globals)
     } else {
-        let hp = plain_end_help_point(data, true, other, ctx);
+        let hp = super::ellipse::dim_end_help_point(data, true, other, globals);
         spline_end_help_point(data, false, &mut he, limits, globals);
         hp
     };
