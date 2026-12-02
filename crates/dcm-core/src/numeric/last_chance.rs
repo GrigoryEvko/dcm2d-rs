@@ -1829,7 +1829,8 @@ impl<F: Application> System<F> {
     ///    has no flag, `ok_for_last_chance_subdiag` gives `true`, and it is not an illegal support. Its result is not
     ///    read.
     ///
-    /// Then the active radius bonds add their r nodes ([`Self::lc_stack_radius_supports`]). Then the active cf nodes
+    /// Then the active radius bonds add their r nodes ([`Self::lc_stack_radius_supports`]), and a `false` gives
+    /// `false`. Then the active cf nodes
     /// (`n_active_cf`) of the cf list (+344) from the head give `DCM2_cf_node::lc_stack_v_as_support`
     /// ([`Self::lc_stack_v_as_support`]), and a `false` gives `false`.
     ///
@@ -1868,7 +1869,9 @@ impl<F: Application> System<F> {
                 self.lc_g_stack_as_support_part(p, v, lc);
             }
         }
-        self.lc_stack_radius_supports(g, lc);
+        if !self.lc_stack_radius_supports(p, g, lc) {
+            return false;
+        }
         let cfs: Vec<LcCf> = self.lc_cf_list(g).into_iter().filter(|cf| !cf.passive).collect();
         cfs.into_iter().all(|cf| self.lc_stack_v_as_support(p, cf, lc))
     }
@@ -1893,13 +1896,15 @@ impl<F: Application> System<F> {
         self.within_set(d)
     }
 
-    /// `DCM2_cf_node::lc_stack_v_as_support(arg)` (0x6714f0) of the active cf node `cf`. O(1).
+    /// `DCM2_cf_node::lc_stack_v_as_support(arg)` (0x671380) of the active cf node `cf`. O(1).
     ///
     /// Slot 120 (`lc_stack_as_support`) of the owner of the cf node (+56), and a `false` gives `false`. For a d node
     /// (slot 65, `actual_d_node`), a d node that a directed d node replaces (`replaced_by`) also gives slot 220 of the
     /// two ends of the replacement and slot 120 of the replacement. Then slot 220 of the nodes of the first bond and
     /// the second bond of the d node gives the result. An e node gives the result of its slot 120
-    /// ([`Self::lc_e_stack_as_support`]): slot 65 of an e node gives null.
+    /// ([`Self::lc_e_stack_as_support`]): slot 65 and slot 67 of an e node give null. An r node (slot 65 gives null,
+    /// slot 67 gives the node itself) gives slot 120 ([`Self::lc_r_stack_as_support`]), and then the result of slot
+    /// 220 of the node of its radius bond (+120).
     ///
     /// # Panics
     ///
@@ -1908,11 +1913,10 @@ impl<F: Application> System<F> {
         let d = match cf.owner {
             Cf::Dimension(d) => d,
             Cf::Equation(e) => return self.lc_e_stack_as_support(p, e, lc),
-            Cf::Radius(_) => not_ported(
-                "lc_stack_v_as_support of the cf node of the variable of an r node",
-                0x67_14f0,
-                "B.2",
-            ),
+            Cf::Radius(r) => {
+                return self.lc_r_stack_as_support(p, r, lc)
+                    && self.lc_g_stack_as_support(p, self.radius_bond_owner(r), lc);
+            }
         };
         if !self.lc_d_stack_as_support(p, d, lc) {
             return false;
@@ -1961,40 +1965,50 @@ impl<F: Application> System<F> {
     }
 
     /// The radius bonds of `lc_stack_immediate_supports` (slot 219, 0x674ad0 thru 0x674c4f): for the first bonds
-    /// of the list +176 (the count +16, thus the active bonds), from the head, the r node goes onto the stack of the
-    /// v nodes (+16) with the flag, and the byte `added` becomes `true`. O(r) in the radius bonds.
+    /// of the list +176 (the count +16, thus the active bonds), from the head, slot 120 of the r node
+    /// ([`Self::lc_r_stack_as_support`]). A `false` gives `false`. O(r) in the radius bonds.
     ///
     /// Slot 120 of the four r node classes of the port (`DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`,
     /// and `DCM2_renormalise_r_node`) is the base `DCM2_v_node::lc_stack_as_support` (0x66d820), and slot 119 is the
     /// base `ok_for_last_chance_subdiag` (0x66d390, gives 1), read from the vtables of the file. Thus the original
-    /// takes the inline path:
-    ///
-    /// 1. The variable of the r node (+128) with the dword +52 = 1 calls slot 220 of its g node. The port makes no
-    ///    variable of an r node (`DCM_add_vr`, task B.2), thus this step does not occur.
-    /// 2. An r node with no flag goes to the part 0x66d580. Slot 82 (`renormalised`) gives 0 for the r node classes
-    ///    other than `DCM2_renormalise_r_node` (0x93dec0 gives 1), but slot 7 (`an_r_node`, 0xb85550) asks slot 68
-    ///    (`actual_r_node`, 0x93de10, the node itself), thus each r node goes onto the stack +16, not onto +24.
-    ///    Slot 122 (`is_a_minimum`, 0x287540) gives 0 for each r node class.
-    ///
-    /// The result of the part 0x66d580 is 1, thus the radius bonds do not give `false`.
-    fn lc_stack_radius_supports<A: SupportArg>(&self, g: Id<GNode>, lc: &mut A) {
+    /// takes the inline path, which does the same steps as the call.
+    fn lc_stack_radius_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         let node = &self.g_nodes[g];
         let Some(list) = node.radius_bonds else {
-            return;
+            return true;
         };
         let count = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
-        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
             .into_iter()
             .take(count)
+            .all(|h| self.lc_r_stack_as_support(p, self.radius_bonds[h].r_node, lc))
+    }
+
+    /// `DCM2_v_node::lc_stack_as_support(arg)` (slot 120, 0x66d820) of the r node `r`. O(1).
+    ///
+    /// 1. Slot 119 (`ok_for_last_chance_subdiag`, 0x66d390) gives 1.
+    /// 2. The variable of the r node (+128) whose cf node is passive (+52 is 1) gets slot 220 of its g node. A `false`
+    ///    gives `false`.
+    /// 3. An r node with no flag goes to the part 0x66d580. Slot 82 (`renormalised`) gives 0 for the r node classes
+    ///    other than `DCM2_renormalise_r_node` (0x93dec0 gives 1), but slot 7 (`an_r_node`, 0xb85550) asks slot 68
+    ///    (`actual_r_node`, 0x93de10, the node itself), thus each r node goes onto the stack +16, not onto +24. The
+    ///    byte `added` becomes `true`, and the r node gets the flag. Slot 122 (`is_a_minimum`, 0x287540) gives 0 for
+    ///    each r node class.
+    ///
+    /// The result is 1 after step 2.
+    fn lc_r_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, r: Id<RNode>, lc: &mut A) -> bool {
+        if let Some(v) = self.r_nodes[r].variable
+            && self.dimension_cf_passive(v)
+            && !self.lc_g_stack_as_support(p, v, lc)
         {
-            let r = self.radius_bonds[h].r_node;
-            if lc.r_flagged(r) {
-                continue;
-            }
+            return false;
+        }
+        if !lc.r_flagged(r) {
             lc.push_dimension(VRecord::V(VNode::R(r)));
             lc.set_added();
             lc.flag_r(r);
         }
+        true
     }
 
     /// `DCM2_d_node::lc_stack_as_support(arg)` (slot 120, 0x674d90) of a plain d node, with

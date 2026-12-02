@@ -81,7 +81,6 @@ impl QueryWalk<'_> {
 /// the decompiled code and the disassembly.
 impl LcVisitor for QueryWalk<'_> {
     const NAME: &'static str = "DCM2_lc_query_dep_data";
-    const CALLER: &'static str = "DCM2_lc_sub_dependants::build";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }
@@ -146,7 +145,7 @@ impl LcVisitor for QueryWalk<'_> {
         !s.lc_defining_equal_size(d)
     }
     /// `DCM2_lc_dep_data::variable_v_hit` (0x67d310, `mov eax, 1`)
-    fn variable_v_hit<F: Application>(&mut self, _s: &System<F>, _d: Id<DNode>, _v: Id<GNode>) -> bool {
+    fn variable_v_hit<F: Application>(&mut self, _s: &System<F>, _owner: VNode, _v: Id<GNode>) -> bool {
         true
     }
     /// `DCM2_lc_dep_data::v_hit` (0x67d320, `mov eax, 1`)
