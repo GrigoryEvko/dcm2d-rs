@@ -426,6 +426,9 @@ impl<F: Application> System<F> {
     /// `set_fixed_excitation`. The port makes the view again from the geometry of the g node. Refer to the assumption
     /// of [`System::copy_direction`]. O(1).
     ///
+    /// A class with a solved copy (`DCM2_constrained_to_excited::define_from`, 0x4ad2c0) gives the view of that copy,
+    /// which the port keeps ([`super::TypeClass::solved`]).
+    ///
     /// The geometry of a part child has no cache. The constructor read it when it made the copy
     /// ([`Self::fixed_excitation_reads`] sends those callbacks), and a read of the copy sends no callback. Thus the port
     /// makes the view of such a geometry from the last answers of the application, with no record of the reads.
@@ -436,6 +439,9 @@ impl<F: Application> System<F> {
     /// [`GeoView::make_from`].
     pub(crate) fn class_copy(&self, class: Id<TypeClass>) -> Result<GeoView, String> {
         let c = &self.type_classes.classes[class];
+        if let Some(view) = c.solved {
+            return Ok(view);
+        }
         let g = c.constrained_geometry.ok_or_else(|| {
             "a fixed class with no constrained geometry in DCM2_constrained_geometry (0x302ca0) (task B.5, part u)"
                 .to_owned()

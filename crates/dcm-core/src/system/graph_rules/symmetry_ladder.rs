@@ -779,6 +779,13 @@ impl<F: Application> System<F> {
     /// sends `DCM_line_point`, then `DCM_line_direction` (measured with `gdb` in the CAD model of the seed 23595, size
     /// 30: `DCM2_constrained_geometry::fixed_and_moved` reads the part child at each call from
     /// `DCM2_symmetry_ladder::propagate_ladder`). The port records these reads.
+    ///
+    /// A fixed class with a solved copy (`DCM2_constrained_to_excited::define_from`, 0x4ad2c0, which the port keeps)
+    /// compares that copy with the view of the node ([`Self::solved_copy_moved`]).
+    ///
+    /// # Panics
+    ///
+    /// If `fixed_and_moved` gives 1 for a solved copy: the direction test is not ported (task B.4).
     fn axis_supported_for_laddering(&self, axis: Id<GNode>) -> bool {
         use crate::system::no_cache::LineRead;
         use crate::system::type_classes::FcState;
@@ -788,6 +795,16 @@ impl<F: Application> System<F> {
         };
         let class = &self.type_classes.classes[c];
         if class.state == FcState::Fixed
+            && let (Some(solved), Some(g)) = (class.solved, class.constrained_geometry)
+        {
+            assert!(
+                !self.solved_copy_moved(solved, g),
+                "the direction test of propagate_ladder after fixed_and_moved (0x300dd0) gives 1 for a solved copy of \
+                 DCM2_constrained_to_excited::define_from (0x4ad2c0): task B.4"
+            );
+            return true;
+        }
+        if class.state == FcState::Fixed
             && let Some(g) = class.constrained_geometry
             && self.geometry(g).kind == GeometryKind::LINE
         {
@@ -795,6 +812,36 @@ impl<F: Application> System<F> {
         }
         // `fixed_and_moved` gives 0 in each state (refer to the doc), thus the direction test does not occur.
         true
+    }
+
+    /// `DCM2_constrained_geometry::fixed_and_moved()` (0x300dd0) of a fixed class with the solved copy `solved` of the
+    /// g node `g` (+48): `true` if `DCM2_geo_2d::identical` (manager globals resolutions) of the copy (+72) and of
+    /// `DCM2_geo_2d(c, geometry of g, false)` is `false`. The view with `false` reads the cached values with no
+    /// transform: the state 0 of the reads. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a part child (the reads of the view are not measured, task B.4), and for a view or a compare that the
+    /// port does not have.
+    fn solved_copy_moved(&self, solved: crate::system::type_classes::equivalent::GeoView, g: Id<GNode>) -> bool {
+        assert!(
+            !self.geometry(g).frustum_reads,
+            "fixed_and_moved (0x300dd0) of a part child with a solved copy comes with task B.4"
+        );
+        let view = crate::construct::geometry::ViewContext {
+            state: crate::model::view::ApplyState(0),
+            ..self.bond_globals().view
+        };
+        let inverted = self.geometry(g).inverted();
+        let r = &self.globals.resolutions;
+        let node = crate::system::type_classes::equivalent::GeoView::make_from(
+            solved.comp,
+            &self.bond_geometry(g),
+            &view,
+            inverted,
+        );
+        let same = node.and_then(|v| solved.identical(&v, r.linear, r.angular));
+        !same.unwrap_or_else(|reason| panic!("fixed_and_moved (0x300dd0) of a solved copy: {reason}"))
     }
 
     /// `DCM2_symmetry_ladder::matching_rung_bond(a3, stack, axis)` (0xa9e0b0) for the bond `a3` of the level (v94 of
@@ -941,9 +988,10 @@ impl<F: Application> System<F> {
     /// `equivalent(s1, s2)` is `true`, the bond of `DCM2_g_node_util::constrained_by_type(s1, type, s2, class)`
     /// (0x608980) also goes onto the stack. The result is the stack.
     ///
-    /// # Panics
-    ///
-    /// For a contradiction (the state 5) in a class: task B.4.
+    /// With a contradiction (the state 5) in a class, the walk of the items does not occur, and the bond of
+    /// `constrained_by_type` goes onto the stack with no test of `equivalent` (`LABEL_16`). The original calls
+    /// `equivalent` there, but it does not read the result. Measured in the CAD seed 24218 after the MIDPOINT of
+    /// `imply_midpoints_from_equal_distances` (task C.1gt).
     fn find_rung_bonds(&self, ladder: &Ladder, s1: Id<GNode>, s2: Id<GNode>) -> Option<Vec<Id<Bond>>> {
         let tt = self.active_tt(ladder.p);
         let t1 = self
@@ -954,11 +1002,13 @@ impl<F: Application> System<F> {
             .type_class(s2, GComp::of_kind(self.geometry(s2).kind), tt);
         let classes = &self.type_classes;
         let c1 = &classes.classes[t1];
-        assert!(
-            !c1.includes_contradiction() && t2.is_none_or(|t| !classes.classes[t].includes_contradiction()),
-            "find_rung_bonds (0xa994a0) of a type class with a contradiction comes with task B.4"
-        );
         let mut stack = Vec::new();
+        // A contradiction in a class (0xa99504 and 0xa99530): no walk of the items, and the bond of
+        // `constrained_by_type` goes onto the stack also if the two sides are not equivalent.
+        if c1.includes_contradiction() || t2.is_some_and(|t| classes.classes[t].includes_contradiction()) {
+            stack.extend(self.constrained_by_type(s1, ladder.kind, s2, ladder.class));
+            return Some(stack);
+        }
         for &i in &c1.items {
             let Some(item) = classes.item(i) else {
                 continue;

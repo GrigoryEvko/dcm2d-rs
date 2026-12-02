@@ -350,6 +350,7 @@ impl<F: Application> System<F> {
             active_items: 0,
             state: FcState::Free,
             constrained_geometry: None,
+            solved: None,
             perpendicular: None,
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
@@ -396,6 +397,7 @@ impl<F: Application> System<F> {
             active_items: 0,
             state: FcState::Free,
             constrained_geometry: None,
+            solved: None,
             perpendicular: None,
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
@@ -510,6 +512,7 @@ impl<F: Application> System<F> {
         );
         c.state = c.state.merge(state);
         c.constrained_geometry = Some(g);
+        c.solved = None;
     }
 
     /// The reads of the `DCM2_constrained_geometry` constructor (0x302ca0) of a class of the kind `comp` for a part
