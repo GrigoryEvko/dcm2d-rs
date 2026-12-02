@@ -999,13 +999,9 @@ impl<F: Application> System<F> {
     /// The nodes of the computer are the two ends, the third and the fourth node, and the variable g node of a
     /// dimension variable. Slot 279 (`t_node`) of each node is null in the port, thus each node must have a set: with
     /// the graph 0 its original set (`DCM2_g_node::original_set`, [`GNode::original_set`]), else `my_set`. The sets
-    /// must be one set S. Then the state is 2 if a node is frozen (+140 is 1), else 0. Slot 370 of S
-    /// (`solvable_in_set(d)`, 0x95bf90 for a rigid set) gives `false`. A d node of the type 49 with slot 254
-    /// (`an_interp_d_node`) `false` gives 4.
-    ///
-    /// # Panics
-    ///
-    /// For a scalable set (slot 370 is 0x731930 or 0x274b90): task C.1gm.
+    /// must be one set S. Then the state is 4 if slot 370 of S (`solvable_in_set(d)`, [`Self::solvable_in_set`])
+    /// gives `true`, or if `d` has the type 49 and slot 254 (`an_interp_d_node`) gives `false`. Else the state is 2 if
+    /// a node is frozen (+140 is 1), else 0.
     fn solvability_state_in_set(&self, d: Id<DNode>, ends: [Id<GNode>; 2], graph: i32) -> Option<i32> {
         let [third, fourth] = self.d_nodes[d].extra;
         let variable = self.dimension_variables.get(&d).copied();
@@ -1021,16 +1017,56 @@ impl<F: Application> System<F> {
         if nodes.iter().any(|&g| set_of(g) != Some(set)) {
             return None;
         }
-        assert!(
-            self.app_set_data(set).kind == super::set_node::SetKind::Rigid,
-            "solvable_in_set (slot 370, 0x731930 and 0x274b90) of a scalable set in constraint_solvability_state \
-             (0x540b90) comes with task C.1gm"
-        );
-        if self.d_nodes[d].kind.0 == 49 {
+        // The port has no `DCM2_interp_d_node` (0x53f5b0), thus slot 254 is the base function (0x2878c0): `false`.
+        if self.solvable_in_set(set, d) || self.d_nodes[d].kind.0 == 49 {
             return Some(4);
         }
         let frozen = nodes.iter().any(|&g| self.g_nodes[g].fixed == FixedState::FROZEN);
         Some(if frozen { 2 } else { 0 })
+    }
+
+    /// Slot 370 of the set g node `set` (`solvable_in_set(d)`) for the d node `d`. O(1).
+    ///
+    /// - A rigid set (`DCM2_set_g_node`, 0x95bf90): `false`.
+    /// - A scalable set (`DCM2_scalable_set_g_node`, 0x731930): `true` for the types 0, 25, and 43 (the mask
+    ///   0xFFFFF7FFFDFFFFFE has these three bits clear). The types 49 and 50 give slot 254 (`an_interp_d_node`), which
+    ///   is `false` in the port. The other types give `false`.
+    /// - A uni-scalable or bi-scalable set (`DCM2_ani_scalable_set_g_node`, 0x274b90): `true` for the types 0, 13,
+    ///   and 43 (the mask 0x80000002001). Else `DCM2_d_node::a_scalable_angle` ([`Self::a_scalable_angle`]).
+    #[must_use]
+    pub fn solvable_in_set(&self, set: Id<GNode>, d: Id<DNode>) -> bool {
+        use super::set_node::SetKind;
+        // The two functions compare the type as an unsigned value (`cmp ecx, 0x32` and `cmp ecx, 0x2B` with `ja`).
+        let t = self.d_nodes[d].kind.0 as u32;
+        match self.app_set_data(set).kind {
+            SetKind::Rigid => false,
+            SetKind::Scalable => t <= 0x2B && (0xFFFF_F7FF_FDFF_FFFE_u64 >> t) & 1 == 0,
+            SetKind::UniScalable | SetKind::BiScalable => {
+                (t <= 0x2B && (0x800_0000_2001_u64 >> t) & 1 != 0) || self.a_scalable_angle(d)
+            }
+        }
+    }
+
+    /// `DCM2_d_node::a_scalable_angle()` (0x40b1f0): `true` if `d` has the type 1 or 5 (`ANGLE` or `PERPENDICULAR`),
+    /// the graph node of its first bond (+120) is an anisotropically scalable set (slot 117), and the graph node of
+    /// the pair bond (+64) is the same node. The graph node of a bond is the set of its g node, or the g node
+    /// (`DCM2_g_node::graph_node`, 0x5e52e0). O(1).
+    #[must_use]
+    pub fn a_scalable_angle(&self, d: Id<DNode>) -> bool {
+        if self.d_nodes[d].kind.0 & !4 != 1 {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let graph_node = |h: Id<super::nodes::Bond>| {
+            let g = self.bonds[h].g_node;
+            self.my_set(g).unwrap_or(g)
+        };
+        let first = graph_node(h1);
+        let anisotropic = self.g_nodes[first]
+            .app_set
+            .as_deref()
+            .is_some_and(|data| data.kind.anisotropic());
+        anisotropic && graph_node(h2) == first
     }
 
     /// `DCM2_constraint_solvability_computer::global_state(g)` (0x540d00) with no drag: 3 for bit 27 of +488 or a free
@@ -1223,6 +1259,27 @@ mod tests {
         assert_eq!(s.constraint_solvability_state(d, 0), 2);
         s.g_nodes[g2].fixed = FixedState::FIXED;
         assert_eq!(s.constraint_solvability_state(d, 0), 1);
+    }
+
+    #[test]
+    fn solvable_in_set_follows_the_mask_of_the_set_class() {
+        let (mut s, d) = pp_constraint(DType::Parallel, 0, &[]);
+        s.app.shapes.insert(3, Shape::Set(dcm_types::enums::GType::Set));
+        s.app.shapes.insert(4, Shape::Set(dcm_types::enums::GType::ScalableSet));
+        let (rigid, scalable) = (add(&mut s, 3), add(&mut s, 4));
+        let mut solvable = |kind: i32| {
+            s.d_nodes[d].kind = ConstraintKind(kind);
+            (s.solvable_in_set(rigid, d), s.solvable_in_set(scalable, d))
+        };
+        for kind in [0, 25, 43] {
+            assert_eq!(solvable(kind), (false, true), "the type {kind}");
+        }
+        for kind in [1, 4, 13, 44, 49, 50, 51, -1] {
+            assert_eq!(solvable(kind), (false, false), "the type {kind}");
+        }
+        // The two lines are in no set: the graph node of each bond is its g node, which is not a set.
+        s.d_nodes[d].kind = ConstraintKind::ANGLE;
+        assert!(!s.a_scalable_angle(d));
     }
 
     #[test]
