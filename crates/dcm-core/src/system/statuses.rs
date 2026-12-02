@@ -1076,8 +1076,9 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         let update = command == 2 || self.partitions[p].incremental_status == 0;
+        // `DCM2_g_node_list::re_initialise` (0x726190) also walks the member list of a set, after the set.
         for list in [resolved, unknown, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 if update {
                     self.update_geometry_object(g);
                 }
@@ -1096,8 +1097,9 @@ impl<F: Application> System<F> {
     pub fn inter_eq_current(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        // `DCM2_g_node_list::inter_eq_current` (0x72a8f0) also walks the member list of a set, after the set.
         for list in [unresolved, resolved, unknown] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 self.g_inter_eq_current(g);
             }
         }

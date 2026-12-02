@@ -324,11 +324,7 @@ impl<F: Application> System<F> {
         let q = &self.partitions[p];
         let mut splines = Vec::new();
         for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                if let Some(g) = self.incremental_spline(g, step) {
-                    splines.push(g);
-                }
-            }
+            splines.extend(self.incremental_splines_of(list, step));
         }
         splines
     }

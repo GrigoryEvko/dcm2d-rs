@@ -141,7 +141,17 @@ impl<F: Application> System<F> {
                 continue;
             }
             if !is_circle(self.geometry(c).kind.0) {
-                self.assert_no_members(c, "DCM2_prune_circle_normals (0x7423e0)");
+                if self.is_app_set(c) {
+                    // The circle members of the set (slot 26), from the head, with no flag.
+                    for m in self.set_members(c) {
+                        if !flagged.contains(&m) && is_circle(self.geometry(m).kind.0) {
+                            self.prune_normals_through_centre(m);
+                            self.ctf_set_flag_on_identicals(m, None, false, &mut flagged);
+                        }
+                    }
+                } else {
+                    self.assert_no_members(c, "DCM2_prune_circle_normals (0x7423e0)");
+                }
                 continue;
             }
             self.prune_normals_through_centre(c);
