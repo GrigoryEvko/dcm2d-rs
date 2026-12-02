@@ -185,7 +185,7 @@ unsafe fn d_value(
     dn: *mut ffi::d_node,
     value: *mut f64,
     null: c_int,
-    run: impl FnOnce(&System<CApp>, Id<DNode>) -> (i32, Option<f64>),
+    run: impl FnOnce(&mut System<CApp>, Id<DNode>) -> (i32, Option<f64>),
 ) -> c_int {
     let work = |system: &mut System<CApp>| {
         if dn.is_null() {

@@ -20,8 +20,11 @@ use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle}
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
-use crate::system::e_node::{ENode, EType};
 use crate::system::nodes::{DNode, RNode, VNode};
+
+mod case_5;
+
+pub use case_5::{ArcLengthEquation, Case5Configuration};
 
 /// `FSOLVE_ALL_OVER_RIGID`: the option of `solve_over_rigid_sets_not_as_pre_v48` (0x68ba40)
 const SOLVE_ALL_OVER_RIGID: i32 = 10170;
@@ -734,61 +737,6 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_subdiagram_pre_solve::pre_solve_case_5()` (0x870350): more than 5 members, more than 9 v records, and
-    /// more than 1 fixed neighbour, with an arc length equation. Else the result is `false`. O(1).
-    ///
-    /// The loop of a large subdiagram reads only the v records that are e nodes (slot 4, `an_e_node`). The v array
-    /// of the original (+64) holds the d, r, and e records. The port keeps the e records in
-    /// [`Subdiagram::equations`]. Thus a large subdiagram with no e record gives `false` (measured in `c8_polygon`).
-    ///
-    /// An e record continues to `find_case_5_configuration` (0x86f5f0) only if
-    /// [`Self::arc_length_equation`] gives `true`. Else the loop goes to the next record, and the result stays
-    /// `false`.
-    ///
-    /// # Panics
-    ///
-    /// For an arc length equation ([`Self::arc_length_equation`]).
-    #[must_use]
-    pub fn pre_solve_case_5(&self, s: &Subdiagram) -> bool {
-        let large = s.g.len() > 5 && s.v.len() + s.equations.len() > 9 && s.fixed.len() > 1;
-        if !large {
-            return false;
-        }
-        for &e in &s.equations {
-            if self.arc_length_equation(e) {
-                unreachable!("find_case_5_configuration (0x86f5f0) of pre_solve_case_5 (0x870350) is not in the slice");
-            }
-        }
-        false
-    }
-
-    /// `DCM2_e_node_util::arc_length_equation(e, &value, &v1, &v2)` (0x45c200): `true` if `e` is the equation of an
-    /// arc length. O(1).
-    ///
-    /// The early returns of the original give `false`:
-    ///
-    /// 1. Slot 154 of the e node (`DCM2_e_node::linear_equation`, 0x458160) is slot 6 of the equation object:
-    ///    `DCM2_linear_equation::linear_equation` (0x45d870) gives 1, and the base `DCM2_equation` (0x45d760) gives
-    ///    0. Thus each equation that is not `DCM_NON_LINEAR_EQUATION` gives `false`.
-    /// 2. The number of cf nodes of the stack (+240, the count at +1040) is not 2.
-    ///
-    /// Measured with `gdb` in the generated CAD model of seed 14052: the e node has the vtable 0xdbea40, slot 154 is
-    /// 0x458160, the equation object has the vtable 0xd8f580, the type 0, the flags 2, and one cf node. The result
-    /// is 0.
-    ///
-    /// # Panics
-    ///
-    /// For a non-linear equation with two terms: the tests of the two variables, `DCM2_rand`, and
-    /// `matching_derivative_and_sign` are not in the slice.
-    #[must_use]
-    pub fn arc_length_equation(&self, e: Id<ENode>) -> bool {
-        let node = &self.e_nodes[e];
-        if node.equation.kind != EType::NON_LINEAR || node.terms.len() != 2 {
-            return false;
-        }
-        unreachable!("arc_length_equation (0x45c200) of a non-linear equation with two terms is not in the slice");
-    }
-
     /// `DCM2_subdiagram_pre_solve::restore_from_cache()` (0x86dac0): the restore of the own cache with the detail 1,
     /// and the delete of the cache. O(n + m).
     pub fn restore_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram) {
@@ -873,7 +821,7 @@ mod tests {
     /// record. Thus `pre_solve_case_5` gives `false`.
     #[test]
     fn a_large_subdiagram_with_no_equation_is_not_the_case_5() {
-        let (s, [_, l2, ..], _) = crate::numeric::subdiagram::tests::free_angle_lines();
+        let (mut s, [_, l2, ..], _) = crate::numeric::subdiagram::tests::free_angle_lines();
         let mut sub = Subdiagram::new(l2, false);
         s.collect_members(&mut sub);
         let (g, v) = (sub.g.clone(), sub.v.clone());

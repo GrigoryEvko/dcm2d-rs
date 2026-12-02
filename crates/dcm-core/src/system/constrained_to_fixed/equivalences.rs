@@ -157,7 +157,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_t_make_concentric(g, source, T)` (0xb1f370): T moves `g` by `c2 − c1`, with c1 and c2 the positions (slot
     /// 169 with `true`, in this sequence) of `g` and `source` in the present view. O(1).
-    pub(super) fn ctf_t_make_concentric(&self, g: Id<GNode>, source: Id<GNode>) -> Transform2d {
+    pub(crate) fn ctf_t_make_concentric(&self, g: Id<GNode>, source: Id<GNode>) -> Transform2d {
         let view = self.bond_globals().view;
         let c1 = self.bond_geometry(g).value(&view);
         let c2 = self.bond_geometry(source).value(&view);

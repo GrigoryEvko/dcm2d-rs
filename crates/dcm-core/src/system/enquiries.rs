@@ -107,19 +107,16 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idim_sys_manager::measured_value(d, value)` (0x697250): slot 257 of the d node, a
     /// `DCM_measured_status`. The base `DCM2_d_node::external_measured_value` (0x2878f0) gives 0
-    /// (`DCM_MEASURED_STATUS_UNSUPPORTED_TYPE`) and writes no value. Only the arc length d node (0x284b80) and the
-    /// curve length d node (0x2f4390) measure. The result is the status and the value that the original writes, or
-    /// `None` for no write. O(1).
+    /// (`DCM_MEASURED_STATUS_UNSUPPORTED_TYPE`) and writes no value. Only the arc length d node (0x284b80,
+    /// [`Self::arc_length_external_measured_value`]) and the curve length d node (0x2f4390) measure. The result is the
+    /// status and the value that the original writes, or `None` for no write. O(1), plus the refresh of an arc length.
     ///
     /// # Panics
     ///
-    /// For a CURVE_LENGTH (25) or an ARC_LENGTH (31) d node.
-    #[must_use]
-    pub fn measured_value(&self, d: Id<DNode>) -> (i32, Option<f64>) {
+    /// For a CURVE_LENGTH (25) d node.
+    pub fn measured_value(&mut self, d: Id<DNode>) -> (i32, Option<f64>) {
         match self.d_nodes[d].kind {
-            ConstraintKind::ARC_LENGTH => {
-                not_ported("DCM2_arc_length_d_node::external_measured_value", 0x28_4b80, ARC_LENGTH)
-            }
+            ConstraintKind::ARC_LENGTH => (2, Some(self.arc_length_external_measured_value(d))),
             ConstraintKind::CURVE_LENGTH => not_ported(
                 "DCM2_curve_length_d_node::external_measured_value",
                 0x2f_4390,
@@ -482,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_distance_has_no_measured_value_and_no_winding_angle() {
-        let (s, g, d) = system();
+        let (mut s, g, d) = system();
         assert_eq!(s.measured_value(d), (0, None));
         assert_eq!(s.enquire_winding_angle(d), (0, None));
         assert_eq!(s.underdefined_status(g[0]), 0);
