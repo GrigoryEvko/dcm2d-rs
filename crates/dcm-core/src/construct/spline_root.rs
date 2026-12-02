@@ -1120,7 +1120,8 @@ fn line_turning_point_with_info(
 ///    |hl′ − P(t₂)| and a straight curve from `hc′.parameter(true)` to t₂ (`zero_curvature_section`, 0x5d5b10) gives hc′
 ///    `set_value(t₂)` (slot 30). The line has no linear section. The result of the original is 1.
 ///
-/// In `get_help_points` (0x73fa20), hc′ is hc and hl′ is hl: thus hc′ keeps the other fields of hc.
+/// The argument `out` is the help parameter hc′ before the call, which keeps its other fields. In `get_help_points`
+/// (0x73fa20), hc′ is hc and hl′ is hl. In `l_pa_normal_satisfied` (0x741030), hc′ is a new help parameter.
 ///
 /// Measured with `gdb` at the return of 0x783620 in the wide sessions of the seeds 256 and 1075 (size 30, a line
 /// and a spline, option 10290 at 0): the base of hc′ `0x3FE14E3E29F20970` and hl′ (`0x4007EA1E46EB6ADF`,
@@ -1137,12 +1138,13 @@ pub fn parametric_line_normal_tp(
     line: &BondGeometry,
     limits: ParametricLimits,
     globals: &BondGlobals,
+    out: HelpParameter,
 ) -> Option<(HelpParameter, Vec2)> {
     use crate::system::compute::ln_projected_point;
     let ctx = &globals.view;
     let state = ctx.state;
     let t0 = hc.parameter(state, true);
-    let mut out = *hc;
+    let mut out = out;
     if hc.locked() {
         out.new_parameter(t0, limits, globals.epsilon);
     } else {
@@ -1879,7 +1881,9 @@ pub fn spline_line_dimension_points(
 /// spline is in the mask 0xD0070, thus the near point test does not run, and `check_ends` (0x389c80) gives 0, because
 /// no end is a point. The result 0 of [`spline_line_dimension_points`] also goes to `check_ends`.
 ///
-/// The callers do not read the help points of the result.
+/// The second part of the result is the help parameter of the spline end after the call: for the result 1 or −1,
+/// the help parameter of the dimension points (slot 6, `new_value`). Else the help point of the caller does not
+/// change, and the result has a new help parameter (`DCM2_help_point(g1, unmapped)`, as the callers make it).
 ///
 /// # Panics
 ///
@@ -1891,20 +1895,21 @@ pub fn spline_line_correct_dimension_points(
     data: &DimensionData,
     target: f64,
     globals: &BondGlobals,
-) -> i32 {
+) -> (i32, HelpParameter) {
     let ctx = &globals.view;
     let (points, h1, h2) = spline_line_dimension_points(spline, line, data, globals);
+    let fresh = HelpParameter::new(data.parameters[0].is_some_and(|e| e.help.unmapped));
     if points == 0 {
-        return 0;
+        return (0, fresh);
     }
     let e = (help_parameter_point(spline, &h1, ctx) - h2.vector(ctx.state, true)).length() * 1.0;
     let agrees = |e: f64| globals.linear > (e - target).abs();
     if agrees(e) {
-        1
+        (1, h1)
     } else if agrees(-e) {
-        -1
+        (-1, h1)
     } else {
-        0
+        (0, fresh)
     }
 }
 
@@ -2402,7 +2407,8 @@ mod tests {
         assert_eq!(result, 3);
         assert!((h1.parameter(g.view.state, true) - 0.5).abs() < 1.0e-9);
         assert!((h2.vector(g.view.state, true) - Vec2::new(2.0, 1.5)).length() < 1.0e-9);
-        assert_eq!(spline_line_correct_dimension_points(&cubic(), &line, &data, 0.0, &g), 1);
+        let (result, corrected) = spline_line_correct_dimension_points(&cubic(), &line, &data, 0.0, &g);
+        assert_eq!((result, corrected), (1, h1));
         // A parallel line at the distance 1.5 has the same turning point, and the distance does not agree with 0.
         let above = crate::construct::bond::tests::line((0.0, 3.0), (1.0, 0.0));
         let (result, _, h2) = spline_line_dimension_points(&cubic(), &above, &data, &g);
@@ -2410,10 +2416,10 @@ mod tests {
         assert!((h2.vector(g.view.state, true) - Vec2::new(2.0, 3.0)).length() < 1.0e-9);
         assert_eq!(
             spline_line_correct_dimension_points(&cubic(), &above, &data, 0.0, &g),
-            0
+            (0, HelpParameter::new(false))
         );
         assert_eq!(
-            spline_line_correct_dimension_points(&cubic(), &above, &data, -1.5, &g),
+            spline_line_correct_dimension_points(&cubic(), &above, &data, -1.5, &g).0,
             -1
         );
     }

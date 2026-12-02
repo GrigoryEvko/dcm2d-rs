@@ -15,16 +15,20 @@
 
 use dcm_frustum::app::Application;
 
-use d3u::geom::Vec2;
-
 use super::System;
 use super::nodes::{DNode, GNode};
+use super::normal_help::{EndHelp, is_curve};
 use crate::branch::jbe;
+use crate::construct::ellipse::{point_ellipse_correct_dimension_points, point_ellipse_dimension_points};
+use crate::construct::spline_root::PN_DEFAULT;
+use crate::construct::spline_root::{spline_line_correct_dimension_points, spline_line_dimension_points};
 use crate::measure::correct_points::{PointTolerances, correct_dimension_points};
 use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tolerances};
 use crate::measure::geometries::gm_distance_to_point;
 use crate::model::arena::Id;
+use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::GeometryKind;
+use crate::numeric::parametric_row::end_discon_side;
 
 /// The normal alignment `DCM_NORM_ALIGN_FREE` (3): with it, the support d nodes are not tested.
 const NORM_ALIGN_FREE: i32 = 3;
@@ -176,11 +180,14 @@ impl<F: Application> System<F> {
     /// `DCM2_get_dimension_points(g1, g2, data, root)` gives them. The result is a new help point of g1 with the help
     /// point of g1 (slot 6).
     ///
+    /// A curve g1 (the TANGENT support of a curve end, with the line T as g2) goes to
+    /// [`Self::curve_support_help_point`].
+    ///
     /// # Panics
     ///
     /// For a support d node with an equal distance handler (+288, `value_for_help_points`, task B.4), and for the panics
     /// of the two functions of the dimension points.
-    fn support_help_point(&self, s: Id<DNode>) -> Option<Vec2> {
+    pub(super) fn support_help_point(&self, s: Id<DNode>) -> Option<EndHelp> {
         let data = &self.d_nodes[s].data;
         let count = data.vectors.iter().flatten().count() + data.parameters.iter().flatten().count();
         if count != 1 {
@@ -193,6 +200,9 @@ impl<F: Application> System<F> {
         let [g1, g2] = self.d_nodes[s].bonds.map(|h| self.bonds[h].g_node);
         let root = self.d_nodes[s].circle_roots[1];
         let correct = self.g_nodes[g1].status != 3 && self.d_dcm_status(s) == 11 && self.g_nodes[g2].status != 3;
+        if is_curve(self.geometry(g1).kind) {
+            return Some(EndHelp::Parameter(self.curve_support_help_point(s, correct)));
+        }
         let globals = self.bond_globals();
         let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
@@ -217,7 +227,49 @@ impl<F: Application> System<F> {
         } else {
             let _ = get_dimension_points_with_tolerances(&b1, &b2, data, root, &mut h1, &mut h2, &view, tol);
         }
-        Some(h1.vector(view.state, true))
+        Some(EndHelp::Vector(h1.vector(view.state, true)))
+    }
+
+    /// The help parameter of [`Self::support_help_point`] (0x416420) for the support d node `s` of a curve g1 (an
+    /// ellipse or a spline) and the line T g2, with the help parameter at end 0. O(k) in the iterations of the solve.
+    ///
+    /// The local help point h1 is a new help point of the curve (`DCM2_help_point(g1, unmapped)`). With `correct`,
+    /// `DCM2_correct_dimension_points` (0x38f3c0) gives h1 the help parameter of the dimension points (slot 6) for the
+    /// result 1 or −1, and else keeps the new help point. Else `DCM2_get_dimension_points` (0x38dea0) writes h1. The
+    /// result is `DCM2_new_help_point(g1, unmapped(g2))` with `new_value(h1)` (slot 6): the base is
+    /// `h1.parameter(true)`. The original reads `unmapped` of the end of g2 (the line) there, not of g1.
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse or a spline (task B.3), and for the panics of the functions of the dimension
+    /// points ([`point_ellipse_dimension_points`], [`point_ellipse_correct_dimension_points`],
+    /// [`spline_line_dimension_points`], and [`spline_line_correct_dimension_points`]).
+    fn curve_support_help_point(&self, s: Id<DNode>, correct: bool) -> HelpParameter {
+        let data = &self.d_nodes[s].data;
+        let [g1, g2] = self.d_nodes[s].bonds.map(|h| self.bonds[h].g_node);
+        let globals = self.bond_globals();
+        let ctx = &globals.view;
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let h1 = match b1.kind {
+            GeometryKind::ELLIPSE if correct => {
+                let value = self.solved_value(s);
+                point_ellipse_correct_dimension_points(&b1, &b2, data, value, &globals).1
+            }
+            GeometryKind::ELLIPSE => point_ellipse_dimension_points(&b1, &b2, data, ctx, Some(&globals)).3,
+            GeometryKind::SPLINE if correct => {
+                let value = self.solved_value(s);
+                spline_line_correct_dimension_points(&b1, &b2, data, value, &globals).1
+            }
+            GeometryKind::SPLINE => spline_line_dimension_points(&b1, &b2, data, &globals).1,
+            other => panic!(
+                "support_help_point (0x416420) of the curve type {} comes with task B.3",
+                other.0
+            ),
+        };
+        let unmapped_g2 = data.parameters[1].is_some_and(|e| e.help.unmapped);
+        let mut out = HelpParameter::new(unmapped_g2);
+        out.new_value(&h1, ctx.state);
+        out
     }
 
     /// `DCM2_normal_d_node::relax_help_points(true, h1, h2)` (0x740240) of `update_help_points` (slot 194, 0x740450)
@@ -225,33 +277,45 @@ impl<F: Application> System<F> {
     ///
     /// For the first end, then the second end, with a help object (`help_point_available`): `unlock_for_compute` (+32
     /// of the help object becomes 0), then the support 2 (the first end) or 3 (the second end). A support whose
-    /// `support_help_point` (slot 260) gives a help point writes it into the end (`DCM2_dim_end::set_help_point`:
-    /// `set_value` if +28 and +32 of the help object are not 1).
+    /// `support_help_point` (slot 260) gives a help point writes it into the end (`DCM2_dim_end::set_help_point`,
+    /// 0x389850: slot 28, `set_value(help_point)`, if +28 and +32 of the help object are not 1). A help vector gets the
+    /// vector, and a help parameter gets `parameter(true)` of the help point.
     ///
     /// # Panics
     ///
     /// For an end with a help object and no such support: `get_help_points` (0x73fa20) with no supports comes with
-    /// task B.4. For an end with no help vector (task B.3). Also for the panics of [`Self::support_help_point`].
+    /// task B.4. For a help point of a different kind than the end (task B.4). Also for the panics of
+    /// [`Self::support_help_point`].
     pub(crate) fn normal_update_help_points(&mut self, d: Id<DNode>) {
         let supports = self.normal_supports(d);
         let state = self.globals.apply_state;
         for i in 0..2 {
-            if !self.d_nodes[d].data.help_points[i] {
+            let data = &mut self.d_nodes[d].data;
+            if !data.help_points[i] {
                 continue;
             }
-            let Some(end) = self.d_nodes[d].data.vectors[i].as_mut() else {
-                panic!("relax_help_points (0x740240) of a help parameter comes with task B.3");
-            };
-            end.dword_32 = 0;
+            if let Some(end) = data.vectors[i].as_mut() {
+                end.dword_32 = 0;
+            } else if let Some(end) = data.parameters[i].as_mut() {
+                end.help.dword_32 = 0;
+            }
             let point = supports[2 + i].and_then(|s| self.support_help_point(s));
             let Some(point) = point else {
                 panic!("get_help_points in relax_help_points (0x740240) with no support comes with task B.4");
             };
-            if let Some(end) = self.d_nodes[d].data.vectors[i].as_mut()
-                && end.dword_28 != 1
-                && end.dword_32 != 1
-            {
-                end.set_value(state, point);
+            let data = &mut self.d_nodes[d].data;
+            match (point, data.vectors[i].as_mut(), data.parameters[i].as_mut()) {
+                (EndHelp::Vector(v), Some(end), _) => {
+                    if end.dword_28 != 1 && end.dword_32 != 1 {
+                        end.set_value(state, v);
+                    }
+                }
+                (EndHelp::Parameter(h), None, Some(end)) => {
+                    if !end.help.locked() {
+                        end.help.set_value(state, h.parameter(state, true));
+                    }
+                }
+                _ => panic!("relax_help_points (0x740240) with a help point of a different kind comes with task B.4"),
             }
         }
     }
@@ -288,11 +352,15 @@ impl<F: Application> System<F> {
     /// support d nodes.
     ///
     /// 1. `relax_help_points(false, h1, h2)` (0x740240) gives the help points of the two ends. With `false`, it writes
-    ///    nothing into the dimension data, and the two help points are local. The tests that the port has do not
-    ///    read them: a line and a circle, in each sequence.
+    ///    nothing into the dimension data, and the two help points are local. A line and a circle do not read them,
+    ///    thus the port computes them only for a line and a parametric curve
+    ///    ([`Self::normal_local_help_points`]).
     /// 2. The geometric test of the two ends g1 (the bond +120) and g2 (its pair):
     ///    - A line and a circle (2 or 12): the distance of the centre of the circle (slot 53) from the line
     ///      (`DCM2_gm_distance_to_point`). With `comisd L, m` and `jbe` (0x7414b5), L ≤ m (or a NaN) gives `false`.
+    ///    - A line and a parametric curve (the types 3 thru 6 and 18 thru 21), in each sequence:
+    ///      `l_pa_normal_satisfied` ([`Self::l_pa_normal_satisfied`]) with the help point of the curve end and the
+    ///      discontinuity side of the curve end (slot 10 of the data, `pn_discon_side(g)`).
     ///    - Other pairs of a line or a circle with a type that has no case go to step 3.
     /// 3. With the normal alignment `DCM_NORM_ALIGN_FREE` (data +84 is 3), or with no support array (+312, also
     ///    through +320), the result is `true`. Else each support d node that is not null must be satisfied (slot
@@ -300,7 +368,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the pairs that read the help points (two circles, an ellipse or a curve: tasks S.3 and B.3), and for a
+    /// For the pairs of two circles, of a circle and a curve, and of two curves (task S.3), and for a
     /// support array (the support d nodes of `prepare_for_resolve` come with task B.4).
     pub(crate) fn normal_satisfied(&self, d: Id<DNode>, option: i32) -> bool {
         self.assert_no_satisfied_reads(d);
@@ -321,13 +389,22 @@ impl<F: Application> System<F> {
                 k1.0, k2.0
             )
         };
+        // Slot 10 of the dimension data (`pn_discon_side(g)`, 0x382930): the side of the end of `g`, 2 with no end.
+        let side = |i: usize| self.d_nodes[d].data.parameters[i].map_or(PN_DEFAULT, |e| end_discon_side(e.mask));
         let geometric = match k1.0 {
             1 if circle(k2) => line_and_circle(g1, g2),
-            1 if is_parametric(k2) => help_points("l_pa_normal_satisfied (0x741030)"),
+            1 if is_parametric(k2) => {
+                let [_, h2] = self.normal_local_help_points(d);
+                self.l_pa_normal_satisfied(g1, g2, h2, side(1))
+            }
             2 | 12 if k2 == GeometryKind::LINE => line_and_circle(g2, g1),
             2 | 12 if circle(k2) => help_points("two circles"),
             2 | 12 if is_parametric(k2) => help_points("c_pa_normal_satisfied (0x740810)"),
-            _ if is_parametric(k1) && (matches!(k2.0, 1 | 2 | 12) || is_parametric(k2)) => {
+            _ if is_parametric(k1) && k2 == GeometryKind::LINE => {
+                let [h1, _] = self.normal_local_help_points(d);
+                self.l_pa_normal_satisfied(g2, g1, h1, side(0))
+            }
+            _ if is_parametric(k1) && (matches!(k2.0, 2 | 12) || is_parametric(k2)) => {
                 help_points("a parametric first end")
             }
             _ => true,

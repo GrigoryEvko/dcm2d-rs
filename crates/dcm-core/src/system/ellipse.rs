@@ -299,6 +299,18 @@ impl<F: Application> System<F> {
             && curve(bg2.kind)
             && available == [false, true]
             && data.parameters[1].is_some();
+        // A spline or an ellipse and a line (the TANGENT support of a curve end of a NORMAL), or an ellipse and a point
+        // (its COINCIDENT support).
+        let curve_line = match bg1.kind {
+            GeometryKind::SPLINE => bg2.kind == GeometryKind::LINE,
+            GeometryKind::ELLIPSE => matches!(bg2.kind, GeometryKind::LINE | GeometryKind::POINT),
+            _ => false,
+        } && available == [true, false]
+            && data.parameters[0].is_some();
+        if curve_line {
+            self.update_curve_line_help_points(d, a1, a2);
+            return;
+        }
         if !a1 {
             // `failed_dimension_points` (0x38fd90) of two ends with no radius (the type bits 0x404) is
             // `DCM2_get_dimension_points` (0x38dea0). A result 0 changes nothing (the label 10).
@@ -366,6 +378,62 @@ impl<F: Application> System<F> {
             crate::construct::spline_root::point_spline_dimension_points(&bg1, &bg2, &data, &globals).2
         };
         self.set_end_help_parameter(d, end, &help);
+    }
+
+    /// Step 4 and step 5 of [`Self::update_help_data`] for a spline or an ellipse g1 with a help parameter at end 0 and
+    /// a line g2 with no help object, or an ellipse g1 and a point g2. O(k) in the iterations of the solve.
+    ///
+    /// - Without `a1`: `failed_dimension_points` (0x38fd90) is `DCM2_get_dimension_points` (0x38dea0) for two ends
+    ///   with no radius. A result other than 0 writes the help parameter into end 0, and a result 0 changes nothing.
+    /// - With `a1`: `DCM2_correct_dimension_points` with the target `a2`. A result other than 0 writes its help
+    ///   parameter into end 0. A result 0 goes to `DCM2_get_improved_dimension_points` (0x38ed50), which is
+    ///   `DCM2_get_dimension_points` for two ends with no radius, and its help parameter goes into end 0 (the label 6
+    ///   of the decompiled text). The pgm frustum pointer test has no effect.
+    ///
+    /// The functions of the port are [`crate::construct::ellipse::point_ellipse_dimension_points`] and
+    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`] for an ellipse, and
+    /// [`crate::construct::spline_root::spline_line_dimension_points`] and
+    /// [`crate::construct::spline_root::spline_line_correct_dimension_points`] for a spline.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the four functions.
+    fn update_curve_line_help_points(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
+        use crate::construct::ellipse::{point_ellipse_correct_dimension_points, point_ellipse_dimension_points};
+        use crate::construct::spline_root::{spline_line_correct_dimension_points, spline_line_dimension_points};
+        use crate::model::kinds::GeometryKind;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let data = self.d_nodes[d].data;
+        let globals = self.bond_globals();
+        let help = {
+            let (curve, other) = (self.bond_geometry(g1), self.bond_geometry(g2));
+            let ellipse = curve.kind == GeometryKind::ELLIPSE;
+            let points = || {
+                if ellipse {
+                    (
+                        3,
+                        point_ellipse_dimension_points(&curve, &other, &data, &globals.view, Some(&globals)).3,
+                    )
+                } else {
+                    let (result, h1, _) = spline_line_dimension_points(&curve, &other, &data, &globals);
+                    (result, h1)
+                }
+            };
+            if a1 {
+                let (result, help) = if ellipse {
+                    point_ellipse_correct_dimension_points(&curve, &other, &data, a2, &globals)
+                } else {
+                    spline_line_correct_dimension_points(&curve, &other, &data, a2, &globals)
+                };
+                Some(if result == 0 { points().1 } else { help })
+            } else {
+                let (result, help) = points();
+                (result != 0).then_some(help)
+            }
+        };
+        if let Some(help) = help {
+            self.set_end_help_parameter(d, 0, &help);
+        }
     }
 
     /// The write of one end in `DCM2_dm_update_help_points` (0x395280, the decompiled lines 70 to 79):

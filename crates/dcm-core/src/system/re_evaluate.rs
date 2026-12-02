@@ -101,7 +101,7 @@ impl<F: Application> System<F> {
     /// 6. The byte +2786: with the flag, `value != 1` of option 17703. Without the flag, 1.
     /// 7. Path A: `resolve_geometries`, `process_soft_references` only for listed nodes, `process_chirality_changes`,
     ///    `initialise_for_resolve(false)` on the resolved, the unknown, and the unresolved list (in this order),
-    ///    `initialise_help_point_transforms` on the dimension list and the system dimension list (empty in the port),
+    ///    `initialise_help_point_transforms` on the dimension list and the system dimension list,
     ///    and [`Self::compute_and_statuses`] with the flag, the step handlers, the pre-jiggle state 5, and the last
     ///    status 0 of the full path of `prepare`.
     /// 8. Path B: [`Self::re_evaluate_path_b`] with the state after `prepare` and the last status of `prepare`.
