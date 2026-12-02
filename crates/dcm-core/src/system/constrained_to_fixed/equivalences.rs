@@ -9,10 +9,10 @@
 
 use std::collections::HashSet;
 
-use super::{Ctf, bond_type, comp, not_ported};
+use super::{bond_type, comp, not_ported};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, nodes_of};
 use crate::model::transform::Transform2d;
 use crate::numeric::identity::ParallelMode;
 use crate::system::System;
@@ -74,23 +74,24 @@ const EQUIVALENCES: [(u32, Make, i32); 6] = [
 ];
 
 impl<F: Application> System<F> {
-    /// `solve_equivalences(unknown_list, a2)` (0x4ef4e0): `solve_equivalences_matching` of the list for each bond
-    /// type, then `solve_parameter_values(list)` (0x4ef410). O(n · b).
+    /// `solve_equivalences(list, a2)` (0x4ef4e0): `solve_equivalences_matching` of the list for each bond type, then
+    /// `solve_parameter_values(list)` (0x4ef410). The constructor gives the unknown list, and `analyse_set` the member
+    /// list of a set. O(n · b).
     ///
     /// # Panics
     ///
     /// For the path that comes with task K.3: `solve_parameter_values` of a fixed node that is not a point, a line, or
     /// a circle.
-    pub(super) fn ctf_solve_equivalences(&mut self, ctf: &Ctf, a2: bool) {
+    pub(super) fn ctf_solve_equivalences(&mut self, list: Id<NodeList<GNode>>, a2: bool) {
         for (kind, make, component) in EQUIVALENCES {
-            self.ctf_matching_list(ctf, kind, make, component, a2);
+            self.ctf_matching_list(list, kind, make, component, a2);
         }
         // `solve_parameter_values(list)`: a fixed node with slot 279 (`star_node`) or slot 287 (`t_value_g_node`)
         // gets the values of its parameters. The base slots of the geometries (the type bits 0xF047F) give null:
         // measured for points, lines, and circles in the generated models, for an ellipse in
         // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450). A set g node
         // has the base slots 279 (`DCM2_g_node::t_node`) and 287 (`t_value_g_node`), which give null.
-        for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let geometry = self.geometry(g);
             if self.g_nodes[g].fixed == FixedState::FIXED
                 && !self.is_app_set(g)
@@ -104,11 +105,12 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `solve_equivalences_matching(list, type, make, comp, a5)` (0x4e03a0): from each node of the list that is fixed
-    /// (or each node with `a5`), `solve_equiv_match`. One visited set serves all the nodes. O(n · b).
-    fn ctf_matching_list(&mut self, ctf: &Ctf, kind: u32, make: Make, component: i32, a5: bool) {
+    /// `solve_equivalences_matching(list, type, make, comp, a5)` (0x4e03a0): from each node of the list that is fixed,
+    /// that is in a fixed set (`my_set`), or each node with `a5`, `solve_equiv_match`. One visited set serves all the
+    /// nodes. O(n · b).
+    fn ctf_matching_list(&mut self, list: Id<NodeList<GNode>>, kind: u32, make: Make, component: i32, a5: bool) {
         let mut visited = HashSet::new();
-        for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
                 // `LABEL_22` (0x4e0440): each member, from the head of the member list, that is fixed or is in a fixed
                 // set, that the drag does not move directly while it is unmovable, and that the bond type can move.
@@ -128,8 +130,10 @@ impl<F: Application> System<F> {
             if self.unmovable(g) && self.being_dragged_directly(g, false) {
                 continue;
             }
-            // `my_set(g)` is null for a node of the unknown list.
-            if self.ctf_appropriate_g_type(g, kind) && (a5 || self.g_nodes[g].fixed == FixedState::FIXED) {
+            let fixed_set = self
+                .my_set(g)
+                .is_some_and(|set| self.g_nodes[set].fixed == FixedState::FIXED);
+            if self.ctf_appropriate_g_type(g, kind) && (a5 || self.g_nodes[g].fixed == FixedState::FIXED || fixed_set) {
                 self.ctf_equiv_match(g, kind, make, component, &mut visited, None, None);
             }
         }

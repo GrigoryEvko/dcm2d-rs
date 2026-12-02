@@ -813,16 +813,64 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 256 of a set g node (`DCM2_set_g_node::set_set_status`, 0x95d430). O(m) in the members.
+    ///
+    /// A set with no member does nothing. A free set (+140 more than 1, an unsigned compare) with the public status
+    /// s (+496) that is not 10 or 11 gives s to each member with [`Self::keep_worse_g_node_status`], and also to the
+    /// split parent of a member (slot 48, `parent`). A fixed or frozen set gives `G_OVER_DEFINED` (3) in the same way
+    /// for the internal status 1, and `G_NOT_CHANGED` (9) for the internal status 10. Other statuses give nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a set node with no member list (task B.5).
+    pub fn set_set_status(&mut self, set: Id<GNode>) {
+        assert!(
+            self.is_app_set(set),
+            "DCM2_set_g_node::set_set_status (0x95d430) of a set node with no member list comes with task B.5"
+        );
+        let members = self.set_members(set);
+        if members.is_empty() {
+            return;
+        }
+        let status = if (self.g_nodes[set].fixed.0 as u32) > 1 {
+            let s = self.g_nodes[set].status;
+            if matches!(s, 10 | 11) {
+                return;
+            }
+            s
+        } else {
+            match self.s_status(set) {
+                1 => G_OVER_DEFINED,
+                10 => 9,
+                _ => return,
+            }
+        };
+        for m in members {
+            self.keep_worse_g_node_status(m, status);
+            if let Some(&parent) = self.split_nodes.parent.get(&m) {
+                self.keep_worse_g_node_status(parent, status);
+            }
+        }
+    }
+
     /// `DCM2_idimension_system::process_g_node_statuses()` (0x633df0): the unresolved list, then the resolved list,
     /// for the application nodes, then the same two lists for the system nodes. O(n).
     ///
-    /// The slot 256 of the sets has no effect in the slice: no node is a set. Then [`Self::set_p_node_statuses`] on
-    /// the unresolved list and on the resolved list.
+    /// Then each set of the application (slot 55 `system(false)` is `false`, the type bits 0x4000380) of the
+    /// unresolved list, then of the resolved list, gets slot 256 ([`Self::set_set_status`]). Then
+    /// [`Self::set_p_node_statuses`] on the unresolved list and on the resolved list.
     pub fn process_g_node_statuses(&mut self, p: Id<Partition>) {
         let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
         for system in [false, true] {
             self.set_list_output_statuses_g(unresolved, system);
             self.set_list_output_statuses_g(resolved, system);
+        }
+        for list in [unresolved, resolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                if !self.system_node(g) && self.geometry(g).type_bit & 0x0400_0380 != 0 {
+                    self.set_set_status(g);
+                }
+            }
         }
         self.set_p_node_statuses(p, unresolved);
         self.set_p_node_statuses(p, resolved);
@@ -2224,5 +2272,36 @@ mod tests {
         s.geometry_mut(ids[0]).slots.slots[0] = Transform2d::IDENTITY;
         s.set_solved_statuses(main);
         assert_eq!(s.g_nodes[ids[1]].underdefined, POSITION_BIT);
+    }
+
+    /// Slot 256 of a free set (0x95d430) gives its public status to the members if it is not 10 or 11, and a fixed set
+    /// gives `G_OVER_DEFINED` for the internal status 1.
+    #[test]
+    fn a_set_gives_its_status_to_its_members() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let points = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let unknown = s.partitions[s.main].unknown;
+        let set = s.new_internal_set(unknown);
+        for &p in &points {
+            s.add_to_set(p, set);
+            s.g_nodes[p].status = 11;
+        }
+        s.g_nodes[set].status = 10;
+        s.set_set_status(set);
+        assert!(points.iter().all(|&p| s.g_nodes[p].status == 11), "10 gives nothing");
+        s.g_nodes[set].status = 3;
+        s.set_set_status(set);
+        assert!(points.iter().all(|&p| s.g_nodes[p].status == 3));
+        for &p in &points {
+            s.g_nodes[p].status = 11;
+        }
+        s.fix(set);
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        s.g_nodes[set].s_status[k] = 1;
+        s.set_set_status(set);
+        assert!(points.iter().all(|&p| s.g_nodes[p].status == G_OVER_DEFINED));
     }
 }

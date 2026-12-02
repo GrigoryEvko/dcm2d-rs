@@ -100,7 +100,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_r_node::move_supports(U)` (slot 85, 0x93e0c0): slot 177 (`move_now_resolvable_to_unknown_list`,
-    /// 0x909200) of the graph node (`DCM2_g_node::graph_node`, the node itself in the port) of the g node of the list
+    /// 0x909200) of the graph node (`DCM2_g_node::graph_node`, the set of a member) of the g node of the list
     /// of the radius bond of `r` (`*(*(r +120) +8) +24`). Then, if slot 149 of that g node (`external_equal_dist`)
     /// gives a size, slot 369 of the size (`move_equal_v_dependent`, [`Self::move_equal_v_dependent_of`]). O(b) in
     /// the bonds of the geometry.
@@ -110,7 +110,7 @@ impl<F: Application> System<F> {
     /// resolve of the radius variable of an arc length moves the child, not the resolved circle, to the unknown list.
     pub fn r_move_supports(&mut self, p: Id<Partition>, r: Id<RNode>, unknown: Id<NodeList<GNode>>) {
         let g = self.radius_bond_owner(r);
-        self.move_now_resolvable_to_unknown_list(p, g, unknown);
+        self.move_now_resolvable_to_unknown_list(p, self.graph_node(g), unknown);
         if self.is_external_equal_dist(g) {
             self.move_equal_v_dependent_of(p, g, unknown);
         }

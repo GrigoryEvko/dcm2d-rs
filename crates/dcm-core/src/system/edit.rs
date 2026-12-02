@@ -455,15 +455,26 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::fixing_by_lock(true)` (0x5e5670): `true` if an r node of the radius bonds (g node +176) fixes
-    /// the node (slot 155, `fixing`). The owner list of a partition has no chain node (slot 10), thus the search
-    /// stops there. O(n) radius bonds.
+    /// the node (slot 155, `fixing`). Each caller of the original gives `true`, thus without such an r node the search
+    /// continues on the owner of the list of the node (the slots 10 and 7 of the list +8): the set of a member
+    /// ([`Self::my_set`]). The owner list of a partition has no owner, thus the search stops there. O(n) radius bonds.
     #[must_use]
     pub fn fixing_by_lock(&self, node: Id<GNode>) -> bool {
-        self.g_nodes[node].radius_bonds.is_some_and(|list| {
-            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
-                .into_iter()
-                .any(|h| self.r_nodes[self.radius_bonds[h].r_node].fixing())
-        })
+        let mut g = node;
+        loop {
+            let fixing = self.g_nodes[g].radius_bonds.is_some_and(|list| {
+                nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                    .into_iter()
+                    .any(|h| self.r_nodes[self.radius_bonds[h].r_node].fixing())
+            });
+            if fixing {
+                return true;
+            }
+            match self.my_set(g) {
+                Some(set) => g = set,
+                None => return false,
+            }
+        }
     }
 
     /// `DCM2_g_node::set_status(st, false)` (slot 29, 0x930f20): write the internal status into the slot of the

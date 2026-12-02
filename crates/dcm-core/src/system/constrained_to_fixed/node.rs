@@ -117,16 +117,18 @@ impl<F: Application> System<F> {
     /// 6. `solve_simultaneous_case(g, S, identicals, used, P, A, C, solved)`. The result −1 stops.
     /// 7. Each d node of P, from the top: `prune`. Each d node of A, from the top, with slot 303 true: slot 268
     ///    (`prune_angle_component`). Each d node of C, from the top, with slot 304 true: slot 269
-    ///    (`prune_non_angle_component`). If the integer +48 of `g` is not n0: each node of O, from the top, goes onto
-    ///    `solved` once. If all the components of `g` are fixed: `analyse_symmetry_ladders(g, used)`.
+    ///    (`prune_non_angle_component`). If the integer +48 of `g` is not n0: the graph node of each node of O (the
+    ///    set of a member), from the top, goes onto `solved` once. Then the set of the other node of each active
+    ///    identity bond of `g` goes onto `solved` once if it does not have all its components fixed. If all the
+    ///    components of `g` are fixed: `analyse_symmetry_ladders(g, used)`.
     ///
     /// Measured with `callgrind` in the seeds and the agreeing models of the generator: the first walk gives the
     /// results 0, 1, 2, and 6, and the second walk 0 and 6.
     ///
     /// # Panics
     ///
-    /// At `analyse_rigid_rnode`, which the port does not have (task K.3), for a set
-    /// (`my_set`), and for the panics of the analyses of the bonds.
+    /// At `analyse_rigid_rnode`, which the port does not have (task K.3), and for the panics of the analyses of the
+    /// bonds.
     pub(super) fn ctf_analyse_node(
         &mut self,
         g: Id<GNode>,
@@ -147,11 +149,12 @@ impl<F: Application> System<F> {
             self.ctf_rigid_radii(g);
         }
         let mut bonds = Vec::new();
+        let set = self.my_set(g);
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                self.ctf_store_filtered(self.other_node(h), Some(d), &mut bonds);
-            } else if self.ctf_analyse_node_filter(h) {
+                self.ctf_store_filtered(self.other_node(h), set, Some(d), &mut bonds);
+            } else if self.ctf_analyse_node_filter(h, set) {
                 bonds.push(h);
             }
         }
@@ -230,15 +233,21 @@ impl<F: Application> System<F> {
         if number0 != self.g_nodes[g].number {
             let mut flag = HashSet::new();
             while let Some(n) = others.pop() {
+                let n = self.my_set(n).unwrap_or(n);
                 if flag.insert(n) {
                     solved.push(n);
                 }
             }
             for h in self.active_bonds(g) {
-                if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0
-                    && self.my_set(self.other_node(h)).is_some()
+                if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                    continue;
+                }
+                if let Some(set) = self.my_set(self.other_node(h))
+                    && !flag.contains(&set)
+                    && !self.ctf_all_components_fixed(set)
                 {
-                    not_ported("the set of an identical node in analyse_node", 0x4f_69ba);
+                    flag.insert(set);
+                    solved.push(set);
                 }
             }
         }
@@ -375,15 +384,21 @@ impl<F: Application> System<F> {
     /// bonds of `n` (the active count of the list +168, from the head) that pass [`Self::ctf_analyse_node_filter`],
     /// except the bond of `exclude`. The bonds of an identity d node give the bonds of the other node, without that d
     /// node. O(n + b) in the identicals.
-    fn ctf_store_filtered(&self, n: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
+    fn ctf_store_filtered(
+        &self,
+        n: Id<GNode>,
+        set: Option<Id<GNode>>,
+        exclude: Option<Id<DNode>>,
+        out: &mut Vec<Id<Bond>>,
+    ) {
         for h in self.active_bonds(n) {
             let d = self.bonds[h].d_node;
             if Some(d) == exclude {
                 continue;
             }
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                self.ctf_store_filtered(self.other_node(h), Some(d), out);
-            } else if self.ctf_analyse_node_filter(h) {
+                self.ctf_store_filtered(self.other_node(h), set, Some(d), out);
+            } else if self.ctf_analyse_node_filter(h, set) {
                 out.push(h);
             }
         }
@@ -391,9 +406,10 @@ impl<F: Application> System<F> {
 
     /// The bond filter of `analyse_node` (0x4f6620 thru 0x4f6720, and `DCM2_filter_for_analyse_node`): `true` for a
     /// bond whose d node does not have bit 1 of +296, is not a dimension (`a_dimension`) or is rigid (with the manager
-    /// globals byte +235) or has a class number, and goes to a node of a different identity class (+144, if the class
-    /// of the own node is more than 0). The sets of the two nodes (`my_set`) are null for each node of the port. O(1).
-    fn ctf_analyse_node_filter(&self, h: Id<Bond>) -> bool {
+    /// globals byte +235) or has a class number, whose own node is in the set `set` of the analysed node (`my_set`, the
+    /// field +0 of the filter: thus a bond of a set member is not taken for a node with no set), and that goes to a
+    /// node of a different identity class (+144, if the class of the own node is more than 0). O(1).
+    fn ctf_analyse_node_filter(&self, h: Id<Bond>, set: Option<Id<GNode>>) -> bool {
         let d = self.bonds[h].d_node;
         let node = &self.d_nodes[d];
         if node.flags & D_SKIP != 0 {
@@ -403,7 +419,11 @@ impl<F: Application> System<F> {
         if dimension && !(RIGID_DIMENSIONS && node.rigid) && self.class_number(d) == 0 {
             return false;
         }
-        let class = self.g_nodes[self.bonds[h].g_node].identity_class;
+        let own = self.bonds[h].g_node;
+        if self.my_set(own) != set {
+            return false;
+        }
+        let class = self.g_nodes[own].identity_class;
         class <= 0 || class != self.g_nodes[self.other_node(h)].identity_class
     }
 
