@@ -9,6 +9,7 @@ use dcm_types::{AppPtr, ffi};
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode, Geometry, VNode};
+use super::p_node::PNode;
 use super::{Partition, System};
 use crate::measure::allowed::{GeometryFacts, allowed_two, n_constraints};
 use crate::model::arena::Id;
@@ -945,71 +946,189 @@ impl<F: Application> System<F> {
     /// The result is 4 if an end is free or has bit 27 of +488. Else it is 2 if an end is frozen. Else it is 3 if a
     /// lock fixes an end (only with the graph 0), and 1 if no lock fixes an end.
     ///
-    /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds the third node of
-    /// slot 172 (the hx node +304) if the d node has one, the variable g node of a dimension variable (the cf node
-    /// +128), then g2 and g1. It adds no equal size and no t node. The geometries are in no set,
-    /// thus `constraint_solvability_state` (0x540b90) gives `global_state` (0x540a90). That function tests bit 3 of g
-    /// node byte +491, which is bit 27 of the flag word +488, on each end first. `global_state(g)` (0x540d00) then
-    /// reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140. The list of a node of a partition
-    /// is not a set list, thus the set part of that function gives nothing.
+    /// A d node with an equal parameter handler (+288, slot 8 of the handler) gives 4. Else the function makes the
+    /// computer (0x540420): refer to [`Self::computer_solvability_state`]. The computer adds no t node. For geometries
+    /// in no set, `constraint_solvability_state` (0x540b90) gives `global_state` (0x540a90). That function tests bit 3
+    /// of g node byte +491, which is bit 27 of the flag word +488, on each node first. `global_state(g)` (0x540d00)
+    /// then reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140.
     ///
     /// # Panics
     ///
-    /// For the graph 2 (`effective_fixed_state`, 0x5e63a0): task L.3. For a d node with a fourth geometry (the hx node
-    /// +360) and no free end among g1 and g2: task B.4.
+    /// For a d node with a fourth geometry (the hx node +360) and no free end among g1 and g2: task B.4.
     ///
-    /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`].
+    /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`]. An
+    /// EQUAL_PARAMETER d node uses 0x468d10: refer to [`Self::equal_parameter_solvability_state`].
     #[must_use]
     pub fn constraint_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
         if self.star_of_d(d).is_some() {
             return self.star_solvability_state(d, graph);
         }
+        if let Some(equal) = self.p_nodes.equal_parameters.get(&d) {
+            return self.equal_parameter_solvability_state(d, equal.p_nodes, equal.geometries[1], graph);
+        }
+        // Slot 8 of the handler +288 (`equal_parameter_handler`) is not null only for a
+        // `DCM2_equal_parameter_handler` (0x471430): the base function then gives 4.
+        if matches!(
+            self.d_nodes[d].equal,
+            Some(super::equal_distance::EqualLink::Parameter { .. })
+        ) {
+            return 4;
+        }
+        self.computer_solvability_state(d, None, &[], graph, true)
+    }
+
+    /// `DCM2_equal_parameter_d_node::constraint_solvability_state(0, graph, false)` (slot 276, 0x468d10) of the
+    /// EQUAL_PARAMETER d node `d` with the p nodes `p_nodes` (+328, +336) and the geometry `g4` (+320). O(1).
+    ///
+    /// 1. If the two p nodes are fixed (+248 is 0), the result is 1.
+    /// 2. `temp_fix_interp_point` (0x4667e0) of each p node: if the parametric of the p node is a fixed spline
+    ///    (+140 is 0) with the dependence `INTERP` (slot 52 of the node data, `an_interp_dependent_spline`), and its
+    ///    bonding node (the other end of the bond of the p node) is an interpolation point (slot 60,
+    ///    `is_an_interpolation_point`), the bonding node is fixed (`set_fixed_state(0, 4)`) until the end.
+    /// 3. If the d node of the bond of a p node has the type 25, the result is 4.
+    /// 4. Else the result is the state of the computer (0x540420) of `d` with `g4` added.
+    ///
+    /// # Panics
+    ///
+    /// With t nodes (`use_t_nodes`): the computer of the t nodes of the two bonds is not in the slice.
+    #[must_use]
+    pub fn equal_parameter_solvability_state(
+        &self,
+        d: Id<DNode>,
+        p_nodes: [Id<PNode>; 2],
+        g4: Id<GNode>,
+        graph: i32,
+    ) -> i32 {
+        assert!(
+            !self.use_t_nodes(self.partition_of_d(d)),
+            "DCM2_equal_parameter_d_node::constraint_solvability_state (0x468d10) with t nodes comes with task K.5"
+        );
+        if p_nodes
+            .iter()
+            .all(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+        {
+            return 1;
+        }
+        let fixed: Vec<Id<GNode>> = p_nodes
+            .iter()
+            .filter_map(|&p| self.temp_fixed_interp_point(p))
+            .collect();
+        let type_25 = p_nodes
+            .iter()
+            .any(|&p| self.d_nodes[self.bonds[self.p_nodes.nodes[p].bond].d_node].kind.0 == 25);
+        if type_25 {
+            return 4;
+        }
+        self.computer_solvability_state(d, Some(g4), &fixed, graph, true)
+    }
+
+    /// The bonding node that `temp_fix_interp_point(p)` (0x4667e0) fixes for a moment, or `None`: the bonding node
+    /// (`DCM2_p_node::bonding_node`, 0x853050, the g node of the pair of the bond of `p`) of a p node whose
+    /// parametric is a fixed spline with the dependence `INTERP`, if the bonding node is an interpolation point of the
+    /// spline. O(c) in the interpolation conditions.
+    fn temp_fixed_interp_point(&self, p: Id<PNode>) -> Option<Id<GNode>> {
+        let curve = self.parametric(p);
+        let h = self.p_nodes.nodes[p].bond;
+        let bonding = self.bonds[self.bonds[h].pair.expect("a bond of a d node has a pair")].g_node;
+        let interp = self.geometry(curve).kind == GeometryKind::SPLINE
+            && self.g_nodes[curve].fixed == FixedState::FIXED
+            && self.spline(curve).dependence == 1
+            && self.is_an_interpolation_point(curve, bonding);
+        interp.then_some(bonding)
+    }
+
+    /// `DCM2_constraint_solvability_computer::constraint_solvability_state` (0x540b90) of the computer (0x540420) of
+    /// the d node `d`, with the node `added` (`DCM2_constraint_solvability_computer::add`) if it is not `None`. The
+    /// nodes of `fixed` count as fixed (+140 is 0): `temp_fix_interp_point` fixes them for the call. O(n) in the
+    /// nodes of the computer.
+    ///
+    /// The computer holds the two ends. With `all_members` (the bond members 0 or 2, `(a1 & ~2) == 0`), it also holds
+    /// the node of slot 172 (the base `third_node`, 0x61f1f0, reads the hx node +304, and the MIDPOINT override,
+    /// 0x6f05f0, reads +320: the two give `extra[0]`), the node of slot 173, the variable g node of a dimension
+    /// variable (the cf node +128, `DCM2_v_node::variable_g`), and the equal size of slot 77. The result does not
+    /// depend on the sequence of the nodes. Measured with `gdb` in the generated CAD model of seed 544 (step 40): the
+    /// DISTANCE 7 between two fixed points keeps the status 1.
+    ///
+    /// # Panics
+    ///
+    /// For a fourth node (+360) and no free end: task B.4.
+    #[must_use]
+    pub fn computer_solvability_state(
+        &self,
+        d: Id<DNode>,
+        added: Option<Id<GNode>>,
+        fixed: &[Id<GNode>],
+        graph: i32,
+        all_members: bool,
+    ) -> i32 {
         let [h1, h2] = self.d_nodes[d].bonds;
         let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
-        let [third, fourth] = self.d_nodes[d].extra;
-        if let Some(state) = self.solvability_state_in_set(d, ends, graph) {
+        let [third, fourth] = if all_members {
+            self.d_nodes[d].extra
+        } else {
+            [None, None]
+        };
+        let members: Vec<Id<GNode>> = if all_members {
+            let variable = self.dimension_variables.get(&d).copied();
+            [third, variable, self.solvability_equal_size(d)]
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let in_set: Vec<Id<GNode>> = members.iter().copied().chain(fourth).chain(added).collect();
+        if let Some(state) = self.solvability_state_in_set(d, ends, &in_set, fixed, graph) {
             return state;
         }
-        let mut states = ends.map(|g| self.solvability_global_state(g, graph)).to_vec();
+        let global = |g: Id<GNode>| {
+            if fixed.contains(&g) {
+                self.solvability_fixed_global_state(g, graph)
+            } else {
+                self.solvability_global_state(g, graph)
+            }
+        };
+        let mut states: Vec<i32> = ends.into_iter().chain(added).map(global).collect();
         if !states.contains(&3) {
-            // The computer (0x540420) holds the node of slot 172 first: the base `third_node` (0x61f1f0) reads the hx
-            // node +304, and the MIDPOINT override (0x6f05f0) reads +320. The two give the node of `extra[0]`. The
-            // result does not depend on the sequence of the nodes.
             assert!(
                 fourth.is_none(),
                 "the fourth node (+360) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
             );
-            if let Some(g3) = third {
-                states.push(self.solvability_global_state(g3, graph));
-            }
-            // A d node with a cf node (+128) gives the computer its variable g node (`DCM2_v_node::variable_g`, the
-            // decompiled lines 159 to 189): a free dimension variable gives the result 4. Measured with `gdb` in the
-            // generated CAD model of seed 544 (step 40): the DISTANCE 7 between two fixed points keeps the status 1.
-            if let Some(&v) = self.dimension_variables.get(&d) {
-                states.push(self.solvability_global_state(v, graph));
-            }
+            states.extend(members.into_iter().map(global));
         }
         Self::solvability_of_states(&states)
     }
 
+    /// The node of slot 77 (`DCM2_d_node::equal_size`) that the computer (0x540420) holds: the equal size of an
+    /// EQUAL_DISTANCE d node or of an internal equal dimension ([`Self::equal_size_of_d`]), or the equal parameter
+    /// (+344) of an EQUAL_PARAMETER d node. O(1).
+    fn solvability_equal_size(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        self.equal_size_of_d(d)
+            .or_else(|| self.p_nodes.equal_parameters.get(&d).and_then(|e| e.size))
+    }
+
     /// The set part of `DCM2_constraint_solvability_computer::constraint_solvability_state` (0x540b90) for the d node
-    /// `d` with the two ends `ends`: the state if each node of the computer is in one set, else `None` (the original
-    /// then gives `global_state`). O(1).
+    /// `d` with the two ends `ends` and the other nodes `others` of the computer: the state if each node of the
+    /// computer is in one set, else `None` (the original then gives `global_state`). The nodes of `fixed` are not
+    /// frozen. O(n) in the nodes.
     ///
-    /// The nodes of the computer are the two ends, the third and the fourth node, and the variable g node of a
-    /// dimension variable. Slot 279 (`t_node`) of each node is null in the port, thus each node must have a set: with
-    /// the graph 0 its original set (`DCM2_g_node::original_set`, [`GNode::original_set`]), else `my_set`. The sets
-    /// must be one set S. Then the state is 2 if a node is frozen (+140 is 1), else 0. Slot 370 of S
-    /// (`solvable_in_set(d)`, 0x95bf90 for a rigid set) gives `false`. A d node of the type 49 with slot 254
-    /// (`an_interp_d_node`) `false` gives 4.
+    /// Slot 279 (`t_node`) of each node is null in the port, thus each node must have a set: with the graph 0 its
+    /// original set (`DCM2_g_node::original_set`, [`GNode::original_set`]), else `my_set`. The sets must be one set S.
+    /// Then the state is 2 if a node is frozen (+140 is 1), else 0. Slot 370 of S (`solvable_in_set(d)`, 0x95bf90 for
+    /// a rigid set) gives `false`. A d node of the type 49 with slot 254 (`an_interp_d_node`) `false` gives 4.
     ///
     /// # Panics
     ///
     /// For a scalable set (slot 370 is 0x731930 or 0x274b90): task C.1gm.
-    fn solvability_state_in_set(&self, d: Id<DNode>, ends: [Id<GNode>; 2], graph: i32) -> Option<i32> {
-        let [third, fourth] = self.d_nodes[d].extra;
-        let variable = self.dimension_variables.get(&d).copied();
-        let nodes: Vec<Id<GNode>> = [third, fourth, variable].into_iter().flatten().chain(ends).collect();
+    fn solvability_state_in_set(
+        &self,
+        d: Id<DNode>,
+        ends: [Id<GNode>; 2],
+        others: &[Id<GNode>],
+        fixed: &[Id<GNode>],
+        graph: i32,
+    ) -> Option<i32> {
+        let nodes: Vec<Id<GNode>> = others.iter().copied().chain(ends).collect();
         let set_of = |g: Id<GNode>| {
             if graph == 0 {
                 self.g_nodes[g].original_set
@@ -1029,8 +1148,27 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].kind.0 == 49 {
             return Some(4);
         }
-        let frozen = nodes.iter().any(|&g| self.g_nodes[g].fixed == FixedState::FROZEN);
+        let frozen = nodes
+            .iter()
+            .any(|&g| !fixed.contains(&g) && self.g_nodes[g].fixed == FixedState::FROZEN);
         Some(if frozen { 2 } else { 0 })
+    }
+
+    /// `global_state(g)` (0x540d00) of a node whose fixed state (+140) is 0 for the call (`temp_fix_interp_point`):
+    /// [`Self::solvability_global_state`] with the fixed state 0. With the graph 2, `effective_fixed_state` of a fixed
+    /// node is 0. O(1).
+    fn solvability_fixed_global_state(&self, g: Id<GNode>, graph: i32) -> i32 {
+        /// Bit 27 of the g node flag word +488 (bit 3 of byte +491).
+        const UNSOLVABLE: u32 = 0x800_0000;
+        let node = &self.g_nodes[g];
+        if node.flags & UNSOLVABLE != 0 || (graph != 2 && node.flags_492 & 8 != 0) {
+            return 3;
+        }
+        if graph == 0 {
+            i32::from(self.fixing_by_lock(g))
+        } else {
+            0
+        }
     }
 
     /// `DCM2_constraint_solvability_computer::global_state(g)` (0x540d00) with no drag: 3 for bit 27 of +488 or a free
@@ -1222,6 +1360,43 @@ mod tests {
         s.g_nodes[g2].fixed = FixedState::FROZEN;
         assert_eq!(s.constraint_solvability_state(d, 0), 2);
         s.g_nodes[g2].fixed = FixedState::FIXED;
+        assert_eq!(s.constraint_solvability_state(d, 0), 1);
+    }
+
+    /// An EQUAL_PARAMETER d node of `DCM_add_dp` (0x468d10): the free ellipse gives 4 while a p node is free. With
+    /// the two p nodes fixed, the result is 1, also with a free ellipse (the wide seed 10674, where the original gives
+    /// the d node the status `D_BETWEEN_FIXED`). A fixed ellipse with the free point of the second p node (+320) gives
+    /// 4 again.
+    #[test]
+    fn an_equal_parameter_of_two_fixed_p_nodes_is_between_fixed() {
+        let mut s = system(
+            &[
+                (1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0)),
+                (2, Shape::Point([3.0, 0.0])),
+                (3, Shape::Point([0.0, 2.0])),
+            ],
+            &[(10, DType::Coincident, 0.0), (11, DType::Coincident, 0.0)],
+        );
+        s.app.help_parameters.borrow_mut().insert((10, 1), 0.0);
+        s.app.help_parameters.borrow_mut().insert((11, 1), 1.5);
+        let [ellipse, p2, p3] = [1, 2, 3].map(|a| add(&mut s, a));
+        let d10 = s.add_d(AppPtr::from_addr(10), p2, ellipse).expect("a coincident");
+        let d11 = s.add_d(AppPtr::from_addr(11), p3, ellipse).expect("a coincident");
+        let q1 = s.parameter_node(AppPtr::from_addr(20), ellipse, d10).expect("a p node");
+        let q2 = s.parameter_node(AppPtr::from_addr(21), ellipse, d11).expect("a p node");
+        let d = s
+            .add_dp(AppPtr::from_addr(30), Some(q1), Some(q2))
+            .expect("an equal parameter");
+        assert_eq!(s.constraint_solvability_state(d, 0), 4);
+        s.fix_p(q1);
+        assert_eq!(s.constraint_solvability_state(d, 0), 4);
+        s.fix_p(q2);
+        assert_eq!(s.constraint_solvability_state(d, 0), 1);
+        s.p_nodes.nodes[q2].fixed = FixedState::FREE;
+        s.g_nodes[ellipse].fixed = FixedState::FIXED;
+        s.g_nodes[p2].fixed = FixedState::FIXED;
+        assert_eq!(s.constraint_solvability_state(d, 0), 4);
+        s.g_nodes[p3].fixed = FixedState::FIXED;
         assert_eq!(s.constraint_solvability_state(d, 0), 1);
     }
 

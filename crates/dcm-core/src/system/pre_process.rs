@@ -1033,15 +1033,21 @@ mod tests {
         }
     }
 
-    /// A pair of two fixed points does not give the state 4.
+    /// A pair of two fixed points gives the state 4 while the equal size (slot 77, in the computer of 0x540420 for the
+    /// bond members 2) is free. With a fixed equal size, the state is not 4, and the test stops.
     #[test]
     #[should_panic(expected = "of a satisfied internal equal distance in passify_unusable_dimensions (0x6305b0)")]
-    fn a_satisfied_internal_distance_of_two_fixed_points_stops() {
+    fn a_satisfied_internal_distance_of_two_fixed_points_and_a_fixed_size_stops() {
         use crate::system::equal_distance::tests::{B4, model};
         let (mut s, _, _, d) = model(B4, &[0, 1]);
         let main = s.main;
         s.process_equal_distance_constraints(main);
-        s.satisfied_internal_distance_states(internal_of(&s, d)[0]);
+        let x = internal_of(&s, d)[0];
+        let states = [1, 2].map(|graph| s.constraint_solvability_state(x, graph));
+        assert_eq!(states, [4, 4], "the free equal size gives 4");
+        let size = s.equal_size_of_d(x).expect("an internal distance has its equal size");
+        s.g_nodes[size].fixed = FixedState::FIXED;
+        s.satisfied_internal_distance_states(x);
     }
 
     #[test]
