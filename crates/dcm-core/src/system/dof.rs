@@ -21,7 +21,7 @@ pub mod supports;
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
-use dcm_types::enums::DofResultStatus;
+use dcm_types::enums::{DebugMessageType, DofResultStatus};
 
 use super::nodes::{FixedState, GNode};
 use super::refresh::ManagerCall;
@@ -212,12 +212,14 @@ impl<F: Application> System<F> {
     /// With all partitions at the cache status 1, or with all partitions at the status 4 and the option 10610
     /// (`FUNDERDEFINED_DOF_ALWAYS_ENQUIRES_GEOMETRY_DATA`) off, nothing occurs (`DCM2_global_cache_status::
     /// all_partitions_at`, 0x5a5eb0). Else each partition from the head of the list with a status other than 1 goes
-    /// on a stack, and `update_cache(stack, call, 0, 15)` refreshes them from the last push.
+    /// on a stack, and `update_cache(stack, call, 0, 15)` refreshes them from the last push. Each partition at the
+    /// status 2 first sends the debug message "the DCM internal cache might be in an inconsistent state" (slot 114 of
+    /// the frustum wrapper, `integration_debug_message` with `DCM_DEBUG_MESSAGE_NEED_FULL_UPDATE_CACHE`). The messages
+    /// come before the refresh.
     ///
     /// # Panics
     ///
-    /// For a partition at the cache status 2: the debug message "the DCM internal cache might be in an inconsistent
-    /// state" (slot 114 of the frustum wrapper) comes with task T.4. For the panics of [`Self::update_cache`].
+    /// For the panics of [`Self::update_cache`].
     fn update_non_fully_updated(&mut self, call: ManagerCall) {
         let statuses: Vec<(Id<Partition>, i32)> = self
             .partition_list
@@ -228,11 +230,14 @@ impl<F: Application> System<F> {
         if (!self.globals.options.flag(ALWAYS_ENQUIRES) && all_at(4)) || all_at(1) {
             return;
         }
-        assert!(
-            statuses.iter().all(|&(_, status)| status != 2),
-            "the debug message of a partition at the cache status 2 in \
-             DCM2_idim_sys_manager::update_cache_for_non_fully_updated (0x69a6b0) comes with task T.4"
-        );
+        for _ in statuses.iter().filter(|&&(_, status)| status == 2) {
+            self.app.integration_debug_message(
+                self.ds_app,
+                DebugMessageType::NeedFullUpdateCache,
+                c"the DCM internal cache might be in an inconsistent state",
+                c"performing a full update of the internal cache",
+            );
+        }
         let stack: Vec<Id<Partition>> = statuses
             .iter()
             .rev()

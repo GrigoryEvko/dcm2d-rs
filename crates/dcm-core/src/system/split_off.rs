@@ -683,10 +683,12 @@ impl<F: Application> System<F> {
     /// `DCM2_split::virtual_bond_type(translation, c, other, a, b)` (0x9beff0): the type of the renormalised bond
     /// between `a` and `b`. O(b + e) in the bonds of `a` and the edges of the two components.
     ///
-    /// 1. If the two ends are fixed (`split_bond_end_fixed`): with `translation` and two points or circles
-    ///    (the types 0, 2, 12), 43. Else a bond of `a` with the bit 2 of +296 (between fixed), with no
-    ///    `equivalence`, with a type that is not 12, with no third node (+304), and with `b` at its other end gives the
-    ///    type of its d node. The walk covers all bonds of the list.
+    /// 1. If the originals (slot 62) of the two ends are fixed (`split_bond_end_fixed`): with `translation` and two
+    ///    points or circles (the types 0, 2, 12), 43. Else a bond of the original of `a` with the bit 2 of +296
+    ///    (between fixed), with no `equivalence`, with a type that is not 12, with no third node (+304), and with the
+    ///    original of `b` at its other end gives the type of its d node. The walk covers all bonds of the list.
+    ///    Measured with `gdb` in the CAD model of the seed 13663: the split parents of a fixed point and a fixed line
+    ///    are split children, and the between-fixed COINCIDENT of their originals gives 6.
     /// 2. Else (`LABEL_23`): with `translation` and two points or circles, 43.
     /// 3. `LABEL_28`: two lines give [`Self::split_two_lines_bond_type`]. For each other pair, `c` and then `other`, if
     ///    its split-off type
@@ -718,12 +720,15 @@ impl<F: Application> System<F> {
         b: Id<GNode>,
     ) -> i32 {
         let round = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 0 | 2 | 12);
-        let fixed = self.split_bond_end_fixed(a) && self.split_bond_end_fixed(b);
+        // Slot 62 (`original`) of the two ends: the fixed test and the walk of the between-fixed bonds read the
+        // originals, not the split parents.
+        let (original_a, original_b) = (self.split_original(a), self.split_original(b));
+        let fixed = self.split_bond_end_fixed(original_a) && self.split_bond_end_fixed(original_b);
         if fixed {
             if translation && round(a) && round(b) {
                 return TRANSLATION_BOND;
             }
-            let list = self.g_nodes[a].bonds;
+            let list = self.g_nodes[original_a].bonds;
             for h in nodes_of(&self.bonds, &self.bond_lists, list) {
                 let d = self.bonds[h].d_node;
                 let node = &self.d_nodes[d];
@@ -731,7 +736,7 @@ impl<F: Application> System<F> {
                     && !self.equivalence(d)
                     && node.kind.0 != 12
                     && node.extra[0].is_none()
-                    && self.bond_partner_g(h) == b
+                    && self.bond_partner_g(h) == original_b
                 {
                     return node.kind.0;
                 }
