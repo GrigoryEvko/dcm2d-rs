@@ -2042,9 +2042,11 @@ impl<F: Application> System<F> {
     ///
     /// The node goes on the stack with the flag. Then the search goes through the first n bonds (n is the active
     /// count +16). A d node that is not the d node of the caller, with bit 0 of +296 (`resolvable_set_bond(1)`), takes
-    /// the search to its partner. A node with the flag stops the search. `my_set` and slot 12 of the node data
-    /// (`offset_node`, 0x2813e0) give a null value for a node of the slice. With these arguments, the result of the
-    /// original is always `true`, and `constrained_to` does not read it.
+    /// the search to its partner. A node with the flag stops the search with `true`. A member of a set (`my_set`)
+    /// gives `false` at once, with no flag and no push, and a `false` from a partner stops the search of each caller.
+    /// Thus the stack holds the nodes up to that point. Slot 12 of the node data (`offset_node`, 0x2813e0) gives a
+    /// null value for a node of the slice. The callers (`constrained_to` and the circles) read the stack, not the
+    /// result.
     pub(crate) fn resolvable_set(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut set = Vec::new();
         let mut flagged = FlaggedNodes::new();
@@ -2052,24 +2054,33 @@ impl<F: Application> System<F> {
         set
     }
 
-    /// The recursion of `resolvable_set`, with `caller` the argument a8.
+    /// The recursion of `resolvable_set`, with `caller` the argument a8. The result is the result of the original:
+    /// `false` stops the search.
     fn resolvable_set_from(
         &self,
         g: Id<GNode>,
         caller: Option<Id<DNode>>,
         flagged: &mut FlaggedNodes,
         set: &mut Vec<Id<GNode>>,
-    ) {
-        if !flagged.insert(g) {
-            return;
+    ) -> bool {
+        if flagged.contains(&g) {
+            return true;
         }
+        if self.my_set(g).is_some() {
+            return false;
+        }
+        flagged.insert(g);
         set.push(g);
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if Some(d) != caller && self.d_nodes[d].flags & RESOLVABLE_SET_BOND != 0 {
-                self.resolvable_set_from(self.bond_partner(h), Some(d), flagged, set);
+            if Some(d) != caller
+                && self.d_nodes[d].flags & RESOLVABLE_SET_BOND != 0
+                && !self.resolvable_set_from(self.bond_partner(h), Some(d), flagged, set)
+            {
+                return false;
             }
         }
+        true
     }
 
     /// `DCM2_g_node::constrained_to(other, true)` (0x5e7860): a d node of an active bond between the resolvable sets
@@ -2274,6 +2285,23 @@ mod tests {
         assert!(flag.contains(&set) && flag.contains(&p5));
         assert_eq!(s.s_status(set), NOT_CHANGED);
         assert_eq!(s.s_status(p5), NOT_CHANGED);
+    }
+
+    #[test]
+    fn the_resolvable_set_of_a_member_is_empty_and_a_member_partner_stops_the_search() {
+        let (mut s, _, [p4, _]) = set_model();
+        assert!(s.resolvable_set(p4).is_empty());
+        // The d node 12 joins the point 1 to the member p4. With bit 0 of +296, the search from the point 1 stops at
+        // p4 and keeps the point 1 on its stack.
+        let d12 = s
+            .d_nodes
+            .iter()
+            .find(|(_, n)| n.app == AppPtr::from_addr(12))
+            .map(|(id, _)| id)
+            .expect("the d node 12");
+        s.d_nodes[d12].flags |= RESOLVABLE_SET_BOND;
+        let p1 = s.bonds[s.d_nodes[d12].bonds[0]].g_node;
+        assert_eq!(s.resolvable_set(p1), vec![p1]);
     }
 
     #[test]
