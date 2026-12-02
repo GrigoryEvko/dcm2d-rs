@@ -230,7 +230,8 @@ impl<F: Application> System<F> {
     /// - `possible_common_dependee_tangent_row`: a TANGENT (type 7) with the bit 0x20 of +296 and two ends of the types
     ///   4 to 6.
     /// - `possible_end_tangent_row`: no t nodes, the bytes +368 and +448 clear, a TANGENT, and an alias parametric
-    ///   end. Then slot 66 (`parametric_limits`) of the alias ends must give limits. An ellipse has no limits.
+    ///   end. Then slot 66 (`parametric_limits`) of the alias ends must give limits. An ellipse has no limits. Refer
+    ///   to [`Self::possible_end_tangent_row`].
     /// - `possible_fixed_sing_tang_row`: the byte +448 clear, a TANGENT without the bit 0x20, no fixed parameter of the
     ///   two bonds, no t node, and an end of the types 4 to 6.
     /// - `possible_cp_parametric_row`: the byte +376 clear, a TANGENT without the bit 0x20, and a first end of the types
@@ -244,10 +245,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the body of a test after its gates (task N.3), and for the limits of an alias parametric end of a TANGENT
-    /// other than an ellipse.
+    /// At the body of a test after its gates (task N.3), and for the panics of [`Self::possible_end_tangent_row`].
     pub fn special_parametric_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
-        let _ = s;
         let node = &self.d_nodes[d];
         if node.kind != ConstraintKind::TANGENT {
             return false;
@@ -258,14 +257,10 @@ impl<F: Application> System<F> {
             node.flags & 0x20 == 0 || !(regenerated(g1) && regenerated(g2)),
             "the body of possible_common_dependee_tangent_row (0xac63b0) comes with task N.3"
         );
-        // `possible_end_tangent_row`: slot 66 of an alias end. An ellipse with no extension has no limits.
-        assert!(
-            [g1, g2]
-                .iter()
-                .all(|&g| !self.an_alias_parametric(g) || self.geometry(g).kind == GeometryKind::ELLIPSE),
-            "the limits of possible_end_tangent_row (0x457bb0) of a parametric geometry other than an ellipse come \
-             with task N.3"
-        );
+        // `possible_end_tangent_row` stops before it can give `true` (a `DCM2_end_tangent_row`).
+        if self.possible_end_tangent_row(s, d) {
+            return true;
+        }
         assert!(
             node.flags & 0x20 != 0 || !(regenerated(g1) || regenerated(g2)),
             "the body of possible_fixed_sing_tang_row (0xac3c30) comes with task N.3"
@@ -283,11 +278,12 @@ impl<F: Application> System<F> {
     ///    ([`Self::make_subdiagram_parameter`]), each with the other as its partner (+16). Without +98, +64 gets one
     ///    more row for each help parameter whose `allocate_parameter_row` is `true`. Then slot 6 of the first help
     ///    parameter ([`Self::initialise_parameters`]).
-    /// 4. `process_fixed_end_tangent` (0x6ded60) acts only for a TANGENT with the bit 0x10 of +296.
+    /// 4. `process_fixed_end_tangent` (0x6ded60) acts only for a TANGENT with the bit 0x10 of +296 (refer to
+    ///    [`Self::process_fixed_end_tangent`]).
     ///
     /// # Panics
     ///
-    /// For a TANGENT with the bit 0x10 of +296 (`process_fixed_end_tangent`, task N.3), and for the panics of the steps.
+    /// For the panics of the steps.
     pub fn make_parametric_row(&self, s: &Subdiagram, d: Id<DNode>) -> ParametricRow {
         let zero_curvature = self.zero_curvature_line_tangent(d);
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -300,11 +296,7 @@ impl<F: Application> System<F> {
             count += parameters.iter().filter(|p| p.allocate_parameter_row()).count();
         }
         self.initialise_parameters(s, d, &mut parameters);
-        let node = &self.d_nodes[d];
-        assert!(
-            !(node.kind == ConstraintKind::TANGENT && node.flags & 0x10 != 0),
-            "process_fixed_end_tangent (0x6ded60) of a TANGENT with the bit 0x10 of +296 comes with task N.3"
-        );
+        self.process_fixed_end_tangent(d);
         ParametricRow {
             d,
             parameters,
@@ -313,6 +305,36 @@ impl<F: Application> System<F> {
             zero_curvature,
             count,
         }
+    }
+
+    /// `DCM2_parametric_row::process_fixed_end_tangent()` (0x6ded60) of the row of `d`: the byte +96 and the count
+    /// +64 do not change in the port. O(1).
+    ///
+    /// The function acts only for a TANGENT with the bit 0x10 of +296 (a p node at a bond). Then, if a p node of the
+    /// two bonds (+88 of each bond) has a fixed set (`DCM2_p_node_util::fixed_set(p, true, false)`, 0x856a90) and not
+    /// both help parameters allow a fix (`allow_fixed`), `valid_fixed_end_tangent(g1, g2)` (0x6de980) and then
+    /// `valid_fixed_end_tangent(g2, g1)` decide. A valid end tangent sets +96 and decreases +64 by 1.
+    ///
+    /// `valid_fixed_end_tangent(a1, a2)` gives 0 if a1 is not a curve of the types 4 to 6, after three tests with no
+    /// side effect (+140 of a1, `DCM2_g_node::fixed_set(a2)`, and `being_dragged_directly`). Thus with no end of the
+    /// types 4 to 6, the function changes nothing, whatever the fixed sets of the p nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a TANGENT with the bit 0x10 of +296 and an end of the types 4 to 6: the fixed sets of the p nodes and the
+    /// body of `valid_fixed_end_tangent` come with task N.3 (part p).
+    pub fn process_fixed_end_tangent(&self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        if node.kind != ConstraintKind::TANGENT || node.flags & 0x10 == 0 {
+            return;
+        }
+        assert!(
+            self.d_ends(d)
+                .iter()
+                .all(|&g| !(4..=6).contains(&self.geometry(g).kind.0)),
+            "valid_fixed_end_tangent (0x6de980) of an end of the types 4 to 6 in process_fixed_end_tangent (0x6ded60) \
+             comes with task N.3 (part p)"
+        );
     }
 
     /// `DCM2_subdiagram_parameter(h, ng, zero_curvature, subdiagram)` (0xacf030) for the bond `h` of the end `end` of

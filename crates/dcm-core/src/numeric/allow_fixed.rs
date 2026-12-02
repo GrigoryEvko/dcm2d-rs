@@ -197,7 +197,7 @@ impl<F: Application> System<F> {
 /// `DCM2_subdiagram::contains(v)` (0xab0370) of the d node `d`: `true` if a v record of `s` is `d`, or if the d node
 /// of a v record is an internal d node of an equal derivative whose slot 81 (`my_equal_derivative_d_node`) is `d`.
 /// O(v) in the v records.
-fn subdiagram_contains<F: Application>(s: &Subdiagram, system: &System<F>, d: Id<DNode>) -> bool {
+pub(super) fn subdiagram_contains<F: Application>(s: &Subdiagram, system: &System<F>, d: Id<DNode>) -> bool {
     s.v.iter().any(|v| match v.node {
         VNode::D(x) if x == d => true,
         VNode::D(x) => matches!(system.d_nodes[x].equal, Some(EqualLink::Derivative { origin, .. }) if origin == d),

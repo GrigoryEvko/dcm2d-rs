@@ -77,6 +77,7 @@ impl<F: Application> System<F> {
     /// - A dimension row and a parametric row (0x6d5ec0): `true` if slot 632 is `false`. Else the opposite of
     ///   [`Self::add_yet`], because slot 592 gives 0.
     /// - An equal derivative row (0x6cfc70): [`Self::equal_derivative_omit_from_solve_constraints`].
+    /// - A parameter row (0x6cfc60): `level != 0`.
     ///
     /// # Panics
     ///
@@ -111,6 +112,10 @@ impl<F: Application> System<F> {
         }
         if let Some(e) = &row.equal_derivative {
             return self.equal_derivative_omit_from_solve_constraints(e, level);
+        }
+        // `DCM2_parameter_row::omit_from_solve_constraints` (0x6cfc60).
+        if row.parameter.is_some() {
+            return level != 0;
         }
         if !self.solve_constraints_row(row) {
             return true;
@@ -350,6 +355,7 @@ impl<F: Application> System<F> {
     /// - A pattern row (`DCM2_star_row::possible_occ_row`, 0x6d2960): `false` if `gact_node`, `goth_node`, or the g
     ///   node of the first bond of the third star d node (+544) of its star has the global fixed state 1.
     /// - An equal derivative row (0x6d3240): [`Self::equal_derivative_possible_occ_row`].
+    /// - A parameter row (0x6d5f30, 0x6cfce0): [`Self::parameter_possible_occ_row`].
     #[must_use]
     pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
         if row.parametric.is_some() || row.singular.is_some() {
@@ -357,6 +363,9 @@ impl<F: Application> System<F> {
         }
         if let Some(e) = &row.equal_derivative {
             return self.equal_derivative_possible_occ_row(e, a1);
+        }
+        if row.parameter.is_some() {
+            return self.parameter_possible_occ_row(row, a1);
         }
         if let Some(star) = row.pattern {
             let ends = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];

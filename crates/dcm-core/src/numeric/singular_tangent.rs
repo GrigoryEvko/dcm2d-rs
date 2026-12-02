@@ -452,7 +452,7 @@ impl<F: Application> System<F> {
         let d48 = self.data_d(data.coincident, "+48");
         let d56 = self.data_d(data.other, "+56");
         let tangent = self.data_d(data.tangent, "+64");
-        if self.possible_end_tangent_row(tangent) {
+        if self.possible_end_tangent_row(s, tangent) {
             return None;
         }
         let bits = |x: Id<DNode>| self.d_nodes[x].flags & 0xE0;
@@ -539,7 +539,7 @@ impl<F: Application> System<F> {
             Some(self.far_end(m2)),
         ];
         data.coincident = Some(m1);
-        if !self.tangent_corresponds(data) {
+        if !self.tangent_corresponds(s, data) {
             return false;
         }
         if self.globals.options.get(OPTION_17403) != 0 && !self.find_nodes_in_subdiagram(s, data) {
@@ -653,7 +653,7 @@ impl<F: Application> System<F> {
                 data.g = [Some(g1), Some(g2), Some(g3)];
                 data.other = Some(hc);
                 data.tangent = Some(ht);
-                if self.tangent_corresponds(data)
+                if self.tangent_corresponds(s, data)
                     && (self.globals.options.get(OPTION_17403) == 0 || self.find_nodes_in_subdiagram(s, data))
                 {
                     return true;
@@ -716,14 +716,16 @@ impl<F: Application> System<F> {
     /// - g2 a circle (the types 2 and 12): `true` for g3 of the types 1, 2, and 12.
     /// - g2 an ellipse (the type 3): `true` for a line g3.
     /// - The other pairs of the types 1 to 6 and 18 to 21 go to the three variants. All other pairs give `false`.
+    ///   For a parametric g2 and a line or a circle g3, the variant gets the copy of
+    ///   [`Self::swapped_sing_tang_data`], with the line or the circle as g2.
     ///
     /// # Panics
     ///
-    /// For a parametric g3 (the types 3 to 6 and 18 to 21, the p nodes), and for the three variants
-    /// `tangent_corresponds_l_pa` (0x977a90), `tangent_corresponds_c_pa` (0x977ce0), and `tangent_corresponds_pa_pa`
-    /// (0x977830), which need the parametric curves (task N.3, part s).
+    /// For a parametric g3 (the types 3 to 6 and 18 to 21, the p nodes), for the two variants
+    /// `tangent_corresponds_c_pa` (0x977ce0) and `tangent_corresponds_pa_pa` (0x977830), which need the parametric
+    /// curves (task N.3, part s), and for the panics of [`Self::tangent_corresponds_l_pa`].
     #[must_use]
-    pub fn tangent_corresponds(&self, data: &SingTangData) -> bool {
+    pub fn tangent_corresponds(&self, s: &Subdiagram, data: &SingTangData) -> bool {
         let [_, g2, g3] = data
             .g
             .map(|g| g.expect("tangent_corresponds (0x978040) of a data with three g nodes"));
@@ -737,7 +739,7 @@ impl<F: Application> System<F> {
             1 => match k3 {
                 12 => true,
                 0..=3 => k3 > 1,
-                4..=6 | 18..=21 => variant("tangent_corresponds_l_pa", 0x97_7a90),
+                4..=6 | 18..=21 => self.tangent_corresponds_l_pa(s, data),
                 _ => false,
             },
             2 | 12 => match k3 {
@@ -748,12 +750,136 @@ impl<F: Application> System<F> {
             },
             3..=6 | 18..=21 => match k3 {
                 1 if k2 == 3 => true,
-                1 => variant("tangent_corresponds_l_pa", 0x97_7a90),
+                1 => self.tangent_corresponds_l_pa(s, &self.swapped_sing_tang_data(data)),
                 2 | 12 => variant("tangent_corresponds_c_pa", 0x97_7ce0),
                 3..=6 | 18..=21 => variant("tangent_corresponds_pa_pa", 0x97_7830),
                 _ => false,
             },
             _ => false,
+        }
+    }
+
+    /// The copy of the data that `tangent_corresponds` (0x978040) gives to a variant for a parametric g2: the two
+    /// COINCIDENTs change places (+8 with +16, and +48 with +56), the two curves change places (+32 with +40), and
+    /// the TANGENT is the other bond of the TANGENT (+64 of the bond). Thus g2 of the copy is the line or the circle.
+    /// O(1).
+    ///
+    /// Measured with `gdb` in the `wide` sessions 1340, 4415, and 10582: `tangent_corresponds` gets the point, the
+    /// spline, and the line, and `tangent_corresponds_l_pa` gets the point, the line, and the spline, with the
+    /// other bond of the TANGENT.
+    ///
+    /// # Panics
+    ///
+    /// For a data with no TANGENT, and for a TANGENT bond with no other bond.
+    #[must_use]
+    pub fn swapped_sing_tang_data(&self, data: &SingTangData) -> SingTangData {
+        let tangent = data
+            .tangent
+            .expect("tangent_corresponds (0x978040) reads the TANGENT (+64)");
+        SingTangData {
+            hcoi1: data.hcoi2,
+            hcoi2: data.hcoi1,
+            g: [data.g[0], data.g[2], data.g[1]],
+            coincident: data.other,
+            other: data.coincident,
+            tangent: Some(
+                self.bonds[tangent]
+                    .pair
+                    .expect("a bond of a d node has the other bond (+64)"),
+            ),
+        }
+    }
+
+    /// `tangent_corresponds_l_pa(subdiagram, data)` (0x977a90, static) for a line and a parametric curve. O(1) plus
+    /// the evaluations of the curve.
+    ///
+    /// 1. P1 is the help point of the d node of the other COINCIDENT (+56) and P2 the help point of the d node of the
+    ///    TANGENT (+64), on their parametric ends ([`Self::parametric_help_pt`] with `false`). In the port, each
+    ///    result is 1 (the help point exists, or the function stops).
+    /// 2. If |P2 − P1| divided by the box side of the subdiagram (+264, [`super::scales::SubdiagramSize::box_side`])
+    ///    is not 0.05 or more (`comisd`, thus a NaN gives `true`), the result is `true`.
+    /// 3. Else the two points again with `true` (`parametric_point`, 0x977670), and the result is the compare of
+    ///    |P2 − P1| with the double +88 of the object +64 of the first curve (+32).
+    ///
+    /// Measured with `gdb` in the `wide` session 1340 (a spline and a line): each call takes the help points of the
+    /// dimension data in step 1, and gives `true` in step 2.
+    ///
+    /// # Panics
+    ///
+    /// For step 3 and for a d node with no help point on its parametric end: `parametric_point` (0x977670) with
+    /// `DCM2_dm_get_help_points` comes with task N.3 (part s). For a subdiagram with no size (`estimate_size`).
+    #[must_use]
+    pub fn tangent_corresponds_l_pa(&self, s: &Subdiagram, data: &SingTangData) -> bool {
+        let other = self.data_d(data.other, "+56");
+        let tangent = self.data_d(data.tangent, "+64");
+        let (p1, p2) = (self.parametric_help_pt(other), self.parametric_help_pt(tangent));
+        let side = s
+            .size
+            .expect("tangent_corresponds_l_pa (0x977a90) reads the size +264 of estimate_size")
+            .box_side;
+        if (p2 - p1).length() / side >= 0.05 {
+            not_ported(
+                "the second pass of tangent_corresponds_l_pa (parametric_point with DCM2_dm_get_help_points)",
+                0x97_7670,
+                "N.3 (part s)",
+            );
+        }
+        true
+    }
+
+    /// `parametric_help_pt(d, &v, false)` (0x977980, static): the help point of the d node `d` on its parametric end.
+    /// O(1) plus the evaluation of the curve.
+    ///
+    /// The parametric end is the node of the first bond (+120) if it is an alias parametric, else the node of the
+    /// other bond. `DCM2_dimension_data::help_point_available` of its geometry: with a help object of the data on that
+    /// geometry (slot 16, `enquire_help_point`, the end that `matches_fp` selects), the result is slot 3 of the help
+    /// object (`vector(true)`). A help parameter of a spline gives P at its parameter
+    /// ([`crate::construct::spline_root::help_parameter_point`]), and of an ellipse or an offset ellipse
+    /// ([`crate::construct::ellipse::help_parameter_point`]).
+    ///
+    /// # Panics
+    ///
+    /// With no help point: `parametric_point` (0x977670) with `DCM2_dm_get_help_points` comes with task N.3 (part s).
+    /// For a help parameter of a different curve type (task N.3, part s).
+    #[must_use]
+    pub fn parametric_help_pt(&self, d: Id<DNode>) -> d3u::geom::Vec2 {
+        let [b0, b1] = self.d_nodes[d].bonds;
+        let (n0, n1) = (self.bonds[b0].g_node, self.bonds[b1].g_node);
+        let curve = if self.an_alias_parametric(n0) { n0 } else { n1 };
+        let kind = self.geometry(curve).kind;
+        let geometry = self.g_nodes[curve].geometry;
+        let end = [n0, n1]
+            .iter()
+            .position(|&e| self.matches_fp(self.g_nodes[e].geometry, geometry))
+            .filter(|&end| self.d_nodes[d].data.help_points[end]);
+        let available = crate::measure::dimension_points::help_point_available(&self.d_nodes[d].data, kind);
+        let Some(end) = end.filter(|_| available) else {
+            not_ported(
+                "parametric_point of parametric_help_pt with no help point (DCM2_dm_get_help_points)",
+                0x97_7670,
+                "N.3 (part s)",
+            );
+        };
+        let globals = self.bond_globals();
+        let data = &self.d_nodes[d].data;
+        if let Some(vector) = &data.vectors[end] {
+            return vector.vector(globals.view.state, true);
+        }
+        let help = &data.parameters[end]
+            .as_ref()
+            .expect("a help point of an end is a help vector or a help parameter")
+            .help;
+        let g = self.bond_geometry(curve);
+        match kind {
+            GeometryKind::SPLINE => crate::construct::spline_root::help_parameter_point(&g, help, &globals.view),
+            GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => {
+                crate::construct::ellipse::help_parameter_point(&g, help, &globals.view)
+            }
+            _ => not_ported(
+                "slot 3 of the help parameter of a parametric curve in parametric_help_pt",
+                0x97_7980,
+                "N.3 (part s)",
+            ),
         }
     }
 
@@ -805,7 +931,7 @@ impl<F: Application> System<F> {
         }
         let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part s)") };
         let coincident = data.coincident.expect("the data has a COINCIDENT (+48)");
-        let v20 = match self.find_repeated_constraint(coincident) {
+        let v20 = match self.find_repeated_constraint(s, coincident) {
             Some(r) => {
                 data.hcoi1 = Some(r);
                 data.coincident = Some(r);
@@ -814,7 +940,7 @@ impl<F: Application> System<F> {
             None => implied(),
         };
         let tangent = data.tangent.expect("the data has a TANGENT (+64)");
-        let v21 = match self.find_repeated_constraint(tangent) {
+        let v21 = match self.find_repeated_constraint(s, tangent) {
             Some(r) => {
                 data.tangent = Some(r);
                 r
@@ -827,7 +953,7 @@ impl<F: Application> System<F> {
             }
         };
         let other = data.other.expect("the data has a second COINCIDENT (+56)");
-        let v22 = match self.find_repeated_constraint(other) {
+        let v22 = match self.find_repeated_constraint(s, other) {
             Some(r) if r != v20 => {
                 data.hcoi2 = Some(r);
                 data.other = Some(r);
@@ -949,53 +1075,55 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_subdiagram::find_repeated_constraint(&h)` (0xaac2e0): the bond of `h` itself if
-    /// `DCM2_repeated_constraint_finder::acceptable_bond` (0xaab5f0) accepts its d node at once, because the two
-    /// bonds of the d node (+120) are active. O(1).
+    /// `DCM2_subdiagram::possible_end_tangent_row(first, d, list, row)` (0x457bb0), the gates before the first
+    /// `dm_parametric_dimension_point`: `false` if the d node cannot have an end tangent row. O(k) in the knots of a
+    /// spline end.
+    ///
+    /// 1. `use_t_nodes` of the partition, the byte +368, a type other than 7 (a TANGENT), or the byte +448 give
+    ///    `false`. The port does not write the two bytes.
+    /// 2. With no alias parametric end, the result is `false`.
+    /// 3. If only one end is an alias parametric, the other end must be a line or a circle (the types 1, 2, and 12).
+    /// 4. Slot 66 (`parametric_limits`) of each alias end must give `true`: an ellipse writes 2π and 0.0 and gives
+    ///    `false` (refer to [`Self::help_parameter_limits`]), thus an ellipse end always gives `false`.
+    ///
+    /// The steps 3 and 4 have no side effect, thus their order does not change the result.
     ///
     /// # Panics
     ///
-    /// For a d node with a passive bond: the other tests of `acceptable_bond` and the search
-    /// `DCM2_repeated_constraint_finder::find` are not in the port (task N.3, part s).
+    /// For an alias end that is not an ellipse or a spline (the panic of [`Self::help_parameter_limits`]), and for
+    /// the steps after the gates: `dm_parametric_dimension_point` (0x395140), `find_common_coi` (0x456e20),
+    /// `end_tangent` (0x4576e0), and the `DCM2_end_tangent_row` (0x6e0450) of a spline end with limits (task N.3,
+    /// part s).
     #[must_use]
-    pub fn find_repeated_constraint(&self, h: Id<Bond>) -> Option<Id<Bond>> {
-        let d = self.bonds[h].d_node;
-        let first = self.d_nodes[d].bonds[0];
-        let pair = self.bonds[first]
-            .pair
-            .expect("a bond of a d node has the other bond (+64)");
-        if self.bonds[first].passive || self.bonds[pair].passive {
-            not_ported(
-                "acceptable_bond of a passive bond (find_repeated_constraint)",
-                0xaa_b5f0,
-                "N.3 (part s)",
-            );
-        }
-        Some(h)
-    }
-
-    /// `DCM2_subdiagram::possible_end_tangent_row(first, d, null, null)` (0x457bb0): `false` for a d node that is
-    /// not a TANGENT, and for a TANGENT with no alias parametric end. O(1).
-    ///
-    /// `use_t_nodes`, the bytes +368 and +448 of the subdiagram, and the type also give `false` first.
-    ///
-    /// # Panics
-    ///
-    /// For a TANGENT with an alias parametric end (the end tangents, task N.3, part s).
-    #[must_use]
-    pub fn possible_end_tangent_row(&self, d: Id<DNode>) -> bool {
-        if self.d_nodes[d].kind != ConstraintKind::TANGENT {
+    pub fn possible_end_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        if self.use_t_nodes(self.subdiagram_partition(s)) || self.d_nodes[d].kind != ConstraintKind::TANGENT {
             return false;
         }
         let first = self.d_nodes[d].bonds[0];
-        if self.an_alias_parametric(self.bonds[first].g_node) || self.an_alias_parametric(self.far_end(first)) {
-            not_ported(
-                "the alias parametric ends of possible_end_tangent_row",
-                0x45_7bb0,
-                "N.3 (part s)",
-            );
+        let ends = [self.bonds[first].g_node, self.far_end(first)];
+        let alias = ends.map(|g| self.an_alias_parametric(g));
+        if !alias[0] && !alias[1] {
+            return false;
         }
-        false
+        let line_or_circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 1 | 2 | 12);
+        for i in 0..2 {
+            if alias[i] {
+                if !self
+                    .help_parameter_limits(ends[i], "possible_end_tangent_row (0x457bb0)")
+                    .limited
+                {
+                    return false;
+                }
+            } else if !line_or_circle(ends[i]) {
+                return false;
+            }
+        }
+        not_ported(
+            "dm_parametric_dimension_point, find_common_coi, and end_tangent of possible_end_tangent_row of a spline \
+             end with limits",
+            0x45_7bb0,
+            "N.3 (part s)",
+        )
     }
 
     /// `DCM2_subdiagram::zero_curvature_line_tangent(d)` (0xac5db0): `false` for a d node that is not a TANGENT, and
@@ -1479,7 +1607,7 @@ mod tests {
                 tangent: Some(at_c3),
             }
         );
-        assert!(!s.possible_end_tangent_row(d[0]));
+        assert!(!s.possible_end_tangent_row(&sub, d[0]));
         assert!(!s.zero_curvature_line_tangent(d[0]));
         assert!(!s.zero_curvature_line_tangent(d[3]));
     }
@@ -1683,26 +1811,96 @@ mod tests {
         assert_eq!(data, SingTangData::default());
     }
 
+    /// The copy for a parametric g2 exchanges the two COINCIDENTs and the two curves, and takes the other bond of the
+    /// TANGENT.
+    #[test]
+    fn the_swapped_data_exchanges_the_coincidents_and_the_curves() {
+        let (s, _, [l1, _, c3, p4, _], d) = fillet();
+        let [b12, _] = s.d_nodes[d[2]].bonds;
+        let [b13, _] = s.d_nodes[d[3]].bonds;
+        let [t0, t1] = s.d_nodes[d[0]].bonds;
+        let data = SingTangData {
+            hcoi1: Some(b13),
+            hcoi2: Some(b12),
+            g: [Some(p4), Some(c3), Some(l1)],
+            coincident: Some(b13),
+            other: Some(b12),
+            tangent: Some(t1),
+        };
+        let swapped = s.swapped_sing_tang_data(&data);
+        assert_eq!(
+            swapped,
+            SingTangData {
+                hcoi1: Some(b12),
+                hcoi2: Some(b13),
+                g: [Some(p4), Some(l1), Some(c3)],
+                coincident: Some(b12),
+                other: Some(b13),
+                tangent: Some(t0),
+            }
+        );
+    }
+
     #[test]
     fn tangent_corresponds_reads_the_types_of_the_two_curves() {
-        let (s, _, [l1, l2, c3, p4, _], _) = fillet();
+        let (s, sub, [l1, l2, c3, p4, _], _) = fillet();
         let data = |g2, g3| SingTangData {
             g: [Some(p4), Some(g2), Some(g3)],
             ..SingTangData::default()
         };
-        assert!(s.tangent_corresponds(&data(c3, l1)));
-        assert!(s.tangent_corresponds(&data(l1, c3)));
-        assert!(s.tangent_corresponds(&data(c3, c3)));
-        assert!(!s.tangent_corresponds(&data(l1, l2)));
-        assert!(!s.tangent_corresponds(&data(c3, p4)));
-        assert!(!s.tangent_corresponds(&data(p4, c3)));
+        assert!(s.tangent_corresponds(&sub, &data(c3, l1)));
+        assert!(s.tangent_corresponds(&sub, &data(l1, c3)));
+        assert!(s.tangent_corresponds(&sub, &data(c3, c3)));
+        assert!(!s.tangent_corresponds(&sub, &data(l1, l2)));
+        assert!(!s.tangent_corresponds(&sub, &data(c3, p4)));
+        assert!(!s.tangent_corresponds(&sub, &data(p4, c3)));
     }
 
     #[test]
     fn find_repeated_constraint_keeps_a_bond_with_two_active_bonds() {
-        let (s, _, _, d) = fillet();
+        let (s, sub, _, d) = fillet();
         let h = s.d_nodes[d[2]].bonds[1];
-        assert_eq!(s.find_repeated_constraint(h), Some(h));
+        assert_eq!(s.find_repeated_constraint(&sub, h), Some(h));
+    }
+
+    /// The passive COINCIDENT 14 of the point 5 and the fixed line 2: the line is a fixed record, the point is not.
+    /// Out of the diagnostic mode, a passive line end is sufficient, and else only the identity classes of the two
+    /// ends in the fixed records, or bit 1 of +296, make the bond acceptable.
+    #[test]
+    fn acceptable_bond_reads_the_passive_end_and_the_fixed_records() {
+        let (mut s, mut sub, [_, l2, _, _, p5], d) = fillet();
+        let coi = d[4];
+        let [b0, b1] = s.d_nodes[coi].bonds;
+        assert_eq!((s.bonds[b0].g_node, s.bonds[b1].g_node), (p5, l2));
+        assert!(s.acceptable_bond(&sub, coi));
+        // Only the bond on the line is passive: the line is a fixed record.
+        s.bonds[b1].passive = true;
+        assert!(s.acceptable_bond(&sub, coi));
+        sub.diagnostic = true;
+        assert!(!s.acceptable_bond(&sub, coi));
+        // A fixed record with the identity class of the point.
+        let class = s.g_nodes[p5].identity_class;
+        s.g_nodes[sub.fixed[0].node].identity_class = class;
+        assert!(s.acceptable_bond(&sub, coi));
+        s.g_nodes[sub.fixed[0].node].identity_class = 1;
+        s.d_nodes[coi].flags |= 2;
+        assert!(s.acceptable_bond(&sub, coi));
+    }
+
+    /// The passive COINCIDENT 14 with no other COINCIDENT between the classes of its ends: `flag_rung` flags its d
+    /// node, and `find_direct` tests the bond itself. `find_coi_implied_by_pnodes` needs a COINCIDENT of the point to
+    /// a parametric curve, and `between_effectively_fixed_case` a symmetry star of the point. Thus the result is
+    /// `None`.
+    #[test]
+    fn find_repeated_constraint_of_a_passive_bond_with_no_repeat_gives_none() {
+        let (mut s, mut sub, _, d) = fillet();
+        sub.diagnostic = true;
+        let coi = d[4];
+        let [b0, b1] = s.d_nodes[coi].bonds;
+        s.bonds[b0].passive = true;
+        s.bonds[b1].passive = true;
+        assert!(!s.acceptable_bond(&sub, coi));
+        assert_eq!(s.find_repeated_constraint(&sub, b0), None);
     }
 
     /// The point 1 is on the line 4, and the points 1 and 2 are symmetric about the fixed line 3. The SYMMETRY star

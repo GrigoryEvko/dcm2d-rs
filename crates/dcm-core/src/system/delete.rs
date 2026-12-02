@@ -190,6 +190,9 @@ impl<F: Application> System<F> {
                     self.erase_arc_length(d);
                     self.arc_lengths.remove(&d);
                 }
+                // `DCM2_equal_parameter_d_node::erase` (0x46a9b0): the p nodes and g3 and g4 lose the d node, then the
+                // base erase.
+                _ if self.p_nodes.equal_parameters.contains_key(&d) => self.erase_equal_parameter_links(d),
                 _ => self.stop_at_override(d, 21),
             }
             self.erase_dimension_variable(d);
