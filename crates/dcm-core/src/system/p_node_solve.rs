@@ -223,25 +223,42 @@ impl<F: Application> System<F> {
         p
     }
 
-    /// Step 5 and step 9 of `pre_process_constraints` (0x644050) for the p nodes of the partition `p`. O(n + q) in
-    /// the g nodes and the p nodes, plus the bonds of the walks of `find_equal_para`.
+    /// Step 5 of `pre_process_constraints` (0x644050): `process_equal_parameter_constraints()` (0x46bc60) of the
+    /// partition `p`. O(d) in the d nodes, plus the constructs.
     ///
-    /// - Step 5, `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 (the
-    ///   EQUAL_PARAMETER d nodes) is 0.
-    /// - Step 9, `DCM2_g_node_list::apply` with slot 300 (`DCM2_g_node::process_discon_sides`, 0x856e10): each g node
-    ///   of the unknown list calls [`Self::get_discon_side`] on each p node of its list +184, from the head.
+    /// The function returns if the global data count +68 (the EQUAL_PARAMETER d nodes) is 0. Else each d node of
+    /// `dimension_list` (+104), from the head, with an active first bond (+52 is not 1) that is a
+    /// `DCM2_equal_parameter_d_node` (the `__dynamic_cast`) gets `construct(unknown_list, system_dimension_list)`
+    /// ([`Self::construct_equal_parameter`]). With t nodes, the call is `make_equal_t`.
     ///
     /// # Panics
     ///
-    /// If the count +68 is not 0: `process_equal_parameter_constraints` has no port. Also for the stops of
-    /// [`Self::get_discon_side`].
-    pub(crate) fn process_discon_sides(&mut self, p: Id<Partition>) {
-        if self.partitions[p].global_data.equal_parameters != 0 {
-            not_ported(
-                "process_equal_parameter_constraints of a partition with EQUAL_PARAMETER d nodes",
-                0x46_bc60,
-            );
+    /// For `make_equal_t` (the t nodes, task B.2), and for the panics of the construct.
+    pub(crate) fn process_equal_parameter_constraints(&mut self, p: Id<Partition>) {
+        if self.partitions[p].global_data.equal_parameters == 0 {
+            return;
         }
+        let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            if self.bonds[self.d_nodes[d].bonds[0]].passive || !self.p_nodes.equal_parameters.contains_key(&d) {
+                continue;
+            }
+            if self.use_t_nodes(p) {
+                not_ported("DCM2_equal_parameter_d_node::make_equal_t (the t nodes)", 0x46_bc60);
+            }
+            self.construct_equal_parameter(d, unknown, list);
+        }
+    }
+
+    /// Step 9 of `pre_process_constraints` (0x644050) for the p nodes of the partition `p`: `DCM2_g_node_list::apply`
+    /// with slot 300 (`DCM2_g_node::process_discon_sides`, 0x856e10). Each g node of the unknown list calls
+    /// [`Self::get_discon_side`] on each p node of its list +184, from the head. O(n + q) in the g nodes and the p
+    /// nodes, plus the bonds of the walks of `find_equal_para`.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::get_discon_side`].
+    pub(crate) fn process_discon_sides(&mut self, p: Id<Partition>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             for q in self.p_nodes_of_g(g) {
                 self.get_discon_side(q);

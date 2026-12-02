@@ -75,7 +75,7 @@ pub fn new_local_subdiagram_of_kind(g: Id<GNode>, kind: i32) -> Subdiagram {
 
 /// `DCM2_local_subdiagram::init_members(data)` (0x683f10): the arrays of `s` from the tops of the stacks of the local
 /// data. Thus each array is in the reverse order of the pushes. The port keeps the e nodes of the v array in
-/// `Subdiagram::equations`, in the same order. The byte +3673 is clear (`make_position_only` does not occur). O(n).
+/// `Subdiagram::equations`, in the same order. The caller does `make_position_only` for the byte +3673. O(n).
 fn init_local_members(s: &mut Subdiagram, data: &LocalData) {
     s.g = data.members.iter().rev().map(|&g| NumericG::new(g)).collect();
     s.fixed = data.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
@@ -482,8 +482,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse with more than five constraints, for the code 22 (`make_position_only`), and for the panics of
-    /// the rank test.
+    /// For an ellipse with more than five constraints, and for the panics of [`Self::local_mark_resolved`].
     pub fn local_subdiagram_level_want(&mut self, g: Id<GNode>, code: i32, want: bool) -> i32 {
         assert!(
             self.geometry(g).kind.0 != 3 || self.n_constraints(g, true) <= 5,
@@ -514,7 +513,7 @@ impl<F: Application> System<F> {
     /// test.
     ///
     /// 1. The byte +3673 gets `position_only`. With it, `init_members` (0x683f10) calls `make_position_only`
-    ///    (0x683d90).
+    ///    (0x683d90): only the first angle v record stays.
     /// 2. `DCM2_subdiagram::resolvable(&estimate, build_for_single_subdiagram(), true)`. The collect of slot 96
     ///    (`collect_members`, 0x686440, with `init_members`) and `process_members` come first in the port, then
     ///    [`Self::subdiagram_resolvable`] with `collect` false: `resolvable` clears the result of `process_members`
@@ -529,15 +528,39 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `position_only` (the code 22 of `determine_resolve_level`, task N.3), and for the panics of the collect
-    /// and of the rank test.
+    /// For `position_only` with e records (task N.3), and for the panics of the collect and of the rank test.
     pub fn local_mark_resolved(&mut self, s: &mut Subdiagram, estimate: &mut f64, position_only: bool) -> i32 {
-        assert!(
-            !position_only,
-            "DCM2_local_subdiagram::make_position_only (0x683d90) of the code 22 comes with task N.3"
-        );
         self.collect_local_members(s);
+        if position_only {
+            self.make_position_only(s);
+        }
         self.local_mark_resolved_collected(s, estimate)
+    }
+
+    /// `DCM2_local_subdiagram::make_position_only()` (0x683d90), at the end of `init_members` (0x683f10) with the
+    /// byte +3673: the v records lose each angle record (slot 105 of the v node, `an_angle`) after the first one, and
+    /// keep their sequence. `initialise_v_array` then makes the array again with the remaining records. O(v) in the
+    /// v records.
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram with e records: the port keeps them apart from the v records, and slot 105 of an e node is
+    /// not read (task N.3).
+    fn make_position_only(&self, s: &mut Subdiagram) {
+        assert!(
+            s.equations.is_empty(),
+            "make_position_only (0x683d90) of a local subdiagram with e records comes with task N.3"
+        );
+        let mut first = true;
+        s.v.retain(|v| {
+            let angle = match v.node {
+                VNode::D(d) => self.d_an_angle(d),
+                VNode::R(r) => self.r_an_angle(r),
+            };
+            let keep = !angle || first;
+            first &= !angle;
+            keep
+        });
     }
 
     /// The local subdiagram of `g` with the query `query` (the constructor 0x683a60), then its
@@ -1050,6 +1073,32 @@ mod tests {
         let mut counts = LocateCounts::default();
         assert!(s.locate_d_record(d, &mut counts, &mut Vec::new()));
         assert_eq!((counts.angular, counts.other), (0, -1));
+    }
+
+    /// `make_position_only` keeps the non-angle records and the first angle record, in their sequence: the v records
+    /// A1 D1 A2 D2 A3 become A1 D1 D2.
+    #[test]
+    fn make_position_only_keeps_only_the_first_angle_record() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let a = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let b = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        let list = s.partitions[s.partition_of(a)].system_dimensions;
+        let kinds = [
+            crate::model::ConstraintKind::ANGLE,
+            crate::model::ConstraintKind::DISTANCE,
+            crate::model::ConstraintKind::PARALLEL,
+            crate::model::ConstraintKind::DISTANCE,
+            crate::model::ConstraintKind::PERPENDICULAR,
+        ];
+        let d = kinds.map(|k| s.construct_plain_d_node(a, b, k, list));
+        let mut sub = Subdiagram::new(a, true);
+        sub.v = d.iter().map(|&x| NumericV::new(VNode::D(x))).collect();
+        s.make_position_only(&mut sub);
+        let kept: Vec<VNode> = sub.v.iter().map(|v| v.node).collect();
+        assert_eq!(kept, [d[0], d[1], d[3]].map(VNode::D));
     }
 
     /// The solve of `e2_equation_g_node` without the distance: the rank test gives 12 residual callbacks before the

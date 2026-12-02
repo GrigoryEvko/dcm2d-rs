@@ -448,6 +448,10 @@ impl<F: Application> System<F> {
             return;
         }
         let i = usize::from(self.d_nodes[d].bonds[0] != h);
+        if let Some(normal) = self.normal_of_support(d) {
+            self.support_update_parametric_help_data(d, normal, h, i);
+            return;
+        }
         let v = VNode::D(d);
         let data = self.data(v);
         let (mask, locked) = match (data.parameters[i], &data.vectors[i]) {
@@ -457,6 +461,64 @@ impl<F: Application> System<F> {
         };
         if mask & 8 == 0 && !locked {
             self.update_hp_cache(v, i, true);
+        }
+    }
+
+    /// `DCM2_normal_support_d_node::update_parametric_help_data(h)` (slot 201, 0x402320) of the support d node `d` of
+    /// the normal d node `normal`, with the end `i` of the bond `h`. O(1).
+    ///
+    /// 1. If the end `i` of `d` has a help object: the end j of `normal` is the end 0 if slot 62 (the original,
+    ///    [`Self::split_original`]) of the first geometry of `normal` is the original of the geometry of `h`, else the
+    ///    end 1. That end gets `DCM2_dim_end::update_my_hp_cache(true)` (0x389af0): with a help object, no bit 3 of
+    ///    +36, and a help object that is not locked (+28 and +32 are not 1), slot 1 of the dimension data
+    ///    ([`Self::update_hp_cache`]) with `true`.
+    /// 2. If the help object of the end `i` is not locked: `DCM2_dim_end::set_help_point` (0x389850) with the help
+    ///    point of the end j. For a help parameter, slot 28 of the help object is `set_value(help_point)`
+    ///    (0x61aac0): `set_value` with slot 4 (`parameter(true)`) of the help parameter of the end j (measured with
+    ///    `gdb` in `wide_17714_30`).
+    ///
+    /// `gdb` measured `wide_17714_30` (a NORMAL of a line and an ellipse, and an EQUAL_DIRECTION on the ellipse): in
+    /// `update_parametric_help_data` of the regenerate of the ellipse, each of the two support d nodes on the ellipse
+    /// calls `dimension_parameter` of the NORMAL.
+    ///
+    /// # Panics
+    ///
+    /// For step 2 with a help vector (task B.4), and for the stops of [`Self::update_hp_cache`].
+    fn support_update_parametric_help_data(&mut self, d: Id<DNode>, normal: Id<DNode>, h: Id<Bond>, i: usize) {
+        let data = self.data(VNode::D(d));
+        let support_locked = match (data.parameters[i], &data.vectors[i]) {
+            (Some(end), _) => end.help.locked(),
+            (None, Some(end)) => end.locked(),
+            (None, None) => return,
+        };
+        let first = self.bonds[self.d_nodes[normal].bonds[0]].g_node;
+        let j = usize::from(self.split_original(first) != self.split_original(self.bonds[h].g_node));
+        let v = VNode::D(normal);
+        let data = self.data(v);
+        let normal_end = match (data.parameters[j], &data.vectors[j]) {
+            (Some(end), _) => Some((end.mask, end.help.locked())),
+            (None, Some(end)) => Some((end.mask, end.locked())),
+            (None, None) => None,
+        };
+        if let Some((mask, locked)) = normal_end
+            && mask & 8 == 0
+            && !locked
+        {
+            self.update_hp_cache(v, j, true);
+        }
+        if support_locked {
+            return;
+        }
+        let state = self.globals.apply_state;
+        let t = match (self.data(v).parameters[j], self.data(VNode::D(d)).parameters[i]) {
+            (Some(end), Some(_)) => end.help.parameter(state, true),
+            _ => panic!(
+                "DCM2_dim_end::set_help_point (0x389850) of a help vector of a normal support d node comes with task \
+                 B.4"
+            ),
+        };
+        if let Some(end) = self.data_mut(VNode::D(d)).parameters[i].as_mut() {
+            end.help.set_value(state, t);
         }
     }
 
