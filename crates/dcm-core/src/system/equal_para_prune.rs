@@ -354,6 +354,102 @@ impl<F: Application> System<F> {
         self.bonds[self.p_nodes.nodes[pn].bond].d_node
     }
 
+    /// `DCM2_d_node::prune_equal_parameter_bonds()` (0x4078c0) of `d`, from `prune_without_t_nodes` (0x4144f0). O(b·h)
+    /// in the active bonds of g1 and the hes nodes, plus the prunes.
+    ///
+    /// A d node with no bit 0x40 of +296 does not change. Else g1 is the g node of the first bond, and g2 the g node
+    /// of its pair. The walk takes the active bonds of g1 (the count +16), from the head. A bond of the walk is an
+    /// equal parameter bond of `d` if its partner is g2, its d node is a PARAMETER_VALUE (46) with an equal parameter
+    /// handler (+288), and the bond of the p node of the handler (+112) is a bond of `d`.
+    ///
+    /// 1. If a bond of the walk to g2 has a d node of the type 15 or 24 (a dependence), the p node of each equal
+    ///    parameter bond gets that bond at +128, and the function returns.
+    /// 2. Else, for each equal parameter bond with the d node x: each other hes node of the equal parameter of x
+    ///    (slot 77, all the hes nodes) whose owner d node (the d node of the bond of its p node) is not passive (slot
+    ///    106) is a test. An owner that is not `d` and not a CURVE_LENGTH (25) puts x onto a stack. A CURVE_LENGTH
+    ///    owner keeps x off the stack, unless a different owner puts it there. With no such test, x goes onto the
+    ///    stack.
+    /// 3. Each d node of the stack, from the top, gets slot 58 with the status 14 ([`Self::prune_d_node`]).
+    ///
+    /// # Panics
+    ///
+    /// For an equal parameter with identicals (`DCM2_equal_size_util`, task B.4), and for the panics of the prunes.
+    pub(crate) fn prune_equal_parameter_bonds(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].flags & D_EQUAL_PARAMETER == 0 {
+            return;
+        }
+        let [g1, g2] = self.d_ends_of(d);
+        let count = usize::try_from(self.g_nodes[g1].bond_counts.0[0]).unwrap_or(0);
+        let bonds: Vec<Id<Bond>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
+            .into_iter()
+            .take(count)
+            .collect();
+        let of_d = |s: &Self, h: Id<Bond>| -> Option<Id<DNode>> {
+            let x = s.bonds[h].d_node;
+            let node = &s.d_nodes[x];
+            let found = s.partner(h) == g2
+                && node.kind.0 == 46
+                && matches!(node.equal, Some(EqualLink::Parameter { .. }))
+                && s.p_node_owner(x) == d;
+            found.then_some(x)
+        };
+        let dependence = bonds
+            .iter()
+            .copied()
+            .find(|&h| matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 15 | 24) && self.partner(h) == g2);
+        if let Some(dependence) = dependence {
+            for &h in &bonds {
+                if let Some(x) = of_d(self, h) {
+                    let pn = self
+                        .equal_para_pnode(x)
+                        .expect("an internal equal parameter value has the p node of its handler");
+                    self.p_nodes.nodes[pn].dependence = Some(dependence);
+                }
+            }
+            return;
+        }
+        let mut stack = Vec::new();
+        for &h in &bonds {
+            let Some(x) = of_d(self, h) else {
+                continue;
+            };
+            let size = self
+                .equal_size_of_d(x)
+                .expect("an internal equal parameter value has its equal parameter");
+            assert!(
+                !self
+                    .active_bonds(size)
+                    .iter()
+                    .any(|&b| self.d_nodes[self.bonds[b].d_node].flags & D_IDENTITY != 0),
+                "DCM2_equal_size_util (0x486770) of an equal parameter with identicals in prune_equal_parameter_bonds \
+                 (0x4078c0) comes with task B.4"
+            );
+            let mut push = true;
+            for y in self.equal_size(size).hes.clone() {
+                if y == x {
+                    continue;
+                }
+                let owner = self.p_node_owner(y);
+                let [b1, b2] = self.d_nodes[owner].bonds;
+                if self.bonds[b1].passive && self.bonds[b2].passive {
+                    continue;
+                }
+                if self.d_nodes[owner].kind.0 == 25 {
+                    push = false;
+                } else if owner != d {
+                    push = true;
+                    break;
+                }
+            }
+            if push {
+                stack.push(x);
+            }
+        }
+        for x in stack.into_iter().rev() {
+            let _ = self.prune_d_node(x, NodeStatus::Pruned);
+        }
+    }
+
     /// The two geometries of the d node `d`: the g node of the first bond (+120) and of its pair (+64). O(1).
     fn d_ends_of(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         let h1: Id<Bond> = self.d_nodes[d].bonds[0];

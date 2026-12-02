@@ -1351,19 +1351,20 @@ mod tests {
         assert!(s.p_nodes.nodes[p].terms.is_empty());
     }
 
-    /// The p node statuses of `set_solved_statuses` have a port for a spline only: the solve of an ellipse with a p
-    /// node stops in `values_differ`. The test erases the second COINCIDENT, because an ellipse with two points on it
-    /// gives the code 23 of the local subdiagram (`ellipse_resolvable`, 0x9096c0), which has no port for an ellipse.
+    /// The p node statuses of `set_solved_statuses` have a port for an ellipse: `values_differ` gives the p node of an
+    /// ellipse the internal status 12 or 13. The test erases the second COINCIDENT, because an ellipse with two points
+    /// on it gives the code 23 of the local subdiagram (`ellipse_resolvable`, 0x9096c0), which has no port for an
+    /// ellipse.
     #[test]
-    #[should_panic(expected = "DCM2_p_node::values_differ of a p node on the geometry type 3 (0x8534c0)")]
-    fn a_solve_with_a_p_node_on_an_ellipse_stops_in_values_differ() {
+    fn a_solve_with_a_p_node_on_an_ellipse_gives_the_p_node_a_solved_status() {
         let (mut s, g, [d10, d11]) = ellipse_system();
         s.erase_d(d11);
-        let p = s.partition_of(g[0]);
+        let partition = s.partition_of(g[0]);
         // No p node: no stop.
-        s.stop_at_p_nodes_in(p, "the walk of partition()", 0x6a_c5a0);
-        let _ = s.parameter_node(AppPtr::from_addr(20), g[0], d10);
+        s.stop_at_p_nodes_in(partition, "the walk of partition()", 0x6a_c5a0);
+        let p = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
         let _ = s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        assert!(matches!(s.p_nodes.nodes[p].s_status[0], 12 | 13));
     }
 
     #[test]

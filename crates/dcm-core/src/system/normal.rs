@@ -134,7 +134,7 @@ impl<F: Application> System<F> {
     ///
     /// For a node whose +320 is a different d node: the walk with `swapped_supports` comes with the copy of a normal d
     /// node (task B.4).
-    fn normal_supports(&self, d: Id<DNode>) -> [Option<Id<DNode>>; 8] {
+    pub(super) fn normal_supports(&self, d: Id<DNode>) -> [Option<Id<DNode>>; 8] {
         let class = self.normal_class(d).expect("a normal d node");
         assert!(
             class.real.is_none_or(|r| r == d),

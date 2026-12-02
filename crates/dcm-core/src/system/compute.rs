@@ -569,8 +569,14 @@ impl<F: Application> System<F> {
         let [h1, h2] = self.d_nodes[owner].bonds;
         let view = self.bond_globals().view;
         let value = |h: Id<Bond>| self.bond_geometry(self.bonds[h].g_node).value(&view);
-        let (p1, p2) = (value(h1), value(h2));
-        if order { p1 - p2 } else { p2 - p1 }
+        // `DCM2_dm_measured_vector(a1, a2)` reads slot 169 of a1, then of a2, and gives a2 − a1.
+        if order {
+            let p2 = value(h2);
+            value(h1) - p2
+        } else {
+            let p1 = value(h1);
+            value(h2) - p1
+        }
     }
 
     /// Write the dimension data of a bond (its copy [`BondData::dimension`]) back to the d node of `h`, after a root
@@ -1707,7 +1713,13 @@ impl<F: Application> System<F> {
         if self.is_public_variable(g) {
             return self.public_variable_compute(g, args);
         }
-        // Slot 185 of an equal size is `DCM2_equal_scalar::compute` (0x4826d0).
+        // Slot 185 of an equal size is `DCM2_equal_scalar::compute` (0x4826d0), and of a `DCM2_equal_para`
+        // `DCM2_equal_para::compute` (0x488070).
+        if let Some(es) = self.g_nodes[g].equal_size.as_deref()
+            && es.kind == super::equal_distance::EqualSizeKind::Para
+        {
+            return self.equal_para_compute(g, args);
+        }
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_scalar_compute(g, args);
         }

@@ -26,8 +26,6 @@ const D_IDENTITY: u32 = 1;
 const D_BETWEEN_FIXED: u32 = 2;
 /// The bit of d node +296 for the fixed parameter bonds (`prune_fixed_parameter_bonds`).
 const D_FIXED_PARAMETER: u32 = 0x20;
-/// The bit of d node +296 for the equal parameter bonds (`prune_equal_parameter_bonds`, 0x4078c0).
-const D_EQUAL_PARAMETER: u32 = 0x40;
 /// Option 1000570: `set_unusable_status` writes the statuses of a temporary view model mode.
 const UNUSABLE_STATUS_OPTION: i32 = 1_000_570;
 /// The constraint type EQUAL_RADIUS.
@@ -571,15 +569,16 @@ impl<F: Application> System<F> {
     /// passive already (with a status that is not 11), or the d node is between fixed geometries. O(1).
     ///
     /// With the bit 0x20 of +296 (a fixed parameter), the function first calls
-    /// [`Self::prune_fixed_parameter_bonds`]. Then it writes the status, and passifies the bond +120 and its pair bond
-    /// (+64). `on_d_node_pruned` (0x8be1a0) acts only with the object +2688, which is null in the slice.
+    /// [`Self::prune_fixed_parameter_bonds`]. Then [`Self::prune_equal_parameter_bonds`] (0x4078c0), which acts only
+    /// with the bit 0x40 of +296. Then it writes the status, and passifies the bond +120 and its pair bond (+64).
+    /// `on_d_node_pruned` (0x8be1a0) acts only with the object +2688, which is null in the slice.
     /// `DCM2_graph_observers::pruned` (0x610b10) calls the observers, and only the rules of `prune_overconstrained`
     /// register them. `gdb` measured no observer at the prunes of `DCM2_imply_spline_control_constraints` in
     /// `b3_comsol_spline`.
     ///
     /// # Panics
     ///
-    /// For the bit 0x40 of +296 (the equal parameter bonds, `prune_equal_parameter_bonds`, 0x4078c0): task B.5.
+    /// For the panics of [`Self::prune_equal_parameter_bonds`].
     pub(crate) fn prune_without_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
         let [h1, _] = self.d_nodes[d].bonds;
         let flags = self.d_nodes[d].flags;
@@ -593,9 +592,7 @@ impl<F: Application> System<F> {
         if flags & D_FIXED_PARAMETER != 0 {
             self.prune_fixed_parameter_bonds(d);
         }
-        if flags & D_EQUAL_PARAMETER != 0 {
-            not_in_slice("the equal parameter bonds of prune_without_t_nodes", 0x41_44f0, "B.5");
-        }
+        self.prune_equal_parameter_bonds(d);
         self.set_d_status(d, status as i32);
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
         self.passify_bond(h1);
