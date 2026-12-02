@@ -331,7 +331,11 @@ impl<F: Application> System<F> {
     /// An internal equal dimension (`an_internal_equal_dimension`) then takes the owner (+24) of the list (+8) of its
     /// hes node (slot 76, `hes_node`): the equal size g node. If that node has a numeric record (+296), its slot 232
     /// (the base `DCM2_g_node::set_status`, 0x930f20, for a `DCM2_equal_dist`) gets the status 3. The port takes the
-    /// record of the node in `s`.
+    /// record of the node in `s`, and only while `s` holds its numerics ([`Subdiagram::numerics`]):
+    /// `init_numerics` (0xacc330) writes the pointer +296 and `reset_flags` (0xabb690) at the end of `resolvable`
+    /// writes null. `gdb` measured the equal size of an EQUAL in the `wide` model of the seed 10666: the
+    /// `store_part_od_set` of `resolvable` gives it the status 3, but `set_od_statuses_from_row_dependence` of the
+    /// partly over-defined node (its constructor and its compute) finds +296 null, and the status stays 10.
     pub(super) fn dimension_row_set_overdefined(&mut self, s: &Subdiagram, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -341,6 +345,7 @@ impl<F: Application> System<F> {
         if let Some(
             EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. } | EqualLink::Parameter { size, .. },
         ) = self.d_nodes[d].equal
+            && s.numerics
             && Self::subdiagram_record(s, size).is_some()
         {
             self.set_node_status(size, OVER_DEFINED);

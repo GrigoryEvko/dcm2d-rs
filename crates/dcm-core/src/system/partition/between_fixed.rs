@@ -243,10 +243,18 @@ impl<F: Application> System<F> {
         if self.g_lists[unknown].is_empty() {
             return;
         }
-        let (fixed, temp) = (self.temporary_list(), self.temporary_list());
+        let (fixed, drag_fixed, temp) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
+        let t_nodes = self.use_t_nodes(b.system);
         while let Some(g) = self.g_lists[unknown].head() {
-            // A set g node (the type bits 0x4000380) goes to "g_temp" also if it is fixed.
-            let target = if self.g_nodes[g].fixed == FixedState::FIXED && !self.is_app_set(g) {
+            // A set g node (the type bits 0x4000380) goes to "g_temp" also if it is fixed. A dragged node goes to
+            // "g_drag_fixed" only with the drag status 1 and +140 equal to 0.
+            let held = self.g_nodes[g].fixed == FixedState::FIXED && !self.is_app_set(g);
+            let drag = self.drag_status(g);
+            let target = if self.being_dragged_directly(g, true) {
+                if drag == 1 && held { drag_fixed } else { temp }
+            } else if t_nodes && matches!(drag, 7 | 8) {
+                temp
+            } else if held {
                 fixed
             } else {
                 temp
@@ -256,29 +264,21 @@ impl<F: Application> System<F> {
         self.bulk(temp, unknown);
         let g_fixed = nodes_of(&self.g_nodes, &self.g_lists, fixed);
         if g_fixed.len() >= 2 {
-            // One fixed geometry gives no pair, thus its type has no effect.
-            for &g in &g_fixed {
-                let kind = self.geometry(g).kind;
-                assert!(
-                    matches!(
-                        kind,
-                        GeometryKind::POINT
-                            | GeometryKind::LINE
-                            | GeometryKind::CIRCLE
-                            | GeometryKind::ELLIPSE
-                            | GeometryKind::SPLINE
-                            | GeometryKind::PARAMETRIC
-                    ),
-                    "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
-                    kind.0
-                );
-            }
+            self.assert_between_fixed_kinds(&g_fixed);
             self.add_coincidents(b, &g_fixed);
             self.add_tangents(b, &g_fixed);
             // `add_symmetries` (0x25b6e0, the `cmp byte ptr [rax+13h], 0` at 0x25b731) returns at once without the
             // manager globals byte +19, which the assert above requires.
         }
         self.bulk(fixed, unknown);
+        // "g_drag_fixed" gets the coincidents and the tangents (no symmetries), then goes to the unknown list.
+        let g_drag_fixed = nodes_of(&self.g_nodes, &self.g_lists, drag_fixed);
+        if g_drag_fixed.len() >= 2 {
+            self.assert_between_fixed_kinds(&g_drag_fixed);
+            self.add_coincidents(b, &g_drag_fixed);
+            self.add_tangents(b, &g_drag_fixed);
+        }
+        self.bulk(drag_fixed, unknown);
         // With the byte +32 equal to 0 (decompiled lines 207 to 225): `add_set_coincidents` (0x25fb80) and
         // `add_set_tangents` (0x25ea60) of the member list of each set of the unknown list. From the reading of the
         // two functions: a set with no member adds nothing.
@@ -292,7 +292,33 @@ impl<F: Application> System<F> {
             }
         }
         self.drop_list(fixed);
+        self.drop_list(drag_fixed);
         self.drop_list(temp);
+    }
+
+    /// The geometry types of a list of fixed geometries for which the port has the between-fixed constraints. One
+    /// fixed geometry gives no pair, thus the callers test only a list of two or more. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, or a parametric curve (task K.3).
+    fn assert_between_fixed_kinds(&self, list: &[Id<GNode>]) {
+        for &g in list {
+            let kind = self.geometry(g).kind;
+            assert!(
+                matches!(
+                    kind,
+                    GeometryKind::POINT
+                        | GeometryKind::LINE
+                        | GeometryKind::CIRCLE
+                        | GeometryKind::ELLIPSE
+                        | GeometryKind::SPLINE
+                        | GeometryKind::PARAMETRIC
+                ),
+                "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
+                kind.0
+            );
+        }
     }
 
     /// `DCM2_between_fixed::add_coincidents` (0x262540): a coincident (type 6) for each fixed point on a fixed line,
@@ -531,15 +557,12 @@ impl<F: Application> System<F> {
             return;
         }
         let (fixed, temp, gfil) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
+        let (drag_fixed, trans_only) = (self.temporary_list(), self.temporary_list());
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
             self.g_nodes[g].number = counter;
             counter += 1;
-            let target = if self.g_nodes[g].fixed == FixedState::FIXED {
-                fixed
-            } else {
-                temp
-            };
+            let target = self.equivalents_list(g, [fixed, drag_fixed, trans_only, temp]);
             self.ph(g, target);
         }
         self.bulk(temp, unknown);
@@ -551,14 +574,53 @@ impl<F: Application> System<F> {
         }
         self.bulk(temp, fixed);
         self.add_concentrics(b, fixed);
+        self.bulk(trans_only, fixed);
         self.add_angular_constraints(b, fixed);
+        self.add_angular_constraints(b, drag_fixed);
+        self.add_concentrics(b, drag_fixed);
         self.bulk(gfil, fixed);
         self.bulk(fixed, unknown);
+        self.bulk(drag_fixed, unknown);
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             self.g_nodes[g].number = 0;
         }
-        for list in [fixed, temp, gfil] {
+        for list in [fixed, temp, gfil, drag_fixed, trans_only] {
             self.drop_list(list);
+        }
+    }
+
+    /// The list of the first loop of `add_equivalents` (0x25d930, decompiled lines 313 thru 460) for the node `g`:
+    /// one of `[g_fixed, g_drag_fixed, g_trans_only_fixed, g_temp]`. O(1).
+    ///
+    /// - A node that `being_dragged_directly(true)` does not accept goes to "g_fixed" if +140 is 0 and its drag status
+    ///   is not 8, else to "g_temp".
+    /// - A dragged node with +140 not 0 goes to "g_temp". With the drag status 1, it goes to "g_drag_fixed". Else an
+    ///   angular geometry (`an_angular_geometry(false)`) with the drag type 1 (translation) goes to
+    ///   "g_trans_only_fixed", and each other node goes to "g_temp".
+    ///
+    /// A set g node keeps the path of the port before the drag branch (the fixed state only): the list "g_sets" and
+    /// the walk of its members (decompiled lines 466 thru 510) are not in the port.
+    fn equivalents_list(
+        &self,
+        g: Id<GNode>,
+        [fixed, drag_fixed, trans_only, temp]: [Id<NodeList<GNode>>; 4],
+    ) -> Id<NodeList<GNode>> {
+        let held = self.g_nodes[g].fixed == FixedState::FIXED;
+        if self.is_app_set(g) {
+            return if held { fixed } else { temp };
+        }
+        let status = self.drag_status(g);
+        if !self.being_dragged_directly(g, true) {
+            return if held && status != 8 { fixed } else { temp };
+        }
+        if !held {
+            temp
+        } else if status == 1 {
+            drag_fixed
+        } else if self.an_angular_geometry(g) && self.g_nodes[g].drag.map_or(7, |d| d.kind) == 1 {
+            trans_only
+        } else {
+            temp
         }
     }
 

@@ -242,16 +242,71 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::pre_process_bf_bonds()` (0x6327b0). O(d + r) for d d nodes and r r nodes.
     ///
-    /// `apply_move_transforms(null)` (0x701400), the constructor of `DCM2_help_point_m_and_e_transforms`
-    /// (0x7008f0), and `reset_move_transforms(null)` (0x702120) act only with the last command 4 or 7. Between them:
+    /// `apply_move_transforms(null)` (0x701400, [`Self::apply_move_transforms`]), the constructor of
+    /// `DCM2_help_point_m_and_e_transforms` (0x7008f0), and `reset_move_transforms(null)` (0x702120,
+    /// [`Self::reset_move_transforms`]) act only with the last command 4 or 7 (a move). Between them:
     /// [`Self::passify_unusable_dimensions`] on `dimension_list` (with `system_dimension_list`) and on
     /// `system_dimension_list`, and [`Self::passify_unusable_radii`] on the radius list (+160) and on the list +152.
     /// The port has no list +152: it holds the system r nodes, and the slice has none.
+    ///
+    /// Thus a d node of a moved geometry gets the satisfied test of the passify step with the move transform. `gdb`
+    /// measured a COINCIDENT of a frozen point and a moved line in the `wide` model of the seed 9143: slot 107 gives
+    /// `false`, and the d node becomes `BETWEEN_FIXED` and passive.
+    ///
+    /// # Panics
+    ///
+    /// For the help point transforms of a moved point or circle (refer to [`Self::help_point_m_and_e_transforms`]),
+    /// and where the passify steps and the move transforms panic.
     pub fn pre_process_bf_bonds(&mut self, p: Id<Partition>) {
         let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        self.apply_move_transforms(p);
+        self.help_point_m_and_e_transforms(p);
         self.passify_unusable_dimensions(p, dimensions, Some(system), false);
         self.passify_unusable_dimensions(p, system, None, false);
         self.passify_unusable_radii(p);
+        self.reset_move_transforms(p);
+    }
+
+    /// The test of the constructor of `DCM2_help_point_m_and_e_transforms` (0x7008f0) for the slice. O(n·b) in the
+    /// moved nodes and their bonds.
+    ///
+    /// With the last command 4 or 7, the constructor walks the moved nodes of the model changes (+2664). A moved node
+    /// with +140 equal to 0 of the type 0, 2, or 12 walks its bonds. A COINCIDENT between a point and a circle (the
+    /// types 2 and 12) whose two ends have +140 equal to 0 and one end with `fixing_by_lock(true)` can get a help
+    /// point transform (decompiled lines 120 thru 200). The port stops there. The manager globals byte +34, which
+    /// the constructor also reads, is not in the port.
+    ///
+    /// # Panics
+    ///
+    /// For such a COINCIDENT: the help point transforms come with task G.7.
+    pub fn help_point_m_and_e_transforms(&self, p: Id<Partition>) {
+        if !matches!(self.partitions[p].last_command, 4 | 7) {
+            return;
+        }
+        let Some(changes) = &self.partitions[p].model_changes else {
+            return;
+        };
+        let held = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        let kind = |g: Id<GNode>| self.geometry(g).kind.0;
+        for &g in &changes.nodes {
+            if !held(g) || !matches!(kind(g), 0 | 2 | 12) {
+                continue;
+            }
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+                    continue;
+                }
+                let [a, b] = self.d_nodes[d].bonds.map(|x| self.bonds[x].g_node);
+                let circle = |x: Id<GNode>| matches!(kind(x), 2 | 12);
+                let pair = (circle(a) && kind(b) == 0) || (kind(a) == 0 && circle(b));
+                assert!(
+                    !(held(a) && held(b) && pair && (self.fixing_by_lock(a) || self.fixing_by_lock(b))),
+                    "the help point transforms of DCM2_help_point_m_and_e_transforms (0x7008f0) for a moved point or \
+                     circle come with task G.7"
+                );
+            }
+        }
     }
 
     /// `passify_unusable_dimensions(list, system, a3)` (0x6305b0): the d nodes of `list` that cannot give a resolve

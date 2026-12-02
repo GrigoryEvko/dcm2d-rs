@@ -809,16 +809,18 @@ impl<F: Application> System<F> {
         self.globals.resolutions.angular > direction.cross(v.normalised()).abs()
     }
 
-    /// Slot 165 of a d node. `DCM2_renormalise_d_node::positioned` (0x3fe4d0) gives slot 254 of its marker (+328),
-    /// `DCM2_d_node::directed` (0x3fe240) gives 0, and `DCM2_directed_d_node::directed` gives 1. O(log n).
+    /// Slot 165 (+1320) of a d node. `DCM2_renormalise_d_node::positioned` (0x3fe4d0) gives slot 254 of its marker
+    /// (+328). Each other d node class has the shared function 0x3fe240, which gives 0. A `DCM2_directed_d_node`
+    /// overrides only slot 166 (`directed`, 0x3fe3a0), not slot 165: `gdb` read the vtables of a directed d node, a
+    /// directed support d node, and a plain d node in the `wide` model of the seed 17101, and slot 165 is 0x3fe240 in
+    /// each. Thus the walk of a split marker goes through the distance of a directed distance. O(log n).
     fn d_positioned(&self, d: Id<DNode>) -> bool {
-        if let Some(r) = self.split_nodes.renormalised.get(&d) {
+        self.split_nodes.renormalised.get(&d).is_some_and(|r| {
             let m = r
                 .marker
                 .expect("a renormalised d node of the walk has its marker (+328)");
-            return self.marker_positioned(m);
-        }
-        self.d_is_directed(d)
+            self.marker_positioned(m)
+        })
     }
 
     /// Slot 254 (`positioned`) of a marker. `DCM2_two_point_marker::positioned` (0x9b0ae0) reads the child a if a is
