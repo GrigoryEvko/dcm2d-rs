@@ -152,6 +152,20 @@ pub struct EqualSize {
     /// scalar freedom. A `DCM2_equal_der` has no scalar freedom: the fields `value`, `start_value`, `size`, and
     /// `transforms` stay 0.
     pub vector: Option<VectorSize>,
+    /// The temporary prune of a `DCM2_equal_para` (`prune_for_resolve`, 0x485030)
+    pub prune: ParaPrune,
+}
+
+/// The fields of a `DCM2_equal_para` for `prune_for_resolve` (0x485030) and `unprune_for_resolve` (0x485680). Each
+/// stack keeps its top at the end of the vector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParaPrune {
+    /// The byte +561: `prune_for_resolve` resolved the equal parameter, and `unprune_for_resolve` did not undo it
+    pub resolved: bool,
+    /// The stack +1592: the d nodes of the active hes nodes that `prune_for_resolve` pruned
+    pub values: Vec<Id<DNode>>,
+    /// The stack +2648: the passive COINCIDENT d nodes that `find_connected` (0x484bf0) found
+    pub coincidents: Vec<Id<DNode>>,
 }
 
 impl EqualSize {
@@ -409,6 +423,7 @@ impl<F: Application> System<F> {
             transforms: [0.0; 5],
             undo_for_dynamic: true,
             vector: vector.then(VectorSize::default),
+            prune: ParaPrune::default(),
         }));
         let state = self.globals.apply_state;
         if vector {

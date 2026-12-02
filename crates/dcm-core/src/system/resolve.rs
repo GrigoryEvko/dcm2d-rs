@@ -48,7 +48,7 @@ pub const S_INDEX_SET: u32 = 0x2000_0000;
 /// The mask of +488 that `resolvable` clears first (the dangling resolve, byte +491 bit 0).
 const DANGLING: u32 = 0x0100_0000;
 /// The mask of +488 that the equal parameter pruner sets.
-const PRUNED: u32 = 2;
+pub(crate) const PRUNED: u32 = 2;
 /// The bit of +296 of a d node that `n_constraints(true)` and `move_supports` skip.
 const D_FLAG_2: u32 = 2;
 /// The bit of +296 of a d node for a bond between two identical classes (`set_identity`).
@@ -1194,11 +1194,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::mark_resolved(alt, want, prune)` (slot 178, 0x908ee0, notes section 104.2). The result is the
     /// level, and the stack of the bonds. O(n).
     ///
-    /// The equal parameter pruner (`DCM2_equal_para_pruner::run(1)`, 0x46a700) gives `false` with no change in the
-    /// slice: it works only on the active PARAMETER_VALUE bonds of an internal equal parameter value (decompiled
-    /// lines 57 to 131), and the slice has none.
+    /// For a plain g node with the code 0 and `prune`: the equal parameter pruner (`DCM2_equal_para_pruner::run(1)`,
+    /// 0x46a700, decompiled lines 57 to 131) and a second call without `prune` (`equal_para_pruner_mark_resolved` of
+    /// the module `equal_para_prune`).
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
-        let _ = prune;
         if self.g_nodes[g].star.is_some() {
             // `DCM2_star_node::mark_resolved` (0x9ccdb0): 4 if slot 165 gives a result that is not 0.
             return self.star_resolvable(g);
@@ -1235,6 +1234,9 @@ impl<F: Application> System<F> {
         if code != 0 {
             return self.determine_resolve_level(p, g, &mut stack, want);
         }
+        if prune {
+            return self.equal_para_pruner_mark_resolved(p, g, want, None).0;
+        }
         0
     }
 
@@ -1264,7 +1266,6 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::mark_resolved_with_alt`].
     pub fn mark_resolved_alt(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> (i32, Id<GNode>) {
-        let _ = prune;
         if self.is_radius_freedom(g) {
             return (self.radius_freedom_mark_resolved(g), g);
         }
@@ -1289,6 +1290,9 @@ impl<F: Application> System<F> {
         self.g_nodes[g].flags &= !PRUNED;
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
+            if prune {
+                return self.equal_para_pruner_mark_resolved(p, g, want, Some(alt));
+            }
             return (0, alt);
         }
         if alt == g {
@@ -2214,7 +2218,9 @@ impl<F: Application> System<F> {
     /// O(r) in the ring of a renormalised d node, plus the star and the equal size.
     ///
     /// - A star d node (0x9cad50) frees the star ([`Self::star_free_subgraph`]).
-    /// - An internal distance (0x400cc0) calls `equal_d_resolved` of its equal size ([`Self::equal_d_resolved`]).
+    /// - An internal distance or an internal equal parameter value (0x400cc0, the helper object +288 is not null)
+    ///   calls `equal_d_resolved` of its equal size (slot 77, [`Self::equal_d_resolved`]). Measured with `gdb` in
+    ///   `wide_19533_30`: `passify_all_active` of the resolve of a geometry calls it for a PARAMETER_VALUE.
     /// - A d node with a public variable (0x400cc0) makes the cf node of the variable passive
     ///   (`free_subgraph_variable`). The internal d node of a chain does the same with the cf node of the chain
     ///   variable (`free_subgraph_chain_variable`).
@@ -2226,7 +2232,9 @@ impl<F: Application> System<F> {
         if let Some(star) = self.star_of_d(d) {
             self.star_free_subgraph(star);
         }
-        if self.an_internal_equal_distance(d) {
+        let node = &self.d_nodes[d];
+        let equal_value = node.kind == ConstraintKind::PARAMETER_VALUE && node.equal.is_some();
+        if self.an_internal_equal_distance(d) || equal_value {
             self.equal_d_resolved(d);
         }
         self.free_subgraph_variable(d);

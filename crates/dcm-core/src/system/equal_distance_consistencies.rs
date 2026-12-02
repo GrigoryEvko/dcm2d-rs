@@ -200,17 +200,22 @@ impl<F: Application> System<F> {
     ///    with the bits 0x20 and 0x40 of +296.
     /// 4. `DCM2_equal_size::equal_bond_pruned` ([`Self::equal_bond_pruned`]).
     ///
+    /// `DCM2_equal_parameter_handler::prune` (0x46ed40) of an internal equal parameter value calls this function, and
+    /// then `update_equal_pnode` (0x40d1c0) of the d node of the bond of its p node: that is the task of the caller.
+    ///
     /// # Panics
     ///
     /// For the bit 0x40 (the equal parameter bonds, task B.5), and as [`Self::equal_bond_pruned`].
-    fn equal_handler_prune(&mut self, d: Id<DNode>, status: NodeStatus) {
+    pub(crate) fn equal_handler_prune(&mut self, d: Id<DNode>, status: NodeStatus) {
         let size = self
             .equal_size_of_d(d)
-            .expect("an internal distance has its equal size");
+            .expect("an internal equal dimension has its equal size");
         self.equal_d_resolved(d);
         self.make_passive(d);
         self.set_d_status(d, status as i32);
-        if let Some(EqualLink::Handler { pruned, .. }) = self.d_nodes[d].equal.as_mut() {
+        if let Some(EqualLink::Handler { pruned, .. } | EqualLink::Parameter { pruned, .. }) =
+            self.d_nodes[d].equal.as_mut()
+        {
             *pruned = true;
         }
         if status != NodeStatus::Resolved {
@@ -244,7 +249,7 @@ impl<F: Application> System<F> {
             return;
         }
         let first = self.equal_size(size).hes[0];
-        self.ed_prune(first);
+        self.prune_d_node(first, NodeStatus::Pruned);
     }
 
     /// `DCM2_geometry::parallel(b)` (0x5c16c0) of the geometries of the g nodes `a` and `b`: the direction of `b`
