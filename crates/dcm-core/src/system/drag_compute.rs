@@ -13,7 +13,7 @@ use dcm_types::enums::DraggingResult;
 use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
-use super::nodes::{DNode, GNode};
+use super::nodes::{Bond, DNode, GNode};
 use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -526,13 +526,16 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::splitting_equivalence()` (0x406060): `false` if the type of the first end is in the bit set
     /// 0xFBFEFF8 or the type of the second end is in 0x7BFEFF8. Else `true` for bit 0 of +296 or the d node type 2.
+    /// The ends are the graph nodes of the two bonds (`DCM2_h_node::graph_node`, 0x61db60): the set of a set member,
+    /// whose type 10 is in the two bit sets.
     #[must_use]
     pub fn splitting_equivalence(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         let [b1, b2] = node.bonds;
         let refused = |kind: i32, mask: u64| u32::try_from(kind).is_ok_and(|k| k <= 27 && (mask >> k) & 1 != 0);
-        if refused(self.geometry(self.bonds[b1].g_node).kind.0, SPLIT_REFUSED_FIRST)
-            || refused(self.geometry(self.bonds[b2].g_node).kind.0, SPLIT_REFUSED_SECOND)
+        let end = |h: Id<Bond>| self.graph_node(self.bonds[h].g_node);
+        if refused(self.geometry(end(b1)).kind.0, SPLIT_REFUSED_FIRST)
+            || refused(self.geometry(end(b2)).kind.0, SPLIT_REFUSED_SECOND)
         {
             return false;
         }

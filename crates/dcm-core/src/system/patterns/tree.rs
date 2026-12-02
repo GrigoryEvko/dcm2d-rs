@@ -270,7 +270,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::push_identicals(flagged)` (0x5ef0b0): put `g` into `set`, and through each identity bond (bit 0
     /// of d +296) of the active bonds of `g` (the first bonds of the full bond list +168, as many as its active count
     /// +16), each other node that is not in `set` in the same way. O(n + b) in the identicals.
-    fn push_identicals(&self, g: Id<GNode>, set: &mut HashSet<Id<GNode>>) {
+    pub(crate) fn push_identicals(&self, g: Id<GNode>, set: &mut HashSet<Id<GNode>>) {
         if !set.insert(g) {
             return;
         }

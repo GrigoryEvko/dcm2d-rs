@@ -2436,15 +2436,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::move_to_unknown_list(U, b)` (slot 202, 0x5fae90): no move for a node of `resolved_list`. Else
-    /// the node goes to the head of U. A chain g node first moves its members in the same way
-    /// (`DCM2_chain_g_node::move_to_unknown_list`, 0x2d6930).
+    /// the node goes to the head of U. A chain g node first moves the graph node of each member (the set of a set
+    /// member) in the same way (`DCM2_chain_g_node::move_to_unknown_list`, 0x2d6930).
     pub fn move_to_unknown_list(&mut self, p: Id<Partition>, node: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[node].links.list() == Some(self.partitions[p].resolved) {
             return;
         }
         if self.g_nodes[node].chain.is_some() {
+            // The graph node of each member (`DCM2_g_node::graph_node`, 0x5e52e0): the set of a set member.
             for m in self.chain_data(node).members.clone() {
-                self.move_to_unknown_list(p, m, unknown);
+                let target = self.graph_node(m);
+                self.move_to_unknown_list(p, target, unknown);
             }
         }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
