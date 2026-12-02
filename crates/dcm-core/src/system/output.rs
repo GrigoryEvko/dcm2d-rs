@@ -55,11 +55,15 @@ impl<F: Application> System<F> {
 
     /// `output_all_transforms()` (0x634db0): `DCM2_gm_apply_transform` (0x5c1e40) for each node of the unknown, the
     /// resolved, and the unresolved list. Then the last apply-transforms state is kept, and the state becomes 0.
+    ///
+    /// The three list walks (`DCM2_g_node_list::apply_transform`, 0x729700, `update_internal_geometry`, 0x7292c0, and
+    /// `store_offset_distances`, 0x729650) walk the member list of a set (slot 26) after the set
+    /// ([`Self::g_list_tree`]).
     fn output_all_transforms(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
-            for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for node in self.g_list_tree(list) {
                 if self.is_public_variable(node) {
                     self.output_public_variable(node);
                     continue;
@@ -80,7 +84,7 @@ impl<F: Application> System<F> {
         // (slot 204 of each node) on the three lists.
         if !self.globals.options.flag(VTK_FRUSTUM_MODE) {
             for list in lists {
-                for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                for node in self.g_list_tree(list) {
                     self.update_internal_geometry(node);
                 }
             }
@@ -88,7 +92,7 @@ impl<F: Application> System<F> {
         // `DCM2_g_node_list::store_offset_distances` (0x729650) on the three lists: slot 205 of each node, which only
         // an offset node changes (`DCM2_offset_g_node_data::store_offset_distance`, 0x769b40).
         for list in lists {
-            for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for node in self.g_list_tree(list) {
                 self.store_offset_distance(node);
             }
         }
@@ -207,16 +211,26 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_list::output_status(sel, false)` (0x729c50): the status callbacks of each application node of
     /// `list`, from the head, as in [`Self::output_all_g_statuses`]. O(n) in the nodes and their p nodes.
+    ///
+    /// The member list of a set (slot 26) gets the same function with the argument `false` after the status of the
+    /// set: its nodes get no slot 330 (the spline part, [`Self::spline_output_status`]).
     pub(crate) fn g_list_output_status(&mut self, list: Id<crate::model::list::NodeList<GNode>>, sel: bool) {
+        self.g_list_output_status_with(list, sel, true);
+    }
+
+    /// `DCM2_g_node_list::output_status(sel, a2)` (0x729c50). O(n) in the nodes, their members, and their p nodes.
+    fn g_list_output_status_with(&mut self, list: Id<crate::model::list::NodeList<GNode>>, sel: bool, a2: bool) {
         for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let g = &self.g_nodes[node];
-            if self.geometries[g.geometry].internal {
-                continue;
-            }
-            if g.part_parent.is_none() {
+            if !self.geometries[g.geometry].internal && g.part_parent.is_none() {
                 self.output_g_status(node, sel);
             }
-            self.spline_output_status(node, sel);
+            if let Some(members) = self.g_nodes[node].app_set.as_deref().map(|d| d.members) {
+                self.g_list_output_status_with(members, sel, false);
+            }
+            if a2 && !self.geometries[self.g_nodes[node].geometry].internal {
+                self.spline_output_status(node, sel);
+            }
         }
     }
 

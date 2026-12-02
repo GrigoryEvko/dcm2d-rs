@@ -961,9 +961,9 @@ impl<F: Application> System<F> {
     /// ([`Self::scalable_passify_transient_bonds`]) have their own slot. A variable g node has its own slot (0xb7d540): refer
     /// to [`Self::public_variable_passify_transient_bonds`] and [`Self::chain_variable_passify_transient_bonds`]. Each
     /// other node gets the slot of a plain node ([`Self::g_passify_transient_bonds`]), which changes only the bonds of
-    /// an internal equal distance. The nodes of the slice have no sub-list (slot 26).
+    /// an internal equal distance. The walk also visits the member list (slot 26) of a set g node, after the set.
     pub fn passify_transient_bonds_of_list(&mut self, list: Id<NodeList<GNode>>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             self.passify_transient_bonds_of_node(g);
         }
     }

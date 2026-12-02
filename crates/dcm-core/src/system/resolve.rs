@@ -2213,8 +2213,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::passify_all_active()` (slot 181, 0x904990). O(n) in the bonds.
     ///
-    /// A fixed or frozen node with more than one active bond gets `rearrange_between_fixed` first (the call at
-    /// 0x904a73, `System::rearrange_between_fixed`). `my_set` is null in the port. Then each active bond of the node,
+    /// A fixed or frozen node, or a node in a fixed set (`my_set` with +140 equal to 0), with more than one active
+    /// bond gets `rearrange_between_fixed` first (the call at 0x904a73, `System::rearrange_between_fixed`). Then each
+    /// active bond of the node,
     /// from the head: its d node gets the status 11. `valid_within_scalable_set`
     /// (slot 264) is false in the slice, thus the pair bond (h +64) in the list of the partner becomes passive.
     /// `free_subgraph` (slot 61, 0x400cc0) does nothing without a variable (d +128). For a star d node it is
@@ -2225,7 +2226,8 @@ impl<F: Application> System<F> {
     ///
     /// Where `rearrange_between_fixed` panics.
     pub fn passify_all_active(&mut self, g: Id<GNode>) {
-        if self.g_nodes[g].fixed.0 <= 1 && self.g_nodes[g].bond_counts.0[0] > 1 {
+        let fixed_set = self.my_set(g).is_some_and(|s| self.g_nodes[s].fixed.0 == 0);
+        if (self.g_nodes[g].fixed.0 <= 1 || fixed_set) && self.g_nodes[g].bond_counts.0[0] > 1 {
             self.rearrange_between_fixed(g);
         }
         for h in self.active_bonds(g) {
@@ -2276,8 +2278,9 @@ impl<F: Application> System<F> {
     /// count at the start (0x90eb30 thru 0x90eb5a). The list is the list of the g node of the node data (its +8),
     /// which is the node itself. For each active bond of the node (the count is read again after each bond): a bond
     /// with the bit 2 at d +296 counts but does nothing. `move_dependent` (slot 63) does nothing without a variable,
-    /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
-    /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
+    /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner (the graph node of the
+    /// pair bond: the set of a set member) moves to U if it is resolvable now, and a concentric point of a circle
+    /// partner can follow it (`move_concentric_point`).
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[g].offset_parent.is_some() {
             self.offset_move_supports(p, g, unknown);
@@ -2318,7 +2321,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.d_move_dependent(p, d, unknown);
-            let partner = self.other_node(cur);
+            // `DCM2_h_node::graph_node` (0x61db60) of the pair bond: the set of a member, or the g node.
+            let other = self.other_node(cur);
+            let partner = self.my_set(other).unwrap_or(other);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);
             }

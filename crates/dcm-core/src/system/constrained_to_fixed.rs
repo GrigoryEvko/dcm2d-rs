@@ -273,6 +273,8 @@ mod pattern;
 mod simultaneous;
 mod symmetry;
 
+use std::collections::HashSet;
+
 use super::nodes::{DNode, FixedState, GNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -349,15 +351,20 @@ impl<F: Application> System<F> {
     /// For "use best code" (the manager globals byte +19, which changes `transforming` and `reset_geometries`), and for
     /// each path of the analysis or of the walk that no measured scenario reaches (task K.3).
     pub(crate) fn prune_constrained_to_fixed(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) {
-        if self.partitions[p].global_data.fixed != 0 {
-            self.ctf_analysis(p, between);
-        }
-        self.ctf_fixed_occ_walk(p);
+        let fixed_sets = if self.partitions[p].global_data.fixed != 0 {
+            self.ctf_analysis(p, between)
+        } else {
+            HashSet::new()
+        };
+        self.ctf_fixed_occ_walk(p, &fixed_sets);
     }
 
     /// The analysis of [`Self::prune_constrained_to_fixed`] with a fixed g node: the constructor, step 2, and the
     /// destructor. O(n · b).
-    fn ctf_analysis(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) {
+    ///
+    /// Before the destructor, each set of the unknown list (the type bits 0x4000380) whose components are all fixed
+    /// (`all_components_fixed`) gets the flag v323 (decompiled lines 352 thru 370). The result is these sets.
+    fn ctf_analysis(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) -> HashSet<Id<GNode>> {
         if self.globals.use_best_code {
             not_ported(
                 "the flagged nodes of use_best_code in DCM2_constrained_to_fixed",
@@ -379,7 +386,12 @@ impl<F: Application> System<F> {
         if STEP_2 {
             self.ctf_prune_redundant_constraints(&ctf);
         }
+        let fixed_sets = nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown)
+            .into_iter()
+            .filter(|&g| self.geometry(g).type_bit & 0x400_0380 != 0 && self.ctf_all_components_fixed(g))
+            .collect();
         self.ctf_destruct(&ctf);
+        fixed_sets
     }
 
     /// The constructor `DCM2_constrained_to_fixed(unknown_list, system, a4)` (0x4ef610) after its fields. O(n · b).

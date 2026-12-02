@@ -61,46 +61,79 @@ impl<F: Application> System<F> {
     /// (+72), and the unresolved list (+80). Each spline that is its own original (slot 62) gets
     /// [`Self::spline_update_rigid`]. O(n) in the g nodes.
     ///
+    /// A set node walks its member list (slot 26) with the same function.
+    ///
     /// # Panics
     ///
-    /// For a conic that is its own original (`DCM2_conic_g_node_data::update_rigid`, 0x30ee30), and for a set node
-    /// (the walk of its member list, task B.5).
-    pub(crate) fn update_rigid_splines_and_conics(&self, p: Id<Partition>) {
+    /// For a conic that is its own original (`DCM2_conic_g_node_data::update_rigid`, 0x30ee30), and for a relative
+    /// transform node (the port keeps no member list for it).
+    pub(crate) fn update_rigid_splines_and_conics(&mut self, p: Id<Partition>) {
         if !self.splines_or_conics(p) {
             return;
         }
         let q = &self.partitions[p];
         for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                let geometry = self.geometry(g);
-                let original = self.split_original(g) == g;
-                match geometry.kind {
-                    GeometryKind::SPLINE if original => self.spline_update_rigid(g),
-                    GeometryKind::CONIC if original => self.conic_update_rigid(g),
-                    _ => assert!(
-                        geometry.type_bit & SET_TYPE_BITS == 0,
-                        "update_rigid_splines_and_conics (0x72cd20) of the members of a set comes with task B.5"
-                    ),
+            let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+            self.update_rigid_splines_and_conics_of(&nodes);
+        }
+    }
+
+    /// The walk of `DCM2_g_node_list::update_rigid_splines_and_conics` (0x72cd20) on the nodes `nodes` of a list, from
+    /// the head. O(n) in the nodes and the members.
+    fn update_rigid_splines_and_conics_of(&mut self, nodes: &[Id<GNode>]) {
+        for &g in nodes {
+            let geometry = self.geometry(g);
+            let original = self.split_original(g) == g;
+            match geometry.kind {
+                GeometryKind::SPLINE if original => self.spline_update_rigid(g),
+                GeometryKind::CONIC if original => self.conic_update_rigid(g),
+                _ if self.is_app_set(g) => {
+                    let members = self.set_members(g);
+                    self.update_rigid_splines_and_conics_of(&members);
                 }
+                _ => assert!(
+                    geometry.type_bit & SET_TYPE_BITS == 0,
+                    "update_rigid_splines_and_conics (0x72cd20) of the members of a relative transform node comes \
+                     with task B.5"
+                ),
             }
         }
     }
 
-    /// `DCM2_spline_g_node_data::update_rigid()` (0x9958e0) of the spline `g`. O(1) in the port.
+    /// `DCM2_spline_g_node_data::update_rigid()` (0x9958e0) of the spline `g`. O(n) in the control points.
     ///
     /// The function returns with no change for a spline with a shape changer (+392, null in the port), a system node
     /// (slot 55, `system(false)`), and the dependence `INTERP`. Else only a spline in a set of the type 10 (`my_set`)
-    /// moves its control points to the curve, and the port has no set (refer to [`Self::my_set`]).
-    ///
-    /// # Panics
-    ///
-    /// For a spline in a set (no scenario reaches it).
-    fn spline_update_rigid(&self, g: Id<GNode>) {
+    /// acts, with the manager globals byte +33 clear (0 in the port). For each control point i with a g node: c is the
+    /// control point i of the curve (slot 142, `spline_control_point(i, false, false)`: (x / w, y / w) if w > 0.0, else
+    /// (0, 0)), and v the position of the g node (slot 50, `point_value(false)`). If |v − c| is more than the linear
+    /// resolution, the control point i of the curve becomes v (slot 145).
+    fn spline_update_rigid(&mut self, g: Id<GNode>) {
         if self.system_node(g) || self.spline(g).dependence == INTERP {
             return;
         }
-        if self.my_set(g).is_some() {
-            not_ported("DCM2_spline_g_node_data::update_rigid of a spline in a set", 0x99_5960);
+        let Some(set) = self.my_set(g) else {
+            return;
+        };
+        if self.geometry(set).kind.0 != 10 {
+            return;
+        }
+        let linear = self.globals.resolutions.linear;
+        for i in 0..self.spline(g).control_nodes.len() {
+            let Some(cp) = self.control_point(g, i) else {
+                continue;
+            };
+            let [px, py, w] = self.spline(g).curve.points[i];
+            let c = if w > 0.0 {
+                d3u::geom::Vec2::new(px / w, py / w)
+            } else {
+                d3u::geom::Vec2::ZERO
+            };
+            let [x, y] = self.control_point_position(cp);
+            let v = d3u::geom::Vec2::new(x, y);
+            if (v - c).length() > linear {
+                self.spline_update_control_point(g, i, [x, y]);
+            }
         }
     }
 
@@ -132,22 +165,50 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::reset_all_splines_and_conics`].
+    ///
+    /// A set walks its member list with `a2` false (the values of the control points with no transform). Slots 230 and
+    /// 231 of a rigid set are the base getters (null), thus `update_scale_direction_from_set` does not run.
     fn reset_splines_and_conics_in_list(&mut self, list: Id<NodeList<GNode>>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+        self.reset_splines_and_conics_of(&nodes, true);
+    }
+
+    /// The walk of `reset_splines_and_conics_in_list(list, a2)` (0x62e690) on the nodes `nodes` of a list. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a conic with `a2` false, for the members of a uni-scalable set, and for a relative transform node: task
+    /// C.1gm.
+    fn reset_splines_and_conics_of(&mut self, nodes: &[Id<GNode>], a2: bool) {
+        for &g in nodes {
             let geometry = self.geometry(g);
             let (kind, type_bit) = (geometry.kind, geometry.type_bit);
             if kind == GeometryKind::SPLINE && self.a_regenerated_parametric(g, false) {
-                self.spline_internal_refresh(g);
+                self.spline_internal_refresh_with(g, a2);
                 continue;
             }
             if kind == GeometryKind::CONIC && self.a_regenerated_parametric(g, false) {
-                // `DCM2_conic_g_node_data::internal_refresh(true)` (0x30c3b0).
+                // `DCM2_conic_g_node_data::internal_refresh(a2)` (0x30c3b0).
+                assert!(
+                    a2,
+                    "DCM2_conic_g_node_data::internal_refresh(false) of a conic in a set comes with task C.1gm"
+                );
                 self.conic_internal_refresh(g);
+                continue;
+            }
+            if self.is_app_set(g) {
+                let members = self.set_members(g);
+                self.reset_splines_and_conics_of(&members, false);
+                assert!(
+                    self.app_set_data(g).kind != super::set_node::SetKind::UniScalable,
+                    "update_scale_direction_from_set of a uni-scalable set comes with task C.1gm"
+                );
                 continue;
             }
             assert!(
                 type_bit & SET_TYPE_BITS == 0,
-                "reset_splines_and_conics_in_list (0x62e690) of the members of a set comes with task B.5"
+                "reset_splines_and_conics_in_list (0x62e690) of the members of a relative transform node comes with \
+                 task B.5"
             );
         }
     }
@@ -165,13 +226,25 @@ impl<F: Application> System<F> {
     ///    the child of each control point in the set (`find_child_in_given_set`): the port has no set.
     ///
     /// The two callers of the port (`process_spline` and [`Self::reset_all_splines_and_conics`]) give the argument
-    /// `true`.
-    /// The original gives `false` only in the walk of the member list of a set, which stops by name.
+    /// `true`. The original gives `false` only in the walk of the member list of a set: refer to
+    /// [`Self::spline_internal_refresh_with`].
     ///
     /// # Panics
     ///
     /// For the stops of [`Self::apply_shape_change`].
     pub(crate) fn spline_internal_refresh(&mut self, g: Id<GNode>) {
+        self.spline_internal_refresh_with(g, true);
+    }
+
+    /// `DCM2_spline_g_node_data::internal_refresh(a1)` (0x98f410) of the spline `g`: refer to
+    /// [`Self::spline_internal_refresh`]. With `a1` false, step 2 reads the values of the control points with no
+    /// transform (slot 169, `value(false)`, the cached position). O(n) in the control points.
+    ///
+    /// # Panics
+    ///
+    /// For a spline in a scalable set (`find_child_in_given_set`): task C.1gm. Also for the stops of
+    /// [`Self::apply_shape_change`].
+    pub(crate) fn spline_internal_refresh_with(&mut self, g: Id<GNode>, a1: bool) {
         if self.spline(g).dependence == INTERP {
             if self.globals.use_best_code || self.globals.options.flag(STATUSES_MODE) {
                 let original = self.split_original(g);
@@ -181,11 +254,21 @@ impl<F: Application> System<F> {
             }
             return;
         }
+        assert!(
+            self.my_set(g)
+                .is_none_or(|s| self.app_set_data(s).kind == super::set_node::SetKind::Rigid),
+            "find_child_in_given_set of a spline in a scalable set in internal_refresh (0x98f410) comes with task C.1gm"
+        );
         let view = self.bond_globals().view;
         for i in 0..self.spline(g).control_nodes.len() {
             if let Some(cp) = self.control_point(g, i) {
-                let v = self.bond_geometry(cp).value(&view);
-                self.spline_update_control_point(g, i, [v.x, v.y]);
+                let [x, y] = if a1 {
+                    let v = self.bond_geometry(cp).value(&view);
+                    [v.x, v.y]
+                } else {
+                    self.control_point_position(cp)
+                };
+                self.spline_update_control_point(g, i, [x, y]);
             }
         }
     }
@@ -241,11 +324,7 @@ impl<F: Application> System<F> {
         let q = &self.partitions[p];
         let mut splines = Vec::new();
         for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                if let Some(g) = self.incremental_spline(g, step) {
-                    splines.push(g);
-                }
-            }
+            splines.extend(self.incremental_splines_of(list, step));
         }
         splines
     }
@@ -390,7 +469,8 @@ impl<F: Application> System<F> {
         let index = super::spline_regenerate::computed_index(self.globals.apply_state);
         let q = &self.partitions[p];
         for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            // `DCM2_g_node_iter` (0x5f9970) walks the members of a set after the set.
+            for g in self.g_list_tree(list) {
                 match self.geometry(g).kind {
                     GeometryKind::SPLINE if self.split_original(g) == g => {
                         let spline = self.spline_mut(g);
@@ -411,29 +491,44 @@ impl<F: Application> System<F> {
     ///
     /// Each node of a list, from the head, that `a_regenerated_parametric(false)` accepts and that does not have the
     /// flag gets [`Self::regenerate_parametric_to_normal_compute_recursively`]. A set node (slot 26, its member list)
-    /// gives the same walk on its members, and not the test of the set node itself. The members of a set stay in the
-    /// unknown list of the port, and with no spline and no conic in the global data no member is a regenerated
-    /// parametric (the types 4 and 6 stop before a solve, `assert_counted_geometry`).
+    /// gives the same walk on its members, and not the test of the set node itself.
     ///
     /// # Panics
     ///
-    /// For a set node in a partition with a spline or a conic (the walk of its members, task B.5), and for the stops of
-    /// [`Self::regenerate_parametric_to_normal_compute_recursively`].
+    /// For a relative transform node in a partition with a spline or a conic (the port keeps no member list for it),
+    /// and for the stops of [`Self::regenerate_parametric_to_normal_compute_recursively`].
     pub(crate) fn regenerate_parametrics_to_normal_compute(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let mut flagged = Vec::new();
         for list in [q.resolved, q.unknown, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-                    assert!(
-                        !self.splines_or_conics(p),
-                        "regenerate_parametrics_to_normal_compute (0x64b550) of the members of a set comes with task B.5"
-                    );
-                    continue;
-                }
-                if self.a_regenerated_parametric(g, false) {
-                    self.regenerate_parametric_to_normal_compute_recursively(g, &mut flagged);
-                }
+            let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+            self.regenerate_parametrics_to_normal_compute_of(p, &nodes, &mut flagged);
+        }
+    }
+
+    /// The walk of `regenerate_parametrics_to_normal_compute` (0x64b550) on the nodes `nodes` of a list. O(n).
+    fn regenerate_parametrics_to_normal_compute_of(
+        &mut self,
+        p: Id<Partition>,
+        nodes: &[Id<GNode>],
+        flagged: &mut Vec<Id<GNode>>,
+    ) {
+        for &g in nodes {
+            if self.is_app_set(g) {
+                let members = self.set_members(g);
+                self.regenerate_parametrics_to_normal_compute_of(p, &members, flagged);
+                continue;
+            }
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                assert!(
+                    !self.splines_or_conics(p),
+                    "regenerate_parametrics_to_normal_compute (0x64b550) of the members of a relative transform node \
+                     comes with task B.5"
+                );
+                continue;
+            }
+            if self.a_regenerated_parametric(g, false) {
+                self.regenerate_parametric_to_normal_compute_recursively(g, flagged);
             }
         }
     }

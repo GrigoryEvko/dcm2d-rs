@@ -280,20 +280,304 @@ impl<F: Application> System<F> {
         }
         self.bulk(drag_fixed, unknown);
         // With the byte +32 equal to 0 (decompiled lines 207 to 225): `add_set_coincidents` (0x25fb80) and
-        // `add_set_tangents` (0x25ea60) of the member list of each set of the unknown list. From the reading of the
-        // two functions: a set with no member adds nothing.
+        // `add_set_tangents` (0x25ea60) of the member list of each set of the unknown list, from the head. The type 26
+        // (a relative transform node) also has the set type bit: the port keeps no member list (slot 26) for it.
         if !b.in_partition {
             for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-                assert!(
-                    !self.is_app_set(g) || self.set_members(g).is_empty(),
-                    "add_set_coincidents and add_set_tangents of the members of a set in add_simple_constraints \
-                     (0x263370) come with task C.1ev"
-                );
+                if self.is_app_set(g) {
+                    let members = self.set_members_list(g);
+                    self.add_set_coincidents(b, members);
+                    self.add_set_tangents(members);
+                }
             }
         }
         self.drop_list(fixed);
         self.drop_list(drag_fixed);
         self.drop_list(temp);
+    }
+
+    /// The first step of `add_set_coincidents` (0x25fb80) and `add_set_tangents` (0x25ea60) on the member list `list`
+    /// of a set: the members go to "gext" or to "gtemp" from the head of `list` (slot 20, each to the head). A member
+    /// with no really active bond (`no_really_active(false)`) or a frozen member (+140 is 1) goes to "gtemp". Then
+    /// "gtemp" goes back into `list` (`DCM2_node_list::move_to_list`). Return "gext", or `None` for a list with less
+    /// than two members (the functions then do nothing). O(m) in the members.
+    fn split_set_members(&mut self, list: Id<NodeList<GNode>>) -> Option<Id<NodeList<GNode>>> {
+        if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
+            return None;
+        }
+        let (ext, temp) = (self.temporary_list(), self.temporary_list());
+        while let Some(g) = self.g_lists[list].head() {
+            let target = if self.no_really_active(g) || self.g_nodes[g].fixed == FixedState::FROZEN {
+                temp
+            } else {
+                ext
+            };
+            self.ph(g, target);
+        }
+        self.bulk(temp, list);
+        self.drop_list(temp);
+        Some(ext)
+    }
+
+    /// `DCM2_between_fixed::add_set_coincidents(L)` (0x25fb80) on the member list L of a set. O(m²) in the members.
+    ///
+    /// After [`Self::split_set_members`], each member g of "gext" from its head gets two walks: the members of L
+    /// (the members with no really active bond) and then the members of "gext" after g. A pair of a point and a
+    /// geometry of the types 1 thru 3 or 12 (in the first walk), or 1 thru 6 or 12 (in the second walk), goes to
+    /// `make_coi` (0x25fa40). At the end "gext" goes to the head of L (`DCM2_node_list::move_to_list`), thus L holds
+    /// the members of "gext" and then the other members, each group in the sequence of L before the function.
+    ///
+    /// With `use_type_classes`, the two flags are `DCM2_local_type_class_cacher` objects: `hit` and `cache` read the
+    /// local type class of a member (`DCM2_g_node::local_type_class`). The port keeps no local type class of a set
+    /// member (refer to [`Self::add_to_set`]), thus `hit` gives `false` and each pair gets the test.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::set_member_make_coi`] panics.
+    fn add_set_coincidents(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
+        let Some(ext) = self.split_set_members(list) else {
+            return;
+        };
+        // The list "gext" has the dimension system of the object (+24): slot 28 (`idim_sys`) of its nodes reads it.
+        self.owner.insert(ext, b.system);
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0;
+        let pair = |a: i32, b: i32, upper: i32| {
+            let curve = |t: i32| (1..=upper).contains(&t) || t == 12;
+            (a == 0 && curve(b)) || (b == 0 && curve(a))
+        };
+        let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
+        let others = nodes_of(&self.g_nodes, &self.g_lists, list);
+        for (i, &g) in outer.iter().enumerate() {
+            for &h in &others {
+                if pair(kind(self, g), kind(self, h), 3) {
+                    self.set_member_make_coi(b, g, h);
+                }
+            }
+            for &h in &outer[i + 1..] {
+                if pair(kind(self, g), kind(self, h), 6) {
+                    self.set_member_make_coi(b, g, h);
+                }
+            }
+        }
+        self.bulk(ext, list);
+        self.owner.remove(&ext);
+        self.drop_list(ext);
+    }
+
+    /// `DCM2_between_fixed::make_coi(a1, a2)` (0x25fa40) of a pair of members of a set: a point and a curve. O(b) in
+    /// the COINCIDENT bonds of the curve, plus the evaluation of a spline.
+    ///
+    /// - A curve of the types 4 thru 6: `make_para_point_coi(curve, point)` (0x25f690). An existing COINCIDENT of
+    ///   the pair ([`Self::bf_coincident`]) with a fixed parameter (`DCM2_h_node::has_fixed_parameter`, 0x859d90) of
+    ///   its bond on the curve gives no bond. Else, with parametric limits (slot 66), the point at the lower limit and
+    ///   then at the upper limit (slot 61, the side 2) are compared with the point (slot 50): a distance less than
+    ///   the linear resolution gives the parameter t of the limit, and [`Self::make_para_point_bond`].
+    /// - An ellipse: `make_ellipse_point_coi(curve, point)` (0x25f8f0). The same test of an existing COINCIDENT, with
+    ///   the fixed parameter of its pair bond. Then a point on the ellipse (`DCM2_ellipse_coincident_to_point`,
+    ///   0x445eb0) makes a bond with help points.
+    /// - The other curves: `existing_bond(a1, a2, COINCIDENT)` and `DCM2_geometries_coincident` (0x5c4ab0). A point
+    ///   that is not on the curve gives no bond, thus the port does no test of an existing bond for it.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse or a curve of the types 1, 2, and 12 that gets a bond: the ellipse bond with help points and the
+    /// `existing_bond` test with the type classes come with task C.1gm. Also where [`Self::make_para_point_bond`]
+    /// panics.
+    fn set_member_make_coi(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
+        let (curve, point) = if self.geometry(a1).kind.0 == 0 {
+            (a2, a1)
+        } else {
+            (a1, a2)
+        };
+        let GeometryValue::Point { position } = self.value(point) else {
+            unreachable!("a pair of make_coi has a point")
+        };
+        let globals = self.bond_globals();
+        let linear = globals.linear;
+        let kind = self.geometry(curve).kind.0;
+        let made = match kind {
+            4..=6 => {
+                if self.bf_coincident(curve, point).is_some_and(|h| {
+                    self.p_nodes
+                        .by_bond
+                        .get(&h)
+                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+                }) {
+                    return;
+                }
+                let geometry = self.bond_geometry(curve);
+                let limits = geometry.spline_limits();
+                if !limits.limited {
+                    return;
+                }
+                let at = |t: f64| {
+                    crate::construct::spline_root::curve_point(
+                        &geometry,
+                        &globals.view,
+                        t,
+                        crate::construct::spline_root::PN_DEFAULT,
+                    )
+                };
+                let t = if linear > (at(limits.lo) - position).length() {
+                    limits.lo
+                } else if linear > (at(limits.hi) - position).length() {
+                    limits.hi
+                } else {
+                    return;
+                };
+                self.make_para_point_bond(b, curve, point, position, t);
+                return;
+            }
+            3 => {
+                if self.bf_coincident(curve, point).is_some_and(|h| {
+                    self.bonds[h]
+                        .pair
+                        .and_then(|pair| self.p_nodes.by_bond.get(&pair))
+                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+                }) {
+                    return;
+                }
+                ellipse_coincident_to_point(position, &self.bond_geometry(curve), linear, &globals)
+            }
+            _ => point_on_curve(position, self.value(curve), linear),
+        };
+        assert!(
+            !made,
+            "DCM2_between_fixed::make_coi (0x25fa40) of a point on a curve of the geometry type {kind} in the members \
+             of a set (add_set_coincidents, 0x25fb80): the ellipse bond with help points or the existing_bond test \
+             comes with task C.1gm"
+        );
+    }
+
+    /// The bond of `make_para_point_coi` (0x25f690) at the parameter `t` of the curve `curve`, and
+    /// `make_bond_with_help_points(curve, point, h1, h2, COINCIDENT, a6)` (0x25f4d0) with `a6` = not `in_partition`.
+    /// O(n) in the p nodes of the two geometries.
+    ///
+    /// 1. A `DCM2_help_point_dimension` of the type 6: the help point 1 on the curve gets `new_parameter(t)` (slot 8),
+    ///    and the help point 2 on the point gets `new_vector(position)`. Then `new_value` of each help point with
+    ///    itself (slot 6) and `reset_transform(false)`: the transforms of a new help point are 0, thus these two do
+    ///    not change it.
+    /// 2. The d node constructor (0x405980) with the dimension, at the head of the list D (+40), `just_constructed`,
+    ///    slot 51 (`initialise(0, true, false)`, with slot 210 `update_type_classes(true, true)`), and the bit 1 (the
+    ///    value 2) of +296.
+    /// 3. With `a6`: the first bond, then its pair, if its g node is an alias parametric (slot 3 gives 3):
+    ///    `make_fixed_parameter(end 0)` (0x85a5a0), and with no t nodes, the d node of the parameter bond (+120) of
+    ///    the p node gets the bit 1 of +296.
+    ///
+    /// `make_para_point_coi` calls `use_t_nodes` before the make, and does not use the result.
+    ///
+    /// # Panics
+    ///
+    /// With t nodes (the bit of the parameter bond is not written then, task C.1gm). Also if the p node has no
+    /// parameter bond: the original then stops (`BUG`).
+    fn make_para_point_bond(&mut self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>, position: Vec2, t: f64) {
+        let limits = self.bond_geometry(curve).spline_limits();
+        let tol = self.globals.resolutions.relative;
+        let mut help = crate::model::help_parameter::HelpParameter::new(false);
+        help.new_parameter(t, limits, tol);
+        let kind = self.geometry(point).kind;
+        let mut source = crate::model::help_vector::VectorEnd::new(kind).expect("a point has a help vector");
+        source.new_vector(position);
+        let d = self.construct_plain_d_node(curve, point, ConstraintKind::COINCIDENT, b.list);
+        self.just_constructed(d);
+        let data = &mut self.d_nodes[d].data;
+        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+        end.help = help;
+        data.help_points = [true, true];
+        data.parameters[0] = Some(end);
+        data.help_point_source[0] = Some(help);
+        data.vectors[1] = crate::model::help_vector::VectorEnd::new(kind);
+        data.vector_source[1] = Some(source);
+        self.initialise_new_d_node(d);
+        self.update_type_classes_of_new_d(b.system, d);
+        self.d_nodes[d].flags |= BETWEEN_FIXED;
+        if b.in_partition {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        for h in [h1, h2] {
+            let g = self.bonds[h].g_node;
+            if !self.alias_is_parametric(g) {
+                continue;
+            }
+            let p = self.make_fixed_parameter(h, 0);
+            assert!(
+                !self.use_t_nodes(b.system),
+                "make_bond_with_help_points (0x25f4d0) of the members of a set with t nodes comes with task C.1gm"
+            );
+            let Some(parameter) = self.p_nodes.nodes[p].parameter_bond else {
+                panic!(
+                    "the p node of make_bond_with_help_points (0x25f4d0) has no parameter bond: the original stops (BUG)"
+                )
+            };
+            let pd = self.bonds[parameter].d_node;
+            self.d_nodes[pd].flags |= BETWEEN_FIXED;
+        }
+    }
+
+    /// `DCM2_between_fixed::coincident(a1, a2, &h)` (0x25bdb0): the first active COINCIDENT bond h of `a1`, from the
+    /// top of the stack of `store_all_active(6)`, whose other node is in the identity class (+144, more than 0) of
+    /// `a2`. If `a1` and `a2` are in one set, the two nodes of the bond must also be in the sets of `a1` and `a2`. Else
+    /// the fixed states (+140) of `a1` and of the node of h, and of `a2` and of the other node, must be both 0 or both
+    /// not 0. O(b) in the bonds of `a1`.
+    fn bf_coincident(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<crate::system::nodes::Bond>> {
+        let set = self.my_set(a1);
+        let same_set = set.is_some() && set == self.my_set(a2);
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED;
+        self.active_stack(a1, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .find(|&h| {
+                let other = self.other_node(h);
+                let class = self.g_nodes[other].identity_class;
+                if class <= 0 || self.g_nodes[a2].identity_class != class {
+                    return false;
+                }
+                let own = self.bonds[h].g_node;
+                if same_set {
+                    self.my_set(own) == set && self.my_set(other) == self.my_set(a2)
+                } else {
+                    fixed(a1) == fixed(own) && fixed(a2) == fixed(other)
+                }
+            })
+    }
+
+    /// `DCM2_between_fixed::add_set_tangents(L)` (0x25ea60) on the member list L of a set. O(m²) in the members.
+    ///
+    /// After [`Self::split_set_members`], each member g of "gext" from its head that is not a line gets a walk of L
+    /// with `DCM2_can_be_simple_tangent` (the types 1 thru 3 and 12, not two lines), and each member g a walk of the
+    /// members of "gext" after g with `DCM2_can_be_simple_tangent` or `DCM2_can_be_tangent` (the tangent types of
+    /// 0x3C107E, not two lines). At the end "gext" goes to the head of L. The flags are as in
+    /// [`Self::add_set_coincidents`].
+    ///
+    /// # Panics
+    ///
+    /// For a pair of tangent types: `DCM2_geometries_tangent`, `tangent_at_end`, and the d nodes of the function come
+    /// with task C.1gm.
+    fn add_set_tangents(&mut self, list: Id<NodeList<GNode>>) {
+        let Some(ext) = self.split_set_members(list) else {
+            return;
+        };
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
+        let simple = |a: GeometryKind, b: GeometryKind| {
+            let t = |k: GeometryKind| matches!(k.0, 1..=3 | 12);
+            t(a) && t(b) && (a.0 != 1 || b.0 != 1)
+        };
+        let any = |a: GeometryKind, b: GeometryKind| {
+            has_type(TANGENT_TYPES, a) && has_type(TANGENT_TYPES, b) && (a.0 != 1 || b.0 != 1)
+        };
+        let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
+        let others = nodes_of(&self.g_nodes, &self.g_lists, list);
+        for (i, &g) in outer.iter().enumerate() {
+            let a = kind(self, g);
+            let first = a != GeometryKind::LINE && others.iter().any(|&h| simple(a, kind(self, h)));
+            let second = outer[i + 1..].iter().any(|&h| any(a, kind(self, h)));
+            assert!(
+                !first && !second,
+                "the tangents of the members of a set in add_set_tangents (0x25ea60) come with task C.1gm"
+            );
+        }
+        self.bulk(ext, list);
+        self.drop_list(ext);
     }
 
     /// The geometry types of a list of fixed geometries for which the port has the between-fixed constraints. One
@@ -454,7 +738,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::no_really_active(g, false)` (0x5e44b0): `true` if g has no active bond, or if each active bond
     /// has a between-fixed d node. The function reads only the first c bonds from the head, with c the active count
     /// (+16 of the bond list, decompiled lines 16 to 19 and 36 to 43). Thus a passive bond has no effect. O(bonds).
-    fn no_really_active(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn no_really_active(&self, g: Id<GNode>) -> bool {
         self.active_bonds(g)
             .into_iter()
             .all(|h| self.d_nodes[self.bonds[h].d_node].flags & BETWEEN_FIXED != 0)
@@ -549,23 +833,47 @@ impl<F: Application> System<F> {
     /// points. The new d nodes go into D. O(n) nodes, plus O(f²) pairs.
     ///
     /// The nodes of an identity class after the first one ("gfil", the test at 0x25de1a) get no test. They come
-    /// after the other fixed nodes. `a2` goes into the byte +33, which acts only on nodes that are not fixed: refer
-    /// to [`BetweenFixed`].
+    /// after the other fixed nodes. `a2` goes into the byte +33: refer to [`Self::keep_free_nodes`].
+    ///
+    /// A set g node that is not dragged goes to the list "g_sets" (decompiled line 466). After the first loop, each
+    /// set of "g_sets", from the head, gives its members (from the head of the member list): a fixed member (+140 is
+    /// 0) gets the number minus the number of the set and goes to "g_fixed". A free member of a free set goes to "gt",
+    /// which goes back into the member list. After the steps of "g_fixed", `restore_set_members(g_fixed, g_sets)`
+    /// (0x257760) puts the members back into their sets. With the byte +32 equal to 0, each free set then gets
+    /// `add_angular_constraints` and `add_concentrics` of its member list. At the end "g_fixed", "g_sets", and
+    /// "g_drag_fixed" go to the head of the unknown list.
+    ///
+    /// # Panics
+    ///
+    /// For a member of a fixed set that is not fixed (the drag tests of the decompiled lines 489 thru 506), and for a
+    /// dragged set with members (the decompiled lines 373 thru 430): task C.1gm.
     pub(crate) fn add_equivalents(&mut self, b: BetweenFixed) {
         let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
             return;
         }
         let (fixed, temp, gfil) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
-        let (drag_fixed, trans_only) = (self.temporary_list(), self.temporary_list());
+        let (drag_fixed, trans_only, sets) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
             self.g_nodes[g].number = counter;
             counter += 1;
-            let target = self.equivalents_list(g, [fixed, drag_fixed, trans_only, temp]);
+            let target = if self.is_app_set(g) && !self.being_dragged_directly(g, true) {
+                sets
+            } else {
+                assert!(
+                    !self.is_app_set(g) || self.set_members(g).is_empty(),
+                    "the members of a dragged set in DCM2_between_fixed::add_equivalents (0x25d930) come with task \
+                     C.1gm"
+                );
+                self.equivalents_list(g, [fixed, drag_fixed, trans_only, temp])
+            };
             self.ph(g, target);
         }
         self.bulk(temp, unknown);
+        for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
+            self.take_fixed_members_for_equivalents(set, fixed);
+        }
         let mut flagged = HashSet::new();
         while let Some(g) = self.g_lists[fixed].head() {
             let target = if flagged.contains(&g) { gfil } else { temp };
@@ -579,14 +887,62 @@ impl<F: Application> System<F> {
         self.add_angular_constraints(b, drag_fixed);
         self.add_concentrics(b, drag_fixed);
         self.bulk(gfil, fixed);
+        self.restore_set_members(fixed, sets);
+        if !b.in_partition {
+            for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
+                if self.g_nodes[set].fixed != FixedState::FIXED {
+                    let members = self.set_members_list(set);
+                    self.add_angular_constraints(b, members);
+                    self.add_concentrics(b, members);
+                }
+            }
+        }
         self.bulk(fixed, unknown);
+        self.bulk(sets, unknown);
         self.bulk(drag_fixed, unknown);
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             self.g_nodes[g].number = 0;
         }
-        for list in [fixed, temp, gfil, drag_fixed, trans_only] {
+        for list in [fixed, temp, gfil, drag_fixed, trans_only, sets] {
             self.drop_list(list);
         }
+    }
+
+    /// The loop of the members of the set `set` in `add_equivalents` (0x25d930, decompiled lines 466 thru 510). O(m).
+    ///
+    /// # Panics
+    ///
+    /// For a free member of a fixed set: task C.1gm.
+    fn take_fixed_members_for_equivalents(&mut self, set: Id<GNode>, fixed: Id<NodeList<GNode>>) {
+        let members = self.set_members_list(set);
+        let gt = self.temporary_list();
+        let number = self.g_nodes[set].number;
+        while let Some(m) = self.g_lists[members].head() {
+            if self.g_nodes[m].fixed == FixedState::FIXED {
+                self.g_nodes[m].number = number.wrapping_neg();
+                self.ph(m, fixed);
+                continue;
+            }
+            assert!(
+                self.g_nodes[set].fixed != FixedState::FIXED,
+                "a free member of a fixed set in DCM2_between_fixed::add_equivalents (0x25d930) comes with task C.1gm"
+            );
+            self.ph(m, gt);
+        }
+        self.bulk(gt, members);
+        self.drop_list(gt);
+    }
+
+    /// `true` for the first test of `add_concentrics` and `add_angular_constraints` (0x25d4a0 lines 29 to 36, 0x259ec0
+    /// lines 128 to 158): a node with no active bond that is free (+140 is not 0) goes to "g_done" with no test, if
+    /// the manager globals byte +19 and the byte +33 (the argument `a2` of `add_equivalents`, the argument of
+    /// `prune_overconstrained` in the prune, and 0 in `partition()`) are 0. O(1).
+    fn keep_free_nodes(&self, b: BetweenFixed, g: Id<GNode>) -> bool {
+        let byte_33 = !b.in_partition && self.partitions[b.system].autocon_prune;
+        !self.globals.use_best_code
+            && self.g_nodes[g].bond_counts.0[0] == 0
+            && self.g_nodes[g].fixed != FixedState::FIXED
+            && !byte_33
     }
 
     /// The list of the first loop of `add_equivalents` (0x25d930, decompiled lines 313 thru 460) for the node `g`:
@@ -598,8 +954,8 @@ impl<F: Application> System<F> {
     ///   angular geometry (`an_angular_geometry(false)`) with the drag type 1 (translation) goes to
     ///   "g_trans_only_fixed", and each other node goes to "g_temp".
     ///
-    /// A set g node keeps the path of the port before the drag branch (the fixed state only): the list "g_sets" and
-    /// the walk of its members (decompiled lines 466 thru 510) are not in the port.
+    /// A dragged set g node with no member keeps the path of the port before the drag branch (the fixed state only).
+    /// A set that is not dragged goes to "g_sets" in [`Self::add_equivalents`].
     fn equivalents_list(
         &self,
         g: Id<GNode>,
@@ -628,8 +984,8 @@ impl<F: Application> System<F> {
     /// points go to "g_points" in the order of L. Then the points with the circles, and the circles with the circles
     /// (0x25ce40). At the end L is [the lines] ++ [the points and the circles with their partners]. O(f²).
     ///
-    /// The first test of the loop (decompiled lines 29 to 36) moves a node that is not fixed and has no active bond
-    /// to "g_done". L holds only fixed nodes, thus the test is always false.
+    /// The first test of the loop (decompiled lines 29 to 36, [`Self::keep_free_nodes`]) moves a node that is not
+    /// fixed and has no active bond to "g_done". It acts on the member list of a set.
     fn add_concentrics(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() < 2 {
@@ -639,7 +995,7 @@ impl<F: Application> System<F> {
         let (done, temp, points) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
             let kind = self.geometry(g).kind;
-            if !has_type(CONCENTRIC_TYPES, kind) {
+            if self.keep_free_nodes(b, g) || !has_type(CONCENTRIC_TYPES, kind) {
                 self.ph(g, done);
             } else if kind != GeometryKind::POINT {
                 self.ph(g, temp);
@@ -733,22 +1089,36 @@ impl<F: Application> System<F> {
     /// with gdb: L is [the spline, the point] at the call, and the unknown list of main is [the spline, the point, the
     /// free point] at the next step (`add_equivalents_to_sets`). Thus the refresh reads the spline first.
     ///
-    /// The tests that the port does not do, because L holds only fixed nodes and no set: the move of a node that is
-    /// not fixed and has no active bond (decompiled lines 128 to 158), the frozen state of `global_fixed_state`, and
-    /// the tests of `my_set` (lines 168 to 189 and 205 to 210).
+    /// The first loop moves a node that is not fixed and has no active bond to "g_done" ([`Self::keep_free_nodes`],
+    /// decompiled lines 128 to 158). Before the tests of a pair (g, h), h goes to "g_done" with no test if the global
+    /// fixed state of g or of h is 1 (frozen), if g and h are fixed and L is the member list of a set S (`my_set` of
+    /// the head of L), or if g is a line with an identity class (+144 more than 0) that h shares, with S (decompiled
+    /// lines 168 to 189). The two members of a set get no local type class (refer to `add_to_set`).
     ///
     /// # Panics
     ///
-    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), and where
-    /// [`crate::construct::geometry::BondGeometry::direction`] panics.
+    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), where
+    /// [`crate::construct::geometry::BondGeometry::direction`] panics, and for the member list of an anisotropically
+    /// scalable set (task C.1gm).
     fn add_angular_constraints(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
-        if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+        if nodes.len() < 2 {
             return;
         }
+        let set = self.my_set(nodes[0]);
+        assert!(
+            set.is_none_or(|s| !self.app_set_data(s).kind.anisotropic()),
+            "the perpendiculars of the members of an anisotropically scalable set in add_angular_constraints \
+             (0x259ec0) come with task C.1gm"
+        );
         let angular = self.globals.resolutions.angular;
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let target = if self.an_angular_geometry(g) { temp } else { done };
+            let target = if self.keep_free_nodes(b, g) || !self.an_angular_geometry(g) {
+                done
+            } else {
+                temp
+            };
             self.ph(g, target);
         }
         self.bulk(temp, list);
@@ -764,6 +1134,18 @@ impl<F: Application> System<F> {
             let mut ok = !perpendicular_done.contains(&g);
             let mut u = None;
             while let Some(h) = self.g_lists[list].head() {
+                let frozen = self.global_fixed_state(h) == 1 || self.global_fixed_state(g) == 1;
+                let held = |s: &Self, x: Id<GNode>| s.g_nodes[x].fixed == FixedState::FIXED;
+                let fixed_in_set = held(self, h) && held(self, g) && set.is_some();
+                let class = self.g_nodes[g].identity_class;
+                let same_line = class > 0
+                    && self.g_nodes[h].identity_class == class
+                    && self.geometry(g).kind == GeometryKind::LINE
+                    && set.is_some();
+                if frozen || fixed_in_set || same_line {
+                    self.ph(h, done);
+                    continue;
+                }
                 let v = direction(self, h);
                 let u = *u.get_or_insert_with(|| direction(self, g));
                 // `DCM2_geometries_parallel(g, h)` and `DCM2_geometries_perpendicular(g, h)` (0x5c00e0 and 0x5c0160)

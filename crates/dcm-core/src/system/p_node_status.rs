@@ -153,8 +153,9 @@ impl<F: Application> System<F> {
     /// 3. The help object of the end of q (`DCM2_p_node::enquire_help_point`, 0x853070): a locked object (+28 or +32
     ///    is 1) gets 0 at +28, and +32 gets 0.
     /// 4. The bit 0x20 of the d node of the bond of q (+112) becomes 0.
-    /// 5. The g node of the parameter bond and then the g node of its pair: a node with a status that is not 11 moves
-    ///    to the head of `unknown_list` (slot 20). The p node has no s node at +144 in the port.
+    /// 5. The graph node (`DCM2_g_node::graph_node`: the set of a set member, or the node) of the g node of the
+    ///    parameter bond and then of its pair: a node with a status that is not 11 moves to the head of
+    ///    `unknown_list` (slot 20). The p node has no s node at +144 in the port.
     ///
     /// The caller then calls `resolve_more`.
     pub fn unfix_artificially_fixed_p_nodes(&mut self, p: Id<Partition>) -> bool {
@@ -184,6 +185,8 @@ impl<F: Application> System<F> {
             self.d_nodes[d].flags &= !FIXED_PARAMETER;
             let first = self.bonds[parameter].g_node;
             for g in [first, self.other_node(parameter)] {
+                // `DCM2_g_node::graph_node` (0x5e52e0): the set of a set member, or the node.
+                let g = self.my_set(g).unwrap_or(g);
                 if self.s_status(g) != RESOLVED {
                     let unknown = self.partitions[p].unknown;
                     crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
@@ -585,17 +588,21 @@ impl<F: Application> System<F> {
     /// `set_p_node_statuses(list)` (0x62e1e0) at the end of `process_g_node_statuses` (0x633df0):
     /// [`Self::g_set_p_node_statuses`] on each node of `list`, from the head. O(n) in the nodes and their p nodes.
     ///
-    /// A node with a set type bit (0x4000380) also gives the call to each member of slot 26. The port has no member
-    /// list, thus it stops for such a node in a partition with a p node.
+    /// A node with a set type bit (0x4000380) also gives the call to each member of slot 26, from the head.
     ///
     /// # Panics
     ///
-    /// For a set node in a partition with p nodes (task B.5), and for the panics of [`Self::g_set_p_node_statuses`].
+    /// For a relative transform node in a partition with p nodes (the port keeps no member list for it, task B.5),
+    /// and for the panics of [`Self::g_set_p_node_statuses`].
     pub fn set_p_node_statuses(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>) {
         const SET_TYPE_BITS: u32 = 0x0400_0380;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             self.g_set_p_node_statuses(g);
-            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            if self.is_app_set(g) {
+                for m in self.set_members(g) {
+                    self.g_set_p_node_statuses(m);
+                }
+            } else if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
                 self.stop_at_p_nodes_in(p, "set_p_node_statuses of the members of a set", 0x62_e1e0);
             }
         }

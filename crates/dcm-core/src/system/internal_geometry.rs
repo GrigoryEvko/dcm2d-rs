@@ -86,6 +86,11 @@ impl<F: Application> System<F> {
         if geometry.is_not_geometry() || !geometry.internal {
             return;
         }
+        // The internal set of a spline (`process_spline_and_set_stack`, 0x9a1ad0) has a plain `DCM2_geometry`, whose
+        // slot 42 is the base `update_system_geometry` (0x5b0460) with no body.
+        if self.is_app_set(g) {
+            return;
+        }
         self.update_system_geometry(g);
     }
 

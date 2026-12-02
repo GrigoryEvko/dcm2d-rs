@@ -887,8 +887,10 @@ impl<F: Application> System<F> {
     /// 4. The unresolved list (+80), the resolved list (+72), and the unresolvable list (+88) move into the unknown
     ///    list, each node to the head. Thus the unknown list becomes reverse(unresolvable) ++ reverse(resolved) ++
     ///    reverse(unresolved) ++ the old unknown list.
-    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. The nodes go back into the unknown list from its
-    ///    tail, and each node gets slot 37 (`DCM2_g_node::clean_up`, 0x5fb440) after its move. Slot 255, slot 315
+    /// 5. The temporary lists "gtemp" and "gtemp2" keep this order. A set g node gets slot 37 in the loop "gtemp2",
+    ///    thus the sets get it first, from the head of the list ([`Self::clean_up_set`]). The nodes go back into the
+    ///    unknown list from its tail, and each node that is not a set gets slot 37 (`DCM2_g_node::clean_up`,
+    ///    0x5fb440) after its move ([`Self::clean_up_listed_g_node`]). Slot 255, slot 315
     ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
     ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a child of
@@ -945,103 +947,122 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
+        // The loop "gtemp2" of the original takes the nodes from the head of the unknown list (through "gtemp"), and
+        // calls slot 37 of each set g node there: refer to `clean_up_set`. The members of an internal set take the
+        // position of the set.
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.is_app_set(g) {
+                self.clean_up_set(g);
+            }
+        }
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown).into_iter().rev() {
-            // Slot 55 of a resolved set (0x911320) gives 1, thus slot 37 erases it (0x912d50).
-            if self.g_nodes[g].set.is_some() {
-                self.erase_resolved_set(g);
-                continue;
-            }
-            // Slot 55 of a scalable g node (0x35c7b0, `DCM2_part_od_sub_g_node::system`) gives 1, thus slot 37 erases
-            // it with the base `DCM2_g_node::erase` (0x5fb5b0).
-            if self.g_nodes[g].scalable.is_some() {
-                self.erase_scalable_node(g);
-                continue;
-            }
-            let node = &self.g_nodes[g];
-            if !self.geometries[node.geometry].is_not_geometry() {
-                let slots = &mut self.geometries[node.geometry].slots;
-                slots.rigid = None;
-                slots.rigid_copy = None;
-            }
-            // A child of `make_split_child` and a marker give 1 from their own `system` (0x5e4610 reads the split
-            // data, and 0x9b0710 gives 1). The copy geometry of a child can read the geometry of its parent, which an
-            // erase before it can free (measured with `gdb` in `x2_comsol_polygon`: the internal line cn 22 with no
-            // application pointer is erased before its children, and the port erases it as a drag partner), thus the
-            // test of a split node comes first.
-            if self.clean_up_split_node(g) {
-                continue;
-            }
-            // Slot 55 of a radius, position, or angular child (0x35c7b0) gives 1 and reads no geometry. The copy
-            // geometry of a radius child of a split child reads the geometry of that split child, which
-            // `clean_up_split_node` can erase first (the CAD model of the seed 35659, size 30).
-            if self.g_nodes[g].original.is_some() {
-                self.erase_split_child(g);
-                continue;
-            }
-            // `system(true)` (0x5e4610): bit 0 of +492 selects bit 1 of +492, else slot 6 of the geometry.
-            let flags = self.g_nodes[g].flags_492;
-            // Slot 55 of a split child (`DCM2_radius_g_node::system`, 0x35c7b0, refer to `system_node`) gives 1 with no
-            // read of its copy geometry. The original of that copy is the geometry of the parent, which an erase before
-            // the child can free (an internal line with no application pointer, erased as a drag partner).
-            let system = self.g_nodes[g].original.is_some()
-                || if flags & 1 != 0 {
-                    flags & 2 != 0
-                } else {
-                    self.geometry_internal(g)
-                };
-            let node = &self.g_nodes[g];
-            if node.chain.is_some() || node.variable.is_some() {
-                self.erase_chain_node(g);
-            } else if node.subdiagram.is_some() || node.part_od.is_some() {
-                self.erase_numerical_g_node(g);
-            } else if node.star.is_some() {
-                self.erase_star_g_node(g);
-            } else if node.symmetric_pair.is_some() {
-                // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
-                self.erase_symmetric_pair(g);
-            } else if node.ladder_set.is_some() {
-                // Slot 55 of a ladder resolved set (0xae4d80) gives 1, thus slot 37 erases it (0xae7100).
-                self.erase_ladder_set(g);
-            } else if system && self.geometry(g).app.is_null() && self.g_nodes[g].pattern.is_some() {
-                // The internal linear pattern node of a directed distance with a dd alignment
-                // (`add_pattern_constraints`, 0x3bdbb0).
-                self.erase_internal_pattern_node(g);
-            } else if system && self.geometry(g).app.is_null() {
-                // The other internal nodes of the port with no application pointer: a drag partner, and the rho
-                // variable and the internal control points of a conic (`process_conic`, 0x3103f0). Their d nodes are
-                // in the system dimension list, which step 2 erased. The bit 21 of +488 is not a test, because
-                // `set_partner(null)` and `initialise` clear it.
-                self.erase_drag_partner(g);
-            } else {
-                assert!(
-                    !system,
-                    "the erase of an internal application g node in clean_up (0x5fb5b0) comes with task G.7"
-                );
-                // `remove_chains` (0x2d98a0) frees the chain array (+248), then 0x5fb440 writes null into the
-                // computing object (+304) of a node that it does not erase.
-                // Slot 315 (`null_system_pointers`) of a spline: `DCM2_spline_g_node_data::null_system_pointers`. Then
-                // 0x5fb440 calls slot 43 of the node data (`DCM2_spline_g_node_data::clean_up`).
-                if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
-                    self.spline_null_system_pointers(g);
-                    self.spline_clean_up(g);
-                }
-                // The same two slots of a conic: `DCM2_conic_g_node_data::null_system_pointers` (0x308ea0) and
-                // `clean_up` (0x307c60).
-                if self.geometry(g).kind == crate::model::kinds::GeometryKind::CONIC {
-                    self.conic_null_system_pointers(g);
-                    self.conic_mut(g).rho_variable = None;
-                }
-                // Slot 37 of a size: `DCM2_equal_size::clean_up` (0x489c60), then the base function.
-                if self.is_external_equal_dist(g) {
-                    self.clean_up_external_equal_dist(g);
-                }
-                let node = &mut self.g_nodes[g];
-                node.chains.clear();
-                node.computing_object = None;
-                self.clean_up_p_nodes_of_g(g);
+            if !self.is_app_set(g) {
+                self.clean_up_listed_g_node(g);
             }
         }
         self.set_lists_undo_for_dynamic(p);
+    }
+
+    /// Slot 37 of a node of the unknown list in step 5 of [`Self::clean_up_nodes`]. O(b) in the bonds of the node.
+    ///
+    /// # Panics
+    ///
+    /// For the erase of an internal application g node (task G.7).
+    pub(crate) fn clean_up_listed_g_node(&mut self, g: Id<GNode>) {
+        // Slot 55 of a resolved set (0x911320) gives 1, thus slot 37 erases it (0x912d50).
+        if self.g_nodes[g].set.is_some() {
+            self.erase_resolved_set(g);
+            return;
+        }
+        // Slot 55 of a scalable g node (0x35c7b0, `DCM2_part_od_sub_g_node::system`) gives 1, thus slot 37 erases
+        // it with the base `DCM2_g_node::erase` (0x5fb5b0).
+        if self.g_nodes[g].scalable.is_some() {
+            self.erase_scalable_node(g);
+            return;
+        }
+        let node = &self.g_nodes[g];
+        if !self.geometries[node.geometry].is_not_geometry() {
+            let slots = &mut self.geometries[node.geometry].slots;
+            slots.rigid = None;
+            slots.rigid_copy = None;
+        }
+        // A child of `make_split_child` and a marker give 1 from their own `system` (0x5e4610 reads the split
+        // data, and 0x9b0710 gives 1). The copy geometry of a child can read the geometry of its parent, which an
+        // erase before it can free (measured with `gdb` in `x2_comsol_polygon`: the internal line cn 22 with no
+        // application pointer is erased before its children, and the port erases it as a drag partner), thus the
+        // test of a split node comes first.
+        if self.clean_up_split_node(g) {
+            return;
+        }
+        // Slot 55 of a radius, position, or angular child (0x35c7b0) gives 1 and reads no geometry. The copy
+        // geometry of a radius child of a split child reads the geometry of that split child, which
+        // `clean_up_split_node` can erase first (the CAD model of the seed 35659, size 30).
+        if self.g_nodes[g].original.is_some() {
+            self.erase_split_child(g);
+            return;
+        }
+        // `system(true)` (0x5e4610): bit 0 of +492 selects bit 1 of +492, else slot 6 of the geometry.
+        let flags = self.g_nodes[g].flags_492;
+        // Slot 55 of a split child (`DCM2_radius_g_node::system`, 0x35c7b0, refer to `system_node`) gives 1 with no
+        // read of its copy geometry. The original of that copy is the geometry of the parent, which an erase before
+        // the child can free (an internal line with no application pointer, erased as a drag partner).
+        let system = self.g_nodes[g].original.is_some()
+            || if flags & 1 != 0 {
+                flags & 2 != 0
+            } else {
+                self.geometry_internal(g)
+            };
+        let node = &self.g_nodes[g];
+        if node.chain.is_some() || node.variable.is_some() {
+            self.erase_chain_node(g);
+        } else if node.subdiagram.is_some() || node.part_od.is_some() {
+            self.erase_numerical_g_node(g);
+        } else if node.star.is_some() {
+            self.erase_star_g_node(g);
+        } else if node.symmetric_pair.is_some() {
+            // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
+            self.erase_symmetric_pair(g);
+        } else if node.ladder_set.is_some() {
+            // Slot 55 of a ladder resolved set (0xae4d80) gives 1, thus slot 37 erases it (0xae7100).
+            self.erase_ladder_set(g);
+        } else if system && self.geometry(g).app.is_null() && self.g_nodes[g].pattern.is_some() {
+            // The internal linear pattern node of a directed distance with a dd alignment
+            // (`add_pattern_constraints`, 0x3bdbb0).
+            self.erase_internal_pattern_node(g);
+        } else if system && self.geometry(g).app.is_null() {
+            // The other internal nodes of the port with no application pointer: a drag partner, and the rho
+            // variable and the internal control points of a conic (`process_conic`, 0x3103f0). Their d nodes are
+            // in the system dimension list, which step 2 erased. The bit 21 of +488 is not a test, because
+            // `set_partner(null)` and `initialise` clear it.
+            self.erase_drag_partner(g);
+        } else {
+            assert!(
+                !system,
+                "the erase of an internal application g node in clean_up (0x5fb5b0) comes with task G.7"
+            );
+            // `remove_chains` (0x2d98a0) frees the chain array (+248), then 0x5fb440 writes null into the
+            // computing object (+304) of a node that it does not erase.
+            // Slot 315 (`null_system_pointers`) of a spline: `DCM2_spline_g_node_data::null_system_pointers`. Then
+            // 0x5fb440 calls slot 43 of the node data (`DCM2_spline_g_node_data::clean_up`).
+            if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
+                self.spline_null_system_pointers(g);
+                self.spline_clean_up(g);
+            }
+            // The same two slots of a conic: `DCM2_conic_g_node_data::null_system_pointers` (0x308ea0) and
+            // `clean_up` (0x307c60).
+            if self.geometry(g).kind == crate::model::kinds::GeometryKind::CONIC {
+                self.conic_null_system_pointers(g);
+                self.conic_mut(g).rho_variable = None;
+            }
+            // Slot 37 of a size: `DCM2_equal_size::clean_up` (0x489c60), then the base function.
+            if self.is_external_equal_dist(g) {
+                self.clean_up_external_equal_dist(g);
+            }
+            let node = &mut self.g_nodes[g];
+            node.chains.clear();
+            node.computing_object = None;
+            self.clean_up_p_nodes_of_g(g);
+        }
     }
 
     /// `DCM2_pattern_node::erase()` (slot 21, 0x79db80) of the internal linear pattern node of a directed distance,

@@ -66,7 +66,12 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let kind = geometry.kind;
             if geometry.type_bit & SET_TYPE_BITS != 0 {
-                not_ported("analyse_set in prune_redundant_constraints", 0x4f_8540);
+                // `analyse_set` (0x4f8540) returns at once for a set with all its components fixed (the manager
+                // globals byte +19 is 0). `gdb` measured the internal set of the `wide` model of the seed 6615: +48 is
+                // 5 from `solve_equiv_match` of its fixed spline.
+                if !self.ctf_all_components_fixed(g) {
+                    not_ported("analyse_set of a set with free components", 0x4f_8540);
+                }
             } else if geometry.type_bit & GEOMETRY_TYPE_BITS != 0
                 || Self::ctf_pattern_kind(kind)
                 || kind == GeometryKind::T_NODE

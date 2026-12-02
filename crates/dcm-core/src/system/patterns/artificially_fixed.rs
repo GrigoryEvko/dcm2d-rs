@@ -253,11 +253,22 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// `set_fixed_state(FREE, 0)`, which keeps bit 27 of +488 (measured), then geometry slot 27
-    /// (`reset_transform(false)`). `my_set` is null in the port. If the status of the node (`graph_node` is the node
-    /// itself) is not 11, slot 20 moves the node to the head of `unknown_list`.
+    /// (`reset_transform(false)`). If the status of the graph node (`DCM2_g_node::graph_node`: the set of a set
+    /// member, or the node) is not 11, slot 20 moves the graph node to the head of `unknown_list`.
+    ///
+    /// # Panics
+    ///
+    /// For a member of a set: slot 94 (`unmovable`) of the set, `update_contains_fixed`, and slot 92 come with task
+    /// C.1gm.
     pub fn release_artificially_fixed(&mut self, p: Id<Partition>, g: Id<GNode>) {
         self.set_fixed_state(g, FixedState::FREE, 0);
         self.reset_transform(g, false);
+        let set = self.my_set(g);
+        assert!(
+            set.is_none(),
+            "the set of an artificially fixed member in DCM2_artificially_fixed::unfix_and_resolve (0xb41720) comes \
+             with task C.1gm"
+        );
         if self.s_status(g) != RESOLVED {
             let unknown = self.partitions[p].unknown;
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);

@@ -256,7 +256,11 @@ impl<F: Application> System<F> {
         if self.geometry(g).offset.is_some() {
             return self.offset_underdefined_calculate(g, d, a, at, a5);
         }
-        if self.geometry(g).kind == crate::model::kinds::GeometryKind::PARAMETRIC {
+        // The case 5 is the same entry of the jump table as the case 4: a spline (a member of a rigid set).
+        if matches!(
+            self.geometry(g).kind,
+            crate::model::kinds::GeometryKind::PARAMETRIC | crate::model::kinds::GeometryKind::SPLINE
+        ) {
             return self.transform_underdefined_calculate(g, d, a, at);
         }
         let s0 = self.globals.apply_state;
@@ -509,13 +513,13 @@ impl<F: Application> System<F> {
     /// gets `DCM2_uds_check_under_defined_status` (`uds_check_under_defined_status`, module `system::uds`), with one flag for the
     /// walk.
     ///
-    /// A node with a set type bit (0x4000380) gives `set_p_node_solved_status` to each member of slot 26, not to
-    /// itself. The port has no member list. Thus the port stops for such a node in a partition with a p node: with no
-    /// p node, the walk of the members has no effect.
+    /// A node with a set type bit (0x4000380) gives `set_p_node_solved_status` to each member of slot 26, from the head,
+    /// not to itself.
     ///
     /// # Panics
     ///
-    /// For a set node in a partition with p nodes (task B.5), and for the panics of the called functions.
+    /// For a relative transform node in a partition with p nodes (the port keeps no member list for it, task B.5),
+    /// and for the panics of the called functions.
     pub fn set_solved_statuses(&mut self, p: Id<Partition>) -> bool {
         const SET_TYPE_BITS: u32 = 0x0400_0380;
         let resolved = self.partitions[p].resolved;
@@ -529,6 +533,10 @@ impl<F: Application> System<F> {
             for &g in &nodes {
                 if self.geometry(g).type_bit & SET_TYPE_BITS == 0 {
                     self.set_p_node_solved_status(g, f);
+                } else if self.is_app_set(g) {
+                    for m in self.set_members(g) {
+                        self.set_p_node_solved_status(m, f);
+                    }
                 } else {
                     self.stop_at_p_nodes_in(
                         p,
@@ -791,13 +799,16 @@ impl<F: Application> System<F> {
     }
 
     /// `set_list_output_statuses(DCM2_g_node_list *, bool)` (0x62d610): each node of the list from the head whose
-    /// slot 55 (`system(false)`) is `system` gets `set_output_status(dcm_status())`. No node of the slice has a
-    /// member list. O(n).
+    /// slot 55 (`system(false)`) is `system` gets `set_output_status(dcm_status())`. A set (the type bits 0x4000380)
+    /// then gives the same walk to its member list (slot 26). O(n) in the nodes and the members.
     fn set_list_output_statuses_g(&mut self, list: Id<NodeList<GNode>>, system: bool) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.system_node(g) == system {
                 let s = self.dcm_status(g);
                 self.set_output_status(g, s);
+            }
+            if let Some(members) = self.g_nodes[g].app_set.as_deref().map(|d| d.members) {
+                self.set_list_output_statuses_g(members, system);
             }
         }
     }
@@ -1065,8 +1076,9 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         let update = command == 2 || self.partitions[p].incremental_status == 0;
+        // `DCM2_g_node_list::re_initialise` (0x726190) also walks the member list of a set, after the set.
         for list in [resolved, unknown, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 if update {
                     self.update_geometry_object(g);
                 }
@@ -1085,8 +1097,9 @@ impl<F: Application> System<F> {
     pub fn inter_eq_current(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        // `DCM2_g_node_list::inter_eq_current` (0x72a8f0) also walks the member list of a set, after the set.
         for list in [unresolved, resolved, unknown] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 self.g_inter_eq_current(g);
             }
         }

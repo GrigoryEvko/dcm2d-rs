@@ -966,8 +966,11 @@ impl<F: Application> System<F> {
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let ends = [self.bonds[h2].g_node, self.bonds[h1].g_node];
-        let mut states = ends.map(|g| self.solvability_global_state(g, graph)).to_vec();
         let [third, fourth] = self.d_nodes[d].extra;
+        if let Some(state) = self.solvability_state_in_set(d, ends, graph) {
+            return state;
+        }
+        let mut states = ends.map(|g| self.solvability_global_state(g, graph)).to_vec();
         if !states.contains(&3) {
             // The computer (0x540420) holds the node of slot 172 first: the base `third_node` (0x61f1f0) reads the hx
             // node +304, and the MIDPOINT override (0x6f05f0) reads +320. The two give the node of `extra[0]`. The
@@ -987,6 +990,47 @@ impl<F: Application> System<F> {
             }
         }
         Self::solvability_of_states(&states)
+    }
+
+    /// The set part of `DCM2_constraint_solvability_computer::constraint_solvability_state` (0x540b90) for the d node
+    /// `d` with the two ends `ends`: the state if each node of the computer is in one set, else `None` (the original
+    /// then gives `global_state`). O(1).
+    ///
+    /// The nodes of the computer are the two ends, the third and the fourth node, and the variable g node of a
+    /// dimension variable. Slot 279 (`t_node`) of each node is null in the port, thus each node must have a set: with
+    /// the graph 0 its original set (`DCM2_g_node::original_set`, [`GNode::original_set`]), else `my_set`. The sets
+    /// must be one set S. Then the state is 2 if a node is frozen (+140 is 1), else 0. Slot 370 of S
+    /// (`solvable_in_set(d)`, 0x95bf90 for a rigid set) gives `false`. A d node of the type 49 with slot 254
+    /// (`an_interp_d_node`) `false` gives 4.
+    ///
+    /// # Panics
+    ///
+    /// For a scalable set (slot 370 is 0x731930 or 0x274b90): task C.1gm.
+    fn solvability_state_in_set(&self, d: Id<DNode>, ends: [Id<GNode>; 2], graph: i32) -> Option<i32> {
+        let [third, fourth] = self.d_nodes[d].extra;
+        let variable = self.dimension_variables.get(&d).copied();
+        let nodes: Vec<Id<GNode>> = [third, fourth, variable].into_iter().flatten().chain(ends).collect();
+        let set_of = |g: Id<GNode>| {
+            if graph == 0 {
+                self.g_nodes[g].original_set
+            } else {
+                self.my_set(g)
+            }
+        };
+        let set = set_of(nodes[0])?;
+        if nodes.iter().any(|&g| set_of(g) != Some(set)) {
+            return None;
+        }
+        assert!(
+            self.app_set_data(set).kind == super::set_node::SetKind::Rigid,
+            "solvable_in_set (slot 370, 0x731930 and 0x274b90) of a scalable set in constraint_solvability_state \
+             (0x540b90) comes with task C.1gm"
+        );
+        if self.d_nodes[d].kind.0 == 49 {
+            return Some(4);
+        }
+        let frozen = nodes.iter().any(|&g| self.g_nodes[g].fixed == FixedState::FROZEN);
+        Some(if frozen { 2 } else { 0 })
     }
 
     /// `DCM2_constraint_solvability_computer::global_state(g)` (0x540d00) with no drag: 3 for bit 27 of +488 or a free

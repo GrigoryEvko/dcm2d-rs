@@ -228,24 +228,42 @@ impl<F: Application> System<F> {
     /// head, each with a new flag. The first pass counts the bonds of each line, and the second pass makes the triples.
     /// O(n·b²).
     ///
+    /// A set (0x4000380 of the type bits) gives the two passes to the nodes of its member list (slot 26), from the
+    /// head, in its place. In the count pass, the counts of its members add up before the capacity
+    /// (`find_triples` adds to the two counts).
+    ///
     /// # Panics
     ///
-    /// For a node of a set type (0x4000380 of the type bits): the members of a set come with task B.4.
+    /// For a relative transform node (the port keeps no member list for it): task B.4.
     fn make_arrays(&self, nodes: &[Id<GNode>]) -> ZeroDiamonds {
         let mut zd = ZeroDiamonds::default();
         let mut flagged = HashSet::new();
-        for &g in nodes {
+        let walk = |g: Id<GNode>| -> Vec<Id<GNode>> {
+            if self.is_app_set(g) {
+                return self.set_members(g);
+            }
             assert!(
                 self.geometry(g).type_bit & SET_BITS == 0,
-                "the members of a set in DCM2_zero_diamonds::make_arrays (0x369d80) come with task B.4"
+                "the members of a relative transform node in DCM2_zero_diamonds::make_arrays (0x369d80) come with \
+                 task B.4"
             );
-            let (c, t) = self.find_triples(g, &mut flagged, None);
+            vec![g]
+        };
+        for &g in nodes {
+            let (mut c, mut t) = (0, 0);
+            for x in walk(g) {
+                let (dc, dt) = self.find_triples(x, &mut flagged, None);
+                c += dc;
+                t += dt;
+            }
             zd.capacity[0] += c * c.saturating_sub(1) / 2;
             zd.capacity[1] += t * t.saturating_sub(1) / 2;
         }
         flagged.clear();
         for &g in nodes {
-            self.find_triples(g, &mut flagged, Some(&mut zd));
+            for x in walk(g) {
+                self.find_triples(x, &mut flagged, Some(&mut zd));
+            }
         }
         zd
     }

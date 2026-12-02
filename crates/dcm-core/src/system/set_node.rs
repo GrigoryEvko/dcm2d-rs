@@ -527,18 +527,56 @@ impl<F: Application> System<F> {
 
     /// Slot 200 of a set g node (`n_internal_constraints`, 0x966d20, 0x732130, and the anisotropic version): the
     /// internal constraints of the members and the bonds between them. The rows of the radius bonds of the set itself
-    /// do not count. A set with no member gives 0. O(1).
+    /// do not count. A set with no member gives 0. O(m · b) in the members and their bonds.
+    ///
+    /// For a rigid set (0x966d20), each member from the head adds its slot 200. Then each of its active bonds, from the
+    /// head, whose d node has a variable (+128) or is an internal equal first derivative direction
+    /// (`an_internal_equal_deriv1_dir`: a handler +288 and the type 49), has no bit 1 of +296, is within the set
+    /// (slot 263, `within_set`), and is not on a curve length (`on_curve_length`, 0x406210) adds 1, one time
+    /// for each d node (a `DCM2_auto_reset_flag`).
     ///
     /// # Panics
     ///
-    /// For a set with members: task C.1ev.
+    /// For a scalable set with members: task C.1gm.
     #[must_use]
     pub fn set_n_internal_constraints(&self, g: Id<GNode>) -> i32 {
+        let members = self.set_members(g);
+        if members.is_empty() {
+            return 0;
+        }
         assert!(
-            self.set_members(g).is_empty(),
-            "n_internal_constraints (0x966d20) of a set with members comes with task C.1ev"
+            self.app_set_data(g).kind == SetKind::Rigid,
+            "n_internal_constraints (0x732130) of a scalable set with members comes with task C.1gm"
         );
-        0
+        let mut n = 0;
+        let mut flagged = std::collections::HashSet::new();
+        for m in members {
+            n += self.n_internal_constraints(m);
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                let variable = self.v_variable_g(super::nodes::VNode::D(d)).is_some();
+                let deriv1_dir = node.equal.is_some() && node.kind.0 == 49;
+                if (variable || deriv1_dir)
+                    && node.flags & 2 == 0
+                    && self.within_set(d)
+                    && !self.on_curve_length(d)
+                    && flagged.insert(d)
+                {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// `DCM2_d_node::on_curve_length()` (0x406210): a PARAMETER_VALUE (46) whose p node (`DCM2_g_node::parameter_node`
+    /// of its first end) has a bond of a d node of the type 25. O(n) in the p nodes of the first end.
+    fn on_curve_length(&self, d: Id<super::nodes::DNode>) -> bool {
+        self.d_nodes[d].kind.0 == 46
+            && self
+                .parameter_node_of_value(d)
+                .is_some_and(|pn| self.d_nodes[self.bonds[self.p_nodes.nodes[pn].bond].d_node].kind.0 == 25)
     }
 
     /// `DCM2_non_rigid_set::fixed_freedoms(&free, a2)` (slot 88, 0x732ad0): the fixed freedoms of a scalable, a uni-,
@@ -577,6 +615,29 @@ impl<F: Application> System<F> {
         free.rotations = free.rotations.wrapping_sub(fixed.rotations);
         free.scales = free.scales.wrapping_sub(fixed.scales);
         (free, fixed, fixed.total())
+    }
+
+    /// `DCM2_set_g_node::single_active_node()` (slot 233, 0x95c6e0): `true` if the set has exactly one active member.
+    /// O(m) in the members, plus their bonds.
+    ///
+    /// From the head of the member list, a fixed member (+140 is 0) of a free set, or a member with a really active
+    /// bond (`no_really_active(false)` gives `false`), is active. The walk stops at the second active member. The
+    /// state +648 caches the result while a `DCM2_single_active_state_cache` is on (the states 2 and 3). The port
+    /// computes the result at each call: the members and their bonds do not change while the cache is on.
+    #[must_use]
+    pub fn single_active_node(&self, set: Id<GNode>) -> bool {
+        let free_set = self.g_nodes[set].fixed != FixedState::FIXED;
+        let mut active = 0;
+        for m in self.set_members(set) {
+            let fixed = self.g_nodes[m].fixed == FixedState::FIXED && free_set;
+            if fixed || !self.no_really_active(m) {
+                active += 1;
+                if active == 2 {
+                    return false;
+                }
+            }
+        }
+        active == 1
     }
 
     /// The data of a set g node.
