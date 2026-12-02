@@ -192,11 +192,15 @@ impl<F: Application> System<F> {
         let merged = a.merge(b);
         let copy = matches!(a, FcState::Free | FcState::PartiallyDefined | FcState::Contradicted)
             && matches!(merged, FcState::Defined | FcState::Fixed | FcState::Frozen);
-        let geometry = self.type_classes.classes[a1].constrained_geometry;
+        let (geometry, solved) = {
+            let c = &self.type_classes.classes[a1];
+            (c.constrained_geometry, c.solved)
+        };
         let c = &mut self.type_classes.classes[this];
         c.state = merged;
         if copy {
             c.constrained_geometry = geometry;
+            c.solved = solved;
         }
         Ok(())
     }
@@ -310,10 +314,17 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a class with no constrained geometry, and for an apply state that is not 1 (the copy in a status above 1
-    /// uses the transform of that status).
+    /// For a class with no constrained geometry, for a class with a solved copy (the reads of the copy of
+    /// `DCM2_constrained_to_excited::define_from`, 0x4ad2c0, for a direction or a position class, task B.4), and for
+    /// an apply state that is not 1 (the copy in a status above 1 uses the transform of that status).
     fn copy_geometry(&self, class: Id<TypeClass>) -> Id<GNode> {
-        let g = self.type_classes.classes[class]
+        let c = &self.type_classes.classes[class];
+        assert!(
+            c.solved.is_none(),
+            "the direction or the position of the solved copy of DCM2_constrained_to_excited::define_from (0x4ad2c0) \
+             comes with task B.4"
+        );
+        let g = c
             .constrained_geometry
             .expect("a fixed class has the geometry of its set_fixed_excitation");
         assert!(

@@ -1207,6 +1207,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_mark_resolved(g);
         }
+        if self.is_equal_para(g) {
+            return self.equal_para_mark_resolved(p, g);
+        }
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_size_mark_resolved(g);
         }

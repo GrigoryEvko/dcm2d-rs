@@ -297,7 +297,7 @@
 //!
 //! | Line | Rule | CAD | COMSOL | `wide` (10,222) | State |
 //! |---|---|---|---|---|---|
-//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | 167 | 261 | 33 | port (`equal_distance_implied`) |
+//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | 167 | 261 | 33 | port of `imply_ed_constraints_case_1`, `_23`, and `imply_midpoints_from_equal_distances`, open for the other cases (refer to the table of the module `equal_distance_implied`) |
 //! | 1292 | `DCM2_imply_redundant_tangents_to_profile` (0x8baba0) | 0 | 0 | 0 | none |
 //! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | 5: 1054, 9280, 13921, 20783, 39458 | 2: 21163, 37337 | 3: 2690, 3070, 9207 | guard of the cases 2 and 3 |
 //! | 1305 | `DCM2_add_implied_symmetries` (0xa08c10) | 0 | 0 | 0 | none |

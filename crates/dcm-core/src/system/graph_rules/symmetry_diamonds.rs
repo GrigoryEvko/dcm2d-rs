@@ -64,6 +64,9 @@ pub(crate) enum DiamondStop {
     GeometryType,
     /// P or Q is in the identity class of an end, or Q is in the class of P (0xa79b23 thru 0xa79b96, `LABEL_73`)
     EndClass,
+    /// The first d node has a class number that is not 0 and not the class number of the second d node (the jump at
+    /// 0xa79a98 to the next pair, 0xa79a53)
+    ClassNumber,
 }
 
 /// `true` for a circle (the types 2 and 12).
@@ -116,7 +119,8 @@ impl<F: Application> System<F> {
     /// bond `ha` of A to P and the bond `ho` of O to Q. `ends` is (A, O, X). O(n + b) in the walks of the tests.
     ///
     /// 1. The d node of `ho` must have the type of the d node of `ha` (and a class number for the type 0). If the
-    ///    class number of the first d node is not 0, the two class numbers must agree.
+    ///    class number of the first d node is not 0, the two class numbers must agree, else the next pair (task
+    ///    C.1gt: an equal distance pair of the MIDPOINT of `imply_midpoints_from_equal_distances`, CAD seed 24218).
     /// 2. The two d nodes must not both have the bit 0x20 of +296.
     /// 3. Slot 12 of the node data of Q (`offset_node`) gives null. P and Q must have the same geometry type, else the
     ///    loop goes to the next bond of O (`LABEL_73`).
@@ -144,7 +148,7 @@ impl<F: Application> System<F> {
     /// occurs. In cad 15873, eight pairs get to the step 10, and the two calls of `another_symmetry_pair` give 0 each
     /// time. Thus these branches stop:
     ///
-    /// - Two different class numbers and the p node test of the step 2 (0xa7a6cd).
+    /// - The p node test of the step 2 (0xa7a6cd).
     /// - v167 equal to 0 (0xa7b76b): the rule can make a SYMMETRIC.
     /// - The radius test of the step 7.
     /// - An angular diamond that goes to the SYMMETRIC test of `LABEL_244` (0xa7afb0): `DCM2_sym_top_diamond` and the
@@ -163,10 +167,9 @@ impl<F: Application> System<F> {
             return DiamondStop::Type;
         }
         let number = self.class_number(da);
-        assert!(
-            number == 0 || number == self.class_number(dq),
-            "two different class numbers in DCM2_symmetry_diamonds (0xa79a92) come with task B.4"
-        );
+        if number != 0 && number != self.class_number(dq) {
+            return DiamondStop::ClassNumber;
+        }
         assert!(
             self.d_nodes[da].flags & self.d_nodes[dq].flags & PARAMETER_FLAG == 0,
             "the p node test of two d nodes with the bit 0x20 in DCM2_symmetry_diamonds (0xa7a6cd) comes with task B.4"
