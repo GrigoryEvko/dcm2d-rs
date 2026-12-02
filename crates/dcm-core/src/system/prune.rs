@@ -362,7 +362,14 @@ impl<F: Application> System<F> {
             return false;
         }
         self.mark_unresolvable_splits(p);
-        if self.abort_tests(5) {
+        // The tests of the lines 1654 and 1658, `DCM2_prune_symmetric_circles` (line 1656, no change in the measure),
+        // `DCM2_process_ellipse_cardinal_points` in its prune form (line 1660, the module
+        // `graph_rules::ellipse_cardinal`), and the tests of the lines 1662 to 1672. The caller reads no result.
+        if self.abort_tests(2) {
+            return false;
+        }
+        let _ = self.process_ellipse_cardinal_points(p, false);
+        if self.abort_tests(3) {
             return false;
         }
         let _ = self.prune_overconstrained_circle_cases(p);
@@ -615,7 +622,11 @@ impl<F: Application> System<F> {
         // `DCM2_equal_para_imply::imply` gives only `false`.
         self.aborts(1)?;
         again(self.prune_imply_perpendiculars(p, true))?;
-        self.aborts(2)?;
+        // The test of the line 991, `DCM2_imply_prune_circle_tan_from_rigid_dist` (line 994, no port: refer to the
+        // module `prune_rules`), and `DCM2_process_ellipse_cardinal_points` in its imply form (line 997).
+        self.aborts(1)?;
+        again(self.process_ellipse_cardinal_points(p, true))?;
+        self.aborts(1)?;
         again(self.equal_para_imply(p))?;
         self.aborts(2)?;
         self.constraints_implied_by_symmetry(p)?;
