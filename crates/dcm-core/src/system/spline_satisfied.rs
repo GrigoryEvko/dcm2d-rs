@@ -76,6 +76,11 @@ impl<F: Application> System<F> {
     /// the panics
     /// of the called functions.
     pub(crate) fn parameter_value_satisfied(&self, d: Id<DNode>) -> bool {
+        // Slot 8 of the helper object (+288) gives the equal parameter handler of an internal equal parameter value,
+        // and its p node (+40) is the p node.
+        if let Some(super::equal_distance::EqualLink::Parameter { p_node, .. }) = self.d_nodes[d].equal {
+            return self.equal_parameter_value_satisfied(d, p_node);
+        }
         assert!(
             self.d_nodes[d].equal.is_none(),
             "satisfied (0x40f150) of a PARAMETER_VALUE with a helper object (+288) comes with task B.3"
@@ -109,6 +114,39 @@ impl<F: Application> System<F> {
         let globals = self.bond_globals();
         let (curve_geometry, other_geometry) = (self.satisfied_geometry(curve), self.satisfied_geometry(other));
         let (relaxed, r) = dm_relax_parameter(&node.data, first, &curve_geometry, &other_geometry, &globals);
+        if !relaxed {
+            return true;
+        }
+        let g1 = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        self.parameter_values_equal(g1, fixed, r)
+    }
+
+    /// The case 46 of `DCM2_d_node::satisfied` (0x40f150, decompiled lines 947 thru 998) of an internal equal
+    /// parameter value `d` with the p node `p` of its equal parameter handler. O(k) in the iterations of the relax.
+    ///
+    /// v is `DCM2_p_node::parameter_value` of `p`, and c is the d node of the bond of `p` (+112). With no specified
+    /// discontinuity side of c, `DCM2_p_node::relaxed_parameter_value(&r)` (0x853940,
+    /// [`Self::p_node_relaxed_parameter_value`]) gives r. A failed relax gives `true` (LABEL_20). Else the result is
+    /// slot 85 of g1 (`parameter_values_equal(v, r)`, [`Self::parameter_values_equal`]).
+    ///
+    /// # Panics
+    ///
+    /// For a specified discontinuity side of c, for a helper object of c whose slot 6 is set (`parameters_equal`,
+    /// task B.3), and for the panics of the relax.
+    fn equal_parameter_value_satisfied(&self, d: Id<DNode>, p: Id<super::p_node::PNode>) -> bool {
+        let fixed = self.p_node_parameter_value(p);
+        let c = self.bonds[self.p_nodes.nodes[p].bond].d_node;
+        let node = &self.d_nodes[c];
+        assert!(
+            !discon_side_specified(&node.data),
+            "satisfied (0x40f150) of a PARAMETER_VALUE with a specified discontinuity side comes with task B.3"
+        );
+        assert!(
+            node.equal.is_none(),
+            "DCM2_d_node::parameters_equal of satisfied (0x40f150) of an internal equal parameter value whose p node \
+             is on a d node with a helper object comes with task B.3"
+        );
+        let (relaxed, r) = self.p_node_relaxed_parameter_value(p);
         if !relaxed {
             return true;
         }
