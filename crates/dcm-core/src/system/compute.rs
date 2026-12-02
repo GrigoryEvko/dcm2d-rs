@@ -1707,7 +1707,13 @@ impl<F: Application> System<F> {
         if self.is_public_variable(g) {
             return self.public_variable_compute(g, args);
         }
-        // Slot 185 of an equal size is `DCM2_equal_scalar::compute` (0x4826d0).
+        // Slot 185 of an equal size is `DCM2_equal_scalar::compute` (0x4826d0), and of a `DCM2_equal_para`
+        // `DCM2_equal_para::compute` (0x488070).
+        if let Some(es) = self.g_nodes[g].equal_size.as_deref()
+            && es.kind == super::equal_distance::EqualSizeKind::Para
+        {
+            return self.equal_para_compute(g, args);
+        }
         if self.g_nodes[g].equal_size.is_some() {
             return self.equal_scalar_compute(g, args);
         }

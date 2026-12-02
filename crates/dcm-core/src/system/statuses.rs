@@ -867,6 +867,17 @@ impl<F: Application> System<F> {
             self.d_nodes[d].status = self.arc_length_compute_output_status(d, s);
             return;
         }
+        // Slot 42 of an EQUAL_PARAMETER d node (`DCM2_equal_parameter_d_node::compute_output_status`, 0x46aa50): the
+        // base status, then with the equal parameter (+344) the status of `CSWTCH_1257` (0xb91420, the same table as
+        // `CSWTCH_570`) of slot 97 of the equal parameter.
+        if let Some(e) = self.p_nodes.equal_parameters.get(&d) {
+            let base = worse_d_node_status(self.d_nodes[d].status, s);
+            self.d_nodes[d].status = match e.size {
+                Some(size) => self.equal_size_output_status(size, base),
+                None => base,
+            };
+            return;
+        }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }

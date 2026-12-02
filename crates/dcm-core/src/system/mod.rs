@@ -59,6 +59,7 @@ mod equal_distance_implied;
 mod equal_distance_parallelogram;
 mod equal_distance_quadrilateral;
 pub mod equal_para;
+mod equal_para_compute;
 mod equal_para_prune;
 mod equal_para_walk;
 pub mod equal_size;

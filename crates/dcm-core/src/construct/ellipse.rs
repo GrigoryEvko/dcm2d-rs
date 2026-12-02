@@ -868,11 +868,12 @@ pub fn dm_relax_parameter(
 /// `DCM2_dim_end::dm_get_parameter(&t, curve, other, nr)` (0x392ea0) for the end `first` with a help parameter of an
 /// ellipse. The result is the success and t. O(k) in the iterations of the projection.
 ///
-/// An end that is not locked gives [`dm_relax_parameter`].
+/// A locked end gives `true` and `parameter(true)` of its help point. An end that is not locked gives
+/// [`dm_relax_parameter`].
 ///
 /// # Panics
 ///
-/// For a locked end (the parameter of the help point and the discontinuity of `nr`, task B.3), and for the panics of
+/// For a locked end of an offset ellipse (its bound handler, task C.1gc), and for the panics of
 /// [`dm_relax_parameter`].
 #[must_use]
 pub fn dm_get_parameter(
@@ -891,7 +892,18 @@ pub fn dm_get_parameter(
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
     let mut hp = HelpParameter::new(unmapped);
     if parameter_end_help_point(data, first, &mut hp, globals) {
-        not_ported("dm_get_parameter of a locked help parameter", 0x39_2ea0, "B.3");
+        // A locked end (+28 or +32 of the help object is 1, for example after the compute of an equal parameter):
+        // slot 227 of the ellipse (`DCM2_parametric::snapped_parameter`, 0x307ba0) gives `parameter(true)` of the
+        // help point with no change, because an ellipse has no discontinuity. Slot 199 (`bounds_handler`, 0x76d300)
+        // of an ellipse with no extension gives no bound handler, thus the `nr_info` of the caller does not change.
+        if curve.kind != GeometryKind::ELLIPSE {
+            not_ported(
+                "dm_get_parameter of a locked help parameter of an offset ellipse",
+                0x39_2ea0,
+                "C.1gc",
+            );
+        }
+        return (true, hp.parameter(globals.view.state, true));
     }
     dm_relax_parameter(data, first, curve, other, globals)
 }
@@ -2411,12 +2423,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "dm_get_parameter of a locked help parameter (0x392ea0) comes with task B.3")]
-    fn a_locked_help_parameter_stops() {
+    fn a_locked_help_parameter_gives_its_parameter_with_no_relax() {
         let b = bond(ConstraintKind::COINCIDENT);
         let mut data = b.dimension.expect("dimension data");
-        data.parameters[1].as_mut().expect("an end").help.dword_32 = 1;
-        let _ = dm_get_parameter(&data, false, &ellipse(), &point(0.0, 3.0), &globals());
+        let end = data.parameters[1].as_mut().expect("an end");
+        end.help.dword_32 = 1;
+        end.help.base = 1.25;
+        // The point (0, 3) relaxes to a different parameter. The locked end keeps 1.25.
+        assert_eq!(
+            dm_get_parameter(&data, false, &ellipse(), &point(0.0, 3.0), &globals()),
+            (true, 1.25)
+        );
     }
 
     #[test]

@@ -1007,13 +1007,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_p_node::check_solved_status of an under-defined p node (0xb4b560)")]
-    fn the_check_of_an_under_defined_p_node_stops() {
+    fn the_check_of_an_under_defined_p_node_reads_the_statuses_of_the_two_ends() {
         let (mut s, g, node, pn) = spline_p_node();
         s.d_nodes[node].data.parameters[0].as_mut().expect("the end").help.slots[2] = 1.0e-3;
         s.set_p_node_solved_status(g, false);
         assert_eq!(s.p_nodes.nodes[pn].s_status[0], 13);
+        let ends = s.d_nodes[node].bonds.map(|h| s.bonds[h].g_node);
+        // Two free ends with the status 13 and no other p node of an equal parameter: no change.
+        for &x in &ends {
+            s.g_nodes[x].s_status[0] = 13;
+            s.g_nodes[x].fixed = crate::system::nodes::FixedState::FREE;
+        }
         s.check_p_node_solved_statuses(&[g]);
+        assert_eq!(s.p_nodes.nodes[pn].s_status[0], 13);
     }
 
     #[test]

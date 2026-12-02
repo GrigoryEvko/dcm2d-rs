@@ -366,15 +366,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a p node on a geometry that is not a spline or a conic (the slots 187, 227, and 61 of the other parametric
-    /// types), and for the panics of the called functions.
+    /// An ellipse has the accuracy of the limits 2π and 0 (`DCM2_parametric::parametric_accuracy`, 0x76d350), no
+    /// discontinuity, and the ellipse evaluator (0x443870, or the evaluator of a copy) as slot 61.
+    ///
+    /// # Panics
+    ///
+    /// For a p node on a geometry that is not a spline, a conic, a parametric curve, or an ellipse (the slots 187, 227,
+    /// and 61 of the other parametric types), and for the panics of the called functions.
     #[must_use]
     pub fn p_node_values_differ(&self, p: Id<PNode>, f: bool, at: ApplyState) -> bool {
         let g = self.parametric(p);
         let kind = self.geometry(g).kind;
         if !matches!(
             kind,
-            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
+            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC | GeometryKind::ELLIPSE
         ) {
             not_ported(
                 &format!("DCM2_p_node::values_differ of a p node on the geometry type {}", kind.0),
@@ -395,6 +400,8 @@ impl<F: Application> System<F> {
             .accuracy(r.relative)
         } else if kind == GeometryKind::PARAMETRIC {
             self.parametric_curve(g).accuracy
+        } else if kind == GeometryKind::ELLIPSE {
+            crate::model::help_parameter::ParametricLimits::ELLIPSE.accuracy(r.relative)
         } else {
             self.spline(g).limits.accuracy(r.relative)
         };
@@ -406,7 +413,9 @@ impl<F: Application> System<F> {
         }
         let globals = self.bond_globals();
         let geometry = self.bond_geometry(g);
-        let first: Vec2 = if conic {
+        let first: Vec2 = if kind == GeometryKind::ELLIPSE {
+            super::equal_derivative::derivatives(&geometry, &globals.view, t, side, lg).0
+        } else if conic {
             geometry.conic_evaluator(&globals.view, t, true).first
         } else if kind == GeometryKind::PARAMETRIC {
             // Slot 61 with P′ only.
@@ -467,16 +476,57 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_p_node::check_solved_status()` (0xb4b560) of `p`: a p node with an internal status that is not 13 does
-    /// not change. O(1).
+    /// not change. O(n·b) in the nodes that the checks reach.
+    ///
+    /// c is the d node of the bond of `p`. The data of c is not single-geometry data (slot 6) in the port, thus:
+    ///
+    /// 1. A TANGENT c of a line and a parametric curve of the application (the types 1 and 4) asks slot 63 of the
+    ///    curve (`locally_linear`) at the parameter of the end of the curve: a named stop.
+    /// 2. With g1 and g2 the g nodes of the two bonds of c: if each of them has the internal status 12 or the fixed
+    ///    state (+140) 0 or 1, and one of them has the status 12, the p node gets the status 12 (slot 29). Then slot
+    ///    104 (`check_solved_status`, [`Self::check_solved_status_of_node`]) of g1 and of g2, and
+    ///    `DCM2_ud_wd_check_p_node_statuses_of_p_node` (0xb4b830): this function for each p node of
+    ///    [`Self::find_equal_p_nodes`], from the top of the stack.
+    /// 3. Else, if a p node of [`Self::find_equal_p_nodes`] has the status 12, the same changes as in step 2.
     ///
     /// # Panics
     ///
-    /// For the status 13: the tests of the two g nodes of the d node, `find_equal_p_nodes`, and
-    /// `DCM2_ud_wd_check_p_node_statuses_of_p_node` have no port.
-    pub fn check_p_node_solved_status(&self, p: Id<PNode>) {
+    /// For the TANGENT of a line and a parametric curve (task C.1gc), and for the panics of the checks of the g nodes.
+    pub fn check_p_node_solved_status(&mut self, p: Id<PNode>) {
         let k = status_slot(self.globals.apply_state.0);
-        if self.p_nodes.nodes[p].s_status[k] == UNDER_DEF {
-            not_ported("DCM2_p_node::check_solved_status of an under-defined p node", 0xb4_b560);
+        if self.p_nodes.nodes[p].s_status[k] != UNDER_DEF {
+            return;
+        }
+        let c = self.bonds[self.p_nodes.nodes[p].bond].d_node;
+        let [h1, h2] = self.d_nodes[c].bonds;
+        let [g1, g2] = [h1, h2].map(|h| self.bonds[h].g_node);
+        let kinds = [g1, g2].map(|g| self.geometry(g).kind.0);
+        if self.d_nodes[c].kind == ConstraintKind::TANGENT && kinds.contains(&1) && kinds.contains(&4) {
+            not_ported(
+                "slot 63 (locally_linear, 0x7701c0) of a parametric curve in DCM2_p_node::check_solved_status",
+                0xb4_b560,
+            );
+        }
+        // The fixed state +140 is an unsigned compare (`<= 1u`).
+        let settled = |s: &Self, g: Id<GNode>| {
+            s.g_nodes[g].s_status[k] == WELL_DEF || u32::try_from(s.g_nodes[g].fixed.0).is_ok_and(|f| f <= 1)
+        };
+        let well_defined = settled(self, g1)
+            && settled(self, g2)
+            && (self.g_nodes[g1].s_status[k] == WELL_DEF || self.g_nodes[g2].s_status[k] == WELL_DEF);
+        let well_defined = well_defined
+            || self
+                .find_equal_p_nodes(p)
+                .into_iter()
+                .any(|q| self.p_nodes.nodes[q].s_status[k] == WELL_DEF);
+        if !well_defined {
+            return;
+        }
+        self.p_nodes.nodes[p].s_status[k] = WELL_DEF;
+        self.check_solved_status_of_node(g1);
+        self.check_solved_status_of_node(g2);
+        for q in self.find_equal_p_nodes(p) {
+            self.check_p_node_solved_status(q);
         }
     }
 
@@ -579,7 +629,7 @@ impl<F: Application> System<F> {
     /// resolved list: for each bond of the bond list +168 of each node, from the head, [`Self::find_pnodes`] of its d
     /// node, then [`Self::check_p_node_solved_status`] of the first and of the second p node. A d node between two
     /// nodes of the list thus gets two walks. O(b·n) for b bonds and n p nodes.
-    pub fn check_p_node_solved_statuses(&self, nodes: &[Id<GNode>]) {
+    pub fn check_p_node_solved_statuses(&mut self, nodes: &[Id<GNode>]) {
         for &g in nodes {
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
                 for p in self.find_pnodes(self.bonds[h].d_node).into_iter().flatten() {

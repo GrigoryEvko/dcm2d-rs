@@ -387,6 +387,7 @@ impl<F: Application> System<F> {
             super::equal_distance::EqualSizeKind::Dir => self.equal_dir_compute_size(g),
             super::equal_distance::EqualSizeKind::Cur => self.equal_cur_compute_size(g),
             super::equal_distance::EqualSizeKind::CurD => self.equal_cur_d_compute_size(g),
+            super::equal_distance::EqualSizeKind::Para => self.equal_para_compute_size(g),
             kind => panic!("slot 367 (compute_size) of the equal size {kind:?} comes with task C.1fi"),
         };
         let ok = computed || self.g_nodes[g].root_number == -1;
