@@ -613,6 +613,18 @@ impl<F: Application> System<F> {
         i32::try_from(fixed).unwrap_or(i32::MAX)
     }
 
+    /// The p node q of `DCM2_equal_para::n_fixed_pnode(&q)` (0x485790) of the equal parameter class `class`: the last
+    /// fixed p node of the walk of [`Self::n_fixed_pnode`], or `None` if the count is 0. O(h).
+    pub(crate) fn last_fixed_pnode(&self, class: Id<GNode>) -> Option<Id<PNode>> {
+        let es = self.equal_size(class);
+        let active = &es.hes[..es.active.min(es.hes.len())];
+        active
+            .iter()
+            .rev()
+            .filter_map(|&x| self.equal_para_pnode(x))
+            .find(|&q| self.p_nodes.nodes[q].fixed == FixedState::FIXED)
+    }
+
     /// The test of an ellipse with two or more active TANGENT bonds at the start of [`Self::add_implied_equal_para`]
     /// (0x467560 thru 0x4677e0): `true` if two TANGENT lines with a fixed set have a COINCIDENT point Q on the two
     /// lines, and Q has two COINCIDENT points R and S on the ellipse and on the first line, with DISTANCE d nodes from

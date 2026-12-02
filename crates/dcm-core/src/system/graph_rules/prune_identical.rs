@@ -158,7 +158,7 @@ impl<F: Application> System<F> {
     ///    but it gives `false`: slot 12 (`offset_node`) of the plain node data gives null. For a SYMMETRY, an inner
     ///    E with no star or with the star of D does not go on (measured in `x2_comsol_mirror`: 22 outer SYMMETRY bonds,
     ///    14 with a partner with the flag, and 8 inner bonds, each with the star of D).
-    /// 5. The parameter nodes of the two bonds must agree ([`Self::assert_parameters_not_fixed`]), and the type of D
+    /// 5. The parameter nodes of the two bonds must agree ([`Self::fixed_parameters_agree`]), and the type of D
     ///    must permit the prune ([`Self::identity_coincident_test`]).
     /// 6. `DCM2_id_pruner(h, k')` (0xa2e560) and `do_prune` ([`Self::do_prune_identical`]). k' is the pair of k. If
     ///    the owners of h and k have one identity class, k' is k in the original (not measured: a named panic).
@@ -250,7 +250,9 @@ impl<F: Application> System<F> {
                 if class <= 0 || class != self.g_nodes[q].identity_class {
                     continue;
                 }
-                self.assert_parameters_not_fixed(h, k);
+                if !self.fixed_parameters_agree(h, k) {
+                    continue;
+                }
                 let prune = match kind {
                     ConstraintKind::COINCIDENT => self.identity_coincident_test(h, k),
                     ConstraintKind::TANGENT => {
@@ -326,24 +328,28 @@ impl<F: Application> System<F> {
     /// bond `h` and the inner bond `k`. O(p) for p p nodes of the two owners.
     ///
     /// `DCM2_g_node::parameter_node` (0x854f50) of the owner of `h` gives the p nodes of `h` and of the pair of `k`,
-    /// and `DCM2_p_node_util::fixed_set(p, false, false)` (0x856a90) their fixed sets. Then the same for the owner of
-    /// `k`, with `k` and the pair of `h`. If the two fixed sets of a step are not null, slot 85 of the geometry
-    /// compares their parameter values, and a difference stops the pair. With a null fixed set, the step does not
-    /// stop the pair.
+    /// and `DCM2_p_node_util::fixed_set(p, false, false)` (0x856a90) their fixed sets A and B. If A and B are not
+    /// null, slot 85 of the geometry of the owner (`parameter_values_equal`) compares the parameter values of A and B
+    /// (`DCM2_p_node::parameter_value`, 0x853440, of B first), and `false` stops the pair (0xa3f961 to `LABEL_70`, the
+    /// next inner bond). Then the same for the owner of `k`, with `k` and the pair of `h`. The result is `false` for
+    /// a stopped pair.
     ///
     /// # Panics
     ///
-    /// For two fixed sets in one step: the test of slot 85 is not measured (task B.5).
-    fn assert_parameters_not_fixed(&self, h: Id<Bond>, k: Id<Bond>) {
+    /// For the panics of [`Self::parameter_values_equal`].
+    fn fixed_parameters_agree(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         let pair = |b: Id<Bond>| self.bonds[b].pair.expect("a bond of a d node has a pair");
         let fixed = |g: Id<GNode>, b: Id<Bond>| self.parameter_node_of_bond(g, b).and_then(|n| self.fixed_set(n));
         for (g, a, b) in [(self.bonds[h].g_node, h, pair(k)), (self.bonds[k].g_node, k, pair(h))] {
-            assert!(
-                fixed(g, a).is_none() || fixed(g, b).is_none(),
-                "the parameter values of two fixed p nodes (slot 85) in gn_prune_identical (0xa3f4e0) come with task \
-                 B.5"
-            );
+            if let (Some(a), Some(b)) = (fixed(g, a), fixed(g, b)) {
+                let vb = self.p_node_parameter_value(b);
+                let va = self.p_node_parameter_value(a);
+                if !self.parameter_values_equal(g, va, vb) {
+                    return false;
+                }
+            }
         }
+        true
     }
 
     /// The COINCIDENT path of `gn_prune_identical` (0xa3f4e0, from 0xa3ffb3) with no t node for the outer bond `h` and
@@ -359,24 +365,39 @@ impl<F: Application> System<F> {
     /// - An outer 3 thru 6 or 18 thru 21: `DCM2_st_same_coincident(pair of h, k)` (`LABEL_148`).
     /// - Each other outer type: `false`.
     ///
+    /// Before the switch, a d node of the two (D of `h`, then E of `k`) with no fixed parameter (bit 5 of +296) and a
+    /// parallel dependence ([`Self::in_parallel_with_dependence`]) gets `lock_help_points(null)` (0x856560). After
+    /// the switch, the same d nodes get `unlock_help_points(null)` (0x8566f0), D first. The help point of a d node
+    /// with a fixed parameter is locked from `initialise_before_preprocess` (0x858500). The decompiled lines 398 thru
+    /// 735 have three copies of the switch, one for each set of locks, with the same results.
+    ///
     /// # Panics
     ///
-    /// For a d node with a fixed parameter (bit 5 of +296) or a parallel dependence (the paths of
-    /// `lock_help_points`, 0x856500), and for `DCM2_st_same_coincident` (0xa8bb90) with no ellipse partner (refer to
+    /// For `DCM2_st_same_coincident` (0xa8bb90) with no ellipse partner and no two locked partner ends (refer to
     /// [`Self::st_same_coincident_of_ellipse`]): task B.5. That function needs the
     /// help points of `DCM2_collect_bond_data`, `DCM2_gm_near_point`, `DCM2_gm_turning_point`,
     /// `DCM2_parametric_turning_bounds`, and the geometry slots 680 and 576, and no generated model reaches it.
-    fn identity_coincident_test(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
+    fn identity_coincident_test(&mut self, h: Id<Bond>, k: Id<Bond>) -> bool {
         let (d, e) = (self.bonds[h].d_node, self.bonds[k].d_node);
-        assert!(
-            (self.d_nodes[d].flags | self.d_nodes[e].flags) & D_FIXED_PARAMETER == 0,
-            "a COINCIDENT with a fixed parameter in gn_prune_identical (0xa3f4e0) comes with task B.5"
-        );
-        assert!(
-            !self.in_parallel_with_dependence(d) && !self.in_parallel_with_dependence(e),
-            "lock_help_points (0x856500) of a COINCIDENT with a parallel dependence in gn_prune_identical (0xa3f4e0) \
-             comes with task B.5"
-        );
+        let lock_d = self.d_nodes[d].flags & D_FIXED_PARAMETER == 0 && self.in_parallel_with_dependence(d);
+        let lock_e = self.d_nodes[e].flags & D_FIXED_PARAMETER == 0 && self.in_parallel_with_dependence(e);
+        for (x, lock) in [(d, lock_d), (e, lock_e)] {
+            if lock {
+                self.set_help_points_lock(x, true);
+            }
+        }
+        let result = self.identity_coincident_types(h, k);
+        for (x, lock) in [(d, lock_d), (e, lock_e)] {
+            if lock {
+                self.set_help_points_lock(x, false);
+            }
+        }
+        result
+    }
+
+    /// The switch of the COINCIDENT path of `gn_prune_identical` (0xa3f4e0) on the geometry types of the owners of the
+    /// outer bond `h` and the inner bond `k`: refer to [`Self::identity_coincident_test`]. O(1).
+    fn identity_coincident_types(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         let outer = self.geometry(self.bonds[h].g_node).kind.0;
         let inner = self.geometry(self.bonds[k].g_node).kind.0;
         // The switch at LABEL_182 (decompiled lines 606 thru 627) and LABEL_156.
@@ -411,33 +432,46 @@ impl<F: Application> System<F> {
     /// makes the help points of the two ends of each bond (`dm_help_point` and `dm_help_point_f`), and the near points
     /// of a partner end with no help point. These help points have no effect on the result for an ellipse:
     ///
-    /// - If the help points of the two partner ends are locked (+28 or +32 is 1), the result is slot 85 of the first
-    ///   partner (`parameter_values_equal`) of their two parameters: a named stop.
+    /// - If the help points of the two partner ends are locked (+28 or +32 is 1), the result is slot 85 of the
+    ///   partner of `a` (`parameter_values_equal`, [`Self::parameter_values_equal`]) with the parameter
+    ///   (`DCM2_help_point::parameter(true)`) of the partner end of `a`, then of `b` (0xa8bf96).
     /// - Else, if one of the two partners is an ellipse (the type 3), the result is `true` (decompiled lines 83 to
     ///   88).
     ///
     /// # Panics
     ///
-    /// For two locked partner ends with an ellipse partner: slot 85 of the curve, task B.5.
+    /// For a locked partner end with a help vector, and for the panics of [`Self::parameter_values_equal`].
     fn st_same_coincident_of_ellipse(&self, a: Id<Bond>, b: Id<Bond>) -> Option<bool> {
+        let partner_end = |x: Id<Bond>| {
+            let node = &self.d_nodes[self.bonds[x].d_node];
+            let end = usize::from(node.bonds[0] == x);
+            (node.data.parameters[end], node.data.vectors[end])
+        };
+        let partner_locked = |x: Id<Bond>| {
+            let (parameter, vector) = partner_end(x);
+            parameter.is_some_and(|e| e.help.locked()) || vector.is_some_and(|e| e.locked())
+        };
+        if partner_locked(a) && partner_locked(b) {
+            let globals = self.bond_globals();
+            let state = globals.view.state;
+            // `dm_help_point_f` (0x38c340): a new help point of the partner gets `new_parameter(parameter(true))` of
+            // the help object of the end.
+            let [ta, tb] = [a, b].map(|x| {
+                let end = partner_end(x).0.expect(
+                    "DCM2_help_point::parameter of a locked help vector in DCM2_st_same_coincident (0xa8bb90) comes \
+                     with task B.5",
+                );
+                let limits = crate::system::normal_help::curve_limits(&self.bond_geometry(self.other_node(x)));
+                let mut hp = crate::model::help_parameter::HelpParameter::new(false);
+                hp.new_parameter(end.help.parameter(state, true), limits, globals.epsilon);
+                hp.parameter(state, true)
+            });
+            return Some(self.parameter_values_equal(self.other_node(a), ta, tb));
+        }
         let ellipse = [a, b]
             .iter()
             .any(|&x| self.geometry(self.other_node(x)).kind == crate::model::kinds::GeometryKind::ELLIPSE);
-        if !ellipse {
-            return None;
-        }
-        let partner_locked = |x: Id<Bond>| {
-            let node = &self.d_nodes[self.bonds[x].d_node];
-            let end = usize::from(node.bonds[0] == x);
-            node.data.parameters[end].is_some_and(|e| e.help.locked())
-                || node.data.vectors[end].is_some_and(|e| e.locked())
-        };
-        assert!(
-            !(partner_locked(a) && partner_locked(b)),
-            "slot 85 (parameter_values_equal) of two locked help points of an ellipse partner in \
-             DCM2_st_same_coincident (0xa8bb90) comes with task B.5"
-        );
-        Some(true)
+        ellipse.then_some(true)
     }
 
     /// `DCM2_d_node::in_parallel_with_dependence(false)` (0x408ab0) of `d`: `true` if a different d node of the type
@@ -655,8 +689,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `conflicting_fixed_pnodes` (0xa21120), and for a constraint loop of the kind 3 ("prune_identical"): task
-    /// B.5. Also for the panics of [`Self::identity_rank`] and [`Self::make_equal_parameter_of_bonds`].
+    /// For a constraint loop of the kind 3 ("prune_identical"): task B.5. Also for the panics of
+    /// [`Self::identity_rank`], [`Self::make_equal_parameter_of_bonds`], and [`Self::conflicting_fixed_pnodes`].
     fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         /// The decompiled labels of `do_prune` after the tests of the ranks
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -792,14 +826,42 @@ impl<F: Application> System<F> {
     }
 
     /// The static `conflicting_fixed_pnodes(h1, h2)` (0xa21120) of `do_prune`: the compare of the parameters of the
-    /// fixed p nodes of the two bonds and of their equal parameter classes.
+    /// fixed p nodes of the two bonds and of their equal parameter classes. O(b) in the bonds of the two g nodes.
+    ///
+    /// g1 and g2 are the g nodes of `h1` and `h2`, and d1 and d2 their d nodes.
+    ///
+    /// 1. P1 = `DCM2_g_node::parameter_node(d1)` (0x854dc0, [`Self::existing_p_node`]) of g1, and P2 the same of g2
+    ///    with d2. If the two are fixed (+248 is 0), slot 85 of g1 (`parameter_values_equal`) of the parameters of P1
+    ///    and P2 (`DCM2_p_node::parameter_value`, 0x853440) gives `false`: the result is `true`.
+    /// 2. Else E1 = `find_equal_para(g1, o1, null, true)` with o1 the other end of d1, and E2 the same for g2. If E1
+    ///    and E2 each have a fixed p node (`n_fixed_pnode(&q)`, 0x485790, which gives the last one, Q1 and Q2), the
+    ///    result is the opposite of slot 85 of the g node of Q1 (`DCM2_p_node::parametric`) of the parameters of Q1
+    ///    and Q2. Else the result is `false`.
     ///
     /// # Panics
     ///
-    /// Always: the path is not measured (task B.5).
+    /// For the panics of [`Self::parameter_values_equal`].
     fn conflicting_fixed_pnodes(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
-        let _ = (h1, h2);
-        panic!("conflicting_fixed_pnodes (0xa21120) of DCM2_id_pruner::do_prune (0xa3e740) comes with task B.5")
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
+        let fixed = |p: Option<Id<crate::system::p_node::PNode>>| {
+            p.filter(|&p| self.p_nodes.nodes[p].fixed == crate::system::nodes::FixedState::FIXED)
+        };
+        if let (Some(p1), Some(p2)) = (fixed(self.existing_p_node(g1, d1)), fixed(self.existing_p_node(g2, d2))) {
+            let (t1, t2) = (self.p_node_parameter_value(p1), self.p_node_parameter_value(p2));
+            if !self.parameter_values_equal(g1, t1, t2) {
+                return true;
+            }
+        }
+        let last_fixed = |h: Id<Bond>| self.equal_para_of_bond(h).and_then(|e| self.last_fixed_pnode(e));
+        let Some(q1) = last_fixed(h1) else {
+            return false;
+        };
+        let Some(q2) = last_fixed(h2) else {
+            return false;
+        };
+        let (t1, t2) = (self.p_node_parameter_value(q1), self.p_node_parameter_value(q2));
+        !self.parameter_values_equal(self.parametric(q1), t1, t2)
     }
 }
 

@@ -806,16 +806,38 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0) for a geometry `g` of the d node `d` with dimension data
-    /// that is not single-geometry data: if `help_point_available(g)`, the help object of the end of `g` (the first
-    /// end with `g`) gets 0 at +28. O(1).
+    /// that is not single-geometry data: refer to [`Self::set_help_point_lock`]. O(1).
     fn unlock_help_point(&mut self, d: Id<DNode>, g: Id<GNode>) {
+        self.set_help_point_lock(d, g, false);
+    }
+
+    /// The write of `DCM2_d_node::lock_help_points(d, g)` (0x856560, `locked`) or `unlock_help_points(d, g)`
+    /// (0x8566f0) for a geometry `g` of the d node `d` with dimension data that is not single-geometry data: if
+    /// `help_point_available(g)`, the help object of the end of `g` (the first end with `g`, slot 16 of the data)
+    /// gets 1 (or 0) at +28. O(1).
+    pub(crate) fn set_help_point_lock(&mut self, d: Id<DNode>, g: Id<GNode>, locked: bool) {
         let first = g == self.bonds[self.d_nodes[d].bonds[0]].g_node;
         let kind = self.geometry(g).kind;
         let data = &mut self.d_nodes[d].data;
-        if help_point_available_at(data, first, kind)
-            && let Some(end) = data.parameters[usize::from(!first)].as_mut()
-        {
-            end.help.dword_28 = 0;
+        if !help_point_available_at(data, first, kind) {
+            return;
+        }
+        let i = usize::from(!first);
+        if let Some(end) = data.parameters[i].as_mut() {
+            end.help.dword_28 = i32::from(locked);
+        } else if let Some(end) = data.vectors[i].as_mut() {
+            end.dword_28 = i32::from(locked);
+        }
+    }
+
+    /// `DCM2_d_node::lock_help_points(null)` (0x856560, `locked`) or `unlock_help_points(null)` (0x8566f0) of the d
+    /// node `d` with dimension data that is not single-geometry data: [`Self::set_help_point_lock`] for the g node of
+    /// the bond +120, then for the g node of its pair. O(1).
+    pub(crate) fn set_help_points_lock(&mut self, d: Id<DNode>, locked: bool) {
+        let h = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        for g in [self.bonds[h].g_node, self.bonds[pair].g_node] {
+            self.set_help_point_lock(d, g, locked);
         }
     }
 
