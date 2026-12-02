@@ -21,8 +21,8 @@
 //! 10, 4, and 6 makes in the COMSOL seeds 7421, 8885, 24356, and 28856, and the guard stops there. In the COMSOL seed
 //! 32516 the first `different_directions` gives `true` 3 times, and the guard also does not stop. The port has no part
 //! of the rule: the
-//! guard [`System::guard_tangency_implies_identical`] stops where a part can act. A set with members stops before, at
-//! the guard of the geometry counts (`guard_geometry_count_rules`).
+//! guard [`System::guard_tangency_implies_identical`] stops where a part can act. The guard also reads the members of
+//! each set of the application, as the second walk does.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -43,7 +43,14 @@ impl<F: Application> System<F> {
     ///
     /// Where a part can act: the parts of the rule come with task B.4.
     pub(crate) fn guard_tangency_implies_identical(&self, p: Id<Partition>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+        let unknown = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        // The second walk gives the rule the member list (slot 26) of each set of the application.
+        let members = unknown
+            .iter()
+            .filter(|&&g| self.is_app_set(g))
+            .flat_map(|&g| self.set_members(g));
+        let nodes: Vec<Id<GNode>> = unknown.iter().copied().chain(members).collect();
+        for g in nodes {
             match self.geometry(g).kind.0 {
                 2 | 12 => {
                     assert!(

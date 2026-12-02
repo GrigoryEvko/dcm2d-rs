@@ -12,7 +12,8 @@
 //! |---|---|---|---|
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
-//! | 403, 666, 909 | the rules of the geometry counts | refer to `guard_geometry_count_rules` | `assert_counted_geometry` (module `prepare`) and the guard |
+//! | 403, 666, 2013 | `DCM2_move_passive_in_set` and `DCM2_process_scalable_sets` | +104 thru +116 more than 0 | the guards of the module `scalable_prune` |
+//! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | `assert_counted_geometry` (module `prepare`) |
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
@@ -429,46 +430,6 @@ impl<F: Application> System<F> {
     pub(crate) fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
-    }
-
-    /// The guard of the rules of `prune_overconstrained` (0x644410) that act only with a count of the geometry types 4,
-    /// 7 to 10, or 18 to 21. The port calls it at the start of the prune, because no rule of the port changes these
-    /// counters. The rules of the offset count (+36) are in the module `offset_rules`. O(n) in the nodes of the unknown
-    /// list.
-    ///
-    /// | Line | Rule | Entry test |
-    /// |---|---|---|
-    /// | 403 | `prune_identity` (+2508) and `DCM2_move_passive_in_set` (before the loop) | +116, +104, +108, or +112 more than 0 |
-    /// | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of +104, +108, and +112 is not 0 |
-    ///
-    /// The two set rules act only on a set with members: `DCM2_move_passive_in_set` calls
-    /// `DCM2_set_g_node::move_passive_set_members` (0x960b20) only for a set with a member, and
-    /// `DCM2_process_scalable_sets(P, true)` calls `process_scalable_set_1` (0x93c340) for each scalable set (the type
-    /// 7), which gives 0 at once with no member. The port runs `prune_identity` of the line 403 in the prune.
-    ///
-    /// The stop [`super::prepare::assert_counted_geometry`] stops before an other count, thus this guard stops only
-    /// without that stop.
-    ///
-    /// `DCM2_move_passive_in_set` skips a set whose slot 55 (`system(false)`) is `true`: the internal rigid set of a
-    /// spline (`process_spline_and_set_stack`, 0x9a1ad0). `gdb` measured the `wide` model of the seed 6615: the
-    /// count +116 is 1 at the second `prune_overconstrained`, and `move_passive_set_members` has no hit.
-    ///
-    /// # Panics
-    ///
-    /// For a set with members in the unknown list that is not a system node, with a set count that is not 0: task
-    /// C.1ev.
-    pub(crate) fn guard_geometry_count_rules(&self, p: Id<Partition>) {
-        let data = &self.partitions[p].global_data;
-        if data.sets == 0 && data.scalable_sets == 0 && data.uni_scalable_sets == 0 && data.bi_scalable_sets == 0 {
-            return;
-        }
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            assert!(
-                !self.is_app_set(g) || self.system_node(g) || self.set_members(g).is_empty(),
-                "DCM2_move_passive_in_set (0x79a370) and DCM2_process_scalable_sets (0x93d270) of a set with members \
-                 in prune_overconstrained (0x644410) come with task C.1ev"
-            );
-        }
     }
 
     /// `DCM2_prune_identical_parameter_equations(system)` (0xb0bb50, decompiled line 614 of `prune_overconstrained`).
@@ -1541,46 +1502,14 @@ mod tests {
     }
 
     #[test]
-    fn a_parametric_count_does_not_stop_at_the_geometry_count_rules() {
+    fn a_parametric_count_with_no_parametric_curve_gives_false_at_the_line_909() {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         let main = s.main;
         s.partitions[main]
             .global_data
             .count_geometry(crate::model::kinds::GeometryKind::PARAMETRIC);
-        s.guard_geometry_count_rules(main);
         // With no parametric curve in the unknown list, the rule of the line 909 gives `false`.
         assert!(!s.imply_in_parallel_with_dependence(main));
-    }
-
-    #[test]
-    fn an_offset_count_passes_the_geometry_count_rules() {
-        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
-        let main = s.main;
-        s.partitions[main]
-            .global_data
-            .count_geometry(crate::model::kinds::GeometryKind::OFFSET_SPLINE);
-        s.guard_geometry_count_rules(main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_move_passive_in_set (0x79a370) and DCM2_process_scalable_sets (0x93d270)")]
-    fn a_set_with_a_member_stops_at_the_geometry_count_rules() {
-        let mut app = TestApp::default();
-        app.shapes
-            .insert(1, crate::system::test_app::Shape::Set(dcm_types::enums::GType::Set));
-        app.shapes.insert(2, crate::system::test_app::Shape::Point([0.0, 0.0]));
-        let mut s = System::new(app, 1.0e-8, 1000.0);
-        let set = s.add_g(dcm_types::AppPtr::from_addr(1)).expect("a set");
-        let point = s.add_g(dcm_types::AppPtr::from_addr(2)).expect("a point");
-        let main = s.main;
-        s.partitions[main]
-            .global_data
-            .count_geometry(crate::model::kinds::GeometryKind::SET);
-        // A set with no member passes.
-        s.guard_geometry_count_rules(main);
-        let members = s.set_members_list(set);
-        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, point, Some(members), None);
-        s.guard_geometry_count_rules(main);
     }
 
     /// The points A (1), B (2), and C (3), and the two EQUAL_RELATIVE_TRANSFORM d nodes 20 (A, B, transform 10) and

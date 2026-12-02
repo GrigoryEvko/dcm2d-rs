@@ -132,6 +132,7 @@ mod rigid_freedoms;
 pub mod rigid_star;
 pub mod rigidity;
 pub mod satisfied;
+mod scalable_prune;
 pub mod set_node;
 mod set_parallels;
 mod set_resolvable;
