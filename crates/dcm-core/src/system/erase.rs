@@ -511,6 +511,14 @@ impl<F: Application> System<F> {
         );
         let av = self.geometry(v).app;
         self.app.erased_node(NodeType::VNode, v_handle(v), av);
+        self.remove_variable_g_node(v);
+    }
+
+    /// The part of `DCM2_g_node::erase` (0x5fb5b0) of [`Self::erase_variable_g_node`] after the `erased_node`
+    /// callback: the cf list of the variable goes (`DCM2_cf_node_list::erase`, 0x2d5810, which removes each term from
+    /// the stack of its e node), then the node leaves its list, and the erase frees the bond list, the geometry, and
+    /// the node. O(e·t) in the e nodes of the variable and their terms.
+    pub(crate) fn remove_variable_g_node(&mut self, v: Id<GNode>) {
         for e in self.public_variable(v).equations.clone() {
             if let Some(e_node) = self.e_nodes.get_mut(e) {
                 e_node.terms.retain(|term| term.variable != v);

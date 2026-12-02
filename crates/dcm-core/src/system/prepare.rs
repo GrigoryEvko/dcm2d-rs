@@ -1035,6 +1035,18 @@ impl<F: Application> System<F> {
             // in the system dimension list, which step 2 erased. The bit 21 of +488 is not a test, because
             // `set_partner(null)` and `initialise` clear it.
             self.erase_drag_partner(g);
+        } else if system && self.g_nodes[g].public_variable.is_some() {
+            // The variable of the terms of a p node (`initialise_before_preprocess`, 0x858500): its geometry has the
+            // application pointer of the p node at +40, and it is internal (+32 is 0). Step 2 erased its
+            // `DCM2_var_para_d_node`, whose `erase_from_v_node_erase` (0xb7fa60) took path 2. Thus
+            // `DCM2_variable_g_node::erase` (0xb7f840) finds no cf node at +528 and no ic node, and
+            // `DCM2_g_node::erase` (0x5fb5b0) of a system node sends no `erasing` notice and no `erased_node`.
+            assert!(
+                self.public_variable(g).dimension.is_none() && self.bond_lists[self.g_nodes[g].bonds].is_empty(),
+                "the erase of an internal variable with its d node or with a bond in clean_up (0xb7f840) comes with \
+                 task B.2"
+            );
+            self.remove_variable_g_node(g);
         } else {
             assert!(
                 !system,

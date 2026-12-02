@@ -236,7 +236,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps 2 and 6, and for step 3 of an angle d node that is not the internal angle d node of an arc length
+    /// For step 6, for the panics of [`Self::relaxed_parameter_value`] in step 2, and for step 3 of an angle d node that is not the internal angle d node of an arc length
     /// (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
     /// and [`dm_distance_with_globals`].
     #[must_use]
@@ -247,7 +247,10 @@ impl<F: Application> System<F> {
             return self.measure_offset_dimension(d);
         }
         if kind.0 == TYPE_46 {
-            not_ported_measure("DCM2_p_node::relaxed_parameter_value of the type 46", 0x85_3940);
+            let value = self
+                .parameter_value_p_node(d)
+                .map_or(0.0, |p| self.relaxed_parameter_value(p));
+            return (true, value);
         }
         if effective_type(node.data.kind) == ConstraintKind::ANGLE {
             // Only the internal angle d node of an arc length is measured: the public angle variables read the

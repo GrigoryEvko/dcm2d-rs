@@ -2160,6 +2160,7 @@ impl<F: Application> System<F> {
             // and each other d node a `DCM2_fixed_parameter_row(first, d, list)` (0x6dfdb0), because the byte +368 is
             // clear. Each row has one row. Refer to `numeric/parameter_row.rs`.
             46 => {
+                self.stop_at_var_para(d, "d_node_row (case 0x2E)", 0xab_1720);
                 assert!(
                     !self.interp_parameter_bond(d),
                     "the DCM2_interp_parameter_row (0x6e0180) of d_node_row (0xab1720) comes with task N.3 (part p)"
