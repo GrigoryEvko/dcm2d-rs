@@ -557,6 +557,9 @@ impl<F: Application> System<F> {
         self.subdiagram_statuses(s)
             .increment(Stat::SubdiagramHomotopyNumCalls, 1);
         self.deform_homotopy(&h);
+        // The byte +448 gets f1 = 0 of the pass (0x76043f). The fixed help points are gone after the passes, and
+        // `tidy_up` clears the byte after the first solve.
+        s.fixed_hp_pass = f[1] == 0;
         let mut status = 0;
         while !self.user_abort(false) && h.may_continue() {
             s.modified = false;
@@ -570,6 +573,7 @@ impl<F: Application> System<F> {
             let (processed, flag) = self.process_for_compute(p, s, f[0] == 0, f[1] == 0, f[6] == 0);
             if !processed {
                 self.delete_rows(s);
+                self.tidy_up_fixed_hp(s);
                 status = 0;
                 break;
             }
@@ -584,6 +588,7 @@ impl<F: Application> System<F> {
             status = result.status;
             *residual = result.residual;
             self.delete_rows(s);
+            self.tidy_up_fixed_hp(s);
             h.solves += 1;
             h.update_newton_iteration_counts(result.iterations, result.limit);
             h.succeeded = matches!(status, SOLVED_LOOSE | SOLVED_TIGHT);

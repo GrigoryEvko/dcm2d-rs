@@ -29,8 +29,6 @@
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
-//! | 798 | `DCM2_tangency_implies_identical` (0x9ee180) | none |
-//! | 813, 858 | `DCM2_equivalent_and_symmetric` (0xa62220), `DCM2_symmetry_implies_identical` (0xa6bbd0) | +52 is not 0 |
 //! | 849 | `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
@@ -48,6 +46,12 @@
 //! | 1232, 1249 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400) | none |
 //!
 //! The rules from the line 1283 are in the table of the section "The rules of the lines 1283 to 2308".
+//!
+//! Three rules of the lines 798 to 858 act in the measure of task C.1gk (task C.1gs): `DCM2_equivalent_and_symmetric`
+//! (0xa62220, line 813) has a port (the module `graph_rules::equivalent_symmetric`), `DCM2_symmetry_implies_identical`
+//! (0xa6bbd0, line 858) has a port of its case 1, its circle part, and its point part, with guards of
+//! `process_symmetric_circles_case_1` and `imply_identical_axes` (the module `graph_rules::symmetry_implies_identical`),
+//! and `DCM2_tangency_implies_identical` (0x9ee180, line 798) has a guard (the module `graph_rules::tangency_identical`).
 //!
 //! The five rules of the normals (lines 542 to 571) have a port with guards: refer to the module `normal_rules`.
 //!
@@ -323,8 +327,8 @@
 //! | 1578 | `DCM2_prune_rigid_radii` (0xa19930) | 0 | 0 | 0 | none |
 //! | 1579 | `DCM2_occ_circle_radius_distances(.., 0)` (0xa10d50) | 0 | 0 | 0 | guard (`guard_occ_circle_radius_distances`) |
 //! | 1610 | `DCM2_pp_alignment_handler::free_stage` (0x85de10) | 16,632 | 1,423 | off | port (`pp_alignment`) |
-//! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and open for the line 1619 |
-//! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 198 (with 38800 in the case 6, 10051 and 6825 in the case 12) | 0 | 41 (13 in the case 3) | port of the cases 2, 3, 6, and 12 and of the parallel lines case, open for the other cases |
+//! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and a guard for the line 1619 (`guard_circle_tangents_null_list`) |
+//! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 198: 191 in the case 2, 6 in the case 12 (5324, 6584, 6825, 10051, 12134, 33468), 1 in the case 6 (38800) | 0 | 41: 13 in the case 3, 28 in the case 2 | port of the cases 2, 3, 6, and 12 and of the parallel lines case; the other cases do not act in the measure |
 //! | 1637, 1644, 1648, 1652 | the directed distances, the relative transforms, the bonds between offsets, the splits | 0 | 0 | 5 (line 1637) | port |
 //! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | none |
 //! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | 0 | 0 | none |
@@ -336,7 +340,7 @@
 //! | 1793, 1794 | `DCM2_prune_rigid_spline_teds` (0xb0b280), `DCM2_prune_t_values` (0xb0d120) | 0 | 0 | 0 | none |
 //! | 1801 | `DCM2_imply_spline_control_constraints(.., 1)` (0x9ab940) | 8,276 | 0 | 3,618 | port |
 //! | 1811 to 1830 | `pre_process_symmetry_loops` (0xa9a430), `prune_symmetric_cpatterns` (0x7dd210), `prune_symmetries_between_patterned` (0xa75760) | 0 | 0 | 0 | none |
-//! | 1839 | `DCM2_prune_symmetry_cases` (0xa78760) | 20 (19 in `equal_distance_coincident_points_`, 1: 29103 in `prune_midpoint_case_5` of `midpoint_occs`) | 30 (`equal_distance_coincident_points_`) | 5 (the same) | port of `equal_distance_coincident_points_` (`graph_rules::symmetry_cases`), open for `prune_midpoint_case_5` |
+//! | 1839 | `DCM2_prune_symmetry_cases` (0xa78760) | 20 (19 in `equal_distance_coincident_points_`, 1: 29103 in `prune_midpoint_case_5` of `midpoint_occs`) | 30 (`equal_distance_coincident_points_`) | 5 (the same) | port of `equal_distance_coincident_points_` (`graph_rules::symmetry_cases`), guard of `prune_midpoint_case_5` |
 //! | 1850 | `DCM2_prune_miscellaneous_over_rigid` (0x76c780) | 0 | 0 | 0 | none |
 //! | 1851, 1852, 1863 | `rt_spider`, `prune_implied_by_pin`, `prune_implied_by_symmetry` | 0, 8,868, 1,302 | 0, 0, 1,714 | 0, 1,663, 256 | port |
 //! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | 0 | 0 | guard: the guard of the bond restorer in `prune_implied_by_pin` (line 1852) stops first, with the same PATTERNED count |
@@ -367,24 +371,20 @@
 //! | 2258 to 2274 | `process_defined_classes(3, ..)` (0x4bb430) and `DCM2_prune_excess_angle_constraints` (0xaed060) | 0 | 0 | 0 | none |
 //! | 2276 to 2308 | the rules of the table of the lines 2278 to 2307 above, and [`System::equal_sizes_at_prune_end`] | 56 and 19 | 175 and 45 | 4 and 1 | port of `mark_unresolvable_equal_distances` and `mark_not_resolvable_parallelograms`, none for the others |
 //!
-//! The open rules:
+//! The measure of task C.1gs:
 //!
-//! - `DCM2_constraints_implied_by_circle_tangents` with a null list (line 1619) and `prune_midpoint_case_5`
-//!   (0xa58a60) of `midpoint_occs` (line 1839) act only in the CAD seeds 13921 and 29103. These seeds stop before the
-//!   rules at a named stop: the guard of `DCM2_constraints_implied_by_equal_radii` (line 1295) and
-//!   `DCM2_prune_reflexive`. The two rules have no guard of their own, because their tests read the type classes of
-//!   the circles and lines (line 1619) and the symmetry axes of the points (line 1839) to a depth that the port does
-//!   not have.
-//! - `DCM2_mark_miscellaneous_unresolvable` (line 1633): the port has the line cases (2, 3, the parallel lines with a
-//!   fixed set, 6, and 12). The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled lines 570 to
-//!   1135), the point cases (lines 1136 to 1725), and `mark_misc_unresolvable_case_8` (the second loop) are not read.
-//!   The measure does not give the case of each CAD model: the 198 CAD models include models of these cases.
-//! - The `wide` profile: the 9,776 models after the first 10,222 are not measured. A rule with the state "none" has
-//!   no named stop for these models.
-//!
-//! Three rules before the line 1283 with no guard also act: `DCM2_tangency_implies_identical` (0x9ee180, line 798, 4
-//! CAD seeds), `DCM2_equivalent_and_symmetric` (0xa62220, line 813, 8 CAD seeds, 4 of them agree), and
-//! `DCM2_symmetry_implies_identical` (0xa6bbd0, line 858, 22 CAD seeds).
+//! - `DCM2_constraints_implied_by_circle_tangents` with a null list (line 1619) acts only in the CAD seed 13921 (the
+//!   prune at 0xa14b4e, 26 times), and `prune_midpoint_case_5` (0xa58a60) of `midpoint_occs` (line 1839) only in the
+//!   CAD seed 29103. Each one has a guard: `guard_circle_tangents_null_list` (the module `prune_late_guards`) and the
+//!   guard of the module `graph_rules::symmetry_cases`.
+//! - `DCM2_mark_miscellaneous_unresolvable` (line 1633): a breakpoint on each slot 29 call of the function and of its
+//!   cases, in the 198 CAD and the 41 `wide` models of the effect files, sees only the cases 2, 3, 6, and 12, which
+//!   have a port. The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled lines 570 to 1135), the
+//!   point cases (lines 1136 to 1725), and `mark_misc_unresolvable_case_8` (the second loop) have no port and do not
+//!   act in the measure.
+//! - The `wide` profile: the gdb effect script ran on 663 of the 9,776 models after the first 10,222 (the 163 models
+//!   that differ on main and 500 other models). No rule with the state "none" acts there. The other call sites with a
+//!   change are rules with a port or a guard.
 
 use std::collections::HashSet;
 
@@ -1214,7 +1214,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::line_through_points(q, null, null, false)` (0x5f18d0) of the point `p`: the first line at the
     /// other end of a COINCIDENT bond of `p` (`store_all_bonds(6)`, passive bonds too) whose identity class (+144) is
     /// more than 0 and is the class of the partner of a COINCIDENT bond of `q`. O(m·n) in the bonds of the two points.
-    fn line_through_points_all(&self, p: Id<GNode>, q: Id<GNode>) -> Option<Id<GNode>> {
+    pub(crate) fn line_through_points_all(&self, p: Id<GNode>, q: Id<GNode>) -> Option<Id<GNode>> {
         let first = self.all_bonds_stack(p, ConstraintKind::COINCIDENT);
         let second = self.all_bonds_stack(q, ConstraintKind::COINCIDENT);
         first.iter().map(|&h| self.other_node(h)).find(|&line| {

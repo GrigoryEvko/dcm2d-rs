@@ -396,7 +396,8 @@ impl<F: Application> System<F> {
     ///    h the step +128), Lg > m sets m. Then `regenerate_during_compute(false, true)` (0x8fd980), and Lg gets its
     ///    old value. A failure gives `false` at once.
     /// 2. Slot 80 of each child (0x6cf370 for each row class of the port, read with `gdb` from the vtables) does
-    ///    nothing. A child that is not a parametric row has no parameter (slot 29 is the base function 0x6cfae0).
+    ///    nothing. A child that is not a parametric row or a parameter row has no parameter (slot 29 is the base
+    ///    function 0x6cfae0).
     /// 3. With limits (slot 66, hi and lo) and the parametric accuracy p (slot 187): the numeric parameter of each
     ///    child on `g` (slot 29, `parameter_with_base`) with a value v > hi + p or lo − p > v gives the child the byte
     ///    +72. Before the test, a parameter fixed during the solve (+52 is 2) gets `set_value(lo)` for the limit 1
@@ -442,13 +443,18 @@ impl<F: Application> System<F> {
             if m.n_active_rows() == 0 {
                 continue;
             }
-            // Slot 29 (`parameter_with_base`) of each class other than the parametric row is the base function
-            // 0x6cfae0, which gives null.
-            let Some(p) = m.parametric.as_deref() else {
-                continue;
-            };
+            // Slot 29 (`parameter_with_base`) of each class other than the parametric row and the parameter row is the
+            // base function 0x6cfae0, which gives null. `DCM2_parameter_row::parameter_with_base` (0x6d4fc0) gives its
+            // numeric parameter (+88) if `g` is the offset base of the g node of the first bond of its d node.
             // `offset_base` (slot 13 of the node data) of a g node with no offset is the node itself.
-            let Some(q) = p.parameters.iter().find(|q| q.g == g) else {
+            let q = if let Some(p) = m.parametric.as_deref() {
+                p.parameters.iter().find(|q| q.g == g)
+            } else if let Some(r) = m.parameter.as_deref() {
+                self.parameter_row_owner(s, r).filter(|_| self.d_ends(r.d)[0] == g)
+            } else {
+                None
+            };
+            let Some(q) = q else {
                 continue;
             };
             let v = q.numeric.value;
@@ -478,8 +484,10 @@ impl<F: Application> System<F> {
     /// 2. A child whose row has no numeric parameter (slot 27), or whose d node (slot 82) has the type 25, gives
     ///    `true`. Slot 27 gives 0 for each class of the port other than `DCM2_parametric_row` (0x6cf9f0) and
     ///    `DCM2_equal_derivative_row` (0x6cfc10, its one help parameter): a dimension row, a radius row, a `pp_on_l`
-    ///    row, a singular tangent row, and a star row take the base function (0x6cf9d0). The rows of the classes that override the slot (`DCM2_normal_row`, `DCM2_parameter_row`,
-    ///    `DCM2_curve_length_row`, and `DCM2_cp_parametric_row`) are not in the port.
+    ///    row, a singular tangent row, and a star row take the base function (0x6cf9d0). A `DCM2_parameter_row`
+    ///    (0x6cf9e0) has the numeric parameter of its owner row after `get_parameters`. The rows of the other classes
+    ///    that override the slot (`DCM2_normal_row`, `DCM2_curve_length_row`, and `DCM2_cp_parametric_row`) are not in
+    ///    the port.
     /// 3. For each numeric parameter of a child on the dependent (the base of its geometry, slot 177): the span s of
     ///    its value (`span_index` with the side −1) and the control points s − p thru s (p the degree). A control
     ///    point with an identity class (+144) more than 0 and equal to the class of the dependee gives `true`.
@@ -511,12 +519,14 @@ impl<F: Application> System<F> {
             // Slot 27 (`n_numeric_parameters`) of a row that is not a parametric row is the base function 0x6cf9d0,
             // which gives 0. An equal derivative row has one help parameter (0x6cfc10 gives 1, and slot 28,
             // `numeric_parameter(0)`, 0x6cfa90, gives the numeric parameter +80 of its subdiagram parameter).
-            assert!(
-                m.parameter.is_none(),
-                "dependee_has_influence (0x714500) of a parameter row child (its numeric parameter, slot 216 \
-                 0x6cf9e0) comes with task N.3 (part p)"
-            );
-            let (d, parameters) = if let Some(p) = m.parametric.as_deref() {
+            // A parameter row (`n_numeric_parameters`, 0x6cf9e0) has one numeric parameter after `get_parameters`:
+            // the parameter of its owner row.
+            let (d, parameters) = if let Some(r) = m.parameter.as_deref() {
+                let Some(q) = self.parameter_row_owner(s, r) else {
+                    return true;
+                };
+                (r.d, core::slice::from_ref(q))
+            } else if let Some(p) = m.parametric.as_deref() {
                 (p.d, p.parameters.as_slice())
             } else if let Some(e) = m.equal_derivative.as_deref() {
                 (e.d, core::slice::from_ref(&e.parameter))
