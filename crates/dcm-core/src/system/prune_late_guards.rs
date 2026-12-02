@@ -1,11 +1,11 @@
-//! The guards of three rules of `prune_overconstrained` (0x644410) after the decompiled line 1283 that the port does
-//! not have (task C.1gk). Each guard reads the tests of its rule up to the act that the measure of task C.1gk saw, and
-//! stops there with a named panic. A guard can stop also where the original does not act, because it does not do the
-//! last tests of the act (refer to each guard).
+//! The guards of five rules of `prune_overconstrained` (0x644410) after the decompiled line 1283 that the port does
+//! not have (tasks C.1gk and C.1gp). Each guard reads the tests of its rule up to the act that the measure of task
+//! C.1gk saw, and stops there with a named panic. A guard can stop also where the original does not act, because it
+//! does not do the last tests of the act (refer to each guard).
 //!
 //! The measure: `gdb` on the original with a breakpoint on each function that changes the graph, between the call and
-//! the return of the rule, on the generated CAD profile (size 30, 39,996 models). Refer to the table of the module
-//! `prune_rules`.
+//! the return of the rule, on the generated CAD and COMSOL profiles (size 30) and on the first 10,222 models of the
+//! `wide` profile. Refer to the table of the module `prune_rules`.
 
 use dcm_frustum::app::Application;
 

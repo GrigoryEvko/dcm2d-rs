@@ -16,9 +16,12 @@
 //! 5. `prune_sym_patterned_to_fixed(unknown_list)` (0xa4df80). Then the local list goes back to
 //!    `system_dimension_list` with the sequence of the entry.
 //!
-//! The port has only step 4. The measure of task C.1gk (with `gdb` on the four generated profiles, a breakpoint on
-//! each function that changes the graph between the call and the return of the rule) sees a change only in step 4,
-//! in the CAD seeds 1425, 3102, and 7619 (size 30). Refer to the table of the module `prune_rules`.
+//! The port has only step 4. The measure of task C.1gk (with `gdb` on the CAD and COMSOL profiles and on the first
+//! 10,222 models of the `wide` profile, a breakpoint on each function that changes the graph between the call and the
+//! return of the rule) sees a change in step 4 in 19 CAD, 30 COMSOL, and 5 `wide` models (for example the CAD seeds
+//! 1425, 3102, and 7619, size 30). Step 1 changes the graph only in the CAD seed 29103: `prune_midpoint_case_5`
+//! (0xa58a60) of `midpoint_occs` prunes two d nodes (measured with `gdb`, task C.1gp). That seed stops before at
+//! `DCM2_prune_reflexive`. Refer to the table of the module `prune_rules`.
 
 use dcm_frustum::app::Application;
 
