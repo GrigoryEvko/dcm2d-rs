@@ -788,10 +788,15 @@ impl<F: Application> System<F> {
     /// prunes only with `prune_ebpl` (0x87be10), for a second object of a group or for two objects of the same fixed
     /// distance. Without such objects, the steps after the collection change nothing.
     ///
+    /// The port of the walk after the collection: an object whose hes node has a passive bond (its first bond or the
+    /// pair) has no step. The first object of each pair of classes, if its two ends are points, gives the fixed
+    /// distance of [`Self::calculate_fixed_distance`] (task C.1gt, the CAD seed 24218).
+    ///
     /// # Panics
     ///
-    /// For two objects with the same pair of classes, or an object of two points with two lines that are fixed sets
-    /// or have an active AXIS_SYMMETRY bond: the sort and the prunes come with task B.4.
+    /// For two active objects with the same pair of classes (the sort and the prunes of the group, `prune_ebpl`,
+    /// 0x87be10, and `half_spaces_match`), and for two fixed distances whose difference is not more than the linear
+    /// resolution (`prune_ebpl`): task B.4.
     pub(crate) fn ed_between_parallel_lines(&self, size: Id<GNode>) -> i32 {
         let es = self.equal_size(size);
         if es.active <= 1 {
@@ -799,6 +804,7 @@ impl<F: Application> System<F> {
         }
         let _ = self.equal_size_util_counts(size);
         let mut keys = Vec::new();
+        let mut distances = Vec::new();
         for &d in &es.hes[..es.active] {
             let [g1, g2] = self.hes_ends(d);
             let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
@@ -816,12 +822,11 @@ impl<F: Application> System<F> {
             };
             let (a, b) = (self.identity_of(lines[0]), self.identity_of(lines[1]));
             let key = (a.min(b), a.max(b));
-            let fixed = |g: Id<GNode>| {
-                self.fixed_set_node(g, None).is_some()
-                    || !self.active_stack(g, ConstraintKind::AXIS_SYMMETRY).is_empty()
-            };
-            let reads = k1 == GeometryKind::POINT && k2 == GeometryKind::POINT && lines.iter().all(|&g| fixed(g));
-            if reads || keys.contains(&key) {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            if self.bonds[h1].passive || self.bonds[h2].passive {
+                continue;
+            }
+            if keys.contains(&key) {
                 not_ported(
                     "the sort and the prunes of DCM2_prune_equal_distances_between_parallel_lines",
                     0x87_eae0,
@@ -829,8 +834,50 @@ impl<F: Application> System<F> {
                 );
             }
             keys.push(key);
+            if k1 == GeometryKind::POINT && k2 == GeometryKind::POINT {
+                distances.extend(self.calculate_fixed_distance(lines));
+            }
+        }
+        let linear = self.globals.resolutions.linear;
+        for (i, &x) in distances.iter().enumerate() {
+            if distances[i + 1..].iter().any(|&y| branch::jbe((x - y).abs(), linear)) {
+                not_ported(
+                    "prune_ebpl of two equal fixed distances in DCM2_prune_equal_distances_between_parallel_lines",
+                    0x87_be10,
+                    "B.4",
+                );
+            }
         }
         0
+    }
+
+    /// `DCM2_eqd_between_parallel_lines::calculate_fixed_distance()` (0x87baf0) of an object with the lines `lines`
+    /// (+24, +32): if each line has a fixed set or is [`Self::eff_fixed_symmetry_axis`], the distance of
+    /// `DCM2_distance_between_lines` ([`Self::distance_between_lines`], which reads the two geometries) into +48. O(b).
+    fn calculate_fixed_distance(&self, lines: [Id<GNode>; 2]) -> Option<f64> {
+        let fixed = |g: Id<GNode>| self.fixed_set_node(g, None).is_some() || self.eff_fixed_symmetry_axis(g);
+        if !fixed(lines[0]) || !fixed(lines[1]) {
+            return None;
+        }
+        self.distance_between_lines(lines[0], lines[1])
+    }
+
+    /// The static `eff_fixed_symmetry_axis(g)` (0x872370): an active AXIS_SYMMETRY bond of `g` whose star (slot 324,
+    /// then slot 288) has two lines with a fixed set (`gact_node` and `goth_node`). O(b).
+    ///
+    /// # Panics
+    ///
+    /// If the d node of such a bond has no star.
+    fn eff_fixed_symmetry_axis(&self, g: Id<GNode>) -> bool {
+        self.active_stack(g, ConstraintKind::AXIS_SYMMETRY).iter().any(|&h| {
+            let d = self.bonds[h].d_node;
+            let star = self
+                .star_of_d(d)
+                .expect("an AXIS_SYMMETRY d node has a star (slot 324 and slot 288)");
+            let fixed_line =
+                |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE && self.fixed_set_node(x, None).is_some();
+            fixed_line(self.gact_node(star)) && fixed_line(self.goth_node(star))
+        })
     }
 
     /// The line and point case of [`Self::ed_between_parallel_lines`]: the first line N of the active COINCIDENT

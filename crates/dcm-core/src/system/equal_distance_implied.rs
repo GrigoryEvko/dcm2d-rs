@@ -1,13 +1,36 @@
 //! The rules of `DCM2_constraints_implied_by_equal_distances(unknown_list, system_dimension_list, count)` (0x8d03c0,
-//! decompiled line 1283 of `prune_overconstrained`) that the port runs (task B.4).
-//!
-//! The function runs about 35 rules, and it calls each rule also after a rule that gives `true`. The port has only
-//! `imply_ed_constraints_case_1` ([`System::imply_ed_constraints_case_1`]) and `imply_ed_constraints_case_23`
-//! ([`System::imply_ed_constraints_case_23`]). The other rules are not ported: the port uses the result `false` for
-//! them.
+//! decompiled line 1283 of `prune_overconstrained`) that the port runs (tasks B.4 and C.1gt).
 //!
 //! The function runs the rules only if `system_dimension_list` is not empty. With the count 0 (the EQUAL_DISTANCE count
-//! of the global data, +60), it runs only `DCM2_imply_ed_tangent_er_circles`.
+//! of the global data, +60), it runs only `DCM2_imply_ed_tangent_er_circles`. Else it runs each rule of the table, in
+//! the sequence of the table, also after a rule that gives `true`. If a rule gives `true`, the result is `true`, else
+//! the result of `DCM2_imply_ed_tangent_er_circles`. The port uses the result `false` for each rule with no port.
+//!
+//! Measured with `gdb` (task C.1gt): a breakpoint on each graph function, with 0x8d03c0 on the stack, in the 167 CAD
+//! models of the effect file of task C.1gk (`eff-cad.tsv`, call site 0x645c0b), and the effect files of the COMSOL
+//! (261 models) and `wide` (33 models of the first 10,222) profiles. A cell gives the count of the models where the
+//! rule makes or prunes a node. A rule with no row acts in no measured model.
+//!
+//! | Rule | CAD | COMSOL | `wide` | State |
+//! |---|---|---|---|---|
+//! | `imply_ed_constraints_case_1` (0x8cac90): a PARALLEL | 134 | 224 | 24 | port ([`System::imply_ed_constraints_case_1`]) |
+//! | `imply_midpoints_from_equal_distances` (0x8cdbd0): a MIDPOINT | 22 | 30 | 5 | port ([`System::imply_midpoints_from_equal_distances`]) |
+//! | `imply_ed_constraints_from_points` (0x8ca690): a COINCIDENT | 8 | 6 | 2 | open |
+//! | `imply_ed_case_18` (0x8c0990) | 6 | 4 | 5 | open |
+//! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | open |
+//! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | open |
+//! | `imply_ed_case_9` (0x8c2040) | 1 | 0 | 0 | open |
+//! | `imply_ed_case_5` (0x8c4aa0) | 0 | 1 | 0 | open |
+//! | `imply_ed_constraints_case_23` (0x8c3510): an IDENTICAL | 0 | 0 | 0 | port ([`System::imply_ed_constraints_case_23`]) |
+//!
+//! The rules with no act in the measure and no port: `imply_ed_case_3` (0x8c60f0), `_4` (0x8beb60), `_8` (0x8beee0),
+//! `_12` (0x8be5a0), `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_14`
+//! (0x8c8650), `_22` (0x8c2af0), `_24` (0x8cabc0), `_28` (0x8ca010), `_29` (0x8c9f40), `_31` (0x8c9860), `_32`
+//! (0x8c9e90), `_33` (0x8c67c0), and `_34` (0x8cfb20), `DCM2_prune_imply_equal_distance_case_1` (0x8aa2e0), `_2`
+//! (0x897700), and `_12` (0x8a8f60), `imply_ed_constraints_from_circles` (0x8cb3f0), `imply_ed_constraints_from_lines`
+//! (0x8ca0e0), `imply_tangents_on_offset_profile` (0x8c87e0), `DCM2_imply_equal_distance_rectangle_symmetries`
+//! (0x8b4260), `imply_tangents_due_to_concentric_ed_circles` (0x8cf9a0), `DCM2_prune_imply_ed_equilaterals(.., 1)`
+//! (0x8b4aa0), and `DCM2_imply_ed_tangent_er_circles` (0x8a69d0). These rules have no named stop (task C.1gt, open).
 
 use std::collections::HashSet;
 
@@ -41,7 +64,9 @@ impl<F: Application> System<F> {
             return false;
         }
         let case_1 = self.imply_ed_constraints_case_1(p);
-        self.imply_ed_constraints_case_23(p) || case_1
+        let case_23 = self.imply_ed_constraints_case_23(p);
+        let midpoints = self.imply_midpoints_from_equal_distances(p);
+        case_1 || case_23 || midpoints
     }
 
     /// The static `imply_ed_constraints_case_23(unknown_list, system_dimension_list, count, global data)` (0x8c3510):
