@@ -152,10 +152,10 @@ impl<F: Application> System<F> {
         }
         // `LABEL_17`: v13 of the decompiled function.
         let few_parts = if set_free {
-            match c.part_count {
-                2 => not_ported("the concentric test of two parts"),
-                n => n <= 2,
+            if c.part_count == 2 && self.concentric_parts(c.parts[0], c.parts[1]) {
+                return 0;
             }
+            c.part_count <= 2
         } else if c.part_count != 0 {
             return 0;
         } else {
@@ -167,6 +167,19 @@ impl<F: Application> System<F> {
         let code = self.rigid_set_code(&c);
         self.set_s_index_case(set, SIndexCase::LARGE);
         code
+    }
+
+    /// The test of two parts at `LABEL_17` (0x95f8a0): `true` if the alias (slot 3 of the geometry, 0 for a point, a
+    /// circle, and a fixed radius circle) of the two parts is 0 and their positions are concentric
+    /// (`DCM2_geometries_concentric(a, b, L, A)`, the reads of `b` first). The alias of `b` and the positions are read
+    /// only for an alias 0 of `a`. Then the code is 0. O(1).
+    fn concentric_parts(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        if ga.alias().0 != 0 || gb.alias().0 != 0 {
+            return false;
+        }
+        let view = self.bond_globals().view;
+        super::failure::rig::geometries_concentric(&ga, &gb, self.globals.linear_accuracy, &view)
     }
 
     /// Step 4 of [`Self::rigid_set_resolvable`]: the member `m` becomes a part (`LABEL_112`). O(1).

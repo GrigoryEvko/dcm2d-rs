@@ -156,7 +156,10 @@ impl<F: Application> System<F> {
         } else {
             Vec::new()
         };
+        // A `DCM2_temp_ds_g_node_list` of the system (decompiled line 106): slot 6 of the list gives the partition, thus
+        // `idim_sys` of a set in the list is the partition (measured with `gdb` in the wide seed 7007).
         let temp = self.g_lists.insert(NodeList::new());
+        self.owner.insert(temp, p);
         move_list(self, unresolved, temp);
         // `inserted` of the decompiled text (0x6491e5): a numeric solve of a result 3. +3280 is null, and
         // `solving_for_foa` is false.
@@ -256,6 +259,7 @@ impl<F: Application> System<F> {
         };
         move_list(self, temp, target);
         self.g_lists.remove(temp);
+        self.owner.remove(&temp);
         // LABEL_47: with no plan node and `a5`, each node of the stack goes to the head of its list, from the top of
         // the stack (the old tail). Thus the old order comes back.
         if !result {

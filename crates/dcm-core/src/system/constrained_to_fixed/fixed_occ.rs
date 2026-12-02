@@ -307,35 +307,119 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The walk of the members of the sets after `fixed_occ_case_7` (decompiled lines 1838 thru 1987): each point
-    /// member of a set (the type bits 0x4000380) with more than one node in its identicals (`stack_identicals`) looks
-    /// for a COINCIDENT to a line of a different set, and prunes it. O(n · m).
+    /// The walk of the members of the sets after `fixed_occ_case_7` (decompiled lines 1838 thru 1987). O(n · m · b²).
+    ///
+    /// For each set S of the unknown list, from the head, and each point member P of S with more than one node in its
+    /// identicals (`stack_identicals`): each identical I, from the top, in a set T that is not S, gives its active
+    /// COINCIDENT bonds (`store_all_active(6)`, from the top). For each bond to a line L in T with more than one
+    /// identical: each identical K of L, from the top, that is in S and is coincident to P (`DCM2_g_node::coincident_to`)
+    /// is a line of S on the point of S, while L is a line of T on the point I of T. If an identity path goes from K to
+    /// L (`DCM2_g_node::store_identical_to`), and a path of PARALLEL or PERPENDICULAR bonds goes from K to the identity
+    /// class of L (`store_path_to(L, 2)`), the d node of the first bond of the identity path from K gets slot 58
+    /// (`prune(14)`).
     ///
     /// # Panics
     ///
-    /// For a point member with identicals: the walk of its COINCIDENT bonds comes with task C.1gm. Also for a set that
-    /// is not rigid with members: `regenerate_parametrics` (slot 226, decompiled lines 1989 thru 2003) comes with task
-    /// C.1gm.
+    /// For a set that is not rigid with members: `regenerate_parametrics` (slot 226, decompiled lines 1989 thru 2003)
+    /// comes with task C.1gm. Also for the panics of [`Self::fo_prune`].
     fn fo_set_member_identicals(&mut self, unknown: Id<crate::model::list::NodeList<GNode>>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if !self.is_app_set(g) {
+        for s in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if !self.is_app_set(s) {
                 continue;
             }
-            for m in self.set_members(g) {
-                if self.geometry(m).kind == GeometryKind::POINT {
-                    assert!(
-                        self.stack_identicals(m).len() <= 1,
-                        "the COINCIDENT walk of a point member with identicals in DCM2_prune_constrained_to_fixed \
-                         (0x4fc030) comes with task C.1gm"
-                    );
+            for p in self.set_members(s) {
+                if self.geometry(p).kind != GeometryKind::POINT {
+                    continue;
+                }
+                let identicals = self.stack_identicals(p);
+                if identicals.len() <= 1 {
+                    continue;
+                }
+                for &i in identicals.iter().rev() {
+                    let Some(t) = self.my_set(i).filter(|&t| t != s) else {
+                        continue;
+                    };
+                    let mut bonds = Vec::new();
+                    self.store_active_bonds_of_kind(i, ConstraintKind::COINCIDENT, None, &mut bonds);
+                    for &h in bonds.iter().rev() {
+                        let l = self.other_node(h);
+                        if self.geometry(l).kind != GeometryKind::LINE || self.my_set(l) != Some(t) {
+                            continue;
+                        }
+                        let lines = self.stack_identicals(l);
+                        if lines.len() <= 1 {
+                            continue;
+                        }
+                        for &k in lines.iter().rev() {
+                            if self.my_set(k) != Some(s) || !self.coincident_to(k, p) {
+                                continue;
+                            }
+                            let mut path = Vec::new();
+                            if !self.fo_store_identical_to(k, l, &mut path, None) {
+                                continue;
+                            }
+                            let first = *path.last().expect("an identity path has a bond");
+                            let d = self.bonds[first].d_node;
+                            if self.fo_store_angled_path_to(k, l, &mut HashSet::new()) {
+                                self.fo_prune(d);
+                            }
+                        }
+                    }
                 }
             }
             assert!(
-                self.geometry(g).kind.0 == 10 || self.set_members(g).is_empty(),
+                self.geometry(s).kind.0 == 10 || self.set_members(s).is_empty(),
                 "regenerate_parametrics (slot 226) of a set that is not rigid in DCM2_prune_constrained_to_fixed \
                  (0x4fc030) comes with task C.1gm"
             );
         }
+    }
+
+    /// `DCM2_g_node::store_identical_to(target, stack, from)` (0x5ebc20) of `g`: a depth-first walk of the active
+    /// identity bonds (bit 0 of d node +296), from the head of each bond list, that does not go back through the bond
+    /// `from`. A bond to `target` gives `true`. On the way back each bond of the path goes onto `path`, thus the top of
+    /// `path` is the first bond from `g`. The walk has no visited flag: it can come back to a node through a different
+    /// bond, as the original does. O(b^k) for a path of k bonds.
+    fn fo_store_identical_to(
+        &self,
+        g: Id<GNode>,
+        target: Id<GNode>,
+        path: &mut Vec<Id<crate::system::nodes::Bond>>,
+        from: Option<Id<crate::system::nodes::Bond>>,
+    ) -> bool {
+        for h in self.active_bonds(g) {
+            if Some(h) == from || self.d_nodes[self.bonds[h].d_node].flags & 1 == 0 {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            if other == target || self.fo_store_identical_to(other, target, path, Some(pair)) {
+                path.push(h);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_g_node::store_path_to(target, 2, null)` (0x5fc440 and `store_path_to_fl`, 0x5eb8e0) of `g`: `g` gets the
+    /// flag, then each active bond of `g`, from the head, to a node with no flag: a PARALLEL or a PERPENDICULAR (the
+    /// mask 2) to a node of the identity class of `target` (+144, more than 0) gives `true`, and to another node
+    /// continues the walk there. The other bonds, and with the mask 2 also an identity bond of another type, do not
+    /// continue. O(n + b) in the walk.
+    fn fo_store_angled_path_to(&self, g: Id<GNode>, target: Id<GNode>, flag: &mut HashSet<Id<GNode>>) -> bool {
+        flag.insert(g);
+        let class = self.g_nodes[target].identity_class;
+        for h in self.active_bonds(g) {
+            let other = self.other_node(h);
+            if flag.contains(&other) || !matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 4 | 5) {
+                continue;
+            }
+            let own = self.g_nodes[other].identity_class;
+            if (own > 0 && own == class) || self.fo_store_angled_path_to(other, target, flag) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Slot 58 of a d node with the status 14 (`DCM2_d_node::prune(14)`, 0x4145f0), refer to

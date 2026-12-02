@@ -186,7 +186,7 @@ impl<F: Application> System<F> {
         let mut i = 0;
         while i < self.g_nodes[star].bond_counts.0[0] {
             let Some(cur) = h else { break };
-            let partner = self.other_node(cur);
+            let partner = self.graph_node(self.other_node(cur));
             self.move_now_resolvable_to_unknown_list(p, partner, unknown);
             h = self.bonds[cur].links.next();
             i += 1;

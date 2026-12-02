@@ -222,7 +222,15 @@ impl<F: Application> System<F> {
             IdentityCase::Walk => n + i32::from(self.prune_identity_class(g, n, a2, None)),
             IdentityCase::Own => {
                 self.g_nodes[g].identity_class = n;
-                n + 1
+                let mut next = n + 1;
+                // The sets (the types 7 thru 10): each member, from the head of the member list (slot 26), gets its
+                // class after the set.
+                if self.geometry(g).kind.0 != 4 && self.is_app_set(g) {
+                    for m in self.set_members(g) {
+                        next = self.partition_identities(m, next, a2);
+                    }
+                }
+                next
             }
             IdentityCase::None => {
                 self.g_nodes[g].identity_class = -1;
@@ -243,7 +251,7 @@ impl<F: Application> System<F> {
     ///    unbreakable d node (bits 0 and 1) whose other node o has a class that is not m: o gets m, and
     ///    `identity_unbreakable_class(x, m)` ([`Self::identity_unbreakable_class`]) runs on the other node x of each
     ///    unbreakable bond of o.
-    /// 2. g gets `a1`. If g is fixed or frozen (+140 is 0 or 1), or `my_set(g)` is not null (no set in the slice): each
+    /// 2. g gets `a1`. If g is fixed or frozen (+140 is 0 or 1), or `my_set(g)` is not null (a set member): each
     ///    of the first c bonds to the first passive one (+52) with a between-fixed d node, whose other node has the
     ///    class m, gets `prune_identity_class(other, a1, false, d)` ([`Self::fixed_identity_bonds`]).
     ///
@@ -290,7 +298,7 @@ impl<F: Application> System<F> {
             }
             let fixed_or_frozen = (0..=1).contains(&self.g_nodes[g].fixed.0);
             self.g_nodes[g].identity_class = a1;
-            if fixed_or_frozen {
+            if fixed_or_frozen || self.my_set(g).is_some() {
                 self.fixed_identity_bonds(g, a1, mark);
             }
         }
