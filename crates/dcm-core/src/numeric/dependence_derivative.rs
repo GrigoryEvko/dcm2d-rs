@@ -511,6 +511,11 @@ impl<F: Application> System<F> {
             // Slot 27 (`n_numeric_parameters`) of a row that is not a parametric row is the base function 0x6cf9d0,
             // which gives 0. An equal derivative row has one help parameter (0x6cfc10 gives 1, and slot 28,
             // `numeric_parameter(0)`, 0x6cfa90, gives the numeric parameter +80 of its subdiagram parameter).
+            assert!(
+                m.parameter.is_none(),
+                "dependee_has_influence (0x714500) of a parameter row child (its numeric parameter, slot 216 \
+                 0x6cf9e0) comes with task N.3 (part p)"
+            );
             let (d, parameters) = if let Some(p) = m.parametric.as_deref() {
                 (p.d, p.parameters.as_slice())
             } else if let Some(e) = m.equal_derivative.as_deref() {

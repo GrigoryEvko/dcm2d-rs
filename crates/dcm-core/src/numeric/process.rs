@@ -33,6 +33,7 @@ use dcm_frustum::app::Application;
 
 use super::children::{Record, index_record};
 use super::equal_derivative_row::EqualDerivativeRow;
+use super::parameter_row::{ParameterRow, ParameterRowKind};
 use super::parametric_row::{ParametricRow, SubdiagramParameter};
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
@@ -124,6 +125,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_equal_derivative_row` (vtable 0xdf0680) and its subclasses, or `None` for the other rows.
     /// `d` is the internal d node of the row. Refer to `numeric/equal_derivative_row.rs`.
     pub equal_derivative: Option<Box<EqualDerivativeRow>>,
+    /// The fields of a `DCM2_fixed_parameter_row` (vtable 0xded7c0) or a `DCM2_equal_parameter_row` (vtable 0xdeda80),
+    /// or `None` for the other rows. `d` is the PARAMETER_VALUE d node of the row. Refer to `numeric/parameter_row.rs`.
+    pub parameter: Option<Box<ParameterRow>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -161,6 +165,7 @@ impl MatrixRow {
             parametric: None,
             midstar: None,
             equal_derivative: None,
+            parameter: None,
             occ: false,
         }
     }
@@ -195,6 +200,7 @@ impl MatrixRow {
             parametric: None,
             midstar: None,
             equal_derivative: None,
+            parameter: None,
             occ: false,
         }
     }
@@ -411,8 +417,9 @@ impl<F: Application> System<F> {
         }
         self.make_rows(s, false);
         self.copy_angle_scales(s, &angle_scales);
-        // Slot 432 of each row gives 1. Then slot 272 (`allocate_variables`) of each row gives the help parameters
-        // their unknowns after the unknowns of the members.
+        // Slot 432 of each row gives 1 (`get_parameters` of a parameter row). Then slot 272 (`allocate_variables`) of
+        // each row gives the help parameters their unknowns after the unknowns of the members.
+        self.parameter_get_parameters(s);
         Self::allocate_row_variables(s);
         if !scaling_fixed && self.scale_row_allowed(s) {
             self.make_scale_row(s, "process_for_resolve", 0xac_8c8b);
@@ -549,9 +556,10 @@ impl<F: Application> System<F> {
         s.size_256 = self.largest_dimension_value(s);
         self.update_number_size(p, s);
         self.copy_angle_scales(s, &angle_scales);
-        // Decompiled lines 736 thru 780: slot 432 of each row gives 1, and slot 272 (`allocate_variables`) of each row
-        // gives the help parameters of a parametric row their unknowns after the unknowns of the members. The list
-        // +320 is empty.
+        // Decompiled lines 736 thru 780: slot 432 of each row gives 1 (`get_parameters` of a parameter row), and slot
+        // 272 (`allocate_variables`) of each row gives the help parameters of a parametric row their unknowns after the
+        // unknowns of the members. The list +320 is empty.
+        self.parameter_get_parameters(s);
         Self::allocate_row_variables(s);
         if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
             self.make_scale_row(s, "process_for_compute", 0xac_9f37);
@@ -1818,6 +1826,21 @@ impl<F: Application> System<F> {
                 s.rows.push(row);
                 continue;
             }
+            if let Some((d, kind)) = state.parameter.take() {
+                // The constructors (0x6dfdb0, 0x6e1480): the base `DCM2_matrix_row` with the v record of the d node and
+                // one row, the regenerate of the two ends, then the fields of the row.
+                assert!(
+                    !minimum,
+                    "the parameter row of a minimum d node (d_node_row, 0xab1720) is not in the slice"
+                );
+                self.regenerate_row_ends(s, d, &mut regenerated);
+                s.v[j].set_nrows(1);
+                let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+                row.parameter = Some(Box::new(self.make_parameter_row(d, kind)));
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
             if let Some(row) = state.dependence.take() {
                 // The base constructor (0x6da2b0) gives one row with the number −1 to the v record, and the row goes
                 // into the list +344, not into +304. Thus m does not change. The fields of the row do not read the
@@ -1896,7 +1919,8 @@ impl<F: Application> System<F> {
     ///   [`Self::allocate_equivalence_bond`].
     /// - A tangent (case 7) with +376 clear and no set end: `angular_tangent_required` (0xaaad80) needs two
     ///   regenerated parametric ends. Then [`Self::check_singular_tangent_row`] and `check_scalable_set_tangent_row`
-    ///   (0x97b860) give no row, and LABEL_4 goes to `d_node_row`.
+    ///   (0x97b860) give no row, and LABEL_4 makes a parametric row for an alias parametric end without the bit 4 of
+    ///   +296 ([`Self::parametric_or_special_row`]). Else `d_node_row`.
     /// - An equal radius (case 12) of two circles, and the types 44 and 45, give no row.
     /// - A PARALLEL (case 4) gets a row from [`Self::make_angle_constraint_row`].
     /// - A coincident (case 6) with the bit 0 or 2 of +296 goes to [`Self::allocate_equivalence_bond`].
@@ -1936,6 +1960,11 @@ impl<F: Application> System<F> {
                     !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
                     "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
                 );
+                // LABEL_4: the effective type of a TANGENT is DISTANCE (slot 155 is 0). Without the bit 4 of +296, an
+                // alias parametric end gets `special_parametric_row` (0x458080) or a `DCM2_parametric_row`.
+                if self.d_nodes[d].flags & 4 == 0 && (self.an_alias_parametric(g1) || self.an_alias_parametric(g2)) {
+                    return Some(self.parametric_or_special_row(s, d, state));
+                }
                 self.d_node_row(s, d, state)
             }
             12 if circle(g1) && circle(g2) => None,
@@ -1990,9 +2019,11 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types of the switch with a row of a different class: the curve length (25), the pattern (42), the
-    /// parameter rows (46 and 49 to 59), the ERT (65), the t value (71), the equal t (72), and the ted rows (73 to 77,
-    /// 80). The symmetries (40 and 41) give their star to `state` (refer to [`Self::make_star_row`]), and the midstar
-    /// d nodes (47 and 48) give their midpoint star (refer to `numeric/midstar_row.rs`).
+    /// interpolation parameter row of the type 46, the types 49 to 59 that are not internal equal derivatives, the ERT
+    /// (65), the t value (71), the equal t (72), and the ted rows (73 to 77, 80). The symmetries (40 and 41) give their
+    /// star to `state` (refer to [`Self::make_star_row`]), the midstar d nodes (47 and 48) give their midpoint star
+    /// (refer to `numeric/midstar_row.rs`), and a PARAMETER_VALUE (46) gives the class of its parameter row (refer to
+    /// `numeric/parameter_row.rs`).
     fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let rows = usize::try_from(node.rows).unwrap_or(0);
@@ -2055,7 +2086,24 @@ impl<F: Application> System<F> {
                 state.equal_derivative = Some(d);
                 Some(2)
             }
-            25 | 42 | 46 | 49..=59 | 65 | 71..=77 | 80 => {
+            // Case 0x2E: slot 78 (`var_para_d_node`) is the base function, thus `interp_parameter_bond` decides first.
+            // Then an internal equal parameter value gets a `DCM2_equal_parameter_row(first, d, list)` (0x6e1480),
+            // and each other d node a `DCM2_fixed_parameter_row(first, d, list)` (0x6dfdb0), because the byte +368 is
+            // clear. Each row has one row. Refer to `numeric/parameter_row.rs`.
+            46 => {
+                assert!(
+                    !self.interp_parameter_bond(d),
+                    "the DCM2_interp_parameter_row (0x6e0180) of d_node_row (0xab1720) comes with task N.3 (part p)"
+                );
+                let kind = if node.equal.is_some() {
+                    ParameterRowKind::Equal
+                } else {
+                    ParameterRowKind::Fixed
+                };
+                state.parameter = Some((d, kind));
+                Some(1)
+            }
+            25 | 42 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),

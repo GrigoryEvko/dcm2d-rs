@@ -259,7 +259,7 @@ impl<F: Application> System<F> {
     ///
     /// For a spline with no limits, and for a condition of the class that is not near an end (the compares of the
     /// other conditions with slot 85): task B.3.
-    fn interp_parameter_bond(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn interp_parameter_bond(&self, d: Id<DNode>) -> bool {
         let interp =
             |g: Id<GNode>| self.geometry(g).kind == GeometryKind::SPLINE && self.spline(g).dependence == INTERP;
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
