@@ -2368,7 +2368,7 @@ impl<F: Application> System<F> {
                     }
                 } else {
                     self.d_move_dependent(p, d, unknown);
-                    let partner = self.other_node(cur);
+                    let partner = self.graph_node(self.other_node(cur));
                     self.move_now_resolvable_to_unknown_list(p, partner, unknown);
                 }
                 n = self.g_nodes[g].bond_counts.0[0];
