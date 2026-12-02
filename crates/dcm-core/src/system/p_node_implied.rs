@@ -76,6 +76,20 @@ impl<F: Application> System<F> {
     /// PARAMETER_VALUE gives its p node.
     #[must_use]
     pub fn find_equal_para(&self, g1: Id<GNode>, g2: Id<GNode>, p: Id<PNode>, active_only: bool) -> Option<Id<GNode>> {
+        self.find_equal_para_of(g1, g2, Some(p), active_only)
+    }
+
+    /// [`Self::find_equal_para`] with the p node `p`, or with a null p node (`None`): then the first bond of an
+    /// internal equal dimension to `g2` gives the result, with no test of `equal_para_pnode`. Slot 275 of a d node
+    /// that is not of an equal parameter gives null. O(b) in the bonds of `g1`.
+    #[must_use]
+    pub(crate) fn find_equal_para_of(
+        &self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        p: Option<Id<PNode>>,
+        active_only: bool,
+    ) -> Option<Id<GNode>> {
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds);
         let count = if active_only {
             usize::try_from(self.g_nodes[g1].bond_counts.0[0]).unwrap_or(0)
@@ -87,7 +101,7 @@ impl<F: Application> System<F> {
             // hold a bond of an erased d node here, thus the read stays.
             let d = self.bonds[h].d_node;
             let internal = self.d_nodes.get(d).is_some() && self.an_internal_equal_dimension(d);
-            if internal && self.partner(h) == g2 && self.equal_para_pnode(d) == Some(p) {
+            if internal && self.partner(h) == g2 && p.is_none_or(|p| self.equal_para_pnode(d) == Some(p)) {
                 return self.equal_para_of(d);
             }
         }

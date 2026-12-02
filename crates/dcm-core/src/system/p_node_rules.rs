@@ -105,14 +105,16 @@ impl<F: Application> System<F> {
     ///    to the class of R. Else a line, a circle, or an ellipse R gets `make_constraint(Q, COINCIDENT, R, D, null,
     ///    null, NOT_SPECIFIED, false, true)` (0x5f12d0): the d node goes onto the first stack of the imply object
     ///    (+1024), and Y onto the second (+2080, [`super::Partition::equal_para_implied`]). The result becomes `true`.
+    ///    A point R gets `make_constraint(Q, IDENTICAL, R, D, null, null, NOT_SPECIFIED, false, true)`
+    ///    ([`Self::make_identical`]) with no push, and the function returns `true` at once (decompiled lines 202 to
+    ///    216).
     ///
     /// `gdb` measured step 3 in the wide session of the seed 19533: R is the line T of the NORMAL, the bonds of P give
     /// no class 3 of T in the first call, and the COINCIDENT of P and T follows. The second call finds it.
     ///
     /// # Panics
     ///
-    /// For a point R (an IDENTICAL, whose make ends the function) and a curve R (a COINCIDENT with a help parameter),
-    /// task B.3.
+    /// For a curve R (a COINCIDENT with a help parameter), task B.3.
     fn imply_ep_case_1(&mut self, size: Id<GNode>) -> bool {
         let es = self.equal_size(size);
         let active = es.hes[..es.active.min(es.hes.len())].to_vec();
@@ -161,10 +163,10 @@ impl<F: Application> System<F> {
                     self.partitions[p].equal_para_implied.push((made, y));
                     result = true;
                 }
-                0 => not_ported(
-                    "the IDENTICAL of two points of DCM2_equal_para_imply::imply_ep_case_1 (make_constraint(8))",
-                    0x46_98e0,
-                ),
+                0 => {
+                    let _ = self.make_identical(p, q, r, list);
+                    return true;
+                }
                 4..=6 | 18..=21 => not_ported(
                     "the COINCIDENT with a help parameter of DCM2_equal_para_imply::imply_ep_case_1",
                     0x46_98e0,

@@ -487,7 +487,7 @@ impl<F: Application> System<F> {
     /// The internal status of the state (`DCM2_s_node::status`, 0x9d6f90) and the stored status (+84 for 0, +88 for 1)
     /// change places with `set_status` (slot 29), only if they are different. Then, for 0, +496 changes places with
     /// +504, and +508 with +516. For 1, the rotation of the qwords +496 and +508 by 32 bits changes +496 with +500,
-    /// and +508 with +512. The slice has no p nodes.
+    /// and +508 with +512. Then the p nodes of the node toggle their statuses (refer to the body).
     ///
     /// The node data of a spline has its own two slots (`DCM2_spline_g_node_data::toggle_status`, 0x989460, and
     /// `toggle_to_inter_status`, 0x989560): before the base function, each condition of the list +344, from the head,
@@ -508,6 +508,17 @@ impl<F: Application> System<F> {
         let previous = 1 - which;
         std::mem::swap(&mut node.status, &mut node.previous_status[previous]);
         std::mem::swap(&mut node.underdefined, &mut node.previous_underdefined[previous]);
+        // Each p node of the list +184, from the head: `DCM2_p_node::toggle_status` (0x8533a0) for 0, and
+        // `toggle_to_inter_status` (0x8533e0) for 1. The internal status of the state and the stored status (+84 or
+        // +88) change places only if they are different. Then the rotation by 32 bits of the qword +252 (for 0) or
+        // +256 (for 1): the status +256 changes places with +252 or with +260.
+        for p in self.p_nodes_of_g(g) {
+            let node = &mut self.p_nodes.nodes[p];
+            if node.s_status[k] != node.stored_status[which] {
+                std::mem::swap(&mut node.s_status[k], &mut node.stored_status[which]);
+            }
+            std::mem::swap(&mut node.status, &mut node.previous_status[which]);
+        }
     }
 
     /// `DCM2_v_node::toggle_status()` (0xb860b0) for `which` 0, and `toggle_to_inter_status()` (0xb86100) for `which`

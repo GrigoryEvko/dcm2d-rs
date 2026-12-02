@@ -433,7 +433,7 @@ impl<F: Application> System<F> {
                     unreachable!("a DCM2_equal_der has the type 14 (VECTOR)")
                 }
                 EqualSizeKind::Para => {
-                    panic!("DCM2_equal_para::canonical_modify_ng (0x481660) comes with task B.3")
+                    self.equal_para_canonical_modify(r.node, increments[0], r.parameter_scale);
                 }
             },
             14 if self.g_nodes[r.node].equal_size.is_some() => {
