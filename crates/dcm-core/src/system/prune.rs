@@ -386,7 +386,13 @@ impl<F: Application> System<F> {
         }
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let _ = self.imply_spline_control_constraints(unknown, system, true);
-        if self.abort_tests(5) {
+        if self.abort_tests(4) {
+            return false;
+        }
+        // `DCM2_prune_symmetry_cases` (line 1839, the module `graph_rules::symmetry_cases`) after the fourth of the
+        // five tests of the lines 1806 to 1846.
+        self.prune_symmetry_cases(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.rt_spider(p);
