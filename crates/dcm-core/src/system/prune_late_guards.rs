@@ -90,6 +90,66 @@ impl<F: Application> System<F> {
         matches!(self.geometry(g).kind.0, 2 | 12)
     }
 
+    /// The guard of `DCM2_constraints_implied_by_circle_tangents(unknown_list, null, global)` (0xa14450, decompiled
+    /// line 1619 of `prune_overconstrained`). O(c·b²) for c circles with b TANGENT and DISTANCE bonds.
+    ///
+    /// With a null list, the rule reads each circle C (the types 2 and 12) of `unknown_list` with no flag (the flag
+    /// goes to C and its identicals). C must have a concentric point Z (`concentric_point(false)`), and the r node of
+    /// the first radius bond of C (the list +176, `DCM2_hr_node::radius_node`) must be a rigid (+232 bit 0) RADIUS.
+    /// With r its value (slot 95), each active TANGENT of C (`store_all_active(7)`, from the top) to a line L gives:
+    ///
+    /// 1. If r is 0 and Z is coincident to L (`coincident_to`): slot 58 of the TANGENT with the status 14 (0xa14b4e).
+    /// 2. Else the first active DISTANCE of Z (`store_all_active(0)`) to L whose d node is rigid with the value r (the
+    ///    compare is exact): slot 58 of that DISTANCE with the status 14.
+    ///
+    /// After one prune the rule goes to the next circle. The second part of the rule (decompiled lines 549 to 1186,
+    /// with the TANGENT count of the global data) makes no change in the measure.
+    ///
+    /// Measured with `gdb` (a breakpoint on each make and prune of the rule, task C.1gs): only the CAD seed 13921
+    /// (size 30) acts, 26 times at 0xa14b4e. That seed stops before at the guard of
+    /// `DCM2_constraints_implied_by_equal_radii`.
+    ///
+    /// # Panics
+    ///
+    /// For a prune of the first part: task B.4.
+    pub(crate) fn guard_circle_tangents_null_list(&self, p: Id<Partition>) {
+        for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.circle_type(c) {
+                continue;
+            }
+            let Some(centre) = self.concentric_point(c, false) else {
+                continue;
+            };
+            let Some(list) = self.g_nodes[c].radius_bonds else {
+                continue;
+            };
+            let Some(&first) = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list).first() else {
+                continue;
+            };
+            let r = self.radius_bonds[first].r_node;
+            if !self.r_nodes[r].rigid || self.r_nodes[r].kind != ConstraintKind::RADIUS {
+                continue;
+            }
+            let radius = self.r_nodes[r].data.value();
+            for h in self.active_stack(c, ConstraintKind::TANGENT) {
+                let line = self.other_node(h);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                let through_centre = radius == 0.0 && self.coincident_to(centre, line);
+                let measured = self.active_stack(centre, ConstraintKind::DISTANCE).iter().any(|&k| {
+                    let d = self.bonds[k].d_node;
+                    self.other_node(k) == line && self.d_nodes[d].rigid && self.d_nodes[d].data.value() == radius
+                });
+                assert!(
+                    !through_centre && !measured,
+                    "the prune of DCM2_constraints_implied_by_circle_tangents (0xa14450) with a null list comes with \
+                     task B.4"
+                );
+            }
+        }
+    }
+
     /// The guard of `DCM2_constraints_implied_by_equal_radii(unknown_list, system_dimension_list, +56, global)`
     /// (0x8db5f0, decompiled line 1295 of `prune_overconstrained`). O(c·b³) for c circles with b COINCIDENT bonds.
     ///

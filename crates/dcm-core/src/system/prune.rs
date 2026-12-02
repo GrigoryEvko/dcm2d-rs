@@ -335,6 +335,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(4) {
             return false;
         }
+        self.guard_circle_tangents_null_list(p);
         self.mark_miscellaneous_unresolvable(p);
         if self.abort_tests(1) {
             return false;
@@ -568,9 +569,16 @@ impl<F: Application> System<F> {
         // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
         // second and `DCM2_prune_implied_identical_circles` (line 819) after the fourth,
         // `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines 831 to 914.
-        self.aborts(2)?;
+        // The guard of `DCM2_tangency_implies_identical` (line 798, the module `graph_rules::tangency_identical`)
+        // after the first test, and `DCM2_equivalent_and_symmetric` (line 813, the module
+        // `graph_rules::equivalent_symmetric`) after the third.
+        self.aborts(1)?;
+        self.guard_tangency_implies_identical(p);
+        self.aborts(1)?;
         again(self.add_implied_line_point_coincidences(p))?;
-        self.aborts(2)?;
+        self.aborts(1)?;
+        again(self.equivalent_and_symmetric(p))?;
+        self.aborts(1)?;
         again(self.prune_implied_identical_circles(p))?;
         self.aborts(1)?;
         again(self.imply_identical_ellipses(p))?;
@@ -578,7 +586,11 @@ impl<F: Application> System<F> {
         // of the lines 846 to 914.
         self.aborts(2)?;
         again(self.imply_identical_concentric_points(p))?;
-        self.aborts(6)?;
+        // The abort tests of the lines 846 and 855, `DCM2_symmetry_implies_identical` (line 858, the module
+        // `graph_rules::symmetry_implies_identical`), and the tests of the lines 864 to 906.
+        self.aborts(2)?;
+        again(self.symmetry_implies_identical(p))?;
+        self.aborts(4)?;
         // A start again from here on writes the result into `[rbp−0x1AE8]` (lines 924 and 1556).
         flags.late_rules = true;
         // `DCM2_satisfied_in_parallel_with_dependence::collect` and `DCM2_imply_in_parallel_with_dependence` (line
