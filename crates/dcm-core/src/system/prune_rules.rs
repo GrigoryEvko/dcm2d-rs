@@ -14,7 +14,6 @@
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
 //! | 403, 666, 909 | the rules of the geometry counts | refer to `guard_geometry_count_rules` | `assert_counted_geometry` (module `prepare`) and the guard |
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
-//! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | the shape guard `assert_measured_equal_size` (module `equal_distance`) |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size`. Measured with `gdb` in the step 538 of `x2_comsol_polygon` (one call at each line): `should_merge` (0x488440) gives 0 for the one pair of equal sizes, and the rule makes no change. The later steps are not measured |
@@ -52,6 +51,9 @@
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
 //!
 //! The five rules of the normals (lines 542 to 571) have a port with guards: refer to the module `normal_rules`.
+//!
+//! `DCM2_prune_identical_equal_distances` (0x8c59b0, line 684) has a port up to `DCM2_equal_dist::make_equal`
+//! (0x487b40), which stops: refer to the module `graph_rules::identical_equal_distances`.
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a port: refer to the module
 //! `graph_rules::identical_ellipses`. Its make of an IDENTICAL of two ellipses stops in `make_identical` (task B.4).

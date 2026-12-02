@@ -405,8 +405,8 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For a scalar class:
-    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an ANGLE item of step 5 that is rigid
+    /// For the errors of `DCM2_pos_type_class::can_be_merged` (0xb3c230) and of
+    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100, `scalar_can_be_merged`). For an ANGLE item of step 5 that is rigid
     /// (slot 145 `false`), that goes to a fixed class (the result `false`), or that has no partner (the original
     /// reads a null pointer): no measured model reaches these paths. For the errors of the steps.
     pub(crate) fn can_be_merged(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
@@ -414,8 +414,8 @@ impl<F: Application> System<F> {
             return Ok(true);
         }
         let classes = &self.type_classes.classes;
-        if let ClassFlavour::Scalar(_) = classes[this].flavour {
-            return Err("DCM2_scalar_type_class::can_be_merged (0xb33100) (task B.5, part t)".to_owned());
+        if let ClassFlavour::Scalar(own) = classes[this].flavour {
+            return self.scalar_can_be_merged(this, own, a1);
         }
         if classes[this].flavour != ClassFlavour::Dir {
             return self.pos_can_be_merged(this, a1);
@@ -467,6 +467,38 @@ impl<F: Application> System<F> {
             }
         }
         Ok(true)
+    }
+
+    /// `DCM2_scalar_type_class::can_be_merged(a1)` (0xb33100) of the scalar class `this` with the scalar type `own`
+    /// (+120). O(b) for b items, as [`Self::between_fixed_consistent`].
+    ///
+    /// 1. A class `a1` whose component (+8, then +44) is not the scalar 0x40000, or whose scalar type (slot 27) is not
+    ///    `own`, gives `false`. The caller gives `true` for the same class. The scalar type of a class that is not a
+    ///    scalar class is 0 (the base slot). In the `wide` seed 34, `a1` is a pos class of the mask 0x40000 (the class
+    ///    of an equal size).
+    /// 2. Then the base `DCM2_type_class::can_be_merged` (0xb33060): the two components are the same, and
+    ///    `trust_drag_excitations` (0x27f220) is `true` (the object at the system +3280 is null in the port). Thus the
+    ///    merge of the freedoms ([`Self::freedoms_can_be_merged`]) and `between_fixed_consistent`
+    ///    ([`Self::between_fixed_consistent`]) give the result.
+    ///
+    /// # Errors
+    ///
+    /// For the errors of the two steps.
+    fn scalar_can_be_merged(&mut self, this: Id<TypeClass>, own: i32, a1: Id<TypeClass>) -> Result<bool, String> {
+        let other = &self.type_classes.classes[a1];
+        // Slot 27 (`scalar_type`) of a class that is not a scalar class is the base `DCM2_type_class::scalar_type`
+        // (0xb3db20), which gives 0.
+        let scalar = match other.flavour {
+            ClassFlavour::Scalar(scalar) => scalar,
+            ClassFlavour::Dir | ClassFlavour::Pos => 0,
+        };
+        if other.kind() != GComp::SCALAR || scalar != own {
+            return Ok(false);
+        }
+        if !self.freedoms_can_be_merged(this, a1)? {
+            return Ok(false);
+        }
+        self.between_fixed_consistent(this, a1)
     }
 
     /// `DCM2_pos_type_class::can_be_merged(a1)` (0xb3c230), slot 36 of a pos class. O(b) for b items.
