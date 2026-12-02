@@ -564,7 +564,7 @@ impl<F: Application> System<F> {
     /// Two nodes with the same identity class (+144, more than 0) give the multiplier 0. Else the search
     /// `DCM2_patterned::find_int` ([`Self::find_patterned`]) starts at `a` with the multiplier 0, and its flags reset
     /// at the end.
-    fn ladder_patterned(&self, a: Id<GNode>, b: Id<GNode>, pattern: Id<GNode>) -> Option<i32> {
+    pub(crate) fn ladder_patterned(&self, a: Id<GNode>, b: Id<GNode>, pattern: Id<GNode>) -> Option<i32> {
         let class = self.g_nodes[a].identity_class;
         if class > 0 && class == self.g_nodes[b].identity_class {
             return Some(0);
