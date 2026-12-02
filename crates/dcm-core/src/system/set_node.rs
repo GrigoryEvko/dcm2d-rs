@@ -579,6 +579,29 @@ impl<F: Application> System<F> {
         (free, fixed, fixed.total())
     }
 
+    /// `DCM2_set_g_node::single_active_node()` (slot 233, 0x95c6e0): `true` if the set has exactly one active member.
+    /// O(m) in the members, plus their bonds.
+    ///
+    /// From the head of the member list, a fixed member (+140 is 0) of a free set, or a member with a really active
+    /// bond (`no_really_active(false)` gives `false`), is active. The walk stops at the second active member. The
+    /// state +648 caches the result while a `DCM2_single_active_state_cache` is on (the states 2 and 3). The port
+    /// computes the result at each call: the members and their bonds do not change while the cache is on.
+    #[must_use]
+    pub fn single_active_node(&self, set: Id<GNode>) -> bool {
+        let free_set = self.g_nodes[set].fixed != FixedState::FIXED;
+        let mut active = 0;
+        for m in self.set_members(set) {
+            let fixed = self.g_nodes[m].fixed == FixedState::FIXED && free_set;
+            if fixed || !self.no_really_active(m) {
+                active += 1;
+                if active == 2 {
+                    return false;
+                }
+            }
+        }
+        active == 1
+    }
+
     /// The data of a set g node.
     ///
     /// # Panics

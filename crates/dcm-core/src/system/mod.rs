@@ -150,6 +150,7 @@ pub mod spline_replace;
 pub mod spline_reset;
 pub mod spline_resolve;
 pub mod spline_satisfied;
+pub mod spline_set;
 pub mod spline_shape;
 pub mod spline_solver;
 pub mod spline_status;

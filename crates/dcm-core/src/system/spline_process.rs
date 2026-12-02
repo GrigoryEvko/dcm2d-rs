@@ -38,20 +38,14 @@ const INTERP: i32 = 1;
 /// The type bits of a set geometry (0x4000380): `process_splines` walks the members of such a node (slot 26).
 const SET_TYPE_BITS: u32 = 0x400_0380;
 
-/// The `DCM_bs_rigidity` values of a rigid spline and of a uni-scalable spline.
+/// The `DCM_bs_rigidity` value of a rigid spline.
 const RIGID: i32 = 0;
-/// `DCM_BS_RIGIDITY_UNI_SCALABLE`
-const UNI_SCALABLE: i32 = 2;
 
 /// The d node types of `DCM2_d_node::dependent` and `dependee` (0x795270, 0x7952b0): 15, and 24 plus the bits of
 /// 0x40080000001 (24, 55, and 66).
 const fn dependence_type(kind: ConstraintKind) -> bool {
     matches!(kind.0, 15 | 24 | 55 | 66)
 }
-
-/// The four stacks of `process_splines_wrt_sets` (0x9a3270): the rigidity of `process_spline_and_set_stack`
-/// (0x9a1ad0) for each stack.
-const STACKS: [&str; 4] = ["RIGID", "SCALABLE", "UNI_SCALABLE", "BI_SCALABLE"];
 
 impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_spline_g_nodes()` (0x9a3d80) on the partition `p`. O(s n) for s splines with
@@ -76,7 +70,7 @@ impl<F: Application> System<F> {
             self.apply_spline_shape_changes(unknown);
         }
         self.process_splines(unknown, unknown, system);
-        self.process_splines_wrt_sets(unknown, system);
+        self.process_splines_wrt_sets(unknown);
         if shape_changes {
             self.apply_spline_shape_changes(unknown);
         }
@@ -758,47 +752,6 @@ impl<F: Application> System<F> {
             "create_parametric_dependence_bonds (0x98c6e0) of a spline with a dependent comes with task B.3"
         );
     }
-
-    /// `process_splines_wrt_sets(list, D)` (0x9a3270): put each spline of `list` into one of four stacks, then
-    /// `process_spline_and_set_stack` (0x9a1ad0) on each stack. O(s) in the splines.
-    ///
-    /// A spline in a set goes into the stack of the type of the set. A spline with no set goes into the stack
-    /// `RIGID` if it is rigid, fixed (+140 is 0), or with fixed offsets (the port has no offset list, +192), or with
-    /// the bit 3 of +492. Else a `SCALABLE`, `UNI_SCALABLE`, or `BI_SCALABLE` spline goes into its stack. A `FLEXIBLE`
-    /// spline goes into no stack. An empty stack returns at once.
-    ///
-    /// # Panics
-    ///
-    /// For a stack that is not empty: `process_spline_and_set_stack` comes with task B.3.
-    fn process_splines_wrt_sets(&self, list: Id<NodeList<GNode>>, _d: Id<NodeList<DNode>>) {
-        let mut stacks = [0_usize; 4];
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.geometry(g).kind != GeometryKind::SPLINE {
-                continue;
-            }
-            let rigidity = self.spline(g).rigidity;
-            let node = &self.g_nodes[g];
-            let stack = if rigidity == RIGID || node.fixed == FixedState::FIXED || node.flags_492 & 8 != 0 {
-                Some(0)
-            } else {
-                match rigidity {
-                    1 => Some(1),
-                    UNI_SCALABLE => Some(2),
-                    4 => Some(3),
-                    _ => None,
-                }
-            };
-            if let Some(k) = stack {
-                stacks[k] += 1;
-            }
-        }
-        for (count, name) in stacks.iter().zip(STACKS) {
-            assert!(
-                *count == 0,
-                "process_spline_and_set_stack (0x9a1ad0) with the rigidity {name} comes with task B.3"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1179,11 +1132,33 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "process_spline_and_set_stack (0x9a1ad0) with the rigidity RIGID")]
-    fn a_fixed_spline_goes_into_the_rigid_stack() {
-        let (mut s, p, g, _) = comsol(&UNIFORM);
+    fn a_fixed_spline_goes_into_an_internal_rigid_set_with_its_control_points() {
+        let (mut s, p, g, points) = comsol(&UNIFORM);
         s.fix(g);
-        s.process_spline_g_nodes(p);
+        s.app.take_log();
+        assert!(s.process_spline_g_nodes(p));
+        assert_eq!(s.app.take_log(), Vec::<String>::new());
+        let unknown = s.partitions[p].unknown;
+        let set = nodes_of(&s.g_nodes, &s.g_lists, unknown)[0];
+        assert!(s.is_app_set(set) && s.system_node(set) && s.app_set_data(set).byte_608);
+        // `add_to_set` puts each node at the head of the member list: the spline first, then the control points.
+        let mut expected = points.clone();
+        expected.reverse();
+        expected.push(g);
+        assert_eq!(s.set_members(set), expected);
+        assert_eq!(s.app_set_data(set).fixed_members, 3);
+        // Each DEPENDENCE has its two ends in the set, with no frozen node: the state 0 gives the status 14.
+        let list = s.partitions[p].system_dimensions;
+        for d in nodes_of(&s.d_nodes, &s.d_lists, list) {
+            assert_eq!(s.d_status(d), 14);
+            assert_eq!(s.d_nodes[d].flags & 2, 2);
+            assert!(s.bonds[s.d_nodes[d].bonds[0]].passive);
+        }
+        // The clean up puts the members at the position of the set, in the sequence of the member list.
+        s.clean_up_set(set);
+        assert!(!s.g_nodes.contains(set));
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown)[..5], expected[..]);
+        assert_eq!(s.my_set(g), None);
     }
 
     /// A spline of the type `rigidity` with four control vectors in its partition with the spline count 1.
@@ -1208,12 +1183,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "process_spline_and_set_stack (0x9a1ad0) with the rigidity RIGID")]
-    fn a_fixed_rigid_spline_with_control_vectors_makes_no_node() {
+    fn a_fixed_rigid_spline_with_control_vectors_makes_a_set_of_one_member() {
         let (mut s, p, g) = vectors(0);
         s.fix(g);
         assert_eq!(s.control_point_type(g), 0);
-        s.process_spline_g_nodes(p);
+        assert!(s.process_spline_g_nodes(p));
+        let set = s.my_set(g).expect("the internal set of the spline");
+        assert_eq!(s.set_members(set), [g]);
+        assert!(nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions).is_empty());
     }
 
     #[test]

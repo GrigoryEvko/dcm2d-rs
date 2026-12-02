@@ -280,20 +280,121 @@ impl<F: Application> System<F> {
         }
         self.bulk(drag_fixed, unknown);
         // With the byte +32 equal to 0 (decompiled lines 207 to 225): `add_set_coincidents` (0x25fb80) and
-        // `add_set_tangents` (0x25ea60) of the member list of each set of the unknown list. From the reading of the
-        // two functions: a set with no member adds nothing.
+        // `add_set_tangents` (0x25ea60) of the member list of each set of the unknown list, from the head. The type 26
+        // (a relative transform node) also has the set type bit: the port keeps no member list (slot 26) for it.
         if !b.in_partition {
             for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-                assert!(
-                    !self.is_app_set(g) || self.set_members(g).is_empty(),
-                    "add_set_coincidents and add_set_tangents of the members of a set in add_simple_constraints \
-                     (0x263370) come with task C.1ev"
-                );
+                if self.is_app_set(g) {
+                    let members = self.set_members_list(g);
+                    self.add_set_coincidents(members);
+                    self.add_set_tangents(members);
+                }
             }
         }
         self.drop_list(fixed);
         self.drop_list(drag_fixed);
         self.drop_list(temp);
+    }
+
+    /// The first step of `add_set_coincidents` (0x25fb80) and `add_set_tangents` (0x25ea60) on the member list `list`
+    /// of a set: the members go to "gext" or to "gtemp" from the head of `list` (slot 20, each to the head). A member
+    /// with no really active bond (`no_really_active(false)`) or a frozen member (+140 is 1) goes to "gtemp". Then
+    /// "gtemp" goes back into `list` (`DCM2_node_list::move_to_list`). Return "gext", or `None` for a list with less
+    /// than two members (the functions then do nothing). O(m) in the members.
+    fn split_set_members(&mut self, list: Id<NodeList<GNode>>) -> Option<Id<NodeList<GNode>>> {
+        if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
+            return None;
+        }
+        let (ext, temp) = (self.temporary_list(), self.temporary_list());
+        while let Some(g) = self.g_lists[list].head() {
+            let target = if self.no_really_active(g) || self.g_nodes[g].fixed == FixedState::FROZEN {
+                temp
+            } else {
+                ext
+            };
+            self.ph(g, target);
+        }
+        self.bulk(temp, list);
+        self.drop_list(temp);
+        Some(ext)
+    }
+
+    /// `DCM2_between_fixed::add_set_coincidents(L)` (0x25fb80) on the member list L of a set. O(m²) in the members.
+    ///
+    /// After [`Self::split_set_members`], each member g of "gext" from its head gets two walks: the members of L
+    /// (the members with no really active bond) and then the members of "gext" after g. A pair of a point and a
+    /// geometry of the types 1 thru 3 or 12 (in the first walk), or 1 thru 6 or 12 (in the second walk), goes to
+    /// `make_coi` (0x25fa40). At the end "gext" goes to the head of L (`DCM2_node_list::move_to_list`), thus L holds
+    /// the members of "gext" and then the other members, each group in the sequence of L before the function.
+    ///
+    /// With `use_type_classes`, the two flags are `DCM2_local_type_class_cacher` objects: `hit` and `cache` read the
+    /// local type class of a member (`DCM2_g_node::local_type_class`). The port keeps no local type class of a set
+    /// member (refer to [`Self::add_to_set`]), thus `hit` gives `false` and each pair gets the test.
+    ///
+    /// # Panics
+    ///
+    /// For a pair that gets to `make_coi`: task C.1gm.
+    fn add_set_coincidents(&mut self, list: Id<NodeList<GNode>>) {
+        let Some(ext) = self.split_set_members(list) else {
+            return;
+        };
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0;
+        let pair = |a: i32, b: i32, upper: i32| {
+            let curve = |t: i32| (1..=upper).contains(&t) || t == 12;
+            (a == 0 && curve(b)) || (b == 0 && curve(a))
+        };
+        let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
+        let others = nodes_of(&self.g_nodes, &self.g_lists, list);
+        for (i, &g) in outer.iter().enumerate() {
+            let first = others.iter().any(|&h| pair(kind(self, g), kind(self, h), 3));
+            let second = outer[i + 1..].iter().any(|&h| pair(kind(self, g), kind(self, h), 6));
+            assert!(
+                !first && !second,
+                "DCM2_between_fixed::make_coi (0x25fa40) of the members of a set in add_set_coincidents (0x25fb80) \
+                 comes with task C.1gm"
+            );
+        }
+        self.bulk(ext, list);
+        self.drop_list(ext);
+    }
+
+    /// `DCM2_between_fixed::add_set_tangents(L)` (0x25ea60) on the member list L of a set. O(m²) in the members.
+    ///
+    /// After [`Self::split_set_members`], each member g of "gext" from its head that is not a line gets a walk of L
+    /// with `DCM2_can_be_simple_tangent` (the types 1 thru 3 and 12, not two lines), and each member g a walk of the
+    /// members of "gext" after g with `DCM2_can_be_simple_tangent` or `DCM2_can_be_tangent` (the tangent types of
+    /// 0x3C107E, not two lines). At the end "gext" goes to the head of L. The flags are as in
+    /// [`Self::add_set_coincidents`].
+    ///
+    /// # Panics
+    ///
+    /// For a pair of tangent types: `DCM2_geometries_tangent`, `tangent_at_end`, and the d nodes of the function come
+    /// with task C.1gm.
+    fn add_set_tangents(&mut self, list: Id<NodeList<GNode>>) {
+        let Some(ext) = self.split_set_members(list) else {
+            return;
+        };
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
+        let simple = |a: GeometryKind, b: GeometryKind| {
+            let t = |k: GeometryKind| matches!(k.0, 1..=3 | 12);
+            t(a) && t(b) && (a.0 != 1 || b.0 != 1)
+        };
+        let any = |a: GeometryKind, b: GeometryKind| {
+            has_type(TANGENT_TYPES, a) && has_type(TANGENT_TYPES, b) && (a.0 != 1 || b.0 != 1)
+        };
+        let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
+        let others = nodes_of(&self.g_nodes, &self.g_lists, list);
+        for (i, &g) in outer.iter().enumerate() {
+            let a = kind(self, g);
+            let first = a != GeometryKind::LINE && others.iter().any(|&h| simple(a, kind(self, h)));
+            let second = outer[i + 1..].iter().any(|&h| any(a, kind(self, h)));
+            assert!(
+                !first && !second,
+                "the tangents of the members of a set in add_set_tangents (0x25ea60) come with task C.1gm"
+            );
+        }
+        self.bulk(ext, list);
+        self.drop_list(ext);
     }
 
     /// The geometry types of a list of fixed geometries for which the port has the between-fixed constraints. One
@@ -454,7 +555,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::no_really_active(g, false)` (0x5e44b0): `true` if g has no active bond, or if each active bond
     /// has a between-fixed d node. The function reads only the first c bonds from the head, with c the active count
     /// (+16 of the bond list, decompiled lines 16 to 19 and 36 to 43). Thus a passive bond has no effect. O(bonds).
-    fn no_really_active(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn no_really_active(&self, g: Id<GNode>) -> bool {
         self.active_bonds(g)
             .into_iter()
             .all(|h| self.d_nodes[self.bonds[h].d_node].flags & BETWEEN_FIXED != 0)
