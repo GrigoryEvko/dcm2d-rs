@@ -1328,6 +1328,10 @@ impl<F: Application> System<F> {
             Self::load_pattern_position_and_direction(&mut b);
         }
         let mut solver = GeometrySolver::new(vec![b]);
+        // The solver `(1, null)` (0x58a880) writes the word 257 at +1656, and the function then writes `b4` into
+        // +1657 (0x2fa065): the translation-only forms run only with `b4`. Measured with `gdb` in `wide_78_30`: the
+        // TANGENT support of a NORMAL on an ellipse goes to `DCM2_t_l_pa` (0x78a1a0), not to `DCM2_t_l_pa_translate`.
+        solver.translate_only = b4;
         let r = solver.compute(t);
         self.store_bond_help_parameters(h, solver.bonds[0].dimension);
         self.root_update_after_flag_0x1000(d);

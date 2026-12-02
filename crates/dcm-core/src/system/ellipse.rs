@@ -299,10 +299,13 @@ impl<F: Application> System<F> {
             && curve(bg2.kind)
             && available == [false, true]
             && data.parameters[1].is_some();
-        // A spline or an ellipse and a line: the TANGENT support of a curve end of a NORMAL.
-        let curve_line = matches!(bg1.kind, GeometryKind::SPLINE | GeometryKind::ELLIPSE)
-            && bg2.kind == GeometryKind::LINE
-            && available == [true, false]
+        // A spline or an ellipse and a line (the TANGENT support of a curve end of a NORMAL), or an ellipse and a point
+        // (its COINCIDENT support).
+        let curve_line = match bg1.kind {
+            GeometryKind::SPLINE => bg2.kind == GeometryKind::LINE,
+            GeometryKind::ELLIPSE => matches!(bg2.kind, GeometryKind::LINE | GeometryKind::POINT),
+            _ => false,
+        } && available == [true, false]
             && data.parameters[0].is_some();
         if curve_line {
             self.update_curve_line_help_points(d, a1, a2);
@@ -378,7 +381,7 @@ impl<F: Application> System<F> {
     }
 
     /// Step 4 and step 5 of [`Self::update_help_data`] for a spline or an ellipse g1 with a help parameter at end 0 and
-    /// a line g2 with no help object. O(k) in the iterations of the solve.
+    /// a line g2 with no help object, or an ellipse g1 and a point g2. O(k) in the iterations of the solve.
     ///
     /// - Without `a1`: `failed_dimension_points` (0x38fd90) is `DCM2_get_dimension_points` (0x38dea0) for two ends
     ///   with no radius. A result other than 0 writes the help parameter into end 0, and a result 0 changes nothing.
@@ -403,24 +406,24 @@ impl<F: Application> System<F> {
         let data = self.d_nodes[d].data;
         let globals = self.bond_globals();
         let help = {
-            let (curve, line) = (self.bond_geometry(g1), self.bond_geometry(g2));
+            let (curve, other) = (self.bond_geometry(g1), self.bond_geometry(g2));
             let ellipse = curve.kind == GeometryKind::ELLIPSE;
             let points = || {
                 if ellipse {
                     (
                         3,
-                        point_ellipse_dimension_points(&curve, &line, &data, &globals.view, Some(&globals)).3,
+                        point_ellipse_dimension_points(&curve, &other, &data, &globals.view, Some(&globals)).3,
                     )
                 } else {
-                    let (result, h1, _) = spline_line_dimension_points(&curve, &line, &data, &globals);
+                    let (result, h1, _) = spline_line_dimension_points(&curve, &other, &data, &globals);
                     (result, h1)
                 }
             };
             if a1 {
                 let (result, help) = if ellipse {
-                    point_ellipse_correct_dimension_points(&curve, &line, &data, a2, &globals)
+                    point_ellipse_correct_dimension_points(&curve, &other, &data, a2, &globals)
                 } else {
-                    spline_line_correct_dimension_points(&curve, &line, &data, a2, &globals)
+                    spline_line_correct_dimension_points(&curve, &other, &data, a2, &globals)
                 };
                 Some(if result == 0 { points().1 } else { help })
             } else {
