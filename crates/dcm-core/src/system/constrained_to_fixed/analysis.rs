@@ -61,8 +61,7 @@ impl<F: Application> System<F> {
             if flag.contains(&g) {
                 continue;
             }
-            let identicals = self.stack_identicals(g);
-            self.ctf_filter_out_unsolvable(&identicals);
+            let identicals = self.ctf_filter_out_unsolvable(self.stack_identicals(g));
             let geometry = self.geometry(g);
             let kind = geometry.kind;
             if geometry.type_bit & SET_TYPE_BITS != 0 {
@@ -154,13 +153,17 @@ impl<F: Application> System<F> {
         stack
     }
 
-    /// `filter_out_unsolvable(stack)` (0x4d1030): the stack keeps each node whose set (`my_set`) is null, free, or
-    /// a midstar node, in its sequence. `my_set` is null for each node of the port, thus the stack does not change.
-    /// O(n).
-    fn ctf_filter_out_unsolvable(&self, identicals: &[Id<GNode>]) {
-        if identicals.iter().any(|&g| self.my_set(g).is_some()) {
-            not_ported("filter_out_unsolvable of a set member", 0x4d_1030);
-        }
+    /// `filter_out_unsolvable(stack)` (0x4d1030): the stack keeps each node whose set (`my_set`) is null, fixed (+140
+    /// is 0), or has a single active member (slot 233, `single_active_node`), in its sequence. The original moves the
+    /// nodes to a local stack and back, thus the sequence does not change. O(n · m) in the members of the sets.
+    fn ctf_filter_out_unsolvable(&self, identicals: Vec<Id<GNode>>) -> Vec<Id<GNode>> {
+        identicals
+            .into_iter()
+            .filter(|&g| {
+                self.my_set(g)
+                    .is_none_or(|set| self.g_nodes[set].fixed == FixedState::FIXED || self.single_active_node(set))
+            })
+            .collect()
     }
 
     /// `DCM2_g_node::set_flag_on_identicals(flag, null, from, active)` (0x5efc50): flag `g` (a node with the flag
