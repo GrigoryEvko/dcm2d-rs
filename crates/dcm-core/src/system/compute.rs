@@ -405,8 +405,17 @@ impl<F: Application> System<F> {
     }
 
     /// Apply a transform to the geometry of a node: `DCM2_g_node::transform_geometry(T, false)` (slot 236,
-    /// 0x591660). The code calls geometry slot 38 only if the type bit has no bit of 0xA703800.
+    /// 0x591660). The code calls geometry slot 38 only if the type bit has no bit of 0xA703800. O(1), or O(m) for a
+    /// set with m members.
+    ///
+    /// A set g node has its own slot 236 (`DCM2_set_g_node::transform_geometry`, 0x963590): slot 236 of each member,
+    /// from the head of the member list, then the base function on the set.
     pub fn transform_geometry(&mut self, g: Id<GNode>, t: &Transform2d) {
+        if self.is_app_set(g) {
+            for m in self.set_members(g) {
+                self.transform_geometry(m, t);
+            }
+        }
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0 {
             self.gm_transform(g, t);
         }

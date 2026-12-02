@@ -722,8 +722,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::transform_geometry(T, true)` (slot 236, 0x591660): geometry slot 38 (`apply_transform(T, true)`)
-    /// if the type bit has no bit of 0xA703800. In the state 4 the rigid concatenation also gets T. O(1).
+    /// if the type bit has no bit of 0xA703800. In the state 4 the rigid concatenation also gets T. O(1), or O(m) for a
+    /// set with m members.
+    ///
+    /// A set g node has its own slot 236 (`DCM2_set_g_node::transform_geometry`, 0x963590): slot 236 of each member
+    /// with the same argument, from the head of the member list, then the base function on the set.
     pub(crate) fn transform_geometry_rigid(&mut self, g: Id<GNode>, t: &Transform2d) {
+        if self.is_app_set(g) {
+            for m in self.set_members(g) {
+                self.transform_geometry_rigid(m, t);
+            }
+        }
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }

@@ -425,18 +425,9 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 236 of a rigid set (`DCM2_set_g_node::transform_geometry(T, false)`, 0x963590): slot 236 of each member,
-    /// from the head of the member list, then `DCM2_g_node::transform_geometry` of the set. O(m).
-    ///
-    /// # Panics
-    ///
-    /// For a member that is a set (its own slot 236): task K.3.
+    /// from the head of the member list, then `DCM2_g_node::transform_geometry` of the set
+    /// ([`Self::transform_geometry`]). O(m).
     fn ctf_set_transform_geometry(&mut self, set: Id<GNode>, t: &crate::model::transform::Transform2d) {
-        for m in self.set_members(set) {
-            if self.is_app_set(m) {
-                not_ported("the transform of a set in a set in analyse_set", 0x96_3590);
-            }
-            self.transform_geometry(m, t);
-        }
         self.transform_geometry(set, t);
     }
 
