@@ -246,7 +246,7 @@ impl<F: Application> System<F> {
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
         let globals = self.bond_globals();
         let (spline, line) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
-        let m = if correct && spline_line_correct_dimension_points(&spline, &line, &node.data, 0.0, &globals) != 0 {
+        let m = if correct && spline_line_correct_dimension_points(&spline, &line, &node.data, 0.0, &globals).0 != 0 {
             0.0
         } else {
             let (result, h1, h2) = spline_line_dimension_points(&spline, &line, &node.data, &globals);
