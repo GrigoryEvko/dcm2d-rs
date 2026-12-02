@@ -24,7 +24,8 @@
 //!
 //! # The fields that are null in the port
 //!
-//! The walk of the port reads no set list (`my_set` is null) and no offset list (+192).
+//! A member of a set g node gives its set (`my_set`, slot 9 of the data) before `all_con_hr`, and the slot 36 of a set
+//! g node (0x269640) gives its members. The walk of the port reads no offset list (+192).
 //! An r node has no variable (+128), and a d node has no equal size (+288). Slot 82 of a plain d node
 //! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. The
 //! split data (+112) of a node gives its split children and its split parent ([`crate::system::split_off::SplitNodes`]).
@@ -804,10 +805,10 @@ impl<F: Application> System<F> {
         stack
     }
 
-    /// The graph node of a g node (`DCM2_g_node::graph_node`, 0x5e52e0): the split parent of a split child, else the
-    /// node. O(log n).
+    /// The graph node of a g node (`DCM2_g_node::graph_node`, 0x5e52e0), the owner of the list of the node: the set
+    /// of a member ([`Self::graph_node`]), else the split parent of a split child, else the node. O(log n).
     fn walk_graph_node(&self, g: Id<GNode>) -> Id<GNode> {
-        self.split_parent(g).unwrap_or(g)
+        self.my_set(g).or_else(|| self.split_parent(g)).unwrap_or(g)
     }
 
     /// The first tests of `d_hit` of `DCM2_soft_reference_data` and of `DCM2_transform_all_data`: `false` for a
@@ -917,6 +918,10 @@ impl<F: Application> System<F> {
             self.set_all_connected(g, walk, next);
             return;
         }
+        if self.is_app_set(g) {
+            self.set_g_all_connected(g, walk, next);
+            return;
+        }
         if self.g_nodes[g].equal_size.is_some() {
             self.size_all_connected(g, caller, walk, next);
             return;
@@ -954,6 +959,12 @@ impl<F: Application> System<F> {
             && self.walk_computing_object_hit(object, walk)
         {
             next.push((WalkNode::G(object), None));
+        }
+        // The set of a member (`my_set`) with slot 9 (`set_hit`) of the data.
+        if let Some(set) = self.my_set(g)
+            && Self::walk_set_hit(walk)
+        {
+            next.push((WalkNode::G(set), None));
         }
         self.all_con_hr(g, walk, next);
         // The bonds of the list (+168) from the head, also the passive bonds: a renormalised d node (slot 82) gets
@@ -999,6 +1010,50 @@ impl<F: Application> System<F> {
         }
         let supports = &self.set_data(set).supports;
         next.extend(supports.iter().map(|&h| (WalkNode::G(self.bonds[h].g_node), None)));
+    }
+
+    /// `DCM2_set_g_node::all_connected(search, caller)` (slot 36, 0x269640) of the set g node `set`, which has no flag
+    /// of the data. O(m) in the members.
+    ///
+    /// 1. `DCM2_g_node::second_visit` (0x269380): the set gets the flag of the data and slot 3 (`g_hit`). With
+    ///    `false`, the set gives nothing.
+    /// 2. Slot 19 of the data with the member list (slot 26): 0x269ae0 (`true`) in the eight data classes of the
+    ///    port. Thus each member, from the head of the member list, goes into `next` with no caller node.
+    /// 3. The split children with slot 11 (`child_hit`), and the split parent (slot 48) with slot 10 (`parent_hit`).
+    ///
+    /// The function does not read the bonds of the set (`all_con_hn`), its radius bonds, or its cf list, and it does
+    /// not call `exit_function`.
+    ///
+    /// Measured with `gdb` in the wide seed 11029 (the `re_evaluate` after the add of app#37): the walks of
+    /// `not_changed` and `reset_not_changed_transforms` from `set_uncomputed_statuses`, and of `seek_fixed` in
+    /// `jiggle_unresolved_list`, go through the internal set of a locked spline. Thus the circle app#11 and the point
+    /// app#10, which a distance to a control point connects to the set, get the status 10.
+    fn set_g_all_connected(&mut self, set: Id<GNode>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+        walk.marked.insert(set);
+        if !self.walk_g_hit(set, walk) {
+            return;
+        }
+        next.extend(self.set_members(set).into_iter().map(|m| (WalkNode::G(m), None)));
+        let children = self.split_nodes.children.get(&set).cloned().unwrap_or_default();
+        for child in children {
+            if Self::walk_child_hit(walk) {
+                next.push((WalkNode::G(child), None));
+            }
+        }
+        if let Some(parent) = self.split_parent(set)
+            && self.walk_parent_hit(set, parent, walk)
+        {
+            next.push((WalkNode::G(parent), None));
+        }
+    }
+
+    /// Slot 9 (`set_hit(set)`) of the data for the set (`my_set`) of a member: `true` lets the walk go from the member
+    /// to its set. O(1).
+    ///
+    /// `DCM2_not_consistent_data` and `DCM2_collect_bonds_on_set` have 0x269b00 (`false`). The other six data classes
+    /// of the port have 0x269ae0 (`true`). The vtables are read in the relocations.
+    fn walk_set_hit(walk: &Walk<'_>) -> bool {
+        !matches!(walk.hits, Hits::NotConsistent(_) | Hits::CollectBondsOnSet(_))
     }
 
     /// `DCM2_equal_size::all_connected(search, caller)` (slot 36, 0x269950) of the equal size `size`, which has no flag
@@ -1806,7 +1861,16 @@ impl<F: Application> System<F> {
     /// An equal size has its own slot 241 (`DCM2_equal_scalar::reset_geometry_transform`, 0x47f860): it calls slot 27
     /// of its scalar freedom (+208), `DCM2_scalar_freedom::reset_transform(true)` (0x599a60). Refer to
     /// [`crate::model::scalar_freedom::reset_transform`].
+    ///
+    /// A set g node has its own slot 241 (`DCM2_set_g_node::reset_geometry_transform`, 0x964110): slot 241 of each
+    /// member, from the head of the member list, then the base function on the set. Thus a set with m members takes
+    /// O(m).
     pub(crate) fn reset_geometry_transform(&mut self, g: Id<GNode>) {
+        if self.is_app_set(g) {
+            for m in self.set_members(g) {
+                self.reset_geometry_transform(m);
+            }
+        }
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;
@@ -1978,9 +2042,11 @@ impl<F: Application> System<F> {
     ///
     /// The node goes on the stack with the flag. Then the search goes through the first n bonds (n is the active
     /// count +16). A d node that is not the d node of the caller, with bit 0 of +296 (`resolvable_set_bond(1)`), takes
-    /// the search to its partner. A node with the flag stops the search. `my_set` and slot 12 of the node data
-    /// (`offset_node`, 0x2813e0) give a null value for a node of the slice. With these arguments, the result of the
-    /// original is always `true`, and `constrained_to` does not read it.
+    /// the search to its partner. A node with the flag stops the search with `true`. A member of a set (`my_set`)
+    /// gives `false` at once, with no flag and no push, and a `false` from a partner stops the search of each caller.
+    /// Thus the stack holds the nodes up to that point. Slot 12 of the node data (`offset_node`, 0x2813e0) gives a
+    /// null value for a node of the slice. The callers (`constrained_to` and the circles) read the stack, not the
+    /// result.
     pub(crate) fn resolvable_set(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut set = Vec::new();
         let mut flagged = FlaggedNodes::new();
@@ -1988,24 +2054,33 @@ impl<F: Application> System<F> {
         set
     }
 
-    /// The recursion of `resolvable_set`, with `caller` the argument a8.
+    /// The recursion of `resolvable_set`, with `caller` the argument a8. The result is the result of the original:
+    /// `false` stops the search.
     fn resolvable_set_from(
         &self,
         g: Id<GNode>,
         caller: Option<Id<DNode>>,
         flagged: &mut FlaggedNodes,
         set: &mut Vec<Id<GNode>>,
-    ) {
-        if !flagged.insert(g) {
-            return;
+    ) -> bool {
+        if flagged.contains(&g) {
+            return true;
         }
+        if self.my_set(g).is_some() {
+            return false;
+        }
+        flagged.insert(g);
         set.push(g);
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if Some(d) != caller && self.d_nodes[d].flags & RESOLVABLE_SET_BOND != 0 {
-                self.resolvable_set_from(self.bond_partner(h), Some(d), flagged, set);
+            if Some(d) != caller
+                && self.d_nodes[d].flags & RESOLVABLE_SET_BOND != 0
+                && !self.resolvable_set_from(self.bond_partner(h), Some(d), flagged, set)
+            {
+                return false;
             }
         }
+        true
     }
 
     /// `DCM2_g_node::constrained_to(other, true)` (0x5e7860): a d node of an active bond between the resolvable sets
@@ -2183,6 +2258,73 @@ mod tests {
             .map(|&g| s.g_nodes[g].bond_counts.0[0])
             .collect();
         assert_eq!(counts, vec![2, 1, 2, 1]);
+    }
+
+    /// The model of [`model`] with a rigid set (app 20) whose members are the point 4 and a free point 5 (app 5) with
+    /// no bond. The result is the system, the set, and the points 4 and 5.
+    fn set_model() -> (System<TestApp>, Id<GNode>, [Id<GNode>; 2]) {
+        let (mut s, [_, _, _, p4], _) = model();
+        s.app.shapes.insert(5, Shape::Point([2.0, 2.0]));
+        let p5 = s.add_g(AppPtr::from_addr(5)).expect("add_g gives a node");
+        s.app.shapes.insert(20, Shape::Set(dcm_types::enums::GType::Set));
+        let set = s.add_g(AppPtr::from_addr(20)).expect("add_g gives a set");
+        s.add_to_set(p4, set);
+        s.add_to_set(p5, set);
+        for g in [set, p5] {
+            s.g_nodes[g].fixed = FixedState::FREE;
+            s.g_nodes[g].s_status = [13; 3];
+        }
+        (s, set, [p4, p5])
+    }
+
+    #[test]
+    fn the_not_changed_walk_goes_from_a_member_through_its_set_to_the_other_members() {
+        let (mut s, set, [p4, p5]) = set_model();
+        let mut flag = FlaggedNodes::new();
+        s.not_changed(p4, false, None, false, Some(&mut flag));
+        assert!(flag.contains(&set) && flag.contains(&p5));
+        assert_eq!(s.s_status(set), NOT_CHANGED);
+        assert_eq!(s.s_status(p5), NOT_CHANGED);
+    }
+
+    #[test]
+    fn the_resolvable_set_of_a_member_is_empty_and_a_member_partner_stops_the_search() {
+        let (mut s, _, [p4, _]) = set_model();
+        assert!(s.resolvable_set(p4).is_empty());
+        // The d node 12 joins the point 1 to the member p4. With bit 0 of +296, the search from the point 1 stops at
+        // p4 and keeps the point 1 on its stack.
+        let d12 = s
+            .d_nodes
+            .iter()
+            .find(|(_, n)| n.app == AppPtr::from_addr(12))
+            .map(|(id, _)| id)
+            .expect("the d node 12");
+        s.d_nodes[d12].flags |= RESOLVABLE_SET_BOND;
+        let p1 = s.bonds[s.d_nodes[d12].bonds[0]].g_node;
+        assert_eq!(s.resolvable_set(p1), vec![p1]);
+    }
+
+    #[test]
+    fn the_not_consistent_walk_does_not_go_to_the_set_of_a_member() {
+        let (mut s, set, [p4, p5]) = set_model();
+        s.not_consistent_between(p4, None, 8);
+        assert_eq!(s.s_status(set), 13);
+        assert_eq!(s.s_status(p5), 13);
+    }
+
+    #[test]
+    fn the_transform_of_a_set_moves_its_members_and_then_the_set() {
+        let (mut s, set, [p4, p5]) = set_model();
+        s.globals.apply_state = ApplyState(0);
+        let t = translation(1.0, 2.0);
+        s.transform_geometry(set, &t);
+        for g in [set, p4, p5] {
+            assert_eq!(s.geometry(g).slots.slots[0].translation(), Vec2::new(1.0, 2.0));
+        }
+        s.reset_geometry_transform(set);
+        for g in [set, p4, p5] {
+            assert_eq!(s.geometry(g).slots.slots[0], Transform2d::IDENTITY);
+        }
     }
 
     #[test]
