@@ -46,7 +46,6 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::nodes::{Bond, DNode, GNode, Geometry};
-use super::type_classes::{FcState, GComp};
 use super::{Partition, System};
 use crate::branch::{jb, jbe};
 use crate::measure::dimension_points::gm_near_point;
@@ -725,63 +724,6 @@ impl<F: Application> System<F> {
         self.g_nodes[line].identity_class = identity;
         self.g_nodes[line].classes[0] = parallel;
         (line, direction)
-    }
-
-    /// `DCM2_idimension_system::process_new_star(star)` (0x4afde0) for the new symmetry star `star` of `p`. O(1).
-    ///
-    /// With the manager globals byte +16, option 1038100, or option 10510 above 0 ([`Self::type_class_gate`]):
-    /// `DCM2_constrained_to_excited::process_new_star` (0x4afc50). Its classes are `DCM2_g_node::type_class()`
-    /// (0xb39120, the class of `g_comp` in the active tt) of the third node of the star (Z), of `gact_node` (A), and
-    /// of `goth_node` (O). The function returns if the state of Z is 2, 3, or 4, or if the state of A is not 2 or 3,
-    /// or if the state of O is 4. (The original tests the state of A two times, where O is the second one.) Else
-    /// `class_now_defined` (0x4a3910) of A and of O, then `solve_from_fully_defining` (0x4af340) of the type class
-    /// item of the first bond of the first star d node (+528), with the class of Z.
-    ///
-    /// The constructor (0x49aed0) and the destructor (0x49b3f0) of the analysis object change no state of the
-    /// system that the port keeps: the ints of the v node lists are scratch values of the analysis.
-    ///
-    /// # Panics
-    ///
-    /// For the solve functions of `solve_from_fully_defining` (two points with the class of O in the state 2 or 3,
-    /// or other geometries: task B.4), and for the reads of the classes
-    /// ([`super::type_classes::TypeClasses::type_class`]).
-    fn process_new_star(&self, p: Id<Partition>, star: Id<GNode>) {
-        if !self.type_class_gate() {
-            return;
-        }
-        let tt = self.active_tt(p);
-        let state = |g: Id<GNode>| {
-            let comp = GComp::of_kind(self.geometry(g).kind);
-            let class = self
-                .type_classes
-                .type_class(g, comp, tt)
-                .expect("DCM2_type_class::fc_state (0xb327a0) reads the class of a node of a new star");
-            self.type_classes.classes[class].state
-        };
-        let defined = |s: FcState| matches!(s, FcState::Defined | FcState::Fixed | FcState::Frozen);
-        if defined(state(self.star_third_node(star))) {
-            return;
-        }
-        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
-        let a = state(gact);
-        let o = state(goth);
-        if !matches!(a, FcState::Defined | FcState::Fixed) || o == FcState::Frozen {
-            return;
-        }
-        // `class_now_defined` (0x4a3910) only pushes a class of the state 2 or 3 onto the stacks and the flagged
-        // nodes (+1104, +2200) of the analysis object. `solve_from_fully_defining` (0x4af340) of the item of a point
-        // `gact` (the component 512) takes the case 40 of its switch: the axis class is not flagged (its state is not
-        // 2 or 3), thus the result is 0 if the class of `goth` is not flagged. Measured with `gdb` in the CAD seeds
-        // 13128 and 6297 (8 and 7 calls): the component is 512, `equivalence_constraining` gives 0,
-        // `star_has_component` gives 0x201, and no solve function of the analysis runs.
-        let point = self.geometry(gact).kind == GeometryKind::POINT && self.geometry(goth).kind == GeometryKind::POINT;
-        if point && !matches!(o, FcState::Defined | FcState::Fixed) {
-            return;
-        }
-        panic!(
-            "solve_from_fully_defining (0x4af340) of DCM2_constrained_to_excited::process_new_star (0x4afc50) with \
-             the classes in the states {a:?} and {o:?} comes with task B.4"
-        );
     }
 }
 

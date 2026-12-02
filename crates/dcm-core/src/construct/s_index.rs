@@ -522,9 +522,12 @@ impl<'a> GeometrySolver<'a> {
     /// as the third end (+48) need the g2 globals byte +104, which the port keeps as 0 (refer to
     /// `DerivativeContext::g2_byte_104`), thus they give the start value as each other type.
     ///
+    /// The type 41 (the axis of a symmetry star) goes to `axis_symmetry_s_index`: the s index of the axis from its
+    /// two ends.
+    ///
     /// # Panics
     ///
-    /// For the types 0, 6, 7, and 41 (task L.6), for the type 42 with a pattern node that moves (`DCM2_s_t` and
+    /// For the types 0, 6, and 7 (task L.6), for the type 42 with a pattern node that moves (`DCM2_s_t` and
     /// `DCM2_s_o`, task B.4), and if `i` is not a bond of the solver.
     pub fn s_index_from_one(&mut self, i: usize) -> SIndex {
         let result = SIndex::new(SIndexCase::LARGE);
@@ -543,7 +546,10 @@ impl<'a> GeometrySolver<'a> {
             }
             return result;
         }
-        if matches!(b.kind.0, 0 | 6 | 7 | 41) {
+        if b.kind.0 == 41 {
+            return axis_symmetry_s_index(b, result);
+        }
+        if matches!(b.kind.0, 0 | 6 | 7) {
             not_ported(
                 &format!("DCM2_geometry_solver::s_index_from_one of the type {}", b.kind.0),
                 0x58_aab0,
@@ -723,6 +729,56 @@ fn star_bond_parts(b: &BondData) -> Option<(i32, i32, bool, i32)> {
         Ok(0) => Some((1, 0, false, constraints)),
         _ => None,
     }
+}
+
+/// The path of the type 41 in `DCM2_geometry_solver::s_index_from_one` (0x58aab0): the bond of the axis of a symmetry
+/// star. The axis moves, the partner (+8) is one end, and the third end (+48) is the other end. `start` is the start
+/// value (the case 4 with 2.0). L is the linear resolution (manager globals +88). O(1).
+///
+/// - A partner that is not a point (`gm_alias_f` is not 0): for a line partner (`gm_type_f` is 1) with the distance
+///   part (+121), the value is `|d_f * d_t|`, with d_f the direction of the partner and d_t slot 172 of the third
+///   end (`direction(true, true)`). Each other partner gives `start`.
+/// - A point partner: w = p_f − p_t, with p_t slot 169 of the third end (`value(true)`, read first) and p_f the
+///   position of the partner. With the distance part, the result is `start` if L ≤ |w|, else the value 0.0. Without
+///   the distance part, the value is `|normalise(w) * d|` if |w| > L, with d the direction of the axis, else 0.0.
+///
+/// `define_from_single_double` makes the result from the value. Each compare is `comisd`: a NaN length gives the value
+/// 0.0. Here `*` is the cross product.
+///
+/// # Panics
+///
+/// If the bond has no third end.
+fn axis_symmetry_s_index(b: &BondData, start: SIndex) -> SIndex {
+    let view = b.view();
+    let third = b
+        .third
+        .as_ref()
+        .expect("the s index of the type 41 (0x58aab0) reads the third end (+48)");
+    let linear = b.globals.linear;
+    let value = if b.gm_alias_f().0 != 0 {
+        if !(b.gm_type_f() == GeometryKind::LINE && b.distance_part) {
+            return start;
+        }
+        let d = third.direction(view);
+        b.gm_direction_f().cross(d).abs()
+    } else {
+        let t = third.value(view);
+        let w = b.gm_value_f() - t;
+        if b.distance_part {
+            if linear <= w.length() {
+                return start;
+            }
+            0.0
+        } else if w.length() > linear {
+            let d = b.gm_direction();
+            w.normalised().cross(d).abs()
+        } else {
+            0.0
+        }
+    };
+    let mut s = start;
+    s.define_from_single_double(value);
+    s
 }
 
 /// `DCM2_geometry_solver::s_index_from_one_star_bond_plus_one()` (0x58aea0) of the bonds b0 and b1, one of them

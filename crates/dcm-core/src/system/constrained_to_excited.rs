@@ -1,0 +1,863 @@
+//! `DCM2_constrained_to_excited` (constructor 0x49aed0, destructor 0x49b3f0) for a new symmetry star:
+//! `DCM2_idimension_system::process_new_star` (0x4afde0) and the path of the analysis that it reaches.
+//!
+//! `DCM2_midpoint_d_node::replace_star` (0x6e6610) makes a SYMMETRIC d node about a new axis line, and its star. With
+//! the type class gate, `process_new_star` makes the analysis object and calls
+//! `DCM2_constrained_to_excited::process_new_star` (0x4afc50) for the new star. The two ends of the star are in classes
+//! that a fixed geometry defines (the state 2 or 3). The analysis then finds the axis from the two ends: it solves a
+//! copy of the axis three times with the geometry solver, and if the three solves agree, the class of the axis gets
+//! the state 3 with that copy ([`super::type_classes::TypeClass::solved`]).
+//!
+//! The object of the original has the mode 5 (+40). `process_new_star` writes 0 into the byte +14011, and the
+//! constructor writes 0 into the bytes +14009 and +14010. No function of this path writes them again: a write of
+//! +14010 gives `+14010 && x`, which stays 0. Thus the port keeps no mode and no byte, and each test of a byte is the
+//! test of the value 0.
+//!
+//! # The path
+//!
+//! 1. `process_new_star` (0x4afc50): the state tests of the three classes of the star, `class_now_defined` (0x4a3910)
+//!    of the classes of the two ends, then `solve_from_fully_defining` (0x4af340) of the item of the first bond of the
+//!    first star d node ([`System::process_new_star`]).
+//! 2. `solve_from_fully_defining`: the case 40 (SYMMETRY) with an end class that is not a direction class goes to
+//!    `solve_symmetry_axis` (0x4ade40) ([`System::excited_solve_from_fully_defining`]).
+//! 3. `solve_symmetry_axis`: `compute(h, 1025)` (0x4a28e0) of the bond of the third star d node, then `solve(null)`
+//!    (0x4ad790) ([`System::solve_symmetry_axis`]).
+//!
+//! # The measures (with `gdb` on the original)
+//!
+//! The 22 generated models that stopped at this path (the CAD seeds 1425, 3102, 7677, 16337, 16577, 16762, 17292,
+//! 18278, 20185, 25545, 28469, 32785, and 37153, the wide seeds 8381, 13925, 16109, 16249, 17307, and 19084, and the
+//! api seeds 1425, 3102, and 4889, each of the size 30) have 100 calls of `process_new_star`. 83 calls reach
+//! `solve_from_fully_defining`, and 80 calls reach `solve_symmetry_axis`. In each of the 80 calls, `compute` and
+//! `solve` succeed, the three solves of `compute` give 2 (exact), `define_from` gives 1, and `set_excitation` makes
+//! the state 3. In the wide seed 13925, the transform of each solve and each mating transform is the identity, and
+//! the copy of the constrained geometry is the cached line of the axis. In 6 models an end is not fixed:
+//! `add_moving_gnode` and `transform_to_coincide` (0x591c80) run, 1 and 4 times for each `compute`.
+//!
+//! The excitation has no effect on the later callbacks in these models: the port that leaves the class of the axis
+//! as it is gives the same classes of the 22 models as the port that gives it the state 3.
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::move_evaluate::{G_MOVE_TRANSFORM, G_MOVED};
+use super::nodes::{Bond, GNode, Geometry};
+use super::type_classes::equivalent::GeoView;
+use super::type_classes::{FcState, GComp, TcItem, TypeClass};
+use super::{Partition, System};
+use crate::construct::dispatch::GeometrySolver;
+use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::construct::identical::identical;
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+use crate::model::view::{TransformSlots, ViewModelMode, view_state};
+use crate::resolve::s_index::{LOW_S_INDEX, SIndexCase};
+
+/// The constraint types of the active bonds of `DCM2_g_node::currently_regenerating` (0x795300)
+const REGENERATING_TYPES: [i32; 2] = [15, 24];
+/// The value of an s index with no value in `compute(h, c)` (0x4a28e0): `define_from_single_double(0.3)`
+const NO_VALUE_S_INDEX: f64 = 0.3;
+/// The kinds of the classes whose solver has internal freedoms: the bits 0x18A, or 0x14 without 0x80
+/// (`make_geometry_solver`, 0x49f290, and `solve`, 0x4ad790)
+const INTERNAL_FREEDOM_BITS: u32 = 0x18A;
+
+/// The flagged classes of one `DCM2_constrained_to_excited` object: the two lists of `class_now_defined` (0x4a3910).
+///
+/// The original also pushes each class onto a stack (+9680 for the state 3, +10736 for the state 2). This path does
+/// not read the stacks.
+#[derive(Default, Debug)]
+struct Excited {
+    /// The flagged nodes +1104: the classes in the state 2
+    defined: Vec<Id<TypeClass>>,
+    /// The flagged nodes +2200: the classes in the state 3
+    fixed: Vec<Id<TypeClass>>,
+}
+
+impl Excited {
+    /// `class_now_defined(c)` (0x4a3910) with the byte +14009 at 0: a class in the state 3 goes to the flagged nodes
+    /// +2200, and a class in the state 2 to the flagged nodes +1104. O(1).
+    fn class_now_defined(&mut self, class: Id<TypeClass>, state: FcState) {
+        match state {
+            FcState::Fixed => self.fixed.push(class),
+            FcState::Defined => self.defined.push(class),
+            _ => {}
+        }
+    }
+
+    /// The test of the two masks (+2168 and +3264) on the flags (+32) of a class: `true` if one of the two flagged
+    /// lists has the class. A null class gives `false`. O(k) in the flagged classes.
+    fn flagged(&self, class: Option<Id<TypeClass>>) -> bool {
+        class.is_some_and(|c| self.fixed.contains(&c) || self.defined.contains(&c))
+    }
+}
+
+/// A `DCM2_rigid_freedoms` of one geometry: the type (+40), the position (+8), and the direction (+24).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RigidFreedoms {
+    /// The rigid geometry type (+40): 3 for a position and a direction
+    kind: i32,
+    /// The position (+8)
+    position: Vec2,
+    /// The direction (+24)
+    direction: Vec2,
+}
+
+/// The kept transforms of a g node of `add_moving_gnode` (0x49ef30): slot 341 of the g node (`save_transform`).
+#[derive(Clone, Debug)]
+struct MovingNode {
+    /// The g node
+    node: Id<GNode>,
+    /// The five transform slots of the geometry
+    slots: TransformSlots,
+    /// The inversion flag word +376 of the geometry
+    inversion: u32,
+}
+
+/// `DCM2_types_table::equiv_g_comp()` (0xb35890) of a table with the mask `kind`: 1 stays 1, and each other mask
+/// loses the bit 0x1. O(1).
+const fn equiv_g_comp(kind: GComp) -> GComp {
+    if kind.0 == 1 { kind } else { GComp(kind.0 & !1) }
+}
+
+/// Panic for a path of the analysis that the port does not have.
+fn not_ported(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) of DCM2_constrained_to_excited::process_new_star comes with task B.4")
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::process_new_star(star)` (0x4afde0) for the new symmetry star `star` of `p`, and
+    /// `DCM2_constrained_to_excited::process_new_star` (0x4afc50). O(1) plus the analysis.
+    ///
+    /// With the manager globals byte +16, option 1038100, or option 10510 above 0 ([`Self::type_class_gate`]), the
+    /// original makes the analysis object. The classes are `DCM2_g_node::type_class()` (0xb39120, the class of
+    /// `g_comp` in the active tt) of the third node of the star (Z), of `gact_node` (A), and of `goth_node` (O):
+    ///
+    /// 1. The function returns if the state of Z is 2, 3, or 4, if the state of A is not 2 or 3, or if the state of O
+    ///    is 4. (The original tests the state of A two times, where O is the second one.)
+    /// 2. `class_now_defined` of A and of O ([`Excited::class_now_defined`]).
+    /// 3. `solve_from_fully_defining` (0x4af340, [`Self::excited_solve_from_fully_defining`]) of the type class item of
+    ///    the first bond (+120) of the first star d node (+528). The original asks `DCM2_h_node::tc_h_node` with the
+    ///    component of the star: the port keeps one item for each bond and tt. The result is not read.
+    ///
+    /// The constructor (0x49aed0) and the destructor (0x49b3f0) of the analysis object change no state of the
+    /// system that the port keeps: the ints of the v node lists are scratch values of the analysis.
+    ///
+    /// # Panics
+    ///
+    /// For a node of the star with no class, for a first bond with no item, and for the panics of
+    /// [`Self::excited_solve_from_fully_defining`].
+    pub(super) fn process_new_star(&mut self, p: Id<Partition>, star: Id<GNode>) {
+        if !self.type_class_gate() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let state = |s: &Self, c: Id<TypeClass>| s.type_classes.classes[c].state;
+        let class = |s: &Self, g: Id<GNode>| {
+            s.node_type_class(g)
+                .expect("DCM2_type_class::fc_state (0xb327a0) reads the class of a node of a new star")
+        };
+        let z = class(self, self.star_third_node(star));
+        if matches!(state(self, z), FcState::Defined | FcState::Fixed | FcState::Frozen) {
+            return;
+        }
+        let a = class(self, self.gact_node(star));
+        let o = class(self, self.goth_node(star));
+        let (sa, so) = (state(self, a), state(self, o));
+        if !matches!(sa, FcState::Defined | FcState::Fixed) || so == FcState::Frozen {
+            return;
+        }
+        let mut x = Excited::default();
+        x.class_now_defined(a, sa);
+        x.class_now_defined(o, so);
+        let first = self.star_d_nodes(star)[0];
+        let h = self.d_nodes[first].bonds[0];
+        let item = self.star_bond_item(h, self.rigid_star_g_comp(star), tt);
+        let _ = self.excited_solve_from_fully_defining(&x, p, item);
+    }
+
+    /// `DCM2_h_node::tc_h_node(c)` (0x61e990) of the star bond `h` in the tt `tt`: the item of the sub class of the
+    /// g node of `h` whose index `DCM2_g_node::index_of_component(c)` (0xb36180) gives. The port finds the item of `h`
+    /// in the class of the g node for the component `c`, which is that sub class. O(b) in the items of the class.
+    ///
+    /// # Panics
+    ///
+    /// If the g node has no class for `c`, or the class has no item of `h`: the index of a component that is not a
+    /// sub class, or a null item of the original (task B.4).
+    fn star_bond_item(&self, h: Id<Bond>, c: GComp, tt: u8) -> Id<TcItem> {
+        let g = self.bonds[h].g_node;
+        self.type_classes
+            .type_class(g, c, tt)
+            .and_then(|class| {
+                let items = &self.type_classes.classes[class].items;
+                items
+                    .iter()
+                    .copied()
+                    .find(|&item| self.type_classes.items[item].bond == h)
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "DCM2_h_node::tc_h_node (0x61e990) of the component {} of a star bond with no item comes with \
+                     task B.4",
+                    c.0
+                )
+            })
+    }
+
+    /// `DCM2_constrained_to_excited::solve_from_fully_defining(item, &class)` (0x4af340) for the item `item` of a
+    /// star bond, with the mode 5 of `process_new_star`. The result is 3 for a solved class, else 0. O(1) plus the
+    /// solve.
+    ///
+    /// With C the class of the item, e = `equiv_g_comp` of C, and D the d node of the bond:
+    ///
+    /// 1. If `equivalence_constraining(D, false)` (0x27b420) has all bits of e, the result is 0.
+    /// 2. A d node with no star (slot 280): the `defined_value` path (task B.4).
+    /// 3. If [`Self::excited_star_has_component`] of C is `false`, the result is 0. Z is the third node of the star,
+    ///    and V the class of Z (`g_comp` of Z).
+    /// 4. The type 40 (SYMMETRY) of D: Q is the class of the partner of the g node of the bond (`partner`, 0x9ccee0)
+    ///    with the component e. If Q is C, the result is 0. With e = 1, or with a flagged V, the original goes to
+    ///    `solve_dir_from_symmetry` (0x4add20) or `solve_from_symmetry` (0x4adb30) (task B.4). Else the result is 0
+    ///    if Q is not flagged, if [`Self::excited_star_has_third_component`] of V is `false`, or if V is flagged (the
+    ///    byte +14011 is 0). Else `solve_symmetry_axis` ([`Self::solve_symmetry_axis`]).
+    /// 5. The types 42 (a pattern star) and 64 (an equal relative transform): task B.4. Each other type gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For the paths of task B.4 above, and for the panics of [`Self::solve_symmetry_axis`].
+    fn excited_solve_from_fully_defining(&mut self, x: &Excited, p: Id<Partition>, item: Id<TcItem>) -> i32 {
+        let tt = self.active_tt(p);
+        let TcItem { bond: h, class: c, .. } = self.type_classes.items[item];
+        let e = equiv_g_comp(self.type_classes.classes[c].kind());
+        let d = self.bonds[h].d_node;
+        let constraining = self.equivalence_constraining(d, false).map_or(0, |g| g.0);
+        if e.0 & constraining == e.0 {
+            return 0;
+        }
+        let Some(star) = self.symmetry_star_of_d(d).or_else(|| self.star_of_d(d)) else {
+            not_ported("the defined_value path of solve_from_fully_defining", 0x4a_f340)
+        };
+        if !self.excited_star_has_component(star, c) {
+            return 0;
+        }
+        let z = self.star_third_node(star);
+        let v = self
+            .type_classes
+            .type_class(z, GComp::of_kind(self.geometry(z).kind), tt);
+        match self.d_nodes[d].kind.0 {
+            40 => {
+                let g = self.bonds[h].g_node;
+                let partner = self
+                    .star_partner_of(star, g)
+                    .expect("solve_from_fully_defining (0x4af340) reads the class of the partner of the bond");
+                let q = self.type_classes.type_class(partner, e, tt);
+                if q == Some(c) {
+                    return 0;
+                }
+                if e == GComp::DIRECTION {
+                    not_ported("solve_dir_from_symmetry and solve_symmetry_axis_dir", 0x4a_f340);
+                }
+                if x.flagged(v) {
+                    not_ported("solve_from_symmetry", 0x4a_db30);
+                }
+                if !x.flagged(q) {
+                    return 0;
+                }
+                let v = v.expect("star_has_third_component (0x49c840) reads the class of the third node");
+                if !self.excited_star_has_third_component(star, v) || x.flagged(Some(v)) {
+                    return 0;
+                }
+                self.solve_symmetry_axis(p, item, v, star)
+            }
+            42 | 64 => not_ported(
+                &format!("solve_from_fully_defining of the star type {}", self.d_nodes[d].kind.0),
+                0x4a_f340,
+            ),
+            _ => 0,
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::star_has_component(star, c)` (0x49c710) in the mode 5: `true` if
+    /// `rigid_star_g_comp` of the star ([`Self::rigid_star_g_comp`]) has all bits of `equiv_g_comp` of `c`. O(1).
+    fn excited_star_has_component(&self, star: Id<GNode>, c: Id<TypeClass>) -> bool {
+        let e = equiv_g_comp(self.type_classes.classes[c].kind());
+        e.0 & self.rigid_star_g_comp(star).0 == e.0
+    }
+
+    /// `DCM2_constrained_to_excited::star_has_third_component(star, c)` (0x49c840) in the mode 5: `true` if
+    /// [`Self::rigid_star_g_comp_third`] has all bits of `equiv_g_comp` of `c`. O(1).
+    fn excited_star_has_third_component(&self, star: Id<GNode>, c: Id<TypeClass>) -> bool {
+        let e = equiv_g_comp(self.type_classes.classes[c].kind());
+        e.0 & self.rigid_star_g_comp_third(star).0 == e.0
+    }
+
+    /// `DCM2_rigid_star_node::g_comp_third()` (0x931b30): with T the third node of the star and m = `g_comp` of T,
+    /// the component of the star (+552) selects the result. 0 gives 0. 2 gives 1 for a line T, 8 for a circular
+    /// pattern (17), else m. 1 gives 8 for a linear pattern (16), and m for the other types except a line. 3 gives m.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the component 1 with a line T: slot 59 of T is not ported (task B.4).
+    fn rigid_star_g_comp_third(&self, star: Id<GNode>) -> GComp {
+        let third = self.star_third_node(star);
+        let kind = self.geometry(third).kind;
+        let m = GComp::of_kind(kind);
+        let component = self.g_nodes[star].rigid_star.map_or(3, |data| data.component);
+        match (component, kind) {
+            (0, _) => GComp::NONE,
+            (2, GeometryKind::LINE) => GComp::DIRECTION,
+            (2, GeometryKind::CIRCULAR_PATTERN) | (1, GeometryKind::LINEAR_PATTERN) => GComp(8),
+            (1, GeometryKind::LINE) => not_ported("slot 59 of the third line of g_comp_third", 0x93_1b30),
+            _ => m,
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::solve_symmetry_axis(item, axis_class, &class)` (0x4ade40). The result is 3 if
+    /// the analysis defines the class of the axis, else 0. O(1) plus the solves.
+    ///
+    /// With C the class of the item (an end of the star):
+    ///
+    /// 1. If C includes a contradiction (the state 5), the result is 0.
+    /// 2. The component of the star (+552) becomes 3 for the solve (the mode is not 3), and the old component comes
+    ///    back at the end.
+    /// 3. `compute(h, 1025)` ([`Self::excited_compute`]) of the first bond h (+120) of the third star d node (+544):
+    ///    the component is 1 only for a direction class C, which step 4 of
+    ///    [`Self::excited_solve_from_fully_defining`] does not send here.
+    /// 4. `solve(null)` ([`Self::excited_solve`]). The result 1 of the two gives 3.
+    ///
+    /// The original also writes the class of the third star d node into +14000 and the constrained freedom of C into
+    /// +20232: [`Self::excited_define_from`] reads the state of that freedom.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::excited_compute`] and [`Self::excited_solve`].
+    fn solve_symmetry_axis(
+        &mut self,
+        p: Id<Partition>,
+        item: Id<TcItem>,
+        axis_class: Id<TypeClass>,
+        star: Id<GNode>,
+    ) -> i32 {
+        let c = self.type_classes.items[item].class;
+        if self.type_classes.classes[c].includes_contradiction() {
+            return 0;
+        }
+        let end_state = self.type_classes.classes[c].state;
+        let old = self.g_nodes[star].rigid_star.map(|data| data.component);
+        if let Some(data) = self.g_nodes[star].rigid_star.as_mut() {
+            data.component = 3;
+        }
+        let third = self.star_d_nodes(star)[2];
+        let h = self.d_nodes[third].bonds[0];
+        let axis = self.star_third_node(star);
+        let solved = self
+            .excited_compute(p, h, GComp::LINE)
+            .is_some_and(|copies| self.excited_solve(axis_class, axis, end_state, &copies) == 1);
+        if let (Some(data), Some(component)) = (self.g_nodes[star].rigid_star.as_mut(), old) {
+            data.component = component;
+        }
+        if solved { 3 } else { 0 }
+    }
+
+    /// An exact copy (`DCM2_exact_copy_geometry`, vtable 0xddae38) of the geometry of `g` with
+    /// `reset_current_transform` (0x5b2110): the copy constructor (0x5bc4e0) and `reset_original` (0x5bc390) give the
+    /// copy identity transforms, and the copy reads the cached values of the geometry of `g`. Its line direction is
+    /// slot 52 of the original with `(false, false)`, then the rotation of the copy, then `normalise`: the same reads
+    /// as a line that is not a copy. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with no cache (a part child: the reads of the copy are not measured, task B.4), and for a
+    /// geometry that borrows a curve.
+    fn excited_copy(&self, g: Id<GNode>) -> BondGeometry<'static> {
+        assert!(
+            !self.geometry(g).frustum_reads,
+            "the exact copy of a part child in DCM2_constrained_to_excited (0x4a1ae0) comes with task B.4"
+        );
+        BondGeometry {
+            slots: TransformSlots::default(),
+            copy: false,
+            ..self.bond_geometry(g)
+        }
+        .detached("the exact copy of DCM2_constrained_to_excited", 0x4a_1ae0, "B.4")
+    }
+
+    /// The geometry solver of `compute(h, c)` (0x4a28e0) with the copy `copy` of the axis: `make_geometry_solver(1,
+    /// axis, class)` (0x49f290), then `load_bond(h)` (0x49f900) or `load_compute_bond` (0x4a0f10). O(1).
+    ///
+    /// The solver constructor with the count 1 gives the bond 0. For a class with no internal freedoms,
+    /// `make_geometry_solver` writes 0 into the byte +1657 and 1 into the byte +1656 (`LABEL_9`). The bond is slot 326
+    /// of the third star d node (`load_into_bond(b, h, null, true)`, [`Self::load_symmetry_star_into_bond`]). The mode
+    /// 5 writes the word 257 into +121: the distance part and the angle part are 1. Then `load_geom(copy, true)` loads
+    /// the copy as the geometry that moves. The two ends are pointers in the original: the port reads them at each
+    /// make, after the moves of [`Self::excited_transform_node`].
+    fn excited_solver(&self, h: Id<Bond>, copy: &BondGeometry<'static>) -> GeometrySolver<'_> {
+        let (mut b, _) = self.load_symmetry_star_into_bond(h, true);
+        b.distance_part = true;
+        b.angle_part = true;
+        b.load_geom(*copy, true);
+        let mut solver = GeometrySolver::new(vec![b]);
+        solver.apply = true;
+        solver.translate_only = false;
+        solver
+    }
+
+    /// `DCM2_constrained_to_excited::compute(h, c)` (0x4a28e0) of the bond `h` of the third star d node, with the
+    /// component `c` of the class of the axis. The result is the three solved copies of the axis, or `None` for the
+    /// result 0. O(1) plus the solves.
+    ///
+    /// With A the g node of `h` (the axis, `original_geometry_node`):
+    ///
+    /// 1. `currently_regenerating(A)` (0x795300) gives 0. The class K of A with `c`. `init_compute(A)` (0x4a1ae0):
+    ///    the three copies (+17016) become exact copies of A ([`Self::excited_copy`]).
+    ///    `make_geometry_solver(1, A, K)`: a class with internal freedoms (task B.4).
+    /// 2. `load_bond(h)` (0x49f900): each end of the star (`other_two_nodes`, gact then goth) that is not fixed (+140
+    ///    is not 0) or has a move transform (bit 26 of +488) gets `add_moving_gnode` ([`Self::add_moving_gnode`]). The
+    ///    original also keeps the root and the bit 0x10 of the dimension data, and `clean_up_compute` (0x4a1ce0)
+    ///    resets the given flags and that bit. The port does not keep them. The root does not come back.
+    /// 3. `root()` in the temporary view model mode 0 (the state 11). The root function writes the dimension data
+    ///    of the SYMMETRIC d node, which the bond shares: the port writes the copy of the bond back.
+    /// 4. With a root of 0 or more: `load_compute_bond(0, h, c, 0, false)` ([`Self::excited_transform_node`] of the
+    ///    two ends), then `s_index(false)` of the solver. The case 1 (no value) becomes the value 0.3. The solve
+    ///    continues for a value of 0.01 or more (`comisd`: a NaN stops).
+    /// 5. For i = 0, 1, 2: `load_compute_bond(0, h, c, i, true)` and `compute(i, null, null)` (0x4a2250): the solver
+    ///    constructs T from the identity, and the copy i gets T (`apply_transform(T, false)`). A load that fails, or
+    ///    a construction that fails, gives the result 0.
+    /// 6. `clean_up_compute`: the moved nodes get their transforms again.
+    ///
+    /// # Panics
+    ///
+    /// For a node with a bond of a dependence (`currently_regenerating`), for a class with internal freedoms, for an
+    /// inverted axis (`toggle_inversion_flag`), and for the panics of the callees (task B.4).
+    fn excited_compute(&mut self, p: Id<Partition>, h: Id<Bond>, comp: GComp) -> Option<[BondGeometry<'static>; 3]> {
+        let axis = self.bonds[h].g_node;
+        for b in self.active_bonds(axis) {
+            if REGENERATING_TYPES.contains(&self.d_nodes[self.bonds[b].d_node].kind.0) {
+                not_ported("DCM2_g_node::currently_regenerating of a dependence", 0x79_5300);
+            }
+        }
+        let tt = self.active_tt(p);
+        let class = self
+            .type_classes
+            .type_class(axis, comp, tt)
+            .expect("compute (0x4a28e0) reads the class of the axis");
+        let kind = self.type_classes.classes[class].kind();
+        if kind.0 & INTERNAL_FREEDOM_BITS != 0 || matches!(kind.0, 9 | 514 | 519 | 520 | 647 | 4481) {
+            not_ported("make_geometry_solver of a class with internal freedoms", 0x49_f290);
+        }
+        if self.geometry(axis).inverted() {
+            not_ported("toggle_inversion_flag of an inverted axis in compute", 0x4a_2250);
+        }
+        let mut copies = [
+            self.excited_copy(axis),
+            self.excited_copy(axis),
+            self.excited_copy(axis),
+        ];
+        let d = self.bonds[h].d_node;
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("load_bond (0x49f900) of the third star d node of a symmetry star");
+        let ends = [self.gact_node(star), self.goth_node(star)];
+        let mut moving = Vec::new();
+        for g in ends {
+            if self.g_nodes[g].fixed.0 != 0 || self.g_nodes[g].flags & G_MOVE_TRANSFORM != 0 {
+                self.add_moving_gnode(p, &mut moving, g);
+            }
+        }
+        let result = self.excited_compute_loaded(p, h, &ends, &mut copies);
+        while let Some(m) = moving.pop() {
+            let geometry = self.geometry_mut(m.node);
+            geometry.slots = m.slots;
+            geometry.inversion_376 = m.inversion;
+        }
+        result.then_some(copies)
+    }
+
+    /// The steps 3 thru 5 of [`Self::excited_compute`]: the root, the s index, and the three solves into `copies`.
+    /// The result is `true` if the three solves succeed. O(1) plus the solves.
+    fn excited_compute_loaded(
+        &mut self,
+        p: Id<Partition>,
+        h: Id<Bond>,
+        ends: &[Id<GNode>; 2],
+        copies: &mut [BondGeometry<'static>; 3],
+    ) -> bool {
+        let old = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        let (root, data) = {
+            let mut solver = self.excited_solver(h, &copies[0]);
+            let root = solver.root();
+            (root, solver.bonds[0].dimension)
+        };
+        self.globals.apply_state = old;
+        if let Some(data) = data {
+            let owner = self.original_data_owner(self.bonds[h].d_node);
+            self.d_nodes[owner].data = data;
+        }
+        if root < 0 || !self.excited_transform_ends(p, ends, 0) {
+            return false;
+        }
+        let mut s = self.excited_solver(h, &copies[0]).s_index(false);
+        if s.case == SIndexCase::NO_VALUE {
+            s.define_from_single_double(NO_VALUE_S_INDEX);
+        }
+        if !(s.case.has_value() && s.value >= LOW_S_INDEX) {
+            return false;
+        }
+        for (i, copy) in copies.iter_mut().enumerate() {
+            if !self.excited_transform_ends(p, ends, i) {
+                return false;
+            }
+            let mut t = Transform2d::IDENTITY;
+            let status = {
+                let mut solver = self.excited_solver(h, copy);
+                solver.root = root;
+                solver.compute(&mut t)
+            };
+            if status == TStatus::Failed {
+                return false;
+            }
+            let view = self.bond_globals().view;
+            copy.apply_transform(&t, &view);
+        }
+        true
+    }
+
+    /// `add_moving_gnode(g)` (0x49ef30): a node that is not in the list yet goes onto it, with slot 341 of the node
+    /// (`save_transform`, the five slots and the inversion, as [`Self::save_transforms`]). Then
+    /// `reset_current_transform` (0x5b2110) of its geometry (the slot of the present state becomes the identity), and
+    /// `apply_move_transform(g)` (0x6ff020): with the last command 4 or 7 and the bit 5 of +488 on the original of
+    /// `g` (slot 62), the move transform of the model changes of that original ([`Self::set_move_transform`]). O(n) in
+    /// the list.
+    ///
+    /// # Panics
+    ///
+    /// For an apply state that is not 1 (the slot of the present state), and for a set of the types 8 and 9 (the
+    /// directed identity of `reset_current_transform`).
+    fn add_moving_gnode(&mut self, p: Id<Partition>, moving: &mut Vec<MovingNode>, g: Id<GNode>) {
+        if moving.iter().any(|m| m.node == g) {
+            return;
+        }
+        assert!(
+            self.globals.apply_state.0 == 1,
+            "add_moving_gnode (0x49ef30) in the apply state {} comes with task B.4",
+            self.globals.apply_state.0
+        );
+        if matches!(self.geometry(g).kind.0, 8 | 9) {
+            not_ported("reset_current_transform of a set in add_moving_gnode", 0x49_ef30);
+        }
+        let Geometry {
+            slots, inversion_376, ..
+        } = self.geometry(g);
+        moving.push(MovingNode {
+            node: g,
+            slots: *slots,
+            inversion: *inversion_376,
+        });
+        let k = self.globals.apply_state.slot();
+        self.geometry_mut(g).slots.slots[k] = Transform2d::IDENTITY;
+        if !matches!(self.partitions[p].last_command, 4 | 7) {
+            return;
+        }
+        let original = self.g_nodes[g].original.unwrap_or(g);
+        if self.g_nodes[original].flags & G_MOVED == 0 {
+            return;
+        }
+        let changes = self.partitions[p].model_changes.as_ref();
+        let t = changes.and_then(|c| {
+            let i = c.nodes.iter().position(|&n| n == original)?;
+            Some(c.transforms[i])
+        });
+        if let Some(t) = t {
+            self.set_move_transform(g, &t);
+        }
+    }
+
+    /// The two calls of `transform_node` (0x49fd60) of `load_compute_bond(0, h, c, i, ...)` (0x4a0f10) for the third
+    /// star d node: the ends (gact, then goth) with their classes of `g_comp_rigid` (the component is not 1). The
+    /// result is `false` if a call gives 0. O(1) plus the moves.
+    fn excited_transform_ends(&mut self, p: Id<Partition>, ends: &[Id<GNode>; 2], i: usize) -> bool {
+        let tt = self.active_tt(p);
+        ends.iter().all(|&g| {
+            let comp = GComp::of_kind(self.geometry(g).kind).rigid();
+            let class = self.type_classes.type_class(g, comp, tt);
+            self.excited_transform_node(g, class, i)
+        })
+    }
+
+    /// `DCM2_constrained_to_excited::transform_node(g, c, i)` (0x49fd60). O(1) plus the move.
+    ///
+    /// - The state 3: a node that is fixed (+140 is 0) and has no move transform (bit 26 of +488) gives `true`. Else
+    ///   `DCM2_g_node::transform_to_coincide(g, copy, kind of c, 0)` (0x591c80, [`Self::node_transform_to_coincide`])
+    ///   with the first copy (+72) of the constrained geometry of `c` ([`Self::class_copy`]) moves `g` onto it.
+    /// - The state 2: the copy `i` of the three copies of the class (task B.4).
+    /// - Each other state gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a null class (the original reads it), for a directed node (`relative_alignment` with the node of the
+    /// copy, task B.4), for the state 2, and for the errors of the views and of the move.
+    fn excited_transform_node(&mut self, g: Id<GNode>, class: Option<Id<TypeClass>>, i: usize) -> bool {
+        let c = class.expect("transform_node (0x49fd60) reads the class of the node");
+        match self.type_classes.classes[c].state {
+            FcState::Fixed => {
+                let node = &self.g_nodes[g];
+                if node.fixed.0 == 0 && node.flags & G_MOVE_TRANSFORM == 0 {
+                    return true;
+                }
+                if self.directed(g) {
+                    not_ported("relative_alignment of a directed node in transform_node", 0x49_fd60);
+                }
+                let kind = self.type_classes.classes[c].kind();
+                let moved = self
+                    .class_copy(c)
+                    .and_then(|view| self.node_transform_to_coincide(g, &view, kind, 0));
+                moved.unwrap_or_else(|reason| panic!("transform_node (0x49fd60): {reason} (task B.4)"))
+            }
+            FcState::Defined => not_ported(&format!("the copy {i} of a defined class in transform_node"), 0x49_fd60),
+            _ => false,
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::solve(null)` (0x4ad790) with the three solved copies `copies` of the axis `axis`
+    /// (the third node of the star, +14000). The result is 1 if the class `axis_class` gets the excitation, else 0.
+    /// O(1).
+    ///
+    /// 1. With k the kind of `axis_class`: the rigid freedoms of each copy and of R, an exact copy of the axis with
+    ///    `reset_current_transform` ([`rigid_freedoms`]). The mating transform M_i of each copy and R
+    ///    ([`mating_transform`]). A mating transform that fails gives 0.
+    /// 2. The internal freedoms (the bits 0x18A, or 0x14 without 0x80, of k) are 0 here.
+    /// 3. `solve(M, freedoms, null, k)` (0x4ad590): three new exact copies of the axis, each with
+    ///    `reset_current_transform` and M_i (`apply_transform(M_i, false)`). The inversion flags (+17040) are 0.
+    /// 4. `define_from` ([`Self::excited_define_from`]).
+    ///
+    /// `end_state` is the state of the constrained freedom of the class of the end (+20232).
+    ///
+    /// # Panics
+    ///
+    /// For a class with internal freedoms, and for the panics of the callees.
+    fn excited_solve(
+        &mut self,
+        axis_class: Id<TypeClass>,
+        axis: Id<GNode>,
+        end_state: FcState,
+        copies: &[BondGeometry<'static>; 3],
+    ) -> i32 {
+        let kind = self.type_classes.classes[axis_class].kind();
+        if kind.0 & INTERNAL_FREEDOM_BITS != 0 || (kind.0 & 0x14 != 0 && kind.0 & 0x80 == 0) {
+            not_ported("the internal freedoms of solve", 0x4a_d790);
+        }
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let reference = rigid_freedoms(kind, &self.excited_copy(axis), &view);
+        let mut finals = [
+            self.excited_copy(axis),
+            self.excited_copy(axis),
+            self.excited_copy(axis),
+        ];
+        for (copy, last) in copies.iter().zip(finals.iter_mut()) {
+            let Some(m) = mating_transform(&rigid_freedoms(kind, copy, &view), &reference, &r) else {
+                return 0;
+            };
+            last.apply_transform(&m, &view);
+        }
+        self.excited_define_from(axis_class, axis, end_state, &finals)
+    }
+
+    /// `DCM2_constrained_to_excited::define_from(copies, k, null)` (0x4ad2c0) for the class `axis_class` of the axis
+    /// `axis`. O(1).
+    ///
+    /// 1. The three copies are the same if `DCM2_geometry::equivalent(c0, k, c1, k, L, A)` (0x5c4530) and the same of
+    ///    c0 and c2 are true: for a line, `DCM2_geometry::identical(c0, c1, L, A, false)` ([`identical`]). L and A are
+    ///    the linear and the angular resolutions (manager globals +88 and +96).
+    /// 2. Copies that are not the same make a `DCM2_constrained_geometry` of the three (0x3029a0): task B.4.
+    /// 3. A class in the state 3 merges the copy with its own (task B.4, refer to [`Self::set_excitation`]).
+    /// 4. With an end class that is not in the state 3 (+20232), the copies must also be the same with the g2 linear
+    ///    accuracy (+88) and the relative tolerance (manager globals +104), else the result is 0.
+    /// 5. `set_excitation` (0xb327b0) of the class with `DCM2_constrained_geometry(axis, k, c0, 0)` (0x302ca0): the
+    ///    state 3 ([`Self::set_solved_excitation`]). The result is 1.
+    ///
+    /// # Panics
+    ///
+    /// For the steps 2 and 3, and for the panics of [`Self::set_solved_excitation`].
+    fn excited_define_from(
+        &mut self,
+        axis_class: Id<TypeClass>,
+        axis: Id<GNode>,
+        end_state: FcState,
+        copies: &[BondGeometry<'static>; 3],
+    ) -> i32 {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let same = |linear: f64, angular: f64, ctx: &ViewContext| {
+            identical(&copies[0], &copies[1], linear, angular, false, ctx)
+                && identical(&copies[0], &copies[2], linear, angular, false, ctx)
+        };
+        if !same(r.linear, r.angular, &view) {
+            not_ported(
+                "the constrained geometry of three different copies in define_from",
+                0x4a_d2c0,
+            );
+        }
+        if self.type_classes.classes[axis_class].state == FcState::Fixed {
+            not_ported("the merge of the excitation of a fixed class in define_from", 0x4a_d2c0);
+        }
+        if end_state != FcState::Fixed && !same(self.bond_globals().accuracy, r.relative, &view) {
+            return 0;
+        }
+        self.set_solved_excitation(axis_class, axis);
+        1
+    }
+
+    /// `set_excitation` (0xb327b0) of `class` with `DCM2_constrained_geometry(axis, k, c0, 0)` (0x302ca0): the state 3,
+    /// and the copy of c0. O(1).
+    ///
+    /// The constructor makes a new exact copy with `reset_original(c0)` (0x5bc390): its original is the original of
+    /// c0, which is the geometry of the axis, and its transforms are the identity. Thus in the g2 globals status 0 or
+    /// 1, the copy (+72, `DCM2_geo_2d::make_from(k, copy, true)`) is the view of the cached axis, and the transform of
+    /// c0 has no effect. `DCM2_constrained_freedom::merge` (0x305220) with the state 0 of the class gives the state 3.
+    ///
+    /// # Panics
+    ///
+    /// For a class with a state that is not 0 (`DCM2_constrained_geometry::merge`, 0x303020, task B.5, part t), for
+    /// a status above 1 (the transform of the copy in that status), and for a view that the port does not have.
+    fn set_solved_excitation(&mut self, class: Id<TypeClass>, axis: Id<GNode>) {
+        let status = self.globals.apply_state.0;
+        assert!(
+            status <= 1,
+            "the DCM2_constrained_geometry (0x302ca0) of define_from in the status {status} comes with task B.4"
+        );
+        let c = &self.type_classes.classes[class];
+        assert!(
+            c.state == FcState::Free,
+            "DCM2_constrained_geometry::merge (0x303020) of a class with the state {:?} comes with task B.5, part t",
+            c.state
+        );
+        let kind = c.kind();
+        let view = self.bond_globals().view;
+        let inverted = self.geometry(axis).inverted();
+        let solved = GeoView::make_from(kind, &self.excited_copy(axis), &view, inverted)
+            .unwrap_or_else(|reason| panic!("the copy of define_from (0x4ad2c0): {reason}"));
+        let c = &mut self.type_classes.classes[class];
+        c.state = c.state.merge(FcState::Fixed);
+        c.constrained_geometry = Some(axis);
+        c.solved = Some(solved);
+    }
+}
+
+/// `DCM2_rigid_freedoms::add(k, g, false)` (0x92db30) on a new object for a line class (k = 1025): the position is
+/// slot 169 of `g` (`value(true)`, `has_gm_value` of 1025 is true), and the direction is slot 172
+/// (`direction(true, true)`). `rigid_geometry_type(1025)` (0x92d3c0) is 3, and `add(3, position, direction)`
+/// (0x92d730) of the type 0 writes the type 3, the position (+8), and the direction (+24). O(1).
+///
+/// # Panics
+///
+/// For a kind other than 1025 (task B.4).
+fn rigid_freedoms(kind: GComp, g: &BondGeometry, view: &ViewContext) -> RigidFreedoms {
+    assert!(
+        kind == GComp::LINE,
+        "DCM2_rigid_freedoms::add (0x92db30) of the kind {} in DCM2_constrained_to_excited::solve comes with task B.4",
+        kind.0
+    );
+    let position = g.value(view);
+    let direction = g.direction(view);
+    RigidFreedoms {
+        kind: 3,
+        position,
+        direction,
+    }
+}
+
+/// `DCM2_rigid_freedoms::mating_transform(other, &M)` (0x92df70) of two freedoms of the type 3 (a position and a
+/// direction): M moves `other` onto `this`. `None` for two different types (the result 0). O(1).
+///
+/// 1. M is the identity. With d and e the directions of `this` and of `other`: `then_rotate(q, d * e, d % e, L, A,
+///    E)` (0xb199c0, [`Transform2d::then_rotate_composed`]) about the position q of `other`, with the linear and the
+///    angular resolutions and the relative tolerance of the manager globals (+88, +96, +104).
+/// 2. `DCM2_ray_2d::projected_vec(q)` (0x5670b0) of the ray of `this` (the position b and the direction d): with
+///    n = (d.y, −d.x), the projection is `q − ((q − b) % n)·n`. Then `then_translate(projection − q)`.
+///
+/// Here `*` is the cross product and `%` the scalar product.
+///
+/// # Panics
+///
+/// For other types (task B.4).
+fn mating_transform(
+    this: &RigidFreedoms,
+    other: &RigidFreedoms,
+    r: &crate::manager::Resolutions,
+) -> Option<Transform2d> {
+    if this.kind != other.kind {
+        return None;
+    }
+    assert!(
+        this.kind == 3,
+        "DCM2_rigid_freedoms::mating_transform (0x92df70) of the type {} comes with task B.4",
+        this.kind
+    );
+    let mut m = Transform2d::IDENTITY;
+    let (d, e) = (this.direction, other.direction);
+    let cos = d.dot(e);
+    let sin = d.cross(e);
+    let q = other.position;
+    m.then_rotate_composed(q, sin, cos, r.linear, r.angular, r.relative);
+    let n = Vec2::new(d.y, -d.x);
+    let k = (q - this.position).dot(n);
+    let projection = q - n * k;
+    m.then_translate(projection - q);
+    Some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+
+    use super::{RigidFreedoms, equiv_g_comp, mating_transform};
+    use crate::manager::Resolutions;
+    use crate::system::type_classes::GComp;
+
+    fn resolutions() -> Resolutions {
+        Resolutions {
+            linear: 1.0e-8,
+            angular: 1.0e-11,
+            relative: 10.0 * f64::EPSILON,
+        }
+    }
+
+    #[test]
+    fn equiv_g_comp_clears_the_direction_bit_of_a_line() {
+        assert_eq!(equiv_g_comp(GComp::LINE), GComp::LINE_OFFSET);
+        assert_eq!(equiv_g_comp(GComp::DIRECTION), GComp::DIRECTION);
+        assert_eq!(equiv_g_comp(GComp::POSITION), GComp::POSITION);
+    }
+
+    #[test]
+    fn the_mating_transform_of_two_equal_lines_is_the_identity() {
+        let line = RigidFreedoms {
+            kind: 3,
+            position: Vec2::new(1.0, 2.0),
+            direction: Vec2::new(0.6, 0.8),
+        };
+        let m = mating_transform(&line, &line, &resolutions()).expect("the same type");
+        assert_eq!(m.apply(Vec2::new(3.0, -4.0)), Vec2::new(3.0, -4.0));
+    }
+
+    #[test]
+    fn the_mating_transform_moves_the_other_line_onto_this_line() {
+        let this = RigidFreedoms {
+            kind: 3,
+            position: Vec2::new(0.0, 1.0),
+            direction: Vec2::new(1.0, 0.0),
+        };
+        let other = RigidFreedoms {
+            kind: 3,
+            position: Vec2::new(2.0, 3.0),
+            direction: Vec2::new(1.0, 0.0),
+        };
+        let m = mating_transform(&this, &other, &resolutions()).expect("the same type");
+        assert_eq!(m.apply(other.position), Vec2::new(2.0, 1.0));
+        let point = RigidFreedoms { kind: 2, ..other };
+        assert!(mating_transform(&this, &point, &resolutions()).is_none());
+    }
+}
