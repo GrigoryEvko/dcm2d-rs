@@ -657,7 +657,12 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_flag_on_identicals(flag, null, from, false)` (0x5efc50): a node with no flag gets the flag.
     /// Then each active bond of the node from the head, other than `from`, whose d node has the identity bit (bit 0 of
     /// +296) gives the call to its other node if that node has no flag. O(n + b) in the identicals.
-    fn lc_set_flag_on_identicals(&self, g: Id<GNode>, from: Option<Id<Bond>>, flag: &mut BTreeSet<Id<GNode>>) {
+    pub(crate) fn lc_set_flag_on_identicals(
+        &self,
+        g: Id<GNode>,
+        from: Option<Id<Bond>>,
+        flag: &mut BTreeSet<Id<GNode>>,
+    ) {
         if !flag.insert(g) {
             return;
         }
