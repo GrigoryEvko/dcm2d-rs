@@ -576,9 +576,14 @@ impl<F: Application> System<F> {
                 if node.lock.is_none() || node.kind.0 != LOCK {
                     continue;
                 }
-                // `graph_node` (0x5e52e0) of a node of a partition list is the node.
                 let g = self.radius_bonds[node.bond].g_node;
-                if !self.fixing_by_lock(g) || flagged.contains(&g) {
+                if !self.fixing_by_lock(g) {
+                    continue;
+                }
+                // `graph_node` (0x5e52e0): the set of a member, else the node. Measured with `gdb` in the wide seed
+                // 5289: the `DCM_LOCK_WHOLE` of a spline in a rigid set gives the rows of the set.
+                let g = self.my_set(g).unwrap_or(g);
+                if flagged.contains(&g) {
                     continue;
                 }
                 flagged.push(g);

@@ -3,7 +3,6 @@
 
 use dcm_frustum::app::Application;
 
-use super::super::node::contains_member;
 use super::super::subdiagram::Subdiagram;
 use crate::construct::bond::BondData;
 use crate::construct::circle_centre::t_c_cp_1d;
@@ -506,7 +505,7 @@ impl<F: Application> System<F> {
                 continue;
             };
             let r = self.radius_bonds[hr].r_node;
-            if self.r_nodes[r].variable != Some(radius) || !contains_member(s, radius) {
+            if self.r_nodes[r].variable != Some(radius) || !self.contains_member(s, radius) {
                 continue;
             }
             let Some(centre) = self.concentric_point(circle, true) else {

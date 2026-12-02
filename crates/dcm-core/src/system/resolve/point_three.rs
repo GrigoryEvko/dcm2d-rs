@@ -239,7 +239,9 @@ impl<F: Application> System<F> {
         if !want {
             return 1;
         }
-        let partners = e.map(|x| x.other);
+        // Decompiled lines 1496 thru 1524: slot 165 and slot 151 read the graph nodes of the partners (the set of a
+        // member).
+        let partners = e.map(|x| self.graph_node(x.other));
         if partners.iter().any(|&p| self.resolvable_code(p) != 0) {
             return 2;
         }

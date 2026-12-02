@@ -339,9 +339,10 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::numerical_passify_all_active(subdiagram)` (slot 100, 0x3ff510). O(n) in the members.
     ///
-    /// The bond of each end that is not a member (`contains(g, false, true)`, 0xaafea0) becomes passive. Thus the bond
-    /// of a fixed neighbour becomes passive, and the bond of a member stays active. Then, if the d node has a variable
-    /// (`variable_g`) that is not a member, the cf node (+128) becomes passive (`DCM2_ap_node::passify`).
+    /// The bond of each end whose graph node (`DCM2_h_node::graph_node`, 0x61db60: the set of a member) is not a member
+    /// (`contains(g, false, true)`, 0xaafea0) becomes passive. Thus the bond of a fixed neighbour becomes passive, and
+    /// the bond of a member stays active. Then, if the d node has a variable (`variable_g`) that is not a member, the cf
+    /// node (+128) becomes passive (`DCM2_ap_node::passify`).
     ///
     /// In `x2_comsol_params` (step 130) the variable of the DISTANCE 47 is a member of the local subdiagram of the
     /// point 9, thus its cf node stays active.
@@ -353,12 +354,14 @@ impl<F: Application> System<F> {
         let first = self.d_nodes[d].bonds[0];
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
         for h in [first, pair] {
-            if !contains_member(s, self.bonds[h].g_node) {
+            let g = self.graph_node(self.bonds[h].g_node);
+            if !self.contains_member(s, g) {
                 self.passify_bond(h);
             }
         }
         assert!(
-            self.v_variable_g(VNode::D(d)).is_none_or(|v| contains_member(s, v)),
+            self.v_variable_g(VNode::D(d))
+                .is_none_or(|v| self.contains_member(s, v)),
             "the passify of the cf node of a variable that is not a member (numerical_passify_all_active, 0x3ff510) \
              comes with task N.3"
         );
@@ -366,8 +369,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::numerical_move_supports(subdiagram, unknown)` (slot 102, 0x3ff5d0). O(n) in the members.
     ///
-    /// Each end that is not a member goes to `move_now_resolvable_to_unknown_list` (slot 177, 0x909200). Then a
-    /// variable of the d node (`variable_g`) that is not a member goes to slot 177 of the variable.
+    /// The graph node of each end (`DCM2_h_node::graph_node`, 0x61db60: the set of a member) that is not a member goes
+    /// to `move_now_resolvable_to_unknown_list` (slot 177, 0x909200). Then a variable of the d node (`variable_g`) that
+    /// is not a member goes to slot 177 of the variable.
+    ///
+    /// Measured with `gdb` in the wide seed 7007: the spline and a control point of an internal rigid set stay in the
+    /// set, and the set goes to the unknown list.
     ///
     /// # Panics
     ///
@@ -382,13 +389,14 @@ impl<F: Application> System<F> {
         let first = self.d_nodes[d].bonds[0];
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
         for h in [first, pair] {
-            let g = self.bonds[h].g_node;
-            if !contains_member(s, g) {
+            let g = self.graph_node(self.bonds[h].g_node);
+            if !self.contains_member(s, g) {
                 self.move_now_resolvable_to_unknown_list(p, g, unknown);
             }
         }
         assert!(
-            self.v_variable_g(VNode::D(d)).is_none_or(|v| contains_member(s, v)),
+            self.v_variable_g(VNode::D(d))
+                .is_none_or(|v| self.contains_member(s, v)),
             "slot 177 of a variable that is not a member (numerical_move_supports, 0x3ff5d0) comes with task N.3"
         );
     }
@@ -640,10 +648,14 @@ impl<F: Application> System<F> {
     }
 }
 
-/// `DCM2_subdiagram::contains(g, false, true)` (0xaafea0): `true` if `g` is a member. `my_set` (0x5e5f20) of a node
-/// that is not in a set is null, and no member is null. O(n) in the members.
-pub(super) fn contains_member(s: &Subdiagram, g: Id<GNode>) -> bool {
-    s.g.iter().any(|r| r.node == g)
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::contains(g, false, true)` (0xaafea0): `true` if `g` or its set (`DCM2_g_node::my_set(false)`,
+    /// 0x5f3c90) is a member. `my_set` of a node that is not in a set is null, and no member is null. O(n) in the
+    /// members.
+    pub(crate) fn contains_member(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+        let set = self.my_set(g);
+        s.g.iter().any(|r| r.node == g || Some(r.node) == set)
+    }
 }
 
 #[cfg(test)]

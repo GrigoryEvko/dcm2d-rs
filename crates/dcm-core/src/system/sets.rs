@@ -223,6 +223,13 @@ impl<F: Application> System<F> {
         self.set_lists.get(&list).copied()
     }
 
+    /// `DCM2_g_node::graph_node()` (0x5e52e0): the owner of the list of the node (the slots 10 and 7 of the list), else
+    /// the node. The owner is the set of a member ([`Self::my_set`]). O(1).
+    #[must_use]
+    pub fn graph_node(&self, g: Id<GNode>) -> Id<GNode> {
+        self.my_set(g).unwrap_or(g)
+    }
+
     /// `DCM2_g_node::resolvable_as_set_member(kind, null)` (0x901050 and its part 0x8fefd0): `true` if the node can be
     /// a member of a set of the kind. O(n) in the active bonds.
     ///

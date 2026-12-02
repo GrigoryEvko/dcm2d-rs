@@ -42,6 +42,10 @@ const EQUAL_MAJOR_RADIUS: i32 = 44;
 const EQUAL_MINOR_RADIUS: i32 = 45;
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
 const SYMMETRY_STAR: i32 = 41;
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`)
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+/// The type bits of the sets (0x4000380)
+const SET_BITS: u32 = 0x400_0380;
 
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
@@ -874,10 +878,17 @@ impl<F: Application> System<F> {
     /// three distances, and no COINCIDENT, does not get it. A model with a line, a fixed circle, a point, and no
     /// COINCIDENT gets it (the circle branch). The last two models were temporary probes, not scenario files.
     ///
-    /// A node with a sub-list (slot 26, a set) adds its middles and ends (`count_middles_and_ends`). The port counts it
-    /// by its type, because the slice has no set. The rules that the function does after the search are not ported,
-    /// and their result is `false`. The result is `true` if the impose of the search makes a new constraint
-    /// (`all_diamonds` more than 0, decompiled line 781): the caller then starts the rules again (`LABEL_335`).
+    /// A node with a sub-list (slot 26, a set) adds the counts of its members (`count_middles_and_ends`, 0x37eb00,
+    /// [`Self::count_middles_and_ends`]). The rules that the function does after the search are not ported, and their
+    /// result is `false`. The result is `true` if the impose of the search makes a new constraint (`all_diamonds` more
+    /// than 0, decompiled line 781): the caller then starts the rules again (`LABEL_335`).
+    ///
+    /// Before the search (decompiled lines 176 thru 267), without option 1038100 and with the system +3280 null (always
+    /// in the port), each fixed node (+140 is 0) that is not a set (the type bits 0x4000380) goes from the head of
+    /// `unknown_list` to a temporary list, and the list goes back to the head of `unknown_list`
+    /// (`DCM2_node_list::move_to_list`): thus the fixed nodes come first, in their sequence. Refer to
+    /// [`Self::zero_diamonds_fixed_nodes_first`]. Measured with `gdb` in the wide seed 6539: the fixed point goes in
+    /// front of the internal rigid set, and the unresolved list keeps that sequence.
     ///
     /// Measured with `gdb` in `x2_comsol_circles`: in the solves at the aborts 8825 and 9620, the search finds one zero
     /// diamond of two lines tangent to two circles, `order_stacks` does its abort test, and
@@ -891,17 +902,19 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::find_all_diamonds`].
     fn strip_zero_diamonds(&mut self, p: Id<Partition>, a3: bool) -> bool {
-        let q = &self.partitions[p];
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, q.unknown);
-        if nodes.is_empty() {
+        let unknown = self.partitions[p].unknown;
+        if self.g_lists[unknown].head().is_none() {
             return false;
         }
-        let count = |kind: GeometryKind| nodes.iter().filter(|&&g| self.geometry(g).kind == kind).count();
-        let (lines, points, circles) = (
-            count(GeometryKind::LINE),
-            count(GeometryKind::POINT),
-            count(GeometryKind::CIRCLE),
-        );
+        if !self.globals.options.flag(X2D_BEHAVIOUR) {
+            self.zero_diamonds_fixed_nodes_first(unknown);
+        }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        let mut counts = [0_usize; 3];
+        for &g in &nodes {
+            self.count_middles_and_ends(g, &mut counts);
+        }
+        let [lines, points, circles] = counts;
         if lines == 0 || points + circles == 0 {
             return false;
         }
@@ -909,6 +922,61 @@ impl<F: Application> System<F> {
             return false;
         }
         self.find_all_diamonds(p, &nodes, a3) > 0
+    }
+
+    /// The fixed list of `DCM2_strip_zero_diamonds` (0x37d230, decompiled lines 180 thru 267): each fixed node (+140 is
+    /// 0) of `unknown` that is not a set (the type bits 0x4000380), from the head, goes to the head of the list
+    /// "strip_zero_diamonds::fixed_g_list" (slot 20). Then `DCM2_node_list::move_to_list` moves the head of that list to
+    /// the head of `unknown` until it is empty. Thus the fixed nodes come first in `unknown`, in their sequence. O(n).
+    ///
+    /// Between the two moves, with option 10510 not more than 0 (and the manager globals byte +16 and option 1038100
+    /// both 0), a fixed line with active bonds gets an ANGLE d node (`make_constraint` of the type 1) to each later
+    /// fixed line that is not parallel and not perpendicular to it.
+    ///
+    /// # Panics
+    ///
+    /// For that ANGLE step with two fixed lines (task C.1gk).
+    fn zero_diamonds_fixed_nodes_first(&mut self, unknown: Id<NodeList<GNode>>) {
+        let fixed: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, unknown)
+            .into_iter()
+            .filter(|&g| self.g_nodes[g].fixed == FixedState::FIXED && self.geometry(g).type_bit & SET_BITS == 0)
+            .collect();
+        let lines = fixed
+            .iter()
+            .filter(|&&g| self.geometry(g).kind == GeometryKind::LINE)
+            .count();
+        assert!(
+            self.type_class_gate() || lines < 2,
+            "the ANGLE d nodes between fixed lines of DCM2_strip_zero_diamonds (0x37d230) come with task C.1gk"
+        );
+        // The temporary list holds the nodes in the opposite sequence, and the moves back give the sequence again.
+        let temp = self.g_lists.insert(NodeList::new());
+        for &g in &fixed {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(temp), None);
+        }
+        while let Some(g) = self.g_lists[temp].head() {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        }
+        self.g_lists.remove(temp);
+    }
+
+    /// The counts of `DCM2_zero_diamonds::find_all_diamonds` (0x37cfa0) and of
+    /// `DCM2_zero_diamond_optimiser::count_middles_and_ends` (0x37eb00) for the node `g`: the lines, the points, and the
+    /// circles (the types 1, 0, and 2). A node with a sub-list (slot 26, a set) adds the counts of its members, in any
+    /// depth. The type 12 does not count. O(m) in the members.
+    fn count_middles_and_ends(&self, g: Id<GNode>, counts: &mut [usize; 3]) {
+        if let Some(members) = self.g_nodes[g].app_set.as_deref().map(|data| data.members) {
+            for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
+                self.count_middles_and_ends(m, counts);
+            }
+            return;
+        }
+        match self.geometry(g).kind {
+            GeometryKind::LINE => counts[0] += 1,
+            GeometryKind::POINT => counts[1] += 1,
+            GeometryKind::CIRCLE => counts[2] += 1,
+            _ => {}
+        }
     }
 
     /// The interpretation of `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) in

@@ -135,7 +135,7 @@ impl<F: Application> System<F> {
             if r1 == r2 {
                 s.v[i].set_duplicate(true, -1);
             }
-            let [n1, n2] = [g1, g2].map(Self::graph_node);
+            let [n1, n2] = [g1, g2].map(|g| self.graph_node(g));
             let of = i32::try_from(i).unwrap_or(i32::MAX);
             for (k, b) in ends.iter().enumerate().skip(i + 1) {
                 let Some((other, _, [h1, h2])) = *b else { continue };
@@ -143,7 +143,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let [q1, q2] = [h1, h2].map(|g| self.use_numericg(s, g));
-                let [m1, m2] = [h1, h2].map(Self::graph_node);
+                let [m1, m2] = [h1, h2].map(|g| self.graph_node(g));
                 let same = r1 == q1 && r2 == q2 && m1 != n1 && m2 != n2;
                 let opposite = r2 == q1 && r1 == q2 && m1 != n2 && m2 != n1;
                 if same || opposite {
@@ -174,13 +174,6 @@ impl<F: Application> System<F> {
             }
         }
         self.find_overdefined_angle_loops(s);
-    }
-
-    /// `DCM2_h_node::graph_node` (0x61db60) of a bond to `g`: `DCM2_g_node::graph_node` (0x5e52e0) gives the set of
-    /// the list of the node (slots 10 and 7 of the list at +8), else the node. `init_numerics` stops for a d node
-    /// with an end in a set, thus the graph node is the node. O(1).
-    const fn graph_node(g: Id<GNode>) -> Id<GNode> {
-        g
     }
 
     /// The step 1 of `remove_children` (0xac7520): the child records. O(n·(n + f)) in the members and the fixed
