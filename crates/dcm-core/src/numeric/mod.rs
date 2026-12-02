@@ -109,6 +109,7 @@ mod prune;
 mod rank;
 mod regenerate;
 pub mod regeneration_cache;
+mod repeated_constraint;
 mod resolvable;
 pub mod scale_row;
 pub mod scales;

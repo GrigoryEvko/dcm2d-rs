@@ -635,6 +635,29 @@ fn the_radius_bond_of_a_member_stacks_its_r_node() {
     assert_eq!(lc.dimensions, [vr(r)]);
 }
 
+/// The variable of an r node (`DCM_add_vr`) has the active cf node of its r node. Its supports are the r node (on the
+/// stack of the v nodes, one time) and the circle of the radius bond (slot 220): a fixed circle goes onto the stack of
+/// the fixed supports.
+#[test]
+fn the_variable_of_an_r_node_stacks_its_r_node_and_its_circle() {
+    let (mut s, c, r) = circle_with_radius();
+    let v = s.add_vr(AppPtr::from_addr(9), r);
+    fix(&mut s, c);
+    let cf = LcCf {
+        owner: Cf::Radius(r),
+        passive: false,
+    };
+    assert_eq!(s.lc_cf_list(v), [cf]);
+    let mut lc = LastChance::new(v);
+    assert!(s.lc_stack_immediate_supports(s.main, v, &mut lc));
+    assert_eq!(lc.dimensions, [vr(r)]);
+    assert!(lc.added && lc.flagged_r == [r]);
+    assert!(lc.g_flagged(c) && lc.fixed == [c]);
+    // The circle stacks the r node of its radius bond again only if the r node has no flag.
+    assert!(s.lc_stack_immediate_supports(s.main, c, &mut lc));
+    assert_eq!(lc.dimensions, [vr(r)]);
+}
+
 /// With the byte +147 (the byte +21769 of the subdiagram), `r_hit` puts the r node onto the v stack with the flag A.
 /// Without the byte, the v stack stays empty.
 #[test]
