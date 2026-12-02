@@ -1294,7 +1294,8 @@ impl<F: Application> System<F> {
                 if !matches!(
                     self.d_nodes[d].kind,
                     ConstraintKind::SYMMETRIC | ConstraintKind::EQUAL_DISTANCE
-                ) {
+                ) && !self.p_nodes.equal_parameters.contains_key(&d)
+                {
                     self.stop_at_override(d, 107);
                 }
                 let satisfied = self.d_node_satisfied(d) && (two_passive || self.split_satisfied(d));

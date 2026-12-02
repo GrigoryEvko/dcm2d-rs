@@ -231,6 +231,10 @@ impl<F: Application> System<F> {
             // Slot 107 of a `DCM2_external_equal_d_node` (0x4bf0d0) does not read the option.
             return self.external_equal_satisfied(d);
         }
+        if self.p_nodes.equal_parameters.contains_key(&d) {
+            // Slot 107 of a `DCM2_equal_parameter_d_node` (0x466d30) does not read the option.
+            return self.equal_parameter_d_satisfied(d);
+        }
         // Decompiled lines 260 thru 265: a handler (+288) with slot 6 (`equal_derivative_handler`) gives its own
         // `satisfied` (0x470c00).
         if self.an_internal_equal_derivative(d) {

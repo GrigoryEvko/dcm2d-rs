@@ -382,4 +382,83 @@ impl<F: Application> System<F> {
         }
         supports[3].filter(|_| self.offset_root(self.bonds[h2].g_node) == base)
     }
+
+    /// `DCM2_equal_parameter_d_node::satisfied(a1, a2, a3)` (slot 107, 0x466d30) of the EQUAL_PARAMETER d node `d`:
+    /// with no t nodes, `DCM2_p_node::equal_parameter_satisfied` ([`Self::p_node_equal_parameter_satisfied`]) of the
+    /// two p nodes (+328 and +336). The arguments have no effect. O(k) in the iterations of the relaxes.
+    ///
+    /// # Panics
+    ///
+    /// With t nodes (`DCM2_t_node::value_equal_to`, task C.1gc), and for the panics of the called functions.
+    pub(crate) fn equal_parameter_d_satisfied(&self, d: Id<DNode>) -> bool {
+        let e = self.p_nodes.equal_parameters[&d];
+        assert!(
+            !self.use_t_nodes(self.partition_of_d(d)),
+            "DCM2_t_node::value_equal_to of DCM2_equal_parameter_d_node::satisfied (0x466d30) comes with task C.1gc"
+        );
+        self.p_node_equal_parameter_satisfied(e.p_nodes[0], e.p_nodes[1])
+    }
+
+    /// `DCM2_p_node::equal_parameter_satisfied(b)` (0x854550) of the p nodes `a` and `b`. O(k) in the iterations of
+    /// the relaxes.
+    ///
+    /// With a discontinuity side (`discon_side`) of `a` or `b` that is not 2, the result is slot 85 of the geometry of
+    /// `a` (`parameter_values_equal`) of the two parameter values. Else:
+    ///
+    /// 1. t1 is the parameter value of `a` (`snapped_parameter` gives it with no change for the curves of the port).
+    ///    If the curvature at t1 (`DCM2_geometry::curvature` with the side 2) is not zero (`DCM2_g_misc::
+    ///    zero_curvature`), t1 becomes the output of `relaxed_parameter_value` of `a`, and a failed relax marks the
+    ///    result `true`.
+    /// 2. t2 of `b` in the same way. A zero curvature, or a relax that succeeds, then gives slot 85 of the geometry of
+    ///    `a` of t1 and t2, unless step 1 failed. Each other path gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve of the application (its discontinuity map, task C.1gc), and for the panics of the called
+    /// functions.
+    pub(crate) fn p_node_equal_parameter_satisfied(&self, a: Id<PNode>, b: Id<PNode>) -> bool {
+        let g = self.parametric(a);
+        let (side_a, side_b) = (self.p_node_discon_side(a), self.p_node_discon_side(b));
+        if side_b != 2 || side_a != 2 {
+            return self.parameter_values_equal(g, self.p_node_parameter_value(a), self.p_node_parameter_value(b));
+        }
+        let globals = self.bond_globals();
+        let snapped_curvature = |q: Id<PNode>| -> (f64, bool) {
+            let c = self.parametric(q);
+            assert!(
+                self.geometry(c).kind != crate::model::kinds::GeometryKind::PARAMETRIC,
+                "snapped_parameter of a parametric curve in DCM2_p_node::equal_parameter_satisfied (0x854550) comes \
+                 with task C.1gc"
+            );
+            let t = self.p_node_parameter_value(q);
+            let k = crate::measure::curvature::curvature(&self.bond_geometry(c), t, 2, &globals);
+            (t, self.zero_curvature_value(k))
+        };
+        let (mut t1, zero1) = snapped_curvature(a);
+        let mut failed = false;
+        if !zero1 {
+            let (ok, t) = self.p_node_relaxed_parameter_value(a);
+            failed = !ok;
+            t1 = t;
+        }
+        let (mut t2, zero2) = snapped_curvature(b);
+        let second = zero2 || {
+            let (ok, t) = self.p_node_relaxed_parameter_value(b);
+            t2 = t;
+            ok
+        };
+        if second && !failed {
+            return self.parameter_values_equal(g, t1, t2);
+        }
+        true
+    }
+
+    /// `DCM2_g_misc::zero_curvature(k, mg, g2)` (0x5d5ad0): `(L + L) / (q·q) > |k|` with q = Lg / (5.0·E), L and E
+    /// the linear and the relative resolutions of the manager globals (+88, +104), and Lg the linear accuracy of the
+    /// g2 globals (+88). O(1).
+    fn zero_curvature_value(&self, k: f64) -> bool {
+        let r = &self.globals.resolutions;
+        let q = self.globals.linear_accuracy / (5.0 * r.relative);
+        (r.linear + r.linear) / (q * q) > k.abs()
+    }
 }

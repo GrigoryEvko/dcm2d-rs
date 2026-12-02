@@ -1050,21 +1050,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "set_p_node_statuses with the d node status 0 and the fixed state 2")]
-    fn a_row_of_set_p_node_statuses_that_no_scenario_reaches_stops() {
+    fn the_rows_of_set_p_node_statuses_follow_the_switch_of_the_original() {
         let (mut s, g, node, pn) = spline_p_node();
         s.p_nodes.nodes[pn].fixed = crate::system::nodes::FixedState::FREE;
-        s.d_nodes[node].s_status[0] = 0;
-        s.g_set_p_node_statuses(g);
+        for (d_status, status) in [(0, 4), (2, 3), (6, 6), (7, 7), (9, 8), (10, 9), (15, 0)] {
+            s.d_nodes[node].s_status[0] = d_status;
+            s.g_set_p_node_statuses(g);
+            assert_eq!(s.p_nodes.nodes[pn].status, status, "the d node status {d_status}");
+        }
     }
 
     #[test]
-    #[should_panic(expected = "set_p_node_statuses with the d node status 13 and the fixed state 1")]
-    fn a_frozen_p_node_in_set_p_node_statuses_stops() {
+    fn a_frozen_p_node_gets_the_status_2_for_a_solved_d_node() {
         let (mut s, g, node, pn) = spline_p_node();
         s.p_nodes.nodes[pn].fixed = crate::system::nodes::FixedState::FROZEN;
         s.d_nodes[node].s_status[0] = 13;
         s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 2);
     }
 
     /// An application p node sends `p_status` with the old status of the index of `sel` (+252 for `false`).

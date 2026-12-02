@@ -541,19 +541,16 @@ impl<F: Application> System<F> {
     /// | 6, 7 | 6, 7 |
     /// | 8, 9 | 8 |
     /// | 10 | 9 |
-    /// | 11 thru 13 | 2 for a frozen p node, else the map `CSWTCH.576` of the internal status of the p node |
+    /// | 11 thru 13 | 2 for a frozen p node, the map `CSWTCH.576` of the internal status of a free p node, else 0 |
     /// | 14 thru 16 | 0 |
     /// | other | no change |
     ///
     /// `gdb` measured the free p node of `x2_comsol_spline` (`re_evaluate` 6 thru 8): the d node status 11 and the
-    /// p node status 12 give 10. Only that row (11 thru 13 with a free p node) has a port: no scenario reaches the
-    /// other rows (task B.2, part p).
+    /// p node status 12 give 10.
     ///
     /// # Panics
     ///
-    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port. For the
-    /// rows of the table that no scenario reaches: the d node statuses 0 thru 3, 6 thru 10, and 14 thru 16, and the
-    /// statuses 11 thru 13 of a p node that is not free.
+    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port.
     pub fn g_set_p_node_statuses(&mut self, g: Id<GNode>) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
@@ -566,19 +563,19 @@ impl<F: Application> System<F> {
             }
             let d = self.bonds[node.bond].d_node;
             let status = match self.d_nodes[d].s_status[k] {
+                0 => 4,
+                1..=3 => 3,
                 4 | 5 => not_ported(
                     "DCM2_g_node::set_p_node_statuses with the d node status 4 or 5 (the partition +3280)",
                     0x85_62b0,
                 ),
+                6 => 6,
+                7 => 7,
+                8 | 9 => 8,
+                10 => 9,
+                11..=13 if node.fixed == FixedState::FROZEN => 2,
                 11..=13 if node.fixed == FixedState::FREE => g_node_status_of(node.s_status[k]),
-                s @ 0..=16 => not_ported(
-                    &format!(
-                        "DCM2_g_node::set_p_node_statuses with the d node status {s} and the fixed state {} (a row \
-                         that no scenario reaches)",
-                        node.fixed.0
-                    ),
-                    0x85_61d0,
-                ),
+                11..=16 => 0,
                 _ => continue,
             };
             self.p_nodes.nodes[p].status = status;
