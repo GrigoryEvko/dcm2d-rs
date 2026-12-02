@@ -45,10 +45,9 @@
 //! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | the alignment counts +172 and +180 |
 //! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
 //! | 1085, 1102, 1134 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0), `_2` (0x92a5a0), and `_p2` (0x929370) | none |
-//! | 1232, 1249, 1348 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400), `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | none |
-//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | none |
-//! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
-//! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
+//! | 1232, 1249 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400) | none |
+//!
+//! The rules from the line 1283 are in the table of the section "The rules of the lines 1283 to 2308".
 //!
 //! The five rules of the normals (lines 542 to 571) have a port with guards: refer to the module `normal_rules`.
 //!
@@ -266,8 +265,126 @@
 //! The handler has a port (the module `pp_alignment`). The type 41 loop has none: it prunes a symmetry star only if
 //! its two star geometries are offset nodes, which the port does not have.
 //!
-//! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
-//! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
+//! The guard of `DCM2_prune_identical_pins` (0x847510, line 696) reads the pins of the PATTERNED and of the
+//! EQUAL_RELATIVE_TRANSFORM constraints.
+//!
+//! ## The rules of the lines 1283 to 2308 (task C.1gk)
+//!
+//! Measured with `gdb` on the original, on the generated profiles of `dcm-cases-40k`: a breakpoint on each function
+//! that changes the graph, enabled from the entry to the `retn` of `prune_overconstrained` (0x6468a4). At each hit,
+//! the walk of the frames gives the return address of the call site of the rule in `prune_overconstrained` and the
+//! function that the rule called. The functions are the node counter (`DCM2_io_handled`, 0x663950), `prune` of
+//! `DCM2_d_node`, `DCM2_star_d_node`, `DCM2_v_node`, `DCM2_r_node`, `DCM2_e_node`, and `DCM2_curve_length_d_node`,
+//! `prune_without_t_nodes`, `passify` of `DCM2_h_node`, `DCM2_ap_node`, and `DCM2_hr_node`, `make_passive` of
+//! `DCM2_d_node`, `DCM2_r_node`, and `DCM2_d_node_list`, `set_status` of `DCM2_s_node`, `DCM2_d_node`,
+//! `DCM2_g_node`, `DCM2_r_node`, and `DCM2_s_node_list`, `erase` of `DCM2_node`, `DCM2_d_node`, `DCM2_g_node`,
+//! `DCM2_r_node`, `DCM2_e_node`, `DCM2_v_node`, and `DCM2_h_node`, `DCM2_bond_data::set_root`, the three
+//! `DCM2_d_node::set_circle_root` functions, and the merges of the type classes, the internal freedom classes, and
+//! the direction alignment classes. The CAD profile has 39,996 models and the COMSOL profile 40,000 models (all
+//! measured). The `wide` profile has 19,998 models, and the measure stopped after 10,222 of them. A cell gives the
+//! count of the models with a change in the rule, and the measured seeds. In the COMSOL models from the seed 7181
+//! and in the `wide` models, the breakpoints are off in the ported calls of the lines 1570, 1571, 1610, and 2248 to
+//! 2251 ("off" in the table). The effect files are `/tmp/dcmgen-prr/eff-*.tsv` of task C.1gk.
+//!
+//! The states: "port" (the module or the function of the port), "none" (no change in the measure, thus the port
+//! has no port of the rule), "guard" (a named panic where the rule acts, in the module `prune_late_guards`), and
+//! "open" (the rule acts in the measure, and the port has no port and no guard of its own: refer to the end of this
+//! section). The abort tests between the rules have a port (the module `prune`).
+//!
+//! | Line | Rule | CAD | COMSOL | `wide` (10,222) | State |
+//! |---|---|---|---|---|---|
+//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | 167 | 261 | 33 | port (`equal_distance_implied`) |
+//! | 1292 | `DCM2_imply_redundant_tangents_to_profile` (0x8baba0) | 0 | 0 | 0 | none |
+//! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | 5: 1054, 9280, 13921, 20783, 39458 | 2: 21163, 37337 | 3: 2690, 3070, 9207 | guard of the cases 2 and 3 |
+//! | 1305 | `DCM2_add_implied_symmetries` (0xa08c10) | 0 | 0 | 0 | none |
+//! | 1314 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | 0 | 0 | 0 | port |
+//! | 1325 | `DCM2_imply_fixed_al_tan(.., 0)` (0xa12ef0) | 0 | 0 | 0 | none |
+//! | 1331 | `DCM2_prune_offset_equal_distances` (0x8e2110) | 0 | 0 | 0 | port |
+//! | 1340 | `DCM2_imply_spline_interp_point_constraints` (0x9a8550) | 0 | 0 | 0 | none |
+//! | 1348 | `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | 1: 13921 | 0 | 0 | guard |
+//! | 1361 | `DCM2_equal_distances_from_rigid_dimensions(.., 0, ..)` (0x8b9040), without the byte +19 | 0 | 0 | 0 | none |
+//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | 0 | 0 | 0 | none |
+//! | 1378 | `DCM2_constraints_implied_by_circle_normals` (0xa13c70) | 0 | 0 | 0 | none |
+//! | 1390 | `DCM2_constraints_implied_by_circle_tangents` (0xa14450) | 0 | 0 | 0 | none |
+//! | 1402 | `DCM2_constraints_implied_by_parametric_tangents` (0xa1ca00) | 0 | 0 | 0 | none |
+//! | 1414 | `DCM2_imply_rt` (0x94ece0) | 0 | 0 | 0 | none |
+//! | 1425 | `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) | 0 | 0 | 0 | port |
+//! | 1434, 1802 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | 0 | 0 | 0 | none |
+//! | 1445, 2017 | `DCM2_imply_from_rigid_sets` (0xa16630) | 0 | 0 | 0 | none |
+//! | 1456 | `DCM2_imply_ert_angles` (0x94ed10) | 0 | 0 | 0 | none |
+//! | 1467 | `DCM2_imply_more_from_t_nodes` (0xb0f300) | 0 | 0 | 0 | none |
+//! | 1477, 2106 | `DCM2_add_offset_equal_parameters` (0x46b680) | 0 | 0 | 0 | port |
+//! | 1488 | `DCM2_imply_zero_radii` (0xa1ef80) | 1: 13921 (`add_zero_radius_constraint`) | 0 | 0 | guard (`guard_imply_zero_radii`) |
+//! | 1498 | `DCM2_imply_half_hotdogs` (0xa0e6c0) | 1: 31895 (the EQUAL_RADIUS of 0xa0f763) | 1: 14899 | 0 | guard (`guard_imply_half_hotdogs`) |
+//! | 1513, 1985 | `DCM2_separate_rigid_splines` (0x93c250) | 0 | 0 | 0 | none |
+//! | 1568, 2304 | `modify_type_classes` (0xb32240) | 0 | 0 | 0 | none (reads only) |
+//! | 1570, 1571 | `erase_empty_classes` of the types tables and of the direction alignment table | 35,225 and 27,302 | 6,165 and 2,121 | off | port |
+//! | 1577 | `DCM2_prune_identical(.., true)` (0xa405e0) | 0 | 0 | 0 | port (`graph_rules::prune_identical`) |
+//! | 1578 | `DCM2_prune_rigid_radii` (0xa19930) | 0 | 0 | 0 | none |
+//! | 1579 | `DCM2_occ_circle_radius_distances(.., 0)` (0xa10d50) | 0 | 0 | 0 | guard (`guard_occ_circle_radius_distances`) |
+//! | 1610 | `DCM2_pp_alignment_handler::free_stage` (0x85de10) | 16,632 | 1,423 | off | port (`pp_alignment`) |
+//! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and open for the line 1619 |
+//! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 198 (with 38800 in the case 6, 10051 and 6825 in the case 12) | 0 | 41 (13 in the case 3) | port of the cases 2, 3, 6, and 12 and of the parallel lines case, open for the other cases |
+//! | 1637, 1644, 1648, 1652 | the directed distances, the relative transforms, the bonds between offsets, the splits | 0 | 0 | 5 (line 1637) | port |
+//! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | none |
+//! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | 0 | 0 | none |
+//! | 1664 | `DCM2_imply_fixed_al_tan(.., 1)` (0xa12ef0) | 0 | 0 | 0 | none |
+//! | 1668 to 1675 | `prune_circular_conic_constraints` (0x314630), `prune_interpolation_conditions1` (0x625de0), `prune_fixed_pnode_misc` (0xa20840), `prune_tangent_circle_and_ellipse_cases` (0xa44f30), `prune_priority_offset_cases` (0x8c92a0) | 0 | 0 | 0 | none |
+//! | 1676, 1682, 1683, 1691 | the circle cases, the equal distance consistencies, the perpendiculars, the offset equal distances | 11, 144, 0, 0 | 6, 232, 0, 0 | 2,188, 26, 0, 0 | port |
+//! | 1695 to 1721 | `prune_equal_radii_consistencies` (0x8db410), `prune_excess_tangents` (0x9e93a0), `prune_excess_coincidents` (0x9e9ca0), `prune_singular_tangents` (0x9e3890), `prune_patterned_erts` (0x7e1b60), `prune_overconstrained_lines` (0x9e8a80) | 0 | 0 | 0 | none |
+//! | 1760 | `DCM2_prune_parallel_profiles` (0xa30f00), with the class buckets | 0 | 0 | 0 | none, the buckets have a port |
+//! | 1793, 1794 | `DCM2_prune_rigid_spline_teds` (0xb0b280), `DCM2_prune_t_values` (0xb0d120) | 0 | 0 | 0 | none |
+//! | 1801 | `DCM2_imply_spline_control_constraints(.., 1)` (0x9ab940) | 8,276 | 0 | 3,618 | port |
+//! | 1811 to 1830 | `pre_process_symmetry_loops` (0xa9a430), `prune_symmetric_cpatterns` (0x7dd210), `prune_symmetries_between_patterned` (0xa75760) | 0 | 0 | 0 | none |
+//! | 1839 | `DCM2_prune_symmetry_cases` (0xa78760) | 20 (19 in `equal_distance_coincident_points_`, 1: 29103 in `prune_midpoint_case_5` of `midpoint_occs`) | 30 (`equal_distance_coincident_points_`) | 5 (the same) | port of `equal_distance_coincident_points_` (`graph_rules::symmetry_cases`), open for `prune_midpoint_case_5` |
+//! | 1850 | `DCM2_prune_miscellaneous_over_rigid` (0x76c780) | 0 | 0 | 0 | none |
+//! | 1851, 1852, 1863 | `rt_spider`, `prune_implied_by_pin`, `prune_implied_by_symmetry` | 0, 8,868, 1,302 | 0, 0, 1,714 | 0, 1,663, 256 | port |
+//! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | 0 | 0 | guard: the guard of the bond restorer in `prune_implied_by_pin` (line 1852) stops first, with the same PATTERNED count |
+//! | 1885 to 1911 | `prune_symmetry_loops` (0xa9d470), `prune_symmetry_fans` (0xa9ab80), `prune_set_symmetry_cases` (0xa67ec0), `prune_implied_concentric_circles` (0xa36eb0), `prune_tangents_extra` (0xa19ae0) | 0 | 0 | 0 | none |
+//! | 1915, 1923, 1931, 1937 | the part symmetries, the fixed rt nodes, `pattern_implies_coincident`, the part pins | 1: 39645 (line 1915) | 0 | 0 | port |
+//! | 1927 | `DCM2_prune_rt` (0x94e6d0) | 0 | 0 | 0 | none |
+//! | 1945 to 1965 | `prune_pins_between_sets` (0x84bb80), `prune_constraints_to_pseudo_fixed_lines` (0x9eb830), `prune_rigid` (0x938170), `prune_hotdogs` (0xa0e5c0), `prune_fixed_spline_parallels` (0xa12480) | 0 | 0 | 0 | none |
+//! | 1971, 1995, 2036 | `prune_equivalent` after a `true` of the line 1965, 1989, or 2030 | 0 | 0 | 0 | none |
+//! | 1981 | `DCM2_prune_spline_and_conic_coi` (0xa07620) | 0 | 0 | 0 | none |
+//! | 1989, 2005, 2009, 2013, 2030 | `process_non_rigid_sets` (0x738130), `prune_non_rigid_sets` (0x73ba80), `prune_conic_constraint_cases` (0x30f300), `process_scalable_sets(.., 0)` (0x93d270), `process_rigid_sets` (0x9383d0) | 0 | 0 | 0 | none |
+//! | 2026 | `DCM2_prune_constrained_to_fixed` (0x4fc030) | 168 | 195 | 423 | port (`constrained_to_fixed`) |
+//! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | 0 | 0 | none |
+//! | 2054 | `DCM2_prune_sym_fixed_occ` (0xa96b70) | 1: 7725 (`prune_occ_to_fixed_3`) | 0 | 0 | guard |
+//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | none |
+//! | 2060, 2062 | `prune_scal_spline_tan` (0xa07990), `prune_spline_cp_dep_symmetries` (0xa66390) | 0 | 0 | 0 | none |
+//! | 2071, 2075 | `prune_between_parametric_bonds` (0x6332a0) | 0, 6,430 | 0, 0 | 405, 1,708 | port |
+//! | 2079 to 2091 | `prune_over_rigid_ts` (0xb0b020), `prune_parametric_tangents` (0xa188c0), `prune_tangent_cases` (0x8e93e0), `prune_equal_directions` (0xa0df00) | 0 | 0 | 0 | none |
+//! | 2095 to 2127 | the p node rules (`p_node_rules_at_prune_end`) | 0 | 0 | 1,901 (`DCM2_process_equal_parameters`, line 2115) | port |
+//! | 2132 | `DCM2_simplify_patterned_configuration` (0x7d3970) | 0 | 0 | 0 | none |
+//! | 2136 | `DCM2_transfer_patt_dist_to_val` (0x7fc970) | 49 | 0 | 5 | port (`patterns::transfer`) |
+//! | 2140 to 2164 | `prune_simple_concentric_patterns` (0x7d7960), `concentric_pins` (0x847d10), `patterned_eq_dist` (0x7e6080), `prune_between_set_members_bonds` (0x73a9a0), `mark_singular_geometries` (0x750fa0), `prune_interpolation_conditions2` (0x6261b0), `imply_spline_interp_point_constraints(.., null)` (0x9a8550) | 0 | 0 | 0 | none |
+//! | 2168 | `DCM2_process_equal_para_fixed_norm` (0x46c510) | 0 | 0 | 0 | port |
+//! | 2172 to 2189 | `prune_implied_by_midstars` (0x6ec550), `prune_patterned_symmetries` (0x80abf0), `prune_patterned_rigid_sets(.., 1, 0)` (0x7ef420), `prune_patterned_rigid_sets_general` (0x8082f0), `prune_offset_t_nodes` (0xb13260), `prune_from_zero_radii` (0xa0d0e0) | 0 | 0 | 0 | none |
+//! | 2193 to 2240 | the loops of the regenerated parametrics, the `dependee` d nodes, and `mark_not_resolvable_degenerate_conic` (0x30dc80) | 0 | 0 | 0 | none |
+//! | 2226 | `DCM2_mark_not_resolvable_offsets` (0x76ac50) | 0 | 0 | 0 | port |
+//! | 2246 to 2255 | `post_process_bf_bonds`, the moves of "d_fixed_eq" and "d_fixed_ne", `DCM2_internal_freedom_list::prune` | 5,081 and 39,964 | 0 and 7,181 | 8,787 and off | port |
+//! | 2249 | `process_bf_ted_constraints` (0xb148c0) | 0 | 0 | 0 | none (t nodes only) |
+//! | 2258 to 2274 | `process_defined_classes(3, ..)` (0x4bb430) and `DCM2_prune_excess_angle_constraints` (0xaed060) | 0 | 0 | 0 | none |
+//! | 2276 to 2308 | the rules of the table of the lines 2278 to 2307 above, and [`System::equal_sizes_at_prune_end`] | 56 and 19 | 175 and 45 | 4 and 1 | port of `mark_unresolvable_equal_distances` and `mark_not_resolvable_parallelograms`, none for the others |
+//!
+//! The open rules:
+//!
+//! - `DCM2_constraints_implied_by_circle_tangents` with a null list (line 1619) and `prune_midpoint_case_5`
+//!   (0xa58a60) of `midpoint_occs` (line 1839) act only in the CAD seeds 13921 and 29103. These seeds stop before the
+//!   rules at a named stop: the guard of `DCM2_constraints_implied_by_equal_radii` (line 1295) and
+//!   `DCM2_prune_reflexive`. The two rules have no guard of their own, because their tests read the type classes of
+//!   the circles and lines (line 1619) and the symmetry axes of the points (line 1839) to a depth that the port does
+//!   not have.
+//! - `DCM2_mark_miscellaneous_unresolvable` (line 1633): the port has the line cases (2, 3, the parallel lines with a
+//!   fixed set, 6, and 12). The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled lines 570 to
+//!   1135), the point cases (lines 1136 to 1725), and `mark_misc_unresolvable_case_8` (the second loop) are not read.
+//!   The measure does not give the case of each CAD model: the 198 CAD models include models of these cases.
+//! - The `wide` profile: the 9,776 models after the first 10,222 are not measured. A rule with the state "none" has
+//!   no named stop for these models.
+//!
+//! Three rules before the line 1283 with no guard also act: `DCM2_tangency_implies_identical` (0x9ee180, line 798, 4
+//! CAD seeds), `DCM2_equivalent_and_symmetric` (0xa62220, line 813, 8 CAD seeds, 4 of them agree), and
+//! `DCM2_symmetry_implies_identical` (0xa6bbd0, line 858, 22 CAD seeds).
 
 use std::collections::HashSet;
 
@@ -292,6 +409,10 @@ const SYMMETRY_STAR_D: i32 = 40;
 const SCALAR_TABLE: usize = 17;
 /// The bit 1 of d node +296: a d node between two fixed geometries, with its own slot 58.
 const D_BETWEEN_FIXED: u32 = 2;
+/// The bit 0 of d node +296: an identity d node.
+const D_IDENTITY: u32 = 1;
+/// The node status `NOT_RESOLVABLE` (2) of slot 29.
+const NOT_RESOLVABLE: i32 = 2;
 
 impl<F: Application> System<F> {
     /// The d nodes of `dimension_list` and then of `system_dimension_list` of `p`, each list from its head. O(d).
@@ -668,7 +789,6 @@ impl<F: Application> System<F> {
     /// these nodes is true. The other cases of the function (the lines 373 to 1748: `mark_misc_unresolvable_case_3`,
     /// `find_unres_case_12`, `mark_misc_unresolvable_case_8`, and others) are not read.
     pub fn mark_miscellaneous_unresolvable(&mut self, p: Id<Partition>) {
-        const NOT_RESOLVABLE: i32 = 2;
         let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         let mut flag = HashSet::new();
         for g in list {
@@ -676,24 +796,309 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.ctf_set_flag_on_identicals(g, None, false, &mut flag);
-            if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].fixed.0 != 1 {
+            if self.geometry(g).kind != GeometryKind::LINE {
                 continue;
             }
-            let (mut walked, mut path) = (HashSet::new(), Vec::new());
-            let Some(fixed) = self.angle_to_fixed_case_2(g, &mut walked, &mut path) else {
-                continue;
-            };
-            if self.g_parallel(fixed, g) || self.g_perpendicular(fixed, g) {
+            if self.g_nodes[g].fixed.0 == 1 {
+                self.mark_misc_unresolvable_case_2(g);
+            }
+            self.mark_misc_unresolvable_case_3(g);
+            if self.g_nodes[g].fixed.0 == 0 {
+                self.mark_misc_unresolvable_parallel_fixed(g);
+            }
+            self.mark_misc_unresolvable_case_6(g);
+            self.mark_misc_unresolvable_case_12(g);
+        }
+    }
+
+    /// The decompiled lines 375 to 470 of `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90), for a line `g` with the
+    /// fixed state 0 (+140), after the case 3. O(b²) in the COINCIDENT bonds of `g`, of its points, and of their
+    /// identicals.
+    ///
+    /// For each active COINCIDENT of `g` (`store_all_active(6)`, from the top) to a point P, and each active
+    /// COINCIDENT of P (from the top) to a line L that is not `g`: if L is parallel to `g` (`DCM2_g_node::parallel`,
+    /// the class +148), and the fixed set F of L (`DCM2_g_node::fixed_set`) is not null and not `g`, and the
+    /// geometries of `g` and F are parallel (`DCM2_geometries_parallel`, 0x5c00e0) and not coincident
+    /// (`DCM2_geometries_coincident`, 0x5c4ab0), then P, F, and `g` get the status 2 (slot 29), in this sequence.
+    fn mark_misc_unresolvable_parallel_fixed(&mut self, g: Id<GNode>) {
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        for h in self.active_stack(g, ConstraintKind::COINCIDENT) {
+            let point = self.other_node(h);
+            if self.geometry(point).kind != GeometryKind::POINT {
                 continue;
             }
-            for &d in path.iter().rev() {
-                if self.d_nodes[d].kind != ConstraintKind::ANGLE {
+            for hl in self.active_stack(point, ConstraintKind::COINCIDENT) {
+                let line = self.other_node(hl);
+                if line == g || self.geometry(line).kind != GeometryKind::LINE || !self.g_parallel(line, g) {
                     continue;
                 }
-                let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
-                if ends.iter().any(|&e| self.g_nodes[e].fixed.0 > 1) {
-                    self.set_d_status(d, NOT_RESOLVABLE);
-                    for e in ends {
+                let Some(fixed) = self.fixed_set_node(line, None).filter(|&f| f != g) else {
+                    continue;
+                };
+                let (a, b) = (self.bond_geometry(g), self.bond_geometry(fixed));
+                if !super::failure::rig::geometries_parallel(&a, &b, angular, &view)
+                    || self.geometries_coincident(g, fixed)
+                {
+                    continue;
+                }
+                for n in [point, fixed, g] {
+                    self.set_node_status(n, NOT_RESOLVABLE);
+                }
+            }
+        }
+    }
+
+    /// `mark_misc_unresolvable_case_6(g)` (0x6af9e0) of the line `g`. O(b²) in the DISTANCE bonds of `g` and its
+    /// identicals.
+    ///
+    /// Only a line with the fixed state 0 (+140). The DISTANCE bonds of `g` (`store_all_active(0)`) go from the top
+    /// of the first stack onto a second stack if the d node is not an internal equal distance, not renormalised (slot
+    /// 82), has no variable (`DCM2_v_node::variable_g`), and is not rigid (+232 bit 0). Thus the second stack, from
+    /// its top, has the sequence of the pushes of `store_all_active`. Both stacks need more than 1 bond. For each two
+    /// bonds of the second stack (i before j) whose other ends P and Q are points without one identity class (+144,
+    /// more than 0), the line through P and Q (`line_through_points(Q, null, null, true)`, 0x5f18d0), if it is
+    /// parallel to `g` (the class +148), gets the status 2 (slot 29).
+    ///
+    /// Measured with `gdb` (the effect files of task C.1gk): the case acts in the CAD seed 38800 (size 30).
+    fn mark_misc_unresolvable_case_6(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].fixed.0 != 0 {
+            return;
+        }
+        let stack = self.active_stack(g, ConstraintKind::DISTANCE);
+        if stack.len() <= 1 {
+            return;
+        }
+        let free: Vec<_> = stack
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&h| {
+                let d = self.bonds[h].d_node;
+                !self.an_internal_equal_distance(d)
+                    && !self.d_renormalised(d)
+                    && !self.dimension_has_variable(d)
+                    && !self.d_nodes[d].rigid
+            })
+            .collect();
+        if free.len() <= 1 {
+            return;
+        }
+        for (i, &hp) in free.iter().enumerate() {
+            let p = self.other_node(hp);
+            if self.geometry(p).kind != GeometryKind::POINT {
+                continue;
+            }
+            for &hq in &free[i + 1..] {
+                let q = self.other_node(hq);
+                if self.geometry(q).kind != GeometryKind::POINT || self.same_identity(p, q) {
+                    continue;
+                }
+                if let Some(line) = self.line_through_points(p, q).filter(|&l| self.g_parallel(l, g)) {
+                    self.set_node_status(line, NOT_RESOLVABLE);
+                }
+            }
+        }
+    }
+
+    /// The case 12 of `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90, decompiled lines 478 to 563) for the line
+    /// `g`, after the case 6. O(n + b) in the nodes and bonds of the walk.
+    ///
+    /// If `g` has a fixed set F (`DCM2_g_node::fixed_set`), [`Self::find_unres_case_12`] walks from F with a new flag
+    /// and an empty stack. If the walk gives `true`, F goes onto the stack. If the stack then has more than 2 nodes,
+    /// each node of the stack from the top with a fixed state (+140) that is not 0 gets the status 2 (slot 29).
+    ///
+    /// Measured with `gdb` in the CAD seeds 10051 and 6825 (size 30): the status writes at 0x6b4f17.
+    fn mark_misc_unresolvable_case_12(&mut self, g: Id<GNode>) {
+        let Some(fixed) = self.fixed_set_node(g, None) else {
+            return;
+        };
+        let (mut flagged, mut stack) = (HashSet::new(), Vec::new());
+        if !self.find_unres_case_12(fixed, &mut flagged, &mut stack, false) {
+            return;
+        }
+        stack.push(fixed);
+        if stack.len() <= 2 {
+            return;
+        }
+        for &n in stack.iter().rev() {
+            if self.g_nodes[n].fixed.0 != 0 {
+                self.set_node_status(n, NOT_RESOLVABLE);
+            }
+        }
+    }
+
+    /// `find_unres_case_12(a1, flag, stack, a4)` (0x6b35f0, static): a walk from `a1` through the DISTANCE and
+    /// identity bonds to lines, and through a COINCIDENT point to a parallel line. O(n + b) in the nodes and bonds of
+    /// the walk.
+    ///
+    /// `a1` gets the flag. Then for each of the first (active count) bonds of the list +168 of `a1`, from the head,
+    /// whose d node is not an internal equal distance and has no variable (+128), with N the node at the other end:
+    ///
+    /// 1. A DISTANCE (the type 0) that is not rigid (+232 bit 0) to N without the flag sets `a4`. If N is a line, the
+    ///    step 3 follows.
+    /// 2. Another d node to N without the flag: an identity (+296 bit 0) to a line goes to the step 3. A COINCIDENT
+    ///    (the type 6) to a point goes to the step 4.
+    /// 3. If N has a fixed state (+140) that is not 0, the walk recurses on N with `a4`, and a result `true` pushes N
+    ///    and gives `true`. Else N goes onto the stack, and the result is `true` if `a4` is set.
+    /// 4. For each active DISTANCE bond of the point (`store_all_active(0)`, from the top) whose d node is not an
+    ///    internal equal distance, has no variable, and is not rigid, to a node M without the flag that is parallel to
+    ///    `a1` (`DCM2_g_node::parallel(M, a1)`): if M has a fixed state that is not 0 and the walk from M (with
+    ///    `true`) gives `false`, `a4` becomes `true` and the next bond follows. Else M goes onto the stack, and the
+    ///    result is `true`. With no such bond, the walk goes to the next bond of `a1`.
+    ///
+    /// The result is `false` at the end of the list. The recursion budget of the system (+2672, 568 for each level)
+    /// is not ported: the slice stays far below its 704 levels.
+    fn find_unres_case_12(
+        &self,
+        a1: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        stack: &mut Vec<Id<GNode>>,
+        mut a4: bool,
+    ) -> bool {
+        flagged.insert(a1);
+        for h in self.active_bonds(a1) {
+            let d = self.bonds[h].d_node;
+            if self.an_internal_equal_distance(d) || self.dimension_has_variable(d) {
+                continue;
+            }
+            let other = self.other_node(h);
+            if flagged.contains(&other) {
+                continue;
+            }
+            let kind = self.geometry(other).kind;
+            let node = &self.d_nodes[d];
+            let to_line = if node.kind == ConstraintKind::DISTANCE {
+                if node.rigid {
+                    continue;
+                }
+                a4 = true;
+                kind == GeometryKind::LINE
+            } else if node.flags & D_IDENTITY != 0 && kind == GeometryKind::LINE {
+                true
+            } else if node.kind == ConstraintKind::COINCIDENT && kind == GeometryKind::POINT {
+                if let Some(result) = self.find_unres_case_12_point(a1, other, flagged, stack, &mut a4) {
+                    return result;
+                }
+                continue;
+            } else {
+                continue;
+            };
+            if !to_line {
+                continue;
+            }
+            if self.g_nodes[other].fixed.0 != 0 {
+                if self.find_unres_case_12(other, flagged, stack, a4) {
+                    stack.push(other);
+                    return true;
+                }
+            } else {
+                stack.push(other);
+                if a4 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The step 4 of [`Self::find_unres_case_12`] for the point `point` at a COINCIDENT of `a1`. The result is `None`
+    /// if the walk goes to the next bond of `a1`. O(n + b) in the nodes and bonds of the walk.
+    fn find_unres_case_12_point(
+        &self,
+        a1: Id<GNode>,
+        point: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        stack: &mut Vec<Id<GNode>>,
+        a4: &mut bool,
+    ) -> Option<bool> {
+        for h in self.active_stack(point, ConstraintKind::DISTANCE) {
+            let d = self.bonds[h].d_node;
+            if self.an_internal_equal_distance(d) || self.dimension_has_variable(d) || self.d_nodes[d].rigid {
+                continue;
+            }
+            let m = self.other_node(h);
+            if !self.g_parallel(m, a1) || flagged.contains(&m) {
+                continue;
+            }
+            if self.g_nodes[m].fixed.0 != 0 && !self.find_unres_case_12(m, flagged, stack, true) {
+                *a4 = true;
+                continue;
+            }
+            stack.push(m);
+            return Some(true);
+        }
+        None
+    }
+
+    /// The case 2 of [`Self::mark_miscellaneous_unresolvable`] for the line `g` with the fixed state 1. O(n + b) in
+    /// the nodes and bonds of the walk.
+    fn mark_misc_unresolvable_case_2(&mut self, g: Id<GNode>) {
+        let (mut walked, mut path) = (HashSet::new(), Vec::new());
+        let Some(fixed) = self.angle_to_fixed_case_2(g, &mut walked, &mut path) else {
+            return;
+        };
+        if self.g_parallel(fixed, g) || self.g_perpendicular(fixed, g) {
+            return;
+        }
+        for &d in path.iter().rev() {
+            if self.d_nodes[d].kind != ConstraintKind::ANGLE {
+                continue;
+            }
+            let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+            if ends.iter().any(|&e| self.g_nodes[e].fixed.0 > 1) {
+                self.set_d_status(d, NOT_RESOLVABLE);
+                for e in ends {
+                    self.set_node_status(e, NOT_RESOLVABLE);
+                }
+            }
+        }
+    }
+
+    /// `mark_misc_unresolvable_case_3(g)` (0x6b08b0), which [`Self::mark_miscellaneous_unresolvable`] calls for each
+    /// line `g` after the case 2. O(b²) in the DISTANCE bonds of `g` and its identicals.
+    ///
+    /// The manager globals byte +29 is 0 in the slice, thus the case runs. The stack is `store_all_active(DISTANCE)`
+    /// of `g`, read from the top. A d node of the stack can act if it is not an internal equal distance, not
+    /// renormalised (slot 82), has no variable (+128), and is not rigid (+232 bit 0). For each such d node D1 at the
+    /// index i without the status 2 whose other end is a line L: each such d node D2 at an index more than i whose
+    /// other end has the identity class of L (more than 0) gives the status 2 (slot 29) to D1, to D2, and to the two
+    /// ends of D1 and of D2, in this sequence. Thus two driving DISTANCE dimensions between the same two lines are
+    /// not resolvable. If `collect_constraint_loops(2)` is true, the original also makes a `DCM2_constraint_loop`,
+    /// which changes no node.
+    ///
+    /// Measured with `gdb` (task C.1gp, the effect files of task C.1gk): the case acts in 13 of the first 10,222
+    /// models of the generated `wide` profile, for example the seeds 685, 788, and 860.
+    fn mark_misc_unresolvable_case_3(&mut self, g: Id<GNode>) {
+        let stack = self.active_stack(g, ConstraintKind::DISTANCE);
+        let free = |s: &Self, d: Id<DNode>| {
+            !s.an_internal_equal_distance(d)
+                && !s.d_renormalised(d)
+                && !s.dimension_has_variable(d)
+                && !s.d_nodes[d].rigid
+        };
+        for (i, &h1) in stack.iter().enumerate() {
+            let d1 = self.bonds[h1].d_node;
+            if !free(self, d1) || self.d_status(d1) == NOT_RESOLVABLE {
+                continue;
+            }
+            let line = self.other_node(h1);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            for &h2 in &stack[i + 1..] {
+                let d2 = self.bonds[h2].d_node;
+                if !free(self, d2) {
+                    continue;
+                }
+                let class = self.g_nodes[self.other_node(h2)].identity_class;
+                if class <= 0 || self.g_nodes[line].identity_class != class {
+                    continue;
+                }
+                self.set_d_status(d1, NOT_RESOLVABLE);
+                self.set_d_status(d2, NOT_RESOLVABLE);
+                for d in [d1, d2] {
+                    for e in self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node) {
                         self.set_node_status(e, NOT_RESOLVABLE);
                     }
                 }
@@ -756,7 +1161,6 @@ impl<F: Application> System<F> {
     /// 4. Then `set_unresolvable` (0x85ebf0) of `a` and of `b`: a d node without the status 2 gets slot 29 with 2,
     ///    and each of its two ends gets slot 29 with 2.
     fn mark_not_resolvable_parallelogram(&mut self, a: Id<DNode>, b: Id<DNode>) {
-        const NOT_RESOLVABLE: i32 = 2;
         if self.d_status(a) == NOT_RESOLVABLE && self.d_status(b) == NOT_RESOLVABLE {
             return;
         }

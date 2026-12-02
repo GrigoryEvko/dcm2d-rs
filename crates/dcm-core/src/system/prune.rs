@@ -265,8 +265,10 @@ impl<F: Application> System<F> {
     ///    bonds active. The d nodes of "d_fixed_ne" become passive and go to +144 after them (lines 2248 to 2251).
     ///    `clean_up_nodes` erases them at the next reset of the partition. Then `DCM2_internal_freedom_list::prune`
     ///    (line 2255, [`Self::prune_internal_freedom_list`]).
-    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308). The other rules after
-    ///     the test are not read.
+    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308).
+    ///
+    /// The state of each rule from the line 1283 (a port, a guard, no change in the measure, or open) is in the
+    /// table of the module `prune_rules`.
     ///
     /// Measured with `abort_dcm` (`tests/abort.rs` of `dcm-oracle`): 76 tests in a partition with no class, and 164
     /// tests in a different partition, in the eight COMSOL models and in `k7_lines_and_circle_abort`. To these, the
@@ -386,7 +388,13 @@ impl<F: Application> System<F> {
         }
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let _ = self.imply_spline_control_constraints(unknown, system, true);
-        if self.abort_tests(5) {
+        if self.abort_tests(4) {
+            return false;
+        }
+        // `DCM2_prune_symmetry_cases` (line 1839, the module `graph_rules::symmetry_cases`) after the fourth of the
+        // five tests of the lines 1806 to 1846.
+        self.prune_symmetry_cases(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.rt_spider(p);
@@ -434,7 +442,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.reset_prune_move_transforms(p);
-        if self.abort_tests(2 + usize::from(!best) + 1) {
+        // The test of the line 2051, the guard of `DCM2_prune_sym_fixed_occ` (line 2054), and the tests of the lines
+        // 2056 to 2064.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_prune_sym_fixed_occ(p);
+        if self.abort_tests(1 + usize::from(!best) + 1) {
             return false;
         }
         let _ = self.prune_between_parametric_bonds(self.partitions[p].dimensions);
@@ -644,14 +658,20 @@ impl<F: Application> System<F> {
         // `equal_distance_implied`), and 13 tests.
         self.aborts(1)?;
         again(self.constraints_implied_by_equal_distances(p))?;
-        // The tests of the lines 1289, 1302, and 1311, `DCM2_constraints_implied_by_offsets` (line 1314), the tests of
-        // the lines 1322 and 1328, `DCM2_prune_offset_equal_distances` (line 1331), and the 8 tests of the lines 1337
-        // to 1419.
-        self.aborts(3)?;
+        // The test of the line 1289, `DCM2_imply_redundant_tangents_to_profile` and the guard of
+        // `DCM2_constraints_implied_by_equal_radii` (line 1295), the tests of the lines 1302 and 1311,
+        // `DCM2_constraints_implied_by_offsets` (line 1314), the tests of the lines 1322 and 1328,
+        // `DCM2_prune_offset_equal_distances` (line 1331), the tests of the lines 1337 and 1342, the guard of
+        // `DCM2_constraints_implied_by_zero_radius_circles` (line 1348), and the 6 tests of the lines 1353 to 1419.
+        self.aborts(1)?;
+        self.guard_constraints_implied_by_equal_radii(p);
+        self.aborts(2)?;
         again(self.constraints_implied_by_offsets(p, false))?;
         self.aborts(2)?;
         again(self.prune_offset_equal_distances(p, true))?;
-        self.aborts(8)?;
+        self.aborts(2)?;
+        self.guard_constraints_implied_by_zero_radius_circles(p);
+        self.aborts(6)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The
         // original calls it there only if `use_t_nodes` is true.
@@ -659,7 +679,12 @@ impl<F: Application> System<F> {
         if self.use_t_nodes(p) {
             again(self.add_offset_equal_parameters(p))?;
         }
-        self.aborts(2)?;
+        // The guard of `DCM2_imply_zero_radii` (line 1488) after the sixth test, and the guard of
+        // `DCM2_imply_half_hotdogs` (line 1498) after the seventh.
+        self.aborts(1)?;
+        self.guard_imply_zero_radii(p);
+        self.aborts(1)?;
+        self.guard_imply_half_hotdogs(p);
         // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
         self.apply_prune_move_transforms(p);
         Ok(counts)

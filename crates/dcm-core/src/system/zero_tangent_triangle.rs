@@ -43,7 +43,7 @@ const PATTERN: ConstraintKind = ConstraintKind(42);
 ///
 /// For a help point that is not a help vector (a help parameter, task B.3), and for the panics of
 /// [`gm_near_point_with_globals`].
-fn touch_point(b: &BondData) -> Vec2 {
+pub(crate) fn touch_point(b: &BondData) -> Vec2 {
     let moving = b.moving();
     let available = b.moving_kind.0 != 0
         && b.dimension

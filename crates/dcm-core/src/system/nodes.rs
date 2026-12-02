@@ -760,6 +760,9 @@ pub struct RNode {
     pub renormalise: Option<super::radius_freedom::Renormalise>,
     /// The public variable of the cf node at +128 (`DCM2_v_node::variable_g`), from `DCM_add_vr`, or `None`
     pub variable: Option<Id<GNode>>,
+    /// The fields of a `DCM2_int_patt_val_r_node` (0x120 bytes, constructor 0x7aa0d0, vtable 0xe02f58), or `None` for
+    /// each other r node. Refer to [`super::patterns::IntPattVal`].
+    pub int_patt_val: Option<super::patterns::IntPattVal>,
 }
 
 impl RNode {

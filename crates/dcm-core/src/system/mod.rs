@@ -116,6 +116,7 @@ pub mod pre_process;
 pub mod pre_resolve_general;
 pub mod prepare;
 pub mod prune;
+mod prune_late_guards;
 pub mod prune_rules;
 pub mod queries;
 pub mod query;
