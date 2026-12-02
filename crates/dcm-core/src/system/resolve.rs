@@ -1780,6 +1780,12 @@ impl<F: Application> System<F> {
     }
 
     /// DIV of `resolve_level` (0x9164ab, notes section 114.3): the supports with an effective type that is not 0.
+    ///
+    /// After `divide_support`, a circle (the types 2 and 12) with two point partners gets the level 4 if one bond is
+    /// a CONCENTRIC and the other bond is a COINCIDENT whose partner is dragged directly (`being_dragged_directly(false)`,
+    /// the decompiled lines 1287 to 1305). Measured with `gdb` in the third drag of the `wide` model of the seed 10342:
+    /// the circle 12 with the CONCENTRIC point 11 and the COINCIDENT dragged point 4 gets the level 4, thus it goes to
+    /// the immediate list and resolves first.
     fn level_divide(&mut self, g: Id<GNode>, e1: End, e2: End, et: (i32, i32)) -> i32 {
         if self.d_nodes[e1.d].kind.0 == 71 || self.d_nodes[e2.d].kind.0 == 71 {
             not_in_slice("get_resolve_level_supports", 0x91_64ab, "K.5");
@@ -1787,7 +1793,9 @@ impl<F: Application> System<F> {
         // `divide_support` (0x913b10) gives (p, null) for a partner with no star (slot 130 is null).
         let (s1, t1) = self.divide_support(g, e1.other);
         let (s2, t2) = self.divide_support(g, e2.other);
-        // The test of a CONCENTRIC and COINCIDENT pair (0x916c46) returns only for a dragged partner: no drag here.
+        if self.dragged_coincident_with_concentric(g, e1, e2) {
+            return 4;
+        }
         let r = |s: &mut Self, n: Option<Id<GNode>>| n.is_some_and(|n| s.resolvable_code(n) != 0);
         if r(self, Some(s1)) || (s2 != s1 && r(self, Some(s2))) || r(self, t1) || r(self, t2) {
             // X keeps the value of want, which is true here.
@@ -1797,6 +1805,21 @@ impl<F: Application> System<F> {
             return 1;
         }
         self.level_type_48([Some(s1), Some(s2), t1, t2])
+    }
+
+    /// The CONCENTRIC and COINCIDENT test of DIV of `resolve_level` (0x9141f0, decompiled lines 1287 to 1305): `true`
+    /// for a circle `g` (the types 2 and 12) whose two partners are points, if one bond is a CONCENTRIC and the other
+    /// bond is a COINCIDENT whose partner is dragged directly. The original reads the two d node types in the order of
+    /// the two ends, but the result does not change if the two ends change places. O(1).
+    fn dragged_coincident_with_concentric(&self, g: Id<GNode>, e1: End, e2: End) -> bool {
+        let point = |n: Id<GNode>| self.geometry(n).kind == GeometryKind::POINT;
+        if !is_circle(self.geometry(g).kind) || !point(e1.other) || !point(e2.other) {
+            return false;
+        }
+        let (k1, k2) = (self.d_nodes[e1.d].kind, self.d_nodes[e2.d].kind);
+        let (concentric, coincident) = (ConstraintKind::CONCENTRIC, ConstraintKind::COINCIDENT);
+        (k1 == concentric && k2 == coincident && self.being_dragged_directly(e2.other, false))
+            || (k2 == concentric && k1 == coincident && self.being_dragged_directly(e1.other, false))
     }
 
     /// The test of a support of the type 48 in DIV of `resolve_level` (decompiled lines 1346 to 1392). O(1).
@@ -1849,8 +1872,9 @@ impl<F: Application> System<F> {
             if crate::branch::jbe(angular, c.abs()) {
                 return 3;
             }
-            // `being_dragged_directly` is false without a drag.
-            return 2;
+            // The decompiled lines 1427 and 1428: 0 if one of the two partners is dragged directly, else 2.
+            let dragged = self.being_dragged_directly(g1, false) || self.being_dragged_directly(g2, false);
+            return if dragged { 0 } else { 2 };
         }
         // 0x91673b and 0x916adb thru 0x916b25: a line with two COINCIDENT bonds whose own end nodes have the same
         // identity class (+144) that is more than 0 gives 3.

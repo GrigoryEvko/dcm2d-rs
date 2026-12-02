@@ -123,8 +123,9 @@ impl<F: Application> System<F> {
     ///
     /// The walk goes along the list at g node +176 from the head, also over the passive bonds. The result is the first
     /// r node that is a system r node (slot 129, [`Self::r_system`]), has no variable (+128), is not renormalised
-    /// (slot 82), and has the type `t`. The r nodes of the port have no variable. A renormalise r node of a split
-    /// circle ([`Self::r_renormalised`]) does not count.
+    /// (slot 82), and has the type `t`. A renormalise r node of a split circle ([`Self::r_renormalised`]) does not
+    /// count. `gdb` measured the `wide` model of the seed 10779: the internal RADIUS r node of an arc length is a
+    /// system r node with a variable on the dragged circle. The function skips it and gives the r node of the drag.
     ///
     /// With no such r node (LABEL_3), a circle (the types 2 and 12) walks its active bonds (the count +16 of the list
     /// +168, read again after each slot 59 call) for an `EQUAL_RADIUS` (type 12) whose other end has slot 59
@@ -142,7 +143,8 @@ impl<F: Application> System<F> {
             if let Some(list) = self.g_nodes[this].radius_bonds {
                 for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
                     let r = self.radius_bonds[h].r_node;
-                    if self.r_system(r) && !self.r_renormalised(r) && self.r_nodes[r].kind == t {
+                    let node = &self.r_nodes[r];
+                    if self.r_system(r) && node.variable.is_none() && !self.r_renormalised(r) && node.kind == t {
                         return Some(r);
                     }
                 }
@@ -400,6 +402,17 @@ mod tests {
         // An application r node has no internal source, thus `set_value` refuses it.
         assert!(!s.set_r_value(r, 2.0));
         assert_eq!(s.r_nodes[r].data.value(), 1.5);
+    }
+
+    #[test]
+    fn drag_radius_ignores_an_r_node_with_a_variable() {
+        let (mut s, c, other) = system();
+        let first = s.set_drag_radius(c, DRAG_RADIUS).expect("an r node");
+        let head = s.set_drag_radius(c, DRAG_RADIUS).expect("an r node");
+        assert_eq!(s.drag_radius(c, ConstraintKind::RADIUS), Some(head));
+        // The internal r node of an arc length has a variable (+128): the walk goes on to the next r node.
+        s.r_nodes[head].variable = Some(other);
+        assert_eq!(s.drag_radius(c, ConstraintKind::RADIUS), Some(first));
     }
 
     #[test]
