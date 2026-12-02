@@ -218,8 +218,8 @@ impl<F: Application> System<F> {
     /// partition updates it at each call. The port gives the same callbacks: in the manager refresh, the flagged
     /// parents (`DCM2_flagged_nodes`) give each parent one refresh in a call. Without them, a second node with the
     /// creation number of the parent in the same partition is necessary, but `undo_splits` keeps a maximum of one
-    /// child of a parent in each partition. Interpretation, not measured: the cache status of each partition is 1 at
-    /// the end of the manager refresh in the two libraries, thus the status of the parent has no effect.
+    /// child of a parent in each partition. The cache status 2 goes to the partition of the node that reads
+    /// ([`Self::update_node_cache_status`]).
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
         if self.g_nodes[node].pattern.is_some() {
             // Slot 45 of a pattern node is its own function (0x79dc60, 0x79f130).
@@ -258,7 +258,7 @@ impl<F: Application> System<F> {
         {
             return;
         }
-        self.update_cache_status(2);
+        self.update_node_cache_status(node, 2);
         self.read_geometry(node, all);
         // The node data refresh (slot 39): the spline node data and the conic node data have one in the port.
         if self.geometry(node).spline.is_some() {
@@ -283,6 +283,34 @@ impl<F: Application> System<F> {
             return;
         }
         self.globals.cache_status = s;
+    }
+
+    /// `DCM2_idimension_system::update_cache_status(s)` (0x63a870) on the partition of `node`, as
+    /// `DCM2_g_node::update_cache` (slot 45) calls it with slot 28 (`idim_sys`) of the node. O(1).
+    ///
+    /// The refresh of a partition reads the part parent of a part child. The parent can be in a different partition,
+    /// and then the cache status of that partition changes, not the status of the partition of the refresh. Measured
+    /// with `gdb` in the CAD model of the seed 23807: the refresh in `DCM_check_type` reads the fixed line of a
+    /// different partition through its child, and that partition stays at the status 2 until the next refresh. Thus
+    /// `DCM_underdefined_dof` sends the debug message of `update_cache_for_non_fully_updated` (0x69a6b0).
+    pub(crate) fn update_node_cache_status(&mut self, node: Id<GNode>, s: i32) {
+        let list = self.g_nodes[node].links.list_field();
+        let p = list.and_then(|list| match self.set_lists.get(&list) {
+            Some(&set) => Some(self.partition_of(set)),
+            None => self.owner.get(&list).copied(),
+        });
+        match p {
+            Some(p) if p != self.g2_owner && self.partitions.get(p).is_some() => {
+                let resolutions = self.globals.resolutions;
+                let g2 = self.partitions[p]
+                    .g2
+                    .get_or_insert_with(|| super::g2::G2Globals::new(&resolutions));
+                if !(s == g2.cache_status || (s == 2 && g2.cache_status == 1)) {
+                    g2.cache_status = s;
+                }
+            }
+            _ => self.update_cache_status(s),
+        }
     }
 
     /// The geometry read: slot 175 of the geometry (`update_cached_value`). Only an application geometry with a
