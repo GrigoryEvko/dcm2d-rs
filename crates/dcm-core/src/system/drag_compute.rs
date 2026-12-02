@@ -793,8 +793,7 @@ impl<F: Application> System<F> {
     /// satisfied. A node whose graph node (`DCM2_g_node::graph_node`, 0x5e52e0: [`Self::my_set`], else the node) has
     /// the incremental bit (bit 0 of +488) is not asked. Each other node asks, in this sequence:
     ///
-    /// 1. Slot 107 (`satisfied(1, 1, 0)`) of the d node of each active bond ([`Self::failing_bond_constraints`]). The
-    ///    port does not ask the bonds of a point, a line, a circle, or an ellipse (refer to the comment in the code).
+    /// 1. Slot 107 (`satisfied(1, 1, 0)`) of the d node of each active bond ([`Self::failing_bond_constraints`]).
     /// 2. With slot 120 (`a_resolved_set`), the d node of each support ([`Self::failing_support_constraints`]).
     /// 3. With slot 55 (`system(false)`) false, slot 309 (`variable_g`) and `cf_of_variable_v` (0xb7c300): the v node
     ///    of the cf node of a variable. The port does not measure it (refer to the comment in the code).
@@ -808,6 +807,10 @@ impl<F: Application> System<F> {
     /// incremental bit. A spline (the type 5) asks its DEPENDENCE d nodes (the type 15) and the COINCIDENT of a point
     /// with a help parameter (the type 6, with the option 1). The calls give no callback.
     ///
+    /// Measured with `gdb` in the CAD model of the seed 679 (`DCM_dynamic_evaluateg` at the log entry 884): a COINCIDENT
+    /// of a point and an ellipse gives 0, thus `compute_incrementally` runs `compute_incremental_core` again, which
+    /// solves the help parameter of the COINCIDENT one more time.
+    ///
     /// # Panics
     ///
     /// For a chain variable (task K.6c), and for the panics of the measures.
@@ -818,26 +821,12 @@ impl<F: Application> System<F> {
             if self.g_nodes[graph].flags & G_INCREMENTAL != 0 {
                 continue;
             }
-            // A point, a line, a circle, and an ellipse (the types 0 thru 3) do not ask their bonds in the port: the
-            // port assumes that a compute with no failure leaves their constraints satisfied, as
-            // `post_solve_satisfied` does. With the measure, 85 CAD models of the baseline ef4b909b diverge and 221
-            // stop: slot 107 of a renormalised d node (`DCM2_renormalise_d_node`, the effective type of slot 156) and
-            // of a DIRECTED_DISTANCE (the case 43) is not ported, and the port measures `false` where the original
-            // measures 1 (`gdb` in the CAD model of the seed 1269: the DISTANCE of a circle).
-            // TODO(task S.3): port slot 107 of a renormalised d node and of the case 43, then ask these bonds.
-            //
-            // A plain node asks the d nodes with a part child at an end (a geometry with no cache): their measures read
-            // the part child, thus each read calls the application. Measured with `gdb` in the CAD model of the seed
-            // 4984: `failing_constraints` (0x435a7d) of a drag asks the PERPENDICULAR of two part children, and the
-            // original reads the direction of each end in `measure_dimension` (0x415ebf, 0x415ed8), then in
+            // The measures of a d node with a part child at an end (a geometry with no cache) read the part child,
+            // thus each read calls the application. Measured with `gdb` in the CAD model of the seed 4984:
+            // `failing_constraints` (0x435a7d) of a drag asks the PERPENDICULAR of two part children, and the original
+            // reads the direction of each end in `measure_dimension` (0x415ebf, 0x415ed8), then in
             // `pp_alignment_satisfied` (0x85bea4, 0x85bed1).
-            let plain = matches!(self.geometry(g).kind.0, 0..=3);
-            let failing_bonds = if plain {
-                self.failing_part_child_bond_constraints(g)
-            } else {
-                self.failing_bond_constraints(g)
-            };
-            if failing_bonds || self.failing_support_constraints(g) {
+            if self.failing_bond_constraints(g) || self.failing_support_constraints(g) {
                 return true;
             }
             // Slot 55 (`system(false)`) and slot 309 (`variable_g`): only a `DCM2_variable_g_node` has a variable. The
@@ -893,22 +882,6 @@ impl<F: Application> System<F> {
         self.active_bonds(g)
             .into_iter()
             .any(|h| !self.bond_d_node_satisfied(self.bonds[h].d_node))
-    }
-
-    /// Step 1 of [`Self::failing_constraints`] for a point, a line, a circle, or an ellipse `g`: as
-    /// [`Self::failing_bond_constraints`], but only for the d nodes with an end that has no cache (a part child or its
-    /// copy). The port assumes that the other d nodes are satisfied. O(b) in the active bonds.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of [`Self::bond_d_node_satisfied`].
-    #[must_use]
-    pub fn failing_part_child_bond_constraints(&self, g: Id<GNode>) -> bool {
-        self.active_bonds(g).into_iter().any(|h| {
-            let d = self.bonds[h].d_node;
-            let part_child = (self.d_nodes[d].bonds.iter()).any(|&e| self.geometry(self.bonds[e].g_node).frustum_reads);
-            part_child && !self.bond_d_node_satisfied(d)
-        })
     }
 
     /// Step 2 of [`Self::failing_constraints`] for the node `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d node
