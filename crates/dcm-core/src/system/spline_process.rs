@@ -1007,13 +1007,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_p_node::check_solved_status of an under-defined p node (0xb4b560)")]
-    fn the_check_of_an_under_defined_p_node_stops() {
+    fn the_check_of_an_under_defined_p_node_reads_the_statuses_of_the_two_ends() {
         let (mut s, g, node, pn) = spline_p_node();
         s.d_nodes[node].data.parameters[0].as_mut().expect("the end").help.slots[2] = 1.0e-3;
         s.set_p_node_solved_status(g, false);
         assert_eq!(s.p_nodes.nodes[pn].s_status[0], 13);
+        let ends = s.d_nodes[node].bonds.map(|h| s.bonds[h].g_node);
+        // Two free ends with the status 13 and no other p node of an equal parameter: no change.
+        for &x in &ends {
+            s.g_nodes[x].s_status[0] = 13;
+            s.g_nodes[x].fixed = crate::system::nodes::FixedState::FREE;
+        }
         s.check_p_node_solved_statuses(&[g]);
+        assert_eq!(s.p_nodes.nodes[pn].s_status[0], 13);
     }
 
     #[test]
@@ -1044,21 +1050,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "set_p_node_statuses with the d node status 0 and the fixed state 2")]
-    fn a_row_of_set_p_node_statuses_that_no_scenario_reaches_stops() {
+    fn the_rows_of_set_p_node_statuses_follow_the_switch_of_the_original() {
         let (mut s, g, node, pn) = spline_p_node();
         s.p_nodes.nodes[pn].fixed = crate::system::nodes::FixedState::FREE;
-        s.d_nodes[node].s_status[0] = 0;
-        s.g_set_p_node_statuses(g);
+        for (d_status, status) in [(0, 4), (2, 3), (6, 6), (7, 7), (9, 8), (10, 9), (15, 0)] {
+            s.d_nodes[node].s_status[0] = d_status;
+            s.g_set_p_node_statuses(g);
+            assert_eq!(s.p_nodes.nodes[pn].status, status, "the d node status {d_status}");
+        }
     }
 
     #[test]
-    #[should_panic(expected = "set_p_node_statuses with the d node status 13 and the fixed state 1")]
-    fn a_frozen_p_node_in_set_p_node_statuses_stops() {
+    fn a_frozen_p_node_gets_the_status_2_for_a_solved_d_node() {
         let (mut s, g, node, pn) = spline_p_node();
         s.p_nodes.nodes[pn].fixed = crate::system::nodes::FixedState::FROZEN;
         s.d_nodes[node].s_status[0] = 13;
         s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 2);
     }
 
     /// An application p node sends `p_status` with the old status of the index of `sel` (+252 for `false`).

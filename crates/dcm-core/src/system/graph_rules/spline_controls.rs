@@ -412,6 +412,29 @@ impl<F: Application> System<F> {
         end.help.parameter(self.globals.apply_state, true)
     }
 
+    /// `DCM2_ellipse::parameter_values_equal(a, b)` (slot 85, 0x43ff60) of the ellipse `g`: `true` if E (manager
+    /// globals +104) is more than |a − b|, else if L (manager globals +88) is more than the distance of the two
+    /// points (`DCM2_ellipse_point`, 0x43fde0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a copy of an ellipse (slot 85 of `DCM2_copy_geometry`, task C.1gc).
+    fn ellipse_parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
+        let r = &self.globals.resolutions;
+        if r.relative > (a - b).abs() {
+            return true;
+        }
+        let geometry = self.bond_geometry(g);
+        assert!(
+            !geometry.copy,
+            "slot 85 (parameter_values_equal) of a copy of an ellipse comes with task C.1gc"
+        );
+        let view = self.bond_globals().view;
+        let pa = crate::construct::ellipse::ellipse_point(&geometry, a, &view);
+        let pb = crate::construct::ellipse::ellipse_point(&geometry, b, &view);
+        r.linear > (pa - pb).length()
+    }
+
     /// `DCM2_geometry::parameter_values_equal(a, b)` (slot 85, 0x76dee0) of the geometry of `g`. O(1).
     ///
     /// The function first snaps the two values (slot 227, `DCM2_parametric::snapped_parameter`, 0x307ba0). The byte
@@ -431,6 +454,9 @@ impl<F: Application> System<F> {
     /// discontinuity, and its slot 61 is the conic evaluator.
     pub(crate) fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
         let kind = self.geometry(g).kind;
+        if kind == GeometryKind::ELLIPSE {
+            return self.ellipse_parameter_values_equal(g, a, b);
+        }
         assert!(
             matches!(kind, GeometryKind::SPLINE | GeometryKind::CONIC),
             "DCM2_geometry::parameter_values_equal (0x76dee0) of the geometry type {} comes with task B.3",

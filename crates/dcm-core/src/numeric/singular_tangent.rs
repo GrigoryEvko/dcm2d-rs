@@ -501,12 +501,13 @@ impl<F: Application> System<F> {
     ///    the subdiagram.
     ///
     /// The port has no type classes. The model gives each geometry its own class: a line has the kind 1025 and a
-    /// circle the kind 514 (measured with `gdb` in `c8_fillet` and `o4_tangent_circles`).
+    /// circle the kind 514 (measured with `gdb` in `c8_fillet` and `o4_tangent_circles`), and an ellipse the kind
+    /// 519, which no pair of step 2 accepts.
     ///
     /// # Panics
     ///
-    /// For an end that is not a line or a circle (the kind of its type class is not measured), and for the panics of
-    /// the steps.
+    /// For an end that is not a line, a circle, or an ellipse (the kind of its type class is not measured), and for
+    /// the panics of the steps.
     pub fn collect_tangent_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
         let options = &self.globals.options;
         if !(options.flag(OPTION_1038100) || options.get(OPTION_10510) > 0) {
@@ -516,6 +517,8 @@ impl<F: Application> System<F> {
         let kind = |g: Id<GNode>| match self.geometry(g).kind.0 {
             1 => 1025,
             2 => 514,
+            // Measured with `gdb` in `wide_19533_30`: the type class of an ellipse has the kind 519.
+            3 => 519,
             other => panic!(
                 "the type class of a geometry of the type {other} (collect_nodes, 0x9783b0) is not measured (task N.3, \
                  part s)"
@@ -758,8 +761,10 @@ impl<F: Application> System<F> {
     /// equivalents in the subdiagram. The data then gets those nodes. O(n·b) in the records and the bonds.
     ///
     /// 1. [`Self::find_identical`] of the three g nodes must give three nodes.
-    /// 2. The byte +376 of the subdiagram tests the types 3 to 6 of the second and third node. The port has no
-    ///    byte +376.
+    /// 2. The byte +376 of the subdiagram (`use_t_nodes`, written by the constructor 0xabd7d0) tests the types 3 to 6
+    ///    of the second and third node: a type 4 to 6 gives `false`, and an ellipse reads the t node +80 of the other
+    ///    bond of the COINCIDENT. With the byte clear, the step has no effect. `gdb` measured the byte 0 in 42 calls of
+    ///    eight `wide` sessions with an ellipse.
     /// 3. [`Self::find_repeated_constraint`] of the COINCIDENT (+48) gives v20, which goes to `found_active_hcoi1`:
     ///    with "use best code" clear, +8 and +48 get v20. The TANGENT (+64) gives v21, which goes into +64, because
     ///    the bonds have no +80 and "use best code" is clear. The other COINCIDENT (+56) gives v22. If v22 is not
@@ -771,7 +776,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node of the type 3 to 6 (the byte +376), for the panics of [`Self::find_identical`] and
+    /// For an ellipse with t nodes (the byte +376), for the panics of [`Self::find_identical`] and
     /// [`Self::find_repeated_constraint`], and if `implied_in_subdiagram` (0xabaeb0) must decide (task N.3, part s).
     pub fn find_nodes_in_subdiagram(&self, s: &Subdiagram, data: &mut SingTangData) -> bool {
         let [g1, g2, g3] = data
@@ -784,8 +789,19 @@ impl<F: Application> System<F> {
         ) else {
             return false;
         };
-        if [i2, i3].iter().any(|&g| (3..=6).contains(&self.geometry(g).kind.0)) {
-            not_ported("the byte +376 of find_nodes_in_subdiagram", 0x97_6200, "N.3 (part s)");
+        // The byte +376 of the subdiagram is `use_t_nodes` of its partition (the constructor 0xabd7d0).
+        if self.use_t_nodes(self.subdiagram_partition(s)) {
+            for g in [i2, i3] {
+                match self.geometry(g).kind.0 {
+                    3 => not_ported(
+                        "the t node (+80) of the other bond of an ellipse in find_nodes_in_subdiagram",
+                        0x97_6200,
+                        "N.3 (part s)",
+                    ),
+                    4..=6 => return false,
+                    _ => {}
+                }
+            }
         }
         let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part s)") };
         let coincident = data.coincident.expect("the data has a COINCIDENT (+48)");

@@ -2147,12 +2147,21 @@ pub fn dm_like_minimum_distance(
 /// `DCM2_dim_end::dm_get_parameter(&t, curve, other, nr)` (0x392ea0) for the end `first` with a help parameter of a
 /// spline. The result is the success and t. O(k) in the iterations of the projection.
 ///
-/// An end that is not locked gives [`dm_relax_parameter`].
+/// An end that is not locked gives [`dm_relax_parameter`]. A locked end (+28 or +32 of its help object is 1, for
+/// example after the compute of an equal parameter) gives `true` and `parameter(true)` of the help point, after slot
+/// 227 (`snapped_parameter`, which gives its argument for a spline).
+///
+/// With a locked end and an `nr_info` of the caller, slot 199 (`bounds_handler`) of the spline gives its
+/// `DCM2_para_limits`, and `BH_bracket_parameter` (0x2b9b00) brackets a copy of t. Then the limits get the
+/// `DCM2_check_para` action (vtable 0xd8eb98), which has only `handle_g1_dcon` (0x3962e0): a parametric limit calls the
+/// empty `handle_plim` (0x2c20a0). The `nr_info` of the caller becomes a new `nr_info` with no discontinuity. The two
+/// callers (`DCM2_t_p_pa`, 0x788c50, and `DCM2_t_l_pa`, 0x78a1a0) read only its discontinuity, which is null as
+/// before. Thus the port does not keep the `nr_info`.
 ///
 /// # Panics
 ///
-/// For a locked end (the parameter of the help point and the discontinuity of `nr`, task B.3), and for the panics of
-/// [`dm_relax_parameter`].
+/// For a locked end of a parametric curve of the application (its discontinuities, task C.1gc), and for the panics
+/// of [`dm_relax_parameter`].
 #[must_use]
 pub fn dm_get_parameter(
     data: &DimensionData,
@@ -2169,8 +2178,7 @@ pub fn dm_get_parameter(
 ///
 /// # Panics
 ///
-/// For the panics of [`dm_get_parameter`]. A locked end stops before slot 199 of the curve and
-/// `BH_bracket_parameter` (0x2b9b00) of its bound handler, which write the `nr_info` of the caller.
+/// For the panics of [`dm_get_parameter`].
 #[must_use]
 pub fn dm_get_parameter_in_mode(
     data: &DimensionData,
@@ -2182,10 +2190,14 @@ pub fn dm_get_parameter_in_mode(
 ) -> (bool, f64) {
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
     let mut hp = HelpParameter::new(unmapped);
-    assert!(
-        !spline_end_help_point(data, first, &mut hp, curve.spline_limits(), globals),
-        "dm_get_parameter (0x392ea0) of a locked help parameter of a spline comes with task B.3"
-    );
+    if spline_end_help_point(data, first, &mut hp, curve.spline_limits(), globals) {
+        assert!(
+            curve.kind != GeometryKind::PARAMETRIC,
+            "dm_get_parameter (0x392ea0) of a locked help parameter of a parametric curve (the discontinuities of its \
+             bound handler) comes with task C.1gc"
+        );
+        return (true, hp.parameter(globals.view.state, true));
+    }
     dm_relax_parameter_in_mode(data, first, curve, other, globals, mode)
 }
 

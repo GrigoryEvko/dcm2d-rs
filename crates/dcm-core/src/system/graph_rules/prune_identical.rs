@@ -362,7 +362,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a fixed parameter (bit 5 of +296) or a parallel dependence (the paths of
-    /// `lock_help_points`, 0x856500), and for `DCM2_st_same_coincident` (0xa8bb90): task B.5. That function needs the
+    /// `lock_help_points`, 0x856500), and for `DCM2_st_same_coincident` (0xa8bb90) with no ellipse partner (refer to
+    /// [`Self::st_same_coincident_of_ellipse`]): task B.5. That function needs the
     /// help points of `DCM2_collect_bond_data`, `DCM2_gm_near_point`, `DCM2_gm_turning_point`,
     /// `DCM2_parametric_turning_bounds`, and the geometry slots 680 and 576, and no generated model reaches it.
     fn identity_coincident_test(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
@@ -389,12 +390,54 @@ impl<F: Application> System<F> {
             3..=6 | 18..=21 => true,
             _ => return false,
         };
-        assert!(
-            !same_coincident,
+        if !same_coincident {
+            return false;
+        }
+        let pair = |x: Id<Bond>| self.bonds[x].pair.expect("a bond of a d node has the other bond (+64)");
+        let (a, b) = if outer == 0 { (h, pair(k)) } else { (pair(h), k) };
+        if let Some(result) = self.st_same_coincident_of_ellipse(a, b) {
+            return result;
+        }
+        panic!(
             "DCM2_st_same_coincident (0xa8bb90) of the COINCIDENT pair of the types {outer} and {inner} in \
              gn_prune_identical (0xa3f4e0) comes with task B.5"
+        )
+    }
+
+    /// `DCM2_st_same_coincident(a, b)` (0xa8bb90) with the bond data of the bonds `a` and `b`, for an ellipse
+    /// partner: the result, or `None` if no partner is an ellipse. O(1).
+    ///
+    /// The partner of a bond is the geometry +8 of its bond data (the g node at the other end). The function first
+    /// makes the help points of the two ends of each bond (`dm_help_point` and `dm_help_point_f`), and the near points
+    /// of a partner end with no help point. These help points have no effect on the result for an ellipse:
+    ///
+    /// - If the help points of the two partner ends are locked (+28 or +32 is 1), the result is slot 85 of the first
+    ///   partner (`parameter_values_equal`) of their two parameters: a named stop.
+    /// - Else, if one of the two partners is an ellipse (the type 3), the result is `true` (decompiled lines 83 to
+    ///   88).
+    ///
+    /// # Panics
+    ///
+    /// For two locked partner ends with an ellipse partner: slot 85 of the curve, task B.5.
+    fn st_same_coincident_of_ellipse(&self, a: Id<Bond>, b: Id<Bond>) -> Option<bool> {
+        let ellipse = [a, b]
+            .iter()
+            .any(|&x| self.geometry(self.other_node(x)).kind == crate::model::kinds::GeometryKind::ELLIPSE);
+        if !ellipse {
+            return None;
+        }
+        let partner_locked = |x: Id<Bond>| {
+            let node = &self.d_nodes[self.bonds[x].d_node];
+            let end = usize::from(node.bonds[0] == x);
+            node.data.parameters[end].is_some_and(|e| e.help.locked())
+                || node.data.vectors[end].is_some_and(|e| e.locked())
+        };
+        assert!(
+            !(partner_locked(a) && partner_locked(b)),
+            "slot 85 (parameter_values_equal) of two locked help points of an ellipse partner in \
+             DCM2_st_same_coincident (0xa8bb90) comes with task B.5"
         );
-        false
+        Some(true)
     }
 
     /// `DCM2_d_node::in_parallel_with_dependence(false)` (0x408ab0) of `d`: `true` if a different d node of the type
@@ -459,115 +502,304 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_id_pruner::ranking(d)` (0xa2e5e0) of the partition `p` for the measured rank 0. O(1).
+    /// `DCM2_id_pruner::ranking(d)` (0xa2e5e0) of the partition `p`. O(b) for the test of a parallel dependence.
     ///
-    /// The function gives 7 for a d node between fixed geometries (bit 1 of +296), 5 or 6 for a parallel dependence,
-    /// 9 with `use_t_nodes` and a defined t node, 4 for a fixed parameter (bit 5), 3 for bit 7, 2 for the equal
-    /// parameter bonds (bit 6), 1 for an ellipse end with help points, and else 8 for a half space (`half_space_set`,
-    /// 0x40e730) or 0. The ranks 0 and 7 have a port: the four `do_prune` calls of step 801 of `x2_comsol_pattern`
-    /// read the ranks 0 and 0. The bit 1 gives 7 before each other test.
+    /// The tests, in this sequence:
+    ///
+    /// 1. A d node between fixed geometries (bit 1 of +296) gives 7.
+    /// 2. A parallel dependence ([`Self::in_parallel_with_dependence`]) gives 5, or 6 with a fixed parameter (bit 5).
+    /// 3. With `use_t_nodes`, a t node of a bond (+80) whose byte +584 is set gives 9: a named stop.
+    /// 4. A fixed parameter (bit 5) gives 4, bit 7 gives 3, and the equal parameter bonds (bit 6) give 2.
+    /// 5. An ellipse end with help points (`n_help_points` more than 0) gives 1.
+    /// 6. Else 8 for a half space (`half_space_set`, 0x40e730: +92 or +96 of the data), or 0.
+    ///
+    /// The four `do_prune` calls of step 801 of `x2_comsol_pattern` read the ranks 0 and 0.
     ///
     /// # Panics
     ///
-    /// For each condition of a rank that is not 0 or 7, for t nodes, for an ellipse end (`n_help_points`), and for an
-    /// EQUAL_DISTANCE (slots 319 and 320): task B.5.
+    /// For t nodes (task B.5), and for an EQUAL_DISTANCE with no half space in its data (slots 319 and 320 of
+    /// `half_space_set`, task B.5).
     fn identity_rank(&self, p: Id<Partition>, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
         if node.flags & D_BETWEEN_FIXED != 0 {
             return 7;
         }
+        if self.in_parallel_with_dependence(d) {
+            return if node.flags & D_FIXED_PARAMETER != 0 { 6 } else { 5 };
+        }
+        assert!(
+            !self.use_t_nodes(p),
+            "the t nodes of DCM2_id_pruner::ranking (0xa2e5e0) come with task B.5"
+        );
+        if node.flags & D_FIXED_PARAMETER != 0 {
+            return 4;
+        }
+        if node.flags & D_RANK_THREE != 0 {
+            return 3;
+        }
+        if node.flags & D_EQUAL_PARAMETER != 0 {
+            return 2;
+        }
         let h = node.bonds[0];
         let ellipse = [self.bonds[h].g_node, self.other_node(h)]
             .iter()
             .any(|&g| self.geometry(g).kind == GeometryKind::ELLIPSE);
-        let flags = node.flags & (D_BETWEEN_FIXED | D_FIXED_PARAMETER | D_EQUAL_PARAMETER | D_RANK_THREE);
-        let zero = flags == 0
-            && !self.in_parallel_with_dependence(d)
-            && !self.use_t_nodes(p)
-            && !ellipse
-            && node.data.half_spaces == [0, 0]
-            && node.kind != ConstraintKind::EQUAL_DISTANCE;
+        if ellipse && self.n_help_points(d) > 0 {
+            return 1;
+        }
+        if node.data.half_spaces != [0, 0] {
+            return 8;
+        }
         assert!(
-            zero,
-            "a rank that is not 0 in DCM2_id_pruner::ranking (0xa2e5e0) comes with task B.5: the flags {flags:#x} of \
-             +296"
+            node.kind != ConstraintKind::EQUAL_DISTANCE,
+            "half_space_set (0x40e730) of an EQUAL_DISTANCE (slots 319 and 320) in DCM2_id_pruner::ranking (0xa2e5e0) \
+             comes with task B.5"
         );
         0
     }
 
-    /// `make_equal_parameter(h1, h2, true)` (0xa3e540): `false` for two bonds of different g nodes. Else the test
-    /// of `an_alias_parametric`. O(1).
+    /// The static `make_equal_parameter(h1, h2, same_only)` (0xa3e540): `true` if the function makes an internal
+    /// EQUAL_PARAMETER d node for the parameters of the bonds `h1` and `h2`. O(n) in the p nodes and the bonds of the
+    /// two g nodes, plus the construct.
+    ///
+    /// 1. With two different g nodes g1 and g2 of the bonds: `same_only` gives `false`. Else the identity classes
+    ///    (+144) of the offset bases of g1 and g2 must be more than 0 and the same.
+    /// 2. g1 and g2 must be alias parametrics, and `make_parameter_node` of g1 with the d node of `h1` and of g2 with
+    ///    the d node of `h2` must give the p nodes p1 and p2.
+    /// 3. If `find_equal_para(p, true)` of p1 (on the two g nodes of its d node) gives a class, and p2 gives the same
+    ///    class, the result is `false`.
+    /// 4. Else the EQUAL_PARAMETER d node of p1 and p2 at the head of `system_dimension_list` of the partition of g1
+    ///    (+144), with `construct` on `unknown_list` (+56): [`Self::make_internal_equal_parameter`]. The result is
+    ///    `true`.
     ///
     /// # Panics
     ///
-    /// For an alias parametric: the original makes an EQUAL_PARAMETER d node with `make_parameter_node` (task B.5).
-    fn make_equal_parameter_test(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+    /// For the panics of [`Self::make_parameter_node`] and [`Self::make_internal_equal_parameter`].
+    fn make_equal_parameter_of_bonds(&mut self, h1: Id<Bond>, h2: Id<Bond>, same_only: bool) -> bool {
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         if g1 != g2 {
+            if same_only {
+                return false;
+            }
+            let class = |s: &Self, g: Id<GNode>| s.g_nodes[s.offset_root(g)].identity_class;
+            let c1 = class(self, g1);
+            if c1 <= 0 || c1 != class(self, g2) {
+                return false;
+            }
+        }
+        if !(self.an_alias_parametric(g1) && self.an_alias_parametric(g2)) {
             return false;
         }
-        assert!(
-            !self.an_alias_parametric(g1),
-            "make_equal_parameter (0xa3e540) of an alias parametric comes with task B.5"
-        );
-        false
+        let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
+        let Some((p1, _)) = self.make_parameter_node(g1, d1) else {
+            return false;
+        };
+        let Some((p2, _)) = self.make_parameter_node(g2, d2) else {
+            return false;
+        };
+        let class_of = |s: &Self, d: Id<DNode>, p: Id<crate::system::p_node::PNode>| {
+            let [a, b] = s.d_nodes[d].bonds.map(|x| s.bonds[x].g_node);
+            s.find_equal_para(a, b, p, true)
+        };
+        let first = class_of(self, d1, p1);
+        if first.is_some() && first == class_of(self, d2, p2) {
+            return false;
+        }
+        let p = self.partition_of(g1);
+        let lists = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let _ = self.make_internal_equal_parameter(p1, p2, lists);
+        true
+    }
+
+    /// `find_equal_para(other end, null, true)` (0x4693c0) on the g node of the bond `h`, with the g node of its pair
+    /// as the other end. O(b) in the active bonds of the g node.
+    fn equal_para_of_bond(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+        self.find_equal_para_of(self.bonds[h].g_node, self.other_node(h), None, true)
+    }
+
+    /// The prune of `do_prune` (0xa3e740) at `LABEL_24`: slot 58 of `d` (`DCM2_d_node::prune`, 0x4145f0) with the
+    /// status 15, then the bits 0x20, 0x40, and 0x80 of +296 become 0. O(1), plus the moves of the two bonds.
+    fn prune_identical_parameter(&mut self, d: Id<DNode>) {
+        self.prune_without_t_nodes(d, NodeStatus::Redundant);
+        self.d_nodes[d].flags &= !(D_FIXED_PARAMETER | D_EQUAL_PARAMETER | D_RANK_THREE);
     }
 
     /// `DCM2_id_pruner::do_prune()` (0xa3e740) of the bonds `h1` (+24) and `h2` (+32) of the pruner, in the partition
     /// `p`. The result is 2 for the prune of the d node of `h2`, and 1 for the prune of the d node of `h1`. O(1), plus
     /// the moves of the two bonds.
     ///
-    /// The paths of the ranks r1 and r2 ([`Self::identity_rank`]) 0 and 7, with `use_t_nodes` false:
+    /// r1 and r2 are the ranks of the two d nodes ([`Self::identity_rank`]), and the flags are the flag words +296 of
+    /// the two d nodes at the start. The decompiled labels give the steps:
     ///
-    /// 1. For the ranks 0 and 0: the two tests of `make_equal_parameter` ([`Self::make_equal_parameter_test`]) for
-    ///    the two bonds and for their pairs give `false`, and the d node of `h2` has no bit 6 of +296 (measured in
-    ///    `x2_comsol_pattern`). For a rank 7, the d nodes have no bit 6 (`LABEL_56`).
-    /// 2. `LABEL_26`: `collect_constraint_loops(2)` is false.
-    /// 3. If r2 ≤ r1, the d node of `h2`, else the d node of `h1` (the rank 0 is not in 2 thru 4), gets slot 58
-    ///    (`DCM2_d_node::prune`, 0x4145f0) with the status 15 and the bit 0x40000 of +296, if it has no bit 1 of +296.
-    ///    A d node between fixed geometries does not change, and the result does not change.
+    /// 1. The ranks 0 and 0: `make_equal_parameter(.., true)` ([`Self::make_equal_parameter_of_bonds`]) of the two
+    ///    bonds, then of their pairs. If one makes a d node, the ranks are read again and step 2 follows. Else, with
+    ///    no bit 6 in the flags of `h2`, `LABEL_26` with the ranks 0. With the bit 6, the classes E1 and E2 of the
+    ///    bonds `h1` and `h2` (`find_equal_para(null)`, [`Self::equal_para_of_bond`]), and n1 the fixed p nodes of
+    ///    E1 (`n_fixed_pnode`), then `LABEL_11`.
+    /// 2. The ranks 4 and 4: `conflicting_fixed_pnodes` of the bonds and of their pairs gives 0, else the d node of
+    ///    `h2` gets the prune of `LABEL_24` ([`Self::prune_identical_parameter`]) and the result is 2.
+    /// 3. `LABEL_33` (r1 < r2 with the bit 6 of `h1`, or r1 ≥ r2 with the bit 6 of `h2`, or the two bits): E1 and
+    ///    E2. A rank r1 more than 2 gives n1 = 1. Else E1 gives n1, and with no E1 a rank r2 more than 2 goes to
+    ///    `LABEL_50`. Each other path goes to `LABEL_26` (`LABEL_56`).
+    /// 4. `LABEL_11`: no E2 goes to `LABEL_16`. Else n1 = 0, or no fixed p node of E2, also goes to `LABEL_16`. Else
+    ///    `conflicting_fixed_pnodes` (`LABEL_15`) goes to `LABEL_16` or to `LABEL_26`.
+    /// 5. `LABEL_16`: `make_equal_parameter(.., false)` of the two bonds, then of their pairs.
+    /// 6. `LABEL_26`: `collect_constraint_loops(2)` must be false. If r2 ≤ r1, the d node of `h2` is pruned: a rank 2
+    ///    thru 4 gives the prune of `LABEL_24`, else slot 58 (`DCM2_d_node::prune`, 0x4145f0) with the status 15 and
+    ///    the bit 0x40000 of +296, if it has no bit 1 of +296. Else the d node of `h1` in the same way, with the rank
+    ///    of step 3 or 4 (0 after step 1).
     ///
     /// With no t node, slot 58 is `prune_without_t_nodes` and a read of `in_parallel_with_dependence`.
-    /// `DCM2_t_node::original_bond_pruned` needs t nodes, and the port has none.
+    /// `DCM2_t_node::original_bond_pruned` needs t nodes, and the port has none. The four `do_prune` calls of step 801
+    /// of `x2_comsol_pattern` read the ranks 0 and 0.
     ///
     /// # Panics
     ///
-    /// For the ranks that are not 0 or 7, for a result `true` of a `make_equal_parameter` test, for the bit 6 of +296
-    /// (`find_equal_para`), and for a constraint loop of the kind 3 ("prune_identical"). These paths are not measured
-    /// (task B.5).
+    /// For `conflicting_fixed_pnodes` (0xa21120), and for a constraint loop of the kind 3 ("prune_identical"): task
+    /// B.5. Also for the panics of [`Self::identity_rank`] and [`Self::make_equal_parameter_of_bonds`].
     fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
-        let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
-        let (r1, r2) = (self.identity_rank(p, d1), self.identity_rank(p, d2));
-        assert!(
-            matches!(r1, 0 | 7) && matches!(r2, 0 | 7),
-            "the ranks {r1} and {r2} of DCM2_id_pruner::do_prune (0xa3e740) come with task B.5"
-        );
-        let both_zero = r1 == 0 && r2 == 0;
-        if both_zero {
-            let pair = |b: Id<Bond>| self.bonds[b].pair.expect("a bond of a d node has a pair");
-            let made = self.make_equal_parameter_test(h1, h2) || self.make_equal_parameter_test(pair(h1), pair(h2));
-            assert!(
-                !made,
-                "the ranks after make_equal_parameter (0xa3e540) in DCM2_id_pruner::do_prune (0xa3e740) come with task \
-                 B.5"
-            );
+        /// The decompiled labels of `do_prune` after the tests of the ranks
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Step {
+            Label11,
+            Label13,
+            Label15,
+            Label16,
+            Label26,
+            Label50,
         }
-        let equal_parameter = self.d_nodes[d2].flags & D_EQUAL_PARAMETER != 0
-            || (!both_zero && self.d_nodes[d1].flags & D_EQUAL_PARAMETER != 0);
-        assert!(
-            !equal_parameter,
-            "find_equal_para (0x469400) in DCM2_id_pruner::do_prune (0xa3e740) comes with task B.5"
-        );
+        let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
+        let first_flags = self.d_nodes[d1].flags;
+        let second_flags = self.d_nodes[d2].flags;
+        let pair = |s: &Self, b: Id<Bond>| s.bonds[b].pair.expect("a bond of a d node has a pair");
+        let (q1, q2) = (pair(self, h1), pair(self, h2));
+        let (mut r1, mut r2) = (self.identity_rank(p, d1), self.identity_rank(p, d2));
+        // v10 of the original: the bit 6 of `h2`, then the rank r1 at some labels.
+        let mut v10: i32 = if second_flags & D_EQUAL_PARAMETER != 0 { 0x40 } else { 0 };
+        let (mut low1, mut low2) = (0, 0);
+        let (mut n1, mut no_fixed_2) = (0, false);
+        let mut e2 = None;
+        let mut step = None;
+        if r1 | r2 == 0 {
+            let made =
+                self.make_equal_parameter_of_bonds(h1, h2, true) || self.make_equal_parameter_of_bonds(q1, q2, true);
+            if made {
+                (r1, r2) = (self.identity_rank(p, d1), self.identity_rank(p, d2));
+            } else {
+                r2 = 0;
+                if v10 == 0 {
+                    step = Some(Step::Label26);
+                } else {
+                    let e1 = self.equal_para_of_bond(h1);
+                    e2 = self.equal_para_of_bond(h2);
+                    r1 = 0;
+                    n1 = e1.map_or(0, |e| self.n_fixed_pnode(e));
+                    step = Some(Step::Label11);
+                }
+            }
+        }
+        let mut step = match step {
+            Some(s) => s,
+            None => {
+                if r2 == 4 && r1 == 4 {
+                    if self.conflicting_fixed_pnodes(h1, h2) || self.conflicting_fixed_pnodes(q1, q2) {
+                        return 0;
+                    }
+                    self.prune_identical_parameter(d2);
+                    return 2;
+                }
+                (low1, low2) = (r1, r2);
+                let to_33 = if first_flags & D_EQUAL_PARAMETER != 0 {
+                    r1 < r2 || v10 != 0
+                } else {
+                    r1 >= r2 && v10 != 0
+                };
+                if to_33 {
+                    let e1 = self.equal_para_of_bond(h1);
+                    e2 = self.equal_para_of_bond(h2);
+                    if r1 > 2 {
+                        n1 = 1;
+                        if r2 > 2 {
+                            v10 = r1;
+                            Step::Label15
+                        } else {
+                            Step::Label11
+                        }
+                    } else if let Some(e) = e1 {
+                        n1 = self.n_fixed_pnode(e);
+                        no_fixed_2 = r2 == 4 && r1 == 4;
+                        if r2 > 2 {
+                            v10 = r1;
+                            Step::Label13
+                        } else {
+                            Step::Label11
+                        }
+                    } else if r2 > 2 {
+                        Step::Label50
+                    } else {
+                        n1 = 0;
+                        Step::Label11
+                    }
+                } else {
+                    v10 = r1;
+                    Step::Label26
+                }
+            }
+        };
+        while step != Step::Label26 {
+            step = match step {
+                Step::Label11 => match e2 {
+                    None => Step::Label50,
+                    Some(e) => {
+                        v10 = r1;
+                        no_fixed_2 = self.n_fixed_pnode(e) == 0;
+                        Step::Label13
+                    }
+                },
+                Step::Label13 if n1 == 0 || no_fixed_2 => Step::Label16,
+                Step::Label13 => Step::Label15,
+                Step::Label15 => {
+                    if self.conflicting_fixed_pnodes(h1, h2) || self.conflicting_fixed_pnodes(q1, q2) {
+                        Step::Label16
+                    } else {
+                        Step::Label26
+                    }
+                }
+                Step::Label50 => {
+                    v10 = r1;
+                    Step::Label16
+                }
+                Step::Label16 => {
+                    let _ = self.make_equal_parameter_of_bonds(h1, h2, false);
+                    let _ = self.make_equal_parameter_of_bonds(q1, q2, false);
+                    Step::Label26
+                }
+                Step::Label26 => Step::Label26,
+            };
+        }
         assert!(
             !self.collect_constraint_loops(p, 2),
             "the constraint loop prune_identical (kind 3) of DCM2_id_pruner::do_prune (0xa3e740) comes with task B.5"
         );
-        let (pruned, result) = if r2 <= r1 { (d2, 2) } else { (d1, 1) };
-        if self.d_nodes[pruned].flags & D_BETWEEN_FIXED == 0 {
+        let (pruned, rank, result) = if low2 <= low1 { (d2, r2, 2) } else { (d1, v10, 1) };
+        if (2..=4).contains(&rank) {
+            self.prune_identical_parameter(pruned);
+        } else if self.d_nodes[pruned].flags & D_BETWEEN_FIXED == 0 {
             self.prune_without_t_nodes(pruned, NodeStatus::Redundant);
             self.d_nodes[pruned].flags |= D_ID_PRUNED;
         }
         result
+    }
+
+    /// The static `conflicting_fixed_pnodes(h1, h2)` (0xa21120) of `do_prune`: the compare of the parameters of the
+    /// fixed p nodes of the two bonds and of their equal parameter classes.
+    ///
+    /// # Panics
+    ///
+    /// Always: the path is not measured (task B.5).
+    fn conflicting_fixed_pnodes(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+        let _ = (h1, h2);
+        panic!("conflicting_fixed_pnodes (0xa21120) of DCM2_id_pruner::do_prune (0xa3e740) comes with task B.5")
     }
 }
 
@@ -716,19 +948,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a rank that is not 0 in DCM2_id_pruner::ranking (0xa2e5e0)")]
-    fn a_half_space_stops_the_rank() {
+    fn the_flags_and_the_half_spaces_give_the_ranks_of_the_original() {
         let (mut s, _, d) = shape();
         s.d_nodes[d[0]].data.half_spaces = [0, 1];
-        let _ = s.identity_rank(s.main, d[0]);
-    }
-
-    #[test]
-    #[should_panic(expected = "a rank that is not 0 in DCM2_id_pruner::ranking (0xa2e5e0)")]
-    fn an_equal_parameter_bond_stops_the_prune() {
-        let (mut s, _, d) = shape();
-        s.d_nodes[d[0]].flags = D_EQUAL_PARAMETER;
-        s.prune_identical(s.main, false);
+        assert_eq!(s.identity_rank(s.main, d[0]), 8);
+        for (flags, rank) in [
+            (D_EQUAL_PARAMETER, 2),
+            (D_RANK_THREE | D_EQUAL_PARAMETER, 3),
+            (D_FIXED_PARAMETER | D_RANK_THREE, 4),
+            (D_BETWEEN_FIXED | D_FIXED_PARAMETER, 7),
+        ] {
+            s.d_nodes[d[0]].flags = flags;
+            assert_eq!(s.identity_rank(s.main, d[0]), rank, "the flags {flags:#x}");
+        }
     }
 
     #[test]
@@ -749,10 +981,13 @@ mod tests {
 
     #[test]
     fn requires_move_gives_0_for_a_free_line_and_a_free_point() {
-        let (s, _, d) = shape();
+        let (mut s, _, d) = shape();
         assert_eq!(s.requires_move(d[0]), 0);
         assert_eq!(s.requires_move(d[1]), 0);
         assert_eq!(s.requires_move(d[3]), 0);
-        assert!(!s.make_equal_parameter_test(s.d_nodes[d[0]].bonds[0], s.d_nodes[d[1]].bonds[0]));
+        // Two bonds on lines and points: no alias parametric, thus no EQUAL_PARAMETER d node.
+        let (h0, h1) = (s.d_nodes[d[0]].bonds[0], s.d_nodes[d[1]].bonds[0]);
+        assert!(!s.make_equal_parameter_of_bonds(h0, h1, true));
+        assert!(!s.make_equal_parameter_of_bonds(h0, h1, false));
     }
 }
