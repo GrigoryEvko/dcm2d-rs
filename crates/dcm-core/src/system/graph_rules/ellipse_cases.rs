@@ -124,7 +124,7 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if `a` and `b` have the same identity class (+144) and that class is more than 0. O(1).
-    fn same_identity(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn same_identity(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let class = self.g_nodes[a].identity_class;
         class > 0 && class == self.g_nodes[b].identity_class
     }

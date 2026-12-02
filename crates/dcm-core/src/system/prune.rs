@@ -440,7 +440,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.reset_prune_move_transforms(p);
-        if self.abort_tests(2 + usize::from(!best) + 1) {
+        // The test of the line 2051, the guard of `DCM2_prune_sym_fixed_occ` (line 2054), and the tests of the lines
+        // 2056 to 2064.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_prune_sym_fixed_occ(p);
+        if self.abort_tests(1 + usize::from(!best) + 1) {
             return false;
         }
         let _ = self.prune_between_parametric_bonds(self.partitions[p].dimensions);
@@ -650,14 +656,20 @@ impl<F: Application> System<F> {
         // `equal_distance_implied`), and 13 tests.
         self.aborts(1)?;
         again(self.constraints_implied_by_equal_distances(p))?;
-        // The tests of the lines 1289, 1302, and 1311, `DCM2_constraints_implied_by_offsets` (line 1314), the tests of
-        // the lines 1322 and 1328, `DCM2_prune_offset_equal_distances` (line 1331), and the 8 tests of the lines 1337
-        // to 1419.
-        self.aborts(3)?;
+        // The test of the line 1289, `DCM2_imply_redundant_tangents_to_profile` and the guard of
+        // `DCM2_constraints_implied_by_equal_radii` (line 1295), the tests of the lines 1302 and 1311,
+        // `DCM2_constraints_implied_by_offsets` (line 1314), the tests of the lines 1322 and 1328,
+        // `DCM2_prune_offset_equal_distances` (line 1331), the tests of the lines 1337 and 1342, the guard of
+        // `DCM2_constraints_implied_by_zero_radius_circles` (line 1348), and the 6 tests of the lines 1353 to 1419.
+        self.aborts(1)?;
+        self.guard_constraints_implied_by_equal_radii(p);
+        self.aborts(2)?;
         again(self.constraints_implied_by_offsets(p, false))?;
         self.aborts(2)?;
         again(self.prune_offset_equal_distances(p, true))?;
-        self.aborts(8)?;
+        self.aborts(2)?;
+        self.guard_constraints_implied_by_zero_radius_circles(p);
+        self.aborts(6)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The
         // original calls it there only if `use_t_nodes` is true.
