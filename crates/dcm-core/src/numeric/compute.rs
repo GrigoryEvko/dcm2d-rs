@@ -121,7 +121,8 @@ impl<F: Application> System<F> {
     ///    pass. A limited-dof pass (0 or 1) whose `limit_dofs` gives `false` solves with the parameters of the pass 2
     ///    or 4, and the loop continues after that pass.
     /// 7. After the solve: [`Self::try_again_with_safe_equations`] can set +373 and do the pass again. `tidy_up`
-    ///    (0x75bd90) deletes the rows, and `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes nothing. With a conic in
+    ///    (0x75bd90) deletes the rows and frees the fixed help points ([`Self::tidy_up_fixed_hp`]), and
+    ///    [`Self::tidy_up_after_fixed_hp_pass`] erases them after the first pass that runs. With a conic in
     ///    the global data, a failed pass gets [`Self::fix_conic_rho_values`] one time. A result 2 or 3 with
     ///    [`Self::numerical_occs_solved`] ends the loop. Else a record whose removed rows are not satisfied and whose
     ///    correction is more than 0 marks its rows as broken, and the pass runs again after the restore. A result 2
@@ -232,8 +233,9 @@ impl<F: Application> System<F> {
             s.flag_369 = f[7] == 0;
             // +377 gets the byte +378 for f8 = 1 (the pass 9, which `try_this_pass` gives only with +378), else 0.
             s.flag_377 = f[8] == 1 && s.flag_378.get();
-            // +448 gets (f1 = 0, f1 = 2): `try_this_pass` gives the pass 0 or 2 only with the fixed help-point pass,
-            // and it stops at f1 = 2. The g2 globals byte +137 becomes 0, and 1 for a pass of the old near point.
+            // The word +448 gets (f1 = 0, f1 = 2): `try_this_pass` gives the pass 0 or 2 only with the fixed help-point
+            // pass, and it stops at f1 = 2. The g2 globals byte +137 becomes 0, and 1 for a pass of the old near point.
+            s.fixed_hp_pass = f[1] == 0;
             if f[4] == 1 && !self.attempt_old_near_pt_pass(s) {
                 pass += 1;
                 continue;
@@ -241,7 +243,9 @@ impl<F: Application> System<F> {
             let (processed, flag) = self.process_for_compute(p, s, f[0] == 0, f[1] == 0, f[6] == 0);
             if !processed {
                 status.result = 0;
+                // `tidy_up` (0x75bd90).
                 self.delete_rows(s);
+                self.tidy_up_fixed_hp(s);
                 break;
             }
             // Decompiled lines 274 thru 278 and LABEL_38 and LABEL_99: `scaling_centre_fixed` gives 0, thus a
@@ -275,9 +279,10 @@ impl<F: Application> System<F> {
                 // The same pass again (`--v22`).
                 pass = pass.wrapping_sub(1);
             }
-            // LABEL_44: `tidy_up` (0x75bd90) and `tidy_up_after_fixed_hp_pass` (0x75a4c0), which changes nothing
-            // without the fixed help-point pass.
+            // LABEL_44: `tidy_up` (0x75bd90) and `tidy_up_after_fixed_hp_pass` (0x75a4c0).
             self.delete_rows(s);
+            self.tidy_up_fixed_hp(s);
+            self.tidy_up_after_fixed_hp_pass(s);
             let solved = matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT);
             if conics && !solved {
                 // `fix_conic_rho_values` (0x75c510) adds e nodes for the conic members with a fixed rho. A count
@@ -349,8 +354,8 @@ impl<F: Application> System<F> {
     ///    order of the records, gets [`Self::safe_regenerate`]`(g, false, flag, null)`. A failed regeneration gives the
     ///    result 0. Then slot 76 of each member (`unacceptable_geometry_solution`, offset 608, 0x5e8160) is `false`
     ///    for a g node with no conic node data. A `true` gives the result 0.
-    /// 4. `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes nothing. After the result 2, +370 becomes 1 if +371 is
-    ///    clear.
+    /// 4. [`Self::tidy_up_after_fixed_hp_pass`] erases the fixed help points that remain. After the result 2, +370
+    ///    becomes 1 if +371 is clear.
     ///
     /// The result is the result of the status, or 0 after step 3.
     ///
@@ -393,6 +398,7 @@ impl<F: Application> System<F> {
                  (0x762f50) comes with task B.3"
             );
         }
+        self.tidy_up_after_fixed_hp_pass(s);
         if result == SOLVED_LOOSE && !s.flag_371 {
             s.flag_370 = true;
         }
@@ -609,81 +615,6 @@ impl<F: Application> System<F> {
         assert!(!s.g.is_empty(), "attempt_limited_dof_pass (0xaafd30) needs a member");
         s.g.len() == 1
     }
-
-    /// `DCM2_subdiagram::attempt_fixed_hp_pass()` (0xacb220): `true` if a d node of a required v record has a help
-    /// point that the pass can fix. O(m).
-    ///
-    /// The function collects the ends of each required d node that is not a system dimension (slot 129): with no t
-    /// node (+80 of the bond) and a geometry end (none of the type bits 0xA703800), the help object of the end
-    /// (`DCM2_dimension_data::enquire_help_point`, 0x407620) must give slot 13 (`parametric_end`) and be on the base
-    /// geometry (slot 62). `DCM2_help_parameter::parametric_end` (0x619d10) gives the dword +76 if +28 is 0, and a help
-    /// vector gives 0 (0x619b70). With no such end, the result is `false`. `set_parametric_ends` (0x4098d0) acts only
-    /// for an end of the types 4 to 6. An r node record is not a d node (slot 3), thus the loop skips it.
-    ///
-    /// # Panics
-    ///
-    /// For a help parameter at a parametric end (`DCM2_fixed_hp::initialise_p` and the fixed help point pass, task
-    /// N.3).
-    ///
-    /// The port has no `set_parametric_ends`. Its 1D Newton solves (`DCM2_dm_relax_parameter` and
-    /// `DCM2_dm_relax_parameters`) only write the solve statuses, thus the port marks them as not done
-    /// (`mark_parametric_ends`).
-    #[must_use]
-    pub fn attempt_fixed_hp_pass(&self, s: &Subdiagram) -> bool {
-        self.mark_parametric_ends(s);
-        for v in &s.v {
-            let crate::system::nodes::VNode::D(d) = v.node else {
-                continue;
-            };
-            let data = &self.d_nodes[d].data;
-            assert!(
-                data.parameters
-                    .iter()
-                    .flatten()
-                    .all(|e| e.help.dword_28 != 0 || e.help.parametric_end == 0),
-                "the help parameter at a parametric end of attempt_fixed_hp_pass (0xacb220) comes with task N.3"
-            );
-        }
-        false
-    }
-
-    /// The calls of `DCM2_d_node::set_parametric_ends()` (0x4098d0) in `attempt_fixed_hp_pass` (0xacb220) that solve.
-    /// O(m) in the v records.
-    ///
-    /// `attempt_fixed_hp_pass` returns at once in the apply states 2, 5, 6, 12, and 13 (`CSWTCH_2835` at 0xba7e90)
-    /// and 7 thru 9. Else each required d record (`DCM2_numeric_v::required(false)`) that is not a system d node (slot
-    /// 129) gets `set_parametric_ends`. That function solves for a d node of the types 0, 6, 7, 19 thru 22, 25, and 36
-    /// (the mask 0x10027800C1) when the offset base (slot 13 of the node data) of one end has a geometry of the
-    /// types 4 thru 6, the two bases have different geometries, and the dimension data has a help object
-    /// (`n_help_points`). The solves (`DCM2_dm_relax_parameter`, `DCM2_dm_relax_parameters`, and
-    /// `set_parametric_end` 0x409820) have no port: the statuses of the subdiagram get the mark of
-    /// [`crate::system::solve_statuses::SolveStatuses::mark_unported`].
-    fn mark_parametric_ends(&self, s: &Subdiagram) {
-        const KINDS: [i32; 9] = [0, 6, 7, 19, 20, 21, 22, 25, 36];
-        if matches!(self.globals.apply_state.0, 2 | 5..=9 | 12 | 13) {
-            return;
-        }
-        let solves = s.v.iter().any(|v| {
-            let VNode::D(d) = v.node else {
-                return false;
-            };
-            if !super::process::required(v) || self.d_system(d) {
-                return false;
-            }
-            let node = &self.d_nodes[d];
-            if !KINDS.contains(&node.kind.0) {
-                return false;
-            }
-            let [b1, b2] = node.bonds.map(|h| self.offset_base(self.bonds[h].g_node));
-            let parametric = |g: Id<GNode>| (4..=6).contains(&self.geometry(g).kind.0);
-            let helped = (0..2).any(|i| node.data.parameters[i].is_some() || node.data.vectors[i].is_some());
-            (parametric(b1) || parametric(b2)) && self.g_nodes[b1].geometry != self.g_nodes[b2].geometry && helped
-        });
-        if solves {
-            self.subdiagram_statuses(s)
-                .mark_unported("DCM2_d_node::set_parametric_ends (0x4098d0)");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -745,7 +676,7 @@ mod tests {
         let mut params = SubResolvabilityParameters::global(true, false, false);
         assert_eq!(s.subdiagram_resolvable(&mut sub, &mut params, true, None), 1);
         assert!(!s.attempt_limited_dof_pass(&sub));
-        assert!(!s.attempt_fixed_hp_pass(&sub));
+        assert!(!s.attempt_fixed_hp_pass(&mut sub));
         let main = s.main;
         let result = s.subdiagram_compute(main, &mut sub, true, false, false, true, None);
         assert_eq!(result, crate::numeric::newton::SOLVED_TIGHT);

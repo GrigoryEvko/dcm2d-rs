@@ -474,6 +474,13 @@ pub struct Subdiagram {
     /// which is 0 in the port, because the compute of a set with a scaling centre geometry is a named stop. Thus its
     /// slot 2 (`set_too_many_constraints`, 0x9569e0) does not occur, and the byte +3673 stays 0.
     pub scalable_set: bool,
+    /// The fixed help points (the count +112 and the array +120): `attempt_fixed_hp_pass` (0xacb220) makes them, and
+    /// `tidy_up_after_fixed_hp_pass` (0x75a4c0) erases them. Refer to the module `fixed_hp`.
+    pub fixed_hps: Vec<super::fixed_hp::FixedHp>,
+    /// The byte +448: the setup of each pass of `compute` (0x762f50) and of the homotopy (0x760300) writes f1 = 0 of
+    /// the pass, and `tidy_up` (0x75bd90) writes 0. With it, `init_numerics` adds the records of the fixed help
+    /// points.
+    pub fixed_hp_pass: bool,
 }
 
 impl Subdiagram {
@@ -565,6 +572,8 @@ impl Subdiagram {
             singular_list: Vec::new(),
             last_chance_drag_mode: 0,
             scalable_set: false,
+            fixed_hps: Vec::new(),
+            fixed_hp_pass: false,
         }
     }
 
