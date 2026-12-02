@@ -437,6 +437,7 @@ mod tests {
             parameter_scale: 2.0,
             accuracy: 1.0e-8,
             offset: false,
+            reversed: false,
             range: core::f64::consts::TAU,
         }
     }
@@ -455,6 +456,7 @@ mod tests {
             parameter_scale: 1.0,
             accuracy: 1.0e-8,
             offset: false,
+            reversed: false,
             range: 1.0,
         }
     }
