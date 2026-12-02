@@ -210,6 +210,31 @@ impl<F: Application> System<F> {
         self.bond_geometry(self.arc_length_circle(d)).radius(&view) * theta
     }
 
+    /// `DCM2_arc_length_d_node::external_measured_value(&m)` (slot 257, 0x284b80) for `DCM_measured_value`: the length
+    /// R·θ of the arc in the application values. The status is always 2 (`DCM_MEASURED_STATUS_OK`). O(1), plus the
+    /// reads of the three geometries.
+    ///
+    /// 1. Slot 45 (`update_cache(true, true, true, 1)`) of the point g1, of the point g2, and of the circle (slot 178,
+    ///    `arc_length_cir_gn`).
+    /// 2. R is slot 54 (`radius(true)`) of the circle.
+    /// 3. The reference angle is the answer of `winding_angle_start_value(&angle, ad)` (frustum slot 97), or 0.0 if
+    ///    the callback gives 0. The winding angle (+344) and its g node are not read.
+    /// 4. θ is `D3U_closest_equivalent_angle` of the measured angle ([`Self::arc_length_measured_angle`]) to the
+    ///    reference, with the angular resolution (manager globals +96).
+    pub fn arc_length_external_measured_value(&mut self, d: Id<DNode>) -> f64 {
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let circle = self.arc_length_circle(d);
+        for g in [g1, g2, circle] {
+            self.update_g_cache(g, true, 1);
+        }
+        let view = self.bond_globals().view;
+        let radius = self.bond_geometry(circle).radius(&view);
+        let (code, value) = self.app.winding_angle_start_value(self.d_nodes[d].app);
+        let reference = if code != 0 { value } else { 0.0 };
+        let measured = self.arc_length_measured_angle(d);
+        closest_equivalent_angle(measured, reference, self.globals.resolutions.angular) * radius
+    }
+
     /// The case 31 of `DCM2_d_node::satisfied` (slot 107, 0x40f150, the decompiled lines 838 thru 846): slot 92
     /// ([`Self::arc_length_measured_value`]) gives m, and the result is L > |s − m|, with s the result of slot 95
     /// (`solved_value`, 0x2840f0) and L the linear resolution (manager globals +88). O(1).
