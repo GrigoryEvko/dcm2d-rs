@@ -15,7 +15,6 @@
 
 use dcm_frustum::app::Application;
 
-use super::node::contains_member;
 use super::singular_tangent_row::SingularRowState;
 use super::subdiagram::Subdiagram;
 use crate::branch;
@@ -381,7 +380,11 @@ impl<F: Application> System<F> {
             for &hc in coincidents.iter().rev() {
                 let far = self.far_end(hc);
                 let c = self.g_nodes[far].identity_class;
-                if c <= 0 || c != class || !contains_member(s, self.bonds[hc].g_node) || !contains_member(s, far) {
+                if c <= 0
+                    || c != class
+                    || !self.contains_member(s, self.bonds[hc].g_node)
+                    || !self.contains_member(s, far)
+                {
                     continue;
                 }
                 let next = if other_bond {

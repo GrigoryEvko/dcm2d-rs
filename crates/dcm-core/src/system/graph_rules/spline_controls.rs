@@ -227,8 +227,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an interpolation spline, for t nodes, for the new COINCIDENT with a help point (`LABEL_54`, task B.5), and
-    /// for `DCM2_g_node::allowed_implication` (0x5e6f50, task B.5).
+    /// For an interpolation spline, for t nodes, for the new COINCIDENT with a help point (`LABEL_54`, task B.5), for
+    /// `DCM2_g_node::allowed_implication` (0x5e6f50, task B.5), and for a spline in a set that is not rigid (task B.5).
+    /// A spline in a rigid set gives `false` at once.
     fn create_coi(
         &mut self,
         g: Id<GNode>,
@@ -241,6 +242,16 @@ impl<F: Application> System<F> {
         let Some(cp) = self.control_point(g, index) else {
             return false;
         };
+        // A spline in a set (`my_set`, decompiled lines 135 and 558 thru 564): slot 52 of the node data gives the result
+        // 0 at once if it is `true`. A rigid set (the type 10) also gives 0.
+        if let Some(set) = self.my_set(g) {
+            assert!(
+                self.spline(g).dependence == INTERP || self.geometry(set).kind.0 == 10,
+                "the COINCIDENT bonds of the control point of a spline in a set that is not rigid in create_coi \
+                 (0x9a85b0) come with task B.5"
+            );
+            return false;
+        }
         assert!(
             self.spline(g).dependence != INTERP,
             "the interpolation conditions of create_coi (0x9a85b0) come with task B.3"

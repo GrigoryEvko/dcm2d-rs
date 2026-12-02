@@ -58,8 +58,9 @@
 //! `analyse_symmetry_ladders`), `symmetry` (`analyse_symmetry`, `analyse_axis_symmetry`, and the component prunes),
 //! `pattern` (`analyse_pattern`, `analyse_linear_pattern`, `analyse_circular_pattern_pat`, and
 //! `analyse_circular_pattern`), `simultaneous` (`solve_simultaneous_case`), `fixed_pattern`
-//! (`solve_linear_pattern_simultaneous` with `DCM2_fixed_pattern_data`), and `equal_dist` (`analyse_equal_dist`) have
-//! the analyses, and `node` also has `analyse_dependence_bonds`.
+//! (`solve_linear_pattern_simultaneous` with `DCM2_fixed_pattern_data`), `equal_dist` (`analyse_equal_dist`), and
+//! `set` (`analyse_set`, `analyse_fixed_in_set`, and `analyse_set_bond`) have the analyses, and `node` also has
+//! `analyse_dependence_bonds`.
 //!
 //! The switch is on since the generator run of 2026-11-28 (a release build, the seeds 0 thru 19999, size 30, the two
 //! profiles, with the guard `constrained_to_fixed_reads`): no model that agrees with the switch off leaves "agree",
@@ -86,6 +87,8 @@
 //! - `make_major_radii_equal` and `make_minor_radii_equal` in the walks of the equal ellipse radii
 //! - `in_parallel_with_dependence`, the point at a fixed parameter of a symmetric parametric curve (0x4de7b1), and
 //!   `DCM2_geometries_symmetric` of two ellipses
+//! - In `analyse_set`: a scalable set, `solve_set_simultaneous_case` with bonds, and in `analyse_set_bond` the moves
+//!   of a free set, `find_concentric_path`, `analyse_set_identity`, `analyse_set_symmetry`, and `analyse_set_t_value`
 //!
 //! ### The measured paths of step 2
 //!
@@ -270,6 +273,7 @@ mod fixed_occ_lines;
 mod fixed_pattern;
 mod node;
 mod pattern;
+mod set;
 mod simultaneous;
 mod symmetry;
 
@@ -401,7 +405,7 @@ impl<F: Application> System<F> {
     /// (0x4ef4e0), `solve_pattern_centres` (0x4deff0), and `mark_effectively_fixed_parametrics` (0x4e0750).
     fn ctf_construct(&mut self, ctf: &Ctf) {
         self.ctf_reset_d_lists(ctf);
-        self.ctf_solve_equivalences(ctf, false);
+        self.ctf_solve_equivalences(ctf.unknown, false);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown);
         // `solve_pattern_centres`: only a circular pattern node (the type 17) with a closed pattern (+540 of its pattern
         // node, slot 138, is not 0) has a body. Measured in `p4_circular_pattern`: +540 is 0 (the `jz` at 0x4df09e).

@@ -2606,7 +2606,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::safe_regenerate`].
     pub fn regenerate_if_necessary(&mut self, s: &Subdiagram, g: Id<GNode>, regenerated: &mut Vec<Id<GNode>>) {
-        if !super::node::contains_member(s, g)
+        if !self.contains_member(s, g)
             || !self.a_regenerated_parametric(g, false)
             || !self.active_dependees(g)
             || regenerated.contains(&g)

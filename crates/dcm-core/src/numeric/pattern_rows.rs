@@ -903,8 +903,9 @@ impl<F: Application> System<F> {
                 );
                 for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[star].bonds) {
                     let pair = self.bonds[h].pair.expect("a bond of a star d node has a pair");
-                    let g = self.bonds[pair].g_node;
-                    if !member(g) {
+                    // `DCM2_h_node::graph_node` (0x61db60) of the other bond: the set of a member.
+                    let g = self.graph_node(self.bonds[pair].g_node);
+                    if !self.contains_member(s, g) {
                         self.move_now_resolvable_to_unknown_list(p, g, unknown);
                     }
                 }

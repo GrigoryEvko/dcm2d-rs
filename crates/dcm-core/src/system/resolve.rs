@@ -163,7 +163,9 @@ pub struct ResolvingUtil {
 struct End {
     /// The d node of the bond (h +56)
     d: Id<DNode>,
-    /// The node at the other end: `graph_node(h +64)`. For the slice, it is also g (the geometry node of the end).
+    /// The g node at the other end (h +64, then +8 and +24). The tests of `resolvable` (slot 165), `support_resolvable`,
+    /// `divide_support`, `constrained_to`, and slot 151 read its graph node (`DCM2_h_node::graph_node`, the set of a
+    /// member: [`System::graph_node`]), and the type and class tests read the node itself.
     other: Id<GNode>,
 }
 
@@ -1464,7 +1466,7 @@ impl<F: Application> System<F> {
             [e1, e2] => self.level_two_bonds(p, g, (e1, e2), !values.is_empty(), want),
             _ if t == GeometryKind::LINE => self.level_line_many(g, &ends, want),
             [_, _, _, _] if t.0 != 3 && !is_circle(t) && t != GeometryKind::POINT => {
-                let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
+                let any = ends.iter().any(|e| self.resolvable_code(self.graph_node(e.other)) != 0);
                 if any { 2 } else { 1 }
             }
             [e1, e2, e3] if t == GeometryKind::POINT => self.point_three_level(g, [e1, e2, e3], want),
@@ -1473,7 +1475,7 @@ impl<F: Application> System<F> {
             [e1, e2, e3] if t.0 == 3 => self.three_partners_level([e1, e2, e3], want),
             [_, _, _] => 0,
             [_, _, _, _] => {
-                let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
+                let any = ends.iter().any(|e| self.resolvable_code(self.graph_node(e.other)) != 0);
                 if any || t.0 == 3 { 2 } else { 1 }
             }
             _ => 0,
@@ -1502,7 +1504,10 @@ impl<F: Application> System<F> {
         }
         let mode = self.partitions[p].mode;
         let gate = flags1 & D_IDENTITY == 0 || mode != 0 || self.g_nodes[g].flags & 0x20 != 0;
-        if gate && self.support_resolvable(g, e1.other) {
+        // Decompiled line 578: the graph node of the partner (v234). Measured with `gdb` in the wide seed 16951: a
+        // point with a DISTANCE to a control point in an internal rigid set gets the level 1, because the set is not
+        // resolvable.
+        if gate && self.support_resolvable(g, self.graph_node(e1.other)) {
             return 3;
         }
         if t1 == 64 {
@@ -1719,7 +1724,10 @@ impl<F: Application> System<F> {
         let r_ok = r && !self.a_variable_circle(g1) && !self.a_variable_circle(g2);
         if (fixed(self, g1) && fixed(self, g2)) || f_ok || r_ok {
             let ellipses = t == GeometryKind::POINT && self.geometry(g1).kind.0 == 3 && self.geometry(g2).kind.0 == 3;
-            if ellipses || self.resolvable_code(e1.other) != 0 || self.resolvable_code(e2.other) != 0 {
+            if ellipses
+                || self.resolvable_code(self.graph_node(e1.other)) != 0
+                || self.resolvable_code(self.graph_node(e2.other)) != 0
+            {
                 return 2;
             }
             return 1;
@@ -1794,8 +1802,8 @@ impl<F: Application> System<F> {
             not_in_slice("get_resolve_level_supports", 0x91_64ab, "K.5");
         }
         // `divide_support` (0x913b10) gives (p, null) for a partner with no star (slot 130 is null).
-        let (s1, t1) = self.divide_support(g, e1.other);
-        let (s2, t2) = self.divide_support(g, e2.other);
+        let (s1, t1) = self.divide_support(g, self.graph_node(e1.other));
+        let (s2, t2) = self.divide_support(g, self.graph_node(e2.other));
         if self.dragged_coincident_with_concentric(g, e1, e2) {
             return 4;
         }
@@ -2360,7 +2368,7 @@ impl<F: Application> System<F> {
                     }
                 } else {
                     self.d_move_dependent(p, d, unknown);
-                    let partner = self.other_node(cur);
+                    let partner = self.graph_node(self.other_node(cur));
                     self.move_now_resolvable_to_unknown_list(p, partner, unknown);
                 }
                 n = self.g_nodes[g].bond_counts.0[0];
