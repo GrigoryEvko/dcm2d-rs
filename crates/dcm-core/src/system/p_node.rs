@@ -687,15 +687,15 @@ impl<F: Application> System<F> {
     ///    `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0): if `help_point_available(g)`, the help object of the
     ///    end of `g` gets 0 at +28.
     /// 4. The object +120 ([`PNode::parameter_bond`]): the port stops if it is not null.
-    /// 5. `erase_multi_way_constraints(p)` (0x63a820): the EQUAL_PARAMETER d nodes of the bond list of the g node
-    ///    (and of its dormant list, which the port does not have) whose slot 180 or 181 is `p`.
+    /// 5. `erase_multi_way_constraints(p)` (0x63a820): the erase of the EQUAL_PARAMETER d nodes of the bond list of
+    ///    the g node (and of its dormant list, which the port does not have) whose slot 180 or 181 is `p` (refer to
+    ///    [`Self::erase_multi_way_constraints`]).
     /// 6. An application node with no bit 6 sends `erased_node(5, p, ap)`.
     /// 7. The term list +136 and the array +168 go, and the node leaves its list (`DCM2_node::erase`).
     ///
     /// # Panics
     ///
-    /// If an EQUAL_PARAMETER d node of the bond list of the g node has `p` (step 5): the erase of that d node
-    /// (`DCM2_equal_parameter_d_node::erase`, 0x46a9b0) has no port. Also for an object +120 (step 4).
+    /// For an object +120 (step 4), and for the panics of [`Self::erase_multi_way_constraints`].
     pub(crate) fn erase_p_node(&mut self, p: Id<PNode>) {
         let h = self.p_nodes.nodes[p].bond;
         if self.p_nodes.nodes[p].parameter_bond.is_some() {
@@ -707,23 +707,7 @@ impl<F: Application> System<F> {
         self.p_nodes.by_bond.remove(&h);
         let (d, g) = (self.bonds[h].d_node, self.bonds[h].g_node);
         self.unlock_help_point(d, g);
-        let bonds = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-        // The keys of `equal_parameters` are only d nodes of the type 17. The delete of the system removes a d node and
-        // keeps its bonds in the lists, thus the test must not read the d node.
-        let multi_way = bonds.into_iter().any(|bond| {
-            let other = self.bonds[bond].d_node;
-            self.p_nodes
-                .equal_parameters
-                .get(&other)
-                .is_some_and(|e| e.p_nodes.contains(&p))
-        });
-        if multi_way {
-            not_ported(
-                "erase_multi_way_constraints of a p node with an EQUAL_PARAMETER d node (DCM2_equal_parameter_d_node::\
-                 erase, 0x46a9b0)",
-                0x63_a820,
-            );
-        }
+        self.erase_multi_way_constraints(p, g);
         let node = &self.p_nodes.nodes[p];
         if node.flags & NO_APPLICATION == 0 && node.flags & APPLICATION != 0 {
             self.app.erased_node(NodeType::PNode, p_handle(p), node.app);
@@ -735,6 +719,55 @@ impl<F: Application> System<F> {
         }
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, None, None);
         self.p_nodes.nodes.remove(p).expect("a live p node");
+    }
+
+    /// `DCM2_idimension_system::erase_multi_way_constraints(p)` (0x63a820) of the p node `p` on its parametric `g`:
+    /// the walk of the bond list (+168) of `g`, then of its dormant list (which the port does not have), with
+    /// 0x63a6b0. O(b) in the bonds of `g`, plus the erases.
+    ///
+    /// Each bond from the head whose d node has no flag of a new `DCM2_flagged_nodes`, and that is an EQUAL_PARAMETER
+    /// (17) with `p` at slot 180 or 181 (`eq_para_pn1`, `eq_para_pn2`), or an internal equal parameter value (46) whose
+    /// `equal_para_pnode` is `p`, pushes its d node (with the flag). Then each pop gets slot 21 (`erase`, refer to
+    /// [`Self::erase_d_node`]), thus the last push goes first.
+    ///
+    /// The delete of the system removes a d node and keeps its bonds in the lists, thus the walk skips a bond whose d
+    /// node is not live.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal parameter value of `p`: its erase (the equal parameter handler +288) comes with task B.2
+    /// (part p).
+    fn erase_multi_way_constraints(&mut self, p: Id<PNode>, g: Id<GNode>) {
+        let bonds = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let mut stack: Vec<Id<DNode>> = Vec::new();
+        for bond in bonds {
+            let other = self.bonds[bond].d_node;
+            let Some(node) = self.d_nodes.get(other) else {
+                continue;
+            };
+            if stack.contains(&other) {
+                continue;
+            }
+            let equal_parameter = self
+                .p_nodes
+                .equal_parameters
+                .get(&other)
+                .is_some_and(|e| e.p_nodes.contains(&p));
+            let internal = node.kind.0 == 46
+                && matches!(node.equal, Some(super::equal_distance::EqualLink::Parameter { p_node, .. }) if p_node == p);
+            if internal {
+                not_ported(
+                    "the erase of an internal equal parameter value in erase_multi_way_constraints (0x63a6b0)",
+                    0x63_a6b0,
+                );
+            }
+            if equal_parameter {
+                stack.push(other);
+            }
+        }
+        while let Some(d) = stack.pop() {
+            self.erase_d_node(d);
+        }
     }
 
     /// The p nodes in `DCM2_d_node::clean_up` (slot 37, 0x414c90) of the d node `d`, after the moves of its bonds: the
@@ -852,16 +885,30 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Stop at the erase of an EQUAL_PARAMETER d node of `DCM_add_dp`: `DCM2_equal_parameter_d_node::erase` (slot 21,
-    /// 0x46a9b0) removes the d node from the arrays +168 of its two p nodes first. O(1).
+    /// The steps of `DCM2_equal_parameter_d_node::erase` (slot 21, 0x46a9b0) before the base `DCM2_d_node::erase` of
+    /// the EQUAL_PARAMETER d node `d`. A d node of another class does not change. O(n) in the application d nodes of
+    /// the p nodes and of the g nodes.
     ///
-    /// # Panics
+    /// 1. `DCM2_p_node::remove_application_d_node` (0x8541c0) of the p node +328, then of +336: the d node leaves the
+    ///    array +168 of the p node.
+    /// 2. `DCM2_g_node::remove_application_d_node` (0x5e71a0) of g3 (+312, slot 176 `eq_dist_gn3`), then of g4
+    ///    (+320, slot 177): the first entry of the d node leaves the application v nodes of the origins (+240).
     ///
-    /// If `d` is an EQUAL_PARAMETER d node of `DCM_add_dp`.
-    #[track_caller]
-    pub(crate) fn stop_at_equal_parameter_erase(&self, d: Id<DNode>) {
-        if self.p_nodes.equal_parameters.contains_key(&d) {
-            not_ported("DCM2_equal_parameter_d_node::erase", 0x46_a9b0);
+    /// Then the object of the class goes, thus the port removes the fields of `d` ([`EqualParameterD`]). A later walk
+    /// of the bond lists (`erase_multi_way_constraints`) then does not find the d node.
+    pub(crate) fn erase_equal_parameter_links(&mut self, d: Id<DNode>) {
+        let Some(equal) = self.p_nodes.equal_parameters.remove(&d) else {
+            return;
+        };
+        for p in equal.p_nodes {
+            if let Some(node) = self.p_nodes.nodes.get_mut(p) {
+                super::erase::remove_first(&mut node.equal_parameters, &d);
+            }
+        }
+        for g in equal.geometries {
+            if let Some(node) = self.g_nodes.get_mut(g) {
+                super::erase::remove_first(&mut node.app_d_nodes, &d);
+            }
         }
     }
 
@@ -1258,15 +1305,42 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// `DCM2_equal_parameter_d_node::erase` (0x46a9b0): the two p nodes lose the d node, and the d node sends its
+    /// callback.
     #[test]
-    #[should_panic(expected = "DCM2_equal_parameter_d_node::erase (0x46a9b0)")]
-    fn the_erase_of_an_equal_parameter_d_node_stops() {
+    fn the_erase_of_an_equal_parameter_d_node_leaves_its_p_nodes() {
         let (mut s, g, [d10, d11]) = ellipse_system();
-        let p20 = s.parameter_node(AppPtr::from_addr(20), g[0], d10);
-        let p21 = s.parameter_node(AppPtr::from_addr(21), g[0], d11);
-        let d = s.add_dp(AppPtr::from_addr(13), p20, p21).expect("a d node");
-        s.stop_at_equal_parameter_erase(d10);
+        let p20 = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
+        let p21 = s.parameter_node(AppPtr::from_addr(21), g[0], d11).expect("a p node");
+        let d = s.add_dp(AppPtr::from_addr(13), Some(p20), Some(p21)).expect("a d node");
+        assert_eq!(s.p_nodes.nodes[p20].equal_parameters, [d]);
+        let _ = s.app.take_log();
         s.erase_d(d);
+        assert!(s.p_nodes.nodes[p20].equal_parameters.is_empty());
+        assert!(s.p_nodes.nodes[p21].equal_parameters.is_empty());
+        assert!(!s.p_nodes.equal_parameters.contains_key(&d));
+        assert!(s.app.take_log().contains(&"erased_node(1, 13)".to_owned()));
+    }
+
+    /// The erase of a p node erases the EQUAL_PARAMETER d node of the p node first (`erase_multi_way_constraints`,
+    /// 0x63a820): its callback comes before the callback of the p node.
+    #[test]
+    fn the_erase_of_a_p_node_erases_its_equal_parameter_d_node_first() {
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        let p20 = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
+        let p21 = s.parameter_node(AppPtr::from_addr(21), g[0], d11).expect("a p node");
+        let d = s.add_dp(AppPtr::from_addr(13), Some(p20), Some(p21)).expect("a d node");
+        let _ = s.app.take_log();
+        s.erase_application_p_node(p20);
+        let log = s.app.take_log();
+        let at = |x: &str| {
+            log.iter()
+                .position(|l| l == x)
+                .unwrap_or_else(|| panic!("{x} in {log:?}"))
+        };
+        assert!(at("erased_node(1, 13)") < at("erased_node(5, 20)"));
+        assert!(!s.d_nodes.contains(d));
+        assert!(s.p_nodes.nodes[p21].equal_parameters.is_empty());
     }
 
     #[test]
