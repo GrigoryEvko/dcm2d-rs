@@ -1,8 +1,9 @@
 //! The resolve of a chain g node: the resolvable test (slot 165, 0x2d8ec0), the level (slot 178, 0x2d73c0), the s
 //! index (slot 182, 0x2d71c0), and the resolve (slot 174, 0x2d9940).
 //!
-//! The slice has no set (`DCM2_g_node::my_set` is null, and `graph_node` is the node itself) and no drag of a chain
-//! end. The functions panic with a name for a drag.
+//! A member of a set asks its set (`DCM2_g_node::my_set`, `graph_node`) in the resolvable test, in `has_resolvable`,
+//! in `should_be_computed`, and in the resolve of the ends. The slice has no drag of a chain end. The functions panic
+//! with a name for a drag.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -82,7 +83,8 @@ impl<F: Application> System<F> {
     /// the members and their bonds.
     ///
     /// 1. Each active bond of each inner member (`store_all_active`) must go to a node with an identity class (+144)
-    ///    more than 0 that is the class of the member before or after. The set test of the identicals gives no set.
+    ///    more than 0 that is the class of the member before or after. Then an identical of the member
+    ///    (`push_identicals`, 0x5ef0b0) in a set (`my_set`) gives 0.
     /// 2. If one end is a free end (free, not dragged, with one active bond), the result is 4.
     /// 3. Else the result is 0 if a different bond of an end goes to a node that is resolvable (`has_resolvable`),
     ///    or if an end has a chain of a larger depth that is not resolved (`unresolved_chain`). The drag tests
@@ -106,6 +108,12 @@ impl<F: Application> System<F> {
                     return 0;
                 }
             }
+            // `DCM2_g_node::push_identicals` (0x5ef0b0) of the member: an identical in a set (`my_set`) gives 0.
+            let mut identicals = std::collections::HashSet::new();
+            self.push_identicals(members[i], &mut identicals);
+            if identicals.iter().any(|&x| self.my_set(x).is_some()) {
+                return 0;
+            }
         }
         let (first, last) = (members[0], members[n - 1]);
         if self.free_chain_end(first) || self.free_chain_end(last) {
@@ -123,14 +131,15 @@ impl<F: Application> System<F> {
     }
 
     /// `has_resolvable(end, neighbour)` (0x2d65e0): `true` if an active bond of `end` (`store_all_active`, from the
-    /// top of the stack) goes to a node other than `neighbour` that is resolvable (slot 165 gives 4). O(b)
-    /// resolvable tests.
+    /// top of the stack) goes to a node other than `neighbour` that is resolvable (slot 165 gives 4). A set member
+    /// asks its set. O(b) resolvable tests.
     pub(super) fn chain_has_resolvable(&mut self, end: Id<GNode>, neighbour: Id<GNode>) -> bool {
         let mut bonds = Vec::new();
         self.store_active_bonds(end, None, &mut bonds);
         while let Some(h) = bonds.pop() {
             let other = self.other_node(h);
-            if other != neighbour && self.resolvable_code(other) == 4 {
+            // A member of a set asks its set (`my_set`).
+            if other != neighbour && self.resolvable_code(self.my_set(other).unwrap_or(other)) == 4 {
                 return true;
             }
         }
@@ -253,10 +262,10 @@ impl<F: Application> System<F> {
     /// last end (+556). O(b) in the bonds of the end.
     ///
     /// If the chain must compute the end: the root number of the chain becomes
-    /// [`Self::computed_end_on_line_root`] r. Slot 174 of the end (`graph_node` is the end itself with no set). The
-    /// root of the end goes to the chain if r is more than 0, else 0 goes there. Then the end gets the root −1 and
-    /// the chain as its computing object. Else the end goes to the head of U (slot 20, `move_to_list(U, null)`,
-    /// also for a resolved node).
+    /// [`Self::computed_end_on_line_root`] r. Slot 174 of the graph node of the end (the set of a member). The root
+    /// of the end goes to the chain if r is more than 0, else 0 goes there. Then the end gets the root −1 and the
+    /// chain as its computing object. Else the graph node of the end goes to the head of U (slot 20,
+    /// `move_to_list(U, null)`, also for a resolved node).
     pub fn resolve_chain_end(
         &mut self,
         p: Id<Partition>,
@@ -271,13 +280,16 @@ impl<F: Application> System<F> {
         } else {
             (data.members[data.members.len() - 1], data.members[0])
         };
+        // Slot 20 and slot 174 act on the graph node of the end (`DCM2_g_node::graph_node`, 0x5e52e0): the set of a
+        // member.
+        let graph = self.graph_node(end);
         if !computed {
-            move_to_list(&mut self.g_nodes, &mut self.g_lists, end, Some(unknown), None);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, graph, Some(unknown), None);
             return;
         }
         let r = self.computed_end_on_line_root(end, other);
         self.g_nodes[chain].root_number = r;
-        self.resolve_node(p, end, unknown);
+        self.resolve_node(p, graph, unknown);
         let root = if r > 0 { self.g_nodes[end].root_number } else { 0 };
         self.chain_data_mut(chain).end_roots[index] = root;
         let node = &mut self.g_nodes[end];
@@ -369,7 +381,8 @@ impl<F: Application> System<F> {
     /// `should_be_computed(a1, a2)` (0x2d6ad0): `true` if the chain must compute the end `a1`. O(b) for the
     /// resolvable tests.
     ///
-    /// `a1` must be resolvable (slot 165 gives 4) and free (+140 is 2). With no active bond, the result is `true`.
+    /// The graph node of `a1` (the set of a member) must be resolvable (slot 165 gives 4), and `a1` must be free (+140
+    /// is 2). With no active bond, the result is `true`.
     /// If `a2` has no active bond and is resolvable and free, the result is `false`. Else `a1` must have one active
     /// bond, with the d node d. If `a2` has one active bond or less and is resolvable and free, then: a DISTANCE d (+236
     /// is 0) for which slot 122 (`is_a_minimum`) gives `true` makes the result `true`. Else the result is `false` if
@@ -377,7 +390,9 @@ impl<F: Application> System<F> {
     /// row (+248).
     pub(crate) fn should_be_computed(&mut self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
         let free = |s: &mut Self, g: Id<GNode>| s.resolvable_code(g) == 4 && s.g_nodes[g].fixed.0 == 2;
-        if !free(self, a1) {
+        // The first test asks the graph node of `a1` (`DCM2_g_node::graph_node`, 0x5e52e0): the set of a member.
+        let graph = self.graph_node(a1);
+        if self.resolvable_code(graph) != 4 || self.g_nodes[a1].fixed.0 != 2 {
             return false;
         }
         if self.g_nodes[a1].bond_counts.0[0] == 0 {
