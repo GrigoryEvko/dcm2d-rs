@@ -284,7 +284,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal source (data +136, task B.2), a geometry with `requires_parameter` (a spline or a curve, task
+    /// For an internal `DCM2_directed_dimension` source (data +136, task B.2), a geometry with `requires_parameter` (a spline or a curve, task
     /// B.3), the PGM frustum (data +120 bit 0x20), and the answer `DCM_ELLIPSE_PARAMETER_VECTOR`, which computes the
     /// parameter from `dimension_point` (task B.3).
     /// A geometry with `requires_parameter` goes to `System::update_curve_hp_cache` before these stops.
@@ -303,10 +303,10 @@ impl<F: Application> System<F> {
         if self.help_point_source_update(v, i, a2) {
             return;
         }
-        let data = self.data(v);
+        // Slot 20 of the plain `DCM2_dimension` of `make_internal` (0x37f5d0) gives 0: the path of the application.
         assert!(
-            data.internal_source.is_none(),
-            "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
+            self.data(v).internal_direction.is_none(),
+            "update_hp_cache (0x386960) with a DCM2_directed_dimension at +136 comes with task B.2"
         );
         let g = self.end_g_node(v, i);
         if in_mask(self.geometry(g).kind, PARAMETER_TYPES) {
@@ -324,7 +324,7 @@ impl<F: Application> System<F> {
             geometry.kind.0
         );
         assert!(
-            data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
+            self.data(v).flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
             "the PGM frustum of ellipse_dimension_parameter (0x55fe50) comes with task B.3"
         );
         let ad = match v {
@@ -362,7 +362,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal source (data +136) of a node with no variable (task B.2), for the EQUAL_DISTANCE type 13
+    /// For an internal `DCM2_directed_dimension` source (data +136, task B.2), for the EQUAL_DISTANCE type 13
     /// (`equal_distance_dimension_point`, task B.4), for the PGM frustum (data +120 bit 0x20, task B.3), and for a `dimension_point` that gives no point
     /// (the debug message of 0x3860c0, task G.7).
     fn update_vector_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
@@ -391,11 +391,12 @@ impl<F: Application> System<F> {
         }
         // The internal source (+136) of a d node with a variable is the `DCM2_dimension` of `make_internal` (0x3848f0,
         // vtable 0xd8dc98). Its slot 20 (`dimension_point`, 0x37f5d0) gives 0, thus the path of the application
-        // follows (measured in `x2_comsol_params`, step 130). The other internal sources are not measured.
-        let variable = matches!(v, VNode::D(d) if self.dimension_has_variable(d));
+        // follows (measured in `x2_comsol_params`, step 130). The d node of a free p node with terms gets the same
+        // source (`initialise_before_preprocess`, 0x858500). The `DCM2_directed_dimension` of `DCM_check_directed` is
+        // not measured.
         assert!(
-            data.internal_source.is_none() || variable,
-            "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
+            data.internal_direction.is_none(),
+            "update_hp_cache (0x386960) with a DCM2_directed_dimension at +136 comes with task B.2"
         );
         assert!(
             data.kind != ConstraintKind::EQUAL_DISTANCE,
@@ -445,7 +446,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an end with no help parameter (task G.7), an internal source (task B.2), and the paths of
+    /// For an end with no help parameter (task G.7), an internal directed source (task B.2), and the paths of
     /// [`Self::update_hp_cache`] that come with task B.3 (a spline, the PGM frustum, and the answer `VECTOR`).
     pub(crate) fn output_parameter_end(&mut self, v: VNode, i: usize) {
         let state = self.globals.apply_state;
@@ -460,9 +461,11 @@ impl<F: Application> System<F> {
         let sourced = self.data(v).help_point_source[i].is_some();
         if !sourced && !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
             let data = self.data(v);
+            // Slot 20 of the internal source (`dimension_point(null, g)`) of `make_internal` (0x3848f0), a plain
+            // `DCM2_dimension`, is 0x37f5d0: it gives 0, thus the status comes from the callbacks.
             assert!(
-                data.internal_source.is_none(),
-                "output_help_point_status (0x389420) with an internal source (+136) comes with task B.2"
+                data.internal_direction.is_none(),
+                "output_help_point_status (0x389420) with a DCM2_directed_dimension at +136 comes with task B.2"
             );
             assert!(
                 data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,

@@ -951,13 +951,19 @@ impl<F: Application> System<F> {
     ///   The result is `true`.
     ///
     /// A variable g node (slot 310) of a d node (`variable_v`, slot 3) whose slot 78 (`var_para_d_node`) gives `true`
-    /// would go onto the stack of the fixed neighbours. The port has no `DCM2_var_para_d_node`, thus slot 78 is the base
-    /// function, and a variable that is not unmovable is a member.
+    /// would go onto the stack of the fixed neighbours. The port stops for the variable of a `DCM2_var_para_d_node`
+    /// (task B.2, part p). For each other variable, slot 78 is the base function, and a variable that is not unmovable
+    /// is a member.
     fn member_g_hit(&self, walk: &mut MemberWalk, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
         if status == STATUS_11 || status == STATUS_NONE {
             return true;
         }
+        assert!(
+            !self.is_var_para_variable(g),
+            "the variable of a DCM2_var_para_d_node in g_hit of the subdiagram walk comes with task B.2 (part p, the p \
+             nodes on curves)"
+        );
         if self.unmovable(g) {
             walk.fixed.push(g);
             return self.globals.all_numerical;

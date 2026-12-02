@@ -107,7 +107,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. e with the status 14, with the bit 0x20 of +296, or that is an internal equal PARAMETER_VALUE
     ///    (`an_internal_equal_parameter_value`, 0x40caa0: +288 is not null and the type is 46) does not change.
-    /// 2. For a PARAMETER_VALUE: slot 78 (`var_para_d_node`) is the base function (the port has no
+    /// 2. For a PARAMETER_VALUE: slot 78 (`var_para_d_node`) is the base function (the port stops for a
     ///    `DCM2_var_para_d_node`), thus [`Self::interp_parameter_bond`] runs. Then c is the d node of the bond of the p
     ///    node of e ([`Self::parameter_node_of_value`]), the COINCIDENT of the fixed parameter.
     /// 3. `DCM2_satisfied_in_parallel_with_dependence::find(e)` (0x8bdfa0) is false (refer to
@@ -139,6 +139,7 @@ impl<F: Application> System<F> {
             }
             let mut coincident = None;
             if node.kind == ConstraintKind::PARAMETER_VALUE {
+                self.stop_at_var_para(e, "p_node_prune_in_parallel_with_dependence", 0x63_2fa0);
                 assert!(
                     !(self.interp_parameter_bond(e) && self.parameter_node_of_value(e).is_some()),
                     "the prune of the COINCIDENT of an interpolation parameter bond and slot 203 in \
