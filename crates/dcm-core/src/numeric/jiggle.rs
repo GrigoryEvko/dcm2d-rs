@@ -204,8 +204,12 @@ impl<F: Application> System<F> {
     ///    no maximum ([`jiggle_away_from_minimum`]).
     /// 5. The inequality rows of the list +328 can remove rows from m. The slice has no inequality row. Then +160
     ///    becomes 0. The port has no inequality count, because the slice has no inequality.
-    /// 6. [`Self::modify_geometries`] with the vector, and slot 680 of each row (`recalculate_scales`, 0x456710,
-    ///    which returns 0 for a dimension row).
+    /// 6. [`Self::modify_geometries`] with the vector, and slot 680 of each row from the head (`recalculate_scales`,
+    ///    0x456710, which returns 0 for a dimension row). An equal curvature row and an equal curvature derivative row
+    ///    call `set_scale_factor(false)` ([`Self::equal_curvature_rows_recalculate_scales`]), which can change
+    ///    `is_curvature` of the equal derivative d node. Measured with `gdb` in the wide session of the seed 15447: the
+    ///    call from 0x761b90 writes `is_curvature` 0, and the relax of `update_help_points` then solves the radius
+    ///    points (`DCM2_parametric_radius_points`, 0x783060), not the curvature points.
     ///
     /// # Panics
     ///
@@ -266,6 +270,11 @@ impl<F: Application> System<F> {
         // scalable sets (0x731d40 and 0x275280), which the port does not make. Thus the step data change nothing.
         let _ = step_data;
         self.modify_geometries(s, &v);
+        // Slot 680 (`recalculate_scales`) of each row from the head of the list +304: only an equal curvature row and
+        // an equal curvature derivative row act (`set_scale_factor(false)`).
+        for index in (0..s.rows.len()).rev() {
+            let _ = self.equal_curvature_rows_recalculate_scales(s, index);
+        }
         true
     }
 

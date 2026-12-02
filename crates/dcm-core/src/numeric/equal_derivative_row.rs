@@ -342,7 +342,13 @@ impl<F: Application> System<F> {
     ///    [`Self::dim_end_set_help_parameter`]).
     /// 2. The data of the equal derivative d node (slot 81, `my_equal_derivative_d_node`): slot 6 (`single_geometry`)
     ///    selects the active end of the handler (0x4701d0). Else `DCM2_dimension_data::set_help_parameter(g1, t,
-    ///    null)` (0x386650) writes the end whose geometry is g1 (the end 0 first), if that end exists.
+    ///    null)` (0x386650) writes the first end that has a dim end and a geometry that `matches_fp` (0x380470)
+    ///    finds equal to the geometry of g1, end 0 first.
+    ///
+    /// The compare of step 2 is a compare of the geometries, not of the g nodes: g1 can be a copy of the ellipse at
+    /// the end of the equal derivative d node. Measured with `gdb` in the wide session of the seed 7548 (an
+    /// EQUAL_DIRECTION of a line and an ellipse): after the second numeric solve, the help parameter of that end gets
+    /// `0x4008D0C6CDD13332`, and `post_solve_satisfied` then relaxes the direction point from that value.
     ///
     /// # Panics
     ///
@@ -368,9 +374,10 @@ impl<F: Application> System<F> {
             "slot 6 (single_geometry) of DCM2_equal_derivative_row::variables_at_compute_success (0x6d3bb0) comes \
              with task C.1fc"
         );
-        if let Some(end) = ends.iter().position(|&g| g == g1)
-            && self.d_nodes[origin].data.help_points[end]
-        {
+        let geometry = self.g_nodes[g1].geometry;
+        let data = &self.d_nodes[origin].data;
+        let has_end = |i: usize| data.parameters[i].is_some() || data.vectors[i].is_some();
+        if let Some(end) = (0..2).find(|&i| has_end(i) && self.matches_fp(self.g_nodes[ends[i]].geometry, geometry)) {
             self.dim_end_set_help_parameter(origin, end, t);
         }
     }
