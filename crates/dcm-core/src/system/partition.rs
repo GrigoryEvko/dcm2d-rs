@@ -242,6 +242,13 @@ impl<F: Application> System<F> {
     /// "g_sets", and "g_drag_fixed" go to the head of the unknown list, in this sequence. O(n) nodes, plus O(f²)
     /// pairs of fixed geometries.
     ///
+    /// A node that `being_dragged_directly(true)` accepts takes the drag branch first: with the drag status 1 and
+    /// +140 equal to 0, it goes to "g_drag_fixed" (a set goes to "g_sets"), which gets `add_identicals` after
+    /// "g_fixed". Each other dragged node goes to "g_sets" (a set) or to the temporary list, also if `prepare_drag`
+    /// made its +140 equal to 0. `gdb` measured the drag of a free line in the `wide` model of the seed 1111: the line
+    /// goes to the temporary list, not to "g_fixed". With t nodes, a node with the drag status 7 or 8 also goes to the
+    /// temporary list.
+    ///
     /// # Panics
     ///
     /// For a fixed node that is not a geometry (slot 267 is not read), and for the panics of
@@ -254,20 +261,34 @@ impl<F: Application> System<F> {
         }
         let fixed = self.g_lists.insert(NodeList::new());
         let sets = self.g_lists.insert(NodeList::new());
+        let drag_fixed = self.g_lists.insert(NodeList::new());
         let temp = self.g_lists.insert(NodeList::new());
+        let t_nodes = self.use_t_nodes(b.system);
         let mut counter = 1;
         while let Some(g) = self.g_lists[unknown].head() {
-            let node = &mut self.g_nodes[g];
-            node.number = counter;
+            self.g_nodes[g].number = counter;
             counter += 1;
-            let bits = self.geometries[node.geometry].type_bit;
+            let node = &self.g_nodes[g];
+            let geometry = node.geometry;
+            let bits = self.geometries[geometry].type_bit;
             let is_fixed = node.fixed == FixedState::FIXED;
-            // No drag: `being_dragged_directly` is false, and `use_t_nodes` is false.
-            let target = if bits & SET_TYPES != 0 {
+            let set = bits & SET_TYPES != 0;
+            let drag = self.drag_status(g);
+            let target = if self.being_dragged_directly(g, true) {
+                // A dragged node with the drag status 1 and +140 equal to 0 goes to "g_drag_fixed" (a set to
+                // "g_sets"). Each other dragged node goes to "g_sets" or to the temporary list.
+                match (drag == 1 && is_fixed, set) {
+                    (_, true) => sets,
+                    (true, false) => drag_fixed,
+                    (false, false) => temp,
+                }
+            } else if set {
                 sets
+            } else if t_nodes && matches!(drag, 7 | 8) {
+                temp
             } else if is_fixed {
                 assert!(
-                    !(bits & NOT_GEOMETRY_TYPES != 0 || self.geometries[node.geometry].kind.0 == 26),
+                    !(bits & NOT_GEOMETRY_TYPES != 0 || self.geometries[geometry].kind.0 == 26),
                     "a fixed node that is not a geometry needs slot 267 of add_identicals (0x259530): not ported"
                 );
                 fixed
@@ -282,6 +303,7 @@ impl<F: Application> System<F> {
             self.take_fixed_set_members(set, fixed);
         }
         self.add_identicals_of_list(b, fixed);
+        self.add_identicals_of_list(b, drag_fixed);
         self.restore_set_members(fixed, sets);
         if !b.in_partition {
             for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
@@ -293,6 +315,7 @@ impl<F: Application> System<F> {
         }
         self.move_all_g(fixed, unknown);
         self.move_all_g(sets, unknown);
+        self.move_all_g(drag_fixed, unknown);
         // `reset_int(main.unknown)`
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             self.g_nodes[g].number = 0;
@@ -300,6 +323,7 @@ impl<F: Application> System<F> {
         self.g_lists.remove(temp);
         self.g_lists.remove(fixed);
         self.g_lists.remove(sets);
+        self.g_lists.remove(drag_fixed);
     }
 
     /// `DCM2_node_list::move_to_list(from, to)` (0x730b20) for two g lists: each node of `from`, from the head, goes
@@ -315,12 +339,11 @@ impl<F: Application> System<F> {
     /// "gt". Each other member gets the number minus the number of the set (the integer +48), and goes to the head
     /// of `fixed`. Then "gt" goes reversed into the member list. O(m) in the members.
     ///
-    /// The test of the set is `+140 != 0 || being_dragged_directly(set, false)`. No drag occurs here (refer to
-    /// [`Self::add_identicals`]).
+    /// The test of the set is `+140 != 0 || being_dragged_directly(set, false)`.
     fn take_fixed_set_members(&mut self, set: Id<GNode>, fixed: Id<NodeList<GNode>>) {
         let members = self.set_members_list(set);
         let gt = self.g_lists.insert(NodeList::new());
-        let free_set = self.g_nodes[set].fixed != FixedState::FIXED;
+        let free_set = self.g_nodes[set].fixed != FixedState::FIXED || self.being_dragged_directly(set, false);
         let number = self.g_nodes[set].number;
         while let Some(m) = self.g_lists[members].head() {
             let target = if self.g_nodes[m].fixed != FixedState::FIXED && free_set {

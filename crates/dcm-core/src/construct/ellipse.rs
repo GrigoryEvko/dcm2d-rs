@@ -100,13 +100,14 @@ impl BondGeometry<'_> {
     /// direction (+552), turned by the rotation of the state when `transformed` is set and the state is not 0, then
     /// `D3U_normalise` with `normalise`. O(1).
     ///
-    /// The decompiled `DCM2_copy_geometry::ellipse_direction` (0x43f920) normalises the direction of the parent
-    /// before the rotation. A port of that order moved the CAD seeds 1411, 9483, and 16673 from "agree" to
-    /// "difference" (the bits of a transform callback), thus the port keeps one form for a copy and for an ellipse
-    /// (not measured with `gdb`).
+    /// `DCM2_copy_geometry::ellipse_direction` (0x43f920) of a copy ([`BondGeometry::copy`]) reads slot 56 of the
+    /// parent with `(false, true)`, thus it normalises the cached direction before the rotation. Measured with `gdb`
+    /// in the CAD model of the seed 4094: `DCM2_t_make_identical` of the restore of the state cache turns the ellipse
+    /// onto its copy with the sine 0x3C90000000000001, which only the normalised direction of the copy gives.
     #[must_use]
     pub fn ellipse_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
         let (_, direction, ..) = self.ellipse_value();
+        let direction = if self.copy { direction.normalised() } else { direction };
         let d = if transformed && ctx.state.0 != 0 {
             self.apply_rotation_to(direction, ctx)
         } else {
@@ -212,6 +213,17 @@ impl BondGeometry<'_> {
             first: (-major) * s + minor * c,
             second: (-major) * c - minor * s,
             third: major * s - minor * c,
+        }
+    }
+
+    /// Slot 61 of an ellipse or of a copy of an ellipse: [`Self::copy_ellipse_evaluator`] for a `DCM2_copy_geometry`
+    /// ([`BondGeometry::copy`]), else [`Self::ellipse_evaluator`]. `lg` is Lg (g2 globals +88). O(1).
+    #[must_use]
+    pub fn slot_61_ellipse(&self, ctx: &ViewContext, t: f64, transformed: bool, lg: f64) -> EllipseDerivatives {
+        if self.copy {
+            self.copy_ellipse_evaluator(ctx, t, transformed, lg)
+        } else {
+            self.ellipse_evaluator(ctx, t, transformed)
         }
     }
 

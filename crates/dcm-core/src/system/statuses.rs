@@ -878,6 +878,10 @@ impl<F: Application> System<F> {
             };
             return;
         }
+        if self.is_external_equal_d(d) {
+            self.d_nodes[d].status = self.external_equal_compute_output_status(d, s);
+            return;
+        }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
@@ -904,6 +908,36 @@ impl<F: Application> System<F> {
             }
         }
         self.d_nodes[d].status = status;
+    }
+
+    /// `DCM2_external_equal_d_node::compute_output_status(s)` (slot 42, 0x4bf350) of the EQUAL constraint `d` on a
+    /// size. O(1).
+    ///
+    /// The base status is `DCM2_v_node::compute_output_status` (the worse of +216 and `s`). The internal d node
+    /// (+320) gives its public status (`dcm_status`), or `D_UNKNOWN` with no internal d node. A `D_BETWEEN_FIXED`
+    /// becomes `D_SOLVED` if the size (+328) is free (+140 not 0) and the two ends of the internal d node are fixed
+    /// (+140 equal to 0). The result is `DCM2_worse_d_node_status` of the two. `gdb` measured the EQUAL of the `wide`
+    /// model of the seed 11493: its internal distance gives `D_NOT_CONSISTENT` (5) to the EQUAL.
+    #[must_use]
+    pub fn external_equal_compute_output_status(&self, d: Id<super::nodes::DNode>, s: i32) -> i32 {
+        const D_UNKNOWN: i32 = 0;
+        const D_BETWEEN_FIXED: i32 = 1;
+        const D_SOLVED: i32 = 11;
+        let base = worse_d_node_status(self.d_nodes[d].status, s);
+        let data = self.external_equal[&d];
+        let internal = data.internal.map_or(D_UNKNOWN, |i| {
+            let status = self.d_dcm_status(i);
+            let [h1, h2] = self.d_nodes[i].bonds;
+            let ends_fixed = [h1, h2]
+                .iter()
+                .all(|&h| self.g_nodes[self.bonds[h].g_node].fixed.0 == 0);
+            if status == D_BETWEEN_FIXED && self.g_nodes[data.size].fixed.0 != 0 && ends_fixed {
+                D_SOLVED
+            } else {
+                status
+            }
+        });
+        worse_d_node_status(internal, base)
     }
 
     /// `set_list_output_statuses(DCM2_d_node_list *, DCM2_global_data *)` (0x648030): each d node of `list` from the
