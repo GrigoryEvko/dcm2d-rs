@@ -157,9 +157,11 @@ impl<F: Application> System<F> {
     ///    more than 0) of the root. With `offsets`, `shares_offset_tree(Q, a1)` (0x76a180) is also a way to go on,
     ///    but it gives `false`: slot 12 (`offset_node`) of the plain node data gives null. For a SYMMETRY, an inner
     ///    E with no star or with the star of D does not go on (measured in `x2_comsol_mirror`: 22 outer SYMMETRY bonds,
-    ///    14 with a partner with the flag, and 8 inner bonds, each with the star of D).
+    ///    14 with a partner with the flag, and 8 inner bonds, each with the star of D). An inner E of a different
+    ///    star whose third node has the identity class of P does not go on. Else Q is the star partner of k, and the
+    ///    axes of D and E (slot 287, the third nodes of their stars) must have one identity class (more than 0).
     /// 5. The parameter nodes of the two bonds must agree ([`Self::fixed_parameters_agree`]), and the type of D
-    ///    must permit the prune ([`Self::identity_coincident_test`]).
+    ///    must permit the prune ([`Self::identity_coincident_test`]). A SYMMETRY goes to the prune with no test.
     /// 6. `DCM2_id_pruner(h, k')` (0xa2e560) and `do_prune` ([`Self::do_prune_identical`]). k' is the pair of k. If
     ///    the owners of h and k have one identity class, k' is k in the original (not measured: a named panic).
     ///
@@ -170,8 +172,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes (`remove_t_values`), for an outer EQUAL_RELATIVE_TRANSFORM_END (64), for an inner SYMMETRY of a
-    /// different star (slot 287), for a TANGENT or a rigid DISTANCE pair, for a root of the types 4 to 6
+    /// With t nodes (`remove_t_values`), for an outer EQUAL_RELATIVE_TRANSFORM_END (64), for a TANGENT or a rigid
+    /// DISTANCE pair, for a root of the types 4 to 6
     /// (`n_external_bonds`), and for the panics of the called functions. These paths are not measured (task B.5).
     fn gn_prune_identical(&mut self, p: Id<Partition>, a1: Id<GNode>, offsets: bool, flags: &mut IdentityFlags) {
         if flags.g.contains(&a1) || self.geometry(a1).type_bit & SKIPPED_TYPES != 0 {
@@ -210,12 +212,11 @@ impl<F: Application> System<F> {
                 if flags.g.contains(&partner) {
                     continue;
                 }
+                // LABEL_75 of 0xa3f4e0: a third node of the class of the root goes to the next outer bond.
                 let third = self.star_third_node(star);
-                assert!(
-                    class <= 0 || class != self.g_nodes[third].identity_class,
-                    "a SYMMETRY star with a third node of the class of the root in gn_prune_identical (0xa3f4e0) comes \
-                     with task B.5"
-                );
+                if class > 0 && class == self.g_nodes[third].identity_class {
+                    continue;
+                }
                 (partner, Some(star))
             } else if matches!(kind.0, 6 | 7) || (kind == ConstraintKind::DISTANCE && rigid) {
                 let partner = self.bonds[pair].g_node;
@@ -239,21 +240,39 @@ impl<F: Application> System<F> {
                 if self.d_nodes[e].kind != kind || flags.d.contains(&e) {
                     continue;
                 }
-                if let Some(star) = star {
-                    assert!(
-                        self.star_of_d(e) == Some(star),
-                        "an inner SYMMETRY of a different star in gn_prune_identical (0xa3f4e0) comes with task B.5"
-                    );
-                    continue;
-                }
-                let q = self.other_node(k);
+                let q = match star {
+                    // Decompiled lines 253 thru 266: an inner SYMMETRY of the star of D, or with no star, goes to the
+                    // next inner bond. So does an inner star whose third node has the class of P.
+                    Some(star) => {
+                        let Some(inner) = self.star_of_d(e).filter(|&inner| inner != star) else {
+                            continue;
+                        };
+                        let pc = self.g_nodes[partner].identity_class;
+                        if pc > 0 && pc == self.g_nodes[self.star_third_node(inner)].identity_class {
+                            continue;
+                        }
+                        self.star_partner(k)
+                    }
+                    None => self.other_node(k),
+                };
                 if class <= 0 || class != self.g_nodes[q].identity_class {
                     continue;
+                }
+                if kind == ConstraintKind::SYMMETRY {
+                    // Decompiled lines 283 thru 290: the two axes (slot 287, the third nodes of the two stars) must
+                    // have one identity class.
+                    let axis = |d: Id<DNode>| self.symmetry_axis(d).expect("a SYMMETRY d node has an axis (slot 287)");
+                    let c = self.g_nodes[axis(d)].identity_class;
+                    if c <= 0 || c != self.g_nodes[axis(e)].identity_class {
+                        continue;
+                    }
                 }
                 if !self.fixed_parameters_agree(h, k) {
                     continue;
                 }
                 let prune = match kind {
+                    // LABEL_66 of 0xa3f4e0: a SYMMETRY goes to the prune with no other test.
+                    ConstraintKind::SYMMETRY => true,
                     ConstraintKind::COINCIDENT => self.identity_coincident_test(h, k),
                     ConstraintKind::TANGENT => {
                         panic!("the TANGENT pair of gn_prune_identical (0xa3f4e0) comes with task B.5")
