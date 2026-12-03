@@ -765,7 +765,7 @@ impl<F: Application> System<F> {
         } else {
             -1
         };
-        for c in 0..self.n_freedoms(r.node) {
+        for c in 0..self.subdiagram_n_freedoms(s, r.node) {
             if r.fixed.get(c).copied() != Some(0) {
                 continue;
             }

@@ -1535,8 +1535,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500), and for a d node with its two ends in
-    /// one set (slot 251), with the name `function` (task B.5).
+    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500), and for a renormalised d node with its
+    /// two ends in one set (slot 251), with the name `function` (task B.5).
     fn split_walkable(&self, d: Id<DNode>, function: &str) -> bool {
         let kind = self.d_nodes[d].kind.0;
         let [b1, b2] = self.d_nodes[d].bonds;
@@ -1548,10 +1548,14 @@ impl<F: Application> System<F> {
         if matches!(kind, 12 | 25 | 66) || (Self::shaping_constraint(kind) && same_geometry) {
             return false;
         }
+        // `DCM2_d_node::unresolvable_renormalised_bond` (0x4005a0): only a renormalised d node (slot 82) with its two
+        // ends in one set asks slot 369 of the set.
         let set = self.my_set(self.bonds[b1].g_node);
         assert!(
-            set.is_none() || set != self.my_set(self.bonds[b2].g_node),
-            "unresolvable_renormalised_bond (slot 251) of a d node in one set comes with task B.5"
+            !self.split_nodes.renormalised.contains_key(&d)
+                || set.is_none()
+                || set != self.my_set(self.bonds[b2].g_node),
+            "unresolvable_renormalised_bond (slot 251) of a renormalised d node in one set comes with task B.5"
         );
         self.d_nodes[d].flags & 2 == 0 || self.splitting_equivalence(d)
     }

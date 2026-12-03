@@ -237,13 +237,16 @@ impl<F: Application> System<F> {
     ///   `LABEL_138`.
     /// - One part and no angle: 16 if the part is splittable (`splittable_geometry(false)`), else 0. One part and
     ///   angles: 17 if `is_splittable_geometry(part, true)`, else 0.
-    /// - Two parts that are not globally free: 4 with `held`, `no_rows`, and no angle, else 0. Else `splittable_with`
-    ///   gives 19 or 18, then `is_splittable_geometry` gives 17.
+    /// - Two parts that are not globally free: 4 with `held`, `no_rows`, and no angle, else 0. Else, with no angle,
+    ///   18 if `splittable_with(a, b, false, true)` ([`Self::split_splittable_with`]) gives `true`, else 0: v32 (the
+    ///   part count) is 2, thus `is_splittable_geometry` does not run. With angles, `splittable_with(a, b, true,
+    ///   true)` gives 19.
     /// - Each other count: `LABEL_138`.
     ///
     /// # Panics
     ///
-    /// For `line_set_resolvable`, the bit 0 of +228, `is_splittable_geometry`, and `splittable_with`: task C.1gm.
+    /// For `line_set_resolvable`, the bit 0 of +228, `is_splittable_geometry`, and `splittable_with` with angles: task
+    /// C.1gm.
     fn rigid_set_tail(&self, c: &Counts, last: bool, held: bool, no_rows: bool) -> i32 {
         match (c.part_count, c.angles) {
             (0, 0) if last && c.non_rigid == 0 => 4,
@@ -254,8 +257,13 @@ impl<F: Application> System<F> {
                 let free = |g: Id<GNode>| self.global_fixed_state(g) == 2;
                 if !free(c.parts[0]) && !free(c.parts[1]) {
                     4 * i32::from(held && no_rows && c.angles == 0)
+                } else if c.angles != 0 {
+                    not_ported("splittable_with of two parts with angles")
+                } else if self.split_splittable_with(c.parts[0], c.parts[1], false, true) {
+                    18
                 } else {
-                    not_ported("splittable_with of two parts")
+                    // v32 (the part count before the walk of the angles) is 2, thus `LABEL_126`.
+                    0
                 }
             }
             _ => not_ported("line_set_resolvable"),

@@ -1646,7 +1646,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             // Slot 294 (`t_parametric`, 0x2776a0) gives 0 for each node of the port: only a t node overrides it.
-            for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
+            for c in 0..self.subdiagram_n_freedoms(s, r.node).min(r.fixed.len()) {
                 if r.fixed[c] != 0 {
                     continue;
                 }
@@ -1786,7 +1786,7 @@ impl<F: Application> System<F> {
             if r.children != 0 {
                 continue;
             }
-            for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
+            for c in 0..self.subdiagram_n_freedoms(s, r.node).min(r.fixed.len()) {
                 if r.fixed[c] != 0 {
                     continue;
                 }

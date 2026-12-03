@@ -157,7 +157,7 @@ impl<F: Application> System<F> {
         let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
         let records = s.v_array();
         for &g in &members {
-            self.resolve_numerically(g);
+            self.resolve_numerically(g, unknown);
         }
         for &record in &records {
             let v = match record {
@@ -237,28 +237,51 @@ impl<F: Application> System<F> {
         self.g_nodes[node].subdiagram = Some(Box::new(s));
     }
 
-    /// `DCM2_g_node::resolve_numerically(subdiagram, unknown)` (slot 260, 0x5f3bd0) of a member. O(1).
+    /// `DCM2_g_node::resolve_numerically(subdiagram, unknown)` (slot 260, 0x5f3bd0) of a member. O(1), plus
+    /// [`Self::move_regenerated_parametric`].
     ///
     /// The node gets the status 11 (slot 29). `remove_depth` (0x35bf70) acts only on a node with a depth (+448) more
     /// than 0: none in the slice. `DCM2_roots::override_values(-1)` (0x9480a0) writes −1 into each root value, thus
     /// the root number becomes −1, and `DCM2_g_node::compute` skips the member.
     ///
     /// For the types 4 to 6, a node that is not a regenerated parametric (`a_regenerated_parametric(false)`) gives its
-    /// original (slot 62) to `move_regenerated_parametric(list)`. A regenerated parametric (a spline with its control
-    /// points, for example) does nothing more.
+    /// original (slot 62) to `move_regenerated_parametric(unknown)` ([`Self::move_regenerated_parametric`]). A
+    /// regenerated parametric (a spline with its control points, for example) does nothing more.
     ///
     /// # Panics
     ///
-    /// For a node of the types 4 to 6 that is not a regenerated parametric (`move_regenerated_parametric`, task
-    /// N.7), and for the panics of [`Self::a_regenerated_parametric`].
-    pub fn resolve_numerically(&mut self, g: Id<GNode>) {
+    /// For the panics of [`Self::a_regenerated_parametric`] and [`Self::move_regenerated_parametric`].
+    pub fn resolve_numerically(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         self.set_g_status(g, RESOLVED);
         self.g_nodes[g].root_number = -1;
         let kind = self.geometry(g).kind.0;
-        assert!(
-            !(4..=6).contains(&kind) || self.a_regenerated_parametric(g, false),
-            "move_regenerated_parametric of the type {kind} in resolve_numerically (0x5f3bd0) comes with task N.7"
-        );
+        if (4..=6).contains(&kind) && !self.a_regenerated_parametric(g, false) {
+            let original = self.split_original(g);
+            self.move_regenerated_parametric(original, unknown);
+        }
+    }
+
+    /// `DCM2_g_node::move_regenerated_parametric(list)` (0x7965e0) of `g`. O(n) in the descendants of `g`, plus the
+    /// resolve tests.
+    ///
+    /// If `g` is a regenerated parametric (`a_regenerated_parametric(false)`) and its graph node (the set of a member)
+    /// gives a code that is not 0 for slot 165 (`resolvable(null, null, true, null)`, [`Self::resolvable_code`]), the
+    /// graph node goes to the head of `list` (slot 20). Else each split child of `g` (`child(k)` from the index 0)
+    /// with an internal status that is not 11 gets the same function.
+    pub fn move_regenerated_parametric(&mut self, g: Id<GNode>, list: Id<NodeList<GNode>>) {
+        if self.a_regenerated_parametric(g, false) {
+            let graph = self.graph_node(g);
+            if self.resolvable_code(graph) != 0 {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, graph, Some(list), None);
+                return;
+            }
+        }
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for c in children {
+            if self.s_status(c) != RESOLVED {
+                self.move_regenerated_parametric(c, list);
+            }
+        }
     }
 
     /// `DCM2_d_node::numerical_resolve(11, subdiagram)` (slot 99, 0x413b50). O(1).

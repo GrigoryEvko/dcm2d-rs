@@ -100,7 +100,8 @@ impl<F: Application> System<F> {
     /// 2. The node g of the cut vertex v gets its split children (`split_all_equivalent`).
     /// 3. Slot 13 of the node data of g (`DCM2_g_node_data::offset_base`, 0x2813f0, measured) gives g, thus the
     ///    split has no offset base and no renormalised d node. `reconnect_offset_tree` (0x9bfb50) acts only on a set
-    ///    or a node with offsets.
+    ///    or a node with offsets, and for a set only with an edge to an offset node (`split_offset_at_cut`).
+    ///    The bonds of the edges at a set are on its members, thus they move to the children of the members.
     /// 4. Each edge of `c` goes off the stack from the top. An edge of the type 0 with a bond at v (the bond +56 if v
     ///    is the end +72, else the other bond +64 if v is the end +80) moves that bond to the split child of the node
     ///    that holds it (`DCM2_h_node::move_to_g_node`). `replace_cf_nodes` and `replace_ref` change nothing in the
@@ -112,7 +113,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set (`reconnect_offset_tree`), and where the called functions panic.
+    /// For a set with an edge to an offset node (`reconnect_offset_tree`), and where the called functions panic.
     pub fn split_off_one_point(&mut self, p: Id<Partition>, s: &mut Split, c: ComponentId, flags: &mut SplitFlags) {
         let translation = s.kind != SplitKind::WithAngles;
         if !self.split_one_point_splittable(s, c, translation) {
@@ -123,8 +124,8 @@ impl<F: Application> System<F> {
         let g = s.vertices[v].g;
         let g_new = s.g_new.expect("the split object has its list g_new (+88)");
         self.split_all_equivalent(p, g, g_new, flags);
-        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-            not_ported("reconnect_offset_tree of a set", 0x9b_fb50);
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 && self.split_offset_at_cut(s, c, v) {
+            not_ported("reconnect_offset_tree of a set with an offset", 0x9b_fb50);
         }
         let mut pending = Vec::new();
         while let Some(e) = s.components[c].edges.pop() {
@@ -161,6 +162,18 @@ impl<F: Application> System<F> {
             },
         );
         s.markers.push(marker);
+    }
+
+    /// The test of `DCM2_split::reconnect_offset_tree(v, c)` (0x9bfb50) for a set at the cut vertex `v`: `true` if
+    /// an edge of the component `c` joins `v` to the vertex of an offset node (slot 12 of the node data). Only such
+    /// an edge makes the function change the graph: with no offset it takes a flag, reads the edges, and releases the
+    /// flag. O(e) in the edges of `c`.
+    fn split_offset_at_cut(&self, s: &Split, c: ComponentId, v: usize) -> bool {
+        s.components[c].edges.iter().any(|&e| {
+            let (from, to) = (s.edges[e].from, s.edges[e].to);
+            let offset = |x: usize| self.g_nodes[s.vertices[x].g].offset_parent.is_some();
+            (from == v && offset(to)) || (to == v && offset(from))
+        })
     }
 
     /// `DCM2_one_point_marker::verify(list, sets)` (slot 369, 0x9b1f80) of `marker`. The sets are not used. O(n) for
@@ -237,20 +250,8 @@ impl<F: Application> System<F> {
             self.erase_radius_freedom(g);
             return true;
         }
-        if let Some(&parent) = self.split_nodes.parent.get(&g) {
-            // `DCM2_split_parent_data::remove_children` (0x9ae2c0) of the erase only frees the array of the children:
-            // each child of `g` keeps `g` as its parent (+24). Thus the list of `g` stays until its last child goes.
-            if self.split_nodes.children.get(&g).is_some_and(Vec::is_empty) {
-                self.split_nodes.children.remove(&g);
-            }
-            self.split_nodes.parent.remove(&g);
-            if let Some(children) = self.split_nodes.children.get_mut(&parent) {
-                children.retain(|&x| x != g);
-                // The erase of a parent before its children (a drag partner) leaves the list of a node that is gone.
-                if children.is_empty() && !self.g_nodes.contains(parent) {
-                    self.split_nodes.children.remove(&parent);
-                }
-            }
+        if self.split_nodes.parent.contains_key(&g) {
+            self.release_erased_split_child(g);
             self.erase_plain_g_node(g);
             return true;
         }
@@ -275,6 +276,27 @@ impl<F: Application> System<F> {
             return true;
         }
         false
+    }
+
+    /// The split maps at the erase of the split child `g` in the clean up. O(c) in the children of the parent.
+    ///
+    /// `DCM2_split_parent_data::remove_children` (0x9ae2c0) of the erase only frees the array of the children: each
+    /// child of `g` keeps `g` as its parent (+24). Thus the list of `g` stays until its last child goes. `g` leaves
+    /// the children of its parent, and the erase of a parent before its children (a drag partner) leaves the list of a
+    /// node that is gone, which goes with its last child.
+    pub(crate) fn release_erased_split_child(&mut self, g: Id<GNode>) {
+        if self.split_nodes.children.get(&g).is_some_and(Vec::is_empty) {
+            self.split_nodes.children.remove(&g);
+        }
+        let Some(parent) = self.split_nodes.parent.remove(&g) else {
+            return;
+        };
+        if let Some(children) = self.split_nodes.children.get_mut(&parent) {
+            children.retain(|&x| x != g);
+            if children.is_empty() && !self.g_nodes.contains(parent) {
+                self.split_nodes.children.remove(&parent);
+            }
+        }
     }
 
     /// The end of `DCM2_split_reducible` (0x9c2ea0, decompiled lines 2190 to 2259) after a `true` result: slot 178
