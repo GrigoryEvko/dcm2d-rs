@@ -196,7 +196,6 @@ impl<F: Application> System<F> {
     /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3), and
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
-        self.guard_geometry_count_rules(p);
         // The constructor of `DCM2_satisfied_in_parallel_with_dependence` (0x8bdcc0) writes null into +16.
         self.partitions[p].satisfied_in_parallel = None;
         // The constructor of `DCM2_equal_para_imply` (0x469780, decompiled line 396) makes its two stacks empty.
@@ -215,11 +214,12 @@ impl<F: Application> System<F> {
         // The decompiled line 402.
         self.apply_prune_move_transforms(p);
         // The decompiled line 403: with a set (global data +104 thru +116), `prune_identity` (into +2508) and
-        // `DCM2_move_passive_in_set` (0x79a370). The second function acts only on a set with members, which
-        // `guard_geometry_count_rules` stops.
+        // `DCM2_move_passive_in_set` (0x79a370). Its result is `false` (refer to the module `scalable_prune`), thus
+        // `DCM2_restore_passive_in_set` (decompiled line 2285) does not act.
         let data = &self.partitions[p].global_data;
         if data.sets > 0 || data.scalable_sets > 0 || data.uni_scalable_sets > 0 || data.bi_scalable_sets > 0 {
             self.prune_identity(p);
+            let _ = self.move_passive_in_set(p);
         }
         self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
         self.add_identicals(fixed_eq);
@@ -443,7 +443,13 @@ impl<F: Application> System<F> {
             return false;
         }
         let _ = self.prune_part_pins(p);
-        if self.abort_tests(12) {
+        // `DCM2_process_scalable_sets(system, false)` (line 2013) after the tenth of the 12 tests. The caller does not
+        // read its result.
+        if self.abort_tests(10) {
+            return false;
+        }
+        let _ = self.process_scalable_sets(p, false);
+        if self.abort_tests(2) {
             return false;
         }
         self.prune_constrained_to_fixed(p, [fixed_eq.list, fixed_ne.list]);
@@ -556,6 +562,8 @@ impl<F: Application> System<F> {
         again(self.process_offset_angle_constraints(p))?;
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
+        // `DCM2_process_scalable_sets(system, true)` (line 666) after the write of the class counts.
+        again(self.process_scalable_sets(p, true))?;
         // The 18 tests of the lines 679 to 939, with the rules of the lines 682 to 696, and the reads of the part
         // children at the lines 787 and 918. The loop of slot 253 and its test occur only without r14.
         self.aborts(1)?;

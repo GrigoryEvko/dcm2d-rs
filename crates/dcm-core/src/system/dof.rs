@@ -254,8 +254,9 @@ impl<F: Application> System<F> {
     /// 1. The g2 globals of the partition of `g` become active. `DCM2_at_normal_dof` (0x429c30) gives the state 4 if
     ///    the option 10000 (`FCACHEING`) is on and the cache status is 4, else 0 (the manager globals +344 is null in
     ///    the port). `DCM2_apply_transforms` sets that state during the calculation.
-    /// 2. A spline or a conic that is a member of a set (`find_set_of_curve`) stops by name, with the other paths of
-    ///    those types (task T.4).
+    /// 2. A spline (slot 59, the spline node data) or a conic (slot 69, the conic node data) that is rigid (slot 24 of
+    ///    the node data: the rigidity +36 is 0) becomes its set ([`Self::find_set_of_curve`]). With no set the result
+    ///    is `DCM_DOF_UNKNOWN`. A curve that is not rigid continues, and step 3 gives `DCM_DOF_UNKNOWN`.
     /// 3. `DCM2_is_supported_dof_type` (0x428b80): the types 0 to 3, 10, and 12 (the table `CSWTCH_105`). Each other
     ///    type gives `DCM_DOF_UNKNOWN`.
     /// 4. A geometry that cannot move (`DCM2_geom_can_move` is false: the fixed state +140 is 1 or less, or the node
@@ -267,7 +268,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At step 2, for a set at step 6 (task T.4), and for the panics of [`Self::calc_single_geom_dof`].
+    /// For the panics of [`Self::find_set_of_curve`], for a set at step 6 (task T.4), and for the panics of
+    /// [`Self::calc_single_geom_dof`].
     fn calculate_dof(&mut self, g: Id<GNode>, info: &mut DofInfo) -> DofResultStatus {
         let p = self.partition_of(g);
         self.use_g2(p);
@@ -278,11 +280,22 @@ impl<F: Application> System<F> {
         };
         let saved = self.globals.apply_state;
         self.globals.apply_state = normal;
+        let curve = self.geometry(g).kind;
+        let rigid_curve = match curve {
+            GeometryKind::SPLINE => self.spline(g).rigidity == 0,
+            GeometryKind::CONIC => self.conic(g).rigidity == 0,
+            _ => false,
+        };
+        let g = if rigid_curve {
+            self.find_set_of_curve(g)
+        } else {
+            Some(g)
+        };
+        let Some(g) = g else {
+            self.globals.apply_state = saved;
+            return DofResultStatus::Unknown;
+        };
         let kind = self.geometry(g).kind;
-        assert!(
-            !matches!(kind, GeometryKind::SPLINE | GeometryKind::CONIC),
-            "the spline and conic paths of DCM2_dof_calculator::calculate (0x41da80) come with task T.4"
-        );
         let status = if !matches!(kind.0, 0..=3 | 10 | 12) {
             DofResultStatus::Unknown
         } else if !self.geometry_can_move(g) {
@@ -298,6 +311,25 @@ impl<F: Application> System<F> {
         };
         self.globals.apply_state = saved;
         status
+    }
+
+    /// `DCM2_dof_calculator::find_set_of_curve<T>(data, &set)` (0x41cf40 for a spline, 0x41ce00 for a conic) of a
+    /// rigid curve `g` (the rigidity +36 of the node data is 0): the set of `g` (`my_set(false)`), else the first set
+    /// of the nodes of `DCM2_g_node_util::stack_children(g)` (0x607c40) from the top. With no split children the stack
+    /// holds only `g`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a curve with split children (the walk of `stack_children`): task T.4.
+    fn find_set_of_curve(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        if let Some(set) = self.my_set(g) {
+            return Some(set);
+        }
+        assert!(
+            self.split_nodes.children.get(&g).is_none_or(Vec::is_empty),
+            "the split children of find_set_of_curve (stack_children, 0x607c40) come with task T.4"
+        );
+        None
     }
 
     /// `DCM2_calc_single_geom_dof(g, data, info)` (0x41d4f0). O((n + b) log n) for the support searches.

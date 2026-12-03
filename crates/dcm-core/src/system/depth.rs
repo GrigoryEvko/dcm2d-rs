@@ -807,7 +807,7 @@ impl<F: Application> System<F> {
     /// Each seed gets `set_depth(1, itself, null)` (slot 109). The steps:
     ///
     /// 1. A new flag (`DCM2_flag` of the controller at manager globals +140). Each f node of the list +208 gets the
-    ///    flag on its object +56. The port has no f node, thus no d node has the flag.
+    ///    flag on its object +56: the d node of a change of chirality (refer to the module `chirality`).
     /// 2. Each d node of the dimension list (+104) from the head: a d node with no flag that slot 107 gives
     ///    satisfied (`satisfied(1, 0, false)`, [`Self::d_node_satisfied_option`]) goes to the next one. Else
     ///    `driving_d_node_seeds`: the ends of the d node, and for a dimension the far ends of the other dimensions of
@@ -826,10 +826,11 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of slot 107 and of `set_depth`.
     pub fn set_depth_numbers_from_driving(&mut self, p: Id<Partition>) {
+        let flagged: Vec<Id<DNode>> = self.partitions[p].flips.iter().map(|&f| self.f_nodes[f].d).collect();
         let list = self.partitions[p].dimensions;
         let mut next = self.d_lists[list].head();
         while let Some(d) = next {
-            if !self.d_node_satisfied_option(d, 1) {
+            if flagged.contains(&d) || !self.d_node_satisfied_option(d, 1) {
                 self.driving_d_node_seeds(p, d);
             }
             next = self.d_nodes[d]

@@ -150,7 +150,7 @@ impl<F: Application> System<F> {
     /// A set g node of the application then gets the same function on its member list (slot 26), and
     /// `zero_pp_alignments_on_passive` (0x961800) of slot 228 (the set itself). That function acts only on the passive
     /// members (+656), which only `move_passive_set_members` (0x960b20) makes: the prune stops before it
-    /// (`guard_geometry_count_rules`), thus the object is null.
+    /// (`move_passive_in_set` of the module `scalable_prune`), thus the object is null.
     ///
     /// # Panics
     ///
