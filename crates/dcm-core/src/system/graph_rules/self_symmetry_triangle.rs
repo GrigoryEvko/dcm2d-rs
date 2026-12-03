@@ -18,7 +18,11 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use crate::construct::geometry::BondGeometry;
+use crate::construct::midstar::lines_intersect;
+use crate::measure::geometries::gm_distance_to_point;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::NodeList;
 use crate::system::System;
@@ -53,7 +57,8 @@ impl<F: Application> System<F> {
     ///
     /// - A point (0): [`Self::self_symmetric_point`].
     /// - A line (1): [`Self::self_symmetric_line`].
-    /// - A circle (2): only with `a3`. Refer to the panics.
+    /// - A circle (2): only with `a3`. A line A that is not perpendicular to X gives
+    ///   [`Self::self_symmetric_circle`]. For the other A, refer to the panics.
     /// - An ellipse (3): refer to the panics.
     /// - Each other type: `None`.
     ///
@@ -62,9 +67,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// - For a circle P: the path of `another_symmetry_pair` (0xa65983) with the five and six argument forms of
-    ///   `DCM2_sym_top_self_symmetric` (0xae9730, 0xae99b0), the path of the four argument form for a line A that is
-    ///   not perpendicular to X, and `DCM2_g_node::a_concentric_point` (0x5ffdc0) come with task B.4.
+    /// - For a circle P and an A that is not a line, or a line A perpendicular to X: the path of
+    ///   `another_symmetry_pair` (0xa65983) with the five and six argument forms of `DCM2_sym_top_self_symmetric`
+    ///   (0xae9730, 0xae99b0) comes with task B.4.
     /// - For an ellipse P: `centre_on_line` of an ellipse and `DCM2_ell_po_sym_diamond_chooser` (0xa65d88) come with
     ///   task B.4. The port does not get there, because slot 261 of an ellipse stops first.
     /// - As the rules of the point and the line.
@@ -84,16 +89,15 @@ impl<F: Application> System<F> {
                 }
                 let line_off_axis =
                     self.geometry(pair.a).kind == GeometryKind::LINE && !self.perpendicular(pair.a, pair.axis);
-                assert!(
-                    !line_off_axis,
-                    "DCM2_sym_top_self_symmetric (0xae92f0) of a circle P and a line A in self_symmetry_triangle \
-                     (0xa65070) comes with task B.4"
-                );
-                self.another_symmetry_pair(false, pair.p, pair.q, (pair.axis, pair.a, pair.o), [None, None])?;
-                panic!(
-                    "DCM2_sym_top_self_symmetric (0xae9730, 0xae99b0) and a_concentric_point (0x5ffdc0) of a circle P \
-                     in self_symmetry_triangle (0xa65070) come with task B.4"
-                );
+                if line_off_axis {
+                    self.self_symmetric_circle(pair, list)
+                } else {
+                    self.another_symmetry_pair(false, pair.p, pair.q, (pair.axis, pair.a, pair.o), [None, None])?;
+                    panic!(
+                        "DCM2_sym_top_self_symmetric (0xae9730, 0xae99b0) and a_concentric_point (0x5ffdc0) of a \
+                         circle P in self_symmetry_triangle (0xa65070) come with task B.4"
+                    );
+                }
             }
             3 => panic!(
                 "the ellipse rules of self_symmetry_triangle (0xa654b6, centre_on_line and \
@@ -122,6 +126,37 @@ impl<F: Application> System<F> {
             return None;
         }
         Some(self.make_triangle_constraint(p, axis, ConstraintKind::COINCIDENT, list))
+    }
+
+    /// The circle rule of a line A that is not perpendicular to X (decompiled lines 216 to 278, with `a3`): with
+    /// `DCM2_sym_top_self_symmetric(A, O, P, X)`, the concentric point Q of P (`a_concentric_point(P, list, false,
+    /// stack)`, 0x5ffdc0), `allowed_implication(Q, X)`, and no `causes_tc_contradiction(Q, X, COINCIDENT)`, the
+    /// COINCIDENT of Q and X (`make_constraint`, 0x5f12d0). O(b) plus the make.
+    ///
+    /// # Panics
+    ///
+    /// For a circle with no concentric point (the new internal point of `a_concentric_point`), for the d nodes of
+    /// the stack of `a_concentric_point` in the loop with `collect_constraint_loops(2)`, and as the make: task B.4.
+    fn self_symmetric_circle(&mut self, pair: TrianglePair, list: Id<NodeList<DNode>>) -> Option<Id<DNode>> {
+        let TrianglePair { a, o, axis, p, .. } = pair;
+        if !self.sym_top_self_symmetric(a, o, p, axis) {
+            return None;
+        }
+        let Some(q) = self.concentric_point(p, false) else {
+            panic!(
+                "the new concentric point of a_concentric_point (0x5ffdc0) in self_symmetry_triangle (0xa65070) comes \
+                 with task B.4"
+            )
+        };
+        if !self.allowed_implication(q, axis) || self.causes_coincident_contradiction(q, axis) {
+            return None;
+        }
+        let part = self.partition_of(q);
+        assert!(
+            !self.collect_constraint_loops(part, 2),
+            "the stack of a_concentric_point in the loop of self_symmetry_triangle (0xa65070) comes with task B.4"
+        );
+        Some(self.make_triangle_constraint(q, axis, ConstraintKind::COINCIDENT, list))
     }
 
     /// The line rule (decompiled lines 468 to 611). O(b²) in the COINCIDENT bonds of P, plus the make.
@@ -300,13 +335,16 @@ impl<F: Application> System<F> {
     /// - A line P: for a circle A, with the centres c1 of A and c2 of O and their projections p1 and p2 onto P, `true`
     ///   if (p1 − c1) · (p2 − c2) is more than 0. Else `true` only for a point A.
     /// - An ellipse P: `CSWTCH_294` (0xba8750, the bytes 1 1 0 0) for the types 0 to 3 of A, else `false`.
-    /// - A circle P: `false` if A is not a line.
+    /// - A circle P: `false` if A is not a line. For a line A, c is the centre of P (slot 53 with `true`). If A and O
+    ///   intersect at x (`DCM2_lines_intersect`), L is the line through x with the direction of X (slot 52 with
+    ///   `(true, true)`), and the result is `true` if the distance (`DCM2_gm_distance_to_point`) of c from A or from O
+    ///   is more than its distance from L (`comisd` with `ja` and `setnbe`, thus a NaN gives `false`). Else, with the
+    ///   projections pA and pO of c onto A and O (`DCM2_gm_projected_point`), the result is (pA − c) · (pO − c) < 0.
     /// - Each other type: `false`.
     ///
     /// # Panics
     ///
-    /// For a circle P and a line A (`DCM2_lines_intersect` of A and O, and the distances to the centre of P), and
-    /// for a line P and an ellipse A (slot 440 of the ellipse): task B.4.
+    /// For a line P and an ellipse A (slot 440 of the ellipse): task B.4.
     pub(crate) fn sym_top_self_symmetric(&self, a: Id<GNode>, o: Id<GNode>, p: Id<GNode>, axis: Id<GNode>) -> bool {
         let (tp, ta) = (self.geometry(p).kind.0, self.geometry(a).kind.0);
         let globals = self.bond_globals();
@@ -330,10 +368,22 @@ impl<F: Application> System<F> {
                 "DCM2_sym_top_self_symmetric (0xae92f0) of a line P and an ellipse A (slot 440) comes with task B.4"
             ),
             1 => ta == 0,
-            2 if ta == 1 => panic!(
-                "DCM2_sym_top_self_symmetric (0xae92f0) of a circle P and a line A (DCM2_lines_intersect) comes with \
-                 task B.4"
-            ),
+            2 if ta == 1 => {
+                let c = self.bond_geometry(p).value(&view);
+                let (ga, go) = (self.bond_geometry(a), self.bond_geometry(o));
+                if let Some(x) = lines_intersect(&ga, &go, &view) {
+                    let direction = self.bond_geometry(axis).line_direction(&view, true, true);
+                    let line = BondGeometry::new(GeometryKind::LINE, GeometryValue::Line { point: x, direction });
+                    let d1 = gm_distance_to_point(c, &ga, &view);
+                    let d2 = gm_distance_to_point(c, &go, &view);
+                    let d3 = gm_distance_to_point(c, &line, &view);
+                    d1 > d3 || d2 > d3
+                } else {
+                    let pa = ln_projected_point(c, &ga, &view);
+                    let po = ln_projected_point(c, &go, &view);
+                    (pa - c).dot(po - c) < 0.0
+                }
+            }
             3 => matches!(ta, 0 | 1),
             _ => false,
         }

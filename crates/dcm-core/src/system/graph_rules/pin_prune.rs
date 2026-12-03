@@ -864,7 +864,7 @@ impl<F: Application> System<F> {
     ///
     /// For the paths of the three tests with t nodes, with the help point class 3, with two different help point
     /// classes and a help point combination (`same_symmetric_hp`), for a TANGENT repeat, for the bit 0x20 of R
-    /// (`prune_symmetric_pnode`), and for a repeat with a helper object (+288): task B.4.
+    /// (`prune_symmetric_pnode`): task B.4. As [`Self::prune_d_node`] for a repeat with a helper object (+288).
     fn rc_prune_symmetric_repeat(
         &mut self,
         rc: &Repeating,
@@ -890,11 +890,11 @@ impl<F: Application> System<F> {
             self.d_nodes[repeat].flags & D_FIXED_PARAMETER == 0,
             "DCM2_ladder_base::prune_symmetric_pnode (0xa980c0) comes with task B.4"
         );
-        assert!(
-            self.d_nodes[repeat].equal.is_none(),
-            "DCM2_d_node::prune (0x4145f0) of a symmetric repeat with a helper object (+288) comes with task B.4"
-        );
-        self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
+        // `prune_with_t_nodes` (0x407d90): no act for a d node between fixed geometries (bit 1 of +296), else slot 58
+        // (`DCM2_d_node::prune`, 0x4145f0), which calls slot 13 of a helper object (+288).
+        if self.d_nodes[repeat].flags & D_SKIP_PRUNE == 0 {
+            self.prune_d_node(repeat, NodeStatus::Pruned);
+        }
         if !self.collect_constraint_loops(rc.p, 0) {
             return;
         }

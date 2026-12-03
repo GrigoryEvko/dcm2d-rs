@@ -288,7 +288,8 @@ impl<F: Application> System<F> {
     /// - k = 2: `DCM2_star_set_base_g_g_compute(pair, gact, s0, s1, root, T, c)` (0x2fd370), with c the flag of
     ///   `DCM2_gm_make_radii_equal` (false for each type but a circle). Without c, that is
     ///   [`Self::pair_rigid_set_g_g_compute`] of s0 and s1.
-    /// - k = 1: `DCM2_star_set_base_g_compute` (0x2fad30), that is `DCM2_rigid_set_g_compute` with a star set.
+    /// - k = 1: `DCM2_star_set_base_g_compute` (0x2fad30), that is `DCM2_rigid_set_g_compute` with a star set
+    ///   ([`Self::pair_rigid_set_g_compute`]).
     /// - k = 3: `DCM2_star_set_base_g_g_g_compute` (0x2fc770).
     /// - Each other k gives 0.
     ///
@@ -296,8 +297,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For k = 1 (`DCM2_rigid_set_g_compute` with a star set, 0x2fa020) and k = 3 (0x2fc770): task B.4. For c (the
-    /// circles stop before this function). And as [`Self::pair_rigid_set_g_g_compute`].
+    /// For k = 3 (0x2fc770): task B.4. For c (the circles stop before this function). And as
+    /// [`Self::pair_rigid_set_g_compute`] and [`Self::pair_rigid_set_g_g_compute`].
     pub fn pair_star_set_compute(&mut self, pair: Id<GNode>, supports: &[Id<Bond>], t: &mut Transform2d) -> TStatus {
         let data = self.pair_data(pair);
         let k = supports.len().saturating_sub(usize::from(data.line_three));
@@ -307,15 +308,82 @@ impl<F: Application> System<F> {
         let root = self.g_nodes[pair].root_number;
         let status = match k {
             2 => self.pair_rigid_set_g_g_compute(pair, supports[0], supports[1], root, t),
-            1 => not_ported(
-                "DCM2_star_set_base_g_compute (DCM2_rigid_set_g_compute with a symmetric pair)",
-                0x2f_a020,
-                "B.4",
-            ),
+            1 => self.pair_rigid_set_g_compute(pair, supports[0], t),
             3 => not_ported("DCM2_star_set_base_g_g_g_compute of a symmetric pair", 0x2f_c770, "B.4"),
             _ => TStatus::Failed,
         };
         status.worse(worst)
+    }
+
+    /// `DCM2_rigid_set_g_compute(h, root, false, false, T, pair)` (0x2fa020) with the symmetric pair as the star set,
+    /// the call of `DCM2_star_set_base_g_compute` (0x2fad30). The construction writes T. O(1) plus the construction.
+    ///
+    /// 1. The load of the bond with a value (slot 326). A failed load gives 0.
+    /// 2. The copy of the geometry that moves (`reset_original` and `copy_transforms_from`) goes into the bond if the
+    ///    partner is not of the type 15, or if it is a midpoint star (slot 112).
+    /// 3. The star set part: the partner becomes a copy (`reset_original`, `load_geom_f`), slot 368 (`compute_support`,
+    ///    [`Self::pair_compute_support`]) maps the copy and can change the value of the bond, then
+    ///    `update_tangent_aligned`, the new value, `load_geom` of the copy of step 2 again, and slot 369
+    ///    (`solve_geometry`, [`Self::pair_solve_geometry`]) of that copy.
+    /// 4. The arguments `prop` and `b4` are `false`: no propagation transform, and the solver has no translation-only
+    ///    form.
+    /// 5. `compute(T)` of the solver, the help parameters, and the dimension flag 0x1000 (`DCM2_dynamic_root_update`).
+    ///    The status is the worse of the result and slot 96 (`value_t_status`, 2 for a d node with no value node).
+    ///
+    /// As in [`Self::pair_rigid_set_g_g_compute`], the port reads the dimension data again after slot 368.
+    ///
+    /// # Panics
+    ///
+    /// For the type 81, for a linear pattern with a PARALLEL (the step at `LABEL_17`), for an internal equal distance
+    /// (the translation of its concentric points), and with "use best code": task B.4. And as the two slots.
+    pub fn pair_rigid_set_g_compute(&mut self, pair: Id<GNode>, h: Id<Bond>, t: &mut Transform2d) -> TStatus {
+        let (function, address) = ("DCM2_rigid_set_g_compute with a symmetric pair", 0x2f_a020);
+        let d = self.bonds[h].d_node;
+        let kind = self.d_nodes[d].kind;
+        assert!(
+            kind.0 != 81 && !self.an_internal_equal_distance(d) && !self.globals.use_best_code,
+            "the type 81, an internal equal distance, or use best code of {function} ({address:#x}) comes with task B.4"
+        );
+        let w = self.load_into_bond_writes(h, true);
+        let (b, ok) = self.load_written_into_bond(h, true, &w);
+        if !ok {
+            return TStatus::Failed;
+        }
+        let mut b = b.detached(function, address, "B.4");
+        let partner = self.partner(h);
+        let midstar = self.g_nodes[partner]
+            .star
+            .as_ref()
+            .is_some_and(|s| s.kind == crate::system::star::StarKind::Midpoint);
+        let moving = b.moving.expect("a loaded bond has the geometry of its node");
+        let mut copy = BondGeometry { copy: true, ..moving };
+        if self.geometry(partner).kind.0 != 15 || midstar {
+            b.load_geom(copy, false);
+        }
+        let mut f = reset_original(b.fixed.expect("a loaded bond has its partner"), false);
+        let mut value = b.value;
+        self.pair_compute_support(pair, h, &mut f, &mut value);
+        b.load_geom_f(f);
+        if b.dimension.is_some() {
+            let owner = self.dimension_data_owner(d);
+            b.dimension = Some(self.d_nodes[owner].data);
+        }
+        update_tangent_aligned(&mut b);
+        b.value = value;
+        b.load_geom(copy, false);
+        self.pair_solve_geometry(pair, h, &mut copy);
+        b.moving = Some(copy);
+        assert!(
+            !(self.geometry(self.bonds[h].g_node).kind == crate::model::kinds::GeometryKind::LINEAR_PATTERN
+                && kind == ConstraintKind::PARALLEL),
+            "the linear pattern step of {function} ({address:#x}) comes with task B.4"
+        );
+        let mut solver = GeometrySolver::new(vec![b]);
+        solver.translate_only = false;
+        let r = solver.compute(t);
+        self.store_bond_help_parameters(h, solver.bonds[0].dimension);
+        self.root_update_after_flag_0x1000(d);
+        r.worse(TStatus::Exact)
     }
 
     /// `DCM2_rigid_set_g_g_compute(h1, h2, root, false, false, T, pair, false)` (0x2fad50) with the symmetric pair as

@@ -8,18 +8,19 @@
 use d3u::geom::Vec2;
 
 use super::bond::BondData;
-use super::geometry::BondGeometry;
+use super::geometry::{BondGeometry, ViewContext};
 use super::identical::identical;
 use super::midstar::{lines_intersect, make_midstar_axis};
 use super::pattern_star::gm_make_line_identical;
-use super::points_lines::two_bonds::{r_2d, t_2d};
+use super::points_lines::two_bonds::{r_2d, t_2d, t_l_l_d};
 use super::points_lines::{r_l_p, r_p_l, t_l_l_a, t_l_p};
-use super::three_ended::t_l_l_symmetry;
+use super::three_ended::{reflect_dir, t_l_l_symmetry};
 use crate::branch::jbe;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
+use crate::model::view::ApplyState;
 use crate::system::compute::ln_projected_point;
 use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
 use crate::system::rigid_star::gm_reflect;
@@ -256,6 +257,117 @@ pub fn t_1s_1a(a1: &BondData, a2: &BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
+/// `DCM2_t_1ax(a1, T, null)` (0xb2c310): T gets the turn of the axis (the geometry that moves of the axis bond `a1`
+/// of a symmetry star, the type 41) onto the bisector of the two ends A (+8) and O (+48). O(1).
+///
+/// For a line A (the alias of slot 3 is not 0), with dA and dO the directions of A and O and dX of the axis (slot 172
+/// with `(true, true)`), A and E of the manager globals (+96, +104), and k = dA × dO:
+///
+/// 1. With |k| > A: n is −`normalise(dA + dO)` if dA % dO > A, else `!normalise(dA − dO)` = (y, −x). The status is
+///    2. Else n is dA, and the status is 1 if |k| > E, else 2. Each compare is `comisd` with `ja`, thus a NaN gives the
+///    second form.
+/// 2. c is the position of the axis (slot 169). r = `DCM2_gm_reflect_dir(dO, L)` with L = `DCM2_line(c, n)`, and
+///    v = r % dA. If (v < 0) + 1 is not the root of the bond (`root(1)` of the dimension data, or +56), n becomes
+///    (n.y, −n.x).
+/// 3. In the apply state 0 (`DCM2_apply_transforms`), the directions of the axis and of A: with v < 0, the cross
+///    products s = dA × n and w = dA0 × dX0, else the scalar products. If s > 0 and w > 0 do not agree (a value of 0
+///    or less, also a NaN, is not more than 0), n becomes −n.
+/// 4. T turns around c with the sine n × dX and the cosine n % dX (`then_rotate` with L, A, and E).
+///
+/// # Panics
+///
+/// For a point A: `DCM2_t_make_axis_angle_symmetric` comes with task B.4. And if `a1` has no partner or no third
+/// geometry.
+fn t_1ax(a1: &BondData, t: &mut Transform2d) -> TStatus {
+    let g = a1.globals;
+    let view = g.view;
+    if a1.gm_alias_f().0 == 0 {
+        not_ported("DCM2_t_make_axis_angle_symmetric of a point in DCM2_t_1ax", 0xb2_c310);
+    }
+    let (a, o) = (a1.fixed(), axis(a1));
+    let m = a1.moving();
+    let (da, d_o) = (a.direction(&view), o.direction(&view));
+    let dx = m.direction(&view);
+    let k = da.cross(d_o);
+    let (mut n, status) = if k.abs() > g.angular {
+        let n = if da.dot(d_o) > g.angular {
+            -(da + d_o).normalised()
+        } else {
+            let s = (da - d_o).normalised();
+            Vec2::new(s.y, -s.x)
+        };
+        (n, TStatus::Exact)
+    } else if k.abs() > g.epsilon {
+        (da, TStatus::Resolution)
+    } else {
+        (da, TStatus::Exact)
+    };
+    let c = m.value(&view);
+    let line = BondGeometry::new(GeometryKind::LINE, GeometryValue::Line { point: c, direction: n });
+    let v = reflect_dir(d_o, line.line_direction(&view, true, true)).dot(da);
+    if i32::from(v < 0.0) + 1 != a1.kept_root() {
+        n = Vec2::new(n.y, -n.x);
+    }
+    let view0 = ViewContext {
+        state: ApplyState(0),
+        ..view
+    };
+    let (dx0, da0) = (m.direction(&view0), a.direction(&view0));
+    let (s, w) = if v < 0.0 {
+        (da.cross(n), da0.cross(dx0))
+    } else {
+        (da.dot(n), da0.dot(dx0))
+    };
+    if jbe(s, 0.0) != jbe(w, 0.0) {
+        n = -n;
+    }
+    t.then_rotate_composed(c, n.cross(dx), n.dot(dx), g.linear, g.angular, g.epsilon);
+    status
+}
+
+/// `DCM2_t_1ax_1d(a1, a2, T)` (0xb2cc70): the construction of the axis bond `a1` of a symmetry star and a distance
+/// `a2` of the axis. O(1).
+///
+/// 1. R = the identity, and s = `DCM2_t_1ax(a1, R, null)` (0xb2c310, the private `t_1ax`). With s = 0 the result
+///    is 0.
+/// 2. A copy of the axis (`DCM2_copy_geometry`) gets R (`DCM2_gm_transform`). B is the bond of the copy, the partner
+///    of `a2`, its dimension end, and its value (the constructor 0x2bb550).
+/// 3. The alias of the partner of `a2` (`gm_alias_f`): 0 (a point) gives `DCM2_t_l_p(B, R)` ([`t_l_p`]), 1 (a line)
+///    gives `DCM2_t_l_l_d(B, R)` ([`t_l_l_d`]). With another alias, or with the status 0 of that construction, the
+///    result is s, and T does not change.
+/// 4. T becomes `R ∘ T` (`DCM2_transform_2d::apply` with A and E of the manager globals, and `false`), and the
+///    result is the worse of s and the status of step 3.
+///
+/// # Panics
+///
+/// For a point A in `DCM2_t_1ax` (task B.4), and as [`t_l_p`] and [`t_l_l_d`].
+pub fn t_1ax_1d(a1: &BondData, a2: &BondData, t: &mut Transform2d) -> TStatus {
+    let g = a1.globals;
+    let view = g.view;
+    let mut r = Transform2d::IDENTITY;
+    let status = t_1ax(a1, &mut r);
+    if status == TStatus::Failed {
+        return status;
+    }
+    let mut copy = BondGeometry {
+        copy: true,
+        ..*a1.moving()
+    };
+    copy.apply_transform(&r, &view);
+    let mut b = *a2;
+    b.load_geom(copy, false);
+    let second = match a2.gm_alias_f().0 {
+        0 => t_l_p(&b, &mut r),
+        1 => t_l_l_d(&b, &mut r),
+        _ => return status,
+    };
+    if second == TStatus::Failed {
+        return status;
+    }
+    r.compose_onto(t, g.angular, g.epsilon, false);
+    status.worse(second)
+}
+
 /// `DCM2_t_1x_1a(a1, a2, T)` (0xb2ce70): the construction of the axis bond `a1` of a symmetry star (the type 41: the
 /// axis moves, A is the partner at +8, and O the third geometry at +48) and an angle `a2` of the axis. O(1).
 ///
@@ -370,5 +482,43 @@ mod tests {
         moved.apply_transform(&t, &view);
         let p = moved.line_base_point(&view);
         assert!((p.y - 1.0).abs() < 1.0e-12, "the line goes through y = 1: {p:?}");
+    }
+
+    /// The axis of two lines that cross at the origin turns onto one of their bisectors, and then moves to the
+    /// distance of its bond to a point.
+    #[test]
+    fn the_axis_turns_onto_a_bisector_of_its_two_lines() {
+        let axis = line((0.0, 0.0), (0.6, 0.8));
+        let a = line((0.0, 0.0), (1.0, 1.0));
+        let o = line((0.0, 0.0), (1.0, -1.0));
+        let a1 = BondData::new(Some(axis), Some(a), None, true, 0.0, Some(o), globals());
+        let mut r = Transform2d::IDENTITY;
+        assert_eq!(t_1ax(&a1, &mut r), TStatus::Exact);
+        let view = globals().view;
+        let mut moved = axis;
+        moved.apply_transform(&r, &view);
+        let d = moved.line_direction(&view, true, true);
+        assert!(
+            d.x.abs() < 1.0e-12 || d.y.abs() < 1.0e-12,
+            "the axis is a bisector: {d:?}"
+        );
+        let distance = BondData::new(
+            Some(axis),
+            Some(point(0.0, 3.0)),
+            Some(data(ConstraintKind::DISTANCE, 0.0)),
+            true,
+            0.0,
+            None,
+            globals(),
+        );
+        let mut t = Transform2d::IDENTITY;
+        assert_ne!(t_1ax_1d(&a1, &distance, &mut t), TStatus::Failed);
+        let mut moved = axis;
+        moved.apply_transform(&t, &view);
+        let p = crate::system::compute::ln_projected_point(Vec2::new(0.0, 3.0), &moved, &view);
+        assert!(
+            (p - Vec2::new(0.0, 3.0)).length() < 1.0e-9,
+            "the axis goes through the point: {p:?}"
+        );
     }
 }
