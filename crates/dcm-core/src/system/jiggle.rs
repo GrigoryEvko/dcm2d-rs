@@ -975,7 +975,8 @@ impl<F: Application> System<F> {
     /// The steps, in sequence:
     ///
     /// 1. In the state 0 (`DCM2_apply_transforms(0)`): `store_conic_and_spline_positions`.
-    /// 2. The jiggled compute in the state 12 + a1, then the old state again.
+    /// 2. The stack of the sizes of the equal distances (`stack_equal_dist_sizes`). The jiggled compute in the
+    ///    state 12 + a1, then the old state again, and `set_size` of each size of the stack from the top.
     /// 3. `restore_conic_and_spline_positions`: the curve of each spline is the copy of the step 1 again.
     /// 4. `regenerate_parametrics_to_normal_compute` on the resolved, the unknown, and the unresolved list.
     /// 5. `store_conic_and_spline_positions` in the old state.
@@ -983,21 +984,47 @@ impl<F: Application> System<F> {
     ///
     /// The steps 1, 3, and 5 need a spline or a conic in the global data. The steps that have no effect in the slice:
     /// `set_stored_inverted` and `restore_stored_inverted` of the circles (the port does not keep the inversion flags at
-    /// geometry +376), and the stack of the variable values (slot 270 `equal_dist` and slot 271 `equal_angle` are the
-    /// base functions). `gdb` measured the steps 1 thru 5 of a spline in the CAD models of the seeds 11172, 7826, 868,
+    /// geometry +376). `gdb` measured the steps 1 thru 5 of a spline in the CAD models of the seeds 11172, 7826, 868,
     /// 1186, and 1577 (refer to [`super::spline_reset`]).
     pub fn compute_jiggled_from_solved(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let old = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         self.store_conic_and_spline_positions(p);
+        let sizes = self.stack_equal_dist_sizes(p);
         self.globals.apply_state = ApplyState(12 + i32::from(a1));
         let result = self.jiggle_and_recompute(p, false, false, true, true);
         self.globals.apply_state = old;
+        for &(g, size) in sizes.iter().rev() {
+            self.equal_scalar_set_size(g, size);
+        }
         self.restore_conic_and_spline_positions(p);
         self.regenerate_parametrics_to_normal_compute(p);
         self.store_conic_and_spline_positions(p);
         self.restore_variable_dimensions(p);
         result
+    }
+
+    /// The stack of the sizes of `compute_jiggled_from_solved` (0x64b630, decompiled lines 120 thru 270), in the
+    /// sequence of the pushes. O(n) in the g nodes of the two lists.
+    ///
+    /// Each node of the resolved list (+72) and then of the unresolved list (+80), from the head, whose slot 270
+    /// (`equal_dist`) is not null ([`Self::is_equal_dist`]; slot 271 `equal_angle` is the base function for each
+    /// class) gives its equal scalar (slot 268, the node itself). With the byte +560 clear, the pair of the node and
+    /// its size (slot 377, [`Self::equal_scalar_size`]) goes onto the stack. After the jiggled compute, each pair from
+    /// the top gets `DCM2_equal_scalar::set_size` (slot 337, [`Self::equal_scalar_set_size`]) in the old state.
+    /// Measured with `gdb` in the CAD model of the seed 22658 (size 30): the write of the scalar freedom in
+    /// `set_size` is the last write before `DCM2_rig::rigid_set` reads the size in `set_not_consistent`.
+    fn stack_equal_dist_sizes(&self, p: Id<Partition>) -> Vec<(Id<GNode>, f64)> {
+        let q = &self.partitions[p];
+        let mut stack = Vec::new();
+        for list in [q.resolved, q.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                if self.is_equal_dist(g) && !self.equal_size(g).scalar_size {
+                    stack.push((g, self.equal_scalar_size(g)));
+                }
+            }
+        }
+        stack
     }
 
     /// `DCM2_g_node_list::restore_variable_dimensions` (0x8210e0) of the lists +56, +72, and +80 of `p`, at the end of

@@ -7,8 +7,10 @@
 //! the return of the rule, on the generated CAD and COMSOL profiles (size 30) and on the first 10,222 models of the
 //! `wide` profile. Refer to the table of the module `prune_rules`.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::effectively_fixed::geometries_coincident;
 use super::nodes::{Bond, GNode};
 use super::type_classes::FcState;
 use super::type_classes::internal_freedom::RADIUS;
@@ -16,14 +18,31 @@ use super::zero_tangent_triangle::touch_point;
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::construct::bond::BondData;
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::model::status::NodeStatus;
 
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
 const SYMMETRY_STAR: i32 = 41;
 /// The d node type 40: a bond of a symmetry star.
 const SYMMETRY: ConstraintKind = ConstraintKind(40);
+
+/// The data of a `DCM2_sym_chain_pruner` (constructor 0xa95b30) that the port reads.
+struct SymChainPruner {
+    /// The fixed set F of the g node of the bond (+0)
+    first: Id<GNode>,
+    /// The fixed set S of the last `do_prune_1` with a fixed set (+8), or `None` (null)
+    second: Option<Id<GNode>>,
+    /// The bond (+16)
+    h: Id<Bond>,
+    /// The fixed direction u of the axis (+24)
+    direction: Vec2,
+    /// The nodes with the flag of the pruner (+40), in the sequence of the flags
+    flagged: Vec<Id<GNode>>,
+}
 
 /// `DCM2_st_prune_imply_er_case_3(a1, a2)` (0xa88190): `true` if the centres of the two circles that move are at
 /// the same side of the line through the two touch points. `a1` is the bond data of the COINCIDENT of the circle C to
@@ -511,7 +530,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the step 3, before its tests: task C.1gk.
-    pub(crate) fn guard_prune_sym_fixed_occ(&self, p: Id<Partition>) {
+    pub(crate) fn guard_prune_sym_fixed_occ(&mut self, p: Id<Partition>) {
         for s in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
             if self.d_nodes[s].kind.0 != SYMMETRY_STAR || self.d_ignore(s) {
                 continue;
@@ -522,9 +541,254 @@ impl<F: Application> System<F> {
             if self.geometry(self.gact_node(star)).kind != GeometryKind::POINT {
                 continue;
             }
-            let [first, _, _] = self.star_d_nodes(star);
+            let [first, second, _] = self.star_d_nodes(star);
             self.guard_prune_occ_to_fixed_3(first);
+            if !self.prune_occ_to_fixed_4(self.d_nodes[first].bonds[0]) {
+                self.prune_occ_to_fixed_4(self.d_nodes[second].bonds[0]);
+            }
         }
+    }
+
+    /// `prune_occ_to_fixed_4(h)` (0xa96a20, static) for the first bond `h` of a star d node of a symmetry star. The
+    /// result is `true` if the chain of the pruner closes. O(s·b) in the symmetry chain.
+    ///
+    /// The g node G of `h` must be a point with a fixed set F (`DCM2_g_node::fixed_set`). Then a
+    /// `DCM2_sym_chain_pruner` with F and `h` gives `prune_all` ([`Self::sym_chain_prune_all`]). Else the result is
+    /// `false`.
+    fn prune_occ_to_fixed_4(&mut self, h: Id<Bond>) -> bool {
+        let g = self.bonds[h].g_node;
+        if self.geometry(g).kind != GeometryKind::POINT {
+            return false;
+        }
+        let Some(first) = self.fixed_set_node(g, None) else {
+            return false;
+        };
+        let mut pruner = SymChainPruner {
+            first,
+            second: None,
+            h,
+            direction: Vec2::ZERO,
+            flagged: Vec::new(),
+        };
+        self.sym_chain_prune_all(&mut pruner)
+    }
+
+    /// `DCM2_sym_chain_pruner::prune_all()` (0xa965e0). O(s·b) in the symmetry chain.
+    ///
+    /// With D the d node of the bond of the pruner and X its axis (slot 287):
+    ///
+    /// 1. D must have an active centre component (slot 304) and an active angle component (slot 303), and X a fixed
+    ///    direction u (`DCM2_g_node::fixed_direction`, which can read the application). Else the result is `false`.
+    /// 2. The identicals of F and of X get the flag of the pruner. Then `do_prune_1(P, F, X)`
+    ///    ([`Self::sym_chain_do_prune_1`]) with P the star partner of the bond. Its result is the result.
+    /// 3. With the result `true`: slot 268 of D (`prune_angle_component`). Then for each active AXIS_SYMMETRY bond of
+    ///    X, from the top of the stack, with A and O the ends of its star (slots 282 and 283): if A is a line, and
+    ///    `bounding_line(A, true)` and `do_prune_2(A)` give `true`, or `bounding_line(O, true)` and `do_prune_2(O)`,
+    ///    slot 58 of D (`prune(14)`) and the loop stops.
+    ///
+    /// The flags go at the end. The flag of the original is a bit of each node (+32), thus the pruner keeps the
+    /// flagged nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with no axis, and for the panics of the two prunes.
+    fn sym_chain_prune_all(&mut self, pruner: &mut SymChainPruner) -> bool {
+        let d = self.bonds[pruner.h].d_node;
+        if !self.active_centre_component(d) || !self.active_angle_component(d) {
+            return false;
+        }
+        let axis = self
+            .symmetry_axis(d)
+            .expect("the star d node of DCM2_sym_chain_pruner::prune_all (0xa965e0) has an axis (slot 287)");
+        let Some(u) = self.fixed_direction(axis) else {
+            return false;
+        };
+        pruner.direction = u;
+        self.flag_identicals_in_order(pruner.first, &mut pruner.flagged);
+        self.flag_identicals_in_order(axis, &mut pruner.flagged);
+        let partner = self.star_partner(pruner.h);
+        let first = pruner.first;
+        if !self.sym_chain_do_prune_1(pruner, partner, Some((first, axis))) {
+            return false;
+        }
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("a d node with an active centre component is a star d node of a symmetry star");
+        self.prune_rigid_star_angle_component(star);
+        for hb in self.active_stack(axis, ConstraintKind::AXIS_SYMMETRY) {
+            let (a, o, _) = self.symmetry_star_nodes(self.bonds[hb].d_node);
+            if self.geometry(a).kind != GeometryKind::LINE {
+                continue;
+            }
+            let closes = (self.sym_chain_bounding_line(pruner, a, true) && self.sym_chain_do_prune_2(pruner, a))
+                || (self.sym_chain_bounding_line(pruner, o, true) && self.sym_chain_do_prune_2(pruner, o));
+            if closes {
+                self.prune_symmetry_star_d_with(d, NodeStatus::Pruned);
+                break;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_sym_chain_pruner::do_prune_1(g, a2, a3)` (0xa95be0). The pair `ends` is (`a2`, `a3`) of the original,
+    /// which are both null or both not null. O(s·b) in the symmetry chain.
+    ///
+    /// `g` gets the flag. With n = (u.y, −u.x) of the direction u of the pruner:
+    ///
+    /// - If `g` has a fixed set S, S becomes the second node of the pruner (+8). If |(S − F) × n| is not more than the
+    ///   linear resolution L, the result is `true` with no `ends`. With `ends` (a2, a3): w is the fixed direction of
+    ///   a3 (0 if it has none), and e = S − S2 with S2 the fixed set of a2 (slot 169 of the two geometries). If
+    ///   |`D3U_vec2::normalise`(e) · w| is not less than the angular resolution A, the result is L > |e × (w.y, −w.x)|.
+    ///   Else the result is `true`. If the first test fails, the result is `false`.
+    /// - Else for each active SYMMETRY bond of `g` from the top of the stack, whose d node has an active centre and
+    ///   angle component, and whose star partner Q has no flag: with X the axis of the d node, if X has a fixed
+    ///   direction v with |v × u| not more than A, and `do_prune_1(Q)` with no `ends` gives `true`, X gets the flag
+    ///   and the result is `true`. Else the result is `false`.
+    fn sym_chain_do_prune_1(
+        &mut self,
+        pruner: &mut SymChainPruner,
+        g: Id<GNode>,
+        ends: Option<(Id<GNode>, Id<GNode>)>,
+    ) -> bool {
+        self.flag_identicals_in_order(g, &mut pruner.flagged);
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let u = pruner.direction;
+        if let Some(set) = self.fixed_set_node(g, None) {
+            pruner.second = Some(set);
+            let n = Vec2::new(u.y, -u.x);
+            let first = self.bond_geometry(pruner.first).value(&view);
+            let second = self.bond_geometry(set).value(&view);
+            if (second - first).cross(n).abs() > globals.linear {
+                return false;
+            }
+            let Some((a2, a3)) = ends else {
+                return true;
+            };
+            let w = self.fixed_direction(a3).unwrap_or(Vec2::ZERO);
+            let s = self.bond_geometry(set).value(&view);
+            let other = self
+                .fixed_set_node(a2, None)
+                .expect("a2 of DCM2_sym_chain_pruner::do_prune_1 (0xa95be0) has a fixed set");
+            let s2 = self.bond_geometry(other).value(&view);
+            let e = (s - s2).normalised();
+            if globals.angular <= e.dot(w).abs() {
+                let m = Vec2::new(w.y, -w.x);
+                return globals.linear > (s - s2).cross(m).abs();
+            }
+            return true;
+        }
+        for h in self.active_stack(g, SYMMETRY) {
+            let d = self.bonds[h].d_node;
+            if !self.active_centre_component(d) || !self.active_angle_component(d) {
+                continue;
+            }
+            let partner = self.star_partner(h);
+            if pruner.flagged.contains(&partner) {
+                continue;
+            }
+            let axis = self
+                .symmetry_axis(d)
+                .expect("a SYMMETRY d node of DCM2_sym_chain_pruner::do_prune_1 (0xa95be0) has an axis");
+            let Some(v) = self.fixed_direction(axis) else {
+                continue;
+            };
+            if v.cross(u).abs() <= globals.angular && self.sym_chain_do_prune_1(pruner, partner, None) {
+                self.flag_identicals_in_order(axis, &mut pruner.flagged);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_sym_chain_pruner::do_prune_2(g)` (0xa963a0). O(s·b) in the symmetry chain.
+    ///
+    /// `g` gets the flag. If `bounding_line(g, false)` gives `true`, the result is `true`. Else for each active
+    /// SYMMETRY bond of `g` from the top of the stack, whose d node has an active centre component (slot 304), and
+    /// whose star partner Q has no flag: if Q has a fixed direction v with |v × u| not more than A, the axis of the d
+    /// node has the flag, and `do_prune_2(Q)` gives `true`, the result is `true`. Else the result is `false`.
+    fn sym_chain_do_prune_2(&mut self, pruner: &mut SymChainPruner, g: Id<GNode>) -> bool {
+        self.flag_identicals_in_order(g, &mut pruner.flagged);
+        if self.sym_chain_bounding_line(pruner, g, false) {
+            return true;
+        }
+        let angular = self.bond_globals().angular;
+        for h in self.active_stack(g, SYMMETRY) {
+            let d = self.bonds[h].d_node;
+            if !self.active_centre_component(d) {
+                continue;
+            }
+            let partner = self.star_partner(h);
+            if pruner.flagged.contains(&partner) {
+                continue;
+            }
+            let Some(v) = self.fixed_direction(partner) else {
+                continue;
+            };
+            let axis_flagged = self.symmetry_axis(d).is_some_and(|x| pruner.flagged.contains(&x));
+            if v.cross(pruner.direction).abs() <= angular && axis_flagged && self.sym_chain_do_prune_2(pruner, partner)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_sym_chain_pruner::bounding_line(g, a2)` (0xa960f0). O(b) in the COINCIDENT bonds of `g`.
+    ///
+    /// R is the first node of the pruner (F) with `a2`, else its second node (S). The line `g` must have a fixed
+    /// direction v with |v × u| not more than the angular resolution A. Then for each active COINCIDENT bond of `g`
+    /// from the top of the stack, to a point with a fixed set T: the line through T (slot 50) with the direction v
+    /// must coincide with R (`DCM2_geometries_coincident`), and then the result is `true`. Else `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the second node with no value (the original then reads a null node), and for the panics of
+    /// [`geometries_coincident`].
+    fn sym_chain_bounding_line(&self, pruner: &SymChainPruner, g: Id<GNode>, a2: bool) -> bool {
+        let reference = || {
+            if a2 {
+                pruner.first
+            } else {
+                pruner
+                    .second
+                    .expect("the second node of DCM2_sym_chain_pruner::bounding_line (0xa960f0) is set")
+            }
+        };
+        let globals = self.bond_globals();
+        let Some(v) = self.fixed_direction(g) else {
+            return false;
+        };
+        if v.cross(pruner.direction).abs() > globals.angular {
+            return false;
+        }
+        let view = globals.view;
+        for h in self.active_stack(g, ConstraintKind::COINCIDENT) {
+            let q = self.other_node(h);
+            if self.geometry(q).kind != GeometryKind::POINT {
+                continue;
+            }
+            let Some(set) = self.fixed_set_node(q, None) else {
+                continue;
+            };
+            let line = BondGeometry::new(
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: self.bond_geometry(set).value(&view),
+                    direction: v,
+                },
+            );
+            if geometries_coincident(
+                &line,
+                &self.bond_geometry(reference()),
+                globals.linear,
+                globals.angular,
+                &view,
+            ) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The steps 1 and 2 of [`Self::guard_prune_sym_fixed_occ`] for the first star d node `d`. O(b³).
