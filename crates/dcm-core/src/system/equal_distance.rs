@@ -1319,7 +1319,13 @@ impl<F: Application> System<F> {
     /// 5. An end with a radius (the type bits 0x404) that is not concentric changes the value with the circle signs
     ///    (0x46ef08).
     /// 6. The result is slot 379 of the equal size (`DCM2_equal_scalar::historical_size_return`, 0x47fd70): `true` if
-    ///    the s status is 11, 12, or 13.
+    ///    the s status is 11, 12, or 13. A size of the application overrides slot 379
+    ///    (`DCM2_external_equal_dist::historical_size_return`, 0x4bfa50), and the result is always `true`.
+    ///
+    /// `gdb` measured the `wide` model of the seed 6166 (task C.1ih): after `DCM_freeze`, the internal distance that
+    /// `DCM2_prune_equal_distance_case_2` moved to the size of the application gets 0x4bfa50 in the loads of
+    /// `calculate_s_index` and `DCM2_rigid_set_g_g_compute`. The size is not resolved (its public status is 3),
+    /// and the split child of the end point of the internal distance is computed with the value of the size.
     ///
     /// Measured with `gdb` (59 calls in `x2_comsol_polygon`, `x2_comsol_mirror`, `b4_comsol`, `b4_equal_distance`,
     /// `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`, and `j1_b4_journal`): the hes node gives `d`, the byte +48
@@ -1348,6 +1354,9 @@ impl<F: Application> System<F> {
             !radius || self.concentric(g1, g2),
             "the circle signs of DCM2_equal_distance_handler::effective_value (0x46ef08) come with task B.4"
         );
+        if self.equal_size(size).kind == EqualSizeKind::External {
+            return (true, v);
+        }
         let status = self.s_status(size);
         (status > 10 && status <= 13, v)
     }
