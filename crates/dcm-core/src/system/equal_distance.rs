@@ -887,11 +887,14 @@ impl<F: Application> System<F> {
         let (mut sum, mut count, mut voted) = (0.0_f64, 0_i32, false);
         let mut rigid = None;
         let es = self.equal_size(g);
-        assert!(
-            es.active == es.hes.len(),
-            "DCM2_equal_dist::sensible_value (0x483de0) with a passive hes node comes with task B.4"
-        );
-        for &d in &es.hes {
+        // The walk takes the hes nodes with +52 not 1 (active), or each hes node if the head is passive (+52 is 1).
+        // The active hes nodes are the first ones of the list, thus a passive head has no active hes node after it.
+        let walk = if es.active == 0 {
+            &es.hes[..]
+        } else {
+            &es.hes[..es.active]
+        };
+        for &d in walk {
             let node = &self.d_nodes[d];
             assert!(
                 node.kind == ConstraintKind::DISTANCE && !node.data.help_points.contains(&true),

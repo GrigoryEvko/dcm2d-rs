@@ -81,6 +81,10 @@ pub struct SplitNodes {
     /// The split children with the positioned byte (+32 of `DCM2_split_child_data`): slot 186 of a marker sets it,
     /// and `reset_positioned` clears it (`split_marker.rs`)
     pub positioned: BTreeSet<Id<GNode>>,
+    /// The reference (d +256 or +264) of each bond that `rearrange_between_fixed` (0x904700) moved to an identical
+    /// node. `DCM2_h_node::move_to_g_node` does not change the reference, thus `DCM2_d_node::clean_up` (0x414c90) moves
+    /// the bond back to it. `initial_g_node` reads this map first.
+    pub moved_refs: BTreeMap<Id<Bond>, Id<GNode>>,
 }
 
 /// The state of one top-level call of `split_all_equivalent` (0x9c0cd0): the nodes of the path, which have the flag
