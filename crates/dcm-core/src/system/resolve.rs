@@ -1152,15 +1152,13 @@ impl<F: Application> System<F> {
     }
 
     /// The label POINT of the tree (`LABEL_116`, decompiled lines 363 to 381): the codes 4 and 27 of a point, else
-    /// WITHIN. A point with D = 3 and V = 2 gives 27 if `two_equal_d_plus_one_resolvable` (0x9243a0) is `true`.
-    ///
-    /// # Panics
-    ///
-    /// For a point with D = 4 and V = 4: `point_4ed_supports_ok` (0x924730) comes with task K.5.
+    /// WITHIN. A point with D = 4 and V = 4 gives 4 if `point_4ed_supports_ok` (0x924730,
+    /// [`Self::point_4ed_supports_ok`]) is `true`. A point with D = 3 and V = 2 gives 27 if
+    /// `two_equal_d_plus_one_resolvable` (0x9243a0) is `true`.
     fn point(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         if self.geometry(g).kind == GeometryKind::POINT {
-            if u.d == 4 && u.v == 4 {
-                not_in_slice("DCM2_resolving_util::point_4ed_supports_ok", 0x92_4730, "K.5");
+            if u.d == 4 && u.v == 4 && self.point_4ed_supports_ok(u) {
+                return 4;
             }
             if u.d == 3 && u.v == 2 && self.two_equal_d_plus_one_resolvable(u) {
                 return 27;
