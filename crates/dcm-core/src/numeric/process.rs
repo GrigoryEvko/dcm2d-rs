@@ -444,7 +444,10 @@ impl<F: Application> System<F> {
     /// 2. [`Self::fix_translational_freedom`] and [`Self::fix_rotational_freedom`] change nothing if the subdiagram
     ///    has fixed neighbours. Else they fix the rigid motions with the fixed type 2. [`Self::fix_scaling_freedom`]
     ///    gives the flag of the scale row. Then [`Self::remove_equivalences`] (with no new sort of the
-    ///    equivalences) and [`Self::prune_equivalences`] (decompiled lines 189 and 190).
+    ///    equivalences), [`Self::prune_equivalences`], and [`Self::solve_symmetries`] (decompiled lines 189 thru
+    ///    191). `remove_children` can move a split parent onto its child, and `solve_symmetries` then moves the
+    ///    partner of a symmetry star back onto its symmetric position (measured with `gdb` in the CAD model of
+    ///    seed 1322: `update_components` from 0xac8ef8 writes the slot 0 of the line app#40 again).
     /// 3. Each component of a fixed neighbour (`fixed_freedoms`, 0xab7e50) that the record owns gets the next negative
     ///    column. A component of a different owner gets the column of the owner ([`Self::find_dof_of`]).
     /// 4. Each member gets `set_anti_coi`. Each member component gets a column, as in
@@ -500,6 +503,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.remove_equivalences(s);
         let _ = self.prune_equivalences(s);
+        self.solve_symmetries(s);
         self.align_children(s);
         self.initialise_rigid_centres(s);
         let limit = limited && self.attempt_limited_dof_pass(s) && self.limit_dofs(s);
