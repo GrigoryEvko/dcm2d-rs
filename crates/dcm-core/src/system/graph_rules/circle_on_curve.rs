@@ -17,6 +17,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use crate::branch;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
@@ -266,7 +267,10 @@ impl<F: Application> System<F> {
     ///    if C, L, or P is not fixed (+140), or if the distance of Q from M (`DCM2_gm_distance_to_point`) is less than
     ///    L.
     /// 3. The make: `make_constraint(Q, M, COINCIDENT, D, null, true, null, true, NOT_SPECIFIED, 3, false)`
-    ///    (0x5f0ff0, [`Self::make_constraint`]).
+    ///    (0x5f0ff0). The seventh argument `true` is the second argument of `DCM2_d_node::initialise` (0x414740),
+    ///    thus the initialise calls slot 210 (`update_type_classes(true, true)`,
+    ///    [`Self::update_type_classes_of_new_d`]) before `prune_identity_class`. The new item of the centre goes into
+    ///    the position class of C, and `strip_zero_circle_line_point_triangle` (0xa3d260) reads it.
     /// 4. With `collect_constraint_loops(0)`, a `DCM2_constraint_loop` ("implied_circle_on_line_1"):
     ///    `add_implied_circle_on_line_1_loop` (0x9d8b70) adds the d nodes of the bonds C–L (the tangent), C–P, P–L, and
     ///    P–M, then seven paths, and `add_implied` adds the new COINCIDENT. With the bond h of M of the new COINCIDENT
@@ -314,7 +318,9 @@ impl<F: Application> System<F> {
         if !make {
             return false;
         }
-        let implied = self.make_constraint(centre, m, ConstraintKind::COINCIDENT, list);
+        let implied = self.make_unpruned_constraint(centre, m, ConstraintKind::COINCIDENT, list);
+        self.update_type_classes_of_new_d(p, implied);
+        self.prune_new_identity(centre, m, implied);
         if self.collect_constraint_loops(p, 0) {
             use crate::system::graph_rules::CircleLoopStep::{Add, Path};
             let [tangent, circle_point, point_line, point_m] = bonds;
@@ -343,29 +349,24 @@ impl<F: Application> System<F> {
     /// bonds of P and of L.
     ///
     /// The flag f(x) is bit 1 of d +296 (a d node between fixed geometries) of the d node of the bond x. With f of
-    /// the bond C–P clear, the original first reads these, which the port does not have:
+    /// the bond C–P clear, the original first reads these, in this sequence:
     ///
-    /// - If P is coincident to L (`coincident_to`), each DISTANCE of P to a point Q on L gives
-    ///   `large_radius_in_implied_circle_on_line_1_int` (0x9ddeb0) of Q, and each DISTANCE of Q to a point R on L gives
-    ///   the same function of R. A `true` result selects the first variant of the table. Measured with `gdb` in cad 1124, 12227,
-    ///   27597, and comsol 36238: each call gives `false`. But in cad 1124 (step 46) the original already pruned the
-    ///   COINCIDENT d nodes 28 and 38 in `prune_excess_intersection_points` (0xa24080) of
-    ///   `strip_zero_circle_line_point_triangle` (0xa3d260): its position class of the circle has an internal
-    ///   COINCIDENT item of a point and a line, and the class of the port has only DISTANCE items. Thus this read stays
-    ///   a stop.
-    /// - Each active star d node of a pattern (the type 42) of L gives `patterned_by` (0x9de1f0).
+    /// - If P is coincident to L (`coincident_to`), the DISTANCE reads of
+    ///   [`Self::large_radius_of_distances`]. A `true` result selects the first variant of the table.
+    /// - Each active star d node of a pattern (the type 42) of L gives `patterned_by` (0x9de1f0). The port does not
+    ///   have this read.
     ///
     /// Then the four variants, with the pushes to the repeated stack in sequence and the push to the prune stack:
     ///
     /// | Condition | Repeated stack | Prune stack |
     /// |---|---|---|
-    /// | f(C–P) clear and f(P–L) set, or f(P–M) and f(M–centre) set | P–L, P–M, M–centre | C–P |
+    /// | f(C–P) clear and a large radius or f(P–L) set, or f(P–M) and f(M–centre) set | P–L, P–M, M–centre | C–P |
     /// | f(P–M) set | C–P, P–L, P–M | M–centre |
     /// | else | C–P, P–L, M–centre | P–M |
     ///
     /// # Panics
     ///
-    /// For a DISTANCE of the first read and for a type 42 of the second read: task B.5.
+    /// For a type 42 of the second read: task B.5.
     fn push_circle_on_line(&self, point: Id<GNode>, line: Id<GNode>, figure: CircleOnLine, stacks: &mut OnCurveStacks) {
         let d = |h: Id<Bond>| self.bonds[h].d_node;
         let fixed = |h: Id<Bond>| self.d_nodes[d(h)].flags & D_BETWEEN_FIXED != 0;
@@ -375,29 +376,21 @@ impl<F: Application> System<F> {
             point_m,
             m_centre,
         } = figure;
-        let mut first = false;
-        if !fixed(circle_point) {
-            if self.coincident_to(point, line) {
-                let large = self
-                    .active_stack(point, ConstraintKind::DISTANCE)
+        let first = !fixed(circle_point) && {
+            let circle = self.bonds[circle_point].g_node;
+            let m = self.other_node(point_m);
+            (self.coincident_to(point, line) && self.large_radius_of_distances(point, line, circle, m)) || {
+                let pattern = self
+                    .active_bonds(line)
                     .into_iter()
-                    .map(|h| self.other_node(h))
-                    .any(|x| self.geometry(x).kind == GeometryKind::POINT && self.coincident_to(x, line));
+                    .any(|h| self.d_nodes[d(h)].kind.0 == PATTERN_STAR_D);
                 assert!(
-                    !large,
-                    "large_radius_in_implied_circle_on_line_1_int (0x9ddeb0) comes with task B.5"
+                    !pattern,
+                    "patterned_by (0x9de1f0) in implied_circle_on_line_1 (0x9e6900) comes with task B.5"
                 );
+                fixed(point_line)
             }
-            let pattern = self
-                .active_bonds(line)
-                .into_iter()
-                .any(|h| self.d_nodes[d(h)].kind.0 == PATTERN_STAR_D);
-            assert!(
-                !pattern,
-                "patterned_by (0x9de1f0) in implied_circle_on_line_1 (0x9e6900) comes with task B.5"
-            );
-            first = fixed(point_line);
-        }
+        };
         let (repeated, prune) = if first || (fixed(point_m) && fixed(m_centre)) {
             ([point_line, point_m, m_centre], circle_point)
         } else if fixed(point_m) {
@@ -407,6 +400,131 @@ impl<F: Application> System<F> {
         };
         stacks.repeated.extend(repeated.map(d));
         stacks.prune.push(d(prune));
+    }
+
+    /// The DISTANCE reads of `implied_circle_on_line_1` (0x9e6900, decompiled lines 268 to 345) for the point P on the
+    /// line L, the circle C, and the line M: `true` if a call of [`Self::large_radius_on_line`] gives `true`. O(b²) in
+    /// the bonds of P and of its partners.
+    ///
+    /// 1. Each active DISTANCE bond of P (`store_all_active(0)`) to a point Q that is coincident to L, with
+    ///    v = |`solved_value`| of its d node (slot 95): [`Self::large_radius_on_line`] of (Q, C, M, P, v).
+    /// 2. With a `false` result, each active DISTANCE bond of Q to a point R that is not in the identity class of P
+    ///    (+144: 0 or less, or a different class), and that is coincident to L: w = |`solved_value`| of its d node.
+    ///    With the values of P, Q, and R (geometry slot 50, `value(true)`), if (Q − P) % (Q − R) is 0 or less (`jbe`,
+    ///    thus also a NaN), the distance of R is w + v, else |v − w|. Then [`Self::large_radius_on_line`] of (R, C,
+    ///    M, P, that distance).
+    ///
+    /// Measured with `gdb` in cad 1124, 12227, 27597, and comsol 36238 (task C.1ik): each call gives `false`.
+    fn large_radius_of_distances(&self, point: Id<GNode>, line: Id<GNode>, circle: Id<GNode>, m: Id<GNode>) -> bool {
+        let on_line_point = |s: &Self, x: Id<GNode>| s.geometry(x).kind == GeometryKind::POINT;
+        let class_of = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        for h in self.active_stack(point, ConstraintKind::DISTANCE) {
+            let q = self.other_node(h);
+            if !on_line_point(self, q) || !self.coincident_to(q, line) {
+                continue;
+            }
+            let v = self.solved_value(self.bonds[h].d_node).abs();
+            if self.large_radius_on_line(q, circle, m, point, v) {
+                return true;
+            }
+            for k in self.active_stack(q, ConstraintKind::DISTANCE) {
+                let r = self.other_node(k);
+                if !on_line_point(self, r) {
+                    continue;
+                }
+                let class = class_of(self, r);
+                if (class > 0 && class == class_of(self, point)) || !self.coincident_to(r, line) {
+                    continue;
+                }
+                let w = self.solved_value(self.bonds[k].d_node).abs();
+                let view = self.bond_globals().view;
+                let value = |g: Id<GNode>| self.bond_geometry(g).value(&view);
+                let (pp, pq, pr) = (value(point), value(q), value(r));
+                let distance = if branch::jbe((pq - pp).dot(pq - pr), 0.0) {
+                    w + v
+                } else {
+                    (v - w).abs()
+                };
+                if self.large_radius_on_line(r, circle, m, point, distance) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `large_radius_in_implied_circle_on_line_1_int(Q, C, M, P, &v)` (0x9ddeb0, static). O(b³) in the bonds of the
+    /// nodes of the walks.
+    ///
+    /// 1. Each active COINCIDENT bond of Q (`store_all_active(6)`) to a line A that goes through a point concentric
+    ///    with C (`coi_to_circle_centre(A, C)`, 0x9d7ac0: an active COINCIDENT of A to a point with `concentric`).
+    /// 2. Each active AXIS_SYMMETRY bond of A (the type 41): of the two original nodes of its star d node (slots 282
+    ///    and 283, `star_orig_gact` and `star_orig_goth`), the node G that is not in the identity class (+144, more
+    ///    than 0) of P. If the class of the first node is the class of P, G is the second node, else if the class of
+    ///    the second node is the class of P, G is the first node. Else the walk goes to the next bond.
+    /// 3. Each active COINCIDENT bond of G to a line B with `coi_to_circle_centre(B, C)`. With the linear resolution L
+    ///    and the angular resolution A (manager globals +88 and +96), t = L / (10 · A). If B is perpendicular to M
+    ///    (`perpendicular`), the result is v > t. Else if B has an angle bond to M (`angle_bond_to`, 0x5e7bf0: the
+    ///    first active bond of B with `angle(false)`, slot 204, whose other node is M), the result is
+    ///    tan(|a| · 0.5) · v > t, with a the `solved_value` (slot 95) of that d node. Each comparison is `comisd`
+    ///    with `seta`, thus a NaN gives `false`. The first such B gives the result.
+    /// 4. With no such B, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an AXIS_SYMMETRY d node with no star (the original reads a null node).
+    fn large_radius_on_line(&self, q: Id<GNode>, c: Id<GNode>, m: Id<GNode>, p: Id<GNode>, v: f64) -> bool {
+        let line = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::LINE;
+        let on_centre = |s: &Self, a: Id<GNode>| {
+            s.active_stack(a, ConstraintKind::COINCIDENT).into_iter().any(|h| {
+                let x = s.other_node(h);
+                s.geometry(x).kind == GeometryKind::POINT && s.concentric(x, c)
+            })
+        };
+        let class_p = self.g_nodes[p].identity_class;
+        let in_class_p = |s: &Self, g: Id<GNode>| {
+            let class = s.g_nodes[g].identity_class;
+            class > 0 && class == class_p
+        };
+        for h in self.active_stack(q, ConstraintKind::COINCIDENT) {
+            let a = self.other_node(h);
+            if !line(self, a) || !on_centre(self, a) {
+                continue;
+            }
+            for k in self.active_stack(a, ConstraintKind::AXIS_SYMMETRY) {
+                let star = self
+                    .star_of_d(self.bonds[k].d_node)
+                    .expect("an AXIS_SYMMETRY d node has a star (slots 282 and 283)");
+                let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+                let g = if in_class_p(self, gact) {
+                    goth
+                } else if in_class_p(self, goth) {
+                    gact
+                } else {
+                    continue;
+                };
+                for j in self.active_stack(g, ConstraintKind::COINCIDENT) {
+                    let b = self.other_node(j);
+                    if !line(self, b) || !on_centre(self, b) {
+                        continue;
+                    }
+                    let resolutions = &self.globals.resolutions;
+                    let t = resolutions.linear / (10.0 * resolutions.angular);
+                    if self.perpendicular(b, m) {
+                        return v > t;
+                    }
+                    let angle = self
+                        .active_bonds(b)
+                        .into_iter()
+                        .find(|&x| self.d_angle(self.bonds[x].d_node) && self.other_node(x) == m);
+                    if let Some(x) = angle {
+                        let a = self.solved_value(self.bonds[x].d_node);
+                        return d3u::maths::tan(a.abs() * 0.5) * v > t;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// The members of the loop "implied_circle_on_line_1" of a figure with the TANGENT bond `tangent` of the circle C:
@@ -516,6 +634,20 @@ mod tests {
         assert!(!s.prune_implied_circle_on_curve(p, false));
         assert_eq!(s.d_status(point_m), NodeStatus::Pruned as i32);
         assert!(s.d_nodes[point_m].bonds.iter().all(|&h| s.bonds[h].passive));
+    }
+
+    #[test]
+    fn a_distance_to_a_point_on_the_tangent_line_with_no_symmetry_axis_is_not_a_large_radius() {
+        let (mut s, point_m, [_, line, point, _, _]) = figure();
+        s.app.shapes.insert(6, Shape::Point([2.0, 0.0]));
+        s.app.dimensions.insert(26, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(27, (DType::Distance, 2.0));
+        let q = s.add_g(AppPtr::from_addr(6)).expect("a point");
+        s.add_d(AppPtr::from_addr(26), q, line).expect("a coincident");
+        s.add_d(AppPtr::from_addr(27), point, q).expect("a distance");
+        let p = s.main;
+        assert!(!s.prune_implied_circle_on_curve(p, false));
+        assert_eq!(s.d_status(point_m), NodeStatus::Pruned as i32);
     }
 
     #[test]

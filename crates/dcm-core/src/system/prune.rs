@@ -791,7 +791,7 @@ impl<F: Application> System<F> {
     ///
     /// As the rules and their guards.
     fn constraints_implied_by_symmetry(&mut self, p: Id<Partition>) -> Pass {
-        self.implied_by_symmetry_before_triangles(p);
+        again(self.implied_by_symmetry_before_triangles(p))?;
         self.self_symmetry_triangles(p, true)?;
         again(self.implied_by_symmetry_after_triangles(p))
     }

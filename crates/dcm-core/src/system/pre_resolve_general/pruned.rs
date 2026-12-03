@@ -29,6 +29,8 @@ use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
 use crate::numeric::equivalence::a_concentric_type;
 use crate::system::System;
+use crate::system::effectively_fixed::geometries_coincident;
+use crate::system::failure::rig::{geometries_concentric, geometries_parallel, geometries_perpendicular};
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 
 /// Bit 1 of the d node flags (+296): a d node between fixed geometries
@@ -346,19 +348,22 @@ impl<F: Application> System<F> {
     /// in the nodes and the bonds of the walks.
     ///
     /// - CONCENTRIC (2): if one of the two nodes is not fixed (+140), `DCM2_g_node::concentric` (0x48d0f0) and
-    ///   [`Self::concentric_path_between`] without `d`. There is no d node.
+    ///   [`Self::concentric_path_between`] without `d`. Two fixed nodes give `DCM2_geometries_concentric(g1, g2, L, A)`
+    ///   (0x85f802) of their geometries. There is no d node.
     /// - COINCIDENT (6): if one of the two nodes has no fixed set (`DCM2_g_node::fixed_set`, 0x5e6aa0),
-    ///   `DCM2_g_node::coincident_to` (0x5f2150) gives the d node.
+    ///   `DCM2_g_node::coincident_to` (0x5f2150) gives the d node. Two fixed sets give `DCM2_geometries_coincident(F1,
+    ///   F2, L, A)` (0x85f6f5) of the geometries of the sets, with no d node.
     /// - PARALLEL (4) and PERPENDICULAR (5): if one of the two nodes has no fixed set, `DCM2_g_node::parallel`
     ///   (0x48d0b0) or `perpendicular` (0x48d0d0) of the classes, and [`Self::path_between`] with the bond type 3
-    ///   ([`Self::am_i_of_type`] 3) without `d`. There is no d node.
+    ///   ([`Self::am_i_of_type`] 3) without `d`. Two fixed sets give `DCM2_geometries_parallel` or
+    ///   `DCM2_geometries_perpendicular` of their geometries. There is no d node.
     /// - Each other type that is not 7 gives `None`.
+    ///
+    /// L and A are the linear and the angular resolutions of the manager globals of `a1` (+64, +88 and +96).
     ///
     /// # Panics
     ///
-    /// For two fixed nodes or two fixed sets (`DCM2_geometries_concentric` at 0x85f802, `DCM2_geometries_coincident` at
-    /// 0x85f6f5, and `DCM2_geometries_parallel` or `DCM2_geometries_perpendicular`), and for the type 7 (TANGENT): task
-    /// B.4.
+    /// For the type 7 (TANGENT): task B.4.
     #[must_use]
     pub fn are_constrained(
         &self,
@@ -367,29 +372,36 @@ impl<F: Application> System<F> {
         kind: ConstraintKind,
         d: Id<DNode>,
     ) -> Option<Option<Id<DNode>>> {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let fixed_sets = || Some((self.fixed_set_node(a1, None)?, self.fixed_set_node(a2, None)?));
         match kind {
             ConstraintKind::CONCENTRIC => {
                 let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED;
-                assert!(
-                    !fixed(a1) || !fixed(a2),
-                    "DCM2_geometries_concentric of two fixed nodes in are_constrained (0x85f802) comes with task B.4"
-                );
+                if fixed(a1) && fixed(a2) {
+                    let (g1, g2) = (self.bond_geometry(a1), self.bond_geometry(a2));
+                    return geometries_concentric(&g1, &g2, r.linear, &view).then_some(None);
+                }
                 (self.concentric(a1, a2) && self.concentric_path_between(a1, a2, d)).then_some(None)
             }
             ConstraintKind::COINCIDENT => {
-                assert!(
-                    self.fixed_set_node(a1, None).is_none() || self.fixed_set_node(a2, None).is_none(),
-                    "DCM2_geometries_coincident of two fixed sets in are_constrained (0x85f6f5) comes with task B.4"
-                );
+                if let Some((f1, f2)) = fixed_sets() {
+                    let (g1, g2) = (self.bond_geometry(f1), self.bond_geometry(f2));
+                    return geometries_coincident(&g1, &g2, r.linear, r.angular, &view).then_some(None);
+                }
                 self.coincident_d_node(a1, a2).map(Some)
             }
             ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR => {
                 let parallel = kind == ConstraintKind::PARALLEL;
-                assert!(
-                    self.fixed_set_node(a1, None).is_none() || self.fixed_set_node(a2, None).is_none(),
-                    "DCM2_geometries_parallel or DCM2_geometries_perpendicular of two fixed sets in are_constrained \
-                     (0x85f5b0) comes with task B.4"
-                );
+                if let Some((f1, f2)) = fixed_sets() {
+                    let (g1, g2) = (self.bond_geometry(f1), self.bond_geometry(f2));
+                    let result = if parallel {
+                        geometries_parallel(&g1, &g2, r.angular, &view)
+                    } else {
+                        geometries_perpendicular(&g1, &g2, r.angular, &view)
+                    };
+                    return result.then_some(None);
+                }
                 let classes = if parallel {
                     self.g_parallel(a1, a2)
                 } else {
