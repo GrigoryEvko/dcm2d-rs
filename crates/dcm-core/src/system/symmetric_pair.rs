@@ -1680,20 +1680,38 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 156 (`effective_value`) of the d node of the support `h`, with the circle root 1 and the values of the two
-    /// ends in the present view. O(1).
+    /// ends in the present view. O(log n) in the renormalised d nodes.
+    ///
+    /// A renormalised d node gives `DCM2_renormalise_d_node::effective_value` (0x403ae0,
+    /// [`Self::renormalised_effective_written`]), and an internal equal distance gives
+    /// `DCM2_equal_distance_handler::effective_value` (0x46edb0, [`Self::equal_distance_effective_value`], the type
+    /// DISTANCE), which writes the size into the dimension data. `gdb` measured the CAD models of the seeds 1341, 4552,
+    /// 31623, and 36317 (0x403ae0) and 26538 (0x46edb0) from `DCM2_symmetric_pair::compute_root` (0xae34b0, task
+    /// C.1ih).
     ///
     /// # Panics
     ///
-    /// For a renormalised d node or an internal equal distance, whose loader writes the system (task B.5).
-    fn pair_support_value(&self, h: Id<Bond>) -> crate::measure::residual::EffectiveValue {
+    /// For a renormalised d node whose ring has no active member (0x403c08, task B.4), and as the two slots.
+    fn pair_support_value(&mut self, h: Id<Bond>) -> crate::measure::residual::EffectiveValue {
         let d = self.bonds[h].d_node;
+        if self.loader_writes(d) {
+            if self.split_nodes.renormalised.contains_key(&d) {
+                return self.renormalised_effective_written(d).unwrap_or_else(|| {
+                    panic!(
+                        "DCM2_renormalise_d_node::effective_value (0x403ae0) of a d node whose ring has no active \
+                         member (0x403c08) comes with task B.4"
+                    )
+                });
+            }
+            let (valid, value) = self.equal_distance_effective_value(d);
+            return crate::measure::residual::EffectiveValue {
+                kind: ConstraintKind::DISTANCE,
+                value,
+                valid,
+            };
+        }
         let dn = &self.d_nodes[d];
         let (e1, e2) = (self.bonds[dn.bonds[0]].g_node, self.bonds[dn.bonds[1]].g_node);
-        assert!(
-            !self.loader_writes(d),
-            "slot 156 of a renormalised d node or an internal equal distance in the supports of a symmetric pair comes \
-             with task B.5"
-        );
         d_node_effective_value(
             &dn.data,
             CircleRoot(dn.circle_roots[1]),
@@ -1829,9 +1847,10 @@ impl<F: Application> System<F> {
     fn pair_one_support(&mut self, star: Id<GNode>, h: Id<Bond>, root: i32) -> TStatus {
         let d = self.bonds[h].d_node;
         let (own, other, axis) = (self.bonds[h].g_node, self.other_node(h), self.star_third_node(star));
+        // Slot 156 writes the dimension data of an internal equal distance, and B1 reads the data after the write.
+        let ev = self.pair_support_value(h);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
-        let ev = self.pair_support_value(h);
         if !ev.valid {
             return TStatus::Failed;
         }
