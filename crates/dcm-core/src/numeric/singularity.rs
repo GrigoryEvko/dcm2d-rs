@@ -609,8 +609,8 @@ impl<F: Application> System<F> {
         if row.equal_derivative.is_some() {
             return true;
         }
-        // Slot 288 of a parameter row (0x703930) is empty: no entry and no failure.
-        if row.parameter.is_some() {
+        // Slot 288 of a parameter row and of a scale row (0x703930) is empty: no entry and no failure.
+        if row.parameter.is_some() || row.scale.is_some() {
             return false;
         }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, component) {
@@ -634,8 +634,8 @@ impl<F: Application> System<F> {
     /// geometries ([`Self::second_row_geometries`]). A parametric row (0x704460) adds its two ends and the columns of
     /// its free help parameters.
     fn non_zero_2nd_derivative_entries(&self, s: &Subdiagram, row: &MatrixRow, n: usize) -> Vec<usize> {
-        // Slot 296 of an equal derivative row and of a parameter row is the base function (0x703940).
-        if row.equal_derivative.is_some() || row.parameter.is_some() {
+        // Slot 296 of an equal derivative row, of a parameter row, and of a scale row is the base function (0x703940).
+        if row.equal_derivative.is_some() || row.parameter.is_some() || row.scale.is_some() {
             return Vec::new();
         }
         let ends: Vec<Id<GNode>> = match (row.d, &row.pp_on_l, self.second_row_geometries(row)) {

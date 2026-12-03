@@ -825,8 +825,8 @@ impl<F: Application> System<F> {
             return;
         }
         // Slot 288 of an equal derivative row is 0x704cb0: the flag becomes 1, and no entry changes. Slot 288 of a
-        // parameter row (0x703930) is empty.
-        if row.equal_derivative.is_some() || row.parameter.is_some() {
+        // parameter row and of a scale row (0x703930) is empty.
+        if row.equal_derivative.is_some() || row.parameter.is_some() || row.scale.is_some() {
             return;
         }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, k) {

@@ -128,6 +128,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_fixed_parameter_row` (vtable 0xded7c0) or a `DCM2_equal_parameter_row` (vtable 0xdeda80),
     /// or `None` for the other rows. `d` is the PARAMETER_VALUE d node of the row. Refer to `numeric/parameter_row.rs`.
     pub parameter: Option<Box<ParameterRow>>,
+    /// The fields of a `DCM2_scale_row` (vtable 0xdeca00), or `None` for the other rows. The row has no v record:
+    /// `v` is `usize::MAX`, and no slot of the row reads `d`. Refer to `numeric/scale_row.rs`.
+    pub scale: Option<super::scale_row::ScaleRow>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -166,6 +169,7 @@ impl MatrixRow {
             midstar: None,
             equal_derivative: None,
             parameter: None,
+            scale: None,
             occ: false,
         }
     }
@@ -201,6 +205,7 @@ impl MatrixRow {
             midstar: None,
             equal_derivative: None,
             parameter: None,
+            scale: None,
             occ: false,
         }
     }
@@ -209,10 +214,14 @@ impl MatrixRow {
     ///
     /// # Panics
     ///
-    /// For a radius row, a singular tangent row, a pattern row, and a parametric row. `reader` names the function of
-    /// the original that reads the row, with its address.
+    /// For a radius row, a singular tangent row, a pattern row, a parametric row, and a scale row. `reader` names the
+    /// function of the original that reads the row, with its address.
     #[must_use]
     pub fn d_node(&self, reader: &str) -> Id<DNode> {
+        assert!(
+            self.scale.is_none(),
+            "{reader} of a scale row (vtable 0xdeca00) is not in the slice"
+        );
         assert!(
             self.parametric.is_none(),
             "{reader} of a parametric row: the slot of DCM2_parametric_row (vtable 0xdeb0a0) comes with task N.3"
@@ -568,7 +577,9 @@ impl<F: Application> System<F> {
         self.parameter_get_parameters(s);
         Self::allocate_row_variables(s);
         if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
+            // LABEL_188: the qword +152 gets (1, 1), thus m and +156 increase by 1.
             self.make_scale_row(s, "process_for_compute", 0xac_9f37);
+            s.m_156 += 1;
         }
         s.side = s.m.max(s.n);
         self.initialise_variables(s);

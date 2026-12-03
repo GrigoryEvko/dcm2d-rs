@@ -203,6 +203,10 @@ impl<F: Application> System<F> {
     /// - `DCM2_radius_row::set_overdefined` (0x6cf860): slot 232 of the r node with the status 3.
     /// - `DCM2_singular_tangent_row::set_overdefined` (0x6d20a0): [`Self::singular_tangent_row_set_overdefined`].
     pub fn row_set_overdefined(&mut self, s: &Subdiagram, row: &MatrixRow) {
+        // Slot 408 of a scale row is 0x6cf370, one `retn`.
+        if row.scale.is_some() {
+            return;
+        }
         if let Some(pp) = &row.pp_on_l {
             let VNode::D(d) = row.d else {
                 panic!("a DCM2_pp_on_l_row has a d node")

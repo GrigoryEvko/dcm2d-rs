@@ -742,7 +742,8 @@ impl<F: Application> System<F> {
                 self.parametric_variables_at_compute_success(s, p);
                 continue;
             }
-            let dimension_row = row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none();
+            let dimension_row =
+                row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none() && row.scale.is_none();
             if let VNode::D(d) = row.d
                 && dimension_row
                 && self.an_internal_equal_distance(d)

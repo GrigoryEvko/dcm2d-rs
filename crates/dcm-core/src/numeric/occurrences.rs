@@ -77,7 +77,7 @@ impl<F: Application> System<F> {
     /// - A dimension row and a parametric row (0x6d5ec0): `true` if slot 632 is `false`. Else the opposite of
     ///   [`Self::add_yet`], because slot 592 gives 0.
     /// - An equal derivative row (0x6cfc70): [`Self::equal_derivative_omit_from_solve_constraints`].
-    /// - A parameter row (0x6cfc60): `level != 0`.
+    /// - A parameter row and a scale row (0x6cfc60): `level != 0`.
     /// - A singular tangent row (0x6cfc40): `level != 3`.
     #[must_use]
     pub fn omit_from_solve_constraints(&self, s: &Subdiagram, at: RowAt, level: i32) -> bool {
@@ -91,6 +91,10 @@ impl<F: Application> System<F> {
         // only the level 3 adds the row.
         if row.singular.is_some() {
             return level != 3;
+        }
+        // Slot 448 of a scale row is `DCM2_parameter_row::omit_from_solve_constraints` (0x6cfc60).
+        if row.scale.is_some() {
+            return level != 0;
         }
         if row.pattern.is_some() {
             // `DCM2_star_row::omit_from_solve_constraints` (0x6d9000): slot 592 (`preferred_occ_row`) first.
@@ -354,8 +358,13 @@ impl<F: Application> System<F> {
     ///   node of the first bond of the third star d node (+544) of its star has the global fixed state 1.
     /// - An equal derivative row (0x6d3240): [`Self::equal_derivative_possible_occ_row`].
     /// - A parameter row (0x6d5f30, 0x6cfce0): [`Self::parameter_possible_occ_row`].
+    /// - A scale row (0x6cfce0): `false`.
     #[must_use]
     pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
+        // Slot 584 of a scale row is 0x6cfce0, which gives 0.
+        if row.scale.is_some() {
+            return false;
+        }
         if row.parametric.is_some() || row.singular.is_some() {
             return self.globals.use_best_code;
         }
@@ -396,7 +405,8 @@ impl<F: Application> System<F> {
     /// (`DCM2_star_row::mark_occ_row`, 0x6d66f0) calls `mark_occ_vn` for each of the three star d nodes of its star
     /// (+528, +536, and +544), with the numbers of the row. A midstar row has the steps of the dimension row, and its
     /// slot 608 (`DCM2_midstar_row::mark_occ_vn`, 0x6d2b50) calls the base `mark_occ_vn` for each of the three star d
-    /// nodes of the star of its d node (slot 297).
+    /// nodes of the star of its d node (slot 297). A scale row has the base function (0x6d5b00), which writes the
+    /// numbers and calls no `mark_occ_vn`.
     ///
     /// # Panics
     ///
@@ -418,6 +428,10 @@ impl<F: Application> System<F> {
         match usize::try_from(k) {
             Ok(k) => row.numbers[k] = number,
             Err(_) => row.omit_row(number),
+        }
+        // The base `DCM2_matrix_row::mark_occ_row` (0x6d5b00) of a scale row writes only the numbers.
+        if row.scale.is_some() {
+            return;
         }
         let negative = i32::try_from(row.numbers.iter().filter(|&&x| x < 0).count()).unwrap_or(i32::MAX);
         let records = match row.pattern.or(row.midstar) {
