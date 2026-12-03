@@ -304,7 +304,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node that is not a geometry or an equal size, for a node with a cf list (an e node or a variable of a
+    /// For a node that is not a geometry, a star node, or an equal size, for a node with a cf list (an e node or a variable of a
     /// dimension), for a d node with a variable (task N.3), for a bond of a node to itself, and where the hits panic.
     fn scalable_walk(&mut self, walk: &mut ScalableWalk, g: Id<GNode>, caller: WalkCaller) {
         if !walk.flagged.insert(g) {
@@ -353,10 +353,15 @@ impl<F: Application> System<F> {
             return;
         }
         let node = &self.g_nodes[g];
+        // A star node (the type 15) has the base node data walk (`DCM2_g_node_data::all_connected`, 0x5df9b0): `g_hit`
+        // of the computing object data (0x26ade0) gives it the computing object, `g_hit` of the scale data (0x26a9f0)
+        // does not change it (the type bit 0x2000), and the walk goes through its star bonds. Measured with `gdb` in
+        // the CAD models 989, 3068, 4407, 7463, 7913, 26668, 32415, and 39857: the hits of 0x26ade0 are points, lines,
+        // star nodes, and one linear pattern.
+        let star = node.star.is_some();
         if self.is_variable_g(g)
-            || node.star.is_some()
             || node.scalable.is_some()
-            || self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0
+            || (self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 && !star)
             || !self.cf_list(g).is_empty()
         {
             not_ported(
