@@ -252,17 +252,20 @@ fn r_ll_ppa(a: &BondData, b: &BondData) -> i32 {
 /// t2 (slot 61 with the sides of `pn_discon_side_f`). The result is −1 if a relax fails or if L > |P1 − P2| (`comisd`
 /// with `ja`, thus a NaN gives 0), else 0. O(k) in the iterations of the two relax functions.
 ///
-/// The original compares the pointers of the two partners (+8). The port compares the kinds, then the addresses of
-/// the curves of two splines ([`crate::construct::spline_root::SplineRef`]).
+/// The original compares the pointers of the two partners (+8). The port compares the kinds, then the identities of
+/// two geometries of the system ([`BondGeometry::identity`] and the copy flag), else the addresses of the curves of
+/// two splines ([`crate::construct::spline_root::SplineRef`]) or of two parametric curves.
 ///
 /// # Panics
 ///
-/// For two partners of the same type that are not splines (the port keeps no identity of a bond geometry), for a
-/// bond with no partner or no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
+/// For two partners of the same type with no identity that are not splines or parametric curves, for a bond with no
+/// partner or no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
 fn r_pp_papa(a: &BondData, b: &BondData) -> i32 {
     let (x, y) = (a.fixed(), b.fixed());
     let same = x.kind == y.kind
         && match (x.spline, y.spline, x.parametric, y.parametric) {
+            // Two geometries of the system: the compare of their identities. A copy is a different geometry.
+            _ if x.identity.is_some() && y.identity.is_some() => x.identity == y.identity && x.copy == y.copy,
             (Some(p), Some(q), _, _) => p == q,
             // Two parametric curves of the application: the compare of the addresses of their data.
             (_, _, Some(p), Some(q)) => p == q,
@@ -463,7 +466,7 @@ pub fn r_1d_1a(d: &BondData, a: &BondData, flag: Option<&mut bool>) -> i32 {
 /// | 48 (P / P / C) | `DCM2_t_pp_ppa(A, B)`, or `DCM2_t_pp_pel(A, B)` |
 /// | 49 (L / P / C) | `DCM2_t_ll_ppa(A, B)` |
 /// | 52 (P / L / C) | `DCM2_t_pp_lpa(A, B)` |
-/// | 60 (P / C / C) | `DCM2_t_pp_papa(A, B)` (0x791950) |
+/// | 60 (P / C / C) | `DCM2_t_pp_papa(A, B)` (0x791950, [`super::pp_papa::t_pp_papa`]) |
 /// | 61 (L / C / C) | `DCM2_t_ll_papa(A, B)` (0x792be0) |
 ///
 /// `DCM2_t_pp_pel` is the form of an ellipse partner (the type 3, `gm_type_f`) with no lower and no upper extension
@@ -503,7 +506,7 @@ pub fn t_2d(
         0x31 => curve_form("DCM2_t_ll_ppa", b, 0x79_0460),
         0x1C => super::pp_lpa::t_pp_lpa(b, a, root, t),
         0x34 => super::pp_lpa::t_pp_lpa(a, b, root, t),
-        0x3C => curve_form("DCM2_t_pp_papa", a, 0x79_1950),
+        0x3C => super::pp_papa::t_pp_papa(a, b, t),
         0x3D => curve_form("DCM2_t_ll_papa", a, 0x79_2be0),
         0x10 => t_pp_pl(a, b, root, t),
         0x14 => t_pp_ll(a, b, root, t),
@@ -534,10 +537,11 @@ fn partner_words(kind: GeometryKind) -> &'static str {
 /// 12 and 48 give `t_pp_pel` for an ellipse partner (the type 3, `gm_type_f`) and else `t_pp_ppa`, 28 and 52 give
 /// `t_pp_lpa`. The bonds are in the sequence of [`t_2d`].
 ///
+/// The index 60 (`DCM2_t_pp_papa_translate`, 0x792930) calls `globals_seed` and then [`super::pp_papa::t_pp_papa`].
+///
 /// # Panics
 ///
-/// For the indexes 3 (`DCM2_t_papa_pp_translate`, 0x792970) and 60 (`DCM2_t_pp_papa_translate`, 0x792930): task
-/// G.7. For 17 and 21: `t_ll_pl_translate` (0xb24640) and `t_ll_ll_translate` (0xb24ac0) intersect lines with
+/// For the index 3 (`DCM2_t_papa_pp_translate`, 0x792970): task G.7. For 17 and 21: `t_ll_pl_translate` (0xb24640) and `t_ll_ll_translate` (0xb24ac0) intersect lines with
 /// `DCM2_lines_intersect` and `DCM2_ray_2d::intersects`, which this function does not have. Also for the panics of
 /// the curve forms.
 pub fn t_2d_translate(a: &mut BondData, b: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
@@ -564,7 +568,7 @@ pub fn t_2d_translate(a: &mut BondData, b: &mut BondData, root: i32, t: &mut Tra
         0x30 => super::pp_ppa::t_pp_ppa(a, b, root, t),
         0x1C => super::pp_lpa::t_pp_lpa(b, a, root, t),
         0x34 => super::pp_lpa::t_pp_lpa(a, b, root, t),
-        0x3C => not_ported("DCM2_t_pp_papa_translate of t_2d_translate", 0x79_2930, "G.7"),
+        0x3C => super::pp_papa::t_pp_papa(a, b, t),
         _ => TStatus::Failed,
     }
 }

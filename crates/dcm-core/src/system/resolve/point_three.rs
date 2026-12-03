@@ -119,6 +119,81 @@ impl<F: Application> System<F> {
         counts.active_hes == 2 && counts.active_radius == 0 && self.g_nodes[size].bond_counts.0[0] == 0 && counts.free
     }
 
+    /// `DCM2_midpoint_misc::ed_pairs(h1, h2, h3, h4, &a, &b, &c, &d)` (0x6ecdf0): the four bonds as two pairs (a, b)
+    /// and (c, d), each pair of one equal distance class (`class_number`, 0x40b820). O(1).
+    ///
+    /// Each d node must be an internal equal dimension. a is h1. The partner b of h1 is the first of h2, h3, and h4
+    /// with the class of h1. The other two keep their sequence as c and d, and they must have one class. Else `None`.
+    fn ed_pairs(&self, h: [Id<Bond>; 4]) -> Option<[Id<Bond>; 4]> {
+        if !h
+            .iter()
+            .all(|&x| self.an_internal_equal_dimension(self.bonds[x].d_node))
+        {
+            return None;
+        }
+        let class = |x: Id<Bond>| self.class_number(self.bonds[x].d_node);
+        let [h1, h2, h3, h4] = h;
+        let c1 = class(h1);
+        let pairs = if c1 == class(h2) {
+            [h1, h2, h3, h4]
+        } else if c1 == class(h3) {
+            [h1, h3, h2, h4]
+        } else if c1 == class(h4) {
+            [h1, h4, h2, h3]
+        } else {
+            return None;
+        };
+        (class(pairs[2]) == class(pairs[3])).then_some(pairs)
+    }
+
+    /// `DCM2_resolving_util::point_4ed_supports_ok()` (0x924730): `true` if the four bonds of the util `u` are two
+    /// pairs of internal distances of two different equal distances, each with two active hes nodes, to partners
+    /// that are not equivalent in pairs. O(h + b) in the hes nodes and the bonds of the two equal sizes.
+    ///
+    /// 1. The util has four bonds. [`Self::ed_pairs`] of the array (index 0 is the top of the stack) gives the pairs
+    ///    (a, b) and (c, d). Else `false`.
+    /// 2. The class numbers of the d nodes of a and c are different.
+    /// 3. `DCM2_equal_size_util` (0x486770) of the equal size (slot 77) of the d node of a, then of c, counts 2 active
+    ///    hes nodes (+1064).
+    /// 4. With A, B, C, and D the partners: `false` if the type of A is not the type of B, if the type of C is not the
+    ///    type of D, or if A is equivalent to C and B to D (`DCM2_g_node::equivalent`). Else, if A is equivalent to D,
+    ///    the result is that B is not equivalent to C. Else `true`.
+    ///
+    /// # Panics
+    ///
+    /// For an internal distance with no equal size, and for an equal size with identicals (the stack of
+    /// `DCM2_equal_size_util`, task B.4).
+    pub(crate) fn point_4ed_supports_ok(&self, u: &ResolvingUtil) -> bool {
+        let [h4, h3, h2, h1] = u.bonds[..] else {
+            return false;
+        };
+        let Some([a, b, c, d]) = self.ed_pairs([h1, h2, h3, h4]) else {
+            return false;
+        };
+        let (da, dc) = (self.bonds[a].d_node, self.bonds[c].d_node);
+        if self.class_number(da) == self.class_number(dc) {
+            return false;
+        }
+        let hes = |x| {
+            let size = self
+                .equal_size_of_d(x)
+                .expect("an internal equal dimension of point_4ed_supports_ok (0x924730) has its equal size");
+            self.equal_size_util_counts(size).active_hes
+        };
+        if hes(da) != 2 || hes(dc) != 2 {
+            return false;
+        }
+        let [pa, pb, pc, pd] = [a, b, c, d].map(|x| self.other_node(x));
+        let kind = |g: Id<GNode>| self.geometry(g).kind;
+        if kind(pb) != kind(pa) || kind(pd) != kind(pc) || (self.equivalent(pa, pc) && self.equivalent(pb, pd)) {
+            return false;
+        }
+        if self.equivalent(pa, pd) {
+            return !self.equivalent(pb, pc);
+        }
+        true
+    }
+
     /// `DCM2_resolving_util::two_equal_d_plus_one_set_resolvable()` (0x9246e0): `false` if the g node of a bond of
     /// the util `u` (h +8 → +24) is not a point (the raw type at geometry +24), else
     /// [`Self::two_equal_d_plus_one_resolvable`]. O(n) in the bonds, plus the callee.

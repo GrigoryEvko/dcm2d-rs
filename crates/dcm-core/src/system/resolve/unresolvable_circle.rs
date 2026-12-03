@@ -51,7 +51,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The d node types 47 and 48 (the midpoint stars) go to other paths. The type 75 of the bond 2 or 3 gives
     ///    `true`, and of the bond 1 `false`.
-    /// 2. A partner that is an alias parametric (`an_alias_parametric`) goes to the path of `LABEL_10`.
+    /// 2. A partner that is an alias parametric (`an_alias_parametric`) goes to the path of `LABEL_10`
+    ///    ([`Self::unresolvable_circle_parametric`]).
     /// 3. The code is `784·a1 + 28·a2 + a3`, with a the alias of the partner of each bond (geometry slot 3). Each
     ///    bond with `would_be_to_circle_centre` adds its part of [`TO_CENTRE`].
     /// 4. A d node of the type 12 (`EQUAL_RADIUS`) gives `false`.
@@ -62,7 +63,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the midpoint stars (task B.4), for an alias parametric partner (task B.3), and as
+    /// For the midpoint stars (task B.4), and as [`Self::unresolvable_circle_parametric`] and
     /// [`Self::unresolvable_circle_code`].
     pub(super) fn unresolvable_circle(&mut self, g: Id<GNode>, h: [Id<Bond>; 3]) -> bool {
         let t = h.map(|x| self.d_nodes[self.bonds[x].d_node].kind.0);
@@ -77,11 +78,7 @@ impl<F: Application> System<F> {
         }
         let o = h.map(|x| self.other_node(x));
         if o.iter().any(|&x| self.an_alias_parametric(x)) {
-            not_in_slice(
-                "the alias parametric partners of DCM2_unresolvable_circle (LABEL_10)",
-                0xb6_5bdd,
-                "B.3",
-            );
+            return self.unresolvable_circle_parametric(g, h, o);
         }
         let alias = |x: Id<GNode>| self.geometry(x).kind.class_alias().0;
         let mut code = alias(o[0])
@@ -97,6 +94,58 @@ impl<F: Application> System<F> {
             return false;
         }
         self.unresolvable_circle_code(g, h, code, t, o)
+    }
+
+    /// `LABEL_10` of `DCM2_unresolvable_circle` (0xb65ac0, at 0xb65bdd): a partner `o` of the bonds `h` of the circle
+    /// `g` is an alias parametric. O(b) in the bonds of the partners and their dependees, plus the walk and the rank
+    /// test of a local subdiagram.
+    ///
+    /// 1. With a1, a2, and a3 the aliases of the partners (geometry slot 3): the result is `false` unless (a2 and a3
+    ///    are not 0, or a1 is not 0) and a2 or a3 is not 0, or a bond is to the centre of the circle
+    ///    (`would_be_to_circle_centre`, the bonds 1, 2, and 3 in this sequence).
+    /// 2. A partner that is an alias parametric and that can change (`DCM2_g_node_util::dont_change`, 0x607600,
+    ///    [`Self::dont_change`] is `false`) gives `true`. The partners go from 1 to 3.
+    /// 3. Else a local subdiagram of `g` with the set bond type 0 (`DCM2_local_subdiagram(system, g, 0, false,
+    ///    false)`, 0x6839b0) and its `mark_resolved(null, false)` (0x683c90). The result is `true` if that state is not
+    ///    1.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the walk and the rank test of the local subdiagram.
+    fn unresolvable_circle_parametric(&mut self, g: Id<GNode>, h: [Id<Bond>; 3], o: [Id<GNode>; 3]) -> bool {
+        let alias = |x: Id<GNode>| self.geometry(x).kind.class_alias().0;
+        let [a1, a2, a3] = o.map(alias);
+        let aliases = ((a3 != 0 && a2 != 0) || a1 != 0) && (a2 | a3) != 0;
+        if !aliases && !h.iter().any(|&x| self.would_be_to_circle_centre(x, g)) {
+            return false;
+        }
+        if o.iter().any(|&x| self.an_alias_parametric(x) && !self.dont_change(x)) {
+            return true;
+        }
+        self.note_subdiagram();
+        let mut s = crate::system::local_subdiagram::new_local_subdiagram_of_kind(g, 0);
+        // The original gives a null estimate. The state does not read the estimate.
+        let mut estimate = 0.0;
+        self.local_mark_resolved(&mut s, &mut estimate, false) != 1
+    }
+
+    /// `DCM2_g_node_util::dont_change(g)` (0x607600): `true` if the node cannot change in the resolve. O(b) in the
+    /// bonds of `g` and of its dependees.
+    ///
+    /// 1. Slot 94 (`unmovable(null)`, [`Self::unmovable`]) gives `true`: `true`.
+    /// 2. `DCM2_g_node::resolving_bias(null)` (0x5f60d0) gives 2: `true`.
+    /// 3. Else `stack_all_dependees(stack, false)` (0x5f6590) of `g`: the result is `true` if the stack has a node and
+    ///    each node of it is fixed (+140 = 0) or has the resolving bias 2. An empty stack gives `false`.
+    pub(crate) fn dont_change(&self, g: Id<GNode>) -> bool {
+        if self.unmovable(g) || self.resolving_bias_kind(g) == 2 {
+            return true;
+        }
+        let mut stack = Vec::new();
+        self.stack_all_unmarked_dependees(g, &mut stack, false);
+        !stack.is_empty()
+            && stack
+                .iter()
+                .all(|&x| self.g_nodes[x].fixed == FixedState::FIXED || self.resolving_bias_kind(x) == 2)
     }
 
     /// The switch of `DCM2_unresolvable_circle` (0xb65ac0, the decompiled lines 236 to 453) for the code `code`, the

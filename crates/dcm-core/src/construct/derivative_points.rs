@@ -43,7 +43,7 @@ pub struct Nr2Info {
 /// # Panics
 ///
 /// For a geometry that is not an ellipse or a spline (task B.3).
-fn curve_limits(curve: &BondGeometry, globals: &BondGlobals) -> (ParametricLimits, f64) {
+pub(crate) fn curve_limits(curve: &BondGeometry, globals: &BondGlobals) -> (ParametricLimits, f64) {
     let limits = match curve.kind {
         GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
         GeometryKind::SPLINE => curve.spline_limits(),
@@ -245,7 +245,7 @@ impl Nr2Interface for CurvPointsData<'_> {
 
 /// Slot 199 (`bounds_handler`) of a curve: `None` for an ellipse (the handler +456 is null), the limits of a spline.
 /// O(1).
-fn curve_bounds(curve: &BondGeometry) -> Option<Nr1Limits> {
+pub(crate) fn curve_bounds(curve: &BondGeometry) -> Option<Nr1Limits> {
     (curve.kind == GeometryKind::SPLINE).then(|| {
         let limits = curve.spline_limits();
         Nr1Limits::Curve {
@@ -256,7 +256,7 @@ fn curve_bounds(curve: &BondGeometry) -> Option<Nr1Limits> {
 }
 
 /// The geometry of a variable of the solve: the type and the parametric accuracy (slot 187). O(1).
-fn nr_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
+pub(crate) fn nr_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
     Nr1Geometry {
         kind: curve.kind,
         accuracy: curve_limits(curve, globals).1,

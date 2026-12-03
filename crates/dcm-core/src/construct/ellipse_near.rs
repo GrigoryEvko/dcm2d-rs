@@ -359,31 +359,42 @@ impl Nr2Interface for EllEllTurnPtData<'_> {
 
 /// `ellipse_ellipse_tp(e1, e2, t1, t2, &o1, &o2, null)` (0x446720, static): the 2-D Newton solve of
 /// [`EllEllTurnPtData`] from (t1, t2) (`DCM2_newtraph_2D::run_solver` with the manager and g2 globals of `e1`). The
-/// result is the solution (o1, o2). O(k) in the iterations of the solve, a maximum of 40.
+/// result is the success and (o1, o2). O(k) in the iterations of the solve, a maximum of 40.
+///
+/// A failed solve calls `DCM2_geometry::identical(e1, e2)` (0x5c49f0, with L and A of the manager globals of `e1`).
+/// Identical ellipses give o1 = t1, o2 = `DCM2_ellipse_parameter(e2, P1 − c2)` (0x4402e0), and the success. P1 is the
+/// point of `e1` at t1 (slot 61 with `true` and the side 2), and c2 is `value(true)` of `e2` (slot 169). Else o1 =
+/// t1, o2 = t2, and the result `false`.
 ///
 /// # Panics
 ///
-/// For a failed solve: the original then calls `DCM2_geometry::identical(e1, e2)` (0x5c49f0), which is not ported
-/// for two ellipses (task B.3). Identical ellipses give o1 = t1 and o2 = `DCM2_ellipse_parameter` of P1(t1) −
-/// `value(true)` of `e2`, and the result `true`. Else o1 = t1, o2 = t2, and the result `false`, which makes the near
-/// point fail. Also for the panics of [`Newton2d::run_solver`].
-fn ellipse_ellipse_tp(e1: &BondGeometry, e2: &BondGeometry, t1: f64, t2: f64, globals: &BondGlobals) -> (f64, f64) {
+/// For the panics of [`Newton2d::run_solver`].
+fn ellipse_ellipse_tp(
+    e1: &BondGeometry,
+    e2: &BondGeometry,
+    t1: f64,
+    t2: f64,
+    globals: &BondGlobals,
+) -> (bool, f64, f64) {
     let mut si = EllEllTurnPtData::new(*e1, *e2, globals);
     let mut solver = Newton2d::default();
-    match solver.run_solver(&mut si, [t1, t2], globals.angular, globals.epsilon) {
-        Some([o1, o2]) => (o1, o2),
-        None => panic!(
-            "DCM2_geometry::identical (0x5c49f0) of two ellipses after a failed solve of ellipse_ellipse_tp \
-             (0x446720) comes with task B.3"
-        ),
+    if let Some([o1, o2]) = solver.run_solver(&mut si, [t1, t2], globals.angular, globals.epsilon) {
+        return (true, o1, o2);
     }
+    let ctx = &globals.view;
+    if !super::identical::identical(e1, e2, globals.linear, globals.angular, false, ctx) {
+        return (false, t1, t2);
+    }
+    let (p1, _) = super::spline_root::parametric_point(e1, ctx, t1, 2);
+    let c2 = e2.value(ctx);
+    (true, t1, super::ellipse::ellipse_parameter(e2, p1 - c2, globals))
 }
 
 /// The case 3 of `DCM2_ellipse_near_point(e1, e2, h1, h2, null)` (0x446980): the near points of two ellipses with no
-/// extension. The result is 1. O(k) in the iterations of the solve.
+/// extension. The result is 1, or 0 if `ellipse_ellipse_tp` fails. O(k) in the iterations of the solve.
 ///
 /// `estimate_near_point` gives the start (t1, t2), and `ellipse_ellipse_tp` the solution (o1, o2). Then `h1` gets
-/// `new_parameter(o1)` and `h2` gets `new_parameter(o2)` (slot 8).
+/// `new_parameter(o1)` and `h2` gets `new_parameter(o2)` (slot 8). A failure does not change `h1` and `h2`.
 ///
 /// `gdb` measured the CAD seed 7060: the start (0x3ff999999999999a, 0x3fd999999999999a), six evaluations, the
 /// solution (0x3ff930a758cb3dce, 0xbf5d8df4e36a2f6b), and the key 0x3fea38c584580a98 of `set_depth`, the same as the
@@ -400,7 +411,10 @@ pub fn ellipses_near_point(
     globals: &BondGlobals,
 ) -> i32 {
     let (t1, t2) = estimate_near_point(e1, e2, &globals.view);
-    let (o1, o2) = ellipse_ellipse_tp(e1, e2, t1, t2, globals);
+    let (ok, o1, o2) = ellipse_ellipse_tp(e1, e2, t1, t2, globals);
+    if !ok {
+        return 0;
+    }
     h1.new_parameter(o1, ParametricLimits::ELLIPSE, globals.epsilon);
     h2.new_parameter(o2, ParametricLimits::ELLIPSE, globals.epsilon);
     1

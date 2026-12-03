@@ -208,13 +208,17 @@ impl<F: Application> System<F> {
     /// If the geometry has no cached value and no answers of the application.
     pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         let geometry = self.geometry(g);
+        let identity = Some(self.g_nodes[g].geometry.slot());
         // A copy of an offset curve (a split child) reads the offset data of its original with its own slots.
         let offset = geometry
             .offset
             .as_deref()
             .or_else(|| geometry.original.and_then(|o| self.geometries[o].offset.as_deref()));
         if let Some(offset) = offset {
-            return self.offset_bond_geometry(geometry, offset);
+            return BondGeometry {
+                identity,
+                ..self.offset_bond_geometry(geometry, offset)
+            };
         }
         // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
@@ -274,6 +278,7 @@ impl<F: Application> System<F> {
                     callbacks: &self.app,
                     accuracy: self.globals.linear_accuracy,
                 }),
+            identity,
         }
     }
 
@@ -307,6 +312,7 @@ impl<F: Application> System<F> {
             }),
             conic: None,
             parametric: None,
+            identity: None,
         }
     }
 
