@@ -318,7 +318,8 @@ impl<F: Application> System<F> {
     ///   +56: the d node of a bond, or the r node of a radius bond.
     /// - The creation number (`DCM2_ap_node::creation_number`, 0x61d9f0) is the creation number of that node.
     ///
-    /// The port has no passive radius bond, thus `activate_all` does nothing on the list +176.
+    /// `activate_all` takes the bonds from the tail to the head. `passify_unusable_radii` (0x62ec60) makes radius
+    /// bonds passive, thus `activate_all` also acts on the list +176 ([`Self::activate_radius_bond`]).
     ///
     /// A set node (a type bit of 0x4000380) first sorts its member list (slot 26) with
     /// [`Self::sort_g_list_in_order_dcm`].
@@ -349,6 +350,12 @@ impl<F: Application> System<F> {
             },
         );
         if let Some(list) = self.g_nodes[g].radius_bonds {
+            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .rev()
+            {
+                self.activate_radius_bond(h);
+            }
             let (g_nodes, geometries, r_nodes) = (&self.g_nodes, &self.geometries, &self.r_nodes);
             sort_in_order_dcm(
                 &mut self.radius_bonds,
@@ -387,6 +394,38 @@ mod tests {
     use super::*;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
+
+    /// The two passive radius bonds of an ellipse become active before the sort, from the tail to the head. The sort
+    /// then puts the newest r node at the head, as `DCM_erase_g` of the ellipse reads it in `cad_22871_30`.
+    #[test]
+    fn the_sort_activates_the_passive_radius_bonds() {
+        use dcm_types::enums::DType;
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([1.0, 0.5], [3.0, 4.0], 3.0, 1.5));
+        app.dimensions.insert(11, (DType::MajorRadius, 3.0));
+        app.dimensions.insert(12, (DType::MinorRadius, 1.5));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let r = [11, 12].map(|a| s.add_r(AppPtr::from_addr(a), e).expect("a radius"));
+        let list = s.g_nodes[e].radius_bonds.expect("the radius bonds");
+        for h in nodes_of(&s.radius_bonds, &s.radius_bond_lists, list) {
+            s.passify_radius_bond(h);
+        }
+        let active = s.g_nodes[e].radius_bond_counts.0[0];
+        let r_of = |s: &System<TestApp>| -> Vec<_> {
+            nodes_of(&s.radius_bonds, &s.radius_bond_lists, list)
+                .into_iter()
+                .map(|h| s.radius_bonds[h].r_node)
+                .collect()
+        };
+        let main = s.main;
+        s.order_dcm(main);
+        assert_eq!(r_of(&s), [r[1], r[0]]);
+        for h in nodes_of(&s.radius_bonds, &s.radius_bond_lists, list) {
+            assert!(!s.radius_bonds[h].passive);
+        }
+        assert_eq!(s.g_nodes[e].radius_bond_counts.0[0], active + 2);
+    }
 
     #[test]
     fn order_dcm_puts_the_larger_x_first_and_keeps_the_state() {

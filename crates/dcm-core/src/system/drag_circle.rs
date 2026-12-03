@@ -166,6 +166,7 @@ impl<F: Application> System<F> {
     /// - A concentric point: [`Self::update_concentric_point`] (0x661610).
     /// - A line of an arc length: [`Self::update_arc_length_line`] (0x661a30).
     /// - A line of a directed distance: [`Self::update_dir_dist_line`] (0x661b40).
+    /// - A line through two points: [`Self::update_pp_line`] (0x661e60).
     ///
     /// # Panics
     ///
@@ -177,6 +178,10 @@ impl<F: Application> System<F> {
         }
         if let Some(line) = self.g_nodes[g].arc_length_line {
             self.update_arc_length_line(g, line);
+            return;
+        }
+        if let Some(points) = self.g_nodes[g].pp_line {
+            self.update_pp_line(g, points);
             return;
         }
         self.update_concentric_point(g);

@@ -475,6 +475,10 @@ pub struct GNode {
     /// The object `DCM2_ig_arc_length_line` at +336 of a line of the construction of an arc length d node, or `None`
     /// for each other node. Refer to [`super::arc_length`].
     pub arc_length_line: Option<super::arc_length::ArcLengthLine>,
+    /// The object `DCM2_ig_pp_line` (vtable 0xd96b80) at +336 of a line through two points of
+    /// `DCM2_new_internal_pp_line` (0x662b50): the two points (+8 and +16), or `None` for each other node. Refer to
+    /// the module `equal_distance_rectangle`.
+    pub pp_line: Option<[Id<GNode>; 2]>,
     /// The object `DCM2_ig_normal_point` or `DCM2_ig_normal_line` at +336 of a point or a line of the construction of
     /// a normal d node, or `None` for each other node. Refer to [`super::normal`].
     pub normal_ig: Option<super::normal::NormalIg>,
@@ -582,6 +586,7 @@ impl GNode {
             angular: None,
             dir_dist_line: None,
             arc_length_line: None,
+            pp_line: None,
             normal_ig: None,
             pp_class: 0,
             radius_freedom: None,

@@ -384,6 +384,107 @@ impl<F: Application> System<F> {
         (inputs, g, self.geometry(g[0]).kind.0, component)
     }
 
+    /// The nodes gact, goth, and the axis of a symmetry row, the type of gact, the star component, and the sign of
+    /// [`SymmetryInputs`], with no read of a geometry. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::symmetry_row_values`].
+    fn symmetry_row_header(&self, star: Id<GNode>) -> ([Id<GNode>; 3], i32, i32, i32) {
+        let g = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
+        assert!(
+            self.geometry(g[2]).kind == GeometryKind::LINE,
+            "a symmetry row (0xdea020) with an axis of the type {} comes with task B.4",
+            self.geometry(g[2]).kind.0
+        );
+        for &x in &g[..2] {
+            let kind = self.geometry(x).kind;
+            assert!(
+                matches!(
+                    kind,
+                    GeometryKind::LINE | GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE
+                ),
+                "a symmetry row (0xdea020) of the type {} comes with task B.4",
+                kind.0
+            );
+        }
+        let origin = self.star_data_of(star).origin;
+        let root = self.d_nodes[origin].data.root(1);
+        let component = self.g_nodes[star]
+            .rigid_star
+            .expect("a symmetry star is a rigid star")
+            .component;
+        (g, self.geometry(g[0]).kind.0, component, 2 * i32::from(root != 2) - 1)
+    }
+
+    /// The reads of the geometries of one row of a symmetry row, in the sequence of the original, and the projected
+    /// point of `centre` onto the axis (only for the equation 3). The fields that the equation does not read stay
+    /// (0, 0). O(1).
+    ///
+    /// The sequence is important for a line with no cache, because each read calls the application. Each row first
+    /// reads the direction of the axis (slot 52, `line_direction(true, true)`). Then:
+    ///
+    /// - `dm_symmetry_residual` (0x3d6040, `residual`): the base point of the axis (slot 51). The equation 0 reads the
+    ///   values (slot 169) of goth and then of gact, the equation 1 of gact and then of goth, the equation 2 the
+    ///   directions of gact and goth, and the equation 3 `DCM2_gm_projected_point(centre, axis)`, the directions of
+    ///   gact and goth, and then their base points.
+    /// - `dm_symmetry_derivatives` (0x3d4590): the equation 0 reads the values of goth and then of gact, the equation
+    ///   1 of gact and then of goth, the equation 2 nothing, and the equation 3 `DCM2_gm_projected_point(centre,
+    ///   axis)` and the directions of gact and goth.
+    fn symmetry_row_reads(
+        &self,
+        g: [Id<GNode>; 3],
+        sign: i32,
+        equation: i32,
+        residual: bool,
+        centre: Vec2,
+    ) -> (SymmetryInputs, Vec2) {
+        let view = self.bond_globals().view;
+        let value = |x: Id<GNode>| self.bond_geometry(x).value(&view);
+        let direction = |x: Id<GNode>| self.bond_geometry(x).line_direction(&view, true, true);
+        let base = |x: Id<GNode>| self.bond_geometry(x).line_base_point(&view);
+        let zero = SymmetryEnd {
+            point: Vec2::ZERO,
+            direction: Vec2::ZERO,
+        };
+        let mut x = SymmetryInputs {
+            ends: [zero; 2],
+            axis: zero,
+            sign,
+            scale: 0.0,
+        };
+        x.axis.direction = direction(g[2]);
+        if residual {
+            x.axis.point = base(g[2]);
+        }
+        let mut projected = Vec2::ZERO;
+        match equation {
+            0 => {
+                x.ends[1].point = value(g[1]);
+                x.ends[0].point = value(g[0]);
+            }
+            1 => {
+                x.ends[0].point = value(g[0]);
+                x.ends[1].point = value(g[1]);
+            }
+            2 if residual => {
+                x.ends[0].direction = direction(g[0]);
+                x.ends[1].direction = direction(g[1]);
+            }
+            3 => {
+                projected = self.symmetry_projected(g[2], centre);
+                x.ends[0].direction = direction(g[0]);
+                x.ends[1].direction = direction(g[1]);
+                if residual {
+                    x.ends[0].point = base(g[0]);
+                    x.ends[1].point = base(g[1]);
+                }
+            }
+            _ => {}
+        }
+        (x, projected)
+    }
+
     /// The projected point of the centre `p` onto the axis of a symmetry row: `DCM2_gm_projected_point` (0x5c4bb0).
     pub(super) fn symmetry_projected(&self, axis: Id<GNode>, p: Vec2) -> Vec2 {
         let view = self.bond_globals().view;
@@ -399,19 +500,15 @@ impl<F: Application> System<F> {
     /// For the panics of the values and of the residual.
     pub fn write_symmetry_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let star = row.pattern.expect("a star row has its star");
-        let (mut x, g, kind, component) = self.symmetry_row_values(star);
-        x.scale = s.scales.scales[0];
+        let (g, kind, component, sign) = self.symmetry_row_header(star);
         let centre = s.size.expect("estimate_size runs before the residuals").centre;
         for (k, &number) in row.numbers.iter().enumerate() {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
             let equation = symmetry_equation(kind, component, i32::try_from(k).unwrap_or(i32::MAX));
-            let projected = if equation == 3 {
-                self.symmetry_projected(g[2], centre)
-            } else {
-                Vec2::ZERO
-            };
+            let (mut x, projected) = self.symmetry_row_reads(g, sign, equation, true, centre);
+            x.scale = s.scales.scales[0];
             r[number] = dm_symmetry_residual(&x, equation, projected, s.flag_369, self.globals.linear_accuracy);
         }
     }
@@ -426,8 +523,7 @@ impl<F: Application> System<F> {
     /// with no record, and for the panics of the values and of the derivatives.
     pub fn write_symmetry_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let star = row.pattern.expect("a star row has its star");
-        let (mut x, g, kind, component) = self.symmetry_row_values(star);
-        x.scale = s.scales.scales[0];
+        let (g, kind, component, sign) = self.symmetry_row_header(star);
         let records = g.map(|g| Self::numeric_record(s, g).expect("each end of a symmetry row has a record"));
         assert!(
             records
@@ -447,11 +543,8 @@ impl<F: Application> System<F> {
                 continue;
             };
             let equation = symmetry_equation(kind, component, i32::try_from(k).unwrap_or(i32::MAX));
-            let projected = if equation == 3 {
-                self.symmetry_projected(g[2], fields[2].reference)
-            } else {
-                Vec2::ZERO
-            };
+            let (mut x, projected) = self.symmetry_row_reads(g, sign, equation, false, fields[2].reference);
+            x.scale = s.scales.scales[0];
             let derivatives = dm_symmetry_derivatives(
                 &x,
                 fields,
