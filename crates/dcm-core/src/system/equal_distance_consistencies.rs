@@ -22,7 +22,7 @@
 //! | `DCM2_prune_equal_distance_case_13` (0x8772e0) | each internal distance of `system_dimension_list` | 110 reads (5 `cad`: 8486, 17003, 18224, 18654, 19122) | [`System::ed_case_13`] |
 //! | `DCM2_prune_equal_distance_case_14` (0x881a50) | the same | 92 reads in `trace_poly` (8 `cad`) | [`System::ed_case_14`], a stop at `trace_poly` |
 //! | `DCM2_prune_equal_distance_case_p96` (0x8b2e90) | each point | 20 reads (3 `cad`) | [`System::ed_case_p96`] |
-//! | `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) | each equal size | 2 prunes (`cad` 11569) | [`System::ed_between_parallel_lines`], a stop after the collection |
+//! | `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) | each equal size | 2 prunes (`cad` 11569) | [`System::ed_between_parallel_lines`] |
 //!
 //! The rules that no measured model reaches with a change or a read, in the sequence of the function (the ported
 //! rules and the rules of the table are in the list also):

@@ -25,7 +25,7 @@ use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::set_node::{SetKind, SetNodeData};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::list::{NodeList, move_to_list, move_to_tail, nodes_of};
 use crate::model::view::ApplyState;
 
 /// `DCM_BS_DEPENDENCE_INTERP`: slot 52 (`an_interp_dependent_spline`, 0x987ed0) gives `true` for it.
@@ -347,10 +347,11 @@ impl<F: Application> System<F> {
     ///    then slot 37 of the member ([`Self::clean_up_listed_g_node`]).
     /// 4. `DCM2_g_node::clean_up` (0x5fb440) of the set: with `system(true)` (the internal set of a spline), slot 21
     ///    (`DCM2_set_g_node::erase`, 0x961d90) erases the set ([`Self::erase_internal_set`]). The split child of a set
-    ///    is also a system node: step 3 erased its members, and the erase removes it from the split maps
+    ///    is also a system node: step 3 erased its split children, and the erase removes it from the split maps
     ///    ([`Self::erase_set_split_child`]). Else the base clean up.
     ///
-    /// The members of an internal set then go into the unknown list, and the third loop of `clean_up_nodes` calls
+    /// The remaining members of an internal set or of a set child (the originals of [`Self::restore_members_of_set`])
+    /// then go into the unknown list, and the third loop of `clean_up_nodes` calls
     /// slot 37 of each of them again, as for each other node of the list.
     ///
     /// # Panics
@@ -384,6 +385,55 @@ impl<F: Application> System<F> {
             self.erase_internal_set(set);
         } else {
             self.clean_up_listed_g_node(set);
+        }
+    }
+
+    /// `DCM2_set_g_node::restore_set_members()` (slot 255, 0x95d290) of the set `set`: the first loop of
+    /// `clean_up_nodes` (0x640850) calls it for each node of the unknown list, from the head, before the clean up of
+    /// the sets. O(m) in the members.
+    ///
+    /// The walk goes from the head of the member list until it comes back to that head. A member m that is a split
+    /// child (slot 62, `DCM2_g_node::original`, is not m) gives its original o: the root of its split parents. Slot 67
+    /// (`unfixed_g_node`, 0x2771b0) gives null for each g node class, thus no other member takes this branch.
+    ///
+    /// 1. The target is the set of the application of o (`my_original_set`, 0x5e3d20), else `set`.
+    /// 2. `remove_from_set` (0x5f8410) deletes the local type nodes of o, which have no state in the port.
+    /// 3. o goes into the member list of the target (slot 20), then to its tail (`move_to_tail`, 0x7307d0).
+    /// 4. If bit 31 of the flags +488 of o is set, or m is frozen (+140 is 1) and o is free (+140 is 2), o becomes
+    ///    frozen (`set_fixed_state(1, 0)`).
+    ///
+    /// The passive repository (+656) has no state in the port.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 5349 (size 30, step 47, the reset of `DCM_add_d`): the
+    /// split child of the set has the split child of the spline 13 as its member. The spline goes to the tail of the
+    /// member list of the split child of the set, and the erase of that set puts it at the position of the set, the
+    /// tail of the unknown list.
+    pub(crate) fn restore_members_of_set(&mut self, set: Id<GNode>) {
+        let list = self.set_members_list(set);
+        let Some(head) = self.g_lists[list].head() else {
+            return;
+        };
+        let mut m = head;
+        loop {
+            let original = self.split_root(m);
+            if original != m {
+                let target = self.g_nodes[original].original_set.unwrap_or(set);
+                let members = self.set_members_list(target);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, original, Some(members), None);
+                move_to_tail(&mut self.g_nodes, &mut self.g_lists, original);
+                let frozen = self.g_nodes[m].fixed == FixedState::FROZEN;
+                let node = &self.g_nodes[original];
+                if node.flags & 0x8000_0000 != 0 || (frozen && node.fixed == FixedState::FREE) {
+                    self.set_fixed_state(original, FixedState::FROZEN, 0);
+                }
+            }
+            m = self.g_nodes[m]
+                .links
+                .next()
+                .expect("a member of a set is in the circular member list");
+            if m == head {
+                break;
+            }
         }
     }
 

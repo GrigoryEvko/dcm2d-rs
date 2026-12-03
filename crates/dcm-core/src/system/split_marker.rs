@@ -173,7 +173,6 @@ impl<F: Application> System<F> {
         };
         let angles = self.marker_byte_528(marker.kind);
         let (t, aligned) = self.gm_align(a, pa, Some((b, pb)), !angles);
-        self.stop_at_set_side(a);
         let (relative, accuracy) = (self.globals.resolutions.relative, self.globals.linear_accuracy);
         if aligned && !t.am_i_identity(relative, accuracy) {
             let data = PointData {
@@ -246,7 +245,6 @@ impl<F: Application> System<F> {
             );
         }
         let (mut t, _) = self.gm_align(child, parent, None, true);
-        self.stop_at_set_side(child);
         let lines = self.geometry(child).kind == GeometryKind::LINE && self.geometry(parent).kind == GeometryKind::LINE;
         if lines && (self.angle_only(child) || self.angle_only(parent)) {
             self.one_point_line_base_shift(child, &mut t);
@@ -396,6 +394,11 @@ impl<F: Application> System<F> {
     ///    (0xb18ac0).
     /// 5. A copy of `a` (`DCM2_copy_geometry`) gets T (`DCM2_gm_transform`, slot 38). T then gets the translation of
     ///    Tp minus the translation of the transform of the copy.
+    ///
+    /// Measured with `gdb` in the wide model 6973: T agrees to the bit, and the walk goes from the set g node into its
+    /// member list (`DCM2_set_g_node::all_connected`, refer to [`Self::point_walk`]). The order of the lists after
+    /// the next reset (the wide model 5349) comes from `restore_set_members` (refer to
+    /// [`Self::restore_members_of_set`]).
     fn gm_align_sets(&self, a: Id<GNode>, pa: Id<GNode>, rotate: bool) -> Transform2d {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
@@ -424,29 +427,6 @@ impl<F: Application> System<F> {
         let moved = copy.read(view.state, view.angular, view.epsilon);
         t.then_translate(tp.translation() - moved.translation());
         t
-    }
-
-    /// The stop of the walk of a marker whose side `a` is a set (the types 7 to 10), after [`Self::gm_align`].
-    ///
-    /// Measured with `gdb` in the wide model 6973: the transform of [`Self::gm_align_sets`] agrees to the bit, and the
-    /// walk goes from the set g node into its member list (`DCM2_set_g_node::all_connected`, refer to
-    /// [`Self::point_walk`]). With that walk, the statuses after the evaluate agree: the original gives three members
-    /// of the set the public status 10 (`G_WELL_DEFINED`, the internal status 12 of `set_solved_status`), and so does
-    /// the port. But the wide models 5349, 6973, 10742, 14343, and 19760 then read the geometries of the next evaluate
-    /// or `re_evaluate` in a different sequence: in 5349, the refresh of the unknown list reads the line app#5 after
-    /// the set app#13 and its members, and the original reads it before them. Thus a list of the partition has a
-    /// different order after the evaluate of the marker. The walk of a set side stays a stop until that order agrees.
-    ///
-    /// # Panics
-    ///
-    /// For a set `a`: the order of the lists after the walk of a set side comes with task B.5.
-    fn stop_at_set_side(&self, a: Id<GNode>) {
-        if matches!(self.geometry(a).kind.0, 7..=10) {
-            not_ported(
-                "the walk of a marker with a set side after DCM2_gm_align (the order of the lists after the evaluate)",
-                0x9b_3710,
-            );
-        }
     }
 
     /// [`Self::gm_align`] with the geometries: `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260) from the identity.
