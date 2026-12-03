@@ -591,21 +591,33 @@ impl Nr1Interface for ParaPointData<'_> {
         self.globals.linear > r.abs()
     }
 
-    /// `DCM2_parasolve_NR1D::NR1_max_step` (0x76d3d0): π/2 only for the type 3, thus no maximum for a spline.
+    /// `DCM2_parasolve_NR1D::NR1_max_step` (0x76d3d0): π/2 (the double at 0xb879b0) only for the type 3 (an
+    /// ellipse), thus no maximum for a spline.
     fn max_step(&self) -> Option<f64> {
-        None
+        (self.curve.kind == GeometryKind::ELLIPSE).then_some(crate::system::newton_1d::ANGLE_MAX_STEP)
     }
 
-    /// `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0): slot 199 of the curve, the bounds of its parametric limits.
+    /// `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0): slot 199 of the curve, the bounds of its parametric limits. An
+    /// ellipse with no extension has no bound handler (the handler +456 is null), thus the solver makes the default
+    /// handler.
     fn limits(&self) -> Nr1Limits {
+        if self.curve.kind == GeometryKind::ELLIPSE {
+            return Nr1Limits::Default;
+        }
         self.curve.nr1_curve_limits()
     }
 
-    /// `DCM2_parasolve_NR1D::geom` (0x2e1430): the curve, with the parametric accuracy of its limits.
+    /// `DCM2_parasolve_NR1D::geom` (0x2e1430): the curve, with the parametric accuracy of its limits (slot 187, the
+    /// field +440). An ellipse has the limits 0 and 2π.
     fn geometry(&self) -> Option<Nr1Geometry> {
+        let limits = if self.curve.kind == GeometryKind::ELLIPSE {
+            crate::model::help_parameter::ParametricLimits::ELLIPSE
+        } else {
+            self.curve.spline_limits()
+        };
         Some(Nr1Geometry {
             kind: self.curve.kind,
-            accuracy: self.curve.spline_limits().accuracy(self.globals.epsilon),
+            accuracy: limits.accuracy(self.globals.epsilon),
         })
     }
 
@@ -1212,6 +1224,23 @@ pub fn bracket_parameter(solver: &mut Newton1d, lo: f64, hi: f64, accuracy: f64)
 pub fn parametric_projected_point(p: Vec2, t: f64, curve: &BondGeometry, globals: &BondGlobals) -> (bool, Vec2, f64) {
     let (ok, point, t, _) = projected_point_in_mode(p, t, curve, globals, 0);
     (ok, point, t)
+}
+
+/// [`parametric_projected_point`] of a spline or an ellipse with an `nr_info` of the caller with the solving mode 0:
+/// the fourth value is the `nr_info` of the solve ([`NrSolveInfo`]). An ellipse has no discontinuity, and its solve
+/// has the maximum step π/2 and the default bounds. O(k) in the iterations of the solve.
+///
+/// # Panics
+///
+/// As [`parametric_projected_point`].
+#[must_use]
+pub fn parametric_projected_point_with_info(
+    p: Vec2,
+    t: f64,
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+) -> (bool, Vec2, f64, NrSolveInfo) {
+    projected_point_in_mode(p, t, curve, globals, 0)
 }
 
 /// The two fields of the `nr_info` of a 1-D solve that `DCM2_dm_relax_parameter` (0x391ac0) reads after a failed

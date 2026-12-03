@@ -124,6 +124,11 @@ pub struct BondGeometry<'a> {
     /// The parametric curve of the application, borrowed from the system with the application, or `None`. Refer to
     /// [`super::parametric::ParametricRef`].
     pub parametric: Option<super::parametric::ParametricRef<'a>>,
+    /// The identity of the geometry of the system (the slot of the geometry in the arena of the system), or `None`
+    /// for a geometry that a construction or a test makes. The original compares the pointers of two geometries
+    /// (for example the partners +8 of two bonds in `DCM2_r_pp_papa`, 0x78bbc0): two bond geometries of one system
+    /// geometry have the same identity.
+    pub identity: Option<usize>,
 }
 
 /// The conic that a bond reads: the curve of the active cache of the `DCM2_conic`, borrowed from the conic data of the
@@ -162,6 +167,7 @@ impl BondGeometry<'_> {
             offset: None,
             conic: None,
             parametric: None,
+            identity: None,
         }
     }
 
@@ -197,6 +203,7 @@ impl BondGeometry<'_> {
             offset: self.offset,
             conic: None,
             parametric: None,
+            identity: self.identity,
         }
     }
 

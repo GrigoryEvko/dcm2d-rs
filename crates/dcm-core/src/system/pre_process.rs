@@ -363,7 +363,7 @@ impl<F: Application> System<F> {
                         continue;
                     }
                 },
-                2 => match self.frozen_end_status(d, system) {
+                2 => match self.frozen_end_status(p, d, system, &mut result) {
                     Some(status) => status,
                     None => continue,
                 },
@@ -525,19 +525,44 @@ impl<F: Application> System<F> {
     /// (`set_status(4, 0)`). Then the result is `None`: the walk goes to the next d node, and the d node stays active.
     /// Each other d node gets `BETWEEN_FIXED` (`LABEL_18`).
     ///
+    /// First, with `system`, a line-line distance ([`Self::line_line_distance`]) between two parallel lines
+    /// (`DCM2_geometries_parallel(g1, g2, L, A)`, 0x5c00e0, with g1 the node of the bond +120 and g2 the node of its
+    /// pair) gets a new PARALLEL in `system`: `make_constraint(g1, g2, PARALLEL, system, null, 1, null, 1,
+    /// NOT_SPECIFIED, 3, 0)` (0x5f0ff0), as in [`Self::replace_rigid_angle`]. Then the result of
+    /// `passify_unusable_dimensions` becomes `true` (`changed`).
+    ///
     /// # Panics
     ///
-    /// For a line-line distance with `system` (the parallel test and `make_constraint`): task L.3. For the panics of
-    /// slot 107 ([`Self::d_node_satisfied`]). The between-fixed types (2, 4 thru 7, 12, 44, and 45) have no star d
-    /// node.
-    fn frozen_end_status(&mut self, d: Id<DNode>, system: Option<Id<NodeList<DNode>>>) -> Option<NodeStatus> {
-        let node = &self.d_nodes[d];
-        let lines = node
-            .bonds
-            .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE);
-        if system.is_some() && lines == [true, true] && matches!(node.kind.0, 0 | 6 | 7) {
-            not_in_slice("the line-line distance with a frozen end", 0x63_05b0, "L.3");
+    /// For the panics of slot 107 ([`Self::d_node_satisfied`]) and of the new d node. The between-fixed types (2, 4
+    /// thru 7, 12, 44, and 45) have no star d node.
+    fn frozen_end_status(
+        &mut self,
+        p: Id<Partition>,
+        d: Id<DNode>,
+        system: Option<Id<NodeList<DNode>>>,
+        changed: &mut bool,
+    ) -> Option<NodeStatus> {
+        if let Some(list) = system
+            && self.line_line_distance(d)
+        {
+            let [h1, _] = self.d_nodes[d].bonds;
+            let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+            let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            let globals = self.bond_globals();
+            let parallel = crate::system::failure::rig::geometries_parallel(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                globals.angular,
+                &globals.view,
+            );
+            if parallel {
+                let constraint = self.make_constraint(g1, g2, ConstraintKind::PARALLEL, list);
+                self.set_alignment(constraint);
+                self.update_type_classes_of_new_d(p, constraint);
+                *changed = true;
+            }
         }
+        let node = &self.d_nodes[d];
         let between_fixed_type =
             u32::try_from(node.kind.0).is_ok_and(|t| t <= 45 && (BETWEEN_FIXED_TYPES >> t) & 1 != 0);
         if !between_fixed_type || !self.d_node_satisfied_option(d, 1) {
@@ -706,12 +731,12 @@ impl<F: Application> System<F> {
     /// Each fixed (+140 = 0) point, circle, or fixed-radius circle of `unknown_list` starts a walk of
     /// `DCM2_g_node_util::mark_unresolvable_identities` (0x608560) with a new flag. The walk flags the node and goes
     /// through the active identities (bit 0 of +296, without bit 2) to the partners with no flag. A fixed partner
-    /// that is not identical gives the status `NOT_RESOLVABLE` to the node and to the d node. A free partner
-    /// continues the walk, and gives the same statuses if its walk found such a partner.
+    /// that is not identical to the start node gives the status `NOT_RESOLVABLE` to the node and to the d node. Each
+    /// other partner continues the walk, and gives the same statuses if its walk found such a partner.
     ///
     /// # Panics
     ///
-    /// For a fixed partner: `DCM2_geometry::identical` (0x5c35e0) and the statuses come with task L.3.
+    /// For the panics of `DCM2_geometry::identical` ([`crate::construct::identical::identical`]).
     pub fn mark_unresolvable_identities(&mut self, p: Id<Partition>) {
         // The last commands 4 and 7: each fixed point or circle of the model changes gets its move transform
         // (`set_move_transform`) before the walks, and slot 241 (`reset_move_transform`, 0x6ff0c0, with `false`) after
@@ -731,7 +756,7 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let node = &self.g_nodes[g];
             if node.fixed == FixedState::FIXED && matches!(self.geometries[node.geometry].kind.0, 0 | 2 | 12) {
-                self.walk_identities(g, &mut HashSet::new());
+                self.walk_identities(g, g, &mut HashSet::new());
             }
         }
         while let Some(g) = moved.pop() {
@@ -741,12 +766,25 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The walk of `DCM2_g_node_util::mark_unresolvable_identities(g, start, flag)` (0x608560) for the slice. The
-    /// walk visits the first bonds of the active count. O(n + b) for the nodes and bonds of the walk.
-    fn walk_identities(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) {
+    /// The walk of `DCM2_g_node_util::mark_unresolvable_identities(g, start, flag)` (0x608560). The result is `true`
+    /// if the walk from g found a fixed partner that is not identical to `start`. O(n + b) for the nodes and bonds of
+    /// the walk.
+    ///
+    /// The walk flags g and visits the first bonds of the active count. A bond whose d node is not an active identity
+    /// (bit 0 of +296 clear, or bit 1 set), or whose partner has the flag, does not change. Then:
+    ///
+    /// - A fixed partner (+140 = 0) that is not identical to `start` (`DCM2_geometry::identical(start, partner, L, A,
+    ///   false)`, 0x5c35e0, with L and A of the manager globals of g): slot 29 (`set_status(NOT_RESOLVABLE, false)`)
+    ///   of g and of the d node, and the result is `true`. The walk stops.
+    /// - Each other partner (also a fixed partner that is identical): the walk continues from the partner. If that
+    ///   walk gives `true`, g and the d node get the same statuses, and the result becomes `true`.
+    fn walk_identities(&mut self, g: Id<GNode>, start: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) -> bool {
         flagged.insert(g);
+        let not_resolvable = NodeStatus::NotResolvable as i32;
+        let mut found = false;
         for h in self.active_bonds(g) {
-            let flags = self.d_nodes[self.bonds[h].d_node].flags;
+            let d = self.bonds[h].d_node;
+            let flags = self.d_nodes[d].flags;
             if flags & D_IDENTITY == 0 || flags & D_BETWEEN_FIXED != 0 {
                 continue;
             }
@@ -755,10 +793,28 @@ impl<F: Application> System<F> {
                 continue;
             }
             if self.g_nodes[other].fixed == FixedState::FIXED {
-                not_in_slice("mark_unresolvable_identities of two fixed nodes", 0x60_8560, "L.3");
+                let globals = self.bond_globals();
+                let same = crate::construct::identical::identical(
+                    &self.bond_geometry(start),
+                    &self.bond_geometry(other),
+                    globals.linear,
+                    globals.angular,
+                    false,
+                    &globals.view,
+                );
+                if !same {
+                    self.set_node_status(g, not_resolvable);
+                    self.set_d_status(d, not_resolvable);
+                    return true;
+                }
             }
-            self.walk_identities(other, flagged);
+            if self.walk_identities(other, start, flagged) {
+                self.set_node_status(g, not_resolvable);
+                self.set_d_status(d, not_resolvable);
+                found = true;
+            }
         }
+        found
     }
 
     /// `DCM2_idimension_system::preprocess_pp_aligned()` (0x85b970). O(d) for d d nodes.
@@ -1163,20 +1219,25 @@ mod tests {
         let [h1, h2] = s.d_nodes[distance].bonds;
         let (g2, g3) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
         let mut flagged = HashSet::new();
-        s.walk_identities(g2, &mut flagged);
+        assert!(!s.walk_identities(g2, g2, &mut flagged));
         assert_eq!(flagged, HashSet::from([g2, g3]));
     }
 
     #[test]
-    #[should_panic(expected = "two fixed nodes")]
-    fn an_identity_between_two_fixed_points_stops() {
+    fn an_identity_between_two_fixed_points_at_different_positions_is_not_resolvable() {
         let (mut s, [_, distance]) = fixed_coincident();
         s.d_nodes[distance].flags |= D_IDENTITY;
-        let [_, h2] = s.d_nodes[distance].bonds;
-        let g3 = s.bonds[h2].g_node;
+        let [h1, h2] = s.d_nodes[distance].bonds;
+        let (g2, g3) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
         s.fix(g3);
-        let main = s.main;
-        s.mark_unresolvable_identities(main);
+        let mut flagged = HashSet::new();
+        assert!(s.walk_identities(g2, g2, &mut flagged));
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        let not_resolvable = NodeStatus::NotResolvable as i32;
+        assert_eq!(s.d_nodes[distance].s_status[k], not_resolvable);
+        assert_eq!(s.g_nodes[g2].s_status[k], not_resolvable);
+        // The fixed partner is not flagged: the walk stops at it.
+        assert_eq!(flagged, HashSet::from([g2]));
     }
 
     /// A system with the free lines 1, 2, and 3, a rigid ANGLE 10 of the value `a` between 1 and 2, and a rigid ANGLE
