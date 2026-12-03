@@ -33,6 +33,9 @@ const NOT_CHANGED: i32 = 10;
 /// The largest status that `set_status` (0xaaa2d0) gives to a v record: `NOT_CONSISTENT_PENDING | NOT_RESOLVABLE`.
 const LARGEST_V_STATUS: i32 = 11;
 
+/// The statuses of `DCM2_not_consistent` (0x7310c0): `status − 6 ≤ 3`, unsigned.
+const NOT_CONSISTENT: core::ops::RangeInclusive<i32> = 6..=9;
+
 /// The bond type 1 of `propagate_overdef`: the concentric class (+152) and the property bit 1 (CONCENTRIC).
 pub const CONCENTRIC_BONDS: u32 = 1;
 
@@ -71,13 +74,15 @@ impl<F: Application> System<F> {
     /// 1. Each member gets `set_g_node_status` (0xaa3540): slot 29 (`DCM2_g_node::set_status`, 0x930f20), which
     ///    does not write the statuses 4, 5, 14, and 15. Then slot 96 (`set_member_statuses`), which has no body for
     ///    a member that is not a set. Then slot 29 of the r node of each active radius bond (+176).
-    /// 2. The second walk of the radius bonds of the member writes only an r node whose slot 656 (`defining`,
-    ///    0x93dd40) is true, and that slot gives 0.
+    /// 2. The second walk of the same radius bonds (0xaaa568 thru 0xaaa57f): an r node that slot 120 allows and whose
+    ///    slot 82 (`renormalised`) is true gets slot 29 with `min(status, 11)`. Slot 82 gives 0 for a plain r node
+    ///    (0x93dd40) and 1 for a `DCM2_renormalise_r_node` (0x93dec0). Thus the status 13 of a last chance gives 11
+    ///    to the renormalise r node of a member circle, as `gdb` measured in the CAD session 6900 (the drag 2): the
+    ///    first walk writes 13 (0xaa35ac), and the second walk writes 11 (0xaaa585).
     /// 3. Each v record gets slot 232 with `min(status, 11)`, then `DCM2_subdiagram::set_p_node_compute_statuses`
     ///    (0xaaa0e0, `subdiagram_set_p_node_compute_statuses`) with `status`.
     ///
-    /// For a status of `DCM2_not_consistent` (6 thru 9), the original has a second branch without step 2. Step 2
-    /// writes nothing, thus the two branches give the same writes.
+    /// For a status of `DCM2_not_consistent` (6 thru 9, 0x7310c0), the original has a second branch without step 2.
     ///
     /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status. For a
     /// last-chance subdiagram, the slot is `DCM2_last_chance_subdiag::allowed_to_overwrite_status` (0x66d400): a
@@ -96,6 +101,8 @@ impl<F: Application> System<F> {
     /// `set_g_node_status`) and the v records (slot 232). O(n + m) and the radius bonds of the members.
     pub(crate) fn subdiagram_write_statuses(&mut self, s: &Subdiagram, status: i32, p_nodes: bool) {
         let allowed = |old: i32| !s.last_chance || !matches!(old, 1 | 2);
+        // The branch of a status that is not `DCM2_not_consistent` (0xaaa4a0 thru 0xaaa585) has the second walk.
+        let second_walk = p_nodes && !NOT_CONSISTENT.contains(&status);
         for r in &s.g {
             let g = r.node;
             if !allowed(self.s_status(g)) {
@@ -106,8 +113,16 @@ impl<F: Application> System<F> {
                 "set_member_statuses (slot 96) of a set in DCM2_subdiagram::set_status (0xaaa2d0) is not in the slice"
             );
             self.set_node_status(g, status);
-            for n in self.active_radius_nodes(g) {
+            let radii = self.active_radius_nodes(g);
+            for &n in &radii {
                 self.set_v_node_status(VNode::R(n), status);
+            }
+            if second_walk {
+                for n in radii {
+                    if allowed(self.node_status(VNode::R(n))) && self.r_renormalised(n) {
+                        self.set_v_node_status(VNode::R(n), status.min(LARGEST_V_STATUS));
+                    }
+                }
             }
         }
         for v in &s.v {

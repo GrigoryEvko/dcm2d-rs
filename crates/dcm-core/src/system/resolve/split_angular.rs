@@ -556,9 +556,11 @@ impl<F: Application> System<F> {
     /// than 0) of `g`.
     ///
     /// - A dimension (`a_dimension`, the types 0, 1, 3, 8, 10, 11, and others): an internal equal distance needs a known
-    ///   size ([`Self::internal_equal_distance_known`]), else 0. For each other d node,
-    ///   `an_internal_equal_derivative` (0x40b710) gives `false` in the port (the handler +288 of a d node gives no
-    ///   slot 6), and a variable with a status other than 12 gives 0. Then E with the status 12 gives the rows, else 0.
+    ///   size ([`Self::internal_equal_distance_known`]), else 0. For each other d node, an internal d node of an equal
+    ///   derivative (`an_internal_equal_derivative`, 0x40b710, for example a `DERIV1_DIR`) gives 0, and a variable with
+    ///   a status other than 12 gives 0. Then E with the status 12 gives the rows, else 0. Measured with `gdb` in the
+    ///   wide session 3712 (`re_evaluate` 5): the two `DERIV1_DIR` d nodes of an ellipse give 0, thus
+    ///   `local_total_constraints` gives 4 for its 5 freedoms, and the ellipse stays under defined.
     /// - A PARALLEL or a PERPENDICULAR: with bit 13 of the under-defined bits of E (+508), bits 15 or 18, or no bit
     ///   of 0x230000, give 0. Without bit 13, bit 3 gives 0. Then E with the status 11, 12, or 13 gives the rows.
     /// - The type 12: bit 0 of +508 of E gives 0. Then as for a PARALLEL.
@@ -594,7 +596,9 @@ impl<F: Application> System<F> {
                 if !self.internal_equal_distance_known(d) {
                     return 0;
                 }
-            } else if self.v_variable_g(VNode::D(d)).is_some_and(|v| self.s_status(v) != 12) {
+            } else if self.an_internal_equal_derivative(d)
+                || self.v_variable_g(VNode::D(d)).is_some_and(|v| self.s_status(v) != 12)
+            {
                 return 0;
             }
             return if status == 12 { rows } else { 0 };
