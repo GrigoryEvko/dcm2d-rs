@@ -53,7 +53,7 @@ enum Corner {
 
 impl<F: Application> System<F> {
     /// The two g nodes of the bonds of `d`: the node of the first bond (+120) and the node of its pair. O(1).
-    fn hes_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
+    pub(crate) fn hes_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
     }
 

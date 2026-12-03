@@ -230,19 +230,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that no scenario reaches: a spline with split children (`relative_has_dependees`), and a spline
-    /// in a set. Also for the stops of the called functions.
+    /// For the path that no scenario reaches: a spline in a set. Also for the stops of the called functions.
     fn spline_apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
         // The two arguments that the original does not read.
         let _ = (a1, apply_type);
         if self.spline(g).rigidity == 0 || self.g_nodes[g].fixed == FixedState::FIXED {
             return true;
         }
-        if self.split_nodes.parent.values().any(|&parent| parent == g) || self.split_nodes.parent.contains_key(&g) {
-            not_ported(
-                "relative_has_dependees (0x988c30) of a split spline in apply_shape_change",
-                0x99_b302,
-            );
+        if self.relative_has_dependees(g) {
+            return true;
         }
         if self.my_set(g).is_some() {
             not_ported(
@@ -277,6 +273,16 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// `relative_has_dependees(g)` (0x988c30): `true` if a node of `stack_children` of the original of `g` (slot 62,
+    /// [`Self::stack_children`], from the top) that is not `g` is a regenerated parametric
+    /// (`a_regenerated_parametric(false)`). O(n) in the split family of the original.
+    fn relative_has_dependees(&self, g: Id<GNode>) -> bool {
+        self.stack_children(self.split_original(g))
+            .into_iter()
+            .rev()
+            .any(|x| x != g && self.a_regenerated_parametric(x, false))
     }
 
     /// The path of the interpolation conditions in `apply_shape_change` (0x99b250, the decompiled label 59) of the
@@ -401,7 +407,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a split child (no scenario reaches it), and for the stops of the called functions.
+    /// For the stops of the called functions. O(b·n) in the bonds of `g` and of its n split descendants.
     pub(crate) fn update_parametric_help_data(&mut self, g: Id<GNode>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
@@ -421,8 +427,10 @@ impl<F: Application> System<F> {
                 self.dimension_update_parameters(v, true, true);
             }
         }
-        if self.split_nodes.parent.values().any(|&parent| parent == g) {
-            not_ported("update_parametric_help_data of the split children", 0x8f_d916);
+        // The tail of 0x8fd7b0: each split child (`child(k)` from the index 0) gets the same function.
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for child in children {
+            self.update_parametric_help_data(child);
         }
     }
 

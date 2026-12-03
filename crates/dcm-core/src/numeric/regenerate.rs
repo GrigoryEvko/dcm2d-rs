@@ -59,8 +59,8 @@ impl<F: Application> System<F> {
     /// the bonds, plus the regenerations.
     ///
     /// 1. A node with the flag gives `true` at once. Else it gets the flag.
-    /// 2. `DCM2_g_node_util::stack_children` (0x607c40) of the original (slot 62) of `g`: the original, with no split
-    ///    children in the port.
+    /// 2. `DCM2_g_node_util::stack_children` (0x607c40, [`Self::stack_children`]) of the original (slot 62) of `g`:
+    ///    the descendants of the original, then the original. The walk is from the top: the original first.
     /// 3. For each active bond of a stacked node n with a d node of the types 15, 24, or 66 whose dependent is n: the
     ///    dependee e (slot 308, `offset_and_copy_base`, which is e itself with no offset and no copy) with active
     ///    dependees that is a member (or whose set is a member) gets `safe_regenerate(e, a2, flag)` first.
@@ -68,34 +68,30 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an original with split children (`stack_children`, task N.3), and for the panics of
-    /// `regenerate_during_compute`.
+    /// For the panics of `regenerate_during_compute`.
     pub fn safe_regenerate(&mut self, s: &Subdiagram, g: Id<GNode>, a2: bool, flagged: &mut Vec<Id<GNode>>) -> bool {
         if flagged.contains(&g) {
             return true;
         }
         flagged.push(g);
-        let original = self.split_original(g);
-        assert!(
-            self.split_nodes.children.get(&original).is_none_or(Vec::is_empty),
-            "the split children of safe_regenerate (stack_children, 0x607c40) come with task N.3"
-        );
         let mut ok = true;
-        for h in self.active_bonds(original) {
-            let d = self.bonds[h].d_node;
-            if !DEPENDENCE_TYPES.contains(&self.d_nodes[d].kind.0) {
-                continue;
-            }
-            let [dependent, dependee] = self.d_ends(d);
-            if dependent != original || !self.active_dependees(dependee) {
-                continue;
-            }
-            let set = self.my_set(dependee);
-            if !s.g.iter().any(|r| r.node == dependee || Some(r.node) == set) {
-                continue;
-            }
-            if !self.safe_regenerate(s, dependee, a2, flagged) {
-                ok = false;
+        for n in self.stack_children(self.split_original(g)).into_iter().rev() {
+            for h in self.active_bonds(n) {
+                let d = self.bonds[h].d_node;
+                if !DEPENDENCE_TYPES.contains(&self.d_nodes[d].kind.0) {
+                    continue;
+                }
+                let [dependent, dependee] = self.d_ends(d);
+                if dependent != n || !self.active_dependees(dependee) {
+                    continue;
+                }
+                let set = self.my_set(dependee);
+                if !s.g.iter().any(|r| r.node == dependee || Some(r.node) == set) {
+                    continue;
+                }
+                if !self.safe_regenerate(s, dependee, a2, flagged) {
+                    ok = false;
+                }
             }
         }
         if !self.regenerate_during_compute(g, a2, false) {

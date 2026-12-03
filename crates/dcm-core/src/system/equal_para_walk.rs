@@ -388,7 +388,7 @@ impl<F: Application> System<F> {
     }
 
     /// The first (active count) hes nodes of the equal size `g`, from the head. O(h).
-    fn active_hes(&self, g: Id<GNode>) -> Vec<Id<DNode>> {
+    pub(crate) fn active_hes(&self, g: Id<GNode>) -> Vec<Id<DNode>> {
         let es = self.equal_size(g);
         es.hes.iter().take(es.active).copied().collect()
     }

@@ -883,6 +883,25 @@ impl<F: Application> System<F> {
             }
             1 | 512 | 1024 => {}
             1025 => self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt),
+            // The code at 0x280c20 (514) and at 0x2809b5 (519): a circle merges its centre classes and includes
+            // the radius freedom (the dimension type 3). An ellipse merges its direction and centre classes and
+            // includes its two radius freedoms (the dimension types 10 and 11).
+            514 => {
+                self.merge_type_classes(p, g1, GComp::POSITION, g2, tt);
+                if let Err(reason) = self.include_internal_freedoms_of_type(p, tt, g1, g2, 3) {
+                    self.mark_type_classes_unported(p, tt, reason);
+                }
+            }
+            519 => {
+                self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt);
+                self.merge_type_classes(p, g1, GComp::POSITION, g2, tt);
+                let included = self
+                    .include_internal_freedoms_of_type(p, tt, g1, g2, 10)
+                    .and_then(|()| self.include_internal_freedoms_of_type(p, tt, g1, g2, 11));
+                if let Err(reason) = included {
+                    self.mark_type_classes_unported(p, tt, reason);
+                }
+            }
             other => self.mark_type_classes_unported(
                 p,
                 tt,
