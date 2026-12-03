@@ -20,6 +20,7 @@ use super::{Partition, System};
 use crate::branch::jbe;
 use crate::measure::dimension_points::{HelpVector, gm_projected_point};
 use crate::model::arena::Id;
+use crate::model::dimension::flags;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
@@ -1157,10 +1158,16 @@ impl<F: Application> System<F> {
     /// 0x40) of the two d nodes, and it can change the alignments (slot 29, the status 2). Each other case gives
     /// `false` with no change.
     ///
+    /// If the dimension data (slot 320) of the two TANGENT d nodes has no bit 0x40 (the alignment is not specified),
+    /// the rule goes to the next bond (`LABEL_37`) with no change. Only a specified alignment makes the three alignable
+    /// pairs (`DCM2_tangent_alignable_pair` and `DCM2_parallel_alignable_pair`). `gdb` measured the 6 CAD models of
+    /// main 486c1fd6 that stopped here (the seeds 22500, 25069, 27810, 34972, 38178, and 39970, task C.1ih): no call of
+    /// a function of the alignable pairs occurs, thus the two bits are clear in each case.
+    ///
     /// # Panics
     ///
-    /// For two lines of one identity class with a TANGENT to the same circle: the alignments of the rule come with
-    /// task B.5.
+    /// For two lines of one identity class with a TANGENT to the same circle, if one of the two TANGENT d nodes has a
+    /// specified alignment: the alignments of the rule come with task B.5.
     pub(crate) fn guard_tan_tan_par_alignments(&self, p: Id<Partition>) {
         for line in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             if self.geometry(line).kind != GeometryKind::LINE {
@@ -1176,15 +1183,17 @@ impl<F: Application> System<F> {
                 }
                 let mut tangents = Vec::new();
                 self.store_active_bonds_of_kind(circle, ConstraintKind::TANGENT, None, &mut tangents);
+                let specified = |d: Id<DNode>| self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED != 0;
+                let own = specified(self.bonds[h].d_node);
                 let acts = tangents.into_iter().any(|t| {
                     let other = self.other_node(t);
                     let other_class = self.g_nodes[other].identity_class;
-                    other != line && other_class > 0 && other_class == class
+                    other != line && other_class > 0 && other_class == class && (own || specified(self.bonds[t].d_node))
                 });
                 assert!(
                     !acts,
                     "the alignments of DCM2_tan_tan_par_alignments (0x267a60) for two identical lines with a TANGENT to \
-                     one circle come with task B.5"
+                     one circle, with a specified alignment, come with task B.5"
                 );
             }
         }
@@ -1537,11 +1546,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_tan_tan_par_alignments (0x267a60) for two identical lines")]
-    fn two_identical_lines_with_a_tangent_to_one_circle_stop_the_tangent_rule() {
+    fn two_identical_lines_with_no_specified_alignment_give_the_tangent_rule_no_work() {
         let (mut s, [a, b]) = circle_and_two_tangent_lines();
         s.g_nodes[a].identity_class = 3;
         s.g_nodes[b].identity_class = 3;
+        s.guard_tan_tan_par_alignments(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_tan_tan_par_alignments (0x267a60) for two identical lines")]
+    fn two_identical_lines_with_a_specified_tangent_alignment_stop_the_tangent_rule() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        s.g_nodes[a].identity_class = 3;
+        s.g_nodes[b].identity_class = 3;
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[b].bonds)[0];
+        let d = s.bonds[h].d_node;
+        s.d_nodes[d].data.flags |= super::flags::ALIGNMENT_SPECIFIED;
         s.guard_tan_tan_par_alignments(s.main);
     }
 
