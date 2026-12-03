@@ -572,6 +572,12 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::erase_variable_of_r_node`].
     pub(crate) fn erase_r_node(&mut self, r: Id<RNode>) {
+        // Slot 21 of a `DCM2_int_patt_val_r_node` (0x7a6340) first writes null into +64 of its f node (+272).
+        if let Some(f) = self.r_nodes[r].int_patt_val.and_then(|ipv| ipv.flip)
+            && let Some(node) = self.f_nodes.get_mut(f)
+        {
+            node.r = None;
+        }
         self.erase_variable_of_r_node(r);
         let (g, h) = (self.r_nodes[r].g_node, self.r_nodes[r].bond);
         remove_first(&mut self.g_nodes[g].app_r_nodes, &r);

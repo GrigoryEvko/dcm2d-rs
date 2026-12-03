@@ -23,7 +23,8 @@ impl<F: Application> System<F> {
     /// `init_numerics`, 0xacc330), and `size` is S (+240). O(b p²) for b bonds and the degree p.
     ///
     /// Slot 66 (`DCM2_spline::parametric_limits`, 0x5dbfe0) gives the limits [lo, hi] and the result "limited". For a
-    /// limited spline, the loop goes on the bonds of `g` (`stack_all_bonds`). A bond whose d node has the flag and a
+    /// limited spline, the loop goes on the bonds of `g` (`stack_all_bonds`), or of its parent (slot 48) for a split
+    /// child. The parent also gives the geometry of the points. A bond whose d node has the flag and a
     /// help point at the end of the bond (`DCM2_d_node::help_point_available(h)`, 0x407650) gives its help parameter t
     /// (`enquire_help_parameter`, then slot 227 `snapped_parameter`, which gives t for a spline):
     ///
@@ -39,8 +40,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline that is not limited (a periodic spline, the period of slot 71), for a split child (slot 48 gives
-    /// the parent, whose bonds the loop reads), and for the panics of the evaluator: task B.3.
+    /// For a spline that is not limited (a periodic spline, the period of slot 71), and for the panics of the
+    /// evaluator: task B.3.
     #[must_use]
     pub fn spline_parameter_scale(&self, g: Id<GNode>, flagged: &[Id<DNode>], size: f64) -> f64 {
         let limits = self.spline(g).limits;
@@ -48,22 +49,20 @@ impl<F: Application> System<F> {
             limits.limited,
             "set_parameter_scale (0xaad050) of a periodic spline comes with task B.3"
         );
-        assert!(
-            self.split_parent(g).is_none(),
-            "set_parameter_scale (0xaad050) of a split child of a spline comes with task B.3"
-        );
+        // Slot 48 (`parent`): the loop reads the bonds and the geometry of the parent of a split child.
+        let base = self.split_parent(g).unwrap_or(g);
         let (mut lo, mut hi) = (limits.lo, limits.hi);
-        let geometry = self.bond_geometry(g);
+        let geometry = self.bond_geometry(base);
         let view = self.bond_globals().view;
         let mut count = 0;
         let (mut min, mut max) = (0.0, 0.0);
         let mut bounds = Box2::UNSET;
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[base].bonds) {
             let d = self.bonds[h].d_node;
             if !flagged.contains(&d) || !self.d_help_point_available(d, h) {
                 continue;
             }
-            let t = self.enquire_help_parameter(d, g);
+            let t = self.enquire_help_parameter(d, base);
             let v = if lo > t { lo } else { minsd(hi, t) };
             count += 1;
             if count == 1 {

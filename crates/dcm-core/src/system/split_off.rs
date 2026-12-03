@@ -571,16 +571,12 @@ impl<F: Application> System<F> {
     /// for the solving mode +44 of 1. The base `DCM2_g_node_data` (0x3125c0), also the slot of a conic, gives `false`.
     /// O(1).
     ///
-    /// # Panics
-    ///
-    /// For a split child of a spline: the port makes no node data for such a child (`make_split_child`).
+    /// The split child of a spline in a set has the solving mode of its parent (the copy constructor of the node data,
+    /// 0x98bef0). `make_split_child(r, g_new)` (0x9c06d0) of a spline stops before it makes a child.
     #[must_use]
     pub fn split_locally_solved_spline(&self, g: Id<GNode>) -> bool {
         if self.geometry(g).kind.0 != 5 {
             return false;
-        }
-        if self.split_nodes.parent.contains_key(&g) {
-            not_ported("a_locally_solved_spline of the node data of a split child", 0x98_7ee0);
         }
         self.spline(g).solving_mode == 1
     }
@@ -1018,7 +1014,8 @@ impl<F: Application> System<F> {
     ///    gets a `DCM2_copy_g_node`: the port has no copy node, thus slot 304 gives null. A node whose node data slot 12
     ///    (an offset) is true gets the split child of its base curve and a `DCM2_offset_g_node_data`: the port has no
     ///    offset geometry, thus slot 12 gives `false`. A set (the type bits 0x4000380 of the geometry +28) gets a
-    ///    `DCM2_set_g_node`. Each other node gets a plain child ([`Self::make_plain_split_child`]).
+    ///    `DCM2_set_g_node` ([`Self::make_set_split_child`]), and the radius steps do not occur. Each other node gets a
+    ///    plain child ([`Self::make_plain_split_child`]).
     /// 2. A fixed radius circle (type 12): `set_type(FIXED_RADIUS_CIRCLE)` and `set_degrees_of_freedom` (0x591230)
     ///    of the child. The copy has the type of the parent already, thus the two calls write the same values again.
     /// 3. A circle (type 2) that is `centre_only` (slot 115, [`Self::centre_only`]) stops. Else, with no fixed radius
@@ -1029,8 +1026,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline, a conic, a set, and a parent in a resolved set (task B.5), and where
-    /// [`Self::split_radius_freedom`] panics.
+    /// For a spline, a conic, and a parent in a resolved set (task B.5), and where [`Self::make_set_split_child`] and
+    /// [`Self::split_radius_freedom`] panic.
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
         let kind = self.geometry(g).kind;
         match kind.0 {
@@ -1045,7 +1042,8 @@ impl<F: Application> System<F> {
             _ => {}
         }
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-            not_ported("make_split_child of a DCM2_set_g_node (0x9c08d0)", 0x9c_06d0);
+            // The type 10 (and 7 thru 9) is not 2, 3, or 12: no radius step follows.
+            return self.make_set_split_child(p, g, g_new);
         }
         if self.g_nodes[g].set.is_some() {
             not_ported("DCM2_split_child_data of a parent in a set", 0x9a_e470);
@@ -1107,9 +1105,26 @@ impl<F: Application> System<F> {
 
     /// The plain branch of `make_split_child` (0x9c06d0, decompiled lines 155 thru 202) and the split child data of
     /// a parent that is not a set (`DCM2_split_child_data`, 0x9ae470). Return the child. O(1).
-    fn make_plain_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
+    pub(super) fn make_plain_split_child(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        g_new: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
         let id = self.g_nodes[g].geometry;
         let copy = Geometry::copy_of(&self.geometries[id], id);
+        self.make_split_child_of_copy(p, g, g_new, copy)
+    }
+
+    /// [`Self::make_plain_split_child`] with the copy geometry `copy` of `g`, which can hold the node data of the
+    /// class of the child (the spline data of [`Self::split_spline_data`]). O(1).
+    pub(super) fn make_split_child_of_copy(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        g_new: Id<NodeList<GNode>>,
+        copy: Geometry,
+    ) -> Id<GNode> {
         let bonds = self.bond_lists.insert(NodeList::new());
         let child = self.insert_g_node(copy, bonds);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, child, Some(g_new), None);
@@ -1262,7 +1277,8 @@ impl<F: Application> System<F> {
             if !self.splitting_equivalence(d) || walk.second_visit(d) {
                 continue;
             }
-            let partner = self.bond_partner_g(h);
+            // `DCM2_h_node::graph_node` of the other bond: the set of a member.
+            let partner = self.graph_node(self.bond_partner_g(h));
             if walk.path.contains(&partner) {
                 not_ported("split_all_equivalent with a cycle of splitting equivalences", 0x9c_0cd0);
             }
@@ -2180,6 +2196,9 @@ impl<F: Application> System<F> {
     /// the child go back into the nodes of the class of `parent`. O(n·b) in the nodes and the bonds of the two
     /// classes.
     ///
+    /// A child that is `parent` does nothing, and the child of a set (the type bits 0x4000380) gets
+    /// [`Self::unsplit_set`]. Each other child:
+    ///
     /// 1. If `parent` is not the parent of the child (the split data +24), the original (slot 62) of the parent of
     ///    the child and the original of `parent` must be the same node, else nothing occurs. A later split can move
     ///    the bond of R1 from the parent to a child of the parent, thus R1 can give such a node (measured in
@@ -2195,16 +2214,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a child of a set, a frozen child (`set_fixed_state`), and where [`Self::unsplit_member`] and
+    /// For a frozen child (`set_fixed_state`), and where [`Self::unsplit_set`], [`Self::unsplit_member`], and
     /// [`Self::check_line_set_parallels`] panic: task B.5.
-    fn unsplit_child(&mut self, child: Id<GNode>, parent: Id<GNode>) {
+    pub(super) fn unsplit_child(&mut self, child: Id<GNode>, parent: Id<GNode>) {
         let direct = *self
             .split_nodes
             .parent
             .get(&child)
             .expect("a split child has its parent (DCM2_split_child_data +24)");
-        if self.g_nodes[child].set.is_some() {
-            not_ported("DCM2_split_child_data::unsplit_set", 0x9a_f9e0);
+        if parent == child {
+            return;
+        }
+        if self.geometry(child).type_bit & SET_TYPE_BITS != 0 {
+            self.unsplit_set(child, parent);
+            return;
         }
         if parent != direct && self.split_original(direct) != self.split_original(parent) {
             return;

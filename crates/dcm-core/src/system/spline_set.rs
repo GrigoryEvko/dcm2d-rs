@@ -346,14 +346,16 @@ impl<F: Application> System<F> {
     /// 3. Each member from the head: a member of the type 12 becomes the type 2 (`set_type`, `set_degrees_of_freedom`),
     ///    then slot 37 of the member ([`Self::clean_up_listed_g_node`]).
     /// 4. `DCM2_g_node::clean_up` (0x5fb440) of the set: with `system(true)` (the internal set of a spline), slot 21
-    ///    (`DCM2_set_g_node::erase`, 0x961d90) erases the set ([`Self::erase_internal_set`]). Else the base clean up.
+    ///    (`DCM2_set_g_node::erase`, 0x961d90) erases the set ([`Self::erase_internal_set`]). The split child of a set
+    ///    is also a system node: step 3 erased its members, and the erase removes it from the split maps
+    ///    ([`Self::erase_set_split_child`]). Else the base clean up.
     ///
     /// The members of an internal set then go into the unknown list, and the third loop of `clean_up_nodes` calls
     /// slot 37 of each of them again, as for each other node of the list.
     ///
     /// # Panics
     ///
-    /// For a member of step 2 and for a member of the type 12: task C.1gm.
+    /// For a member of step 2: task C.1gm.
     pub(crate) fn clean_up_set(&mut self, set: Id<GNode>) {
         let members = self.set_members(set);
         for &m in &members {
@@ -362,15 +364,23 @@ impl<F: Application> System<F> {
                 "the delete of a system member with an offset base in DCM2_set_g_node::clean_up (0x9649c0) comes with \
                  task C.1gm"
             );
-            assert!(
-                self.geometry(m).kind != GeometryKind::FIXED_RADIUS_CIRCLE,
-                "set_type of a member of the type 12 in DCM2_set_g_node::clean_up (0x9649c0) comes with task C.1gm"
-            );
         }
         for &m in &members {
+            if self.geometry(m).kind == GeometryKind::FIXED_RADIUS_CIRCLE {
+                // `set_type(2)` and `set_degrees_of_freedom` (0x591230): `make_split_child(list)` (0x73d1a0) made the
+                // circle a fixed radius circle.
+                let circle = GeometryKind::CIRCLE;
+                self.geometry_mut(m).kind = circle;
+                self.geometry_mut(m).type_bit = circle.type_bit();
+                self.g_nodes[m].freedoms = circle.freedoms();
+            }
             self.clean_up_listed_g_node(m);
         }
-        if self.geometry_internal(set) {
+        if self.split_nodes.parent.contains_key(&set) {
+            // The split child of a set: `system(true)` (0x5e4610) reads the split data, and slot 21 erases it.
+            self.release_erased_split_child(set);
+            self.erase_set_split_child(set);
+        } else if self.geometry_internal(set) {
             self.erase_internal_set(set);
         } else {
             self.clean_up_listed_g_node(set);

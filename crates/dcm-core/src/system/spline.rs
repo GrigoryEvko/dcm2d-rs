@@ -730,24 +730,23 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If option 17701 is off, or if the spline is a split child (task B.3).
+    /// If option 17701 is off (task B.3).
     pub(crate) fn initialise_spline(&mut self, g: Id<GNode>) {
         assert!(
             self.globals.options.flag(CP_VECTOR_RULES),
             "DCM2_spline_g_node_data::initialise (0x999790) with the option FV77_CP_VECTORS off comes with task B.3"
         );
-        assert!(
-            !self.split_nodes.parent.contains_key(&g),
-            "DCM2_spline_g_node_data::initialise (0x999790) of a split spline comes with task B.3"
-        );
+        let split = self.split_nodes.parent.contains_key(&g);
         let (iteration, last_command) = (self.solve_iteration, self.partitions[self.partition_of(g)].last_command);
         let spline = self
             .geometry_mut(g)
             .spline
             .as_deref_mut()
             .expect("the g node is a spline");
-        spline.previous = spline.curve.clone();
-        spline.inter = spline.curve.clone();
+        if !split {
+            spline.previous = spline.curve.clone();
+            spline.inter = spline.curve.clone();
+        }
         for c in &mut spline.conditions {
             c.initialise(iteration, last_command);
         }
