@@ -487,10 +487,12 @@ impl<F: Application> System<F> {
         let data = &mut self.d_nodes[d].data;
         let mut end = crate::model::help_parameter::ParameterEnd::new(false);
         end.help = help;
-        data.help_points = [true, true];
+        // The d node constructor gives the end of the point no help object (measured with `gdb` in the wide model
+        // 6973: the end +40 of the data has a null +24 after the constructor, and `DCM2_dim_end::jiggle_help_points`
+        // does not increment the jiggle factor for it). Thus only the end of the curve has a help point.
+        data.help_points = [true, false];
         data.parameters[0] = Some(end);
         data.help_point_source[0] = Some(help);
-        data.vectors[1] = crate::model::help_vector::VectorEnd::new(kind);
         data.vector_source[1] = Some(source);
         self.initialise_new_d_node(d);
         self.update_type_classes_of_new_d(b.system, d);

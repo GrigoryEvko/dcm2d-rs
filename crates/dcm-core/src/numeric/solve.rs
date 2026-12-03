@@ -19,6 +19,7 @@ use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
 use crate::construct::ellipse::dm_get_parameter;
+use crate::construct::geometry::BondGeometry;
 use crate::construct::spline_root::PN_DEFAULT;
 use crate::measure::correct_points::{PointTolerances, dm_residual_distance};
 use crate::measure::dimension_points::dm_measured_distance;
@@ -29,7 +30,8 @@ use crate::measure::residual::{
 };
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
-use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
+use crate::model::dimension::DimensionData;
+use crate::model::dimension::flags::{self, NEGATE_POINT_DISTANCE};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
@@ -1127,8 +1129,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and an internal equal
-    /// angle.
+    /// For an internal equal angle.
+    ///
+    /// A TANGENT whose data has a specified alignment goes to `write_fa_residual` (`fa_residual`, 0x4c00a0) before the other paths. A
+    /// renormalised DIRECTED_DISTANCE with the byte +377 clear takes the component k of `directed_vector(true)`
+    /// ([`System::d_directed_vector`]) as its target.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         if row.singular.is_some() {
             self.write_singular_residual(s, row, r);
@@ -1172,6 +1177,10 @@ impl<F: Application> System<F> {
         }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
+        if d.data.kind == ConstraintKind::TANGENT && d.data.flags & flags::ALIGNMENT_SPECIFIED != 0 {
+            self.write_fa_residual(row, d_id, r);
+            return;
+        }
         let root = CircleRoot(d.circle_roots[1]);
         // v52 = v55 | is_min_dist_root: with the byte +377 (the pass 9 of `compute`), a help-point root takes the path
         // of a minimum-distance root.
@@ -1181,10 +1190,9 @@ impl<F: Application> System<F> {
         }
         // The minimum residual (`dm_minimum_residual`) is only for the row that is `min_row()` (0x6f2ef0), the head of
         // the list +336 (`Subdiagram::min_rows`). This function reads only the rows of the list +304.
-        assert!(
-            d.kind.0 != 43 && !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0),
-            "the directed and the fixed-angle residuals of write_residual (0x719da0) are not in the slice"
-        );
+        // The decompiled lines 197 thru 206: a renormalised d node (slot 82) of the type 43 (DIRECTED_DISTANCE) with
+        // the byte +377 clear takes the component k of `directed_vector(true)` (slot 157) as the target.
+        let directed = d.kind == ConstraintKind::DIRECTED_DISTANCE && self.d_renormalised(d_id) && !s.flag_377;
         if self.write_pattern_parallel_residual(s, row, d_id, r) {
             return;
         }
@@ -1209,6 +1217,9 @@ impl<F: Application> System<F> {
             let measure = dm_residual_with_curve(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative, curve);
             let (measure, target) = if internal {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
+            } else if directed {
+                let v = self.d_directed_vector(d_id, true);
+                (measure, RowTarget::DirectedVector(if k == 0 { v.x } else { v.y }))
             } else {
                 assert!(
                     !self.an_internal_equal_dimension(d_id),
@@ -1281,6 +1292,54 @@ impl<F: Application> System<F> {
         })
     }
 
+    /// The residual of the row of a TANGENT `d` whose data has a specified alignment (the type 7 of the data with the
+    /// bit 0x40 of +120): the first branch of the loop of `write_residual` (0x719da0, decompiled lines 110 thru 117).
+    /// The first component with a row number of 0 or more gets `DCM2_derivatives::fa_residual(g1, g2, data)`
+    /// (0x4c00a0, [`System::fa_residual`]) of the geometries of the two ends, and the function returns. O(k) in the
+    /// components.
+    fn write_fa_residual(&self, row: &MatrixRow, d_id: Id<DNode>, r: &mut [f64]) {
+        let Some(number) = row.numbers.iter().find_map(|&n| usize::try_from(n).ok()) else {
+            return;
+        };
+        let [g1, g2] = self.d_ends(d_id);
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        r[number] = self.fa_residual(&b1, &b2, &self.d_nodes[d_id].data);
+    }
+
+    /// `DCM2_derivatives::fa_residual(g1, g2, data)` (0x4c00a0): the residual of a TANGENT with a specified alignment.
+    /// A circle is the type 2 or 12. Two circles take `fa_circ_circ_residual(g1, g2)`. Else the line is the end that
+    /// is not a circle (g1 if neither is a circle), and the result is `fa_line_circ_residual(line, other)`. O(1).
+    ///
+    /// - `fa_line_circ_residual(L, C)` (0x4bfb10): v = (c − p) × n, with n the direction of L (slot 52,
+    ///   `line_direction(true, true)`), p the base point of L (slot 51), and c the centre of C (slot 169). With r the
+    ///   radius of C (slot 54), the result is −(r + v) with the measured side (the bit 0x10 of +120), else v − r.
+    /// - `fa_circ_circ_residual(C1, C2)` (0x4bfdc0): d = |c1 − c2|. The result is d − |r1 − r2| with the measured
+    ///   side, else d − (r2 + r1).
+    pub(crate) fn fa_residual(&self, g1: &BondGeometry, g2: &BondGeometry, data: &DimensionData) -> f64 {
+        let view = self.bond_globals().view;
+        let circle = |g: &BondGeometry| matches!(g.kind.0, 2 | 12);
+        let side = data.flags & flags::MEASURED_SIDE != 0;
+        let line_circ = |l: &BondGeometry, c: &BondGeometry| {
+            let n = l.line_direction(&view, true, true);
+            let p = l.line_base_point(&view);
+            let centre = c.value(&view);
+            let v = (centre - p).cross(n);
+            let radius = c.radius(&view);
+            if side { -(radius + v) } else { v - radius }
+        };
+        match (circle(g1), circle(g2)) {
+            (true, true) => {
+                let r1 = g1.radius(&view);
+                let r2 = g2.radius(&view);
+                let c2 = g2.value(&view);
+                let d = (g1.value(&view) - c2).length();
+                if side { d - (r1 - r2).abs() } else { d - (r2 + r1) }
+            }
+            (true, false) => line_circ(g2, g1),
+            _ => line_circ(g1, g2),
+        }
+    }
+
     /// The residual of a dimension row of `d` with a help-point root (bit 6 of `circle_root(1)` set) and the byte +377
     /// clear: the path of `write_residual` (0x719da0) where `v52` is false. O(k) in the components.
     ///
@@ -1296,18 +1355,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal distance or angle (an equal handler at +288), and for the type 7 with the bit 0x40
-    /// (`fa_residual`): task N.3. Also for the panics of [`dm_residual_distance`] and `dm_measured_distance`.
+    /// For an internal equal distance or angle (an equal handler at +288): task N.3. Also for the panics of
+    /// [`dm_residual_distance`] and `dm_measured_distance`.
     fn write_help_point_residual(&self, s: &Subdiagram, row: &MatrixRow, d_id: Id<DNode>, r: &mut [f64]) {
         let d = &self.d_nodes[d_id];
         assert!(
             !self.an_internal_equal_dimension(d_id),
             "the help-point residual of an internal equal distance or angle (write_residual, 0x719da0) comes with task \
              N.3"
-        );
-        assert!(
-            !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0),
-            "fa_residual of a help-point root (write_residual, 0x719da0) comes with task N.3"
         );
         let [g1, g2] = self.d_ends(d_id);
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));

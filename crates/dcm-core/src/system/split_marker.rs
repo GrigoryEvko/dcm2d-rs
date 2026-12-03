@@ -173,6 +173,7 @@ impl<F: Application> System<F> {
         };
         let angles = self.marker_byte_528(marker.kind);
         let (t, aligned) = self.gm_align(a, pa, Some((b, pb)), !angles);
+        self.stop_at_set_side(a);
         let (relative, accuracy) = (self.globals.resolutions.relative, self.globals.linear_accuracy);
         if aligned && !t.am_i_identity(relative, accuracy) {
             let data = PointData {
@@ -245,6 +246,7 @@ impl<F: Application> System<F> {
             );
         }
         let (mut t, _) = self.gm_align(child, parent, None, true);
+        self.stop_at_set_side(child);
         let lines = self.geometry(child).kind == GeometryKind::LINE && self.geometry(parent).kind == GeometryKind::LINE;
         if lines && (self.angle_only(child) || self.angle_only(parent)) {
             self.one_point_line_base_shift(child, &mut t);
@@ -372,17 +374,76 @@ impl<F: Application> System<F> {
         other: Option<(Id<GNode>, Id<GNode>)>,
         rotate: bool,
     ) -> (Transform2d, bool) {
-        // The sets (the types 7 to 10) have no cached value, thus the stop of `gm_align_geometries` comes first.
-        let kind = self.geometry(a).kind;
-        if matches!(kind.0, 7..=10) {
-            not_ported(
-                &format!("DCM2_gm_align of the type {kind} (the set helper any_sets)"),
-                0x5c_7260,
-            );
+        // The sets (the types 7 to 10) have no cached value: `any_sets` reads only their transforms. The result of
+        // `DCM2_gm_align` is 1 for a set, whatever `any_sets` gives.
+        if matches!(self.geometry(a).kind.0, 7..=10) {
+            return (self.gm_align_sets(a, pa, rotate), true);
         }
         let (ga, gpa) = (self.bond_geometry(a), self.bond_geometry(pa));
         let pair = other.map(|(b, pb)| (self.bond_geometry(b), self.bond_geometry(pb)));
         self.gm_align_geometries(&ga, &gpa, pair.as_ref().map(|(b, pb)| (b, pb)), rotate)
+    }
+
+    /// `gm_aligner_wrapper::any_sets(T, a, pa, rotate)` (0xb20930) from the identity for a set `a` (the types 7 to 10):
+    /// `DCM2_transform_helpers::calc_rigid_delta(T, rotate, offset, E, A, L, a, pa)` (0xb2b210), with the offset flag
+    /// set only for the type 7, and E, A, and L the tolerances +104, +96, and +88 of the globals of `a`. O(1).
+    ///
+    /// 1. Ta and Tp are the transforms of `a` and `pa` in the present state (`DCM2_geometry::transform`, 0x5b4480).
+    /// 2. The angle is `rotation(Tp, E) − rotation(Ta, E)` (`rotation`, 0xb1a6d0: 0.0 if E is more than |c| and
+    ///    |s|, else `atan2(s, c)`). With the offset flag, the offset change is the offset 1 of Tp minus that of Ta.
+    /// 3. With no `rotate`, an angle or an offset change whose absolute value is more than A gives T with no change.
+    /// 4. Else `then_rotate(angle, L, A, E)` (0xb19bc0), and with the offset flag `then_offset_1(change, E)`
+    ///    (0xb18ac0).
+    /// 5. A copy of `a` (`DCM2_copy_geometry`) gets T (`DCM2_gm_transform`, slot 38). T then gets the translation of
+    ///    Tp minus the translation of the transform of the copy.
+    fn gm_align_sets(&self, a: Id<GNode>, pa: Id<GNode>, rotate: bool) -> Transform2d {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let read = |g: Id<GNode>| self.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+        let rotation = |t: &Transform2d| {
+            if r.relative > t.s.abs() && r.relative > t.c.abs() {
+                0.0
+            } else {
+                d3u::maths::atan2(t.s, t.c)
+            }
+        };
+        let (ta, tp) = (read(a), read(pa));
+        let offset = self.geometry(a).kind.0 == 7;
+        let angle = rotation(&tp) - rotation(&ta);
+        let change = tp.offset_1 - ta.offset_1;
+        let mut t = Transform2d::IDENTITY;
+        if !rotate && (angle.abs() > r.angular || (offset && change.abs() > r.angular)) {
+            return t;
+        }
+        t.then_rotate_angle(angle, r.linear, r.angular, r.relative);
+        if offset {
+            crate::construct::circle_centre::then_offset_1(&mut t, change);
+        }
+        let mut copy = self.geometry(a).slots;
+        copy.apply(view.state, &t, false, view.angular, view.epsilon, view.renorm);
+        let moved = copy.read(view.state, view.angular, view.epsilon);
+        t.then_translate(tp.translation() - moved.translation());
+        t
+    }
+
+    /// The stop of the walk of a marker whose side `a` is a set (the types 7 to 10), after [`Self::gm_align`].
+    ///
+    /// Measured with `gdb` in the wide model 6973 (eight calls of `any_sets` for a one-point marker of a rigid set):
+    /// the transform of [`Self::gm_align_sets`] agrees to the bit with the original in each call. But the statuses
+    /// after the walk differ: the original gives the status 10 to three members of the set (`g_status(11, 10)`), and
+    /// the port does not. The same port moves the wide models 5349, 10742, 14343, 16118, 17315, and 19760 from this
+    /// stop to a difference. Thus the walk of a set side stays a stop.
+    ///
+    /// # Panics
+    ///
+    /// For a set `a`: the statuses of the members after the walk of a set side come with task B.5.
+    fn stop_at_set_side(&self, a: Id<GNode>) {
+        if matches!(self.geometry(a).kind.0, 7..=10) {
+            not_ported(
+                "the walk of a marker with a set side after DCM2_gm_align (the statuses of the members of the set)",
+                0x9b_3710,
+            );
+        }
     }
 
     /// [`Self::gm_align`] with the geometries: `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260) from the identity.
