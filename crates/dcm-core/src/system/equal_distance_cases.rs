@@ -4,7 +4,8 @@
 //! - `DCM2_prune_equal_distance_case_13` (0x8772e0), for each internal distance of `system_dimension_list`.
 //! - `DCM2_prune_equal_distance_case_14` (0x881a50), for the same d nodes, until its call of `trace_poly`.
 //! - `DCM2_prune_equal_distance_case_p96` (0x8b2e90), for each point of the first walk.
-//! - The collection step of `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0), for each equal size.
+//! - `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) with `prune_ebpl` (0x87be10), for each equal
+//!   size.
 //!
 //! The recursion budget of the system (+2672) decreases by 1148 for each level of
 //! `prune_equal_distance_case_p96_rec`. It does not become negative for the graphs of the port.
@@ -17,6 +18,7 @@ use d3u::geom::Vec2;
 
 use super::System;
 use super::nodes::{Bond, DNode, GNode};
+use super::type_classes::GComp;
 use crate::branch;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -49,6 +51,27 @@ enum Corner {
     NextPoint,
     /// The next point C of the line N
     NextStart,
+}
+
+/// A COINCIDENT bond of a point and the line at its other end.
+type BondLine = (Id<Bond>, Id<GNode>);
+
+/// A `DCM2_eqd_between_parallel_lines` object (56 bytes) of `DCM2_prune_equal_distances_between_parallel_lines`
+/// (0x87eae0): an internal equal distance between two parallel lines, directly or through COINCIDENT bonds.
+#[derive(Clone, Copy, Debug)]
+struct ParallelLinesDistance {
+    /// +0: the bond of the hes d node whose node gives the first line, directly or through `on_own`
+    own: Id<Bond>,
+    /// +8: the COINCIDENT bond at the node of `own`, or `None`
+    on_own: Option<Id<Bond>>,
+    /// +16: the COINCIDENT bond at the node of the pair of `own`, or `None`
+    on_pair: Option<Id<Bond>>,
+    /// +24 and +32: the two lines
+    lines: [Id<GNode>; 2],
+    /// +40: the identity classes (+144) of the two lines, the smaller first
+    classes: (i32, i32),
+    /// +48: the distance of `calculate_fixed_distance` (0x87baf0), −1.0 before it
+    fixed: f64,
 }
 
 impl<F: Application> System<F> {
@@ -769,86 +792,295 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The collection step of `DCM2_prune_equal_distances_between_parallel_lines(size)` (0x87eae0, decompiled lines
-    /// 1 thru 440) for the equal size `size`. O(h·b²) in the hes nodes and the COINCIDENT bonds.
+    /// `DCM2_prune_equal_distances_between_parallel_lines(size)` (0x87eae0) for the equal size `size`. The result is
+    /// the count of the prunes. O(h²) in the hes nodes, plus O(h·b²) in the COINCIDENT bonds.
     ///
-    /// With two active hes nodes or more, each active hes node with the ends g1 and g2 (the first bond and its pair)
-    /// can give one `DCM2_eqd_between_parallel_lines` object:
-    ///
-    /// - Two lines with different identity classes.
-    /// - A line L and a point P (in the two sequences): the first line N of the active COINCIDENT bonds of P (from the
-    ///   top) with the parallel class of L and a different identity class.
-    /// - Two points P and Q with a line L through them: the first line M1 of the active COINCIDENT bonds of P that is
-    ///   perpendicular to L, then the first line M2 of the bonds of Q with the parallel class of M1. M2 must have a
-    ///   different identity class. The same class stops the walk of the hes nodes of this equal size.
-    ///
-    /// After the collection, the function sorts the objects and walks them in groups of the same pair of identity
-    /// classes (the object +40). The original reads a geometry only in `calculate_fixed_distance` (0x87baf0), for an
-    /// object of two points whose two lines are fixed (`fixed_set` or `eff_fixed_symmetry_axis`, 0x872370). It
-    /// prunes only with `prune_ebpl` (0x87be10), for a second object of a group or for two objects of the same fixed
-    /// distance. Without such objects, the steps after the collection change nothing.
-    ///
-    /// The port of the walk after the collection: an object whose hes node has a passive bond (its first bond or the
-    /// pair) has no step. The first object of each pair of classes, if its two ends are points, gives the fixed
-    /// distance of [`Self::calculate_fixed_distance`] (task C.1gt, the CAD seed 24218).
+    /// 1. With two active hes nodes or more, each active hes node can give one `DCM2_eqd_between_parallel_lines`
+    ///    object ([`Self::parallel_lines_distance`]). The objects go on a stack, thus the array starts at the last
+    ///    object.
+    /// 2. An exchange sort of the array ([`Self::ebpl_sorts_before`]).
+    /// 3. The walk of the array in groups of the same pair of identity classes (the object +40). An object whose hes
+    ///    d node has a passive bond (its first bond or the pair) has no step. The first object of a group whose node of
+    ///    +0 and its pair are points gets the fixed distance of [`Self::calculate_fixed_distance`] (task C.1gt, the CAD
+    ///    seed 24218): with a result, it goes on the stack of the fixed objects. Each other object x of a group gets
+    ///    [`Self::ebpl_group_prunes`], then `prune_ebpl(x, first)` ([`Self::prune_ebpl`]).
+    /// 4. For each two objects of the stack of the fixed objects (from the top) whose fixed distances have a difference
+    ///    of not more than the linear resolution (manager globals +88), and whose second object has no passive bond,
+    ///    `prune_ebpl` of the last object of the walk and the first object of the last group.
     ///
     /// # Panics
     ///
-    /// For two active objects with the same pair of classes (the sort and the prunes of the group, `prune_ebpl`,
-    /// 0x87be10, and `half_spaces_match`), and for two fixed distances whose difference is not more than the linear
-    /// resolution (`prune_ebpl`): task B.4.
-    pub(crate) fn ed_between_parallel_lines(&self, size: Id<GNode>) -> i32 {
+    /// As [`Self::prune_ebpl`], [`Self::n_half_spaces_set`], and `half_spaces_match`.
+    pub(crate) fn ed_between_parallel_lines(&mut self, size: Id<GNode>) -> i32 {
         let es = self.equal_size(size);
         if es.active <= 1 {
             return 0;
         }
+        let hes = es.hes[..es.active].to_vec();
         let _ = self.equal_size_util_counts(size);
-        let mut keys = Vec::new();
-        let mut distances = Vec::new();
-        for &d in &es.hes[..es.active] {
-            let [g1, g2] = self.hes_ends(d);
-            let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
-            let object = match (k1, k2) {
-                (GeometryKind::LINE, GeometryKind::LINE) => {
-                    (self.identity_of(g1) != self.identity_of(g2)).then_some([g1, g2])
+        // The objects go on a stack: the array of the sort starts at the last object.
+        let mut objects: Vec<ParallelLinesDistance> = hes
+            .into_iter()
+            .filter_map(|d| self.parallel_lines_distance(d))
+            .collect();
+        objects.reverse();
+        for i in 0..objects.len().saturating_sub(1) {
+            for j in i + 1..objects.len() {
+                if self.ebpl_sorts_before(&objects[j], &objects[i]) {
+                    objects.swap(i, j);
                 }
-                (GeometryKind::LINE, GeometryKind::POINT) => self.parallel_line_of_point(g2, g1).map(|n| [g1, n]),
-                (GeometryKind::POINT, GeometryKind::LINE) => self.parallel_line_of_point(g1, g2).map(|n| [g2, n]),
-                (GeometryKind::POINT, GeometryKind::POINT) => self.parallel_lines_of_points(g1, g2),
-                _ => None,
-            };
-            let Some(lines) = object else {
-                continue;
-            };
-            let (a, b) = (self.identity_of(lines[0]), self.identity_of(lines[1]));
-            let key = (a.min(b), a.max(b));
-            let [h1, h2] = self.d_nodes[d].bonds;
-            if self.bonds[h1].passive || self.bonds[h2].passive {
-                continue;
-            }
-            if keys.contains(&key) {
-                not_ported(
-                    "the sort and the prunes of DCM2_prune_equal_distances_between_parallel_lines",
-                    0x87_eae0,
-                    "B.4",
-                );
-            }
-            keys.push(key);
-            if k1 == GeometryKind::POINT && k2 == GeometryKind::POINT {
-                distances.extend(self.calculate_fixed_distance(lines));
             }
         }
+        let mut count = 0;
+        // `v103` (the first object of the group) and `v44` (the last object of the walk, also a passive one).
+        let mut first: Option<usize> = None;
+        let mut last = 0;
+        // The stack of the objects with a fixed distance, from the top.
+        let mut fixed: Vec<usize> = Vec::new();
+        for k in 0..objects.len() {
+            last = k;
+            let x = objects[k];
+            let d = self.bonds[x.own].d_node;
+            if self.d_nodes[d].bonds.iter().any(|&h| self.bonds[h].passive) {
+                continue;
+            }
+            match first {
+                Some(f) if objects[f].classes == x.classes => {
+                    if self.ebpl_group_prunes(&objects[f], &x) && self.prune_ebpl(&x, &objects[f]) {
+                        count += 1;
+                    }
+                }
+                _ => {
+                    first = Some(k);
+                    let point = |g: Id<GNode>| self.geometry(g).kind.0 == 0;
+                    if point(self.bonds[x.own].g_node)
+                        && point(self.other_node(x.own))
+                        && let Some(distance) = self.calculate_fixed_distance(x.lines)
+                    {
+                        objects[k].fixed = distance;
+                        fixed.insert(0, k);
+                    }
+                }
+            }
+        }
+        // The compare of the fixed distances (decompiled lines 552 thru 590). The original gives `prune_ebpl` the
+        // last object of the walk (r15, `v44`) and the first object of the last group (`v103`), not the two objects
+        // of the compare (measured in the disassembly at 0x87f46b).
         let linear = self.globals.resolutions.linear;
-        for (i, &x) in distances.iter().enumerate() {
-            if distances[i + 1..].iter().any(|&y| branch::jbe((x - y).abs(), linear)) {
-                not_ported(
-                    "prune_ebpl of two equal fixed distances in DCM2_prune_equal_distances_between_parallel_lines",
-                    0x87_be10,
-                    "B.4",
-                );
+        for i in 0..fixed.len() {
+            let x = objects[fixed[i]].fixed;
+            for j in i + 1..fixed.len() {
+                let y = objects[fixed[j]];
+                if !branch::jbe((x - y.fixed).abs(), linear) {
+                    continue;
+                }
+                let d = self.bonds[y.own].d_node;
+                if self.d_nodes[d].bonds.iter().any(|&h| self.bonds[h].passive) {
+                    continue;
+                }
+                let a2 = objects[first.expect("a fixed distance comes from the first object of a group")];
+                if self.prune_ebpl(&objects[last], &a2) {
+                    count += 1;
+                }
             }
         }
-        0
+        count
+    }
+
+    /// The object of the hes d node `d` in `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0, decompiled
+    /// lines 133 thru 440), with h the first bond of `d` and its pair. O(b²) in the COINCIDENT bonds.
+    ///
+    /// - Two lines: h and its pair.
+    /// - A line L and a point P (in the two sequences), with the bond of L as h: the first bond B of the active
+    ///   COINCIDENT bonds of P (from the top) whose other node N is a line that is parallel to L with a different
+    ///   identity class. B goes to +16 (the pair of h is on P).
+    /// - Two points P and Q with a line L through them: the first bond B1 of P whose line M1 is perpendicular to L, then
+    ///   the first bond B2 of Q whose line M2 is parallel to M1. B1 goes to +8 and B2 to +16. If M2 has the identity
+    ///   class of M1, the hes node gives no object.
+    ///
+    /// The line with the smaller identity class (+144) is the first line. If it is the second line of the list above,
+    /// the object has the pair of h at +0, and +8 and +16 change places. The same classes give no object.
+    fn parallel_lines_distance(&self, d: Id<DNode>) -> Option<ParallelLinesDistance> {
+        let [h, pair] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h].g_node, self.bonds[pair].g_node);
+        let make = |own: Id<Bond>, on: [Option<Id<Bond>>; 2], lines: [Id<GNode>; 2]| {
+            let other = self.bonds[own].pair.expect("a bond of a d node has a pair");
+            let (c1, c2) = (self.identity_of(lines[0]), self.identity_of(lines[1]));
+            let object = |own, on_own, on_pair, lines, classes| ParallelLinesDistance {
+                own,
+                on_own,
+                on_pair,
+                lines,
+                classes,
+                fixed: -1.0,
+            };
+            match c1.cmp(&c2) {
+                std::cmp::Ordering::Less => Some(object(own, on[0], on[1], lines, (c1, c2))),
+                std::cmp::Ordering::Greater => Some(object(other, on[1], on[0], [lines[1], lines[0]], (c2, c1))),
+                std::cmp::Ordering::Equal => None,
+            }
+        };
+        let kind = |g: Id<GNode>| self.geometry(g).kind.0;
+        match (kind(g1), kind(g2)) {
+            (1, 1) => make(h, [None, None], [g1, g2]),
+            (1, 0) => {
+                let (b, n) = self.parallel_line_of_point(g2, g1)?;
+                make(h, [None, Some(b)], [g1, n])
+            }
+            (0, 1) => {
+                let (b, n) = self.parallel_line_of_point(g1, g2)?;
+                make(pair, [None, Some(b)], [g2, n])
+            }
+            (0, 0) => {
+                let ((b1, m1), (b2, m2)) = self.parallel_lines_of_points(g1, g2)?;
+                make(h, [Some(b1), Some(b2)], [m1, m2])
+            }
+            _ => None,
+        }
+    }
+
+    /// The rank of an object in the sort of `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0, decompiled
+    /// lines 466 thru 480) by the types of the node of +0 and of its pair: 0 for two lines, 2 for two points, and 1
+    /// for each other pair. O(1).
+    fn ebpl_rank(&self, x: &ParallelLinesDistance) -> i32 {
+        let (a, b) = (
+            self.geometry(self.bonds[x.own].g_node).kind.0,
+            self.geometry(self.other_node(x.own)).kind.0,
+        );
+        match (a, b) {
+            (1, 1) => 0,
+            (0, 0) => 2,
+            _ => 1,
+        }
+    }
+
+    /// The compare of the exchange sort of `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0, decompiled
+    /// lines 449 thru 515): `true` if the object `a` at the index j goes before the object `b` at the index i (i < j),
+    /// thus the two change places. The key is the first class, the second class, the rank ([`Self::ebpl_rank`]), and
+    /// then more half spaces of the hes d node (`DCM2_d_node::n_half_spaces_set`, 0x40e860) first. O(1).
+    fn ebpl_sorts_before(&self, a: &ParallelLinesDistance, b: &ParallelLinesDistance) -> bool {
+        if a.classes != b.classes {
+            return a.classes < b.classes;
+        }
+        let (ra, rb) = (self.ebpl_rank(a), self.ebpl_rank(b));
+        if ra != rb {
+            return ra < rb;
+        }
+        self.n_half_spaces_set(self.bonds[a.own].d_node) > self.n_half_spaces_set(self.bonds[b.own].d_node)
+    }
+
+    /// `DCM2_d_node::n_half_spaces_set()` (0x40e860): the count of the half spaces +92 and +96 of the dimension data
+    /// (slot 40) of `d` that are not 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an EQUAL_DISTANCE d node: the half spaces 3 and 4 (slots 319 and 320) come with task B.4.
+    fn n_half_spaces_set(&self, d: Id<DNode>) -> i32 {
+        if self.d_nodes[d].kind.0 == 13 {
+            not_ported(
+                "the half spaces 3 and 4 (slots 319 and 320) in DCM2_d_node::n_half_spaces_set",
+                0x40_e860,
+                "B.4",
+            );
+        }
+        let [a, b] = self.d_nodes[d].data.half_spaces;
+        i32::from(a != 0) + i32::from(b != 0)
+    }
+
+    /// The step of a second object `x` of the group of `f` in `DCM2_prune_equal_distances_between_parallel_lines`
+    /// (0x87eae0, decompiled lines 616 thru 739): `true` if `prune_ebpl(x, f)` follows. O(1), plus `half_spaces_match`.
+    ///
+    /// The types of the node of +0 of each object and of its pair select the step:
+    ///
+    /// - Two points at `f`, or two points at `x`: the prune.
+    /// - Two lines at `x`: with two lines at `f`, `half_spaces_match(f +0, x +0, false)`. With a line and a different
+    ///   type at `f`, the same test with `ends_only`. Else no prune.
+    /// - A point and a different type at `x`: with two lines or a point and a different type at `f`,
+    ///   `half_spaces_match` of the two pairs with `ends_only`. Else no prune.
+    /// - Another pair at `x`: with two lines at `f`, `half_spaces_match(f +0, x +0, true)`. With a line at `f` and a
+    ///   line at `x`, the same test. Else no prune.
+    fn ebpl_group_prunes(&self, f: &ParallelLinesDistance, x: &ParallelLinesDistance) -> bool {
+        let kind = |g: Id<GNode>| self.geometry(g).kind.0;
+        let (fa, fb) = (kind(self.bonds[f.own].g_node), kind(self.other_node(f.own)));
+        let (xa, xb) = (kind(self.bonds[x.own].g_node), kind(self.other_node(x.own)));
+        if fa == 0 && fb == 0 {
+            return true;
+        }
+        let f_two_lines = fa == 1 && fb == 1;
+        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let own = |ends_only: bool| self.half_spaces_match(f.own, x.own, ends_only);
+        let pairs = || self.half_spaces_match(pair(f.own), pair(x.own), true);
+        match (xa, xb) {
+            (1, 1) if f_two_lines => own(false),
+            (1, 1) => fa == 1 && own(true),
+            (0, 0) => true,
+            (0, _) => (f_two_lines || fa == 0) && pairs(),
+            _ if f_two_lines => own(true),
+            _ => fa == 1 && xa == 1 && own(true),
+        }
+    }
+
+    /// `prune_ebpl(a1, a2)` (0x87be10): the prune of the hes d node of +0 of `a1`, with `a2` as the reason. The result
+    /// is the result of slot 58 (`DCM2_d_node::prune(14)`, [`Self::ed_prune`]). O(L) in the ladders, plus the walks of
+    /// the loop paths.
+    ///
+    /// 1. Slot 58 of the hes d node D of `a1`.
+    /// 2. The hit d nodes: the d node of +0 of `a2`, then the d nodes of +8 and +16 of `a1` and of `a2`.
+    /// 3. With `collect_constraint_loops(0)`, the loop "prune_ebpl": `add_to_loop` (0x87bc30) of `a2` and of `a1` (the
+    ///    d node of +0, then for +8 its d node and `add_path(+0 node, +8 node, applies_to(+8))`, then for +16 its d node
+    ///    and `add_path(pair of +0 node, +16 node, applies_to(+16))`). Then, if the first line of `a2` has an identity
+    ///    class more than 0 and the first line of `a1` has the same class, `add_path` of the two first lines and of the
+    ///    two second lines, else of the first line of `a2` and the second line of `a1`, and the reverse, each with the
+    ///    component 1024. Then `loop_complete`.
+    /// 4. `DCM2_prune_repeated_constraint(D, hits, true)` (0x8e72d0).
+    fn prune_ebpl(&mut self, a1: &ParallelLinesDistance, a2: &ParallelLinesDistance) -> bool {
+        let d = self.bonds[a1.own].d_node;
+        if !self.ed_prune(d) {
+            return false;
+        }
+        let mut hits = vec![self.bonds[a2.own].d_node];
+        hits.extend(
+            [a1.on_own, a1.on_pair, a2.on_own, a2.on_pair]
+                .into_iter()
+                .flatten()
+                .map(|h| self.bonds[h].d_node),
+        );
+        let p = self.partition_of_d(d);
+        if self.collect_constraint_loops(p, 0) {
+            let mut members = self.ebpl_loop_members(a2);
+            members.extend(self.ebpl_loop_members(a1));
+            let ([x1, x2], [y1, y2]) = (a2.lines, a1.lines);
+            let c = self.identity_of(x1);
+            let paths = if c > 0 && self.identity_of(y1) == c {
+                [(x1, y1), (x2, y2)]
+            } else {
+                [(x1, y2), (x2, y1)]
+            };
+            for (from, to) in paths {
+                members.extend(self.equivalence_path(from, to, GComp::LINE_OFFSET));
+            }
+            self.partitions[p].plan.zero_triangle_loops.push(members);
+        }
+        self.prune_repeated_constraint_of_stack(d, &hits, true);
+        true
+    }
+
+    /// The d nodes that `DCM2_eqd_between_parallel_lines::add_to_loop(loop)` (0x87bc30) adds to a loop, in their
+    /// sequence. O(n + b) for the walks of the paths.
+    fn ebpl_loop_members(&self, x: &ParallelLinesDistance) -> Vec<Id<DNode>> {
+        let mut members = vec![self.bonds[x.own].d_node];
+        let pair = self.bonds[x.own].pair.expect("a bond of a d node has a pair");
+        for (start, on) in [(x.own, x.on_own), (pair, x.on_pair)] {
+            if let Some(h) = on {
+                members.push(self.bonds[h].d_node);
+                members.extend(self.equivalence_path(
+                    self.bonds[start].g_node,
+                    self.bonds[h].g_node,
+                    self.applies_to(h),
+                ));
+            }
+        }
+        members
     }
 
     /// `DCM2_eqd_between_parallel_lines::calculate_fixed_distance()` (0x87baf0) of an object with the lines `lines`
@@ -880,31 +1112,32 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// The line and point case of [`Self::ed_between_parallel_lines`]: the first line N of the active COINCIDENT
-    /// bonds of `point` with the parallel class of `line` and a different identity class. O(b).
-    fn parallel_line_of_point(&self, point: Id<GNode>, line: Id<GNode>) -> Option<Id<GNode>> {
+    /// The line and point case of [`Self::parallel_lines_distance`]: the first bond B of the active COINCIDENT bonds of
+    /// `point` whose other node N is a line with the parallel class of `line` and a different identity class, and N.
+    /// O(b).
+    fn parallel_line_of_point(&self, point: Id<GNode>, line: Id<GNode>) -> Option<BondLine> {
         self.active_stack(point, ConstraintKind::COINCIDENT)
             .iter()
-            .map(|&h| self.other_node(h))
-            .find(|&n| {
+            .map(|&h| (h, self.other_node(h)))
+            .find(|&(_, n)| {
                 self.geometry(n).kind == GeometryKind::LINE
                     && self.same_parallel_class(n, line)
                     && self.identity_of(line) != self.identity_of(n)
             })
     }
 
-    /// The two points case of [`Self::ed_between_parallel_lines`]: the lines M1 and M2 of the object. If M2 has the
-    /// identity class of M1, the original goes to the next hes node with no object. O(b²).
-    fn parallel_lines_of_points(&self, p: Id<GNode>, q: Id<GNode>) -> Option<[Id<GNode>; 2]> {
+    /// The two points case of [`Self::parallel_lines_distance`]: the bonds and the lines M1 and M2 of the object. If M2
+    /// has the identity class of M1, the original goes to the next hes node with no object. O(b²).
+    fn parallel_lines_of_points(&self, p: Id<GNode>, q: Id<GNode>) -> Option<(BondLine, BondLine)> {
         let l = self.line_through_points(p, q)?;
         let first_line = |g: Id<GNode>, test: &dyn Fn(Id<GNode>) -> bool| {
             self.active_stack(g, ConstraintKind::COINCIDENT)
                 .iter()
-                .map(|&h| self.other_node(h))
-                .find(|&m| self.geometry(m).kind == GeometryKind::LINE && test(m))
+                .map(|&h| (h, self.other_node(h)))
+                .find(|&(_, m)| self.geometry(m).kind == GeometryKind::LINE && test(m))
         };
-        let m1 = first_line(p, &|m| self.perpendicular(m, l))?;
-        let m2 = first_line(q, &|m| self.same_parallel_class(m, m1))?;
-        (self.identity_of(m1) != self.identity_of(m2)).then_some([m1, m2])
+        let (b1, m1) = first_line(p, &|m| self.perpendicular(m, l))?;
+        let (b2, m2) = first_line(q, &|m| self.same_parallel_class(m, m1))?;
+        (self.identity_of(m1) != self.identity_of(m2)).then_some(((b1, m1), (b2, m2)))
     }
 }

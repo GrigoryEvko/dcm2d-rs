@@ -947,6 +947,13 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
+        // The loop "gtemp" calls slot 255 of each node from the head of the unknown list: for a set g node,
+        // `restore_set_members` (0x95d290). The other g node classes have an empty slot 255 (0x5e8270).
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.is_app_set(g) {
+                self.restore_members_of_set(g);
+            }
+        }
         // The loop "gtemp2" of the original takes the nodes from the head of the unknown list (through "gtemp"), and
         // calls slot 37 of each set g node there: refer to `clean_up_set`. The members of an internal set take the
         // position of the set.
