@@ -266,7 +266,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::make_constraint(PARALLEL, b, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on the
-    /// line `a`, with `list` the system dimension list of `p`. O(n) in the g nodes of the partition.
+    /// line `a`, with `list` the system dimension list of `p`. The result is the new d node. O(n) in the g nodes of the
+    /// partition.
     ///
     /// The type 4 calls `make_constraint(a, b, PARALLEL, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
     /// (0x5f0ff0): the d node constructor at the head of the list, slot 39 (`just_constructed`), and slot 51
@@ -276,11 +277,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::update_parallel_class`] and [`Self::update_type_classes_of_new_d`].
-    fn make_implied_parallel(&mut self, p: Id<Partition>, a: Id<GNode>, b: Id<GNode>) {
+    pub(crate) fn make_implied_parallel(&mut self, p: Id<Partition>, a: Id<GNode>, b: Id<GNode>) -> Id<DNode> {
         let list = self.partitions[p].system_dimensions;
         let d = self.make_constraint(a, b, ConstraintKind::PARALLEL, list);
         self.update_type_classes_of_new_d(p, d);
         let class = self.g_nodes[a].classes[0];
         self.update_parallel_class(p, b, class);
+        d
     }
 }

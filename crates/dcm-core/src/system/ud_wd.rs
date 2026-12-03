@@ -205,7 +205,7 @@ impl<F: Application> System<F> {
     }
 
     /// The other bond of the d node of `h` (+64). O(1).
-    fn bond_pair(&self, h: Id<Bond>) -> Id<Bond> {
+    pub(crate) fn bond_pair(&self, h: Id<Bond>) -> Id<Bond> {
         self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)")
     }
 
