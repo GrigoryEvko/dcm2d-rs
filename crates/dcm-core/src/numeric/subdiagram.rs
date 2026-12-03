@@ -24,6 +24,7 @@ use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
 use crate::system::partition::measures::lines_intersect;
 use crate::system::prepare::Box2;
+use crate::system::set_node::SetKind;
 use crate::system::variable_solve::Cf;
 
 /// The type bits that `estimate_size` (0xac2a30) tests: a member or a fixed neighbour with none of them sets +192.
@@ -709,13 +710,23 @@ impl<F: Application> System<F> {
     /// decides if the walk continues through its bonds. If not, `extraordinary_propagation` (0x26c550) applies only to
     /// an alias parametric node, which the slice does not have.
     ///
-    /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
-    /// `all_connected` read the children, the sets, and the renormalised nodes ([`Self::member_renormalised`]).
+    /// After `all_con_hn`, `all_connected` reads the split children and the split parent. The data slots 13 and 14
+    /// (`position_only_partner` and the computing object +304) are 0x269b00 (`false`) in `DCM2_subdiagram_data`.
+    /// Slot 9 of the data (0x269ae0, `true`) gives the set of a member (`my_set(false)`). Then
+    /// [`Self::member_radius_bonds`] (`all_con_hr`) and the renormalised nodes ([`Self::member_renormalised`]).
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 10728 (the third `re_evaluate`): the subdiagram of the
+    /// split child of the internal rigid set of a locked spline has the set child as one record of the type 10 with
+    /// three components. The member children of the set child are not records.
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         // Slot 36 (`all_connected`) of an equal size is `DCM2_equal_size::all_connected` (0x269950), also for a size of
         // the application (measured with `gdb` in the vtable of `DCM2_external_equal_dist`).
         if self.g_nodes[g].equal_size.is_some() {
             self.member_equal_size(walk, g, arriving);
+            return;
+        }
+        if self.is_app_set(g) {
+            self.member_set(walk, g);
             return;
         }
         if !walk.visited.insert(g) {
@@ -742,10 +753,49 @@ impl<F: Application> System<F> {
                 self.member_next(walk, parent, None);
             }
         }
+        if let Some(set) = self.my_set(g) {
+            self.member_next(walk, set, None);
+        }
         self.member_radius_bonds(walk, g);
         self.member_renormalised(walk, g);
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
+        }
+    }
+
+    /// `DCM2_set_g_node::all_connected(search, caller)` (slot 36, 0x269640) with `DCM2_subdiagram_data`. O(m) in the
+    /// members, plus the walk below each next node.
+    ///
+    /// 1. `DCM2_g_node::second_visit` (0x269380): a set with the flag of the walk stops. Else the set gets the flag,
+    ///    and a result `false` of `g_hit` stops.
+    /// 2. `set_members_hit` (slot 19, 0x26a6d0): the owner of the member list (the set) does not have the status 11.
+    ///    Then each member, from the head of the member list, gets `next` with no caller bond.
+    /// 3. The split children with `child_hit`, and the split parent with `parent_hit` (refer to
+    ///    [`Self::member_next`]).
+    ///
+    /// The function does not read the bonds of the set, its radius bonds, or its cf list.
+    fn member_set(&self, walk: &mut MemberWalk, set: Id<GNode>) {
+        if !walk.visited.insert(set) || !self.member_g_hit(walk, set) {
+            return;
+        }
+        if self.s_status(set) != STATUS_11 {
+            for m in self.set_members(set) {
+                self.member_next(walk, m, None);
+            }
+        }
+        if walk.single {
+            return;
+        }
+        let children = self.split_nodes.children.get(&set).cloned().unwrap_or_default();
+        for child in children {
+            if self.my_set(child).is_none() {
+                self.member_next(walk, child, None);
+            }
+        }
+        if let Some(parent) = self.split_parent(set)
+            && self.my_set(set).is_none()
+        {
+            self.member_next(walk, parent, None);
         }
     }
 
@@ -946,7 +996,8 @@ impl<F: Application> System<F> {
     ///   the object at +64 of the node. That object is the manager globals, thus the byte is the backdoor
     ///   `all_numerical` (`tests/subdiagram_steps.rs` of `dcm-oracle`). With the backdoor, the walk continues through
     ///   the fixed nodes.
-    /// - Another node (no set in the slice): push it onto the stack of the members. Then push the r node of each
+    /// - Another node: push it onto the stack of the members if it is not a member of a set (`my_set(false)`, the
+    ///   set is the record of the member). Then push the r node of each
     ///   active radius bond (the active count +16 of the list +176), from the head, onto the flagged nodes at +1096.
     ///   The result is `true`.
     ///
@@ -968,7 +1019,9 @@ impl<F: Application> System<F> {
             walk.fixed.push(g);
             return self.globals.all_numerical;
         }
-        walk.members.push(g);
+        if self.my_set(g).is_none() {
+            walk.members.push(g);
+        }
         let node = &self.g_nodes[g];
         if let Some(list) = node.radius_bonds {
             let active = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
@@ -1086,8 +1139,12 @@ impl<F: Application> System<F> {
     /// Else, if the other node is unmovable, or has no flag of the walk, or if `h` is the first bond of the d node
     /// (+120): a renormalised d node (slot 82) goes onto the flagged nodes at +3248, and each other d node onto the
     /// flagged nodes at +1096, except a d node of the type 46 with a variable (+128) between two unmovable nodes. The
-    /// result is then `true`. The test of slot 262 (`internal_to_set`) for a d node with no variable reads a set,
-    /// which the slice does not have.
+    /// result is then `true`. The test of slot 262 (`internal_to_set`) for a d node with no variable acts only for a
+    /// set whose slot 111 is not the base `a_non_rigid_set`, thus not for a `DCM2_set_g_node`.
+    ///
+    /// # Panics
+    ///
+    /// For a d node in a scalable set (slot 368 of the set data, task B.5).
     fn member_d_hit(&self, walk: &mut MemberWalk, h: Id<Bond>) -> bool {
         let bond = &self.bonds[h];
         let pair = bond.pair.expect("a bond of a d node has a pair");
@@ -1102,6 +1159,18 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].flags & D_FLAG_NO_SUBDIAGRAM != 0 {
             return false;
         }
+        // Slot 262 (`internal_to_set`, 0x404ad0) of a d node with no variable: the two graph nodes are one set. Slot
+        // 111 of a `DCM2_set_g_node` is the base `a_non_rigid_set` (0x270bb0), which the test skips. Only the
+        // scalable sets read slot 368 of their set data.
+        let graph = self.graph_node(bond.g_node);
+        assert!(
+            self.v_variable_g(VNode::D(d)).is_some()
+                || self.d_nodes[d].kind.0 == 46
+                || graph != self.graph_node(self.bonds[pair].g_node)
+                || !self.is_app_set(graph)
+                || self.app_set_data(graph).kind == SetKind::Rigid,
+            "slot 368 of a scalable set in DCM2_subdiagram_data::d_hit (0x26c900) comes with task B.5"
+        );
         let other = self.bonds[pair].g_node;
         if status == 1 && self.s_status(other) == STATUS_11 {
             return false;
