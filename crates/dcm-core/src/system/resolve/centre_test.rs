@@ -6,7 +6,6 @@ use dcm_frustum::app::Application;
 use super::End;
 use crate::measure::dimension_points::gm_projected_point;
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
 use crate::system::System;
 use crate::system::nodes::{Bond, GNode};
 
@@ -40,7 +39,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a parametric P: `DCM2_dim_end::parameter_value` and `DCM2_parametric_projected_point` (0x916223) come with
-    /// task B.3. For a P that is not a point or a line: the projection onto a circle is not measured (task G.7).
+    /// task B.3. Also for the panics of [`gm_projected_point`] (an ellipse and the type 17).
     pub(super) fn centre_test(&self, g: Id<GNode>, e1: End, e2: End) -> bool {
         let Some(ho) = self.centre_test_order(g, e1, e2) else {
             return false;
@@ -54,12 +53,7 @@ impl<F: Application> System<F> {
             partner.type_bit() & PARAMETRIC_TYPE_BITS == 0,
             "DCM2_parametric_projected_point (0x916223) of the centre test of resolve_level comes with task B.3"
         );
-        assert!(
-            matches!(partner.kind, GeometryKind::POINT | GeometryKind::LINE),
-            "DCM2_gm_projected_point (0x916cf2) of the centre test of resolve_level onto the geometry type {} comes \
-             with task G.7",
-            partner.kind.0
-        );
+        // The flag of the projection is not read: a type with no projection gives q = (0, 0).
         let (q, _) = gm_projected_point(c, &partner, view);
         let d = self.bonds[ho].d_node;
         let i = usize::from(self.d_nodes[d].bonds[0] != ho);
@@ -183,11 +177,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "onto the geometry type 2 comes with task G.7")]
-    fn a_circle_partner_stops() {
-        let partner = Shape::Circle([3.0, 0.0], 1.0);
-        let (s, circle, e1, e2) = circle_with_partner([1.0, 0.0], partner, DType::Distance);
-        let _ = s.centre_test(circle, e1, e2);
+    fn a_circle_partner_gives_the_projection_of_the_centre_onto_the_circle() {
+        // The projection of the centre onto the circle at (3, 0) with the radius 1 is (2, 0).
+        for (h, level_two) in [([1.0, 0.0], false), ([-1.0, 0.0], true)] {
+            let partner = Shape::Circle([3.0, 0.0], 1.0);
+            let (s, circle, e1, e2) = circle_with_partner(h, partner, DType::Distance);
+            assert_eq!(s.centre_test(circle, e1, e2), level_two, "{h:?}");
+        }
     }
 
     #[test]

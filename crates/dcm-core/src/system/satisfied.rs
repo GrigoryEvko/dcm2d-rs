@@ -81,6 +81,18 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The tolerances of `DCM2_dm_distance` (0x395570) in slot 107: L (the linear resolution), the linear accuracy of
+    /// the g2 globals, and the flags of the globals. O(1).
+    pub(super) fn point_tolerances(&self) -> PointTolerances {
+        let globals = self.bond_globals();
+        PointTolerances {
+            linear: self.globals.resolutions.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        }
+    }
+
     /// The value of a point or a line in the present view, as [`Self::view_value`], with no read log. O(1).
     ///
     /// # Panics
@@ -602,10 +614,9 @@ impl<F: Application> System<F> {
     /// tests the chain of the directed distances at d node +272: the port has no such chain. The sign of m has no
     /// effect on the result.
     ///
-    /// - Two ends with no radius, and the circle root 0 or two lines: `DCM2_m_1d` measures m. The port does not have
-    ///   `DCM2_m_1d`, thus it uses [`dm_measured_value`] of the two ends.
-    /// - An end with a radius: [`dm_distance`] with the correction of the dimension points. The tolerances are L and
-    ///   the linear accuracy of the g2 globals. A flag `false` of [`dm_distance`] gives the result `false`.
+    /// - Each end: [`dm_distance_with_globals`] of the two bond geometries. The circle root 0 with no help point, and
+    ///   two lines, go to `DCM2_m_1d` (0xb23d60). The other roots use the dimension points with the correction. The
+    ///   tolerances are L and the linear accuracy of the g2 globals. A flag `false` gives the result `false`.
     /// - A d node of an offset tree (+296 bit 2) that is not an angle: `measure_offset_dimension` (0x409e80,
     ///   [`Self::measure_offset_dimension`]) with the flag `true`.
     ///
@@ -617,8 +628,6 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// - For ||m| − |t|| in [L/2, 2L] with `DCM2_m_1d`: its last bits can change the result there (task N.3).
-    ///   Also for two lines that are not parallel, for which [`dm_measured_value`] has no value.
     /// - For an angle or a directed distance of an offset tree, a directed distance, the readout bit of the dimension data (bit 0x40 of +122) with
     ///   no circle end or with an ellipse end, a specified half space, and the alignment flag of a TANGENT (task S.3).
     /// - For the panics of [`dm_distance`], for example a circle with the root 0 (task N.3).
@@ -677,6 +686,9 @@ impl<F: Application> System<F> {
             offset_tree || two_points || node.data.flags & DATA_HELP_POINTS == 0 || (circle && !ellipse),
             "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end comes with task S.3"
         );
+        let tol = self.point_tolerances();
+        // A COINCIDENT and a TANGENT measure with the target 0.0 (`pxor xmm0` at 0x415f29).
+        let target = if distance { t } else { 0.0 };
         let m = if offset_tree {
             // Slot 93 (`DCM2_d_node::measure_dimension`, 0x415ac0) of a d node of an offset tree (the bit 2 of +296):
             // an effective type other than ANGLE gives `measure_offset_dimension`, whose flag is `true`.
@@ -704,13 +716,6 @@ impl<F: Application> System<F> {
                     self.quiet_geometry(g)
                 }
             });
-            let tol = PointTolerances {
-                linear,
-                accuracy: globals.accuracy,
-                prepare_undone: self.globals.prepare_undone,
-                circle_help_points: globals.circle_help_points,
-            };
-            let target = if distance { t } else { 0.0 };
             let (measured, m) = dm_distance_with_globals(&g1, &g2, &node.data, root, correct, target, &globals, tol);
             if !measured {
                 return false;
@@ -739,19 +744,15 @@ impl<F: Application> System<F> {
             }
             m
         } else {
+            // Points and lines: `DCM2_dm_distance` (0x395570) of the bond geometries. The root 0 with no help point,
+            // and two lines, go to `DCM2_m_1d` (0xb23d60). `DCM2_m_l_l_d` (0xb23a20) of two lines that are not
+            // parallel (`|d1 × d2| > A`) gives the flag `false`, thus the result is `false`, as for a circle end above.
             self.distance_satisfied_reads(d);
-            let [v1, v2] = ends.map(|g| self.quiet_value(g));
-            // `DCM2_m_l_l_d` (0xb23a20) of two lines that are not parallel (`|d1 × d2| > A`) gives 0, thus
-            // `DCM2_dm_distance` gives `false`, as for a circle end above.
-            let Some(m) = dm_measured_value(node.kind, &v1, &v2, angular) else {
+            let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+            let (measured, m) = dm_distance_with_globals(&g1, &g2, &node.data, root, correct, target, &globals, tol);
+            if !measured {
                 return false;
-            };
-            let e = (m.abs() - t.abs()).abs();
-            assert!(
-                !(e >= 0.5 * linear && e <= 2.0 * linear),
-                "the exact measure of DCM2_m_1d near the linear resolution in satisfied (0x40f150) comes with task \
-                 N.3"
-            );
+            }
             m
         };
         let satisfied = linear > (m.abs() - t.abs()).abs();

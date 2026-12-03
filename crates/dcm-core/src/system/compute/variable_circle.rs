@@ -4,7 +4,7 @@
 //!
 //! A circle with no radius dimension has three freedoms. A CONCENTRIC bond (two rows) and a bond of one row hold all
 //! of them. Then the compute moves the circle to the CONCENTRIC partner, and the second bond gives the radius
-//! (`DCM2_t_c_cp_1d`, [`t_c_cp_1d`]).
+//! (`DCM2_t_c_cp_1d`, [`t_c_cp_1d_with`]).
 //!
 //! Two bonds with fewer rows give `DCM2_variable_circle_set_g_g_compute` (0x2fc8a0).
 
@@ -12,7 +12,7 @@ use dcm_frustum::app::Application;
 
 use super::{half_space, not_ported};
 use crate::construct::bond::{BondData, RADIUS_TYPE_BITS, flags};
-use crate::construct::circle_centre::{measures_ok, t_c_cp_1d, valid_radius};
+use crate::construct::circle_centre::{measures_ok, t_c_cp_1d_with, valid_radius_with};
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::BondGeometry;
 use crate::measure::correct_points::PointTolerances;
@@ -194,7 +194,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a bond with no dimension data, and as [`valid_radius`] and [`dm_measures_ok_with_points`].
+    /// For a bond with no dimension data, and as [`dm_measures_ok_with_points`].
     #[must_use]
     pub fn variable_circle_checks(
         &self,
@@ -214,8 +214,12 @@ impl<F: Application> System<F> {
             m.apply_transform(t, &view);
             m
         });
-        for (m, b) in moved.iter().zip(bonds) {
-            if m.type_bit() & RADIUS_TYPE_BITS != 0 && !valid_radius(m.radius(&view), b.globals.linear) {
+        for ((m, b), hh) in moved.iter().zip(bonds).zip(h) {
+            // Slot 59 of the moved copy asks the original geometry of the node (`DCM2_copy_geometry::internal`).
+            let g = self.bonds[hh].g_node;
+            if m.type_bit() & RADIUS_TYPE_BITS != 0
+                && !valid_radius_with(m.radius(&view), b.globals.linear, || self.allow_zero_radius(g))
+            {
                 return TStatus::Failed;
             }
         }
@@ -526,7 +530,8 @@ impl<F: Application> System<F> {
     /// `DCM2_circle_centre_radius(centre, b)` (0x2e43d0) for the bond `b` of `h`: move the circle of `h` to the
     /// geometry of the node `centre`. O(1).
     ///
-    /// 1. [`t_c_cp_1d`] writes T into an identity transform. `FAILED` gives `FAILED`.
+    /// 1. [`t_c_cp_1d_with`] writes T into an identity transform, with `allow_zero_radius` of the circle for the zero
+    ///    radius test. `FAILED` gives `FAILED`.
     /// 2. `DCM2_gm_transform(T, circle)` moves the circle of the node. The bond then reads the moved circle.
     /// 3. [`measures_ok`]`(b, true)`: `false` gives `FAILED`.
     /// 4. With the option "strict chirality" (10150), for a DISTANCE (0) or a TANGENT (7) (the type +92):
@@ -538,7 +543,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`t_c_cp_1d`], [`measures_ok`], and [`dimension_root_changed`].
+    /// For the panics of [`t_c_cp_1d_with`], [`measures_ok`], and [`dimension_root_changed`].
     pub(super) fn circle_centre_radius(
         &mut self,
         centre: Id<GNode>,
@@ -547,7 +552,13 @@ impl<F: Application> System<F> {
     ) -> TStatus {
         let n = self.bonds[h].g_node;
         let mut t = Transform2d::IDENTITY;
-        let r = t_c_cp_1d(&self.bond_geometry(centre), centre == self.partner(h), b, &mut t);
+        let r = t_c_cp_1d_with(
+            &self.bond_geometry(centre),
+            centre == self.partner(h),
+            b,
+            &mut t,
+            || self.allow_zero_radius(n),
+        );
         if r == TStatus::Failed {
             return r;
         }

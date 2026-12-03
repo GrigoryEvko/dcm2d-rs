@@ -35,12 +35,24 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 /// For a radius between −L and L: geometry slot 59 (`allow_zero_radius`, 0x5b16d0) calls the frustum (task G.7).
 #[must_use]
 pub fn valid_radius(r: f64, linear: f64) -> bool {
+    valid_radius_with(r, linear, zero_radius_stop)
+}
+
+/// [`valid_radius`] with the answer of geometry slot 59 (`allow_zero_radius`, 0x5b16d0) for a radius between −L and
+/// L. The function calls `allow_zero_radius` only for such a radius, because the answer can call the frustum. O(1).
+#[must_use]
+pub fn valid_radius_with(r: f64, linear: f64, allow_zero_radius: impl FnOnce() -> bool) -> bool {
     if jbe(linear, r) {
         return true;
     }
     if -linear > r {
         return false;
     }
+    allow_zero_radius()
+}
+
+/// The stop of a zero radius test whose caller has no frustum.
+fn zero_radius_stop() -> bool {
     not_ported(
         "the zero radius test of valid_radius (allow_zero_radius)",
         0x5d_5a20,
@@ -146,43 +158,65 @@ fn point_tolerances(b: &BondData) -> PointTolerances {
 /// 6. If [`valid_radius`] accepts r: `T.then_translate(c − c0)` and [`then_offset_1`]`(T, r − r0)`, with c0 and r0 the
 ///    centre and the radius of the circle of the bond. The result is `EXACT`. Else `FAILED`.
 ///
+/// A partner with a radius (0x2e3f90) replaces the steps 2 thru 4: p is the centre of the partner (`gm_value_f`), and
+/// its radius goes to `dm_circle_radius` in place of 0.0.
+///
 /// # Panics
 ///
-/// For the centre that is the partner and a point, for a circle partner, for an ellipse partner of a TANGENT, and for
+/// For the centre that is the partner and a point, for an ellipse partner of a TANGENT, and for
 /// a specified alignment (task G.7, and task B.3 for the ellipse). Also for a partner with no help point, and for the
 /// panics of [`get_help_points`], [`valid_radius`], and [`then_offset_1`].
 pub fn t_c_cp_1d(centre: &BondGeometry, centre_is_partner: bool, b: &BondData, t: &mut Transform2d) -> TStatus {
+    t_c_cp_1d_with(centre, centre_is_partner, b, t, zero_radius_stop)
+}
+
+/// [`t_c_cp_1d`] with the answer of geometry slot 59 (`allow_zero_radius`) of the circle of the bond, for the
+/// zero radius test of step 6 ([`valid_radius_with`]). O(1).
+///
+/// # Panics
+///
+/// As [`t_c_cp_1d`], with no stop for a radius between −L and L.
+pub fn t_c_cp_1d_with(
+    centre: &BondGeometry,
+    centre_is_partner: bool,
+    b: &BondData,
+    t: &mut Transform2d,
+    allow_zero_radius: impl FnOnce() -> bool,
+) -> TStatus {
     let view = *b.view();
     let c = centre.value(&view);
     if centre_is_partner && centre.kind == GeometryKind::POINT {
         not_ported("the centre that is the partner in DCM2_t_c_cp_1d", 0x2e_4200, "G.7");
     }
-    if b.f_a_circle() {
-        not_ported("the circle partner of DCM2_t_c_cp_1d", 0x2e_3f90, "G.7");
-    }
-    if b.gm_type_f() == GeometryKind::ELLIPSE && b.kind.0 == TANGENT {
-        not_ported("the ellipse partner of a tangent in DCM2_t_c_cp_1d", 0x2e_4330, "B.3");
-    }
     let circle = b.moving();
-    let mut copy = BondGeometry { copy: true, ..*circle };
-    let mut shift = Transform2d::IDENTITY;
-    shift.then_translate(c - copy.value(&view));
-    copy.apply_transform(&shift, &view);
-    let mut bond = *b;
-    bond.load_geom(copy, false);
-    let (Some(mut on_circle), Some(mut on_partner)) = (HelpVector::new(copy.kind), HelpVector::new(bond.fixed().kind))
-    else {
-        not_ported("a partner with no help point in DCM2_t_c_cp_1d", 0x2e_3eb5, "G.7");
+    let (p, partner_radius) = if b.f_a_circle() {
+        // 0x2e3f90: the centre of the partner (`gm_value_f`), then its radius (slot 54 of +8).
+        (b.gm_value_f(), b.fixed().radius(&view))
+    } else {
+        if b.gm_type_f() == GeometryKind::ELLIPSE && b.kind.0 == TANGENT {
+            not_ported("the ellipse partner of a tangent in DCM2_t_c_cp_1d", 0x2e_4330, "B.3");
+        }
+        let mut copy = BondGeometry { copy: true, ..*circle };
+        let mut shift = Transform2d::IDENTITY;
+        shift.then_translate(c - copy.value(&view));
+        copy.apply_transform(&shift, &view);
+        let mut bond = *b;
+        bond.load_geom(copy, false);
+        let (Some(mut on_circle), Some(mut on_partner)) =
+            (HelpVector::new(copy.kind), HelpVector::new(bond.fixed().kind))
+        else {
+            not_ported("a partner with no help point in DCM2_t_c_cp_1d", 0x2e_3eb5, "G.7");
+        };
+        if !get_help_points(&bond, &mut on_circle, &mut on_partner) {
+            return TStatus::Failed;
+        }
+        (on_partner.vector(view.state, true), 0.0)
     };
-    if !get_help_points(&bond, &mut on_circle, &mut on_partner) {
-        return TStatus::Failed;
-    }
-    let p = on_partner.vector(view.state, true);
-    let r = dm_circle_radius(b.root_argument, b.order, (c - p).length(), 0.0, b.value);
+    let r = dm_circle_radius(b.root_argument, b.order, (c - p).length(), partner_radius, b.value);
     if b.alignment_specified() {
         not_ported("the alignment of DCM2_t_c_cp_1d", 0x2e_401a, "G.7");
     }
-    if !valid_radius(r, b.globals.linear) {
+    if !valid_radius_with(r, b.globals.linear, allow_zero_radius) {
         return TStatus::Failed;
     }
     t.then_translate(c - circle.value(&view));

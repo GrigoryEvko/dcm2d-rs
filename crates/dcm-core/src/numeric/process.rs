@@ -713,7 +713,8 @@ impl<F: Application> System<F> {
     ///
     /// With k the components of the record (+48):
     ///
-    /// 1. A circle (type 2) with no radial constraint and two constraints or less gets the fixed component 2. The
+    /// 1. A circle (type 2) with no radial constraint ([`Self::n_radial_constraints`]) and two constraints or less
+    ///    (`n_constraints(true)`) gets the fixed component 2, and the result is `true`. The
     ///    types 8 and 9 with fewer constraints (`n_constraints(true)`) than k have their own cases. A geometry that is
     ///    not an alias parametric (`an_alias_parametric`) gives `false`. The cases of the types 8 and 9 read slot 200
     ///    (`n_internal_constraints`) and give `true`: a uni-scalable set fixes the component 3 with no internal
@@ -731,8 +732,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circle (`n_radial_constraints`), for a set with members (slot 200), for more than one member, for a d node with the
-    /// bit 4 of +296 (the other members of the step 5), and for a record with k ≤ 3 (task N.3).
+    /// For a set with members (slot 200), for more than one member, for a d node with the bit 4 of +296 (the other
+    /// members of the step 5), and for a record with k ≤ 3 (task N.3).
     pub fn limit_dofs(&self, s: &mut Subdiagram) -> bool {
         assert!(
             s.g.len() == 1,
@@ -740,10 +741,11 @@ impl<F: Application> System<F> {
         );
         let g = s.g[0].node;
         let kind = self.geometry(g).kind.0;
-        assert!(
-            kind != 2,
-            "n_radial_constraints of limit_dofs (0xab3e10) of a circle comes with task N.3"
-        );
+        if kind == 2 && self.n_radial_constraints(g) == 0 && self.n_constraints(g, true) <= 2 {
+            // LABEL_57: the radius of the circle gets the fixed type 2.
+            super::freedoms::set_fixed(&mut s.g[0], 2, 2);
+            return true;
+        }
         let k = s.g[0].columns.len();
         let constraints = usize::try_from(self.n_constraints(g, true)).unwrap_or(0);
         if constraints < k && matches!(kind, 8 | 9) {
@@ -2720,6 +2722,42 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// `limit_dofs` (0xab3e10) of a circle with no radial constraint and one COINCIDENT gives its radius the fixed type
+    /// 2 (LABEL_57). With an EQUAL_RADIUS (a radial constraint), the circle is not an alias parametric: `false`.
+    #[test]
+    fn limit_dofs_fixes_the_radius_of_a_circle_with_no_radial_constraint() {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(3, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(3), c, p).expect("a coincident");
+        s.fix(p);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let record = || {
+            let mut r = NumericG::new(c);
+            r.columns = vec![0, 1, 2];
+            r.fixed = vec![0; 3];
+            r
+        };
+        let mut sub = Subdiagram::new(c, true);
+        sub.g = vec![record()];
+        assert_eq!((s.n_radial_constraints(c), s.n_constraints(c, true)), (0, 1));
+        assert!(s.limit_dofs(&mut sub));
+        assert_eq!(sub.g[0].fixed, [0, 0, 2]);
+        s.d_nodes[d].kind = crate::model::kinds::ConstraintKind::EQUAL_RADIUS;
+        sub.g = vec![record()];
+        assert_eq!(s.n_radial_constraints(c), 1);
+        assert!(!s.limit_dofs(&mut sub));
+        assert_eq!(sub.g[0].fixed, [0, 0, 0]);
+    }
 
     /// An ellipse record gets the angle scale (1/π)·max(L, a, b), the parameter scale S/(2π) of the period 2π, the
     /// curvature scale 1.0, and the reference (0, 0).

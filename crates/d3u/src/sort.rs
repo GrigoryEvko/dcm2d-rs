@@ -60,9 +60,105 @@ fn heapify<T: Clone>(items: &mut [T], n: usize, start: usize, compare: &mut impl
     items[hole] = saved;
 }
 
+/// `D3U_sort2(n, indices, keys)` (0xb729a0): sort `indices` by `keys` in increasing sequence. The function sorts a copy
+/// of the keys, thus `keys` does not change. O(n log n).
+///
+/// The sort is `D3U_sort3(n, indices, copy)` (0xb72c30, its body at 0xb72270), the heap sort of Numerical Recipes
+/// (`sort2`) with indices from 0. The function sorts nothing for n ≤ 1.
+///
+/// # Panics
+///
+/// If `indices` and `keys` do not have the same length.
+pub fn sort2(indices: &mut [i32], keys: &[f64]) {
+    assert_eq!(indices.len(), keys.len(), "D3U_sort2 sorts one key for each index");
+    let mut copy = keys.to_vec();
+    sort3(indices, &mut copy);
+}
+
+/// `D3U_sort3(n, indices, keys)` (0xb72270): the heap sort of `sort2`, which sorts `keys` and moves `indices` with
+/// them. O(n log n).
+///
+/// The heap goes from the item n/2 − 1 down to 0, and then the top item goes to the last position of the heap. A
+/// child is the right child if `comisd` with `ja` gives right > left (0xb722e6, a NaN gives the left child). The item
+/// stops if `comisd` with `jbe` gives child ≤ item (0xb722f9, a NaN also stops).
+fn sort3(indices: &mut [i32], keys: &mut [f64]) {
+    let n = keys.len();
+    if n <= 1 {
+        return;
+    }
+    let mut l = n >> 1;
+    let mut ir = n - 1;
+    loop {
+        let (key, index, mut i, mut j);
+        if l > 0 {
+            l -= 1;
+            (key, index) = (keys[l], indices[l]);
+            i = l;
+            j = 2 * l + 1;
+            if ir < j {
+                keys[i] = key;
+                indices[i] = index;
+                continue;
+            }
+        } else {
+            (key, index) = (keys[ir], indices[ir]);
+            keys[ir] = keys[0];
+            indices[ir] = indices[0];
+            ir -= 1;
+            if ir == 0 {
+                keys[0] = key;
+                indices[0] = index;
+                return;
+            }
+            i = 0;
+            j = 1;
+        }
+        loop {
+            let mut child = keys[j];
+            if j < ir && keys[j + 1] > child {
+                j += 1;
+                child = keys[j];
+            }
+            // `comisd child, key` with `jbe`: a NaN also stops the item.
+            if child <= key || child.is_nan() || key.is_nan() {
+                break;
+            }
+            keys[i] = child;
+            indices[i] = indices[j];
+            i = j;
+            if 2 * j + 1 > ir {
+                break;
+            }
+            j = 2 * j + 1;
+        }
+        keys[i] = key;
+        indices[i] = index;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::heapsort;
+    use super::{heapsort, sort2};
+
+    #[test]
+    fn sort2_sorts_the_indices_by_the_keys_and_keeps_the_keys() {
+        let keys = [3.0, 1.0, 2.0, 0.5, 4.0];
+        let mut indices = [0, 1, 2, 3, 4];
+        sort2(&mut indices, &keys);
+        assert_eq!(indices, [3, 1, 2, 0, 4]);
+        assert_eq!(keys, [3.0, 1.0, 2.0, 0.5, 4.0]);
+        let mut one = [0];
+        sort2(&mut one, &[7.0]);
+        assert_eq!(one, [0]);
+    }
+
+    #[test]
+    fn sort2_is_not_stable() {
+        // Numerical Recipes `sort2` of three equal keys: the heap does not move, then each top goes to the end.
+        let mut indices = [0, 1, 2];
+        sort2(&mut indices, &[1.0, 1.0, 1.0]);
+        assert_eq!(indices, [1, 2, 0]);
+    }
 
     /// The compare function of the tests: the first item of each pair only.
     fn by_key(a: &(i32, char), b: &(i32, char)) -> i32 {

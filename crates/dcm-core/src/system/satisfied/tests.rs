@@ -62,15 +62,20 @@ fn a_distance_of_two_points_compares_the_magnitudes_with_l() {
     assert!(!satisfied(p, q, DType::Distance, 5.1));
 }
 
+/// Near the linear resolution L (1e-8), the measure of `DCM2_m_1d` decides: |m| − |t| is −L/2 or −2L.
 #[test]
-#[should_panic(expected = "the exact measure of DCM2_m_1d near the linear resolution")]
-fn a_distance_near_the_linear_resolution_stops() {
-    let _ = satisfied(
-        Shape::Point([0.0, 0.0]),
-        Shape::Point([3.0, 4.0]),
+fn a_distance_near_the_linear_resolution_uses_the_measure_of_m_1d() {
+    let (p, q) = (Shape::Point([0.0, 0.0]), Shape::Point([3.0, 4.0]));
+    assert!(satisfied(p, q, DType::Distance, 5.0 + 0.5e-8));
+    assert!(!satisfied(p, q, DType::Distance, 5.0 + 2.0e-8));
+    let line = Shape::Line([0.0, 0.0], [1.0, 0.0]);
+    assert!(satisfied(line, Shape::Point([7.0, 3.0]), DType::Distance, 3.0 + 0.5e-8));
+    assert!(!satisfied(
+        line,
+        Shape::Point([7.0, 3.0]),
         DType::Distance,
-        5.0 + 1.0e-8,
-    );
+        3.0 + 2.0e-8
+    ));
 }
 
 #[test]

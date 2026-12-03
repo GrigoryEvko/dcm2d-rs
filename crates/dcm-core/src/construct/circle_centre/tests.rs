@@ -62,6 +62,20 @@ fn a_zero_radius_asks_the_frustum() {
     let _ = valid_radius(0.0, 1.0e-8);
 }
 
+/// The answer of `allow_zero_radius` decides only for a radius between −L and L, and only there the function asks.
+#[test]
+fn valid_radius_with_asks_only_for_a_radius_near_zero() {
+    for answer in [true, false] {
+        assert_eq!(valid_radius_with(0.0, 1.0e-8, || answer), answer);
+    }
+    assert!(valid_radius_with(1.0, 1.0e-8, || panic!(
+        "no question for the radius 1"
+    )));
+    assert!(!valid_radius_with(-1.0, 1.0e-8, || panic!(
+        "no question for the radius -1"
+    )));
+}
+
 #[test]
 fn then_offset_1_adds_the_change_of_the_radius() {
     let mut t = Transform2d::IDENTITY;

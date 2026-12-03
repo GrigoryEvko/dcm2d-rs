@@ -549,8 +549,13 @@ impl<F: Application> System<F> {
     /// null) gives 1 and stops the walk. A variable term with a v node (+528) gives `distance_variable` of `v`, thus 0,
     /// and stops the walk. A non-linear equation sets a flag that gives 1 after the loop. The prepare
     /// (`DCM2_e_node::initialise`) makes each term active, thus each cf node of the list counts.
+    ///
+    /// The rho variable of a conic has no v node and no cf node, thus its byte stays 0.
     #[must_use]
     pub fn variable_resolution_byte(&self, v: Id<GNode>) -> bool {
+        if self.g_nodes[v].rho_variable.is_some() {
+            return false;
+        }
         let Some(public) = self.g_nodes[v].public_variable.as_ref() else {
             return self.distance_variable(v);
         };
