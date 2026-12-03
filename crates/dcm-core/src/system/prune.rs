@@ -419,7 +419,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.prune_implied_by_symmetry(p, fixed_ne.list);
-        if self.abort_tests(6) {
+        // `DCM2_prune_symmetry_implied_by_pattern` (line 1876) after the first of the six tests of the lines 1870 to
+        // 1912: only its bond restorer has a port.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.symmetry_implied_by_pattern_restorer(p);
+        if self.abort_tests(5) {
             return false;
         }
         let _ = self.prune_part_symmetries(p);

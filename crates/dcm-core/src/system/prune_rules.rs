@@ -350,7 +350,7 @@
 //! | 1839 | `DCM2_prune_symmetry_cases` (0xa78760) | 20 (19 in `equal_distance_coincident_points_`, 1: 29103 in `prune_midpoint_case_5` of `midpoint_occs`) | 30 (`equal_distance_coincident_points_`) | 5 (the same) | port of `equal_distance_coincident_points_` (`graph_rules::symmetry_cases`), guard of `prune_midpoint_case_5` |
 //! | 1850 | `DCM2_prune_miscellaneous_over_rigid` (0x76c780) | 0 | 0 | 0 | none |
 //! | 1851, 1852, 1863 | `rt_spider`, `prune_implied_by_pin`, `prune_implied_by_symmetry` | 0, 8,868, 1,302 | 0, 0, 1,714 | 0, 1,663, 256 | port |
-//! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | 0 | 0 | guard: the guard of the bond restorer in `prune_implied_by_pin` (line 1852) stops first, with the same PATTERNED count |
+//! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | 0 | 0 | port of the bond restorer (`symmetry_implied_by_pattern_restorer`); the cases of the pattern trees do not act |
 //! | 1885 to 1911 | `prune_symmetry_loops` (0xa9d470), `prune_symmetry_fans` (0xa9ab80), `prune_set_symmetry_cases` (0xa67ec0), `prune_implied_concentric_circles` (0xa36eb0), `prune_tangents_extra` (0xa19ae0) | 0 | 0 | 0 | none |
 //! | 1915, 1923, 1931, 1937 | the part symmetries, the fixed rt nodes, `pattern_implies_coincident`, the part pins | 1: 39645 (line 1915) | 0 | 0 | port |
 //! | 1927 | `DCM2_prune_rt` (0x94e6d0) | 0 | 0 | 0 | none |
