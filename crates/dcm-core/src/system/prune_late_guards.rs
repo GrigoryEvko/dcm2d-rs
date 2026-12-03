@@ -169,11 +169,13 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_constraints_implied_by_equal_radii(unknown_list, system_dimension_list, +56, global)`
-    /// (0x8db5f0, decompiled line 1295 of `prune_overconstrained`). O(c·b³) for c circles with b COINCIDENT bonds.
+    /// `DCM2_constraints_implied_by_equal_radii(unknown_list, system_dimension_list, +56, global)` (0x8db5f0, decompiled
+    /// line 1295 of `prune_overconstrained`) with the act of the case 3 and the guard of the case 2. The result is
+    /// `true` if the rule made a d node. O(c·b³) for c circles with b COINCIDENT bonds.
     ///
-    /// The rule acts only with an EQUAL_RADIUS count (global data +56) that is not 0. For each circle C (the types 2
-    /// and 12) of `unknown_list`:
+    /// The rule acts only with an EQUAL_RADIUS count (global data +56) that is not 0. It walks `unknown_list` from the
+    /// head. Each circle C (the types 2 and 12) with no flag of the `DCM2_auto_reset_flag` of the rule gets the flag on
+    /// it and its identicals (`set_flag_on_identicals`, [`Self::flag_identicals_in_order`]), then the cases:
     ///
     /// - `prune_imply_er_case_2` (decompiled lines 41 thru 330): an active TANGENT of C to a circle D of a different
     ///   identity class with the equal radius class of C (`DCM2_g_node::equal_radius`, 0x48d110). The original then
@@ -184,24 +186,29 @@ impl<F: Application> System<F> {
     ///   active COINCIDENT of E to a point Q of a different identity class from P that is coincident to C. If no line
     ///   goes through P and Q, or C and E are not symmetric about it, and if [`st_prune_imply_er_case_3`] of the bond
     ///   data of the two COINCIDENT bonds (C to P, E to Q) is `true`, the original makes the IDENTICAL of C and E
-    ///   (`make_constraint` at 0x8dc237). Measured: the CAD seeds 1054, 9280, 20783, and 39458. Without the
-    ///   geometry test, the guard stopped the agreeing CAD seed 32184.
+    ///   (`make_constraint` at 0x8dc237) into `system_dimension_list`. Measured: the CAD seeds 1054, 9280, 20783, and
+    ///   39458. The walk takes the three COINCIDENT stacks from the top. The first Q that passes the two tests makes
+    ///   the IDENTICAL, and the walk goes to the next E of P. With `collect_constraint_loops(2)` the original makes
+    ///   the constraint loop "prune_imply_er_case_3", which the port does not have.
     ///
     /// The other cases of the rule (`prune_imply_er_case_1`, the concentric point case, and the tangent line case)
     /// change nothing in the measure.
     ///
     /// # Panics
     ///
-    /// Before the act of the case 2 (without the root tests) and at the act of the case 3: task C.1gk. Also as
-    /// [`st_prune_imply_er_case_3`].
-    pub(crate) fn guard_constraints_implied_by_equal_radii(&self, p: Id<Partition>) {
+    /// Before the act of the case 2 (without the root tests): task C.1gk. For the constraint loop of the case 3. Also
+    /// as [`st_prune_imply_er_case_3`] and [`Self::make_identical`].
+    pub(crate) fn constraints_implied_by_equal_radii(&mut self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.equal_radii == 0 {
-            return;
+            return false;
         }
+        let mut flagged = Vec::new();
+        let mut changed = false;
         for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if !self.circle_type(c) {
+            if !self.circle_type(c) || flagged.contains(&c) {
                 continue;
             }
+            self.flag_identicals_in_order(c, &mut flagged);
             for h in self.active_stack(c, ConstraintKind::TANGENT) {
                 let d = self.other_node(h);
                 assert!(
@@ -215,15 +222,17 @@ impl<F: Application> System<F> {
                 if self.geometry(point).kind != GeometryKind::POINT {
                     continue;
                 }
-                self.guard_equal_radii_case_3(c, hp);
+                changed |= self.equal_radii_case_3(p, c, hp);
             }
         }
+        changed
     }
 
-    /// The case 3 of [`Self::guard_constraints_implied_by_equal_radii`] for the circle `c` and its COINCIDENT bond `hp`
-    /// to a point. O(b²).
-    fn guard_equal_radii_case_3(&self, c: Id<GNode>, hp: Id<Bond>) {
+    /// The case 3 of [`Self::constraints_implied_by_equal_radii`] for the circle `c` and its COINCIDENT bond `hp` to a
+    /// point: `true` if it made an IDENTICAL. O(b²).
+    fn equal_radii_case_3(&mut self, p: Id<Partition>, c: Id<GNode>, hp: Id<Bond>) -> bool {
         let point = self.other_node(hp);
+        let mut changed = false;
         for he in self.active_stack(point, ConstraintKind::COINCIDENT) {
             let e = self.other_node(he);
             if !self.circle_type(e) || self.same_identity(e, c) || !self.equal_radius_classes(e, c) {
@@ -248,13 +257,21 @@ impl<F: Application> System<F> {
                 }
                 let b1 = self.load_into_bond(hp, false).0;
                 let b2 = self.load_into_bond(hq, false).0;
+                if !st_prune_imply_er_case_3(&b1, &b2) {
+                    continue;
+                }
                 assert!(
-                    !st_prune_imply_er_case_3(&b1, &b2),
-                    "the IDENTICAL of two circles with equal radii through two points of prune_imply_er_case_3 in \
-                     DCM2_constraints_implied_by_equal_radii (0x8db5f0) comes with task C.1gk"
+                    !self.collect_constraint_loops(p, 2),
+                    "the constraint loop \"prune_imply_er_case_3\" of DCM2_constraints_implied_by_equal_radii \
+                     (0x8db5f0) comes with task C.1gk"
                 );
+                let list = self.partitions[p].system_dimensions;
+                self.make_identical(p, c, e, list);
+                changed = true;
+                break;
             }
         }
+        changed
     }
 
     /// The guard of `DCM2_constraints_implied_by_zero_radius_circles(unknown_list, system_dimension_list, global)`

@@ -694,13 +694,13 @@ impl<F: Application> System<F> {
         // `equal_distance_implied`), and 13 tests.
         self.aborts(1)?;
         again(self.constraints_implied_by_equal_distances(p))?;
-        // The test of the line 1289, `DCM2_imply_redundant_tangents_to_profile` and the guard of
-        // `DCM2_constraints_implied_by_equal_radii` (line 1295), the tests of the lines 1302 and 1311,
+        // The test of the line 1289, `DCM2_imply_redundant_tangents_to_profile` and
+        // `DCM2_constraints_implied_by_equal_radii` (line 1295, the case 3 and the guard of the case 2), the tests of the lines 1302 and 1311,
         // `DCM2_constraints_implied_by_offsets` (line 1314), the tests of the lines 1322 and 1328,
         // `DCM2_prune_offset_equal_distances` (line 1331), the tests of the lines 1337 and 1342, the guard of
         // `DCM2_constraints_implied_by_zero_radius_circles` (line 1348), and the 6 tests of the lines 1353 to 1419.
         self.aborts(1)?;
-        self.guard_constraints_implied_by_equal_radii(p);
+        again(self.constraints_implied_by_equal_radii(p))?;
         self.aborts(2)?;
         again(self.constraints_implied_by_offsets(p, false))?;
         self.aborts(2)?;
