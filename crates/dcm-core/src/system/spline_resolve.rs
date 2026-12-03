@@ -97,7 +97,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::stack_all_unmarked_dependees(stack, flag, true)` (0x5f6380) walks the bonds of the curve (the
     /// list +168, from the head). Each d node of the type 15 or 24 gives its dependee (`DCM2_d_node::dependee`,
     /// 0x7952b0: the g node of the other bond of its first bond). A dependee that is not the curve and does not have
-    /// the flag gets the flag and goes onto the stack. The result is in the sequence of the pushes.
+    /// the flag gets the flag and goes onto the stack. Then each split child, from the top of the stack of
+    /// `stack_children`, gets slot 16 of its node data with `false` (the private `base_defining_dependees`). The
+    /// result is in the sequence of the pushes.
     ///
     /// `gdb` did not measure the base function. The INTERP spline of `x2_comsol_spline` has four DEPENDENCE bonds to
     /// the points of its conditions (refer to `process_interp_dependent`, 0x627ab0).
@@ -113,9 +115,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline, a conic, or a parametric curve (slot 16 of the other node data), for a
-    /// curve that is not its own root curve, and for a curve with split children (the slot 16 calls of the children):
-    /// task B.3.
+    /// For a geometry that is not a spline, a conic, or a parametric curve (slot 16 of the other node data), and for a
+    /// curve that is not its own root curve: task B.3.
     #[must_use]
     pub fn stack_all_defining_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let kind = self.geometry(g).kind;
@@ -130,10 +131,29 @@ impl<F: Application> System<F> {
              task B.3"
         );
         let mut stack = Vec::new();
+        self.curve_defining_dependees(g, &mut stack);
+        stack
+    }
+
+    /// Slot 16 of the node data of the curve `g` with the argument `false` (refer to
+    /// [`Self::stack_all_defining_dependees`]): the pushes go onto `stack`, and a node that is on `stack` has the flag.
+    /// O(n·b·s) in the split family, its bonds, and the nodes of the stack.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a spline, a conic, or a parametric curve.
+    fn curve_defining_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+        let kind = self.geometry(g).kind;
+        assert!(
+            kind == GeometryKind::SPLINE || kind == GeometryKind::CONIC || kind == GeometryKind::PARAMETRIC,
+            "stack_all_defining_dependees (slot 16 of the node data) of the geometry type {} comes with task B.3",
+            kind.0
+        );
         if kind == GeometryKind::CONIC {
             let conic = self.conic(g);
             if let Some(v) = conic.rho_variable
                 && self.g_nodes[v].fixed != FixedState::FIXED
+                && !stack.contains(&v)
             {
                 stack.push(v);
             }
@@ -146,13 +166,13 @@ impl<F: Application> System<F> {
                 }
             }
             if n != 3 {
-                self.base_defining_dependees(g, &mut stack);
+                self.base_defining_dependees(g, stack);
             }
-            return stack;
+            return;
         }
         if kind == GeometryKind::PARAMETRIC || self.spline(g).dependence != 0 {
-            self.base_defining_dependees(g, &mut stack);
-            return stack;
+            self.base_defining_dependees(g, stack);
+            return;
         }
         let spline = self.spline(g);
         for i in 0..spline.control_nodes.len() {
@@ -162,23 +182,22 @@ impl<F: Application> System<F> {
                 stack.push(cp);
             }
         }
-        stack
     }
 
-    /// The base arm of [`Self::stack_all_defining_dependees`] (0xb4a8a0 and 0x5f6380) for the curve `g`: the pushes go
-    /// onto `stack`, and a node that is on `stack` has the flag. O(b·s) in the b bonds of `g` and the s nodes of the
-    /// stack (the flag test is a search of the stack).
+    /// The base arm of [`Self::stack_all_defining_dependees`] (0xb4a8a0 with `false`, and 0x5f6380) for the curve
+    /// `g`: the pushes go onto `stack`, and a node that is on `stack` has the flag. O(n·b·s) in the split family, its
+    /// bonds, and the s nodes of the stack (the flag test is a search of the stack).
     ///
-    /// # Panics
-    ///
-    /// For a curve with split children: task B.3.
+    /// `stack_children` (0x607c40, [`Self::stack_children`]) gives the split family with `g` at its top. `g` comes off
+    /// that stack, and `stack_all_unmarked_dependees(stack, flag, true)` of `g` follows. Then each other node of the
+    /// family, from the top, gets slot 16 of its node data with `false` ([`Self::curve_defining_dependees`]).
     fn base_defining_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
-        assert!(
-            !self.split_nodes.parent.values().any(|&parent| parent == g),
-            "stack_children (0x607c40) of a curve with split children in DCM2_g_node_data::stack_all_defining_dependees \
-             (0xb4a8a0) comes with task B.3"
-        );
+        let mut family = self.stack_children(g);
+        family.pop();
         self.stack_all_unmarked_dependees(g, stack, true);
+        for &child in family.iter().rev() {
+            self.curve_defining_dependees(child, stack);
+        }
     }
 
     /// `DCM2_g_node::stack_all_unmarked_dependees(stack, flag, all)` (0x5f6380) of `g`: the bonds of the list +168

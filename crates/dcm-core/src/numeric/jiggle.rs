@@ -254,7 +254,7 @@ impl<F: Application> System<F> {
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
-            for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
+            for c in 0..self.subdiagram_n_freedoms(s, r.node).min(r.fixed.len()) {
                 if r.fixed[c] != 0 {
                     continue;
                 }

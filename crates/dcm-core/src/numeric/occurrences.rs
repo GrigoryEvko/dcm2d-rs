@@ -507,7 +507,7 @@ impl<F: Application> System<F> {
             let kind = geometry.kind.0;
             let (mut t, mut u) = (0, 0);
             let mut i = 0;
-            while !self.g_has_active_dependees(s, r.node) && i < self.n_freedoms(r.node) {
+            while !self.g_has_active_dependees(s, r.node) && i < self.subdiagram_n_freedoms(s, r.node) {
                 let component = i;
                 i += 1;
                 if r.fixed.get(component).copied() != Some(0) {

@@ -394,19 +394,14 @@ impl<F: Application> System<F> {
     /// 3. Two geometries with the alias 0 (slot 3: a point or a circle) that are not in one concentric class (+152):
     ///    `false` if `DCM2_geometries_concentric(a, b, L, A)`.
     ///
-    /// # Panics
-    ///
-    /// For a geometry with no cache (the reads of a part child are not measured): task B.6.
+    /// A geometry with no cache (a part child) reads the application at each read of a line (the read log of
+    /// [`crate::construct::geometry`]).
     fn split_geometries_splittable(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
         let (ga, gb) = (self.geometry(a), self.geometry(b));
         if ga.type_bit & NOT_GEOMETRY_BITS != 0 || gb.type_bit & NOT_GEOMETRY_BITS != 0 {
             return true;
         }
-        assert!(
-            !ga.frustum_reads && !gb.frustum_reads,
-            "the geometry tests of splittable_with (0x9b3420) of a geometry with no cache come with task B.6"
-        );
         let r = self.globals.resolutions;
         let view = self.bond_globals().view;
         let (x, y) = (self.bond_geometry(a), self.bond_geometry(b));
@@ -1616,10 +1611,11 @@ impl<F: Application> System<F> {
     ///    x in the stack ([`Self::make_constraint`]). The new PARALLEL gets the bit 3 of +296. Then x gets the flag,
     ///    and the flood starts from x.
     /// 4. For each new PARALLEL: `collection_of_partial_resolving_allowed` (0x798520) gives `false` (measured), thus no
-    ///    d node seed. The last command (+2800) is 1 (measured), thus the circle root comes from the pp alignment
-    ///    classes (+164) of the two ends, or of their split parents (slot 48, `parent`). If the two classes are not 0
-    ///    and are equal without the bits 0 and 1, `set_circle_root(r, 1, 0)` (0x405b40, the calls at 0x5febde and
-    ///    0x5fed14) writes r = 1 for equal bits 0 and 1, else r = 2.
+    ///    d node seed. With the last command (+2800) 4 or 7, [`Self::required_parallel_move_root`] can change the circle
+    ///    root first. Then the circle root comes from the pp alignment classes (+164) of the two ends, or of their split
+    ///    parents (slot 48, `parent`). If the two classes are not 0 and are equal without the bits 0 and 1,
+    ///    `set_circle_root(r, 1, 0)` (0x405b40, the calls at 0x5febde and 0x5fed14) writes r = 1 for equal bits 0 and
+    ///    1, else r = 2.
     /// 5. With a new PARALLEL, `collect_constraint_loops(2)` gives `false` (measured), thus no loop
     ///    ("add_required_parallels") and no `collect_line_line_cois`.
     ///
@@ -1633,8 +1629,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps that no scenario of the port measured: the last commands 4 and 7 (the angle paths to the fixed
-    /// lines), an end that is an angular child, and `collect_constraint_loops(2)` with a new PARALLEL.
+    /// For the steps that no scenario of the port measured: an end that is an angular child, and
+    /// `collect_constraint_loops(2)` with a new PARALLEL. Also where [`Self::required_parallel_move_root`] panics.
     pub(crate) fn add_required_parallels(&mut self, p: Id<Partition>, g: Id<GNode>, list: Id<NodeList<DNode>>) {
         let mut stack = self.split_equivalent_class(g);
         if stack.len() == 1 {
@@ -1652,15 +1648,12 @@ impl<F: Application> System<F> {
             let d = self.make_constraint(x, stack[i - 1], ConstraintKind::PARALLEL, list);
             self.d_nodes[d].flags |= D_REQUIRED_PARALLEL;
             if matches!(self.partitions[p].last_command, 4 | 7) {
-                not_ported("add_required_parallels with the last command 4 or 7", 0x5f_dd30);
+                self.required_parallel_move_root(d);
             }
             let [h1, h2] = self.d_nodes[d].bonds;
             let classes = [h1, h2].map(|h| {
                 let end = self.bonds[h].g_node;
-                if self.g_nodes[end].angular.is_some() {
-                    not_ported("slot 48 of an angular child in add_required_parallels", 0x5f_dd30);
-                }
-                let parent = self.split_nodes.parent.get(&end).copied().unwrap_or(end);
+                let parent = self.required_parallel_parent(end).unwrap_or(end);
                 self.g_nodes[parent].pp_class
             });
             if classes[0] != 0 && classes[1] != 0 && classes[0] & !3 == classes[1] & !3 {
@@ -1674,6 +1667,157 @@ impl<F: Application> System<F> {
         if made > 0 && self.collect_constraint_loops(p, 2) {
             not_ported("the constraint loop of add_required_parallels", 0x5f_dd30);
         }
+    }
+
+    /// Slot 48 (`parent`) of an end of a new PARALLEL in `add_required_parallels` (0x5fdd30): the split parent of
+    /// `end`, or `None`. O(log n).
+    ///
+    /// # Panics
+    ///
+    /// For an angular child (its own slot 48 is not measured).
+    fn required_parallel_parent(&self, end: Id<GNode>) -> Option<Id<GNode>> {
+        if self.g_nodes[end].angular.is_some() {
+            not_ported("slot 48 of an angular child in add_required_parallels", 0x5f_dd30);
+        }
+        self.split_nodes.parent.get(&end).copied()
+    }
+
+    /// The path of the last command 4 or 7 in `add_required_parallels` (0x5fdd30, 0x5fe0a5 thru 0x5fe6e0) for the new
+    /// PARALLEL `d` with the ends e1 (the first bond, +120) and e2. O(n·b) in the nodes and bonds of the two angle
+    /// paths.
+    ///
+    /// 1. P1 and P2 are the split parents of e1 and e2 (slot 48). If one is null, nothing changes.
+    /// 2. F1 is P1 if P1 is fixed (+140 is 0), else the end of [`Self::angle_path_to_fixed`] from P1 with a new flag
+    ///    and the path S1. F2 is the same for P2 with a second flag and the path S2. Nothing changes if a path finds no
+    ///    fixed node, or if F2 is F1.
+    /// 3. D1 and D2 are the solved directions of F1 and F2 ([`Self::solved_direction`]). A new
+    ///    `DCM2_temp_move_transforms` gets F1, then F2 (`apply_to`, 0x6ff650). A `true` result gives the solved
+    ///    direction again (M1 or M2), with the move transform. Else M1 is D1 and M2 is D2.
+    /// 4. If one of the two `apply_to` calls gives `true`: four new lines (`DCM2_line`, 0x5c9c10) through the base
+    ///    points of e1 and e2 (slot 51 with `true`, read in the moved view) with the directions D1, D2, M1, and M2.
+    ///    If `DCM2_dm_line_line_root` (0x38ca10) of (D1, D2) and of (M1, M2) are different, `set_circle_root(r, 1, 0)`
+    ///    writes r, the root of (M1, M2).
+    /// 5. The destructor of the object takes the move transforms away.
+    ///
+    /// # Panics
+    ///
+    /// For an end that is an angular child, and where the reads of the geometries panic.
+    fn required_parallel_move_root(&mut self, d: Id<DNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (e1, e2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let (Some(p1), Some(p2)) = (self.required_parallel_parent(e1), self.required_parallel_parent(e2)) else {
+            return;
+        };
+        let mut s1 = Vec::new();
+        let f1 = if self.g_nodes[p1].fixed == FixedState::FIXED {
+            p1
+        } else {
+            match self.angle_path_to_fixed(p1, &mut Vec::new(), &mut s1) {
+                Some(f) => f,
+                None => return,
+            }
+        };
+        let mut s2 = Vec::new();
+        let f2 = if self.g_nodes[p2].fixed == FixedState::FIXED {
+            p2
+        } else {
+            match self.angle_path_to_fixed(p2, &mut Vec::new(), &mut s2) {
+                Some(f) => f,
+                None => return,
+            }
+        };
+        if f2 == f1 {
+            return;
+        }
+        let d1 = self.solved_direction(f1, &s1);
+        let d2 = self.solved_direction(f2, &s2);
+        let mut temp = super::temp_move_transforms::TempMoveTransforms::new();
+        let moved1 = self.temp_move_apply_to(&mut temp, [Some(f1), None, None, None]);
+        let m1 = if moved1 { self.solved_direction(f1, &s1) } else { d1 };
+        let moved2 = self.temp_move_apply_to(&mut temp, [Some(f2), None, None, None]);
+        let m2 = if moved2 { self.solved_direction(f2, &s2) } else { d2 };
+        if moved1 || moved2 {
+            let view = self.bond_globals().view;
+            let b1 = self.bond_geometry(e1).line_base_point(&view);
+            let b2 = self.bond_geometry(e2).line_base_point(&view);
+            let angular = self.globals.resolutions.angular;
+            let root = |u: d3u::geom::Vec2, v: d3u::geom::Vec2| {
+                let line = |point, direction| {
+                    crate::construct::geometry::BondGeometry::new(
+                        GeometryKind::LINE,
+                        crate::model::geometry::GeometryValue::Line { point, direction },
+                    )
+                    .direction(&view)
+                };
+                crate::measure::roots::LineRoot::measure(line(b1, u), line(b2, v), angular)
+            };
+            let before = root(d1, d2);
+            let after = root(m1, m2);
+            if before != after {
+                self.set_circle_root_to(d, after.0, true, 0);
+            }
+        }
+        self.temp_move_release(temp);
+    }
+
+    /// `angle_path_to_fixed(g, flag, stack)` (0x5fdb40, the part for a node that is not fixed): a walk in depth
+    /// first through PARALLEL (4) and PERPENDICULAR (5) d nodes from `g` to a fixed node (+140 is 0). The result is
+    /// that fixed node, or `None`. O(n·b) in the nodes and bonds of the walk.
+    ///
+    /// `g` gets the flag (`flagged`). The walk reads all bonds of `g` from the head. A bond whose two bonds are passive
+    /// (+52 is 1) goes to the next bond, as does a d node of another type and a partner with the flag. A fixed partner
+    /// is the result. Else the walk continues from the partner, and a result that is not null is the result. The bond
+    /// goes onto `path` after the walk from its partner, thus the bond at the fixed node is the first push.
+    fn angle_path_to_fixed(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut Vec<Id<GNode>>,
+        path: &mut Vec<Id<Bond>>,
+    ) -> Option<Id<GNode>> {
+        flagged.push(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let pair = self.bonds[h]
+                .pair
+                .expect("a bond of a d node has the other bond of the d node (+64)");
+            if self.bonds[h].passive && self.bonds[pair].passive {
+                continue;
+            }
+            if !matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 4 | 5) {
+                continue;
+            }
+            let partner = self.bonds[pair].g_node;
+            if flagged.contains(&partner) {
+                continue;
+            }
+            let fixed = if self.g_nodes[partner].fixed == FixedState::FIXED {
+                Some(partner)
+            } else {
+                self.angle_path_to_fixed(partner, flagged, path)
+            };
+            if fixed.is_some() {
+                path.push(h);
+                return fixed;
+            }
+        }
+        None
+    }
+
+    /// `solved_direction(g, stack)` (0x5e0660): the direction of the fixed node `g` (slot 172, `direction(true,
+    /// true)`) through the d nodes of the bonds of `path`, from the last push. A PERPENDICULAR turns the direction
+    /// (y, −x), and then the circle root 2 of the chirality 1 (+244) of each d node negates it. O(k) in the path.
+    fn solved_direction(&self, g: Id<GNode>, path: &[Id<Bond>]) -> d3u::geom::Vec2 {
+        let view = self.bond_globals().view;
+        let mut v = self.bond_geometry(g).direction(&view);
+        for &h in path.iter().rev() {
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            if node.kind != ConstraintKind::PARALLEL {
+                v = d3u::geom::Vec2::new(v.y, -v.x);
+            }
+            if node.circle_roots[1] == 2 {
+                v = -v;
+            }
+        }
+        v
     }
 
     /// `DCM2_g_node::flood_equivalence_angles(set, h)` (0x5e09f0, the part after the push of `g`): each node that a

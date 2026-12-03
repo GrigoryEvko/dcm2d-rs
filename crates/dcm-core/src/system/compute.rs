@@ -1739,7 +1739,11 @@ impl<F: Application> System<F> {
     /// 1. If the byte +3 of the arguments (`status_only`) is 0: `restore_subgraphs` (slot 187,
     ///    [`Self::restore_subgraphs`]). Only an internal equal distance can change a bond there.
     /// 2. A node that is not `RESOLVED`, or with the root −1, gives `true`.
-    /// 3. A fixed or frozen node (+140 ≤ 1) does not move. With "use best code", `restore_graph` runs first.
+    /// 3. A fixed or frozen node (+140 ≤ 1) that is not a regenerated parametric ([`Self::a_regenerated_parametric`]
+    ///    with `false`) does not move. With "use best code", `restore_graph` runs first. A fixed or frozen
+    ///    regenerated parametric continues to the compute (0x8fde9a). `gdb` measured the CAD model of the seed 33567:
+    ///    the `re_evaluate` after `DCM_freeze` of the original of a split spline calls `regenerate_during_compute`
+    ///    of the frozen original, then of its split child.
     /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node:
     ///    refer to [`Self::parallel_line_pair_compute`].
     /// 5. `apply_internal` (slot 188) gives 2 for a point or a line. A circle takes the value of its radius node
@@ -1823,7 +1827,7 @@ impl<F: Application> System<F> {
             return true;
         }
         let before = self.geometry_transform(g);
-        if self.g_nodes[g].fixed.0 as u32 <= 1 {
+        if self.g_nodes[g].fixed.0 as u32 <= 1 && !self.a_regenerated_parametric(g, false) {
             if self.globals.use_best_code {
                 self.restore_graph(g);
             }
