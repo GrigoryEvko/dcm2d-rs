@@ -11,10 +11,7 @@
 //! slot 368 of the second equal size (`DCM2_equal_dist::make_equal`, 0x487b40) merges them. Then
 //! `DCM2_d_node::prune(14)` (0x4145f0) of the second internal distance.
 //!
-//! The port does not have `make_equal`: its `relative_measuring_definition` (0x487920) needs
-//! `DCM2_equal_distance_handler::calculate_relative_measuring_definition` (0x46f820). Thus two equal sizes of
-//! different classes stop with a named panic (task B.4). Two internal distances of one equal size class take the full
-//! path.
+//! The module `equal_merge` has the port of `make_equal`.
 //!
 //! The path of `make_equal`, measured with `gdb` in the wide models of the seeds 19930, 14547, 1508, 18878, and 6166
 //! (each call of each prune): `calculate_relative_measuring_definition` gives 1 for the first hes node and 2 for the
@@ -70,7 +67,8 @@ impl<F: Application> System<F> {
         let mut flagged = HashSet::new();
         let mut result = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if flagged.contains(&g) {
+            // `make_equal` erases an equal size of the list: the walk of the original does not get to it.
+            if !self.g_nodes.contains(g) || flagged.contains(&g) {
                 continue;
             }
             if rule_type(self.geometry(g).kind) {
@@ -84,7 +82,8 @@ impl<F: Application> System<F> {
     /// `DCM2_prune_equal_distance_case_2(g)` (0x87e600): the count of the pruned internal equal distances of `g`.
     /// O(h²·(n + b)) in the internal equal distances of `g` and the walks of the tests.
     ///
-    /// S is the stack of `store_all_active_equal_dist(null)` (0x5ead50), read from index 0 (the first push). With
+    /// S is the stack of `store_all_active_equal_dist(null)` (0x5ead50), read from index 0 of its top pointer: the
+    /// last push comes first (each push writes below the top pointer +1032). With
     /// fewer than two bonds, the count is 0. For each bond i of S that is active (+52 is not 1), with a point, a line,
     /// or a circle A at the other end, and for each later bond j of S that is active, with B at its other end:
     ///
@@ -95,25 +94,28 @@ impl<F: Application> System<F> {
     ///    `unmovable(null)`), no type class of the two may include a contradiction, and
     ///    `causes_tc_contradiction(E_i, E_j, IDENTICAL)` must give `false`.
     /// 4. Two equal sizes of different classes (+544) get slot 368 of E_j: `DCM2_equal_dist::make_equal(E_i, d_i,
-    ///    d_j)` (0x487b40). The port stops there (task B.4).
+    ///    d_j)` (0x487b40, [`Self::equal_dist_make_equal`]). E_i goes into E_j.
     /// 5. `DCM2_d_node::prune(14)` (slot 58) of d_j. A d node that is not an internal equal distance then gets
     ///    `DCM2_prune_repeated_constraint(d_j, null, null, false, false)` (0x8e70d0) and
     ///    `DCM2_prune_repeated_equal_distance(d_j, null, false)` (0x8e63f0).
     /// 6. With no implied d node and `collect_constraint_loops(0)`: a `DCM2_constraint_loop`
     ///    ("prune_equal_distance_case_2") with d_i, d_j, `add_path` from the node of i to the node of j with the
     ///    component of i (`applies_to`), and `add_path` from A to B with the component of the pair of i. The count
-    ///    increases by 1.
+    ///    increases by 1. An implied d node of step 4 (the IDENTICAL of a size of the application) gets the loop
+    ///    "imply_(prune_)equal_distance_case_2" with the same members and the implied d node, before step 5.
     ///
     /// # Panics
     ///
-    /// For two equal sizes of different classes (`make_equal`, task B.4), and as [`Self::equal_dist_roots_match`],
-    /// [`Self::half_spaces_match`], and the type class readers.
+    /// As [`Self::equal_dist_make_equal`], [`Self::equal_dist_roots_match`], [`Self::half_spaces_match`], and the type
+    /// class readers.
     pub(crate) fn prune_equal_distance_case_2(&mut self, p: Id<Partition>, g: Id<GNode>) -> i32 {
         if !rule_type(self.geometry(g).kind) {
             return 0;
         }
         let mut stack = Vec::new();
         self.store_all_active_equal_dist(g, None, &mut stack);
+        // The stack grows down: index 0 of the read (the top pointer) is the last push.
+        stack.reverse();
         if stack.len() <= 1 {
             return 0;
         }
@@ -165,26 +167,41 @@ impl<F: Application> System<F> {
         if self.causes_identical_contradiction(ei, ej, tt) {
             return false;
         }
-        if self.equal_size(ei).class != self.equal_size(ej).class {
-            not_in_slice(
-                "DCM2_equal_dist::make_equal of two equal sizes of different classes",
-                0x48_7b40,
-                "B.4",
-            );
+        let implied = if self.equal_size(ei).class == self.equal_size(ej).class {
+            None
+        } else {
+            self.equal_dist_make_equal(ej, ei, Some(di), Some(dj))
+        };
+        if let Some(x) = implied
+            && self.collect_constraint_loops(p, 0)
+        {
+            // The loop "imply_(prune_)equal_distance_case_2" with the implied d node (`add_implied`).
+            let mut members = self.case_2_loop_members(hi, hj);
+            members.push(x);
+            self.partitions[p].plan.zero_triangle_loops.push(members);
         }
         let _ = self.prune_d_node(dj, NodeStatus::Pruned);
         if !self.an_internal_equal_distance(dj) {
             let _ = self.prune_repeated_constraint_with(dj, None, false, false);
             self.prune_repeated_equal_distance_with_hits(dj, &[]);
         }
-        if self.collect_constraint_loops(p, 0) {
-            let pair = self.bonds[hi].pair.expect("a bond of a d node has a pair");
-            let mut members = vec![di, dj];
-            members.extend(self.equivalence_path(self.bonds[hi].g_node, self.bonds[hj].g_node, self.applies_to(hi)));
-            members.extend(self.equivalence_path(self.other_node(hi), self.other_node(hj), self.applies_to(pair)));
+        if implied.is_none() && self.collect_constraint_loops(p, 0) {
+            let members = self.case_2_loop_members(hi, hj);
             self.partitions[p].plan.zero_triangle_loops.push(members);
         }
         true
+    }
+
+    /// The members of the loop of `DCM2_prune_equal_distance_case_2` (0x87e600) for the bonds `hi` and `hj`: d_i,
+    /// d_j, `add_path` from the node of i to the node of j with the component of i (`applies_to`), and `add_path`
+    /// from A to B with the component of the pair of i. O(n + b) for the walks.
+    fn case_2_loop_members(&self, hi: Id<Bond>, hj: Id<Bond>) -> Vec<Id<DNode>> {
+        let (di, dj) = (self.bonds[hi].d_node, self.bonds[hj].d_node);
+        let pair = self.bonds[hi].pair.expect("a bond of a d node has a pair");
+        let mut members = vec![di, dj];
+        members.extend(self.equivalence_path(self.bonds[hi].g_node, self.bonds[hj].g_node, self.applies_to(hi)));
+        members.extend(self.equivalence_path(self.other_node(hi), self.other_node(hj), self.applies_to(pair)));
+        members
     }
 
     /// `DCM2_g_node::type_class(this)` (0xb39120) of the equal size `e` with `includes_contradiction` (0xb32910): the

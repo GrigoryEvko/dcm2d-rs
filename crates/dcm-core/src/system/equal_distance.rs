@@ -348,7 +348,7 @@ impl<F: Application> System<F> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let half = self.d_nodes[d].data.half_spaces;
-        let first = self.make_eqd_and_merge(p, [g1, g2], half, size, d);
+        let (size, first) = self.make_eqd_and_merge(p, [g1, g2], half, size, d);
         let [Some(g3), Some(g4)] = self.d_nodes[d].extra else {
             panic!("an EQUAL_DISTANCE d node has g3 and g4 at +312 and +320");
         };
@@ -357,7 +357,7 @@ impl<F: Application> System<F> {
             .as_ref()
             .expect("an EQUAL_DISTANCE d node has its internal dimension data at +328")
             .half_spaces;
-        let second = self.make_eqd_and_merge(p, [g3, g4], half, size, d);
+        let (size, second) = self.make_eqd_and_merge(p, [g3, g4], half, size, d);
         if a1 && self.collect_constraint_loops(p, 0) {
             self.partitions[p].plan.equal_distance_loops.push([first, second]);
         }
@@ -524,7 +524,8 @@ impl<F: Application> System<F> {
     }
 
     /// `make_eqd_and_merge(G1, G2, data, &d, es, system_dimension_list, origin, hs1, hs2, null)` (0x465f10): the
-    /// internal DISTANCE d node of the pair `g`. Return its id. O(b) in the bonds of G1.
+    /// internal DISTANCE d node of the pair `g`. Return the equal size (the result of the original) and the new d
+    /// node (the output `d`). O(b) in the bonds of G1, plus the merge.
     ///
     /// 1. A `DCM2_help_point_dimension` of the type 0. The help points of `data` (`enquire_help_point(data, 1)` for
     ///    G1 and `(data, 0)` for G2) go into it.
@@ -533,12 +534,21 @@ impl<F: Application> System<F> {
     /// 3. The half spaces +92 and +96 of its dimension data get `half`.
     /// 4. Slot 253 (`add_implied_parallel(list, true, null, …)`, 0x408890) acts only on two lines.
     /// 5. If a half space is set (`half_space_set`, 0x407c20), `DCM2_dynamic_root_update`.
-    /// 6. `DCM2_g_node::find_equal_size` (0x4646f0): G1 has no other internal equal distance to G2, thus no merge.
+    /// 6. `DCM2_g_node::find_equal_size(G2, d, hs1, hs2, d, &found)` (0x4646f0, `find_equal_size` of the module
+    ///    `equal_merge`). With no found size, the result is `size`.
+    /// 7. A found size that is not `size` gets slot 368 (`DCM2_equal_dist::make_equal(size, d, found)`,
+    ///    `equal_dist_make_equal`): `size` goes into the found size.
+    /// 8. With `collect_constraint_loops(0)`: a `DCM2_constraint_loop` of the type 3 with `d` and the found d node.
+    /// 9. Slot 58 (`prune(14)`) of `d`, then the half spaces of the found d node (`merge_half_spaces`). The result is
+    ///    the found size.
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 151, 425, 3034, 5858, 11048, 16465, and 20300: the second
+    /// EQUAL_DISTANCE on a pair of an earlier one finds the earlier size, and the merge moves the new size into it.
     ///
     /// # Panics
     ///
     /// For a help point (task G.7), two lines (the implied parallel, task B.4), a half space (the dynamic root
-    /// update, task B.4), and an equal size to merge (task B.4).
+    /// update, task B.4), and as `find_equal_size` and `equal_dist_make_equal`.
     pub fn make_eqd_and_merge(
         &mut self,
         p: Id<Partition>,
@@ -546,7 +556,7 @@ impl<F: Application> System<F> {
         half: [i32; 2],
         size: Id<GNode>,
         origin: Id<DNode>,
-    ) -> Id<DNode> {
+    ) -> (Id<GNode>, Id<DNode>) {
         let help = self.d_nodes[origin]
             .internal
             .as_ref()
@@ -570,19 +580,20 @@ impl<F: Application> System<F> {
             "DCM2_dynamic_root_update of an internal distance with a half space in make_eqd_and_merge (0x465f10) \
              comes with task B.4"
         );
-        // The pair bond (h +64) of each bond of G1 gives the other end, in the two directions of a d node.
-        let merge = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
-            .into_iter()
-            .any(|h| {
-                let x = self.bonds[h].d_node;
-                x != d && self.an_internal_equal_distance(x) && self.partner(h) == g2
-            });
-        assert!(
-            !merge,
-            "the merge of two equal size classes (find_equal_size 0x4646f0, merge_equal_size_classes) comes with \
-             task B.4"
-        );
-        d
+        let Some((found_size, found)) = self.find_equal_size(g1, g2, d, half, d) else {
+            return (size, d);
+        };
+        if found_size != size {
+            // Slot 368 of the found size: `DCM2_equal_dist::make_equal(es, d, found)` (0x487b40).
+            let _ = self.equal_dist_make_equal(found_size, size, Some(d), Some(found));
+        }
+        if self.collect_constraint_loops(p, 0) {
+            // A `DCM2_constraint_loop` of the type 3 with the new d node and the found d node.
+            self.partitions[p].plan.zero_triangle_loops.push(vec![d, found]);
+        }
+        let _ = self.prune_d_node(d, crate::model::status::NodeStatus::Pruned);
+        self.merge_half_spaces(g1, d, found);
+        (found_size, d)
     }
 
     /// The value of the DISTANCE d node between the type classes of `g1` and `g2` in `sensible_value` (0x483de0,
@@ -2377,28 +2388,39 @@ pub(crate) mod tests {
         assert_eq!(s.equal_size(size).zero, Some(false));
     }
 
-    #[test]
-    #[should_panic(expected = "the merge of two equal size classes")]
-    fn a_second_equal_distance_on_the_reversed_pair_stops_at_the_merge() {
+    /// The size of the EQUAL_DISTANCE of the pairs `first` and `second` after the EQUAL_DISTANCE of `model`: the two
+    /// EQUAL_DISTANCE d nodes share one size, and each pair of the second gives a merge or uses the merged size.
+    fn second_equal_distance_size(first: [usize; 2], second: [usize; 2]) {
         let (mut s, g, _, d) = model(B4, &[0, 2]);
         s.prepare_equal_distance_for_resolve(d, false);
+        let size = s.equal_size_of_d(d).expect("slot 89 gave the d node its equal size");
         s.app.dimensions.insert(12, (DType::EqualDistance, 0.0));
-        let second = s
-            .add_d4(AppPtr::from_addr(12), g[1], g[0], g[2], g[3])
+        let other = s
+            .add_d4(
+                AppPtr::from_addr(12),
+                g[first[0]],
+                g[first[1]],
+                g[second[0]],
+                g[second[1]],
+            )
             .expect("a second equal distance");
-        s.prepare_equal_distance_for_resolve(second, false);
+        s.prepare_equal_distance_for_resolve(other, false);
+        assert_eq!(
+            s.equal_size_of_d(other),
+            Some(size),
+            "make_eqd_and_merge merges the second size"
+        );
+        assert_eq!(s.equal_size(size).hes.len(), 4);
     }
 
     #[test]
-    #[should_panic(expected = "the merge of two equal size classes")]
-    fn a_second_equal_distance_on_the_same_pair_stops_at_the_merge() {
-        let (mut s, g, _, d) = model(B4, &[0, 2]);
-        s.prepare_equal_distance_for_resolve(d, false);
-        s.app.dimensions.insert(12, (DType::EqualDistance, 0.0));
-        let second = s
-            .add_d4(AppPtr::from_addr(12), g[0], g[1], g[3], g[2])
-            .expect("a second equal distance");
-        s.prepare_equal_distance_for_resolve(second, false);
+    fn a_second_equal_distance_on_the_reversed_pair_merges_the_sizes() {
+        second_equal_distance_size([1, 0], [2, 3]);
+    }
+
+    #[test]
+    fn a_second_equal_distance_on_the_same_pair_merges_the_sizes() {
+        second_equal_distance_size([0, 1], [3, 2]);
     }
 
     /// The midpoint of `x2_comsol_mirror` in the step 960: the free points 1 (the point 6 of the scenario), 2 (the
