@@ -1340,7 +1340,7 @@ impl<F: Application> System<F> {
     }
 
     /// The class at the other end of the bond item `t` (+80 → +8 → +24), or `None` if the partner is erased. O(1).
-    pub(super) fn other_end_class(&self, t: Id<TcItem>) -> Option<Id<TypeClass>> {
+    pub(crate) fn other_end_class(&self, t: Id<TcItem>) -> Option<Id<TypeClass>> {
         let partner = self.type_classes.items[t].partner?;
         self.type_classes.items.get(partner).map(|x| x.class)
     }

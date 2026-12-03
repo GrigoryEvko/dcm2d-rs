@@ -463,9 +463,13 @@ impl<F: Application> System<F> {
     /// 1. gact (the g node of `h`) must be a point. goth is its star partner (`DCM2_h_node::star_partner`, 0xa4e7d1).
     /// 2. For each active COINCIDENT bond of gact (`store_all_active(6)`, 0xa4e805) from the top of the stack, to a
     ///    line L: for each active COINCIDENT bond of L (0xa4e8ed) to a point P that is not in the identity class of
-    ///    gact or of goth: M = `line_through_points(P, goth)` (0xa4e98b, [`Self::line_through_points`]). If M is not
-    ///    null and is not in the class of L, the original reads `parallel_line_to(goth, L)` (0xa4e9cb). Then more
-    ///    tests can give the three prunes and constraint loops of the function.
+    ///    gact or of goth: M = `line_through_points(P, goth)` (0xa4e98b, [`Self::line_through_points`]). M must not
+    ///    be null and not in the class of L.
+    /// 3. L2 = `parallel_line_to(goth, L)` (0xa4e9cb) and M2 = `parallel_line_to(gact, M)` (0xa4e9ee,
+    ///    [`Self::parallel_line_to`]) must not be null. X = `intersection_point(M2, L2)` (0xa4ea1c) must not be null,
+    ///    and `symmetry_between(P, X)` (0xa4ea42, [`Self::symmetry_between`]) must give a bond.
+    /// 4. Then `intersection_point(axis, axis of that bond)` (0xa4ea7c). If it is not null, more tests can give the
+    ///    three prunes and constraint loops of the function.
     ///
     /// Measured: in `x2_comsol_mirror` and in 7 of the 67 COMSOL models of the class "agree" (for example the seeds
     /// 5563, 5995, and 11216), M is null in each call. In 3 generated models (for example the COMSOL seeds 4693 and
@@ -473,7 +477,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an M of step 2: task B.4.
+    /// For an intersection point of the two axes in step 4: task B.4.
     pub(in crate::system) fn prune_misc_case_14(&mut self, h: Id<Bond>) -> bool {
         let gact = self.bonds[h].g_node;
         if self.geometry(gact).kind != GeometryKind::POINT {
@@ -485,6 +489,7 @@ impl<F: Application> System<F> {
         let goth = self
             .star_partner_of(star, gact)
             .expect("gact has a star partner (DCM2_h_node::star_partner, 0xa4e7d1)");
+        let axis = self.star_third_node(star);
         let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
         for h1 in self.active_stack(gact, ConstraintKind::COINCIDENT) {
             let line = self.other_node(h1);
@@ -501,9 +506,26 @@ impl<F: Application> System<F> {
                 let Some(through) = self.line_through_points(point, goth) else {
                     continue;
                 };
+                if class(line) > 0 && class(through) == class(line) {
+                    continue;
+                }
+                let Some((l2, _)) = self.parallel_line_to(goth, line) else {
+                    continue;
+                };
+                let Some((m2, _)) = self.parallel_line_to(gact, through) else {
+                    continue;
+                };
+                let Some((x, ..)) = self.intersection_point(m2, l2) else {
+                    continue;
+                };
+                let Some(hs) = self.symmetry_between(point, x) else {
+                    continue;
+                };
+                let other_axis = self.star_axis(self.bonds[hs].d_node);
                 assert!(
-                    class(line) > 0 && class(through) == class(line),
-                    "parallel_line_to (0xa4e9cb) and the prunes of prune_misc_case_14 (0xa4e740) come with task B.4"
+                    self.intersection_point(axis, other_axis).is_none(),
+                    "the intersection of two symmetry axes and the prunes of prune_misc_case_14 (0xa4ea7c) come with \
+                     task B.4"
                 );
             }
         }
@@ -692,12 +714,25 @@ mod tests {
         assert!(!s.prune_symmetric_lines_coi_to_self_symm_point(d), "gact is not a line");
     }
 
+    /// The line 6 goes through goth and the point 5 of the line 4 of gact, but goth has no line parallel to the line
+    /// 4 (`parallel_line_to`), thus no prune. A line 7 of goth parallel to the line 4 and no line of gact parallel to
+    /// the line 6 also give no prune.
     #[test]
-    #[should_panic(expected = "parallel_line_to (0xa4e9cb)")]
-    fn a_line_through_goth_and_a_point_of_a_line_of_gact_stops_misc_case_14() {
-        let (mut s, _, d) = points(&[(DType::Coincident, 5, 6), (DType::Coincident, 2, 6)]);
+    fn a_line_through_goth_with_no_parallel_lines_gives_no_misc_case_14() {
+        let (mut s, g, d) = points(&[(DType::Coincident, 5, 6), (DType::Coincident, 2, 6)]);
         let [h0, _] = s.symmetry_end_bonds(d);
-        s.prune_misc_case_14(h0);
+        assert!(!s.prune_misc_case_14(h0));
+        s.app.shapes.insert(7, Shape::Line([0.0, -1.0], [1.0, 0.0]));
+        let line = s.add_g(AppPtr::from_addr(7)).unwrap();
+        s.g_nodes[line].identity_class = 7;
+        s.app.dimensions.insert(110, (DType::Coincident, 0.0));
+        let c = s.add_d(AppPtr::from_addr(110), g[1], line).unwrap();
+        s.activate(c);
+        s.g_nodes[line].classes[0] = 3;
+        s.g_nodes[g[3]].classes[0] = 3;
+        assert_eq!(s.parallel_line_to(g[1], g[3]).map(|x| x.0), Some(line));
+        assert_eq!(s.parallel_line_to(g[0], g[5]), None);
+        assert!(!s.prune_misc_case_14(h0));
     }
 
     #[test]

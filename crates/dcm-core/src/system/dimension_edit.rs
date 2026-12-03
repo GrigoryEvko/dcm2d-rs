@@ -952,10 +952,6 @@ impl<F: Application> System<F> {
     /// of g node byte +491, which is bit 27 of the flag word +488, on each node first. `global_state(g)` (0x540d00)
     /// then reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140.
     ///
-    /// # Panics
-    ///
-    /// For a d node with a fourth geometry (the hx node +360) and no free end among g1 and g2: task B.4.
-    ///
     /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`]. A
     /// `DCM2_var_para_d_node` uses 0xb7fd70, which gives 4. An EQUAL_PARAMETER d node uses 0x468d10: refer to
     /// [`Self::equal_parameter_solvability_state`].
@@ -1049,14 +1045,11 @@ impl<F: Application> System<F> {
     ///
     /// The computer holds the two ends. With `all_members` (the bond members 0 or 2, `(a1 & ~2) == 0`), it also holds
     /// the node of slot 172 (the base `third_node`, 0x61f1f0, reads the hx node +304, and the MIDPOINT override,
-    /// 0x6f05f0, reads +320: the two give `extra[0]`), the node of slot 173, the variable g node of a dimension
-    /// variable (the cf node +128, `DCM2_v_node::variable_g`), and the equal size of slot 77. The result does not
-    /// depend on the sequence of the nodes. Measured with `gdb` in the generated CAD model of seed 544 (step 40): the
-    /// DISTANCE 7 between two fixed points keeps the status 1.
-    ///
-    /// # Panics
-    ///
-    /// For a fourth node (+360) and no free end: task B.4.
+    /// 0x6f05f0, reads +320: the two give `extra[0]`), the node of slot 173 (`fourth_node`: the base, 0x61f240, gives
+    /// null, and the equal dimension d node, 0x61f250, reads the hx node +360: `extra[1]`), the variable g node of a
+    /// dimension variable (the cf node +128, `DCM2_v_node::variable_g`), and the equal size of slot 77. The result
+    /// does not depend on the sequence of the nodes. Measured with `gdb` in the generated CAD model of seed 544 (step
+    /// 40): the DISTANCE 7 between two fixed points keeps the status 1.
     #[must_use]
     pub fn computer_solvability_state(
         &self,
@@ -1075,14 +1068,14 @@ impl<F: Application> System<F> {
         };
         let members: Vec<Id<GNode>> = if all_members {
             let variable = self.dimension_variables.get(&d).copied();
-            [third, variable, self.solvability_equal_size(d)]
+            [third, fourth, variable, self.solvability_equal_size(d)]
                 .into_iter()
                 .flatten()
                 .collect()
         } else {
             Vec::new()
         };
-        let in_set: Vec<Id<GNode>> = members.iter().copied().chain(fourth).chain(added).collect();
+        let in_set: Vec<Id<GNode>> = members.iter().copied().chain(added).collect();
         if let Some(state) = self.solvability_state_in_set(d, ends, &in_set, fixed, graph) {
             return state;
         }
@@ -1095,10 +1088,6 @@ impl<F: Application> System<F> {
         };
         let mut states: Vec<i32> = ends.into_iter().chain(added).map(global).collect();
         if !states.contains(&3) {
-            assert!(
-                fourth.is_none(),
-                "the fourth node (+360) of the computer of constraint_solvability_state (0x540420) comes with task B.4"
-            );
             states.extend(members.into_iter().map(global));
         }
         Self::solvability_of_states(&states)

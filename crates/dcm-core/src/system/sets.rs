@@ -804,7 +804,7 @@ impl<F: Application> System<F> {
     ///
     /// For a split marker: `DCM2_split_marker_g_node::marker` (0x9b0700) gives `true` and has the same base function,
     /// but the slot of the override is not measured.
-    fn a_midstar_node(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn a_midstar_node(&self, g: Id<GNode>) -> bool {
         if self.split_nodes.markers.contains_key(&g) || self.split_nodes.one_point_markers.contains_key(&g) {
             not_in_slice("slot 112 of a split marker in check_set_resolvable", 0x9b_0700, "B.4");
         }

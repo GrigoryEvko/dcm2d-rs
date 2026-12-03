@@ -401,7 +401,8 @@ pub fn geometries_symmetric(
                 return Some(false);
             }
             let u = axis.direction(view);
-            geometries_angle_symmetric_ellipse(a, b, u, angular, view)
+            // An ellipse takes the mask 0xA, which does not read the accuracy.
+            geometries_angle_symmetric_dir(a, b, u, angular, 0.0, view)
                 && crate::construct::identical::equal_radii(a, b, linear, view)
         }
         kind if matches!(kind.0, 4..=6 | 18 | 21) => return None,
@@ -411,25 +412,47 @@ pub fn geometries_symmetric(
 }
 
 /// `DCM2_geometries_angle_symmetric(a, b, u, A)` (0x5c19c0), the overload with the direction `u` of the axis in place
-/// of the axis geometry, for an ellipse `a`. O(1).
+/// of the axis geometry. `accuracy` is the linear accuracy of the g2 globals of `a` (+88). O(1).
 ///
-/// The bit of the type of `a` selects the test. The only caller, the case 3 of [`geometries_symmetric`], gives an
-/// ellipse, thus the mask 0xA (a line or an ellipse): with w the direction of `b` and v the direction of `a` (slot 172
-/// with `(1, 1)`, in this sequence), the result is `A > |DCM2_gm_reflect_dir(v, u) * w|` (the cross product,
-/// [`crate::construct::three_ended::reflect_dir`]). The other masks (0x1005: a test of the positions with the
-/// accuracy of the g2 globals of `a`, 0x60: `true`) do not occur for an ellipse.
-fn geometries_angle_symmetric_ellipse(
+/// The bit of the type of `a` (an unsigned compare with 12) selects the test:
+///
+/// - The mask 0x1005 (a point, a circle, a fixed radius circle): with the positions of `b` and `a` (slot 169, in this
+///   sequence) and v = a − b: `true` if |v| is less than the accuracy (`accuracy <= |v|` is `false`, also for a
+///   NaN). Else `A > |(v / |v|) % u|` (the scalar product, a division of each component).
+/// - The mask 0x60 (the types 5 and 6): `true`.
+/// - The mask 0xA (a line or an ellipse): with w the direction of `b` and v the direction of `a` (slot 172 with
+///   `(1, 1)`, in this sequence), the result is `A > |DCM2_gm_reflect_dir(v, u) * w|` (the cross product,
+///   [`crate::construct::three_ended::reflect_dir`]).
+/// - Each other type: `false`.
+#[must_use]
+pub fn geometries_angle_symmetric_dir(
     a: &crate::construct::geometry::BondGeometry,
     b: &crate::construct::geometry::BondGeometry,
     u: Vec2,
     angular: f64,
+    accuracy: f64,
     view: &crate::construct::geometry::ViewContext,
 ) -> bool {
-    debug_assert_eq!(a.kind, crate::model::kinds::GeometryKind::ELLIPSE);
-    let w = b.direction(view);
-    let v = a.direction(view);
-    let reflected = crate::construct::three_ended::reflect_dir(v, u);
-    angular > reflected.cross(w).abs()
+    match u32::try_from(a.kind.0).unwrap_or(u32::MAX) {
+        0 | 2 | 12 => {
+            let vb = b.value(view);
+            let v = a.value(view) - vb;
+            let length = v.length();
+            if crate::branch::jb(length, accuracy) {
+                return true;
+            }
+            let unit = Vec2::new(v.x / length, v.y / length);
+            angular > unit.dot(u).abs()
+        }
+        5 | 6 => true,
+        1 | 3 => {
+            let w = b.direction(view);
+            let v = a.direction(view);
+            let reflected = crate::construct::three_ended::reflect_dir(v, u);
+            angular > reflected.cross(w).abs()
+        }
+        _ => false,
+    }
 }
 
 /// The projection of the translation of `p` onto the unit direction `u`, from `support_propagation_transform`

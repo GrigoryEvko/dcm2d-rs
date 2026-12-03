@@ -300,13 +300,40 @@ impl<F: Application> System<F> {
             .expect("the d node of a ladder bond has its star (slot 279)")
     }
 
+    /// The step 4 of [`Self::ladder_set_resolve`] (0xae58f3 thru 0xae59c0), with `keep` false. O(n · b) in the nodes
+    /// and the bonds of the walks.
+    ///
+    /// 1. Slot 114 of the d node of each support with `false` (the undo for dynamic of a v node).
+    /// 2. With one flag for all the walks: `stack_equivalent(stack, kind, flag, null, null)` ([`Self::stack_equivalent`])
+    ///    of the g node of the bond of each support object, with the set bond kind (+532).
+    /// 3. The nodes of the stack, from its top: slot 75 with `(false, false, true)` (the undo for dynamic of a g node),
+    ///    then the reset of the flag.
+    ///
+    /// # Panics
+    ///
+    /// For a null support object, and for the stops of [`Self::set_g_undo_for_dynamic`].
+    fn ladder_set_clear_undo_for_dynamic(&mut self, data: &LadderSetData) {
+        for &h in &data.supports {
+            self.set_v_undo_for_dynamic(crate::system::nodes::VNode::D(self.bonds[h].d_node), false);
+        }
+        let mut stack = Vec::new();
+        for &link in &data.links {
+            let link = link.expect("a ladder resolved set reads a null support object in resolve_set (0xae5930)");
+            self.stack_equivalent(self.bonds[link.h].g_node, data.kind, None, &mut stack);
+        }
+        for &g in stack.iter().rev() {
+            self.set_g_undo_for_dynamic(g, false);
+        }
+    }
+
     /// `DCM2_ladder_resolved_set::resolve_set(U, D)` (slot 371, 0xae57c0). The result is `true` if the set resolves.
     /// O(n) in the supports and the support objects, with a `resolvable` call for each node that goes to U.
     ///
     /// 1. `calculate_roots(&keep, 0, 0, false)` ([`Self::ladder_set_calculate_roots`]). A negative root gives `false`.
     /// 2. The star of each support object gets `resolve_star(R)` ([`Self::resolve_star`]), with R the list of the set.
     /// 3. Slot 213 ([`Self::ladder_set_passify_transient_bonds`]).
-    /// 4. With `keep` false: the reset of the d nodes and the equivalent nodes (task B.4).
+    /// 4. With `keep` false: the reset of the undo for dynamic of the d nodes and the equivalent nodes
+    ///    (`ladder_set_clear_undo_for_dynamic`).
     /// 5. For each support: slot 29 `set_status(11, 0)` of its d node, its pair bond (h +64) becomes passive, and slot
     ///    61 (`free_subgraph`). Then for each support: slot 63 (`move_dependent`) of its d node, and slot 177 of its
     ///    own node and of its partner, for a node that is not in U.
@@ -316,7 +343,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `keep` false (step 4), and for a null support object.
+    /// For a null support object, and for the stops of the undo for dynamic of a g node in step 4.
     pub fn ladder_set_resolve(&mut self, p: Id<Partition>, set: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let mut keep = true;
         if !self.ladder_set_calculate_roots(set, &mut keep) {
@@ -329,11 +356,7 @@ impl<F: Application> System<F> {
         }
         self.ladder_set_passify_transient_bonds(set);
         if !keep {
-            not_ported(
-                "the reset of the supports and stack_equivalent in DCM2_ladder_resolved_set::resolve_set with keep false",
-                0xae_59c0,
-                "B.4",
-            );
+            self.ladder_set_clear_undo_for_dynamic(&data);
         }
         for &h in &data.supports {
             let d = self.bonds[h].d_node;

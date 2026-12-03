@@ -225,6 +225,46 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
+/// The midpoint case of the index 0 of `compute_from_two_rigid` (0x58eab2 thru 0x58f346): the point of the
+/// `MIDSTAR_END` bond `e` (converted: its partner is the centre, and +248 is the other end) and the bond `o` of the
+/// other end. `None` goes to `DCM2_t_2d`. O(1).
+///
+/// 1. The partner of `o` must be a line (`gm_type_f`), and L > |value of `o`| (`comisd` with `jbe`, thus a NaN gives
+///    `None`), with L the linear resolution of `o`.
+/// 2. p is the position of the other end (slot 169 of +248), and L > `DCM2_gm_distance_to_point(p, line)`.
+/// 3. With u the direction of the line and c the position of the centre: s = (c − p) % u, and T gets the
+///    translation p + (s + s)·u − the position of the point of `e` (`then_translate`).
+/// 4. The status is 2 if Lg > |value of `o`| (`ucomisd` with `cmova`), else 1.
+///
+/// Thus the point of `e` is the mirror of the other end in the line through the centre, and the centre stays the
+/// midpoint.
+fn midpoint_end_on_line(e: &BondData<'_>, o: &BondData<'_>, t: &mut Transform2d) -> Option<TStatus> {
+    let g = &o.globals;
+    if o.gm_type_f() != GeometryKind::LINE || crate::branch::jbe(g.linear, o.value.abs()) {
+        return None;
+    }
+    let view = e.view();
+    let other = e
+        .partner_before_midpoint
+        .as_ref()
+        .expect("a converted MIDSTAR_END bond has the other end at +248");
+    let p = other.value(view);
+    let distance = crate::measure::geometries::gm_distance_to_point(p, o.fixed(), view);
+    if crate::branch::jbe(g.linear, distance) {
+        return None;
+    }
+    let u = o.gm_direction_f();
+    let c = e.gm_value_f();
+    let s = (c - p).dot(u);
+    let target = p + u * (s + s);
+    t.then_translate(target - e.gm_value());
+    Some(if g.accuracy > o.value.abs() {
+        TStatus::Exact
+    } else {
+        TStatus::Resolution
+    })
+}
+
 /// `DCM2_r_1gp_1d(a1, a2)` (0x7b5e70): the root of a pattern star bond `a1` (the class 5) and a distance. If the third
 /// end of `a1` (+48) is a circular pattern (the type 17), 0 for a line that moves (+140 is 1), else −1. For each other
 /// third end, −1. O(1).
@@ -740,7 +780,7 @@ impl<'a> GeometrySolver<'a> {
     ///
     /// | Index | Construction |
     /// |---|---|
-    /// | 0 | the midpoint case of a point (task B.4), else `DCM2_t_2d(A, B, k, T, +1657, false, 0.0)` |
+    /// | 0 | the midpoint case of two points (`midpoint_end_on_line`), else `DCM2_t_2d(A, B, k, T, +1657, false, 0.0)` |
     /// | 1, 13 | `DCM2_t_1d_1a(T, +1680)` with the distance first |
     /// | 29, 41 | `DCM2_t_1ax_1ds` gives 2 and does not change T, if the angle flags agree with the row. Else 0 |
     /// | 42 | `DCM2_t_1ax_1dx` gives 2 and does not change T, if one bond is an angle. Else 0 |
@@ -772,8 +812,17 @@ impl<'a> GeometrySolver<'a> {
                 if ba.moving_kind == GeometryKind::POINT && bb.moving_kind == GeometryKind::POINT {
                     let (end, centre_kind) = (ConstraintKind::MIDSTAR_END, ConstraintKind::MIDSTAR_CEN);
                     let (ka, kb) = (ba.kind_before_midpoint, bb.kind_before_midpoint);
-                    if (ka == end && kb != centre_kind) || (kb == end && ka != centre_kind) {
-                        not_ported("the midpoint case of compute_from_two_rigid", 0x58_ea30, "B.4");
+                    let pair = if ka == end && kb != centre_kind {
+                        Some((&*ba, &*bb))
+                    } else if kb == end && ka != centre_kind {
+                        Some((&*bb, &*ba))
+                    } else {
+                        None
+                    };
+                    if let Some((e, o)) = pair
+                        && let Some(status) = midpoint_end_on_line(e, o, t)
+                    {
+                        return status;
                     }
                 }
                 t_2d(ba, bb, root, t, translate, None)

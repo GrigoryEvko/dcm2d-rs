@@ -12,6 +12,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, GNode};
 use super::patterns::internal_freedoms_can_be_merged;
+use super::symmetric::{geometries_angle_symmetric_dir, geometries_symmetric};
 use super::temp_move_transforms::TempMoveTransforms;
 use super::type_classes::merge::IDENTICAL_GEOMETRIES_MARK;
 use super::type_classes::{GComp, sub_class};
@@ -345,6 +346,86 @@ impl<F: Application> System<F> {
             return false;
         }
         !(self.unmovable(g) && self.unmovable(a1))
+    }
+
+    /// `DCM2_g_node::allowed_implication(a1, a2, kind)` (0x5e7dd0) of `g`, with the third node `a2` (the axis of a
+    /// SYMMETRIC). O(1), plus the walk of `angle_to_fixed`.
+    ///
+    /// 1. If `g` or `a1` is not fixed (+140 is not 0): `false` if the three nodes are unmovable (slot 94,
+    ///    [`Self::unmovable`]), else `true` (`LABEL_4`).
+    /// 2. Else if `a2` is not fixed: for a SYMMETRIC (9) about a line `a2` with a node F of `angle_to_fixed`
+    ///    ([`Self::angle_to_fixed`]) that is parallel or perpendicular to `a2`, the result is
+    ///    [`geometries_angle_symmetric_dir`] of `g` and `a1` with the direction of F (slot 172 with `(1, 1)`), or its
+    ///    perpendicular `(y, −x)`. Each other case is step 1.
+    /// 3. Else (three fixed nodes): `false` for the manager globals byte +19 ("use best code") with a SYMMETRIC, or if
+    ///    one of the three nodes is dragged directly (`being_dragged_directly(false)`). Else `true` for a type that is
+    ///    not SYMMETRIC, and [`geometries_symmetric`] of the three geometries for a SYMMETRIC.
+    ///
+    /// # Panics
+    ///
+    /// For the types of `g` that [`geometries_symmetric`] does not have (the parametric curves, the splines, and the
+    /// conics): task B.3.
+    pub(crate) fn allowed_implication_about(
+        &self,
+        g: Id<GNode>,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> bool {
+        let fixed = |x: Id<GNode>| self.g_nodes[x].fixed.0 == 0;
+        let label_4 = || !(self.unmovable(g) && self.unmovable(a1) && self.unmovable(a2));
+        if !fixed(g) || !fixed(a1) {
+            return label_4();
+        }
+        let view = self.bond_globals().view;
+        if !fixed(a2) {
+            if kind != ConstraintKind::SYMMETRIC || self.geometry(a2).kind != GeometryKind::LINE {
+                return label_4();
+            }
+            let Some(f) = self.angle_to_fixed(a2) else {
+                return label_4();
+            };
+            let u = if self.same_parallel_class(a2, f) {
+                self.bond_geometry(f).direction(&view)
+            } else if self.perpendicular(a2, f) {
+                let w = self.bond_geometry(f).direction(&view);
+                Vec2::new(w.y, -w.x)
+            } else {
+                return label_4();
+            };
+            return geometries_angle_symmetric_dir(
+                &self.bond_geometry(g),
+                &self.bond_geometry(a1),
+                u,
+                self.globals.resolutions.angular,
+                self.globals.linear_accuracy,
+                &view,
+            );
+        }
+        if (self.globals.use_best_code && kind == ConstraintKind::SYMMETRIC)
+            || [g, a1, a2].into_iter().any(|x| self.being_dragged_directly(x, false))
+        {
+            return false;
+        }
+        if kind != ConstraintKind::SYMMETRIC {
+            return true;
+        }
+        let r = self.globals.resolutions;
+        geometries_symmetric(
+            &self.bond_geometry(g),
+            &self.bond_geometry(a1),
+            &self.bond_geometry(a2),
+            r.linear,
+            r.angular,
+            &view,
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "DCM2_geometries_symmetric (0x5c9eb0) of the type {} in allowed_implication (0x5e7dd0) comes with task \
+                 B.3",
+                self.geometry(g).kind
+            )
+        })
     }
 
     /// `DCM2_g_node::constraint_not_of_type(a1, kind)` (0x5e7590) of `g`: the d node of the first bond of `g` from the
@@ -1139,6 +1220,29 @@ mod tests {
             1,
             "a zero vector gives (1, 0)"
         );
+    }
+
+    /// Two free points allow a SYMMETRIC. With the three nodes fixed, the geometry decides: the points 1 and 2 are
+    /// mirrors in the line 3, and the points 1 and 4 are not. A type other than SYMMETRIC is allowed.
+    #[test]
+    fn a_symmetric_of_fixed_nodes_needs_the_mirror_geometry() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([1.0, 2.0]));
+        app.shapes.insert(2, Shape::Point([1.0, -2.0]));
+        app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(4, Shape::Point([2.0, -2.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let sym = ConstraintKind::SYMMETRIC;
+        assert!(s.allowed_implication_about(g[0], g[1], g[2], sym));
+        for &x in &g {
+            s.g_nodes[x].fixed = crate::system::nodes::FixedState(0);
+        }
+        assert!(s.allowed_implication_about(g[0], g[1], g[2], sym));
+        assert!(!s.allowed_implication_about(g[0], g[3], g[2], sym));
+        assert!(s.allowed_implication_about(g[0], g[3], g[2], ConstraintKind::PARALLEL));
     }
 
     #[test]
