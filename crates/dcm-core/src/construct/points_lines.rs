@@ -16,6 +16,7 @@
 #![allow(clippy::assign_op_pattern)]
 
 pub mod pp_lpa;
+pub mod pp_papa;
 pub mod pp_pel;
 pub mod pp_ppa;
 pub mod two_bonds;

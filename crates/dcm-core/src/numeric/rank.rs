@@ -456,6 +456,7 @@ impl<F: Application> System<F> {
             offset: None,
             conic: None,
             parametric: None,
+            identity: Some(self.g_nodes[g].geometry.slot()),
         }
     }
 

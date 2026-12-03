@@ -107,6 +107,98 @@ fn lines_identical(
     both && !branch::jbe(linear, distance_to_line(g2.line_base_point(ctx), g1, ctx))
 }
 
+/// `DCM2_spline::spline_control_point(i, false, true)` (slot 142, 0x5db040) of the spline `g`: (w x, w y)/w of the
+/// control point i of the curve if w > 0, else (0, 0). In a state other than 0, the transform of the geometry follows
+/// (`apply_transform_to`). A `DCM2_copy_geometry` (0x5dd620) reads the curve of its original and applies its own
+/// transform. O(1).
+fn spline_control_point(g: &BondGeometry, i: usize, ctx: &ViewContext) -> Vec2 {
+    let spline = g
+        .spline
+        .expect("the geometry of a spline borrows its curve (BondGeometry::spline)");
+    let [wx, wy, w] = spline.curve.points[i];
+    let p = if w > 0.0 { Vec2::new(wx / w, wy / w) } else { Vec2::ZERO };
+    if ctx.state.0 != 0 {
+        g.apply_transform_to(p, ctx)
+    } else {
+        p
+    }
+}
+
+/// `DCM2_spline::spline_same_attributes(g2, true)` (slot 149, 0x5db1d0) of the spline `g1`: `true` if the two curves
+/// have the same order, the same count of control points, the same weights (for a rational curve, |w1 − w2| is not
+/// more than the angular resolution A of the manager globals +96), and the same knots
+/// (`DCM2_geometry::parameter_values_equal`, slot 85, 0x76dee0). A `DCM2_copy_geometry` (0x5dd700) asks its original.
+/// O(n) in the control points and the knots.
+///
+/// # Panics
+///
+/// For two knots that are not exactly equal: the tests of `parameter_values_equal` with the curve derivatives come
+/// with task B.3.
+fn spline_same_attributes(g1: &BondGeometry, g2: &BondGeometry, angular: f64) -> bool {
+    let (Some(s1), Some(s2)) = (g1.spline, g2.spline) else {
+        panic!("the geometry of a spline borrows its curve (BondGeometry::spline)");
+    };
+    let (c1, c2) = (s1.curve, s2.curve);
+    if c1.degree != c2.degree || c1.points.len() != c2.points.len() {
+        return false;
+    }
+    if (c1.rational || c2.rational)
+        && c1
+            .points
+            .iter()
+            .zip(&c2.points)
+            .any(|(p1, p2)| (p1[2] - p2[2]).abs() > angular)
+    {
+        return false;
+    }
+    let count = c1.degree + 1 + c1.points.len();
+    for k in 0..count {
+        let (t1, t2) = (c1.knots[k], c2.knots[k]);
+        assert!(
+            t1 == t2,
+            "DCM2_geometry::parameter_values_equal (0x76dee0) of two different knots in DCM2_splines_identical \
+             (0x5c1400) comes with task B.3"
+        );
+    }
+    true
+}
+
+/// `DCM2_splines_identical(g1, g2, L, A)` (0x5c1400): `true` if the two splines are the same curve in the view. O(n) in
+/// the control points.
+///
+/// 1. With the directions d2 and d1 (slot 172, g2 first), A must be more than |d1 × d2| (`comisd`: a NaN gives
+///    `false`).
+/// 2. [`spline_same_attributes`] of g1 and g2.
+/// 3. With the directions read again, d1 · d2 must be more than 0.0.
+/// 4. Each control point i of g1 (slot 141 gives the count of g1) must be not farther than L from the control point i
+///    of g2 ([`spline_control_point`], g1 first).
+fn splines_identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular: f64, ctx: &ViewContext) -> bool {
+    let d2 = g2.direction(ctx);
+    let d1 = g1.direction(ctx);
+    if branch::jbe(angular, d1.cross(d2).abs()) {
+        return false;
+    }
+    if !spline_same_attributes(g1, g2, ctx.angular) {
+        return false;
+    }
+    let d2 = g2.direction(ctx);
+    let d1 = g1.direction(ctx);
+    if d1.dot(d2) <= 0.0 || d1.dot(d2).is_nan() {
+        return false;
+    }
+    let n = g1
+        .spline
+        .expect("the geometry of a spline borrows its curve (BondGeometry::spline)")
+        .curve
+        .points
+        .len();
+    (0..n).all(|i| {
+        let p1 = spline_control_point(g1, i, ctx);
+        let p2 = spline_control_point(g2, i, ctx);
+        (p1 - p2).length() <= linear || (p1 - p2).length().is_nan()
+    })
+}
+
 /// `DCM2_geometry::identical(g1, g2, L, A, both)` (0x5c35e0): `true` if g1 and g2 are the same geometry in the view.
 /// O(1).
 ///
@@ -123,12 +215,14 @@ fn lines_identical(
 ///    - A circle (2 and 12): L > |c1 − c2|, as for a point. Then `DCM2_equal_radii(g1, g2, L)` (0x5c0600).
 ///    - An ellipse (3, 0x5c3f66): L > |c1 − c2| (`jbe` gives `false`), as for a point. Then `DCM2_equal_radii` and
 ///      `geometries_parallel(g1, g2, L, A)` (0x5c00e0) of the major directions.
+///    - A spline (5): `DCM2_splines_identical` (0x5c1400): the directions, the attributes of the curves, and the
+///      control points.
 ///    - The types 11, 13, 14, 24, and 27: `true`.
 ///    - The types 15, 22, 23, and each type that is not in the range 0 thru 27: `false`.
 ///
 /// # Panics
 ///
-/// For the other types: the curves (4, 5, 6, and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
+/// For the other types: the curves (4, 6, and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
 /// patterns and the relative transform (16, 17, 25, and 26, task B.4). Also if a value does not agree with its type.
 #[must_use]
 pub fn identical(
@@ -158,7 +252,7 @@ pub fn identical(
             "the parametric case (0x5c3699, DCM2_geometry::parametrics_identical)",
             "B.3",
         ),
-        5 => ("DCM2_splines_identical (0x5c3f4a)", "B.3"),
+        5 => return splines_identical(g1, g2, linear, angular, ctx),
         18..=21 => ("the offset curves (0x5c3b20, slots 114 and 129)", "B.3"),
         7..=10 => ("the sets (0x5c3af8, DCM2_geometry::same_transform)", "B.5"),
         16 | 17 => ("the patterns (0x5c3c47 and 0x5c3d00, slot 86)", "B.4"),
@@ -352,8 +446,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_splines_identical (0x5c3f4a) of DCM2_geometry::identical (0x5c35e0)")]
-    fn a_spline_stops_at_its_task() {
+    #[should_panic(expected = "a read of a spline curve of the geometry type 5 with no curve")]
+    fn a_spline_with_no_curve_stops() {
         let s = BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Point { position: Vec2::ZERO });
         let _ = identical(&s, &s, L, A, false, &view());
     }

@@ -105,7 +105,7 @@ impl<F: Application> System<F> {
             .clone();
         let r = &self.globals.resolutions;
         let mut derivatives = zero_derivatives(&self.numeric_geometry(&record), r.linear, r.angular);
-        let n = self.n_freedoms(row.dependee);
+        let n = self.subdiagram_n_freedoms(s, row.dependee);
         if !(0..n).any(|c| super::scaling::fixed_type(&record, c) == 0) {
             return;
         }

@@ -378,6 +378,7 @@ impl<F: Application> System<F> {
         BondGeometry {
             slots: TransformSlots::default(),
             copy: false,
+            identity: None,
             ..self.bond_geometry(g)
         }
         .detached("the exact copy of DCM2_constrained_to_excited", 0x4a_1ae0, "B.4")

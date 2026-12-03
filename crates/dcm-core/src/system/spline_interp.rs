@@ -682,17 +682,19 @@ impl<F: Application> System<F> {
     ///    returns.
     /// 2. The parameterisation 0 (+48) and a byte +250 of the manager globals of 0 ([`REPARAMETERISATION_ALLOWED`])
     ///    return.
-    /// 3. Slot 59 of the node data of the original (slot 62) gives the node data of `g`, because `g` is not a split
-    ///    child.
+    /// 3. Slot 59 of the node data of the original (slot 62, [`Self::split_original`]) is
+    ///    `DCM2_spline_g_node_data::spline_g_node_data` (0x9a3e80), which gives its own node data. Thus the steps that
+    ///    follow change the original, also for a split child. The tests of the steps 1, 2, and 4 read the node data of
+    ///    `g`. `gdb` measured the CAD model of the seed 6088: slot 59 is 0x9a3e80 in each of the 44 calls.
     /// 4. `CHORD_LENGTH` (2) and the parameterisation 4 (`(p − 2) & ~2` is 0) take
-    ///    [`Self::chord_length_new_parameterisation`]. Only the parameterisation 2 is measured.
+    ///    [`Self::chord_length_new_parameterisation`] of the original. Only the parameterisation 2 is measured.
     ///
     /// `gdb` measured each call of `x2_comsol_spline` and of the CAD model of the seed 14025: the dependence `INTERP`,
     /// the parameterisation 2, and the byte +250 is 1.
     ///
     /// # Panics
     ///
-    /// For a split spline, for the parameterisation 4 (not measured), for `CENTRIPETAL`
+    /// For the parameterisation 4 (not measured), for `CENTRIPETAL`
     /// (`new_parameterisation<DCM2_Centripetal_vec2>`, 0x9a7910), and for the
     /// other parameterisations (the application callout of the decompiled lines 48 thru 82: slot 54 of the frustum with
     /// the mask (+32 & 0x80) | 0x20000): task B.3.
@@ -702,12 +704,9 @@ impl<F: Application> System<F> {
             return true;
         }
         let parameterisation = spline.parameterisation;
-        assert!(
-            self.split_original(g) == g && self.split_child(g).is_none(),
-            "new_parameterisation (0x99b050) of a split spline (slot 59 of the original) comes with task B.3"
-        );
+        let original = self.split_original(g);
         match parameterisation {
-            CHORD_LENGTH => self.chord_length_new_parameterisation(g),
+            CHORD_LENGTH => self.chord_length_new_parameterisation(original),
             4 => panic!(
                 "new_parameterisation<DCM2_Chord_length_vec2> (0x9a61b0) for the parameterisation 4 is not measured: \
                  task B.3"

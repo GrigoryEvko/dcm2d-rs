@@ -1163,15 +1163,13 @@ impl<F: Application> System<F> {
     }
 
     /// The label POINT of the tree (`LABEL_116`, decompiled lines 363 to 381): the codes 4 and 27 of a point, else
-    /// WITHIN. A point with D = 3 and V = 2 gives 27 if `two_equal_d_plus_one_resolvable` (0x9243a0) is `true`.
-    ///
-    /// # Panics
-    ///
-    /// For a point with D = 4 and V = 4: `point_4ed_supports_ok` (0x924730) comes with task K.5.
+    /// WITHIN. A point with D = 4 and V = 4 gives 4 if `point_4ed_supports_ok` (0x924730,
+    /// [`Self::point_4ed_supports_ok`]) is `true`. A point with D = 3 and V = 2 gives 27 if
+    /// `two_equal_d_plus_one_resolvable` (0x9243a0) is `true`.
     fn point(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         if self.geometry(g).kind == GeometryKind::POINT {
-            if u.d == 4 && u.v == 4 {
-                not_in_slice("DCM2_resolving_util::point_4ed_supports_ok", 0x92_4730, "K.5");
+            if u.d == 4 && u.v == 4 && self.point_4ed_supports_ok(u) {
+                return 4;
             }
             if u.d == 3 && u.v == 2 && self.two_equal_d_plus_one_resolvable(u) {
                 return 27;
@@ -2334,6 +2332,11 @@ impl<F: Application> System<F> {
     /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner (the graph node of the
     /// pair bond: the set of a set member) moves to U if it is resolvable now, and a concentric point of a circle
     /// partner can follow it (`move_concentric_point`).
+    ///
+    /// At the end, a parametric curve (the types 4 to 6) that is not a regenerated parametric gives its original
+    /// (slot 62) to [`Self::move_regenerated_parametric`]. Measured with `gdb` in the CAD model of the seed 6870: the
+    /// resolve of the split spline app#17 moves its split child back to U, and the child then resolves with the code
+    /// 24.
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[g].offset_parent.is_some() {
             self.offset_move_supports(p, g, unknown);
@@ -2382,6 +2385,12 @@ impl<F: Application> System<F> {
             }
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
+        }
+        // The tail of 0x90e690: a parametric curve (the types 4 to 6) that is not a regenerated parametric gives its
+        // original (slot 62) to `move_regenerated_parametric(unknown)`.
+        if (4..=6).contains(&self.geometry(g).kind.0) && !self.a_regenerated_parametric(g, false) {
+            let original = self.split_original(g);
+            self.move_regenerated_parametric(original, unknown);
         }
     }
 

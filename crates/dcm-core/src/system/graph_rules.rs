@@ -37,6 +37,9 @@
 //!   `DCM2_prune_repeated_constraint` (0x8e70d0) on the pins of the patterns.
 //! - `zero_diamonds`: the search of `DCM2_zero_diamonds::find_all_diamonds` (0x37cfa0) in `DCM2_strip_zero_diamonds`
 //!   (0x37d230, decompiled lines 1142 and 1189), with its abort tests and the measured path of its rules.
+//! - `zero_diamond_circles`: the circle loop of `DCM2_strip_zero_diamonds` after the search (0x37d230, decompiled lines
+//!   302 to 780): the IDENTICAL of two circles through three COINCIDENT points, and the tangent circles of
+//!   `DCM2_zero_circle_diam_1_data::make_decision` (0x36a800).
 //! - `zero_diamond_analysis`: the diamonds of `impose_coincidents_from_stacks` (0x37bbf0) with a start that is not a
 //!   circle: `find_directly_constrained_line` (0x366f90), `analyse_diamond` (0x378ce0), and the new IDENTICAL.
 //! - `symmetry_identicals`: the rules of a symmetry star d node in `strip_zero_triangles` (0xa288e0),
@@ -91,6 +94,7 @@ mod tangency_identical;
 mod zero_diamond_analysis;
 mod zero_diamond_angle;
 mod zero_diamond_checker;
+mod zero_diamond_circles;
 mod zero_diamond_misc;
 mod zero_diamonds;
 

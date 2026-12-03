@@ -208,13 +208,17 @@ impl<F: Application> System<F> {
     /// If the geometry has no cached value and no answers of the application.
     pub(crate) fn bond_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         let geometry = self.geometry(g);
+        let identity = Some(self.g_nodes[g].geometry.slot());
         // A copy of an offset curve (a split child) reads the offset data of its original with its own slots.
         let offset = geometry
             .offset
             .as_deref()
             .or_else(|| geometry.original.and_then(|o| self.geometries[o].offset.as_deref()));
         if let Some(offset) = offset {
-            return self.offset_bond_geometry(geometry, offset);
+            return BondGeometry {
+                identity,
+                ..self.offset_bond_geometry(geometry, offset)
+            };
         }
         // A pattern geometry has no cache: its value and its axis are the fields +392 and +408 of `DCM2_pattern`.
         let pattern = geometry.pattern.map(|data| GeometryValue::Pattern {
@@ -274,6 +278,7 @@ impl<F: Application> System<F> {
                     callbacks: &self.app,
                     accuracy: self.globals.linear_accuracy,
                 }),
+            identity,
         }
     }
 
@@ -307,6 +312,7 @@ impl<F: Application> System<F> {
             }),
             conic: None,
             parametric: None,
+            identity: None,
         }
     }
 
@@ -1739,7 +1745,11 @@ impl<F: Application> System<F> {
     /// 1. If the byte +3 of the arguments (`status_only`) is 0: `restore_subgraphs` (slot 187,
     ///    [`Self::restore_subgraphs`]). Only an internal equal distance can change a bond there.
     /// 2. A node that is not `RESOLVED`, or with the root −1, gives `true`.
-    /// 3. A fixed or frozen node (+140 ≤ 1) does not move. With "use best code", `restore_graph` runs first.
+    /// 3. A fixed or frozen node (+140 ≤ 1) that is not a regenerated parametric ([`Self::a_regenerated_parametric`]
+    ///    with `false`) does not move. With "use best code", `restore_graph` runs first. A fixed or frozen
+    ///    regenerated parametric continues to the compute (0x8fde9a). `gdb` measured the CAD model of the seed 33567:
+    ///    the `re_evaluate` after `DCM_freeze` of the original of a split spline calls `regenerate_during_compute`
+    ///    of the frozen original, then of its split child.
     /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node:
     ///    refer to [`Self::parallel_line_pair_compute`].
     /// 5. `apply_internal` (slot 188) gives 2 for a point or a line. A circle takes the value of its radius node
@@ -1823,7 +1833,7 @@ impl<F: Application> System<F> {
             return true;
         }
         let before = self.geometry_transform(g);
-        if self.g_nodes[g].fixed.0 as u32 <= 1 {
+        if self.g_nodes[g].fixed.0 as u32 <= 1 && !self.a_regenerated_parametric(g, false) {
             if self.globals.use_best_code {
                 self.restore_graph(g);
             }
