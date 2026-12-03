@@ -421,7 +421,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a helper object, or of a between-fixed list: task X.4.
-    fn prune_concentric_coincident(&mut self, d: Id<DNode>) {
+    pub(crate) fn prune_concentric_coincident(&mut self, d: Id<DNode>) {
         assert!(
             self.d_nodes[d].equal.is_none() && self.d_nodes[d].flags & D_BETWEEN_FIXED == 0,
             "DCM2_d_node::prune (0x4145f0) of a COINCIDENT with a helper object (+288) or between two fixed geometries \

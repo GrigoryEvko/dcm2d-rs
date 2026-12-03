@@ -898,8 +898,9 @@ impl<F: Application> System<F> {
     /// COINCIDENT gets it (the circle branch). The last two models were temporary probes, not scenario files.
     ///
     /// A node with a sub-list (slot 26, a set) adds the counts of its members (`count_middles_and_ends`, 0x37eb00,
-    /// [`Self::count_middles_and_ends`]). The rules that the function does after the search are not ported, and their
-    /// result is `false`. The result is `true` if the impose of the search makes a new constraint (`all_diamonds` more
+    /// [`Self::count_middles_and_ends`]). The early returns of the counts are in `find_all_diamonds`, thus the circle
+    /// loop after the search ([`Self::zero_diamond_circles`]) also runs after them. The result is `true` if the impose
+    /// of the search and the circle loop make a new constraint (the sum `all_diamonds` + the acts of the loop is more
     /// than 0, decompiled line 781): the caller then starts the rules again (`LABEL_335`).
     ///
     /// Before the search (decompiled lines 176 thru 267), without option 1038100 and with the system +3280 null (always
@@ -934,13 +935,14 @@ impl<F: Application> System<F> {
             self.count_middles_and_ends(g, &mut counts);
         }
         let [lines, points, circles] = counts;
-        if lines == 0 || points + circles == 0 {
-            return false;
-        }
-        if circles == 0 && !self.point_line_coincident(p) {
-            return false;
-        }
-        self.find_all_diamonds(p, &nodes, a3) > 0
+        let search = lines > 0 && points + circles > 0 && (circles > 0 || self.point_line_coincident(p));
+        let found = if search {
+            self.find_all_diamonds(p, &nodes, a3)
+        } else {
+            0
+        };
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        found + self.zero_diamond_circles(p, &nodes) > 0
     }
 
     /// The fixed list of `DCM2_strip_zero_diamonds` (0x37d230, decompiled lines 180 thru 267): each fixed node (+140 is
