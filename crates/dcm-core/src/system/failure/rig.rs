@@ -7,7 +7,8 @@
 //! A rigid body (`DCM2_rigid_body`, 48 bytes) holds a point (+0), a direction (+16), and a kind (+32). A point and a
 //! circle give the kind 2 with the zero direction. A line gives the kind 1 with its unit direction.
 //!
-//! The port has the paths of the points, the lines, and the circles (the types 0, 1, and 2). The manager globals byte
+//! The port has the paths of the points, the lines, the circles, the ellipses (the types 0 thru 3), and the
+//! regenerated parametrics, whose body comes from their supports. The manager globals byte
 //! +146 is 0, thus each read uses the cached value of the geometry and not the frustum.
 
 use d3u::geom::Vec2;
@@ -218,8 +219,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node of a type other than a point, a line, a circle, or an ellipse (the tasks B.2, B.3, B.4, B.5, and
-    /// G.7). Also for a support with no cached value (option 10000 off).
+    /// For a node of a type other than a point, a line, a circle, an ellipse, or a regenerated parametric (the tasks
+    /// B.2, B.3, B.4, B.5, and G.7). Also for a support with no cached value (option 10000 off).
+    ///
+    /// A regenerated spline uses slot 85 (`DCM2_g_node::rigid_body`, 0x930b30) with
+    /// `DCM2_rig::rigid_body_parametric_supports` (0x92fdb0).
+    /// Measured with `gdb` in the CAD model of the seed 22281 (size 30): the two calls (the ids 0 and 2, four
+    /// supports) give `true` and the bodies (0x3ff63b0e7bbf32e6, 0xbfe5c4f78e115530) and (0x4000f395d39ddaef,
+    /// 0xbfb12ce7d2c26e98), then (0x4000f3dae23aa835, 0xbfb0133fa640e090) for the direction, with the kind 0. The port
+    /// gives the same bits.
     ///
     /// An ellipse uses `DCM2_ellipse::is_rigid`, `DCM2_ellipse::rigid_body`, and `rigid_set(S, node)`. In the CAD
     /// models of the seeds 11811, 7469, and 2287, the statuses after the results `true` and `false` agree with the
@@ -251,12 +259,6 @@ impl<F: Application> System<F> {
             .filter(|&n| !matches!(kind(self, n).0, 13 | 14))
             .collect();
         if let Some(&n) = stack.iter().find(|&&n| !internal_symmetries(kind(self, n))) {
-            let k = kind(self, n);
-            assert!(
-                k == GeometryKind::ELLIPSE,
-                "DCM2_rig::rigid_set (0x92f300) for a node of the type {k} comes with task {}",
-                owner_task(k)
-            );
             return self.rigid_set_of(&stack, n);
         }
         let mut parallel = false;
@@ -360,23 +362,115 @@ impl<F: Application> System<F> {
     /// For a dependee that is a variable (the apply transforms of step 3, task B.2), and for the panics of
     /// [`Self::rigid_set`].
     fn parametric_supports_rigid(&self, g: Id<GNode>) -> bool {
-        let mut stack = Vec::new();
+        let (stack, variables) = self.parametric_dependees(g);
+        assert!(
+            variables.is_empty(),
+            "the variable dependee of DCM2_rig::parametric_supports_rigid (0x92fca0) comes with task B.2"
+        );
+        let internal = stack.iter().all(|&n| self.internally_rigid(n));
+        self.rigid_set_of_stack(&stack, internal)
+    }
+
+    /// The dependees of the regenerated parametric `g`, as `DCM2_g_node::rigid_body` (0x930b30) and
+    /// `internally_rigid` (0x930720) push them: the g node of the other bond of each bond of `g` (the list +168, from
+    /// the head) whose d node has the type 15 or 24 and has `g` as its dependent (`DCM2_d_node::dependent`). Slot 309
+    /// (`variable_g`) sorts each dependee into the second or the first list. Each list is from its top: the last push
+    /// first. O(b) in the bonds of `g`.
+    fn parametric_dependees(&self, g: Id<GNode>) -> (Vec<Id<GNode>>, Vec<Id<GNode>>) {
+        let (mut supports, mut variables) = (Vec::new(), Vec::new());
         for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
             if !matches!(self.d_nodes[d].kind.0, 15 | 24) || self.bonds[self.d_nodes[d].bonds[0]].g_node != g {
                 continue;
             }
             let dependee = self.partner(h);
-            assert!(
-                self.g_nodes[dependee].variable.is_none() && self.g_nodes[dependee].public_variable.is_none(),
-                "the variable dependee of DCM2_rig::parametric_supports_rigid (0x92fca0) comes with task B.2"
-            );
-            stack.push(dependee);
+            if self.g_nodes[dependee].variable.is_some() || self.g_nodes[dependee].public_variable.is_some() {
+                variables.push(dependee);
+            } else {
+                supports.push(dependee);
+            }
         }
-        // The stack from its top: the last push first.
-        stack.reverse();
-        let internal = stack.iter().all(|&n| self.internally_rigid(n));
-        self.rigid_set_of_stack(&stack, internal)
+        supports.reverse();
+        variables.reverse();
+        (supports, variables)
+    }
+
+    /// `DCM2_g_node::rigid_body(body, id)` (slot 85, 0x930b30): the rigid body of `g` with the transform slot `id`,
+    /// or `None` (the result `false`). O(1), plus O(b + n²) for a regenerated parametric.
+    ///
+    /// 1. A geometry with a type bit of 0xA703800 gives `None`.
+    /// 2. A regenerated parametric (the types 4 thru 6, `a_regenerated_parametric(false)`, 0x7953c0) gives
+    ///    [`Self::rigid_body_parametric_supports`] of its dependees that are not variables.
+    /// 3. Else geometry slot 13 ([`Self::rigid_body`]), and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::rigid_body`] and of [`Self::rigid_body_parametric_supports`].
+    fn g_rigid_body(&self, g: Id<GNode>, id: usize) -> Option<RigidBody> {
+        let geometry = self.geometry(g);
+        if geometry.type_bit & NOT_RIGID_BODY_BITS != 0 {
+            return None;
+        }
+        if matches!(geometry.kind.0, 4..=6) && self.a_regenerated_parametric(g, false) {
+            let (supports, _) = self.parametric_dependees(g);
+            return self.rigid_body_parametric_supports(&supports, id);
+        }
+        Some(self.rigid_body(g, id))
+    }
+
+    /// `DCM2_rig::rigid_body_parametric_supports(stack, body, id)` (0x92fdb0): one rigid body for the supports of a
+    /// regenerated parametric. L and A are the linear and the angular resolutions of the manager globals (+88 and
+    /// +96). O(n) in the stack.
+    ///
+    /// 1. An empty stack gives `None`.
+    /// 2. The first node of the stack (from its top) whose body (slot 85 with `id`) has the kind 0 gives that body.
+    /// 3. Else, with z the last node of the stack: the first other node m from the top that is not the same as z
+    ///    gives `form_nonsymmetric_body(body(z), body(m))`. Two geometries of the types 0, 2, or 12 are the same if
+    ///    they are concentric (`DCM2_geometries_concentric`, 0x5c0580). Others are the same if they are identical
+    ///    (`DCM2_geometry::identical(z, m, L, A, false)`, 0x5c35e0), or if they are two parallel lines
+    ///    (`DCM2_geometries_parallel`, 0x5c00e0). The tests read the geometries in the present apply state.
+    /// 4. If each other node is the same as z, the result is `None`.
+    ///
+    /// # Panics
+    ///
+    /// If slot 85 of a support gives `false`: the original then reads the kind that the last body left (task B.3).
+    fn rigid_body_parametric_supports(&self, stack: &[Id<GNode>], id: usize) -> Option<RigidBody> {
+        let body = |n: Id<GNode>| {
+            self.g_rigid_body(n, id).unwrap_or_else(|| {
+                panic!(
+                    "a support with no rigid body (slot 85) in DCM2_rig::rigid_body_parametric_supports (0x92fdb0) \
+                     comes with task B.3"
+                )
+            })
+        };
+        let &last = stack.last()?;
+        for &n in stack {
+            let b = body(n);
+            if b.kind == BodyKind::Nonsymmetric {
+                return Some(b);
+            }
+        }
+        let r = &self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let gz = self.rig_geometry(last);
+        let concentric_type = |k: GeometryKind| matches!(k.0, 0 | 2 | 12);
+        for &m in stack.iter().filter(|&&m| m != last) {
+            let gm = self.rig_geometry(m);
+            let same = if concentric_type(gz.kind) && concentric_type(gm.kind) {
+                geometries_concentric(&gz, &gm, r.linear, &view)
+            } else {
+                identical(&gz, &gm, r.linear, r.angular, &view)
+            };
+            if same {
+                continue;
+            }
+            let lines = gz.kind == GeometryKind::LINE && gm.kind == GeometryKind::LINE;
+            if lines && geometries_parallel(&gz, &gm, r.angular, &view) {
+                continue;
+            }
+            return Some(form_nonsymmetric_body(&body(last), &body(m)));
+        }
+        None
     }
 
     /// `DCM2_circle::is_rigid` (0x5b1cb0): L > |o1 − o2|, with o1 and o2 offset 1 (the radius change) of the slots 0
@@ -553,15 +647,22 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::rigid_body`].
     fn rigid_set_of(&self, stack: &[Id<GNode>], node: Id<GNode>) -> bool {
-        let (a1, a2) = (self.rigid_body(node, STATE_1_SLOT), self.rigid_body(node, STATE_2_SLOT));
+        let Some(a1) = self.g_rigid_body(node, STATE_1_SLOT) else {
+            return false;
+        };
+        let Some(a2) = self.g_rigid_body(node, STATE_2_SLOT) else {
+            return false;
+        };
         stack
             .iter()
             .filter(|&&n| n != node && pair_type(self.geometry(n).kind))
             .all(|&n| {
-                if self.geometry(n).type_bit & NOT_RIGID_BODY_BITS != 0 {
+                let Some(b1) = self.g_rigid_body(n, STATE_1_SLOT) else {
                     return false;
-                }
-                let (b1, b2) = (self.rigid_body(n, STATE_1_SLOT), self.rigid_body(n, STATE_2_SLOT));
+                };
+                let Some(b2) = self.g_rigid_body(n, STATE_2_SLOT) else {
+                    return false;
+                };
                 self.rigidly_connected(&a1, &a2, &b1, &b2)
             })
     }
@@ -1001,6 +1102,33 @@ mod tests {
         assert_eq!((n.point, n.direction), (Vec2::new(4.0, 6.0), Vec2::new(0.0, 1.0)));
         let n = form_nonsymmetric_body(&point([1.0, 2.0]), &line([0.0, 0.0], [0.0, 1.0]));
         assert_eq!((n.point, n.direction), (Vec2::new(1.0, 2.0), Vec2::new(0.0, 1.0)));
+    }
+
+    #[test]
+    fn the_body_of_the_supports_of_a_parametric_comes_from_the_last_and_the_first_different_support() {
+        let mut s = system();
+        assert_eq!(s.rigid_body_parametric_supports(&[], STATE_1_SLOT), None);
+        let a = add(&mut s, 1, Shape::Point([1.0, 2.0]));
+        let b = add(&mut s, 2, Shape::Point([1.0, 2.0]));
+        let c = add(&mut s, 3, Shape::Point([4.0, 6.0]));
+        // Two identical points give no body.
+        assert_eq!(s.rigid_body_parametric_supports(&[a, b], STATE_1_SLOT), None);
+        // The last support z is b. The first support from the top that is not the same as z is c.
+        let body = s
+            .rigid_body_parametric_supports(&[a, c, b], STATE_1_SLOT)
+            .expect("c is different from b");
+        assert_eq!(
+            (body.point, body.direction, body.kind),
+            (Vec2::new(1.0, 2.0), Vec2::new(3.0, 4.0), BodyKind::Nonsymmetric)
+        );
+        // Two parallel lines are the same. A point on one of them is different.
+        let l = add(&mut s, 4, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let m = add(&mut s, 5, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        assert_eq!(s.rigid_body_parametric_supports(&[l, m], STATE_1_SLOT), None);
+        let body = s
+            .rigid_body_parametric_supports(&[l, a, m], STATE_1_SLOT)
+            .expect("the point is different from the line");
+        assert_eq!((body.point, body.direction), (Vec2::new(1.0, 2.0), Vec2::new(1.0, 0.0)));
     }
 
     #[test]

@@ -969,6 +969,27 @@ impl<F: Application> System<F> {
         }
         Ok(())
     }
+
+    /// The tail of the equivalences of a circle and of an ellipse in `DCM2_d_node::update_type_classes` (0x2802a0,
+    /// the code at 0x280a2b): `verify_equal_intf_node(dim)` of `g1`, then of `g2`, then the internal freedom of `g1`
+    /// includes the internal freedom of `g2` (`DCM2_internal_freedom::include`, 0x65ea10). O(m) for m members.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::verify_equal_intf_node`].
+    pub fn include_internal_freedoms_of_type(
+        &mut self,
+        p: Id<Partition>,
+        tt: u8,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        dim: i32,
+    ) -> Result<(), String> {
+        let f1 = self.verify_equal_intf_node(p, g1, dim, tt)?;
+        let f2 = self.verify_equal_intf_node(p, g2, dim, tt)?;
+        self.include_internal_freedom(f1, f2);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
