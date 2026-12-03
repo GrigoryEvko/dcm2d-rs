@@ -600,6 +600,35 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::store_all_active(type1, type2, stack, d)` (0x5eaf30): push the active bonds of `g` with the
+    /// constraint type `kinds.0` or `kinds.1`, in the order of the list. Each identity bond (bit 0 of d +296) is not
+    /// pushed: the function continues on the other node, without the d node of that bond. Unlike the form with one
+    /// type (0x5ea880), the function does not read the pair of the identity bond. A bond to a node of the same
+    /// identity class (+144, more than 0) is not pushed. O(n + b) in the identicals.
+    pub(crate) fn store_active_bonds_of_kinds(
+        &self,
+        g: Id<GNode>,
+        kinds: (ConstraintKind, ConstraintKind),
+        exclude: Option<Id<DNode>>,
+        out: &mut Vec<Id<Bond>>,
+    ) {
+        let class = self.g_nodes[g].identity_class;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == exclude {
+                continue;
+            }
+            let other = self.other_node(h);
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                self.store_active_bonds_of_kinds(other, kinds, Some(d), out);
+            } else if (self.d_nodes[d].kind == kinds.1 || self.d_nodes[d].kind == kinds.0)
+                && (class <= 0 || self.g_nodes[other].identity_class != class)
+            {
+                out.push(h);
+            }
+        }
+    }
+
     /// `DCM2_g_node::store_all_active(stack, d)` (0x5e85d0): push the active bonds of `g` in the order of the list.
     /// The function continues on the other node of each identity bond (bit 0 of d +296), also with a passive pair,
     /// without the d node of that bond. A bond to a node of the same identity class (+144, more than 0) is not

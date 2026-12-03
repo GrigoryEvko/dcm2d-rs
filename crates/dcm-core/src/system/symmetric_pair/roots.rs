@@ -333,7 +333,10 @@ impl<F: Application> System<F> {
     ///    (`root_update_after_flag_0x1000`). The π-flip guard does not run with a star set.
     ///
     /// The bonds of the original point to the dimension data of the d nodes. Thus the port reads the data again after
-    /// slot 368, which writes it.
+    /// slot 368, which writes it. The read takes the data of the owner of slot 170 ([`Self::dimension_data_owner`])
+    /// and does not call slot 170 again: for a renormalised d node, slot 170 calls `DCM2_g_g_root`, which writes the
+    /// roots again and removes the roots of `DCM2_dynamic_root_update` in slot 368 (measured with `gdb` in the CAD
+    /// model of seed 14701: the root of the line distance in `t_pp_pl_translate`, 0xb1dac0, is 2).
     ///
     /// # Panics
     ///
@@ -385,7 +388,7 @@ impl<F: Application> System<F> {
         b2.load_geom_f(f2);
         for (b, d) in [(&mut b1, d1), (&mut b2, d2)] {
             if b.dimension.is_some() {
-                let owner = self.compute_dimension_data(d);
+                let owner = self.dimension_data_owner(d);
                 b.dimension = Some(self.d_nodes[owner].data);
             }
             update_tangent_aligned(b);
