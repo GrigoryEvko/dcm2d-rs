@@ -427,6 +427,10 @@ pub struct Partition {
     /// `e_node_list` (+184). The original makes the list in the constructor. The port makes it at the first `add_e`
     /// of the partition, thus `None` is an empty list.
     pub equations: Option<Id<NodeList<e_node::ENode>>>,
+    /// The f node list (+208): the changes of chirality of `DCM_change_chirality` that the next solve executes
+    /// (refer to the module `chirality`). The head is the first entry: the node constructor (0x730330) puts each new
+    /// node at the head.
+    pub flips: Vec<Id<chirality::FNode>>,
     /// The system radius list (+152): the r nodes that `set_drag_radius` (0x4329a0) makes for a radius drag.
     /// `clean_up_nodes` (0x640850) erases them. The original makes the list in the constructor. The port makes it at
     /// the first radius drag of the partition, thus `None` is an empty list.
@@ -606,6 +610,7 @@ impl Partition {
             balance_counts: [0; 2],
             balance_info: balance::BalanceInfo::default(),
             equations: None,
+            flips: Vec::new(),
             system_radii: None,
             system_equations: None,
             dormant: None,
@@ -704,6 +709,8 @@ pub struct System<F> {
     pub solve_iteration: i32,
     /// The radius nodes
     pub r_nodes: Arena<RNode>,
+    /// The f nodes (`DCM2_f_node`) of the f node lists of the partitions ([`Partition::flips`])
+    pub f_nodes: Arena<chirality::FNode>,
     /// The lists of radius nodes: the radius list of each partition
     pub r_lists: Arena<NodeList<RNode>>,
     /// The radius bonds
@@ -871,6 +878,7 @@ impl<F: Application> System<F> {
             app: crate::frustum_adapter::AppFrustum::new(app),
             solve_iteration: 0,
             r_nodes: Arena::new(),
+            f_nodes: Arena::new(),
             r_lists: Arena::new(),
             radius_bonds: Arena::new(),
             radius_bond_lists: Arena::new(),
