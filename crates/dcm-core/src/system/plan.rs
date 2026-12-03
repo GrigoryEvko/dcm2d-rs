@@ -16,7 +16,7 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::heap::Heap;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, nodes_of};
 use crate::model::transform::Transform2d;
 use crate::options::keys;
@@ -840,13 +840,21 @@ impl<F: Application> System<F> {
     }
 
     /// The midstar counts of a heap object of level 1 (`DCM2_level_1_heap_object`, 0x618390, +80 and +84): the
-    /// active bonds of the node with the types `MIDSTAR_CEN` (48) and `MIDSTAR_END` (47), from
-    /// `store_all_active(48, 47)`. Only when the count at +92 of the global data is more than 0. O(n) in the bonds.
+    /// active bonds with the types `MIDSTAR_CEN` (48) and `MIDSTAR_END` (47) from `store_all_active(48, 47, stack,
+    /// null)` (0x5eaf30, [`Self::store_active_bonds_of_kinds`]), which also reads the bonds of the identicals of the
+    /// node. Only when the count at +92 of the global data is more than 0. O(n + b) in the identicals.
+    ///
+    /// Measured with `gdb` in the CAD model of seed 14856 (`re_evaluate` 14): `level_1_sort_criterion` (0x62db50)
+    /// puts the midstar centre 35 nearer the root than the point 22 with no call of the rank. The point 22 has no
+    /// midstar bond, but a COINCIDENT (an identity) to the midstar end 16.
     pub(super) fn level_1_midstar_counts(&self, p: Id<Partition>, n: Id<GNode>) -> (i32, i32) {
         if self.partitions[p].global_data.midstar_centres <= 0 {
             return (0, 0);
         }
-        self.active_bonds(n).iter().fold((0, 0), |(cen, end), &h| {
+        let mut stack = Vec::new();
+        let kinds = (ConstraintKind::MIDSTAR_CEN, ConstraintKind::MIDSTAR_END);
+        self.store_active_bonds_of_kinds(n, kinds, None, &mut stack);
+        stack.iter().fold((0, 0), |(cen, end), &h| {
             match self.d_nodes[self.bonds[h].d_node].kind.0 {
                 48 => (cen + 1, end),
                 47 => (cen, end + 1),

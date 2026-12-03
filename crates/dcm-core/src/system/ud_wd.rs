@@ -180,7 +180,7 @@ impl<F: Application> System<F> {
     /// push sequence. The node goes first. Then, for each bond of the full list +168 from the head that does not
     /// have two passive bonds, the other node of an identity d node (bit 0 of +296) with no flag, with the same
     /// recursion. Then the split children (`child(i)` from the index 0). O(n + b).
-    fn ud_wd_identicals(&self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>, stack: &mut Vec<Id<GNode>>) {
+    pub(crate) fn ud_wd_identicals(&self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>, stack: &mut Vec<Id<GNode>>) {
         stack.push(g);
         flagged.insert(g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {

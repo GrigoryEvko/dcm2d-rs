@@ -428,8 +428,11 @@ impl<F: Application> System<F> {
     /// `DCM2_ud_wd::local_total_constraints(stack)` (0xb4a190) of the ud wd object of `g`: the sum of
     /// [`Self::freedoms_removed`] of the bonds of `g` and its identicals. O(n·b) in the identicals and their bonds.
     ///
-    /// 1. `DCM2_g_node_util::stack_identicals(g, stack, null, true, false, false, true)` (0x60b6c0): `g` and the nodes
-    ///    of its active identity bonds, depth first. The sum does not depend on the sequence.
+    /// 1. `DCM2_g_node_util::stack_identicals(g, stack, null, true, false, false, true)` (0x60b6c0, 0x606310,
+    ///    [`Self::ud_wd_identicals`]): `g`, the nodes of its identity bonds that are not passive at the two ends, and
+    ///    its split children, depth first. The sum does not depend on the sequence. Measured with `gdb` in the CAD
+    ///    model of seed 15957 (`evaluate` 10): a split line with two passive bonds counts the PERPENDICULAR of its
+    ///    split child, which has an active bond.
     /// 2. For each identical I: its bonds from the head, up to the first passive bond. A d node with the internal
     ///    status 14 or 15, slot 82 (`renormalised`), slot 109 (`a_scaling_bond`, the base gives 0), or
     ///    [`Self::ud_wd_ignore_bond`] gives nothing. Each other d node adds `freedoms_removed(I, d)`. Slot 82 is
@@ -447,8 +450,8 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the steps.
     pub(crate) fn local_total_constraints(&self, g: Id<GNode>) -> i32 {
-        let mut identicals = std::collections::HashSet::new();
-        self.flag_active_identicals(g, &mut identicals);
+        let mut identicals = Vec::new();
+        self.ud_wd_identicals(g, &mut std::collections::BTreeSet::new(), &mut identicals);
         let mut total = 0;
         for x in identicals {
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {

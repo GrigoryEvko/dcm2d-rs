@@ -36,6 +36,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 pub use self::dependants::{LcCf, LcFlags, LcStacks};
+use self::drag::MD_CIRCLE;
 pub use self::process::LcRecords;
 use super::subdiagram::{NumericG, NumericV, Subdiagram, VRecord};
 use crate::construct::geometry::ViewContext;
@@ -206,6 +207,10 @@ pub struct LastChance {
     /// The count of the dragged nodes (`fl_dragged`) when `execute` writes the drag mode 2 (`v71`). A drag step
     /// that is more than this count stops `execute` with the code 3.
     pub drag_count: i32,
+    /// The byte +40 of the argument that `add_supports` (0x66f690) makes for each member: 0 at the start of each
+    /// slot 219 call. Only the branch of the circle configuration of `lc_stack_immediate_supports` (0x674a10)
+    /// writes it.
+    pub support_all_fixed: bool,
 }
 
 impl LastChance {
@@ -252,6 +257,7 @@ impl LastChance {
             to_passify: Vec::new(),
             drag_step: 0,
             drag_count: 0,
+            support_all_fixed: false,
         }
     }
 
@@ -304,6 +310,8 @@ pub(super) trait SupportArg {
     fn set_added(&mut self);
     /// The byte +40: each support that is not a star or an equal size goes onto the fixed stack
     fn all_fixed(&self) -> bool;
+    /// A write of the byte +40
+    fn set_all_fixed(&mut self, all: bool);
     /// The root (+72) and the first pass (+56)
     fn root_and_first(&self) -> (Id<GNode>, bool);
     /// The g nodes of the auto-reset flag `fl_dragged` (the pointer +80) and the drag mode (the dword at the pointer
@@ -354,7 +362,10 @@ impl SupportArg for LastChance {
         self.added = true;
     }
     fn all_fixed(&self) -> bool {
-        false
+        self.support_all_fixed
+    }
+    fn set_all_fixed(&mut self, all: bool) {
+        self.support_all_fixed = all;
     }
     fn root_and_first(&self) -> (Id<GNode>, bool) {
         (self.root, self.first)
@@ -368,6 +379,8 @@ impl SupportArg for LastChance {
 /// and the pointers +48 (a local byte) and +64 (null) do not reach the subdiagram. The pointers +80 and +88 are the
 /// collect argument +48 and +56: `fl_dragged` and the drag mode of the subdiagram.
 struct FixedSupportArg<'a> {
+    /// The byte +40: 1 at the start of each slot 219 call (`add_fixed_supports` makes a new argument for each node)
+    all_fixed: bool,
     /// The stacks of `collect`
     stacks: &'a mut LcStacks,
     /// The flag A of `collect`
@@ -422,7 +435,10 @@ impl SupportArg for FixedSupportArg<'_> {
     }
     fn set_added(&mut self) {}
     fn all_fixed(&self) -> bool {
-        true
+        self.all_fixed
+    }
+    fn set_all_fixed(&mut self, all: bool) {
+        self.all_fixed = all;
     }
     fn root_and_first(&self) -> (Id<GNode>, bool) {
         (self.root, self.first)
@@ -1274,6 +1290,7 @@ impl<F: Application> System<F> {
         let (mut done, mut index) = (0, 0_usize);
         loop {
             let g = lc.member_from_top(index);
+            lc.support_all_fixed = false;
             if !self.lc_stack_immediate_supports(p, g, lc) {
                 return false;
             }
@@ -1822,10 +1839,13 @@ impl<F: Application> System<F> {
     /// 1. A bond that points away (`d_towards_this` gives −1) is skipped if its d node does not define its equal size
     ///    (`defining_equal_size`). A bond with no direction is skipped if its d node is not inside a set (slot 263,
     ///    `within_set`) or its first bond is passive.
-    /// 2. Slot 120 of the d node (`lc_stack_as_support`), and then slot 220 of the other end. A `false` gives `false`.
-    ///    The object at +72 of the drag data (+328) would add the supports of a drag minimum distance, but only
-    ///    `change_drag_configuration` (the drag mode 2) writes it, thus it is null.
-    /// 3. A variable g node of the d node (`variable_g`) with bit 14 of +488 gets the part 0x673dc0 of slot 220 if it
+    /// 2. Slot 120 of the d node (`lc_stack_as_support`). A `false` gives `false`.
+    /// 3. If the node has the circle configuration of the drag mode 2 (the object at +72 of the drag data +328, with
+    ///    the configuration 4) and the d node is its constraint (+32): the byte +40 of the argument becomes 0 for
+    ///    slot 220 of the other end (the second new point), and then 1 for slot 120 of the minimum d node (+24) and
+    ///    slot 220 of the new fixed point (+0). A `false` gives `false`, and the next bond follows. Thus the second
+    ///    new point is a member, and the new fixed point a fixed support, also in `add_fixed_supports`.
+    /// 4. Else slot 220 of the other end, and a `false` gives `false`. Then a variable g node of the d node (`variable_g`) with bit 14 of +488 gets the part 0x673dc0 of slot 220 if it
     ///    has no flag, `ok_for_last_chance_subdiag` gives `true`, and it is not an illegal support. Its result is not
     ///    read.
     ///
@@ -1857,6 +1877,23 @@ impl<F: Application> System<F> {
                 return false;
             }
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let circle = self.g_nodes[g]
+                .drag
+                .and_then(|data| data.md_config)
+                .filter(|md| md.kind == MD_CIRCLE && md.constraint == Some(d));
+            if let Some(md) = circle {
+                lc.set_all_fixed(false);
+                if !self.lc_g_stack_as_support(p, self.bonds[pair].g_node, lc) {
+                    return false;
+                }
+                lc.set_all_fixed(true);
+                let minimum = md.minimum.expect("the configuration 4 has its minimum d node (+24)");
+                let point = md.first.expect("the configuration 4 has its new fixed point (+0)");
+                if !self.lc_d_stack_as_support(p, minimum, lc) || !self.lc_g_stack_as_support(p, point, lc) {
+                    return false;
+                }
+                continue;
+            }
             if !self.lc_g_stack_as_support(p, self.bonds[pair].g_node, lc) {
                 return false;
             }
@@ -2217,6 +2254,7 @@ impl<F: Application> System<F> {
         flags: &mut LcFlags,
     ) -> bool {
         let mut arg = FixedSupportArg {
+            all_fixed: true,
             stacks,
             flags,
             root: lc.root,
@@ -2228,6 +2266,7 @@ impl<F: Application> System<F> {
         let mut index = 0;
         while index < count {
             let g = arg.stacks.g[arg.stacks.g.len() - 1 - index];
+            arg.all_fixed = true;
             if !self.lc_stack_immediate_supports(p, g, &mut arg) {
                 return false;
             }

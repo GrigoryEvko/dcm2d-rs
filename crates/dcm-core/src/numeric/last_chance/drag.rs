@@ -48,7 +48,7 @@ const MD_POINT_TO_EXISTING_POINT: i32 = 2;
 /// The configuration 3: a line or an ellipse
 const MD_LINE: i32 = 3;
 /// The configuration 4: a circle
-const MD_CIRCLE: i32 = 4;
+pub(super) const MD_CIRCLE: i32 = 4;
 /// The constraint type 12 (EQUAL_RADIUS) that the walk of `add_drag_partner` reads
 const EQUAL_RADIUS: i32 = 12;
 /// The internal status 13 that `add_drag_partner` gives to the second new point of a circle (slot 29)
