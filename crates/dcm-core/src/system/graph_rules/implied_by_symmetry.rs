@@ -9,8 +9,8 @@
 //! 3. `self_symmetry_triangles(list, list, true)` (0xa7c860, line 718): a port (refer to `System::self_symmetry_triangles`
 //!    in the module `prune`).
 //! 4. For each type 41 d node: `imply_sym_from_self_sym` (0xa520d0) two times, `check_and_make_case_1` (0xa48ca0),
-//!    `imply_symmetries_on_dependencies_from_splines` (0xa5aff0), the conic rule (lines 879 to 993), and
-//!    `DCM2_sym_sym_ladder` (0xa99c50, lines 738 to 1041): guards.
+//!    `imply_symmetries_on_dependencies_from_splines` (0xa5aff0), and the conic rule (lines 879 to 993): guards.
+//!    Then `DCM2_sym_sym_ladder` (0xa99c50, lines 738 to 1041): a port (the module `symmetry_sym_sym`).
 //! 5. `imply_symmetric_splines_from_deps` (0xa5a100, line 1043): a guard.
 //! 6. `imply_symmetries_from_self_syms` (0xa603b0, lines 1052 to 1101): a port.
 //! 7. If the count of the SYMMETRIC constraints (global data +52) is 0, the function returns.
@@ -114,9 +114,9 @@ impl<F: Application> System<F> {
     ///
     /// As the guards and the ported rules.
     pub(in crate::system) fn implied_by_symmetry_after_triangles(&mut self, p: Id<Partition>) -> bool {
-        self.guard_symmetry_star_rules(p);
+        let ladders = self.symmetry_star_rules(p);
         self.guard_symmetric_splines_from_deps(p);
-        let mut made = self.imply_symmetries_from_self_syms_all(p);
+        let mut made = self.imply_symmetries_from_self_syms_all(p) | ladders;
         if self.partitions[p].global_data.symmetric == 0 {
             return made;
         }
@@ -225,15 +225,24 @@ impl<F: Application> System<F> {
     /// 2. If X, A, and O are lines: `check_and_make_case_1` (0xa48ca0) after the tests of the TANGENT circles of A.
     /// 3. Two splines (the type 5): `imply_symmetries_on_dependencies_from_splines` (0xa5aff0). Two conics (the type 6):
     ///    the rule of the control points.
-    /// 4. `DCM2_sym_sym_ladder(X, A, O, null, flag, &stop, list, d)` (0xa99c50) for each star with no flag: the star
-    ///    gets the flag of the loop. The port of the read paths is [`Self::sym_sym_ladder`].
+    /// 4. `DCM2_sym_sym_ladder(X, A, O, null, flag, &stop, list, d)` (0xa99c50, [`Self::sym_sym_ladder`]) for each
+    ///    star with no flag: the star gets the flag of the loop. The ladder can make SYMMETRIC constraints, and the
+    ///    result is the OR of the results of the ladders. The stop byte stays 0 in the port.
+    ///
+    /// The original reads the type and the first bond of each d node at the time of the loop. The new d nodes of a
+    /// ladder go to the head of the list, thus the loop does not get to them.
     ///
     /// # Panics
     ///
-    /// Where a rule can act: task B.4.
-    fn guard_symmetry_star_rules(&self, p: Id<Partition>) {
+    /// Where a guarded rule can act: task B.4. Also as [`Self::sym_sym_ladder`].
+    fn symmetry_star_rules(&mut self, p: Id<Partition>) -> bool {
+        let list = self.partitions[p].system_dimensions;
         let mut flagged = HashSet::new();
-        for d in self.ibs_axis_stars(self.partitions[p].system_dimensions) {
+        let mut result = false;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            if self.d_nodes[d].kind != ConstraintKind::AXIS_SYMMETRY || self.bonds[self.d_nodes[d].bonds[0]].passive {
+                continue;
+            }
             let (a, o, _) = self.symmetry_star_nodes(d);
             let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
             let axis_bonds = self.active_stack(axis, ConstraintKind::SYMMETRY);
@@ -255,9 +264,10 @@ impl<F: Application> System<F> {
                 .symmetry_star_of_d(d)
                 .expect("a type 41 d node is a star d node of a symmetry star (slot 288)");
             if flagged.insert(star) {
-                self.sym_sym_ladder(axis, a, o, &mut flagged);
+                result |= self.sym_sym_ladder(axis, a, o, &mut flagged, Some(list), d);
             }
         }
+        result
     }
 
     /// The guard of `imply_sym_from_self_sym(star, a2, stack, list)` (0xa520d0) for the end `e` (gact with `a2`

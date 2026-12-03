@@ -954,8 +954,20 @@ impl<F: Application> System<F> {
     /// query `DCM2_symmetry_to_given_axis` (0xae1930: a SYMMETRY d node whose star has no ignored d node and an axis
     /// with the identity class of `axis`), passive bonds also, or `None`. O(n + b) in the identicals.
     fn symmetric_to_through_all(&self, g: Id<GNode>, axis: Id<GNode>) -> Option<Id<GNode>> {
+        self.symmetric_to_through_all_with_d(g, axis).0
+    }
+
+    /// `DCM2_g_node::symmetric_to(axis, true, &d, false, false)` (0xae0730) of `g`: the result of
+    /// [`Self::symmetric_to_through_all`], and the d node that the original writes into `d`. The d node is the d node
+    /// of the top bond of the stack. It is `None` if `g` is symmetric to itself or if the stack is empty. The partner
+    /// can be `None` with a d node. O(n + b) in the identicals.
+    pub(crate) fn symmetric_to_through_all_with_d(
+        &self,
+        g: Id<GNode>,
+        axis: Id<GNode>,
+    ) -> (Option<Id<GNode>>, Option<Id<DNode>>) {
         if self.self_symmetric(g, axis) {
-            return Some(g);
+            return (Some(g), None);
         }
         let query = |s: &Self, h: Id<Bond>| {
             let d = s.bonds[h].d_node;
@@ -963,11 +975,14 @@ impl<F: Application> System<F> {
         };
         let mut stack = Vec::new();
         self.store_all_bonds_query(g, &query, None, &mut stack);
-        let &h = stack.last()?;
+        let Some(&h) = stack.last() else {
+            return (None, None);
+        };
+        let d = self.bonds[h].d_node;
         let star = self
-            .symmetry_star_of_d(self.bonds[h].d_node)
+            .symmetry_star_of_d(d)
             .expect("a SYMMETRY d node (the type 40) is a star d node of a symmetry star");
-        self.star_partner_of(star, self.bonds[h].g_node)
+        (self.star_partner_of(star, self.bonds[h].g_node), Some(d))
     }
 
     /// `DCM2_g_node::symmetric_pair_resolve(R, U)` (0x918b10). The result is `true` if the pair resolves. O(b) in the

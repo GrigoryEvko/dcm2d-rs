@@ -437,8 +437,8 @@ impl<F: Application> System<F> {
         self.prune_symmetry_star_d_with(d, NodeStatus::Redundant);
     }
 
-    /// Slot 58 of the symmetry star d node `d` with the status `status`: the steps of
-    /// [`Self::prune_symmetry_star_d`]. O(1).
+    /// Slot 58 of the symmetry star d node `d` with the status `status`: refer to [`Self::prune_symmetry_star_d`].
+    /// `sym_sym_ladder` (0xa939f0) and `prune_occ_to_fixed_4` (0xa96a20) give the status 14 (`PRUNED`). O(1).
     ///
     /// # Panics
     ///

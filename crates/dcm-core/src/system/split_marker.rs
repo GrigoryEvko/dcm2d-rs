@@ -372,6 +372,14 @@ impl<F: Application> System<F> {
         other: Option<(Id<GNode>, Id<GNode>)>,
         rotate: bool,
     ) -> (Transform2d, bool) {
+        // The sets (the types 7 to 10) have no cached value, thus the stop of `gm_align_geometries` comes first.
+        let kind = self.geometry(a).kind;
+        if matches!(kind.0, 7..=10) {
+            not_ported(
+                &format!("DCM2_gm_align of the type {kind} (the set helper any_sets)"),
+                0x5c_7260,
+            );
+        }
         let (ga, gpa) = (self.bond_geometry(a), self.bond_geometry(pa));
         let pair = other.map(|(b, pb)| (self.bond_geometry(b), self.bond_geometry(pb)));
         self.gm_align_geometries(&ga, &gpa, pair.as_ref().map(|(b, pb)| (b, pb)), rotate)

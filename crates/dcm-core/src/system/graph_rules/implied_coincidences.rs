@@ -156,7 +156,8 @@ impl<F: Application> System<F> {
     ///    implies the bond ([`Self::implies_bond`]) gives a new d node ([`Self::make_implied_d_node`]), and its first
     ///    bond goes on the stack. Else the bond of the walk goes on the stack. A fixed point of line 747 and its
     ///    identicals get the flag v260.
-    /// 3. With the two bonds, `solve_geometry` ([`Self::solve_geometry`]). A solution gives the query of the fixed
+    /// 3. With the two bonds, `solve_geometry` ([`Self::solve_geometry`]) with the roots of
+    ///    [`Self::identical_tangent_roots`]. A solution gives the query of the fixed
     ///    points near the solved line ([`points_near_line`]), in the order of the query. A point c goes with
     ///    `all_coincident_to(v, c)` ([`Self::all_coincident_to`]), with the flag v260, or if
     ///    `DCM2_geometries_coincident(solved, c, L, A)` (0x5c4ab0, [`geometries_coincident`]) is `false`. Then the
@@ -169,8 +170,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the parity of a TANGENT to a circle on an identical line (`stack_d_nodes_on_path`, decompiled line 854),
-    /// and for the panics of [`Self::make_line_point_coincident`]: task X.6.
+    /// For the panics of [`Self::solve_geometry`] and [`Self::make_line_point_coincident`]: task X.6.
     fn implied_coincidences_of_line(
         &mut self,
         v: Id<GNode>,
@@ -203,17 +203,8 @@ impl<F: Application> System<F> {
         let mut made = false;
         if let (Some(first), Some(second)) = (implied.first, implied.second) {
             let stack: Vec<Id<Bond>> = implied.pushed.iter().rev().copied().collect();
-            for &h in &stack {
-                let tangent = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::TANGENT;
-                assert!(
-                    !tangent
-                        || !matches!(self.geometry(self.other_node(h)).kind.0, 2 | 12)
-                        || self.bonds[h].g_node == v,
-                    "the parity of the circle roots of a TANGENT of an identical line (stack_d_nodes_on_path in \
-                     DCM2_add_implied_line_point_coincidences, 0x9f2340) comes with task X.6"
-                );
-            }
-            if let Some(solved) = self.solve_geometry(v, [stack[0], stack[1]], 1, 1) {
+            let (a3, a4) = self.identical_tangent_roots(v, &stack);
+            if let Some(solved) = self.solve_geometry(v, [stack[0], stack[1]], a3, a4) {
                 let view = self.bond_globals().view;
                 let base = solved.line_base_point(&view);
                 let direction = solved.line_direction(&view, true, true);
@@ -248,6 +239,50 @@ impl<F: Application> System<F> {
             self.erase_implied_d_node(d);
         }
         made
+    }
+
+    /// The roots `a3` and `a4` of `solve_geometry` for the stack `stack` (from the top) of the line `v` (the decompiled
+    /// lines 832 thru 892 of 0x9f2340). O(k·(n + b)) for k bonds and the walks of the paths.
+    ///
+    /// The two roots start at 1, and one parity starts at 1 for all the bonds. For the bond k of the stack: a TANGENT
+    /// (the type 7) to a circle (the types 2 and 12) on a node n that is not `v` (an identical of the line) gets
+    /// `stack_d_nodes_on_path(n, v, 2, stack, flagged, null, false, false)` ([`Self::stack_d_nodes_on_path`]) with a
+    /// new stack and a new `DCM2_flagged_nodes`. If the walk finds `v`, each d node of the path with an even circle
+    /// root of the chirality 1 (+244, `circle_root(1)`) toggles the parity. Then a parity of 0 gives the root 2 to
+    /// `a3` for k = 0, else to `a4`.
+    fn identical_tangent_roots(&self, v: Id<GNode>, stack: &[Id<Bond>]) -> (i32, i32) {
+        let (mut a3, mut a4) = (1, 1);
+        let mut parity = true;
+        for (k, &h) in stack.iter().enumerate() {
+            let tangent = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::TANGENT;
+            let n = self.bonds[h].g_node;
+            if !tangent || !matches!(self.geometry(self.other_node(h)).kind.0, 2 | 12) || n == v {
+                continue;
+            }
+            let walk = crate::system::midpoint::PathWalk {
+                target: v,
+                bond_type: 2,
+                a6: false,
+                a7: false,
+            };
+            let (mut path, mut flagged) = (Vec::new(), HashSet::new());
+            if !self.stack_d_nodes_on_path(n, walk, &mut path, &mut flagged, None) {
+                continue;
+            }
+            for d in path.iter().rev() {
+                if self.d_nodes[*d].circle_roots[1] & 1 == 0 {
+                    parity = !parity;
+                }
+            }
+            if !parity {
+                if k == 0 {
+                    a3 = 2;
+                } else {
+                    a4 = 2;
+                }
+            }
+        }
+        (a3, a4)
     }
 
     /// The loop of the active bonds of the line `v` for one candidate point (the decompiled lines 1110 thru 1153):

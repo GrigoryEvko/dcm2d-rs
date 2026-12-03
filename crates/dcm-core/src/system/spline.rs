@@ -985,6 +985,26 @@ impl<F: Application> System<F> {
         family
     }
 
+    /// Copy the curve of the spline `original` into each other node of its split family. The geometry of a split child
+    /// is a `DCM2_copy_geometry`, which reads the curve of its original, but the port keeps a copy of the curve in each
+    /// node of the family. Call this after a change of the whole curve of the original. O(f·n) in the family and the
+    /// control points.
+    pub(crate) fn copy_curve_to_split_family(&mut self, original: Id<GNode>) {
+        let family = self.split_family(original);
+        if family.len() <= 1 {
+            return;
+        }
+        let curve = self.spline(original).curve.clone();
+        for node in family {
+            if node == original {
+                continue;
+            }
+            if let Some(spline) = self.geometry_mut(node).spline.as_deref_mut() {
+                spline.curve = curve.clone();
+            }
+        }
+    }
+
     /// `DCM2_spline::spline_update_control_point(i, v)` (slot 145, 0x5db0f0) and `DCM2_spl_2d::update_control_point`
     /// (0x985eb0) on the "app-spl" (+520): the control point `i` of the curve becomes (w x, w y, w), with the weight w
     /// of the point. O(n) in the split family of `g`.

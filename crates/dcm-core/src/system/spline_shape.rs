@@ -279,7 +279,7 @@ impl<F: Application> System<F> {
     /// `relative_has_dependees(g)` (0x988c30): `true` if a node of `stack_children` of the original of `g` (slot 62,
     /// [`Self::stack_children`], from the top) that is not `g` is a regenerated parametric
     /// (`a_regenerated_parametric(false)`). O(n) in the split family of the original.
-    fn relative_has_dependees(&self, g: Id<GNode>) -> bool {
+    pub(super) fn relative_has_dependees(&self, g: Id<GNode>) -> bool {
         self.stack_children(self.split_original(g))
             .into_iter()
             .rev()
