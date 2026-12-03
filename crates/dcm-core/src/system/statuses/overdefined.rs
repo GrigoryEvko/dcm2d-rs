@@ -727,9 +727,8 @@ mod tests {
 
     /// A well-defined member and the numeric node itself do not ask `well_defined`. An under-defined member asks it:
     /// the subdiagram has two fixed neighbours, thus the state becomes 1 and the status stays. The state 0 gives the
-    /// status 12, which stops the port.
+    /// status 12 and the under-defined bits 0.
     #[test]
-    #[should_panic(expected = "the status 12 after DCM2_subdiagram::well_defined (0xaae150)")]
     fn an_under_defined_numeric_member_asks_well_defined() {
         use crate::numeric::params::SubResolvabilityParameters;
         use crate::numeric::subdiagram::Subdiagram;
@@ -751,6 +750,8 @@ mod tests {
         if let Some(sub) = s.g_nodes[node].subdiagram.as_mut() {
             sub.well_defined_state = 0;
         }
+        s.g_nodes[p3].underdefined = 16;
         s.numeric_status_corrections(&[p3]);
+        assert_eq!((s.s_status(p3), s.g_nodes[p3].underdefined), (12, 0));
     }
 }

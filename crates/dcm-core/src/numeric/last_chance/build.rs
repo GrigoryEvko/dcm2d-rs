@@ -161,7 +161,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. The flag F goes onto each node of the g stack (from the top) that has the flag A, a type bit of
     ///    0x4000380, a split child (`child(0)`), or a split parent (slot 48), and onto each fixed support.
-    /// 2. For each g node from the top, then each fixed support from the top: a node with the flag F goes onto the
+    /// 2. For each g node from the top, then each fixed support from the top: a g node with bit 13 of +488 first
+    ///    puts each of its chains (+248) that is not on the stack of the sub-dependants onto that stack, in the
+    ///    sequence of the chains. Then a node with the flag F goes onto the
     ///    related new stack. An equal size (slot 267) that is not an external equal distance (slot 149) goes onto a
     ///    local stack. Each other node gets a query walk ([`Self::lc_query`]). With a find, the node goes onto the
     ///    related new stack and gets the flag F. Else the node goes onto the stack of the sub-dependants
@@ -182,9 +184,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the branches that no scenario measured (task N.6, part b): a g node with chains and bit 13 of +488, and an
-    /// equal size whose defining d node has no end with the flag F. These two branches push onto the stack of the
-    /// sub-dependants. Also where [`Self::lc_push_sub_dependant`] and the query walk panic.
+    /// For the branch that no scenario measured (task N.6, part b): an equal size whose defining d node has no end
+    /// with the flag F, which pushes onto the stack of the sub-dependants. Also where [`Self::lc_push_sub_dependant`]
+    /// and the query walk panic.
     pub(crate) fn lc_build(&self, lc: &mut LastChance, input: &LcStacks) -> LcStacks {
         let mut flag = BTreeSet::new();
         for &g in input.g.iter().rev() {
@@ -204,12 +206,14 @@ impl<F: Application> System<F> {
             } else {
                 input.g[count - 1 - i]
             };
-            if !fixed && self.g_nodes[g].flags & CHAINS_BIT != 0 && !self.g_nodes[g].chains.is_empty() {
-                not_ported(
-                    "DCM2_lc_sub_dependants::build of a node with chains (bit 13 of +488)",
-                    0x67_24d3,
-                    "N.6 (part b)",
-                );
+            if !fixed && self.g_nodes[g].flags & CHAINS_BIT != 0 {
+                // The decompiled lines 292 thru 345: each chain (+248, for `nchains`) with no flag +1056 gets the flag
+                // and goes onto the stack of the sub-dependants. Then the node continues.
+                for &chain in &self.g_nodes[g].chains {
+                    if !lc.sub_dependants.contains(&chain) {
+                        lc.sub_dependants.push(chain);
+                    }
+                }
             }
             let found = if flag.contains(&g) {
                 true
