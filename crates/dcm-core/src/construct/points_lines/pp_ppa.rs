@@ -314,10 +314,14 @@ fn pp_ppa_constraints_solved(
 /// A failed first solve with no byte gives `pp_ppa_constraints_solved` (0x785e70) at the last x of the solve: 0 fails the
 /// function, else the status and the parameter are the result and that x.
 ///
+/// A first solve with the byte +113 and no byte +112 (the start at the point, 0x78e338) solves again with a new
+/// `DCM2_pp_ppa_data` from a step away from the parameter +120 (the private `restart_from_point`). A failure gives the
+/// result 0. Else the status is 1 with the byte +112 of that solve, else 2, and step 5 follows.
+///
 /// # Panics
 ///
-/// For the byte +113 (the start at the point, slot 199 of the curve with its bound handler), and for the panics of
-/// `run_solver`, of `dm_get_parameter`, of `DCM2_parametric_projected_point`, and of the evaluator.
+/// For a curve with no bound handler or a general bound handler in the start at the point (task G.7), and for the
+/// panics of `run_solver`, of `dm_get_parameter`, of `DCM2_parametric_projected_point`, and of the evaluator.
 pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
     let ctx = globals.view;
@@ -361,10 +365,18 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
     let (ok, solved) = solver.run_solver(&mut data, t0, option, 0, globals.angular, globals.epsilon);
     let mut parameter = solved.unwrap_or(t0);
     let mut status = 2;
-    if !ok && !data.turning {
-        if data.at_point {
-            stop("the start at the point (the byte +113)", 0x78_e338);
+    if !data.turning && data.at_point {
+        // 0x78e338: the solve found a point of the curve at F. The solve starts again at a step from that point.
+        match restart_from_point(&data, t0) {
+            Some((at, turning)) => {
+                parameter = at;
+                if turning {
+                    status = 1;
+                }
+            }
+            None => return TStatus::Failed,
         }
+    } else if !ok && !data.turning {
         // 0x78e2b9: the parameter of the constraints is the field +48 of a copy of the `nr_info` (+56) of the solver,
         // that is the last x of the solve (+104).
         status = pp_ppa_constraints_solved(&curve, &globals, solver.result, discon_side, value, f, distance);
@@ -396,10 +408,7 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
         } else if !ok {
             return TStatus::Failed;
         }
-    } else {
-        if data.at_point {
-            stop("the start at the point (the byte +113)", 0x78_e338);
-        }
+    } else if !data.at_point {
         // 0x78e760: the residual at the parameter, which can set the byte +112, and `cmova` (a NaN gives 1).
         let (mut r, mut d) = (0.0, 0.0);
         let _ = data.data(&mut r, &mut d, parameter);
@@ -440,6 +449,81 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
         1 => TStatus::Resolution,
         _ => TStatus::Failed,
     }
+}
+
+/// The factor of the parametric accuracy for the step of [`restart_from_point`]: the double 10.0 at 0xb883e0.
+const ACCURACY_STEPS: f64 = 10.0;
+
+/// The path of [`t_pp_ppa`] after a first solve that found a point of the curve at F with an offset of almost 0 (the
+/// byte +113, 0x78e338 thru 0x78e676) and no turning point. `first` is the data of the first solve, and `t0` its start
+/// parameter. The result is the parameter and the byte +112 of the second solve, or `None` if the second solve fails.
+/// O(k) in the iterations of the solve.
+///
+/// With x the parameter of the byte (+120), a the parametric accuracy of C (slot 187), and L the linear resolution:
+///
+/// 1. The limits of C (slot 66: hi and lo, and the result `limited`). P′ of C at x (slot 61 with `true` and the side
+///    2). The step s is L/|P′| if L ≤ |P′| (`comisd` with `jbe`, thus a NaN length also), else 10·a.
+/// 2. With `limited`: a > |x − lo| keeps s, else a > |x − hi| gives −s. Else, and with no limits, s becomes −s
+///    unless x < t0 (`cmpnltsd` and `blendvpd`, thus a NaN gives −s).
+/// 3. y = x + s. The bound handler of C (slot 199) gives its two bounds (slot 8): u, the value of the first bound
+///    (slot 2), and v, the value of the second bound (slot 4). If y > u and u − a > x, y becomes u. Else if v > y and
+///    x > a + v, y becomes v. With `limited`, y > hi gives y = hi, and else lo > y gives y = lo.
+/// 4. A new `DCM2_pp_ppa_data` with the fields of `first` and clear bytes, and a new solver from y (`run_solver`
+///    with the option 10120 and the mode 0).
+///
+/// # Panics
+///
+/// For a curve with no bound handler or with the general handler of a parametric curve of the application (task
+/// G.7), and for the panics of the solve and of the evaluator.
+fn restart_from_point(first: &PpPpaData, t0: f64) -> Option<(f64, bool)> {
+    let curve = first.curve;
+    let globals = first.globals;
+    let limits = curve.spline_limits();
+    let accuracy = limits.accuracy(globals.epsilon);
+    let x = first.kept;
+    let (_, derivative) = parametric_point(&curve, &globals.view, x, 2);
+    let len = derivative.length();
+    let mut step = if jbe(globals.linear, len) {
+        globals.linear / len
+    } else {
+        accuracy * ACCURACY_STEPS
+    };
+    let near_lo = limits.limited && accuracy > (x - limits.lo).abs();
+    let near_hi = limits.limited && !near_lo && accuracy > (x - limits.hi).abs();
+    let below_start = x < t0;
+    if near_hi || (!near_lo && !below_start) {
+        step = -step;
+    }
+    let mut y = x + step;
+    let (upper, lower) = match curve_limits(&curve) {
+        Nr1Limits::Curve { lo, hi } => (f64::from_bits(hi), f64::from_bits(lo)),
+        other => stop(
+            &format!("the bound handler {other:?} of the start at the point (the byte +113)"),
+            0x78_e431,
+        ),
+    };
+    if y > upper && upper - accuracy > x {
+        y = upper;
+    } else if lower > y && x > accuracy + lower {
+        y = lower;
+    }
+    if limits.limited {
+        if y > limits.hi {
+            y = limits.hi;
+        } else if limits.lo > y {
+            y = limits.lo;
+        }
+    }
+    let mut data = PpPpaData {
+        turning: false,
+        at_point: false,
+        kept: 0.0,
+        ..*first
+    };
+    let mut solver = Newton1d::default();
+    let option = globals.minimize_help_parameter_change;
+    let (ok, solved) = solver.run_solver(&mut data, y, option, 0, globals.angular, globals.epsilon);
+    ok.then(|| (solved.unwrap_or(y), data.turning))
 }
 
 /// The result of the search of the other solution of [`t_pp_ppa`].
