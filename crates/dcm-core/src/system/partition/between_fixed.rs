@@ -1095,22 +1095,21 @@ impl<F: Application> System<F> {
     /// the head of L), or if g is a line with an identity class (+144 more than 0) that h shares, with S (decompiled
     /// lines 168 to 189). The two members of a set get no local type class (refer to `add_to_set`).
     ///
+    /// If S is a uni- or bi-scalable set (slot 117), a perpendicular pair gets the PERPENDICULAR only if the scale
+    /// direction of S is parallel to g or to h (decompiled lines 218 to 227).
+    ///
     /// # Panics
     ///
-    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), where
-    /// [`crate::construct::geometry::BondGeometry::direction`] panics, and for the member list of an anisotropically
-    /// scalable set (task C.1gm).
+    /// For a part child with no cache that is not a line ([`System::record_line_reads`]), and where
+    /// [`crate::construct::geometry::BondGeometry::direction`] panics.
     fn add_angular_constraints(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() < 2 {
             return;
         }
         let set = self.my_set(nodes[0]);
-        assert!(
-            set.is_none_or(|s| !self.app_set_data(s).kind.anisotropic()),
-            "the perpendiculars of the members of an anisotropically scalable set in add_angular_constraints \
-             (0x259ec0) come with task C.1gm"
-        );
+        // v47: slot 117 (`any_kind_of_anisotropically_scalable_set`) of the set of the head of L.
+        let anisotropic = set.filter(|&s| self.is_app_set(s) && self.app_set_data(s).kind.anisotropic());
         let angular = self.globals.resolutions.angular;
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
@@ -1158,10 +1157,23 @@ impl<F: Application> System<F> {
                 if angular > u.cross(v).abs() {
                     self.make_between_fixed(b, g, h, ConstraintKind::PARALLEL);
                     self.ph(h, done);
-                } else if ok && {
-                    reads(self);
-                    angular > u.dot(v).abs()
-                } {
+                } else if ok
+                    && {
+                        reads(self);
+                        angular > u.dot(v).abs()
+                    }
+                    && anisotropic.is_none_or(|s| {
+                        // A perpendicular pair of an anisotropically scalable set needs the scale direction (slot 172 of
+                        // the set geometry with `(false, true)`) parallel to g or to h: `DCM2_parallel` (0x5c0030) reads
+                        // the direction of g, then of h. Else h goes to the temporary list, and v46 stays `true`.
+                        let scale = self.aniso_set_direction(s, true);
+                        self.record_line_reads(g, &[LineRead::Direction]);
+                        angular > scale.cross(u).abs() || {
+                            self.record_line_reads(h, &[LineRead::Direction]);
+                            angular > scale.cross(v).abs()
+                        }
+                    })
+                {
                     self.make_between_fixed(b, g, h, ConstraintKind::PERPENDICULAR);
                     perpendicular_done.insert(g);
                     perpendicular_done.insert(h);

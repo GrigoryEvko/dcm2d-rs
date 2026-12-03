@@ -535,19 +535,17 @@ impl<F: Application> System<F> {
     /// (slot 263, `within_set`), and is not on a curve length (`on_curve_length`, 0x406210) adds 1, one time
     /// for each d node (a `DCM2_auto_reset_flag`).
     ///
-    /// # Panics
-    ///
-    /// For a scalable set with members: task C.1gm.
+    /// A scalable set (0x732130) and a uni- or bi-scalable set (0x275520) first add the slot 200 of each member. Then
+    /// each active bond of each member, from the head, adds 1 one time for each d node with the same tests, but
+    /// without the test of a variable or of an internal equal first derivative direction: the constraints between the
+    /// members of a scalable set are internal constraints.
     #[must_use]
     pub fn set_n_internal_constraints(&self, g: Id<GNode>) -> i32 {
         let members = self.set_members(g);
         if members.is_empty() {
             return 0;
         }
-        assert!(
-            self.app_set_data(g).kind == SetKind::Rigid,
-            "n_internal_constraints (0x732130) of a scalable set with members comes with task C.1gm"
-        );
+        let rigid = self.app_set_data(g).kind == SetKind::Rigid;
         let mut n = 0;
         let mut flagged = std::collections::HashSet::new();
         for m in members {
@@ -557,7 +555,7 @@ impl<F: Application> System<F> {
                 let node = &self.d_nodes[d];
                 let variable = self.v_variable_g(super::nodes::VNode::D(d)).is_some();
                 let deriv1_dir = node.equal.is_some() && node.kind.0 == 49;
-                if (variable || deriv1_dir)
+                if (!rigid || variable || deriv1_dir)
                     && node.flags & 2 == 0
                     && self.within_set(d)
                     && !self.on_curve_length(d)
@@ -746,5 +744,32 @@ mod tests {
         assert_eq!(s.app_set_data(set).unmovable, 1);
         assert!(s.unmovable(set));
         assert_eq!(s.set_average_value(set), d3u::geom::Vec2::ZERO);
+    }
+
+    /// A set of the type `kind` (app 1) with the points 2 and 3 as members and the DISTANCE 10 between them. Return
+    /// the system and the set.
+    fn set_with_a_distance(kind: GType) -> (System<TestApp>, crate::model::arena::Id<crate::system::nodes::GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(kind));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(10, (dcm_types::enums::DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let set = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        let p = [2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.add_d(AppPtr::from_addr(10), p[0], p[1]).expect("a dimension");
+        s.add_to_set(p[0], set);
+        s.add_to_set(p[1], set);
+        (s, set)
+    }
+
+    #[test]
+    fn the_distance_between_the_members_is_internal_only_in_a_scalable_set() {
+        let (s, set) = set_with_a_distance(GType::ScalableSet);
+        // The d node counts one time, although it is on the active bonds of the two members.
+        assert_eq!(s.set_n_internal_constraints(set), 1);
+        let (s, set) = set_with_a_distance(GType::Set);
+        // A rigid set counts only a d node with a variable or an internal equal first derivative direction.
+        assert_eq!(s.set_n_internal_constraints(set), 0);
     }
 }
