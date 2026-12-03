@@ -422,7 +422,8 @@ impl<F: Application> System<F> {
     ///    `EquivalencesSorter::ordered_index(j)` if `j` is less than the count of the sorter, else `j`. The sorter
     ///    keeps the order of the last [`Self::sort_equivalences`] of the subdiagram.
     /// 3. With two members or more: `remove_equivalence_with(i, i + 1, null, null)` for each member `i` (except the
-    ///    last) with no active dependees and with freedoms.
+    ///    last) with no active dependees (`g_has_active_dependees` of the subdiagram, [`Self::g_has_active_dependees`])
+    ///    and with freedoms ([`Self::subdiagram_n_freedoms`]).
     /// 4. `process_fixed_radius_circles` runs only with "use best code" (manager globals +19).
     /// 5. Each bond of each member gets `DCM2_dynamic_root_update` (0x439b20, through `DCM2_h_node_list::apply`).
     ///
@@ -443,8 +444,8 @@ impl<F: Application> System<F> {
         }
         if s.g.len() > 1 {
             for i in 0..s.g.len() - 1 {
-                // `g_has_active_dependees` is false in the slice.
-                if self.n_freedoms(s.g[i].node) != 0 {
+                let g = s.g[i].node;
+                if !self.g_has_active_dependees(s, g) && self.subdiagram_n_freedoms(s, g) != 0 {
                     let _ = self.remove_equivalence_with(s, Record::Member(i), i + 1, false);
                 }
             }

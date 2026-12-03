@@ -661,7 +661,7 @@ impl<F: Application> System<F> {
             let Some(r) = Self::numeric_record(s, g) else {
                 continue;
             };
-            for c in 0..self.n_freedoms(r.node) {
+            for c in 0..self.subdiagram_n_freedoms(s, r.node) {
                 if r.fixed.get(c).copied() != Some(0) {
                     continue;
                 }
