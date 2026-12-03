@@ -61,6 +61,7 @@ mod equal_distance_midpoints;
 mod equal_distance_parallelogram;
 mod equal_distance_quadrilateral;
 mod equal_distance_zero;
+mod equal_merge;
 pub mod equal_para;
 mod equal_para_compute;
 mod equal_para_prune;
