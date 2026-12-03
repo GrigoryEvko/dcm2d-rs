@@ -4,7 +4,6 @@
 use dcm_frustum::app::Application;
 
 use super::not_ported;
-use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
 use crate::system::System;
@@ -21,10 +20,12 @@ impl<F: Application> System<F> {
     /// value and the radius in the present view (slot 54, `circle_radius(true)`). The result is
     /// `DCM2_v_node::value_t_status` (0xb856d0), which gives 2 for a radius node with no variable (+128).
     ///
+    /// `valid_radius` accepts a value of L or more. A value in [−L, L) is valid if `allow_zero_radius` (0x5b16d0,
+    /// [`Self::allow_zero_radius`]) gives `true`, which can call the frustum. Else [`Self::invalid_radius`].
+    ///
     /// # Panics
     ///
-    /// For a value that is not more than the linear resolution: `allow_zero_radius` (0x5b16d0) calls the frustum,
-    /// and the failure path sets the status of the radius node (open items of task G.7).
+    /// For the panics of [`Self::invalid_radius`].
     pub(super) fn apply_circle_internal(&mut self, g: Id<GNode>) -> TStatus {
         let node = &self.g_nodes[g];
         let Some(list) = node.radius_bonds else {
@@ -44,17 +45,7 @@ impl<F: Application> System<F> {
         let value = self
             .renormalise_effective_value(r)
             .unwrap_or_else(|| self.r_nodes[r].data.value());
-        let linear = self.globals.resolutions.linear;
-        // `comisd L, v` and `jbe` (0x5d5a29): a NaN value is valid. Then `comisd −L, v` and `ja` (0x5d5a37): a value
-        // less than −L is not valid. Else `allow_zero_radius` (slot 59).
-        if !jbe(linear, value) {
-            if jbe(-linear, value) {
-                not_ported(
-                    "the zero radius test of apply_internal (allow_zero_radius, 0x5b16d0)",
-                    0x8f_d530,
-                    "G.7",
-                );
-            }
+        if !self.valid_radius(g, value) {
             return self.invalid_radius(g, r);
         }
         let view = self.bond_globals().view;
@@ -66,7 +57,7 @@ impl<F: Application> System<F> {
     }
 
     /// The failure path of `apply_internal` (0x8fd530) for a radius value that `valid_radius` (0x5d5a20) refuses (a
-    /// value less than −L). The result is 0 (`Failed`). O(1).
+    /// value less than −L, or a value less than L that `allow_zero_radius` refuses). The result is 0 (`Failed`). O(1).
     ///
     /// In the states 2, 5, 6, 12, and 13 (`CSWTCH.180` at 0xba4070 for the states 2 thru 13), in the states 7 thru 9,
     /// or with bit 2 of the g node byte +488 clear: slot 29 of the radius node (`set_status(8)`). Measured in
@@ -139,6 +130,28 @@ mod tests {
         assert_eq!(s.apply_circle_internal(c), TStatus::Exact);
         let view = s.bond_globals().view;
         assert_eq!(s.bond_geometry(c).radius(&view), 3.0);
+    }
+
+    /// The radius 0.0 asks `allow_zero_radius` (0x5b16d0): with option 10050 off it is not valid, and with the option
+    /// on the circle gets the radius 0.
+    #[test]
+    fn a_zero_radius_reads_allow_zero_radius() {
+        let (mut s, c, r) = dragged_circle();
+        assert!(s.set_r_value(r, 0.0));
+        s.g_nodes[c].flags &= !4;
+        let _ = s
+            .globals
+            .options
+            .set_key(crate::options::keys::ALLOW_ZERO_RADIUS, 0, || false);
+        assert_eq!(s.apply_circle_internal(c), TStatus::Failed);
+        s.r_nodes[r].s_status[status_slot(4)] = RESOLVED;
+        let _ = s
+            .globals
+            .options
+            .set_key(crate::options::keys::ALLOW_ZERO_RADIUS, 1, || false);
+        assert_eq!(s.apply_circle_internal(c), TStatus::Exact);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(c).radius(&view), 0.0);
     }
 
     #[test]

@@ -176,15 +176,14 @@ const ANGLE_FACTOR: f64 = 0.707;
 /// 3. The function stops without `flip`, or if r2 ≤ L. With a = h1 − c1 and b = h2 − c2, it also stops if L > |a|,
 ///    if L > |b|, or if |a · b| ≤ |b|·(|a|·0.707).
 /// 4. Else p and q are the vectors of `out1` and `out2` less c1 and c2. If a · b > 0 and p · q > 0 do not agree,
-///    `out2` gets the other point of the circle 2.
+///    `out2` gets the other choice: t2 if |t2 − h2| > |m2 − h2|, else m2 (a NaN gives m2).
 ///
 /// The function does not change the `nr_info`. Measured with `gdb` in `x2_comsol_circles`: each of the two-circle
 /// calls takes the branch 1, option 17401 is 1, the step 3 does not stop, and the two signs agree.
 ///
 /// # Panics
 ///
-/// For two concentric circles (|c2 − c1| < L, 0x5ce6eb), and for the second write of `out2` (0x5cf079): no scenario
-/// reaches these branches (task G.7).
+/// For two concentric circles (|c2 − c1| < L, 0x5ce6eb): no scenario reaches this branch (task G.7).
 #[allow(clippy::too_many_arguments)]
 fn two_circle_turning_point(
     g1: &BondGeometry,
@@ -229,11 +228,12 @@ fn two_circle_turning_point(
     let p = out1.vector(view.state, true) - c1;
     let q = out2.vector(view.state, true) - c2;
     if (a.dot(b) > 0.0) != (p.dot(q) > 0.0) {
-        not_ported(
-            "the second write of the help point of the second circle in circle_turning_point",
-            0x5c_f079,
-            "G.7",
-        );
+        // The second write (0x5cf079) takes the other choice of step 2: t2 if |t2 − h2| > |m2 − h2|, else m2.
+        out2.new_vector(if (t2 - h2).length() > (m2 - h2).length() {
+            t2
+        } else {
+            m2
+        });
     }
 }
 

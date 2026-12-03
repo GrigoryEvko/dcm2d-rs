@@ -1275,42 +1275,110 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::box_something_to_do_with_circles(box, flagged, count)` (0xac2320): in the diagnostic mode, the
-    /// fixed circles (the types 2 and 12) go into the box after the other records, in the sequence of their radii
-    /// (`D3U_sort2`). With S the largest side of the box and r the radius (slot 54, `circle_radius(true)`), a circle
-    /// goes to `box_geometry_except_lines` if S ≤ 0.0 or r ≤ 10.0·S (two `comisd` with `jbe`, 0xac2610 and 0xac2626).
-    /// The test of the type bits (+192) of the fixed records is the same as in the caller. O(n) in the fixed records.
+    /// fixed circles (the types 2 and 12) go into the box after the other records. O(n log n + c·b) in the fixed
+    /// records, the circles, and their bonds.
     ///
-    /// Measured with `gdb` in `x2_comsol_params` (step 130): the local subdiagram of the point 9 has the fixed circle
-    /// 12 with the radius 0.3, and the box of the point 9 and the point 6.
+    /// 1. The fixed circles go onto the front of a deque, thus the last fixed circle is first. Each one gives its
+    ///    index and its radius (slot 54, `circle_radius(true)`). `D3U_sort2` ([`d3u::sort::sort2`], a heap sort that
+    ///    is not stable) sorts the indices by the radii.
+    /// 2. For each circle in the sequence of the sort, with S the largest side of the box and r the radius (read
+    ///    again): S ≤ 0.0 or r ≤ 10.0·S (two `comisd` with `jbe`, 0xac2610 and 0xac2626) gives
+    ///    `box_geometry_except_lines`. Else [`Self::box_large_circle`] adds the points of its bonds. With no point,
+    ///    the circle goes to `box_geometry_except_lines`, else the count increases by 1.
+    ///
+    /// The test of the type bits (+192) of the fixed records is the same as in the caller. Measured with `gdb` in
+    /// `x2_comsol_params` (step 130): the local subdiagram of the point 9 has the fixed circle 12 with the radius 0.3,
+    /// and the box of the point 9 and the point 6.
     ///
     /// # Panics
     ///
-    /// For two fixed circles or more (the sort `D3U_sort2` is not read), and for a circle with r > 10.0·S, whose box
-    /// comes from the dimension vectors and the turning points of its bonds (task N.3).
+    /// For the panics of [`Self::box_large_circle`].
     fn box_fixed_circles(&self, s: &Subdiagram, bbox: &mut Box2, boxed: &mut i32) {
         if !s.diagnostic {
             return;
         }
-        let circles: Vec<Id<GNode>> = (s.fixed.iter())
+        let circles: Vec<Id<GNode>> = (s.fixed.iter().rev())
             .filter(|r| is_circle_type(self.geometry(r.node).kind))
             .map(|r| r.node)
             .collect();
-        match circles[..] {
-            [] => {}
-            [c] => {
-                let side = bbox.max_side();
-                let radius = self.circle_radius(c, true);
-                let normal = crate::branch::jbe(side, 0.0) || crate::branch::jbe(radius, 10.0 * side);
-                assert!(
-                    normal,
-                    "the box of a large fixed circle (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
-                );
+        let radii: Vec<f64> = circles.iter().map(|&c| self.circle_radius(c, true)).collect();
+        let mut order: Vec<i32> = (0..).take(circles.len()).collect();
+        d3u::sort::sort2(&mut order, &radii);
+        for i in order {
+            let c = circles[usize::try_from(i).expect("D3U_sort2 keeps the indices")];
+            let side = bbox.max_side();
+            let radius = self.circle_radius(c, true);
+            let normal = crate::branch::jbe(side, 0.0) || crate::branch::jbe(radius, 10.0 * side);
+            if !normal && self.box_large_circle(s, c, bbox) {
+                *boxed += 1;
+            } else {
                 self.box_except_lines(s, c, bbox, boxed, None);
             }
-            _ => panic!(
-                "D3U_sort2 of two fixed circles (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
-            ),
         }
+    }
+
+    /// The box of a large fixed circle in `box_something_to_do_with_circles` (0xac2630 thru 0xac2800). The result is
+    /// `true` if the function added a point. O(b) in the bonds of `c`.
+    ///
+    /// Each bond h of `c` (the list +168, from the head) whose d node is flagged (a d node of a v record) and has the
+    /// effective type 0 (slot 155):
+    ///
+    /// - `DCM2_dimension_data::dimension_vector(c)` (0x384700): the help point of the end of `c` goes into the box.
+    /// - Else, with x the centre of `c` (slot 53) and P the partner of h: q1 = `DCM2_gm_projected_point(x, P)` and q2
+    ///   = `DCM2_gm_projected_point(q1, c)`. If the two projections succeed, `DCM2_gm_turning_point(c, q2, P, q1)`
+    ///   (0x5cf0e0) writes two new help points, and the vector of the first one (`vector(true)`) goes into the box.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `gm_projected_point` (an ellipse partner) and of the turning point (a partner that is not a
+    /// point, a line, or a circle).
+    fn box_large_circle(&self, s: &Subdiagram, c: Id<GNode>, bbox: &mut Box2) -> bool {
+        use crate::measure::dimension_points::{HelpVector, gm_projected_point};
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let mut added = false;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[c].bonds) {
+            let d = self.bonds[h].d_node;
+            let flagged = s.v.iter().any(|v| v.node == VNode::D(d));
+            if !flagged || crate::measure::residual::effective_type(self.d_nodes[d].kind).0 != 0 {
+                continue;
+            }
+            let ends = self.d_nodes[d].bonds.map(|x| self.bonds[x].g_node);
+            if let Some(v) = self.dimension_vector(d, c, ends) {
+                bbox.add(v);
+                added = true;
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let (circle, partner) = (self.bond_geometry(c), self.bond_geometry(self.bonds[pair].g_node));
+            let centre = circle.value(view);
+            let (q1, failed) = gm_projected_point(centre, &partner, view);
+            if failed {
+                continue;
+            }
+            let (q2, failed) = gm_projected_point(q1, &circle, view);
+            if failed {
+                continue;
+            }
+            let (mut hc, mut hp) = (HelpVector::default(), HelpVector::default());
+            hc.new_vector(q2);
+            hp.new_vector(q1);
+            let (mut out_c, mut out_p) = (HelpVector::default(), HelpVector::default());
+            crate::measure::help_root::help_turning_point(
+                &circle,
+                &hc,
+                &partner,
+                &hp,
+                &mut out_c,
+                &mut out_p,
+                view,
+                globals.linear,
+                globals.circle_help_points,
+            );
+            bbox.add(out_c.vector(view.state, true));
+            added = true;
+        }
+        added
     }
 
     /// Step 3 of [`Self::estimate_size`] (0xac2a30, decompiled lines 84 thru 172) with +192 set and one boxed geometry
@@ -1587,13 +1655,32 @@ pub(crate) mod tests {
         assert!(normal.is_some());
     }
 
-    /// A fixed circle with a radius of more than 10 times the side of the box stops at a named panic.
+    /// A fixed circle with a radius of more than 10 times the side of the box and no flagged bond adds no point of a
+    /// bond, thus it gets the normal box.
     #[test]
-    #[should_panic(expected = "the box of a large fixed circle (box_something_to_do_with_circles, 0xac2320)")]
-    fn a_large_fixed_circle_of_the_diagnostic_mode_stops() {
+    fn a_large_fixed_circle_with_no_flagged_bond_gets_the_normal_box() {
         let (s, mut sub) = points_and_fixed_circle(100.0);
+        s.estimate_size(&mut sub);
+        let normal = sub.size;
         sub.diagnostic = true;
         s.estimate_size(&mut sub);
+        assert_eq!(sub.size, normal);
+    }
+
+    /// Two fixed circles of the diagnostic mode go into the box in the sequence of their radii. The box adds points,
+    /// thus the sequence does not change the size.
+    #[test]
+    fn two_fixed_circles_of_the_diagnostic_mode_get_their_boxes() {
+        let (mut s, mut sub) = points_and_fixed_circle(0.3);
+        s.app.shapes.insert(4, Shape::Circle([2.0, 0.0], 0.2));
+        let c4 = s.add_g(AppPtr::from_addr(4)).expect("circle 4");
+        s.fix(c4);
+        sub.fixed.push(NumericG::new(c4));
+        s.estimate_size(&mut sub);
+        let normal = sub.size;
+        sub.diagnostic = true;
+        s.estimate_size(&mut sub);
+        assert_eq!(sub.size, normal);
     }
 
     /// The model of `n3_angle_lines_numerical_free` after the preparation, with the backdoor `all_numerical`: the fixed

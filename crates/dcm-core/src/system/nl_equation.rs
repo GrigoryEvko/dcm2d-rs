@@ -159,13 +159,20 @@ impl<F: Application> System<F> {
     ///
     /// The byte +288 of the e node is 0 (the constructor writes it, and the port has no other write). An e node with
     /// no term gives `false`, and an equation that is not linear (slot 154) gives `false`. A linear equation gives
-    /// `true` if each term is a variable (slot 310) whose byte +552 is clear. The byte +552 of a public variable is 0.
+    /// `true` if each term is a variable g node (slot 310, `variable_g`) whose byte +552 is clear
+    /// ([`Self::variable_resolution_byte`]). A distance variable (a public variable of a DISTANCE, for example) has the
+    /// byte 1, thus its equation uses the first tolerance (measured with `gdb` in the API model of the seed 2612, size
+    /// 30: the two variables of the equation have the byte 1, and `check_convergence` accepts the residual 9.48e-11
+    /// with L = 1e-10).
     #[must_use]
     pub fn solve_to_machine(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
         !node.terms.is_empty()
             && node.equation.kind == EType::LINEAR
-            && node.terms.iter().all(|term| self.is_public_variable(term.variable))
+            && node
+                .terms
+                .iter()
+                .all(|term| self.is_variable_g(term.variable) && !self.variable_resolution_byte(term.variable))
     }
 
     /// `DCM2_non_linear_equation::residual(&r)` (0x45c9c0) with `DCM2_frustum_wrapper::equation_residual` (0x55ff20).
