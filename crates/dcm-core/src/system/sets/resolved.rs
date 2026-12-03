@@ -981,6 +981,8 @@ impl<F: Application> System<F> {
             self.ladder_set_passify_transient_bonds(g);
         } else if self.g_nodes[g].scalable.is_some() {
             self.scalable_passify_transient_bonds(g);
+        } else if self.g_nodes[g].affine.is_some() {
+            self.affine_passify_transient_bonds(g);
         } else if self.is_public_variable(g) {
             self.public_variable_passify_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {
@@ -1035,6 +1037,8 @@ impl<F: Application> System<F> {
             self.ladder_set_activate_transient_bonds(g);
         } else if self.g_nodes[g].scalable.is_some() {
             self.scalable_activate_transient_bonds(g);
+        } else if self.g_nodes[g].affine.is_some() {
+            self.affine_activate_transient_bonds(g);
         } else if self.is_public_variable(g) {
             self.public_variable_activate_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {

@@ -242,6 +242,10 @@ impl<F: Application> System<F> {
             self.not_changed(first, a1, Some(second), a3, flag);
             return;
         }
+        if self.g_nodes[g].affine.is_some() {
+            self.affine_not_changed(g, flag);
+            return;
+        }
         if let Some(member) = self.numerical_first_member(g) {
             // `DCM2_numerical_g_node::not_changed` (slot 72, 0x35d940): slot 72 of the member with the same arguments.
             if let Some(member) = member {
@@ -329,6 +333,15 @@ impl<F: Application> System<F> {
             return;
         }
         self.stop_at_scalable_slot(g, 73, "reset_not_changed_transforms", 0x35_d230);
+        if self.g_nodes[g].affine.is_some() {
+            // `DCM2_affine_g_node::reset_not_changed_transforms` (0x35d2c0): `large_all_connected` with a
+            // `DCM2_reset_transforms_data` from `propagate_from`, with no slot of that node.
+            let start = self
+                .affine_propagate_from(g)
+                .expect("the walk of an affine g node starts at the g node of a d node (a call on null)");
+            self.reset_transforms_walk(start, flag);
+            return;
+        }
         if let Some(member) = self.numerical_first_member(g) {
             // `DCM2_numerical_g_node::reset_not_changed_transforms` (slot 73, 0x35d8a0): slot 73 of the member.
             if let Some(member) = member {
@@ -356,6 +369,12 @@ impl<F: Application> System<F> {
         } else {
             g
         };
+        self.reset_transforms_walk(g, flag);
+    }
+
+    /// The walk of [`Self::reset_not_changed_transforms`] from `g`: `large_all_connected` with a
+    /// `DCM2_reset_transforms_data` and `release`. O((n + b) log n).
+    fn reset_transforms_walk(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
         let mut walk = Walk {
             hits: Hits::ResetTransforms(flag),
             marked: FlaggedNodes::new(),
@@ -363,6 +382,12 @@ impl<F: Application> System<F> {
         };
         let visits = self.large_all_connected(WalkNode::G(g), &mut walk);
         walk.unmark(&visits);
+    }
+
+    /// `DCM2_g_node::not_consistent_between(a, b, s)` (0x5fd6b0) with the two ends of a d node, for slot 74 of an
+    /// affine g node ([`Self::affine_not_consistent`]). O((n + b) log n).
+    pub(crate) fn not_consistent_between_ends(&mut self, a: Id<GNode>, b: Id<GNode>, s: i32) {
+        self.not_consistent_between(a, Some(b), s);
     }
 
     /// `DCM2_g_node::not_consistent(s)` (slot 74, 0x9301f0). O(k (n + b) log n), with k the active bonds of `g`, and
@@ -396,6 +421,10 @@ impl<F: Application> System<F> {
             let [h1, h2] = self.d_nodes[d].bonds;
             let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
             self.not_consistent_between(a, Some(b), s);
+            return;
+        }
+        if self.g_nodes[g].affine.is_some() {
+            self.affine_not_consistent(g, s);
             return;
         }
         if self.g_nodes[g].subdiagram.is_some() {
@@ -1760,6 +1789,10 @@ impl<F: Application> System<F> {
         }
         if let Some(d) = self.d_scalable_node(g) {
             self.set_worse_d_status(d, NOT_CHANGED);
+        }
+        if self.g_nodes[g].affine.is_some() {
+            // `DCM2_affine_g_node::set_not_changed` (0x35d080): each d node gets the status 10 first.
+            self.affine_set_d_not_changed(g);
         }
         if self.is_variable_g(g) {
             self.variable_g_set_not_changed(g, reset);

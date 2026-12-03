@@ -1582,6 +1582,9 @@ impl<F: Application> System<F> {
     /// with task N.3.
     pub(crate) fn enter_lc_subdiag(&mut self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         self.stop_at_scalable_slot(g, 221, "enter_lc_subdiag", 0x67_0a00);
+        if self.g_nodes[g].affine.is_some() {
+            return self.affine_enter_lc_subdiag(g, lc);
+        }
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
             // subdiagram (+528), from the record 0, with the same seed argument. The first `false` gives `false`.

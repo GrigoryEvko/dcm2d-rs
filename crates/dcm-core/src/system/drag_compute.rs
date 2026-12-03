@@ -717,7 +717,9 @@ impl<F: Application> System<F> {
     /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. A success and a node with no incremental
     /// bit get the flag of the computed nodes (+3112, [`super::Partition::computed`]). At the end: the byte +2721 = 1,
     /// `store_conic_and_spline_positions` (no conic or spline), `DCM2_dynamic_root_update` on each d node of the
-    /// dimension list and the system dimension list, and the abort test (not after an abort).
+    /// dimension list (+104), the system dimension list (+144), and the auto-dimension list (+2912), and the abort test
+    /// (not after an abort). Measured with `gdb` in the API models 3, 4, 7, 10, and 11 (sessions with autodimension or
+    /// autoconstrain calls and drags, 60 calls of this function): the auto-dimension list is empty at each call.
     pub fn compute_incremental_core(&mut self, p: Id<Partition>) -> bool {
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
@@ -746,7 +748,7 @@ impl<F: Application> System<F> {
         self.partitions[p].computed = None;
         self.partitions[p].walked = true;
         let q = &self.partitions[p];
-        for list in [q.dimensions, q.system_dimensions] {
+        for list in [q.dimensions, q.system_dimensions, q.auto_dimensions] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 self.d_dynamic_root_update(d);
             }

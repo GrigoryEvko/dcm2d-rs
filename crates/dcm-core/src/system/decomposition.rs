@@ -39,6 +39,8 @@
 //! `exit_function` changes nothing. The flag of `resolve_more` marks a node only in the singular mode (the manager
 //! globals byte +251, `resolve_level` 0x637bb0): a hit of a marked node makes the search not valid.
 
+pub mod affine_node;
+mod affine_transform;
 mod possible;
 pub mod scalable_node;
 mod walk;
@@ -444,20 +446,59 @@ impl<F: Application> System<F> {
         if performed {
             return true;
         }
-        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
+        let Some(head) = self.g_lists[unresolved].head() else {
+            return false;
+        };
+        let ds = self.g_lists.insert(NodeList::new());
+        let performed = self.affine_searches(p, head, ds);
+        self.scalable_release_ds_list(p, ds);
+        self.g_lists.remove(ds);
+        performed
+    }
+
+    /// The loop of the affine searches of `DCM2_scalable` (0x95b740, decompiled lines 205 to 258), from `head`. The
+    /// result is `true` if a `perform` gives `true`. O(n²) in the nodes and the bonds.
+    ///
+    /// The loop is the loop of [`Self::scalable_searches`] with an affine search: a search whose counts permit
+    /// `possible` ([`Search::affine_candidate`]) and whose `possible` is not −1 gives `perform`
+    /// ([`Self::affine_perform`]). Then the loop starts again at the node after the head of `unresolved_list`. The
+    /// ends of the resolved d nodes go into the list `ds`.
+    ///
+    /// # Panics
+    ///
+    /// Where the searches and `perform` panic.
+    fn affine_searches(&mut self, p: Id<Partition>, head: Id<GNode>, ds: Id<NodeList<GNode>>) -> bool {
+        let unresolved = self.partitions[p].unresolved;
         let mut flags = WalkFlags::default();
-        for &g in &nodes {
-            if flags.g.contains(&g) || self.geometry(g).type_bit & SEARCH_SKIP_BITS != 0 {
-                continue;
+        let mut performed = false;
+        let mut g = head;
+        loop {
+            let next = self.g_nodes[g].links.next().expect("a node of a list has a next node");
+            if !flags.g.contains(&g) && self.geometry(g).type_bit & SEARCH_SKIP_BITS == 0 {
+                let mut search = Search::new(SearchKind::Affine, false);
+                search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
+                self.search_walk(g, &mut search, &mut flags);
+                if search.affine_candidate() && self.affine_possible(&search) {
+                    performed |= self.affine_perform(p, &mut search, ds);
+                    let Some(head) = self.g_lists[unresolved].head() else {
+                        return performed;
+                    };
+                    g = self.g_nodes[head]
+                        .links
+                        .next()
+                        .expect("a node of a list has a next node");
+                    if g == head {
+                        return performed;
+                    }
+                    continue;
+                }
             }
-            let mut search = Search::new(SearchKind::Affine, false);
-            search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
-            self.search_walk(g, &mut search, &mut flags);
-            if search.affine_candidate() && self.affine_possible(&search) {
-                Self::affine_perform();
+            let head = self.g_lists[unresolved].head().expect("the list has a node");
+            if next == head {
+                return performed;
             }
+            g = next;
         }
-        false
     }
 
     /// The loop of the scalable searches of `DCM2_scalable` (0x95b740, decompiled lines 105 to 147), from `head`.
@@ -516,22 +557,6 @@ impl<F: Application> System<F> {
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unresolved), None);
             }
         }
-    }
-
-    /// `DCM2_affine_search::perform(a2, a3, a4, gd, mg)` (0x95b510) after a `possible` that is not −1. O(1).
-    ///
-    /// The function calls `possible` again (it reads only the search). With a result that is not −1, the first step
-    /// that changes the system makes a `DCM2_affine_g_node` (0x240 bytes, constructor 0x35ff20) of the records.
-    ///
-    /// # Panics
-    ///
-    /// Always: the port has no affine g node (task N.3).
-    fn affine_perform() -> ! {
-        not_in_slice(
-            "the constructor of DCM2_affine_g_node in DCM2_affine_search::perform",
-            0x35_ff20,
-            "N.3",
-        )
     }
 
     /// The searches of `DCM2_scale_or_affine(a1, a2, a3, a4, a5, a6)` (0x95a4d0), which `verify` of a split marker

@@ -72,7 +72,7 @@ impl<F: Application> System<F> {
     ///
     /// For the geometry tests of the cases 0, 1, 4, and 16 in a localised mode (task K.5), for an end of the case 2
     /// or 8 that is not a point or a line, and where [`Self::d_scalable`] and [`Self::conflicting_bonds`] panic.
-    fn affine_possible_key(&self, search: &Search) -> Option<(i32, i32)> {
+    pub(super) fn affine_possible_key(&self, search: &Search) -> Option<(i32, i32)> {
         let n = search.affine_counts[0];
         let mut r = Records {
             first: [None; 2],

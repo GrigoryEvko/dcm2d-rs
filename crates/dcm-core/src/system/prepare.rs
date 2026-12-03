@@ -980,6 +980,11 @@ impl<F: Application> System<F> {
             self.erase_scalable_node(g);
             return;
         }
+        // Slot 55 of an affine g node is the same function (0x35c7b0).
+        if self.g_nodes[g].affine.is_some() {
+            self.erase_affine_node(g);
+            return;
+        }
         let node = &self.g_nodes[g];
         if !self.geometries[node.geometry].is_not_geometry() {
             let slots = &mut self.geometries[node.geometry].slots;

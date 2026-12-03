@@ -331,7 +331,7 @@ impl<F: Application> System<F> {
             next
         } else {
             if let Some(h) = rung_bond {
-                self.ladder_prune_rung(ladder, a3, rung, h, hits, result);
+                self.ladder_prune_rung(ladder, rung, h, hits, result);
             }
             for d in [rung.d1, rung.d2].into_iter().flatten() {
                 if self.d_nodes[d].kind.0 != SYMMETRY_STAR_D {
@@ -351,8 +351,7 @@ impl<F: Application> System<F> {
     }
 
     /// The prune mode of the body (decompiled lines 320 to 441, the call at 0xa9f17c thru the prune at 0xa9f64c) for
-    /// the rung bond `h` of the rung d node D. `a3` is the ladder bond of this level (v92), and `result` is v97. O(1)
-    /// plus the prune.
+    /// the rung bond `h` of the rung d node D. `result` is v97. O(1) plus the prune.
     ///
     /// D is not pruned if it is in `hits`, if it has the bit 1 of +296, or if `symmetric_help_points` gives 0. For a
     /// COINCIDENT, also if a symmetry star d node of a side (the type 40) has no active centre component (slot 304,
@@ -376,19 +375,21 @@ impl<F: Application> System<F> {
     fn ladder_prune_rung(
         &mut self,
         ladder: &Ladder,
-        a3: Option<Id<Bond>>,
         rung: Rung,
         h: Id<Bond>,
         hits: &mut HashSet<Id<DNode>>,
         result: &mut bool,
     ) {
         let d = self.bonds[h].d_node;
-        let a3 = a3.expect("a rung bond in the prune mode comes with a ladder bond a3 (v92)");
+        // v92 is the first bond (+120) of the d node of the ladder (+32), which the function reads at its start
+        // (decompiled line 123), not the ladder bond a3 (v94) of this level. Measured in the CAD model 15518: a rung
+        // bond of the first level (no a3) gets these tests.
+        let first = ladder.first;
         let star_d = |x: Option<Id<DNode>>| x.filter(|&x| self.d_nodes[x].kind.0 == SYMMETRY_STAR_D);
         let no_centre = |x: Option<Id<DNode>>| star_d(x).is_some_and(|x| !self.star_active_centre(x));
         let act = !hits.contains(&d)
             && self.d_nodes[d].flags & D_FLAG_2 == 0
-            && self.symmetric_help_points(ladder.p, a3, h)
+            && self.symmetric_help_points(ladder.p, first, h)
             && !(self.d_nodes[d].kind == ConstraintKind::COINCIDENT && (no_centre(rung.d1) || no_centre(rung.d2)))
             && self.prune_symmetric_parameters(ladder.p, h);
         if act {
