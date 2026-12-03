@@ -327,7 +327,11 @@ impl<F: Application> System<F> {
         for record in &plan.pseudo_fixed_line_loops {
             push(self, added(&record.steps));
         }
-        for record in &plan.implied_coincidence_loops {
+        for record in plan
+            .implied_coincidence_loops
+            .iter()
+            .chain(&plan.zero_equal_distance_loops)
+        {
             let mut nodes = added(&record.steps);
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
