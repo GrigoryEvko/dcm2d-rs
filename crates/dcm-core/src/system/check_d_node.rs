@@ -420,19 +420,51 @@ impl<F: Application> System<F> {
     }
 
     /// `regenerate_for_check(g)` (0x2dad10): a parametric, a spline, or a conic (the offset base has the type 4, 5, or
-    /// 6) gets its computed shape. The other nodes do not change. O(1).
+    /// 6) gets its computed shape. The other nodes do not change. O(n) in the control points.
+    ///
+    /// The offset base (slot 13 of the node data) is the node itself, because the port has no offset tree. If the base
+    /// is a regenerated parametric (`a_regenerated_parametric(false)`), the geometry of its original (slot 62) gets
+    /// the "computed" copy of the apply state: `DCM2_spline::set_from_computed` (0x5dd3b0) for a spline, or
+    /// `DCM2_conic::set_from_computed` (0x306be0) for a conic. Then `DCM2_geometry::zero_transform(false)` (0x5b5620)
+    /// of that geometry. Else the walk of the split children (`child(i)`, from 0) looks for a child whose base is a
+    /// regenerated parametric, and a node with no such child does not change.
+    ///
+    /// Measured with `gdb` in the CAD seed 16185: the node is a spline, `a_regenerated_parametric` gives 1, and the
+    /// original calls `set_from_computed` and `zero_transform(false)` of the spline.
     ///
     /// # Panics
     ///
-    /// For a parametric, a spline, or a conic (task CC.2).
-    fn regenerate_for_check(&self, g: Option<Id<GNode>>) {
-        if let Some(g) = g {
-            let t = self.geometry(g).kind.0;
-            assert!(
-                !(4..=6).contains(&t),
-                "regenerate_for_check (0x2dad10) of the geometry type {t} comes with task CC.2"
-            );
+    /// For a parametric (the type 4: `apply_shape_change` and `zero_transforms`) and for a split child that is a
+    /// regenerated parametric (`zero_transform(true)`): task CC.2.
+    pub(crate) fn regenerate_for_check(&mut self, g: Option<Id<GNode>>) {
+        let Some(g) = g else {
+            return;
+        };
+        let kind = self.geometry(g).kind;
+        if !(4..=6).contains(&kind.0) {
+            return;
         }
+        if !self.a_regenerated_parametric(g, false) {
+            let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+            assert!(
+                children.iter().all(|&c| !self.a_regenerated_parametric(c, false)),
+                "regenerate_for_check (0x2dad10) of a split child that is a regenerated parametric comes with task \
+                 CC.2"
+            );
+            return;
+        }
+        let original = self.split_original(g);
+        match kind {
+            GeometryKind::SPLINE => {
+                let index = super::spline_regenerate::computed_index(self.globals.apply_state);
+                let spline = self.spline_mut(original);
+                spline.curve = spline.computed[index].clone();
+                spline.update_limits();
+            }
+            GeometryKind::CONIC => self.conic_set_from_computed(original),
+            _ => panic!("regenerate_for_check (0x2dad10) of a parametric (the type 4) comes with task CC.2"),
+        }
+        self.zero_transform(original);
     }
 
     /// `DCM2_idimension_system::check_d_node(d)` (0x2db8a0) in the partition `p`, for the d node of a check on two
@@ -463,13 +495,12 @@ impl<F: Application> System<F> {
     ///    active bond of two (the counter +16 of the list +168 is 1 and the list has two nodes), no active cf, and
     ///    a line at the other end of its first bond.
     ///
-    /// The byte +139 of the g2 globals (set around the regenerate steps) has no reader in the port: the regenerate
-    /// steps stop by name for the curves that read it.
+    /// The byte +139 of the g2 globals (set around the regenerate steps) has no reader in the port.
     ///
     /// # Panics
     ///
-    /// For the types 13, 14, and 31 (their third and fourth geometries), for an end of the type 4, 5, or 6
-    /// ([`Self::regenerate_for_check`]), and for the panics of the measures. A SYMMETRIC goes to
+    /// For the types 13, 14, and 31 (their third and fourth geometries), for the panics of
+    /// [`Self::regenerate_for_check`], and for the panics of the measures. A SYMMETRIC goes to
     /// [`Self::check_symmetric_d_node`].
     pub(crate) fn check_d_node(&mut self, p: Id<Partition>, d: Id<DNode>) -> i32 {
         let v2 = self.d_nodes[d].kind.0;

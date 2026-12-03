@@ -505,16 +505,17 @@ impl<F: Application> System<F> {
     /// for a d node that is not a dimension (`DCM2_v_node::a_dimension`, 0xb86360). O(log n) in the renormalised d
     /// nodes.
     ///
-    /// # Panics
-    ///
-    /// For a renormalised d node: `DCM2_renormalise_d_node::fixed_value` (0x402a60) comes with task B.4.
+    /// A renormalised d node has its own slot (`DCM2_renormalise_d_node::fixed_value`, 0x402a60): a d node that is
+    /// not a dimension gives `true`. Else the result is slot 147 (`between_rigid(false)`, [`Self::d_between_rigid`])
+    /// of the d node or of its partner (slot 163, `renormalise_partner`, +312). Each renormalised d node has the base
+    /// slots 147 and 163.
     pub(crate) fn d_fixed_value(&self, d: Id<DNode>) -> bool {
-        assert!(
-            !self.split_nodes.renormalised.contains_key(&d),
-            "DCM2_renormalise_d_node::fixed_value (0x402a60) comes with task B.4"
-        );
         let node = &self.d_nodes[d];
-        node.rigid || !crate::numeric::cache::a_dimension(node.kind)
+        let dimension = crate::numeric::cache::a_dimension(node.kind);
+        let Some(r) = self.split_nodes.renormalised.get(&d) else {
+            return node.rigid || !dimension;
+        };
+        !dimension || self.d_between_rigid(d, false) || self.d_between_rigid(r.partner, false)
     }
 
     /// The case 2 of the switch of `passify_unusable_dimensions` (decompiled lines 148 to 188): an end is frozen. O(1),
