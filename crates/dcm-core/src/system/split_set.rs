@@ -27,7 +27,7 @@ use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 
 /// Panic for a branch of the split child of a set that the scenarios of task B.5 do not take.
 fn not_ported(function: &str, address: u32) -> ! {
@@ -270,7 +270,7 @@ impl<F: Application> System<F> {
     }
 
     /// The root of the split parents of `g`: slot 48 (`parent`) until a node has no parent. O(d) in the depth.
-    fn split_root(&self, g: Id<GNode>) -> Id<GNode> {
+    pub(super) fn split_root(&self, g: Id<GNode>) -> Id<GNode> {
         let mut x = g;
         while let Some(&parent) = self.split_nodes.parent.get(&x) {
             x = parent;
@@ -287,19 +287,21 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_set_g_node::erase()` (slot 21, 0x961d90) of the split child `g` of a set with no member: the types tables,
-    /// the direction alignment table, and the passive repository have no state in the port. Then the base erase
-    /// ([`Self::erase_plain_g_node`]) and the member list. O(1).
+    /// `DCM2_set_g_node::erase()` (slot 21, 0x961d90) of the split child `g` of a set: the types tables, the direction
+    /// alignment table, and the passive repository have no state in the port. O(m) in the members.
     ///
-    /// # Panics
-    ///
-    /// For a set child with a member.
+    /// `remove_members_from_set` (0x72db10) calls `DCM2_g_node::remove_set` (0x5e73c0) of each member, which clears
+    /// its set of the application. Then `DCM2_node_list::move_to_list` moves the members into the list of `g`: the
+    /// member list of a set child in `clean_up_nodes` holds only the originals that `restore_set_members` (0x95d290)
+    /// put there, and they take the position of `g` in their sequence, as for an internal set. Then the base erase
+    /// ([`Self::erase_plain_g_node`]) and the member list.
     pub(super) fn erase_set_split_child(&mut self, g: Id<GNode>) {
         let members = self.set_members_list(g);
-        assert!(
-            self.g_lists[members].is_empty(),
-            "the erase of the split child of a set with a member (0x961d90) comes with task B.5"
-        );
+        let list = self.g_nodes[g].links.list_field();
+        for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
+            self.g_nodes[m].original_set = None;
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, Some(g));
+        }
         self.erase_plain_g_node(g);
         self.set_lists.remove(&members);
         self.g_lists.remove(members);
