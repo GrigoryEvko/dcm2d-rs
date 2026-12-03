@@ -23,10 +23,10 @@
 //!     (`create_coi_to_side_midpoint`, 0xa4bdf0), `imply_equal_distance_symmetries` (0xa6b2d0),
 //!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
 //!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860). The case 1 of
-//!     `imply_extra_symmetries` and the case 4 of `midpoint_occs` (`midpoints_imply_parallel_case_4_from_vertex`,
-//!     0xa52a80) are ports, and the others are guards. The guards of `imply_equivalences` and of the
-//!     rectangles are in this module, and the other guards (also the cases 2 to 4 of `imply_extra_symmetries`) are in
-//!     the module `symmetry_late_guards`. Two rules have no guard:
+//!     `imply_extra_symmetries`, the case 4 of `midpoint_occs` (`midpoints_imply_parallel_case_4_from_vertex`,
+//!     0xa52a80), and `imply_equivalences` up to the make of a concentric leader are ports, and the others are
+//!     guards. `imply_equivalences` and the guard of the rectangles are in this module, and the other guards (also
+//!     the cases 2 to 4 of `imply_extra_symmetries`) are in the module `symmetry_late_guards`. Two rules have no guard:
 //!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `midpoint_occs`), and
 //!     `midpoint_circle_lines`. A guard of `midpoint_circle_lines` up to the decompiled line 271 (a point P and its
 //!     image on a line M with a TANGENT that meets the axis, a line through P, and a point on it whose star line
@@ -815,7 +815,7 @@ impl<F: Application> System<F> {
         for list in [dimensions, system] {
             made |= self.imply_extra_symmetries(p, list);
         }
-        self.guard_imply_equivalences(system);
+        made |= self.imply_equivalences(system);
         self.guard_directions_across_axes(system);
         self.guard_ellipse_self_symmetries(p, system);
         for list in [dimensions, system] {
@@ -834,21 +834,21 @@ impl<F: Application> System<F> {
         made
     }
 
-    /// The guard of `imply_equivalences(list, list, a3)` (0xa6ed80) with `a3` false and true. O(d·s²).
+    /// `imply_equivalences(list, list, a3)` (0xa6ed80) with `a3` false and then true. The result is `true` if a call
+    /// made a d node. O(d·s²).
     ///
     /// For each type 41 d node of `list` that is not ignored, with an active first bond and an axis X (slot 287) with
     /// no flag: the identicals of X get the flag. Each active type 41 bond of X gives two entries, (A, O) and (O, A),
     /// of its star. An end of a concentric geometry has the key 2·c (c the concentric class +152), and the
     /// concentric points (`concentric_point(0)`) replace the two nodes. An angular end (a line) has the key 2·c (c
     /// the parallel class +148), or 1 − 2·c with the bit 0x40000000 of c. A key 0 gives no entry. Two entries whose
-    /// keys have one half pair the two other ends.
+    /// keys have one half pair the two other ends ([`Self::equivalence_groups`]).
     ///
     /// # Panics
     ///
-    /// For a pair of other ends that are not in one identity class, and not concentric (for the concentric
-    /// geometries) or not parallel (for the lines): `my_set`, `relative_alignment`, `causes_tc_contradiction`,
-    /// `non_coi_fixed_points`, and the make come with task B.4.
-    fn guard_imply_equivalences(&self, list: Id<NodeList<DNode>>) {
+    /// As [`Self::equivalence_groups`].
+    fn imply_equivalences(&mut self, list: Id<NodeList<DNode>>) -> bool {
+        let mut made = false;
         for ellipses in [false, true] {
             let mut flagged = Vec::new();
             for d in self.ibs_axis_stars(list) {
@@ -859,9 +859,10 @@ impl<F: Application> System<F> {
                 self.flag_identicals_in_order(axis, &mut flagged);
                 let mut entries = self.equivalence_entries(axis, ellipses);
                 entries.sort_by_key(|entry| entry.key);
-                self.guard_equivalence_groups(&entries, ellipses);
+                made |= self.equivalence_groups(d, &entries, ellipses, list);
             }
         }
+        made
     }
 
     /// The entries of `imply_equivalences` (0xa6ed80, decompiled lines 133 to 203) of the axis `axis`: two entries for
@@ -894,6 +895,7 @@ impl<F: Application> System<F> {
                         end,
                         partner,
                         axis,
+                        d,
                     });
                 }
             }
@@ -905,16 +907,31 @@ impl<F: Application> System<F> {
     /// entry of each group of keys with one half pairs with each other entry of the group. O(s).
     ///
     /// For the leader i and the entry j, with the axes of their stars: `my_set` (null in the port) passes, and
-    /// `relative_alignment` of the two axes must not be 0. A concentric leader (not with `ellipses`) makes the
-    /// IDENTICAL (two points) or the CONCENTRIC of the partners if they are not in one class, not concentric, and
-    /// `allowed_implication` passes. An angular leader makes the PARALLEL or the PERPENDICULAR of the partners if
-    /// they are not parallel and not perpendicular.
+    /// `relative_alignment` of the two axes must not be 0. With Fi and Fj the partners and Ei and Ej the ends:
+    ///
+    /// - A concentric leader (not with `ellipses`) makes the IDENTICAL (two points) or the CONCENTRIC of Fj and Fi if
+    ///   they are not in one class, not concentric, and `allowed_implication` passes (refer to the panics).
+    /// - An angular leader makes the PARALLEL of Fj and Fi if Ej and Ei are parallel (the class +148), else the
+    ///   PERPENDICULAR (`5 − parallel(Ej, Ei)`), if Fj and Fi are not parallel and not perpendicular:
+    ///   `make_constraint(Fj, kind, Fi, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0,
+    ///   [`Self::make_triangle_constraint`]).
+    ///
+    /// After a make, with `collect_constraint_loops(0)`, the loop (named "imply_extra_symmetries_case_1" in the
+    /// original) has the path of the component 1 from Ej to Ei if the two are directed (`stack_equivalence_path`), the
+    /// type 41 d node `d` of the walk, the star of the entry j, and the new d node. O(s) plus the makes.
     ///
     /// # Panics
     ///
-    /// Where the rule can make a d node: `causes_tc_contradiction`, `non_coi_fixed_points`, and the makes come with
+    /// For a make of a concentric leader: `causes_tc_contradiction`, `non_coi_fixed_points`, and the make come with
     /// task B.4. Also for an alignment table that the port does not have.
-    fn guard_equivalence_groups(&self, entries: &[EquivalenceEntry], ellipses: bool) {
+    fn equivalence_groups(
+        &mut self,
+        d: Id<DNode>,
+        entries: &[EquivalenceEntry],
+        ellipses: bool,
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
+        let mut made = false;
         let mut i = 0;
         while i < entries.len() {
             let leader = entries[i];
@@ -931,15 +948,37 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let (fi, fj) = (leader.partner, other.partner);
-                let acts = if concentric {
-                    !self.ibs_one_class(fj, fi) && !self.concentric(fj, fi) && self.allowed_implication(fj, fi)
+                if concentric {
+                    let acts =
+                        !self.ibs_one_class(fj, fi) && !self.concentric(fj, fi) && self.allowed_implication(fj, fi);
+                    assert!(
+                        !acts,
+                        "the make of a concentric leader of imply_equivalences (0xa6ed80) comes with task B.4"
+                    );
+                    continue;
+                }
+                if self.g_parallel(fj, fi) || self.perpendicular(fj, fi) {
+                    continue;
+                }
+                let kind = if self.g_parallel(other.end, leader.end) {
+                    ConstraintKind::PARALLEL
                 } else {
-                    !self.g_parallel(fj, fi) && !self.perpendicular(fj, fi)
+                    ConstraintKind::PERPENDICULAR
                 };
-                assert!(!acts, "the make of imply_equivalences (0xa6ed80) comes with task B.4");
+                let new = self.make_triangle_constraint(fj, fi, kind, list);
+                if self.collect_constraint_loops(p, 0) {
+                    let mut members = Vec::new();
+                    if self.directed(other.end) && self.directed(leader.end) {
+                        members.extend(self.equivalence_path(other.end, leader.end, GComp::DIRECTION));
+                    }
+                    members.extend([d, other.d, new]);
+                    self.partitions[p].plan.symmetry_star_loops.push(members);
+                }
+                made = true;
             }
             i = j;
         }
+        made
     }
 
     /// `imply_extra_symmetries(list, system)` (0xa79110): for each type 41 d node of `list` that is not ignored, with
@@ -1083,6 +1122,8 @@ struct EquivalenceEntry {
     partner: Id<GNode>,
     /// The axis of the star (the node of the first bond of the type 41 d node)
     axis: Id<GNode>,
+    /// The type 41 d node of the bond of the axis
+    d: Id<DNode>,
 }
 
 /// The bonds of one make of `imply_symmetries_from_self_syms` (0xa603b0).

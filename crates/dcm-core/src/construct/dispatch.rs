@@ -785,7 +785,7 @@ impl<'a> GeometrySolver<'a> {
     /// | 29, 41 | `DCM2_t_1ax_1ds` gives 2 and does not change T, if the angle flags agree with the row. Else 0 |
     /// | 42 | `DCM2_t_1ax_1dx` gives 2 and does not change T, if one bond is an angle. Else 0 |
     /// | 28 | the same angle flags: 0 if A +144 is not 0, else 0 (`DCM2_t_2ds`) or `DCM2_t_2as` (task B.4). Different flags: `DCM2_t_1as_1ds` (task B.4) |
-    /// | 3, 39 | 0 if the class-3 bond is not an angle, else `DCM2_t_1ax_1d` (task B.4) |
+    /// | 3, 39 | 0 if the class-3 bond is not an angle, else [`super::symmetry_star::t_1ax_1d`] with the class-3 bond first |
     /// | 18, 66 | 0 if the class-5 bond is an angle, else `DCM2_t_1gp_1a` with the class-5 bond first ([`super::pattern_star::t_1gp_1a`]) |
     /// | 19, 79 | 0 if the class-6 bond is an angle, else `DCM2_t_1np_1a` (task B.4) |
     /// | 70 | 0 unless the angle and distance bytes pair, else `DCM2_t_1ap_1cp` (task B.4) |
@@ -835,7 +835,8 @@ impl<'a> GeometrySolver<'a> {
             26 => super::symmetry_star::t_1as_1d(ba, bb, root, t),
             3 if !bb.angle() => TStatus::Failed,
             39 if !ba.angle() => TStatus::Failed,
-            3 | 39 => not_ported("DCM2_t_1ax_1d", 0xb2_cc70, "B.4"),
+            3 => super::symmetry_star::t_1ax_1d(bb, ba, t),
+            39 => super::symmetry_star::t_1ax_1d(ba, bb, t),
             5 | 65 => not_ported("DCM2_t_1gp_1d", 0x7b_c800, "B.4"),
             6 | 78 => not_ported("DCM2_t_1np_1d", 0x7b_d290, "B.4"),
             7 | 91 => not_ported("DCM2_t_1rte_1d", 0x94_9ac0, "B.4"),
