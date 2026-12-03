@@ -193,12 +193,32 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idim_sys_manager::invalid_m_and_e_input_data(n, gns)` (0x693540): `true` for an equal distance size
     /// (slot 270, `equal_dist`), a pattern reference node (the types 16 and 17), or a relative transform node (the
-    /// type 26). The original sends a debug message, which gives no callback. O(n).
+    /// type 26). The first such node, from the start of `nodes`, sends the debug message of its kind (slot 114 of the
+    /// frustum wrapper, `integration_debug_message` with `DCM_DEBUG_MESSAGE_INVALID_ARGUMENT`, measured in the `wide`
+    /// model of the seed 12669, size 30). O(n).
     #[must_use]
     pub fn invalid_move_input(&self, nodes: &[Id<GNode>]) -> bool {
-        nodes
-            .iter()
-            .any(|&g| self.g_nodes[g].equal_size.is_some() || matches!(self.geometry(g).kind.0, 16 | 17 | 26))
+        let reason = nodes.iter().find_map(|&g| {
+            if self.g_nodes[g].equal_size.is_some() {
+                Some(c"move and evaluate does not support changes to DCM_DISTANCE_SIZE g_nodes")
+            } else {
+                match self.geometry(g).kind.0 {
+                    16 | 17 => Some(c"move and evaluate does not support changes to pattern reference nodes"),
+                    26 => Some(c"move and evaluate does not support changes to relative transform nodes"),
+                    _ => None,
+                }
+            }
+        });
+        let Some(reason) = reason else {
+            return false;
+        };
+        self.app.integration_debug_message(
+            self.ds_app,
+            dcm_types::enums::DebugMessageType::InvalidArgument,
+            c"invalid input data",
+            reason,
+        );
+        true
     }
 
     /// `DCM2_idim_sys_manager::update_moved_internal_parametrics(n, gns, mats)` (0x6931b0). The result is `true`

@@ -46,7 +46,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the entry of the functions that the port does not have: `DCM2_variable_circle_set_g_g_g_root` (three bonds)
-    /// and `DCM2_dimension_data::reset_given` (the result −1 with bonds): task K.3. A linear pattern node (the type 16)
+    /// and `DCM2_dimension_data::reset_given` of a help point (the result −1 with bonds): task K.3. A linear pattern node (the type 16)
     /// goes to [`Self::ctf_solve_linear_pattern_simultaneous`] after the test of the bond count.
     pub(super) fn ctf_solve_simultaneous_case(
         &mut self,
@@ -124,6 +124,7 @@ impl<F: Application> System<F> {
                 self.set_g_status(e, SIMULTANEOUS_STATUS);
             }
         }
+        let construction: Vec<Id<Bond>> = (0..count).map(|i| top(bonds, i)).collect();
         let mut t = Transform2d::IDENTITY;
         let solved_t = match freedoms {
             2 => {
@@ -153,7 +154,7 @@ impl<F: Application> System<F> {
         // 0x4f2b9e: the statuses go back after the construction, and again at the end (0x4f2df3).
         self.ctf_restore_sizes(&statuses);
         if !solved_t {
-            return self.ctf_simultaneous_failure(freedoms);
+            return self.ctf_simultaneous_failure(freedoms, &construction);
         }
         self.ctf_transform_stack(identicals, &t);
         let mut fixed = Vec::new();
@@ -179,7 +180,7 @@ impl<F: Application> System<F> {
                     for &x in identicals {
                         self.g_nodes[x].number = 0;
                     }
-                    let result = self.ctf_simultaneous_failure(freedoms);
+                    let result = self.ctf_simultaneous_failure(freedoms, &construction);
                     self.ctf_restore_sizes(&statuses);
                     return result;
                 }
@@ -198,16 +199,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The end with the result −1 (0x4f3006): `DCM2_dimension_data::reset_given` for the ends of the bonds of the
-    /// construction, which are the first two bonds for f 2. With no bond in the construction (each other f) the result
-    /// is −1. O(1).
+    /// The end with the result −1 (0x4f3006): `DCM2_dimension_data::reset_given(g)` (0x384c80) for the two ends of the
+    /// d nodes of the bonds of the construction, which are the two bonds `construction` from the top for f 2. With no
+    /// bond in the construction (each other f) the result is −1. O(1).
+    ///
+    /// `reset_given(g)` clears bit 0 of +36 of the help point of the data (+32 or +40) whose geometry (+16) is `g`.
+    /// With no help point at an end, it does nothing.
     ///
     /// # Panics
     ///
-    /// At `DCM2_dimension_data::reset_given` for f 2: task K.3.
-    fn ctf_simultaneous_failure(&self, freedoms: i32) -> i32 {
+    /// For f 2 and a d node with a help point: the given bit of the help point is not ported (task K.3).
+    fn ctf_simultaneous_failure(&self, freedoms: i32, construction: &[Id<Bond>]) -> i32 {
         if freedoms == 2 {
-            not_ported("DCM2_dimension_data::reset_given in solve_simultaneous_case", 0x4f_3006);
+            for &h in construction.iter().take(2) {
+                if self.d_nodes[self.bonds[h].d_node].data.help_points.contains(&true) {
+                    not_ported(
+                        "DCM2_dimension_data::reset_given of a help point in solve_simultaneous_case",
+                        0x4f_3006,
+                    );
+                }
+            }
         }
         SIMULTANEOUS_STOP
     }

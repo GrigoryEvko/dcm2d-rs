@@ -90,9 +90,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. The g2 globals of the partition become active. In the state 0, the state is the last state (g2 +4) during
     ///    the call (`DCM2_apply_transforms`).
-    /// 2. A public variable gives the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0], the first value is the transform of its
-    ///    scalar freedom, and the other values are 0.0. The result is 2 if that value is not zero to the linear
-    ///    accuracy, else 0.
+    /// 2. A node whose slot 268 (`equal_scalar`) is not null gives the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0], the first
+    ///    value is the transform of its scalar freedom (`DCM2_scalar_freedom::transform`, the object +208), and the
+    ///    other values are 0.0. The result is 2 if that value is not zero to the linear accuracy, else 0. These nodes
+    ///    are a public variable and an equal size with a scalar freedom (a `DCM2_equal_scalar`, for example the size
+    ///    of the application of the type 11), but not a `DCM2_equal_der`.
     /// 3. Else the transform of the geometry in the state ([`crate::model::view::TransformSlots::read`]) gives the
     ///    matrix, the values, and the bits of [`Transform2d::output_values`] with the relative tolerance and the
     ///    linear accuracy. Then the inversion bits, and for the type 10 the two scale values 1.0 with no scale bits.
@@ -117,8 +119,11 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         // The decompiled lines 64 thru 80: a split child on the substitution stack gives its transform.
         let g = self.find_substitute(p, g);
+        let scalar = (self.g_nodes[g].equal_size.as_deref()).filter(|es| es.vector.is_none());
         let result = if let Some(variable) = self.g_nodes[g].public_variable.as_ref() {
             self.variable_enquiry(variable.transform_in(state))
+        } else if let Some(es) = scalar {
+            self.variable_enquiry(crate::model::scalar_freedom::transform(&es.transforms, state))
         } else {
             let geometry = self.geometry(g);
             assert!(

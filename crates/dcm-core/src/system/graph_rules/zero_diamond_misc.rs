@@ -530,7 +530,7 @@ impl<F: Application> System<F> {
     ///
     /// For an equal size with an identity bond: the util also walks the equal sizes of the identicals
     /// (`stack_all_identicals`).
-    fn diamond_test_definitely_non_zero_distance(&self, d: Id<DNode>) -> bool {
+    pub(super) fn diamond_test_definitely_non_zero_distance(&self, d: Id<DNode>) -> bool {
         if self.an_internal_equal_distance(d) {
             let size = self
                 .equal_size_of_d(d)

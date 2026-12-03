@@ -31,8 +31,10 @@ use std::collections::{HashMap, HashSet};
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::{CircleLoopStep, IdenticalCircleLoop};
 use crate::branch::jb;
 use crate::construct::geometry::BondGeometry;
+use crate::construct::midstar::lines_intersect;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
@@ -40,7 +42,9 @@ use crate::model::transform::Transform2d;
 use crate::model::view::TransformSlots;
 use crate::numeric::cache::a_dimension;
 use crate::numeric::identity::ParallelMode;
+use crate::system::effectively_fixed::geometries_coincident;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
+use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
 /// Bit 0 of the d node flag word +296: an identity (`set_identity`).
@@ -153,15 +157,20 @@ impl<F: Application> System<F> {
     ///    bond goes on the stack. Else the bond of the walk goes on the stack. A fixed point of line 747 and its
     ///    identicals get the flag v260.
     /// 3. With the two bonds, `solve_geometry` ([`Self::solve_geometry`]). A solution gives the query of the fixed
-    ///    points near the solved line ([`Self::points_near_line`]). A point with `all_coincident_to` (the same test
-    ///    as [`Self::coincident_to`]) or with the flag v260 goes.
+    ///    points near the solved line ([`points_near_line`]), in the order of the query. A point c goes with
+    ///    `all_coincident_to(v, c)` ([`Self::all_coincident_to`]), with the flag v260, or if
+    ///    `DCM2_geometries_coincident(solved, c, L, A)` (0x5c4ab0, [`geometries_coincident`]) is `false`. Then the
+    ///    tests of [`Self::implied_point_off_line`], [`Self::valid_intersection_on`], and
+    ///    [`Self::implied_point_on_pushed`]. A point that `allowed_implication(v, c)` ([`Self::allowed_implication`])
+    ///    accepts gets the COINCIDENT of [`Self::make_line_point_coincident`], and its identicals get the flag v260.
     /// 4. The erase of the d node of line 671, then of line 747 ([`Self::erase_implied_d_node`]).
+    ///
+    /// The result is `true` if step 3 made a COINCIDENT (the low byte of v276).
     ///
     /// # Panics
     ///
     /// For the parity of a TANGENT to a circle on an identical line (`stack_d_nodes_on_path`, decompiled line 854),
-    /// and for a candidate point that the tests of step 3 keep (`DCM2_geometries_coincident`, 0x5c4ab0, and the steps
-    /// to `make_constraint`): task X.6.
+    /// and for the panics of [`Self::make_line_point_coincident`]: task X.6.
     fn implied_coincidences_of_line(
         &mut self,
         v: Id<GNode>,
@@ -191,7 +200,8 @@ impl<F: Application> System<F> {
                 break;
             }
         }
-        if implied.first.is_some() && implied.second.is_some() {
+        let mut made = false;
+        if let (Some(first), Some(second)) = (implied.first, implied.second) {
             let stack: Vec<Id<Bond>> = implied.pushed.iter().rev().copied().collect();
             for &h in &stack {
                 let tangent = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::TANGENT;
@@ -208,20 +218,179 @@ impl<F: Application> System<F> {
                 let base = solved.line_base_point(&view);
                 let direction = solved.line_direction(&view, true, true);
                 let tolerance = self.globals.resolutions.linear;
-                for i in points_near_line(positions, base, direction, tolerance) {
-                    let c = points[i];
-                    assert!(
-                        self.coincident_to(v, c) || implied.flagged.contains(&c),
-                        "DCM2_geometries_coincident (0x5c4ab0) and the implied COINCIDENT of \
-                         DCM2_add_implied_line_point_coincidences (0x9f2340) come with task X.6"
-                    );
+                let candidates = points_near_line(positions, base, direction, tolerance);
+                let unit = solved.line_direction(&view, true, true).normalised();
+                for c in candidates.into_iter().map(|i| points[i]) {
+                    let r = self.globals.resolutions;
+                    if self.all_coincident_to(v, c)
+                        || implied.flagged.contains(&c)
+                        || !geometries_coincident(&solved, &self.bond_geometry(c), r.linear, r.angular, &view)
+                    {
+                        continue;
+                    }
+                    let position = self.bond_geometry(c).value(&view);
+                    if self.implied_point_off_line(v, position, unit)
+                        || !self.valid_intersection_on(c, position, v, &solved)
+                        || !self.implied_point_on_pushed(v, c, &stack)
+                    {
+                        continue;
+                    }
+                    if !self.allowed_implication(v, c) {
+                        continue;
+                    }
+                    self.make_line_point_coincident(v, c, system, [first, second]);
+                    self.flag_active_identicals(c, &mut implied.flagged);
+                    made = true;
                 }
             }
         }
         for d in implied.made.into_iter().flatten() {
             self.erase_implied_d_node(d);
         }
-        false
+        made
+    }
+
+    /// The loop of the active bonds of the line `v` for one candidate point (the decompiled lines 1110 thru 1153):
+    /// `true` if a bond rejects the point at `position`. O(b) for b bonds, plus the searches.
+    ///
+    /// `store_all_active(v)` gives the bonds, from the top. A bond whose d node has one row (slot 64) and the effective
+    /// type DISTANCE (slot 155), to a point q, gets `find_fixed_in_set(q, 1)` with a new flag. A fixed node f that is
+    /// not dragged directly, with its position F (slot 169) at L or more from `position`, rejects the point if
+    /// `|D3U_normalise(F − position) × unit| > A`. `unit` is the unit direction of the solved line, L and A the
+    /// resolutions of the manager globals (+88 and +96).
+    fn implied_point_off_line(&self, v: Id<GNode>, position: Vec2, unit: Vec2) -> bool {
+        let mut active = Vec::new();
+        self.store_active_bonds(v, None, &mut active);
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        active.iter().rev().any(|&h| {
+            let d = self.bonds[h].d_node;
+            if self.d_rows(d) != 1 || self.d_effective_type(d) != ConstraintKind::DISTANCE {
+                return false;
+            }
+            let q = self.other_node(h);
+            if self.geometry(q).kind != GeometryKind::POINT {
+                return false;
+            }
+            let Some(f) = self.find_fixed_in_set_of(q, CONCENTRIC_BONDS, &mut Vec::new()) else {
+                return false;
+            };
+            if self.being_dragged_directly(f, false) {
+                return false;
+            }
+            let at = self.bond_geometry(f).value(&view);
+            // The decompiled test is `L <= length`, thus a NaN length does not reject the point.
+            let far = r.linear <= (at - position).length();
+            if !far {
+                return false;
+            }
+            let towards = (at - position).normalised();
+            towards.cross(unit).abs() > r.angular
+        })
+    }
+
+    /// `DCM2_g_node_util::valid_intersection_point(c, v, solved)` (0x604500) with the copy geometry `solved` of the
+    /// line `v`: `false` if an active COINCIDENT of the point `c` (`store_all_active(6)`, from the top) goes to a fixed
+    /// line o, not in the identity class (+144, more than 0) of `v`, that intersects `solved` more than L from
+    /// `position` (slot 50 of `c`). `DCM2_lines_intersect(solved, o)` reads the base point and then the direction of
+    /// each line. O(b).
+    fn valid_intersection_on(&self, c: Id<GNode>, position: Vec2, v: Id<GNode>, solved: &BondGeometry) -> bool {
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let class = self.g_nodes[v].identity_class;
+        self.active_stack(c, ConstraintKind::COINCIDENT).into_iter().all(|h| {
+            let o = self.other_node(h);
+            if self.geometry(o).kind != GeometryKind::LINE
+                || self.g_nodes[o].fixed != FixedState::FIXED
+                || (class > 0 && self.g_nodes[o].identity_class == class)
+            {
+                return true;
+            }
+            let other = self.bond_geometry(o);
+            !lines_intersect(solved, &other, &view).is_some_and(|x| (x - position).length() > linear)
+        })
+    }
+
+    /// The test of the decompiled lines 998 thru 1031 for the candidate point `c` on the line `v`, with the stack of
+    /// the two implied bonds `stack` (the top first): `false` if the point is not at a valid distance. O(b).
+    ///
+    /// The other node C of the top bond must be a circle (the types 2 and 12) with `coincident_to(C, c)`, and the
+    /// vector w = `c − centre(C)` (slots 50 and 53) must have the length L or more. Else the result is `true`. Then
+    /// the other node B of the second bond: if `v` and B are parallel (the class +148), `|w · d| <= L`, and if they
+    /// are perpendicular, `|w × d| <= L`, with d the direction of B (slot 172).
+    fn implied_point_on_pushed(&self, v: Id<GNode>, c: Id<GNode>, stack: &[Id<Bond>]) -> bool {
+        let Some(&top) = stack.first().filter(|_| stack.len() > 1) else {
+            return true;
+        };
+        let circle = self.other_node(top);
+        if !matches!(self.geometry(circle).kind.0, 2 | 12) || !self.coincident_to(circle, c) {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let w = self.bond_geometry(c).value(&view) - self.bond_geometry(circle).value(&view);
+        if w.length() < linear {
+            return true;
+        }
+        let b = self.other_node(stack[1]);
+        let parallel = self.g_parallel(v, b);
+        let perpendicular = !parallel && self.g_perpendicular(v, b);
+        let d = self.bond_geometry(b).direction(&view);
+        (!parallel || w.dot(d).abs() <= linear) && (!perpendicular || w.cross(d).abs() <= linear)
+    }
+
+    /// The make of the decompiled lines 1033 thru 1098: the COINCIDENT between the line `v` and the point `c`, at the
+    /// head of the list `system`. O(1), plus the paths and the type classes.
+    ///
+    /// 1. With `collect_constraint_loops(0)`, a `DCM2_constraint_loop` ("DCM2_add_implied_line_point_coincidences")
+    ///    gets, for the bond h1 of the fixed line F1 and the bond h2 of the fixed geometry F2: `add_path(v, node of
+    ///    h1, 1)`, `add` of the d node of h1, `add_path(partner of h1, F1, 1)`, `add_path(v, node of h2, 1024)`,
+    ///    `add` of the d node of h2, and `add_path(partner of h2, F2, g_comp_rigid(partner))`.
+    /// 2. `DCM2_g_node::make_constraint(c, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
+    ///    (0x5f0ff0): the d node constructor, slot 39, and slot 51 (`initialise(0, true, false)`) with slot 52, slot
+    ///    258 (`set_alignment`), and slot 210 (`update_type_classes(true, true)`).
+    /// 3. `add_implied` of the new d node and `loop_complete`.
+    ///
+    /// # Panics
+    ///
+    /// For a new d node that counts as alignment specified (`process_new_constraint`, task X.6), and for a new d
+    /// node with the identity bit, which a line and a point cannot give.
+    fn make_line_point_coincident(
+        &mut self,
+        v: Id<GNode>,
+        c: Id<GNode>,
+        system: Id<NodeList<DNode>>,
+        [(h1, f1), (h2, f2)]: [(Id<Bond>, Id<GNode>); 2],
+    ) {
+        let p = self.partition_of(v);
+        let steps = self.collect_constraint_loops(p, 0).then(|| {
+            let (q1, q2) = (self.other_node(h1), self.other_node(h2));
+            let rigid = GComp::of_kind(self.geometry(q2).kind).rigid();
+            self.add_path_steps(vec![
+                CircleLoopStep::Path(v, self.bonds[h1].g_node, GComp::DIRECTION),
+                CircleLoopStep::Add(self.bonds[h1].d_node),
+                CircleLoopStep::Path(q1, f1, GComp::DIRECTION),
+                CircleLoopStep::Path(v, self.bonds[h2].g_node, GComp::LINE_OFFSET),
+                CircleLoopStep::Add(self.bonds[h2].d_node),
+                CircleLoopStep::Path(q2, f2, rigid),
+            ])
+        });
+        let d = self.make_unpruned_constraint(v, c, ConstraintKind::COINCIDENT, system);
+        self.set_alignment(d);
+        assert!(
+            !self.count_as_alignment_specified(d),
+            "process_new_constraint (0x85d640) of the COINCIDENT of DCM2_add_implied_line_point_coincidences \
+             (0x9f2340) comes with task X.6"
+        );
+        self.update_type_classes_of_new_d(p, d);
+        assert!(
+            self.d_nodes[d].flags & D_IDENTITY == 0,
+            "the identity bit of a COINCIDENT between a line and a point is not possible"
+        );
+        if let Some(steps) = steps {
+            let record = IdenticalCircleLoop { steps, implied: d };
+            self.partitions[p].plan.implied_coincidence_loops.push(record);
+        }
     }
 
     /// One bond `h` of the walk of 0x9f2340 (the decompiled lines 640 to 794). O(b) for b bonds of the searches.

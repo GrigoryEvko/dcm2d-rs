@@ -658,6 +658,49 @@ impl<F: Application> System<F> {
         Some(value.unwrap_or(0.0))
     }
 
+    /// `check_pattern(d, &status)` (0x6f7ff0, static) of `DCM2_idim_sys_manager::satisfied(d, linear, size)`: the
+    /// status of a PATTERNED d node, or `None` (the result 0) for a d node that is not PATTERNED (slot 219 gives null)
+    /// or whose pattern has a value of the application (slot 105, the byte +400). Then the caller uses slot 259. The
+    /// caller sets the resolutions of the query in the manager globals. O(d) in the d nodes of the partition, plus the
+    /// measures.
+    ///
+    /// 1. Each PATTERNED d node of the dimension list of the partition (+104), from the head, with the same pattern
+    ///    node goes onto a stack. `d` is one of them.
+    /// 2. A linear pattern (the type 16) gives [`Self::pattern_value_from_d_nodes`] (`cv_linear`, 0x6f7260) of the
+    ///    stack, from the top.
+    /// 3. No value gives `DCM_SS_NOT_SATISFIED`. Else slot 86 (`pattern_value(true)`) is kept, slot 211
+    ///    (`initialise_pattern_value`) writes the value, and `patterned_d_node_satisfied_in_ms` (0x6f7120,
+    ///    [`Self::patterned_satisfied_in_check`]) gives 3 or 1. Then slot 211 writes the kept value. Slot 99 of a
+    ///    linear pattern gives no circular pattern, thus the sense does not change.
+    ///
+    /// # Panics
+    ///
+    /// For a circular pattern (`DCM2_pattern_g_and_ds::cv_circular`, 0x6f7560, task S.3), and for the panics of the
+    /// measures.
+    pub(crate) fn check_pattern(&mut self, d: Id<DNode>) -> Option<i32> {
+        let pattern = self.patterned_d(d)?.pattern;
+        if self.geometry(pattern).pattern.is_some_and(|data| data.app_supplies) {
+            return None;
+        }
+        let p = self.partition_of_d(d);
+        let dimensions = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions);
+        let members: Vec<Id<DNode>> = (dimensions.into_iter().rev())
+            .filter(|&e| self.patterned_d(e).is_some_and(|data| data.pattern == pattern))
+            .collect();
+        assert!(
+            self.geometry(pattern).kind == GeometryKind::LINEAR_PATTERN,
+            "DCM2_pattern_g_and_ds::cv_circular (0x6f7560) of check_pattern (0x6f7ff0) comes with task S.3"
+        );
+        let Some(value) = self.pattern_value_from_d_nodes(pattern, &members) else {
+            return Some(SS_NOT_SATISFIED);
+        };
+        let kept = self.pattern_value(pattern, true);
+        self.initialise_pattern_value(pattern, value);
+        let satisfied = self.patterned_satisfied_in_check(d);
+        self.initialise_pattern_value(pattern, kept);
+        Some(if satisfied { SS_SATISFIED } else { SS_NOT_SATISFIED })
+    }
+
     /// `~DCM2_pattern_gs_and_values` (0x6f8730) after the check of a partition: each saved pattern, from the last
     /// saved, gets its saved value with slot 211 (`initialise_pattern_value`). Slot 99 of a linear pattern gives no
     /// circular pattern, thus the sense does not change. O(n) in the saved patterns.
