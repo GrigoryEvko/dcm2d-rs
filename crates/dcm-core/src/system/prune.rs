@@ -1201,12 +1201,12 @@ impl<F: Application> System<F> {
     /// the CONCENTRIC of F), thus the loop follows the cursor of the original. For a redundant CONCENTRIC, the loop
     /// keeps the next bond, calls slot 58 (`DCM2_d_node::prune(14)`, 0x4145f0, measured), and continues from the
     /// bond before the kept one: the passive bond goes to the tail of the list. The count increases only if the prune
-    /// gives `false`.
+    /// gives `false`. In the first pass (`a2` true), `DCM2_d_node::make_passive` (0x4077b0) replaces the prune, and
+    /// the count does not increase (measured with `gdb` at 0x48e113 in the CAD model of the seed 5859).
     ///
     /// # Panics
     ///
-    /// For a redundant CONCENTRIC in the first pass (`DCM2_d_node::make_passive`, 0x4077b0), and as
-    /// [`Self::prune_redundant_concentric`]: task L.3.
+    /// As [`Self::prune_redundant_concentric`]: task L.3.
     fn concentric_bonds(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) {
         let mark = a1 + 1;
         let list = self.g_nodes[g].bonds;
@@ -1223,13 +1223,12 @@ impl<F: Application> System<F> {
                 let other_class = self.g_nodes[other].classes[1];
                 let concentric = self.d_nodes[d].kind.0 == CONCENTRIC;
                 if concentric && (other_class == a1 || other_class == mark) {
-                    assert!(
-                        !a2,
-                        "DCM2_d_node::make_passive of a redundant CONCENTRIC in the first pass of partition_concentrics \
-                         (0x48de50) comes with task L.3"
-                    );
                     let next = self.next_bond(h);
-                    visited += i32::from(!self.prune_redundant_concentric(d));
+                    if a2 {
+                        self.make_passive(d);
+                    } else {
+                        visited += i32::from(!self.prune_redundant_concentric(d));
+                    }
                     h = self.bonds[next]
                         .links
                         .prev()
@@ -1726,16 +1725,20 @@ impl<F: Application> System<F> {
     /// of `from`: an identity recurses.
     ///
     /// The recursion budget (+2672, 124 for each level) is not ported: the slice stays far below its 3225 levels.
-    /// `internal_freedom(g, 3)` has no side effect.
     ///
-    /// An EQUAL_RADIUS bond (decompiled lines 177 and 218 to 300) recurses into the other node with the bond as `from`
-    /// if the other node has a class that is not a1 and not the mark. The slice has no rigid set, thus
-    /// `in_rigid_set` (0x5f3d20) is false.
+    /// The loop counts the visited bonds against the active count (+16), which it reads again after each recursion and
+    /// each prune, as [`Self::concentric_bonds`] does. An EQUAL_RADIUS bond (decompiled lines 177 and 218 to 300)
+    /// recurses into the other node with the bond as `from` if the other node has a class that is not a1 and not the
+    /// mark. The slice has no rigid set, thus `in_rigid_set` (0x5f3d20) is false. Else (LABEL_74) the bond is
+    /// redundant: with a contradicted radius ([`Self::radius_freedom_contradicted`]) the loop goes on. Else the first
+    /// pass makes the d node passive (`make_passive`), and the second pass calls slot 58 (`prune(14)`,
+    /// [`Self::prune_d_node`]); then the loop continues from the bond before the next bond. Measured with `gdb` at
+    /// 0x48fcde in the CAD model of the seed 4076: four prunes of the second pass.
     ///
     /// # Panics
     ///
-    /// For an EQUAL_RADIUS bond to a node of the class a1 or the mark (LABEL_74, task B.1), and for a node of a set
-    /// type in the list (lines 107 to 123, task B.4).
+    /// For a node of a set type in the list (lines 107 to 123, task B.4), and for the panics of
+    /// [`Self::prune_d_node`].
     fn partition_equal_radii_internal(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let mark = if a1 > 0 { a1 + 1 } else { a1 - 1 };
         let class = self.g_nodes[g].classes[2];
@@ -1760,29 +1763,64 @@ impl<F: Application> System<F> {
             }
         }
         self.g_nodes[g].classes[2] = a1;
-        for h in self.active_bonds(g) {
+        let contradicted = self.radius_freedom_contradicted(g);
+        let list = self.g_nodes[g].bonds;
+        let mut active = self.g_nodes[g].bond_counts.0[0];
+        let mut visited = 0;
+        let mut cursor = self.bond_lists[list].head();
+        while let Some(h) = cursor.filter(|_| active > 0) {
             let d = self.bonds[h].d_node;
+            let mut h = h;
             if Some(d) == from || (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) != a2 {
-                continue;
-            }
-            if self.d_nodes[d].kind.0 == EQUAL_RADIUS {
-                // Decompiled lines 218 to 300. The first two tests use `in_rigid_set` (0x5f3d20), which is false with
-                // no set list. Then the free and the fixed `g` give one rule: recurse if `other` has a different class.
+                visited += 1;
+            } else if self.d_nodes[d].kind.0 == EQUAL_RADIUS {
+                // Decompiled lines 218 to 300. The tests of `in_rigid_set` (0x5f3d20) are false with no set list.
+                // Then the free and the fixed `g` give one rule: recurse if `other` has a different class, else
+                // LABEL_74.
                 let other = self.other_node(h);
                 let class = self.g_nodes[other].classes[2];
-                assert!(
-                    class != a1 && class != mark,
-                    "an EQUAL_RADIUS bond in one class (0x48f6e0, LABEL_74) comes with task B.1"
-                );
-                self.partition_equal_radii_internal(other, a1, a2, Some(d));
-                continue;
-            }
-            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                if class != a1 && class != mark {
+                    visited += 1;
+                    self.partition_equal_radii_internal(other, a1, a2, Some(d));
+                } else if contradicted {
+                    visited += 1;
+                } else {
+                    // LABEL_75: the same cursor steps as the redundant CONCENTRIC of `concentric_bonds`.
+                    let next = self.next_bond(h);
+                    if a2 {
+                        self.make_passive(d);
+                    } else {
+                        visited += i32::from(!self.prune_d_node(d, NodeStatus::Pruned));
+                    }
+                    h = self.bonds[next]
+                        .links
+                        .prev()
+                        .expect("a bond of a circular list has a previous bond");
+                }
+                active = self.g_nodes[g].bond_counts.0[0];
+            } else if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                visited += 1;
                 let other = self.other_node(h);
                 self.partition_equal_radii_internal(other, a1, a2, Some(d));
+                active = self.g_nodes[g].bond_counts.0[0];
+            } else {
+                visited += 1;
             }
+            cursor = (visited < active).then(|| self.next_bond(h));
         }
         true
+    }
+
+    /// The flag v42 of `partition_equal_radii_internal` (0x48f6e0): the internal freedom of the radius of `g`
+    /// (`DCM2_g_node::internal_freedom(3)`, 0x6608c0) exists and its constrained value has the state 5
+    /// (contradicted). The port keeps the internal freedoms by the tt, thus it reads the active tt of the partition
+    /// of `g`. O(1).
+    fn radius_freedom_contradicted(&self, g: Id<GNode>) -> bool {
+        let tt = self.active_tt(self.partition_of(g));
+        self.internal_freedom_of(g, crate::system::type_classes::internal_freedom::RADIUS, tt)
+            .is_some_and(|f| {
+                self.type_classes.freedoms[f].value.state == crate::system::type_classes::FcState::Contradicted
+            })
     }
 
     /// `DCM2_g_node::equal_radius_unbreakable_class(c)` (0x48e120): a flood of the class c (+156). A fixed node
@@ -2176,13 +2214,23 @@ mod tests {
         assert_eq!([c, f, q].map(|g| s.g_nodes[g].bond_counts.0[0]), [1, 1, 2]);
     }
 
+    /// The first pass reads the between-fixed d nodes. The redundant CONCENTRIC of C and F becomes passive with
+    /// `make_passive`, and it keeps its status: the first pass does not prune.
     #[test]
-    #[should_panic(expected = "DCM2_d_node::make_passive of a redundant CONCENTRIC in the first pass")]
-    fn a_redundant_concentric_of_the_first_pass_stops() {
-        let (mut s, [_, f, _], d) = concentric_cycle();
-        for x in d {
+    fn a_redundant_concentric_of_the_first_pass_becomes_passive() {
+        let (mut s, [c, f, q], [cf, cq, fq]) = concentric_cycle();
+        for x in [cf, cq, fq] {
             s.d_nodes[x].flags |= D_BETWEEN_FIXED;
         }
-        let _ = s.partition_concentrics(f, 17, true, None);
+        let status = s.d_status(cf);
+        assert!(s.partition_concentrics(f, 17, true, None));
+        assert_eq!([c, f, q].map(|g| s.g_nodes[g].classes[1]), [17; 3]);
+        assert!(s.d_nodes[cf].bonds.iter().all(|&h| s.bonds[h].passive));
+        assert_eq!(s.d_status(cf), status);
+        assert!(
+            [cq, fq]
+                .iter()
+                .all(|&d| s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive))
+        );
     }
 }

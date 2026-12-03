@@ -24,10 +24,12 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use crate::branch::jbe;
+use crate::model::NodeStatus;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::patterns::PatternTree;
 use crate::system::{Partition, System};
 
 impl<F: Application> System<F> {
@@ -42,7 +44,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::pattern_misc_aligned_points`].
-    pub(super) fn prune_pattern_misc_linear(&self, p: Id<Partition>) {
+    pub(super) fn prune_pattern_misc_linear(&mut self, p: Id<Partition>) {
         for pattern in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             if self.geometry(pattern).kind != GeometryKind::LINEAR_PATTERN {
                 continue;
@@ -67,8 +69,51 @@ impl<F: Application> System<F> {
     /// For each point A of the tree from the head with a fixed set SA (`DCM2_g_node::fixed_set`, 0x5e6aa0), and for each
     /// point B of the tree from A, with an identity class (+144) that is not positive or not the class of A, and with a
     /// fixed set SB: w is `D3U_normalise(a − b)` of the values (slot 50, `value(true)`) of SA and SB. If `|w × u|` is
-    /// not more than the angular resolution (`comisd` with `ja` at 0x7f5a03), the bonds of `coincidents` from the
-    /// bottom of the stack (0x7f5a1a thru 0x7f5b1b) look for two d nodes:
+    /// not more than the angular resolution (`comisd` with `ja` at 0x7f5a03), [`Self::aligned_coincident_pair`] looks
+    /// for two d nodes. With the two d nodes (0x7f5aed): slot 58 of the second d node (`prune(14)`,
+    /// [`Self::prune_d_node`]) and `DCM2_prune_repeated_constraint(second, first, null, false, false)` (0x8e70d0,
+    /// [`Self::prune_repeated_constraint_with`]). Then the walk goes to the next point B. The prune makes the bonds of
+    /// the second d node passive, thus the next searches skip them.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::pattern_tree`], [`Self::prune_d_node`], and [`Self::prune_repeated_constraint_with`].
+    fn pattern_misc_aligned_points(&mut self, pattern: Id<GNode>, u: Vec2, coincidents: &[Id<Bond>]) {
+        let tree = self.pattern_tree(pattern);
+        let angular = self.globals.resolutions.angular;
+        for i in 0..tree.nodes.len() {
+            let a = tree.nodes[i].g;
+            if self.geometry(a).kind != GeometryKind::POINT {
+                continue;
+            }
+            let Some(set_a) = self.fixed_set_node(a, None) else {
+                continue;
+            };
+            for j in i..tree.nodes.len() {
+                let b = tree.nodes[j].g;
+                let (class_a, class_b) = (self.g_nodes[a].identity_class, self.g_nodes[b].identity_class);
+                if self.geometry(b).kind != GeometryKind::POINT || (class_b > 0 && class_b == class_a) {
+                    continue;
+                }
+                let Some(set_b) = self.fixed_set_node(b, None) else {
+                    continue;
+                };
+                let view = self.bond_globals().view;
+                let w = (self.bond_geometry(set_a).value(&view) - self.bond_geometry(set_b).value(&view)).normalised();
+                if coincidents.is_empty() || !jbe(w.cross(u).abs(), angular) {
+                    continue;
+                }
+                if let Some((first, second)) = self.aligned_coincident_pair(&tree, coincidents, class_a, class_b) {
+                    self.prune_d_node(second, NodeStatus::Pruned);
+                    let _ = self.prune_repeated_constraint_with(second, Some(first), false, false);
+                }
+            }
+        }
+    }
+
+    /// The search of two d nodes of the bonds `coincidents` of the reference (0x7f5a1a thru 0x7f5b1b) for the points
+    /// of the identity classes `class_a` and `class_b`. The original reads the stack from the top (the index 0 at
+    /// +8 of the stack), thus the port reads `coincidents` from its end. O(c) for c bonds.
     ///
     /// - A passive bond, a bond to a geometry that is not a point, and a bond to a point P that is not in the tree
     ///   (`contains`) go to the next bond.
@@ -76,66 +121,34 @@ impl<F: Application> System<F> {
     ///   If there is no multiplier and a second d node is set, the next bond.
     /// - Else `mult(B, P)` makes the d node the second d node, and no multiplier clears the second d node.
     ///
-    /// The two d nodes give the act.
-    ///
-    /// # Panics
-    ///
-    /// At the act (0x7f5b20): the prune of the second d node (slot 464 with the status 14) and
-    /// `DCM2_prune_repeated_constraint(second, first, null, false, false)` (0x8e70d0) come with task B.4. As
-    /// [`Self::pattern_tree`].
-    fn pattern_misc_aligned_points(&self, pattern: Id<GNode>, u: Vec2, coincidents: &[Id<Bond>]) {
-        let tree = self.pattern_tree(pattern);
-        let view = self.bond_globals().view;
-        let value = |g: Id<GNode>| self.bond_geometry(g).value(&view);
-        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
-        let angular = self.globals.resolutions.angular;
-        let pair = |class_a: i32, class_b: i32| -> Option<(Id<DNode>, Id<DNode>)> {
-            let (mut first, mut second) = (None, None);
-            for &h in coincidents {
-                let other = self.other_node(h);
-                if self.bonds[h].passive || self.geometry(other).kind != GeometryKind::POINT {
-                    continue;
-                }
-                let p = class(other);
-                if !tree.contains(p) {
-                    continue;
-                }
-                let d = self.bonds[h].d_node;
-                if first.is_none() && tree.mult(class_a, p).is_some() {
-                    first = Some(d);
-                } else if first.is_some() || second.is_none() {
-                    second = tree.mult(class_b, p).map(|_| d);
-                }
-                if first.is_some() && second.is_some() {
-                    return first.zip(second);
-                }
-            }
-            None
-        };
-        for (i, a) in tree.nodes.iter().enumerate() {
-            if self.geometry(a.g).kind != GeometryKind::POINT {
+    /// The first bond after which the two d nodes are set gives the result (first, second).
+    fn aligned_coincident_pair(
+        &self,
+        tree: &PatternTree,
+        coincidents: &[Id<Bond>],
+        class_a: i32,
+        class_b: i32,
+    ) -> Option<(Id<DNode>, Id<DNode>)> {
+        let (mut first, mut second) = (None, None);
+        for &h in coincidents.iter().rev() {
+            let other = self.other_node(h);
+            if self.bonds[h].passive || self.geometry(other).kind != GeometryKind::POINT {
                 continue;
             }
-            let Some(set_a) = self.fixed_set_node(a.g, None) else {
+            let p = self.g_nodes[other].identity_class;
+            if !tree.contains(p) {
                 continue;
-            };
-            for b in &tree.nodes[i..] {
-                if self.geometry(b.g).kind != GeometryKind::POINT || (class(b.g) > 0 && class(b.g) == class(a.g)) {
-                    continue;
-                }
-                let Some(set_b) = self.fixed_set_node(b.g, None) else {
-                    continue;
-                };
-                let w = (value(set_a) - value(set_b)).normalised();
-                if coincidents.is_empty() || !jbe(w.cross(u).abs(), angular) {
-                    continue;
-                }
-                assert!(
-                    pair(class(a.g), class(b.g)).is_none(),
-                    "the prune of a COINCIDENT of the reference of a linear pattern with the aligned points of its tree \
-                     in DCM2_prune_pattern_misc (0x7f5b20) comes with task B.4"
-                );
+            }
+            let d = self.bonds[h].d_node;
+            if first.is_none() && tree.mult(class_a, p).is_some() {
+                first = Some(d);
+            } else if first.is_some() || second.is_none() {
+                second = tree.mult(class_b, p).map(|_| d);
+            }
+            if first.is_some() && second.is_some() {
+                return first.zip(second);
             }
         }
+        None
     }
 }
