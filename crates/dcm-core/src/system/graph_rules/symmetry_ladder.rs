@@ -36,8 +36,11 @@ use crate::measure::dimension_points::{
 };
 use crate::model::NodeStatus;
 use crate::model::arena::Id;
+use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+use crate::model::help_vector::VectorEnd;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::system::model_satisfied::help_points::relaxed_hps;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::rigid_star::gm_reflect;
 use crate::system::type_classes::GComp;
@@ -474,18 +477,19 @@ impl<F: Application> System<F> {
     /// 1. Sides that are equivalent by the type T give 0, and the rung d node goes into `hits`.
     /// 2. Two fixed sides (+140 is 0), a result 0 of `allowed_implication`, and for the types 4 and 5 the parallel
     ///    classes (+148) of the sides in the bad data ([`Self::conflicting_par_nos`]) give 0.
-    /// 3. With no rung bond: `build_symmetric_dimension` of the bond of T between a1 and a2, then
-    ///    `make_constraint(s1, T, s2, list, null, null, NOT_SPECIFIED, 0, 1)` (0x5f12d0) and the type classes of the
-    ///    new d node, and the constraint loop of the new d node ([`Self::record_ladder_loop`]). The result is 1, and
-    ///    the first bond of the new d node is the rung bond.
+    /// 3. With no rung bond: [`Self::build_symmetric_dimension`] of the bond of T between a1 and a2 (if a1 and a2
+    ///    have such a bond). If a1 or a2 is a curve (the type bits 0xD0070) and no help point dimension is made, the
+    ///    result is 0. Then `make_constraint(s1, T, s2, list, dimension, null, NOT_SPECIFIED, 0, 1)` (0x5f12d0) and
+    ///    the type classes of the new d node, and the constraint loop of the new d node
+    ///    ([`Self::record_ladder_loop`]). The result is 1, and the first bond of the new d node is the rung bond.
     /// 4. With the bond a3: `DCM2_imply_symmetry_tangent_ladder_alignments` (0x267e90, 0 if the d node of a3 is not a
     ///    TANGENT) and `imply_parameter_relationship` (0xa98b90, 0 for a bond with no t node at +80) give 0.
     /// 5. The rung d node goes into `hits`.
     ///
     /// # Panics
     ///
-    /// For a help point of `build_symmetric_dimension` (0xa9d940), and for a TANGENT ladder (task B.4). For the sides
-    /// of a constraint loop, as [`Self::record_ladder_loop`].
+    /// For a TANGENT ladder with a bond a3 (task B.4). For the sides of a constraint loop, as
+    /// [`Self::record_ladder_loop`], and as [`Self::build_symmetric_dimension`].
     #[allow(clippy::too_many_arguments)]
     fn ladder_imply(
         &mut self,
@@ -516,14 +520,17 @@ impl<F: Application> System<F> {
         let mut result = false;
         let mut next = rung_bond;
         if rung_d.is_none() {
-            if let Some(h) = self.constrained_by_type(a1, ladder.kind, a2, ladder.class) {
-                self.assert_no_symmetric_dimension(h);
-            }
+            let help = self
+                .constrained_by_type(a1, ladder.kind, a2, ladder.class)
+                .and_then(|h| self.build_symmetric_dimension(h, rung.axis, s1, s2));
             let curve = |s: &Self, g: Id<GNode>| s.geometry(g).type_bit & 0xD_0070 != 0;
-            if curve(self, a1) || curve(self, a2) {
+            if (curve(self, a1) || curve(self, a2)) && help.is_none() {
                 return (false, rung_bond);
             }
-            let d = self.make_constraint(s1, s2, ladder.kind, list);
+            let d = match help {
+                Some(sources) => self.make_constraint_with_help_vectors(s1, s2, ladder.kind, list, sources),
+                None => self.make_constraint(s1, s2, ladder.kind, list),
+            };
             self.update_type_classes_of_new_d(ladder.p, d);
             self.record_ladder_loop(ladder, d);
             rung_d = Some(d);
@@ -533,8 +540,9 @@ impl<F: Application> System<F> {
         if let Some(h3) = a3 {
             let d3 = self.bonds[ladder.first].d_node;
             assert!(
-                self.d_nodes[d3].kind != ConstraintKind::TANGENT,
-                "DCM2_imply_symmetry_tangent_ladder_alignments (0x267e90) of a TANGENT comes with task B.4"
+                !self.tangent_ladder_alignments_act(d3, rung_d),
+                "DCM2_imply_symmetry_tangent_ladder_alignments (0x267e90) of a TANGENT of a line and a circle with a \
+                 specified alignment comes with task B.4"
             );
             // `imply_parameter_relationship` (0xa98b90) gives 0 for a bond with no t node (+80). Only a bond on a
             // parametric curve has a t node, and the port keeps a help parameter in the dimension data. Thus this
@@ -592,19 +600,169 @@ impl<F: Application> System<F> {
         self.partitions[ladder.p].plan.symmetry_ladder_loops.push([start, d]);
     }
 
-    /// `DCM2_symmetry_ladder::build_symmetric_dimension(h, axis, s1, s2)` (0xa9d940) up to its first test: the result
-    /// is null if no end of the d node of `h` has a help point (`help_point_available`). O(1).
+    /// `DCM2_symmetry_ladder::build_symmetric_dimension(h, axis, s1, s2)` (0xa9d940): the help points of the new d
+    /// node of the rung (s1, s2), as the sources of a `DCM2_help_point_dimension`. The result is `None` (a null
+    /// dimension) if no end of the d node D of `h` has a help point. O(1).
+    ///
+    /// g1 is the node of `h` and g2 the node of its pair. For each end of D with a help point on its geometry
+    /// (`DCM2_dimension_data::help_point_available(g)`, 0x386220, the end of the node g1, then of g2): the help point
+    /// of the image (s1 for g1, s2 for g2) is `DCM2_new_help_point` (0x61c610) of the image, and
+    /// [`Self::build_symmetric_hp`] gives it the reflected help point of D. The help point 1 of the dimension is on s1,
+    /// and the help point 2 on s2.
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 4119 and 6241: each call has a TANGENT ladder of a line and
+    /// a circle, with the help point on the circle, and gives a dimension.
     ///
     /// # Panics
     ///
-    /// For a d node with a help point: the new help point dimension comes with task B.4.
-    fn assert_no_symmetric_dimension(&self, h: Id<Bond>) {
+    /// For an image that is an alias parametric (slot 3 gives 3, not an ellipse: the help parameter of the dim end,
+    /// task B.3), and for the panics of [`Self::build_symmetric_hp`].
+    fn build_symmetric_dimension(
+        &self,
+        h: Id<Bond>,
+        axis: Id<GNode>,
+        s1: Id<GNode>,
+        s2: Id<GNode>,
+    ) -> Option<[Option<VectorEnd>; 2]> {
         let d = self.bonds[h].d_node;
+        let ends = [self.bonds[h].g_node, self.other_node(h)];
+        let available = ends.map(|g| self.end_help_point_available(d, g));
+        if available == [false, false] {
+            return None;
+        }
+        let mut sources = [None, None];
+        for (i, s) in [s1, s2].into_iter().enumerate() {
+            if !available[i] {
+                continue;
+            }
+            assert!(
+                !(self.an_alias_parametric(s) && self.geometry(s).kind.0 & !16 != 3),
+                "the help parameter of the image in DCM2_symmetry_ladder::build_symmetric_dimension (0xa9d940) comes \
+                 with task B.3"
+            );
+            let mut hp = VectorEnd::new(self.geometry(s).kind).unwrap_or_else(|| {
+                panic!(
+                    "DCM2_new_help_point (0x61c610) of the geometry type {} in build_symmetric_dimension (0xa9d940) \
+                     gives no help vector",
+                    self.geometry(s).kind.0
+                )
+            });
+            let v = self.build_symmetric_hp(ends[i], s, axis, d);
+            hp.set_value(self.globals.apply_state, v);
+            sources[i] = Some(hp);
+        }
+        Some(sources)
+    }
+
+    /// `DCM2_dimension_data::help_point_available(g)` (0x386220) of the d node `d` for the geometry of its end `g`:
+    /// the type of `g` is a type of the help points, and the end of `g` has a help point. O(1).
+    fn end_help_point_available(&self, d: Id<DNode>, g: Id<GNode>) -> bool {
+        let data = &self.d_nodes[d].data;
+        let i = usize::from(self.bonds[self.d_nodes[d].bonds[0]].g_node != g);
+        help_point_available(data, self.geometry(g).kind) && data.help_points[i]
+    }
+
+    /// `DCM2_ladder_base::build_symmetric_hp(g, s, axis, d, hp)` (0xa9d690): the help point of D on `g`, reflected in
+    /// the line through the position of `g` along the axis, and moved from `g` to its image `s`. The result is the
+    /// vector of slot 29 (`set_value`) of the new help point. O(1).
+    ///
+    /// 1. v is `DCM2_dimension_data::help_vector(g)` (0x3862f0): `vector(true)` of the help point of the end of `g`,
+    ///    else (0, 0).
+    /// 2. `get_relaxed_hps(d, h1, h2)` (0xa98760, the steps of [`relaxed_hps`] with the help points of the ends of D
+    ///    as the outputs): if it gives 1, v is `vector(true)` of h1 if the identity class (+144) of `g` is the class of
+    ///    the node of the first bond of D (more than 0), else of h2.
+    /// 3. With u the direction of the axis (slot 52), p and q the positions of `g` and `s` (slot 169): f = p +
+    ///    ((v − p) · u)·u, and the result is (2·f − v) + (q − p).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`relaxed_hps`] and of the help vector of an end with a help parameter (task B.3).
+    fn build_symmetric_hp(&self, g: Id<GNode>, s: Id<GNode>, axis: Id<GNode>, d: Id<DNode>) -> Vec2 {
+        let data = self.d_nodes[d].data;
+        let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let class = self.g_nodes[ends[0]].identity_class;
+        let first = class > 0 && self.g_nodes[g].identity_class == class;
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let i = usize::from(ends[0] != g);
         assert!(
-            self.d_nodes[d].help_point_class == 0 && self.help_point_combination(d) == 0,
-            "DCM2_symmetry_ladder::build_symmetric_dimension (0xa9d940) of a d node with a help point comes with task \
-             B.4"
+            data.parameters[i].is_none(),
+            "DCM2_dimension_data::help_vector (0x3862f0) of an end with a help parameter in build_symmetric_hp \
+             (0xa9d690) comes with task B.3"
         );
+        let mut v = data.vectors[i].map_or(Vec2::ZERO, |end| end.vector(view.state, true));
+        let [g1, g2] = ends.map(|x| self.bond_geometry(x));
+        let new = |x: &BondGeometry| {
+            HelpVector::new(x.kind).unwrap_or_else(|| {
+                panic!(
+                    "the help point of the geometry type {} in get_relaxed_hps (0xa98760) comes with task B.3",
+                    x.kind.0
+                )
+            })
+        };
+        let (mut h1, mut h2, mut h3, mut h4) = (new(&g1), new(&g2), new(&g1), new(&g2));
+        let linear = self.globals.resolutions.linear;
+        if relaxed_hps(&data, &g1, &g2, [&mut h1, &mut h2, &mut h3, &mut h4], &globals, linear) {
+            v = if first { h3 } else { h4 }.vector(view.state, true);
+        }
+        let u = self.bond_geometry(axis).direction(&view);
+        let p = self.bond_geometry(g).value(&view);
+        let q = self.bond_geometry(s).value(&view);
+        let shift = q - p;
+        let t = (v - p).dot(u);
+        let foot = p + u * t;
+        (foot * 2.0 - v) + shift
+    }
+
+    /// The first tests of `DCM2_imply_symmetry_tangent_ladder_alignments(d1, d2, d3, rung, a5)` (0x267e90): `true` if
+    /// the function goes past them to the alignable pairs. O(1).
+    ///
+    /// The function gives 0 at once (LABEL_8) if d3 is not a TANGENT (+236 is 7) of a line and a circle (the types 2
+    /// and 12, in each order), or if the flag 0x40 (`ALIGNMENT_SPECIFIED`) of the data (+120) is clear on d3 and on
+    /// the rung d node. The side d nodes d1 and d2 are read before these tests, with no effect.
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 4119 and 6241: the TANGENT ladders of a line and a circle
+    /// give 0 here.
+    fn tangent_ladder_alignments_act(&self, d3: Id<DNode>, rung: Option<Id<DNode>>) -> bool {
+        let node = &self.d_nodes[d3];
+        if node.kind != ConstraintKind::TANGENT {
+            return false;
+        }
+        let [k1, k2] = node.bonds.map(|h| self.geometry(self.bonds[h].g_node).kind.0);
+        let circle = |k: i32| matches!(k, 2 | 12);
+        if !((k1 == 1 && circle(k2)) || (k2 == 1 && circle(k1))) {
+            return false;
+        }
+        let specified = |d: Id<DNode>| self.d_nodes[d].data.flags & ALIGNMENT_SPECIFIED != 0;
+        specified(d3) || rung.is_some_and(specified)
+    }
+
+    /// `DCM2_g_node::make_constraint(s1, T, s2, list, dimension, null, NOT_SPECIFIED, 0, 1)` (0x5f12d0) with the help
+    /// point dimension of [`Self::build_symmetric_dimension`]: the d node constructor (0x405980) gives each end with a
+    /// help point of the dimension a help vector whose source is that help point (`new_dd_from_hps`, 0x405580), then
+    /// slot 39 (`just_constructed`) and slot 51 (`initialise`), as [`Self::make_constraint`]. O(1).
+    fn make_constraint_with_help_vectors(
+        &mut self,
+        s1: Id<GNode>,
+        s2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+        sources: [Option<VectorEnd>; 2],
+    ) -> Id<DNode> {
+        let d = self.construct_plain_d_node(s1, s2, kind, list);
+        self.just_constructed(d);
+        let ends = [s1, s2].map(|g| self.geometry(g).kind);
+        let data = &mut self.d_nodes[d].data;
+        for (i, source) in sources.into_iter().enumerate() {
+            if let Some(source) = source {
+                data.help_points[i] = true;
+                data.vectors[i] = VectorEnd::new(ends[i]);
+                data.vector_source[i] = Some(source);
+            }
+        }
+        self.initialise_new_d_node(d);
+        self.prune_new_identity(s1, s2, d);
+        d
     }
 
     /// The active symmetry star bonds of `g` (`store_all_active(40)`, 0x5ea880) as the stack of the original, from

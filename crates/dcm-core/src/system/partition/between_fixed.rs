@@ -1399,7 +1399,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::prune_identity_class_of_new`] (task K.3).
-    fn prune_new_identity(&mut self, g1: Id<GNode>, g2: Id<GNode>, d: Id<DNode>) {
+    pub(crate) fn prune_new_identity(&mut self, g1: Id<GNode>, g2: Id<GNode>, d: Id<DNode>) {
         if self.d_nodes[d].flags & IDENTITY == 0 {
             return;
         }
