@@ -541,7 +541,10 @@ impl<F: Application> System<F> {
     /// 1. No condition gives [`spline_solver::SOLVED`].
     /// 2. The data of the solver for each condition, in the sequence of the indices (`ic_node(j)`, 0x9897b0): the
     ///    type, the parameter, the weight, and [`Self::interp_vector`] (`compute` = `compute_vector`, 0x620080, which
-    ///    gives the same vector with no interpolation variable).
+    ///    gives the same vector with no interpolation variable). The count and the conditions of a split child come
+    ///    from the original ([`Self::split_original`]): `n_interp_conditions` (0x988d30) and `ic_node` go through the
+    ///    split child data (0x9af220, 0x9af270). `gdb` measured the CAD seed 11658: `regenerate_during_compute` of the
+    ///    split child of a frozen spline writes the solved control points of the moved points into the original.
     /// 3. `control_point_freedom` (0x990d90) is `FREE` for each control point of a spline with the dependence `INTERP`.
     ///    The classes come from [`equivalence_classes`], and [`remove_interpolation_conditions`] gives the balance of
     ///    the freedoms and the status 0 of each condition.
@@ -565,7 +568,10 @@ impl<F: Application> System<F> {
         compute: bool,
         linear: bool,
     ) -> u32 {
-        let spline = self.spline(g);
+        // `n_interp_conditions` (0x988d30) and `ic_node` (0x988d60) of a split child go through its split child data
+        // (0x9af220, 0x9af270) to the node data of the original (slot 62 of the parent).
+        let owner = self.split_original(g);
+        let spline = self.spline(owner);
         let m = spline.conditions.len();
         if m == 0 {
             return spline_solver::SOLVED;
@@ -599,7 +605,8 @@ impl<F: Application> System<F> {
             })
             .collect();
         let freedoms = vec![0; points.len()];
-        let classes = equivalence_classes(&spline.control_nodes);
+        // `assign_equivalence_classes` reads the control nodes of the node data of `g` itself (+80).
+        let classes = equivalence_classes(&self.spline(g).control_nodes);
         let balance = remove_interpolation_conditions(&freedoms, &classes, &conditions);
         assert!(
             balance >= 0,
@@ -729,7 +736,9 @@ impl<F: Application> System<F> {
     ///    writes it, and its result is the number of distinct parameters + the order.
     /// 3. If the result is order + n: `DCM2_spline::update_knot_vector` (0x5dbd60) writes the knots 0 thru p + n (the
     ///    degree +664 and the count +912 of the "app-spl") into the curve with `DCM2_spl_2d::update_knot` (0x985fe0).
-    ///    The limits (+408 and +416 of the spline) do not change.
+    ///    The limits (+408 and +416 of the spline) do not change. The curve of each node of the split family of `g`
+    ///    gets the knots, because a split child reads the curve of its original (`gdb` measured the CAD seed 13742:
+    ///    the solve of a split child reads the new knots of the original).
     ///
     /// The port does not keep the knot vector +408 of the node data: the knots of the curve are the same values.
     ///
@@ -759,6 +768,7 @@ impl<F: Application> System<F> {
         }
         let count = spline.curve.degree + spline.curve.points.len() + 1;
         spline.curve.knots[..count].copy_from_slice(&knots[..count]);
+        self.copy_curve_to_split_family(g);
     }
 
     /// `DCM2_spline_g_node_data::update_parameters<DCM2_Chord_length_vec2>()` (0x9a5e30) of the spline `g`, with

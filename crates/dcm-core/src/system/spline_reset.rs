@@ -250,6 +250,7 @@ impl<F: Application> System<F> {
                 let original = self.split_original(g);
                 let spline = self.spline_mut(original);
                 spline.curve = spline.previous.clone();
+                self.copy_curve_to_split_family(original);
                 let _ = self.apply_shape_change(g, false, 0, true, false);
             }
             return;
@@ -306,6 +307,7 @@ impl<F: Application> System<F> {
                 std::mem::swap(&mut spline.curve, &mut spline.previous);
             }
             spline.update_limits();
+            self.copy_curve_to_split_family(original);
         }
         if !last_step {
             for c in &mut self.spline_mut(g).conditions {

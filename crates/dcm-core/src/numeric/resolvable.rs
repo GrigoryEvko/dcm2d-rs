@@ -992,20 +992,10 @@ impl<F: Application> System<F> {
     /// one of its active bonds (the first active count, +16, of the list +168 from the head) has a d node that is not
     /// of the type 73 and is an angle (slot 204, `angle(false)`). O(n·(m + b)) in the descendants.
     ///
-    /// # Panics
-    ///
-    /// For an original with split children (refer to the code, task G.7).
+    /// `gdb` measured the results of 0xab9880 in the `wide` model of the seed 6973 (138 calls, each 0), and the CAD
+    /// model of the seed 23174 (an original with split children) agrees with the original.
     fn subdiagram_has_angle(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
         let original = self.split_original(g);
-        // `gdb` measured the results of 0xab9880 in the `wide` model of the seed 6973 (138 calls, each 0), and the
-        // port gives the same results. But after the step of these calls, the `wide` models of the seeds 6973, 10742,
-        // 14343, 16118, 16369, 17315, and 19760 initialise the d nodes of `prepare` in a different sequence (seed
-        // 16369: the 12th `dimension_parameter` of `initialise_nodes`). The stop stays until that cause is known.
-        assert!(
-            self.split_nodes.children.get(&original).is_none_or(Vec::is_empty),
-            "stack_children (0x607c40) of a split parent in DCM2_subdiagram::has_angle (0xab9880): the sequence of \
-             the d nodes in the next initialise_nodes comes with task G.7"
-        );
         self.stack_children(original).into_iter().rev().any(|x| {
             self.subdiagram_member(s, x)
                 && self.active_bonds(x).into_iter().any(|h| {

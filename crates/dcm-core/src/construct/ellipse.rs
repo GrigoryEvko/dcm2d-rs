@@ -1261,18 +1261,22 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
 /// 5. [`dm_set_help_parameter`] of the ellipse with t, then `then_translate`, and the result 2.
 ///
 /// The argument `a3` has no effect. The path with a discontinuity (`DCM2_discontinuity_checker`) does not occur for an
-/// ellipse.
+/// ellipse. A spline takes the same steps: its `dm_get_parameter` ([`super::spline_root::dm_get_parameter`]) leaves
+/// the `nr_info` with no discontinuity, and slot 61 is the spline evaluator. `gdb` measured the CAD seed 22634: the two
+/// calls of `DCM2_rigid_set_g_compute` move a spline (the type 5) to a point, and no `DCM2_discontinuity_checker` is
+/// made.
 ///
 /// # Panics
 ///
-/// For a geometry that moves that is not an ellipse (task G.7), for a bond with no dimension data (task B.3), and for
+/// For a geometry that moves that is not an ellipse or a spline (task G.7), for a bond with no dimension data (task
+/// B.3), and for
 /// the panics of [`dm_get_parameter`] and [`current_parameter_f`].
 pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
     let ctx = globals.view;
     let curve = *b.moving();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE,
+        matches!(curve.kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
         "DCM2_t_pa_p (0x789930) of the geometry type {} comes with task G.7",
         curve.kind.0
     );
