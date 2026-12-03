@@ -604,8 +604,11 @@ impl<F: Application> System<F> {
     ///    [`Self::tangent_corresponds`] gives `true` and (with option 17403 on) [`Self::find_nodes_in_subdiagram`]
     ///    gives `true`, the result is `true`.
     /// 2. For each active TANGENT bond whose far node is a line (decompiled lines 483 to 699): if
-    ///    [`Self::active_line_point_coi`] of g1 and the line finds a bond, the loop stops. Else the active symmetry
-    ///    stars of g1 (the type 40) come next. With no such star, the loop goes to the next TANGENT bond.
+    ///    [`Self::active_line_point_coi`] of g1 and the line finds a bond, the loop stops. Else
+    ///    [`Self::symmetric_line_point_coi`] can find a COINCIDENT hp of the symmetric partner of g1 and the line. Then
+    ///    the data gets hp (+16, +56), g1, g2, the line, and ht (+64). If [`Self::tangent_corresponds`] gives `true`
+    ///    and (with option 17403 on) [`Self::find_nodes_in_subdiagram`] gives `true`, the result is `true`. Else the
+    ///    loop goes to the next TANGENT bond.
     /// 3. For each DISTANCE bond of g2: an internal equal distance continues into more tests (decompiled lines 776
     ///    to 937).
     ///
@@ -618,8 +621,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// With the byte "use best code" (`DCM2_g_node::store_all_bonds_h_node_query` with the query 0xD991C0), for a
-    /// far node of hc that is a set, for an active symmetry star of g1 in the case 2, and for the case 3 (task N.3,
-    /// part o).
+    /// far node of hc that is a set, and for the case 3 (task N.3, part o).
     pub fn collect_coincident_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
         if self.globals.use_best_code {
             not_ported(
@@ -672,12 +674,16 @@ impl<F: Application> System<F> {
             if self.active_line_point_coi(g1, line).is_some() {
                 break;
             }
-            // 0x97901a: the active symmetry stars of g1 (`store_all_active(40)`), with `perpendicular`
-            // (0x978bc7) and `partner_to_identical` (0x978bd6) for each one.
-            let mut stars = Vec::new();
-            self.store_active_bonds_of_kind(g1, SYMMETRY_STAR, None, &mut stars);
-            if !stars.is_empty() {
-                not_ported("the symmetry stars of collect_nodes", 0x97_901a, "N.3 (part o)");
+            if let Some(hp) = self.symmetric_line_point_coi(g1, line) {
+                data.hcoi2 = Some(hp);
+                data.g = [Some(g1), Some(g2), Some(line)];
+                data.other = Some(hp);
+                data.tangent = Some(ht);
+                if self.tangent_corresponds(s, data)
+                    && (self.globals.options.get(OPTION_17403) == 0 || self.find_nodes_in_subdiagram(s, data))
+                {
+                    return true;
+                }
             }
         }
         let mut distances = Vec::new();
@@ -706,6 +712,36 @@ impl<F: Application> System<F> {
         stack.iter().rev().copied().find(|&h| {
             let far = self.g_nodes[self.far_end(h)].identity_class;
             far > 0 && far == class
+        })
+    }
+
+    /// The symmetry star part of the case 2 of `collect_nodes` (0x97901a thru 0x978c2a): a COINCIDENT of the
+    /// symmetric partner of `g1` and `line`. O(s·b) in the stars of `g1` and the bonds of the partners.
+    ///
+    /// The active symmetry star bonds of `g1` (`store_all_active(40)`, 0x5ea880) go from the top of the stack. For
+    /// each one, the star of its d node (slot 279, `star_node`) gives its axis (the end of the third star d node,
+    /// +544). If the axis is perpendicular to `line` (`DCM2_g_node::perpendicular`, 0x978bc7), and
+    /// [`System::partner_to_identical`] of the star and `g1` gives a partner (0x978bd6), the result is
+    /// [`Self::active_line_point_coi`] of the partner and `line`, if it is not `None`. Else the next star. The
+    /// original keeps the stack of each node between the calls of one `collect_nodes`. The bonds do not change there,
+    /// thus the port makes the stack again.
+    ///
+    /// # Panics
+    ///
+    /// For a star bond whose d node has no symmetry star (the original calls the base `star_node`, which stops).
+    #[must_use]
+    pub fn symmetric_line_point_coi(&self, g1: Id<GNode>, line: Id<GNode>) -> Option<Id<Bond>> {
+        let mut stars = Vec::new();
+        self.store_active_bonds_of_kind(g1, SYMMETRY_STAR, None, &mut stars);
+        stars.iter().rev().find_map(|&hs| {
+            let star = self
+                .symmetry_star_of_d(self.bonds[hs].d_node)
+                .expect("a d node of the type 40 is a star d node of a symmetry star");
+            if !self.perpendicular(self.star_third_node(star), line) {
+                return None;
+            }
+            let partner = self.partner_to_identical(star, g1)?;
+            self.active_line_point_coi(partner, line)
         })
     }
 

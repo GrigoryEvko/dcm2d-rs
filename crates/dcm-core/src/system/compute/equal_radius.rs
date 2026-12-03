@@ -4,7 +4,6 @@
 use dcm_frustum::app::Application;
 
 use super::not_ported;
-use crate::construct::circle_centre::valid_radius;
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -20,28 +19,36 @@ impl<F: Application> System<F> {
     /// `DCM2_gm_make_radii_equal(g, partner)` sets the radius of `g` to r. Then the result is
     /// `DCM2_worse_non_failure(EXACT, t_status(partner))`. A radius that `valid_radius` refuses gives `FAILED`.
     ///
+    /// The geometry of the zero radius test is the geometry of `g` (0x8fea33).
+    ///
     /// # Panics
     ///
-    /// For a radius that is not more than the linear resolution (the zero radius test, geometry slot 59), and for
-    /// two circles with different inversion bits (task B.1).
+    /// For two circles with different inversion bits (task B.1).
     pub(super) fn equal_radius_support(&mut self, g: Id<GNode>, partner: Id<GNode>) -> TStatus {
         let view = self.bond_globals().view;
         let r = self.bond_geometry(partner).radius(&view);
-        if !self.valid_radius(r) {
+        if !self.valid_radius(g, r) {
             return TStatus::Failed;
         }
         self.make_radii_equal(g, partner);
         TStatus::Exact.worse_non_failure(self.t_status(partner))
     }
 
-    /// `DCM2_g_misc::valid_radius(geometry, r)` (0x5d5a20) with the linear resolution L of the system: refer to
-    /// [`valid_radius`]. O(1).
+    /// `DCM2_g_misc::valid_radius(geometry, r)` (0x5d5a20) of the geometry of `g`, with the linear resolution L of
+    /// the system (manager globals +88). O(1), plus the frustum call.
     ///
-    /// # Panics
-    ///
-    /// For a radius between −L and L (task G.7).
-    fn valid_radius(&self, r: f64) -> bool {
-        valid_radius(r, self.globals.resolutions.linear)
+    /// `comisd L, r` with `jbe` (0x5d5a29): L ≤ r, and also a NaN r, is valid. Then −L > r is not valid. Else the
+    /// result is geometry slot 59 (`allow_zero_radius`, 0x5b16d0, [`Self::allow_zero_radius`]), which can call the
+    /// frustum.
+    pub(crate) fn valid_radius(&self, g: Id<GNode>, r: f64) -> bool {
+        let linear = self.globals.resolutions.linear;
+        if crate::branch::jbe(linear, r) {
+            return true;
+        }
+        if -linear > r {
+            return false;
+        }
+        self.allow_zero_radius(g)
     }
 
     /// `DCM2_gm_make_radii_equal(a1, a2)` (0x5c6e10) with `DCM2_t_make_radii_equal` (0xb1f220): the radius of the
@@ -112,9 +119,24 @@ mod tests {
 
     #[test]
     fn a_negative_radius_is_not_valid_and_a_nan_radius_is_valid() {
-        let (s, ..) = two_circles();
-        assert!(!s.valid_radius(-1.0));
-        assert!(s.valid_radius(1.0));
-        assert!(s.valid_radius(f64::NAN));
+        let (s, g1, _) = two_circles();
+        assert!(!s.valid_radius(g1, -1.0));
+        assert!(s.valid_radius(g1, 1.0));
+        assert!(s.valid_radius(g1, f64::NAN));
+    }
+
+    /// A radius in [−L, L) asks `allow_zero_radius`: the test application gives the answer 2
+    /// (`DCM_ALLOW_ZERO_RADIUS_DEFAULT`), thus option 10050 decides.
+    #[test]
+    fn a_zero_radius_is_valid_only_with_option_10050() {
+        let (mut s, g1, _) = two_circles();
+        for value in [0, 1] {
+            let _ = s
+                .globals
+                .options
+                .set_key(crate::options::keys::ALLOW_ZERO_RADIUS, value, || false);
+            assert_eq!(s.valid_radius(g1, 0.0), value == 1);
+            assert_eq!(s.valid_radius(g1, -0.5e-8), value == 1);
+        }
     }
 }

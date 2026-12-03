@@ -1112,34 +1112,43 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the step 448 of `x2_comsol_polygon`: the two internal distances give |m| = |t| (the bits
     /// 0x3ff23e2896280f23) and the result 1.
     ///
+    /// The measure is slot 93 (`measure_undirected_distance`, 0x40a310) with the option 1, thus with no correction:
+    /// `DCM2_dm_distance` (0x395570) of the two bond geometries, which goes to `DCM2_m_1d` (0xb23d60) for the root 0
+    /// with no help point. A flag `false` gives `false`.
+    ///
     /// # Panics
     ///
-    /// For an end that is not a point, and for ||m| − |t|| in [L/2, 2L]: the port measures m with
-    /// `dm_measured_value`, not with `DCM2_m_1d`, whose last bits can change the result there (task N.3).
+    /// For an end that is not a point (task B.4), and for the panics of `dm_distance_with_globals`.
     #[must_use]
     pub fn internal_distance_satisfied(&self, d: Id<DNode>) -> bool {
         let [g1, g2] = self.equal_ends(d);
-        let ends = [g1, g2].map(|x| self.view_value(x));
         let both_points = [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
         assert!(
             both_points,
             "satisfied (0x40f150) of an internal distance that is not between two points comes with task B.4"
         );
-        let angular = self.globals.resolutions.angular;
-        let m = dm_measured_value(ConstraintKind::DISTANCE, &ends[0], &ends[1], angular)
-            .expect("two points have a measured distance");
+        let node = &self.d_nodes[d];
+        let [b1, b2] = [g1, g2].map(|x| self.bond_geometry(x));
+        let (measured, m) = crate::measure::correct_points::dm_distance_with_globals(
+            &b1,
+            &b2,
+            &node.data,
+            node.circle_roots[1],
+            false,
+            0.0,
+            &self.bond_globals(),
+            self.point_tolerances(),
+        );
+        if !measured {
+            return false;
+        }
         let size = self
             .equal_size_of_d(d)
             .expect("an internal distance has its equal size");
         let t = self.equal_size(size).size;
         let linear = self.globals.resolutions.linear;
-        let difference = (m.abs() - t.abs()).abs();
-        assert!(
-            !(difference >= 0.5 * linear && difference <= 2.0 * linear),
-            "the exact measure of DCM2_m_1d near the linear resolution in satisfied (0x40f150) of an internal distance \
-             comes with task N.3"
-        );
-        linear > difference
+        // `comisd` with `setnbe`: a NaN gives `false`.
+        linear > (m.abs() - t.abs()).abs()
     }
 
     /// The tail of `DCM2_d_node::activate` (0x414b30, decompiled lines 38 thru 52) for an internal distance (a d node
@@ -1910,9 +1919,10 @@ pub(crate) mod tests {
         assert!(internal.iter().all(|&x| !s.d_node_satisfied(x)));
     }
 
+    /// Near the linear resolution L, the measure of `DCM2_m_1d` (the length of the difference of the two points)
+    /// decides: half of L is satisfied, two times L is not.
     #[test]
-    #[should_panic(expected = "the exact measure of DCM2_m_1d near the linear resolution")]
-    fn an_internal_distance_near_the_tolerance_stops() {
+    fn an_internal_distance_near_the_tolerance_uses_the_measure_of_m_1d() {
         let (mut s, _, _, d) = model(B4, &[0, 2]);
         let main = s.main;
         s.process_equal_distance_constraints(main);
@@ -1920,8 +1930,11 @@ pub(crate) mod tests {
             panic!("slot 89 gave the d node its equal size");
         };
         let m = d3u::maths::sqrt(10.0);
-        s.equal_size_mut(size).size = m + s.globals.resolutions.linear;
-        let _ = s.internal_distance_satisfied(internal[0]);
+        let linear = s.globals.resolutions.linear;
+        s.equal_size_mut(size).size = m + 0.5 * linear;
+        assert!(s.internal_distance_satisfied(internal[0]));
+        s.equal_size_mut(size).size = m + 2.0 * linear;
+        assert!(!s.internal_distance_satisfied(internal[0]));
     }
 
     #[test]

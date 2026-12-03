@@ -593,18 +593,20 @@ impl<F: Application> System<F> {
     /// of a chain: the internal status 12 if the value of the present state and the value of the state `at` agree to
     /// the tolerance, else 13. O(1).
     ///
-    /// The tolerance is `minsd(angular, 1000·relative)` (manager globals +96 and +104). With `f`, or if the worse of
-    /// the t status +216 and the t status of `at` (2 for `at` = 0) is 1, it is `maxsd(angular, tolerance)`. The byte
-    /// +552 is 0 (measured with `gdb` for the variable of the chain of `k6_chain_four`), thus the linear part of the
-    /// original does not apply. The compare is `comisd` with `jbe`.
+    /// The angular tolerance is a = `minsd(A, 1000·R)` (A and R are the manager globals +96 and +104), and the linear
+    /// tolerance is l = `maxsd(a, 10·Lg)` (Lg is the linear accuracy of the g2 globals +88). With `f`, or if the worse
+    /// of the t status +216 and the t status of `at` (2 for `at` = 0) is 1, a becomes `maxsd(A, a)` and l becomes
+    /// `maxsd(L, l)` (L is the manager globals +88). The byte +552 ([`Self::variable_resolution_byte`]) selects l,
+    /// else a. The compare is `comisd` with `jbe`.
     ///
     /// Measured in `k6_chain_four` with `at` = 5: the value 0x4012f9422c23c47e of the state 4 and the value
-    /// 0x4012fa6e9a2fda2c of the state 5 give 13. The function does not write +508.
+    /// 0x4012fa6e9a2fda2c of the state 5 give 13 (the byte +552 is 0). The function does not write +508.
     pub(crate) fn variable_g_set_solved_status(&mut self, v: Id<GNode>, f: bool, at: crate::model::view::ApplyState) {
         let (now, then) = (
             self.variable_g_value_in(v, self.globals.apply_state),
             self.variable_g_value_in(v, at),
         );
+        let linear_byte = self.variable_resolution_byte(v);
         let node = &self.g_nodes[v];
         let t_at = if at.0 == 0 {
             TStatus::Exact
@@ -615,7 +617,14 @@ impl<F: Application> System<F> {
         let r = &self.globals.resolutions;
         let relative = 1000.0 * r.relative;
         let base = if r.angular < relative { r.angular } else { relative };
-        let tolerance = if wide && r.angular > base { r.angular } else { base };
+        let ten_lg = 10.0 * self.globals.linear_accuracy;
+        let linear = if base > ten_lg { base } else { ten_lg };
+        let tolerance = match (linear_byte, wide) {
+            (true, true) if r.linear > linear => r.linear,
+            (true, _) => linear,
+            (false, true) if r.angular > base => r.angular,
+            (false, _) => base,
+        };
         let status = if crate::branch::jbe((now - then).abs(), tolerance) {
             12
         } else {
@@ -910,6 +919,16 @@ mod tests {
         assert_eq!(s.g_nodes[v3].s_status[k], 13);
         s.variable_g_set_solved_status(v2, false, crate::model::view::ApplyState(5));
         assert_eq!(s.g_nodes[v2].s_status[k], 12);
+    }
+
+    /// The dimension variable v3 of a DISTANCE has the byte +552, thus the equation e4 of v2 and v3 uses the first
+    /// tolerance (`solve_to_machine`, 0x45a370, gives `false`). The free variable v2 has the byte 0.
+    #[test]
+    fn an_equation_with_a_distance_variable_does_not_solve_to_machine() {
+        let (s, [v2, v3], [e4, _]) = linear_two_variables();
+        assert!(s.variable_resolution_byte(v3));
+        assert!(!s.variable_resolution_byte(v2));
+        assert!(!s.solve_to_machine(e4));
     }
 
     #[test]

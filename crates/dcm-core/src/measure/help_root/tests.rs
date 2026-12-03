@@ -258,7 +258,7 @@ fn the_turning_point_of_two_concentric_circles_stops() {
 }
 
 #[test]
-fn the_turning_point_of_two_circles_stops_for_the_second_write_of_the_second_help_point() {
+fn the_second_write_of_the_second_help_point_takes_the_far_point() {
     // The near points are (1, 0) and (2, 0). The two help points are above the centres, thus a · b > 0, but the
     // nearer points give p · q = −1.
     let (c1, c2, g) = (circle(0.0, 0.0, 1.0), circle(3.0, 0.0, 1.0), globals());
@@ -267,12 +267,8 @@ fn the_turning_point_of_two_circles_stops_for_the_second_write_of_the_second_hel
     // Without option 17401: the nearer points, and no second write.
     help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, false);
     assert_eq!((out1.base, out2.base), (Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0)));
-    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, true);
-    }));
-    let text = *stop.expect_err("a panic").downcast::<String>().expect("a text");
-    assert!(
-        text.contains("the second write of the help point of the second circle in circle_turning_point (0x5cf079)"),
-        "{text}"
-    );
+    // With option 17401, the second write (0x5cf079) gives the far point 2c2 − t2 = (4, 0): |t2 − h2| is not more
+    // than |m2 − h2|.
+    help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, true);
+    assert_eq!((out1.base, out2.base), (Vec2::new(1.0, 0.0), Vec2::new(4.0, 0.0)));
 }
