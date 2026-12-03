@@ -760,8 +760,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an entry with no bond of the circle (+8, the original reads a null pointer), for a geometry with no cache (a
-    /// part child), whose reads send callbacks (task K.3), and for the panics of [`Self::circle_end_help_point`].
+    /// For an entry with no bond of the circle (+8, the original reads a null pointer), and for the panics of
+    /// [`Self::circle_end_help_point`].
     fn circle_line_point_stacks(
         &self,
         circle: Id<super::type_classes::TypeClass>,
@@ -787,12 +787,6 @@ impl<F: Application> System<F> {
             });
             let (h1, h2) = (pair(to_circle), pair(entry.other_bond));
             let (point, centre) = (self.bonds[h1].g_node, self.bonds[to_circle].g_node);
-            assert!(
-                [line_node, centre, point]
-                    .iter()
-                    .all(|&g| !self.geometry(g).frustum_reads),
-                "the reads of strip_zero_circle_line_point_triangle (0xa3d260) of a part child come with task K.3"
-            );
             let centre_value = self.bond_geometry(centre).value(view);
             let r = centre_value - self.bond_geometry(point).value(view);
             if linear > r.length() {

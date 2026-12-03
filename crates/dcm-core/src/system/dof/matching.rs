@@ -265,14 +265,18 @@ impl<F: Application> System<F> {
         if curves.is_empty() {
             return None;
         }
-        assert!(
-            curves.iter().all(|&c| !self.geometry(c).frustum_reads),
-            "the reads of a line or an ellipse with no cache in DCM2_find_pairwise_bisector_supports_relationship \
-             (0x41f3b0) are not ported: task K.3"
-        );
         let r = &self.globals.resolutions;
         let view = self.bond_globals().view;
         let tolerance = 100.0 * r.angular;
+        // `filter` (0x48a8d0) reads the measure of each curve from the top of the stack of `initialise(list)`, which
+        // is the head of the list. A curve with a cache gives the same value again. A part child sends
+        // `DCM_line_direction` for each read (measured with `gdb` in the CAD model of the seed 35721, size 30: the
+        // reads of `filter`, of `initialise`, and of `stack_equivalent`).
+        for &c in &curves {
+            if self.geometry(c).frustum_reads {
+                let _ = self.bisector_finder_measure(c, trans.direction);
+            }
+        }
         let mut entries: Vec<FinderEntry> = (0..)
             .zip(&curves)
             .map(|(index, &node)| FinderEntry {
@@ -289,6 +293,11 @@ impl<F: Application> System<F> {
             let m = self.bisector_finder_measure(g, trans.direction);
             let others = stack_equivalent_band(&entries, m, tolerance, |e| self.g_nodes[e.node].geometry != own);
             for x in others {
+                assert!(
+                    !self.geometry(g).frustum_reads && !self.geometry(x).frustum_reads,
+                    "the reads of a line with no cache in DCM2_bisector_line (0x5cca40) of \
+                     DCM2_find_pairwise_bisector_supports_relationship (0x41f3b0) are not measured: task K.3"
+                );
                 let (a, b) = (self.bond_geometry(g), self.bond_geometry(x));
                 if crate::construct::midstar::lines_intersect(&a, &b, &view).is_none() {
                     continue;

@@ -28,7 +28,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::measures::{ellipse_coincident_to_point, lines_intersect, point_on_curve, tangent, tangent_with_ellipse};
+use super::measures::{ellipse_coincident_to_point, geometries_tangent, lines_intersect, point_on_curve};
 use crate::branch::jbe;
 use crate::construct::identical::identical;
 use crate::model::arena::Id;
@@ -750,13 +750,13 @@ impl<F: Application> System<F> {
     ///
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
     /// lines, the circles, and the ellipses are simple tangents. A j in the identity class of i (g +144 more than 0)
-    /// gets no test. A pair with an ellipse gets [`tangent_with_ellipse`].
+    /// gets no test. Each pair gets [`geometries_tangent`], which records the reads of a part child.
     ///
     /// # Panics
     ///
     /// For a pair that is not a simple tangent (for example a spline, a tangent type of the mask 0x3C107E of
     /// `DCM2_tangent_geometry_type`, 0x5c15d0) with the type classes and the byte +32 equal to 0: the tangents at a
-    /// point (decompiled lines 159 to 204) come with task B.3. Also where [`tangent_with_ellipse`] panics.
+    /// point (decompiled lines 159 to 204) come with task B.3. Also where [`geometries_tangent`] panics.
     fn add_tangents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
         let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
         let (mut n, mut lines) = (0, 0);
@@ -812,15 +812,8 @@ impl<F: Application> System<F> {
                         kind(self, j).0
                     );
                 }
-                self.assert_no_part_child([i, j], "DCM2_geometries_tangent", 0x5cd530);
-                let ellipse = kind(self, i) == GeometryKind::ELLIPSE || kind(self, j) == GeometryKind::ELLIPSE;
-                let touch = if ellipse {
-                    let globals = self.bond_globals();
-                    tangent_with_ellipse(&self.bond_geometry(i), &self.bond_geometry(j), linear, &globals)
-                } else {
-                    tangent(self.value(i), self.value(j), linear)
-                };
-                if touch {
+                let globals = self.bond_globals();
+                if geometries_tangent(&self.bond_geometry(i), &self.bond_geometry(j), linear, &globals) {
                     self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
                 }

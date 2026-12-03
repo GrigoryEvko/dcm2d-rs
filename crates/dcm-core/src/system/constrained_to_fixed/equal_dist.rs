@@ -28,8 +28,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an equal size node with an identity bond (the util collects the equal sizes of its identicals,
-    /// `stack_all_identicals`), and at `DCM2_equal_scalar::set_size`, which the port does not have: task K.3. Also for
-    /// the panics of [`Self::d_measured_value_in_present_state`] and [`Self::prg_prune_d_node`].
+    /// `stack_all_identicals`, task K.3), and for a new size of zero (a zero-valued equal size, task K.3). Also for the
+    /// panics of [`Self::d_measured_value_in_present_state`],
+    /// [`Self::equal_scalar_update_internal_values`], and [`Self::prg_prune_d_node`].
     pub(super) fn ctf_analyse_equal_dist(
         &mut self,
         n: Id<GNode>,
@@ -71,7 +72,23 @@ impl<F: Application> System<F> {
             if !have {
                 return;
             }
-            not_ported("DCM2_equal_scalar::set_size in analyse_equal_dist", 0x4d_8e1c);
+            // A size of zero is a zero-valued equal size (`mark_zero_valued_equal_sizes`, 0x483470), whose hes nodes
+            // the port does not keep as the original does: in the CAD model of the seed 37122 (size 30), the original
+            // has no active hes node at the calls where the port measures 0 (gdb at 0x4d8d13).
+            if crate::branch::jbe(size.abs(), linear) {
+                not_ported(
+                    "DCM2_equal_scalar::set_size of a zero size in analyse_equal_dist (the hes nodes of a zero-valued \
+                     equal size)",
+                    0x4d_8e1c,
+                );
+            }
+            // `DCM2_equal_scalar::set_size(s)` (0x47fe40): `DCM2_scalar_freedom::set_value(s, 0)` in the present state,
+            // and +552 = s. Then `update_internal_values(false)` (0x483820) gives s to each d node of the hes list.
+            let state = self.globals.apply_state;
+            let equal = self.equal_size_mut(n);
+            equal.set_value_in(state, size);
+            equal.size = size;
+            self.equal_scalar_update_internal_values(n, false, &|_| true);
         }
         let mut prune = Vec::new();
         for &d in &hes {

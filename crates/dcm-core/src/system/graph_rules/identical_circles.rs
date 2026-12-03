@@ -221,8 +221,8 @@ impl<F: Application> System<F> {
     /// 5. Path 2: a TANGENT (7) D, `concentric(w, v)`, and a circle w.
     /// 6. Path 3: a COINCIDENT (6) D and a point w: [`Self::concentric_circles_through_point`].
     ///
-    /// The tests have no side effect, thus the port reads `causes_tc_contradiction` (it reads the type classes) only
-    /// when the tests of path 1 or path 2 after it agree.
+    /// The tests occur in the sequence of the original: `causes_tc_contradiction` can read a part child, which sends
+    /// callbacks.
     ///
     /// # Panics
     ///
@@ -273,14 +273,18 @@ impl<F: Application> System<F> {
             return false;
         }
         let w_circle = circle_kind(w_kind);
-        if w_circle && (!self.allowed_implication(v, w) || kind.0 == PATTERN_STAR_D) {
+        // Decompiled lines 179 thru 183: `allowed_implication`, then `causes_tc_contradiction`, then the type 42. The
+        // contradiction test can read a part child (`make_equivalent` of `between_fixed_consistent`), thus it occurs
+        // before the tests of the paths, as in the original (measured with `gdb` in the CAD model of the seed 18140).
+        if w_circle
+            && (!self.allowed_implication(v, w)
+                || self.causes_circle_identical_contradiction(p, v, w)
+                || kind.0 == PATTERN_STAR_D)
+        {
             return false;
         }
         let path_1 = self.concentric(v, w) && self.equal_radius_classes(v, w);
         let path_2 = kind == ConstraintKind::TANGENT && self.concentric(w, v) && w_circle;
-        if (path_1 || path_2) && w_circle && self.causes_circle_identical_contradiction(p, v, w) {
-            return false;
-        }
         if path_1 {
             let steps = vec![
                 CircleLoopStep::Path(v, w, GComp::POSITION),
@@ -363,10 +367,11 @@ impl<F: Application> System<F> {
                 continue;
             }
             let fixed_sets = self.fixed_set_node(x, None).is_some() && self.fixed_set_node(v, None).is_some();
-            if fixed_sets || !self.allowed_implication(v, x) || !self.concentric(x, v) {
-                continue;
-            }
-            if self.causes_circle_identical_contradiction(p, v, x) {
+            if fixed_sets
+                || !self.allowed_implication(v, x)
+                || self.causes_circle_identical_contradiction(p, v, x)
+                || !self.concentric(x, v)
+            {
                 continue;
             }
             assert!(

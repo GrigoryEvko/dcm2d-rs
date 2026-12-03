@@ -76,8 +76,7 @@
 //!
 //! ### The present stops of step 2
 //!
-//! - `DCM2_equal_scalar::set_size` in `analyse_equal_dist` (0x4d8e1c, the COMSOL seed 17620) and in
-//!   `solve_equiv_match` (0x4da4c5)
+//! - `DCM2_equal_scalar::set_size` in `solve_equiv_match` (0x4da4c5)
 //! - `DCM2_dimension_data::reset_given` (the result −1 of `solve_simultaneous_case` with two bonds), and the circle of
 //!   three bonds (`DCM2_variable_circle_set_g_g_g_root`)
 //! - `DCM2_t_make_centre_cpatterned` and `DCM2_t_make_angle_cpatterned` in `analyse_circular_pattern`, and the tests
