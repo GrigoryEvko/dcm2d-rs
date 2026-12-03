@@ -252,17 +252,20 @@ fn r_ll_ppa(a: &BondData, b: &BondData) -> i32 {
 /// t2 (slot 61 with the sides of `pn_discon_side_f`). The result is −1 if a relax fails or if L > |P1 − P2| (`comisd`
 /// with `ja`, thus a NaN gives 0), else 0. O(k) in the iterations of the two relax functions.
 ///
-/// The original compares the pointers of the two partners (+8). The port compares the kinds, then the addresses of
-/// the curves of two splines ([`crate::construct::spline_root::SplineRef`]).
+/// The original compares the pointers of the two partners (+8). The port compares the kinds, then the identities of
+/// two geometries of the system ([`BondGeometry::identity`] and the copy flag), else the addresses of the curves of
+/// two splines ([`crate::construct::spline_root::SplineRef`]) or of two parametric curves.
 ///
 /// # Panics
 ///
-/// For two partners of the same type that are not splines (the port keeps no identity of a bond geometry), for a
-/// bond with no partner or no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
+/// For two partners of the same type with no identity that are not splines or parametric curves, for a bond with no
+/// partner or no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
 fn r_pp_papa(a: &BondData, b: &BondData) -> i32 {
     let (x, y) = (a.fixed(), b.fixed());
     let same = x.kind == y.kind
         && match (x.spline, y.spline, x.parametric, y.parametric) {
+            // Two geometries of the system: the compare of their identities. A copy is a different geometry.
+            _ if x.identity.is_some() && y.identity.is_some() => x.identity == y.identity && x.copy == y.copy,
             (Some(p), Some(q), _, _) => p == q,
             // Two parametric curves of the application: the compare of the addresses of their data.
             (_, _, Some(p), Some(q)) => p == q,
