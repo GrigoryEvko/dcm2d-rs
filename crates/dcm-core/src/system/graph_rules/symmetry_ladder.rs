@@ -277,8 +277,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. A rung whose sides have one identity class more than 0, or whose pair of classes is a visited pair (in one
     ///    of the two orders, each class more than 0), gives 0.
-    /// 2. `find_rung_bonds`. A result 0 takes `constrained_by_type(s1, T, s2, class)`. Else, with a bond a3 and no
-    ///    rung bond, the imply list. With a rung bond, `matching_rung_bond`.
+    /// 2. `find_rung_bonds`. A result 0 takes `constrained_by_type(s1, T, s2, class)`. Else an empty stack gives no
+    ///    rung bond. With a bond a3, `matching_rung_bond` selects the rung bond, and with no bond a3 it is the top of
+    ///    the stack.
     /// 3. The imply mode ([`Self::ladder_imply`]), or the prune mode: the prune of a rung bond
     ///    ([`Self::ladder_prune_rung`]), and then the d nodes of the sides that are not star d nodes go into `hits`.
     /// 4. The recursion on the two sides with the rung bond. In the prune mode, the d nodes of the sides leave `hits`.
@@ -287,8 +288,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `find_rung_bonds` with no bond a3 (task B.4), and as [`Self::ladder_imply`] and
-    /// [`Self::ladder_prune_rung`].
+    /// As [`Self::ladder_imply`] and [`Self::ladder_prune_rung`].
     #[allow(clippy::too_many_arguments)]
     fn ladder_step(
         &mut self,
@@ -314,22 +314,16 @@ impl<F: Application> System<F> {
         }
         let rung_bond = match self.find_rung_bonds(ladder, s1, s2) {
             None => self.constrained_by_type(s1, ladder.kind, s2, ladder.class),
-            Some(stack) => {
-                let a3 = a3.unwrap_or_else(|| {
-                    panic!(
-                        "find_rung_bonds of DCM2_symmetry_ladder::propagate_ladder (0xa9e948) with no bond a3 comes \
-                         with task B.4"
-                    )
-                });
+            // 0xa9e964 (the jump to 0xa9f0e0): with no bond a3, the rung bond is the top of the stack, with no call of
+            // `matching_rung_bond`. An empty stack gives null, as with a bond a3.
+            Some(stack) => match a3 {
+                None => stack.last().copied(),
                 // 0xa9e96c: with an empty stack (the count of v113 is 0 or less), the original does not call
                 // `matching_rung_bond`, thus the help points and `gm_reflect` do not read the geometries. Measured in
                 // the CAD model of the seed 17993 (size 30), where the reads of a part child show the difference.
-                if stack.is_empty() {
-                    None
-                } else {
-                    self.matching_rung_bond(a3, &stack, rung.axis)
-                }
-            }
+                Some(_) if stack.is_empty() => None,
+                Some(a3) => self.matching_rung_bond(a3, &stack, rung.axis),
+            },
         };
         let next = if let Some(list) = ladder.imply {
             let (r, next) = self.ladder_imply(ladder, list, a1, a2, a3, rung, rung_bond, hits);
