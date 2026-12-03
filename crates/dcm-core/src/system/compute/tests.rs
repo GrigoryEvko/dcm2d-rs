@@ -653,18 +653,22 @@ fn a_variable_circle_with_two_bonds_to_the_centre_fails() {
 }
 
 #[test]
-#[should_panic(expected = "the root flips and DCM2_invert_circle of var_circ_compute (0x561288) comes with task G.7")]
-fn a_variable_circle_with_a_failed_measure_needs_the_root_flips() {
+fn a_variable_circle_with_a_failed_measure_and_no_ambiguous_root_fails() {
     // The root 8 of the COINCIDENT has the signs (1, −1, 1). It gives the radius −2.5, which `valid_radius` refuses.
+    // The root has no bit 0x40, thus no component is ambiguous: no flip occurs, and the flags of the dimension data do
+    // not change.
     let (mut s, c, h1, h2) = radius_drag_circle();
-    for h in [h1, h2] {
-        let d = s.bonds[h].d_node;
-        if s.d_nodes[d].kind == ConstraintKind::COINCIDENT {
-            s.d_nodes[d].circle_roots = [8, 8];
-        }
-    }
+    let coincident = [h1, h2]
+        .map(|h| s.bonds[h].d_node)
+        .into_iter()
+        .find(|&d| s.d_nodes[d].kind == ConstraintKind::COINCIDENT)
+        .expect("the circle has a COINCIDENT bond");
+    s.d_nodes[coincident].circle_roots = [8, 8];
+    let flags = s.d_nodes[coincident].data.flags;
     let b = !s.a_variable_circle(c);
-    s.g_g_g_compute(h1, h2, false, b);
+    assert_eq!(s.g_g_g_compute(h1, h2, false, b), TStatus::Failed);
+    assert_eq!(s.d_nodes[coincident].data.flags, flags);
+    assert_eq!(s.d_nodes[coincident].circle_roots, [8, 8]);
 }
 
 #[test]

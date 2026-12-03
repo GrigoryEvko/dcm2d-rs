@@ -359,6 +359,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.symmetry_ladder_loops.clear();
         self.partitions[p].plan.zero_diamond_loops.clear();
         self.partitions[p].plan.pseudo_fixed_line_loops.clear();
+        self.partitions[p].plan.implied_coincidence_loops.clear();
         self.partitions[p].plan.repeating_symmetric_loops.clear();
         self.partitions[p].plan.symmetry_identical_loops.clear();
         self.partitions[p].plan.symmetry_star_loops.clear();
