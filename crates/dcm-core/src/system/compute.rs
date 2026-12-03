@@ -402,6 +402,10 @@ impl<F: Application> System<F> {
             self.scalable_restore_graph(g);
             return;
         }
+        if self.g_nodes[g].affine.is_some() {
+            self.affine_restore_graph(g);
+            return;
+        }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
             self.set_p_node_compute_statuses(g, UNDER_DEF, false);
@@ -1795,6 +1799,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_d_scalable_g_node` is `DCM2_scalable_g_node::compute` (0x360a60).
         if self.g_nodes[g].scalable.is_some() {
             return self.scalable_compute(g, args);
+        }
+        // Slot 185 of a `DCM2_affine_g_node` is its own compute (0x360d00).
+        if self.g_nodes[g].affine.is_some() {
+            return self.affine_compute(g, args);
         }
         // Slot 185 of a 2D pattern node (0x7a9080) and of a 2D pattern star (0x7a5bc0).
         if let Some(done) = self.pattern_2d_compute(g, args) {

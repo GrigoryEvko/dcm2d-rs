@@ -503,6 +503,9 @@ pub struct GNode {
     /// The data of a `DCM2_d_scalable_g_node` (0x238 bytes, vtable 0xdb1c98), or `None` for each other node. Refer to
     /// [`super::decomposition::scalable_node`].
     pub scalable: Option<super::decomposition::scalable_node::ScalableData>,
+    /// The data of a `DCM2_affine_g_node` (0x240 bytes, vtable 0xdb3408), or `None` for each other node. Refer to
+    /// [`super::decomposition::affine_node`].
+    pub affine: Option<super::decomposition::affine_node::AffineData>,
     /// The parent of an offset node: `DCM2_offset_g_node_data` (vtable 0xdf9c78) +32, which `add_offset_g` (0x76a2d0)
     /// writes. `None` for each other node. Refer to [`super::offset`].
     pub offset_parent: Option<Id<GNode>>,
@@ -594,6 +597,7 @@ impl GNode {
             position: None,
             part_od: None,
             scalable: None,
+            affine: None,
             offset_parent: None,
             offsets: Vec::new(),
             app_set: None,

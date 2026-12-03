@@ -428,19 +428,22 @@ impl<F: Application> System<F> {
 
     /// The stop of the walk of a marker whose side `a` is a set (the types 7 to 10), after [`Self::gm_align`].
     ///
-    /// Measured with `gdb` in the wide model 6973 (eight calls of `any_sets` for a one-point marker of a rigid set):
-    /// the transform of [`Self::gm_align_sets`] agrees to the bit with the original in each call. But the statuses
-    /// after the walk differ: the original gives the status 10 to three members of the set (`g_status(11, 10)`), and
-    /// the port does not. The same port moves the wide models 5349, 10742, 14343, 16118, 17315, and 19760 from this
-    /// stop to a difference. Thus the walk of a set side stays a stop.
+    /// Measured with `gdb` in the wide model 6973: the transform of [`Self::gm_align_sets`] agrees to the bit, and the
+    /// walk goes from the set g node into its member list (`DCM2_set_g_node::all_connected`, refer to
+    /// [`Self::point_walk`]). With that walk, the statuses after the evaluate agree: the original gives three members
+    /// of the set the public status 10 (`G_WELL_DEFINED`, the internal status 12 of `set_solved_status`), and so does
+    /// the port. But the wide models 5349, 6973, 10742, 14343, and 19760 then read the geometries of the next evaluate
+    /// or `re_evaluate` in a different sequence: in 5349, the refresh of the unknown list reads the line app#5 after
+    /// the set app#13 and its members, and the original reads it before them. Thus a list of the partition has a
+    /// different order after the evaluate of the marker. The walk of a set side stays a stop until that order agrees.
     ///
     /// # Panics
     ///
-    /// For a set `a`: the statuses of the members after the walk of a set side come with task B.5.
+    /// For a set `a`: the order of the lists after the walk of a set side comes with task B.5.
     fn stop_at_set_side(&self, a: Id<GNode>) {
         if matches!(self.geometry(a).kind.0, 7..=10) {
             not_ported(
-                "the walk of a marker with a set side after DCM2_gm_align (the statuses of the members of the set)",
+                "the walk of a marker with a set side after DCM2_gm_align (the order of the lists after the evaluate)",
                 0x9b_3710,
             );
         }
@@ -718,7 +721,25 @@ impl<F: Application> System<F> {
         if !self.point_g_hit(data, g) {
             return;
         }
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        // `DCM2_set_g_node::all_connected` (slot 36, 0x269640) of a set g node: slot 19 of the point data (0x269ae0)
+        // gives `true` for the member list, thus each member from the head goes to the walk with no caller node. The
+        // walk does not read the bonds of the set. Then the split children and the split parent, as below. Measured
+        // with `gdb` in the wide model 6973: the hits of `DCM2_one_point_data::g_hit` go from the set g node to its
+        // members with no `d_hit` between them.
+        let members = if self.is_app_set(g) {
+            Some(self.set_members(g))
+        } else {
+            None
+        };
+        for &m in members.iter().flatten() {
+            self.point_walk(data, m, None, walked);
+        }
+        let bonds = if members.is_some() {
+            Vec::new()
+        } else {
+            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+        };
+        for h in bonds {
             if Some(h) == arriving {
                 continue;
             }
