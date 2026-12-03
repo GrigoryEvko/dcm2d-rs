@@ -8,8 +8,9 @@
 //! 2. `impose_symmetry_zero_diamond` (0xa57cd0, lines 609 to 713): a guard.
 //! 3. `self_symmetry_triangles(list, list, true)` (0xa7c860, line 718): a port (refer to `System::self_symmetry_triangles`
 //!    in the module `prune`).
-//! 4. For each type 41 d node: `imply_sym_from_self_sym` (0xa520d0) two times, `check_and_make_case_1` (0xa48ca0),
-//!    `imply_symmetries_on_dependencies_from_splines` (0xa5aff0), and the conic rule (lines 879 to 993): guards.
+//! 4. For each type 41 d node: `imply_sym_from_self_sym` (0xa520d0) two times (a port), then
+//!    `check_and_make_case_1` (0xa48ca0), `imply_symmetries_on_dependencies_from_splines` (0xa5aff0), and the conic
+//!    rule (lines 879 to 993): guards.
 //!    Then `DCM2_sym_sym_ladder` (0xa99c50, lines 738 to 1041): a port (the module `symmetry_sym_sym`).
 //! 5. `imply_symmetric_splines_from_deps` (0xa5a100, line 1043): a guard.
 //! 6. `imply_symmetries_from_self_syms` (0xa603b0, lines 1052 to 1101): a port.
@@ -97,14 +98,15 @@ impl<F: Application> System<F> {
     }
 
     /// The rules of `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30) before
-    /// `self_symmetry_triangles`: the steps 1 and 2 of the module doc. O(d·b²) plus the walks.
+    /// `self_symmetry_triangles`: the steps 1 and 2 of the module doc. The result is `true` if the step 2 made a d
+    /// node: then the original returns `true` at once. O(d·b²) plus the walks.
     ///
     /// # Panics
     ///
-    /// As the guards.
-    pub(in crate::system) fn implied_by_symmetry_before_triangles(&self, p: Id<Partition>) {
+    /// As the guard and [`Self::impose_symmetry_zero_diamonds`].
+    pub(in crate::system) fn implied_by_symmetry_before_triangles(&mut self, p: Id<Partition>) -> bool {
         self.guard_circle_coincident_due_to_symmetry(p);
-        self.guard_impose_symmetry_zero_diamond(p);
+        self.impose_symmetry_zero_diamonds(p)
     }
 
     /// The rules of `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30) after
@@ -166,35 +168,41 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `impose_symmetry_zero_diamond` (0xa57cd0, lines 609 to 713 of 0xa7ca30). O(n·s²).
+    /// The walk of `impose_symmetry_zero_diamond` (lines 609 to 713 of 0xa7ca30). The result is `true` if a call made
+    /// a d node. O(n·s²) plus the calls.
     ///
-    /// With SYMMETRIC constraints (global data +52 not 0): each g node G of `unknown_list` with two or more active
-    /// SYMMETRY bonds (the type 40). For two bonds i < j whose star partners have one identity class (not the class of
-    /// G), with G not self symmetric about the axis of i (`self_symmetric(axis, false)`), the axes of i and j not in
-    /// one class, and `allowed_implication` of the two axes, the rule calls `impose_symmetry_zero_diamond`.
+    /// With SYMMETRIC constraints (global data +52 not 0), a new flag F, and each g node G of `unknown_list` with no
+    /// F and with no type bit of 0xA703800 (+28): the active SYMMETRY bonds of G (`store_all_active(40)`). With two
+    /// or more bonds, the identicals of G get F (`set_flag_on_identicals`). For each bond i whose star partner P has
+    /// no F, with the axis Xi of i (slot 287) and G not symmetric to itself about Xi (slot 261 with `false`), each
+    /// bond j after i whose partner has the identity class of P (more than 0), with an axis Xj not in the class of
+    /// Xi and `allowed_implication(Xi, Xj)`, gives [`Self::impose_symmetry_zero_diamond`] of (G, P, Xi, Xj, i, j).
+    /// The flags stay until the end of the walk.
     ///
     /// # Panics
     ///
-    /// For such a pair: `impose_symmetry_zero_diamond` comes with task B.4.
-    fn guard_impose_symmetry_zero_diamond(&self, p: Id<Partition>) {
+    /// As [`Self::impose_symmetry_zero_diamond`].
+    fn impose_symmetry_zero_diamonds(&mut self, p: Id<Partition>) -> bool {
         let partition = &self.partitions[p];
         if partition.global_data.symmetric == 0 {
-            return;
+            return false;
         }
+        let list = partition.system_dimensions;
+        let mut flagged = Vec::new();
+        let mut made = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, partition.unknown) {
             // The type bits of the geometry (+28): the original skips the nodes with a bit of 0xA703800 (line 625).
-            if self.geometry(g).type_bit & ZERO_DIAMOND_SKIP_BITS != 0 {
+            if flagged.contains(&g) || self.geometry(g).type_bit & ZERO_DIAMOND_SKIP_BITS != 0 {
                 continue;
             }
             let bonds = self.active_stack(g, ConstraintKind::SYMMETRY);
             if bonds.len() <= 1 {
                 continue;
             }
-            let mut identicals = Vec::new();
-            self.flag_identicals_in_order(g, &mut identicals);
+            self.flag_identicals_in_order(g, &mut flagged);
             for (i, &hi) in bonds.iter().enumerate() {
                 let partner = self.star_partner(hi);
-                if identicals.contains(&partner) {
+                if flagged.contains(&partner) {
                     continue;
                 }
                 let axis_i = self.star_axis(self.bonds[hi].d_node);
@@ -206,14 +214,106 @@ impl<F: Application> System<F> {
                         continue;
                     }
                     let axis_j = self.star_axis(self.bonds[hj].d_node);
-                    assert!(
-                        self.ibs_one_class(axis_j, axis_i) || !self.allowed_implication(axis_i, axis_j),
-                        "impose_symmetry_zero_diamond (0xa57cd0) in DCM2_constraints_implied_by_symmetry (0xa7ca30) \
-                         comes with task B.4"
-                    );
+                    if self.ibs_one_class(axis_j, axis_i) || !self.allowed_implication(axis_i, axis_j) {
+                        continue;
+                    }
+                    made |= self.impose_symmetry_zero_diamond([g, partner, axis_i, axis_j], [hi, hj], list);
                 }
             }
         }
+        made
+    }
+
+    /// The static `impose_symmetry_zero_diamond(G, P, Xi, Xj, hi, hj, list)` (0xa57cd0). The result is `true` if the
+    /// function makes a d node. O(n) in the g nodes of the partition for the makes.
+    ///
+    /// The makes are `make_constraint(a, kind, b, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0): the
+    /// IDENTICAL of [`Self::make_identical`], and the PERPENDICULAR of [`Self::make_triangle_constraint`].
+    ///
+    /// - A line G: if Xi and Xj are parallel (the class +148), the IDENTICAL of Xi and Xj with the path of the
+    ///   component 1 from Xi to Xj in the loop. Else if they are not perpendicular: with their directions (slot 52 with
+    ///   `(true, true)`), the IDENTICAL if |dXi · dXj| is 0.707 or more (`comisd` with `jb`, thus a NaN gives the
+    ///   PERPENDICULAR), else the PERPENDICULAR of Xi and Xj. Else no make.
+    /// - Each other G: no make if G or P is symmetric to itself about Xi or Xj (slot 261 with `false`). If Xi and Xj
+    ///   are parallel, the IDENTICAL of Xi and Xj, with the path in the loop. If they are not perpendicular and one of
+    ///   them has no fixed set, the original walks `DCM2_find_path` and `all_connected` (refer to the panics). Then, if
+    ///   G and P are not in one identity class, the IDENTICAL of G and P, with the path only if Xi and Xj are
+    ///   perpendicular.
+    ///
+    /// With `collect_constraint_loops(0)`, the loop "symmetry_zero_diamonds" (`symmetry_zero_diamond_cl`, 0xa48780):
+    /// the third star d nodes of the stars of hi and hj, the path of the component of the node of hi to the node of
+    /// hj, the path of the component of the partner of hi to the partner of hj, the optional path, and the new d node.
+    ///
+    /// # Panics
+    ///
+    /// For the walk of `DCM2_find_path` and `DCM2_g_node_util::all_connected` (0x60cc00) of two axes that are not
+    /// parallel and not perpendicular, one of them with no fixed set: task B.4. And as the makes.
+    fn impose_symmetry_zero_diamond(
+        &mut self,
+        nodes: [Id<GNode>; 4],
+        bonds: [Id<Bond>; 2],
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
+        let [g, partner, xi, xj] = nodes;
+        let p = self.partition_of(xi);
+        let (made, path) = if self.geometry(g).kind == GeometryKind::LINE {
+            if self.g_parallel(xi, xj) {
+                (self.make_identical(p, xi, xj, list), true)
+            } else if !self.perpendicular(xi, xj) {
+                let view = self.bond_globals().view;
+                let dj = self.bond_geometry(xj).line_direction(&view, true, true);
+                let di = self.bond_geometry(xi).line_direction(&view, true, true);
+                let made = if di.dot(dj).abs() >= 0.707 {
+                    self.make_identical(p, xi, xj, list)
+                } else {
+                    self.make_triangle_constraint(xi, xj, ConstraintKind::PERPENDICULAR, list)
+                };
+                (made, false)
+            } else {
+                return false;
+            }
+        } else {
+            let self_symmetric = [(g, xi), (g, xj), (partner, xi), (partner, xj)]
+                .into_iter()
+                .any(|(a, x)| self.self_symmetric_with(a, x, false));
+            if self_symmetric {
+                return false;
+            }
+            if self.g_parallel(xi, xj) {
+                (self.make_identical(p, xi, xj, list), true)
+            } else {
+                let perpendicular = self.perpendicular(xi, xj);
+                let fixed = |s: &Self, x: Id<GNode>| s.fixed_set_node(x, None).is_some();
+                assert!(
+                    perpendicular || (fixed(self, xi) && fixed(self, xj)),
+                    "DCM2_find_path and all_connected (0x60cc00) of impose_symmetry_zero_diamond (0xa57cd0) come with \
+                     task B.4"
+                );
+                if self.ibs_one_class(g, partner) {
+                    return false;
+                }
+                (self.make_identical(p, g, partner, list), perpendicular)
+            }
+        };
+        if self.collect_constraint_loops(p, 0) {
+            let [hi, hj] = bonds;
+            let star_of = |s: &Self, h: Id<Bond>| {
+                s.symmetry_star_of_d(s.bonds[h].d_node)
+                    .expect("a SYMMETRY bond is a bond of a star d node of a symmetry star (slot 288)")
+            };
+            let (si, sj) = (star_of(self, hi), star_of(self, hj));
+            let mut members = vec![self.star_d_nodes(si)[2], self.star_d_nodes(sj)[2]];
+            let (gi, gj) = (self.bonds[hi].g_node, self.bonds[hj].g_node);
+            members.extend(self.equivalence_path(gi, gj, GComp::of_kind(self.geometry(gi).kind)));
+            let (pi, pj) = (self.star_partner(hi), self.star_partner(hj));
+            members.extend(self.equivalence_path(pi, pj, GComp::of_kind(self.geometry(pi).kind)));
+            if path {
+                members.extend(self.equivalence_path(xi, xj, GComp::DIRECTION));
+            }
+            members.push(made);
+            self.partitions[p].plan.symmetry_star_loops.push(members);
+        }
+        true
     }
 
     /// The guards of the loop of the type 41 d nodes (lines 738 to 1041 of 0xa7ca30). O(d·b²).
@@ -221,8 +321,9 @@ impl<F: Application> System<F> {
     /// For each type 41 d node of the system dimension list with an active first bond, with the axis X (the node of
     /// the first bond) and the ends A (slot 282) and O (slot 283):
     ///
-    /// 1. `imply_sym_from_self_sym(star, false)` and `(star, true)` (0xa520d0) with the active SYMMETRY bonds of X:
-    ///    [`Self::guard_imply_sym_from_self_sym`].
+    /// 1. `imply_sym_from_self_sym(star, false)` and `(star, true)` (0xa520d0) with the active SYMMETRY bonds of X
+    ///    ([`Self::imply_sym_from_self_sym`]). The original fills the stack of these bonds again only for an X that
+    ///    is not in the identity class of the X of the last fill. The results go into the result of the loop.
     /// 2. If X, A, and O are lines: `check_and_make_case_1` (0xa48ca0) after the tests of the TANGENT circles of A.
     /// 3. Two splines (the type 5): `imply_symmetries_on_dependencies_from_splines` (0xa5aff0). Two conics (the type 6):
     ///    the rule of the control points.
@@ -240,15 +341,24 @@ impl<F: Application> System<F> {
         let list = self.partitions[p].system_dimensions;
         let mut flagged = HashSet::new();
         let mut result = false;
+        // The stack of the SYMMETRY bonds of the axis (0xa7ca30, decompiled lines 744 to 751): the original fills it
+        // again only for an axis that is not in the identity class of the axis of the last fill.
+        let mut cached: Option<(Id<GNode>, Vec<Id<Bond>>)> = None;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if self.d_nodes[d].kind != ConstraintKind::AXIS_SYMMETRY || self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
             }
             let (a, o, _) = self.symmetry_star_nodes(d);
             let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-            let axis_bonds = self.active_stack(axis, ConstraintKind::SYMMETRY);
-            self.guard_imply_sym_from_self_sym(a, o, axis, &axis_bonds);
-            self.guard_imply_sym_from_self_sym(o, a, axis, &axis_bonds);
+            if !cached.as_ref().is_some_and(|&(last, _)| self.ibs_one_class(axis, last)) {
+                cached = Some((axis, self.active_stack(axis, ConstraintKind::SYMMETRY)));
+            }
+            let axis_bonds = cached.as_ref().map(|(_, bonds)| bonds.clone()).unwrap_or_default();
+            let star = self
+                .symmetry_star_of_d(d)
+                .expect("a type 41 d node is a star d node of a symmetry star (slot 288)");
+            result |= self.imply_sym_from_self_sym(star, false, &axis_bonds, list);
+            result |= self.imply_sym_from_self_sym(star, true, &axis_bonds, list);
             let (ka, ko) = (self.geometry(a).kind, self.geometry(o).kind);
             if self.geometry(axis).kind == GeometryKind::LINE && ka == GeometryKind::LINE && ko == GeometryKind::LINE {
                 self.guard_check_and_make_case_1(a, o, axis);
@@ -261,9 +371,6 @@ impl<F: Application> System<F> {
                 !(ka == GeometryKind::CONIC && ko == GeometryKind::CONIC),
                 "the conic rule of DCM2_constraints_implied_by_symmetry (0xa7ca30, line 879) comes with task B.4"
             );
-            let star = self
-                .symmetry_star_of_d(d)
-                .expect("a type 41 d node is a star d node of a symmetry star (slot 288)");
             if flagged.insert(star) {
                 result |= self.sym_sym_ladder(axis, a, o, &mut flagged, Some(list), d);
             }
@@ -271,18 +378,36 @@ impl<F: Application> System<F> {
         result
     }
 
-    /// The guard of `imply_sym_from_self_sym(star, a2, stack, list)` (0xa520d0) for the end `e` (gact with `a2`
-    /// false, goth with `a2` true) and the other end `f`. `axis_bonds` are the active SYMMETRY bonds of the axis
-    /// `axis`. O(s·b).
+    /// `imply_sym_from_self_sym(star, a2, stack, list)` (0xa520d0, static) of the symmetry star `star` with the axis X
+    /// (the node of the first bond of the third star d node). E is gact and F is goth with `a2` false, and the opposite
+    /// with `a2` true. `axis_bonds` is the stack of the active SYMMETRY bonds of X. The result is `true` if the
+    /// function makes a SYMMETRIC. O(s·b).
     ///
-    /// For each bond with the axis Y (slot 287): if `e` is self symmetric about Y (`self_symmetric(Y, false)`), the
-    /// partner P of the bond is not in the class of `axis`, and `symmetric_to(e, P)` gives S that is not in the class
-    /// of `f` or of `e`, and `f` and S are not symmetric about Y, the rule can make the SYMMETRIC of `f` and S.
+    /// For each bond h of the stack, with the axis Y of its star d node (slot 287):
+    ///
+    /// 1. E must be symmetric to itself about Y (slot 261 with `false`, [`Self::self_symmetric_with`]).
+    /// 2. The star partner P of h must not be in the identity class of X.
+    /// 3. S is `symmetric_to(E, P, true, &d, false, false)` (0xae0730, [`Self::symmetric_to_by_query`]). S must not
+    ///    be in the class of F or of E, F and S must not be symmetric about Y (`DCM2_g_node::symmetric_with`), and
+    ///    `allowed_implication(F, S, Y, SYMMETRIC)` ([`Self::allowed_implication_about`]) must be `true`.
+    /// 4. `make_constraint(F, S, SYMMETRIC, list, Y, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0,
+    ///    [`Self::make_symmetric_constraint`]), and the result becomes `true`.
     ///
     /// # Panics
     ///
-    /// For such a bond: the 4-argument `allowed_implication` and the SYMMETRIC come with task B.4.
-    fn guard_imply_sym_from_self_sym(&self, e: Id<GNode>, f: Id<GNode>, axis: Id<GNode>, axis_bonds: &[Id<Bond>]) {
+    /// For an E of the types 3, 5, and 6 (slot 261), for the loop "imply_sym_from_self_sym" with
+    /// `collect_constraint_loops(2)` (`self_symmetry_bonds` and `DCM2_flagged_d_nodes`): task B.4. And as the callees.
+    fn imply_sym_from_self_sym(
+        &mut self,
+        star: Id<GNode>,
+        second: bool,
+        axis_bonds: &[Id<Bond>],
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let (e, f) = if second { (goth, gact) } else { (gact, goth) };
+        let axis = self.star_third_node(star);
+        let mut made = false;
         for &h in axis_bonds {
             let y = self.star_axis(self.bonds[h].d_node);
             assert!(
@@ -297,14 +422,25 @@ impl<F: Application> System<F> {
             if self.ibs_one_class(partner, axis) {
                 continue;
             }
-            let Some((s, _)) = self.symmetric_to(e, partner) else {
+            let Some(s) = self.symmetric_to_by_query(e, partner) else {
                 continue;
             };
             let cs = self.ibs_class(s);
-            if (cs <= 0 || (cs != self.ibs_class(f) && cs != self.ibs_class(e))) && !self.symmetric_with(f, s, y) {
-                panic!("the SYMMETRIC of imply_sym_from_self_sym (0xa520d0) comes with task B.4");
+            if (cs > 0 && (cs == self.ibs_class(f) || cs == self.ibs_class(e)))
+                || self.symmetric_with(f, s, y)
+                || !self.allowed_implication_about(f, s, y, ConstraintKind::SYMMETRIC)
+            {
+                continue;
             }
+            self.make_symmetric_constraint(f, s, y, list);
+            let p = self.partition_of(axis);
+            assert!(
+                !self.collect_constraint_loops(p, 2),
+                "the loop \"imply_sym_from_self_sym\" of imply_sym_from_self_sym (0xa520d0) comes with task B.4"
+            );
+            made = true;
         }
+        made
     }
 
     /// The guard of the TANGENT block of the lines 759 to 866 of 0xa7ca30, with the lines `a`, `o`, and `axis`.
