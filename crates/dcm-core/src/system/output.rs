@@ -40,6 +40,7 @@ impl<F: Application> System<F> {
     /// The output of one partition: `App_outputter::execute` (0x634fe0) for the nodes of the slice. `sel` is the
     /// selector (partition +2820): it selects the previous status that the change tests read.
     pub fn output_partition(&mut self, p: Id<Partition>, sel: bool) {
+        self.notify_inversions_to_application(p, sel);
         self.output_help_points(p);
         self.output_all_transforms(p);
         self.output_all_g_statuses(p, sel);
@@ -50,6 +51,53 @@ impl<F: Application> System<F> {
         self.output_winding_angles(p);
         if self.globals.cache_status != 4 {
             self.globals.cache_status = 4;
+        }
+    }
+
+    /// The first step of `App_outputter::execute` (0x634fe0): `DCM2_g_node_list::apply` (0x72d110) of
+    /// `DCM2_notify_inversions_to_application` (0x461940) on the resolved list (+72). `DCM2_g_node_iter` walks the
+    /// members of a set after the set ([`Self::g_list_tree`]). O(n + b) in the nodes and their bonds, plus the root
+    /// updates.
+    ///
+    /// The function acts only on a circle (the types 2 and 12):
+    ///
+    /// - With the status 11, 12, or 13 (`DCM2_s_node::status`, [`Self::s_status`]): `DCM2_apply_inversions`
+    ///   (0x461700). It sends `circle_inverted` for an inverted circle, and `circle_just_inverted` if
+    ///   `DCM2_geometry::just_inverted(sel)` (0x663920) is true: bit 2 of +376 differs from bit 1 (`sel`) or bit 0.
+    ///   Else it does nothing.
+    /// - Else `DCM2_geometry::revert_inversion_flag` (0x663710): bit 2 of +376 gets the value of bit 1. Then
+    ///   `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]) of the d node of each bond (+168), from the
+    ///   head.
+    ///
+    /// Measured with `gdb` in the wide model of the seed 12031 (size 30): the root update of a renormalised d node
+    /// calls `compute_dimension_data` (0x401180), whose `DCM2_rigid_set_g_root` reads a part child.
+    ///
+    /// # Panics
+    ///
+    /// For the callbacks of `DCM2_apply_inversions` (an inverted circle, task G.7), and for the panics of
+    /// [`Self::d_dynamic_root_update`].
+    fn notify_inversions_to_application(&mut self, p: Id<Partition>, sel: bool) {
+        for g in self.g_list_tree(self.partitions[p].resolved) {
+            let kind = self.geometry(g).kind;
+            if kind != GeometryKind::CIRCLE && kind != GeometryKind::FIXED_RADIUS_CIRCLE {
+                continue;
+            }
+            let flags = self.geometry(g).inversion_376;
+            if matches!(self.s_status(g), 11..=13) {
+                let last = (if sel { flags >> 1 } else { flags }) & 1;
+                assert!(
+                    flags & 4 == 0 && last == 0,
+                    "the callbacks of DCM2_apply_inversions (0x461700) of an inverted circle come with task G.7"
+                );
+                continue;
+            }
+            if self.geometry(g).type_bit & CIRCLE_TYPES != 0 {
+                self.geometry_mut(g).inversion_376 = if flags & 2 == 0 { flags & !4 } else { flags | 4 };
+            }
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                self.d_dynamic_root_update(d);
+            }
         }
     }
 

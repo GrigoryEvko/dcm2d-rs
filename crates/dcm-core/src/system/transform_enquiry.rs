@@ -90,8 +90,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The g2 globals of the partition become active. In the state 0, the state is the last state (g2 +4) during
     ///    the call (`DCM2_apply_transforms`).
-    /// 2. A public variable gives the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0], the first value is the transform of its
-    ///    scalar freedom, and the other values are 0.0. The result is 2 if that value is not zero to the linear
+    /// 2. A node with a scalar freedom (g node slot 268 is not null: a public variable or a size) gives the matrix
+    ///    [1, 0, 0; 0, 1, 0; 0, 0, 0], the first value is `DCM2_scalar_freedom::transform` of its scalar freedom, and the other values are 0.0. The result is 2 if that value is not zero to the linear
     ///    accuracy, else 0.
     /// 3. Else the transform of the geometry in the state ([`crate::model::view::TransformSlots::read`]) gives the
     ///    matrix, the values, and the bits of [`Transform2d::output_values`] with the relative tolerance and the
@@ -117,8 +117,8 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         // The decompiled lines 64 thru 80: a split child on the substitution stack gives its transform.
         let g = self.find_substitute(p, g);
-        let result = if let Some(variable) = self.g_nodes[g].public_variable.as_ref() {
-            self.variable_enquiry(variable.transform_in(state))
+        let result = if let Some(transforms) = self.scalar_freedom_transforms(g) {
+            self.variable_enquiry(crate::model::scalar_freedom::transform(&transforms, state))
         } else {
             let geometry = self.geometry(g);
             assert!(
@@ -150,12 +150,15 @@ impl<F: Application> System<F> {
     /// identity. Else, in the state 0 the state is the last state (g2 +4) during the call, and the transform is
     /// `DCM2_geometry::transform_from_start` (0x5b4a80): the slot of the state, with no composition. The bits and the
     /// values are as in [`Self::enquire_transform`], with no step for the type 10. After a solve, the node is the
-    /// split child of [`Self::find_substitute`] if `g` has a transform substitution.
+    /// split child of [`Self::find_substitute`] if `g` has a transform substitution. After a solve, a node with a
+    /// scalar freedom (slot 268, a public variable or a size) gives the answer of step 2 of
+    /// [`Self::enquire_transform`] with `DCM2_scalar_freedom::transform_from_start` (0x59a7f0): the transform of the
+    /// slot of the state, with no composition (measured in the wide model of the seed 12549, size 30: a size gives
+    /// the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0]).
     ///
     /// # Panics
     ///
-    /// For a geometry of the type 26 (task T.4), and for a public variable after a solve:
-    /// `DCM2_scalar_freedom::transform_from_start` of the enquiry comes with task T.4.
+    /// For a geometry of the type 26 (task T.4).
     pub fn enquire_transform_from_initial(&mut self, g: Id<GNode>, asked: [bool; 4]) -> TransformEnquiry {
         let p = self.partition_of(g);
         self.use_g2(p);
@@ -169,15 +172,14 @@ impl<F: Application> System<F> {
         let g = if solved { self.find_substitute(p, g) } else { g };
         let geometry = self.geometry(g);
         let t = if solved {
-            assert!(
-                self.g_nodes[g].public_variable.is_none(),
-                "DCM2_scalar_freedom::transform_from_start in DCM2_idimension_system::transform_from_initial (0x631de0) \
-                 comes with task T.4"
-            );
             let state = match self.globals.apply_state {
                 ApplyState(0) => self.globals.last_apply_state,
                 state => state,
             };
+            if let Some(transforms) = self.scalar_freedom_transforms(g) {
+                // `DCM2_scalar_freedom::transform_from_start` (0x59a7f0): the transform of the slot of the state.
+                return self.variable_enquiry(transforms[state.slot()]);
+            }
             geometry.slots.slots[state.slot()]
         } else {
             Transform2d::IDENTITY
@@ -260,8 +262,17 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The answer of a public variable with the transform `value` of its scalar freedom (0x631560, the decompiled
-    /// lines 64 thru 88).
+    /// The five transforms of the scalar freedom of `g` if g node slot 268 is not null: a public variable, or an
+    /// external equal distance (a size, `DCM2_equal_scalar`). `None` for the other application nodes. O(1).
+    fn scalar_freedom_transforms(&self, g: Id<GNode>) -> Option<[f64; 5]> {
+        if let Some(variable) = self.g_nodes[g].public_variable.as_ref() {
+            return Some(variable.transforms);
+        }
+        self.is_external_equal_dist(g).then(|| self.equal_size(g).transforms)
+    }
+
+    /// The answer of a node with a scalar freedom (slot 268 is not null) with the transform `value` of the scalar
+    /// freedom (0x631560, the decompiled lines 88 thru 116, and 0x631de0, the same steps).
     fn variable_enquiry(&self, value: f64) -> TransformEnquiry {
         TransformEnquiry {
             flags: if value.abs() > self.globals.linear_accuracy {
