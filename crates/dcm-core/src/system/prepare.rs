@@ -1118,15 +1118,17 @@ impl<F: Application> System<F> {
     ///
     /// A locked partition (byte +3275) does not change. Else:
     ///
-    /// 1. With `a1` and the manager globals byte +370 = 0, the nodes of the list at +208 are erased. The slice has
-    ///    no node in that list.
+    /// 1. With `a1` and the manager globals byte +370 = 0 (no PGM compute, always in the port), the f nodes of the
+    ///    list at +208 are erased ([`Self::erase_flips`]).
     /// 2. If `e_status` is not 0 or `a2` is set: `clean_up_nodes`, `e_status` 0, the byte +2428 = 0, and twelve new
     ///    `DCM2_dof_cache` objects.
     /// 3. The tail `reset_tail` with `a3` and `a4`.
     pub fn reset_with(&mut self, p: Id<Partition>, a1: bool, a2: bool, a3: bool, a4: bool) {
-        let _ = a1;
         if self.partitions[p].reset_locked {
             return;
+        }
+        if a1 {
+            self.erase_flips(p);
         }
         if self.partitions[p].e_status != 0 || a2 {
             self.clean_up_nodes(p);
@@ -1354,9 +1356,13 @@ impl<F: Application> System<F> {
     ///
     /// First `DCM2_g_node_list::activate_computing_bonds` (0x72b0a0) on the resolved list
     /// ([`Self::activate_computing_bonds`]). Then, for each d node of the dimension list, from the head: bit 19 of
-    /// the flag word F (+120) of its dimension data follows bit 17, and bit 20 follows bit 18. `process_flips`
-    /// (0x81dbc0) and the erase of the list at +208 act on the list at +208. Interpretation, not read in full: that
-    /// list is empty in the slice, thus they do nothing.
+    /// the flag word F (+120) of its dimension data follows bit 17, and bit 20 follows bit 18. Then `process_flips`
+    /// (0x81dbc0) executes the f node list (+208), and each f node is erased: the manager globals byte +370 (a PGM
+    /// compute) is 0 in the port. Refer to the module `chirality`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::process_flips`].
     pub fn process_chirality_changes(&mut self, p: Id<Partition>) -> bool {
         self.activate_computing_bonds(self.partitions[p].resolved);
         let dimensions = self.partitions[p].dimensions;
@@ -1369,6 +1375,8 @@ impl<F: Application> System<F> {
                 *f ^= 0x10_0000;
             }
         }
+        self.process_flips(p);
+        self.erase_flips(p);
         true
     }
 

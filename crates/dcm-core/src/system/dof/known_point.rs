@@ -28,12 +28,14 @@ impl<F: Application> System<F> {
     /// 3. A point that cannot move, or that has no jiggle ([`Self::find_trans_dir`]), gives `false`.
     /// 4. `store_bonds_for_dof` (0x5eb140) with `DCM2_valid_known_case_bond` (0x41c020) collects the bonds of the point
     ///    and of each split child (`DCM2_g_node::child`, from the index 0). No bond gives `false`.
+    /// 5. One bond for each type class of the far ends ([`Self::unique_type_class_bonds`]).
+    /// 6. The far ends must agree ([`Self::far_ends_agree`]). Else the result is `false`.
+    /// 7. The freedom of the point from the far ends ([`Self::known_direction`]).
     ///
     /// # Panics
     ///
-    /// For a valid bond: the type classes of the far ends and the directions of the known case come with task T.4.
+    /// For the panics of [`Self::known_direction`], and of the type classes (incomplete types tables).
     pub(super) fn known_dof_point(&mut self, g: Id<GNode>, info: &mut DofInfo) -> bool {
-        let _ = info;
         if self.geometry(g).kind != GeometryKind::POINT {
             return false;
         }
@@ -56,11 +58,124 @@ impl<F: Application> System<F> {
         for child in children {
             self.store_bonds_for_dof(child, &mut flagged, &mut stack, None);
         }
-        assert!(
-            stack.is_empty(),
-            "the known case of DCM2_known_dof_point (0x41c0b0): a COINCIDENT to a fixed curve (the type classes of the \
-             far ends, DCM2_geometry::equivalent, and the directions) comes with task T.4"
-        );
+        let stack = self.unique_type_class_bonds(&stack);
+        if stack.is_empty() || !self.far_ends_agree(&stack) {
+            return false;
+        }
+        self.known_direction(&stack, info)
+    }
+
+    /// The bonds of the stack of `DCM2_known_dof_point` (0x41c0b0) with a different type class of the far end, in the
+    /// order of the stack (the decompiled lines 120 thru 205). `stack` and the result have the top last. O(n).
+    ///
+    /// The walk takes the bonds from the top. The far end is the original geometry node of the pair bond
+    /// (`DCM2_h_node::original_geometry_node`, the reference end), and its class is slot 334 (`type_class`) with its
+    /// component (`g_comp`). A bond with no class stays. A bond whose class has the flag of an earlier bond goes. The
+    /// kept bonds go onto a second stack, and then back onto the first one: that keeps the order.
+    fn unique_type_class_bonds(&self, stack: &[Id<Bond>]) -> Vec<Id<Bond>> {
+        let mut flagged = BTreeSet::new();
+        let mut kept: Vec<Id<Bond>> = stack
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&h| {
+                let far = self.far_reference(h);
+                self.node_type_class(far).is_none_or(|class| flagged.insert(class))
+            })
+            .collect();
+        kept.reverse();
+        kept
+    }
+
+    /// The reference end of the far side of the bond `h` of a d node: d +264 for the first bond, else d +256. O(1).
+    fn far_reference(&self, h: Id<Bond>) -> Id<GNode> {
+        let d = self.bonds[h].d_node;
+        let ends = self.reference_ends(d);
+        if h == self.d_nodes[d].bonds[0] {
+            ends[1]
+        } else {
+            ends[0]
+        }
+    }
+
+    /// The split original (slot 62) of the far end of `h`: the g node of the list of the pair bond. O(1).
+    fn far_original(&self, h: Id<Bond>) -> Id<GNode> {
+        let d = self.bonds[h].d_node;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let pair = if h == h1 { h2 } else { h1 };
+        self.split_original(self.bonds[pair].g_node)
+    }
+
+    /// The test of the far ends of `DCM2_known_dof_point` (0x41c0b0, the decompiled lines 211 thru 260 and 335 thru
+    /// 345): the split originals (slot 62) of the far ends of the bonds, from the top, are one node, or each one has
+    /// the geometry type of the first one and `DCM2_geometry::equivalent(first, g_comp(first), other, g_comp(first))`
+    /// (0x5cab40) gives `true`. The far ends are lines, circles, the type 12, or alias parametrics, thus `g_comp` is
+    /// the full component of the type, and `equivalent` is `DCM2_geometry::identical(first, other, L, A, false)` in
+    /// the apply state of the calculator. O(n).
+    fn far_ends_agree(&self, stack: &[Id<Bond>]) -> bool {
+        let mut originals = stack.iter().rev().map(|&h| self.far_original(h));
+        let Some(first) = originals.next() else {
+            return true;
+        };
+        let kind = self.geometry(first).kind;
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let a = self.bond_geometry(first);
+        originals.all(|other| {
+            other == first
+                || (self.geometry(other).kind == kind
+                    && crate::system::failure::rig::identical(
+                        &a,
+                        &self.bond_geometry(other),
+                        r.linear,
+                        r.angular,
+                        &view,
+                    ))
+        })
+    }
+
+    /// The last loop of `DCM2_known_dof_point` (0x41c0b0, the decompiled lines 261 thru 334): for each bond from the
+    /// top, the split original of the far end gives the freedom of the point `g`. O(n).
+    ///
+    /// - A line: `set_trans_dir` with its direction (slot 172, `direction(true, true)`) in the normal state
+    ///   (`DCM2_at_normal_dof`). The result is `true`.
+    /// - A circle (the type 2): `set_trans_centre` with its position (slot 169) in the normal state. The result is
+    ///   `true`.
+    /// - Each other type: a parametric curve as the reference end (`DCM2_geom_is_parametric_curve`) of a bond on a
+    ///   point gives `set_trans_inst_dir` with `DCM2_parameter_data` (task B.3). Else the walk continues.
+    ///
+    /// The result is `false` after the last bond.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve: `DCM2_parameter_data` comes with task B.3.
+    fn known_direction(&self, stack: &[Id<Bond>], info: &mut DofInfo) -> bool {
+        let normal = self.at_normal_dof();
+        for &h in stack.iter().rev() {
+            let original = self.far_original(h);
+            let mut view = self.bond_globals().view;
+            view.state = normal;
+            match self.geometry(original).kind {
+                GeometryKind::LINE => {
+                    let direction = self.bond_geometry(original).direction(&view);
+                    info.set_translation(2, direction);
+                    return true;
+                }
+                GeometryKind::CIRCLE => {
+                    let centre = self.bond_geometry(original).value(&view);
+                    info.set_translation(4, centre);
+                    return true;
+                }
+                _ => {
+                    let near = self.bonds[h].g_node;
+                    assert!(
+                        self.geometry(near).kind != GeometryKind::POINT
+                            || !self.an_alias_parametric(self.far_reference(h)),
+                        "DCM2_parameter_data of a parametric curve in DCM2_known_dof_point (0x41c0b0) comes with task B.3"
+                    );
+                }
+            }
+        }
         false
     }
 
