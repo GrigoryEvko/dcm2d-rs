@@ -1228,13 +1228,21 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::scale_blocking()` (0x408350): `angle(false)` (slot 204, 0x3fe120) gives the types 1, 4, 5, and
-    /// 63. The types 1, 4, and 5, and the types 34 thru 81 of the bit set 0x80A204009001 (bit t − 34), also block a
-    /// scale. O(1).
+    /// `DCM2_d_node::scale_blocking()` (0x408350): the virtual `angle(false)` (slot 204, `slot_204_angle`),
+    /// else the types 1, 4, and 5, and the types 34 thru 81 of the bit set 0x80A204009001 (bit t − 34). O(1).
+    ///
+    /// The call of slot 204 is virtual (vtable +1632). Thus a star d node of a rigid star
+    /// (`DCM2_rigid_star_d_node::angle`, 0x9cb970) blocks a scale when its first g node is angular and its star has
+    /// only the angle component. The base function (0x3fe120) gives the types 1, 4, 5, and 63. Measured with `gdb` in
+    /// the generated model `cad_2582_30`: the scalable search from a point does not go through the SYMMETRIC (40) star
+    /// d node of a line, and the walk of the port read the measured distances of the far side of the star.
     #[must_use]
     pub fn scale_blocking(&self, d: Id<DNode>) -> bool {
+        if self.slot_204_angle(d) {
+            return true;
+        }
         let kind = self.d_nodes[d].kind.0;
-        matches!(kind, 1 | 4 | 5 | 63) || ((34..=81).contains(&kind) && (SCALE_BLOCKING_TYPES >> (kind - 34)) & 1 != 0)
+        matches!(kind, 1 | 4 | 5) || ((34..=81).contains(&kind) && (SCALE_BLOCKING_TYPES >> (kind - 34)) & 1 != 0)
     }
     /// `r_hit` of the two searches for the radius bond of the r node `r`: `DCM2_scalable_search::r_hit` (0x26be10),
     /// and the base `DCM2_all_connected_data::r_hit` (0x269af0) of the affine search. The result `true` lets the walk
