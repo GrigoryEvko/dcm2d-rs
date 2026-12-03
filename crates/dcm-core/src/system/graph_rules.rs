@@ -12,6 +12,8 @@
 //!   983 and 1683).
 //! - `circle_on_curve`: `DCM2_prune_implied_circle_on_curve` (0x9f1920, decompiled line 1232 and through
 //!   `DCM2_prune_overconstrained_circle_and_ellipse_cases`, 0xa41d80, at line 1676).
+//! - `circle_star_tangents`: the inline circle case of `LABEL_106` of 0xa41d80 (decompiled lines 1014 to 1088): a
+//!   TANGENT of a circle to the star partner of a tangent line.
 //! - `ellipse_cases`: the ellipse cases of `DCM2_prune_overconstrained_circle_and_ellipse_cases` (0xa41d80, decompiled
 //!   lines 1234 to 1869), with `DCM2_process_circle_ellipse_concentrics` (0xa0fb40) and
 //!   `prune_ellipse_rigid_distances` (0xa2aa60).
@@ -54,6 +56,7 @@
 //!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
 
 mod circle_on_curve;
+mod circle_star_tangents;
 mod concentric_points;
 mod ellipse_cardinal;
 mod ellipse_cases;

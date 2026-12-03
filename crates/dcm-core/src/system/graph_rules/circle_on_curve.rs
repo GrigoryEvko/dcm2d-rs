@@ -66,12 +66,15 @@ impl<F: Application> System<F> {
     ///    `DCM2_prune_circle_case2a::process` (0xa41e18), and a walk that sets and clears the flags of the circles.
     /// 3. `DCM2_prune_implied_circle_on_curve(unknown_list, null)` (0xa41f55, [`Self::prune_implied_circle_on_curve`]).
     /// 4. The other cases of the circles (`prune_circle_cases`, `prune_circle_case_6` to `_29`,
-    ///    `DCM2_prune_circle_case29::process`, and `DCM2_imply_prune_circle_tan_from_rigid_dist`).
+    ///    `DCM2_prune_circle_case29::process`, and `DCM2_imply_prune_circle_tan_from_rigid_dist`), with the inline
+    ///    case of `LABEL_106` in the walk of the circles (the module `circle_star_tangents`,
+    ///    [`Self::circle_walk_cases`]). The circle stack of the walks comes before the step 3.
     /// 5. With an ellipse count more than 0, the ellipse cases (the module `ellipse_cases`,
     ///    [`Self::prune_ellipse_cases`]).
     ///
-    /// Not ported: the cases of the steps 2 and 4. The weight table of the module `prune_rules` gives no hit of the
-    /// graph functions in them in the recorded scenarios, thus they stay skipped (the rule body policy of task B.5).
+    /// Not ported: the cases of the steps 2 and 4 other than the inline case of `LABEL_106`. The weight table of the
+    /// module `prune_rules` gives no hit of the graph functions in them in the recorded scenarios, thus they stay
+    /// skipped (the rule body policy of task B.5).
     ///
     /// # Panics
     ///
@@ -81,7 +84,9 @@ impl<F: Application> System<F> {
         if data.circles == 0 && data.ellipses == 0 {
             return false;
         }
-        let result = self.prune_implied_circle_on_curve(p, false);
+        let circles = self.circle_case_stack(p);
+        let mut result = self.prune_implied_circle_on_curve(p, false);
+        result |= self.circle_walk_cases(p, &circles);
         if data.ellipses > 0 {
             return self.prune_ellipse_cases(p, result);
         }
