@@ -2825,14 +2825,15 @@ impl<F: Application> System<F> {
     /// 7. The byte +1688 is `true` if the identity class (+144) of the g node of h1 is more than 0, and the g node of
     ///    h2 has the same class. For the code 6, the two bonds can be on two members of the set.
     /// 8. A variable circle (`a_variable_circle`) with no bond of the types 12 and 75 (`radial`) gets
-    ///    [`GeometrySolver::set_geometry`] with the geometry of the node, and the byte +1656 becomes 0. For the code 6,
+    ///    [`GeometrySolver::set_geometry`] with the geometry of the node ([`SolverGeometry::Moving`] if the node is the
+    ///    g node of h1, else [`SolverGeometry::Other`]), and the byte +1656 becomes 0. For the code 6,
     ///    [`Self::variable_radius_set`] with the kind +292 is also necessary.
     /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 can change
     ///    with `disconnector_s_index` (task K.5).
     ///
     /// # Panics
     ///
-    /// For the correct s indices (task K.5), for a variable circle that is not the g node of h1 (task B.5), and for the panics of
+    /// For the correct s indices (task K.5), and for the panics of
     /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
     fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
         let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
@@ -2886,13 +2887,14 @@ impl<F: Application> System<F> {
         let class = self.g_nodes[g1].identity_class;
         solver.same_identity_class = class > 0 && self.g_nodes[g2].identity_class == class;
         if self.a_variable_circle(g) && !radial && (code != 6 || self.variable_radius_set(g, node.set_bond_type)) {
-            assert!(
-                g1 == g,
-                "the geometry of a variable circle that is not on bond 0 in calculate_s_index (0x910431) comes with \
-                 task B.5"
-            );
-            // The geometry of the node is the geometry that moves in bond 0 (`load_geom` of the node itself).
-            solver.set_geometry(SolverGeometry::Moving);
+            // `set_geometry` with the geometry of the node (+208). If the node is the g node of h1, that geometry is
+            // the geometry that moves in bond 0 (`load_geom` of the node itself). Else (for example a bond of a split
+            // child, or of a member of a set) the pointer is a different geometry.
+            if g1 == g {
+                solver.set_geometry(SolverGeometry::Moving);
+            } else {
+                solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+            }
         }
         solver.s_index(true)
     }

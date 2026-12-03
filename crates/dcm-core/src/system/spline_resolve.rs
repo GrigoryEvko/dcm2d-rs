@@ -36,16 +36,16 @@ impl<F: Application> System<F> {
     /// its dependees. O(b) in the bonds of `g`.
     ///
     /// 1. A type outside 4 to 6 gives `false`.
-    /// 2. A node in a scalable set (`in_scalable_set`, 0x5f3d60) reads its set: the port has no set.
+    /// 2. A spline or a conic in a scalable set (`in_scalable_set`, 0x5f3d60: the set of its list, [`Self::my_set`],
+    ///    is not of the type 10) gives `true` if its original (slot 63) is not fixed (+140 is not 0) and not rigid.
     /// 3. A spline (the types 5 and 6) that is its own original (slot 63) and has no split child gives `true` if
     ///    it is not rigid (slot 24 of the node data, `rigid`), not fixed (+140 is not 0), and not in a set
-    ///    (`my_set(false)`). Else a spline in a rigid set (`in_rigid_set`, 0x5f3d20) or a rigid spline gives `false`.
+    ///    (`my_set(false)`). Else a spline in a rigid set (`in_rigid_set`, 0x5f3d20: a set of the type 10) or a rigid
+    ///    spline gives `false`. `gdb` measured the `wide` model of the seed 16369: `DCM2_set_g_node::reshape_parametrics`
+    ///    of a set of the type 10 does not call `regenerate_during_compute` of its spline member.
     /// 4. With `a1` false, the walk of all bonds of `g` (the list +168, from the head): the first bond whose d node
     ///    has a status that is not 14, has the type 15 or 24, and has `g` at its first bond (the dependent), gives
     ///    `true`. Else the result is `false`.
-    ///
-    /// The port has no set list, thus `in_scalable_set`, `in_rigid_set`, and `my_set` give `false` (refer to
-    /// [`Self::my_set`]).
     ///
     /// # Panics
     ///
@@ -56,18 +56,32 @@ impl<F: Application> System<F> {
         if !(4..=6).contains(&t) {
             return false;
         }
-        if t == 5 || t == 6 {
-            // Slot 24 of the node data: `DCM2_spline_g_node_data::rigid` (0x2951c0) and
-            // `DCM2_conic_g_node_data::rigid`, the rigidity +36 is 0 for the two.
-            let rigid = if t == 5 {
-                self.spline(g).rigidity == RIGID
+        // Slot 24 of the node data: `DCM2_spline_g_node_data::rigid` (0x2951c0) and `DCM2_conic_g_node_data::rigid`,
+        // the rigidity +36 is 0 for the two.
+        let rigid = |x: Id<GNode>| {
+            if t == 5 {
+                self.spline(x).rigidity == RIGID
             } else {
-                self.conic(g).rigidity == RIGID
-            };
-            if self.split_original(g) == g && self.split_child(g).is_none() {
-                return !rigid && self.g_nodes[g].fixed != FixedState::FIXED && self.my_set(g).is_none();
+                self.conic(x).rigidity == RIGID
             }
-            if rigid {
+        };
+        // `in_scalable_set` (0x5f3d60) and `in_rigid_set` (0x5f3d20): the set of the list of the node, of a type that
+        // is not 10 or of the type 10.
+        let set_type = self.my_set(g).map(|s| self.geometry(s).kind.0);
+        if set_type.is_some_and(|k| k != 10) {
+            assert!(
+                t == 5 || t == 6,
+                "slot 304 of a parametric curve in a scalable set in a_regenerated_parametric (0x7953c0) comes with \
+                 task B.3"
+            );
+            let original = self.split_original(g);
+            return self.g_nodes[original].fixed != FixedState::FIXED && !rigid(original);
+        }
+        if t == 5 || t == 6 {
+            if self.split_original(g) == g && self.split_child(g).is_none() {
+                return !rigid(g) && self.g_nodes[g].fixed != FixedState::FIXED && set_type.is_none();
+            }
+            if set_type == Some(10) || rigid(g) {
                 return false;
             }
         }

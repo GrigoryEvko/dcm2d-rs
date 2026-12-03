@@ -945,23 +945,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_spline_g_node_data::should_be_regenerated()` (slot 18, 0x989750) of the spline `g`: `false` for a `RIGID`
     /// spline (slot 24 is the base `rigid`, +36 is 0) and for a fixed g node (+140 is 0). Else
-    /// `fixed_offsets` is false (the port has no offset node), and the result is `!relative_has_dependees(g)`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a split spline: `relative_has_dependees` (0x988c30) comes with task B.3.
+    /// `fixed_offsets` is false (the port has no offset node), and the result is `!relative_has_dependees(g)`
+    /// ([`Self::relative_has_dependees`], 0x988c30). O(n) in the split family of the original of `g`.
     fn spline_should_be_regenerated(&self, g: Id<GNode>) -> bool {
         if self.spline(g).rigidity == 0 || self.g_nodes[g].fixed == super::nodes::FixedState::FIXED {
             return false;
         }
-        if self.split_nodes.parent.values().any(|&parent| parent == g) || self.split_nodes.parent.contains_key(&g) {
-            not_ported(
-                "relative_has_dependees (0x988c30) of a split spline in should_be_regenerated",
-                0x98_9750,
-                "B.3",
-            );
-        }
-        true
+        !self.relative_has_dependees(g)
     }
 
     /// `DCM2_idimension_system::tidy_up(null, 0, &outcome)` (0x6486b0) with the outcome of a move: the outcome starts
