@@ -22,6 +22,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
 /// The bit 1 (the value 2) of d +296: a d node between fixed geometries.
@@ -242,9 +243,8 @@ impl<F: Application> System<F> {
                         };
                         self.push_circle_on_line(point, line, figure, stacks);
                         if self.collect_constraint_loops(p, 0) {
-                            let d = |h: Id<Bond>| self.bonds[h].d_node;
-                            let loop_nodes = [tangent, circle_point, point_line, point_m, m_centre].map(d);
-                            self.partitions[p].plan.circle_on_line_loops.push(loop_nodes);
+                            let members = self.circle_on_line_loop(tangent, figure);
+                            self.partitions[p].plan.circle_on_line_loops.push(members);
                         }
                         break;
                     }
@@ -317,7 +317,6 @@ impl<F: Application> System<F> {
         let implied = self.make_constraint(centre, m, ConstraintKind::COINCIDENT, list);
         if self.collect_constraint_loops(p, 0) {
             use crate::system::graph_rules::CircleLoopStep::{Add, Path};
-            use crate::system::type_classes::GComp;
             let [tangent, circle_point, point_line, point_m] = bonds;
             let d = |h: Id<Bond>| self.bonds[h].d_node;
             let steps = vec![
@@ -346,8 +345,14 @@ impl<F: Application> System<F> {
     /// The flag f(x) is bit 1 of d +296 (a d node between fixed geometries) of the d node of the bond x. With f of
     /// the bond C–P clear, the original first reads these, which the port does not have:
     ///
-    /// - If P is coincident to L (`coincident_to`), each DISTANCE of P to a point on L gives
-    ///   `large_radius_in_implied_circle_on_line_1_int` (0x9e5a90).
+    /// - If P is coincident to L (`coincident_to`), each DISTANCE of P to a point Q on L gives
+    ///   `large_radius_in_implied_circle_on_line_1_int` (0x9ddeb0) of Q, and each DISTANCE of Q to a point R on L gives
+    ///   the same function of R. A `true` result selects the first variant of the table. Measured with `gdb` in cad 1124, 12227,
+    ///   27597, and comsol 36238: each call gives `false`. But in cad 1124 (step 46) the original already pruned the
+    ///   COINCIDENT d nodes 28 and 38 in `prune_excess_intersection_points` (0xa24080) of
+    ///   `strip_zero_circle_line_point_triangle` (0xa3d260): its position class of the circle has an internal
+    ///   COINCIDENT item of a point and a line, and the class of the port has only DISTANCE items. Thus this read stays
+    ///   a stop.
     /// - Each active star d node of a pattern (the type 42) of L gives `patterned_by` (0x9de1f0).
     ///
     /// Then the four variants, with the pushes to the repeated stack in sequence and the push to the prune stack:
@@ -380,7 +385,7 @@ impl<F: Application> System<F> {
                     .any(|x| self.geometry(x).kind == GeometryKind::POINT && self.coincident_to(x, line));
                 assert!(
                     !large,
-                    "large_radius_in_implied_circle_on_line_1_int (0x9e5a90) comes with task B.5"
+                    "large_radius_in_implied_circle_on_line_1_int (0x9ddeb0) comes with task B.5"
                 );
             }
             let pattern = self
@@ -402,6 +407,43 @@ impl<F: Application> System<F> {
         };
         stacks.repeated.extend(repeated.map(d));
         stacks.prune.push(d(prune));
+    }
+
+    /// The members of the loop "implied_circle_on_line_1" of a figure with the TANGENT bond `tangent` of the circle C:
+    /// `add_implied_circle_on_line_1_loop(loop, tangent, C–P, P–L, P–M, M–centre)` (0x9d8b70), then `add` of the d
+    /// node of M–centre (0x9e6900, decompiled line 482). O(n + b) for the walks of the paths.
+    ///
+    /// The function adds the d nodes of the TANGENT, C–P, P–L, and P–M, then the paths (from, to, component): (the
+    /// centre, C, 512), (L, M, 1), (C, C, 514), (P, P, 512) of P–L and P–M, (P, P, 512) of C–P and P–L, (L, the other
+    /// node of P–L, 1024), and (M, M, 1024) of P–M and M–centre.
+    fn circle_on_line_loop(&self, tangent: Id<Bond>, figure: CircleOnLine) -> Vec<Id<DNode>> {
+        let CircleOnLine {
+            circle_point,
+            point_line,
+            point_m,
+            m_centre,
+        } = figure;
+        let d = |h: Id<Bond>| self.bonds[h].d_node;
+        let node = |h: Id<Bond>| self.bonds[h].g_node;
+        let mut members: Vec<Id<DNode>> = [tangent, circle_point, point_line, point_m].map(d).to_vec();
+        let paths = [
+            (self.other_node(m_centre), node(tangent), GComp::POSITION),
+            (self.other_node(tangent), self.other_node(point_m), GComp::DIRECTION),
+            (node(tangent), node(circle_point), GComp::CIRCLE),
+            (node(point_line), node(point_m), GComp::POSITION),
+            (self.other_node(circle_point), node(point_line), GComp::POSITION),
+            (
+                self.other_node(tangent),
+                self.other_node(point_line),
+                GComp::LINE_OFFSET,
+            ),
+            (self.other_node(point_m), node(m_centre), GComp::LINE_OFFSET),
+        ];
+        for (from, to, comp) in paths {
+            members.extend(self.equivalence_path(from, to, comp));
+        }
+        members.push(d(m_centre));
+        members
     }
 }
 

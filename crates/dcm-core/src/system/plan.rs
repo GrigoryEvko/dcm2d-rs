@@ -81,11 +81,12 @@ pub struct PlanState {
     /// constructor. Refer to [`super::directed::DirectedLoop`].
     pub directed_loops: Vec<super::directed::DirectedLoop>,
     /// The `DCM2_constraint_loop` objects ("implied_circle_on_line_1") that `implied_circle_on_line_1` (0x9e6900)
-    /// puts into the loop list of the partition (+256): the d nodes of the TANGENT of the circle C and the line L,
-    /// of the COINCIDENT of C and the point P, of the COINCIDENT of P and the identity class of L, of the COINCIDENT
-    /// of P and the line M, and of the COINCIDENT of M and the centre of C. `clean_up_nodes` (0x640850) empties the
-    /// loop list.
-    pub circle_on_line_loops: Vec<[Id<super::nodes::DNode>; 5]>,
+    /// puts into the loop list of the partition (+256): the d nodes of `add_implied_circle_on_line_1_loop` (0x9d8b70)
+    /// with each path resolved at the time of the rule (the TANGENT of the circle C and the line L, the COINCIDENT of
+    /// C and the point P, the COINCIDENT of P and the identity class of L, the COINCIDENT of P and the line M, and
+    /// the d nodes of the seven paths), then the COINCIDENT of M and the centre of C. `clean_up_nodes` (0x640850)
+    /// empties the loop list.
+    pub circle_on_line_loops: Vec<Vec<Id<super::nodes::DNode>>>,
     /// The `DCM2_constraint_loop` objects ("implied_circle_on_line_1") of the make of `implied_circle_on_line_1`
     /// (0x9e6900, `LABEL_49`): the calls of `add_implied_circle_on_line_1_loop` (0x9d8b70) with each path resolved to
     /// its d nodes, and the new COINCIDENT of `add_implied`. `clean_up_nodes` (0x640850) empties the loop list.
