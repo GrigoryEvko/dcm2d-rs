@@ -523,7 +523,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_type_class::type_class(1)` (0xb340a0) of `c`: the direction class of the first member of `c` for a kind
     /// with the direction bit, else `None`. O(1).
-    fn direction_class_of(&self, c: Id<TypeClass>) -> Option<Id<TypeClass>> {
+    pub(crate) fn direction_class_of(&self, c: Id<TypeClass>) -> Option<Id<TypeClass>> {
         let class = self.type_classes.class_unchecked(c);
         if !class.kind().has_sub_component(GComp::DIRECTION) {
             return None;
