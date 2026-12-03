@@ -728,7 +728,7 @@ impl<F: Application> System<F> {
     ///   spline.
     /// - `d_hit` (0x26d9c0): `false` for a non-rigid bond, for the type 66 with no "use best code" (the manager
     ///   globals byte +19), and in the second call for an angle d node (slot 204). Then the graph node of the other
-    ///   bond (`DCM2_h_node::graph_node`: the split parent of a split child), and then the node of the other bond, is a
+    ///   bond (`DCM2_h_node::graph_node`: the set of a member, else the node), and then the node of the other bond, is a
     ///   constraint and stops the walk if it is an unmovable plain geometry. Slot 140 (`interp_var_g`) gives null, thus
     ///   a shaping constraint makes the node of the other bond a constraint and stops the walk, and each other d node
     ///   gives `true`.
@@ -834,10 +834,16 @@ impl<F: Application> System<F> {
         stack
     }
 
-    /// The graph node of a g node (`DCM2_g_node::graph_node`, 0x5e52e0), the owner of the list of the node: the set
-    /// of a member ([`Self::graph_node`]), else the split parent of a split child, else the node. O(log n).
+    /// The graph node of a g node (`DCM2_h_node::graph_node`, 0x61db60, which calls `DCM2_g_node::graph_node`,
+    /// 0x5e5330): the owner of the list of the node, thus the set of a member ([`Self::graph_node`]), else the node.
+    /// O(1).
+    ///
+    /// A split child is in a list of the system (`DCM2_ds_g_node_list`), whose slot 10 gives `false`: its graph node
+    /// is the child, not its split parent. Measured with `gdb` in the CAD model of the seed 23548 (size 30): the walk
+    /// of the soft reference goes from the point 11 through a DISTANCE to the split child of the line 5, and only
+    /// `parent_hit` (0x26b7f0) adds the unmovable line 5 as a constraint.
     fn walk_graph_node(&self, g: Id<GNode>) -> Id<GNode> {
-        self.my_set(g).or_else(|| self.split_parent(g)).unwrap_or(g)
+        self.graph_node(g)
     }
 
     /// The first tests of `d_hit` of `DCM2_soft_reference_data` and of `DCM2_transform_all_data`: `false` for a

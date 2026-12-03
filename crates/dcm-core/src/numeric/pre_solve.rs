@@ -178,11 +178,13 @@ impl<F: Application> System<F> {
     /// 2. A v record that is a d node (slot 24) with an actual d node (slot 520) of the type 0 and
     ///    `|solved_value| ≤ t` (slot 760) gives `true` if its row (slot 824, `numeric_v`, +8) has active rows and
     ///    the type (slot 416) 10. The row of a d node of the port is a `DCM2_dimension_row`, whose type (0x6cedb0)
-    ///    is 1. Thus this step gives `false`.
+    ///    is 1. Thus this step gives `false`, but the solved value of each such d node ([`Self::solved_value`]) reads
+    ///    a part child: measured with `gdb` in the CAD model of the seed 13958 (size 30), `DCM2_dm_measured_value` of
+    ///    a renormalised DISTANCE reads the direction, then the base point of its line.
     ///
     /// # Panics
     ///
-    /// For a member of the type 12.
+    /// For a member of the type 12, and for the panics of [`Self::solved_value`].
     #[must_use]
     pub fn try_second_pre_solve(&self, s: &Subdiagram) -> bool {
         let limit = 0.002 * s.size.expect("estimate_size runs before the pre-solve").size;
@@ -197,6 +199,15 @@ impl<F: Application> System<F> {
                     panic!("slot 432 of a member of the type 12 (try_second_pre_solve, 0x86db10) is not in the slice")
                 }
                 _ => {}
+            }
+        }
+        for r in &s.v {
+            // Slot 24 (`a_d_node`) and slot 520 (`actual_d_node`, the d node itself) of the v record, then the type 0.
+            if let VNode::D(d) = r.node
+                && self.d_nodes[d].kind.0 == 0
+            {
+                // The value only reads: the row of the d node is never of the type 10.
+                let _ = self.solved_value(d);
             }
         }
         false

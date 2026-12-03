@@ -1186,6 +1186,8 @@ impl<F: Application> System<F> {
             return;
         }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
+        // Slot 170 of the d node (vtable +1360) before the loop: the reads of a renormalised d node.
+        self.compute_dimension_data_reads(d_id);
         let d = &self.d_nodes[d_id];
         if d.data.kind == ConstraintKind::TANGENT && d.data.flags & flags::ALIGNMENT_SPECIFIED != 0 {
             self.write_fa_residual(row, d_id, r);
