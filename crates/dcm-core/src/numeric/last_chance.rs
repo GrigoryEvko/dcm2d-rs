@@ -2087,18 +2087,18 @@ impl<F: Application> System<F> {
     /// A node with the flag gives `true`. A node for which `ok_for_last_chance_subdiag` is `false`, or that is an
     /// illegal support, gives `false`. Else the part 0x673dc0 ([`Self::lc_g_stack_as_support_part`]).
     ///
-    /// A star has its own slot 220 ([`Self::lc_star_stack_as_support`]). Each other class of the port has this slot
-    /// (refer to [`Self::lc_ok`]).
+    /// A star has its own slot 220 ([`Self::lc_star_stack_as_support`]), which reads the flag of the star only after
+    /// its ends and its star d nodes. Each other class of the port has this slot (refer to [`Self::lc_ok`]).
     ///
     /// # Panics
     ///
     /// Where the part panics.
     fn lc_g_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
-        if lc.g_flagged(g) {
-            return true;
-        }
         if self.g_nodes[g].star.is_some() {
             return self.lc_star_stack_as_support(p, g, lc);
+        }
+        if lc.g_flagged(g) {
+            return true;
         }
         if !self.lc_ok(g) || self.lc_illegal_support(g) {
             return false;
@@ -2116,6 +2116,11 @@ impl<F: Application> System<F> {
     /// 2. Slot 120 of the three star d nodes (+528, +536, +544), in this sequence. A `false` gives `false`.
     /// 3. A star with the flag gives `true`. Else the part 0x673dc0 ([`Self::lc_g_stack_as_support_part`]) if
     ///    `ok_for_last_chance_subdiag` gives `true` and the star is not an illegal support, and else `false`.
+    ///
+    /// Thus a star with the flag also gives its star d nodes to the stack. Measured with `gdb` in the CAD model of
+    /// seed 5894 (the first `add_supports` of the last chance after the passive symmetry star): slot 219 of the axis
+    /// calls this slot of the star, which has the flag, and slot 120 of the d nodes +528, +536, and +544 (40, 40, and
+    /// 41) follows. The order of the stack +5800 then gives the order of `activate_passive` (0x66f030).
     fn lc_star_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, star: Id<GNode>, lc: &mut A) -> bool {
         let ends = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
         if !ends.into_iter().all(|g| self.lc_g_stack_as_support(p, g, lc)) {
