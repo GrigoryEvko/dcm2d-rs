@@ -1862,6 +1862,11 @@ impl<F: Application> System<F> {
     /// of its scalar freedom (+208), `DCM2_scalar_freedom::reset_transform(true)` (0x599a60). Refer to
     /// [`crate::model::scalar_freedom::reset_transform`].
     ///
+    /// A public variable has its own slot 241 (`DCM2_variable_g_node::reset_geometry_transform`, 0xb7bdc0): the reset
+    /// of the transform of its scalar freedom, then `set_value(value(true), false, true)` (slot 369). Measured with
+    /// `gdb` in the wide model 18369: after a failed Newton pass, the winding angle of an arc length keeps the value
+    /// of the start of the pass (3.2504375294909464), and the next last-chance compute starts from it.
+    ///
     /// A set g node has its own slot 241 (`DCM2_set_g_node::reset_geometry_transform`, 0x964110): slot 241 of each
     /// member, from the head of the member list, then the base function on the set. Thus a set with m members takes
     /// O(m).
@@ -1884,6 +1889,22 @@ impl<F: Application> System<F> {
                 undone,
                 epsilon,
             );
+            return;
+        }
+        // `DCM2_variable_g_node::reset_geometry_transform(true)` (0xb7bdc0): slot 27 of its variable (+208,
+        // `DCM2_scalar_freedom::reset_transform(true)`), then slot 369 (`set_value(value(true), false, true)`).
+        if let Some(variable) = self.g_nodes[g].public_variable.as_deref_mut() {
+            let undo_for_dynamic = variable.undo_for_dynamic;
+            crate::model::scalar_freedom::reset_transform(
+                &mut variable.transforms,
+                state,
+                true,
+                undo_for_dynamic,
+                undone,
+                epsilon,
+            );
+            let value = variable.value_in(state);
+            self.public_variable_set_value_with(g, value, true);
             return;
         }
         let geometry = self.geometry_mut(g);
