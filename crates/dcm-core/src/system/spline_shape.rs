@@ -230,16 +230,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that no scenario reaches: the returns of the step 1, a spline with split children
-    /// (`relative_has_dependees`), and a spline in a set. Also for the stops of the called functions.
+    /// For the paths that no scenario reaches: a spline with split children (`relative_has_dependees`), and a spline
+    /// in a set. Also for the stops of the called functions.
     fn spline_apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
         // The two arguments that the original does not read.
         let _ = (a1, apply_type);
-        if self.spline(g).rigidity == 0 {
-            not_ported("apply_shape_change of a RIGID spline", 0x99_b2d0);
-        }
-        if self.g_nodes[g].fixed == FixedState::FIXED {
-            not_ported("apply_shape_change of a fixed spline", 0x99_b2d0);
+        if self.spline(g).rigidity == 0 || self.g_nodes[g].fixed == FixedState::FIXED {
+            return true;
         }
         if self.split_nodes.parent.values().any(|&parent| parent == g) || self.split_nodes.parent.contains_key(&g) {
             not_ported(
@@ -697,11 +694,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "apply_shape_change of a fixed spline (0x99b2d0)")]
-    fn the_shape_change_of_a_fixed_spline_stops() {
-        let (mut s, g, _) = comsol();
+    fn the_shape_change_of_a_fixed_spline_gives_true_and_writes_no_control_point() {
+        let (mut s, g, points) = comsol();
         s.fix(g);
-        s.apply_shape_change(g, true, 0, true, false);
+        s.app.take_log();
+        s.globals.apply_state = ApplyState(4);
+        s.geometry_mut(points[2]).slots.slots[0] = translation(0.5, 0.0);
+        assert!(s.apply_shape_change(g, true, 0, true, false));
+        assert_eq!(s.spline(g).curve.points[2], [3.0, 2.0, 1.0]);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]
