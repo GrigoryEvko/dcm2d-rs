@@ -952,10 +952,6 @@ impl<F: Application> System<F> {
     /// of g node byte +491, which is bit 27 of the flag word +488, on each node first. `global_state(g)` (0x540d00)
     /// then reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140.
     ///
-    /// # Panics
-    ///
-    /// For a d node with a fourth geometry (the hx node +360) and no free end among g1 and g2: task B.4.
-    ///
     /// A star d node uses slot 276 of its class (0x9cb1e0): refer to [`Self::star_solvability_state`]. A
     /// `DCM2_var_para_d_node` uses 0xb7fd70, which gives 4. An EQUAL_PARAMETER d node uses 0x468d10: refer to
     /// [`Self::equal_parameter_solvability_state`].

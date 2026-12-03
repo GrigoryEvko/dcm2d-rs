@@ -33,7 +33,7 @@ use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::{ApplyState, ViewModelMode, view_state};
@@ -991,6 +991,115 @@ impl<F: Application> System<F> {
         self.g_nodes[pair].sequence = partition.plan_counter;
         partition.plan_counter += 1;
         true
+    }
+
+    /// `DCM2_g_node::position_only_symmetric_pair_resolve(R, U, D, a4)` (0x918c30) of the line `g`, the resolve of the
+    /// code 9, with D the system dimension list (+144) of `p`. The result is `true` if the pair resolves. O(b) in the
+    /// bonds of the two lines, plus the two resolves.
+    ///
+    /// 1. The first n bonds of `g` from the head, with n the active count (+16): the last bond of the type 40 gives
+    ///    its d node (slot 324, `rigid_star_d_node`, the d node itself), and the last bond whose d node is not an
+    ///    angle (slot 204, `angle(false)`) gives the bond B. With no type 40 bond or no B, the result is `false`.
+    /// 2. P is the star partner of `g` (slot 277 of the d node), and Q the other end of B.
+    /// 3. The angular child C of `g` (`DCM2_angular_g_node(g, U)`, the constructor 0x35f0d0). The first n bonds
+    ///    of `g` (n read one time) go to C, except B (+536 of C) and the type 40 bond.
+    /// 4. The angular child C' of P. The angle bonds of the first n bonds of P (n read one time) go to C'. The last
+    ///    type 40 bond is +536 of C'.
+    /// 5. If the star of the type 40 d node has its angle component (slot 303, `active_angle_component`): the
+    ///    SYMMETRIC of C and C' about the axis of the star (slot 287), and `prune_centre_component` of its new star
+    ///    ([`Self::prune_rigid_star_centre_component`]).
+    /// 6. The PARALLEL of `g` and C (+544 of C), then of P and C' (+544 of C'), as in [`Self::split_angular`].
+    /// 7. If P is not Q: the resolve of P (slot 174), then the resolve of `g`. Else [`Self::symmetric_pair_resolve`].
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 352 (size 30): the line has three active bonds, and the
+    /// function gives 0 in step 1, with no child and no constraint.
+    ///
+    /// # Panics
+    ///
+    /// For the constructor of the angular child of a spline or a conic (task B.3), as the makes of the SYMMETRIC and
+    /// the PARALLEL, as [`Self::prune_rigid_star_centre_component`], and as the resolves.
+    pub fn position_only_symmetric_pair_resolve(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) -> bool {
+        let first_bonds = |s: &Self, x: Id<GNode>| -> Vec<Id<Bond>> {
+            let n = usize::try_from(s.g_nodes[x].bond_counts.0[0]).unwrap_or(0);
+            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[x].bonds)
+                .into_iter()
+                .take(n)
+                .collect()
+        };
+        let (mut h40, mut kept) = (None, None);
+        for h in first_bonds(self, g) {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind == ConstraintKind::SYMMETRY {
+                h40 = Some(h);
+            } else if !self.slot_204_angle(d) {
+                kept = Some(h);
+            }
+        }
+        let Some(h40) = h40 else {
+            return false;
+        };
+        let d40 = self.bonds[h40].d_node;
+        let star = self.star_of_d(d40).expect("a type 40 d node has its symmetry star");
+        let partner = self
+            .star_partner_of(star, g)
+            .expect("an end of a symmetry star has a partner (slot 277)");
+        let Some(kept) = kept else {
+            return false;
+        };
+        let other = self.other_node(kept);
+        let list = self.partitions[p].system_dimensions;
+        let child = self.new_angular_g_node(p, g, unknown);
+        for h in first_bonds(self, g) {
+            if h == kept {
+                self.angular_data_mut(child).bond = Some(h);
+            } else if h != h40 {
+                self.move_bond_to_g_node(h, child);
+            }
+        }
+        let partner_child = self.new_angular_g_node(p, partner, unknown);
+        for h in first_bonds(self, partner) {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind == ConstraintKind::SYMMETRY {
+                self.angular_data_mut(partner_child).bond = Some(h);
+            } else if self.slot_204_angle(d) {
+                self.move_bond_to_g_node(h, partner_child);
+            }
+        }
+        let rigid = self.g_nodes[star].rigid_star.expect("a symmetry star is a rigid star");
+        if rigid.active_angle() {
+            let axis = self.star_third_node(star);
+            let d = self.make_symmetric_constraint(child, partner_child, axis, list);
+            let new = self.d_nodes[d]
+                .star
+                .expect("the activate of a SYMMETRIC d node makes its star");
+            self.prune_rigid_star_centre_component(new);
+        }
+        for (parent, c) in [(g, child), (partner, partner_child)] {
+            let d = self.make_constraint(parent, c, ConstraintKind::PARALLEL, list);
+            self.set_alignment(d);
+            self.angular_data_mut(c).parallel = Some(d);
+        }
+        if partner != other {
+            return self.resolve_node(p, partner, unknown) && self.resolve_node(p, g, unknown);
+        }
+        self.symmetric_pair_resolve(p, g, unknown)
+    }
+
+    /// The data of the angular child `g` (+536 and +544). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not an angular child.
+    fn angular_data_mut(&mut self, g: Id<GNode>) -> &mut super::resolve::split_angular::AngularData {
+        self.g_nodes[g]
+            .angular
+            .as_deref_mut()
+            .expect("a DCM2_angular_g_node has its data")
     }
 
     /// The constructor `DCM2_symmetric_pair(globals, MG, stack, star, R)` (0xae4c80) and `initialise_from_h_stack`

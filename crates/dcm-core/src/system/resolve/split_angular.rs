@@ -99,7 +99,12 @@ impl<F: Application> System<F> {
     ///
     /// For a spline or a conic: the node data of the child (`DCM2_spline_g_node_data`, `DCM2_conic_g_node_data`) comes
     /// with task B.3.
-    fn new_angular_g_node(&mut self, p: Id<Partition>, parent: Id<GNode>, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
+    pub(crate) fn new_angular_g_node(
+        &mut self,
+        p: Id<Partition>,
+        parent: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
         if matches!(self.geometry(parent).kind.0, 5 | 6) {
             not_in_slice("the spline or conic node data of DCM2_angular_g_node", 0x35_f0d0, "B.3");
         }

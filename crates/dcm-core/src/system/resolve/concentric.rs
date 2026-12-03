@@ -8,7 +8,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{DNode, GNode};
 
 /// The bit 0x8000 of the g node flags (+488, the sign bit of the byte +489): the walk of `concentric_point` stops at
 /// the node.
@@ -87,6 +87,41 @@ impl<F: Application> System<F> {
             let c = self.g_nodes[other].identity_class;
             c > 0 && c == class
         })
+    }
+
+    /// `DCM2_g_node::all_coincident_to(point, &d, null, null)` (0x5f2390) of `g` with an out d node:
+    /// the d node of a COINCIDENT bond of `g` (`store_all_bonds(6)`, read from the top) to the identity class (+144,
+    /// more than 0) of `point`, or `None`. O(b).
+    ///
+    /// The walk prefers a bond whose two halves are active (+52 of the bond and of its pair): the first such bond
+    /// ends the walk. Else the first bond with one active half, else the first bond with no active half.
+    pub(crate) fn all_coincident_d(&self, g: Id<GNode>, point: Id<GNode>) -> Option<Id<DNode>> {
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+        let class = self.g_nodes[point].identity_class;
+        let mut found: Option<(Id<DNode>, bool)> = None;
+        for &h in stack.iter().rev() {
+            let c = self.g_nodes[self.other_node(h)].identity_class;
+            if c <= 0 || c != class {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let d = self.bonds[h].d_node;
+            match (self.bonds[h].passive, self.bonds[pair].passive) {
+                (false, false) => return Some(d),
+                (true, true) => {
+                    if found.is_none() {
+                        found = Some((d, false));
+                    }
+                }
+                _ => {
+                    if !found.is_some_and(|(_, half)| half) {
+                        found = Some((d, true));
+                    }
+                }
+            }
+        }
+        found.map(|(d, _)| d)
     }
 }
 
@@ -167,6 +202,28 @@ mod tests {
         s.g_nodes[centre].identity_class = 0;
         s.g_nodes[line].identity_class = 0;
         assert!(!s.all_coincident_to(line, centre));
+    }
+
+    /// The d node of the COINCIDENT of the line and the end point. A passive half of the bond does not change the
+    /// result, because the line has one bond to the class of the end point.
+    #[test]
+    fn the_coincident_d_node_of_the_line_and_the_end_point() {
+        let (mut s, [circle, centre, line, end]) = arc();
+        let d = s
+            .d_nodes
+            .iter()
+            .find(|(_, x)| {
+                x.kind.0 == 6 && x.bonds.iter().any(|&h| s.bonds[h].g_node == end) && {
+                    x.bonds.iter().any(|&h| s.bonds[h].g_node == line)
+                }
+            })
+            .expect("the COINCIDENT of the line and the end point")
+            .0;
+        assert_eq!(s.all_coincident_d(line, end), Some(d));
+        assert_eq!(s.all_coincident_d(circle, centre), None);
+        let h = s.d_nodes[d].bonds[0];
+        s.bonds[h].passive = true;
+        assert_eq!(s.all_coincident_d(line, end), Some(d));
     }
 
     #[test]
