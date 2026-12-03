@@ -198,7 +198,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the rigidity 2 or 4 (the scale direction of a scalable set).
-    fn split_spline_data(&self, g: Id<GNode>) -> Box<super::spline::SplineGeometry> {
+    pub(super) fn split_spline_data(&self, g: Id<GNode>) -> Box<super::spline::SplineGeometry> {
         let parent = self.spline(g);
         if matches!(parent.rigidity, 2 | 4) {
             not_ported(

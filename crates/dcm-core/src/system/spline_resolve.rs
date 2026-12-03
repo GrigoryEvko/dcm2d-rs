@@ -248,12 +248,9 @@ impl<F: Application> System<F> {
     /// +192) is 0 because the port has no offset geometry, and slot 48 (`DCM2_g_node::parent`, 0x269a90) gives the
     /// split parent. With no parent the walk stops, and the node does not change. `gdb` measured this path for each
     /// regenerated spline of `b3_comsol_spline` and `x2_comsol_spline` (the status 13 and the fixed state 2). The
-    /// status 12 takes the same path (0xb46d53, not measured).
-    ///
-    /// # Panics
-    ///
-    /// For a regenerated parametric with a split parent (the copy of the status and of +508 to the parent, 0xb46d98):
-    /// task B.3.
+    /// status 12 takes the same path (0xb46d53, not measured). Each split parent of the walk with the status 12 or 13
+    /// gets the status and the under-defined bits (+508) of the node (0xb46d98), and the walk continues from it.
+    /// Measured with `gdb` in the CAD model of the seed 6870: the split child of the spline app#17.
     pub fn set_dependent_statuses(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if !self.a_regenerated_parametric(g, false) || !matches!(self.g_status(g), 12 | 13) {
@@ -263,10 +260,20 @@ impl<F: Application> System<F> {
                 self.set_g_status(g, 12);
                 continue;
             }
-            assert!(
-                self.split_original(g) == g,
-                "set_dependent_statuses (0xb46d98) of a regenerated parametric with a split parent comes with task B.3"
-            );
+            // The walk of the split parents (slot 48) from `g` (0xb46d98): each parent with the status 12 or 13 gets
+            // the status of `g` (slot 29) and the under-defined bits of `g` (+508), and the walk continues from it.
+            let mut node = g;
+            while let Some(parent) = self.split_parent(node) {
+                node = parent;
+                if node == g {
+                    break;
+                }
+                if matches!(self.g_status(node), 12 | 13) {
+                    let status = self.g_status(g);
+                    self.set_g_status(node, status);
+                    self.g_nodes[node].underdefined = self.g_nodes[g].underdefined;
+                }
+            }
         }
     }
 

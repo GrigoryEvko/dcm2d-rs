@@ -97,7 +97,8 @@ impl<F: Application> System<F> {
         self.clear_transform_substitutions(p);
         self.zero_transform(g);
         if a1 && self.partitions[p].step_count <= 1 && !matches!(self.globals.apply_state.0, 12 | 13) {
-            self.update_parametric_help_data(g);
+            let original = self.split_original(g);
+            self.update_parametric_help_data(original);
         }
         true
     }

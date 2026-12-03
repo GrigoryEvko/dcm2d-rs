@@ -968,21 +968,41 @@ impl<F: Application> System<F> {
         self.globals.apply_state = state;
     }
 
+    /// The split family of `g`: the root of its split parents (`DCM2_g_node::parent`, slot 48), then the descendants
+    /// of the root, each level after the level above it. A node that is not split gives only itself. O(n) in the
+    /// family.
+    pub(crate) fn split_family(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut root = g;
+        while let Some(&parent) = self.split_nodes.parent.get(&root) {
+            root = parent;
+        }
+        let mut family = vec![root];
+        let mut k = 0;
+        while k < family.len() {
+            family.extend(self.split_nodes.children.get(&family[k]).into_iter().flatten().copied());
+            k += 1;
+        }
+        family
+    }
+
     /// `DCM2_spline::spline_update_control_point(i, v)` (slot 145, 0x5db0f0) and `DCM2_spl_2d::update_control_point`
     /// (0x985eb0) on the "app-spl" (+520): the control point `i` of the curve becomes (w x, w y, w), with the weight w
-    /// of the point. O(1).
+    /// of the point. O(n) in the split family of `g`.
     ///
     /// The original also writes v into the list of the plain control points (+224) and clears the byte +218. The port
     /// does not have these two fields.
     pub(crate) fn spline_update_control_point(&mut self, g: Id<GNode>, i: usize, [x, y]: [f64; 2]) {
-        let spline = self
-            .geometry_mut(g)
-            .spline
-            .as_deref_mut()
-            .expect("the g node is a spline");
-        let point = &mut spline.curve.points[i];
-        let w = point[2];
-        *point = [w * x, w * y, w];
+        // The geometry of a split child is a `DCM2_copy_geometry`, whose slot 145 (0x5dd6c0) writes the curve of its
+        // original. The port keeps a copy of the curve in each node of the split family, thus each copy gets the
+        // write.
+        for node in self.split_family(g) {
+            let Some(spline) = self.geometry_mut(node).spline.as_deref_mut() else {
+                continue;
+            };
+            let point = &mut spline.curve.points[i];
+            let w = point[2];
+            *point = [w * x, w * y, w];
+        }
     }
 
     /// The spline or conic arm of the list walks of `splines_and_conics_*` (for example 0x72c980): `g` for a spline
