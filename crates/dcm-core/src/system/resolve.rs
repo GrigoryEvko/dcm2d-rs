@@ -320,8 +320,17 @@ impl<F: Application> System<F> {
         self.d_nodes[d].rows
     }
 
-    /// `DCM2_d_node::angle(false)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63.
+    /// Slot 204 (`angle(false)`, vtable +1632) of a d node: [`Self::slot_204_angle`]. O(1).
+    ///
+    /// Each call of `angle` in the original is virtual: no function calls the base `DCM2_d_node::angle` (0x3fe120)
+    /// directly (the decompiled library has no reference to it other than its own body). Thus a star d node of a
+    /// rigid star gives `DCM2_rigid_star_d_node::angle` (0x9cb970) also here.
     pub(super) fn d_angle(&self, d: Id<DNode>) -> bool {
+        self.slot_204_angle(d)
+    }
+
+    /// The base `DCM2_d_node::angle(false)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63. O(1).
+    fn base_d_angle(&self, d: Id<DNode>) -> bool {
         matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
     }
 
@@ -336,15 +345,15 @@ impl<F: Application> System<F> {
     ///
     /// The star d nodes of the four rigid stars have `DCM2_rigid_star_d_node::angle` (0x9cb970): the result is `true`
     /// if `an_angular_geometry(false)` (0x5913e0) of the g node of the first bond is `true` and the component of the
-    /// star (+552) is 2 (the angle only). Each other d node has the base function ([`Self::d_angle`], 0x3fe120), also
-    /// the star d node of a midpoint star (its vtable 0xdf3be0 does not override slot 204).
+    /// star (+552) is 2 (the angle only). Each other d node has the base function (0x3fe120), also the star d node of
+    /// a midpoint star (its vtable 0xdf3be0 does not override slot 204).
     pub(crate) fn slot_204_angle(&self, d: Id<DNode>) -> bool {
         match self.rigid_star_data_of_d(d) {
             Some(rigid) => {
                 let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
                 self.an_angular_geometry(first) && rigid.component == 2
             }
-            None => self.d_angle(d),
+            None => self.base_d_angle(d),
         }
     }
 

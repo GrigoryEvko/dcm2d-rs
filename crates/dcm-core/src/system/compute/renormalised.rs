@@ -37,6 +37,7 @@ use dcm_frustum::app::Application;
 use super::super::System;
 use super::super::nodes::{Bond, DNode};
 use crate::construct::bond::effective_type;
+use crate::construct::dispatch::GeometrySolver;
 use crate::measure::residual::{EffectiveValue, d_node_effective_value, dm_measured_value};
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -160,6 +161,38 @@ impl<F: Application> System<F> {
         };
         self.g_g_root(choice.root_bond);
         choice.owner
+    }
+
+    /// The reads of d node slot 170 (`compute_dimension_data`, 0x401180) of `d` with no write: the root function of
+    /// [`Self::compute_dimension_data`] on a copy of the bond data. A d node that is not renormalised has the base slot
+    /// (0x3fe270), which reads nothing. O(log n) in the renormalised d nodes, plus the root function.
+    ///
+    /// The reads of a part child go into the read log. The roots of the copy do not go back to the d node: the root
+    /// functions of slot 170 give the same roots (refer to [`Self::compute_dimension_data`]).
+    /// `DCM2_dimension_row::write_residual` (0x719da0) and `DCM2_dimension_row::write_derivative` (0x709c50) call
+    /// slot 170 (vtable +1360) of the d node of the row first, before their loops. Measured with `gdb` in the CAD
+    /// models of the seeds 13958 and 28236 (size 30): the direction, then the base point of the line of a part child in
+    /// `DCM2_r_l_p` and `DCM2_r_p_l` before the reads of `dm_residual` and of `dm_derivatives`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::compute_dimension_data`].
+    pub(crate) fn compute_dimension_data_reads(&self, d: Id<DNode>) {
+        let Some(choice) = self.renormalised_data_choice(d) else {
+            return;
+        };
+        let h = choice.root_bond;
+        let owner = self.bonds[h].d_node;
+        if !self.g_g_root_type(owner) {
+            return;
+        }
+        // `DCM2_rigid_set_g_root` (with bit 2 of +296 clear) translates only, and the other path does not apply.
+        let rigid = self.d_nodes[owner].flags & 4 == 0;
+        let (b, _) = self.load_into_bond(h, false);
+        let mut solver = GeometrySolver::new(vec![b]);
+        solver.apply = rigid;
+        solver.translate_only = rigid;
+        solver.root();
     }
 
     /// `DCM2_renormalise_d_node::effective_value(&t, &v, null, null)` (d node slot 156, 0x403ae0) of the renormalised
