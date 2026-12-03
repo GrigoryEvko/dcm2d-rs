@@ -788,9 +788,13 @@ impl<F: Application> System<F> {
     }
 
     /// The first loop of the v records of `DCM2_subdiagram::resolve(resolved, unknown)` (0x75ea10) for a star d node
-    /// of a pattern and for an r node: slot 122 (`is_a_minimum`), slot 99 (`numerical_resolve`), and slot 100
+    /// and for an r node: slot 122 (`is_a_minimum`), slot 99 (`numerical_resolve`), and slot 100
     /// (`numerical_passify_all_active`). The result is `false` for each other record, which goes to the functions of
     /// `DCM2_d_node`. O(b) in the bonds of the star.
+    ///
+    /// Each star d node has these `DCM2_star_d_node` slots, also the d nodes of a symmetry star: `gdb` read the slots
+    /// 99 thru 102 of the vtable of `DCM2_symmetry_d_node` in the API model of seed 3132. Thus the passive bonds of a
+    /// symmetry star stop `solve_symmetry_with` (0xab4e40) in the next `process_for_compute`.
     ///
     /// - A star d node: slot 122 is the base. `DCM2_star_d_node::numerical_resolve(RESOLVED, s)` (0x9cb290) gives the
     ///   status to the d node of each bond of the star (+168, the active count +16), with slot 29. It does not set the
@@ -810,7 +814,7 @@ impl<F: Application> System<F> {
         let member = |g: Id<GNode>| s.g.iter().any(|r| r.node == g);
         match v {
             VNode::D(d) => {
-                let Some(star) = self.pattern_star_of_d(d) else {
+                let Some(star) = self.star_of_d(d) else {
                     return false;
                 };
                 assert!(
@@ -828,7 +832,10 @@ impl<F: Application> System<F> {
                 }
                 for &h in &bonds {
                     let pair = self.bonds[h].pair.expect("a bond of a star d node has a pair");
-                    if !member(self.bonds[pair].g_node) {
+                    // `DCM2_h_node::graph_node` (0x61db60) of the other bond, and `contains(g, false, true)`
+                    // (0xaafea0): a member, or the set of a member.
+                    let g = self.graph_node(self.bonds[pair].g_node);
+                    if !self.contains_member(s, g) {
                         self.passify_bond(pair);
                     }
                 }
@@ -862,8 +869,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The second loop of the v records of `DCM2_subdiagram::resolve` (0x75ea10) for a star d node of a pattern and
-    /// for an r node: slot 101 (`numerical_move_dependent`) and slot 102 (`numerical_move_supports`). The result is
+    /// The second loop of the v records of `DCM2_subdiagram::resolve` (0x75ea10) for a star d node (of each star
+    /// class) and for an r node: slot 101 (`numerical_move_dependent`) and slot 102 (`numerical_move_supports`). The result is
     /// `false` for each other record. O(b) in the bonds of the star.
     ///
     /// - A star d node: slot 101 is empty (0x6f05c0). Slot 102 (0x9cb130) has no variable, then
@@ -890,7 +897,7 @@ impl<F: Application> System<F> {
         let member = |g: Id<GNode>| s.g.iter().any(|r| r.node == g);
         match v {
             VNode::D(d) => {
-                let Some(star) = self.pattern_star_of_d(d) else {
+                let Some(star) = self.star_of_d(d) else {
                     return false;
                 };
                 assert!(
