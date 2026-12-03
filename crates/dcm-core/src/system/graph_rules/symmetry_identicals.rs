@@ -489,7 +489,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For types tables that are not complete, and for the errors of slot 36 (task B.5).
-    pub(super) fn causes_parallel_contradiction(&mut self, p: Id<Partition>, g: Id<GNode>, a1: Id<GNode>) -> bool {
+    pub(crate) fn causes_parallel_contradiction(&mut self, p: Id<Partition>, g: Id<GNode>, a1: Id<GNode>) -> bool {
         let tt = self.active_tt(p);
         let this = self.type_classes.type_class(g, GComp::DIRECTION, tt);
         let other = self.type_classes.type_class(a1, GComp::DIRECTION, tt);

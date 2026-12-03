@@ -17,7 +17,7 @@
 //! | `imply_midpoints_from_equal_distances` (0x8cdbd0): a MIDPOINT | 22 | 30 | 5 | port ([`System::imply_midpoints_from_equal_distances`]) |
 //! | `imply_ed_constraints_from_points` (0x8ca690): a COINCIDENT | 8 | 6 | 2 | port ([`System::imply_ed_constraints_from_points`]) |
 //! | `imply_ed_case_18` (0x8c0990) | 6 | 4 | 5 | port ([`System::imply_ed_case_18`]) |
-//! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | open |
+//! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | port ([`System::imply_missing_rectangle_edges`]) |
 //! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | port ([`System::imply_ed_constraints_case_2`]) |
 //! | `imply_ed_case_9` (0x8c2040) | 1 | 0 | 0 | open |
 //! | `imply_ed_case_5` (0x8c4aa0) | 0 | 1 | 0 | open |
@@ -94,7 +94,8 @@ impl<F: Application> System<F> {
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
         let from_points = self.imply_ed_constraints_from_points(p);
-        case_1 || case_2 || case_18 || case_23 || midpoints || from_points
+        let rectangle = self.imply_missing_rectangle_edges(p);
+        case_1 || case_2 || case_18 || case_23 || midpoints || from_points || rectangle
     }
 
     /// The loop of `imply_ed_case_18` (0x8c0990) in `DCM2_constraints_implied_by_equal_distances` (decompiled lines 375
