@@ -16,7 +16,7 @@
 //! | `imply_ed_constraints_case_1` (0x8cac90): a PARALLEL | 134 | 224 | 24 | port ([`System::imply_ed_constraints_case_1`]) |
 //! | `imply_midpoints_from_equal_distances` (0x8cdbd0): a MIDPOINT | 22 | 30 | 5 | port ([`System::imply_midpoints_from_equal_distances`]) |
 //! | `imply_ed_constraints_from_points` (0x8ca690): a COINCIDENT | 8 | 6 | 2 | port ([`System::imply_ed_constraints_from_points`]) |
-//! | `imply_ed_case_18` (0x8c0990) | 6 | 4 | 5 | open |
+//! | `imply_ed_case_18` (0x8c0990) | 6 | 4 | 5 | port ([`System::imply_ed_case_18`]) |
 //! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | open |
 //! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | port ([`System::imply_ed_constraints_case_2`]) |
 //! | `imply_ed_case_9` (0x8c2040) | 1 | 0 | 0 | open |
