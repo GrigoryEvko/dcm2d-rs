@@ -784,6 +784,100 @@ impl<F: Application> System<F> {
             return;
         }
         let v = self.equal_dist_average_in_subdiagram(g, in_subdiagram);
+        self.equal_size_set_initial(g, v);
+    }
+
+    /// `DCM2_external_equal_dist::initialise_variable()` (slot 259, 0x4bdac0) of the equal size `g` of the
+    /// application. `free` is the test of [`Self::equal_dist_initialise_variable`]. O(h + r) in the hes nodes and the
+    /// r nodes.
+    ///
+    /// 1. The sum s and the count c start at 0.0 and 0. Each hes node of the list (`get_next_hes_all`) whose d node
+    ///    has a v record in the subdiagram (slot 103, `numeric_v`) and a measure (slot 93, `measure_dimension`) adds
+    ///    the measure: s = s + m, as in [`Self::equal_dist_average_in_subdiagram`].
+    /// 2. `store_all_active_r(stack, DISTANCE_SIZE_VALUE)` (0x5ed530) of `g` ([`Self::store_all_active_r`]). Each r
+    ///    node of the stack, from its last push, with a v record in the subdiagram adds its value (slot 95,
+    ///    `r_solved_value`): s = value + s.
+    /// 3. With a count of more than 1, s = s / c. The size gets s (`set_size`).
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::equal_dist_average_in_subdiagram`].
+    pub fn external_equal_dist_initialise_variable(
+        &mut self,
+        g: Id<GNode>,
+        free: bool,
+        in_subdiagram: &dyn Fn(Id<DNode>) -> bool,
+        r_in_subdiagram: &dyn Fn(Id<super::nodes::RNode>) -> bool,
+    ) {
+        if !free {
+            return;
+        }
+        let (mut sum, mut count) = self.equal_dist_measured_sum(g, in_subdiagram);
+        for r in self
+            .store_all_active_r(g, ConstraintKind::DISTANCE_SIZE_VALUE)
+            .into_iter()
+            .rev()
+        {
+            if r_in_subdiagram(r) {
+                count += 1;
+                // The original adds the value to the sum (`addsd`), which gives the same bits as the sum plus the
+                // value.
+                sum += self.r_solved_value(r);
+            }
+        }
+        if count > 1 {
+            sum /= f64::from(count);
+        }
+        self.equal_size_set_initial(g, sum);
+    }
+
+    /// `DCM2_g_node::store_all_active_r(stack, type)` (0x5ed530) with the static walk `store_all_active_r` (0x5e0220):
+    /// the r nodes of the type `kind` of the first radius bonds of `g` (the list +176, the active count +16), in the
+    /// sequence of the pushes. Then the walk goes through each of the first bonds of the list +168 (the active count
+    /// +16) whose d node has the identity bit (bit 0 of +296) to the other node. A flag stops a second visit. O(n + b)
+    /// in the identicals and their bonds.
+    #[must_use]
+    pub fn store_all_active_r(&self, g: Id<GNode>, kind: ConstraintKind) -> Vec<Id<super::nodes::RNode>> {
+        fn walk<F: Application>(
+            s: &System<F>,
+            g: Id<GNode>,
+            kind: ConstraintKind,
+            stack: &mut Vec<Id<super::nodes::RNode>>,
+            flagged: &mut std::collections::BTreeSet<Id<GNode>>,
+        ) {
+            if !flagged.insert(g) {
+                return;
+            }
+            let node = &s.g_nodes[g];
+            if let Some(list) = node.radius_bonds {
+                let count = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+                for hr in nodes_of(&s.radius_bonds, &s.radius_bond_lists, list)
+                    .into_iter()
+                    .take(count)
+                {
+                    let r = s.radius_bonds[hr].r_node;
+                    if s.r_nodes[r].kind == kind {
+                        stack.push(r);
+                    }
+                }
+            }
+            let count = usize::try_from(node.bond_counts.0[0]).unwrap_or(0);
+            for h in nodes_of(&s.bonds, &s.bond_lists, node.bonds).into_iter().take(count) {
+                if s.d_nodes[s.bonds[h].d_node].flags & 1 == 0 {
+                    continue;
+                }
+                let pair = s.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+                walk(s, s.bonds[pair].g_node, kind, stack, flagged);
+            }
+        }
+        let mut stack = Vec::new();
+        walk(self, g, kind, &mut stack, &mut std::collections::BTreeSet::new());
+        stack
+    }
+
+    /// The end of the two `initialise_variable` slots of an equal distance: `DCM2_equal_scalar::set_size(v)`, which
+    /// gives the scalar freedom the value `v` in the present state and writes +552. O(1).
+    fn equal_size_set_initial(&mut self, g: Id<GNode>, v: f64) {
         let state = self.globals.apply_state;
         let size = self.equal_size_mut(g);
         size.set_value_in(state, v);
@@ -811,6 +905,19 @@ impl<F: Application> System<F> {
                 es.size
             };
         }
+        let (sum, count) = self.equal_dist_measured_sum(g, in_subdiagram);
+        if count > 1 { sum / f64::from(count) } else { sum }
+    }
+
+    /// The sum and the count of the measures of the hes walk of `average_in_subdiagram` (0x483c80) and of
+    /// `DCM2_external_equal_dist::initialise_variable` (0x4bdac0): each d node of the hes list, from the head, with a v
+    /// record in the subdiagram and a measure (slot 93) adds its measure (`addsd` from 0.0). O(h) in the hes nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a d node that is not a DISTANCE with no help point (task B.4).
+    fn equal_dist_measured_sum(&self, g: Id<GNode>, in_subdiagram: &dyn Fn(Id<DNode>) -> bool) -> (f64, i32) {
+        let es = self.equal_size(g);
         let (mut sum, mut count) = (0.0_f64, 0_i32);
         for &d in &es.hes {
             if !in_subdiagram(d) {
@@ -829,7 +936,7 @@ impl<F: Application> System<F> {
                 sum += m;
             }
         }
-        if count > 1 { sum / f64::from(count) } else { sum }
+        (sum, count)
     }
 
     /// `DCM2_equal_dist::sensible_value()` (0x483de0): the start value of the equal size. O(h²) in the hes nodes.

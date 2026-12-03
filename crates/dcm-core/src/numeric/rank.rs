@@ -567,11 +567,8 @@ impl<F: Application> System<F> {
     ///    [`Self::write_equal_dist_and_angle_derivative`] (0x7099b0).
     ///
     /// For an internal equal distance (+288), `dm_derivatives` gets `internal_equal_distance` and the result of
-    /// `DCM2_g_node::concentric(g1, g2)` (0x48d0f0).
-    ///
-    /// # Panics
-    ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`).
+    /// `DCM2_g_node::concentric(g1, g2)` (0x48d0f0). A TANGENT (+236 is 7) whose data has a specified alignment (the
+    /// bit 0x40 of +120) gets `fa_derivative` (0x4c0100) in place of `dm_derivatives`.
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         if self.write_pattern_parallel_derivative(s, row, d_id, j, limits) {
@@ -583,10 +580,7 @@ impl<F: Application> System<F> {
         let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
         let ng1 = self.numeric_geometry(r1);
         let ng2 = self.numeric_geometry(r2);
-        assert!(
-            !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
-            "fa_derivative (write_derivative, 0x709c50) is not in the slice"
-        );
+        let fixed_alignment = d.kind == ConstraintKind::TANGENT && d.data.flags & flags::ALIGNMENT_SPECIFIED != 0;
         // 0x709ebd: the decompiled lines 96 thru 103 call `dm_derivatives_special` for each component.
         let special = self.use_hp_for_deriv_and_residual(s, d_id);
         // The decompiled lines 107 and 108: `an_internal_equal_distance` of the d node and
@@ -620,7 +614,9 @@ impl<F: Application> System<F> {
                 concentric,
                 internal_equal_distance: internal,
             };
-            let [mut d1, mut d2] = if special {
+            let [mut d1, mut d2] = if fixed_alignment {
+                self.fa_derivative([&ng1, &ng2], [g1, g2], &d.data)
+            } else if special {
                 self.dm_derivatives_special([r1, r2], [&ng1, &ng2], &d.data, d.circle_roots[1])
             } else {
                 let shared = derivative_row.shared_line_angle_freedoms;
@@ -638,6 +634,65 @@ impl<F: Application> System<F> {
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
             self.write_equal_dist_and_angle_derivative(s, d_id, number, j);
         }
+    }
+
+    /// `DCM2_derivatives::fa_derivative(ng1, ng2, data)` (0x4c00a0 is the residual, 0x4c0100 the derivative): the
+    /// derivatives of the row of a TANGENT with a specified alignment. `ng` are the numeric geometries of the two
+    /// ends and `g` their g nodes. A circle is the type 2 or 12, and s is −1.0 with the measured side (the bit 0x10
+    /// of +120), else 1.0. O(1).
+    ///
+    /// - Two circles (`fa_circ_circ_derivative`, 0x4bfea0): u = `normalised(c1 − c2)` of the centres (slot 169).
+    ///   The first circle gets (u.x, u.y), the second (−u.x, −u.y). Without the measured side, the two radius
+    ///   components are −1.0. With it, the radius component of the first circle is 1.0 unless r2 < r1, and that of
+    ///   the second is 1.0 unless r1 < r2 (`cmpnltsd` and `blendvpd`), else −1.0.
+    /// - A line L and a circle C (`fa_line_circ_derivative`, 0x4bfbf0): with n the direction of L (slot 52,
+    ///   `line_direction(true, true)`) and c the centre of C, C gets (s·n.y, s·(−n.x), −1.0). L gets s, negated if
+    ///   the byte +120 of its numeric geometry is set, and ((c − p) · n)·s with p its reference point (+8). Then
+    ///   `fa_derivative` divides the second component of L by its angle scale (+40).
+    ///
+    /// The line is the end that is not a circle, and g1 if neither is a circle.
+    fn fa_derivative(
+        &self,
+        ng: [&NumericGeometry; 2],
+        g: [Id<GNode>; 2],
+        data: &DimensionData,
+    ) -> [GeometryDerivatives; 2] {
+        let r = &self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let mut d = ng.map(|x| zero_derivatives(x, r.linear, r.angular));
+        let circle = |x: &NumericGeometry| matches!(x.kind(), 2 | 12);
+        let side = data.flags & flags::MEASURED_SIDE != 0;
+        let s = if side { -1.0 } else { 1.0 };
+        let (line, other) = match (circle(ng[0]), circle(ng[1])) {
+            (true, true) => {
+                let c2 = self.bond_geometry(g[1]).value(&view);
+                let c1 = self.bond_geometry(g[0]).value(&view);
+                let u = (c1 - c2).normalised();
+                (d[0].values[0], d[0].values[1]) = (u.x, u.y);
+                (d[1].values[0], d[1].values[1]) = (-u.x, -u.y);
+                let r1 = self.bond_geometry(g[0]).radius(&view);
+                let r2 = self.bond_geometry(g[1]).radius(&view);
+                if side {
+                    d[0].values[2] = if r2 < r1 { -1.0 } else { 1.0 };
+                    d[1].values[2] = if r1 < r2 { -1.0 } else { 1.0 };
+                } else {
+                    d[0].values[2] = -1.0;
+                    d[1].values[2] = -1.0;
+                }
+                return d;
+            }
+            (true, false) => (1, 0),
+            _ => (0, 1),
+        };
+        let n = self.bond_geometry(g[line]).line_direction(&view, true, true);
+        let perpendicular = Vec2::new(n.y, -n.x);
+        let c = self.bond_geometry(g[other]).value(&view);
+        d[other].values[0] = s * perpendicular.x;
+        d[other].values[1] = s * perpendicular.y;
+        d[line].values[0] = if ng[line].reversed { -s } else { s };
+        d[line].values[1] = ((c - ng[line].reference).dot(n) * s) / ng[line].angle_scale;
+        d[other].values[2] = -1.0;
+        d
     }
 
     /// The help-parameter data of the ellipse end of the d node `d` for `dm_derivatives` (0x3f48e0). `r` gives the

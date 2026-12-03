@@ -555,13 +555,12 @@ impl<F: Application> System<F> {
     ///    uninitialised d for the first point, and the port gives no d.
     /// 3. For each bond of S2 to a line L that is not in the identity class of `a1` (the class of L is 0 or less, or
     ///    not the class of `a1`): with `par`, L and `a2` must be in one partition and parallel, or
-    ///    `par_or_perp_by_fixed(L, a2, true)`. Without `par`, perpendicular, or `par_or_perp_by_fixed(L, a2, false)`.
-    /// 4. Then each bond of S2 to a line M not in the identity classes of L and `a1` with `distanced_from(M, L)` gives
-    ///    `true`.
+    ///    `par_or_perp_by_fixed(L, a2, true)` ([`Self::par_or_perp_by_fixed`]). Without `par`, perpendicular, or
+    ///    `par_or_perp_by_fixed(L, a2, false)`. Else the next bond.
+    /// 4. Then each bond of S2 to a line M not in the identity classes of L and `a1` with `distanced_from(M, L, null)`
+    ///    (0x5e8a80, [`Self::distanced_from`]) gives `true`.
     ///
-    /// # Panics
-    ///
-    /// At `par_or_perp_by_fixed` (0x6886f0) and at `DCM2_g_node::distanced_from` (0x5f2a60): task CC.1.
+    /// Each stack goes from its last push, as the loops of the original read it.
     pub(crate) fn perp_or_par_dir_dist_on_cois(&self, a1: Id<GNode>, a2: Id<GNode>, par: bool) -> bool {
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
         if !line(a1) || !line(a2) {
@@ -572,9 +571,10 @@ impl<F: Application> System<F> {
         if s1.is_empty() {
             return false;
         }
+        // The stacks of the original grow down, and each loop reads them from index 0, the last push.
         let mut s2 = Vec::new();
         let mut excluded = None;
-        for &h in &s1 {
+        for &h in s1.iter().rev() {
             let point = self.partner(h);
             if self.geometry(point).kind != GeometryKind::POINT {
                 continue;
@@ -586,7 +586,7 @@ impl<F: Application> System<F> {
         }
         let class_a1 = self.g_nodes[a1].identity_class;
         let same = |x: Id<GNode>, y: Id<GNode>| self.partition_of(x) == self.partition_of(y);
-        for &h in &s2 {
+        for &h in s2.iter().rev() {
             let l = self.partner(h);
             if !line(l) {
                 continue;
@@ -596,25 +596,71 @@ impl<F: Application> System<F> {
                 continue;
             }
             let hit = if par {
-                same(l, a2) && self.g_parallel(l, a2)
+                (same(l, a2) && self.g_parallel(l, a2)) || self.par_or_perp_by_fixed(l, a2, true)
             } else {
-                same(l, a2) && self.perpendicular(l, a2)
+                (same(l, a2) && self.perpendicular(l, a2)) || self.par_or_perp_by_fixed(l, a2, false)
             };
-            assert!(
-                hit,
-                "par_or_perp_by_fixed (0x6886f0) of perp_or_par_dir_dist_on_cois (0x689e40) comes with task CC.1"
-            );
-            for &k in &s2 {
+            if !hit {
+                continue;
+            }
+            for &k in s2.iter().rev() {
                 let m = self.partner(k);
                 if !line(m) {
                     continue;
                 }
                 let class_m = self.g_nodes[m].identity_class;
-                if class_m <= 0 || (class_m != class_l && class_m != class_a1) {
-                    panic!(
-                        "DCM2_g_node::distanced_from (0x5f2a60) of perp_or_par_dir_dist_on_cois (0x689e40) comes \
-                         with task CC.1"
-                    );
+                if (class_m <= 0 || (class_m != class_l && class_m != class_a1)) && self.distanced_from(m, l, None) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `par_or_perp_by_fixed(a1, a2, par)` (0x6886f0, static): `true` if a fixed line parallel to the line `a1` and
+    /// a fixed line parallel to the line `a2` are parallel (`par`) or perpendicular to the angular resolution. O(n·(n
+    /// + b)) in the lines that the PARALLEL and PERPENDICULAR d nodes join.
+    ///
+    /// The four stacks of `store_all_par_or_perp(g, push, −1, false)` ([`Self::store_all_par_or_perp`]) are P1 and
+    /// P2 (with `push`) and Q1 and Q2 (without `push`) of `a1` and `a2`. P holds the lines at an even number of
+    /// PERPENDICULAR d nodes, Q the lines at an odd number. Then the stack test ([`Self::par_or_perp_of_fixed`]) of
+    /// (P1, P2, `par`), (Q1, Q2, `par`), (P1, Q2, `!par`), and (Q1, P2, `!par`), in this sequence, until one gives
+    /// `true`. Two nodes that are not both lines give `false`.
+    fn par_or_perp_by_fixed(&self, a1: Id<GNode>, a2: Id<GNode>, par: bool) -> bool {
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(a1) || !line(a2) {
+            return false;
+        }
+        let p1 = self.store_all_par_or_perp(a1, true, -1, false);
+        let p2 = self.store_all_par_or_perp(a2, true, -1, false);
+        let q1 = self.store_all_par_or_perp(a1, false, -1, false);
+        let q2 = self.store_all_par_or_perp(a2, false, -1, false);
+        self.par_or_perp_of_fixed(&p1, &p2, par)
+            || self.par_or_perp_of_fixed(&q1, &q2, par)
+            || self.par_or_perp_of_fixed(&p1, &q2, !par)
+            || self.par_or_perp_of_fixed(&q1, &p2, !par)
+    }
+
+    /// `par_or_perp_by_fixed(s1, s2, par)` (0x6884f0, static) of two stacks: `true` if a node of `s1` and a node of
+    /// `s2` have fixed sets (`DCM2_g_node::fixed_set`, 0x5e6aa0) and directions (slot 172) d1 and d2 with A >
+    /// |d1 × d2| (`par`) or A > |d1 · d2|, for A the angular resolution (the globals +96 of the node of `s1`). Each
+    /// stack goes from its last push. O(|s1|·|s2|·(n + b)) in the identicals.
+    fn par_or_perp_of_fixed(&self, s1: &[Id<GNode>], s2: &[Id<GNode>], par: bool) -> bool {
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        for &g in s1.iter().rev() {
+            if self.fixed_set_node(g, None).is_none() || s2.is_empty() {
+                continue;
+            }
+            for &h in s2.iter().rev() {
+                if self.fixed_set_node(h, None).is_none() {
+                    continue;
+                }
+                let d1 = self.bond_geometry(g).direction(&view);
+                let d2 = self.bond_geometry(h).direction(&view);
+                let value = if par { d1.cross(d2) } else { d1.dot(d2) };
+                if angular > value.abs() {
+                    return true;
                 }
             }
         }

@@ -605,11 +605,16 @@ impl<F: Application> System<F> {
             let v = r.node;
             if self.g_nodes[v].equal_size.is_some() {
                 match self.equal_size(v).kind {
-                    // A size of the application (`DCM2_external_equal_dist`, vtable 0xdce8e0) is a `DCM2_equal_dist`
-                    // here.
-                    EqualSizeKind::Dist | EqualSizeKind::External => {
+                    EqualSizeKind::Dist => {
                         let free = r.fixed.first().is_none_or(|&x| x == 0);
                         self.equal_dist_initialise_variable(v, free, &in_subdiagram);
+                    }
+                    // A size of the application: `DCM2_external_equal_dist` (vtable 0xdce8e0) has its own slot 259,
+                    // which also reads the DISTANCE_SIZE_VALUE r nodes of the size.
+                    EqualSizeKind::External => {
+                        let free = r.fixed.first().is_none_or(|&x| x == 0);
+                        let r_in_subdiagram = |x| s.v.iter().any(|v| v.node == VNode::R(x));
+                        self.external_equal_dist_initialise_variable(v, free, &in_subdiagram, &r_in_subdiagram);
                     }
                     EqualSizeKind::Dir => self.equal_dir_initialise_variable(v),
                     EqualSizeKind::Cur => self.equal_cur_initialise_variable(v),
