@@ -589,11 +589,11 @@ impl<F: Application> System<F> {
         // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
         // second and `DCM2_prune_implied_identical_circles` (line 819) after the fourth,
         // `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines 831 to 914.
-        // The guard of `DCM2_tangency_implies_identical` (line 798, the module `graph_rules::tangency_identical`)
+        // `DCM2_tangency_implies_identical` (line 798, the module `graph_rules::tangency_identical`)
         // after the first test, and `DCM2_equivalent_and_symmetric` (line 813, the module
         // `graph_rules::equivalent_symmetric`) after the third.
         self.aborts(1)?;
-        self.guard_tangency_implies_identical(p);
+        again(self.tangency_implies_identical(p))?;
         self.aborts(1)?;
         again(self.add_implied_line_point_coincidences(p))?;
         self.aborts(1)?;
