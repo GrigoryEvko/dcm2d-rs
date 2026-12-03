@@ -17,16 +17,25 @@ use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::BondGeometry;
 use crate::measure::correct_points::PointTolerances;
 use crate::measure::dimension_points::dm_measures_ok_with_points;
+use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::dynamic_root::{LOOP_PARAMETRIC_REVERSAL, dimension_root_changed};
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The option "strict chirality" (`DCM_OP_CHIRALITY_STRICT`): `DCM2_circle_centre_radius` reads it.
 const CHIRALITY_STRICT: i32 = 10150;
+
+/// The flag 0x4000 of the dimension data (+120) that `var_circ_compute` (0x561180) changes for the first retry: the
+/// next `DCM2_dynamic_root_update` flips the circle root of the first end.
+const FLIP_FIRST_CIRCLE: u32 = 0x4000;
+
+/// The flag 0x8000 of the dimension data (+120) that `var_circ_compute` (0x561180) changes for the second retry: the
+/// next `DCM2_dynamic_root_update` flips the circle root of the second end.
+const FLIP_SECOND_CIRCLE: u32 = 0x8000;
 
 /// The type 15 of a partner, for which the compute applies no propagation transform.
 const NO_PROPAGATION_KIND: GeometryKind = GeometryKind(15);
@@ -455,12 +464,16 @@ impl<F: Application> System<F> {
     ///    +116).
     /// 3. The value of the bond (+64) becomes `DCM2_d_node::solved_value` (d node slot 95).
     /// 4. [`Self::circle_centre_radius`] with the partner of `h1` as the centre.
+    /// 5. After `FAILED`, for each component k of 0 and 1 that `DCM2_dm_comp_is_ambiguous(circle_root(1), k)`
+    ///    accepts: [`Self::flip_and_update`] with the flag 0x4000 (k = 0) or 0x8000 (k = 1), and step 4 again. A
+    ///    result that is not `FAILED` is the result. Else the second [`Self::flip_and_update`] with the same flag.
+    /// 6. Then `DCM2_invert_circle(circle, false)` ([`Self::invert_circle`]): `true` gives step 4 again, and its
+    ///    result. Else the result is `FAILED`.
     ///
     /// # Panics
     ///
-    /// For an internal equal distance (d node slot 156), and for a result `FAILED`: the flips of the circle roots
-    /// (`DCM2_dm_comp_is_ambiguous`, `DCM2_dynamic_root_update`) and `DCM2_invert_circle` come with task G.7. Also
-    /// for the panics of [`Self::load_into_bond`] and [`Self::circle_centre_radius`].
+    /// For an internal equal distance (d node slot 156). Also for the panics of [`Self::load_into_bond`],
+    /// [`Self::circle_centre_radius`], [`Self::d_dynamic_root_update`], and [`Self::invert_circle`].
     pub(super) fn var_circ_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>) -> TStatus {
         let d = self.bonds[h2].d_node;
         // `circle_centre_radius` moves the circle while it keeps the bond, thus the bond borrows no spline.
@@ -480,14 +493,34 @@ impl<F: Application> System<F> {
         b.value = self.solved_value(d);
         let centre = self.partner(h1);
         let r = self.circle_centre_radius(centre, h2, &mut b);
-        if r == TStatus::Failed {
-            not_ported(
-                "the root flips and DCM2_invert_circle of var_circ_compute",
-                0x56_1288,
-                "G.7",
-            );
+        if r != TStatus::Failed {
+            return r;
         }
-        r
+        for (side, flag) in [(0, FLIP_FIRST_CIRCLE), (1, FLIP_SECOND_CIRCLE)] {
+            if !CircleRoot(self.d_nodes[d].circle_roots[1]).is_ambiguous(side) {
+                continue;
+            }
+            self.flip_and_update(d, flag, &mut b);
+            let r = self.circle_centre_radius(centre, h2, &mut b);
+            if r != TStatus::Failed {
+                return r;
+            }
+            self.flip_and_update(d, flag, &mut b);
+        }
+        let circle = self.bonds[h1].g_node;
+        if self.invert_circle(circle, false) {
+            return self.circle_centre_radius(centre, h2, &mut b);
+        }
+        TStatus::Failed
+    }
+
+    /// One flip of the retries of `var_circ_compute` (0x561180): the flag `flag` of the dimension data (+120) of `d`
+    /// changes (`xor`), then `DCM2_dynamic_root_update(d)` ([`Self::d_dynamic_root_update`]). The bond `b` holds a
+    /// pointer to that data in the original, thus its copy gets the data again. O(1), plus the update.
+    fn flip_and_update(&mut self, d: Id<DNode>, flag: u32, b: &mut BondData<'static>) {
+        self.d_nodes[d].data.flags ^= flag;
+        self.d_dynamic_root_update(d);
+        b.dimension = Some(self.d_nodes[d].data);
     }
 
     /// `DCM2_circle_centre_radius(centre, b)` (0x2e43d0) for the bond `b` of `h`: move the circle of `h` to the
