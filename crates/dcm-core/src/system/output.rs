@@ -54,30 +54,40 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The first step of `App_outputter::execute` (0x634fe0): `DCM2_notify_inversions_to_application` (0x461940) on
-    /// each g node of the resolved list (+72), from the head. `sel` is the last-status selector. O(n + b) in the nodes
-    /// and their bonds.
+    /// The first step of `App_outputter::execute` (0x634fe0): `DCM2_g_node_list::apply` (0x72d110) of
+    /// `DCM2_notify_inversions_to_application` (0x461940) on the resolved list (+72). `DCM2_g_node_iter` walks the
+    /// members of a set after the set ([`Self::g_list_tree`]). `sel` is the last-status selector. O(n + b) in the
+    /// nodes and their bonds, plus the root updates.
     ///
-    /// A node that is not a circle (the types 2 and 12) does not change. A circle with the internal status 11, 12, or
-    /// 13 ([`Self::s_status`]) goes to `DCM2_apply_inversions` (0x461700). Each other circle reverts its inversion flag
-    /// (`revert_inversion_flag`, 0x663710), and `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]) runs on
-    /// the d node of each of its bonds, from the head. Thus the update reads a line with no cache at the other end.
+    /// The function acts only on a circle (the types 2 and 12):
     ///
-    /// Found in the CAD model of the seed 5549 (size 30): the update of a failed circle with a TANGENT to a part child
-    /// reads the line four times (`DCM2_r_l_p` of `DCM2_centres_have_swapped`).
+    /// - With the status 11, 12, or 13 (`DCM2_s_node::status`, [`Self::s_status`]): `DCM2_apply_inversions`
+    ///   (0x461700). It sends `circle_inverted` for an inverted circle, and `circle_just_inverted` if
+    ///   `DCM2_geometry::just_inverted(sel)` (0x663920) is true. Else it does nothing. The manager globals byte +371
+    ///   (a PGM flag) is 0 in the port.
+    /// - Else `DCM2_geometry::revert_inversion_flag` (0x663710). Then `DCM2_dynamic_root_update`
+    ///   ([`Self::d_dynamic_root_update`]) of the d node of each bond (+168), from the head. Thus the update can read
+    ///   a line with no cache at the other end.
+    ///
+    /// Measured with `gdb`:
+    ///
+    /// - The CAD model of the seed 5549 (size 30): the update of a failed circle with a TANGENT to a part child reads
+    ///   the line four times (`DCM2_r_l_p` of `DCM2_centres_have_swapped`).
+    /// - The wide model of the seed 12031 (size 30): the root update of a renormalised d node calls
+    ///   `compute_dimension_data` (0x401180), whose `DCM2_rigid_set_g_root` reads a part child.
     ///
     /// # Panics
     ///
-    /// For a circle with the internal status 11, 12, or 13 that is inverted or that the solve inverted: the frustum
-    /// functions `circle_inverted` and `circle_just_inverted` of `DCM2_apply_inversions` (task G.7). Also for the panics
-    /// of [`Self::d_dynamic_root_update`].
+    /// For a circle with the status 11, 12, or 13 that is inverted or that the solve inverted: the frustum functions
+    /// `circle_inverted` and `circle_just_inverted` of `DCM2_apply_inversions` (task G.7). Also for the panics of
+    /// [`Self::d_dynamic_root_update`].
     fn notify_inversions_to_application(&mut self, p: Id<Partition>, sel: bool) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
-            if !matches!(self.geometry(g).kind.0, 2 | 12) {
+        for g in self.g_list_tree(self.partitions[p].resolved) {
+            let kind = self.geometry(g).kind;
+            if kind != GeometryKind::CIRCLE && kind != GeometryKind::FIXED_RADIUS_CIRCLE {
                 continue;
             }
             if matches!(self.s_status(g), 11..=13) {
-                // `DCM2_apply_inversions` (0x461700): the manager globals byte +371 (a PGM flag) is 0 in the port.
                 let geometry = self.geometry(g);
                 assert!(
                     !geometry.inverted() && !geometry.just_inverted(sel),

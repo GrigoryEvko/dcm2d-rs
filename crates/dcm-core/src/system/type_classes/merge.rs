@@ -982,12 +982,14 @@ impl<F: Application> System<F> {
     /// For a kind that is not 1, 512, or 1024 (`LABEL_5`): if the kind is the full component of the two geometry types
     /// (`DCM2_g_component(type)`, [`full_component`]), the result is `DCM2_geometry::identical(this, other, L, A,
     /// false)` ([`crate::construct::identical::identical`]), with A the angular resolution (+96). For example two
-    /// lines of a line class (1025) or two circles of a circle class (514).
+    /// lines of a line class (1025) or two circles of a circle class (514). A part child with no cache calls the
+    /// application at each read of `identical`: the bond geometry records the reads (measured with `gdb` in the CAD
+    /// model of the seed 17186, size 30, after `make_identical` of two part children).
     ///
     /// # Errors
     ///
     /// For the other kinds (the direction of 1, the ray of 1024, the other paths of `LABEL_5`), and for a geometry
-    /// with no cache (the reads of a part child are not measured) or with no position.
+    /// with no cache (the position reads of a part child are not measured) or with no position.
     ///
     /// # Panics
     ///
@@ -1002,9 +1004,6 @@ impl<F: Application> System<F> {
                 self.geometry(other).kind.0
             )
         };
-        if self.geometry(this).frustum_reads || self.geometry(other).frustum_reads {
-            return Err(unported());
-        }
         let full = |g: Id<GNode>| full_component(self.geometry(g).kind);
         if c != GComp::POSITION && c != GComp::DIRECTION && c.0 != 1024 && full(this) == c && full(other) == c {
             let r = &self.globals.resolutions;
@@ -1014,7 +1013,7 @@ impl<F: Application> System<F> {
                 &g1, &g2, r.linear, r.angular, false, &view,
             ));
         }
-        if c != GComp::POSITION {
+        if c != GComp::POSITION || self.geometry(this).frustum_reads || self.geometry(other).frustum_reads {
             return Err(unported());
         }
         let position = |g: Id<GNode>| match self.read_value(g) {
