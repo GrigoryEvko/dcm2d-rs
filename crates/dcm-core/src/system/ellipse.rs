@@ -825,11 +825,13 @@ impl<F: Application> System<F> {
     ///
     /// 1. No radius bond list (+176), or an active count (+16 of the list) of 0 or less, gives 2. A count more than 2
     ///    gives 0.
-    /// 2. For each active radius bond from the head: slot 158 of the r node (`DCM2_r_node::effective_value`,
-    ///    0x93e070) gives the type (dimension data +8) and the value v. If L > |v| (`comisd` with `jbe`, thus a NaN
-    ///    passes), the r node gets the status 8 as in `invalid_radius`. Then the result becomes the worse of the result
-    ///    and slot 96 (`DCM2_v_node::value_t_status`, 0xb856d0). Slot 96 gives 2 for an r node with no variable
-    ///    (+128), and an r node of the port has no variable.
+    /// 2. For each active radius bond from the head: slot 158 of the r node (`effective_value`,
+    ///    [`Self::r_effective_type_value`]) gives the type and the value v. A renormalise r node of a split ellipse
+    ///    (0x93f750) gives the measured radius of the ellipse of the defining r node of its radius freedom: thus the
+    ///    parent ellipse gets the radii of a solved split child. If L > |v| (`comisd` with `jbe`, thus a NaN passes),
+    ///    the r node gets the status 8 as in `invalid_radius`. Then the result becomes the worse of the result and slot
+    ///    96 (`value_t_status`): 2 for an r node with no variable (0xb856d0), and the t status of the radius freedom
+    ///    for a renormalise r node (0x93ef60).
     /// 3. Two radii of the same type give 0.
     /// 4. For each active radius bond from the head, with an r node status that is not 6 thru 9
     ///    (`DCM2_not_consistent`, 0x7310c0): a MAJOR_RADIUS (10) gives `then_offset_1(v − a)` with a = slot 57
@@ -858,13 +860,16 @@ impl<F: Application> System<F> {
         }
         let linear = self.globals.resolutions.linear;
         let mut values = Vec::with_capacity(rs.len());
+        let mut result = TStatus::Exact;
         for &r in &rs {
-            let data = &self.r_nodes[r].data;
-            let (kind, v) = (data.kind.0, data.value());
+            let (kind, v) = self.r_effective_type_value(r);
             if !jbe(linear, v.abs()) {
                 let _ = self.invalid_radius(g, r);
             }
-            values.push((kind, v));
+            values.push((kind.0, v));
+            // Slot 96 (`value_t_status`): 2 for an r node with no variable, the t status of the radius freedom for a
+            // renormalise r node (0x93ef60).
+            result = result.worse(self.renormalise_value_t_status(r).unwrap_or(TStatus::Exact));
         }
         if let [(k1, _), (k2, _)] = values[..]
             && k1 == k2
@@ -888,7 +893,7 @@ impl<F: Application> System<F> {
                 _ => {}
             }
         }
-        TStatus::Exact
+        result
     }
 }
 
