@@ -22,10 +22,11 @@
 //!     (`create_coi_to_side_midpoint`, 0xa4bdf0), `imply_equal_distance_symmetries` (0xa6b2d0),
 //!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
 //!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860). The case 1 of
-//!     `imply_extra_symmetries` is a port, and the others are guards. The guards of `imply_equivalences` and of the
+//!     `imply_extra_symmetries` and the case 4 of `midpoint_occs` (`midpoints_imply_parallel_case_4_from_vertex`,
+//!     0xa52a80) are ports, and the others are guards. The guards of `imply_equivalences` and of the
 //!     rectangles are in this module, and the other guards (also the cases 2 to 4 of `imply_extra_symmetries`) are in
 //!     the module `symmetry_late_guards`. Two rules have no guard:
-//!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `guard_midpoint_occs`), and
+//!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `midpoint_occs`), and
 //!     `midpoint_circle_lines`. A guard of `midpoint_circle_lines` up to the decompiled line 271 (a point P and its
 //!     image on a line M with a TANGENT that meets the axis, a line through P, and a point on it whose star line
 //!     meets its axis) stops in the agreeing COMSOL model 11115. A guard needs the tests of the lines 240 to 450.
@@ -682,7 +683,7 @@ impl<F: Application> System<F> {
         self.guard_directions_across_axes(system);
         self.guard_ellipse_self_symmetries(p, system);
         for list in [dimensions, system] {
-            self.guard_midpoint_occs(list);
+            made |= self.midpoint_occs(list, system);
         }
         self.guard_symmetric_rectangles(p);
         self.guard_equal_distance_symmetries(system);

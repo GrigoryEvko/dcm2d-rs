@@ -696,21 +696,16 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guards of the type 41 d node `d` (not ignored) in `midpoint_occs` (0xa6f8c0) with a list. O(b²).
-    ///
-    /// 1. `midpoints_imply_parallel_case_3(d, list)` (0xa4ab20): with a point A (slot 282), the other end O, and a
-    ///    line axis X, `DCM2_g_node::any_equal_distances(A, O)`. The guard takes an active internal equal distance bond
-    ///    of A and of O. Then each active COINCIDENT of X to a point Q, each active COINCIDENT of Q to a line Z (not in
-    ///    the class of X) with `allowed_implication(X, Z)`, and each active AXIS_SYMMETRY bond of Z whose star has a
-    ///    point end (the decompiled lines 68 to 118).
-    /// 2. With a point A not in the class of O, the line M of gact and goth (`line_through_points`) and its
-    ///    intersection point I with the axis (`intersection_point`): `midpoints_imply_parallel_case_4_from_vertex(A,
-    ///    O, I, list)` and `(O, A, I, list)` (0xa52a80). Each reads the active star bonds of its first point whose
-    ///    partner is not in the class of the second point.
+    /// The guard of `midpoints_imply_parallel_case_3(d, list)` (0xa4ab20) of the type 41 d node `d` (not ignored) in
+    /// `midpoint_occs` (0xa6f8c0) with a list: with a point A (slot 282), the other end O, and a line axis X,
+    /// `DCM2_g_node::any_equal_distances(A, O)`. The guard takes an active internal equal distance bond of A and of O.
+    /// Then each active COINCIDENT of X to a point Q, each active COINCIDENT of Q to a line Z (not in the class of X)
+    /// with `allowed_implication(X, Z)`, and each active AXIS_SYMMETRY bond of Z whose star has a point end (the
+    /// decompiled lines 68 to 118). O(b²).
     ///
     /// # Panics
     ///
-    /// For the equal distances of the case 3, and for such a star bond of the case 4: task B.4.
+    /// For the equal distances of the case 3: task B.4.
     fn guard_midpoint_occs_star(&self, d: Id<DNode>) {
         let (a, o, _) = self.symmetry_star_nodes(d);
         if self.geometry(a).kind != GeometryKind::POINT {
@@ -748,29 +743,95 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if self.late_class_in(a, &[o]) {
-            return;
+    }
+
+    /// The case 4 of the type 41 d node `d` (not ignored) in `midpoint_occs` (0xa6f8c0, decompiled lines 70 to 98)
+    /// with the list `list`. The result is `true` if a call makes a PARALLEL. O(b⁴) in the bonds of the walks.
+    ///
+    /// With a point A (slot 282) not in the identity class of the other end O, the line M of gact and goth of the
+    /// star (`line_through_points(gact, goth, null, null, true)`) and its intersection point I with the axis
+    /// (`intersection_point`): `midpoints_imply_parallel_case_4_from_vertex(A, O, I, list)`, and with the result
+    /// `false`, the same call of (O, A, I, list) ([`Self::midpoints_imply_parallel_case_4_from_vertex`]).
+    pub(super) fn midpoints_imply_parallel_case_4(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>) -> bool {
+        let (a, o, _) = self.symmetry_star_nodes(d);
+        if self.geometry(a).kind != GeometryKind::POINT || self.late_class_in(a, &[o]) {
+            return false;
         }
+        let axis = self.star_axis(d);
         let star = self
             .symmetry_star_of_d(d)
             .expect("a type 41 d node is a star d node of a symmetry star (slot 288)");
         let Some(m) = self.line_through_points(self.gact_node(star), self.goth_node(star)) else {
-            return;
+            return false;
         };
-        if self.intersection_point(m, axis).is_none() {
-            return;
+        let Some((i, _, _)) = self.intersection_point(m, axis) else {
+            return false;
+        };
+        self.midpoints_imply_parallel_case_4_from_vertex(a, o, i, list)
+            || self.midpoints_imply_parallel_case_4_from_vertex(o, a, i, list)
+    }
+
+    /// `midpoints_imply_parallel_case_4_from_vertex(V, W, I, list)` (0xa52a80, static). The result is `true` if the
+    /// function makes a PARALLEL. O(b⁴) in the bonds of the walks.
+    ///
+    /// For each active SYMMETRY bond h of V (`store_all_active_symm`) whose star partner P is not in the identity class
+    /// (+144, more than 0) of W, with the star S of the d node of h (slot 288):
+    ///
+    /// 1. gact and goth of S are not in one class, the line L of gact and goth (`line_through_points(…, true)`) and
+    ///    its intersection point J with the axis of S (the node of the first bond of the third star d node) exist,
+    ///    and J is not in the class of I.
+    /// 2. The line N through I and J and the line K through W and P (`line_through_points`) exist, and K and N are
+    ///    not parallel and not perpendicular (the classes +148).
+    /// 3. K or N is not fixed (+140 is not 0). `my_set` of K is null in the port. K and N do not both have a fixed
+    ///    set along the bonds of the type 3 (`fixed_set(3, false)`, 0x5fffe0, [`Self::fixed_set_along`]).
+    /// 4. With `allowed_implication(K, N)`: `make_constraint(K, PARALLEL, N, list, null, null, NOT_SPECIFIED, false,
+    ///    true)` (0x5f12d0, [`Self::make_triangle_constraint`]), and the result becomes `true`. The walk continues
+    ///    with the next bond.
+    pub(super) fn midpoints_imply_parallel_case_4_from_vertex(
+        &mut self,
+        v: Id<GNode>,
+        w: Id<GNode>,
+        i: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
+        let mut made = false;
+        for h in self.active_stack(v, SYMMETRY_STAR_D) {
+            let partner = self.star_partner(h);
+            if self.late_class_in(partner, &[w]) {
+                continue;
+            }
+            let star = self
+                .symmetry_star_of_d(self.bonds[h].d_node)
+                .expect("a SYMMETRY bond is a bond of a star d node of a symmetry star (slot 288)");
+            let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+            if self.late_class_in(gact, &[goth]) {
+                continue;
+            }
+            let Some(l) = self.line_through_points(gact, goth) else {
+                continue;
+            };
+            let Some((j, _, _)) = self.intersection_point(l, self.star_third_node(star)) else {
+                continue;
+            };
+            if self.late_class_in(j, &[i]) {
+                continue;
+            }
+            let (Some(n), Some(k)) = (self.line_through_points(i, j), self.line_through_points(w, partner)) else {
+                continue;
+            };
+            let not_fixed = |s: &Self, g: Id<GNode>| s.g_nodes[g].fixed.0 != 0;
+            if self.g_parallel(n, k) || self.perpendicular(n, k) || !(not_fixed(self, k) || not_fixed(self, n)) {
+                continue;
+            }
+            if self.fixed_set_along(k, 3).is_some() && self.fixed_set_along(n, 3).is_some() {
+                continue;
+            }
+            if self.allowed_implication(k, n) {
+                self.make_triangle_constraint(k, n, ConstraintKind::PARALLEL, list);
+                made = true;
+            }
         }
-        for (first, second) in [(a, o), (o, a)] {
-            let acts = self
-                .active_stack(first, SYMMETRY_STAR_D)
-                .into_iter()
-                .any(|h| !self.late_class_in(self.star_partner(h), &[second]));
-            assert!(
-                !acts,
-                "midpoints_imply_parallel_case_4_from_vertex (0xa52a80) of midpoint_occs (0xa6f8c0) comes with task \
-                 B.4"
-            );
-        }
+        made
     }
 
     /// The guard of `midpoint_occ_misc(unknown_list, system, global data)` (0xa53860). O(n·b³).
@@ -829,15 +890,24 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The `midpoint_occs(unknown_list, list, system)` (0xa6f8c0) guards for one list. For each d node with an active
-    /// first bond: a type 41 d node that is not ignored goes to [`Self::guard_midpoint_occs_star`]. A COINCIDENT d
+    /// `midpoint_occs(unknown_list, list, system)` (0xa6f8c0) for one list, with the system dimension list `system`.
+    /// The result is `true` if the case 4 makes a PARALLEL. O(d·b⁵).
+    ///
+    /// For each d node with an active first bond, at the time of the walk: a type 41 d node that is not ignored goes
+    /// to [`Self::guard_midpoint_occs_star`] and [`Self::midpoints_imply_parallel_case_4`] with `system`. A COINCIDENT d
     /// node of a point and a line with no bit 0 of +296 goes to [`Self::guard_midpoints_imply_parallel`] and
-    /// [`Self::guard_midpoints_imply_parallel_case_2`]. O(d·b⁵).
+    /// [`Self::guard_midpoints_imply_parallel_case_2`]. A new PARALLEL goes to the head of `system`, thus the walk does
+    /// not get to it.
     ///
     /// `prune_multiple_midpoint_bowties(unknown_list, list)` (0xa6f6f0) at the end has no guard: its first tests (a
     /// point on two lines, with its image about an axis on the second line) are true in each symmetric rectangle, and
     /// the guard needs the port of `prune_midpoint_bowtie_recursive` (0xa4b1b0).
-    pub(super) fn guard_midpoint_occs(&self, list: Id<NodeList<DNode>>) {
+    ///
+    /// # Panics
+    ///
+    /// As the guards and the case 4.
+    pub(super) fn midpoint_occs(&mut self, list: Id<NodeList<DNode>>, system: Id<NodeList<DNode>>) -> bool {
+        let mut made = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
@@ -845,6 +915,7 @@ impl<F: Application> System<F> {
             let kind = self.d_nodes[d].kind;
             if kind == ConstraintKind::AXIS_SYMMETRY && !self.d_ignore(d) {
                 self.guard_midpoint_occs_star(d);
+                made |= self.midpoints_imply_parallel_case_4(d, system);
             }
             if kind != ConstraintKind::COINCIDENT || self.d_nodes[d].flags & D_FLAG_1 != 0 {
                 continue;
@@ -858,5 +929,6 @@ impl<F: Application> System<F> {
                 _ => {}
             }
         }
+        made
     }
 }
