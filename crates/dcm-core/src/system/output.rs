@@ -40,6 +40,7 @@ impl<F: Application> System<F> {
     /// The output of one partition: `App_outputter::execute` (0x634fe0) for the nodes of the slice. `sel` is the
     /// selector (partition +2820): it selects the previous status that the change tests read.
     pub fn output_partition(&mut self, p: Id<Partition>, sel: bool) {
+        self.notify_inversions_to_application(p, sel);
         self.output_help_points(p);
         self.output_all_transforms(p);
         self.output_all_g_statuses(p, sel);
@@ -50,6 +51,45 @@ impl<F: Application> System<F> {
         self.output_winding_angles(p);
         if self.globals.cache_status != 4 {
             self.globals.cache_status = 4;
+        }
+    }
+
+    /// The first step of `App_outputter::execute` (0x634fe0): `DCM2_notify_inversions_to_application` (0x461940) on
+    /// each g node of the resolved list (+72), from the head. `sel` is the last-status selector. O(n + b) in the nodes
+    /// and their bonds.
+    ///
+    /// A node that is not a circle (the types 2 and 12) does not change. A circle with the internal status 11, 12, or
+    /// 13 ([`Self::s_status`]) goes to `DCM2_apply_inversions` (0x461700). Each other circle reverts its inversion flag
+    /// (`revert_inversion_flag`, 0x663710), and `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]) runs on
+    /// the d node of each of its bonds, from the head. Thus the update reads a line with no cache at the other end.
+    ///
+    /// Found in the CAD model of the seed 5549 (size 30): the update of a failed circle with a TANGENT to a part child
+    /// reads the line four times (`DCM2_r_l_p` of `DCM2_centres_have_swapped`).
+    ///
+    /// # Panics
+    ///
+    /// For a circle with the internal status 11, 12, or 13 that is inverted or that the solve inverted: the frustum
+    /// functions `circle_inverted` and `circle_just_inverted` of `DCM2_apply_inversions` (task G.7). Also for the panics
+    /// of [`Self::d_dynamic_root_update`].
+    fn notify_inversions_to_application(&mut self, p: Id<Partition>, sel: bool) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
+            if !matches!(self.geometry(g).kind.0, 2 | 12) {
+                continue;
+            }
+            if matches!(self.s_status(g), 11..=13) {
+                // `DCM2_apply_inversions` (0x461700): the manager globals byte +371 (a PGM flag) is 0 in the port.
+                let geometry = self.geometry(g);
+                assert!(
+                    !geometry.inverted() && !geometry.just_inverted(sel),
+                    "circle_inverted and circle_just_inverted of DCM2_apply_inversions (0x461700) come with task G.7"
+                );
+                continue;
+            }
+            self.geometry_mut(g).revert_inversion_flag();
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                self.d_dynamic_root_update(d);
+            }
         }
     }
 
@@ -364,6 +404,43 @@ mod tests {
         );
         // In the state 0, the radius has no transform.
         assert_eq!(s.circle_radius(c, true), 1.0);
+    }
+
+    /// `DCM2_notify_inversions_to_application` (0x461940) of the output: a circle of the resolved list with an internal
+    /// status other than 11, 12, and 13 reverts its inversion flag. A circle of the unknown list does not change.
+    #[test]
+    fn the_output_reverts_the_inversion_of_a_resolved_circle_that_is_not_solved() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Circle([3.0, 0.0], 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [c1, c2] = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a circle"));
+        let main = s.main;
+        let resolved = Some(s.partitions[main].resolved);
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, c1, resolved, None);
+        for c in [c1, c2] {
+            s.geometry_mut(c).inversion_376 = 4;
+        }
+        s.output_partition(main, false);
+        assert_eq!(s.geometry(c1).inversion_376, 0);
+        assert_eq!(s.geometry(c2).inversion_376, 4);
+    }
+
+    #[test]
+    fn the_inversion_bits_give_just_inverted_and_the_revert() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let geometry = s.geometry_mut(c);
+        geometry.inversion_376 = 0b101;
+        assert!(!geometry.just_inverted(false));
+        assert!(geometry.just_inverted(true));
+        geometry.revert_inversion_flag();
+        assert_eq!(geometry.inversion_376, 0b001);
+        geometry.inversion_376 = 0b010;
+        geometry.revert_inversion_flag();
+        assert_eq!(geometry.inversion_376, 0b110);
     }
 
     #[test]

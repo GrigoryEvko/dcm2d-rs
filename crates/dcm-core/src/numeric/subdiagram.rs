@@ -135,6 +135,9 @@ pub struct NumericG {
     /// (+432) there for an anisotropically scalable set (the types 8 and 9). The constructor of
     /// `DCM2_numeric_geometry` (0x74dca0) writes the pair at +72 and +80 with the same constant as +40.
     pub scale_scale: f64,
+    /// The byte +68: `post_iteration_check` (0x75d8a0) sets it when `DCM2_invert_circle` inverts the circle of the
+    /// record. Thus the bound test inverts the circle of a record one time at most. `initialise` (0x74cfc0) writes 0.
+    pub inverted: bool,
 }
 
 impl NumericG {
@@ -164,6 +167,7 @@ impl NumericG {
             radius_to: 0,
             minor_radius_to: 0,
             scale_scale: 1.0,
+            inverted: false,
         }
     }
 }
@@ -428,6 +432,13 @@ pub struct Subdiagram {
     /// 0x67d240) adds `k·n·m·m` (a 32-bit product), and `solve_numerically` (0x75fe60) gives k = 1. The base slot 4
     /// (0x687bd0) does nothing, thus the field stays 0 for each other subdiagram.
     pub last_chance_cost: i32,
+    /// The `DCM2_removed_components` object (0x840 bytes) of a last chance (`DCM2_last_chance_subdiag` +26048, slot 3
+    /// `removed_components`, 0x67d2a0): the stack "to be removed" (+1024), the most recent item first, as pairs of a g
+    /// node and a component. `compute` (0x678490) makes the object before `DCM2_subdiagram::compute` and deletes it
+    /// after, thus `None` at each other time and for each other subdiagram. `post_iteration_check` (0x75d8a0) adds the
+    /// components that it fixes (`DCM2_removed_components::add`, 0x6766c0, adds no pair two times). Only the loop of
+    /// the removed components in a localised solving mode reads the stack.
+    pub removed_components: Option<Vec<(Id<GNode>, usize)>>,
     /// The byte +378: the help-point residual of `DCM2_dimension_row::write_residual` (0x719da0) sets it if
     /// `DCM2_dm_residual_distance` gives the side flag `false`. `compute` (0x762f50) reads it. The residual reads the
     /// subdiagram only, thus the byte is a cell.
@@ -561,6 +572,7 @@ impl Subdiagram {
             local_kind: None,
             last_chance: false,
             last_chance_cost: 0,
+            removed_components: None,
             flag_378: std::cell::Cell::new(false),
             children_collapsed: false,
             dependence_rows: Vec::new(),
