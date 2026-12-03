@@ -389,6 +389,17 @@ impl<F: Application> System<F> {
         sum
     }
 
+    /// `DCM2_g_node::n_radial_constraints()` (0x5e7540): `n_internal_constraints` (slot 200) plus 1 if the d node of
+    /// one of the first (active count) bonds of +168 is an EQUAL_RADIUS (12) or a T_CURVATURE (75). O(n).
+    #[must_use]
+    pub fn n_radial_constraints(&self, g: Id<GNode>) -> i32 {
+        let radial = self
+            .active_bonds(g)
+            .into_iter()
+            .any(|h| matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 12 | 75));
+        self.n_internal_constraints(g) + i32::from(radial)
+    }
+
     /// `DCM2_h_node::would_be_to_circle_centre(h, a1)` (0x61dd10): `a1` is a circle, and the node of `h` is an alias
     /// point ([`Self::a_alias_point`]), or slot 209 (`to_circle_centre`) of the d node with the node of `h` gives
     /// `true`:

@@ -54,6 +54,24 @@ impl<F: Application> System<F> {
         self.star_end(star, 2)
     }
 
+    /// `DCM2_star_node::partner_to_identical(g)` (0x9cd000): the end of the star whose partner end is an identical of
+    /// `g`. O(1).
+    ///
+    /// With e1 and e2 the ends of the first and the second star d node (+528 and +536): e2 if the identity class (+144)
+    /// of e1 is more than 0 and is the class of `g`. Else e1 if the class of e2 is more than 0 and is the class of `g`.
+    /// Else `None`.
+    #[must_use]
+    pub fn partner_to_identical(&self, star: Id<GNode>, g: Id<GNode>) -> Option<Id<GNode>> {
+        let (e1, e2) = (self.gact_node(star), self.goth_node(star));
+        let class = self.g_nodes[g].identity_class;
+        let c1 = self.g_nodes[e1].identity_class;
+        if c1 > 0 && c1 == class {
+            return Some(e2);
+        }
+        let c2 = self.g_nodes[e2].identity_class;
+        (c2 > 0 && c2 == class).then_some(e1)
+    }
+
     /// `DCM2_star_node::partner(g)` (0x9ccee0): the other end of the two ends of the star. O(1).
     ///
     /// `g` = gact gives goth, and `g` = goth gives gact. Else, with O1 and O2 `DCM2_h_node::original_geometry_node`
