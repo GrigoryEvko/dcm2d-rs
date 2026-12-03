@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
                     "DCM2_sym_top_self_symmetric (0xae92f0) of a circle P and a line A in self_symmetry_triangle \
                      (0xa65070) comes with task B.4"
                 );
-                self.another_symmetry_pair(false, pair.p, pair.q, (pair.axis, pair.a, pair.o))?;
+                self.another_symmetry_pair(false, pair.p, pair.q, (pair.axis, pair.a, pair.o), [None, None])?;
                 panic!(
                     "DCM2_sym_top_self_symmetric (0xae9730, 0xae99b0) and a_concentric_point (0x5ffdc0) of a circle P \
                      in self_symmetry_triangle (0xa65070) come with task B.4"

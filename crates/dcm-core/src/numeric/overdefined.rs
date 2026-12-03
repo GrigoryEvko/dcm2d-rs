@@ -14,6 +14,7 @@ use super::RowDependence;
 use super::process::MatrixRow;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::e_node::ENode;
@@ -200,10 +201,7 @@ impl<F: Application> System<F> {
     ///   writes the status 3 into its equal size g node, if the node has a record in `s`.
     /// - `DCM2_star_row::set_overdefined` (0x6d1f50) for a pattern row: [`Self::star_row_set_overdefined`].
     /// - `DCM2_radius_row::set_overdefined` (0x6cf860): slot 232 of the r node with the status 3.
-    ///
-    /// # Panics
-    ///
-    /// For a singular tangent row.
+    /// - `DCM2_singular_tangent_row::set_overdefined` (0x6d20a0): [`Self::singular_tangent_row_set_overdefined`].
     pub fn row_set_overdefined(&mut self, s: &Subdiagram, row: &MatrixRow) {
         if let Some(pp) = &row.pp_on_l {
             let VNode::D(d) = row.d else {
@@ -212,10 +210,10 @@ impl<F: Application> System<F> {
             self.pp_on_l_set_overdefined(s, d, pp);
             return;
         }
-        assert!(
-            row.singular.is_none(),
-            "DCM2_singular_tangent_row::set_overdefined (0x6d20a0) comes with task N.3 (part s)"
-        );
+        if let Some(singular) = &row.singular {
+            self.singular_tangent_row_set_overdefined(s, singular);
+            return;
+        }
         if let Some(star) = row.pattern {
             self.star_row_set_overdefined(star);
             return;
@@ -375,6 +373,74 @@ impl<F: Application> System<F> {
         {
             self.set_node_status(size, OVER_DEFINED);
         }
+    }
+
+    /// `DCM2_singular_tangent_row::set_overdefined()` (slot 408, 0x6d20a0) of the row `row`. O(b) in the active bonds of
+    /// the point and of the first curve.
+    ///
+    /// With the bonds of the sing tang data (the COINCIDENT of the search +120, the other COINCIDENT +128, and the
+    /// TANGENT +136) and the point, the first curve, and the second curve of the row (+152, +160, +168):
+    ///
+    /// 1. If `DCM2_subdiagram::contains` (0xab0370) gives the d node of the COINCIDENT +120: slot 232 with the status 3
+    ///    of the graph node of the first bond (+120) of the d node, then of the graph node of its pair (+64), then of
+    ///    the d node. The same for the COINCIDENT +128.
+    /// 2. The same three statuses for the TANGENT +136, with no test.
+    /// 3. The active COINCIDENT bonds of the point (`store_all_active(6)`, from the top): the first bond whose
+    ///    partner has a graph node with an identity class (+144) more than 0 that is the class of the second curve
+    ///    gives the status 3 to its d node, to the graph node of the bond, and to the graph node of the partner.
+    /// 4. The same for the active TANGENT bonds of the first curve (`store_all_active(7)`).
+    ///
+    /// # Panics
+    ///
+    /// If the sing tang data has no TANGENT bond.
+    pub fn singular_tangent_row_set_overdefined(
+        &mut self,
+        s: &Subdiagram,
+        row: &crate::numeric::singular_tangent_row::SingularTangentRow,
+    ) {
+        let data = &row.data;
+        for h in [data.coincident, data.other].into_iter().flatten() {
+            let d = self.bonds[h].d_node;
+            if super::allow_fixed::subdiagram_contains(s, self, d) {
+                self.d_node_ends_overdefined(d);
+            }
+        }
+        let tangent = data
+            .tangent
+            .expect("a singular tangent row has the TANGENT bond of its sing tang data (+136)");
+        self.d_node_ends_overdefined(self.bonds[tangent].d_node);
+        let class = self.g_nodes[row.g[2]].identity_class;
+        for (g, kind) in [
+            (row.g[0], ConstraintKind::COINCIDENT),
+            (row.g[1], ConstraintKind::TANGENT),
+        ] {
+            let mut stack = Vec::new();
+            self.store_active_bonds_of_kind(g, kind, None, &mut stack);
+            let found = stack.iter().rev().copied().find(|&h| {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+                let c = self.g_nodes[self.graph_node(self.bonds[pair].g_node)].identity_class;
+                c > 0 && c == class
+            });
+            if let Some(h) = found {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+                self.set_v_node_status(VNode::D(self.bonds[h].d_node), OVER_DEFINED);
+                self.set_node_status(self.graph_node(self.bonds[h].g_node), OVER_DEFINED);
+                self.set_node_status(self.graph_node(self.bonds[pair].g_node), OVER_DEFINED);
+            }
+        }
+    }
+
+    /// The three statuses of a bond of the sing tang data in [`Self::singular_tangent_row_set_overdefined`]: slot 232
+    /// with the status 3 of the graph node (`DCM2_h_node::graph_node`) of the first bond (+120) of `d`, of the graph
+    /// node of its pair (+64), and of `d`. O(1).
+    fn d_node_ends_overdefined(&mut self, d: Id<DNode>) {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        self.set_node_status(self.graph_node(self.bonds[first].g_node), OVER_DEFINED);
+        self.set_node_status(self.graph_node(self.bonds[pair].g_node), OVER_DEFINED);
+        self.set_v_node_status(VNode::D(d), OVER_DEFINED);
     }
 
     /// The record of a g node in a subdiagram (g node +296): a member record or a fixed record. O(n).
