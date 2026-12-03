@@ -494,10 +494,12 @@ impl<F: Application> System<F> {
     ///    becomes max(m, n).
     pub fn omit_rigid_dimensions(&self, s: &mut Subdiagram) -> bool {
         let rigid = |row: RowRef<'_>| match row {
-            RowRef::Matrix(row) if row.singular.is_none() && row.pattern.is_none() => match row.d {
-                VNode::D(d) => self.numerical_occ_rigid_renormalised_distance(d) || self.d_nodes[d].rigid,
-                VNode::R(_) => false,
-            },
+            RowRef::Matrix(row) if row.singular.is_none() && row.pattern.is_none() && row.scale.is_none() => {
+                match row.d {
+                    VNode::D(d) => self.numerical_occ_rigid_renormalised_distance(d) || self.d_nodes[d].rigid,
+                    VNode::R(_) => false,
+                }
+            }
             _ => false,
         };
         let order = s.construction_order();
@@ -1135,6 +1137,14 @@ impl<F: Application> System<F> {
     /// renormalised DIRECTED_DISTANCE with the byte +377 clear takes the component k of `directed_vector(true)`
     /// ([`System::d_directed_vector`]) as its target.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        if row.scale.is_some() {
+            // `DCM2_scale_row::write_residual` (0x71c900): the residual of its row number is 0. The original writes
+            // with no test of the number. A row that is not active writes before the vector, which the port skips.
+            if let Ok(number) = usize::try_from(row.numbers[0]) {
+                r[number] = 0.0;
+            }
+            return;
+        }
         if row.singular.is_some() {
             self.write_singular_residual(s, row, r);
             return;
@@ -1548,6 +1558,13 @@ impl<F: Application> System<F> {
             }
             let solved = if let Some(p) = &row.parametric {
                 self.parametric_row_solved(row, p, r, tol1, tol2)
+            } else if row.scale.is_some() {
+                // The base `DCM2_matrix_row::solved` (0x6cf380): each active residual with |r| more than tol1 (`ja`,
+                // thus a NaN is solved) gives `false`.
+                row.numbers
+                    .iter()
+                    .filter_map(|&x| usize::try_from(x).ok())
+                    .all(|x| r[x].abs() <= tol1 || r[x].is_nan())
             } else if row.singular.is_some() {
                 self.singular_row_solved(s, row, r, tol1, tol2)
             } else if row.pattern.is_some() {
@@ -1597,7 +1614,7 @@ impl<F: Application> System<F> {
             let VNode::D(d) = row.d else {
                 continue;
             };
-            if row.singular.is_some() || row.pattern.is_some() {
+            if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() {
                 continue;
             }
             if self.d_nodes[d].kind.0 != 7 {

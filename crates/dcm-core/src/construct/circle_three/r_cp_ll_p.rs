@@ -9,8 +9,37 @@ use d3u::geom::Vec2;
 use super::current_signed_distance;
 use crate::branch::jbe;
 use crate::construct::bond::BondData;
-use crate::construct::circle_centre::valid_radius;
+use crate::construct::circle_centre::valid_radius_with;
+use crate::construct::dispatch::ZeroRadius;
 use crate::model::kinds::ConstraintKind;
+
+/// `DCM2_g_misc::valid_radius(g, r)` (0x5d5a20) for the geometry that moves in the bond `moving` of the solver,
+/// with the answer of geometry slot 59 (`allow_zero_radius`) in `zero`. The result is `None` if the caller must ask
+/// the frustum first: `zero` becomes [`ZeroRadius::Asked`]. O(1).
+///
+/// # Panics
+///
+/// For a radius between −L and L with [`ZeroRadius::Stop`]: the caller of the root gives no answer.
+fn valid_radius_zero(r: f64, linear: f64, (zero, moving): (&mut ZeroRadius, usize)) -> Option<bool> {
+    let mut asked = false;
+    let valid = valid_radius_with(r, linear, || match *zero {
+        ZeroRadius::Answer(answer) => {
+            *zero = ZeroRadius::Used(answer);
+            answer
+        }
+        ZeroRadius::Used(answer) => answer,
+        ZeroRadius::Ask | ZeroRadius::Asked(..) => {
+            *zero = ZeroRadius::Asked(moving, crate::construct::geometry::frustum_read_count());
+            asked = true;
+            false
+        }
+        ZeroRadius::Stop => panic!(
+            "geometry slot 59 (allow_zero_radius) of valid_radius (0x5d5a20) in DCM2_r_cp_ll_p (0x2ea250) asks the \
+             frustum, and the caller of the root gives no answer: this caller comes with task G.7"
+        ),
+    });
+    (!asked).then_some(valid)
+}
 
 /// The direction of the line of a tangent bond of `DCM2_r_cp_ll_p` (0x2ea2f0 thru 0x2eaaa7), with the radius `r` of
 /// the circle of the first bond. O(1).
@@ -52,10 +81,20 @@ fn tangent_direction(b: &BondData, r: f64) -> Vec2 {
 ///   With s = (r + d1) + f1 × u1, w = s·(u1.y, −u1.x) − f3, and q = ((−u1) · f3)² − ((w · w) − l²): `false` for
 ///   L² ≤ |q| (`ja` not taken) and q ≤ 0 (`jbe`, also a NaN).
 ///
+/// The result is `None` if the radius test must ask the frustum ([`valid_radius_zero`]).
+///
 /// # Panics
 ///
-/// As [`valid_radius`].
-fn has_circle(a1: &BondData, a2: &BondData, f: [Vec2; 3], u: [Vec2; 2], d: [f64; 2], l: f64) -> bool {
+/// As [`valid_radius_zero`].
+fn has_circle(
+    a1: &BondData,
+    a2: &BondData,
+    f: [Vec2; 3],
+    u: [Vec2; 2],
+    d: [f64; 2],
+    l: f64,
+    zero: (&mut ZeroRadius, usize),
+) -> Option<bool> {
     let g = a1.globals;
     let (linear, angular) = (g.linear, g.angular);
     let [f1, f2, f3] = f;
@@ -77,19 +116,19 @@ fn has_circle(a1: &BondData, a2: &BondData, f: [Vec2; 3], u: [Vec2; 2], d: [f64;
         let q = e * e - (w.dot(w) - xx * l * l) * twice;
         // 0x2ea621: `comisd L², |m + m|` with `ja`, then `comisd L², |e|` with `ja` to the result −1.
         if square > twice.abs() && square > e.abs() {
-            return false;
+            return Some(false);
         }
-        return jbe(0.0, q);
+        return Some(jbe(0.0, q));
     }
     let r = (((f2 - f1).cross(u1) - d1) - d2) * 0.5;
-    if !valid_radius(r, linear) {
-        return false;
+    if !valid_radius_zero(r, linear, zero)? {
+        return Some(false);
     }
     let s = (r + d1) + f1.cross(u1);
     let v = (-u1).dot(f3);
     let w = Vec2::new(u1.y, -u1.x) * s - f3;
     let q = v * v - (w.dot(w) - l * l);
-    square > q.abs() || q > 0.0
+    Some(square > q.abs() || q > 0.0)
 }
 
 /// The root of a variable circle tangent to the lines of `a1` and `a2`, with its centre at a distance from the
@@ -109,11 +148,15 @@ fn has_circle(a1: &BondData, a2: &BondData, f: [Vec2; 3], u: [Vec2; 2], d: [f64;
 /// Measured with `gdb` in the CAD seeds 38398 (four calls, the root 5) and 30880 (two calls, the root 1): the roots
 /// are the same as in the port. The function reads no geometry through the frustum.
 ///
+/// The radius test of two parallel lines can ask geometry slot 59 (`allow_zero_radius`) of the circle that moves in
+/// the bond `zero.1`. If `zero.0` has no answer, it becomes [`ZeroRadius::Asked`] and the result is −1, which the
+/// caller does not use.
+///
 /// # Panics
 ///
-/// As [`current_signed_distance`] and [`valid_radius`].
+/// As [`current_signed_distance`], and for a radius test that asks the frustum with [`ZeroRadius::Stop`].
 #[must_use]
-pub fn r_cp_ll_p(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
+pub fn r_cp_ll_p(a1: &BondData, a2: &BondData, a3: &BondData, zero: (&mut ZeroRadius, usize)) -> i32 {
     let angular = a1.globals.angular;
     let c3 = a3.gm_value();
     let r = a1.radius();
@@ -122,7 +165,7 @@ pub fn r_cp_ll_p(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
     let f = [a1.gm_value_f(), a2.gm_value_f(), a3.gm_value_f()];
     let d = [current_signed_distance(a1), current_signed_distance(a2)];
     let l = (c3 - f[2]).length();
-    if !has_circle(a1, a2, f, [u1, u2], d, l) {
+    if has_circle(a1, a2, f, [u1, u2], d, l, zero) != Some(true) {
         return -1;
     }
     let n = (c3 - f[2]).normalised();
@@ -141,4 +184,24 @@ pub fn r_cp_ll_p(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
         root += 4;
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A radius more than L or less than −L needs no answer. A radius between −L and L asks, then uses the answer.
+    #[test]
+    fn a_zero_radius_asks_the_frustum_once() {
+        let mut zero = ZeroRadius::Ask;
+        assert_eq!(valid_radius_zero(1.0, 1.0e-8, (&mut zero, 1)), Some(true));
+        assert_eq!(valid_radius_zero(-1.0, 1.0e-8, (&mut zero, 1)), Some(false));
+        assert_eq!(zero, ZeroRadius::Ask);
+        assert_eq!(valid_radius_zero(0.0, 1.0e-8, (&mut zero, 1)), None);
+        assert!(matches!(zero, ZeroRadius::Asked(1, _)));
+        let mut zero = ZeroRadius::Answer(true);
+        assert_eq!(valid_radius_zero(0.0, 1.0e-8, (&mut zero, 0)), Some(true));
+        assert_eq!(zero, ZeroRadius::Used(true));
+        assert_eq!(valid_radius_zero(0.0, 1.0e-8, (&mut zero, 0)), Some(true));
+    }
 }

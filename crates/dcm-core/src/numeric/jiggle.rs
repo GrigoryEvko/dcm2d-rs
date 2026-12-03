@@ -44,7 +44,11 @@ const MAX_COMPONENTS: usize = 6;
 #[must_use]
 pub(crate) fn update_bonds_d_node(row: &MatrixRow) -> Option<Id<DNode>> {
     match row.d {
-        VNode::D(d) if row.singular.is_none() && row.pattern.is_none() && row.pp_on_l.is_none() => Some(d),
+        VNode::D(d)
+            if row.singular.is_none() && row.pattern.is_none() && row.pp_on_l.is_none() && row.scale.is_none() =>
+        {
+            Some(d)
+        }
         _ => None,
     }
 }

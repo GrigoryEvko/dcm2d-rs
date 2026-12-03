@@ -358,6 +358,9 @@ pub struct Subdiagram {
     pub size_256: f64,
     /// The byte +373: `full_pre_solve` (0x871240) sets it during `solve_constraints`
     pub flag_373: bool,
+    /// The byte +367: `process_for_resolve` (0xac8c8b) writes `true` if slot 58 of the seed
+    /// (`computing_object_type`) gives 1, before the scale row. `process_for_compute` (0xac9f37) reads it.
+    pub flag_367: bool,
     /// The byte +361: `calculate_if_internally_well_defined` (0xaa8810) sets it if the unknowns and the free
     /// components agree with the rows
     pub well_defined: bool,
@@ -551,6 +554,7 @@ impl Subdiagram {
             numerics: false,
             size_256: 0.0,
             flag_373: false,
+            flag_367: false,
             well_defined: false,
             m_160: 0,
             flag_370: false,

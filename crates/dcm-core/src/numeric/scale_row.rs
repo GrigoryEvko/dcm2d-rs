@@ -1,9 +1,10 @@
-//! The gate of the scale row: `DCM2_subdiagram::scale_row_allowed()` (0xab79d0) and
-//! `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0) (task N.3, part q).
+//! The scale row and its gate: `DCM2_subdiagram::scale_row_allowed()` (0xab79d0),
+//! `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0), and `DCM2_scale_row` (0x6db3d0) (task N.3, part q).
 //!
 //! `process_for_resolve` (0xac7e40) and `process_for_compute` (0xac8e20) ask the gate when the scaling freedom is
 //! free (`fix_scaling_freedom` gives 0). If the gate gives 1, the original makes a `DCM2_scale_row` (0x6db3d0) or a
-//! `DCM2_pp_scale_row` (0x6db540) with the next row number. The port has no scale row.
+//! `DCM2_pp_scale_row` (0x6db540) with the next row number. The port has the `DCM2_scale_row`
+//! ([`System::make_scale_row`]). The `DCM2_pp_scale_row` stops by name.
 //!
 //! # The measured calls (`gdb`)
 //!
@@ -41,6 +42,18 @@ pub struct ScalableComponents {
     pub components: [usize; 2],
     /// The g node of each component (the outputs `g1` and `g2`)
     pub nodes: [Id<GNode>; 2],
+}
+
+/// The fields of a `DCM2_scale_row` (vtable 0xdeca00, constructor 0x6db3d0, 0x50 bytes). The row has one row number
+/// and no v record.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScaleRow {
+    /// The byte +70: `scalable_components` gave two components
+    pub found: bool,
+    /// The byte +71: the first component is a point with a SYMMETRY to the second and no equal distance to it
+    pub symmetric: bool,
+    /// The columns of the two components (+72 and +76, −1 with no components)
+    pub columns: [i32; 2],
 }
 
 /// The result of the test of one component in `scalable_components` (0xab76c0).
@@ -338,17 +351,71 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The scale row after the gate: the path at `address` of `caller`. In `process_for_resolve` (0xac8c8b) it reads
-    /// slot 58 of the seed (`computing_object_type`). In `process_for_compute` (0xac9f37) it reads the byte +367. Then
-    /// `pp_scale_row_allowed` (0xaaf9c0) selects the constructor of a `DCM2_scale_row` (0x6db3d0) or a
-    /// `DCM2_pp_scale_row` (0x6db540).
+    /// The scale row after the gate: the path at `address` of `caller`. O(n·k + b) in the records and the bonds of
+    /// the two components.
+    ///
+    /// In `process_for_resolve` (0xac8c8b) the byte +367 becomes `true` if slot 58 of the seed
+    /// (`computing_object_type`) gives 1. In `process_for_compute` (0xac9f37) the byte +367 of the last resolve stays.
+    /// With the byte, `pp_scale_row_allowed` (0xaaf9c0) can select a `DCM2_pp_scale_row` (0x6db540). Else the
+    /// original makes a `DCM2_scale_row(m, list)` (0x6db3d0): its row number is m, and m increases by 1.
+    ///
+    /// The constructor writes +70 with `scalable_components` (the columns of the two components go to +72 and +76).
+    /// The byte +71 becomes 1 if the first component is a point, `DCM2_g_node::symmetry_between(g1, g2, null)`
+    /// gives a bond, and `DCM2_g_node::any_equal_distances(g1, g2)` (0x4649b0) gives no d node.
+    ///
+    /// `gdb` measured the CAD seeds 23076 and 35801 (`process_for_resolve`, the row number 2) and 29587 and 34863
+    /// (`process_for_compute`, the row numbers 8 and 10, the byte +70 1 and the byte +71 0).
+    ///
+    /// The row has no v record. The field `v` of the port is `usize::MAX`, and the field `d` is the node of the
+    /// first v record, which no slot of the scale row reads.
     ///
     /// # Panics
     ///
-    /// Always: no scenario of the oracle makes a scale row, thus the row is not in the port.
-    pub fn make_scale_row(&self, s: &Subdiagram, caller: &str, address: u32) -> ! {
-        let _ = s;
-        not_in_slice(&format!("the scale row (DCM2_scale_row) of {caller}"), address)
+    /// With the byte +367 (`pp_scale_row_allowed` and the `DCM2_pp_scale_row` are not in the slice), and for a
+    /// subdiagram with no v record.
+    pub fn make_scale_row(&self, s: &mut Subdiagram, caller: &str, address: u32) {
+        if caller == "process_for_resolve" {
+            s.flag_367 = self.lc_computing_object_type(s.seed) == 1;
+        }
+        if s.flag_367 {
+            not_in_slice(
+                &format!("pp_scale_row_allowed and the DCM2_pp_scale_row of {caller}"),
+                address,
+            );
+        }
+        let components = self.scalable_components(s);
+        let symmetric = components.is_some_and(|c| {
+            let [g1, g2] = c.nodes;
+            self.geometry(g1).kind.0 == 0
+                && self.symmetry_between(g1, g2).is_some()
+                && !self.any_equal_distances_to(g1, g2)
+        });
+        let row = ScaleRow {
+            found: components.is_some(),
+            symmetric,
+            columns: components.map_or([-1, -1], |c| c.columns),
+        };
+        let node =
+            s.v.first()
+                .unwrap_or_else(|| not_in_slice("a scale row in a subdiagram with no v record", address))
+                .node;
+        let mut matrix_row = super::process::MatrixRow::without_record(usize::MAX, node, 1, s.m);
+        matrix_row.scale = Some(row);
+        s.rows.push(matrix_row);
+        s.m += 1;
+    }
+
+    /// `DCM2_g_node::any_equal_distances(b)` (0x4649b0) of `a`: `true` if an active equal distance bond of `a`
+    /// (`store_all_active_equal_dist`) goes to a node with the identity class (+144, more than 0) of `b`. The original
+    /// gives the d node of the first such bond, from the top of the stack. O(b).
+    fn any_equal_distances_to(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let class = self.g_nodes[b].identity_class;
+        let mut stack = Vec::new();
+        self.store_all_active_equal_dist(a, None, &mut stack);
+        stack.iter().any(|&h| {
+            let other = self.g_nodes[self.other_node(h)].identity_class;
+            other > 0 && other == class
+        })
     }
 }
 
@@ -472,17 +539,81 @@ mod tests {
         assert!(s.scale_row_allowed(&sub));
     }
 
+    /// `DCM2_scale_row::write_derivative` (0x70ecb0) adds 1.0 to the first column and 1.0 (or −1.0 with the byte +71)
+    /// to the second column, in the row of its number. With no components it writes nothing. The residual is 0.
     #[test]
-    fn the_scale_row_is_not_in_the_port() {
-        let (s, sub) = processed();
-        let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.make_scale_row(&sub, "process_for_compute", 0xac_9f37)
-        }));
-        let message = row.expect_err("the scale row stops");
-        let message = message.downcast_ref::<String>().expect("a formatted message");
+    fn the_scale_row_adds_its_two_derivatives() {
+        let (s, mut sub) = processed();
+        let mut row = super::super::process::MatrixRow::without_record(usize::MAX, sub.v[0].node, 1, 1);
+        let mut scale = ScaleRow {
+            found: true,
+            symmetric: false,
+            columns: [0, 2],
+        };
+        row.scale = Some(scale);
+        let mut j = dcm_matrix::Matrix::zeros(3, 3);
+        *j.get_mut(1, 0).expect("in J") = 0.5;
+        System::<crate::system::test_app::TestApp>::write_scale_derivative(&row, &scale, &mut j);
         assert_eq!(
-            message,
-            "the scale row (DCM2_scale_row) of process_for_compute (0xac9f37) is not in the slice"
+            (j.get(1, 0), j.get(1, 2), j.get(0, 0)),
+            (Some(1.5), Some(1.0), Some(0.0))
         );
+        scale.symmetric = true;
+        System::<crate::system::test_app::TestApp>::write_scale_derivative(&row, &scale, &mut j);
+        assert_eq!(j.get(1, 2), Some(0.0));
+        scale.found = false;
+        System::<crate::system::test_app::TestApp>::write_scale_derivative(&row, &scale, &mut j);
+        assert_eq!(j.get(1, 0), Some(2.5));
+        let mut r = vec![7.0; 3];
+        sub.rows.push(row);
+        let last = sub.rows.last().expect("the scale row");
+        s.write_residual(&sub, last, &mut r);
+        assert_eq!(r, [7.0, 0.0, 7.0]);
+    }
+
+    /// The scale row (0x6db3d0) gets the row number m, and m increases by 1. Its fields come from
+    /// `scalable_components`. The byte +367 stops the port.
+    #[test]
+    fn the_scale_row_takes_the_next_row_number() {
+        // The two free lines of `two_free_lines_give_two_components`.
+        let (mut s, mut sub) = processed();
+        let line = sub
+            .g
+            .iter()
+            .find(|r| s.geometry(r.node).kind.0 == 1)
+            .expect("the line 2")
+            .clone();
+        let fixed_line = sub
+            .fixed
+            .iter()
+            .map(|r| r.node)
+            .find(|&g| s.geometry(g).kind.0 == 1)
+            .expect("the fixed line 1");
+        let mut second = line.clone();
+        second.node = fixed_line;
+        second.fixed.fill(0);
+        second.columns = vec![7, 8, 9];
+        let mut first = line;
+        first.fixed.fill(0);
+        sub.g = vec![first.clone(), second];
+        for g in [first.node, fixed_line] {
+            s.g_nodes[g].classes = [0; 4];
+            s.g_nodes[g].identity_class = 0;
+        }
+        let (m, rows) = (sub.m, sub.rows.len());
+        let components = s.scalable_components(&sub);
+        s.make_scale_row(&mut sub, "process_for_compute", 0xac_9f37);
+        assert_eq!((sub.m, sub.rows.len()), (m + 1, rows + 1));
+        let row = sub.rows.last().expect("the scale row");
+        assert_eq!(row.numbers, [m]);
+        let scale = row.scale.expect("the fields of the scale row");
+        assert!(scale.found && !scale.symmetric);
+        assert_eq!(Some(scale.columns), components.map(|c| c.columns));
+        assert!(!row.attaches(0));
+        sub.flag_367 = true;
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.make_scale_row(&mut sub, "process_for_compute", 0xac_9f37);
+        }));
+        assert!(stop.is_err());
     }
 }

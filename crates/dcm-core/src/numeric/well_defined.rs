@@ -15,7 +15,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{GNode, VNode};
 
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
@@ -41,20 +41,37 @@ const NOT_WELL_DEFINED: i32 = 1;
 /// The state +352 that the constructor of a subdiagram (0xabd7d0) writes.
 const NOT_KNOWN: i32 = 2;
 
+/// `DCM2_numeric_v::required(a1)` (0x74e4b0) of the statuses of a v record (+24, the count +16): with m the maximum
+/// of the statuses, m 2 or 3 gives `true`, another m that is not 0 gives `false`, and m = 0 gives `a1`. O(r) in the
+/// statuses.
+///
+/// # Panics
+///
+/// For a record with no status (the original reads the first status).
+fn numeric_v_required(statuses: &[i32], a1: bool) -> bool {
+    let m = statuses
+        .iter()
+        .copied()
+        .max()
+        .expect("required (0x74e4b0) reads the first status of the v record");
+    if m == 0 { a1 } else { matches!(m, 2 | 3) }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_subdiagram::well_defined()` (0xaae150): `true` if the members of the subdiagram are well defined. The
-    /// state +352 keeps the result. O(1) in the measured path.
+    /// state +352 keeps the result. O(v + f) in the v records and the fixed neighbours.
     ///
     /// 1. The state 0 gives `true`, and the state 1 gives `false`.
     /// 2. In the state 2, the result is `false` and the state becomes 1, unless +361 is set, the subdiagram has more
     ///    than two fixed neighbours (+80), and +370 is clear.
-    /// 3. In that case, a v record that is not slot 75 (+600), is slot 82 (+656), and is `required(0)`, or a fixed
-    ///    neighbour with +140 above 1 and a status other than 12, also gives `false` and the state 1. Else the state
-    ///    becomes 0, and the result is +361.
+    /// 3. In that case, a v record whose node is not slot 75 (`fixed_value`, `d_fixed_value` or the rigid bit of an r
+    ///    node), is slot 82 (`renormalised`), and is `required(0)` (0x74e4b0, `numeric_v_required`), or a fixed
+    ///    neighbour with +140 more than 1 and a status other than 12, also gives `false` and the state 1. Else the
+    ///    state becomes 0, and the result is `true` (+361).
     ///
     /// # Panics
     ///
-    /// For the loops of step 3 (task N.7), and for a state other than 0, 1, and 2.
+    /// For a state other than 0, 1, and 2.
     pub fn subdiagram_well_defined(&self, s: &mut Subdiagram) -> bool {
         match s.well_defined_state {
             WELL_DEFINED => return true,
@@ -68,12 +85,27 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        assert!(
-            !(s.well_defined && s.fixed.len() > 2 && !s.flag_370),
-            "the loops of the v records and the fixed neighbours in well_defined (0xaae150) come with task N.7"
-        );
-        s.well_defined_state = NOT_WELL_DEFINED;
-        false
+        if !(s.well_defined && s.fixed.len() > 2 && !s.flag_370) {
+            s.well_defined_state = NOT_WELL_DEFINED;
+            return false;
+        }
+        let v_blocks = s.v.iter().any(|v| {
+            let (fixed_value, renormalised) = match v.node {
+                VNode::D(d) => (self.d_fixed_value(d), self.d_renormalised(d)),
+                VNode::R(r) => (self.r_nodes[r].rigid, self.r_renormalised(r)),
+            };
+            !fixed_value && renormalised && numeric_v_required(&v.statuses, false)
+        });
+        let fixed_blocks = s
+            .fixed
+            .iter()
+            .any(|r| self.g_nodes[r.node].fixed.0 > 1 && self.s_status(r.node) != WELL_DEF);
+        if v_blocks || fixed_blocks {
+            s.well_defined_state = NOT_WELL_DEFINED;
+            return false;
+        }
+        s.well_defined_state = WELL_DEFINED;
+        true
     }
 
     /// The two steps of `set_solved_statuses` (0xb4ca80, the decompiled lines 153 thru 190) that read the computing
@@ -87,7 +119,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a `true` result of `well_defined`, which writes the field +508 (task N.7).
+    /// For the panics of [`Self::subdiagram_well_defined`].
     pub fn numeric_status_corrections(&mut self, nodes: &[Id<GNode>]) {
         for &g in nodes {
             let Some(c) = self.numeric_computing_object(g) else {
@@ -106,11 +138,11 @@ impl<F: Application> System<F> {
                 .expect("a numeric computing object has a subdiagram");
             let well_defined = self.subdiagram_well_defined(&mut s);
             self.g_nodes[c].subdiagram = Some(s);
-            assert!(
-                !well_defined,
-                "the status 12 after DCM2_subdiagram::well_defined (0xaae150) in set_solved_statuses (0xb4ca80) comes \
-                 with task N.7"
-            );
+            if well_defined {
+                // Slot 29 (`set_status(12, 0)`), then +508 becomes 0.
+                self.set_node_status(g, WELL_DEF);
+                self.g_nodes[g].underdefined = 0;
+            }
         }
         for &g in nodes {
             self.group_status_correction_1(g);
@@ -301,15 +333,43 @@ mod tests {
         assert!(!s.subdiagram_well_defined(&mut sub));
     }
 
+    /// Three fixed neighbours with no v record give `true` and the state 0. A neighbour that is free (+140 more than
+    /// 1) with a status other than 12 gives `false` and the state 1.
     #[test]
-    #[should_panic(expected = "the loops of the v records and the fixed neighbours in well_defined (0xaae150)")]
-    fn well_defined_with_three_fixed_neighbours_stops() {
-        let (s, g) = points(&[[0.0, 0.0], [4.0, 0.0], [1.0, 0.0], [2.0, 2.0]], &[0, 2, 3]);
+    fn well_defined_walks_the_fixed_neighbours() {
+        let (mut s, g) = points(&[[0.0, 0.0], [4.0, 0.0], [1.0, 0.0], [2.0, 2.0]], &[0, 2, 3]);
         let mut sub = Subdiagram::new(g[1], false);
         s.collect_members(&mut sub);
         assert_eq!(sub.fixed.len(), 3);
+        // The v records are not renormalised, thus they do not change the result.
+        assert!(
+            sub.v
+                .iter()
+                .all(|v| matches!(v.node, VNode::D(d) if !s.d_renormalised(d)))
+        );
         sub.well_defined = true;
-        let _ = s.subdiagram_well_defined(&mut sub);
+        assert!(s.subdiagram_well_defined(&mut sub));
+        assert_eq!(sub.well_defined_state, 0);
+        let neighbour = sub.fixed[0].node;
+        s.g_nodes[neighbour].fixed = s.g_nodes[g[1]].fixed;
+        assert!(s.g_nodes[neighbour].fixed.0 > 1);
+        s.set_node_status(neighbour, UNDER_DEF);
+        sub.well_defined_state = 2;
+        assert!(!s.subdiagram_well_defined(&mut sub));
+        assert_eq!(sub.well_defined_state, 1);
+        s.set_node_status(neighbour, WELL_DEF);
+        sub.well_defined_state = 2;
+        assert!(s.subdiagram_well_defined(&mut sub));
+    }
+
+    /// `required` (0x74e4b0): the maximum of the statuses decides, and a maximum of 0 gives the flag.
+    #[test]
+    fn required_reads_the_maximum_status() {
+        assert!(numeric_v_required(&[0, 3, 1], false));
+        assert!(numeric_v_required(&[2], false));
+        assert!(!numeric_v_required(&[1, 4], true));
+        assert!(numeric_v_required(&[0, 0], true));
+        assert!(!numeric_v_required(&[0], false));
     }
 
     /// A free member with the status 13 of a numeric node asks `well_defined`, which writes the state 1.

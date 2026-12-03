@@ -255,6 +255,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn affected_by_regeneration(&self, s: &Subdiagram, row: ChildRow, g: Id<GNode>) -> bool {
         let row = Self::child_row(s, row);
+        // Slot 568 of a scale row is 0x6cf2c0, which gives 0.
+        if row.scale.is_some() {
+            return false;
+        }
         assert!(
             row.singular.is_none(),
             "DCM2_singular_tangent_row::affected_by_regeneration (0x6cfeb0) comes with task N.3 (dependence row)"

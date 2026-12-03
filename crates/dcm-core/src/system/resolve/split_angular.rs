@@ -903,11 +903,10 @@ impl<F: Application> System<F> {
     ///    is 6 thru 10, 12, or 13), the status 3 for the node, P, the PARALLEL, and the three star d nodes of the star
     ///    of v46 (slot 291, +528, +536, +544), in this sequence. The compute stops. Else the compute continues.
     ///
+    /// After the status 3 of step 4 or step 5, an incremental compute (the byte +2 of the arguments) calls
+    /// `invalidate_incremental` (0x659c40) of the partition of the node (`LABEL_79`).
+    ///
     /// Measured with `gdb` in `x2_comsol_model3`: the line of the split gets to step 4 (0x8fe7bf) in each compute.
-    ///
-    /// # Panics
-    ///
-    /// For the status 3 in an incremental compute (`invalidate_incremental`, task K.5).
     pub fn parallel_line_pair_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> Option<bool> {
         if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].bond_counts.0[0] != 2 {
             return None;
@@ -970,7 +969,10 @@ impl<F: Application> System<F> {
             self.set_worse_d_status(v67, STATUS_3);
         }
         if args.incremental {
-            not_in_slice("invalidate_incremental in DCM2_g_node::compute", 0x8f_dd60, "K.5");
+            // `invalidate_incremental` (0x659c40) of the system of the node (slot 28): the incremental status (+2816)
+            // becomes 4.
+            let p = self.partition_of(g);
+            self.partitions[p].incremental_status = 4;
         }
         Some(true)
     }
