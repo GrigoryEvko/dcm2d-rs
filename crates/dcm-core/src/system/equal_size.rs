@@ -1206,20 +1206,22 @@ pub(crate) mod tests {
         assert_eq!(resolved, vec![g[0], g[2], g[1], size, g[3]]);
         // The second `compute_size` (0x4803e0) of the solve measures the defining pair (1, 2) again, after the jiggle
         // of the point 2 in the equal size branch of `DCM2_jiggle_misc` (0x664f50). The original writes
-        // 0x400fffffffffffff (measured with `gdb` on `DCM2_dimension_data::set_value`, 0x3849a0).
+        // 0x400fffffffffffff (measured with `gdb` on `DCM2_dimension_data::set_value`, 0x3849a0). Then
+        // `compute_jiggled_from_solved` (0x64b630) gives `set_size(4.0)` (0x47fe40) to the equal size: +552 is
+        // 0x400fffffffffffff before the call and 4.0 after it (measured with `gdb` in `b4_equal_distance`).
         let es = s.equal_size(size);
         assert_eq!(
             es.size.to_bits(),
-            0x400f_ffff_ffff_ffff,
+            4.0_f64.to_bits(),
             "the measured size of the original after the compute"
         );
         let Some(&first) = es.defining.as_ref().and_then(|v| v.first()) else {
             panic!("the equal size has its defining hes node");
         };
-        assert_eq!(s.equal_distance_handler_size(first).to_bits(), 0x400f_ffff_ffff_ffff);
+        assert_eq!(s.equal_distance_handler_size(first).to_bits(), 4.0_f64.to_bits());
         assert_eq!(
             s.solved_value(first).to_bits(),
-            0x400f_ffff_ffff_ffff,
+            4.0_f64.to_bits(),
             "solved_value reads the handler"
         );
     }

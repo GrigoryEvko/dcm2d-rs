@@ -438,12 +438,12 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 58 of the symmetry star d node `d` with the status `status`: refer to [`Self::prune_symmetry_star_d`].
-    /// `sym_sym_ladder` (0xa939f0) gives the status 14 (`PRUNED`). O(1).
+    /// `sym_sym_ladder` (0xa939f0) and `prune_occ_to_fixed_4` (0xa96a20) give the status 14 (`PRUNED`). O(1).
     ///
     /// # Panics
     ///
     /// As [`Self::prune_symmetry_star_d`].
-    pub(super) fn prune_symmetry_star_d_with(&mut self, d: Id<DNode>, status: NodeStatus) {
+    pub(crate) fn prune_symmetry_star_d_with(&mut self, d: Id<DNode>, status: NodeStatus) {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
