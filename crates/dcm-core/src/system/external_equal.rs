@@ -34,6 +34,10 @@ const ACTIVATE_CLEAR: u32 = 0x8000;
 /// The geometry types of the two ends of an EQUAL constraint (`add_equal_constraint_d`, the bit test of 0x3C107F):
 /// the types 0 thru 6, 12, and 18 thru 21.
 const EQUAL_END_TYPES: u32 = 0x3C_107F;
+/// The number of hes nodes of a size after the merge of an EQUAL_DISTANCE by `DCM2_prune_equal_distance_case_2`.
+const MERGED_HES: usize = 3;
+/// The number of active hes nodes of a size after the merge of an EQUAL_DISTANCE.
+const MERGED_ACTIVE: usize = 2;
 
 /// The fields of a `DCM2_external_equal_d_node` (0x158 bytes) after the fields of the d node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,14 +171,35 @@ impl<F: Application> System<F> {
     /// `DCM2_prune_equal_distance_case_13` (0x8772e0, through `get_start_unit`). No read comes from `_case_12`, the
     /// rule of a size of the application. Thus the port does not stop for a part child.
     ///
+    /// The merged size (task C.1if): `DCM2_prune_equal_distance_case_2` (0x87e600) finds an internal distance of an
+    /// EQUAL_DISTANCE on the same pair as the internal distance of the EQUAL, and `DCM2_equal_dist::make_equal`
+    /// (0x487b40) moves the two hes nodes of the EQUAL_DISTANCE to the size. Then the rule prunes the second internal
+    /// distance of the pair. The size has three hes nodes, each a DISTANCE of two points, and two of them are
+    /// active. The 29 generated `wide` models of the baseline d0cc9a95 that stopped here each have this shape. The
+    /// probe of all their solves with `gdb` (1861 calls of 0x644410, with the breakpoints of the measure of
+    /// [`Self::assert_measured_equal_size`]) finds each graph change with an equal distance frame in a rule that the
+    /// port has: `DCM2_prune_equal_distance_case_2` (3066 hits, with `make_equal` and the loop),
+    /// `mark_unresolvable_equal_distances` (893), `imply_ed_constraints_case_1` (65), `DCM2_prune_equal_distance_case_1`
+    /// (65), and the equal parameter prunes of `DCM2_prune_identical` and `process_normal_constraints`. No change comes
+    /// from `_case_12`.
+    ///
     /// # Panics
     ///
-    /// For a size with more than one hes node (two EQUAL constraints on one size, not measured).
+    /// For a size with more than one hes node that does not have the merged shape (not measured).
     pub(crate) fn assert_measured_external_size(&self, g: Id<GNode>) {
+        let es = self.equal_size(g);
+        let point_distance = |d: Id<DNode>| {
+            let [a, b] = self.hes_ends(d);
+            self.d_nodes[d].kind == ConstraintKind::DISTANCE
+                && a != b
+                && [a, b].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT)
+        };
+        let merged =
+            es.hes.len() == MERGED_HES && es.active == MERGED_ACTIVE && es.hes.iter().all(|&d| point_distance(d));
         assert!(
-            self.equal_size(g).hes.len() <= 1,
-            "the equal distance rules of prune_overconstrained (0x644410) for a size with two EQUAL constraints come \
-             with task C.1ez"
+            es.hes.len() <= 1 || merged,
+            "the equal distance rules of prune_overconstrained (0x644410) for a size with more than one hes node that \
+             is not the merge of an EQUAL_DISTANCE (three DISTANCE hes nodes of points, two active) come with task C.1ez"
         );
     }
 
