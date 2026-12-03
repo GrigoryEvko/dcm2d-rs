@@ -659,7 +659,7 @@ impl<F: Application> System<F> {
         // 1265.
         self.aborts(1)?;
         self.reset_prune_move_transforms(p);
-        abort_if(self.symmetry_diamond_tests(p))?;
+        self.symmetry_diamond_tests(p)?;
         self.aborts(1)?;
         self.self_symmetry_triangles(p, false)?;
         self.aborts(1)?;
@@ -835,33 +835,42 @@ impl<F: Application> System<F> {
     }
 
     /// The abort tests of `DCM2_symmetry_diamonds(unknown_list, dimension_list, system_dimension_list, global data)`
-    /// (0xa79340, decompiled line 1199 of `prune_overconstrained`). The result is `true` at an abort. O(n + d).
+    /// (0xa79340, decompiled line 1199 of `prune_overconstrained`). O(n + d), plus the rules.
     ///
     /// The function returns at once if the count of the SYMMETRIC constraints (global data +52) is 0, or if
     /// `unknown_list` is empty. Else it puts each d node of the type 41 with an active first bond (+120, +52 is not 1)
     /// of `system_dimension_list` onto a stack, and does one abort test before each d node of the stack.
     ///
-    /// The stack gives the d nodes from its top, thus in the opposite sequence of the list. After each test, the rules
-    /// of the d node follow ([`Self::symmetry_diamond_rules`]): the guard of the TANGENT rule and the port of the
-    /// diamond rule, which make no constraint in the recorded scenarios. The measure of `b4_comsol` with `gdb` sees 1
-    /// test and no change in the prune.
-    fn symmetry_diamond_tests(&mut self, p: Id<Partition>) -> bool {
+    /// The stack gives the d nodes from its top, thus in the opposite sequence of the list. After each test, a d node
+    /// with an active first bond gets its rules ([`Self::symmetry_diamond_rules`]): the guard of the TANGENT rule and
+    /// the diamond rule. The third star d node of each new SYMMETRIC goes onto the top of the stack, thus it is the
+    /// next d node. The original returns `true` if the rules made a d node: the prune starts again (`LABEL_335`). An
+    /// abort stops the walk: with no new d node, the abort test that follows the call in `prune_overconstrained` also
+    /// aborts.
+    fn symmetry_diamond_tests(&mut self, p: Id<Partition>) -> Pass {
         let q = &self.partitions[p];
         if q.global_data.symmetric == 0 || self.g_lists[q.unknown].is_empty() {
-            return false;
+            return Ok(());
         }
-        let stars: Vec<Id<DNode>> = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions)
+        let mut stack: Vec<Id<DNode>> = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions)
             .into_iter()
             .filter(|&d| self.d_nodes[d].kind.0 == SYMMETRY_STAR && !self.bonds[self.d_nodes[d].bonds[0]].passive)
             .collect();
-        for &d in stars.iter().rev() {
+        let mut made = 0;
+        while let Some(d) = stack.pop() {
             if self.user_abort(false) {
-                return true;
+                return if made > 0 {
+                    Err(PassStop::Again)
+                } else {
+                    Err(PassStop::Abort)
+                };
             }
-            // The stops of the pairs are for the tests: each pair stops with no constraint.
-            let _stops = self.symmetry_diamond_rules(d);
+            if self.bonds[self.d_nodes[d].bonds[0]].passive {
+                continue;
+            }
+            made += self.symmetry_diamond_rules(p, d, &mut stack).0;
         }
-        false
+        again(made > 0)
     }
 
     /// The abort tests of `DCM2_strip_zero_triangles(dimension_list, system_dimension_list, d_fixed_ne)` (0xa3dc60,
@@ -2019,7 +2028,7 @@ mod tests {
         assert_eq!(s.self_symmetry_triangles(main, false), Ok(()));
         assert_eq!(s.app.take_log().len(), 2);
         // With no SYMMETRIC, `DCM2_symmetry_diamonds` returns at once.
-        assert!(!s.symmetry_diamond_tests(main));
+        assert_eq!(s.symmetry_diamond_tests(main), Ok(()));
         assert!(s.app.take_log().is_empty());
         s.app.abort_answer = true;
         assert_eq!(s.self_symmetry_triangles(main, true), Err(PassStop::Abort));
@@ -2052,11 +2061,11 @@ mod tests {
         let star = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[2];
         assert_eq!(s.d_nodes[star].kind.0, SYMMETRY_STAR);
         s.app.take_log();
-        assert!(!s.symmetry_diamond_tests(main));
+        assert_eq!(s.symmetry_diamond_tests(main), Ok(()));
         assert_eq!(s.app.take_log().len(), 1);
         let first = s.d_nodes[star].bonds[0];
         s.bonds[first].passive = true;
-        assert!(!s.symmetry_diamond_tests(main));
+        assert_eq!(s.symmetry_diamond_tests(main), Ok(()));
         assert!(s.app.take_log().is_empty(), "a passive first bond gives no test");
     }
 

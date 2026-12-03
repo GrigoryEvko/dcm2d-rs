@@ -14,6 +14,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
 use crate::system::drag_compute::G_INCREMENTAL;
+use crate::system::e_node::EType;
 use crate::system::nodes::{Bond, DNode, GNode, Geometry, VNode};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
@@ -466,8 +467,10 @@ impl<F: Application> System<F> {
     /// - For the results 2 and 3: [`Self::numerical_restore_graph`] (slot 186). With `incremental`, the node gets
     ///   the incremental mark ([`Self::mark_incremental`]) if the solve modified the members (+178), if a fixed record
     ///   (the array +88) has the mark or is dragged (`being_dragged_directly(false)`), or if a member (the array +56)
-    ///   is a regenerated parametric (`a_regenerated_parametric(false)`). No v record of the slice is an e node, thus
-    ///   `invalidate_incremental` does not occur. The result is `true`.
+    ///   is a regenerated parametric (`a_regenerated_parametric(false)`). Before the marks, an e record with an
+    ///   equation that is not linear gives `invalidate_incremental`. Measured with `gdb` in the wide model 8979 (the
+    ///   first drag): the call at 0x35f095 writes the status 4, and `drag` (0x438850) then marks the full resolved
+    ///   list incremental. The result is `true`.
     /// - For the result 1: with `incremental`, `invalidate_incremental`. The byte +2813 of the partition becomes 0, and
     ///   `restore_subgraphs` (slot 187, [`Self::numerical_restore_subgraphs`]) runs. The result is `true`.
     /// - For the result 0: the worst t status 0 and the solve statistic 8 for the apply states 2, 5 to 9, 12, and 13,
@@ -524,6 +527,16 @@ impl<F: Application> System<F> {
         }
         self.numerical_restore_graph(g, &s);
         if args.incremental {
+            // The v records (the array +72) from the first: slot 4 (`an_e_node`) of the v node, then slot 154
+            // (`linear_equation`) of slot 69 (`actual_e_node`). The first e node with an equation that is not linear
+            // stops the loop with `invalidate_incremental` (0x659c40), which writes 4 into the incremental status
+            // (+2816).
+            if s.v_array()
+                .into_iter()
+                .any(|r| matches!(r, VRecord::E(e) if self.e_nodes[e].equation.kind == EType::NON_LINEAR))
+            {
+                self.partitions[p].incremental_status = 4;
+            }
             if s.modified {
                 self.mark_incremental(g);
             }
