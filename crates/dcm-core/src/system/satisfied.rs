@@ -689,8 +689,21 @@ impl<F: Application> System<F> {
             self.assert_no_satisfied_reads(d);
             self.measure_offset_dimension(d).1
         } else if circle || ellipse {
-            self.assert_no_satisfied_reads(d);
-            let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+            // A TANGENT reads a part child in `DCM2_dm_distance` (0x395570): `DCM2_m_p_l`, the near points of
+            // `DCM2_dm_best_dimension_points`, and `DCM2_correct_dimension_points` with `circle_turning_point`
+            // (measured with `gdb` in the CAD model of the seed 5629, size 30). The readers of the geometries record
+            // these reads.
+            let tangent = node.kind == ConstraintKind::TANGENT;
+            if !tangent {
+                self.assert_no_satisfied_reads(d);
+            }
+            let [g1, g2] = ends.map(|g| {
+                if tangent {
+                    self.bond_geometry(g)
+                } else {
+                    self.quiet_geometry(g)
+                }
+            });
             let tol = PointTolerances {
                 linear,
                 accuracy: globals.accuracy,
