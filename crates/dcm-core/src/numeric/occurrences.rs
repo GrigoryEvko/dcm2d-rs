@@ -78,10 +78,7 @@ impl<F: Application> System<F> {
     ///   [`Self::add_yet`], because slot 592 gives 0.
     /// - An equal derivative row (0x6cfc70): [`Self::equal_derivative_omit_from_solve_constraints`].
     /// - A parameter row (0x6cfc60): `level != 0`.
-    ///
-    /// # Panics
-    ///
-    /// For a singular tangent row (task N.4).
+    /// - A singular tangent row (0x6cfc40): `level != 3`.
     #[must_use]
     pub fn omit_from_solve_constraints(&self, s: &Subdiagram, at: RowAt, level: i32) -> bool {
         let row = match at {
@@ -90,10 +87,11 @@ impl<F: Application> System<F> {
             }
             RowAt::Matrix(i) => &s.rows[i],
         };
-        assert!(
-            row.singular.is_none(),
-            "slot 448 (omit_from_solve_constraints) of a singular tangent row comes with task N.4"
-        );
+        // `DCM2_sing_tang_para_row::omit_from_solve_constraints` (0x6cfc40), also slot 448 of a singular tangent row:
+        // only the level 3 adds the row.
+        if row.singular.is_some() {
+            return level != 3;
+        }
         if row.pattern.is_some() {
             // `DCM2_star_row::omit_from_solve_constraints` (0x6d9000): slot 592 (`preferred_occ_row`) first.
             if self.star_row_preferred_occ_row(row) {

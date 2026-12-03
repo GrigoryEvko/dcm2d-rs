@@ -397,14 +397,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram_nr::pre_step()` (0xad21e0): the byte +47 of the state becomes 0. `pre_iteration_check`
-    /// (0x75a310) calls slot 320 of each row, which gives 0 (`new_parameter_equation`, 0x6cf240). Then
-    /// `derivatives` (0xabd360) writes J and the step limits ([`Self::subdiagram_derivatives`]). O(m·k).
+    /// (0x75a310, [`Self::subdiagram_pre_iteration_check`]) calls slot 320 of each row. If one row changes its
+    /// equation, `update_residual` (slot 32) and `update_last_residual` (slot 40) run. Then `derivatives` (0xabd360)
+    /// writes J and the step limits ([`Self::subdiagram_derivatives`]). O(m·k).
     pub fn pre_step(&mut self, s: &Subdiagram, nr: &mut NewtonLoop) {
-        assert!(
-            s.rows.iter().all(|row| row.singular.is_none()),
-            "pre_iteration_check (0x75a310) of a singular tangent row comes with task N.3 (part s)"
-        );
         nr.data.state.degenerate = false;
+        if self.subdiagram_pre_iteration_check(s) {
+            nr.residual = self.residuals(s, &mut nr.r);
+            nr.last_residual = nr.residual;
+        }
         self.subdiagram_derivatives(s, &mut nr.j, &mut nr.limits);
     }
 
