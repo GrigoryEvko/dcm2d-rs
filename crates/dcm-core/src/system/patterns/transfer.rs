@@ -50,8 +50,11 @@ pub struct IntPattVal {
     pub original: Id<DNode>,
     /// The number of pattern steps between the two ends of the original (+264), with the sign of the pattern value
     pub multiplier: i32,
-    /// The factor +280. The constructor writes 1.
+    /// The factor +280. The constructor writes 1, and the execute of an f node of the original changes its sign.
     pub factor: i32,
+    /// The f node +272 (refer to the module `chirality`): the f node constructor writes it. The constructor of the r
+    /// node writes null.
+    pub flip: Option<Id<crate::system::chirality::FNode>>,
 }
 
 impl IntPattVal {
@@ -172,9 +175,9 @@ impl<F: Application> System<F> {
     /// 2. +264 = m, +256 = `d`, +272 = null, +280 = 1. `d` has no variable (+128), thus no cf node.
     /// 3. `DCM2_r_node::initialise(false, true, false)` (0x943780): [`Self::initialise_r_node`] and
     ///    `update_type_classes(true)` ([`Self::update_type_classes_of_r`]).
-    /// 4. The walk of the constructor: slot 65 of `d` (`actual_d_node`) gives `d`. In the list +8 of the object +208
-    ///    of slot 28 of `d`, the entry with +56 equal to `d` gets the r node at +64. Measured with `gdb` in the CAD seed
-    ///    4452: the walk finds no entry, thus the port has no state for it.
+    /// 4. The walk of the constructor: slot 65 of `d` (`actual_d_node`) gives `d`. In the f node list (+208) of the
+    ///    partition of `d` (slot 28), the first f node of `d` from the head gets the r node at +64 (refer to the
+    ///    module `chirality`).
     /// 5. Slot 51 (0x7a6cd0): step 3 again, then bit 0 of the flag word +228 of `d` goes to the r node. Only
     ///    `DCM2_directed_d_node::initialise` (0x414ae0) sets that bit, thus it is clear.
     ///
@@ -192,11 +195,17 @@ impl<F: Application> System<F> {
             original: d,
             multiplier: m,
             factor: 1,
+            flip: None,
         });
-        for _ in 0..2 {
-            self.initialise_r_node(r);
-            self.update_type_classes_of_r(p, r);
+        self.initialise_r_node(r);
+        self.update_type_classes_of_r(p, r);
+        // Step 4: the first f node of `d` gets the r node at +64. The r node keeps null at +272.
+        // Slot 28 of `d` is `p`: the rule walks the unknown list of `p`.
+        if let Some(&f) = self.partitions[p].flips.iter().find(|&&f| self.f_nodes[f].d == d) {
+            self.f_nodes[f].r = Some(r);
         }
+        self.initialise_r_node(r);
+        self.update_type_classes_of_r(p, r);
         r
     }
 

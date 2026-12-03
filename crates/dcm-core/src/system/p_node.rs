@@ -700,7 +700,9 @@ impl<F: Application> System<F> {
     /// 3. The dimension data of the d node of the h node is not single-geometry data (slot 48), thus
     ///    `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0): if `help_point_available(g)`, the help object of the
     ///    end of `g` gets 0 at +28.
-    /// 4. The object +120 ([`PNode::parameter_bond`]): the port stops if it is not null.
+    /// 4. The object +120 ([`PNode::parameter_bond`]): if it is not null and has a d node (+56), slot 21 of that d node
+    ///    ([`Self::erase_between_fixed`] for a system d node). The erase of the PARAMETER_VALUE d node releases the p
+    ///    node (`release_parameter_value_p_node`), thus +120 becomes null.
     /// 5. `erase_multi_way_constraints(p)` (0x63a820): the erase of the EQUAL_PARAMETER d nodes of the bond list of
     ///    the g node (and of its dormant list, which the port does not have) whose slot 180 or 181 is `p` (refer to
     ///    [`Self::erase_multi_way_constraints`]).
@@ -709,18 +711,26 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an object +120 (step 4), and for the panics of [`Self::erase_multi_way_constraints`].
+    /// For an application PARAMETER_VALUE d node at the object +120 (step 4), and for the panics of
+    /// [`Self::erase_multi_way_constraints`].
     pub(crate) fn erase_p_node(&mut self, p: Id<PNode>) {
         let h = self.p_nodes.nodes[p].bond;
-        if self.p_nodes.nodes[p].parameter_bond.is_some() {
-            not_ported(
-                "DCM2_p_node::erase of a p node with a PARAMETER_VALUE d node (the object +120)",
-                0x85_7eb0,
-            );
-        }
         self.p_nodes.by_bond.remove(&h);
         let (d, g) = (self.bonds[h].d_node, self.bonds[h].g_node);
         self.unlock_help_point(d, g);
+        if let Some(parameter) = self.p_nodes.nodes[p].parameter_bond
+            && let Some(pd) = self.bonds.get(parameter).map(|b| b.d_node)
+            && self.d_nodes.contains(pd)
+        {
+            if !self.d_system(pd) {
+                not_ported(
+                    "DCM2_p_node::erase of a p node with an application PARAMETER_VALUE d node (the object +120)",
+                    0x85_7eb0,
+                );
+            }
+            // Slot 21 of the system PARAMETER_VALUE d node: its erase releases this p node (+120 becomes null).
+            self.erase_between_fixed(pd);
+        }
         self.erase_multi_way_constraints(p, g);
         let node = &self.p_nodes.nodes[p];
         if node.flags & NO_APPLICATION == 0 && node.flags & APPLICATION != 0 {

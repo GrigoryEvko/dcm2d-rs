@@ -271,24 +271,29 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::all_fixed_shapes_resolved()` (0x796550) of `g`: the original of `g` (slot 62) and each of its
-    /// split children are regenerated parametrics ([`Self::a_regenerated_parametric`]) or resolved (status 11). O(b) in
-    /// the bonds of the original.
-    ///
-    /// # Panics
-    ///
-    /// For an original with a split child: `all_fixed_shape_children_resolved` (0x7963f0) comes with task B.3.
+    /// split children are regenerated parametrics ([`Self::a_regenerated_parametric`]) or resolved (status 11). The
+    /// walk of the descendants is `all_fixed_shape_children_resolved` (0x796250): each child (`child(k)` from the
+    /// index 0) is tested, then its own children, before the next child. O(n·b) in the descendants and their bonds.
     #[must_use]
     pub fn all_fixed_shapes_resolved(&self, g: Id<GNode>) -> bool {
         let original = self.split_original(g);
-        if !self.a_regenerated_parametric(original, false) && self.g_status(original) != RESOLVED {
-            return false;
-        }
-        assert!(
-            self.split_child(original).is_none(),
-            "all_fixed_shape_children_resolved (0x7963f0) of a split child in all_fixed_shapes_resolved (0x796550) \
-             comes with task B.3"
-        );
-        true
+        self.fixed_shape_resolved(original) && self.all_fixed_shape_children_resolved(original)
+    }
+
+    /// The test of each node of [`Self::all_fixed_shapes_resolved`]: a regenerated parametric, or the status 11. O(b).
+    fn fixed_shape_resolved(&self, g: Id<GNode>) -> bool {
+        self.a_regenerated_parametric(g, false) || self.g_status(g) == RESOLVED
+    }
+
+    /// `DCM2_g_node::all_fixed_shape_children_resolved()` (0x796250): [`Self::fixed_shape_resolved`] of each
+    /// descendant of `g`, in pre-order. O(n·b) in the descendants and their bonds.
+    fn all_fixed_shape_children_resolved(&self, g: Id<GNode>) -> bool {
+        self.split_nodes
+            .children
+            .get(&g)
+            .into_iter()
+            .flatten()
+            .all(|&c| self.fixed_shape_resolved(c) && self.all_fixed_shape_children_resolved(c))
     }
 
     /// `DCM2_g_node::parametric_resolvable(alt, u)` (0x909f40) of the curve `g` with the counts `u` of

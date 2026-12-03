@@ -909,8 +909,8 @@ impl<F: Application> System<F> {
                     VNode::R(_) => None,
                 })
                 .collect();
-        for (i, r) in s.g.iter_mut().enumerate() {
-            let k = self.n_freedoms(r.node);
+        let freedoms: Vec<usize> = s.g.iter().map(|r| self.subdiagram_n_freedoms(s, r.node)).collect();
+        for ((i, r), k) in s.g.iter_mut().enumerate().zip(freedoms) {
             self.init_numeric_g(r, k, i32::try_from(i).unwrap_or(i32::MAX), scales, &flagged);
             if self.geometry(r.node).type_bit & NOT_GEOMETRY_BITS == 0 {
                 s.flag_192 = true;
@@ -1210,13 +1210,14 @@ impl<F: Application> System<F> {
     /// 2. Else +136. The offset data at +120 is the base (slot 96 is false), and the node is not a rigid copy (slot
     ///    2432, `rigid_copy_base`, 0x31d7c0, is 0).
     ///
-    /// The port has no subdiagram here: the steps of `g_has_active_dependees` after `active_dependees` give `true`
-    /// only for a split child of the original that is a member with active dependees, which the guard stops.
+    /// This function has no subdiagram: the steps of `g_has_active_dependees` after `active_dependees` give `true`
+    /// only for a descendant of the original (`stack_children`) that has active dependees and is a member. With no
+    /// such descendant the members do not change the result. [`Self::subdiagram_n_freedoms`] has the subdiagram.
     ///
     /// # Panics
     ///
     /// For a fixed-radius circle (type 12) with "use best code", which adds one freedom, and for a regenerated
-    /// parametric with no active dependees whose original has split children (`stack_children`, 0x607c40).
+    /// parametric with no active dependees and a descendant of its original (other than itself) with active dependees.
     #[must_use]
     pub fn n_freedoms(&self, g: Id<GNode>) -> usize {
         let kind = self.geometry(g).kind.0;
@@ -1225,14 +1226,34 @@ impl<F: Application> System<F> {
                 return 0;
             }
             assert!(
-                self.split_nodes
-                    .children
-                    .get(&self.split_original(g))
-                    .is_none_or(Vec::is_empty),
-                "the split children of g_has_active_dependees (stack_children, 0x607c40) in n_freedoms (0xab7560) are \
-                 not in the slice"
+                !self
+                    .stack_children(self.split_original(g))
+                    .into_iter()
+                    .any(|x| x != g && self.active_dependees(x)),
+                "the split children of g_has_active_dependees (stack_children, 0x607c40) in n_freedoms (0xab7560) with \
+                 no subdiagram are not in the slice"
             );
         }
+        self.n_freedoms_after_dependees(g)
+    }
+
+    /// [`Self::n_freedoms`] with the subdiagram `s`: the full [`Self::g_has_active_dependees`]. O(b + n) in the bonds
+    /// and the descendants.
+    ///
+    /// # Panics
+    ///
+    /// For a fixed-radius circle (type 12) with "use best code".
+    #[must_use]
+    pub fn subdiagram_n_freedoms(&self, s: &Subdiagram, g: Id<GNode>) -> usize {
+        if self.g_has_active_dependees(s, g) {
+            return 0;
+        }
+        self.n_freedoms_after_dependees(g)
+    }
+
+    /// The step 2 of [`Self::n_freedoms`]: +136. O(1).
+    fn n_freedoms_after_dependees(&self, g: Id<GNode>) -> usize {
+        let kind = self.geometry(g).kind.0;
         assert!(
             !(self.globals.use_best_code && kind == 12),
             "n_freedoms (0xab7560) of a fixed-radius circle with \"use best code\" is not in the slice"

@@ -213,6 +213,7 @@ impl<F: Application> System<F> {
                 .all(|&list| self.d_lists[list].is_empty())
             && q.radii.is_none_or(|list| self.r_lists[list].is_empty())
             && self.no_e_nodes(p)
+            && q.flips.is_empty()
     }
 
     /// The radius list of a partition (+160). The port makes the list at its first use. O(1).
@@ -848,6 +849,13 @@ impl<F: Application> System<F> {
                 .map(|n| n - 1)
                 .unwrap_or_else(|| panic!("a node of main has the number {n}, which no partition has"))
         };
+        // `partition()` writes the number of the d node of each f node into the f node (+48 of +56, the decompiled
+        // line 1913) before the moves. The d loop takes the numbers of the d nodes.
+        let flips: Vec<_> = self.partitions[self.main]
+            .flips
+            .iter()
+            .map(|&f| (f, self.d_nodes[self.f_nodes[f].d].number))
+            .collect();
         let unknown = self.partitions[self.main].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             let node = &mut self.g_nodes[g];
@@ -884,6 +892,12 @@ impl<F: Application> System<F> {
             }
         }
         self.move_partitioned_e(array);
+        // `DCM2_f_node_list::move_partitioned` (0x72f740): each f node, from the head, goes to the tail of the f node
+        // list of the partition of its number.
+        self.partitions[self.main].flips.clear();
+        for (f, n) in flips {
+            self.partitions[array[index(n)]].flips.push(f);
+        }
     }
 
     /// A new partition (constructor 0x63ed40) in the manager list: an insert at the head if main is the head, else
@@ -928,6 +942,8 @@ impl<F: Application> System<F> {
         self.repartition.retain(|&q| q != p);
         self.partition_list.retain(|&q| q != p);
         self.drop_type_classes(p);
+        // The destructor (0x641d90) starts with `reset(1, 0, 1, 0)`, which erases the f nodes.
+        self.erase_flips(p);
         let q = self.partitions.remove(p).expect("a partition of the manager list");
         for list in [q.unknown, q.resolved, q.unresolved] {
             assert!(self.g_lists[list].is_empty(), "safe_delete of a partition with g nodes");
@@ -986,6 +1002,9 @@ impl<F: Application> System<F> {
             }
         }
         self.move_e_nodes(from, to);
+        // The f node list (+208): each node goes to the tail, in the order of the list.
+        let flips = std::mem::take(&mut self.partitions[from].flips);
+        self.partitions[to].flips.extend(flips);
     }
 
     /// `DCM2_idim_sys_manager::merge(A, B, null, null, null)` (0x6a6ed0, notes section 111.3): the partition T of

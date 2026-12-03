@@ -90,12 +90,9 @@ impl<F: Application> System<F> {
     /// 3. Slot 104 of a local subdiagram (`local_subdiagram`, 0x683300) gives 1, thus `false`. Slot 104 of the other
     ///    subdiagrams is the base `contains_pp_symmetry`, which the code does not call.
     /// 4. A `g` that is not a member (and whose set is not a member) gives `false`.
-    /// 5. Else the split children of the original of `g` (slot 62, `stack_children`) that are members and have active
-    ///    dependees give `true`. With no split child, the result is `false`.
-    ///
-    /// # Panics
-    ///
-    /// For an original with split children (the walk of `stack_children`, 0x607c40, task N.3).
+    /// 5. Else the descendants of the original of `g` (slot 62, [`Self::stack_children`]) from the top of the stack:
+    ///    the first one that is not `g`, has active dependees, and is a member (or its set is) gives `true`. Else the
+    ///    result is `false`.
     #[must_use]
     pub fn g_has_active_dependees(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
@@ -105,18 +102,35 @@ impl<F: Application> System<F> {
         if self.active_dependees(g) {
             return true;
         }
-        let set = self.my_set(g);
-        if s.local || !s.g.iter().any(|r| r.node == g || Some(r.node) == set) {
+        let member = |x: Id<GNode>| {
+            let set = self.my_set(x);
+            s.g.iter().any(|r| r.node == x || Some(r.node) == set)
+        };
+        if s.local || !member(g) {
             return false;
         }
-        let original = self.split_original(g);
-        if self.split_nodes.children.get(&original).is_some_and(|c| !c.is_empty()) {
-            not_in_slice(
-                "the split children of g_has_active_dependees (stack_children, 0x607c40)",
-                0xab_3690,
-            );
+        self.stack_children(self.split_original(g))
+            .into_iter()
+            .rev()
+            .any(|x| x != g && self.active_dependees(x) && member(x))
+    }
+
+    /// `DCM2_g_node_util::stack_children(g, stack)` (0x607c40): the descendants of `g` in the split children. Each
+    /// child of `g` (`child(k)` from the index 0) puts its own descendants on the stack first, and then itself. The
+    /// result holds the stack from the bottom. O(n) in the descendants.
+    #[must_use]
+    pub fn stack_children(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut stack = Vec::new();
+        self.stack_children_into(g, &mut stack);
+        stack
+    }
+
+    /// The recursion of [`Self::stack_children`]. O(n) in the descendants.
+    fn stack_children_into(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+        for &c in self.split_nodes.children.get(&g).into_iter().flatten() {
+            self.stack_children_into(c, stack);
+            stack.push(c);
         }
-        false
     }
 
     /// `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0): two member components that a scale row can
@@ -149,7 +163,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             let mut c = 0;
-            while c < self.n_freedoms(g) {
+            while c < self.subdiagram_n_freedoms(s, g) {
                 match self.scalable_component(s, g, c, &found, &mut seen_7_or_9) {
                     Component::Stop => return None,
                     Component::Take => {
