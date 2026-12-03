@@ -114,8 +114,9 @@ impl<F: Application> System<F> {
     /// 1. For each d node of `dimensions`, then of `local`, with an active first bond: if its type is a dimension
     ///    (`DCM2_v_node::a_dimension`) or its help point class (+280) is 1, the g node of the first bond gets
     ///    [`Self::set_depth_from_dimensions`] with the depth 1. If no d node does, and a list is not empty, the same
-    ///    occurs for each node of `unknown` that is dragged or has the bit 0x20 of +488. In the calls 7 and 8 of
-    ///    `x2_comsol_mirror` (n = 2160 and 2920), `gdb` sees no depth start: no node is dragged.
+    ///    occurs for each node of `unknown` that is dragged (`being_dragged_directly(false)`, 0xa56005) or has the bit
+    ///    0x20 of +488. In the calls 7 and 8 of `x2_comsol_mirror` (n = 2160 and 2920), `gdb` sees no depth start: no
+    ///    node is dragged.
     /// 2. Each d node of the two lists with an active first bond that is a simple constraint goes into a `DCM2_heap`
     ///    on `sym_con_sort_fn` ([`Self::sym_con_greater`]). Its key is the depth of the first end, or the depth of the
     ///    second end if it is less and not 0.
@@ -128,7 +129,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a depth start at a dragged node (0xa56005, not measured), and as the ladders.
+    /// As the ladders.
     fn prune_simple_constraints(
         &mut self,
         unknown: Id<NodeList<GNode>>,
@@ -148,10 +149,9 @@ impl<F: Application> System<F> {
         }
         if !found && lists.iter().any(|list| !list.is_empty()) {
             for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-                assert!(
-                    !self.being_dragged_directly(g, false) && self.g_nodes[g].flags & G_FLAG_20 == 0,
-                    "the depths from a dragged node in prune_simple_constraints (0xa56005) come with task B.4"
-                );
+                if self.being_dragged_directly(g, false) || self.g_nodes[g].flags & G_FLAG_20 != 0 {
+                    self.set_depth_from_dimensions(g, 1, None);
+                }
             }
         }
         let mut items = Arena::new();
