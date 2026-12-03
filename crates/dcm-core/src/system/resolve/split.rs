@@ -131,7 +131,8 @@ impl<F: Application> System<F> {
 
     /// The type nodes of `g` leave the member lists of their classes, and the record of `g` goes. Interpretation, not
     /// measured and not read: the erase of a node deletes its g type class data (+440), and the destructor of each type
-    /// node takes it from its class. O(t·m) in the type nodes and the members of their classes.
+    /// node takes it from its class. The direction alignment nodes of `g` go the same way
+    /// ([`Self::remove_direction_alignment_nodes`]). O(t·m) in the type nodes and the members of their classes.
     pub(crate) fn remove_type_nodes(&mut self, g: Id<GNode>) {
         let classes = &mut self.type_classes;
         classes.type_nodes.retain(|&(node, _, _), &mut class| {
@@ -142,6 +143,7 @@ impl<F: Application> System<F> {
             }
             node != g
         });
+        self.remove_direction_alignment_nodes(g);
     }
 
     /// The type nodes of the constructor 0x35f530 (decompiled lines 69 thru 81). O(m) in the members of the
