@@ -736,9 +736,9 @@ impl<F: Application> System<F> {
     /// 1. A d node that is not scale invariant ([`Self::d_scale_invariant`]) and is not the last counted d node (+96)
     ///    adds 1 to the count +112 and becomes the last d node. Its measured value v (slot 92,
     ///    [`Self::d_hit_measured_value`]) with L (manager globals +88) > |v| makes the search not valid.
-    /// 2. With the manager globals byte +16, option 1038100, or option 10510 above 0, the type classes of the two ends
-    ///    (`DCM2_h_node::type_class`) decide. Only a d node with an equal handler (+288) can change the search, and the
-    ///    port makes no equal handler. Thus this step changes nothing.
+    /// 2. With the manager globals byte +16, option 1038100, or option 10510 above 0, the type class step
+    ///    ([`Self::zero_size_class_item`]) can make the search not valid. The step reads only the zero mark (+548) of
+    ///    an equal size, thus with no equal size that has the mark, the port does not read the type classes.
     /// 3. A valid search with the byte +40 adds the rows of the d node to the dword +76.
     /// 4. A d node with the status 2 makes a valid search not valid.
     ///
@@ -758,17 +758,9 @@ impl<F: Application> System<F> {
                 search.valid = false;
                 return;
             }
-            // The type class step. With option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default) the original reads
-            // `DCM2_h_node::type_class` of the two ends (measured: not null in `k5_drag_line`). A dimension of the
-            // class of the second end with no variable makes the search not valid only if its `equal_size` (slot 77)
-            // has the byte +548 (the zero mark of `mark_zero_valued_equal_sizes`). With no equal size that has the
-            // mark, the step changes nothing.
-            if self.zero_valued_equal_size() {
-                not_in_slice(
-                    "the type class step of DCM2_scalable_search::d_hit with a zero-valued equal size",
-                    0x26_c070,
-                    "N.3",
-                );
+            if self.zero_valued_equal_size() && self.use_type_classes() && self.zero_size_class_item(d) {
+                search.valid = false;
+                return;
             }
             assert!(
                 !search.count,
@@ -1066,6 +1058,39 @@ impl<F: Application> System<F> {
         self.g_nodes
             .iter()
             .any(|(_, node)| node.equal_size.as_ref().is_some_and(|size| size.zero == Some(true)))
+    }
+
+    /// The type class step of `DCM2_scalable_search::d_hit` (0x26c070, the decompiled lines 70 thru 97) for the d node
+    /// `d`: `true` if the search becomes not valid. O(b) in the items of the class of the first bond.
+    ///
+    /// T1 and T2 are the type classes of the first bond (+120) of `d` and of its pair (`DCM2_h_node::type_class`,
+    /// 0x61ef70, [`Self::bond_type_class`]). With the two classes, each item of T1 from the head (also the passive
+    /// items) whose other end has the class T2: its d node D must be a dimension (`DCM2_v_node::a_dimension`) with no
+    /// variable (+128), and the equal size of D (slot 77) must have the zero mark (+548). Then the result is `true`.
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 38259 and 38612 (size 30): `analyse_equal_dist` gives the
+    /// size 0 to an equal size, and the zero mark of that size then stops the scalable search.
+    ///
+    /// # Panics
+    ///
+    /// For the reads of the type classes of a make that stopped (`TypeClasses::type_class`).
+    fn zero_size_class_item(&self, d: Id<DNode>) -> bool {
+        let tt = self.active_tt(self.partition_of_d(d));
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (Some(t1), Some(t2)) = (self.bond_type_class(h1, tt), self.bond_type_class(h2, tt)) else {
+            return false;
+        };
+        self.type_classes.classes[t1].items.iter().any(|&t| {
+            if self.other_end_class(t) != Some(t2) {
+                return false;
+            }
+            let item = self.bonds[self.type_classes.items[t].bond].d_node;
+            a_dimension(self.d_nodes[item].kind)
+                && !self.dimension_has_variable(item)
+                && self
+                    .equal_size_of_d(item)
+                    .is_some_and(|size| self.equal_size(size).zero == Some(true))
+        })
     }
 
     /// `DCM2_d_node::affine_invariant()` (0x4083b0): the types 4 and 6. O(1).

@@ -132,6 +132,10 @@ pub struct PlanState {
     /// `DCM2_add_implied_line_point_coincidences` (0x9f2340) puts into the loop list of the partition (+256): the calls
     /// on each loop before the make and the new COINCIDENT. `clean_up_nodes` (0x640850) empties the loop list.
     pub implied_coincidence_loops: Vec<super::graph_rules::IdenticalCircleLoop>,
+    /// The `DCM2_constraint_loop` objects ("imply_ed_case_2") that `imply_ed_constraints_case_2` (0x8ce850) puts into
+    /// the loop list of the partition (+256): the calls on each loop after the make, and the new IDENTICAL.
+    /// `clean_up_nodes` (0x640850) empties the loop list.
+    pub zero_equal_distance_loops: Vec<super::graph_rules::IdenticalCircleLoop>,
     /// The nodes with the bit of the `DCM2_auto_reset_flag` of `resolve_more` (0x64a0a0, the decompiled line 212):
     /// `resolve_level` (0x637bb0) marks a node with a low s index in the singular mode, and `DCM2_scalable` reads the
     /// flag. The destructor at the end of `resolve_more` clears the bit of each node.
