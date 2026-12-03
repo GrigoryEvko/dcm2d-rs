@@ -221,8 +221,9 @@ impl<F: Application> System<F> {
     /// 5. Path 2: a TANGENT (7) D, `concentric(w, v)`, and a circle w.
     /// 6. Path 3: a COINCIDENT (6) D and a point w: [`Self::concentric_circles_through_point`].
     ///
-    /// The tests occur in the sequence of the original: `causes_tc_contradiction` can read a part child, which sends
-    /// callbacks.
+    /// With a part child in the partition, the tests occur in the sequence of the original: `causes_tc_contradiction`
+    /// can read a part child, which sends callbacks. With no part child, the port tests `causes_tc_contradiction`
+    /// only when path 1 or path 2 agrees, because only its result acts.
     ///
     /// # Panics
     ///
@@ -274,17 +275,24 @@ impl<F: Application> System<F> {
         }
         let w_circle = circle_kind(w_kind);
         // Decompiled lines 179 thru 183: `allowed_implication`, then `causes_tc_contradiction`, then the type 42. The
-        // contradiction test can read a part child (`make_equivalent` of `between_fixed_consistent`), thus it occurs
-        // before the tests of the paths, as in the original (measured with `gdb` in the CAD model of the seed 18140).
+        // contradiction test can read a part child (`make_equivalent` of `between_fixed_consistent`), thus with a part
+        // child in the partition it occurs before the tests of the paths, as in the original (measured with `gdb` in
+        // the CAD model of the seed 18140). Its only other effect is the result, which acts only on the paths 1 and 2:
+        // with no part child the port tests it after the paths, and a path that the port does not have (for example
+        // `make_equivalent` of some classes) does not stop a rule that does not act.
+        let eager = self.partition_has_part_child(p);
         if w_circle
             && (!self.allowed_implication(v, w)
-                || self.causes_circle_identical_contradiction(p, v, w)
+                || (eager && self.causes_circle_identical_contradiction(p, v, w))
                 || kind.0 == PATTERN_STAR_D)
         {
             return false;
         }
         let path_1 = self.concentric(v, w) && self.equal_radius_classes(v, w);
         let path_2 = kind == ConstraintKind::TANGENT && self.concentric(w, v) && w_circle;
+        if !eager && (path_1 || path_2) && w_circle && self.causes_circle_identical_contradiction(p, v, w) {
+            return false;
+        }
         if path_1 {
             let steps = vec![
                 CircleLoopStep::Path(v, w, GComp::POSITION),
@@ -316,6 +324,14 @@ impl<F: Application> System<F> {
             .or_else(|| self.ert_star_of_d(d))
             .and_then(|star| self.star_partner_of(star, self.bonds[h].g_node))
             .expect("DCM2_h_node::star_partner (0x61dd70) of a d node of the type 42 gives the other end of its star")
+    }
+
+    /// `true` if the unknown list of `p` has a part child with no cache, whose reads make the sequence of the tests
+    /// visible. O(n).
+    fn partition_has_part_child(&self, p: Id<Partition>) -> bool {
+        nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .any(|g| self.geometry(g).frustum_reads)
     }
 
     /// `DCM2_g_node::causes_tc_contradiction(w, IDENTICAL)` (0x5e6ac0) of the circle `v` with the active tt of `p`
@@ -367,10 +383,14 @@ impl<F: Application> System<F> {
                 continue;
             }
             let fixed_sets = self.fixed_set_node(x, None).is_some() && self.fixed_set_node(v, None).is_some();
+            // The sequence of the original (decompiled lines 318 thru 325) with a part child: refer to
+            // `identical_circle_bond`.
+            let eager = self.partition_has_part_child(p);
             if fixed_sets
                 || !self.allowed_implication(v, x)
-                || self.causes_circle_identical_contradiction(p, v, x)
+                || (eager && self.causes_circle_identical_contradiction(p, v, x))
                 || !self.concentric(x, v)
+                || (!eager && self.causes_circle_identical_contradiction(p, v, x))
             {
                 continue;
             }
