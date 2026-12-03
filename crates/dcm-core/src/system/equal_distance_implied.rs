@@ -18,7 +18,7 @@
 //! | `imply_ed_constraints_from_points` (0x8ca690): a COINCIDENT | 8 | 6 | 2 | open |
 //! | `imply_ed_case_18` (0x8c0990) | 6 | 4 | 5 | open |
 //! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | open |
-//! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | open |
+//! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | port ([`System::imply_ed_constraints_case_2`]) |
 //! | `imply_ed_case_9` (0x8c2040) | 1 | 0 | 0 | open |
 //! | `imply_ed_case_5` (0x8c4aa0) | 0 | 1 | 0 | open |
 //! | `imply_ed_constraints_case_23` (0x8c3510): an IDENTICAL | 0 | 0 | 0 | port ([`System::imply_ed_constraints_case_23`]) |
@@ -55,7 +55,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::imply_ed_constraints_case_1`] and [`Self::imply_ed_constraints_case_23`].
+    /// As [`Self::imply_ed_constraints_case_1`], [`Self::imply_ed_constraints_case_2`], and
+    /// [`Self::imply_ed_constraints_case_23`].
     pub(crate) fn constraints_implied_by_equal_distances(&mut self, p: Id<Partition>) -> bool {
         let list = self.partitions[p].system_dimensions;
         if nodes_of(&self.d_nodes, &self.d_lists, list).is_empty()
@@ -64,9 +65,10 @@ impl<F: Application> System<F> {
             return false;
         }
         let case_1 = self.imply_ed_constraints_case_1(p);
+        let case_2 = self.imply_ed_constraints_case_2(p);
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
-        case_1 || case_23 || midpoints
+        case_1 || case_2 || case_23 || midpoints
     }
 
     /// The static `imply_ed_constraints_case_23(unknown_list, system_dimension_list, count, global data)` (0x8c3510):
