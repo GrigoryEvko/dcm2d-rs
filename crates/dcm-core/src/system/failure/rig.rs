@@ -22,6 +22,7 @@ use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
 use crate::system::System;
 use crate::system::compute::ln_projected_point;
+use crate::system::no_cache::LineRead;
 use crate::system::nodes::GNode;
 use crate::system::prepare::maxsd;
 
@@ -571,7 +572,10 @@ impl<F: Application> System<F> {
     /// - A point (`DCM2_point::rigid_body`, 0x5b7e70) and a circle (`DCM2_circle::rigid_body`, 0x5b8180): the cached
     ///   point or centre, with `apply(p, E)`. The kind is 2, and the direction is zero.
     /// - A line (`DCM2_line::rigid_body`, 0x5ba570): the cached base point with `apply(p, E)`, and the rotation of the
-    ///   normalised cached direction d: `((d.y·s) + (d.x·c), (d.y·c) + (d.x·(−s)))`. The kind is 1.
+    ///   normalised cached direction d: `((d.y·s) + (d.x·c), (d.y·c) + (d.x·(−s)))`. The kind is 1. A part child with
+    ///   no cache uses `DCM2_geometry::rigid_body` (0x5b2aa0) with the same arithmetic: it reads the base point, then
+    ///   the direction through the application (measured with `gdb` in the wide model of the seed 5876, size 30, from
+    ///   `rigid_symmetric_set` of `set_not_consistent`).
     ///
     /// # Panics
     ///
@@ -589,6 +593,9 @@ impl<F: Application> System<F> {
             (GeometryKind::POINT, GeometryValue::Point { position }) => point(position),
             (GeometryKind::CIRCLE, GeometryValue::Circle { centre, .. }) => point(centre),
             (GeometryKind::LINE, GeometryValue::Line { point, direction }) => {
+                // A part child is a plain geometry: `DCM2_geometry::rigid_body` (0x5b2aa0) reads slot 408 (the base
+                // point), then slot 416 (the direction, normalised), and each read calls the application.
+                self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
                 let d = direction.normalised();
                 RigidBody {
                     point: t.apply_with_tolerance(point, tol),

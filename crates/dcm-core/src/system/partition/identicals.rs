@@ -21,6 +21,7 @@ use dcm_frustum::app::Application;
 use super::BetweenFixed;
 use crate::branch;
 use crate::construct::identical::identical;
+use crate::construct::spline_root::PN_DEFAULT;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
@@ -219,23 +220,19 @@ impl<F: Application> System<F> {
     /// `add_concentrics` does not test it (seed 5111: A1 is [point 1], A2 is [circle 2], and the CONCENTRIC of point 1
     /// and circle 2 has the flags 0x100 and the properties 2).
     ///
+    /// A part child with no cache (`frustum_reads`) calls the application at each read of the make. In the CAD model
+    /// of the seed 33611 (size 30), the COINCIDENT of a part child and a fixed line reads the part child in this
+    /// sequence: `load_into_bond` of `DCM2_rigid_set_g_root` (the direction, then the base point),
+    /// `DCM2_r_l_l_d` (the base point), `DCM2_dm_line_line_root` (the direction), `DCM2_dir_type_class::satisfied`
+    /// (the direction), and `DCM2_pos_type_class::satisfied` (`DCM2_geometry::identical` of the line class: the
+    /// direction, then the base point). Measured with `gdb` in the CAD model of the seed 17186 (size 30), for two part
+    /// children: `load_into_bond` reads the two directions, then the base point of the own line, then the base point
+    /// of the far line.
+    ///
     /// # Panics
     ///
-    /// For a part child with no cache (`frustum_reads`): the reads of `make_constraint` (slot 326
-    /// `load_into_bond`, `DCM2_rigid_set_g_root`, and `DCM2_pos_type_class::satisfied` with
-    /// `DCM2_geometry::identical`) are not ported (measured with `gdb` in the generated CAD model of the seed 6391:
-    /// the original reads the base points of the two lines in the opposite order, and reads the two lines again in
-    /// `DCM2_pos_type_class::satisfied`). In the CAD model of the seed 33611 (size 30), the COINCIDENT of a part child
-    /// and a fixed line reads the part child in this sequence: `load_into_bond` of `DCM2_rigid_set_g_root` (the
-    /// direction, then the base point), `DCM2_r_l_l_d` (the base point), `DCM2_dm_line_line_root` (the direction),
-    /// `DCM2_dir_type_class::satisfied` (the direction), and `DCM2_pos_type_class::satisfied` (the direction, then
-    /// the base point). The port stops in `DCM2_pos_type_class::satisfied` of two lines (task B.5) after the make.
+    /// As [`Self::make_between_fixed`].
     fn make_fixed_identical(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
-        assert!(
-            !self.geometry(a1).frustum_reads && !self.geometry(a2).frustum_reads,
-            "the reads of a part child with no cache in make_constraint of make_identical (0x258d00) are not ported: \
-             task K.3"
-        );
         self.make_between_fixed(b, a1, a2, ConstraintKind::COINCIDENT);
         if self.geometry(a1).kind == GeometryKind::LINE {
             self.make_between_fixed(b, a1, a2, ConstraintKind::PARALLEL);
@@ -244,21 +241,32 @@ impl<F: Application> System<F> {
 
     /// `DCM2_identity_finder::equivalence_measure(g, &m)` (0x48a0f0) with the reference point (0, 0): the distance
     /// from the reference point to the projection of the reference point onto a line (`DCM2_ln_projected_point`), or
-    /// to the value of the geometry (slot 169 with `true`) for the other types. O(1).
+    /// to the value of the geometry (slot 169 with `true`) for the other types. O(1), or O(p²) in the degree p of a
+    /// spline.
+    ///
+    /// A spline (the type 5) gives no distance: slot 66 gives the limits (hi, lo), and slot 61 (with `transformed`
+    /// and the side 2) the points P(hi) and P(lo). The measure is the x of P(hi) if P(hi).x < P(lo).x − L (`cmpltsd`
+    /// and `blendvpd`, thus a NaN gives P(lo).x), else the x of P(lo). L is the linear resolution (manager globals
+    /// +88).
     ///
     /// # Panics
     ///
-    /// For a spline (the start and the end of the curve, slots 66 and 61: task B.3), and where
-    /// [`crate::construct::geometry::BondGeometry::value`] panics.
+    /// Where [`crate::construct::geometry::BondGeometry::value`] and
+    /// [`crate::construct::geometry::BondGeometry::spline_evaluator`] panic.
     fn equivalence_measure(&self, g: Id<GNode>) -> f64 {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
         let point = match geometry.kind {
             GeometryKind::LINE => ln_projected_point(Vec2::ZERO, &geometry, &view),
             GeometryKind::SPLINE => {
-                panic!(
-                    "the measure of a spline in DCM2_identity_finder::equivalence_measure (0x48a0f0) comes with task B.3"
-                )
+                let limits = geometry.spline_limits();
+                let hi = geometry.spline_evaluator(&view, limits.hi, true, PN_DEFAULT).point;
+                let lo = geometry.spline_evaluator(&view, limits.lo, true, PN_DEFAULT).point;
+                return if hi.x < lo.x - self.globals.resolutions.linear {
+                    hi.x
+                } else {
+                    lo.x
+                };
             }
             _ => geometry.value(&view),
         };
@@ -278,55 +286,38 @@ impl<F: Application> System<F> {
     /// [`Self::stack_identical`] reads it again. Measured with `gdb` in the generated CAD model of the seed 154 (the
     /// size 30), for two part children in the identity finders of `partition()` and of `prune_overconstrained`.
     ///
-    /// A spline gets no entry if it is the only spline of the list. Its measure needs the evaluation of the curve, and it
-    /// cannot be identical to a geometry of a different type: `DCM2_splines_identical` (0x5c1400) gives 0 if the second
-    /// geometry is not a spline, and `identical` gives `false` for two different types. The bands of the other entries
-    /// do not change if no measure is NaN.
+    /// A spline gets an entry with its measure (refer to [`Self::equivalence_measure`]). The entry changes the
+    /// sequence of the heap sort, thus the sequence of the tests of the other entries with equal measures (measured with
+    /// `gdb` in the wide model of the seed 7710, size 30: the entries of a spline and three lines with the measure 0).
     ///
     /// # Panics
     ///
-    /// For two splines, for a NaN measure in a list with a spline, and for the panics of
-    /// [`Self::equivalence_measure`].
+    /// For the panics of [`Self::equivalence_measure`].
     pub(super) fn identity_finder(&self, nodes: &[Id<GNode>]) -> IdentityFinder {
         let held: Vec<Id<GNode>> = nodes
             .iter()
             .copied()
             .filter(|&g| self.geometries[self.g_nodes[g].geometry].type_bit & FINDER_TYPES != 0)
             .collect();
-        let splines = held
-            .iter()
-            .filter(|&&g| self.geometry(g).kind == GeometryKind::SPLINE)
-            .count();
-        assert!(
-            splines < 2,
-            "DCM2_splines_identical (0x5c1400) of two fixed splines in add_identicals (0x259230) comes with task B.3"
-        );
         // `filter` reads the measure of each node from the top, and `initialise` reads it again. A geometry with a cache
         // gives the same value two times. A part child calls the application at each read (0x5b4110), and so does a
         // parametric curve of the application (`DCM2_parametric::value`, 0x76d280, evaluates the curve at its lower
         // limit, measured with `gdb` in `cb_parametric_closed`).
         for &g in &held {
             let kind = self.geometry(g).kind;
-            if kind != GeometryKind::SPLINE && (self.geometry(g).frustum_reads || kind == GeometryKind::PARAMETRIC) {
+            if self.geometry(g).frustum_reads || kind == GeometryKind::PARAMETRIC {
                 let _ = self.equivalence_measure(g);
             }
         }
         let mut entries = Vec::with_capacity(held.len());
         for (i, &g) in held.iter().enumerate() {
             let index = i32::try_from(i).expect("the finder count fits in an int");
-            if self.geometry(g).kind == GeometryKind::SPLINE {
-                continue;
-            }
             entries.push(FinderEntry {
                 node: g,
                 measure: self.equivalence_measure(g),
                 index,
             });
         }
-        assert!(
-            splines == 0 || entries.iter().all(|e| !e.measure.is_nan()),
-            "a NaN measure of the identity finder (0x48ac20) in a list with a fixed spline is not ported: task B.3"
-        );
         heapsort(&mut entries, value_sort);
         IdentityFinder { entries }
     }
@@ -341,11 +332,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline g, and where `identical` panics.
+    /// Where [`Self::equivalence_measure`] and `identical` panic: for example two splines in one band
+    /// (`DCM2_splines_identical`, task B.3).
     pub(super) fn stack_identical(&self, finder: &IdentityFinder, g: Id<GNode>) -> Vec<Id<GNode>> {
         let entries = &finder.entries;
-        if entries.is_empty() || self.geometry(g).kind == GeometryKind::SPLINE {
-            // A spline query finds no partner: the other spline of a list stops in `identity_finder`.
+        if entries.is_empty() {
             return Vec::new();
         }
         let globals = self.bond_globals();
@@ -560,11 +551,28 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the reads of a part child with no cache in make_constraint of make_identical")]
-    fn an_identical_part_child_stops_at_its_task() {
+    fn the_identical_of_a_part_child_reads_it_in_the_make() {
+        use crate::system::nodes::Geometry;
+        // The line 1, and the part child of the line 2 on the same line.
         let (mut s, g, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([3.0, 1.0], [1.0, 0.0])]);
-        s.geometry_mut(g[1]).frustum_reads = true;
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let child = s.insert_g_node(Geometry::part_copy_of(s.geometry(g[1])), bonds);
+        s.g_nodes[child].part_parent = Some(g[1]);
+        s.g_nodes[g[1]].part_children.push(child);
+        s.g_nodes[child].fixed = s.g_nodes[g[1]].fixed;
+        let temp = s.temporary_list();
+        s.ph(g[1], temp);
+        s.ph(child, list);
+        s.app.take_log();
         s.add_identicals_of_list(b, list);
+        s.send_frustum_reads();
+        let (p, d) = ("line_point(2)", "line_direction(2)");
+        // The finder (four reads), then the query of the child: its measure, its direction, and its base point in
+        // `DCM2_geometry::identical`. The other reads come from the make of the COINCIDENT and the PARALLEL of the
+        // child and the line 1.
+        assert_eq!(s.app.take_log(), [p, d, p, d, p, d, d, p, d, p, d, p, d, d, d]);
+        assert_eq!(d_list(&s, b.list).len(), 2);
+        s.assert_no_frustum_reads();
     }
 
     #[test]

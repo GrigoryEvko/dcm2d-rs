@@ -509,7 +509,10 @@ impl<F: Application> System<F> {
             let view = globals.view;
             let d1 = gg.line_direction(&view, true, true);
             let d2 = fg.line_direction(&view, true, true);
-            let w = fg.line_base_point(&view) - gg.line_base_point(&view);
+            // The decompiled lines 93 thru 96: slot 408 (the base point) of the own geometry is read before the
+            // base point of the far geometry. A part child calls the application at each read.
+            let own_point = gg.line_base_point(&view);
+            let w = fg.line_base_point(&view) - own_point;
             let dot = (d1.x * d2.x) + (d1.y * d2.y);
             let cross = d1.cross(w);
             let [h1, h2] = line_distance_half_spaces(dot, cross, globals.angular, globals.linear, own.half_spaces);

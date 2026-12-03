@@ -384,10 +384,12 @@ pub struct Partition {
     pub angle_handler: Option<compute::steps::AngleStepHandler>,
     /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
     pub solved_statuses_set: bool,
-    /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. `evaluate`
-    /// writes 0.
+    /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. The
+    /// constructor (0x63f36b) writes 1, and `evaluate` writes 0. Measured with `gdb` in the API model of seed 1425: a
+    /// partition that `DCM_move_and_evaluate` makes and does not solve is stale in the next `DCM_check_directed`.
     pub stale: bool,
-    /// The byte +2806: `evaluate` and `re_evaluate_compute` write 1 at the end of a solve. The reader is not known.
+    /// The byte +2806: the constructor writes 1, and `evaluate` and `re_evaluate_compute` write 1 at the end of a
+    /// solve. The reader is not known.
     pub evaluated: bool,
     /// The dword +2796: `tidy_up` writes 1. The reader is not known.
     pub tidied: bool,
@@ -596,8 +598,10 @@ impl Partition {
             compute_complete: false,
             angle_handler: None,
             solved_statuses_set: false,
-            stale: false,
-            evaluated: false,
+            // The constructor writes the word 0x101 at +2805 (0x63f36b): a new partition is stale until its first
+            // solve.
+            stale: true,
+            evaluated: true,
             tidied: false,
             check_constraints: false,
             plan: plan::PlanState::default(),

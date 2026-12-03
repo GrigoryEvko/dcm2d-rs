@@ -8,16 +8,45 @@
 
 use std::collections::HashSet;
 
+use d3u::geom::Vec2;
+
 use super::{Ctf, not_ported};
+use crate::construct::geometry::BondGeometry;
+use crate::construct::midstar::lines_intersect;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::model::status::NodeStatus;
 use crate::system::System;
+use crate::system::effectively_fixed::geometries_coincident;
 use crate::system::nodes::{DNode, FixedState, GNode};
 use dcm_frustum::app::Application;
 
 /// The type bits of the set nodes (`0x4000380`): the scalable sets and the sets
 const SET_TYPE_BITS: u32 = 0x400_0380;
+
+/// The state of `DCM2_concentric_set_pruner` (+24) for `prune_pl`, with the geometry that it keeps.
+#[derive(Clone, Copy, Debug, Default)]
+enum PlState {
+    /// 0: no line yet
+    #[default]
+    Start,
+    /// 1: the base point and the direction of the line of the first call (+32)
+    Line(Vec2, Vec2),
+    /// 2: the intersection of two lines (the point +40)
+    Point(Vec2),
+}
+
+/// The state of `prune_pl` in one call of `prune_stack` (0x4f48c0): the state of the pruner and the d nodes with the
+/// flag of the call.
+#[derive(Debug, Default)]
+struct PlPruner {
+    /// The state (+24) and its geometry
+    state: PlState,
+    /// The d nodes that `prune_pl` flags
+    flagged: HashSet<Id<DNode>>,
+}
 
 /// The type bits of the geometries (`0xF047F`): the test before `analyse_node` (0x4fa5a0)
 const GEOMETRY_TYPE_BITS: u32 = 0xF_047F;
@@ -279,14 +308,19 @@ impl<F: Application> System<F> {
 
     /// `DCM2_concentric_set_pruner::prune_stack(stack)` (0x4f48c0): for each circle or fixed radius circle of the
     /// stack with no flag, from the top: flag its identicals, then for each active TANGENT bond to a line that is
-    /// identical to a fixed node, each active COINCIDENT bond to a point that is identical to a fixed node. A
-    /// coincident line and point give `prune_pl`. O(n · b²).
+    /// identical to a fixed node, each active COINCIDENT bond to a point that is identical to a fixed node. If
+    /// `DCM2_geometries_coincident(line, point, L, A)` (0x5c4ab0) is true, `prune_pl` ([`Self::ctf_prune_pl`]) acts
+    /// on the TANGENT and the COINCIDENT, with the count of the calls of `prune_pl` for the circle. O(n · b²).
+    ///
+    /// The state of the pruner (+24, and the line +32 and the point +40) starts again at each call. The flag of the
+    /// call (`DCM2_auto_reset_flag`) holds the identicals and the d nodes that `prune_pl` flags.
     ///
     /// # Panics
     ///
-    /// At `DCM2_geometries_coincident` of such a line and point (0x4f4c25): no measured model reaches it (task K.3).
-    fn ctf_prune_concentric_stack(&self, stack: &[Id<GNode>]) {
+    /// As [`Self::ctf_prune_pl`].
+    fn ctf_prune_concentric_stack(&mut self, stack: &[Id<GNode>]) {
         let mut flag = HashSet::new();
+        let mut pruner = PlPruner::default();
         for &g in stack.iter().rev() {
             if !matches!(
                 self.geometry(g).kind,
@@ -303,22 +337,109 @@ impl<F: Application> System<F> {
             }
             let mut coincidents = Vec::new();
             self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut coincidents);
+            let mut count = 0;
             for &t in tangents.iter().rev() {
                 let line = self.other_node(t);
                 if self.geometry(line).kind != GeometryKind::LINE || !self.ctf_identical_to_fixed(line) {
                     continue;
                 }
+                let tangent = self.bonds[t].d_node;
                 for &c in coincidents.iter().rev() {
                     let point = self.other_node(c);
-                    if self.geometry(point).kind == GeometryKind::POINT && self.ctf_identical_to_fixed(point) {
-                        not_ported(
-                            "DCM2_geometries_coincident and prune_pl of DCM2_concentric_set_pruner",
-                            0x4f_4c25,
-                        );
+                    if self.geometry(point).kind != GeometryKind::POINT || !self.ctf_identical_to_fixed(point) {
+                        continue;
+                    }
+                    let coincident = self.bonds[c].d_node;
+                    let view = self.bond_globals().view;
+                    let r = self.globals.resolutions;
+                    let (l, p) = (self.bond_geometry(line), self.bond_geometry(point));
+                    if geometries_coincident(&l, &p, r.linear, r.angular, &view) {
+                        count += 1;
+                        self.ctf_prune_pl(&mut pruner, [tangent, coincident], [point, line], count);
                     }
                 }
             }
         }
+    }
+
+    /// `DCM2_concentric_set_pruner::prune_pl(tangent, coincident, point, line, count, flag)` (0x4e9990). O(1).
+    ///
+    /// The line L of the call goes through the point (slot 169 with `true`), with the direction `!u`
+    /// (`D3U_vec2::operator!`, (u.y, −u.x)), u = `D3U_normalise` of the direction of the line (slot 52 with `(true,
+    /// true)`). Then, by the state of the pruner:
+    ///
+    /// - 0: the state becomes 1, L is kept, and the TANGENT gets the flag.
+    /// - 1: if `DCM2_lines_intersect` of the kept line and L gives a point x, the state becomes 2, x is kept, and the
+    ///   two d nodes get the flag. Else, if the two lines are coincident and the COINCIDENT has no flag, the COINCIDENT
+    ///   gets slot 58 (`prune`) with the status 14.
+    /// - 2: if x and L are coincident, the COINCIDENT gets slot 58 with 14. Then, if `count` is more than 1 and the
+    ///   TANGENT has no flag, the TANGENT gets slot 58 with 14.
+    ///
+    /// Each coincident test is `DCM2_geometries_coincident` with the linear and the angular resolutions.
+    ///
+    /// # Panics
+    ///
+    /// For a pruned d node with a helper object (+288) or with its own slot 58 (task B.5), and for the panics of
+    /// [`Self::prune_without_t_nodes`].
+    fn ctf_prune_pl(
+        &mut self,
+        pruner: &mut PlPruner,
+        [tangent, coincident]: [Id<DNode>; 2],
+        [point, line]: [Id<GNode>; 2],
+        count: i32,
+    ) {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let p = self.bond_geometry(point).value(&view);
+        let u = self.bond_geometry(line).line_direction(&view, true, true).normalised();
+        let n = Vec2::new(u.y, -u.x);
+        let new_line = |point: Vec2, direction: Vec2| {
+            BondGeometry::new(GeometryKind::LINE, GeometryValue::Line { point, direction })
+        };
+        let new = new_line(p, n);
+        match pruner.state {
+            PlState::Start => {
+                pruner.state = PlState::Line(p, n);
+                pruner.flagged.insert(tangent);
+            }
+            PlState::Line(q, m) => {
+                let kept = new_line(q, m);
+                if let Some(x) = lines_intersect(&kept, &new, &view) {
+                    pruner.state = PlState::Point(x);
+                    pruner.flagged.insert(tangent);
+                    pruner.flagged.insert(coincident);
+                } else if geometries_coincident(&kept, &new, r.linear, r.angular, &view)
+                    && !pruner.flagged.contains(&coincident)
+                {
+                    self.ctf_prune_14(coincident);
+                }
+            }
+            PlState::Point(x) => {
+                let kept = BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: x });
+                if geometries_coincident(&kept, &new, r.linear, r.angular, &view) {
+                    self.ctf_prune_14(coincident);
+                    if count > 1 && !pruner.flagged.contains(&tangent) {
+                        self.ctf_prune_14(tangent);
+                    }
+                }
+            }
+        }
+    }
+
+    /// D node slot 58 (`DCM2_d_node::prune`, 0x4145f0) with the status 14: with no helper object (+288),
+    /// `prune_without_t_nodes(14)`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a helper object or with its own slot 58 (task B.5).
+    fn ctf_prune_14(&mut self, d: Id<DNode>) {
+        self.stop_at_override(d, 58);
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) in prune_pl (0x4e9990) of \
+             DCM2_concentric_set_pruner comes with task B.5"
+        );
+        let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
     }
 
     /// `DCM2_concentric_set_pruner::identical_to_fixed(g)` (0x4e0c20): `true` if `g` is fixed, or if one of its
@@ -433,10 +554,37 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_geometries_coincident and prune_pl of DCM2_concentric_set_pruner (0x4f4c25)")]
-    fn the_concentric_pruner_stops_at_a_fixed_point_on_the_tangent_line() {
+    fn the_first_prune_pl_of_a_fixed_point_on_the_tangent_line_prunes_nothing() {
         let (mut s, [c1, _]) = circle_on_line_and_point(true);
         let ctf = ctf_of(&s, c1);
         s.ctf_concentric_set_pruner(&ctf);
+        // `prune_pl` keeps the line of the first call and flags the TANGENT.
+        assert!(s.d_nodes.iter().all(|(_, d)| !s.bonds[d.bonds[0]].passive));
+    }
+
+    #[test]
+    fn prune_pl_in_the_state_2_prunes_a_coincident_at_the_point() {
+        let (mut s, [c1, _]) = circle_on_line_and_point(true);
+        let [tangent, coincident] = [ConstraintKind::TANGENT, ConstraintKind::COINCIDENT].map(|k| {
+            s.d_nodes
+                .iter()
+                .find(|(_, d)| d.kind == k)
+                .map(|(id, _)| id)
+                .expect("the d node")
+        });
+        let point = s.bonds[s.d_nodes[coincident].bonds[1]].g_node;
+        let line = s.bonds[s.d_nodes[tangent].bonds[1]].g_node;
+        assert_eq!(s.geometry(point).kind, GeometryKind::POINT);
+        assert_eq!(s.geometry(line).kind, GeometryKind::LINE);
+        let _ = c1;
+        // The kept point (0, 1) is on the line through the point (0, 1), thus the COINCIDENT goes. The count 1 keeps
+        // the TANGENT.
+        let mut pruner = PlPruner {
+            state: PlState::Point(Vec2::new(0.0, 1.0)),
+            flagged: HashSet::new(),
+        };
+        s.ctf_prune_pl(&mut pruner, [tangent, coincident], [point, line], 1);
+        assert!(s.bonds[s.d_nodes[coincident].bonds[0]].passive);
+        assert!(!s.bonds[s.d_nodes[tangent].bonds[0]].passive);
     }
 }

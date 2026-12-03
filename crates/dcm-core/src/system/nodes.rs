@@ -259,6 +259,27 @@ impl Geometry {
     pub const fn inverted(&self) -> bool {
         self.inversion_376 & 4 != 0
     }
+
+    /// `DCM2_geometry::just_inverted(last)` (0x663920): bit 2 of [`Self::inversion_376`] differs from bit 1 (for the
+    /// last status 1, `inter`) or from bit 0 (for each other last status).
+    #[must_use]
+    pub const fn just_inverted(&self, inter: bool) -> bool {
+        let stored = if inter {
+            self.inversion_376 >> 1
+        } else {
+            self.inversion_376
+        };
+        (stored ^ (self.inversion_376 >> 2)) & 1 != 0
+    }
+
+    /// `DCM2_geometry::revert_inversion_flag()` (0x663710): for a circle (the type bits 0x404), bit 2 of
+    /// [`Self::inversion_376`] gets the value of bit 1.
+    pub const fn revert_inversion_flag(&mut self) {
+        if self.type_bit & 0x404 != 0 {
+            let word = self.inversion_376;
+            self.inversion_376 = if word & 2 == 0 { word & !4 } else { word | 4 };
+        }
+    }
 }
 
 /// Bit 3 of the g node flag word +492 ([`GNode::flags_492`]). `DCM2_g_node::unmovable` (0x5e6530) reads it: with the
