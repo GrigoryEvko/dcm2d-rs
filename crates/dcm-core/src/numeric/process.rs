@@ -369,7 +369,7 @@ impl<F: Application> System<F> {
                 self.set_anti_coi(s, i);
             }
             let g = s.g[i].node;
-            let k = self.n_freedoms(g);
+            let k = self.subdiagram_n_freedoms(s, g);
             for c in 0..k {
                 let r = &mut s.g[i];
                 if r.index == 0 {
@@ -523,7 +523,7 @@ impl<F: Application> System<F> {
         for i in 0..s.g.len() {
             let g = s.g[i].node;
             self.set_anti_coi(s, i);
-            for c in 0..self.n_freedoms(g) {
+            for c in 0..self.subdiagram_n_freedoms(s, g) {
                 let r = &mut s.g[i];
                 if r.fixed[c] != 0 {
                     r.columns[c] = next_fixed;

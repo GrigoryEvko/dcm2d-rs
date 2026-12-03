@@ -289,6 +289,8 @@ impl<F: Application> System<F> {
     ///   − r(a))` (slot 54, `b` first) with the tolerance E.
     /// - An ellipse (3): `DCM2_gm_make_parallel(a, b, 1)` as for a line, the translation of the centres as for a
     ///   circle, then `then_offset_1(a(b) − a(a))` and `then_offset_2(b(b) − b(a))` (slots 57 and 58, `b` first).
+    /// - A parametric curve or a spline (4, 5, the label 19): `DCM2_gm_make_parallel(a, b, 1)` as for a line, then the
+    ///   translation of the values (slot 169, `a` first) as for a point.
     ///
     /// # Panics
     ///
@@ -346,6 +348,15 @@ impl<F: Application> System<F> {
                 let delta = minor - self.bond_geometry(a).ellipse_minor_radius(&view, true);
                 self.then_offset_2(a, delta);
             }
+            4 | 5 => {
+                let mut t = Transform2d::IDENTITY;
+                self.t_make_parallel(a, b, ParallelMode::Root(1), &mut t);
+                self.gm_transform(a, &t);
+                let view = self.bond_globals().view;
+                let p = self.bond_geometry(a).value(&view);
+                let q = self.bond_geometry(b).value(&view);
+                self.geometry_mut(a).slots.slots[slot].then_translate(q - p);
+            }
             kind => panic!(
                 "DCM2_gm_make_identical (0x5c75b0) of a child record of the type {kind} in align_children (0xaae6e0) \
                  comes with task N.6 (part b)"
@@ -383,10 +394,12 @@ impl<F: Application> System<F> {
     /// - An ellipse (3): `DCM2_t_make_parallel(child, parent, 1, T)` (0xb1ed50), the translation of the centres as for
     ///   a circle, then `then_offset_1(a(parent) − a(child))` and `then_offset_2(b(parent) − b(child))` (slots 57 and
     ///   58 with `true`, the parent first). `centre_only` has no effect.
+    /// - A parametric curve, a spline, or a conic (4, 5, 6): `DCM2_t_make_parallel(child, parent, 1, T)`, then the
+    ///   translation of the values (slot 169, the child first), as for a circle.
     ///
     /// # Panics
     ///
-    /// For the other types (the curves, the sets, and the patterns).
+    /// For the other types (the sets and the patterns).
     fn collapse_transform(&self, child: Id<GNode>, parent: Id<GNode>, centre_only: bool) -> Transform2d {
         let globals = self.bond_globals();
         let view = globals.view;
@@ -410,6 +423,11 @@ impl<F: Application> System<F> {
                 offset_1(&mut t, major - a.ellipse_major_radius(&view, true));
                 let minor = b.ellipse_minor_radius(&view, true);
                 then_offset_2(&mut t, minor - a.ellipse_minor_radius(&view, true));
+            }
+            4..=6 => {
+                self.t_make_parallel(child, parent, ParallelMode::Root(1), &mut t);
+                let p = a.value(&view);
+                t.then_translate(b.value(&view) - p);
             }
             kind => panic!(
                 "DCM2_t_make_identical (0xb21190) of a child record of the type {kind} in remove_children (0xac7520) \
