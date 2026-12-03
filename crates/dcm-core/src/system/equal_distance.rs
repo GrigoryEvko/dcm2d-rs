@@ -44,6 +44,15 @@ const FOUR_ENDS: usize = 4;
 const SHARED_ENDS: usize = 3;
 /// The maximum number of equal sizes of a partition in the measured configurations of the guard of the prune.
 const MEASURED_SIZES: usize = 5;
+/// The number of hes nodes of an equal size after `merge_equal_size_classes` of two equal sizes of two pairs that
+/// share one pair, in the guard of the prune.
+const MERGED_HES: usize = 4;
+/// The number of different pairs of the hes nodes of a merged equal size, in the guard of the prune.
+const MERGED_PAIRS: usize = 3;
+/// The minimum number of different ends of a merged equal size in the measured configurations of the guard.
+const MERGED_ENDS_MIN: usize = 5;
+/// The maximum number of different ends of a merged equal size in the measured configurations of the guard.
+const MERGED_ENDS_MAX: usize = 6;
 /// The type bits of a geometry with a radius, which `DCM2_equal_distance_handler::effective_value` tests (0x46eeaf).
 const RADIUS_BITS: u32 = 0x404;
 
@@ -1571,6 +1580,21 @@ impl<F: Application> System<F> {
     /// `mark_unresolvable`, slot 276 gives 4 and `distance_in_parallel` gives null for each of the four hes nodes, and
     /// `zero_value` gives 0 for the two equal sizes.
     ///
+    /// The merged configuration (task C.1if): `merge_equal_size_classes` (0x4822b0) of two equal sizes whose
+    /// EQUAL_DISTANCE constraints share one pair gives one equal size with four hes nodes on three different pairs of
+    /// points, with five or six different ends (refer to the module `equal_merge`). The 43 generated models of the
+    /// baseline d0cc9a95 that stopped here (`cad` 12, `comsol` 26, `wide` 2, `api` 3) each have one such equal size.
+    /// The probe of all the solves of each model with `gdb` puts a breakpoint on the d node constructor and
+    /// destructor, `make_passive`, `make_active`, `DCM2_d_node::prune`, `DCM2_equal_dimension_handler::prune`, the
+    /// `set_status` of a d node and of a g node, `DCM2_ap_node::passify`, the `make_constraint` functions,
+    /// `merge_type_classes`, `DCM2_bond_data::set_root`, `merge_equal_size_classes`, `new_equal_size_class`,
+    /// `mark_unresolvable`, the constructor of a `DCM2_constraint_loop`, and the g node destructor. It records the
+    /// stack of each hit under 0x644410 with an equal distance frame. In the 1487 calls of 0x644410, each such change
+    /// comes from a rule that the port has: `mark_unresolvable_equal_distances` (755 hits),
+    /// `imply_ed_constraints_case_1` and `imply_ed_case_18` (697), and `DCM2_prune_equal_distance_case_1` (645, with
+    /// `equal_bond_pruned`). With this family, 39 of the 43 models agree, and the 4 others stop at named points of
+    /// other tasks.
+    ///
     /// # Panics
     ///
     /// For a configuration that is not in the measured family, for example six equal sizes in a partition, or a hes
@@ -1581,7 +1605,8 @@ impl<F: Application> System<F> {
             p.is_some_and(|p| self.measured_equal_size(p, g)),
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (more \
              than five equal sizes in a partition, or an equal size that does not have two DISTANCE hes nodes of two \
-             points with three or four different ends) come with task B.4"
+             points with three or four different ends, or four on three pairs with five or six ends) come with task \
+             B.4"
         );
     }
 
@@ -1592,20 +1617,39 @@ impl<F: Application> System<F> {
             .filter(|&e| self.equal_size(e).kind == EqualSizeKind::Dist)
             .collect();
         let point_pairs = |e: Id<GNode>| {
-            self.point_pair_ends(e)
-                .is_some_and(|ends| (SHARED_ENDS..=FOUR_ENDS).contains(&ends.len()))
+            let hes = &self.equal_size(e).hes;
+            let Some(ends) = self.point_pair_ends(e) else {
+                return false;
+            };
+            match hes.len() {
+                2 => (SHARED_ENDS..=FOUR_ENDS).contains(&ends.len()),
+                MERGED_HES => {
+                    let mut pairs: Vec<[Id<GNode>; 2]> = Vec::with_capacity(MERGED_HES);
+                    for &d in hes {
+                        let [a, b] = self.equal_ends(d);
+                        if a == b {
+                            return false;
+                        }
+                        if !pairs.contains(&[a, b]) && !pairs.contains(&[b, a]) {
+                            pairs.push([a, b]);
+                        }
+                    }
+                    pairs.len() == MERGED_PAIRS && (MERGED_ENDS_MIN..=MERGED_ENDS_MAX).contains(&ends.len())
+                }
+                _ => false,
+            }
         };
         sizes.contains(&g) && sizes.len() <= MEASURED_SIZES && sizes.iter().all(|&e| point_pairs(e))
     }
 
-    /// The different ends of the two hes nodes of the equal size `g`, in the sequence of the hes list, if each hes
-    /// node is a DISTANCE of two points. `None` for a different shape. O(h²).
+    /// The different ends of the hes nodes of the equal size `g`, in the sequence of the hes list, if each hes node is
+    /// a DISTANCE of two points. `None` for a different shape. O(h²).
     fn point_pair_ends(&self, g: Id<GNode>) -> Option<Vec<Id<GNode>>> {
         let hes = &self.equal_size(g).hes;
         let ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
         let points = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
         let distances = hes.iter().all(|&d| self.d_nodes[d].kind == ConstraintKind::DISTANCE);
-        if hes.len() != 2 || !points || !distances {
+        if !points || !distances {
             return None;
         }
         let mut unique = Vec::with_capacity(ends.len());
@@ -2159,6 +2203,29 @@ pub(crate) mod tests {
             s.new_internal_distance(main, g[a], g[b], size, d);
         }
         s.assert_measured_equal_size(size);
+    }
+
+    /// The merged equal size of `merge_equal_size_classes`: four hes nodes on three different pairs of points with five
+    /// or six ends are in the measured family. Four different pairs, or four ends, stop.
+    #[test]
+    fn the_guard_takes_a_merged_equal_size_of_three_pairs() {
+        let take = |pairs: [[usize; 2]; 4]| {
+            let (mut s, mut g, _, d) = model(B4, &[]);
+            for (k, p) in [[7.0, 1.0], [6.0, 4.0]].into_iter().enumerate() {
+                s.app.shapes.insert(k + 5, Shape::Point(p));
+                g.push(s.add_g(AppPtr::from_addr(k + 5)).unwrap());
+            }
+            let main = s.main;
+            let size = s.new_equal_dist(main, 9);
+            for [a, b] in pairs {
+                s.new_internal_distance(main, g[a], g[b], size, d);
+            }
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.assert_measured_equal_size(size))).is_ok()
+        };
+        assert!(take([[0, 1], [2, 3], [4, 5], [2, 3]]), "six ends");
+        assert!(take([[0, 1], [1, 2], [3, 4], [1, 2]]), "five ends");
+        assert!(!take([[0, 1], [2, 3], [4, 5], [1, 2]]), "four different pairs");
+        assert!(!take([[0, 1], [2, 3], [0, 2], [2, 3]]), "four ends");
     }
 
     /// The equal distance 30 of `x2_comsol_polygon` before the step 362: the free points 1 thru 4 at the positions of
