@@ -529,12 +529,18 @@ fn partner_words(kind: GeometryKind) -> &'static str {
 /// 0: `t_pp_pp_translate`. 1: `t_ll_pp_translate`. 4 and 16: `t_pp_pl_translate`. 20: `t_pp_ll_translate`. Other
 /// indexes give [`TStatus::Failed`].
 ///
+/// The curve forms `DCM2_t_pp_ppa_translate` (0x78ec90), `DCM2_t_pp_pel_translate` (0x44dc70), and
+/// `DCM2_t_pp_lpa_translate` (0x78fb40) call `globals_seed` and then the form of [`t_2d`] with the same arguments:
+/// 12 and 48 give `t_pp_pel` for an ellipse partner (the type 3, `gm_type_f`) and else `t_pp_ppa`, 28 and 52 give
+/// `t_pp_lpa`. The bonds are in the sequence of [`t_2d`].
+///
 /// # Panics
 ///
-/// For the curve sub-cases (task G.7), and for 17 and 21: `t_ll_pl_translate` (0xb24640) and `t_ll_ll_translate`
-/// (0xb24ac0) intersect lines with `DCM2_lines_intersect` and `DCM2_ray_2d::intersects`, which this port does not
-/// have. The slice does not use the translation-only form for two bonds.
-pub fn t_2d_translate(a: &BondData, b: &BondData, root: i32, t: &mut Transform2d) -> TStatus {
+/// For the indexes 3 (`DCM2_t_papa_pp_translate`, 0x792970) and 60 (`DCM2_t_pp_papa_translate`, 0x792930): task
+/// G.7. For 17 and 21: `t_ll_pl_translate` (0xb24640) and `t_ll_ll_translate` (0xb24ac0) intersect lines with
+/// `DCM2_lines_intersect` and `DCM2_ray_2d::intersects`, which this function does not have. Also for the panics of
+/// the curve forms.
+pub fn t_2d_translate(a: &mut BondData, b: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
     match two_distance_index(a, b) {
         0 => t_pp_pp_translate(a, b, root, t, None),
         1 => t_ll_pp_translate(a, b, t),
@@ -551,11 +557,14 @@ pub fn t_2d_translate(a: &BondData, b: &BondData, root: i32, t: &mut Transform2d
             0xb2_4ac0,
             "G.5",
         ),
-        3 | 0x0C | 0x1C | 0x30 | 0x34 | 0x3C => not_ported(
-            "the curve forms of t_2d_translate (DCM2_t_pp_ppa_translate and others)",
-            0xb2_5040,
-            "G.7",
-        ),
+        3 => not_ported("DCM2_t_papa_pp_translate of t_2d_translate", 0x79_2970, "G.7"),
+        0x0C if a.gm_type_f() == GeometryKind::ELLIPSE => super::pp_pel::t_pp_pel(b, a, root, t),
+        0x30 if b.gm_type_f() == GeometryKind::ELLIPSE => super::pp_pel::t_pp_pel(a, b, root, t),
+        0x0C => super::pp_ppa::t_pp_ppa(b, a, root, t),
+        0x30 => super::pp_ppa::t_pp_ppa(a, b, root, t),
+        0x1C => super::pp_lpa::t_pp_lpa(b, a, root, t),
+        0x34 => super::pp_lpa::t_pp_lpa(a, b, root, t),
+        0x3C => not_ported("DCM2_t_pp_papa_translate of t_2d_translate", 0x79_2930, "G.7"),
         _ => TStatus::Failed,
     }
 }
@@ -1501,7 +1510,7 @@ mod tests {
         super::super::r_p_l(&mut a, None);
         super::super::r_p_l(&mut b, None);
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(t_2d_translate(&a, &b, 1, &mut t), TStatus::Exact);
+        assert_eq!(t_2d_translate(&mut a, &mut b, 1, &mut t), TStatus::Exact);
         assert_eq!(t.apply(Vec2::new(2.0, 3.0)), Vec2::new(1.0, 1.0));
         // The other form gives the same point.
         let mut u = Transform2d::IDENTITY;
@@ -1512,18 +1521,18 @@ mod tests {
     #[test]
     fn t_2d_translate_of_two_point_distances() {
         let p = point(0.0, 1.0);
-        let a = bond(p, point(-3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
-        let b = bond(p, point(3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
+        let mut a = bond(p, point(-3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
+        let mut b = bond(p, point(3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(t_2d_translate(&a, &b, 1, &mut t), TStatus::Exact);
+        assert_eq!(t_2d_translate(&mut a, &mut b, 1, &mut t), TStatus::Exact);
         assert_eq!(t.apply(Vec2::new(0.0, 1.0)), Vec2::new(0.0, 1.0));
         // Two lines (index 21) are not ported in the translation-only form.
         let l = line((0.0, 1.0), (1.0, 0.0));
-        let a = bond(l, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
-        let b = bond(l, line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::DISTANCE, 1.0);
-        let result = std::panic::catch_unwind(|| {
+        let mut a = bond(l, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        let mut b = bond(l, line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::DISTANCE, 1.0);
+        let result = std::panic::catch_unwind(move || {
             let mut t = Transform2d::IDENTITY;
-            t_2d_translate(&a, &b, 1, &mut t)
+            t_2d_translate(&mut a, &mut b, 1, &mut t)
         });
         assert!(result.is_err());
     }

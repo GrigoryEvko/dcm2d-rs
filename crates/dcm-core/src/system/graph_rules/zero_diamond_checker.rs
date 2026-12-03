@@ -24,6 +24,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::failure::rig;
 use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::patterns::{PatternTree, only_points};
 
 /// Bit 0 of the d node flag word +296: an identity d node (`identity_dnode`, 0x5ead40)
 const D_IDENTITY: u32 = 1;
@@ -816,20 +817,132 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `pattern_implies_pp_distance(a1, a2)` (0x375af0, static): `false` if `a1` or `a2` has no pattern node
-    /// (`stack_pattern_nodes`, 0x375660: the active bonds of the type 42). O(b).
+    /// `stack_pattern_nodes(g, stack)` (0x375660): the pattern node (slot 290, [`Self::bond_pattern_node`]) of each
+    /// active bond of the type 42 of `g` (`store_all_active(42)`, from the top), each node one time, in the sequence
+    /// of the pushes. O(b).
+    fn stack_pattern_nodes(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut nodes = Vec::new();
+        for h in self.active_stack(g, PATTERN_BOND) {
+            let p = self
+                .bond_pattern_node(h)
+                .expect("a bond of the type 42 has a pattern node");
+            if !nodes.contains(&p) {
+                nodes.push(p);
+            }
+        }
+        nodes
+    }
+
+    /// `pattern_implies_pp_distance(a1, a2)` (0x375af0, static): `true` if a pattern node of the two points gives a
+    /// path of patterned points from `a1` to `a2` with equal multipliers. O(t·b⁵) for t tree nodes with b bonds.
     ///
-    /// # Panics
-    ///
-    /// For two nodes with pattern nodes: the pattern trees.
+    /// 1. P1 and P2 are `stack_pattern_nodes` ([`Self::stack_pattern_nodes`]) of `a1` and `a2`. An empty list gives
+    ///    `false`. The nodes of P1 get a flag.
+    /// 2. Each node P of P2 (from the top of the stack) with the flag gets its tree `DCM2_pattern_tree(P, true,
+    ///    true, false, only_points)` ([`Self::pattern_tree_with`]). Each point N of the tree, in the sequence of its
+    ///    list, with m1 = `mult(N, a1)`, gets [`Self::pattern_path_from`]. A path gives `true`.
     fn pattern_implies_pp_distance(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
-        let has_pattern = |g: Id<GNode>| {
-            let mut bonds = Vec::new();
-            self.store_active_bonds_of_kind(g, PATTERN_BOND, None, &mut bonds);
-            !bonds.is_empty()
+        let first = self.stack_pattern_nodes(a1);
+        if first.is_empty() {
+            return false;
+        }
+        let second = self.stack_pattern_nodes(a2);
+        for &p in second.iter().rev() {
+            if !first.contains(&p) {
+                continue;
+            }
+            let tree = self.pattern_tree_with(p, Some(only_points));
+            for node in &tree.nodes {
+                let n = node.g;
+                if self.geometry(n).kind != GeometryKind::POINT {
+                    continue;
+                }
+                let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+                let Some(m1) = tree.mult(class(n), class(a1)) else {
+                    continue;
+                };
+                if self.pattern_path_from(&tree, n, a2, m1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The paths of `pattern_implies_pp_distance` (0x375af0) from the point `n` of the tree `tree` to the points X with
+    /// `equal_multipliers(P, m1, mult(X, a2))` (slot 367, [`Self::equal_multipliers`]). Each walk reads the stacks
+    /// of `store_all_active` from the top. A distance d is "definitely not zero" with
+    /// [`Self::diamond_test_definitely_non_zero_distance`]. O(b⁵).
+    ///
+    /// 1. A DISTANCE d of `n` to a point X.
+    /// 2. Each COINCIDENT of `n` to a line L:
+    ///    - A DISTANCE d of L to a line K, and a COINCIDENT of K to a point X.
+    ///    - A COINCIDENT of L to a point Q (not in the identity class of `n`), a COINCIDENT of Q to a line M (not in
+    ///      the class of L) perpendicular to L, a COINCIDENT of M to a point R (not in the class of Q) with
+    ///      `definitely_non_zero_distance_bond_between(Q, R)`, a COINCIDENT of R to a line K (not in the class of M)
+    ///      parallel to L, and a COINCIDENT of K to a point X (not in the class of R).
+    ///
+    /// A class test is "the class is more than 0 and the same". `parallel` and `perpendicular` compare the parallel
+    /// classes (+148).
+    fn pattern_path_from(&self, tree: &PatternTree, n: Id<GNode>, a2: Id<GNode>, m1: i32) -> bool {
+        let p = tree.pattern;
+        let kind = |g: Id<GNode>| self.geometry(g).kind;
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let same = |a: Id<GNode>, b: Id<GNode>| class(a) > 0 && class(a) == class(b);
+        let ends = |g: Id<GNode>, k: ConstraintKind| -> Vec<(Id<Bond>, Id<GNode>)> {
+            (self.active_stack(g, k).into_iter())
+                .map(|h| (h, self.other_node(h)))
+                .collect()
         };
-        if has_pattern(a1) && has_pattern(a2) {
-            not_ported("the pattern trees of pattern_implies_pp_distance", 0x37_5af0);
+        let reaches = |x: Id<GNode>| {
+            tree.mult(class(x), class(a2))
+                .is_some_and(|m2| self.equal_multipliers(p, m1, m2))
+        };
+        let non_zero = |h: Id<Bond>| self.diamond_test_definitely_non_zero_distance(self.bonds[h].d_node);
+        let (distance, coincident) = (ConstraintKind::DISTANCE, ConstraintKind::COINCIDENT);
+        if (ends(n, distance).into_iter()).any(|(h, x)| non_zero(h) && kind(x) == GeometryKind::POINT && reaches(x)) {
+            return true;
+        }
+        for (_, l) in ends(n, coincident) {
+            if kind(l) != GeometryKind::LINE {
+                continue;
+            }
+            for (h, k) in ends(l, distance) {
+                if !non_zero(h) || kind(k) != GeometryKind::LINE {
+                    continue;
+                }
+                if (ends(k, coincident).into_iter()).any(|(_, x)| kind(x) == GeometryKind::POINT && reaches(x)) {
+                    return true;
+                }
+            }
+            for (_, q) in ends(l, coincident) {
+                if kind(q) != GeometryKind::POINT || same(q, n) {
+                    continue;
+                }
+                for (_, m) in ends(q, coincident) {
+                    if kind(m) != GeometryKind::LINE || same(m, l) || !self.g_perpendicular(m, l) {
+                        continue;
+                    }
+                    for (_, r) in ends(m, coincident) {
+                        if kind(r) != GeometryKind::POINT
+                            || same(r, q)
+                            || self.definitely_non_zero_distance_bond_between(q, r).is_none()
+                        {
+                            continue;
+                        }
+                        for (_, k) in ends(r, coincident) {
+                            if kind(k) != GeometryKind::LINE || same(k, m) || !self.g_parallel(k, l) {
+                                continue;
+                            }
+                            let found = (ends(k, coincident).into_iter())
+                                .any(|(_, x)| kind(x) == GeometryKind::POINT && !same(x, r) && reaches(x));
+                            if found {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
         }
         false
     }
