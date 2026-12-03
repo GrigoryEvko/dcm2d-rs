@@ -239,7 +239,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             if let Some(scale) = &row.scale {
-                Self::write_scale_derivative(row, scale, j);
+                match &scale.pp {
+                    Some(pp) => self.write_pp_scale_derivative(s, row, pp, j, limits),
+                    None => Self::write_scale_derivative(row, scale, j),
+                }
                 continue;
             }
             if row.singular.is_some() {
@@ -318,6 +321,59 @@ impl<F: Application> System<F> {
             let entry = j.get_mut(number, column).expect("the entry of the scale row is in J");
             *entry += value;
         }
+    }
+
+    /// `DCM2_pp_scale_row::write_derivative(J, limits)` (slot 35 of the vtable 0xdeccc0, 0x70ed20). O(1).
+    ///
+    /// u = P − Q of the values (slot 50, `value(true)`) of the two points, P read first. If |u| is more than E (the
+    /// manager globals +104), u becomes u / |u| (`D3U_vec2::operator/=`). The derivatives (+88 of the numeric
+    /// geometries) are u for P and −u for Q, for the components 0 and 1. Then `write_derivative_terms` (0x708cb0) of P
+    /// and of Q at the row number. The row writes no step limit into the numeric geometries: the step limits of the
+    /// two points stay L/A of the last `zero_derivatives` (a point has no angle component).
+    ///
+    /// # Panics
+    ///
+    /// For a point in a numerical set (`convert_to_set_derivatives`, the records of the types 7 to 10), and for a
+    /// point with no record.
+    pub fn write_pp_scale_derivative(
+        &self,
+        s: &Subdiagram,
+        row: &MatrixRow,
+        pp: &super::scale_row::PpScaleRow,
+        j: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(pp.nodes[0]).value(&view);
+        let q = self.bond_geometry(pp.nodes[1]).value(&view);
+        let records = pp
+            .nodes
+            .map(|g| Self::numeric_record(s, g).expect("each point of a pp scale row has a record"));
+        assert!(
+            records
+                .iter()
+                .all(|r| !(7..=10).contains(&self.geometry(r.node).kind.0)),
+            "convert_to_set_derivatives of DCM2_pp_scale_row::write_derivative (0x70ed20) is not in the slice"
+        );
+        let res = &self.globals.resolutions;
+        let mut u = p - q;
+        let length = u.length();
+        if length > res.relative {
+            u = Vec2::new(u.x / length, u.y / length);
+        }
+        let limit = res.linear / res.angular;
+        let derivatives = |x: f64, y: f64| {
+            let mut d = GeometryDerivatives {
+                values: [0.0; crate::measure::derivative::COMPONENTS],
+                step_limits: [limit; crate::measure::derivative::COMPONENTS],
+            };
+            d.values[0] = x;
+            d.values[1] = y;
+            d
+        };
+        let number = usize::try_from(row.numbers[0]).expect("the pp scale row has an active row number");
+        self.write_derivative_terms(s, records[0], number, &derivatives(u.x, u.y), j, limits);
+        self.write_derivative_terms(s, records[1], number, &derivatives(-u.x, -u.y), j, limits);
     }
 
     /// `DCM2_radius_row::write_derivative(J, limits)` (slot 280 of the vtable 0xde9250, 0x70a290). O(1).
