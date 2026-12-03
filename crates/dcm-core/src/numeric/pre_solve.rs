@@ -238,7 +238,11 @@ impl<F: Application> System<F> {
         // An equation row has no node (slots 83 and 82 give null), thus it stays.
         let _ = s.renumber_rows(|row| match row {
             RowRef::Matrix(row) => {
-                let keep = self.v_renormalised(row.d) || self.v_has_variable(row.d) || self.solve_constraints_row(row);
+                // A scale row has no node (slots 83 and 82 give null), thus it stays.
+                let keep = row.scale.is_some()
+                    || self.v_renormalised(row.d)
+                    || self.v_has_variable(row.d)
+                    || self.solve_constraints_row(row);
                 if !keep {
                     removed.push(row.d);
                 }
@@ -402,8 +406,8 @@ impl<F: Application> System<F> {
     /// (+128, [`Self::v_has_variable`]). Each matrix row of the port has a node, thus the first test gives `false`.
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
-        // Slot 632 of a singular tangent row and of a pattern row (0x6cf2e0) gives 1.
-        if row.singular.is_some() || row.pattern.is_some() {
+        // Slot 632 of a singular tangent row, of a pattern row, and of a scale row (0x6cf2e0) gives 1.
+        if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() {
             return true;
         }
         match row.d {

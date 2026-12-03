@@ -34,6 +34,11 @@ const PERPENDICULAR: i32 = 5;
 /// The constraint type ANGLE (1).
 const ANGLE: i32 = 1;
 
+/// `D3U_vec2::operator/=(l)` (0xb5f150): the two components divided by `l` (`divpd`). O(1).
+fn divided(v: Vec2, l: f64) -> Vec2 {
+    Vec2::new(v.x / l, v.y / l)
+}
+
 /// The ends of the records of `possible`.
 struct Records {
     /// The first ends g1 of the bond +120 of the two records (v103, v104)
@@ -70,8 +75,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the geometry tests of the cases 0, 1, 4, and 16 in a localised mode (task K.5), for an end of the case 2
-    /// or 8 that is not a point or a line, and where [`Self::d_scalable`] and [`Self::conflicting_bonds`] panic.
+    /// For an end of the case 2 or 8 that is not a point or a line, and where [`Self::d_scalable`] and [`Self::conflicting_bonds`] panic.
     pub(super) fn affine_possible_key(&self, search: &Search) -> Option<(i32, i32)> {
         let n = search.affine_counts[0];
         let mut r = Records {
@@ -149,7 +153,10 @@ impl<F: Application> System<F> {
                 if line.is_some_and(|l| self.g_perpendicular(l, g(r.line[usize::from(key != 1)]))) {
                     return None;
                 }
-                self.affine_possible_singular(g(r.first[k]), key)
+                if self.resolve_singular_subsystems(self.partition_of(g(r.first[k]))) {
+                    return Some(0);
+                }
+                self.affine_possible_case_1_4(r, k)
             }
             2 | 8 => {
                 let k = usize::from(key == 2);
@@ -280,7 +287,10 @@ impl<F: Application> System<F> {
     ///    c(v106) more than 0 gives −1. A class c(v105) more than 0 that is c(v104), with c(v103) = c(v106) or with
     ///    c(v104) = c(v106), also gives −1.
     /// 2. Two common lines (of v103 and v105, and of v104 and v106) that are parallel give −1.
-    /// 3. `resolve_singular_subsystems` ([`Self::affine_possible_singular`]).
+    /// 3. `resolve_singular_subsystems` (0x637b50, [`Self::resolve_singular_subsystems`]) of the partition of v103
+    ///    gives 0 (`LABEL_31`). Else a = v103 − v105 and b = v104 − v106 (the values, slot 169). A length of a less
+    ///    than the linear resolution L gives −1 (the original tests the length of a two times). Then a and b are
+    ///    divided by their lengths, and the angular resolution A more than |a × b| gives −1. Else 0.
     fn affine_possible_label_55(&self, r: &Records) -> Option<i32> {
         let g = |x: Option<Id<GNode>>| x.expect("an end of a record of possible");
         let (v82, v88, v86, v89) = (g(r.first[0]), g(r.first[1]), g(r.second[0]), g(r.second[1]));
@@ -304,31 +314,60 @@ impl<F: Application> System<F> {
         {
             return None;
         }
-        self.affine_possible_singular(v82, 0)
+        if self.resolve_singular_subsystems(self.partition_of(v82)) {
+            return Some(0);
+        }
+        // The resolutions of the g2 globals of v82 (+64): the port has one set of resolutions.
+        let res = &self.globals.resolutions;
+        let a = self.possible_position(v82) - self.possible_position(v86);
+        let b = self.possible_position(v88) - self.possible_position(v89);
+        let la = a.length();
+        if res.linear > la {
+            return None;
+        }
+        let lb = b.length();
+        // The original tests the length of the first vector two times (0x959d1a), not the length of the second.
+        if res.linear > la {
+            return None;
+        }
+        let (a, b) = (divided(a, la), divided(b, lb));
+        // `comisd` A, |a × b| with `jbe` (0x959d5b): a NaN gives 0.
+        crate::branch::jbe(res.angular, a.cross(b).abs()).then_some(0)
     }
 
-    /// The test `resolve_singular_subsystems` (0x637b50) of the system of `g` in `possible`: `out` 0 (`LABEL_31`).
-    /// O(1).
+    /// The geometry test of the cases 1 and 4 of `possible` without `resolve_singular_subsystems` (0x959530, the
+    /// decompiled lines 250 thru 283). `k` is the record with the sum of aliases 0. O(1).
     ///
-    /// The function gives 0 in the singular mode (the manager globals byte +251) and in the modes 4 and 5. Else, with
-    /// no object at +3280 (none in the port), it gives `!solving_for_foa` (true in the port). Refer to
-    /// [`Self::resolve_singular_subsystems`].
-    ///
-    /// # Panics
-    ///
-    /// If the function gives 0: the geometry test of the cases 0, 1, 4, and 16 (task K.5).
-    fn affine_possible_singular(&self, g: Id<GNode>, key: i32) -> Option<i32> {
-        if !self.resolve_singular_subsystems(self.partition_of(g)) {
-            not_in_slice(
-                &format!(
-                    "the geometry test of the case {key} of DCM2_affine_search::possible without \
-                     resolve_singular_subsystems"
-                ),
-                0x95_9530,
-                "K.5",
-            );
+    /// 1. u is the value (slot 169) of the first end of the record `k` minus the value of its second end. A length
+    ///    of u less than the linear resolution L of the manager globals gives −1. Else u becomes u / |u|.
+    /// 2. The tolerance is the angular resolution A (1e-8 with `solving_for_foa`, which is `false` in the port).
+    /// 3. The line of the other record (its first end if that is a line, else its second end) gives its direction d
+    ///    (slot 172 with `(true, true)`). The result is 0 if A is not more than |d % u| (`comisd` with `jbe`, thus a
+    ///    NaN gives 0). Else −1.
+    fn affine_possible_case_1_4(&self, r: &Records, k: usize) -> Option<i32> {
+        let g = |x: Option<Id<GNode>>| x.expect("an end of a record of possible");
+        let res = &self.globals.resolutions;
+        let u = self.possible_position(g(r.first[k])) - self.possible_position(g(r.second[k]));
+        let length = u.length();
+        if res.linear > length {
+            return None;
         }
-        Some(0)
+        let u = divided(u, length);
+        let other = g(r.first[1 - k]);
+        let line = if self.geometry(other).kind == GeometryKind::LINE {
+            other
+        } else {
+            g(r.second[1 - k])
+        };
+        let view = self.bond_globals().view;
+        let d = self.bond_geometry(line).line_direction(&view, true, true);
+        crate::branch::jbe(res.angular, d.dot(u).abs()).then_some(0)
+    }
+
+    /// The value of the geometry of `g` (slot 169, `value(true)`) in the present view. O(1).
+    fn possible_position(&self, g: Id<GNode>) -> Vec2 {
+        let view = self.bond_globals().view;
+        self.bond_geometry(g).value(&view)
     }
 
     /// `common_line(a1, a2)` (0x9591f0): the first line L, from the top of the stack of `store_all_active(a1)`

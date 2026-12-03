@@ -300,6 +300,7 @@ impl<F: Application> System<F> {
             midstar: None,
             equal_derivative: None,
             parameter: None,
+            scale: None,
             occ: false,
         }
     }

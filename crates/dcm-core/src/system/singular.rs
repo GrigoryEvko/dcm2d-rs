@@ -316,23 +316,37 @@ impl<F: Application> System<F> {
     /// bit 0x10 of +228, and its partition (slot 224, `idim_sys`) gets the byte +3092. O(k) in the list and the
     /// singular nodes of the partition.
     ///
-    /// Slot 1032 (`DCM2_d_node::system(false)`) of a system node gives the node of the application (slot 1040,
-    /// `application_partner`) the bit in place of the node. The port stops for a v node with no application
-    /// pointer.
+    /// A system node (slot 129, `system(false)`: `d_system` or [`Self::r_system`]) gives the bit to its
+    /// application partner (slot 130, `application_partner`) in place of itself, and a system node with no partner
+    /// changes nothing. The partner of an r node is null (`DCM2_v_node::application_partner`, 0x45be50). The partner of
+    /// a d node (0x3ffe40) comes from the equal distance handler of its helper object (+288, slot 4): only
+    /// `DCM2_equal_distance_handler` gives a handler, and each other helper and a d node with no helper give null.
+    /// Measured with `gdb` in the CAD seeds 6701 and 33437: the system node is a CONCENTRIC (`DCM2_copy_d_node`) with
+    /// no helper.
     ///
     /// # Panics
     ///
-    /// For a v node with no application pointer (`application_partner`, 0x97cfb0).
+    /// For an internal distance with an equal distance handler:
+    /// `DCM2_equal_distance_handler::application_partner` (0x46f510) is not in the slice.
     pub fn set_singular_vs(&mut self, list: &[VNode]) {
         for &v in list {
-            let app = match v {
-                VNode::D(d) => self.d_nodes[d].app,
-                VNode::R(r) => self.r_nodes[r].app,
+            let system = match v {
+                VNode::D(d) => self.d_system(d),
+                VNode::R(r) => self.r_system(r),
             };
-            assert!(
-                !app.is_null(),
-                "application_partner of a system v node in set_singular_vs (0x97cfb0) is not in the slice"
-            );
+            if system {
+                if let VNode::D(d) = v {
+                    assert!(
+                        !matches!(
+                            self.d_nodes[d].equal,
+                            Some(super::equal_distance::EqualLink::Handler { .. })
+                        ),
+                        "DCM2_equal_distance_handler::application_partner (0x46f510) of a system d node in \
+                         set_singular_vs (0x97cfb0) is not in the slice"
+                    );
+                }
+                continue;
+            }
             // Slot 224 (`idim_sys`): the owner of the list of the node. An r node can be in the radius list (+160) or
             // in the system radius list of its partition.
             let p = match v {
@@ -390,6 +404,26 @@ mod tests {
         s.restore_singular_block(block);
         assert!(!s.globals.singular_mode && !s.globals.options.flag(keys::SOLVE_NON_ALGEBRAIC));
         assert!(!s.correct_s_indices(main) && s.resolve_singular_subsystems(main));
+    }
+
+    /// `set_singular_vs` (0x97cfb0): an application d node gets the bit and its partition the byte +3092. A system d
+    /// node with no helper object has no application partner, thus it changes nothing.
+    #[test]
+    fn set_singular_vs_marks_the_application_nodes_only() {
+        let mut s = system();
+        let main = s.main;
+        let d = crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].dimensions)[0];
+        let system_list = s.partitions[main].system_dimensions;
+        crate::model::list::move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(system_list), None);
+        assert!(s.d_system(d));
+        s.set_singular_vs(&[VNode::D(d)]);
+        assert!(s.partitions[main].singular_vs.is_empty() && !s.partitions[main].singular_set);
+        let dimensions = s.partitions[main].dimensions;
+        crate::model::list::move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(dimensions), None);
+        assert!(!s.d_system(d));
+        s.set_singular_vs(&[VNode::D(d)]);
+        assert_eq!(s.partitions[main].singular_vs, [VNode::D(d)]);
+        assert!(s.partitions[main].singular_set);
     }
 
     #[test]

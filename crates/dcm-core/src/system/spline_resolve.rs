@@ -472,6 +472,30 @@ mod tests {
         (s, p, g, points)
     }
 
+    /// `regenerate_for_check` (0x2dad10) of a regenerated spline: the curve gets the "computed" copy of the apply
+    /// state, and the slot of the state becomes the identity. A point does not change.
+    #[test]
+    fn the_regenerate_for_check_of_a_spline_restores_the_computed_curve() {
+        use crate::model::view::ApplyState;
+        let (mut s, _, g, points) = processed(3);
+        assert!(s.a_regenerated_parametric(g, false));
+        s.globals.apply_state = ApplyState(6);
+        let index = crate::system::spline_regenerate::computed_index(s.globals.apply_state);
+        let computed = s.spline(g).computed[index].clone();
+        s.spline_mut(g).curve.points[1] = [7.0, 8.0, 1.0];
+        assert_ne!(s.spline(g).curve, computed);
+        let slot = s.globals.apply_state.slot();
+        s.geometry_mut(g).slots.slots[slot] = crate::system::spline_shape::tests::translation(0.5, 0.0);
+        s.regenerate_for_check(Some(points[1]));
+        assert_ne!(s.spline(g).curve, computed);
+        s.regenerate_for_check(Some(g));
+        assert_eq!(s.spline(g).curve, computed);
+        assert_eq!(
+            s.geometry(g).slots.slots[slot],
+            crate::model::transform::Transform2d::IDENTITY
+        );
+    }
+
     #[test]
     fn a_free_spline_with_four_dependence_bonds_gives_the_measured_counts_and_the_code_24() {
         let (mut s, _, g, _) = processed(3);

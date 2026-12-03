@@ -155,9 +155,9 @@ impl GeometrySolver<'_> {
             44716 => r_cp_pl_l(b2, b0, b1),
             87837 => r_cp_pl_l(b1, b0, b2),
             88593 => r_cp_pl_l(b0, b1, b2),
-            22737 => r_cp_ll_p(b1, b2, b0),
-            43933 => r_cp_ll_p(b0, b2, b1),
-            88620 => r_cp_ll_p(b0, b1, b2),
+            22737 => r_cp_ll_p(b1, b2, b0, (zero, 1)),
+            43933 => r_cp_ll_p(b0, b2, b1, (zero, 0)),
+            88620 => r_cp_ll_p(b0, b1, b2, (zero, 0)),
             65856 | 65857 | 65884 | 65885 | 66640 | 66641 | 66668 | 66669 => self.root_from_two_rigid(0, 1),
             109_760 | 109_761 | 109_788 | 109_789 | 110_544 | 110_545 | 110_572 | 110_573 => {
                 self.root_from_two_rigid(0, 2)

@@ -238,6 +238,10 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
+            if let Some(scale) = &row.scale {
+                Self::write_scale_derivative(row, scale, j);
+                continue;
+            }
             if row.singular.is_some() {
                 self.write_singular_derivative(s, row, j, limits);
                 continue;
@@ -291,6 +295,28 @@ impl<F: Application> System<F> {
         }
         for k in (0..s.dependence_rows.len()).rev() {
             self.dependence_write_derivative(s, k, j, limits);
+        }
+    }
+
+    /// `DCM2_scale_row::write_derivative(J, limits)` (slot 280 of the vtable 0xdeca00, 0x70ecb0). O(1).
+    ///
+    /// With two scalable components (+70), the entry of the first column (+72) in the row of the row number gets
+    /// `+ 1.0`, and the entry of the second column (+76) gets `+ 1.0`, or `+ (−1.0)` with the byte +71. The original
+    /// adds the value to the entry (`addsd`) and writes no step limit.
+    ///
+    /// # Panics
+    ///
+    /// For a row number or a column out of J (the original writes outside the matrix).
+    pub fn write_scale_derivative(row: &MatrixRow, scale: &super::scale_row::ScaleRow, j: &mut Matrix) {
+        if !scale.found {
+            return;
+        }
+        let number = usize::try_from(row.numbers[0]).expect("the scale row has an active row number");
+        let index = |c: i32| usize::try_from(c).expect("a scalable component has a column");
+        let second = if scale.symmetric { -1.0 } else { 1.0 };
+        for (column, value) in [(index(scale.columns[0]), 1.0), (index(scale.columns[1]), second)] {
+            let entry = j.get_mut(number, column).expect("the entry of the scale row is in J");
+            *entry += value;
         }
     }
 

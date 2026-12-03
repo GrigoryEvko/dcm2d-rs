@@ -933,7 +933,9 @@ impl<F: Application> System<F> {
     /// 3. [`Self::find_repeated_constraint`] of the COINCIDENT (+48) gives v20, which goes to `found_active_hcoi1`:
     ///    with "use best code" clear, +8 and +48 get v20. The TANGENT (+64) gives v21, which goes into +64, because
     ///    the bonds have no +80 and "use best code" is clear. The other COINCIDENT (+56) gives v22. If v22 is not
-    ///    v20, it goes to `found_active_hcoi2`, which writes +16 and +56.
+    ///    v20, it goes to `found_active_hcoi2`, which writes +16 and +56. A search of a COINCIDENT that fails (or a
+    ///    v22 that is v20) keeps the bond, and [`Self::implied_in_subdiagram`] of the bond of the data must give
+    ///    `true`. Else the result is `false`.
     /// 4. One of the d nodes of v20, v22, and v21 must have a v record (slot 824, `numeric_v`).
     /// 5. The data gets the three g nodes of step 1.
     ///
@@ -942,7 +944,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an ellipse with t nodes (the byte +376), for the panics of [`Self::find_identical`] and
-    /// [`Self::find_repeated_constraint`], and if `implied_in_subdiagram` (0xabaeb0) must decide (task N.3, part s).
+    /// [`Self::find_repeated_constraint`], and of [`Self::implied_in_subdiagram`].
     pub fn find_nodes_in_subdiagram(&self, s: &Subdiagram, data: &mut SingTangData) -> bool {
         let [g1, g2, g3] = data
             .g
@@ -968,7 +970,8 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        let implied = || -> Id<Bond> { not_ported("implied_in_subdiagram", 0xab_aeb0, "N.3 (part s)") };
+        // The byte +381 of the subdiagram is clear (refer to `process_for_compute`). Thus a bond that the subdiagram does
+        // not repeat must be implied in the subdiagram, and the test of its v record has no effect.
         let coincident = data.coincident.expect("the data has a COINCIDENT (+48)");
         let v20 = match self.find_repeated_constraint(s, coincident) {
             Some(r) => {
@@ -976,7 +979,8 @@ impl<F: Application> System<F> {
                 data.coincident = Some(r);
                 r
             }
-            None => implied(),
+            None if self.implied_in_subdiagram(s, coincident) => coincident,
+            None => return false,
         };
         let tangent = data.tangent.expect("the data has a TANGENT (+64)");
         let v21 = match self.find_repeated_constraint(s, tangent) {
@@ -992,19 +996,62 @@ impl<F: Application> System<F> {
             }
         };
         let other = data.other.expect("the data has a second COINCIDENT (+56)");
+        // A failed search keeps the bond of +56 as v22.
         let v22 = match self.find_repeated_constraint(s, other) {
             Some(r) if r != v20 => {
                 data.hcoi2 = Some(r);
                 data.other = Some(r);
                 r
             }
-            _ => implied(),
+            found => {
+                if !self.implied_in_subdiagram(s, other) {
+                    return false;
+                }
+                found.unwrap_or(other)
+            }
         };
         if [v20, v22, v21].iter().all(|&x| !contains_v(s, self.bonds[x].d_node)) {
             return false;
         }
         data.g = [Some(i1), Some(i2), Some(i3)];
         true
+    }
+
+    /// `DCM2_subdiagram::implied_in_subdiagram(h)` (0xabaeb0), a thunk of `implied_in_subdiagram_case_1` (0xabab00):
+    /// `true` if a fixed point on the circle and a fixed point at its centre imply the COINCIDENT `h` of a point and a
+    /// circle in the subdiagram. O(1) for the early tests.
+    ///
+    /// Without `use_type_classes` (the manager globals byte +16, option 1038100, or option 10510 more than 0), the
+    /// result is `false`. The d node of `h` must be a COINCIDENT (+236 is 6), and its two ends must be a circle (the
+    /// type 2 or 12) and a point (the type 0), in each sequence. Each other pair gives `false`. `gdb` measured the CAD
+    /// seed 7703: each of the 26 calls has a point and a line, and gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For a point and a circle: `get_constrained_fixed_point` (0xaba8e0), `DCM2_type_class::common_sets` (0xb3b2c0)
+    /// and the two measured distances come with task N.3 (part s).
+    #[must_use]
+    pub fn implied_in_subdiagram(&self, s: &Subdiagram, h: Id<Bond>) -> bool {
+        let _ = s;
+        if !self.use_type_classes() {
+            return false;
+        }
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+            return false;
+        }
+        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        let kinds = [h, pair].map(|b| self.geometry(self.bonds[b].g_node).kind.0);
+        let circle = |k: i32| k == 2 || k == 12;
+        let point_and_circle = (circle(kinds[0]) && kinds[1] == 0) || (kinds[0] == 0 && circle(kinds[1]));
+        if !point_and_circle {
+            return false;
+        }
+        not_ported(
+            "implied_in_subdiagram_case_1 of a point and a circle (get_constrained_fixed_point, common_sets)",
+            0xab_ab00,
+            "N.3 (part s)",
+        )
     }
 
     /// `DCM2_subdiagram::find_identical(g)` (0xaac9d0): `g` if it has a record in the subdiagram (+296), else a
@@ -1714,6 +1761,34 @@ mod tests {
         assert_eq!((row.v, row.d, row.numbers.clone()), (2, VNode::D(d[3]), vec![2]));
         let reader = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row.d_node("the test")));
         assert!(reader.is_err());
+    }
+
+    /// Slot 448 of the row of the fillet corner (0x6cfc40): only the level 3 adds the row.
+    #[test]
+    fn only_the_level_3_adds_the_row_of_the_fillet_corner() {
+        use crate::numeric::solve::RowAt;
+        let (s, mut sub, _, d) = fillet_call_1();
+        let mut state = SingularRowState::default();
+        assert!(s.singular_tangent_check(&sub, s.d_nodes[d[3]].bonds[0], &mut state));
+        let row = s.singular_matrix_row(&sub, state.made.take().expect("a row"), 0);
+        sub.rows.push(row);
+        let at = RowAt::Matrix(sub.rows.len() - 1);
+        let omitted: Vec<bool> = (0..5)
+            .map(|level| s.omit_from_solve_constraints(&sub, at, level))
+            .collect();
+        assert_eq!(omitted, [true, true, true, false, true]);
+    }
+
+    /// `implied_in_subdiagram` (0xabab00) of a point on a line gives `false`, and without the type classes each bond
+    /// gives `false`.
+    #[test]
+    fn a_point_on_a_line_is_not_implied_in_the_subdiagram() {
+        let (mut s, sub, _, d) = fillet_call_1();
+        assert!(s.use_type_classes());
+        assert!(!s.implied_in_subdiagram(&sub, s.d_nodes[d[2]].bonds[0]));
+        let _ = s.globals.options.set_key(10_510, 0, || false);
+        assert!(!s.use_type_classes());
+        assert!(!s.implied_in_subdiagram(&sub, s.d_nodes[d[3]].bonds[0]));
     }
 
     /// The slots of the row of the fillet corner: the residual, the solved test, the checks before and after an
