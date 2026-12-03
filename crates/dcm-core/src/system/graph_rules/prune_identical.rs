@@ -77,6 +77,36 @@ fn counted_kind(kind: ConstraintKind, rigid: bool) -> bool {
     matches!(kind.0, 6 | 7 | 40 | 64) || (kind == ConstraintKind::DISTANCE && rigid)
 }
 
+/// The switch of the TANGENT path of `gn_prune_identical` (0xa3f4e0, the decompiled lines 432 thru 540) on the
+/// geometry type `outer` of the owner of the outer bond and the type `inner` of the owner of the inner bond: the
+/// result, or `None` for a case of `DCM2_st_same_tangent` (0xa8af00). Refer to
+/// `System::identity_tangent_test`. O(1).
+fn identity_tangent_types(outer: i32, inner: i32) -> Option<bool> {
+    let curve = |t: i32| matches!(t, 3..=6 | 18..=21);
+    match outer {
+        1 => match inner {
+            2 | 12 => Some(true),
+            t if curve(t) => None,
+            _ => Some(false),
+        },
+        2 | 12 => match inner {
+            1 | 2 | 12 => Some(true),
+            t if curve(t) => None,
+            _ => Some(false),
+        },
+        3 => match inner {
+            1 => Some(true),
+            2..=6 | 12 | 18..=21 => None,
+            _ => Some(false),
+        },
+        4..=6 | 18..=21 => match inner {
+            1..=6 | 12 | 18..=21 => None,
+            _ => Some(false),
+        },
+        _ => Some(false),
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_prune_identical(unknown_list, a2)` (0xa405e0) of the partition `p`, with `offsets` for `a2`. O(n · b²)
     /// for n nodes and b bonds in the identicals of a root and of a partner.
@@ -161,7 +191,8 @@ impl<F: Application> System<F> {
     ///    star whose third node has the identity class of P does not go on. Else Q is the star partner of k, and the
     ///    axes of D and E (slot 287, the third nodes of their stars) must have one identity class (more than 0).
     /// 5. The parameter nodes of the two bonds must agree ([`Self::fixed_parameters_agree`]), and the type of D
-    ///    must permit the prune ([`Self::identity_coincident_test`]). A SYMMETRY goes to the prune with no test.
+    ///    must permit the prune ([`Self::identity_coincident_test`] and [`Self::identity_tangent_test`]). A SYMMETRY
+    ///    goes to the prune with no test.
     /// 6. `DCM2_id_pruner(h, k')` (0xa2e560) and `do_prune` ([`Self::do_prune_identical`]). k' is the pair of k. If
     ///    the owners of h and k have one identity class, k' is k in the original (not measured: a named panic).
     ///
@@ -172,8 +203,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes (`remove_t_values`), for an outer EQUAL_RELATIVE_TRANSFORM_END (64), for a TANGENT or a rigid
-    /// DISTANCE pair, for a root of the types 4 to 6
+    /// With t nodes (`remove_t_values`), for an outer EQUAL_RELATIVE_TRANSFORM_END (64), for a rigid DISTANCE pair,
+    /// for the stops of [`Self::identity_tangent_test`], for a root of the types 4 to 6
     /// (`n_external_bonds`), and for the panics of the called functions. These paths are not measured (task B.5).
     fn gn_prune_identical(&mut self, p: Id<Partition>, a1: Id<GNode>, offsets: bool, flags: &mut IdentityFlags) {
         if flags.g.contains(&a1) || self.geometry(a1).type_bit & SKIPPED_TYPES != 0 {
@@ -274,9 +305,7 @@ impl<F: Application> System<F> {
                     // LABEL_66 of 0xa3f4e0: a SYMMETRY goes to the prune with no other test.
                     ConstraintKind::SYMMETRY => true,
                     ConstraintKind::COINCIDENT => self.identity_coincident_test(h, k),
-                    ConstraintKind::TANGENT => {
-                        panic!("the TANGENT pair of gn_prune_identical (0xa3f4e0) comes with task B.5")
-                    }
+                    ConstraintKind::TANGENT => self.identity_tangent_test(h, k),
                     _ => panic!("the rigid DISTANCE pair of gn_prune_identical (0xa3f4e0) comes with task B.5"),
                 };
                 if !prune {
@@ -406,6 +435,80 @@ impl<F: Application> System<F> {
             }
         }
         let result = self.identity_coincident_types(h, k);
+        for (x, lock) in [(d, lock_d), (e, lock_e)] {
+            if lock {
+                self.set_help_points_lock(x, false);
+            }
+        }
+        result
+    }
+
+    /// The TANGENT path of `gn_prune_identical` (0xa3f4e0, the decompiled lines 350 thru 548) with no t node for the
+    /// outer bond `h` and the inner bond `k`: `true` for the prune (`LABEL_117`). O(p) in the p nodes of a shared end.
+    ///
+    /// 1. If the owner of `h` is the other end of `k`, the p nodes (`DCM2_g_node::parameter_node(d)`, 0x854dc0) of
+    ///    that node for the two d nodes D and E are the pair. Then, or else, if the other end of `h` is the owner of
+    ///    `k`, the pair is the p node of that node for D and the p node of the owner of `k` for E. Two p nodes go to
+    ///    the test of their discontinuity sides (`DCM2_p_node::discon_side`, 0x8543a0), which the port does not have.
+    ///    With no p node, the path goes to `LABEL_99`.
+    /// 2. The locks of the help points of D and E, as in [`Self::identity_coincident_test`].
+    /// 3. The switch on the geometry types of the owners of `h` (outer) and `k` (inner):
+    ///    - An outer line (1): an inner circle (2 or 12) gives `true` (`LABEL_133`). Each other inner type that is
+    ///      not a curve (3 thru 6 or 18 thru 21) gives `false`.
+    ///    - An outer circle (2 or 12): an inner line or circle (1, 2, or 12) gives `true`, and an inner point `false`.
+    ///    - An outer ellipse (3): an inner line gives `true`, and an inner point `false`.
+    ///    - Each other outer type: `false`, if the inner type is not 1 thru 6, 12, or 18 thru 21.
+    ///
+    ///    The other cases go to `DCM2_st_same_tangent` (0xa8af00) and `same_spline_tangent`, which the port does not
+    ///    have.
+    /// 4. The unlocks of the help points, D first.
+    ///
+    /// `gdb` measured the 6 CAD models of main 486c1fd6 that stopped at `DCM2_tan_tan_par_alignments` (the seeds 22500,
+    /// 25069, 27810, 34972, 38178, and 39970, task C.1ih): two lines of one identity class with a TANGENT to one circle.
+    ///
+    /// # Panics
+    ///
+    /// For two p nodes of the step 1 (task B.5), and for the cases of `DCM2_st_same_tangent` (task B.5).
+    fn identity_tangent_test(&mut self, h: Id<Bond>, k: Id<Bond>) -> bool {
+        let (d, e) = (self.bonds[h].d_node, self.bonds[k].d_node);
+        let (own_h, other_h) = (self.bonds[h].g_node, self.other_node(h));
+        let (own_k, other_k) = (self.bonds[k].g_node, self.other_node(k));
+        let p_node = |g: Id<GNode>, x: Id<DNode>| {
+            let node = &self.d_nodes[x];
+            let b = if self.bonds[node.bonds[0]].g_node == g {
+                node.bonds[0]
+            } else {
+                node.bonds[1]
+            };
+            self.parameter_node_of_bond(g, b)
+        };
+        let pair = if other_h == own_k {
+            Some((p_node(other_h, d), p_node(own_k, e)))
+        } else if own_h == other_k {
+            Some((p_node(own_h, d), p_node(own_h, e)))
+        } else {
+            None
+        };
+        assert!(
+            !matches!(pair, Some((Some(_), Some(_)))),
+            "DCM2_p_node::discon_side (0x8543a0) of the TANGENT pair of gn_prune_identical (0xa3f4e0) comes with task \
+             B.5"
+        );
+        let lock_d = self.d_nodes[d].flags & D_FIXED_PARAMETER == 0 && self.in_parallel_with_dependence(d);
+        let lock_e = self.d_nodes[e].flags & D_FIXED_PARAMETER == 0 && self.in_parallel_with_dependence(e);
+        for (x, lock) in [(d, lock_d), (e, lock_e)] {
+            if lock {
+                self.set_help_points_lock(x, true);
+            }
+        }
+        let outer = self.geometry(own_h).kind.0;
+        let inner = self.geometry(own_k).kind.0;
+        let Some(result) = identity_tangent_types(outer, inner) else {
+            panic!(
+                "DCM2_st_same_tangent (0xa8af00) of the TANGENT pair of the types {outer} and {inner} in \
+                 gn_prune_identical (0xa3f4e0) comes with task B.5"
+            )
+        };
         for (x, lock) in [(d, lock_d), (e, lock_e)] {
             if lock {
                 self.set_help_points_lock(x, false);
@@ -892,6 +995,34 @@ mod tests {
     use super::*;
     use crate::model::list::{NodeList, move_to_list};
     use crate::system::test_app::{Shape, TestApp};
+
+    /// The switch of the TANGENT path: a line and a circle give the prune, a line and a line or a point do not, and
+    /// a curve goes to `DCM2_st_same_tangent`.
+    #[test]
+    fn the_tangent_path_prunes_the_tangents_of_a_line_and_a_circle() {
+        for (outer, inner, result) in [
+            (1, 2, Some(true)),
+            (1, 12, Some(true)),
+            (2, 1, Some(true)),
+            (12, 2, Some(true)),
+            (3, 1, Some(true)),
+            (1, 1, Some(false)),
+            (1, 0, Some(false)),
+            (2, 0, Some(false)),
+            (0, 2, Some(false)),
+            (1, 5, None),
+            (2, 3, None),
+            (3, 2, None),
+            (5, 1, None),
+            (5, 0, Some(false)),
+        ] {
+            assert_eq!(
+                identity_tangent_types(outer, inner),
+                result,
+                "the types {outer} and {inner}"
+            );
+        }
+    }
 
     /// The measured shape of `x2_comsol_pattern` with one identity bond: the identical points A (1) and B (2) in the
     /// class 3, the lines L1 (3, the class 8) and L2 (4, the class 10), and the COINCIDENT d nodes 10 (L1, A), 11 (B,
