@@ -195,8 +195,9 @@ impl<F: Application> System<F> {
     }
 
     /// The g node of a bond at the construction of its d node (d +256 for the first bond, +264 for the second, written
-    /// at 0x405aa5). Only a split moves a bond in the slice, thus the initial node of a bond on a split child is the
-    /// parent of the child: the parent of a radius child ([`GNode::original`]) or of a child of `make_split_child`
+    /// at 0x405aa5). A bond that `rearrange_between_fixed` (0x904700) moved has its reference in
+    /// [`super::split_off::SplitNodes::moved_refs`]. Else only a split moves a bond in the slice, thus the initial
+    /// node of a bond on a split child is the parent of the child: the parent of a radius child ([`GNode::original`]) or of a child of `make_split_child`
     /// (0x9c06d0, `split_nodes.parent`). O(1).
     ///
     /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the bonds on the one-point child of the point 1
@@ -211,6 +212,9 @@ impl<F: Application> System<F> {
     /// For a renormalised d node on a child of `make_split_child`: its constructor (0x40e380) gets the child (task
     /// B.5).
     pub(crate) fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
+        if let Some(&reference) = self.split_nodes.moved_refs.get(&h) {
+            return reference;
+        }
         let g = self.bonds[h].g_node;
         // The PARALLEL of `split_angular` (+544) has its bond on the angular child from its construction.
         let d = self.bonds[h].d_node;
@@ -313,6 +317,7 @@ impl<F: Application> System<F> {
         }
         for h in self.d_nodes[d].bonds {
             let initial = self.initial_g_node(h);
+            self.split_nodes.moved_refs.remove(&h);
             if initial != self.bonds[h].g_node {
                 self.move_bond_to_g_node(h, initial);
             }

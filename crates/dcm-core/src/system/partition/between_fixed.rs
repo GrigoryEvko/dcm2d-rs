@@ -1810,7 +1810,10 @@ impl<F: Application> System<F> {
     /// 1. The dimension data of the d node (slot 40, +120) loses the bits 0xC0 (`ALIGNMENT_SPECIFIED` and
     ///    `ALIGNMENT_LOCKED`).
     /// 2. The bond moves to the target (`DCM2_h_node::move_to_g_node`, [`Self::move_bond_to_g_node`]): an active bond
-    ///    goes to the head of the bond list of the target.
+    ///    goes to the head of the bond list of the target. The reference of the bond (d +256 or +264) does not
+    ///    change, thus `DCM2_d_node::clean_up` moves the bond back. Measured with `gdb` in the CAD model of the seed
+    ///    19122 (size 30): after the erase of the step 285, the fill of `partition()` from the ellipse 5 finds its
+    ///    CONCENTRIC on the fixed point 4 again, not on the identical fixed point 1.
     /// 3. With r = 2, a PARALLEL or an identity d node gets the root 3 − r' (r' its own root, +244) and dd +72 = 2
     ///    plus 1 for the pp alignment 2. A PERPENDICULAR gets the root 4 − r' and dd +72 = 5 for the pp alignment 4,
     ///    else 4. The roots go through `set_circle_root(r, byte +138, 0)` (0x405b40). A d node of a different type
@@ -1849,6 +1852,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.d_nodes[d].data.flags &= !(ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED);
+            let reference = self.initial_g_node(h);
+            self.split_nodes.moved_refs.entry(h).or_insert(reference);
             self.move_bond_to_g_node(h, target);
             let node = &self.d_nodes[d];
             let identity = node.flags & IDENTITY != 0;
