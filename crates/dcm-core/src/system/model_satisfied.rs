@@ -10,7 +10,7 @@
 //! The port has no rigid set g node (`DCM2_g_node::my_set` gives null, refer to [`System::my_set`]), no extension
 //! object (manager globals +344), and no high level d node (slot 168 gives `false`).
 
-mod help_points;
+pub(super) mod help_points;
 
 use std::collections::HashSet;
 

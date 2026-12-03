@@ -68,7 +68,7 @@ fn new_help_point(g: &BondGeometry) -> HelpVector {
 ///
 /// For the panics of [`dim_end_help_point`], [`gm_projected_point`], and the turning points.
 #[allow(clippy::too_many_arguments)]
-fn relaxed_hps(
+pub(in crate::system) fn relaxed_hps(
     data: &DimensionData,
     g1: &BondGeometry,
     g2: &BondGeometry,
