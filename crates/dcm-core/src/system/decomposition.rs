@@ -1028,7 +1028,7 @@ impl<F: Application> System<F> {
     /// top, thus the caller reads `stack` from its end.
     ///
     /// This is `store_all_bonds_of_kind` (0x5ecc80) with no test of the type.
-    fn store_all_bonds_of_node(&self, g: Id<GNode>, skip: Option<Id<DNode>>, stack: &mut Vec<Id<Bond>>) {
+    pub(crate) fn store_all_bonds_of_node(&self, g: Id<GNode>, skip: Option<Id<DNode>>, stack: &mut Vec<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
             if skip == Some(d) || self.d_ignore(d) {

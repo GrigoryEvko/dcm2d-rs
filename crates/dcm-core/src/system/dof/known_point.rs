@@ -141,14 +141,17 @@ impl<F: Application> System<F> {
     ///   (`DCM2_at_normal_dof`). The result is `true`.
     /// - A circle (the type 2): `set_trans_centre` with its position (slot 169) in the normal state. The result is
     ///   `true`.
-    /// - Each other type: a parametric curve as the reference end (`DCM2_geom_is_parametric_curve`) of a bond on a
-    ///   point gives `set_trans_inst_dir` with `DCM2_parameter_data` (task B.3). Else the walk continues.
+    /// - Each other type: if the g node of the bond is a point, and the reference end of the far side
+    ///   (`DCM2_h_node::original_geometry_node` of the pair bond) is a parametric curve
+    ///   (`DCM2_geom_is_parametric_curve`), `DCM2_parameter_data` of the pair bond in the normal state
+    ///   ([`Self::parameter_data`]) gives `set_trans_inst_dir` with its direction, and the result is `true`. Else the
+    ///   walk continues.
     ///
     /// The result is `false` after the last bond.
     ///
     /// # Panics
     ///
-    /// For a parametric curve: `DCM2_parameter_data` comes with task B.3.
+    /// For the panics of [`Self::parameter_data`].
     fn known_direction(&self, stack: &[Id<Bond>], info: &mut DofInfo) -> bool {
         let normal = self.at_normal_dof();
         for &h in stack.iter().rev() {
@@ -168,11 +171,15 @@ impl<F: Application> System<F> {
                 }
                 _ => {
                     let near = self.bonds[h].g_node;
-                    assert!(
-                        self.geometry(near).kind != GeometryKind::POINT
-                            || !self.an_alias_parametric(self.far_reference(h)),
-                        "DCM2_parameter_data of a parametric curve in DCM2_known_dof_point (0x41c0b0) comes with task B.3"
-                    );
+                    if self.geometry(near).kind == GeometryKind::POINT
+                        && self.an_alias_parametric(self.far_reference(h))
+                    {
+                        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+                        if let Some(data) = self.parameter_data(pair, normal) {
+                            info.set_translation(3, data.direction);
+                            return true;
+                        }
+                    }
                 }
             }
         }
