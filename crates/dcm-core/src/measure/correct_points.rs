@@ -15,7 +15,7 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::dimension_points::{
     HelpVector, get_dimension_points_with_tolerances, gm_near_point, help_point_available,
 };
-use crate::measure::help_root::measured_circle_root_with_help;
+use crate::measure::help_root::{help_turning_point, measured_circle_root_with_help};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -588,8 +588,22 @@ pub fn dm_residual_distance(
     let view = &globals.view;
     let plain = || dm_distance_with_side(g1, g2, data, root, false, 0.0, view, tol, Some(localising));
     let sides = (has_radius(g1) && gm_has_two_sides(g2.kind)) || (has_radius(g2) && gm_has_two_sides(g1.kind));
-    let available = |g: &BondGeometry| !has_radius(g) || help_point_available(data, g.kind);
-    let outside = sides && available(g1) && available(g2) && gm_is_outside_circle(g1, g2, view, tol.linear);
+    // `help_point_available(g)` asks `enquire_help_point(g)` (0x382d00), which finds the end whose geometry is g: the
+    // end 0 for g1 and the end 1 for g2.
+    let available =
+        |g: &BondGeometry, i: usize| !has_radius(g) || (help_point_available(data, g.kind) && data.help_points[i]);
+    // `DCM2_dimension_data::help_vector(g)` (0x3862f0): `vector(true)` of the help object of the end, or (0, 0).
+    let help = |g: &BondGeometry, i: usize| {
+        let mut h = HelpVector::default();
+        if has_radius(g) {
+            h.new_vector(data.vectors[i].map_or(Vec2::ZERO, |end| end.vector(view.state, true)));
+        }
+        h
+    };
+    let outside = sides
+        && available(g1, 0)
+        && available(g2, 1)
+        && gm_is_outside_circle(g1, g2, &help(g1, 0), &help(g2, 1), view, tol);
     if !outside {
         return plain();
     }
@@ -617,18 +631,32 @@ pub fn dm_residual_distance(
 /// - An other geometry with the alias 1 (a line): |p − c| > r − L, with p the projection of c onto the line
 ///   (`DCM2_ln_projected_point`).
 /// - No geometry with a radius: `false`.
+/// - An other geometry with a radius: `circle_turning_point(circle, hc, other, ho, out_c, out_o, null)` (0x5ce3b0,
+///   the two-circle case of `help_turning_point` with the option 17401 of `tol`) writes the turning points into two
+///   new help points. With q = `out_o.vector(true)`, the result is |q − c| > r − L. The centre and the radius are
+///   read again after the turning point.
 /// - An other geometry with no radius and no alias 1 or 3: `false`.
+///
+/// `h1` and `h2` are the help points of g1 and g2. Only the two-circle case reads them.
 ///
 /// # Panics
 ///
 /// For an other geometry with the alias 3 (`DCM2_parametric_projected_point` from the help parameter, task B.3), and
-/// for an other geometry with a radius (`circle_turning_point` of the help points, task N.3).
+/// for two concentric circles (the turning point at 0x5ce6eb, task G.7).
 #[must_use]
-pub fn gm_is_outside_circle(g1: &BondGeometry, g2: &BondGeometry, view: &ViewContext, linear: f64) -> bool {
-    let (circle, other) = if has_radius(g1) {
-        (g1, g2)
+pub fn gm_is_outside_circle(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    h1: &HelpVector,
+    h2: &HelpVector,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> bool {
+    let linear = tol.linear;
+    let (circle, hc, other, ho) = if has_radius(g1) {
+        (g1, h1, g2, h2)
     } else if has_radius(g2) {
-        (g2, g1)
+        (g2, h2, g1, h1)
     } else {
         return false;
     };
@@ -642,13 +670,24 @@ pub fn gm_is_outside_circle(g1: &BondGeometry, g2: &BondGeometry, view: &ViewCon
         GeometryKind::ELLIPSE => {
             panic!("DCM2_parametric_projected_point of DCM2_gm_is_outside_circle (0x5cf6b0) comes with task B.3")
         }
-        _ => {
-            assert!(
-                !has_radius(other),
-                "circle_turning_point of DCM2_gm_is_outside_circle (0x5cf6b0) comes with task N.3"
+        _ if has_radius(other) => {
+            let (mut out_c, mut out_o) = (HelpVector::default(), HelpVector::default());
+            help_turning_point(
+                circle,
+                hc,
+                other,
+                ho,
+                &mut out_c,
+                &mut out_o,
+                view,
+                linear,
+                tol.circle_help_points,
             );
-            false
+            let c = circle.value(view);
+            let q = out_o.vector(view.state, true);
+            (q - c).length() > circle.radius(view) - linear
         }
+        _ => false,
     }
 }
 
