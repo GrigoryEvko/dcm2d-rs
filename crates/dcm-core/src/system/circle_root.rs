@@ -60,6 +60,13 @@ fn turning_point(own: &BondGeometry, circle: &BondGeometry, view: &ViewContext, 
         GeometryKind::POINT => own.value(view),
         GeometryKind::LINE => {
             let c = circle.value(view);
+            // The reads before the turning point, whose results the turning point writes again: the value of the
+            // line in `measured_circle_root` (slot 169), the value in `DCM2_dim_end::dm_help_point`, and
+            // `DCM2_ln_projected_point` in `circle_near_point` of `DCM2_gm_near_point`. A part child calls the
+            // application at each read (measured with `gdb` in the wide model of the seed 2029, size 30).
+            let _ = own.value(view);
+            let _ = own.value(view);
+            let _ = ln_projected_point(c, own, view);
             let d = own.line_direction(view, true, true);
             let b = own.line_base_point(view);
             if (c - b).cross(d).abs() > linear {

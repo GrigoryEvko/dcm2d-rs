@@ -818,15 +818,8 @@ impl<F: Application> System<F> {
                 }
                 let globals = self.bond_globals();
                 if geometries_tangent(&self.bond_geometry(i), &self.bond_geometry(j), linear, &globals) {
-                    // Measured with `gdb` in the `wide` model of the seed 2029 (size 30): `set_circle_root` of the
-                    // new TANGENT reads the part child in `DCM2_dimension_data::measured_circle_root` (the value, the
-                    // help point, `DCM2_gm_near_point`, and `circle_turning_point`) in a sequence that the port does
-                    // not give.
-                    assert!(
-                        !self.geometry(i).frustum_reads && !self.geometry(j).frustum_reads,
-                        "the reads of measured_circle_root in set_circle_root of a between-fixed TANGENT with a part \
-                         child are not ported: task K.3"
-                    );
+                    // `set_circle_root` of the new TANGENT reads a part child in `measured_circle_root` (refer to
+                    // `circle_root::turning_point`).
                     self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
                 }

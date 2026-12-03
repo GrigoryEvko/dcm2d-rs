@@ -1727,22 +1727,20 @@ impl<F: Application> System<F> {
     ///
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
-    /// ([`Self::radius_bounds`]). Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
-    /// `singular_post_iteration_check` (0x6e30a0), a parametric row [`Self::parametric_post_iteration_check`], and an
-    /// equal curvature row or an equal curvature derivative row [`Self::equal_curvature_rows_recalculate_scales`]
-    /// (0x6dc9e0, 0x6dcbb0).
+    /// ([`Self::radius_bounds`]), and a circle that it inverts asks for new residuals. Then, in the two modes, slot
+    /// 328 of each row runs: a singular tangent row gives `singular_post_iteration_check` (0x6e30a0), a parametric
+    /// row [`Self::parametric_post_iteration_check`], and an equal curvature row or an equal curvature derivative row
+    /// [`Self::equal_curvature_rows_recalculate_scales`] (0x6dc9e0, 0x6dcbb0).
     ///
     /// # Panics
     ///
     /// Without `skip`, for the panics of [`Self::radius_bounds`].
     #[must_use]
     pub fn post_iteration_check(&mut self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
-        if !skip {
-            self.radius_bounds(s);
-        }
+        let inverted = !skip && self.radius_bounds(s);
         // Slot 328 of each row, from the head (LABEL_26): a singular tangent row, a parametric row, and an equal
         // curvature row can ask for new residuals.
-        let mut again = false;
+        let mut again = inverted;
         for index in (0..s.rows.len()).rev() {
             let asks = if s.rows[index].parametric.is_some() {
                 self.parametric_post_iteration_check(s, index, delta, flag)
@@ -1765,43 +1763,59 @@ impl<F: Application> System<F> {
     /// can call the frustum function `circle_allow_zero_radius`.
     ///
     /// 1. A minimum with the flag set (the radius of a circle, the radii of an ellipse): a free value less than
-    ///    (L + L)·1.1 (`comisd` with `ja`) goes to `DCM2_invert_circle(g, 0)` (a circle of the type 2 or 12 with the
-    ///    record byte +68 clear), or gets the fixed type 4 (`set_fixed`), and the last chance object of slot 3
-    ///    (`DCM2_last_chance_subdiag::removed_components`, 0x67d2a0, the object +26048) records it.
+    ///    (L + L)·1.1 (`comisd` with `ja`) goes to `DCM2_invert_circle(g, false)` ([`Self::invert_circle`]) if the
+    ///    record is a circle (the types 2 and 12) with the byte +68 clear. An inversion sets the byte, and the result
+    ///    is `true`. Else the component gets the fixed type 4 (`DCM2_numeric_g::set_fixed`, 0x74d4b0), and the object
+    ///    of slot 3 of a last chance ([`Subdiagram::removed_components`]) gets the component of the record whose
+    ///    radius the record shares (+112), or of the record itself.
     /// 2. Else, for a type that is not 7 and with the base slot 117 (`any_kind_of_anisotropically_scalable_set`,
     ///    which each node of the port has): a minimum without the flag that is not less than the value, or a maximum
     ///    that is not more than the value, gives the fixed type 4. The two functions give no such bound in the slice.
     ///
-    /// Measured with `gdb` (breakpoints at `set_fixed` with the type 4, `DCM2_invert_circle`, and
-    /// `process_failure`) in the generated CAD models 1195, 1567, 10599, 15840, 17575, and 18376, which the port
-    /// stopped at step 1: the original calls none of them. The cause was the target of the radius row of a renormalise
-    /// r node ([`Self::write_radius_residual`]). After the port of slot 99 of that r node, 1 of the 96 CAD models stays
-    /// at this stop, thus the step 1 stays a stop.
+    /// Measured with `gdb` in the generated CAD models 29671 and 10907 (single sessions with breakpoints at
+    /// `DCM2_invert_circle` and `toggle_inversion_flag`): the last chance of the original calls `DCM2_invert_circle`
+    /// from this function 40 and 28 times, `can_be_inverted` gives `false` each time, and the radius gets the fixed
+    /// type 4.
     ///
     /// # Panics
     ///
-    /// For a free radius less than (L + L)·1.1 (`DCM2_invert_circle` and `set_fixed`, task N.3), for a maximum, and
-    /// for the panics of the two bound functions.
-    pub fn radius_bounds(&self, s: &Subdiagram) {
+    /// For a maximum, and for the panics of the two bound functions and of [`Self::invert_circle`].
+    pub fn radius_bounds(&mut self, s: &mut Subdiagram) -> bool {
         let l = self.globals.resolutions.linear;
         let bound = (l + l) * 1.1;
-        for r in &s.g {
-            if r.children != 0 {
+        let mut inverted = false;
+        for i in 0..s.g.len() {
+            if s.g[i].children != 0 {
                 continue;
             }
-            for c in 0..self.subdiagram_n_freedoms(s, r.node).min(r.fixed.len()) {
-                if r.fixed[c] != 0 {
+            let node = s.g[i].node;
+            for c in 0..self.subdiagram_n_freedoms(s, node).min(s.g[i].fixed.len()) {
+                if s.g[i].fixed[c] != 0 {
                     continue;
                 }
-                let minimum = self.variable_has_minimum(r.node, c);
-                let maximum = self.variable_has_maximum(r.node, c);
+                let minimum = self.variable_has_minimum(node, c);
+                let maximum = self.variable_has_maximum(node, c);
                 if let Some((value, _)) = minimum {
                     // `comisd (L + L)·1.1, value` with `jbe` (0x75d957): a NaN does not fix the component.
-                    assert!(
-                        branch::jbe(bound, value),
-                        "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0), which no \
-                         measured model of the original reaches, comes with task N.3"
-                    );
+                    if branch::jbe(bound, value) {
+                        continue;
+                    }
+                    let circle = matches!(self.geometry(node).kind.0, 2 | 12);
+                    if circle && !s.g[i].inverted && self.invert_circle(node, false) {
+                        s.g[i].inverted = true;
+                        inverted = true;
+                        continue;
+                    }
+                    s.g[i].fixed[c] = 4;
+                    let owner = match s.g[i].radius_to {
+                        0 => node,
+                        index => s.record(super::children::index_record(index)).node,
+                    };
+                    if let Some(stack) = s.removed_components.as_mut()
+                        && !stack.contains(&(owner, c))
+                    {
+                        stack.insert(0, (owner, c));
+                    }
                 } else if let Some((value, max)) = maximum {
                     // `v34 >= v36` as `comisd` with `jb`: a NaN does not fix the component.
                     assert!(
@@ -1811,6 +1825,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        inverted
     }
 
     /// `DCM2_subdiagram::numerical_occs_solved(null, null, false)` (0x760670): `true` if each overconstrained
@@ -2105,9 +2120,9 @@ mod tests {
     }
 
     /// `post_iteration_check` (0x75d8a0) without `skip`: a circle radius of 1 has no bound, and a radius less than
-    /// (L + L)·1.1 stops by name.
+    /// (L + L)·1.1 that cannot be inverted gets the fixed type 4. The last chance object gets the radius one time.
     #[test]
-    fn a_small_radius_stops_by_name() {
+    fn a_small_radius_gets_the_fixed_type_4() {
         use crate::numeric::subdiagram::NumericG;
         use crate::system::test_app::{Shape, TestApp};
         let mut app = TestApp::default();
@@ -2126,16 +2141,16 @@ mod tests {
         sub.g = vec![record(large)];
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, true));
         sub.g.push(record(small));
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.post_iteration_check(&mut sub, &[0.0; 6], false, true)
-        }));
-        let text = stop.expect_err("a small radius stops");
-        let text = text
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| text.downcast_ref::<&str>().copied())
-            .unwrap_or("");
-        assert!(text.contains("set_fixed (4) of a radius"), "{text}");
+        sub.removed_components = Some(vec![(large, 0)]);
+        assert!(!s.post_iteration_check(&mut sub, &[0.0; 6], false, true));
+        assert_eq!(
+            (sub.g[0].fixed.clone(), sub.g[1].fixed.clone()),
+            (vec![0; 3], vec![0, 0, 4])
+        );
+        assert!(!sub.g[1].inverted);
+        sub.g[1].fixed[2] = 0;
+        assert!(!s.post_iteration_check(&mut sub, &[0.0; 6], false, true));
+        assert_eq!(sub.removed_components, Some(vec![(small, 2), (large, 0)]));
     }
 
     /// With S = S_o = 1, a_lin = a_ang = 10ε (the measured values of the two scenarios). A large S_o gives the
