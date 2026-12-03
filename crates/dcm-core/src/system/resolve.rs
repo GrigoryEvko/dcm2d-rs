@@ -2168,8 +2168,8 @@ impl<F: Application> System<F> {
             8 => return self.symmetric_pair_resolve(p, g, unknown),
             10 | 11 => return self.ladder_resolved_set_resolve(p, g, unknown),
             23 => return self.locally_numerical_resolve(p, g, unknown),
-            5 | 7..=15 | 22 | 25 | 26 | 30 | 31 => {
-                not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
+            code @ (5 | 7..=15 | 22 | 25 | 26 | 30 | 31) => {
+                panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }
             _ => {}
         }
