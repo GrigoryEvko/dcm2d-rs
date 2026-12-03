@@ -271,6 +271,7 @@ impl<F: Application> System<F> {
                     );
                 }
                 self.split_nodes.renormalised.remove(&d);
+                self.split_nodes.renormalised_ends.remove(&d);
             }
             self.erase_plain_g_node(g);
             return true;
