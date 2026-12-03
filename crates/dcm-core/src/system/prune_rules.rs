@@ -350,7 +350,7 @@
 //! | 1839 | `DCM2_prune_symmetry_cases` (0xa78760) | 20 (19 in `equal_distance_coincident_points_`, 1: 29103 in `prune_midpoint_case_5` of `midpoint_occs`) | 30 (`equal_distance_coincident_points_`) | 5 (the same) | port of `equal_distance_coincident_points_` (`graph_rules::symmetry_cases`), guard of `prune_midpoint_case_5` |
 //! | 1850 | `DCM2_prune_miscellaneous_over_rigid` (0x76c780) | 0 | 0 | 0 | none |
 //! | 1851, 1852, 1863 | `rt_spider`, `prune_implied_by_pin`, `prune_implied_by_symmetry` | 0, 8,868, 1,302 | 0, 0, 1,714 | 0, 1,663, 256 | port |
-//! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | 0 | 0 | guard: the guard of the bond restorer in `prune_implied_by_pin` (line 1852) stops first, with the same PATTERNED count |
+//! | 1876 | `DCM2_prune_symmetry_implied_by_pattern` (0x7fb140) | 3: 18586, 23365, 39487 (`DCM2_bond_restorer::process`) | 0 | 0 | port of the bond restorer (`symmetry_implied_by_pattern_restorer`); the cases of the pattern trees do not act |
 //! | 1885 to 1911 | `prune_symmetry_loops` (0xa9d470), `prune_symmetry_fans` (0xa9ab80), `prune_set_symmetry_cases` (0xa67ec0), `prune_implied_concentric_circles` (0xa36eb0), `prune_tangents_extra` (0xa19ae0) | 0 | 0 | 0 | none |
 //! | 1915, 1923, 1931, 1937 | the part symmetries, the fixed rt nodes, `pattern_implies_coincident`, the part pins | 1: 39645 (line 1915) | 0 | 0 | port |
 //! | 1927 | `DCM2_prune_rt` (0x94e6d0) | 0 | 0 | 0 | none |
@@ -515,12 +515,13 @@ impl<F: Application> System<F> {
     ///
     /// - A TANGENT (7) or an EQUAL_RADIUS (12): `prune(15)` (slot 58, 0xa29908), refer to
     ///   [`Self::prune_reflexive_d`].
-    /// - A star d node of a symmetry star (40): the rules of a geometry that is symmetric to itself.
+    /// - A star d node of a symmetry star (40): the rules of a geometry that is symmetric to itself
+    ///   ([`Self::prune_reflexive_symmetry`]).
     /// - A star d node of a pattern star (42): `DCM2_pattern_node::collapse` for a linear pattern.
     ///
-    /// Only the prune of the types 7 and 12 changes no list: the acts of the types 40 and 42 add a d node to
-    /// `system_dimension_list`, which the walk of the original reads after the act. The port stops at these acts, thus
-    /// the walk of one copy of the two lists is correct.
+    /// The act of the type 40 adds a COINCIDENT at the head of `system_dimension_list`. The walk of the original reads
+    /// it only if the act occurs in the walk of `dimension_list`, and the static function does nothing for a
+    /// COINCIDENT. Thus the walk of one copy of the two lists is correct. The port stops at the acts of the type 42.
     ///
     /// Measured with `gdb` in the 42 generated models (size 30) of `DCM2_prune_implied_identical_circles`: 208 acts in
     /// 26 models (20 CAD and 6 COMSOL, for example 5 in `cad_1227_30`), each on an EQUAL_RADIUS between two circles
@@ -531,7 +532,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an act on a TANGENT or a star d node (task B.4), and as [`Self::prune_reflexive_d`].
+    /// For an act on a star d node of a pattern (task B.4), and as [`Self::prune_reflexive_d`] and
+    /// [`Self::prune_reflexive_symmetry`].
     pub(crate) fn prune_reflexive(&mut self, p: Id<Partition>) {
         for d in self.prune_d_nodes(p) {
             let node = &self.d_nodes[d];
@@ -559,13 +561,74 @@ impl<F: Application> System<F> {
             if !reflexive {
                 continue;
             }
-            assert!(
-                kind == ConstraintKind::EQUAL_RADIUS,
-                "DCM2_prune_reflexive (0xa2e4c0) for a d node of the type {} between two geometries of one identity \
-                 class comes with task B.4",
-                kind.0
-            );
-            self.prune_reflexive_d(d);
+            match kind.0 {
+                7 | 12 => self.prune_reflexive_d(d),
+                SYMMETRY_STAR_D => self.prune_reflexive_symmetry(p, d, first),
+                _ => panic!(
+                    "DCM2_prune_reflexive (0xa2e4c0) for a d node of the type {} between two geometries of one \
+                     identity class comes with task B.4",
+                    kind.0
+                ),
+            }
+        }
+    }
+
+    /// The type 40 path of the static `prune_reflexive(d, system_dimension_list)` (0xa297c0) for the symmetry star d
+    /// node `d` whose first end G is symmetric to a geometry of its own identity class: G is symmetric to itself about
+    /// the axis X (slot 287). O(b) in the bonds of the nodes.
+    ///
+    /// - A point G: `prune(15)` of `d` (slot 58, [`Self::prune_symmetry_star_d_with`]). Then, if G is not symmetric
+    ///   to itself about X (slot 261 with `false`, [`Self::self_symmetric_with`]) and
+    ///   `allowed_implication(X, G)` is `true`, the COINCIDENT of X and G.
+    /// - A circle (the type 2 or 12): Q is `a_concentric_point(G, list, false, null)` (0x5ffdc0). `prune(15)` of `d`,
+    ///   then the COINCIDENT of X and Q if Q is not symmetric to itself about X.
+    /// - An ellipse (the type 3): the COINCIDENT of X and the concentric point Q, if Q is not symmetric to itself about
+    ///   X. The original does not prune `d`.
+    /// - Each other type: no act.
+    ///
+    /// The COINCIDENT is `make_constraint(X, Q, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
+    /// (0x5f0ff0): slot 210 of the initialise updates the type classes, then `prune_identity_class`.
+    ///
+    /// # Panics
+    ///
+    /// For a circle or an ellipse with no concentric point (the new internal point of `a_concentric_point`), and for
+    /// the loop "prune_reflexive" of a circle with `collect_constraint_loops(2)`: task B.4.
+    fn prune_reflexive_symmetry(&mut self, p: Id<Partition>, d: Id<DNode>, first: Id<GNode>) {
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("a d node of the type 40 is a star d node of a symmetry star");
+        let axis = self.star_third_node(star);
+        let list = self.partitions[p].system_dimensions;
+        let concentric = |s: &Self| {
+            s.concentric_point(first, false).unwrap_or_else(|| {
+                panic!("the new concentric point of a_concentric_point (0x5ffdc0) in prune_reflexive (0xa297c0) comes with task B.4")
+            })
+        };
+        let target = match self.geometry(first).kind.0 {
+            0 => {
+                self.prune_symmetry_star_d_with(d, NodeStatus::Redundant);
+                (!self.self_symmetric_with(first, axis, false) && self.allowed_implication(axis, first))
+                    .then_some(first)
+            }
+            2 | 12 => {
+                assert!(
+                    !self.collect_constraint_loops(p, 2),
+                    "the loop \"prune_reflexive\" of prune_reflexive (0xa297c0) comes with task B.4"
+                );
+                let q = concentric(self);
+                self.prune_symmetry_star_d_with(d, NodeStatus::Redundant);
+                (!self.self_symmetric_with(q, axis, false)).then_some(q)
+            }
+            3 => {
+                let q = concentric(self);
+                (!self.self_symmetric_with(q, axis, false)).then_some(q)
+            }
+            _ => None,
+        };
+        if let Some(q) = target {
+            let made = self.make_unpruned_constraint(axis, q, ConstraintKind::COINCIDENT, list);
+            self.update_type_classes_of_new_d(p, made);
+            self.prune_new_identity(axis, q, made);
         }
     }
 
@@ -1495,9 +1558,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_prune_reflexive (0xa2e4c0) for a d node of the type 7")]
-    fn a_tangent_in_one_identity_class_stops_at_the_reflexive_rule() {
-        let (mut s, g, _) = two_with_dimension(
+    fn a_tangent_in_one_identity_class_is_redundant() {
+        let (mut s, g, d) = two_with_dimension(
             &[Shape::Circle([0.0, 0.0], 1.0), Shape::Circle([2.0, 0.0], 1.0)],
             DType::Tangent,
             0.0,
@@ -1505,6 +1567,8 @@ mod tests {
         s.g_nodes[g[0]].identity_class = 3;
         s.g_nodes[g[1]].identity_class = 3;
         s.prune_reflexive(s.main);
+        assert_eq!(s.d_status(d), NodeStatus::Redundant as i32);
+        assert!(s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive));
     }
 
     #[test]

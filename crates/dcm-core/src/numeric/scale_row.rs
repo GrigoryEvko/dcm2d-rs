@@ -3,8 +3,8 @@
 //!
 //! `process_for_resolve` (0xac7e40) and `process_for_compute` (0xac8e20) ask the gate when the scaling freedom is
 //! free (`fix_scaling_freedom` gives 0). If the gate gives 1, the original makes a `DCM2_scale_row` (0x6db3d0) or a
-//! `DCM2_pp_scale_row` (0x6db540) with the next row number. The port has the `DCM2_scale_row`
-//! ([`System::make_scale_row`]). The `DCM2_pp_scale_row` stops by name.
+//! `DCM2_pp_scale_row` (0x6db540) with the next row number ([`System::make_scale_row`]). The port keeps the two rows
+//! as a [`ScaleRow`]; a `DCM2_pp_scale_row` has [`ScaleRow::pp`].
 //!
 //! # The measured calls (`gdb`)
 //!
@@ -46,7 +46,12 @@ pub struct ScalableComponents {
 
 /// The fields of a `DCM2_scale_row` (vtable 0xdeca00, constructor 0x6db3d0, 0x50 bytes). The row has one row number
 /// and no v record.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// A `DCM2_pp_scale_row` (vtable 0xdeccc0, constructor 0x6db540, 0x60 bytes) is the same row with [`ScaleRow::pp`].
+/// Its vtable differs from the vtable of the scale row only in the two destructors, `write_derivative` (slot 35),
+/// `write_residual` (slot 38), and `type` (slot 52, 23 and not 22), thus the other slots of the port are the slots of
+/// the scale row.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ScaleRow {
     /// The byte +70: `scalable_components` gave two components
     pub found: bool,
@@ -54,6 +59,18 @@ pub struct ScaleRow {
     pub symmetric: bool,
     /// The columns of the two components (+72 and +76, −1 with no components)
     pub columns: [i32; 2],
+    /// The fields of a `DCM2_pp_scale_row`, or `None` for a `DCM2_scale_row`
+    pub pp: Option<PpScaleRow>,
+}
+
+/// The fields of a `DCM2_pp_scale_row` (0x6db540): two points and the distance between them at the construction.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PpScaleRow {
+    /// The two points (+72 and +80)
+    pub nodes: [Id<GNode>; 2],
+    /// The distance of the two points at the construction (+88): `D3U_vec2::length` of the first value minus the
+    /// second value (slot 50, `value(true)`, the second point read first)
+    pub distance: f64,
 }
 
 /// The result of the test of one component in `scalable_components` (0xab76c0).
@@ -178,14 +195,15 @@ impl<F: Application> System<F> {
     /// 2. A component with a fixed type (`fixed_type`, 0x74d3d0) does not count.
     /// 3. The second component does not count if its node is coincident to the first node (`coincident_to`), is
     ///    concentric to it, or has the same identity class (+144, more than 0). A point and a line (in the two
-    ///    orders) go to `same_comp_pl` (0xaa51b0) with c = 0 of the line.
+    ///    orders) go to `same_comp_pl` (0xaa51b0) with c = 0 of the line: its result `true` makes the component not
+    ///    count (the jump to 0xab7905).
     ///
     /// The arguments of `same_comp_pl` come from the disassembly: (the component of the first, the present line) at
-    /// 0xab7984, and (the present component, the first line) at 0xab79a8. This path is from reading only.
+    /// 0xab7984, and (the present component, the first line) at 0xab79a8.
     ///
     /// # Panics
     ///
-    /// For the path of `same_comp_pl`, and for the panics of [`Self::g_has_active_dependees`].
+    /// For the panics of [`Self::g_has_active_dependees`].
     #[must_use]
     pub fn scalable_components(&self, s: &Subdiagram) -> Option<ScalableComponents> {
         let mut found: Vec<(Id<GNode>, i32, usize)> = Vec::with_capacity(2);
@@ -270,15 +288,47 @@ impl<F: Application> System<F> {
             return Component::Skip;
         }
         let first_kind = self.geometry(first).kind.0;
-        let pair = match kind {
-            0 => first_kind == 1 && *first_c == 0,
-            1 => c == 0 && first_kind == 0,
+        let same = match kind {
+            0 if first_kind == 1 && *first_c == 0 => self.same_comp_pl(s, c, first),
+            1 if c == 0 && first_kind == 0 => self.same_comp_pl(s, *first_c, g),
             _ => false,
         };
-        if pair {
-            not_in_slice("same_comp_pl of a point and a line in scalable_components", 0xaa_51b0);
+        if same {
+            return Component::Skip;
         }
         Component::Take
+    }
+
+    /// `same_comp_pl(point, c, line, 0, s)` (its part 0xaa51b0) for the component `c` of a point and a `line`: `true`
+    /// if the component of the point moves along the line. O(n + b) in the walk of `angle_to_fixed`.
+    ///
+    /// 1. F = `DCM2_g_node::angle_to_fixed(null, true)` of the line ([`Self::angle_to_fixed_through_parents`]) must
+    ///    be a fixed neighbour of `s` (the records +88). Else the result is `false`.
+    /// 2. d is the direction of F (slot 172, `direction(true, true)`). If the line is perpendicular to F
+    ///    (`DCM2_g_node::perpendicular`), d becomes (d.y, −d.x). Else the line must be parallel to F
+    ///    (`DCM2_g_node::parallel`, the parallel class +148), else the result is `false`.
+    /// 3. The component 0 gives Lg > |d.x|, and the component 1 gives Lg > |d.y|, with Lg the linear accuracy of
+    ///    the g2 globals of the geometry of the line (+8, then +88). Another component gives `false`.
+    fn same_comp_pl(&self, s: &Subdiagram, c: usize, line: Id<GNode>) -> bool {
+        let Some(fixed) = self.angle_to_fixed_through_parents(line) else {
+            return false;
+        };
+        if !s.fixed.iter().any(|r| r.node == fixed) {
+            return false;
+        }
+        let view = self.bond_globals().view;
+        let mut d = self.bond_geometry(fixed).direction(&view);
+        if self.perpendicular(line, fixed) {
+            d = d3u::geom::Vec2::new(d.y, -d.x);
+        } else if !self.g_parallel(line, fixed) {
+            return false;
+        }
+        let accuracy = self.globals.linear_accuracy;
+        match c {
+            0 => accuracy > d.x.abs(),
+            1 => accuracy > d.y.abs(),
+            _ => false,
+        }
     }
 
     /// `DCM2_subdiagram::scale_row_allowed()` (0xab79d0). O(n·k + m) in the records and the v records.
@@ -369,19 +419,40 @@ impl<F: Application> System<F> {
     /// The row has no v record. The field `v` of the port is `usize::MAX`, and the field `d` is the node of the
     /// first v record, which no slot of the scale row reads.
     ///
+    /// With the byte +367 and two points of [`Self::pp_scale_row_allowed`], the row is a `DCM2_pp_scale_row`
+    /// (0x6db540) of the two points: its row number is m, and m increases by 1.
+    ///
     /// # Panics
     ///
-    /// With the byte +367 (`pp_scale_row_allowed` and the `DCM2_pp_scale_row` are not in the slice), and for a
-    /// subdiagram with no v record.
+    /// For a subdiagram with no v record.
     pub fn make_scale_row(&self, s: &mut Subdiagram, caller: &str, address: u32) {
         if caller == "process_for_resolve" {
             s.flag_367 = self.lc_computing_object_type(s.seed) == 1;
         }
-        if s.flag_367 {
-            not_in_slice(
-                &format!("pp_scale_row_allowed and the DCM2_pp_scale_row of {caller}"),
-                address,
-            );
+        let node =
+            s.v.first()
+                .unwrap_or_else(|| not_in_slice("a scale row in a subdiagram with no v record", address))
+                .node;
+        if s.flag_367
+            && let Some(nodes) = self.pp_scale_row_allowed(s)
+        {
+            let view = self.bond_globals().view;
+            let second = self.bond_geometry(nodes[1]).value(&view);
+            let first = self.bond_geometry(nodes[0]).value(&view);
+            let row = ScaleRow {
+                found: false,
+                symmetric: false,
+                columns: [-1, -1],
+                pp: Some(PpScaleRow {
+                    nodes,
+                    distance: (first - second).length(),
+                }),
+            };
+            let mut matrix_row = super::process::MatrixRow::without_record(usize::MAX, node, 1, s.m);
+            matrix_row.scale = Some(row);
+            s.rows.push(matrix_row);
+            s.m += 1;
+            return;
         }
         let components = self.scalable_components(s);
         let symmetric = components.is_some_and(|c| {
@@ -394,15 +465,41 @@ impl<F: Application> System<F> {
             found: components.is_some(),
             symmetric,
             columns: components.map_or([-1, -1], |c| c.columns),
+            pp: None,
         };
-        let node =
-            s.v.first()
-                .unwrap_or_else(|| not_in_slice("a scale row in a subdiagram with no v record", address))
-                .node;
         let mut matrix_row = super::process::MatrixRow::without_record(usize::MAX, node, 1, s.m);
         matrix_row.scale = Some(row);
         s.rows.push(matrix_row);
         s.m += 1;
+    }
+
+    /// `DCM2_subdiagram::pp_scale_row_allowed(&g1, &g2)` (0xaaf9c0, with its part 0xaa3990) after the test of the byte
+    /// +367: two points of the members. O(n) in the members.
+    ///
+    /// The members from the record 0: the first point is P. For each next point Q, if the distance of the values
+    /// (slot 50, `value(true)`: `length(Q − P)`, with P read first) is more than L (the manager globals +88, `>`, thus
+    /// a NaN does not count) and the columns of the component 0 (`DCM2_numeric_g::comp(0)`, +16) of P and Q differ,
+    /// the result is (P, Q). Else `None`.
+    #[must_use]
+    pub fn pp_scale_row_allowed(&self, s: &Subdiagram) -> Option<[Id<GNode>; 2]> {
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let mut first: Option<&super::subdiagram::NumericG> = None;
+        for r in &s.g {
+            if self.geometry(r.node).kind.0 != 0 {
+                continue;
+            }
+            let Some(p) = first else {
+                first = Some(r);
+                continue;
+            };
+            let a = self.bond_geometry(p.node).value(&view);
+            let b = self.bond_geometry(r.node).value(&view);
+            if (b - a).length() > linear && p.columns.first() != r.columns.first() {
+                return Some([p.node, r.node]);
+            }
+        }
+        None
     }
 
     /// `DCM2_g_node::any_equal_distances(b)` (0x4649b0) of `a`: `true` if an active equal distance bond of `a`
@@ -497,9 +594,11 @@ mod tests {
         s.g_nodes[l2].classes = [0; 4];
         assert!(s.coincident_to(l2, p3));
         assert_eq!(s.scalable_components(&sub), None);
+        // With no class, the pair goes to `same_comp_pl`: the line 2 and the fixed line 1 have no parallel class,
+        // thus the point counts as the second component.
         s.g_nodes[p3].identity_class = 0;
-        let pair = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.scalable_components(&sub)));
-        assert!(pair.is_err());
+        let found = s.scalable_components(&sub).expect("two components");
+        assert_eq!(found.nodes, [l2, p3]);
     }
 
     /// Two lines with no common class give two components. With a member that is not a point or a line, and not
@@ -549,6 +648,7 @@ mod tests {
             found: true,
             symmetric: false,
             columns: [0, 2],
+            pp: None,
         };
         row.scale = Some(scale);
         let mut j = dcm_matrix::Matrix::zeros(3, 3);
@@ -610,10 +710,12 @@ mod tests {
         assert!(scale.found && !scale.symmetric);
         assert_eq!(Some(scale.columns), components.map(|c| c.columns));
         assert!(!row.attaches(0));
+        // The byte +367 with no two points of `pp_scale_row_allowed` (the members are two lines) gives a
+        // `DCM2_scale_row` again.
         sub.flag_367 = true;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.make_scale_row(&mut sub, "process_for_compute", 0xac_9f37);
-        }));
-        assert!(stop.is_err());
+        assert_eq!(s.pp_scale_row_allowed(&sub), None);
+        s.make_scale_row(&mut sub, "process_for_compute", 0xac_9f37);
+        assert_eq!(sub.m, m + 2);
+        assert!(sub.rows.last().and_then(|r| r.scale).is_some_and(|x| x.pp.is_none()));
     }
 }

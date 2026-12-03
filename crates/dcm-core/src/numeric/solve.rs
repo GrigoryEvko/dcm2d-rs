@@ -1137,11 +1137,19 @@ impl<F: Application> System<F> {
     /// renormalised DIRECTED_DISTANCE with the byte +377 clear takes the component k of `directed_vector(true)`
     /// ([`System::d_directed_vector`]) as its target.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
-        if row.scale.is_some() {
+        if let Some(scale) = &row.scale {
             // `DCM2_scale_row::write_residual` (0x71c900): the residual of its row number is 0. The original writes
             // with no test of the number. A row that is not active writes before the vector, which the port skips.
+            // `DCM2_pp_scale_row::write_residual` (0x71c920): `length(Q − P) − d` of the values (slot 50,
+            // `value(true)`) of its two points P and Q, P read first, with d the distance of the construction.
+            let value = scale.pp.map_or(0.0, |pp| {
+                let view = self.bond_globals().view;
+                let p = self.bond_geometry(pp.nodes[0]).value(&view);
+                let q = self.bond_geometry(pp.nodes[1]).value(&view);
+                (q - p).length() - pp.distance
+            });
             if let Ok(number) = usize::try_from(row.numbers[0]) {
-                r[number] = 0.0;
+                r[number] = value;
             }
             return;
         }

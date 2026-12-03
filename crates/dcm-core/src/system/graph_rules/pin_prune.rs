@@ -6,7 +6,7 @@
 //! The rule returns at once if the PATTERNED count (global data +80) plus the count of the type 30 (+168) is 0. Else:
 //!
 //! 1. The constructor of a `DCM2_bond_restorer` (0x7ef3b0): `process(false)`. Refer to
-//!    [`System::guard_bond_restorer`].
+//!    [`System::bond_restorer_process`].
 //! 2. `DCM2_prune_pattern_misc(unknown_list, true)` (0x7f51d0): not ported (refer to the end of this doc).
 //! 3. `system_dimension_list` goes into a local list, which then has the opposite sequence. The port reads the list
 //!    from its tail.
@@ -173,14 +173,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::guard_bond_restorer`], [`Self::pin_prune_fixed_ne`], [`Self::pin_prune_simple_constraints`],
+    /// As [`Self::bond_restorer_process`], [`Self::pin_prune_fixed_ne`], [`Self::pin_prune_simple_constraints`],
     /// [`Self::guard_patt_spline_deriv`], and the guard of `DCM2_spline_cp_ip_pin` of the module `pins`.
     pub(in crate::system) fn prune_implied_by_pin(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
         let data = self.partitions[p].global_data;
         if self.g_lists[self.partitions[p].unknown].is_empty() || data.patterned + data.type_30 == 0 {
             return;
         }
-        self.guard_bond_restorer(p);
+        let _ = self.bond_restorer_process(p, false);
         let mut local = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions);
         local.reverse();
         self.pin_prune_fixed_ne(p, fixed_ne);
@@ -194,59 +194,103 @@ impl<F: Application> System<F> {
             self.guard_patt_spline_deriv(p);
             self.prune_pattern_misc_linear(p);
         }
-        self.guard_bond_restorer(p);
+        let _ = self.bond_restorer_process(p, true);
     }
 
-    /// The guard of `DCM2_bond_restorer::process(a1)` (0x7ef2d0), which the constructor and the destructor of the
-    /// bond restorer call. O(n·b).
-    ///
-    /// For each circle (the types 2 and 12) of `unknown_list` with no flag, the identicals get the flag, and
-    /// `case_1` (0x7e18b0) runs. `case_1` needs a concentric point C of the circle (`concentric_point(false)`) and
-    /// an active TANGENT bond of the circle to a line L1. For each such line, it takes the intersection point P of the
-    /// circle and L1 (`intersection_point`), which must have more than two active COINCIDENT bonds. A line L2 of these
-    /// bonds that is perpendicular to L1, with a COINCIDENT to C (`all_coincident_to(C, L2)`), is the act: the
-    /// constructor makes the passive bond of that COINCIDENT active, and the destructor prunes it again. The flag of
-    /// the identicals does not change these tests, thus the guard tests each circle. O(n·b²).
+    /// The bond restorer of `DCM2_prune_symmetry_implied_by_pattern(unknown_list, patterned)` (0x7fb140, decompiled line
+    /// 1876 of `prune_overconstrained`): with a PATTERNED count (global data +80) that is not 0 and an unknown list
+    /// that is not empty, `process(false)` at the start and `process(true)` at the end ([`Self::bond_restorer_process`]).
+    /// The cases of the pattern trees between them have no port: in the measure they do not act (refer to the table of
+    /// `prune_rules`). O(n·b³).
     ///
     /// # Panics
     ///
-    /// At the act (0x7e1a78): task B.4.
-    fn guard_bond_restorer(&self, p: Id<Partition>) {
+    /// As [`Self::bond_restorer_process`].
+    pub(in crate::system) fn symmetry_implied_by_pattern_restorer(&mut self, p: Id<Partition>) {
+        if self.partitions[p].global_data.patterned == 0 || self.g_lists[self.partitions[p].unknown].is_empty() {
+            return;
+        }
+        let _ = self.bond_restorer_process(p, false);
+        let _ = self.bond_restorer_process(p, true);
+    }
+
+    /// `DCM2_bond_restorer::process(prune)` (0x7ef2d0) of the unknown list of `p`. The constructor of the bond
+    /// restorer (0x7ef3b0) calls it with `false`, and the destructor (0x7ef3c0) with `true` (`restore`, 0x7ef3f0,
+    /// is not called by the users of the port). The result is `true` if a `case_1` acted. O(n·b³).
+    ///
+    /// For each circle (the types 2 and 12) of the unknown list, from the head, with no flag: the circle and its
+    /// identicals get the flag (`set_flag_on_identicals`, [`Self::flag_active_identicals`]), and
+    /// [`Self::bond_restorer_case_1`] runs.
+    pub(crate) fn bond_restorer_process(&mut self, p: Id<Partition>, prune: bool) -> bool {
+        let mut flagged = HashSet::new();
+        let mut acted = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if !matches!(self.geometry(g).kind.0, 2 | 12) {
+            if !matches!(self.geometry(g).kind.0, 2 | 12) || flagged.contains(&g) {
                 continue;
             }
-            let Some(centre) = self.concentric_point(g, false) else {
+            self.flag_active_identicals(g, &mut flagged);
+            acted |= self.bond_restorer_case_1(g, prune);
+        }
+        acted
+    }
+
+    /// `DCM2_bond_restorer::case_1(g, prune)` (0x7e18b0) of the circle `g`. O(b³).
+    ///
+    /// It needs a concentric point C of the circle (`concentric_point(false)`). For each active TANGENT bond of the
+    /// circle to a line L1, from the top of the stack: the intersection point P of the circle and L1
+    /// (`intersection_point`) must have more than two active COINCIDENT bonds. For each line L2 of these bonds, from
+    /// the top of the stack, that is perpendicular to L1 (`DCM2_g_node::perpendicular`), the d node D of a COINCIDENT
+    /// of C to L2 (`all_coincident_to(C, L2, &D)`, [`Self::all_coincident_d`]) acts by the passive state of its first
+    /// bond (+120, +52):
+    ///
+    /// - With `prune` (the destructor): an active D gets slot 58 (`prune(14)`, [`Self::prune_d_node`]). The result
+    ///   `true` of the slot makes the result `true`.
+    /// - Else (the constructor): a passive D gets slot 203 (`unprune`, [`Self::unprune_d_node_any`]), and the result
+    ///   is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::prune_d_node`] and [`Self::unprune_d_node_any`].
+    fn bond_restorer_case_1(&mut self, g: Id<GNode>, prune: bool) -> bool {
+        let Some(centre) = self.concentric_point(g, false) else {
+            return false;
+        };
+        let mut acted = false;
+        let mut tangents = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
+        for h in tangents.into_iter().rev() {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            let Some((point, _, _)) = self.intersection_point(g, line) else {
                 continue;
             };
-            let mut tangents = Vec::new();
-            self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
-            for h in tangents {
-                let line = self.other_node(h);
-                if self.geometry(line).kind != GeometryKind::LINE {
+            let mut coincidents = Vec::new();
+            self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut coincidents);
+            if coincidents.len() <= 2 {
+                continue;
+            }
+            for c in coincidents.into_iter().rev() {
+                let other = self.other_node(c);
+                if self.geometry(other).kind != GeometryKind::LINE || !self.perpendicular(other, line) {
                     continue;
                 }
-                let Some((point, _, _)) = self.intersection_point(g, line) else {
+                let Some(d) = self.all_coincident_d(centre, other) else {
                     continue;
                 };
-                let mut coincidents = Vec::new();
-                self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut coincidents);
-                if coincidents.len() <= 2 {
-                    continue;
+                let passive = self.bonds[self.d_nodes[d].bonds[0]].passive;
+                if prune {
+                    if !passive && self.prune_d_node(d, NodeStatus::Pruned) {
+                        acted = true;
+                    }
+                } else if passive {
+                    self.unprune_d_node_any(d);
+                    acted = true;
                 }
-                let act = coincidents.iter().any(|&c| {
-                    let other = self.other_node(c);
-                    self.geometry(other).kind == GeometryKind::LINE
-                        && self.perpendicular(other, line)
-                        && self.all_coincident_to(centre, other)
-                });
-                assert!(
-                    !act,
-                    "DCM2_bond_restorer::case_1 (0x7e18b0) of a circle with a tangent line and a perpendicular line \
-                     through the centre in DCM2_prune_implied_by_pin (0x847600) comes with task B.4"
-                );
             }
         }
+        acted
     }
 
     /// The guard of `DCM2_prune_patt_spline_deriv(unknown_list, global)` (0x7d8650). O(n·b).
@@ -864,7 +908,7 @@ impl<F: Application> System<F> {
     ///
     /// For the paths of the three tests with t nodes, with the help point class 3, with two different help point
     /// classes and a help point combination (`same_symmetric_hp`), for a TANGENT repeat, for the bit 0x20 of R
-    /// (`prune_symmetric_pnode`), and for a repeat with a helper object (+288): task B.4.
+    /// (`prune_symmetric_pnode`): task B.4. As [`Self::prune_d_node`] for a repeat with a helper object (+288).
     fn rc_prune_symmetric_repeat(
         &mut self,
         rc: &Repeating,
@@ -890,11 +934,11 @@ impl<F: Application> System<F> {
             self.d_nodes[repeat].flags & D_FIXED_PARAMETER == 0,
             "DCM2_ladder_base::prune_symmetric_pnode (0xa980c0) comes with task B.4"
         );
-        assert!(
-            self.d_nodes[repeat].equal.is_none(),
-            "DCM2_d_node::prune (0x4145f0) of a symmetric repeat with a helper object (+288) comes with task B.4"
-        );
-        self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
+        // `prune_with_t_nodes` (0x407d90): no act for a d node between fixed geometries (bit 1 of +296), else slot 58
+        // (`DCM2_d_node::prune`, 0x4145f0), which calls slot 13 of a helper object (+288).
+        if self.d_nodes[repeat].flags & D_SKIP_PRUNE == 0 {
+            self.prune_d_node(repeat, NodeStatus::Pruned);
+        }
         if !self.collect_constraint_loops(rc.p, 0) {
             return;
         }

@@ -1,6 +1,8 @@
 //! `DCM2_subdiagram::resolvable(&estimate, params, collect)` (0xaca400) and its steps: the decision if a subdiagram
 //! can go to the numeric solver.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
 use super::cache::StateCache;
@@ -8,9 +10,18 @@ use super::params::SubResolvabilityParameters;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::edit::status_slot;
 use crate::system::nodes::{DNode, GNode, VNode};
+
+/// The chain of step 1 of `quick_resolvable_case_2` (0x768480).
+struct QuickChain {
+    /// The circle c, the concentric point p, the line, the point q, and the point r of the minimum
+    nodes: [Id<GNode>; 5],
+    /// The CONCENTRIC, the two COINCIDENT d nodes, the minimum DISTANCE, and the d node of `coincident_to(q, c)`
+    d_nodes: [Id<DNode>; 5],
+}
 
 /// The internal status 2 of a node (`DCM2_s_node::status`): `not_resolvable` stops at a member or a v record with it.
 const STATUS_2: i32 = 2;
@@ -596,68 +607,155 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::quick_resolvable_case_2()` (0x768480): `false` without a minimum (+356), or without 5
-    /// members (+48) and 9 v records (+64). O(n · b) in the members and their bonds.
+    /// members (+48) and 9 v records (+64). O(n · b⁴) in the members and their bonds.
     ///
     /// The search uses three auto-reset flags: A on the members with their identical nodes (`set_flag_on_gnodes(A,
-    /// false, true, true)`) and on the v records (`set_flag_on_vnodes`), B on the fixed neighbours with their
-    /// identical nodes, and C for the result. It looks for a circle member c (the types 2 and 12) with an active
-    /// CONCENTRIC (`store_all_active(2)`, read from the top) to a point p of A, whose d node has A. From p it looks for
-    /// an active COINCIDENT to a line of A, from the line an active COINCIDENT to a point q of A that is not
-    /// identical to p, with `coincident_to(q, c)`, then an active DISTANCE from q to a minimum d node, and last a
-    /// symmetry star (40) of a fixed neighbour. The flags change no state after the search.
+    /// false, true, true)`, the private `subdiagram_identicals`) and on the v records (`set_flag_on_vnodes`), B on the
+    /// fixed neighbours with their identical nodes (`set_flag_on_gnodes(B, true, false, true)`), and C for the result.
+    /// Each stack of `store_all_active` is read from the top.
+    ///
+    /// 1. The chain (the private `quick_resolvable_chain`): a circle member c (the types 2 and 12), an active CONCENTRIC
+    ///    to a point p, an active COINCIDENT of p to a line, an active COINCIDENT of the line to a point q that is not
+    ///    identical to p, the d node of `coincident_to(q, c)` (0x5f2150), and an active DISTANCE (the type 0) of q to
+    ///    a point r with B whose d node is a minimum d node (slot 122, `is_a_minimum`). Each node and each d node of
+    ///    the chain must have A. With no chain, the result is `false`. Else c, p, the line, q, r, the four d nodes,
+    ///    and the d node of `coincident_to` get C.
+    /// 2. The first fixed neighbour f (the records +88) that is a point with an A d node of `coincident_to(f, c)`,
+    ///    and with an active symmetry star d node (the type 40) whose star partner of the bond has B, and whose axis
+    ///    (slot 287) has A and the identity class (+144, more than 0) of the line. Then the star (slot 288), the d
+    ///    node of `coincident_to`, and the three star d nodes (+528, +536, +544) get C. With no such neighbour, the
+    ///    result is `false`.
+    /// 3. The result is `true` if each member and each v record has C.
     ///
     /// Measured with `gdb` in the CAD seeds 700, 9926, 19470, 4699, 8571, 12073, 13036, 14054, 14595, 16916, 18800,
-    /// and 3527: the 98 calls give 0.
-    ///
-    /// # Panics
-    ///
-    /// For a chain of the circle c, the point p, the line, and a point q that is not identical to p: the search from
-    /// `coincident_to(q, c)` (the decompiled lines 172 to 560) is not in the slice. The port gives the flag A to more
-    /// nodes than the original, thus it stops for each chain that the original can follow.
+    /// and 3527: the 98 calls give 0. Also in the CAD seeds 3794 (26 calls), 16448 (38), 24505 (14), and 28036 (3),
+    /// which reach the chain of step 1: each call gives 0.
     #[must_use]
     pub fn quick_resolvable_case_2(&self, s: &Subdiagram) -> bool {
         if !s.minimum || s.g.len() != 5 || s.v.len() != 9 {
             return false;
         }
-        // The flag A of a g node: the port takes each member and each node with an identity class, which includes
-        // the identical nodes of the members. A node that the original does not flag thus goes to the stop below.
-        let flag_a = |g: Id<GNode>| s.g.iter().any(|r| r.node == g) || self.g_nodes[g].identity_class > 0;
-        let record = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
-        // The active bonds of `g` of the type `kind` from the top of the stack, with the other node of each bond, for
-        // a node of the type `other` with the flag A and a d node with the flag A.
-        let partners = |g: Id<GNode>, kind: ConstraintKind, other: i32| {
+        let a_nodes = self.subdiagram_identicals(s.g.iter().map(|r| r.node));
+        let b_nodes = self.subdiagram_identicals(s.fixed.iter().map(|r| r.node));
+        let a_record = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
+        let Some(chain) = self.quick_resolvable_chain(s, &a_nodes, &b_nodes) else {
+            return false;
+        };
+        let mut c_nodes: HashSet<Id<GNode>> = chain.nodes.into_iter().collect();
+        let mut c_records: HashSet<Id<DNode>> = chain.d_nodes.into_iter().collect();
+        let [circle, _, line, ..] = chain.nodes;
+        let line_class = self.g_nodes[line].identity_class;
+        let star = s.fixed.iter().find_map(|f| {
+            let n = f.node;
+            if self.geometry(n).kind != GeometryKind::POINT {
+                return None;
+            }
+            let coincident = self.coincident_d_node(n, circle).filter(|&d| a_record(d))?;
+            let mut stars = Vec::new();
+            self.store_active_bonds_of_kind(n, ConstraintKind(40), None, &mut stars);
+            stars.into_iter().rev().find_map(|h| {
+                if !b_nodes.contains(&self.star_partner(h)) {
+                    return None;
+                }
+                let d = self.bonds[h].d_node;
+                let axis = self.symmetry_axis(d)?;
+                let class = self.g_nodes[axis].identity_class;
+                (class > 0 && class == line_class && a_nodes.contains(&axis))
+                    .then(|| (self.symmetry_star_of_d(d), coincident))
+            })
+        });
+        let Some((star, coincident)) = star else {
+            return false;
+        };
+        let star = star.expect("a symmetry star d node has its star (slot 288)");
+        c_nodes.insert(star);
+        c_records.insert(coincident);
+        c_records.extend(self.star_d_nodes(star));
+        s.g.iter().all(|r| c_nodes.contains(&r.node))
+            && s.v
+                .iter()
+                .all(|v| matches!(v.node, VNode::D(d) if c_records.contains(&d)))
+    }
+
+    /// The chain of step 1 of [`Self::quick_resolvable_case_2`] with the flags A (`a_nodes` and the v records) and B
+    /// (`b_nodes`): the first chain in the sequence of the loops, or `None`. O(n · b⁴).
+    fn quick_resolvable_chain(
+        &self,
+        s: &Subdiagram,
+        a_nodes: &HashSet<Id<GNode>>,
+        b_nodes: &HashSet<Id<GNode>>,
+    ) -> Option<QuickChain> {
+        let a_record = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
+        // The active bonds of `g` of the type `kind`, from the top of the stack, to a node of the geometry type
+        // `other`, with the bond and the other node.
+        let bonds_to = |g: Id<GNode>, kind: ConstraintKind, other: GeometryKind| {
             let mut bonds = Vec::new();
             self.store_active_bonds_of_kind(g, kind, None, &mut bonds);
             bonds
                 .into_iter()
                 .rev()
-                .filter_map(|h| {
-                    let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-                    let partner = self.bonds[pair].g_node;
-                    let ok = self.geometry(partner).kind.0 == other && flag_a(partner) && record(self.bonds[h].d_node);
-                    ok.then_some(partner)
-                })
+                .map(|h| (self.bonds[h].d_node, self.other_node(h)))
+                .filter(move |&(_, x)| self.geometry(x).kind == other)
                 .collect::<Vec<_>>()
         };
         for r in &s.g {
-            if !matches!(self.geometry(r.node).kind.0, 2 | 12) {
+            let c = r.node;
+            if !matches!(self.geometry(c).kind.0, 2 | 12) {
                 continue;
             }
-            for p in partners(r.node, ConstraintKind::CONCENTRIC, 0) {
-                for line in partners(p, ConstraintKind::COINCIDENT, 1) {
+            for (d1, p) in bonds_to(c, ConstraintKind::CONCENTRIC, GeometryKind::POINT) {
+                if !a_nodes.contains(&p) || !a_record(d1) {
+                    continue;
+                }
+                for (d2, line) in bonds_to(p, ConstraintKind::COINCIDENT, GeometryKind::LINE) {
+                    if !a_nodes.contains(&line) || !a_record(d2) {
+                        continue;
+                    }
                     let class = self.g_nodes[p].identity_class;
-                    for q in partners(line, ConstraintKind::COINCIDENT, 0) {
+                    for (d3, q) in bonds_to(line, ConstraintKind::COINCIDENT, GeometryKind::POINT) {
                         let identical = class > 0 && self.g_nodes[q].identity_class == class;
-                        assert!(
-                            identical,
-                            "coincident_to of quick_resolvable_case_2 (0x768480) after a circle, a concentric point, \
-                             a line, and a point is not in the slice"
-                        );
+                        if identical || !a_nodes.contains(&q) || !a_record(d3) {
+                            continue;
+                        }
+                        let Some(d4) = self.coincident_d_node(q, c).filter(|&d| a_record(d)) else {
+                            continue;
+                        };
+                        let minimum = bonds_to(q, ConstraintKind(0), GeometryKind::POINT)
+                            .into_iter()
+                            .find(|&(d5, x)| b_nodes.contains(&x) && a_record(d5) && self.is_a_minimum(d5));
+                        if let Some((d5, x)) = minimum {
+                            return Some(QuickChain {
+                                nodes: [c, p, line, q, x],
+                                d_nodes: [d1, d2, d3, d5, d4],
+                            });
+                        }
                     }
                 }
             }
         }
-        false
+        None
+    }
+
+    /// `flag_identicals(g, flag, false, null)` (0xaa4630) of each node of `nodes`, as `set_flag_on_gnodes` (0xaaf760)
+    /// with `a4` calls it: the node, and through each identity d node (bit 0 of +296) of each bond of its list (the
+    /// passive bonds also, but not a d node whose two bonds are passive) the node at the other end, without the bond of
+    /// the call. Only the membership of the flag changes the results, thus the port keeps a set. O(n + b).
+    fn subdiagram_identicals(&self, nodes: impl Iterator<Item = Id<GNode>>) -> HashSet<Id<GNode>> {
+        let mut flagged = HashSet::new();
+        let mut stack: Vec<Id<GNode>> = nodes.collect();
+        while let Some(g) = stack.pop() {
+            if !flagged.insert(g) {
+                continue;
+            }
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                if self.d_nodes[d].flags & 1 != 0 && !(self.bonds[h].passive && self.bonds[pair].passive) {
+                    stack.push(self.bonds[pair].g_node);
+                }
+            }
+        }
+        flagged
     }
 
     /// `DCM2_subdiagram::regenerate_required_parametrics()` (0xab8ec0): each fixed neighbour (the records +88, the
