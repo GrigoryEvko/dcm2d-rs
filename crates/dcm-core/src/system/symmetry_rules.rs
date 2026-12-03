@@ -115,32 +115,78 @@ impl<F: Application> System<F> {
         count
     }
 
-    /// The guard of the TANGENT rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled lines 340 to 561) for the type
-    /// 41 d node `d` with an active first bond. O(b) in the active bonds of the two ends.
+    /// The TANGENT rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled lines 340 to 561) for the type 41 d node `d`
+    /// with an active first bond, up to its act. O(b²·c²) in the active bonds of the two ends and of the circles.
     ///
-    /// With A and O the two ends: if A is a line, a circle, or the type 12, the rule looks for an active TANGENT of A
-    /// to a circle (the type 2 or 12) and an active TANGENT of O to a circle. Then `equal_radius`, `self_symmetric`,
-    /// and `DCM2_sym_top_er_diamond` decide. The diamond rule after it has a port: refer to
-    /// `System::symmetry_diamond_rules`.
+    /// With A and O the two ends and X the axis (slot 287): the rule acts only if A is a line, a circle, or the type
+    /// 12. The bonds of A and of O are `store_all_active` (0x5e85d0), each read from its top. For each TANGENT of A to
+    /// a circle P (the type of `graph_node(P)` is 2 or 12), and each TANGENT of O to a circle Q:
     ///
-    /// Measured with `gdb` in `x2_comsol_mirror` (step 735, the abort 2846): A and O are lines with no TANGENT.
+    /// 1. `equal_radius(Q, P, false)` (0x48d110), P symmetric to itself about X, or Q symmetric to itself about X
+    ///    (slot 261) gives the next bond of O.
+    /// 2. Else each TANGENT of P (from the top of its active bonds) to a node R that `equivalent` (0x48cd40) gives with
+    ///    A, and whose identity class (+144) is 0 or less, or not the class of Q, A, or O, goes to each TANGENT of Q
+    ///    (from the top) to a node S with the same tests (S equivalent to O, and the classes P, O, and A).
+    ///    `DCM2_g_node::symmetric(R, S, X)` (0xade860) `true` ends the two walks with a pair.
+    /// 3. A pair with `allowed_implication(P, Q)` goes to the act: `DCM2_sym_top_er_diamond` (0xaea580) of the bond
+    ///    data of the four TANGENT bonds, then the EQUAL_RADIUS of P and Q and `prune(14)` of the TANGENT of O.
+    ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (step 735, the abort 2846): A and O are lines with no TANGENT. The
+    /// CAD models of the seeds 4119 and 6241 have the TANGENT bonds of a symmetry ladder, and get no act.
     ///
     /// # Panics
     ///
-    /// For such a pair of TANGENT bonds: task B.4.
+    /// For the act (step 3): `DCM2_sym_top_er_diamond` and the EQUAL_RADIUS come with task B.4.
     pub(crate) fn guard_symmetry_tangent(&self, d: Id<DNode>) {
-        let (gact, goth, _) = self.symmetry_star_nodes(d);
-        let tangent_to_circle = |g: Id<GNode>| {
-            self.active_bonds_with_other(g).into_iter().any(|(h, q)| {
-                self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::TANGENT
-                    && CIRCLES.contains(&self.geometry(q).kind.0)
-            })
+        let (gact, goth, axis) = self.symmetry_star_nodes(d);
+        if !matches!(self.geometry(gact).kind.0, 1 | 2 | 12) {
+            return;
+        }
+        let top_first = |g: Id<GNode>| {
+            let mut out = Vec::new();
+            self.store_active_bonds(g, None, &mut out);
+            out.reverse();
+            out
         };
-        let line_or_circle = matches!(self.geometry(gact).kind.0, 1 | 2 | 12);
-        assert!(
-            !(line_or_circle && tangent_to_circle(gact) && tangent_to_circle(goth)),
-            "the TANGENT rule of DCM2_symmetry_diamonds (0xa79340) comes with task B.4"
-        );
+        let tangent = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::TANGENT;
+        let circle = |g: Id<GNode>| CIRCLES.contains(&self.geometry(self.graph_node(g)).kind.0);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let (a_bonds, o_bonds) = (top_first(gact), top_first(goth));
+        for &ha in a_bonds.iter().filter(|&&h| tangent(h)) {
+            let p = self.other_node(ha);
+            if !circle(p) {
+                continue;
+            }
+            for &ho in o_bonds.iter().filter(|&&h| tangent(h)) {
+                let q = self.other_node(ho);
+                if !circle(q)
+                    || self.equal_radius_classes(q, p)
+                    || self.self_symmetric(p, axis)
+                    || self.self_symmetric(q, axis)
+                {
+                    continue;
+                }
+                // The class test of a TANGENT partner `x` of a circle: 0 or less, or none of the three classes.
+                let free = |x: Id<GNode>, others: [Id<GNode>; 3]| {
+                    class(x) <= 0 || others.iter().all(|&y| class(x) != class(y))
+                };
+                let q_bonds = top_first(q);
+                let pair = top_first(p).into_iter().filter(|&h| tangent(h)).any(|hr| {
+                    let r = self.other_node(hr);
+                    free(r, [q, gact, goth])
+                        && self.equivalent(r, gact)
+                        && q_bonds.iter().filter(|&&h| tangent(h)).any(|&hs| {
+                            let s = self.other_node(hs);
+                            free(s, [p, goth, gact]) && self.equivalent(s, goth) && self.g_symmetric(r, s, axis)
+                        })
+                });
+                assert!(
+                    !(pair && self.allowed_implication(p, q)),
+                    "DCM2_sym_top_er_diamond (0xaea580) and the EQUAL_RADIUS of the TANGENT rule of DCM2_symmetry_diamonds \
+                     (0xa79340) come with task B.4"
+                );
+            }
+        }
     }
 }
 

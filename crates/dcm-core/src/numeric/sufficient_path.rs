@@ -284,13 +284,23 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::transform_for_make_perpendicular(a1, a2, T)` (0xac04b0) with T the identity: the rotation
     /// that makes `a1` perpendicular to `a2`. O(b) in the bonds of the walk.
     ///
-    /// `relative_alignment` (0x3b9700) gives 0, because the port has no t nodes. Thus `alignment_root` decides the
-    /// variant of `DCM2_t_make_perpendicular`: with a root, the variant 0xb1efc0 with the flag `true`. If +178 is
-    /// clear, it becomes 1 if the rotation is not the identity (`am_i_identity(E, Lg)`). The result is the rotation
-    /// composed onto T (`apply(T, A, E, false)`).
+    /// `DCM2_g_node::relative_alignment(a1, a2)` ([`Self::subdiagram_relative_alignment`]) 4 or 5 selects the variant
+    /// 0xb1f0f0 with `alignment == 4`, which [`Self::quarter_turn_root`] gives as a root. Else `alignment_root`
+    /// decides the variant of `DCM2_t_make_perpendicular`: with a root, the variant 0xb1efc0 with the flag `true`. If
+    /// +178 is clear, it becomes 1 if the rotation is not the identity (`am_i_identity(E, Lg)`). The result is the
+    /// rotation composed onto T (`apply(T, A, E, false)`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::subdiagram_relative_alignment`].
     fn transform_for_make_perpendicular(&self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Transform2d {
         let mut rotation = Transform2d::IDENTITY;
-        let root = self.alignment_root(a1, a2);
+        let alignment = self.subdiagram_relative_alignment(a1, a2);
+        let root = if Self::quarter_turn(alignment) {
+            Some(Self::quarter_turn_root(alignment))
+        } else {
+            self.alignment_root(a1, a2)
+        };
         self.t_make_perpendicular(a1, a2, root, &mut rotation);
         let r = self.globals.resolutions;
         if !s.modified {

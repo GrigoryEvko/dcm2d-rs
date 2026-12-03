@@ -97,6 +97,55 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// The constructor `DCM2_direction_alignment_node(class, g, offset)` (0x3b8af0) in the table of `p` and `tt`: the
+    /// node of `g` goes to the tail of the class with the number `class`, with the quarter-turn offset `offset`. O(k)
+    /// for k classes.
+    ///
+    /// The constructor writes the node into the type nodes record of `g` for the tt of the table of the class, or
+    /// for the tt 2 if the class has a local table (+16 of the owner). The port has no local table here: the callers
+    /// give the tt 0 and 1.
+    ///
+    /// # Panics
+    ///
+    /// If the table has no class with the number `class`.
+    pub(crate) fn add_direction_alignment_node(
+        &mut self,
+        p: Id<Partition>,
+        tt: u8,
+        class: u32,
+        g: Id<GNode>,
+        offset: i32,
+    ) {
+        let tables = self.type_classes.tables.entry((p, tt)).or_default();
+        let i = tables.alignment_index(class);
+        tables.alignment_classes[i].members.push(g);
+        tables.alignment_nodes.insert(g, AlignmentNode { class, offset });
+    }
+
+    /// The alignment node of `g` in the tt `tt` (`DCM2_g_node::direction_alignment_node(tt)`, 0x3b9030), with the
+    /// partition of its table. The record of `g` holds the node in the original, thus the reader needs no partition.
+    /// O(t) in the tables.
+    pub(crate) fn direction_alignment_node_of(&self, g: Id<GNode>, tt: u8) -> Option<(Id<Partition>, AlignmentNode)> {
+        self.type_classes
+            .tables
+            .iter()
+            .filter(|((_, t), _)| *t == tt)
+            .find_map(|(&(p, _), tables)| tables.alignment_nodes.get(&g).map(|&n| (p, n)))
+    }
+
+    /// The destructor of the alignment nodes of `g`: each node leaves the member list of its class and the record of
+    /// `g`, in each table. Interpretation, not measured: the erase of a node deletes its type nodes record, as for
+    /// the type nodes (`System::remove_type_nodes`). O(t·m) in the tables and the members of the classes.
+    pub(crate) fn remove_direction_alignment_nodes(&mut self, g: Id<GNode>) {
+        for tables in self.type_classes.tables.values_mut() {
+            if tables.alignment_nodes.remove(&g).is_some() {
+                for class in &mut tables.alignment_classes {
+                    class.members.retain(|&m| m != g);
+                }
+            }
+        }
+    }
+
     /// The alignment node of `g` in the table of `p` and `tt` (`DCM2_g_node::direction_alignment_node(tt)`,
     /// 0x3b9030), or `None`. O(1).
     pub(crate) fn alignment_node(&self, p: Id<Partition>, tt: u8, g: Id<GNode>) -> Option<AlignmentNode> {
@@ -376,6 +425,34 @@ mod tests {
     use super::AlignmentNode;
     use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::system::type_classes::make::tests::with_classes;
+
+    /// A new node of the class of a line (the node of a split child) has the offset of the line, thus the two are
+    /// aligned. Its destructor takes it from the class and from the record.
+    #[test]
+    fn a_node_in_the_class_of_a_line_is_aligned_with_it_until_it_goes() {
+        let (mut s, g, ..) = with_classes();
+        let main = s.main;
+        s.make_new_direction_alignment_class(main, g[0], 0);
+        assert_eq!(s.direction_alignment_node_of(g[1], 0), None);
+        let (p, node) = s
+            .direction_alignment_node_of(g[0], 0)
+            .expect("the line has a node in the tt 0");
+        assert_eq!(p, main);
+        assert_eq!(s.direction_alignment_node_of(g[0], 1), None, "no node in the tt 1");
+        s.add_direction_alignment_node(main, 0, node.class, g[1], node.offset);
+        assert_eq!(s.relative_alignment(main, 0, g[1], g[0]), Ok(2), "ALIGN");
+        let tables = s.type_classes.tables_unchecked(main, 0);
+        assert_eq!(
+            tables.alignment_classes[0].members,
+            [g[0], g[1]],
+            "the tail of the class"
+        );
+        s.remove_direction_alignment_nodes(g[1]);
+        assert_eq!(s.alignment_node(main, 0, g[1]), None);
+        assert_eq!(s.relative_alignment(main, 0, g[1], g[0]), Ok(0));
+        let tables = s.type_classes.tables_unchecked(main, 0);
+        assert_eq!(tables.alignment_classes[0].members, [g[0]]);
+    }
 
     #[test]
     fn the_include_joins_two_classes_and_adds_its_offset() {

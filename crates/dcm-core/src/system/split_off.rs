@@ -1185,8 +1185,11 @@ impl<F: Application> System<F> {
     /// cn 13 and cn 14 of two circles, and each gets two type nodes. The position class of each child is the class
     /// that `point_class` (0xb37380) gives to `common_line_for_pp_pp_translate`.
     ///
-    /// No state in the port: the `DCM2_direction_alignment_node` of each tt (the port has no direction alignment
-    /// class: the make of the classes of a line marks the types tables).
+    /// After the type nodes of a tt: if `g` has a direction alignment node in the tt (`direction_alignment_node`,
+    /// 0x3b9030), the child gets a `DCM2_direction_alignment_node` (0x3b8af0) at the tail of the same class, with the
+    /// offset (+64) of the node of `g` ([`Self::add_direction_alignment_node`]). Measured with `gdb` in the CAD model
+    /// of the seed 9259: in the last chance of the evaluate after the step 3600, the linear pattern and the split child
+    /// of its parallel line give `relative_alignment` ALIGN (2) in `transform_for_make_parallel` (0xac01e0).
     ///
     /// # Panics
     ///
@@ -1208,6 +1211,9 @@ impl<F: Application> System<F> {
                 if let Some(class) = self.type_classes.type_class_unchecked(g, comp, tt) {
                     self.new_type_node(class, child, "a split child");
                 }
+            }
+            if let Some((p, node)) = self.direction_alignment_node_of(g, tt) {
+                self.add_direction_alignment_node(p, tt, node.class, child, node.offset);
             }
         }
     }

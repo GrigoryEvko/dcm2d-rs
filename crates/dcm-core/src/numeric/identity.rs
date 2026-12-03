@@ -59,7 +59,19 @@ pub enum ParallelMode {
     /// `DCM2_t_make_parallel(a, b, root, T)` (0xb1ed50): the direction of `b` changes its sign if bit 0 of the root
     /// is clear
     Root(i32),
+    /// `DCM2_t_make_parallel(anti, a, b, T)` (0xb1ec10): the direction of `b` changes its sign if `anti` is `true`.
+    /// The reads and the rotation are those of the root variant.
+    Aligned(bool),
 }
+
+/// The `DCM_alignment` value ALIGN (2) of `DCM2_g_node::relative_alignment` (0x3b9700).
+const ALIGN: i32 = 2;
+/// The `DCM_alignment` value ANTI_ALIGN (3).
+const ANTI_ALIGN: i32 = 3;
+/// The `DCM_alignment` value 4: a quarter turn, which makes `DCM2_t_make_perpendicular` change the sign.
+const QUARTER_TURN: i32 = 4;
+/// The `DCM_alignment` value 5: the other quarter turn.
+const OTHER_QUARTER_TURN: i32 = 5;
 
 /// `DCM2_transform_2d::then_offset_2(&delta, &E)` (0xb18b70): with a scale of kind 0, offset 2 becomes
 /// `o2 + delta`. O(1).
@@ -203,14 +215,27 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::transform_for_make_parallel(a1, a2, T)` (0xac01e0) with T the identity: the rotation that
     /// makes `a1` parallel to `a2`. O(b) in the bonds of the walk.
     ///
-    /// `relative_alignment` (0x3b9700) gives 0, because the port has no t nodes (`type_nodes` is null). Thus
-    /// `alignment_root` decides the variant of `DCM2_t_make_parallel`. If +178 is clear, it becomes 1 if the
-    /// rotation is not the identity (`am_i_identity(10ε, Lg)`). The result is the rotation composed onto T.
+    /// `DCM2_g_node::relative_alignment(a1, a2)` ([`Self::subdiagram_relative_alignment`]) ALIGN or ANTI_ALIGN selects
+    /// the variant 0xb1ec10 with `anti` for ANTI_ALIGN. Else `alignment_root` decides the variant of
+    /// `DCM2_t_make_parallel`. If +178 is clear, it becomes 1 if the rotation is not the identity (`am_i_identity(10ε,
+    /// Lg)`). The result is the rotation composed onto T.
+    ///
+    /// Measured with `gdb` in the CAD model of seed 9259 (the two last chances of the evaluate after the step 3600):
+    /// the linear pattern and its parallel line have the same alignment class, `relative_alignment` gives ALIGN, and
+    /// the variant 0xb1ec10 gives the pattern the direction of the line.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::subdiagram_relative_alignment`].
     fn transform_for_make_parallel(&self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Transform2d {
         let mut rotation = Transform2d::IDENTITY;
-        let mode = self
-            .alignment_root(a1, a2)
-            .map_or(ParallelMode::Nearest, ParallelMode::Root);
+        let alignment = self.subdiagram_relative_alignment(a1, a2);
+        let mode = if matches!(alignment, ALIGN | ANTI_ALIGN) {
+            ParallelMode::Aligned(alignment == ANTI_ALIGN)
+        } else {
+            self.alignment_root(a1, a2)
+                .map_or(ParallelMode::Nearest, ParallelMode::Root)
+        };
         self.t_make_parallel(a1, a2, mode, &mut rotation);
         let r = self.globals.resolutions;
         if !s.modified {
@@ -219,6 +244,34 @@ impl<F: Application> System<F> {
         let mut t = Transform2d::IDENTITY;
         rotation.compose_onto(&mut t, r.angular, r.relative, false);
         t
+    }
+
+    /// `DCM2_g_node::relative_alignment(a2)` (0x3b9700) of `a1` in the active types table of the partition of `a1`
+    /// (the g node data +216): a `DCM_alignment`, 0 if the two nodes have no common alignment class. O(1).
+    ///
+    /// The `DCM_alignment` values 4 and 5 are the quarter turns of `transform_for_make_perpendicular`.
+    ///
+    /// # Panics
+    ///
+    /// For an alignment table with a case that the port does not have (refer to `System::relative_alignment`).
+    pub(super) fn subdiagram_relative_alignment(&self, a1: Id<GNode>, a2: Id<GNode>) -> i32 {
+        let p = self.partition_of(a1);
+        let tt = self.active_tt(p);
+        self.relative_alignment(p, tt, a1, a2)
+            .unwrap_or_else(|e| panic!("the alignment of a subdiagram equivalence stops at {e}"))
+    }
+
+    /// `true` for the two quarter turns (4 and 5) of `relative_alignment`, which select the variant 0xb1f0f0 of
+    /// `DCM2_t_make_perpendicular`. O(1).
+    pub(super) fn quarter_turn(alignment: i32) -> bool {
+        matches!(alignment, QUARTER_TURN | OTHER_QUARTER_TURN)
+    }
+
+    /// The root of `DCM2_t_make_perpendicular(a, b, root, true, T)` (0xb1efc0) that gives the sign of the variant
+    /// `DCM2_t_make_perpendicular(a, b, alignment == 4, T)` (0xb1f0f0): the two variants read and turn the same way,
+    /// and the direction of `b` changes its sign for the root 3 (bit 1 of `root − 1`), not for the root 1. O(1).
+    pub(super) fn quarter_turn_root(alignment: i32) -> i32 {
+        if alignment == QUARTER_TURN { 3 } else { 1 }
     }
 
     /// `DCM2_subdiagram::alignment_root(a1, a2, &root)` (0xac0090): the root of the alignment walk from `a2` to
@@ -335,6 +388,7 @@ impl<F: Application> System<F> {
             // `comisd 0.0, dot` with `ja`: a NaN does not change the sign.
             ParallelMode::Nearest => d2.dot(d1) < 0.0,
             ParallelMode::Root(root) => root & 1 == 0,
+            ParallelMode::Aligned(anti) => anti,
         };
         if reverse {
             d2 = -d2;
