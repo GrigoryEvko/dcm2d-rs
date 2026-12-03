@@ -1001,13 +1001,52 @@ impl GeometrySolver<'_> {
         }
     }
 
+    /// The test of `variable_circle_root_from_two_non_rigid` (0x58cc3d thru 0x58ccb0) for two bonds with three
+    /// constraints together: the root, or `None` for the switch of the rows. O(1).
+    ///
+    /// 1. If a partner of a bond has the alias 3 (`gm_alias_f`), the flag of the caller (+1648) becomes 0.
+    /// 2. A bond of the type 42 (+92) gives −1.
+    /// 3. With b0 of the type 2 (CONCENTRIC): a partner of b0 with the alias 3 and the effective type 0 (DISTANCE) of
+    ///    b1 gives −1. Then, if b1 is not a CONCENTRIC, the root is 0.
+    /// 4. With b1 a CONCENTRIC (and b0 a CONCENTRIC, or not): a partner of b1 with the alias 3 and the effective type
+    ///    0 of b0 gives −1. Else the root is 0.
+    /// 5. With no CONCENTRIC, the switch of the rows decides.
+    fn three_rows_root(&mut self) -> Option<i32> {
+        const NONE: ConstraintKind = ConstraintKind(42);
+        let alias_3 = |b: &BondData| b.gm_alias_f() == GeometryKind::ELLIPSE;
+        if alias_3(&self.bonds[0]) || alias_3(&self.bonds[1]) {
+            if let Some(flag) = self.flag.as_mut() {
+                *flag = false;
+            }
+        }
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        if b0.kind == NONE || b1.kind == NONE {
+            return Some(-1);
+        }
+        let two = ConstraintKind::CONCENTRIC;
+        if b0.kind == two {
+            if alias_3(b0) && b1.effective_type().0 == 0 {
+                return Some(-1);
+            }
+            if b1.kind != two {
+                return Some(0);
+            }
+        } else if b1.kind != two {
+            return None;
+        }
+        if alias_3(b1) && b0.effective_type().0 == 0 {
+            return Some(-1);
+        }
+        Some(0)
+    }
+
     /// The root of two bonds of a variable circle: `DCM2_geometry_solver::variable_circle_root_from_two_non_rigid()`
     /// (0x58cc10). [`GeometrySolver::root`] calls it for two bonds, the byte +1656 clear, and a circle geometry. O(1)
     /// plus the root function.
     ///
     /// 1. The two bonds go through `convert_from_midpoint`.
-    /// 2. If the counts of constraints (+124) of the two bonds add to 3, the original tests the types of the bonds
-    ///    (0x58cc3d). Else the row is `28·alias(b0) + alias(b1)` of the partners (`gm_alias_f`), plus 1568 if b0 holds
+    /// 2. If the counts of constraints (+124) of the two bonds add to 3, the types of the bonds can give the root
+    ///    (`three_rows_root`, 0x58cc3d). Else the row is `28·alias(b0) + alias(b1)` of the partners (`gm_alias_f`), plus 1568 if b0 holds
     ///    the centre (+129), plus 3136 if b1 holds the centre.
     /// 3. The rows of the switch at 0x58ccd0:
     ///    - 0: `DCM2_r_c_pp(b0, b1)` (0x2e3670). 1: `DCM2_r_c_pl(b0, b1)`. 28: `DCM2_r_c_pl(b1, b0)` (0x2e2810). 29:
@@ -1025,18 +1064,17 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For the three rows (task G.7), and for `DCM2_r_c_gtpa` (0x793c30, task B.3). As the root functions of the rows.
+    /// For `DCM2_r_c_gtpa` (0x793c30, task B.3). As the root functions of the rows.
     pub fn variable_circle_root_from_two_non_rigid(&mut self) -> i32 {
         self.bonds[0].convert_from_midpoint();
         self.bonds[1].convert_from_midpoint();
         let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
         if b0.n_constraints.wrapping_add(b1.n_constraints) == ALL_FREEDOMS {
-            not_ported(
-                "the three rows of variable_circle_root_from_two_non_rigid",
-                0x58_cc3d,
-                "G.7",
-            );
+            if let Some(root) = self.three_rows_root() {
+                return root;
+            }
         }
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
         let mut row = b0.gm_alias_f().0.wrapping_mul(28).wrapping_add(b1.gm_alias_f().0);
         if b0.to_centre {
             row = row.wrapping_add(1568);
