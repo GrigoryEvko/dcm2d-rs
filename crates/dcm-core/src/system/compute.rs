@@ -625,17 +625,22 @@ impl<F: Application> System<F> {
         self.g_g_root_keep(h, None)
     }
 
+    /// The type test of `DCM2_g_g_root` (0x613cd0): the type of the d node `d` is in the mask 0x50F7 (the types 0 to
+    /// 14) or in the mask 0x42_8300_01BF (the types 40 to 78). Each other type gives the root 0 with no root function.
+    /// O(1).
+    pub(crate) fn g_g_root_type(&self, d: Id<DNode>) -> bool {
+        match u32::try_from(self.d_nodes[d].kind.0) {
+            Ok(t @ 0..=14) => 0x50F7_u64 & (1 << t) != 0,
+            Ok(t @ 40..=78) => 0x42_8300_01BF_u64 & (1 << (t - 40)) != 0,
+            _ => false,
+        }
+    }
+
     /// [`Self::g_g_root`] with the flag `ok` of the caller (a `bool *`, solver +1648): a root construction can write
     /// `false` into it (for example `root_from_one` before `DCM2_r_p_pa`).
     pub fn g_g_root_keep(&mut self, h: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let d = self.bonds[h].d_node;
-        let t = self.d_nodes[d].kind.0;
-        let allowed = match u32::try_from(t) {
-            Ok(t @ 0..=14) => 0x50F7_u64 & (1 << t) != 0,
-            Ok(t @ 40..=78) => 0x42_8300_01BF_u64 & (1 << (t - 40)) != 0,
-            _ => false,
-        };
-        if !allowed {
+        if !self.g_g_root_type(d) {
             return 0;
         }
         if self.d_nodes[d].flags & 4 == 0 {

@@ -571,6 +571,8 @@ impl<F: Application> System<F> {
     /// bit 0x40 of +120) gets `fa_derivative` (0x4c0100) in place of `dm_derivatives`.
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
+        // Slot 170 of the d node (vtable +1360) before the loop: the reads of a renormalised d node.
+        self.compute_dimension_data_reads(d_id);
         if self.write_pattern_parallel_derivative(s, row, d_id, j, limits) {
             return;
         }
