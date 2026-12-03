@@ -460,64 +460,67 @@ impl<F: Application> System<F> {
     /// 3. With two equal distance bonds or more of S, each bond of S to a point T, not an identical of R, Q, P, or G:
     ///    the line L4 through S and T parallel to L2 (a class other than L2, L1, M, and L3), and the line L5 through
     ///    G and T parallel to M (a class other than M, L1, L2, L3, and L4). Then two merges (slot 368 of the equal
-    ///    size): the equal sizes of the d nodes of k and of the bond of T if their classes (+544) are different, and
-    ///    of the d nodes `any_equal_distances` (Q, R) and (G, T) if the two exist and have different classes.
+    ///    size, `make_equal(e, null, null)`, [`Self::equal_dist_make_equal`]): the size of the d node of the bond of T
+    ///    goes into the size of the d node of k if their classes (+544) are different, and the size of the d node
+    ///    `any_equal_distances` (G, T) goes into that of (Q, R) if the two exist and have different classes.
     ///
     /// After each match of step 3, a passive first bond (+52 is 1) of D1 stops the search of P, and of D3 stops the
     /// search of j. At the end of each loop below step 1, a passive first bond of D1 also stops the search of P.
     ///
     /// # Panics
     ///
-    /// For a merge of two equal size classes (`DCM2_equal_size::make_equal`, slot 368): task B.3.
-    fn prune_imply_equal_distance_case_5(&self, g: Id<GNode>) -> i32 {
-        let point = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::POINT;
-        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
-        let one_of = |x: Id<GNode>, set: &[Id<GNode>]| {
-            let c = class(x);
-            c > 0 && set.iter().any(|&n| class(n) == c)
+    /// As [`Self::equal_dist_make_equal`].
+    fn prune_imply_equal_distance_case_5(&mut self, g: Id<GNode>) -> i32 {
+        let point = |s: &Self, x: Id<GNode>| s.geometry(x).kind == GeometryKind::POINT;
+        let class = |s: &Self, x: Id<GNode>| s.g_nodes[x].identity_class;
+        let one_of = |s: &Self, x: Id<GNode>, set: &[Id<GNode>]| {
+            let c = class(s, x);
+            c > 0 && set.iter().any(|&n| class(s, n) == c)
         };
-        let equal_stack = |x: Id<GNode>| {
+        let equal_stack = |s: &Self, x: Id<GNode>| {
             let mut stack = Vec::new();
-            self.store_all_active_equal_dist(x, None, &mut stack);
+            s.store_all_active_equal_dist(x, None, &mut stack);
             stack.reverse();
             stack
         };
-        let size_of = |d: Id<DNode>| {
-            self.equal_size_of_d(d)
+        let size_of = |s: &Self, d: Id<DNode>| {
+            s.equal_size_of_d(d)
                 .expect("an internal equal distance has its equal size (slot 77)")
         };
-        let passive = |d: Id<DNode>| self.bonds[self.d_nodes[d].bonds[0]].passive;
-        let assert_same = |d1: Id<DNode>, d2: Id<DNode>| {
-            assert!(
-                self.equal_size(size_of(d1)).class == self.equal_size(size_of(d2)).class,
-                "the merge of two equal size classes (slot 368) in DCM2_prune_imply_equal_distance_case_5 (0x8a2bd0) \
-                 comes with task B.3"
-            );
+        let passive = |s: &Self, d: Id<DNode>| s.bonds[s.d_nodes[d].bonds[0]].passive;
+        let mut merges = 0;
+        // Slot 368 of the size of `d1` with the size of `d2` (`make_equal(e2, null, null)`), for two classes (+544).
+        let mut merge = |s: &mut Self, d1: Id<DNode>, d2: Id<DNode>| {
+            let (e1, e2) = (size_of(s, d1), size_of(s, d2));
+            if s.equal_size(e1).class != s.equal_size(e2).class {
+                let _ = s.equal_dist_make_equal(e1, e2, None, None);
+                merges += 1;
+            }
         };
-        for h1 in equal_stack(g) {
+        for h1 in equal_stack(self, g) {
             let p = self.other_node(h1);
-            if !point(p) {
+            if !point(self, p) {
                 continue;
             }
             let Some(l1) = self.line_through_points(g, p) else {
                 continue;
             };
             let d1 = self.bonds[h1].d_node;
-            let p_stack = equal_stack(p);
+            let p_stack = equal_stack(self, p);
             if p_stack.len() <= 1 {
                 continue;
             }
             'k: for &hk in &p_stack {
                 let q = self.other_node(hk);
-                let cp = class(p);
-                if !point(q) || (cp > 0 && cp == class(g)) {
+                let cp = class(self, p);
+                if !point(self, q) || (cp > 0 && cp == class(self, g)) {
                     continue;
                 }
                 let Some(l2) = self.line_through_points(p, q) else {
                     continue;
                 };
-                let c2 = class(l2);
-                if c2 > 0 && class(l1) == c2 {
+                let c2 = class(self, l2);
+                if c2 > 0 && class(self, l1) == c2 {
                     continue;
                 }
                 let dk = self.bonds[hk].d_node;
@@ -527,7 +530,7 @@ impl<F: Application> System<F> {
                 }
                 for &hm in &q_stack {
                     let m = self.other_node(hm);
-                    if self.geometry(m).kind != GeometryKind::LINE || one_of(m, &[l2, l1]) {
+                    if self.geometry(m).kind != GeometryKind::LINE || one_of(self, m, &[l2, l1]) {
                         continue;
                     }
                     let m_stack = self.active_stack(m, ConstraintKind::COINCIDENT);
@@ -536,78 +539,78 @@ impl<F: Application> System<F> {
                     }
                     for &hr in &m_stack {
                         let r = self.other_node(hr);
-                        if !point(r) || one_of(r, &[q, p, g]) {
+                        if !point(self, r) || one_of(self, r, &[q, p, g]) {
                             continue;
                         }
-                        'j: for hj in equal_stack(r) {
+                        'j: for hj in equal_stack(self, r) {
                             let s = self.other_node(hj);
-                            if !point(s) || one_of(s, &[q, p, g]) {
+                            if !point(self, s) || one_of(self, s, &[q, p, g]) {
                                 continue;
                             }
                             let Some(l3) = self.line_through_points(r, s) else {
                                 continue;
                             };
-                            if !self.g_parallel(l3, l1) || one_of(l3, &[l1, l2, m]) {
+                            if !self.g_parallel(l3, l1) || one_of(self, l3, &[l1, l2, m]) {
                                 continue;
                             }
                             let d3 = self.bonds[hj].d_node;
-                            let c = class(size_of(d1));
-                            if c <= 0 || c != class(size_of(d3)) {
+                            let c = class(self, size_of(self, d1));
+                            if c <= 0 || c != class(self, size_of(self, d3)) {
                                 continue;
                             }
-                            let s_stack = equal_stack(s);
+                            let s_stack = equal_stack(self, s);
                             if s_stack.len() <= 1 {
                                 continue;
                             }
                             for &ht in &s_stack {
                                 let t = self.other_node(ht);
-                                if !point(t) || one_of(t, &[r, q, p, g]) {
+                                if !point(self, t) || one_of(self, t, &[r, q, p, g]) {
                                     continue;
                                 }
                                 let Some(l4) = self.line_through_points(s, t) else {
                                     continue;
                                 };
-                                if !self.g_parallel(l4, l2) || one_of(l4, &[l2, l1, m, l3]) {
+                                if !self.g_parallel(l4, l2) || one_of(self, l4, &[l2, l1, m, l3]) {
                                     continue;
                                 }
                                 let Some(l5) = self.line_through_points(g, t) else {
                                     continue;
                                 };
-                                if !self.g_parallel(l5, m) || one_of(l5, &[m, l1, l2, l3, l4]) {
+                                if !self.g_parallel(l5, m) || one_of(self, l5, &[m, l1, l2, l3, l4]) {
                                     continue;
                                 }
                                 let dt = self.bonds[ht].d_node;
                                 let qr = self.equal_distance_to(q, r);
                                 let gt = self.equal_distance_to(g, t);
-                                assert_same(dk, dt);
+                                merge(self, dk, dt);
                                 if let (Some(x), Some(y)) = (qr, gt) {
-                                    assert_same(x, y);
+                                    merge(self, x, y);
                                 }
-                                if passive(d1) {
+                                if passive(self, d1) {
                                     break 'k;
                                 }
-                                if passive(d3) {
+                                if passive(self, d3) {
                                     continue 'j;
                                 }
                             }
-                            if passive(d1) {
+                            if passive(self, d1) {
                                 break 'k;
                             }
                         }
-                        if passive(d1) {
+                        if passive(self, d1) {
                             break 'k;
                         }
                     }
-                    if passive(d1) {
+                    if passive(self, d1) {
                         break 'k;
                     }
                 }
-                if passive(d1) {
+                if passive(self, d1) {
                     break 'k;
                 }
             }
         }
-        0
+        merges
     }
 
     /// The static `imply_ed_constraints_case_23(unknown_list, system_dimension_list, count, global data)` (0x8c3510):

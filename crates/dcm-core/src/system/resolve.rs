@@ -964,7 +964,9 @@ impl<F: Application> System<F> {
     }
 
     /// `resolvable` with an alt argument when `alt` is `true`. The third result is the alt after the call: the node
-    /// itself, or the head of the set for the code 6. O(n) in the bonds.
+    /// itself, the head of the set for the code 6, or the end of the chain that `star_set_resolvable` (0x921840)
+    /// wrote (measured with `gdb` in the CAD seed 22683: the line cn 19 gives the code 10 with the end cn 6, and
+    /// `move_now_resolvable_to_unknown_list` moves cn 6). O(n) in the bonds.
     pub fn resolvable_with(
         &mut self,
         g: Id<GNode>,
@@ -1040,12 +1042,14 @@ impl<F: Application> System<F> {
         u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
         let code = self.resolvable_tree(g, &mut u, want, with_stack);
+        // The alt holds the last node that the tree wrote into it: the head of a set for the code 6
+        // (`resolvable_within_set`), or the end of the chain of `star_set_resolvable` (0x921840), also for its code 0.
+        let alt = u.alt.unwrap_or(g);
         if code == 6 {
             // `enquire_bonds` (0x922e40) pushes the bonds of the util from its top.
-            let set = u.alt.unwrap_or(g);
-            return (code, u.bonds.iter().rev().copied().collect(), set);
+            return (code, u.bonds.iter().rev().copied().collect(), alt);
         }
-        (code, bonds, g)
+        (code, bonds, alt)
     }
 
     /// The tree of step 14 of `resolvable` (decompiled lines 225 to 437 of 0x90a110, notes section 108.3).
@@ -2468,7 +2472,7 @@ impl<F: Application> System<F> {
         if self.g_status(node) == RESOLVED {
             return None;
         }
-        // The alt is the node itself, or the head of a set for the code 6.
+        // The alt is the node itself, the head of a set for the code 6, or the end of a chain of a ladder.
         let (code, _, alt) = self.resolvable_with(node, true, false, true);
         if code == 0 {
             // Each chain of +248 that is not `RESOLVED` goes to U (slot 202) and loses bit 29 of +488 (decompiled
