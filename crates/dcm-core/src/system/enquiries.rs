@@ -25,9 +25,6 @@ pub const DOS_UNKNOWN: i32 = 4;
 /// `DCM2_g_node::freeze`, 0x5e6240).
 const UNKNOWN_STATUS: i32 = 16;
 
-/// The task of the satisfied statuses of the API.
-const SATISFIED: &str = "S.3 (the satisfied statuses of the API)";
-
 /// The task of the arc length d nodes and the curve length d nodes.
 const ARC_LENGTH: &str = "B.3 (the arc length and the curve length d nodes)";
 
@@ -185,27 +182,28 @@ impl<F: Application> System<F> {
     /// `initialise_accuracies`, and the result is 0 (`DCM_SS_INVALID_RESOLUTION`) if the linear accuracy is more than
     /// `linear`, if the relative tolerance is more than `linear / size`, or if `linear` is more than `size / 10`. Else
     /// the partition gets the refresh `update_cache(e_status != 1, 1, 0, 15, null)`. Then the manager globals get the
-    /// resolutions `linear` and `linear / size` (+88 and +96). `check_pattern` (0x6f7ff0) gives `false` for a d node
-    /// that is not PATTERNED (slot 219 gives null), and the result is slot 259
-    /// ([`Self::d_model_satisfied`]). O(n) in the nodes of the partition.
+    /// resolutions `linear` and `linear / size` (+88 and +96). `check_pattern` (0x6f7ff0, `System::check_pattern` in
+    /// the module `model_satisfied`) gives the status of a PATTERNED d node. For a different d node, or a pattern with
+    /// a value of the application, the result is slot 259 ([`Self::d_model_satisfied`]). O(n) in the nodes of the
+    /// partition.
     ///
     /// # Panics
     ///
-    /// For a PATTERNED d node: `check_pattern` (0x6f7ff0) comes with task S.3. Also for the panics of
-    /// [`Self::d_model_satisfied`].
+    /// For a circular pattern of a PATTERNED d node (`DCM2_pattern_g_and_ds::cv_circular`, 0x6f7560, task S.3), and
+    /// for the panics of the measures of `check_pattern` and of [`Self::d_model_satisfied`].
     pub fn d_satisfied(&mut self, d: Id<DNode>, linear: f64, size: f64) -> i32 {
         let p = self.partition_of_d(d);
         if !self.satisfied_resolutions(p, linear, size) {
             return 0;
         }
         self.satisfied_refresh(p);
-        if self.patterned_d(d).is_some() {
-            not_ported("check_pattern", 0x6f_7ff0, SATISFIED);
-        }
         let kept = self.globals.resolutions;
         self.globals.resolutions.linear = linear;
         self.globals.resolutions.angular = linear / size;
-        let status = self.d_model_satisfied(d);
+        let status = match self.check_pattern(d) {
+            Some(status) => status,
+            None => self.d_model_satisfied(d),
+        };
         self.globals.resolutions = kept;
         self.send_frustum_reads();
         status

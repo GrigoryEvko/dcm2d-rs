@@ -40,8 +40,6 @@ use crate::system::{Partition, System};
 
 /// Bit 0 of the d node flag word +296: an identity d node
 const D_IDENTITY: u32 = 1;
-/// Bit 1 of the d node flag word +296: a d node between two fixed geometries, with its own slot 58
-const D_BETWEEN_FIXED: u32 = 2;
 /// `DCM_ZD_DEFAULT`: the library decides
 const ZD_DEFAULT: i32 = 0;
 /// `DCM_ZD_LINES`: the two lines become one line
@@ -369,14 +367,15 @@ impl<F: Application> System<F> {
     ///    (`add_implied_parallel(list, true, &out, true, NOT_SPECIFIED, false)`) of the new d node again. `a12` (the output `excited` of [`Self::analyse_diamond`]) goes to the third argument of slot 51
     ///    (`initialise`) of the new d node, which reads it only with the system byte +2722. The port has no such byte,
     ///    thus the make does not take `a12`.
-    /// 3. Slot 58 (`prune(14)`) of the d nodes of the two bonds.
+    /// 3. Slot 58 (`prune(14)`, [`Self::prune_d_node`]) of the d nodes of the two bonds. A d node with an equal
+    ///    dimension handler (+288) gives the prune to the handler, and a d node between two fixed geometries does not
+    ///    change.
     /// 4. The loop: `add` of the four d nodes, `add_path` of the four pairs of the diamond (each with
     ///    `applies_to` of its bond), `add` of `out`, and `add_implied` of the new d node.
     ///
     /// # Panics
     ///
-    /// For the PARALLEL of step 2, for a d node of step 3 with a helper object (+288) or between two fixed
-    /// geometries, and for the panics of [`Self::make_identical`].
+    /// For the PARALLEL of step 2, and for the panics of [`Self::prune_d_node`] and [`Self::make_identical`].
     fn make_diamond_constraint(
         &mut self,
         p: Id<Partition>,
@@ -403,13 +402,7 @@ impl<F: Application> System<F> {
         let (new, out) = self.make_identical_with_parallel(p, g1, g2, list);
         let out = out.or_else(|| self.add_implied_parallel_with(new, list, true, true));
         for h in pruned {
-            let dh = self.bonds[h].d_node;
-            assert!(
-                self.d_nodes[dh].equal.is_none() && self.d_nodes[dh].flags & D_BETWEEN_FIXED == 0,
-                "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) or between two fixed \
-                 geometries in impose_coincidents_from_stacks (0x37bbf0) comes with task G.7"
-            );
-            let _ = self.prune_without_t_nodes(dh, NodeStatus::Pruned);
+            let _ = self.prune_d_node(self.bonds[h].d_node, NodeStatus::Pruned);
         }
         if !looped {
             return;

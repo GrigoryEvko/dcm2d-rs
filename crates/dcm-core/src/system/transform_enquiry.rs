@@ -90,9 +90,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. The g2 globals of the partition become active. In the state 0, the state is the last state (g2 +4) during
     ///    the call (`DCM2_apply_transforms`).
-    /// 2. A node with a scalar freedom (g node slot 268 is not null: a public variable or a size) gives the matrix
-    ///    [1, 0, 0; 0, 1, 0; 0, 0, 0], the first value is `DCM2_scalar_freedom::transform` of its scalar freedom, and the other values are 0.0. The result is 2 if that value is not zero to the linear
-    ///    accuracy, else 0.
+    /// 2. A node whose slot 268 (`equal_scalar`) is not null gives the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0], the first
+    ///    value is the transform of its scalar freedom (`DCM2_scalar_freedom::transform`, the object +208), and the
+    ///    other values are 0.0. The result is 2 if that value is not zero to the linear accuracy, else 0. These nodes
+    ///    are a public variable and an equal size with a scalar freedom (a `DCM2_equal_scalar`, for example the size
+    ///    of the application of the type 11), but not a `DCM2_equal_der`.
     /// 3. Else the transform of the geometry in the state ([`crate::model::view::TransformSlots::read`]) gives the
     ///    matrix, the values, and the bits of [`Transform2d::output_values`] with the relative tolerance and the
     ///    linear accuracy. Then the inversion bits, and for the type 10 the two scale values 1.0 with no scale bits.
@@ -262,13 +264,15 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The five transforms of the scalar freedom of `g` if g node slot 268 is not null: a public variable, or an
-    /// external equal distance (a size, `DCM2_equal_scalar`). `None` for the other application nodes. O(1).
+    /// The five transforms of the scalar freedom (the object +208) of `g` if g node slot 268 (`equal_scalar`) is not
+    /// null: a public variable, or an equal size with a scalar freedom (a `DCM2_equal_scalar`, not a
+    /// `DCM2_equal_der`). `None` for the other nodes. O(1).
     fn scalar_freedom_transforms(&self, g: Id<GNode>) -> Option<[f64; 5]> {
         if let Some(variable) = self.g_nodes[g].public_variable.as_ref() {
             return Some(variable.transforms);
         }
-        self.is_external_equal_dist(g).then(|| self.equal_size(g).transforms)
+        let equal = self.g_nodes[g].equal_size.as_deref()?;
+        equal.vector.is_none().then_some(equal.transforms)
     }
 
     /// The answer of a node with a scalar freedom (slot 268 is not null) with the transform `value` of the scalar
