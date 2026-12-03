@@ -1,9 +1,10 @@
-//! The gate of the scale row: `DCM2_subdiagram::scale_row_allowed()` (0xab79d0) and
-//! `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0) (task N.3, part q).
+//! The scale row and its gate: `DCM2_subdiagram::scale_row_allowed()` (0xab79d0),
+//! `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0), and `DCM2_scale_row` (0x6db3d0) (task N.3, part q).
 //!
 //! `process_for_resolve` (0xac7e40) and `process_for_compute` (0xac8e20) ask the gate when the scaling freedom is
 //! free (`fix_scaling_freedom` gives 0). If the gate gives 1, the original makes a `DCM2_scale_row` (0x6db3d0) or a
-//! `DCM2_pp_scale_row` (0x6db540) with the next row number. The port has no scale row.
+//! `DCM2_pp_scale_row` (0x6db540) with the next row number. The port has the `DCM2_scale_row`
+//! ([`System::make_scale_row`]). The `DCM2_pp_scale_row` stops by name.
 //!
 //! # The measured calls (`gdb`)
 //!
