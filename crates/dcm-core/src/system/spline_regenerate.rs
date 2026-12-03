@@ -206,9 +206,12 @@ impl<F: Application> System<F> {
     ///    [`Self::zero_all_transforms`].
     /// 4. With `a2`: `update_scale_direction_from_set(true)` (0x9978d0) acts only on a spline in a set, then
     ///    [`Self::output_changed_spline`], then slot 45 of `g` (`update_cache(false, true, true, 0)`,
-    ///    [`Self::update_g_cache`]). The original of `g` is `g`, thus its slot 45 does not run again. Then
+    ///    [`Self::update_g_cache`]), then slot 45 of the original (slot 62) if it is not `g`. Then
     ///    `gather_offset_tree(stack, true, false)` gives `g` only, and each fixed p node (+248 is 0) of the p node list
-    ///    of `g` (slot 27, +184), from the head, gets [`Self::update_locked_hp`].
+    ///    of the original (slot 27, +184), from the head, gets [`Self::update_locked_hp`].
+    ///
+    /// The geometry of a split child is a copy, whose slot 145 writes the curve of its original: refer to
+    /// [`Self::spline_update_control_point`]. Measured with `gdb` in the CAD model of the seed 6870.
     ///
     /// `gdb` measured `b3_comsol_spline` (the abort counts 246 and 692): `a1` false, `a2` true, the state 4, the
     /// dependence 0, four control points, `zero_transforms(true, true)` with `zero_transform(true)` of the spline,
@@ -218,11 +221,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a split spline, and for the stops of the called functions.
+    /// For the stops of the called functions.
     pub(crate) fn apply_external_shape_change(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> bool {
-        if self.split_original(g) != g || self.split_child(g).is_some() {
-            not_ported("apply_external_shape_change of a split spline", 0x99_be20);
-        }
         let mut result = true;
         if self.spline(g).dependence == 1 {
             self.new_parameterisation(g);
@@ -252,7 +252,12 @@ impl<F: Application> System<F> {
         }
         let _ = self.output_changed_spline(g);
         self.update_g_cache(g, true, 0);
-        if let Some(&list) = self.p_nodes.by_g.get(&g) {
+        // Slot 45 of the original (slot 62) if it is not `g`, and the p nodes of the original.
+        let original = self.split_original(g);
+        if original != g {
+            self.update_g_cache(original, true, 0);
+        }
+        if let Some(&list) = self.p_nodes.by_g.get(&original) {
             for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
                 if self.p_nodes.nodes[p].fixed == FixedState::FIXED {
                     self.update_locked_hp(p);
@@ -266,16 +271,26 @@ impl<F: Application> System<F> {
     /// flag: `DCM2_geometry::zero_transform(true)` (0x5b5620) of the geometry. With `true`, each of the five transform
     /// slots (+56 thru +280) becomes the identity (`set_identity`, which keeps the kind of the scale), and also the
     /// rigid concatenation (+336) and its copy (+344), if they exist. The parent and the children of a split node
-    /// also get the function. O(1).
+    /// also get the function: the flag of the walk is on each node of the path, thus the walk reaches each node of the
+    /// split family of `g` (the parents to the root and all their descendants). The zero is the same for each visit.
+    /// O(n) in the split family.
     ///
     /// # Panics
     ///
-    /// For a split node (the parent and the children, task B.3) and for the types 8 and 9 (`set_directed_identity`,
-    /// task B.5).
+    /// For the types 8 and 9 (`set_directed_identity`, task B.5).
     pub(crate) fn zero_all_transforms(&mut self, g: Id<GNode>) {
-        if self.split_nodes.parent.contains_key(&g) || self.split_child(g).is_some() {
-            not_ported("DCM2_g_node::zero_transforms of a split node", 0x8f_c980);
+        for x in self.split_family(g) {
+            self.zero_node_transforms(x);
         }
+    }
+
+    /// `DCM2_geometry::zero_transform(true)` (0x5b5620) of the geometry of one node of [`Self::zero_all_transforms`].
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 8 and 9 (`set_directed_identity`, task B.5).
+    fn zero_node_transforms(&mut self, g: Id<GNode>) {
         if matches!(self.geometry(g).kind.0, 8 | 9) {
             panic!(
                 "the directed identity of a scalable set in DCM2_geometry::zero_transform (0x5b5620) comes with task \

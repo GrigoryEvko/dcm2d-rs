@@ -2334,6 +2334,11 @@ impl<F: Application> System<F> {
     /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner (the graph node of the
     /// pair bond: the set of a set member) moves to U if it is resolvable now, and a concentric point of a circle
     /// partner can follow it (`move_concentric_point`).
+    ///
+    /// At the end, a parametric curve (the types 4 to 6) that is not a regenerated parametric gives its original
+    /// (slot 62) to [`Self::move_regenerated_parametric`]. Measured with `gdb` in the CAD model of the seed 6870: the
+    /// resolve of the split spline app#17 moves its split child back to U, and the child then resolves with the code
+    /// 24.
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         if self.g_nodes[g].offset_parent.is_some() {
             self.offset_move_supports(p, g, unknown);
@@ -2382,6 +2387,12 @@ impl<F: Application> System<F> {
             }
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
+        }
+        // The tail of 0x90e690: a parametric curve (the types 4 to 6) that is not a regenerated parametric gives its
+        // original (slot 62) to `move_regenerated_parametric(unknown)`.
+        if (4..=6).contains(&self.geometry(g).kind.0) && !self.a_regenerated_parametric(g, false) {
+            let original = self.split_original(g);
+            self.move_regenerated_parametric(original, unknown);
         }
     }
 

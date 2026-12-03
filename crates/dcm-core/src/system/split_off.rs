@@ -1017,7 +1017,11 @@ impl<F: Application> System<F> {
     /// child. O(b) in the bonds and the radius bonds of the identical circles.
     ///
     /// 1. The class of the child. A spline (type 5) and a conic (type 6) get the node data of their class
-    ///    (`DCM2_spline_g_node_data`, `DCM2_conic_g_node_data`). A node whose slot 304 (`rigid_copy_base`) is not null
+    ///    (`DCM2_spline_g_node_data`, `DCM2_conic_g_node_data`). The spline child gets the copy of the spline data
+    ///    of [`Self::split_spline_data`] (0x98bef0) and the split child data of a parent that is not a set
+    ///    ([`Self::make_split_child_of_copy`]). Measured with `gdb` in the CAD model of the seed 6870: the resolve
+    ///    of the parent moves the child back to the unknown list ([`Self::move_supports`]), the child resolves with
+    ///    the code 24, and its compute regenerates it with the help data of its original. A node whose slot 304 (`rigid_copy_base`) is not null
     ///    gets a `DCM2_copy_g_node`: the port has no copy node, thus slot 304 gives null. A node whose node data slot 12
     ///    (an offset) is true gets the split child of its base curve and a `DCM2_offset_g_node_data`: the port has no
     ///    offset geometry, thus slot 12 gives `false`. A set (the type bits 0x4000380 of the geometry +28) gets a
@@ -1033,20 +1037,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline, a conic, and a parent in a resolved set (task B.5), and where [`Self::make_set_split_child`] and
+    /// For a conic and a parent in a resolved set (task B.5), and where [`Self::make_set_split_child`] and
     /// [`Self::split_radius_freedom`] panic.
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
         let kind = self.geometry(g).kind;
         match kind.0 {
-            // The copy of the spline data (0x98bef0) is the one of the set member path (`split_set.rs`). With it, the
-            // resolve gives the spline child no root (the root number −1), thus its compute does not regenerate it.
-            // In the CAD model of the seed
-            // 6870, the original regenerates the child (`compute_root`, then `update_parametric_help_data` with three
-            // `dimension_parameter` callbacks) where the port computes the next split marker.
-            5 => not_ported(
-                "make_split_child of a spline (DCM2_spline_g_node_data, 0x98bef0): the resolve of the spline child",
-                0x9c_06d0,
-            ),
+            5 => {
+                if self.g_nodes[g].set.is_some() {
+                    not_ported("DCM2_split_child_data of a parent in a set", 0x9a_e470);
+                }
+                let id = self.g_nodes[g].geometry;
+                let mut copy = Geometry::copy_of(&self.geometries[id], id);
+                copy.spline = Some(self.split_spline_data(g));
+                return self.make_split_child_of_copy(p, g, g_new, copy);
+            }
             6 => not_ported(
                 "make_split_child of a conic (DCM2_conic_g_node_data, 0x9c07c3)",
                 0x9c_06d0,
