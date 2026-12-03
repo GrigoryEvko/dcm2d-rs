@@ -115,14 +115,34 @@ impl<F: Application> System<F> {
             .any(|x| x != g && self.active_dependees(x) && member(x))
     }
 
-    /// `DCM2_g_node_util::stack_children(g, stack)` (0x607c40): the descendants of `g` in the split children. Each
-    /// child of `g` (`child(k)` from the index 0) puts its own descendants on the stack first, and then itself. The
-    /// result holds the stack from the bottom. O(n) in the descendants.
+    /// `DCM2_g_node_util::stack_children(g, stack)` (0x607c40): the descendants of `g` in the split children, then
+    /// `g`. Each child of `g` (`child(k)` from the index 0) puts its own descendants on the stack first, and then
+    /// itself. The last push (0x607c40 at its end) is `g`, thus `g` is the top. The result holds the stack from the
+    /// bottom. O(n) in the descendants.
     #[must_use]
     pub fn stack_children(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut stack = Vec::new();
         self.stack_children_into(g, &mut stack);
+        stack.push(g);
         stack
+    }
+
+    /// `DCM2_g_node::stack_family_tree(stack)` (0x5f8db0): `g` and its descendants in the split children, in pre-order.
+    /// `g` goes on the stack first, then each child of `g` (`child(k)` from the index 0) with its own family tree.
+    /// The result holds the stack from the bottom. O(n) in the descendants.
+    #[must_use]
+    pub fn stack_family_tree(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut stack = Vec::new();
+        self.stack_family_tree_into(g, &mut stack);
+        stack
+    }
+
+    /// The recursion of [`Self::stack_family_tree`]. O(n) in the descendants.
+    fn stack_family_tree_into(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+        stack.push(g);
+        for &c in self.split_nodes.children.get(&g).into_iter().flatten() {
+            self.stack_family_tree_into(c, stack);
+        }
     }
 
     /// The recursion of [`Self::stack_children`]. O(n) in the descendants.

@@ -69,6 +69,9 @@ pub struct SplitNodes {
     pub markers: BTreeMap<Id<GNode>, TwoPointMarker>,
     /// The renormalised d nodes
     pub renormalised: BTreeMap<Id<DNode>, Renormalised>,
+    /// The g nodes that `add_renormalised_bond` (0x6001a0) gives to the constructor of each renormalised d node
+    /// (0x40e380): the references d +256 and +264 of its two bonds, which `DCM2_d_node::clean_up` (0x414c90) reads
+    pub renormalised_ends: BTreeMap<Id<DNode>, [Id<GNode>; 2]>,
     /// The one-point markers (`split_one_point.rs`)
     pub one_point_markers: BTreeMap<Id<GNode>, OnePointMarker>,
     /// The original (+312) of each `DCM2_copy_d_node` (0x140 bytes, constructor 0x40d2d0) that `copy_bond` (0x9b52f0)
@@ -1035,8 +1038,13 @@ impl<F: Application> System<F> {
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
         let kind = self.geometry(g).kind;
         match kind.0 {
+            // The copy of the spline data (0x98bef0) is the one of the set member path (`split_set.rs`). With it, the
+            // resolve gives the spline child no root (the root number −1), thus its compute does not regenerate it.
+            // In the CAD model of the seed
+            // 6870, the original regenerates the child (`compute_root`, then `update_parametric_help_data` with three
+            // `dimension_parameter` callbacks) where the port computes the next split marker.
             5 => not_ported(
-                "make_split_child of a spline (DCM2_spline_g_node_data, 0x9c0751)",
+                "make_split_child of a spline (DCM2_spline_g_node_data, 0x98bef0): the resolve of the spline child",
                 0x9c_06d0,
             ),
             6 => not_ported(
@@ -1479,6 +1487,7 @@ impl<F: Application> System<F> {
     /// `x2_comsol_polygon` at abort 2650: 22 calls, each with a root write on the first bond of the d node).
     fn add_renormalised_bond(&mut self, a: Id<GNode>, b: Id<GNode>, list: Id<NodeList<DNode>>, kind: i32) -> Id<DNode> {
         let d = self.construct_plain_d_node(a, b, ConstraintKind(kind), list);
+        self.split_nodes.renormalised_ends.insert(d, [a, b]);
         self.split_nodes.renormalised.insert(
             d,
             Renormalised {
@@ -2171,6 +2180,7 @@ impl<F: Application> System<F> {
         }
         for d in [r1, r2] {
             self.split_nodes.renormalised.remove(&d);
+            self.split_nodes.renormalised_ends.remove(&d);
             self.erase_between_fixed(d);
         }
         self.split_nodes.markers.remove(&marker);
