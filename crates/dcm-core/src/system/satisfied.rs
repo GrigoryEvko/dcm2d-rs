@@ -715,6 +715,20 @@ impl<F: Application> System<F> {
             if !measured {
                 return false;
             }
+            let part_child = ends.iter().any(|&g| self.geometry(g).frustum_reads);
+            if tangent && part_child && crate::measure::m_1d::takes_m_1d(&g1, &g2, &node.data, root) {
+                // After a measure of `DCM2_m_1d`, `measure_dimension` gives two help points to `DCM2_dm_distance`,
+                // which calls `DCM2_dm_best_dimension_points` (0x390540). With no available help point, that function
+                // writes the points of `DCM2_gm_near_point(g2, g1)`: a part child calls the application at each read
+                // (measured with `gdb` in the wide model of the seed 2029, size 30: `circle_near_point` reads the base
+                // point and the direction of the line in `DCM2_ln_projected_point`).
+                assert!(
+                    node.data.help_points == [false, false],
+                    "the dimension points of DCM2_dm_best_dimension_points (0x390540) with a help point and a part \
+                     child in satisfied (0x40f150) are not measured: task K.3"
+                );
+                let _ = crate::measure::dimension_points::gm_near_point(&g2, &g1, &view, linear);
+            }
             // `verify_min_dist_satisfied` (0x40a650) acts only with a circle end.
             if distance && !ellipse && CircleRoot(root).is_minimum_distance() {
                 let measured = dm_measured_distance(root, &g1, &g2, true, &node.data, &view, (linear, angular));
