@@ -159,28 +159,50 @@ impl<F: Application> System<F> {
     /// `line_rotates_about_para(g, singles)` (0x41c9e0): `true` if a line rotates about a parametric support. Each
     /// other type gives `false`. O(s) in the supports.
     ///
-    /// The base point (slot 51) and the direction (slot 52 with `(true, true)`) of the line are read in the normal
-    /// state and then in the jiggled state. A support that is not a parametric curve (`DCM2_geom_is_parametric_curve`)
-    /// is skipped. Thus with no parametric support the result is `false`.
+    /// The base point p (slot 51) and the direction d (slot 52 with `(true, true)`) of the line are read in the normal
+    /// state (p0, d0) and then in the jiggled state (p1, d1). A support that is not a parametric curve
+    /// (`DCM2_geom_is_parametric_curve`) is skipped. For each parametric support S, `store_all_bonds(S, stack,
+    /// null)` gives its bonds, read from the top. For each bond, `DCM2_parameter_data` in the normal state gives
+    /// q0 and u0, and in the jiggled state q1 and u1 ([`Self::parameter_data`]); a bond with no help parameter is
+    /// skipped. The result is `true` for the first bond with L > ||(q0 − p0) × d0| − |(q1 − p1) × d1|| and A >
+    /// ||u0 × d0| − |u1 × d1||, with L and A the linear (+88) and angular (+96) resolutions of the manager globals
+    /// (`comisd` with `jbe`: a NaN does not match). Slot 6 of the dimension data (`single_geometry`) is `false` for the
+    /// data of the port. O(s·b) for s supports and b bonds of each support.
     ///
     /// # Panics
     ///
-    /// For a parametric support: its bonds (`store_all_bonds`) and `DCM2_parameter_data` come with task B.3.
+    /// For the panics of [`Self::parameter_data`].
     pub(super) fn line_rotates_about_para(&self, g: Id<GNode>, singles: &[Id<GNode>]) -> bool {
         if self.geometry(g).kind != GeometryKind::LINE {
             return false;
         }
         let geometry = self.bond_geometry(g);
-        for state in [self.at_normal_dof(), self.at_jiggled_dof()] {
+        let (normal, jiggled) = (self.at_normal_dof(), self.at_jiggled_dof());
+        let line_in = |state: ApplyState| {
             let view = self.dof_view(state);
-            let _ = geometry.line_base_point(&view);
-            let _ = geometry.line_direction(&view, true, true);
-        }
-        assert!(
-            singles.iter().all(|&s| !self.an_alias_parametric(s)),
-            "line_rotates_about_para (0x41c9e0) of a parametric support (DCM2_parameter_data) comes with task B.3"
-        );
-        false
+            (
+                geometry.line_base_point(&view),
+                geometry.line_direction(&view, true, true),
+            )
+        };
+        let (p0, d0) = line_in(normal);
+        let (p1, d1) = line_in(jiggled);
+        let r = &self.globals.resolutions;
+        singles.iter().filter(|&&s| self.an_alias_parametric(s)).any(|&s| {
+            let mut stack = Vec::new();
+            self.store_all_bonds_of_node(s, None, &mut stack);
+            stack.into_iter().rev().any(|h| {
+                let Some(a) = self.parameter_data(h, normal) else {
+                    return false;
+                };
+                let Some(b) = self.parameter_data(h, jiggled) else {
+                    return false;
+                };
+                let offsets = ((a.position - p0).cross(d0).abs() - (b.position - p1).cross(d1).abs()).abs();
+                let angles = (a.direction.cross(d0).abs() - b.direction.cross(d1).abs()).abs();
+                r.linear > offsets && r.angular > angles
+            })
+        })
     }
 }
 

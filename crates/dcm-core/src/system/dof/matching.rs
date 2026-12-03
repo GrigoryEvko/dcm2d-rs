@@ -61,7 +61,13 @@ pub(super) fn perpendicular(v: Vec2) -> Vec2 {
 /// 2. With no positions: `angular > |u · v|` gives the perpendicular w = (v.y, −v.x).
 /// 3. With the positions `a6` and `a7`: if `10·angular > |u × v|` and `100·relative > |(a6 − a7) × v|`, v. Else
 ///    `angular > |u · v|` gives w, and `10·angular > |u × w|` with `100·relative > |(a6 − a7) × w|` also gives w.
-fn parallel_or_perp(a1: Vec2, a2: Vec2, angular: f64, relative: f64, positions: Option<(Vec2, Vec2)>) -> Option<Vec2> {
+pub(super) fn parallel_or_perp(
+    a1: Vec2,
+    a2: Vec2,
+    angular: f64,
+    relative: f64,
+    positions: Option<(Vec2, Vec2)>,
+) -> Option<Vec2> {
     let u = normalised(a1);
     let v = normalised(a2);
     if angular > u.cross(v).abs() {
@@ -191,15 +197,15 @@ impl<F: Application> System<F> {
     /// 1. `DCM2_find_single_support_relationship(dir, singles, out, normal, jiggled)` (0x41f2e0): for each support
     ///    from the head, a line or an ellipse (the type with bit 1 clear is 1) gives its direction (slot 172,
     ///    `direction(true, true)`) to [`parallel_or_perp`] with the angular resolution (+96) and the tolerance
-    ///    (+104) of its manager globals. Then `DCM2_match_parametric_directions` (0x41f150), which gives `false` for
-    ///    a geometry that is not an alias parametric. The first match gives the result.
+    ///    (+104) of its manager globals. Then [`Self::match_parametric_directions`] (0x41f150), which gives `None`
+    ///    for a geometry that is not an alias parametric. The first match gives the result.
     /// 2. With pairwise full supports: [`Self::find_pairwise_bisector_supports_relationship`] of the full supports,
     ///    then [`Self::find_full_pairwise_line_from_two_points_supports_relationship`].
     /// 3. Else [`Self::find_pairwise_bisector_supports_relationship`] of the angle supports.
     ///
     /// # Panics
     ///
-    /// For a parametric support (task B.3), and for the panics of the two pairwise functions.
+    /// For the panics of [`Self::match_parametric_directions`] and of the two pairwise functions.
     pub(super) fn find_matching_trans_dir(
         &self,
         trans: &TransDir,
@@ -217,10 +223,9 @@ impl<F: Application> System<F> {
                     return Some(out);
                 }
             }
-            assert!(
-                !self.an_alias_parametric(s),
-                "DCM2_match_parametric_directions (0x41f150) of a parametric support comes with task B.3"
-            );
+            if let Some(out) = self.match_parametric_directions(trans.direction, s) {
+                return Some(out);
+            }
         }
         if !fulls.is_empty() {
             if let Some(out) = self.find_pairwise_bisector_supports_relationship(trans, fulls) {
@@ -484,23 +489,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_find_matching_inst_dir(g, singles, &dir)` (0x41e5f0): the instant direction of a parametric support.
-    /// The positions of `g` in the two states are read first (slot 169). A support that is not an alias parametric
-    /// (`DCM2_geom_is_parametric_curve`) is skipped. A geometry with no centre gives `None`. O(s).
+    /// The positions of `g` in the two states are read first (slot 169). A geometry with no centre gives `None`. Then
+    /// [`Self::matching_inst_dir_on_parametric`]. O(s·b) for s supports and b bonds of each support.
     ///
     /// # Panics
     ///
-    /// For a parametric support (task B.3).
+    /// For the panics of [`Self::matching_inst_dir_on_parametric`].
     pub(super) fn find_matching_inst_dir(&self, g: Id<GNode>, singles: &[Id<GNode>]) -> Option<Vec2> {
         if !self.has_dof_centre(g) {
             return None;
         }
         let _ = self.dof_value(g, self.at_normal_dof());
         let _ = self.dof_value(g, self.at_jiggled_dof());
-        assert!(
-            singles.iter().all(|&s| !self.an_alias_parametric(s)),
-            "DCM2_find_matching_inst_dir (0x41e5f0) of a parametric support comes with task B.3"
-        );
-        None
+        self.matching_inst_dir_on_parametric(g, singles)
     }
 }
 

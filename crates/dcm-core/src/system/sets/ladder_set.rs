@@ -708,8 +708,8 @@ impl<F: Application> System<F> {
     /// 3. T starts as the identity. The status S is `DCM2_star_set_base_g_g_compute(set, G, Y, X, root, T, false)`
     ///    (0x2fd370), that is [`Self::ladder_rigid_set_g_g_compute`].
     /// 4. S = 0 gives 0 if G is not a circle (the type 2 or 12), or if a circle of the set has its radius defined
-    ///    ([`Self::ladder_radius_defined`]). Else the original runs the compute again with the variable circle
-    ///    (task B.4).
+    ///    ([`Self::ladder_radius_defined`]). Else S is the compute again with the variable circle
+    ///    ([`Self::ladder_variable_circle_set_g_g_compute`], with the T of step 3), and S = 0 gives 0.
     /// 5. The walk of the set moves G by T with the status S. Then step 2 runs again with the status S.
     ///
     /// Measured with `gdb` in the CAD seeds 2095, 36222, 326, 28437, 17755, and 15 other seeds: each status 0 of step
@@ -744,17 +744,16 @@ impl<F: Application> System<F> {
         self.ladder_solve_links(set, &data.links, TStatus::Exact);
         let mut t = Transform2d::IDENTITY;
         let root = self.g_nodes[set].root_number;
-        let status = self.ladder_rigid_set_g_g_compute(set, y, x, root, &mut t);
+        let mut status = self.ladder_rigid_set_g_g_compute(set, y, x, root, &mut t);
         if status == TStatus::Failed {
-            if is_circle(self.geometry(g).kind) && !self.ladder_radius_defined(set) {
-                not_ported(
-                    "the variable circle compute (DCM2_star_set_base_g_g_compute with true) of \
-                     DCM2_ladder_resolved_set::compute_root",
-                    0xae_7e1b,
-                    "B.4",
-                );
+            if !is_circle(self.geometry(g).kind) || self.ladder_radius_defined(set) {
+                return status;
             }
-            return status;
+            // The second compute with the variable circle (0xae7e1b) starts from the T of the first compute.
+            status = self.ladder_variable_circle_set_g_g_compute(set, g, y, x, root, &mut t);
+            if status == TStatus::Failed {
+                return status;
+            }
         }
         self.ladder_move_set(g, &t, data.kind, status);
         self.ladder_solve_links(set, &data.links, status);
@@ -959,6 +958,123 @@ impl<F: Application> System<F> {
             self.root_update_after_flag_0x1000(d);
         }
         r.worse(TStatus::Exact)
+    }
+
+    /// `DCM2_star_set_base_g_g_compute(set, g, h1, h2, root, T, true)` (0x2fd370) of the ladder resolved set `set`: the
+    /// compute of the variable circle `g`. The construction writes T. O(l) in the support objects, plus the
+    /// construction.
+    ///
+    /// An EQUAL_RADIUS (12) d node of h1 or of h2 goes to slot 370 of the set and `DCM2_rigid_set_g_compute` of the
+    /// other bond (task B.4). Else `DCM2_variable_circle_set_g_g_compute(g, h1, h2, root, false, T, set)` (0x2fc8a0)
+    /// with the star set:
+    ///
+    /// 1. The writes of the two loaders, then the two loads with the node `g` and the value. Two bonds to the centre
+    ///    (+129), or two curve partners, go to [`Self::ladder_rigid_set_g_g_compute`].
+    /// 2. The status of the values is `Exact` (the d nodes of the port have no value node).
+    /// 3. A copy of the geometry of `g` becomes the geometry that moves of the two bonds (with a star set the
+    ///    localising test does not apply). The partners become copies (`reset_original`), and slot 368
+    ///    (`compute_support`, [`Self::ladder_compute_support`]) maps each one with a copy of the value +72; the
+    ///    original does not write that value back. Then +64 of each bond becomes +80, the two bytes +129 become 0,
+    ///    and `update_tangent_aligned` of each bond follows. No propagation transform: `prop` is `false`.
+    /// 4. Each bond gets the root `circle_root(1)` of its d node at +44, then `compute(T)`. A failure goes to
+    ///    `DCM2_invert_circle` ([`Self::invert_circle`]) and a second try.
+    /// 5. The flags 0x1000 of the two d nodes give `DCM2_dynamic_root_update`.
+    /// 6. The tests of [`Self::variable_circle_checks`]. With a star set, `dm_measures_ok` runs only for a bond whose
+    ///    node has the application pointer (the copy +40) of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For an EQUAL_RADIUS d node, for "use best code", for a circle that can become inverted, and for the panics of
+    /// the loaders, the support objects, and the construction.
+    pub fn ladder_variable_circle_set_g_g_compute(
+        &mut self,
+        set: Id<GNode>,
+        g: Id<GNode>,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        root: i32,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
+        if self.d_nodes[d1].kind == ConstraintKind::EQUAL_RADIUS
+            || self.d_nodes[d2].kind == ConstraintKind::EQUAL_RADIUS
+        {
+            not_ported(
+                "slot 370 and DCM2_rigid_set_g_compute of an EQUAL_RADIUS in DCM2_star_set_base_g_g_compute",
+                0x2f_d370,
+                "B.4",
+            );
+        }
+        let writes = [h1, h2].map(|x| self.load_into_bond_writes(x, true));
+        let (b1, _) = self.load_written_into_bond_with_node(h1, g, true, &writes[0]);
+        let (b2, _) = self.load_written_into_bond_with_node(h2, g, true, &writes[1]);
+        let curve = GeometryKind(3);
+        if (b1.to_centre && b2.to_centre) || (b1.gm_alias_f() == curve && b2.gm_alias_f() == curve) {
+            return self.ladder_rigid_set_g_g_compute(set, h1, h2, root, t);
+        }
+        assert!(
+            !self.globals.use_best_code,
+            "the copy of DCM2_variable_circle_set_g_g_compute (0x2fc9ff) with use best code is not ported"
+        );
+        let detach =
+            |b: BondData<'_>| b.detached("DCM2_variable_circle_set_g_g_compute with a star set", 0x2f_c8a0, "B.4");
+        let (mut b1, mut b2) = (detach(b1), detach(b2));
+        let circle = BondGeometry {
+            copy: true,
+            ..self.bond_geometry(g)
+        }
+        .detached("DCM2_variable_circle_set_g_g_compute with a star set", 0x2f_c8a0, "B.4");
+        b1.load_geom(circle, false);
+        b2.load_geom(circle, false);
+        let mut f1 = reset_original(b1.fixed.expect("a loaded bond has its partner"), false);
+        let mut f2 = reset_original(b2.fixed.expect("a loaded bond has its partner"), false);
+        let (mut v1, mut v2) = (b1.effective_value, b2.effective_value);
+        self.ladder_compute_support(set, h1, &mut f1, &mut v1);
+        self.ladder_compute_support(set, h2, &mut f2, &mut v2);
+        b1.load_geom_f(f1);
+        b2.load_geom_f(f2);
+        for (b, owner) in [(&mut b1, writes[0].owner), (&mut b2, writes[1].owner)] {
+            if b.dimension.is_some() {
+                b.dimension = Some(self.d_nodes[owner].data);
+            }
+            b.to_centre = false;
+            b.value = b.solved_value;
+            update_tangent_aligned(b);
+        }
+        let mut solver = GeometrySolver::new(vec![b1, b2]);
+        solver.translate_only = true;
+        solver.set_geometry(crate::construct::dispatch::SolverGeometry::Other(Box::new(
+            self.bond_geometry(g)
+                .detached("DCM2_variable_circle_set_g_g_compute with a star set", 0x2f_c8a0, "B.4"),
+        )));
+        solver.root = root;
+        solver.bonds[0].root_argument = self.d_nodes[d1].circle_roots[1];
+        solver.bonds[1].root_argument = self.d_nodes[d2].circle_roots[1];
+        let r = solver.compute(t);
+        let bonds = std::mem::take(&mut solver.bonds);
+        drop(solver);
+        let data = [bonds[0].dimension, bonds[1].dimension];
+        if r == TStatus::Failed {
+            // The loop of two tries: `DCM2_invert_circle(g, false)` after the first failure, before the root updates.
+            // A circle that cannot become inverted gives `Failed`. The port stops for the inversion.
+            let _ = self.invert_circle(g, false);
+        }
+        self.store_bond_help_parameters(h1, data[0]);
+        self.store_bond_help_parameters(h2, data[1]);
+        for d in [d1, d2] {
+            self.root_update_after_flag_0x1000(d);
+        }
+        if r == TStatus::Failed {
+            return TStatus::Failed;
+        }
+        let app = self.geometry(g).app;
+        let skip = [h1, h2].map(|h| self.geometry(self.bonds[h].g_node).app != app);
+        let data = [d1, d2].map(|d| Some(self.d_nodes[d].data));
+        let status = self.variable_circle_checks(&bonds, [h1, h2], skip, data, r, t);
+        if status == TStatus::Failed {
+            return status;
+        }
+        status.worse(TStatus::Exact)
     }
 
     /// `DCM2_ladder_resolved_set::restore_graph()` (slot 186, 0xae61b0). O(l + n) in the support objects and the

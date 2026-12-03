@@ -612,14 +612,15 @@ impl<F: Application> System<F> {
     /// tail compares itself with each internal freedom B after it, if A and B have constraints and the state 2 or 3.
     /// The constraints of an internal freedom are the sum, over its members, of slot 199 (`n_constraints(true)`) minus
     /// slot 200 (`n_internal_constraints`), and the test is that the sum is not 0. For A and B whose values can merge
-    /// (`DCM2_constrained_value::can_be_merged`, [`ConstrainedValue::can_be_merged`]), the original makes an equal
-    /// radius (`make_constraint` with the type 12, 44, or 45) between a fixed member of each (or the first member).
-    /// Measured with `gdb` in the CAD seeds 2297, 3370, 23936, and 29307: the major and the minor radius of a fixed
-    /// ellipse have the state 3, and `can_be_merged` gives 0.
+    /// (`DCM2_constrained_value::can_be_merged`, [`ConstrainedValue::can_be_merged`]), the original can make an equal
+    /// radius (`make_constraint` with the type 12, 44, or 45) between a fixed member of each (or the first member),
+    /// refer to the private `merge_makes_constraint`. Measured with `gdb` in the CAD seeds 2297, 3370, 23936, and 29307:
+    /// the major and the minor radius of a fixed ellipse have the state 3, and `can_be_merged` gives 0.
     ///
     /// # Errors
     ///
-    /// For two internal freedoms whose values can merge: the equal radius of the merge is not ported.
+    /// For two internal freedoms whose values can merge and that make a constraint: the equal radius of the merge is
+    /// not ported.
     pub fn merge_internal_freedom_list(&self, p: Id<Partition>, tt: u8) -> Result<(), String> {
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return Ok(());
@@ -640,7 +641,7 @@ impl<F: Application> System<F> {
             }
             for &b in &freedoms[i + 1..] {
                 let values = (self.type_classes.freedoms[a].value, self.type_classes.freedoms[b].value);
-                if constrained(b) && values.0.can_be_merged(&values.1) {
+                if constrained(b) && values.0.can_be_merged(&values.1) && self.merge_makes_constraint(a, b) {
                     return Err(
                         "the equal radius (make_constraint) of DCM2_internal_freedom_list::merge (0x660050) between two \
                          internal freedoms whose values can merge (task B.5, part t)"
@@ -650,6 +651,38 @@ impl<F: Application> System<F> {
             }
         }
         Ok(())
+    }
+
+    /// The selection of the two geometries of `DCM2_internal_freedom_list::merge` (0x660050, decompiled lines 64 thru
+    /// 180) for the internal freedoms `a` and `b` whose values can merge: `true` if the original makes an equal
+    /// constraint (`make_constraint`). O(m) in the members.
+    ///
+    /// F1 is the first member of `a` (from the head) whose geometry is fixed (+140 is 0), and F2 the same for `b`. The
+    /// dimension types (+68) of the first members of `a` and `b` give the type of the constraint: 12 (EQUAL_RADIUS) for
+    /// two radii (3), 45 (EQUAL_MINOR_RADIUS) for two minor radii (11), and 44 (EQUAL_MAJOR_RADIUS) for two major radii
+    /// (10). Other pairs make nothing. With F2 and two radii, the constraint occurs only if F1 is null: thus two fixed
+    /// circles of the same radius make nothing (measured with `gdb` in the CAD seeds 6084, 9345, and 38035:
+    /// `can_be_merged` gives 1 and no `make_constraint` follows). Each other pair of the same type makes the
+    /// constraint.
+    fn merge_makes_constraint(&self, a: Id<InternalFreedom>, b: Id<InternalFreedom>) -> bool {
+        let fixed = |f: Id<InternalFreedom>| {
+            self.type_classes.freedoms[f]
+                .members
+                .iter()
+                .any(|m| self.g_nodes[m.g].fixed == FixedState::FIXED)
+        };
+        let (Some(first_a), Some(first_b)) = (
+            self.type_classes.freedoms[a].members.first(),
+            self.type_classes.freedoms[b].members.first(),
+        ) else {
+            return false;
+        };
+        let (dim_a, dim_b) = (first_a.dim, first_b.dim);
+        if dim_a == 3 {
+            dim_b == 3 && !(fixed(b) && fixed(a))
+        } else {
+            dim_a == dim_b && matches!(dim_a, 10 | 11)
+        }
     }
 
     /// `DCM2_internal_freedom_list::prune()` (0x65ffb0) on the list of the active tt, at the decompiled line 2255 of
@@ -1253,6 +1286,23 @@ mod tests {
             FcState::Fixed,
             "the classes change, not F"
         );
+    }
+
+    /// Two fixed circles of the same radius make no equal radius in the merge. A free member of the second internal
+    /// freedom makes it.
+    #[test]
+    fn two_fixed_radii_make_no_equal_radius_in_the_merge() {
+        let (mut s, g, ..) = with_a_circle();
+        let main = s.main;
+        fixed_circle(&mut s, g[0], 0.9);
+        fixed_circle(&mut s, g[1], 0.9);
+        let f1 = s.verify_equal_intf_node(main, g[0], RADIUS, 0).expect("a fixed circle");
+        let f2 = s.verify_equal_intf_node(main, g[1], RADIUS, 0).expect("a fixed circle");
+        assert!(!s.merge_makes_constraint(f1, f2));
+        s.g_nodes[g[1]].fixed = crate::system::nodes::FixedState::FREE;
+        assert!(s.merge_makes_constraint(f1, f2));
+        s.type_classes.freedoms[f2].members[0].dim = 11;
+        assert!(!s.merge_makes_constraint(f1, f2), "a radius and a minor radius");
     }
 
     #[test]

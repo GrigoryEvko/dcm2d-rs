@@ -207,19 +207,30 @@ impl<F: Application> System<F> {
     /// caller pops the d nodes again, thus their sequence is the sequence of the bond list of the dependee.
     ///
     /// For a spline dependent, the function first finds the knot of the dependee at an end, or the interpolation
-    /// condition of the dependee (the flag v5 of the decompiled text). The flag acts only on a bond of a node that is
-    /// not the dependee: `store_all_active` goes on through the identity bonds.
+    /// condition of the dependee ([`Self::dependence_end_parameter`], the flag v5 and the parameter v46 of the decompiled
+    /// text). The flag acts only on a bond of a node that is not the dependee (`store_all_active` goes on through the
+    /// identity bonds):
+    ///
+    /// - A PARAMETER_VALUE (46): the p node of the d node on the dependent (`DCM2_g_node::parameter_node(d)`,
+    ///   0x854dc0). A fixed p node (+248 is 0) whose `parameter_value` is not equal to v46 (slot 85 of the dependent,
+    ///   [`Self::parameter_values_equal`]) does not count.
+    /// - Another type: a pair bond with a fixed parameter (`has_fixed_parameter`) that is not at v46
+    ///   (`fixed_parameter_at`) does not count.
     ///
     /// `gdb` measured `x2_comsol_spline`: the PARAMETER_VALUE (the creation number 20) and then the COINCIDENT (19) of
     /// an end condition. The bond list of the point puts the newest bond at the head.
     ///
     /// # Panics
     ///
-    /// For a spline dependent with a candidate bond of a node that is not the dependee (the flag v5, task B.3).
+    /// For the panics of [`Self::dependence_end_parameter`] and of the parameter tests.
     pub(crate) fn parallel_dependence_constraints(&self, d: Id<DNode>) -> Vec<Id<DNode>> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (dependent, dependee) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let spline = self.geometry(dependent).kind == GeometryKind::SPLINE;
+        let (v5, v46) = if self.geometry(dependent).kind == GeometryKind::SPLINE {
+            self.dependence_end_parameter(dependent, dependee)
+        } else {
+            (false, 0.0)
+        };
         let mut bonds = Vec::new();
         self.store_active_bonds(dependee, None, &mut bonds);
         bonds
@@ -234,14 +245,94 @@ impl<F: Application> System<F> {
                     && e != d
                     && !excluded
                     && !crate::numeric::cache::a_dimension(kind);
-                assert!(
-                    !(keep && spline && self.bonds[h].g_node != dependee),
-                    "the parameter test (the flag v5) of DCM2_d_node::parallel_constraints (0x409190) for a bond of an \
-                     identical node comes with task B.3"
-                );
-                keep.then_some(e)
+                if !keep {
+                    return None;
+                }
+                if v5 && self.bonds[h].g_node != dependee {
+                    let counts = if kind == ConstraintKind::PARAMETER_VALUE {
+                        self.existing_p_node(dependent, e).is_none_or(|p| {
+                            self.p_nodes.nodes[p].fixed != super::nodes::FixedState::FIXED
+                                || self.parameter_values_equal(dependent, self.p_node_parameter_value(p), v46)
+                        })
+                    } else {
+                        !self.has_fixed_parameter(pair) || self.fixed_parameter_at(pair, v46)
+                    };
+                    if !counts {
+                        return None;
+                    }
+                }
+                Some(e)
             })
             .collect()
+    }
+
+    /// The flag v5 and the parameter v46 of `DCM2_d_node::parallel_constraints` (0x409190, decompiled lines 23 thru
+    /// 135) for the spline `spline` and its dependee `dependee`. O(o + n + m) for the order o, n control points, and m
+    /// interpolation conditions, with the cost of slot 85 ([`Self::parameter_values_equal`]) for each compare.
+    ///
+    /// The order o is slot 140 (`spline_order(false)`, the degree + 1), the knots are slot 144 (`spline_knot(i,
+    /// false)`), and the control points are slot 33 of the node data ([`Self::control_point`]) with n
+    /// (`n_control_points`) of them.
+    ///
+    /// 1. The dependee is the control point 0: t is the knot 0. With o ≤ 1, or if each knot 1 thru o − 1 is equal to
+    ///    t, the result is (`true`, t) (LABEL_46: slot 66 gives the flag, and with no limits the flag is 1 also).
+    ///    Else T = t.
+    /// 2. Else the dependee is the control point n − 1: t is the knot o + n − 1. With o + n − 1 ≤ n, or if each knot
+    ///    n thru o + n − 2 is equal to t, the result is (`true`, t). Else T = t.
+    /// 3. Else T = 0. Then (LABEL_28) a spline with no limits (slot 66) gives (`false`, T). With the limits (hi, lo)
+    ///    and m conditions (slot 54) more than 0: from the condition 0 up (slot 55), while its parameter t is equal to
+    ///    lo, a condition whose g node (`DCM2_ic_node::gnode`, +104) is the dependee gives (`true`, t). Then from the
+    ///    condition m − 1 down: a parameter t that is not equal to hi gives (`false`, T), and a condition of the
+    ///    dependee gives (`true`, t). The end gives (`false`, T).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::parameter_values_equal`], [`Self::control_point`], and [`Self::ic_node`].
+    fn dependence_end_parameter(&self, spline: Id<GNode>, dependee: Id<GNode>) -> (bool, f64) {
+        let data = self.spline(spline);
+        let order = data.curve.degree + 1;
+        let knot = |i: usize| self.spline(spline).curve.knots[i];
+        let n = data.control_bonds.len();
+        let equal = |a: f64, b: f64| self.parameter_values_equal(spline, a, b);
+        let mut end = 0.0;
+        if self.control_point(spline, 0) == Some(dependee) {
+            let t = knot(0);
+            if order <= 1 || (1..order).all(|i| equal(t, knot(i))) {
+                return (true, t);
+            }
+            end = t;
+        } else if n > 0 && self.control_point(spline, n - 1) == Some(dependee) {
+            let last = order + n - 1;
+            let t = knot(last);
+            if last <= n || (n..last).all(|k| equal(t, knot(k))) {
+                return (true, t);
+            }
+            end = t;
+        }
+        let limits = data.limits;
+        if !limits.limited {
+            return (false, end);
+        }
+        let m = data.conditions.len();
+        for i in 0..m {
+            let c = self.ic_node(spline, i);
+            if !equal(limits.lo, c.parameter) {
+                break;
+            }
+            if c.g_node == Some(dependee) {
+                return (true, c.parameter);
+            }
+        }
+        for j in (0..m).rev() {
+            let c = self.ic_node(spline, j);
+            if !equal(limits.hi, c.parameter) {
+                return (false, end);
+            }
+            if c.g_node == Some(dependee) {
+                return (true, c.parameter);
+            }
+        }
+        (false, end)
     }
 
     /// `DCM2_d_node::interp_parameter_bond()` (0x408d10) of the d node `d`. O(m) in the m conditions of the spline.
