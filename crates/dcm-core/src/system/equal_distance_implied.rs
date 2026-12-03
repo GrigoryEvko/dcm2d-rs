@@ -15,7 +15,7 @@
 //! |---|---|---|---|---|
 //! | `imply_ed_constraints_case_1` (0x8cac90): a PARALLEL | 134 | 224 | 24 | port ([`System::imply_ed_constraints_case_1`]) |
 //! | `imply_midpoints_from_equal_distances` (0x8cdbd0): a MIDPOINT | 22 | 30 | 5 | port ([`System::imply_midpoints_from_equal_distances`]) |
-//! | `imply_ed_constraints_from_points` (0x8ca690): a COINCIDENT | 8 | 6 | 2 | open |
+//! | `imply_ed_constraints_from_points` (0x8ca690): a COINCIDENT | 8 | 6 | 2 | port ([`System::imply_ed_constraints_from_points`]) |
 //! | `imply_ed_case_18` (0x8c0990) | 6 | 4 | 5 | open |
 //! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | open |
 //! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | port ([`System::imply_ed_constraints_case_2`]) |
@@ -48,6 +48,30 @@ use crate::model::list::{NodeList, nodes_of};
 /// The double at 0xba0cd8: sin 45°, the cross product of two unit vectors at 45°
 const SIN_45: f64 = 0.707_106_781_186_547_5;
 
+/// The length limit of `D3U_vec2::normalise` (0xb5f710): a length that is not more than this value gives `false`.
+const NORMALISE_LIMIT: f64 = 1.0e-20;
+
+/// `D3U_vec2::normalise()` (0xb5f710): the unit vector of `v`, or `None` (the result `false`) if the scaled length
+/// ([`Vec2::length`]) is not more than [`NORMALISE_LIMIT`]. A zero vector also gives `None`. O(1).
+fn d3u_normalise(v: Vec2) -> Option<Vec2> {
+    let len = v.length();
+    (len > NORMALISE_LIMIT).then(|| Vec2::new(v.x / len, v.y / len))
+}
+
+/// The selection of `imply_ed_constraints_from_points` (0x8ca690) for one other hes d node: refer to
+/// [`System::ed_from_points_select`].
+#[derive(Clone, Copy)]
+struct FromPointsSelection {
+    /// The centre C (`v27`)
+    centre: Id<GNode>,
+    /// The point X that gets the COINCIDENT (`v36`)
+    point: Id<GNode>,
+    /// The far point F (`v34`)
+    far: Id<GNode>,
+    /// `true` if the test of `LABEL_20` comes first
+    test: bool,
+}
+
 impl<F: Application> System<F> {
     /// The part of `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) that the port runs, for the partition
     /// `p`: the result `true` starts the rules of `prune_overconstrained` again. O(n·b²) in the points of the unknown
@@ -68,7 +92,345 @@ impl<F: Application> System<F> {
         let case_2 = self.imply_ed_constraints_case_2(p);
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
-        case_1 || case_2 || case_23 || midpoints
+        let from_points = self.imply_ed_constraints_from_points(p);
+        case_1 || case_2 || case_23 || midpoints || from_points
+    }
+
+    /// The static `imply_ed_constraints_from_points(unknown_list, system_dimension_list, global data)` (0x8ca690): a
+    /// COINCIDENT between two points of two equal distances that share an end, on the line of the first distance.
+    /// O(n·b·h) in the points of the unknown list, their equal distance bonds, and the hes nodes of each equal size.
+    ///
+    /// Each point G of the unknown list from its head, with no flag (a flag on the identicals of each such point):
+    ///
+    /// 1. `DCM2_prune_imply_equal_distance_case_5(G, list)` ([`Self::prune_imply_equal_distance_case_5`]).
+    /// 2. S is `store_all_active_equal_dist` of G. With two bonds or more, each bond of S from the top
+    ///    ([`Self::ed_from_points_point`]).
+    /// 3. The result is `true` if step 2 makes a COINCIDENT, or if step 1 gives more than 0.
+    ///
+    /// The walk reads the next field of the node after its steps, and stops at the head of the list. The original
+    /// reads the head again after step 2 of a point.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_imply_equal_distance_case_5`], [`Self::active_hes_of`], and [`Self::make_constraint`].
+    pub(crate) fn imply_ed_constraints_from_points(&mut self, p: Id<Partition>) -> bool {
+        let unknown = self.partitions[p].unknown;
+        let list = self.partitions[p].system_dimensions;
+        let Some(mut head) = self.g_lists[unknown].head() else {
+            return false;
+        };
+        let mut flagged = HashSet::new();
+        let mut result = false;
+        let mut g = head;
+        loop {
+            if self.geometry(g).kind == GeometryKind::POINT && !flagged.contains(&g) {
+                self.flag_active_identicals(g, &mut flagged);
+                let pruned = self.prune_imply_equal_distance_case_5(g);
+                let mut stack = Vec::new();
+                self.store_all_active_equal_dist(g, None, &mut stack);
+                stack.reverse();
+                let made = stack.len() > 1 && self.ed_from_points_point(g, &stack, list);
+                result |= made || pruned > 0;
+                match self.g_lists[unknown].head() {
+                    Some(h) => head = h,
+                    None => return result,
+                }
+            }
+            match self.g_nodes[g].links.next() {
+                Some(next) if next != head => g = next,
+                _ => return result,
+            }
+        }
+    }
+
+    /// Step 2 of [`Self::imply_ed_constraints_from_points`] for the point G and its equal distance stack `stack` (from
+    /// the top). The result is `true` if the step makes a COINCIDENT. O(b·h) in the stack and the hes nodes.
+    ///
+    /// For each bond i of the stack to a point Q, with a line L through G and Q (`line_through_points(Q, null, null,
+    /// true)`), and for each other d node D of the active hes nodes of the equal size of i (slot 77), with the ends A
+    /// (the first bond) and B, and E the g node of i: the classes (+144) of A, B, Q, and G select a centre C, a point
+    /// X, and a far point F ([`Self::ed_from_points_select`]). Then X must be on L (`DCM2_g_node::coincident_to`), and
+    /// X and F at the same side of C (`DCM2_eq_dist_points_on_same_side(C, X, F)`, [`eq_dist_points_on_same_side`]):
+    /// then `make_constraint(X, F, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0).
+    fn ed_from_points_point(&mut self, g: Id<GNode>, stack: &[Id<Bond>], list: Id<NodeList<DNode>>) -> bool {
+        let mut made = false;
+        for &h in stack {
+            let q = self.other_node(h);
+            if self.geometry(q).kind != GeometryKind::POINT {
+                continue;
+            }
+            let Some(line) = self.line_through_points(g, q) else {
+                continue;
+            };
+            let d = self.bonds[h].d_node;
+            let e = self.bonds[h].g_node;
+            for other in self.active_hes_of(d) {
+                if other == d {
+                    continue;
+                }
+                let [a, b] = self.hes_ends(other);
+                let Some(FromPointsSelection {
+                    centre,
+                    point: x,
+                    far,
+                    test,
+                }) = self.ed_from_points_select(g, q, e, a, b)
+                else {
+                    continue;
+                };
+                if test {
+                    let cx = self.g_nodes[x].identity_class;
+                    if self.geometry(x).kind != GeometryKind::POINT
+                        || (cx > 0 && cx == self.g_nodes[far].identity_class)
+                    {
+                        continue;
+                    }
+                }
+                if self.coincident_to(x, line) && self.eq_dist_points_on_same_side(centre, x, far) {
+                    self.make_constraint(x, far, ConstraintKind::COINCIDENT, list);
+                    made = true;
+                }
+            }
+        }
+        made
+    }
+
+    /// The selection of `imply_ed_constraints_from_points` (0x8ca690, decompiled lines 120 thru 210) for the point G,
+    /// the other end Q of its bond, the g node E of the bond, and the ends A and B of the other hes d node: (C, X, F,
+    /// t), or `None`. With t, X must be a point whose class (+144) is 0 or less or is not the class of F (`LABEL_20`).
+    /// Without t, the code goes to the test of the line directly (`LABEL_23`). O(1).
+    ///
+    /// With cA, cB, cQ, and cG the classes:
+    ///
+    /// - cA ≤ 0: with cB > 0 and cB = cQ: (Q, A, E, t). With cB > 0, cB ≠ cQ, and cG = cB: (G, A, Q, t).
+    /// - cA > 0 and cA = cQ: (Q, B, E, t).
+    /// - cA > 0, cA ≠ cQ, and cB ≤ 0: with cA = cG and a point B, (G, B, Q, no t).
+    /// - cA > 0, cA ≠ cQ, and cB > 0: (Q, A, E, t) if cQ = cB, else (G, B, Q, t) if cA = cG, else (G, A, Q, t) if
+    ///   cG = cB.
+    fn ed_from_points_select(
+        &self,
+        g: Id<GNode>,
+        q: Id<GNode>,
+        e: Id<GNode>,
+        a: Id<GNode>,
+        b: Id<GNode>,
+    ) -> Option<FromPointsSelection> {
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let pick = |centre, point, far, test| FromPointsSelection {
+            centre,
+            point,
+            far,
+            test,
+        };
+        let (ca, cb, cq, cg) = (class(a), class(b), class(q), class(g));
+        if ca <= 0 {
+            if cb <= 0 {
+                return None;
+            }
+            if cb == cq {
+                return Some(pick(q, a, e, true));
+            }
+            return (cg == cb).then(|| pick(g, a, q, true));
+        }
+        if ca == cq {
+            return Some(pick(q, b, e, true));
+        }
+        if cb <= 0 {
+            return (ca == cg && self.geometry(b).kind == GeometryKind::POINT).then(|| pick(g, b, q, false));
+        }
+        if cq == cb {
+            return Some(pick(q, a, e, true));
+        }
+        if ca == cg {
+            return Some(pick(g, b, q, true));
+        }
+        (cg == cb).then(|| pick(g, a, q, true))
+    }
+
+    /// `DCM2_eq_dist_points_on_same_side(a1, a2, a3)` (0x5c9260) of the geometries of three g nodes: `true` if a2 and
+    /// a3 are on one ray from a1. O(1).
+    ///
+    /// u = v(a2) − v(a1) and w = v(a3) − v(a1), with v the value (slot 169 with `true`, a1 read two times). With
+    /// `D3U_vec2::normalise` of u and w (each must give `true`), the result is `2L ≤ |u|`, `2L ≤ |w|`, `|û × ŵ| ≤ A`,
+    /// and `û · ŵ > 0`, with the lengths before the normalise. L and A are the resolutions (+88 and +96 of the
+    /// manager globals of a1).
+    fn eq_dist_points_on_same_side(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let u = self.bond_geometry(a2).value(&view) - self.bond_geometry(a1).value(&view);
+        let w = self.bond_geometry(a3).value(&view) - self.bond_geometry(a1).value(&view);
+        let (lu, lw) = (u.length(), w.length());
+        let (Some(un), Some(wn)) = (d3u_normalise(u), d3u_normalise(w)) else {
+            return false;
+        };
+        let two = r.linear + r.linear;
+        two <= lu && two <= lw && un.cross(wn).abs() <= r.angular && un.dot(wn) > 0.0
+    }
+
+    /// `DCM2_prune_imply_equal_distance_case_5(g, list)` (0x8a2bd0) with a list: the search for two equal distances of
+    /// a parallelogram of equal distances whose two other sides have different equal size classes. The result is the
+    /// number of merges. O(b⁶) in the equal distance and COINCIDENT bonds of the walk.
+    ///
+    /// With G = `g`, each bond of `store_all_active_equal_dist(G)` from the top, to a point P with a line L1 through G
+    /// and P (D1 is the d node of the bond), and with two bonds or more of `store_all_active_equal_dist(P)`:
+    ///
+    /// 1. Each bond k of P (from the top) to a point Q, if P is not an identical of G, with a line L2 through P and Q
+    ///    of a different class from L1, and two COINCIDENT bonds or more of Q: each COINCIDENT of Q to a line M of a
+    ///    class other than L2 and L1, with two COINCIDENT bonds or more.
+    /// 2. Each COINCIDENT of M to a point R that is not an identical of Q, P, or G. Each equal distance bond j of R
+    ///    (D3 its d node) to a point S, not an identical of Q, P, or G: the line L3 through R and S must be parallel
+    ///    to L1, of a class other than L1, L2, and M, and the equal sizes of D1 and D3 must have one class (+144).
+    /// 3. With two equal distance bonds or more of S, each bond of S to a point T, not an identical of R, Q, P, or G:
+    ///    the line L4 through S and T parallel to L2 (a class other than L2, L1, M, and L3), and the line L5 through
+    ///    G and T parallel to M (a class other than M, L1, L2, L3, and L4). Then two merges (slot 368 of the equal
+    ///    size): the equal sizes of the d nodes of k and of the bond of T if their classes (+544) are different, and
+    ///    of the d nodes `any_equal_distances` (Q, R) and (G, T) if the two exist and have different classes.
+    ///
+    /// After each match of step 3, a passive first bond (+52 is 1) of D1 stops the search of P, and of D3 stops the
+    /// search of j. At the end of each loop below step 1, a passive first bond of D1 also stops the search of P.
+    ///
+    /// # Panics
+    ///
+    /// For a merge of two equal size classes (`DCM2_equal_size::make_equal`, slot 368): task B.3.
+    fn prune_imply_equal_distance_case_5(&self, g: Id<GNode>) -> i32 {
+        let point = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::POINT;
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let one_of = |x: Id<GNode>, set: &[Id<GNode>]| {
+            let c = class(x);
+            c > 0 && set.iter().any(|&n| class(n) == c)
+        };
+        let equal_stack = |x: Id<GNode>| {
+            let mut stack = Vec::new();
+            self.store_all_active_equal_dist(x, None, &mut stack);
+            stack.reverse();
+            stack
+        };
+        let size_of = |d: Id<DNode>| {
+            self.equal_size_of_d(d)
+                .expect("an internal equal distance has its equal size (slot 77)")
+        };
+        let passive = |d: Id<DNode>| self.bonds[self.d_nodes[d].bonds[0]].passive;
+        let assert_same = |d1: Id<DNode>, d2: Id<DNode>| {
+            assert!(
+                self.equal_size(size_of(d1)).class == self.equal_size(size_of(d2)).class,
+                "the merge of two equal size classes (slot 368) in DCM2_prune_imply_equal_distance_case_5 (0x8a2bd0) \
+                 comes with task B.3"
+            );
+        };
+        for h1 in equal_stack(g) {
+            let p = self.other_node(h1);
+            if !point(p) {
+                continue;
+            }
+            let Some(l1) = self.line_through_points(g, p) else {
+                continue;
+            };
+            let d1 = self.bonds[h1].d_node;
+            let p_stack = equal_stack(p);
+            if p_stack.len() <= 1 {
+                continue;
+            }
+            'k: for &hk in &p_stack {
+                let q = self.other_node(hk);
+                let cp = class(p);
+                if !point(q) || (cp > 0 && cp == class(g)) {
+                    continue;
+                }
+                let Some(l2) = self.line_through_points(p, q) else {
+                    continue;
+                };
+                let c2 = class(l2);
+                if c2 > 0 && class(l1) == c2 {
+                    continue;
+                }
+                let dk = self.bonds[hk].d_node;
+                let q_stack = self.active_stack(q, ConstraintKind::COINCIDENT);
+                if q_stack.len() <= 1 {
+                    continue;
+                }
+                for &hm in &q_stack {
+                    let m = self.other_node(hm);
+                    if self.geometry(m).kind != GeometryKind::LINE || one_of(m, &[l2, l1]) {
+                        continue;
+                    }
+                    let m_stack = self.active_stack(m, ConstraintKind::COINCIDENT);
+                    if m_stack.len() <= 1 {
+                        continue;
+                    }
+                    for &hr in &m_stack {
+                        let r = self.other_node(hr);
+                        if !point(r) || one_of(r, &[q, p, g]) {
+                            continue;
+                        }
+                        'j: for hj in equal_stack(r) {
+                            let s = self.other_node(hj);
+                            if !point(s) || one_of(s, &[q, p, g]) {
+                                continue;
+                            }
+                            let Some(l3) = self.line_through_points(r, s) else {
+                                continue;
+                            };
+                            if !self.g_parallel(l3, l1) || one_of(l3, &[l1, l2, m]) {
+                                continue;
+                            }
+                            let d3 = self.bonds[hj].d_node;
+                            let c = class(size_of(d1));
+                            if c <= 0 || c != class(size_of(d3)) {
+                                continue;
+                            }
+                            let s_stack = equal_stack(s);
+                            if s_stack.len() <= 1 {
+                                continue;
+                            }
+                            for &ht in &s_stack {
+                                let t = self.other_node(ht);
+                                if !point(t) || one_of(t, &[r, q, p, g]) {
+                                    continue;
+                                }
+                                let Some(l4) = self.line_through_points(s, t) else {
+                                    continue;
+                                };
+                                if !self.g_parallel(l4, l2) || one_of(l4, &[l2, l1, m, l3]) {
+                                    continue;
+                                }
+                                let Some(l5) = self.line_through_points(g, t) else {
+                                    continue;
+                                };
+                                if !self.g_parallel(l5, m) || one_of(l5, &[m, l1, l2, l3, l4]) {
+                                    continue;
+                                }
+                                let dt = self.bonds[ht].d_node;
+                                let qr = self.equal_distance_to(q, r);
+                                let gt = self.equal_distance_to(g, t);
+                                assert_same(dk, dt);
+                                if let (Some(x), Some(y)) = (qr, gt) {
+                                    assert_same(x, y);
+                                }
+                                if passive(d1) {
+                                    break 'k;
+                                }
+                                if passive(d3) {
+                                    continue 'j;
+                                }
+                            }
+                            if passive(d1) {
+                                break 'k;
+                            }
+                        }
+                        if passive(d1) {
+                            break 'k;
+                        }
+                    }
+                    if passive(d1) {
+                        break 'k;
+                    }
+                }
+                if passive(d1) {
+                    break 'k;
+                }
+            }
+        }
+        0
     }
 
     /// The static `imply_ed_constraints_case_23(unknown_list, system_dimension_list, count, global data)` (0x8c3510):

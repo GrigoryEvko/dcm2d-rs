@@ -63,7 +63,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an equal size with identicals, as [`Self::equal_size_util_counts`].
-    fn active_hes_of(&self, d: Id<DNode>) -> Vec<Id<DNode>> {
+    pub(crate) fn active_hes_of(&self, d: Id<DNode>) -> Vec<Id<DNode>> {
         let Some(size) = self.equal_size_of_d(d) else {
             return Vec::new();
         };
