@@ -2129,7 +2129,8 @@ impl<F: Application> System<F> {
     /// For the codes of the special resolves that the slice does not reach: the split of an ellipse (task B.3) and the
     /// rearrangements (task B.4). The code 1 calls [`Self::split_angular`] for a line and the types 4 to 6 and
     /// [`Self::split_position`] (with `make`) for a circle (the types 2 and 12), and the code 2 calls
-    /// [`Self::split_radius`], with the system dimension list (+144) of `p` as D. Then the plain path follows.
+    /// [`Self::split_radius`], with the system dimension list (+144) of `p` as D. Then the plain path follows. The
+    /// code 9 is [`Self::position_only_symmetric_pair_resolve`].
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
@@ -2195,10 +2196,11 @@ impl<F: Application> System<F> {
             // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
             6 => return self.resolve_set(p, g, &stack, unknown),
             8 => return self.symmetric_pair_resolve(p, g, unknown),
+            9 => return self.position_only_symmetric_pair_resolve(p, g, unknown),
             10 | 11 => return self.ladder_resolved_set_resolve(p, g, unknown),
             23 => return self.locally_numerical_resolve(p, g, unknown),
-            5 | 7..=15 | 22 | 25 | 26 | 30 | 31 => {
-                not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
+            code @ (5 | 7..=15 | 22 | 25 | 26 | 30 | 31) => {
+                panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }
             _ => {}
         }

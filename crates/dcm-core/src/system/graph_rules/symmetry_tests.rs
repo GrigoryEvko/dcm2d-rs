@@ -80,10 +80,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 3, 5, and 6 (task B.4): the type 3 has its own branch, and the node data of a conic (0x308720) and
-    /// of a spline (0x987f50) have their own slot 41. Also as [`Self::is_centre_on_line`]. A circle and the type 12 use
-    /// the walk of `is_centre_on_line` with a new flag. Each other type, for example a star node (15) or a pattern (16
-    /// and 17), gives the `default` case, `false`.
+    /// For the type 6 (task B.4): the node data of a conic has its own slot 41 (0x308720). Also as
+    /// [`Self::is_centre_on_line`]. A circle and the type 12 use the walk of `is_centre_on_line` with a new flag. An
+    /// ellipse (3) uses the same walk only if it is parallel (0x48d0b0) or perpendicular (0x48d0d0) to `axis`, else
+    /// the result is `false`. The node data of a spline (5) has its own slot 41 (0x987f50), which gives `false`. Each
+    /// other type, for example a star node (15) or a pattern (16 and 17), gives the `default` case, `false`.
     pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
         self.self_symmetric_with(g, axis, true)
     }
@@ -101,7 +102,13 @@ impl<F: Application> System<F> {
             0 => self.centre_on_line(g, axis, all_bonds),
             2 | 12 => self.is_centre_on_line(g, axis, all_bonds, &mut HashSet::new()),
             1 => self.line_self_symmetric(g, axis),
-            kind @ (3 | 5 | 6) => {
+            3 if self.same_parallel_class(g, axis) || self.perpendicular(g, axis) => {
+                self.is_centre_on_line(g, axis, all_bonds, &mut HashSet::new())
+            }
+            // An ellipse that is not parallel or perpendicular to the axis, and the node data of a spline
+            // (`DCM2_spline_g_node_data::self_symmetric`, 0x987f50).
+            3 | 5 => false,
+            kind @ 6 => {
                 panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4")
             }
             // The `default` case of the switch, for example a star node (the type 15) or a pattern (16 and 17).
@@ -402,11 +409,29 @@ mod tests {
         assert!(s.self_symmetric(g[2], g[3]));
     }
 
+    /// An ellipse that is not parallel or perpendicular to the axis and a spline are not symmetric to themselves. An
+    /// ellipse parallel to the axis uses the walk of `is_centre_on_line`.
     #[test]
-    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type 3")]
-    fn an_ellipse_stops_self_symmetric() {
+    fn an_ellipse_needs_a_parallel_axis_and_a_spline_is_not_self_symmetric() {
         let (mut s, g, ..) = symmetric_points();
-        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind(3);
+        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::ELLIPSE;
+        assert!(!s.self_symmetric(g[3], g[2]));
+        s.g_nodes[g[3]].classes[0] = 7;
+        s.g_nodes[g[2]].classes[0] = 7;
+        let mut visited = std::collections::HashSet::new();
+        let walk = s.is_centre_on_line(g[3], g[2], true, &mut visited);
+        assert_eq!(s.self_symmetric(g[3], g[2]), walk);
+        s.g_nodes[g[2]].classes[0] = -7;
+        assert_eq!(s.self_symmetric(g[3], g[2]), walk);
+        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::SPLINE;
+        assert!(!s.self_symmetric(g[3], g[2]));
+    }
+
+    #[test]
+    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type 6")]
+    fn a_conic_stops_self_symmetric() {
+        let (mut s, g, ..) = symmetric_points();
+        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::CONIC;
         s.self_symmetric(g[3], g[2]);
     }
 

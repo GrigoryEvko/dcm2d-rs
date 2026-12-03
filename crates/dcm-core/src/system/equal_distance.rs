@@ -1537,24 +1537,71 @@ impl<F: Application> System<F> {
     /// The step of `mark_zero_valued_equal_sizes` (0x483470) for one equal size: the byte +548 gets
     /// `DCM2_equal_size::zero_value` (0x4832b0), and the byte +549 gets 1. O(h·b).
     ///
-    /// `zero_value` is true only for a hes node whose two type classes have the kind 512 or 1025 (+44 of their data)
-    /// and are the same class, or have a COINCIDENT, or a rigid DISTANCE of a value less than the tolerance, between
-    /// them. Each hes node of the measured configuration has a free end, thus the result is false.
+    /// # Panics
+    ///
+    /// As [`Self::equal_size_zero_value`].
+    pub fn mark_zero_valued_equal_size(&mut self, g: Id<GNode>) {
+        let zero = self.equal_size_zero_value(g);
+        self.equal_size_mut(g).zero = Some(zero);
+    }
+
+    /// `DCM2_equal_size::zero_value()` (0x4832b0) of the equal size `g`: `true` if the two ends of a hes node have a
+    /// size of zero. O(h·b) for h hes nodes and b bond items of a type class.
+    ///
+    /// The tolerance is the linear resolution for an equal size with slot 270 (`equal_dist`: a `DCM2_equal_dist` or a
+    /// `DCM2_external_equal_dist`), else the angular resolution. For each hes node of the list +528 from the head,
+    /// passive ones also: the type classes C1 and C2 of the first bond of its d node and of its pair
+    /// (`DCM2_h_node::type_class`, 0x61ef70). If the kinds (+44) of the two are 512 or 1025, the
+    /// result is `true` if C1 is C2, or if a bond item of C1 (the list +104, from the head, passive items also) to C2
+    /// has a COINCIDENT d node, or a d node that is a dimension (`DCM2_v_node::a_dimension`) with no variable, the
+    /// class number 0, the rigidity bit (+232 bit 0), and a value (slot 95, [`Self::solved_value`]) with an absolute
+    /// value of the tolerance or less (`comisd` with `ja` to the next item at 0x483439: a NaN gives `true`).
     ///
     /// # Panics
     ///
-    /// For a hes node with no free end: the kinds of its type classes are not read (task B.4).
-    pub fn mark_zero_valued_equal_size(&mut self, g: Id<GNode>) {
-        let fixed_pair = self
-            .equal_size(g)
-            .hes
-            .iter()
-            .any(|&d| self.equal_ends(d).iter().all(|&x| self.unmovable(x)));
-        assert!(
-            !fixed_pair,
-            "DCM2_equal_size::zero_value (0x4832b0) of a hes node with no free end comes with task B.4"
-        );
-        self.equal_size_mut(g).zero = Some(false);
+    /// For a read of the type classes before their tables are complete, and as [`Self::solved_value`].
+    #[must_use]
+    pub fn equal_size_zero_value(&self, g: Id<GNode>) -> bool {
+        let es = self.equal_size(g);
+        let r = self.globals.resolutions;
+        let tolerance = if matches!(es.kind, EqualSizeKind::Dist | EqualSizeKind::External) {
+            r.linear
+        } else {
+            r.angular
+        };
+        let point_or_line = |c| matches!(self.type_classes.class_unchecked(c).kind().0, 512 | 1025);
+        for &d in &es.hes {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let tt = self.active_tt(self.partition_of(self.bonds[h1].g_node));
+            let (Some(c1), Some(c2)) = (self.bond_type_class(h1, tt), self.bond_type_class(h2, tt)) else {
+                continue;
+            };
+            if !point_or_line(c1) || !point_or_line(c2) {
+                continue;
+            }
+            if c1 == c2 {
+                return true;
+            }
+            for &t in &self.type_classes.classes[c1].items {
+                if self.other_end_class(t) != Some(c2) {
+                    continue;
+                }
+                let x = self.bonds[self.type_classes.items[t].bond].d_node;
+                let node = &self.d_nodes[x];
+                if node.kind == ConstraintKind::COINCIDENT {
+                    return true;
+                }
+                if crate::numeric::cache::a_dimension(node.kind)
+                    && !self.dimension_has_variable(x)
+                    && self.class_number(x) == 0
+                    && node.rigid
+                    && crate::branch::jbe(self.solved_value(x).abs(), tolerance)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// `DCM2_equal_size::fixed_freedoms(&f, a2)` (slot 88, 0x47f790): f is 1 if the count +16 of the hes list (+528,
@@ -2303,14 +2350,15 @@ pub(crate) mod tests {
         assert_eq!(u.v, 1);
     }
 
+    /// With no type classes, a pair of two fixed points has no class, thus the size is not zero.
     #[test]
-    #[should_panic(expected = "zero_value (0x4832b0) of a hes node with no free end")]
-    fn the_zero_mark_stops_at_a_pair_of_two_fixed_points() {
+    fn the_zero_mark_of_a_pair_of_two_fixed_points_with_no_classes_is_false() {
         let (mut s, _, _, d) = model(B4, &[2, 3]);
         let main = s.main;
         s.process_equal_distance_constraints(main);
         let size = s.equal_size_of_d(d).unwrap();
         s.mark_zero_valued_equal_size(size);
+        assert_eq!(s.equal_size(size).zero, Some(false));
     }
 
     #[test]

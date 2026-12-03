@@ -244,6 +244,47 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_rigid_star_node::prune_centre_component()` (0x932080) of the rigid star `star`, which slot 267 of its star
+    /// d nodes calls. The result is `true` if the centre component goes. O(1).
+    ///
+    /// The type of gact selects the rows: 1 for a line, 2 for an ellipse. Then the component +552 goes from 3 to 2
+    /// (with the component 1, `prune_whole(PRUNED)` follows, with another component the result is `false`), and the
+    /// rows (+248, slot 64 `n_constraints`) of the three star d nodes decrease by the rows. For a point or a circle
+    /// (`LABEL_17`), only the components 1 and 3 go, with `prune_whole`. Each other type gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// If `star` is not a rigid star, and for `prune_whole` (slot 367): task B.4.
+    pub fn prune_rigid_star_centre_component(&mut self, star: Id<GNode>) -> bool {
+        let kind = self.geometry(self.gact_node(star)).kind.0;
+        let data = self.g_nodes[star]
+            .rigid_star
+            .as_mut()
+            .expect("prune_centre_component (0x932080) of a rigid star");
+        let rows = match kind {
+            1 => 1,
+            3 => 2,
+            0 | 2 => {
+                assert!(
+                    data.component & !2 != 1,
+                    "prune_whole (slot 367) of prune_centre_component (0x932080) of a point or a circle comes with \
+                     task B.4"
+                );
+                return false;
+            }
+            _ => return false,
+        };
+        match data.component {
+            3 => data.component = 2,
+            1 => panic!("prune_whole (slot 367) of prune_centre_component (0x932080) comes with task B.4"),
+            _ => return false,
+        }
+        for d in self.star_d_nodes(star) {
+            self.d_nodes[d].rows -= rows;
+        }
+        true
+    }
+
     /// `DCM2_h_node::pattern_node()` (0x61ddd0) of the bond `h`: `None` if the d node of `h` is not of the type 42.
     /// Else the g node of `h` if it is a pattern node (the types 16 and 17), or the pattern node of the star at the
     /// other end: slot 134 of the star (`pattern_star`, 0x7a5a50, the star itself), its star d node +544, and the g

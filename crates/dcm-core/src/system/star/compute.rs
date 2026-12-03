@@ -67,6 +67,16 @@ impl<F: Application> System<F> {
         let (mut t1, mut t2) = (Transform2d::IDENTITY, Transform2d::IDENTITY);
         t1.copy_from(&self.geometry(gact).slots.slots[slot]);
         t2.copy_from(&self.geometry(goth).slots.slots[slot]);
+        self.midpoint_centre_transform(&t1, &t2, t);
+    }
+
+    /// The steps 2 to 4 of `midpoint_propagation_transform(true, a, b, c, T)` (0x2f8ad0) with the two transforms
+    /// T1 (of a onto b) and T2 (of c onto b): refer to [`Self::midpoint_propagation_transform`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`am_i_translation_only`].
+    pub fn midpoint_centre_transform(&self, t1: &Transform2d, t2: &Transform2d, t: &mut Transform2d) {
         let r = self.globals.resolutions;
         let lg = self.globals.linear_accuracy;
         let (id1, id2) = (t1.am_i_identity(r.relative, lg), t2.am_i_identity(r.relative, lg));
@@ -74,7 +84,7 @@ impl<F: Application> System<F> {
             return;
         }
         if id1 || id2 {
-            let p = if id1 { &t2 } else { &t1 };
+            let p = if id1 { t2 } else { t1 };
             let (only, v) = am_i_translation_only(p, r.relative);
             if only {
                 t.then_translate(Vec2::new(0.5 * v.x, 0.5 * v.y));
@@ -83,7 +93,25 @@ impl<F: Application> System<F> {
             }
             return;
         }
-        t.set_average(&t1, &t2, r.linear, r.relative, lg);
+        t.set_average(t1, t2, r.linear, r.relative, lg);
+    }
+
+    /// `midpoint_propagation_transform(false, a, b, c, T)` (0x2f8ad0) for an end `a` of a midpoint star with the
+    /// centre b and the other end c, with M the transform of b onto a and O the transform of c onto a
+    /// (`DCM2_geometry::transform_for_propagation_onto`). O(1).
+    ///
+    /// 1. T becomes a copy of M (`operator=`), then `M ∘ T` (`DCM2_transform_2d::apply(M, T, A, E, false)`, with the
+    ///    angular resolution A and the relative resolution E of the g2 globals of a).
+    /// 2. M becomes the inverse of O (`set_inverse(O, E)`, which reads M), then T becomes `M ∘ T`.
+    ///
+    /// Thus the end moves by the transform of the centre two times, and back by the transform of the other end.
+    pub fn midpoint_end_transform(&self, m: &Transform2d, o: &Transform2d, t: &mut Transform2d) {
+        let r = self.globals.resolutions;
+        let mut m = *m;
+        t.copy_from(&m);
+        m.compose_onto(t, r.angular, r.relative, false);
+        m.set_inverse(o, r.relative);
+        m.compose_onto(t, r.angular, r.relative, false);
     }
 }
 
@@ -113,6 +141,18 @@ mod tests {
         let mut t = Transform2d::IDENTITY;
         s.midpoint_propagation_transform(star, &mut t);
         assert_eq!((t.tx, t.ty, t.c, t.s), (1.0, 2.0, 1.0, 0.0));
+    }
+
+    /// The end moves by two times the translation of the centre, and back by the translation of the other end.
+    #[test]
+    fn an_end_moves_by_two_times_the_centre_less_the_other_end() {
+        let (s, ..) = super::super::tests::midpoint();
+        let (mut m, mut o) = (Transform2d::IDENTITY, Transform2d::IDENTITY);
+        m.then_translate(Vec2::new(1.0, 2.0));
+        o.then_translate(Vec2::new(0.5, -1.0));
+        let mut t = Transform2d::IDENTITY;
+        s.midpoint_end_transform(&m, &o, &mut t);
+        assert_eq!((t.tx, t.ty, t.c, t.s), (1.5, 5.0, 1.0, 0.0));
     }
 
     #[test]

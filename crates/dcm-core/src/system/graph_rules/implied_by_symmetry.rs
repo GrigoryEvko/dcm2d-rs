@@ -21,9 +21,10 @@
 //!     `midpoint_occs` (0xa6f8c0) two times, `midpoint_circle_lines` (0xa6fbb0), the rectangles
 //!     (`create_coi_to_side_midpoint`, 0xa4bdf0), `imply_equal_distance_symmetries` (0xa6b2d0),
 //!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
-//!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860): guards. The guards of
-//!     `imply_extra_symmetries` (the case 1), `imply_equivalences`, and the rectangles are in this module, and the
-//!     other guards are in the module `symmetry_late_guards`. Two rules have no guard:
+//!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860). The case 1 of
+//!     `imply_extra_symmetries` is a port, and the others are guards. The guards of `imply_equivalences` and of the
+//!     rectangles are in this module, and the other guards (also the cases 2 to 4 of `imply_extra_symmetries`) are in
+//!     the module `symmetry_late_guards`. Two rules have no guard:
 //!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `guard_midpoint_occs`), and
 //!     `midpoint_circle_lines`. A guard of `midpoint_circle_lines` up to the decompiled line 271 (a point P and its
 //!     image on a line M with a TANGENT that meets the axis, a line through P, and a point on it whose star line
@@ -121,7 +122,7 @@ impl<F: Application> System<F> {
         }
         self.guard_concentric_symmetries(p);
         made |= self.symmetry_ladder_implies(p);
-        self.guard_rules_after_ladders(p);
+        made |= self.rules_after_ladders(p);
         made
     }
 
@@ -654,15 +655,18 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guards of the rules after the ladders (the step 10 of the module doc). O(d·b²).
+    /// The rules after the ladders (the step 10 of the module doc): `imply_extra_symmetries` of the two lists
+    /// ([`Self::imply_extra_symmetries`]), then the guards of the other rules. The result is `true` if a rule made a d
+    /// node. O(d·b²).
     ///
     /// # Panics
     ///
-    /// Where a rule can act: task B.4.
-    fn guard_rules_after_ladders(&self, p: Id<Partition>) {
+    /// Where a guarded rule can act: task B.4.
+    fn rules_after_ladders(&mut self, p: Id<Partition>) -> bool {
         let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        let mut made = false;
         for list in [dimensions, system] {
-            self.guard_imply_extra_symmetries(list);
+            made |= self.imply_extra_symmetries(p, list);
         }
         self.guard_imply_equivalences(system);
         self.guard_directions_across_axes(system);
@@ -680,6 +684,7 @@ impl<F: Application> System<F> {
             self.guard_tan_due_to_sym(list);
         }
         self.guard_midpoint_occ_misc(p);
+        made
     }
 
     /// The guard of `imply_equivalences(list, list, a3)` (0xa6ed80) with `a3` false and true. O(d·s²).
@@ -790,21 +795,25 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `imply_extra_symmetries(list, system)` (0xa79110): `imply_extra_symmetries_case_1` (0xa55900) for
-    /// each type 41 d node of `list` that is not ignored, with an active first bond and a point A (slot 282). Then
-    /// the cases 2 to 4 ([`Self::guard_extra_symmetries_cases`]). O(d·b³).
+    /// `imply_extra_symmetries(list, system)` (0xa79110): for each type 41 d node of `list` that is not ignored, with
+    /// an active first bond and a point A (slot 282), `imply_extra_symmetries_case_1` (0xa55900,
+    /// [`Self::imply_extra_symmetries_case_1`]), then the cases 2 to 4 ([`Self::guard_extra_symmetries_cases`]). The
+    /// result is `true` if a case made a d node. O(d·b³).
     ///
-    /// The case 1 with the ends A and O and the axis X: each COINCIDENT (`store_all_bonds(6)`) of A to a line L1 not in
-    /// the class of X and not self symmetric about X, and each COINCIDENT of O to a line L2 not in the class of L1 and
-    /// not self symmetric about X, with L1 and L2 not symmetric about X (`DCM2_g_node::symmetric`), and a point Q of
-    /// L1 (not in the class of A or O) coincident to X and to L2 (`all_coincident_to`): the SYMMETRIC of L1 and L2.
+    /// The walk reads the d nodes of the list from the head. The new d nodes go to the head of the system dimension
+    /// list, thus the walk does not read them. The tests of each d node read the state of the walk.
     ///
     /// # Panics
     ///
-    /// For such a point Q: the 4-argument `allowed_implication` and the SYMMETRIC come with task B.4.
-    fn guard_imply_extra_symmetries(&self, list: Id<NodeList<DNode>>) {
-        for d in self.ibs_axis_stars(list) {
-            if self.d_ignore(d) {
+    /// As [`Self::imply_extra_symmetries_case_1`] and [`Self::guard_extra_symmetries_cases`].
+    fn imply_extra_symmetries(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) -> bool {
+        let stars: Vec<Id<DNode>> = nodes_of(&self.d_nodes, &self.d_lists, list)
+            .into_iter()
+            .filter(|&d| self.d_nodes[d].kind == ConstraintKind::AXIS_SYMMETRY)
+            .collect();
+        let mut made = false;
+        for d in stars {
+            if self.d_ignore(d) || self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
             }
             let (a, o, _) = self.symmetry_star_nodes(d);
@@ -812,41 +821,80 @@ impl<F: Application> System<F> {
                 continue;
             }
             let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-            let lines_of = |g: Id<GNode>| -> Vec<Id<GNode>> {
-                self.all_bonds_stack(g, ConstraintKind::COINCIDENT)
-                    .into_iter()
-                    .map(|h| self.other_node(h))
-                    .filter(|&n| self.geometry(n).kind == GeometryKind::LINE)
-                    .collect()
-            };
-            let o_lines = lines_of(o);
-            for l1 in lines_of(a) {
-                if self.ibs_one_class(l1, axis) || self.self_symmetric(l1, axis) {
-                    continue;
-                }
-                for &l2 in &o_lines {
-                    if self.ibs_one_class(l2, l1) || self.self_symmetric(l2, axis) || self.g_symmetric(l1, l2, axis) {
-                        continue;
-                    }
-                    let meet = self
-                        .all_bonds_stack(l1, ConstraintKind::COINCIDENT)
-                        .into_iter()
-                        .any(|h| {
-                            let q = self.other_node(h);
-                            let cq = self.ibs_class(q);
-                            self.geometry(q).kind == GeometryKind::POINT
-                                && (cq <= 0 || (cq != self.ibs_class(o) && cq != self.ibs_class(a)))
-                                && self.all_coincident_to(q, axis)
-                                && self.all_coincident_to(q, l2)
-                        });
-                    assert!(
-                        !meet,
-                        "the SYMMETRIC of imply_extra_symmetries_case_1 (0xa55900) comes with task B.4"
-                    );
-                }
-            }
+            made |= self.imply_extra_symmetries_case_1(p, d, [a, o, axis]);
             self.guard_extra_symmetries_cases(d, a, o, axis);
         }
+        made
+    }
+
+    /// The static `imply_extra_symmetries_case_1(d, A, O, X, system)` (0xa55900) of the type 41 d node `d` with the
+    /// ends A and O and the axis X. The result is `true` if the rule made a SYMMETRIC. O(b³) in the COINCIDENT bonds.
+    ///
+    /// The stacks of A and of O (`store_all_bonds(6)`, passive bonds also) are read from the top, one time:
+    ///
+    /// 1. Each bond of A to a line L1 that is not in the identity class of X and not symmetric to itself about X
+    ///    (slot 261 with the flag `true`, [`Self::self_symmetric`]).
+    /// 2. Each bond of O to a line L2 that is not in the class of L1, not symmetric to itself about X, not symmetric to
+    ///    L1 about X (`DCM2_g_node::symmetric`, [`Self::g_symmetric`]), with `allowed_implication(L1, L2, X,
+    ///    SYMMETRIC)` ([`Self::allowed_implication_about`]).
+    /// 3. Each COINCIDENT bond of L1 (a new stack, from the top) to a point Q that is not in the class of A or of O,
+    ///    with a COINCIDENT d node D1 to X and D2 to L2 (`all_coincident_to`, [`Self::all_coincident_d`]):
+    ///    `make_constraint(L1, L2, SYMMETRIC, system, X, ...)` ([`Self::make_symmetric_constraint`]). If
+    ///    `collect_constraint_loops(0)` is `true`, a `DCM2_constraint_loop` ("imply_extra_symmetries_case_1") with
+    ///    the d nodes of the three bonds, D2, D1, and `d`, and the new d node (`add_implied`). The walk goes on with
+    ///    the next point.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::allowed_implication_about`] and [`Self::make_symmetric_constraint`].
+    fn imply_extra_symmetries_case_1(&mut self, p: Id<Partition>, d: Id<DNode>, nodes: [Id<GNode>; 3]) -> bool {
+        let [a, o, axis] = nodes;
+        let list = self.partitions[p].system_dimensions;
+        let line = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::LINE;
+        let a_bonds = self.all_bonds_stack(a, ConstraintKind::COINCIDENT);
+        let o_bonds = self.all_bonds_stack(o, ConstraintKind::COINCIDENT);
+        let mut made = false;
+        for h1 in a_bonds {
+            let l1 = self.other_node(h1);
+            if !line(self, l1) || self.ibs_one_class(l1, axis) || self.self_symmetric(l1, axis) {
+                continue;
+            }
+            for &h2 in &o_bonds {
+                let l2 = self.other_node(h2);
+                if !line(self, l2)
+                    || self.ibs_one_class(l2, l1)
+                    || self.self_symmetric(l2, axis)
+                    || self.g_symmetric(l1, l2, axis)
+                    || !self.allowed_implication_about(l1, l2, axis, ConstraintKind::SYMMETRIC)
+                {
+                    continue;
+                }
+                for h3 in self.all_bonds_stack(l1, ConstraintKind::COINCIDENT) {
+                    let q = self.other_node(h3);
+                    let cq = self.ibs_class(q);
+                    if self.geometry(q).kind != GeometryKind::POINT
+                        || (cq > 0 && (cq == self.ibs_class(a) || cq == self.ibs_class(o)))
+                    {
+                        continue;
+                    }
+                    let Some(d1) = self.all_coincident_d(q, axis) else {
+                        continue;
+                    };
+                    let Some(d2) = self.all_coincident_d(q, l2) else {
+                        continue;
+                    };
+                    let new = self.make_symmetric_constraint(l1, l2, axis, list);
+                    if self.collect_constraint_loops(p, 0) {
+                        let members = [h1, h2, h3].map(|h| self.bonds[h].d_node);
+                        let mut members = members.to_vec();
+                        members.extend([d2, d1, d, new]);
+                        self.partitions[p].plan.symmetry_identical_loops.push(members);
+                    }
+                    made = true;
+                }
+            }
+        }
+        made
     }
 
     /// The guard of the rectangles of lines 1548 to 1684 of 0xa7ca30 (`DCM2_rectangle::collect_rectangles` and

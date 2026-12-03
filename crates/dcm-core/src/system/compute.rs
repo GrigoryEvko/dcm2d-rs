@@ -8,8 +8,6 @@
 //! The slice has these limits. Each limit has a stop that names the function and the task that ports it:
 //!
 //! - A circle node, a radius, and the circle constructions come with task G.7.
-//! - The propagation transform from a node that is not a geometry (`midpoint_propagation_transform`) and from a
-//!   symmetric axis comes with task B.4.
 //! - The ellipses, the curves, and the offsets come with task B.3. The patterns and the stars come with task B.4.
 //! - The slice has no inequality. Thus each support is active, and `DCM2_computer` computes one time.
 //!
@@ -1036,9 +1034,11 @@ impl<F: Application> System<F> {
     /// L, E, and Lg are the manager globals +88 and +104 and the g2 globals +88. The steps, from the disassembly:
     ///
     /// 1. An angle (`DCM2_d_node::angle(false)`, slot 204: the types 1, 4, 5, and 63): `false`.
-    /// 2. A partner that is a midstar node (slot 112) uses `midpoint_propagation_transform` (0x2f8ad0). A plain node
-    ///    of the slice is not one. The port stops for a partner that is not a geometry (a type bit of 0xA703800).
-    /// 3. A partner with no type bit of 0xF047F: `true`, and `p` does not change.
+    /// 2. A partner that is a midstar node (slot 112): `midpoint_propagation_transform` (0x2f8ad0, with the bond data
+    ///    of the d node: [`Self::midpoint_centre_transform`] for the centre, [`Self::midpoint_end_transform`] for an
+    ///    end), and `true`.
+    /// 3. A partner with no type bit of 0xF047F (for example a star node that is not a midstar node): `true`, and `p`
+    ///    does not change.
     /// 4. If `a_regenerated_parametric(false)` of the offset base of the partner is `true` (a spline that its control
     ///    points define): `false`, and `p` does not change. Measured with `gdb` in the CAD model 15840: the point on
     ///    the spline does not move before `DCM2_t_pp_ppa` relaxes its parameter.
@@ -1056,7 +1056,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a partner that is not a geometry (task B.4).
+    /// For the ellipse case of `apply_rigid_transform` (task B.3) and the directed identity of a partner of the type 8
+    /// or 9 (task B.5) in `transform_for_propagation_onto`, and as [`Self::midpoint_centre_transform`].
     pub fn support_propagation_transform(&self, h: Id<Bond>, p: &mut Transform2d, k: i32) -> bool {
         let d = &self.d_nodes[self.bonds[h].d_node];
         if matches!(d.kind.0, 1 | 4 | 5 | 63) {
@@ -1064,12 +1065,11 @@ impl<F: Application> System<F> {
         }
         let partner = self.partner(h);
         let me = self.bonds[h].g_node;
-        if self.geometry(partner).type_bit & NOT_GEOMETRY_BITS != 0 {
-            not_ported(
-                "a_midstar_node and midpoint_propagation_transform (0x2f8ad0) in support_propagation_transform",
-                0x2f_8f10,
-                "B.4",
-            );
+        // A midstar node (slot 112) is a star node, which has a type bit of 0xA703800. The port does not read slot 112
+        // of a geometry, for example a split marker (refer to `a_midstar_node`).
+        if self.geometry(partner).type_bit & NOT_GEOMETRY_BITS != 0 && self.a_midstar_node(partner) {
+            self.midstar_support_transform(h, partner, p);
+            return true;
         }
         if self.geometry(partner).type_bit & PROPAGATION_TYPE_BITS == 0 {
             return true;
@@ -1104,6 +1104,35 @@ impl<F: Application> System<F> {
         p.offset_1 = 0.0;
         p.offset_2 = 0.0;
         true
+    }
+
+    /// The midstar branch of `support_propagation_transform` (0x2f8f10) for the bond `h` of `me` to the midpoint star
+    /// `star`: slot 326 of the d node of `h` (`load_into_bond(B, h, null, false)`, 0x682c30) loads the bond data B,
+    /// then `midpoint_propagation_transform` (0x2f8ad0) writes `p`. O(1).
+    ///
+    /// - The third star d node (the type 48) has the bond data (centre, gact, goth): with the transforms T1 of gact and
+    ///   T2 of goth onto `me` ([`Self::transform_for_propagation_onto`]), [`Self::midpoint_centre_transform`].
+    /// - An end has the bond data (end, other end, centre): with the transforms M of the centre and O of the other end
+    ///   onto `me`, [`Self::midpoint_end_transform`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::transform_for_propagation_onto`].
+    fn midstar_support_transform(&self, h: Id<Bond>, star: Id<GNode>, p: &mut Transform2d) {
+        let me = self.bonds[h].g_node;
+        let (mut a, mut b) = (Transform2d::IDENTITY, Transform2d::IDENTITY);
+        if self.d_nodes[self.bonds[h].d_node].kind.0 == 48 {
+            self.transform_for_propagation_onto(self.gact_node(star), me, &mut a);
+            self.transform_for_propagation_onto(self.goth_node(star), me, &mut b);
+            self.midpoint_centre_transform(&a, &b, p);
+        } else {
+            let other = self
+                .star_partner_of(star, me)
+                .expect("an end of a midpoint star has a partner (slot 277)");
+            self.transform_for_propagation_onto(self.star_third_node(star), me, &mut a);
+            self.transform_for_propagation_onto(other, me, &mut b);
+            self.midpoint_end_transform(&a, &b, p);
+        }
     }
 
     /// The correction of a propagation transform for a point and a line partner, in `support_propagation_transform`
@@ -1272,8 +1301,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the patterns (type 81, task B.4), and for an end bond of a midpoint star (the form `false` of `midpoint_propagation_transform`, task B.4). A
-    /// bond of the type 48 to a midpoint star uses [`Self::midpoint_propagation_transform`].
+    /// For the patterns (type 81, task B.4). A bond of the type 48 to a midpoint star uses
+    /// [`Self::midpoint_propagation_transform`], and the bond of an end uses [`Self::midpoint_end_transform`].
     pub fn rigid_set_g_compute(
         &mut self,
         h: Id<Bond>,
@@ -1308,14 +1337,20 @@ impl<F: Application> System<F> {
         }
         if self.d_nodes[d].rows <= 1 && prop && !b4 && midstar {
             let mut p = Transform2d::IDENTITY;
-            if b.kind.0 != 48 {
-                not_ported(
-                    "midpoint_propagation_transform (0x2f8ad0) of an end in DCM2_rigid_set_g_compute",
-                    0x2f_a020,
-                    "B.4",
-                );
+            if b.kind.0 == 48 {
+                self.midpoint_propagation_transform(partner, &mut p);
+            } else {
+                // The end form (0x2fa97a): a is the copy of the end (+0), b the centre (+48), and c the other end
+                // (+8). The copy has bit 0 of the byte +372, thus the two transforms are copies of slot S(state).
+                let slot = self.globals.apply_state.slot();
+                let me = self.bonds[h].g_node;
+                let other = self
+                    .star_partner_of(partner, me)
+                    .expect("an end of a midpoint star has a partner (slot 277)");
+                let m = self.geometry(self.star_third_node(partner)).slots.slots[slot];
+                let o = self.geometry(other).slots.slots[slot];
+                self.midpoint_end_transform(&m, &o, &mut p);
             }
-            self.midpoint_propagation_transform(partner, &mut p);
             let view = *b.view();
             if let Some(g) = b.moving.as_mut() {
                 g.apply_transform(&p, &view);

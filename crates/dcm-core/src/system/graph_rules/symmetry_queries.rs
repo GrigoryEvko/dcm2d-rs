@@ -3,6 +3,8 @@
 //!
 //! - `DCM2_g_node::symmetric_to(axis, false, &d, false, false)` (0xae0730): [`System::symmetric_to`]
 //! - `DCM2_g_node::intersection_point(b, &h1, &h2)` (0x5f3020): [`System::intersection_point`]
+//! - `DCM2_g_node::parallel_line_to(line, &d)` (0x5f1bb0): [`System::parallel_line_to`]
+//! - `DCM2_g_node::symmetry_between(b, &h)` (0xadeea0): [`System::symmetry_between`]
 //! - `DCM2_g_node::coincident_to(g, &h, stack)` (0x5f2270): [`System::coincident_bond_in`] and
 //!   [`System::coincident_bond_to`]
 //! - `DCM2_g_node::store_all_bonds(type, stack, null)` (0x5ecc80) read from the top: [`System::all_bonds_stack`]
@@ -145,6 +147,33 @@ impl<F: Application> System<F> {
                 })
                 .map(|&k| (point, h, k))
         })
+    }
+
+    /// `DCM2_g_node::parallel_line_to(line, &d)` (0x5f1bb0) of `g`: the first line at the other end of an active
+    /// COINCIDENT bond of `g` (`store_all_active(6)`, read from the top) that is parallel to `line`
+    /// (`DCM2_g_node::parallel`, 0x48d0b0), with the d node of the bond that the original writes into `d`. O(b).
+    pub(crate) fn parallel_line_to(&self, g: Id<GNode>, line: Id<GNode>) -> Option<(Id<GNode>, Id<DNode>)> {
+        self.active_stack(g, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .map(|h| (self.other_node(h), self.bonds[h].d_node))
+            .find(|&(l, _)| self.geometry(l).kind == GeometryKind::LINE && self.same_parallel_class(l, line))
+    }
+
+    /// `DCM2_g_node::symmetry_between(b, &h)` (0xadeea0) of `a`: the first SYMMETRY bond of `a` (`store_all_bonds(40)`,
+    /// passive bonds also, read from the top) whose star partner (`DCM2_h_node::star_partner`) has the identity class
+    /// (+144, more than 0) of `b`. The result is the bond that the original writes into `h`. O(b).
+    ///
+    /// # Panics
+    ///
+    /// For a SYMMETRY bond with no star partner (the original reads a null pointer).
+    pub(crate) fn symmetry_between(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Id<Bond>> {
+        let class = self.g_nodes[b].identity_class;
+        self.all_bonds_stack(a, ConstraintKind::SYMMETRY)
+            .into_iter()
+            .find(|&h| {
+                let c = self.g_nodes[self.star_partner(h)].identity_class;
+                c > 0 && c == class
+            })
     }
 
     /// `DCM2_g_node::coincident_to(g, &h, stack)` (0x5f2270) with a stack: the first bond of `stack` (in the read
