@@ -38,6 +38,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::Search;
+use super::affine_transform::AffineTransform;
 use crate::branch::jbe;
 use crate::compute::ComputeArgs;
 use crate::construct::circle_centre::{then_offset_1, valid_radius};
@@ -260,7 +261,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with the bit 0x40 of +296 (`prune_equal_parameter_bonds`, task B.4).
-    fn d_node_resolve(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
+    pub(super) fn d_node_resolve(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
         let h1 = self.d_nodes[d].bonds[0];
         self.passify_bond(h1);
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair (+64)");
@@ -306,7 +307,7 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a geometry, a star node, or an equal size, for a node with a cf list (an e node or a variable of a
     /// dimension), for a d node with a variable (task N.3), for a bond of a node to itself, and where the hits panic.
-    fn scalable_walk(&mut self, walk: &mut ScalableWalk, g: Id<GNode>, caller: WalkCaller) {
+    pub(super) fn scalable_walk(&mut self, walk: &mut ScalableWalk, g: Id<GNode>, caller: WalkCaller) {
         if !walk.flagged.insert(g) {
             return;
         }
@@ -337,6 +338,8 @@ impl<F: Application> System<F> {
                             .map_or(-1, |&(_, s)| s);
                         scale.sequence < sequence
                     }
+                    // Slot 17 of the five affine data classes is 0x269b00 (`false`).
+                    _ => false,
                 })
                 .map(|(_, &d)| d)
                 .collect();
@@ -348,8 +351,9 @@ impl<F: Application> System<F> {
             self.scalable_walk_bonds(walk, g, caller);
             return;
         }
-        // The first test of `DCM2_scale_data::g_hit` (0x26a9f0) gives `false` before the class of the node counts.
-        if matches!(walk.data, WalkData::Scale(_)) && (self.s_status(g) == RESOLVED || self.unmovable(g)) {
+        // The first test of `DCM2_scale_data::g_hit` (0x26a9f0) and of the affine hits gives `false` before the class
+        // of the node counts.
+        if self.walk_status_rejects(walk, g) {
             return;
         }
         let node = &self.g_nodes[g];
@@ -361,6 +365,7 @@ impl<F: Application> System<F> {
         let star = node.star.is_some();
         if self.is_variable_g(g)
             || node.scalable.is_some()
+            || node.affine.is_some()
             || (self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 && !star)
             || !self.cf_list(g).is_empty()
         {
@@ -377,10 +382,14 @@ impl<F: Application> System<F> {
             return;
         }
         self.scalable_walk_bonds(walk, g, caller);
-        if let WalkData::Scale(_) = walk.data {
+        if !matches!(
+            walk.data,
+            WalkData::ComputingObject(_) | WalkData::AffineComputingObject(_)
+        ) {
             // The split children (`DCM2_g_node::child`) with slot 11, and the split parent (slot 48) with slot 10, of
             // the data: `DCM2_scale_base::parent_hit` (0x26c520) is slot 254 (`positioned`) of the child, and for the
-            // parent of the present node. The computing object data has 0x269b00 (`false`) in the two slots.
+            // parent of the present node. The scale data and the four `DCM2_affine_base` classes have this function,
+            // and the two computing object classes have 0x269b00 (`false`) in the two slots.
             let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
             for child in children {
                 if self.split_nodes.positioned.contains(&child) {
@@ -447,13 +456,49 @@ impl<F: Application> System<F> {
     /// - `DCM2_scalable_set_computing_object::g_hit` (0x26ade0): the node of the data becomes the computing object
     ///   (+304) of `g`, and the result is `true`.
     /// - `DCM2_scale_data::g_hit` (0x26a9f0): [`Self::scale_data_g_hit`].
-    fn scalable_walk_g_hit(&mut self, walk: &ScalableWalk, g: Id<GNode>) -> bool {
+    fn scalable_walk_g_hit(&mut self, walk: &mut ScalableWalk, g: Id<GNode>) -> bool {
         match walk.data {
             WalkData::ComputingObject(node) => {
                 self.g_nodes[g].computing_object = Some(node);
                 true
             }
             WalkData::Scale(ref scale) => self.scale_data_g_hit(scale, g),
+            WalkData::AffineComputingObject(node) => {
+                // `DCM2_affine_set_computing_object::g_hit` (0x26ae00): only a node with the status 1 or less.
+                if self.s_status(g) > 1 {
+                    return false;
+                }
+                self.g_nodes[g].computing_object = Some(node);
+                true
+            }
+            WalkData::AffineFailed(_) => self.affine_failed_g_hit(g),
+            WalkData::AffineData(_, ref t) => self.affine_data_g_hit(t, g),
+            WalkData::AffineNotChanged(_, flag) => {
+                let hit = self.affine_not_changed_g_hit(g, flag);
+                if hit && flag {
+                    walk.flag_inserts.push(g);
+                }
+                hit
+            }
+        }
+    }
+
+    /// The first test of `g_hit` of the data of the walk, which gives `false` before the walk reads the class of
+    /// `g`. O(1).
+    ///
+    /// - `DCM2_scale_data::g_hit` (0x26a9f0): the status 11, or `unmovable` (slot 94 with `false`).
+    /// - `DCM2_affine_set_computing_object::g_hit` (0x26ae00): a status more than 1.
+    /// - `g_hit` of `DCM2_affine_failed` (0x26a680), `DCM2_affine_data` (0x26dc10), and `DCM2_affine_not_changed`
+    ///   (0x26ce50): the status 11.
+    /// - `DCM2_scalable_set_computing_object::g_hit` (0x26ade0): no test.
+    fn walk_status_rejects(&self, walk: &ScalableWalk, g: Id<GNode>) -> bool {
+        match walk.data {
+            WalkData::ComputingObject(_) => false,
+            WalkData::Scale(_) => self.s_status(g) == RESOLVED || self.unmovable(g),
+            WalkData::AffineComputingObject(_) => self.s_status(g) > 1,
+            WalkData::AffineFailed(_) | WalkData::AffineData(..) | WalkData::AffineNotChanged(..) => {
+                self.s_status(g) == RESOLVED
+            }
         }
     }
 
@@ -468,6 +513,8 @@ impl<F: Application> System<F> {
         match walk.data {
             WalkData::ComputingObject(_) => true,
             WalkData::Scale(ref scale) => self.s_status(g) != RESOLVED && self.scale_data_g_hit(scale, g),
+            // Slot 16 of the five affine data classes is 0x269b00 (`false`).
+            _ => false,
         }
     }
 
@@ -477,7 +524,7 @@ impl<F: Application> System<F> {
     ///   angle (slot 204, `angle(false)`).
     /// - `DCM2_scale_base::d_hit` (0x26a9b0): `false` for a d node with two passive bonds that is not the scale d node
     ///   (+32 of the data, which is an r node for the r class). Else `true` if the d node does not block a scale (`scale_blocking`, 0x408350).
-    fn scalable_walk_d_hit(&self, walk: &ScalableWalk, h: Id<Bond>) -> bool {
+    fn scalable_walk_d_hit(&mut self, walk: &ScalableWalk, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         match walk.data {
             WalkData::ComputingObject(_) => !self.bonds[h].passive && !self.d_angle(d),
@@ -486,6 +533,11 @@ impl<F: Application> System<F> {
                 let other_passive = self.bonds[h].passive && self.bonds[pair].passive && ScaleNode::D(d) != scale.node;
                 !other_passive && !self.scale_blocking(d)
             }
+            // `DCM2_affine_set_computing_object::d_hit` is 0x269c90: an active bond (+52 is 0).
+            WalkData::AffineComputingObject(_) => !self.bonds[h].passive,
+            WalkData::AffineData(nodes, _) => self.affine_base_d_hit(nodes, h),
+            WalkData::AffineFailed(nodes) => self.affine_status_d_hit(nodes, h, 1),
+            WalkData::AffineNotChanged(nodes, _) => self.affine_status_d_hit(nodes, h, 10),
         }
     }
 
@@ -907,7 +959,7 @@ impl<F: Application> System<F> {
     /// (0x5bad50) change, in this order: in the state 4, first the rigid concatenation (+336), which the functions
     /// make at the first use as an identity. Then, in each state, the slot of the state (the code after the block of
     /// the state 4 goes on to the slot). O(1).
-    fn rigid_and_state_transforms(&mut self, g: Id<GNode>, change: impl Fn(&mut Transform2d)) {
+    pub(super) fn rigid_and_state_transforms(&mut self, g: Id<GNode>, change: impl Fn(&mut Transform2d)) {
         let state = self.globals.apply_state;
         let slots = &mut self.geometry_mut(g).slots;
         if state.0 == 4 {
@@ -918,7 +970,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_geometry::then_translate(v, true)` (0x5ba830): `DCM2_transform_2d::then_translate` (0xb18630) of the
     /// transforms of [`Self::rigid_and_state_transforms`]. O(1).
-    fn geometry_then_translate(&mut self, g: Id<GNode>, v: Vec2) {
+    pub(super) fn geometry_then_translate(&mut self, g: Id<GNode>, v: Vec2) {
         self.rigid_and_state_transforms(g, |t| t.then_translate(v));
     }
 
@@ -947,7 +999,7 @@ impl<F: Application> System<F> {
 
 /// The fields of a `DCM2_scale_data` (0x38 bytes, vtable 0xd8b478).
 #[derive(Clone, Copy, Debug)]
-struct ScaleData {
+pub(super) struct ScaleData {
     /// The scale of the scale transform (+40, its +0)
     scale: f64,
     /// The origin of the scale transform (+40, its +8)
@@ -958,18 +1010,26 @@ struct ScaleData {
     sequence: i32,
 }
 
-/// The data of a walk of this module.
+/// The data of a walk of this module and of [`super::affine_node`].
 #[derive(Clone, Copy, Debug)]
-enum WalkData {
+pub(super) enum WalkData {
     /// A `DCM2_scalable_set_computing_object` (vtable 0xd8b650) with its scalable g node (+40)
     ComputingObject(Id<GNode>),
     /// A `DCM2_scale_data`
     Scale(ScaleData),
+    /// A `DCM2_affine_set_computing_object` (vtable 0xd8b8c0) with its affine g node (+32)
+    AffineComputingObject(Id<GNode>),
+    /// A `DCM2_affine_failed` (vtable 0xd8ba60) with the three d nodes of its affine g node (+32 thru +48)
+    AffineFailed([Option<Id<DNode>>; 3]),
+    /// A `DCM2_affine_data` (vtable 0xd8b990) with the three d nodes and the transform (+56)
+    AffineData([Option<Id<DNode>>; 3], AffineTransform),
+    /// A `DCM2_affine_not_changed` (vtable 0xd8bb30) with the three d nodes, and `true` if it has a flag (+56)
+    AffineNotChanged([Option<Id<DNode>>; 3], bool),
 }
 
 /// The caller node (`DCM2_ap_node`) of a node of a walk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum WalkCaller {
+pub(super) enum WalkCaller {
     /// No caller node: the start of the walk, and the ends of the d nodes of the hes nodes of an equal size
     None,
     /// The bond of the node: the other bond of the d node that the walk came through
@@ -980,19 +1040,22 @@ enum WalkCaller {
 
 /// A walk of this module: the data and its flag on the g nodes.
 #[derive(Debug)]
-struct ScalableWalk {
+pub(super) struct ScalableWalk {
     /// The data of the walk
     data: WalkData,
     /// The g nodes with the flag of the data
     flagged: HashSet<Id<GNode>>,
+    /// The g nodes that `DCM2_affine_not_changed::g_hit` puts into its flag (+56), in the sequence of the walk
+    pub(super) flag_inserts: Vec<Id<GNode>>,
 }
 
 impl ScalableWalk {
     /// A new walk with `data` and no flag. O(1).
-    fn new(data: WalkData) -> Self {
+    pub(super) fn new(data: WalkData) -> Self {
         Self {
             data,
             flagged: HashSet::new(),
+            flag_inserts: Vec::new(),
         }
     }
 
@@ -1001,6 +1064,10 @@ impl ScalableWalk {
         match self.data {
             WalkData::ComputingObject(_) => "DCM2_scalable_set_computing_object",
             WalkData::Scale(_) => "DCM2_scale_data",
+            WalkData::AffineComputingObject(_) => "DCM2_affine_set_computing_object",
+            WalkData::AffineFailed(_) => "DCM2_affine_failed",
+            WalkData::AffineData(..) => "DCM2_affine_data",
+            WalkData::AffineNotChanged(..) => "DCM2_affine_not_changed",
         }
     }
 
@@ -1009,6 +1076,10 @@ impl ScalableWalk {
         match self.data {
             WalkData::ComputingObject(_) => 0x26_ade0,
             WalkData::Scale(_) => 0x26_a9f0,
+            WalkData::AffineComputingObject(_) => 0x26_ae00,
+            WalkData::AffineFailed(_) => 0x26_a680,
+            WalkData::AffineData(..) => 0x26_dc10,
+            WalkData::AffineNotChanged(..) => 0x26_ce50,
         }
     }
 }

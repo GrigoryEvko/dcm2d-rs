@@ -1054,6 +1054,9 @@ impl<F: Application> System<F> {
         let node = &self.g_nodes[g];
         if node.scalable.is_some() {
             1
+        } else if node.affine.is_some() {
+            // `DCM2_affine_g_node::computing_object_type` (0x361170).
+            2
         } else if node.set.is_some() {
             5
         } else if node.ladder_set.is_some() {
