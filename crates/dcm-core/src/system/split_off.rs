@@ -1160,8 +1160,13 @@ impl<F: Application> System<F> {
         if best_code {
             node.heap_key = heap_key;
         } else {
+            // `DCM2_g_node::set_s_index(data)` (0x901f30) copies the s index data and sets the mask 0x20000000 of
+            // +488. Thus `ensure_s_index_set` of the child keeps the copy of the parent (measured with `gdb` in the CAD
+            // model of the seed 29736: the split child of the line app 8 keeps the value 0.0 of the case 2 of its
+            // parent, and `resolvable_if_split` of the 7th `DCM2_split_reducible` finds it singular).
             node.s_index = s_index;
             node.s_index_case = case;
+            node.flags |= super::resolve::S_INDEX_SET;
         }
         self.add_split_child_type_nodes(g, child);
         // `being_dragged_directly(false)` of the parent: `ensure_drag_data`, the drag status of the parent (4 becomes
