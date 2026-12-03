@@ -2,9 +2,12 @@
 //! (0xa96c60) with `prune_centre_part_symmetries` (0xa91de0), in `DCM2_prune_implied_by_symmetry` (0xa810c0, task B.4,
 //! part v).
 //!
-//! The two rules read the graph and change nothing in each measured call. The port has their read-only paths up to
-//! the measured frontier and some branches more that only select nodes. Each branch that can lead to an act stops
-//! with a named panic.
+//! The static `sym_sym_ladder` (0xa939f0) is a full port, with its recursion, its prunes, and its SYMMETRIC
+//! constraints. `DCM2_constraints_implied_by_symmetry` (0xa7ca30) also calls it, with the system dimension list
+//! (refer to the module `implied_by_symmetry`). The paths that no measured model takes stop with a named panic: the
+//! CONCENTRIC and the PERPENDICULAR and PARALLEL constraints of a rung, the circles of a rung, and the alignable pairs
+//! of `DCM2_imply_sym_sym_ladder_alignments` with a sign. `prune_centre_part_symmetries` reads the graph and changes
+//! nothing in each measured call. Its branches that can lead to an act stop with a named panic.
 //!
 //! Measured with `gdb` (a breakpoint on the call sites 0xa813a0, 0xa81540, and 0xa813bd, on each call instruction of
 //! the rules, on the graph functions, and on the branch points of the two static functions):
@@ -24,8 +27,8 @@
 //!   tests of `sym_sym_ladder` (the call of `concentric` at 0xa940e5). The first pass (`self_symmetric` of gact
 //!   gives 1), the self symmetry of goth, and a second axis of goth with the class of the axis of gact select these
 //!   rungs. In `cad` 12848 the ladder then prunes rungs in 21 calls (`DCM2_star_d_node::prune` from 0xa953a8, which
-//!   prunes two type 40 d nodes with the status 14) and calls itself. None of these models is in the class "agree",
-//!   and the port stops at the named panic of the class tests.
+//!   prunes two type 40 d nodes with the status 14) and calls itself. Refer to [`System::sym_sym_level`] for the 22
+//!   CAD models of this path.
 //! - In 22 CAD models gact has a CONCENTRIC bond to an ellipse, and the ellipse has no SYMMETRY bond.
 
 use std::collections::HashSet;
@@ -33,9 +36,12 @@ use std::collections::HashSet;
 use dcm_frustum::app::Application;
 
 use super::symmetry_ladder::SYSTEM_BUDGET;
+use crate::construct::three_ended::reflect_dir;
 use crate::model::arena::Id;
+use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::NodeStatus;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 
@@ -47,9 +53,9 @@ const LEVEL_BUDGET: i32 = 2260;
 const D_IDENTITY: u32 = 1;
 /// The bond type 1 of `store_bonds_along` (0xa91e69): the bit 1 of the d node properties (+284)
 const ALONG_CONCENTRIC: u32 = 1;
-
-// The port has no recursion of `sym_sym_ladder`, thus the budget of the system goes down by one level only.
-const _: () = assert!(SYSTEM_BUDGET - LEVEL_BUDGET >= 0);
+/// The limit of `|u % a4|` in `DCM2_g_node_util::axis_of_pair` (0x609c80): the axis direction u of a line must be
+/// approximately parallel to the reflected direction a4
+const AXIS_OF_PAIR_COSINE: f64 = 0.707;
 
 /// The nodes of one rung that the loop of `sym_sym_ladder` (0xa939f0) selects: the input of the three class tests
 /// at 0xa94078.
@@ -63,6 +69,24 @@ struct Rung {
     side_a: Id<GNode>,
     /// The image of goth (v205)
     side_b: Id<GNode>,
+    /// The type 40 d node of the symmetry of gact (v206): `None` in the first pass
+    d_a: Option<Id<DNode>>,
+    /// The type 40 d node of the symmetry of goth (v42): `None` if goth is symmetric to itself about the axis of gact
+    d_b: Option<Id<DNode>>,
+}
+
+/// The state that the levels of one call of `DCM2_sym_sym_ladder` (0xa99c50) share.
+struct LadderCall<'a> {
+    /// The system dimension list (a10). With a list (`DCM2_constraints_implied_by_symmetry`), the ladder makes the
+    /// SYMMETRIC constraints of the rungs. Without a list (`prune_symmetries`), it prunes the rungs.
+    list: Option<Id<NodeList<DNode>>>,
+    /// The three visited stacks (a4, a5, a6): gact, goth, and the axis of each level, in the sequence of the pushes.
+    /// No level pops its nodes.
+    visited: Vec<[Id<GNode>; 3]>,
+    /// The levels of the recursion at this time, for the budget of the system (+2672)
+    depth: i32,
+    /// The flag (a8): the nodes of the walks of `collect_active_symmetries` and the stars of the rungs
+    flagged: &'a mut HashSet<Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -76,8 +100,8 @@ impl<F: Application> System<F> {
     /// top level byte 1. Then the flag goes off the nodes of the stack (from its top) and off the star. The axis is
     /// the node of the first bond of the d node, gact is slot 282, and goth is slot 283.
     ///
-    /// The flag of the port is a set of g nodes that starts with the star. The ladder of the port puts no node on
-    /// the stack, thus the set has no effect after the call.
+    /// The flag of the port is a set of g nodes that starts with the star. The stack of the original holds the stars
+    /// that the ladder flags, and the flags go at the end. Thus the set of the port is local to one star.
     ///
     /// # Panics
     ///
@@ -95,131 +119,703 @@ impl<F: Application> System<F> {
             let (gact, goth, _) = self.symmetry_star_nodes(d);
             let axis = self.bonds[first].g_node;
             let mut flagged = HashSet::from([star]);
-            result |= self.sym_sym_ladder(axis, gact, goth, &mut flagged);
+            result |= self.sym_sym_ladder(axis, gact, goth, &mut flagged, None, d);
         }
         result
     }
 
-    /// The static `sym_sym_ladder(axis, gact, goth, ..., flag, null, null, d, true)` (0xa939f0) at the top level,
-    /// with no list (a10) and no out byte (a9). The result is 0 in each path of the port. O(s²·b).
+    /// `DCM2_sym_sym_ladder(axis, gact, goth, stack, flag, stop, list, d)` (0xa99c50): the static `sym_sym_ladder`
+    /// (0xa939f0, [`Self::sym_sym_level`]) with three new visited stacks and the top level byte 1. O(s²·b) for each
+    /// level, and one level more for each rung that goes on.
     ///
-    /// 1. If gact and goth have one identity class (+144, more than 0), the result is 0.
-    /// 2. The budget of the system (+2672) goes down by 2260 (it is not negative, refer to
-    ///    [`super::symmetry_ladder`]). Gact, goth, and the axis go onto the three visited stacks.
-    /// 3. A = `collect_active_symmetries(gact, flag)` and B = `collect_active_symmetries(goth, flag)` (0xadef90,
-    ///    [`Self::collect_active_symmetries`]), each read from its top.
-    /// 4. The first pass (v219 = −1): for each bond of B whose axis (slot 287) makes gact symmetric to itself
-    ///    (`self_symmetric(axis, true, null)`, slot 261 and the node data slot 41), the rung has the axis of the bond
-    ///    for the two axes, gact as the image of gact, and the star partner of the bond as the image of goth.
-    /// 5. Then for each bond of A, with its axis X and its star partner P (the image of gact): if goth is symmetric
-    ///    to itself about X, the rung is (X, X, P, goth). Else the first bond of B whose axis has the identity class
-    ///    of X (more than 0) gives (X, X, P, its star partner). Else the first bond of B whose axis Y gives
-    ///    `symmetric_with(Y, X, axis)` (0xade860) gives (X, Y, P, its star partner). Else no rung.
-    /// 6. Each rung goes to the class tests ([`Self::sym_sym_class_tests`]).
-    ///
-    /// The selections read the graph only. In the CAD models of the module doc, the step 4, the first branch of the
-    /// step 5, and the second branch with the axis of a second symmetry give rungs whose class tests give no next
-    /// bond.
-    ///
-    /// Measured with `gdb` (554 calls in the 39 models of the sample, and the 6 recorded scenarios): the identity
-    /// classes of gact and goth are different (for example 7 and 6, the axis 2, in `b4_comsol`). Each end has one
-    /// active symmetry (the star itself), except in `comsol` 13512 (A of 2 bonds and B of 1, or A of 1 and B of 2).
-    /// `self_symmetric` gives 0 in each call of the step 4 and of the step 5. The bond of B with the class of X is
-    /// the bond of the star itself, thus X is the axis, and the first class test gives the next bond. In `comsol`
-    /// 13512, the second symmetry of gact finds no bond of B, and `symmetric_with` gives 0. In `x2_comsol_mirror`,
-    /// the self symmetry of a point goth walks through two other points of its identity class
-    /// ([`Self::centre_on_line`]).
+    /// `list` is the system dimension list of `DCM2_constraints_implied_by_symmetry` (0xa7ca30), or `None` for
+    /// `prune_symmetries` (0xa51c90). `d` is the type 41 d node of the star (a11 of the top level). The stop byte (a9)
+    /// of the original goes to 1 only after the CONCENTRIC of a rung, which the port does not have (refer to
+    /// [`Self::sym_sym_list_rung`]). The set `flagged` is the flag (a8): the walks of `collect_active_symmetries` and
+    /// the stars of the rungs use it.
     ///
     /// # Panics
     ///
-    /// As [`Self::sym_sym_class_tests`], [`Self::self_symmetric`], and [`Self::symmetric_with`].
+    /// As [`Self::sym_sym_level`].
     pub(super) fn sym_sym_ladder(
-        &self,
+        &mut self,
         axis: Id<GNode>,
         gact: Id<GNode>,
         goth: Id<GNode>,
         flagged: &mut HashSet<Id<GNode>>,
+        list: Option<Id<NodeList<DNode>>>,
+        d: Id<DNode>,
     ) -> bool {
-        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
-        if class(gact) > 0 && class(goth) == class(gact) {
-            return false;
-        }
-        let mut a = Vec::new();
-        self.collect_active_symmetries(gact, flagged, &mut a);
-        a.reverse();
-        let mut b = Vec::new();
-        self.collect_active_symmetries(goth, flagged, &mut b);
-        b.reverse();
-        let star_axis = |h: Id<Bond>| self.star_axis(self.bonds[h].d_node);
-        for &hb in &b {
-            let y = star_axis(hb);
-            if self.self_symmetric(gact, y) {
-                let rung = Rung {
-                    axis_a: y,
-                    axis_b: y,
-                    side_a: gact,
-                    side_b: self.star_partner(hb),
-                };
-                self.sym_sym_class_tests(axis, goth, rung);
-            }
-        }
-        for &ha in &a {
-            let x = star_axis(ha);
-            let side_a = self.star_partner(ha);
-            let selected = if self.self_symmetric(goth, x) {
-                Some((x, goth))
-            } else if let Some(&hb) = b.iter().find(|&&hb| class(x) > 0 && class(star_axis(hb)) == class(x)) {
-                Some((x, self.star_partner(hb)))
-            } else {
-                b.iter()
-                    .map(|&hb| (hb, star_axis(hb)))
-                    .find(|&(_, y)| self.symmetric_with(y, x, axis))
-                    .map(|(hb, y)| (y, self.star_partner(hb)))
-            };
-            if let Some((axis_b, side_b)) = selected {
-                let rung = Rung {
-                    axis_a: x,
-                    axis_b,
-                    side_a,
-                    side_b,
-                };
-                self.sym_sym_class_tests(axis, goth, rung);
-            }
-        }
-        false
+        let mut call = LadderCall {
+            list,
+            visited: Vec::new(),
+            depth: 0,
+            flagged,
+        };
+        self.sym_sym_level(&mut call, axis, gact, goth, Some(d), true)
     }
 
-    /// The three class tests of `sym_sym_ladder` (0xa94078 thru 0xa940d2) for one rung about `axis`: the rung gives
-    /// the next bond (LABEL_35) if the identity class (+144, more than 0) of the axis of gact or of the axis of goth
-    /// is the class of `axis`, or if the class of the image of gact is the class of `goth`. O(1).
+    /// One level of the static `sym_sym_ladder(axis, gact, goth, ..., flag, stop, list, from, top)` (0xa939f0). The
+    /// result is the OR of the results of the rungs. O(s²·b) plus the levels of the rungs.
     ///
-    /// Measured: in the recorded scenarios and in the COMSOL models, each rung has the axis of the star as the axis
-    /// of gact, thus the first test gives the next bond. In the nine CAD models of the module doc, some rungs pass the
-    /// three tests (for example the axis classes 12 and 12 with the axis 13, and the image class 7 with goth 11, in
-    /// `cad` 3141).
+    /// 1. If gact and goth have one identity class (+144, more than 0), the result is 0.
+    /// 2. The budget of the system (+2672) goes down by 2260 for the level. Below the top level, with the manager
+    ///    globals byte +19 ("use best code"), the result is 0 if the 4-argument `allowed_implication(gact, goth,
+    ///    axis, SYMMETRIC)` (0x5e7dd0) is false. Gact, goth, and the axis go onto the three visited stacks.
+    /// 3. A = `collect_active_symmetries(gact, flag)` and B = `collect_active_symmetries(goth, flag)` (0xadef90,
+    ///    [`Self::collect_active_symmetries`]), each read from its top. With a list, S is
+    ///    `DCM2_g_node::symmetry_bond(gact, goth, axis, null)` (0xade560, [`Self::symmetry_bond`]).
+    /// 4. The first pass (v219 = −1): for each bond of B whose axis Y (slot 287) makes gact symmetric to itself
+    ///    (`self_symmetric(Y, true, null)`, slot 261), the rung has Y for the two axes, gact as the image of gact, the
+    ///    star partner of the bond as the image of goth, and the d node of the bond as the symmetry of goth.
+    /// 5. Then for each bond of A, with its axis X, its d node, and its star partner P (the image of gact): if goth is
+    ///    symmetric to itself about X, the rung is (X, X, P, goth) with no symmetry of goth. Else the first bond of B
+    ///    whose axis has the identity class of X (more than 0) gives (X, X, P, its star partner). Else the first bond
+    ///    of B whose axis Y gives `symmetric_with(Y, X, axis)` (0xade860) gives (X, Y, P, its star partner). Else no
+    ///    rung.
+    /// 6. Each rung goes to [`Self::sym_sym_rung`]. The selection of a rung reads the graph after the acts of the
+    ///    rungs before it.
+    ///
+    /// Measured with `gdb` (554 calls in the 39 models of the sample, and the 6 recorded scenarios): the identity
+    /// classes of gact and goth are different (for example 7 and 6, the axis 2, in `b4_comsol`). Each end has one
+    /// active symmetry (the star itself), except in `comsol` 13512 (A of 2 bonds and B of 1, or A of 1 and B of 2).
+    /// In `x2_comsol_mirror`, the self symmetry of a point goth walks through two other points of its identity class
+    /// ([`Self::centre_on_line`]). In the 22 CAD models with rungs after the class tests (for example 593, 3141,
+    /// 12848, and 27006), the two axes of each such rung have one class, and the axis is not symmetric to itself
+    /// about the axis of gact. In 19 of them, `symmetric_to` gives null, and `axis_of_pair` gives null in the list
+    /// mode. Only 12848, 23573, and 27006 act: 42, 6, and 27 SYMMETRIC constraints of lines in the list mode, 9
+    /// SYMMETRIC constraints of the axes of `axis_of_pair` in 27006, and 21, 3, and 9 prunes in the mode with no
+    /// list.
     ///
     /// # Panics
     ///
-    /// If the three tests give no next bond: the `concentric` tests at 0xa940e5, the self symmetry of the axis,
-    /// `symmetry_bond`, `DCM2_imply_sym_sym_ladder_alignments`, the `prune(14)` at the decompiled lines 948, 953, and
-    /// 969, and the recursion come with task B.4.
-    fn sym_sym_class_tests(&self, axis: Id<GNode>, goth: Id<GNode>, rung: Rung) {
-        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
-        let same = |g: Id<GNode>, other: Id<GNode>| class(g) > 0 && class(g) == class(other);
-        if same(rung.axis_a, axis) || same(rung.axis_b, axis) || same(rung.side_a, goth) {
-            return;
+    /// If the budget becomes negative (the sticky byte +2676), and as [`Self::sym_sym_rung`].
+    fn sym_sym_level(
+        &mut self,
+        call: &mut LadderCall<'_>,
+        axis: Id<GNode>,
+        gact: Id<GNode>,
+        goth: Id<GNode>,
+        from: Option<Id<DNode>>,
+        top: bool,
+    ) -> bool {
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        if class(self, gact) > 0 && class(self, goth) == class(self, gact) {
+            return false;
+        }
+        assert!(
+            SYSTEM_BUDGET - (call.depth + 1) * LEVEL_BUDGET >= 0,
+            "the end of the budget (+2672) in sym_sym_ladder (0xa939f0) comes with task B.4"
+        );
+        if !top
+            && self.globals.use_best_code
+            && !self.allowed_implication_about(gact, goth, axis, ConstraintKind::SYMMETRIC)
+        {
+            return false;
+        }
+        call.depth += 1;
+        call.visited.push([gact, goth, axis]);
+        let mut a = Vec::new();
+        self.collect_active_symmetries(gact, call.flagged, &mut a);
+        a.reverse();
+        let mut b = Vec::new();
+        self.collect_active_symmetries(goth, call.flagged, &mut b);
+        b.reverse();
+        let start = call.list.and_then(|_| self.symmetry_bond(gact, goth, axis, None));
+        let star_axis = |s: &Self, h: Id<Bond>| s.star_axis(s.bonds[h].d_node);
+        let mut result = false;
+        for &hb in &b {
+            let y = star_axis(self, hb);
+            if !self.self_symmetric(gact, y) {
+                continue;
+            }
+            let rung = Rung {
+                axis_a: y,
+                axis_b: y,
+                side_a: gact,
+                side_b: self.star_partner(hb),
+                d_a: None,
+                d_b: Some(self.bonds[hb].d_node),
+            };
+            result |= self.sym_sym_rung(call, axis, goth, rung, start, from);
+        }
+        for &ha in &a {
+            let x = star_axis(self, ha);
+            let side_a = self.star_partner(ha);
+            let selected = if self.self_symmetric(goth, x) {
+                Some((x, goth, None))
+            } else if let Some(&hb) = b.iter().find(|&&hb| {
+                let c = class(self, star_axis(self, hb));
+                c > 0 && class(self, x) == c
+            }) {
+                Some((x, self.star_partner(hb), Some(self.bonds[hb].d_node)))
+            } else {
+                b.iter().find_map(|&hb| {
+                    let y = star_axis(self, hb);
+                    self.symmetric_with(y, x, axis)
+                        .then(|| (y, self.star_partner(hb), Some(self.bonds[hb].d_node)))
+                })
+            };
+            let Some((axis_b, side_b, d_b)) = selected else {
+                continue;
+            };
+            let rung = Rung {
+                axis_a: x,
+                axis_b,
+                side_a,
+                side_b,
+                d_a: Some(self.bonds[ha].d_node),
+                d_b,
+            };
+            result |= self.sym_sym_rung(call, axis, goth, rung, start, from);
+        }
+        call.depth -= 1;
+        result
+    }
+
+    /// The steps of `sym_sym_ladder` (0xa939f0) for one rung about `axis` (0xa93f4e thru 0xa941d6). The result is the
+    /// part of the rung in the result of the level. O(b) plus the level of the rung.
+    ///
+    /// 1. The d node stack of the constraint loop: the third star d node (+544) of the star of S (refer to
+    ///    [`Self::sym_sym_level`]). In the second pass, also the third star d nodes of the symmetries of gact and of
+    ///    goth.
+    /// 2. The class tests: the rung gives the next bond (LABEL_35) if the identity class (+144, more than 0) of an
+    ///    axis of the rung is the class of `axis`, or if the class of the image of gact is the class of goth.
+    /// 3. The rung gives the next bond if the image of gact is concentric (0x48d0f0) to goth and the two are points,
+    ///    if the two images have one identity class, or if they are concentric points.
+    /// 4. N is the next axis. If the two axes of the rung have one identity class: N is `axis` if `axis` is
+    ///    symmetric to itself about the axis X of gact (slot 261 with an out bond, which a line does not write). Else
+    ///    N is `symmetric_to(axis, X, true, &d, false, false)` (0xae0730,
+    ///    [`Self::symmetric_to_through_all_with_d`]), and d goes onto the d node stack. Else N is `axis`.
+    /// 5. With no list and no N, the rung gives the next bond. With a list and N: [`Self::sym_sym_list_rung`]. With
+    ///    no list: [`Self::sym_sym_prune_rung`]. With a list and no N: [`Self::sym_sym_axis_rung`].
+    ///
+    /// # Panics
+    ///
+    /// If `axis` is not a line in the step 4 (the out bond of `self_symmetric`), and as the three functions of the
+    /// step 5.
+    fn sym_sym_rung(
+        &mut self,
+        call: &mut LadderCall<'_>,
+        axis: Id<GNode>,
+        goth: Id<GNode>,
+        rung: Rung,
+        start: Option<Id<DNode>>,
+        from: Option<Id<DNode>>,
+    ) -> bool {
+        let same = |s: &Self, g: Id<GNode>, other: Id<GNode>| {
+            let c = s.g_nodes[g].identity_class;
+            c > 0 && c == s.g_nodes[other].identity_class
+        };
+        let point = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0 == GeometryKind::POINT.0;
+        let mut stack: Vec<Id<DNode>> = start.map(|d| self.ladder_third(d)).into_iter().collect();
+        if let Some(d_a) = rung.d_a {
+            stack.push(self.ladder_third(d_a));
+            stack.extend(rung.d_b.map(|d| self.ladder_third(d)));
         }
         let Rung {
             axis_a,
             axis_b,
             side_a,
             side_b,
+            ..
         } = rung;
-        panic!(
-            "the rung of the axes {axis_a:?} and {axis_b:?} and the images {side_a:?} and {side_b:?} of \
-             sym_sym_ladder (0xa939f0) after the class tests (concentric at 0xa940e5, the prune of a rung, and the \
-             recursion) comes with task B.4"
+        if same(self, axis_a, axis) || same(self, axis_b, axis) || same(self, side_a, goth) {
+            return false;
+        }
+        if (self.concentric(side_a, goth) && point(self, side_a) && point(self, goth))
+            || same(self, side_a, side_b)
+            || (self.concentric(side_a, side_b) && point(self, side_a) && point(self, side_b))
+        {
+            return false;
+        }
+        let same_axes = same(self, axis_b, axis_a);
+        let next = if same_axes {
+            assert!(
+                self.geometry(axis).kind == GeometryKind::LINE,
+                "self_symmetric (slot 261) with the out bond of the axis {axis:?} that is not a line, in \
+                 sym_sym_ladder (0xa939f0), comes with task B.4"
+            );
+            if self.self_symmetric(axis, axis_a) {
+                Some(axis)
+            } else {
+                let (next, d) = self.symmetric_to_through_all_with_d(axis, axis_a);
+                stack.extend(d);
+                next
+            }
+        } else {
+            Some(axis)
+        };
+        match (call.list, next) {
+            (None, None) => false,
+            (Some(list), Some(n)) => self.sym_sym_list_rung(call, list, rung, n, &stack, from),
+            (None, Some(n)) => self.sym_sym_prune_rung(call, rung, n, same_axes, from),
+            (Some(list), None) => self.sym_sym_axis_rung(call, list, axis, rung, &stack, from),
+        }
+    }
+
+    /// The list mode of a rung with the next axis N (0xa943c8 thru 0xa94ae7, the decompiled lines 731 to 867 and
+    /// LABEL_159). O(b) plus the level of the rung.
+    ///
+    /// 1. The rung gives the next bond if `first_visit` ([`Self::sym_sym_first_visit`]) is false, or if an image has
+    ///    the identity class of N.
+    /// 2. D = the static `symmetry_bond(image of gact, image of goth, N)` (0xa8d830, [`Self::ladder_symmetry_bond`]).
+    /// 3. With no D: if `allowed_implication(images, N, SYMMETRIC)` (the 4-argument function) is false, the rung gives
+    ///    the next bond. Else `make_constraint(image of gact, image of goth, SYMMETRIC, list, N, true, null, true,
+    ///    NOT_SPECIFIED, 3, false)` ([`Self::make_symmetric_constraint`]), the result is 1, and D is the first star d
+    ///    node (+528) of its star. With `collect_constraint_loops(0)`, the constraint loop "DCM2_sym_sym_ladder" has
+    ///    the d node stack, the d node `from`, and the new SYMMETRIC.
+    /// 4. The star of D gets the flag. The result gets `DCM2_imply_sym_sym_ladder_alignments(from, symmetry of gact,
+    ///    symmetry of goth, D, false, true, null, ...)` ([`Self::imply_sym_sym_ladder_alignments`]) and the level of
+    ///    (N, image of gact, image of goth) with D as `from`.
+    ///
+    /// # Panics
+    ///
+    /// For an image that is a circle (`equal_radius` and `a_concentric_point` at 0xa953d2), and for an image that
+    /// is symmetric to itself about N with `allowed_implication` (the CONCENTRIC at 0xa93f0d and the stop byte): task
+    /// B.4.
+    fn sym_sym_list_rung(
+        &mut self,
+        call: &mut LadderCall<'_>,
+        list: Id<NodeList<DNode>>,
+        rung: Rung,
+        n: Id<GNode>,
+        stack: &[Id<DNode>],
+        from: Option<Id<DNode>>,
+    ) -> bool {
+        let Rung {
+            side_a,
+            side_b,
+            d_a,
+            d_b,
+            ..
+        } = rung;
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        let cn = class(self, n);
+        if !self.sym_sym_first_visit(call, side_a, side_b, n)
+            || (cn > 0 && (class(self, side_a) == cn || class(self, side_b) == cn))
+        {
+            return false;
+        }
+        let mut result = false;
+        let d = if let Some(d) = self.ladder_symmetry_bond(side_a, side_b, n) {
+            d
+        } else {
+            let circle = |s: &Self, g: Id<GNode>| matches!(s.geometry(g).kind.0, 2 | 12);
+            assert!(
+                !circle(self, side_a) && !circle(self, side_b),
+                "equal_radius and a_concentric_point (0x5ffdc0) of the images {side_a:?} and {side_b:?} of a rung of \
+                 sym_sym_ladder (0xa939f0) come with task B.4"
+            );
+            if (self.self_symmetric_with(side_a, n, false) || self.self_symmetric_with(side_b, n, false))
+                && self.allowed_implication(side_a, side_b)
+            {
+                panic!(
+                    "the CONCENTRIC of the images {side_a:?} and {side_b:?} of a rung of sym_sym_ladder (0xa939f0) \
+                     and its stop byte come with task B.4"
+                );
+            }
+            if !self.allowed_implication_about(side_a, side_b, n, ConstraintKind::SYMMETRIC) {
+                return false;
+            }
+            let symmetric = self.make_symmetric_constraint(side_a, side_b, n, list);
+            self.sym_sym_loop(symmetric, stack, from);
+            result = true;
+            let star = self.d_nodes[symmetric]
+                .star
+                .expect("a SYMMETRIC d node has its star after its make");
+            self.star_d_nodes(star)[0]
+        };
+        call.flagged.insert(self.rung_star(d));
+        result |= self.imply_sym_sym_ladder_alignments(from, d_a, d_b, d);
+        result | self.sym_sym_level(call, n, side_a, side_b, Some(d), false)
+    }
+
+    /// The mode with no list of a rung with the next axis N (0xa94b38 thru 0xa94ae7, the decompiled lines 870 to
+    /// 1112). The result is the result of the level of the rung. O(b) plus the level of the rung.
+    ///
+    /// 1. D = the static `symmetry_bond(image of gact, image of goth, N)` ([`Self::ladder_symmetry_bond`]).
+    /// 2. With no D: if the two axes of the rung have one class and a passive symmetry of the image of gact makes the
+    ///    two images symmetric about N ([`Self::passive_rung_symmetry`]), the step 4 follows. Else the rung gives the
+    ///    next bond.
+    /// 3. With D: `DCM2_imply_sym_sym_ladder_alignments(from, ...)`, whose result the original ignores. Then a prune
+    ///    with the status 14 (`DCM2_star_d_node::prune`, slot 58): if the two axes have one class, D if its star has
+    ///    no flag. Else the symmetry of gact if its star has no flag, or else the symmetry of goth if its star has no
+    ///    flag. The star of D gets the flag.
+    /// 4. The stars of the two symmetries of the rung get the flag. If `first_visit` is true, the level of (N, image
+    ///    of gact, image of goth) with D (or null) as `from` follows.
+    ///
+    /// The stack of the original (a7) holds the flagged stars, and `prune_symmetries` removes their flags at the end.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::imply_sym_sym_ladder_alignments`] and the prune.
+    fn sym_sym_prune_rung(
+        &mut self,
+        call: &mut LadderCall<'_>,
+        rung: Rung,
+        n: Id<GNode>,
+        same_axes: bool,
+        from: Option<Id<DNode>>,
+    ) -> bool {
+        let Rung {
+            side_a,
+            side_b,
+            d_a,
+            d_b,
+            ..
+        } = rung;
+        let found = self.ladder_symmetry_bond(side_a, side_b, n);
+        if let Some(d) = found {
+            self.imply_sym_sym_ladder_alignments(from, d_a, d_b, d);
+            let flagged = |s: &Self, call: &LadderCall<'_>, x: Id<DNode>| call.flagged.contains(&s.rung_star(x));
+            let pruned = if same_axes {
+                (!flagged(self, call, d)).then_some(d)
+            } else {
+                match d_a {
+                    Some(x) if !flagged(self, call, x) => Some(x),
+                    _ => d_b.filter(|&x| !flagged(self, call, x)),
+                }
+            };
+            if let Some(x) = pruned {
+                self.prune_symmetry_star_d_with(x, NodeStatus::Pruned);
+            }
+            call.flagged.insert(self.rung_star(d));
+        } else if !same_axes || !self.passive_rung_symmetry(side_a, side_b, n) {
+            return false;
+        }
+        for x in [d_a, d_b].into_iter().flatten() {
+            call.flagged.insert(self.rung_star(x));
+        }
+        self.sym_sym_first_visit(call, side_a, side_b, n) && self.sym_sym_level(call, n, side_a, side_b, found, false)
+    }
+
+    /// The list mode of a rung with no next axis (0xa941fb thru 0xa94ae7, the decompiled lines 1114 to 1226). O(b)
+    /// plus the level of the rung.
+    ///
+    /// 1. r = `DCM2_gm_reflect_dir(u, X)` (0x5c87e0) of the direction u of `axis` (slot 52 with `(true, true)`) in
+    ///    the axis X of gact. N = `DCM2_g_node_util::axis_of_pair(image of gact, image of goth, &h, r)` (0x609c80,
+    ///    [`Self::axis_of_pair`]). With no N, the rung gives the next bond.
+    /// 2. D is the d node of h. Its star gets the flag. The result gets `DCM2_imply_sym_sym_ladder_alignments(from,
+    ///    ..., D, false, false, &out, ...)`.
+    /// 3. If N is not perpendicular to `axis`, one image is perpendicular to X and the other is parallel to X, and
+    ///    `allowed_implication(axis, N)`: the PERPENDICULAR of `axis` and N.
+    /// 4. Else if the class c of `axis` (+144) is 0 or less, or is not the class of N or of X: with the 4-argument
+    ///    `allowed_implication(N, axis, X, SYMMETRIC)`, the SYMMETRIC of N and `axis` about X ([`Self::make_symmetric_constraint`])
+    ///    and the result 1. With `collect_constraint_loops(0)`, the constraint loop has the d node stack, `from`, and
+    ///    the SYMMETRIC.
+    /// 5. Else if `axis` is not perpendicular to X and `allowed_implication(axis, X)`: the rung gives the next bond
+    ///    if `axis` is parallel to X or the two are fixed. Else the PERPENDICULAR of `axis` and X.
+    /// 6. If `first_visit` is true, the level of (N, image of gact, image of goth) with D as `from` follows.
+    ///
+    /// # Panics
+    ///
+    /// For the PERPENDICULAR of the steps 3 and 5, and for the PARALLEL of N and `axis` in the constraint loop of
+    /// the step 4 (`axis` parallel to X and `allowed_implication(N, axis)`): task B.4.
+    fn sym_sym_axis_rung(
+        &mut self,
+        call: &mut LadderCall<'_>,
+        list: Id<NodeList<DNode>>,
+        axis: Id<GNode>,
+        rung: Rung,
+        stack: &[Id<DNode>],
+        from: Option<Id<DNode>>,
+    ) -> bool {
+        let Rung {
+            axis_a,
+            side_a,
+            side_b,
+            d_a,
+            d_b,
+            ..
+        } = rung;
+        let view = self.bond_globals().view;
+        let u = self.bond_geometry(axis).line_direction(&view, true, true);
+        let x_direction = self.bond_geometry(axis_a).line_direction(&view, true, true);
+        let reflected = reflect_dir(u, x_direction);
+        let Some((n, h)) = self.axis_of_pair(side_a, side_b, reflected) else {
+            return false;
+        };
+        let d = self.bonds[h].d_node;
+        call.flagged.insert(self.rung_star(d));
+        let mut result = self.imply_sym_sym_ladder_alignments(from, d_a, d_b, d);
+        let crossed = (self.perpendicular(side_a, axis_a) && self.same_parallel_class(side_b, axis_a))
+            || (self.perpendicular(side_b, axis_a) && self.same_parallel_class(side_a, axis_a));
+        assert!(
+            self.perpendicular(n, axis) || !crossed || !self.allowed_implication(axis, n),
+            "the PERPENDICULAR of the axes {axis:?} and {n:?} of a rung of sym_sym_ladder (0xa939f0) comes with task \
+             B.4"
         );
+        let c = self.g_nodes[axis].identity_class;
+        if c <= 0 || (c != self.g_nodes[n].identity_class && c != self.g_nodes[axis_a].identity_class) {
+            if self.allowed_implication_about(n, axis, axis_a, ConstraintKind::SYMMETRIC) {
+                let symmetric = self.make_symmetric_constraint(n, axis, axis_a, list);
+                let p = self.partition_of_d(symmetric);
+                assert!(
+                    !self.collect_constraint_loops(p, 0)
+                        || !self.same_parallel_class(axis, axis_a)
+                        || !self.allowed_implication(n, axis),
+                    "the PARALLEL of the axes {n:?} and {axis:?} in the constraint loop of sym_sym_ladder (0xa939f0) \
+                     comes with task B.4"
+                );
+                self.sym_sym_loop(symmetric, stack, from);
+                result = true;
+            }
+        } else if !self.perpendicular(axis, axis_a) && self.allowed_implication(axis, axis_a) {
+            let fixed = |s: &Self, g: Id<GNode>| s.g_nodes[g].fixed.0 == 0;
+            if self.same_parallel_class(axis, axis_a) || (fixed(self, axis) && fixed(self, axis_a)) {
+                return result;
+            }
+            panic!(
+                "the PERPENDICULAR of the axes {axis:?} and {axis_a:?} of a rung of sym_sym_ladder (0xa939f0) comes \
+                 with task B.4"
+            );
+        }
+        if !self.sym_sym_first_visit(call, side_a, side_b, n) {
+            return result;
+        }
+        result | self.sym_sym_level(call, n, side_a, side_b, Some(d), false)
+    }
+
+    /// The constraint loop "DCM2_sym_sym_ladder" of a new SYMMETRIC d node `implied` (0xa95018 and 0xa956e6): if
+    /// `collect_constraint_loops(0)` (0x316130) is true, the loop has the d nodes of `stack`, the d node `from`, and
+    /// `implied` (`add_implied`). The port keeps the members in [`super::super::plan::PlanState::symmetry_star_loops`].
+    /// O(m) for m members.
+    fn sym_sym_loop(&mut self, implied: Id<DNode>, stack: &[Id<DNode>], from: Option<Id<DNode>>) {
+        let p = self.partition_of_d(implied);
+        if !self.collect_constraint_loops(p, 0) {
+            return;
+        }
+        let mut members = stack.to_vec();
+        members.extend(from);
+        members.push(implied);
+        self.partitions[p].plan.symmetry_star_loops.push(members);
+    }
+
+    /// The symmetry star of the type 40 d node `d` (slot 288). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a symmetry star.
+    fn rung_star(&self, d: Id<DNode>) -> Id<GNode> {
+        self.symmetry_star_of_d(d)
+            .expect("a d node of a rung of sym_sym_ladder is a star d node of a symmetry star")
+    }
+
+    /// The third star d node (+544) of the star of the type 40 d node `d`: the type 41 d node that the stack of the
+    /// constraint loop of `sym_sym_ladder` gets. O(1).
+    fn ladder_third(&self, d: Id<DNode>) -> Id<DNode> {
+        self.star_d_nodes(self.rung_star(d))[2]
+    }
+
+    /// The static `first_visit(a, b, n, s4, s5, s6)` (0xa8d650) with the visited stacks of `call`: `false` if a level
+    /// with an axis of the class of `n` (+144, more than 0) had the pair (`a`, `b`). O(l) in the levels.
+    ///
+    /// For each level (G, H, axis) with the class of `n`: if G has the class of `a`, the result is `false` if H has
+    /// the class of `b`, or if `a`, `b`, and H have one class. If G has the class of `b` (and not of `a`), the result is
+    /// `false` if H has the class of `a`. Each class is more than 0. If `a` is a point, a circle, or the type 12, the
+    /// result is also `false` if G is concentric to `a` and H to `b`, or G to `b` and H to `a` (0x48d0f0).
+    fn sym_sym_first_visit(&self, call: &LadderCall<'_>, a: Id<GNode>, b: Id<GNode>, n: Id<GNode>) -> bool {
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let (ca, cb, cn) = (class(a), class(b), class(n));
+        let centre = matches!(self.geometry(a).kind.0, 0 | 2 | 12);
+        !call.visited.iter().any(|&[g, h, axis]| {
+            let c_axis = class(axis);
+            if c_axis <= 0 || c_axis != cn {
+                return false;
+            }
+            let (cg, ch) = (class(g), class(h));
+            if cg > 0 && ch > 0 {
+                if cg == ca && (ch == cb || (ca == cb && ca == ch)) {
+                    return true;
+                }
+                if cg != ca && cg == cb && ch == ca {
+                    return true;
+                }
+            }
+            centre
+                && ((self.concentric(g, a) && self.concentric(h, b))
+                    || (self.concentric(g, b) && self.concentric(h, a)))
+        })
+    }
+
+    /// The static `symmetry_bond(a, b, axis)` (0xa8d830): the d node of the first bond of
+    /// `collect_active_symmetries(a)` (with a new flag, read from its top) whose axis has the class of `axis` (+144,
+    /// more than 0), and whose star partner has the class of `b` (more than 0), or is concentric (0x48d0f0) to `b`
+    /// with the geometry type of `b`. O(b) in the bonds of the walk.
+    ///
+    /// This function is not `DCM2_g_node::symmetry_bond` (0xade560, [`Self::symmetry_bond`]).
+    fn ladder_symmetry_bond(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> Option<Id<DNode>> {
+        let mut stack = Vec::new();
+        self.collect_active_symmetries(a, &mut HashSet::new(), &mut stack);
+        stack.iter().rev().find_map(|&h| {
+            let d = self.bonds[h].d_node;
+            let c = self.g_nodes[self.star_axis(d)].identity_class;
+            if c <= 0 || c != self.g_nodes[axis].identity_class {
+                return None;
+            }
+            self.partner_matches(self.star_partner(h), b).then_some(d)
+        })
+    }
+
+    /// The partner test of the static `symmetry_bond` (0xa8d830) and of the passive walk of `sym_sym_ladder`: `q`
+    /// has the class of `b` (+144, more than 0), or `q` is concentric to `b` (0x48d0f0) with the geometry type of
+    /// `b`. O(1).
+    fn partner_matches(&self, q: Id<GNode>, b: Id<GNode>) -> bool {
+        let c = self.g_nodes[q].identity_class;
+        (c > 0 && c == self.g_nodes[b].identity_class)
+            || (self.concentric(q, b) && self.geometry(q).kind == self.geometry(b).kind)
+    }
+
+    /// The passive walk of `sym_sym_ladder` (0xa95146 thru 0xa95250): `collect_passive_symmetries(a)` (0xadf450, with
+    /// a new flag, [`Self::collect_passive_symmetries`]), read from its top. The result is `true` for the first
+    /// bond whose axis has the class of `n` (+144, more than 0) and whose star partner passes
+    /// [`Self::partner_matches`] with `b`. O(b) in the bonds of the walk.
+    fn passive_rung_symmetry(&self, a: Id<GNode>, b: Id<GNode>, n: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.collect_passive_symmetries(a, &mut HashSet::new(), &mut stack);
+        stack.iter().rev().any(|&h| {
+            let c = self.g_nodes[self.star_axis(self.bonds[h].d_node)].identity_class;
+            c > 0 && c == self.g_nodes[n].identity_class && self.partner_matches(self.star_partner(h), b)
+        })
+    }
+
+    /// `DCM2_g_node::collect_passive_symmetries(stack, flag)` (0xadf450) of `g`: the walk of
+    /// [`Self::collect_active_symmetries`] through the first (active count, +16) bonds of each node, with the identity
+    /// bonds (bit 0 of d +296) and the CONCENTRIC bonds (the type 2) between two points (the type 0). Each node pushes
+    /// the bonds of the type 40 after its active bonds (the passive bonds), in the sequence of the list. A node in
+    /// `flagged` does nothing, and each node leaves `flagged` at its end. O(b) in the bonds of the walk.
+    pub(super) fn collect_passive_symmetries(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        out: &mut Vec<Id<Bond>>,
+    ) {
+        if !flagged.insert(g) {
+            return;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let count = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        let point = |x: Id<GNode>| self.geometry(x).kind.0 == GeometryKind::POINT.0;
+        for &h in bonds.iter().take(count) {
+            let d = &self.d_nodes[self.bonds[h].d_node];
+            let other = self.other_node(h);
+            if d.flags & D_IDENTITY != 0 || (point(g) && d.kind == ConstraintKind::CONCENTRIC && point(other)) {
+                self.collect_passive_symmetries(other, flagged, out);
+            }
+        }
+        out.extend(
+            bonds
+                .iter()
+                .skip(count)
+                .filter(|&&h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::SYMMETRY),
+        );
+        flagged.remove(&g);
+    }
+
+    /// `DCM2_g_node_util::axis_of_pair(a, b, &h, r)` (0x609c80): the axis (slot 287) of the first bond h of
+    /// `collect_active_symmetries(a)` (with a new flag, read from its top) whose star partner has the class of `b`
+    /// (+144, more than 0) or is concentric to `b` (0x48d0f0). If `a` is a line, the axis direction u (slot 52 with
+    /// `(true, true)`) must also give `|u % r| >= 0.707`. The result is (axis, h), or `None`. O(b) in the bonds of the
+    /// walk.
+    fn axis_of_pair(&self, a: Id<GNode>, b: Id<GNode>, r: d3u::geom::Vec2) -> Option<(Id<GNode>, Id<Bond>)> {
+        let mut stack = Vec::new();
+        self.collect_active_symmetries(a, &mut HashSet::new(), &mut stack);
+        let view = self.bond_globals().view;
+        let cb = self.g_nodes[b].identity_class;
+        stack.iter().rev().find_map(|&h| {
+            let q = self.star_partner(h);
+            let c = self.g_nodes[q].identity_class;
+            if !((c > 0 && c == cb) || self.concentric(q, b)) {
+                return None;
+            }
+            let x = self.star_axis(self.bonds[h].d_node);
+            if self.geometry(a).kind != GeometryKind::LINE {
+                return Some((x, h));
+            }
+            let u = self.bond_geometry(x).line_direction(&view, true, true);
+            (u.dot(r).abs() >= AXIS_OF_PAIR_COSINE).then_some((x, h))
+        })
+    }
+
+    /// `DCM2_imply_sym_sym_ladder_alignments(a1, a2, a3, a4, a5, a6, out, a8)` (0x268880) with the d nodes `a1`
+    /// (`from`), `a2` and `a3` (the symmetries of the rung), and `a4`. The result is `false` in each path of the
+    /// port. O(1).
+    ///
+    /// S1 thru S4 are the SYMMETRIC d nodes (+560 of the star) of the four d nodes. The function returns 0 with no act
+    /// if `a1` is null, if gact of the star of `a1` is not a line or an ellipse (the type without bit 1 is 1), if `a2`
+    /// and `a3` are null, if an end of S1 or of S4 has the internal status 2 (`DCM2_s_node::status`), or if the class
+    /// tests of the ends do not find the pairs. Else it makes the alignable pairs: the parallel pairs of the ends,
+    /// a symmetric pair (`DCM2_symmetric_alignable_pair`) for each of S1 thru S4, and a negative pair with `a8`. If
+    /// no symmetric pair has a sign (0x267190: −1 for the circles 2 and 12, ±1 with the dimension flag 0x40, else 0),
+    /// the result is 0 with no act.
+    ///
+    /// The class tests: the class c1 of the first end of S1 (+144) must be more than 0. With S2 and S3, each end of
+    /// S1 and S4 must have a class (more than 0) of an end of S2 or S3. With one of them (S), the classes of the two
+    /// ends of S1 (more than 0) must each be the class of an end of S4 or of S.
+    ///
+    /// Measured with `gdb` in `cad` 12848, 23573, and 27006 (411 calls): each call makes the pairs, and no symmetric
+    /// pair has a sign.
+    ///
+    /// # Panics
+    ///
+    /// For a symmetric pair with a sign: `align_non_aligned_pairs` (0x266b10) and `set_symmetry_not_resolvable` come
+    /// with task B.4.
+    fn imply_sym_sym_ladder_alignments(
+        &self,
+        a1: Option<Id<DNode>>,
+        a2: Option<Id<DNode>>,
+        a3: Option<Id<DNode>>,
+        a4: Id<DNode>,
+    ) -> bool {
+        let Some(a1) = a1 else {
+            return false;
+        };
+        let origin = |d: Id<DNode>| {
+            self.g_nodes[self.rung_star(d)]
+                .star
+                .as_ref()
+                .expect("a star g node has its data")
+                .origin
+        };
+        let ends = |d: Id<DNode>| self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let (gact, _, _) = self.symmetry_star_nodes(a1);
+        if self.geometry(gact).kind.0 & !2 != 1 {
+            return false;
+        }
+        let s1 = origin(a1);
+        let (s2, s3) = (a2.map(origin), a3.map(origin));
+        let s4 = origin(a4);
+        let [g1, g2] = ends(s1);
+        let [g3, g4] = ends(s4);
+        if (s2.is_none() && s3.is_none()) || [g1, g2, g3, g4].into_iter().any(|g| self.s_status(g) == 2) {
+            return false;
+        }
+        let found = |c: i32, pool: &[Id<GNode>]| c > 0 && pool.iter().any(|&e| class(e) == c);
+        let reached = match (s2, s3) {
+            (Some(x), Some(y)) => {
+                let pool = [ends(x), ends(y)].concat();
+                [g1, g2, g3, g4].into_iter().all(|g| found(class(g), &pool))
+            }
+            (Some(s), None) | (None, Some(s)) => {
+                let pool = [[g3, g4], ends(s)].concat();
+                found(class(g1), &pool) && found(class(g2), &pool)
+            }
+            (None, None) => false,
+        };
+        if !reached {
+            return false;
+        }
+        let signed = |s: Id<DNode>| {
+            matches!(self.geometry(ends(s)[0]).kind.0, 2 | 12) || self.d_nodes[s].data.flags & ALIGNMENT_SPECIFIED != 0
+        };
+        assert!(
+            ![Some(s1), s2, s3, Some(s4)].into_iter().flatten().any(signed),
+            "align_non_aligned_pairs (0x266b10) of DCM2_imply_sym_sym_ladder_alignments (0x268880) comes with task \
+             B.4"
+        );
+        false
     }
 
     /// `DCM2_g_node::collect_active_symmetries(stack, flag)` (0xadef90) of `g`: push the active SYMMETRY bonds (the
@@ -409,9 +1005,11 @@ impl<F: Application> System<F> {
 mod tests {
     use std::collections::HashSet;
 
+    use d3u::geom::Vec2;
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
+    use super::LadderCall;
     use crate::model::arena::Id;
     use crate::model::kinds::ConstraintKind;
     use crate::system::System;
@@ -560,11 +1158,11 @@ mod tests {
         let (mut s, g, d3) = points_star();
         assert!(!s.prune_symmetries(&[d3]));
         let mut flagged = HashSet::new();
-        assert!(!s.sym_sym_ladder(g[2], g[0], g[1], &mut flagged));
+        assert!(!s.sym_sym_ladder(g[2], g[0], g[1], &mut flagged, None, d3));
         assert!(flagged.is_empty());
         // Two ends in one identity class: the result is 0 before the walk.
         s.g_nodes[g[1]].identity_class = 1;
-        assert!(!s.sym_sym_ladder(g[2], g[0], g[1], &mut flagged));
+        assert!(!s.sym_sym_ladder(g[2], g[0], g[1], &mut flagged, None, d3));
     }
 
     /// Two lines perpendicular to the axis: the first pass and the self symmetry of goth give the rungs on the axis,
@@ -576,14 +1174,96 @@ mod tests {
         assert!(!s.prune_symmetries(&[d3]));
     }
 
-    /// With no identity class on the axis, the rung of the first pass passes the three class tests, and the ladder
-    /// stops by name.
+    /// With no identity class on the axis, the rungs pass the three class tests. But the images of each rung are the
+    /// two ends of the star, thus they have one identity class, and the ladder gives 0 with no act.
     #[test]
-    #[should_panic(expected = "of sym_sym_ladder (0xa939f0) after the class tests")]
-    fn a_rung_after_the_class_tests_stops() {
+    fn a_rung_of_the_star_itself_gives_no_act() {
         let (mut s, g, d3) = perpendicular_lines();
         s.g_nodes[g[2]].identity_class = 0;
-        s.prune_symmetries(&[d3]);
+        let count = s.d_nodes.len();
+        assert!(!s.prune_symmetries(&[d3]));
+        let list = s.partitions[s.partition_of_d(d3)].system_dimensions;
+        let mut flagged = HashSet::new();
+        assert!(!s.sym_sym_ladder(g[2], g[0], g[1], &mut flagged, Some(list), d3));
+        assert_eq!(s.d_nodes.len(), count, "no new d node");
+    }
+
+    /// The static `symmetry_bond` finds the star bond of the point 1 with the partner 2 about the axis 3. Another
+    /// partner or an axis of another class gives `None`.
+    #[test]
+    fn the_static_symmetry_bond_reads_the_partner_and_the_axis_class() {
+        let (mut s, g, d3) = points_star();
+        let star = s.symmetry_star_of_d(d3).expect("the star");
+        let found = s.ladder_symmetry_bond(g[0], g[1], g[2]).expect("the star bond");
+        assert_eq!(s.rung_star(found), star);
+        assert_eq!(s.d_nodes[found].kind, ConstraintKind::SYMMETRY);
+        assert_eq!(s.ladder_symmetry_bond(g[0], g[2], g[2]), None);
+        s.g_nodes[g[2]].identity_class = 0;
+        assert_eq!(s.ladder_symmetry_bond(g[0], g[1], g[2]), None);
+    }
+
+    /// The passive walk pushes the passive SYMMETRY bonds only, and the active walk the active bonds only.
+    #[test]
+    fn the_passive_collect_reads_the_bonds_after_the_active_count() {
+        let (mut s, g, _) = points_star();
+        let active = collect(&s, g[0]);
+        assert_eq!(kinds(&s, &active), [40]);
+        let mut passive = Vec::new();
+        s.collect_passive_symmetries(g[0], &mut HashSet::new(), &mut passive);
+        assert_eq!(passive, []);
+        assert!(!s.passive_rung_symmetry(g[0], g[1], g[2]));
+        s.passify_bond(active[0]);
+        assert_eq!(collect(&s, g[0]), []);
+        s.collect_passive_symmetries(g[0], &mut HashSet::new(), &mut passive);
+        assert_eq!(passive, active);
+        assert!(s.passive_rung_symmetry(g[0], g[1], g[2]));
+    }
+
+    /// A level with the pair (1, 2) about an axis of the class of 3 makes the pair and its reverse a second visit.
+    /// Another axis class is a first visit.
+    #[test]
+    fn first_visit_finds_a_pair_of_an_earlier_level() {
+        let (s, g, _) = points_star();
+        let mut flagged = HashSet::new();
+        let call = LadderCall {
+            list: None,
+            visited: vec![[g[0], g[1], g[2]]],
+            depth: 1,
+            flagged: &mut flagged,
+        };
+        assert!(!s.sym_sym_first_visit(&call, g[0], g[1], g[2]));
+        assert!(!s.sym_sym_first_visit(&call, g[1], g[0], g[2]));
+        assert!(s.sym_sym_first_visit(&call, g[0], g[2], g[2]));
+        assert!(s.sym_sym_first_visit(&call, g[0], g[1], g[0]));
+    }
+
+    /// For a point, `axis_of_pair` gives the axis of the star with no direction test. For a line, the axis direction
+    /// must be approximately parallel to the reflected direction.
+    #[test]
+    fn axis_of_pair_tests_the_direction_of_a_line() {
+        let (s, g, _) = points_star();
+        let (axis, _) = s.axis_of_pair(g[0], g[1], Vec2::new(0.0, 1.0)).expect("the axis");
+        assert_eq!(axis, g[2]);
+        assert!(s.axis_of_pair(g[0], g[2], Vec2::new(1.0, 0.0)).is_none());
+        let (s, g, _) = perpendicular_lines();
+        assert_eq!(s.axis_of_pair(g[0], g[1], Vec2::new(1.0, 0.0)).map(|x| x.0), Some(g[2]));
+        assert_eq!(s.axis_of_pair(g[0], g[1], Vec2::new(0.6, 0.8)), None);
+    }
+
+    /// The alignments of a rung give 0 with no `from`, and for a star whose gact is not a line or an ellipse.
+    #[test]
+    fn the_ladder_alignments_return_early() {
+        let (s, g, d3) = points_star();
+        let star = s.symmetry_star_of_d(d3).expect("the star");
+        let d40 = s.star_d_nodes(star)[0];
+        assert!(!s.imply_sym_sym_ladder_alignments(None, Some(d40), None, d40));
+        assert_eq!(s.geometry(g[0]).kind.0, 0);
+        assert!(!s.imply_sym_sym_ladder_alignments(Some(d3), Some(d40), None, d40));
+        let (s, _, d3) = perpendicular_lines();
+        let star = s.symmetry_star_of_d(d3).expect("the star");
+        let d40 = s.star_d_nodes(star)[0];
+        assert!(!s.imply_sym_sym_ladder_alignments(Some(d3), None, None, d40));
+        assert!(!s.imply_sym_sym_ladder_alignments(Some(d3), Some(d40), None, d40));
     }
 
     /// The walk along the CONCENTRIC from the circle finds the star bond of the point 1 and of the circle itself (the
