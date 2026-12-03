@@ -318,7 +318,14 @@ impl<F: Application> System<F> {
                          with task B.4"
                     )
                 });
-                self.matching_rung_bond(a3, &stack, rung.axis)
+                // 0xa9e96c: with an empty stack (the count of v113 is 0 or less), the original does not call
+                // `matching_rung_bond`, thus the help points and `gm_reflect` do not read the geometries. Measured in
+                // the CAD model of the seed 17993 (size 30), where the reads of a part child show the difference.
+                if stack.is_empty() {
+                    None
+                } else {
+                    self.matching_rung_bond(a3, &stack, rung.axis)
+                }
             }
         };
         let next = if let Some(list) = ladder.imply {

@@ -47,29 +47,47 @@ pub fn ellipse_coincident_to_point(p: Vec2, g: &BondGeometry, linear: f64, globa
     !jbe(linear, (q - p).length())
 }
 
-/// `DCM2_geometries_tangent(g1, g2, L)` (0x5cd530) for a pair with an ellipse (the type 3). O(1) for a rejected
-/// pair, else the cost of `DCM2_gm_near_point`.
+/// `DCM2_geometries_tangent(g1, g2, L)` (0x5cd530). O(1) for a rejected pair, else the cost of `DCM2_gm_near_point`.
 ///
-/// E is the ellipse (g1 if g1 is an ellipse, else g2), and O is the other geometry. With c the centre of E (slot 55
-/// with `true`) and a its major radius (slot 57), K is L + a. The first tests reject a pair that is too far away:
+/// Each type must be in the mask 0x3C107E (the tangent types 1 thru 6, 12, and 18 thru 21), and two lines are not
+/// tangent. A pair with no ellipse (the type 3) goes directly to `DCM2_gm_near_point` (`LABEL_17`). For a line and a circle,
+/// `circle_near_point` (0x5cdca0) or `line_near_point` (0x5cdba0) reads the line: a part child with no cache sends
+/// `DCM_line_point` and `DCM_line_direction` for `DCM2_ln_projected_point`, then `DCM_line_direction` if g1 is the
+/// circle (measured with `gdb` in the CAD model of the seed 31534, size 30: `add_tangents` of the circle 2 and the
+/// line 1).
+///
+/// For a pair with an ellipse, E is the ellipse (g1 if g1 is an ellipse, else g2), and O is the other geometry. With
+/// c the centre of E (slot 55 with `true`) and a its major radius (slot 57), K is L + a. The first tests reject a pair
+/// that is too far away:
 ///
 /// - O is an ellipse: (c − c2) · (c − c2) > (K + a2)², with a2 the major radius of O (read first) and c2 its centre.
 /// - O is a circle (2 or 12): | |c − c2| − r2 | > K, with the centre c2 (slot 53) and the radius r2 (slot 54).
 /// - O is a line: |(c − b) × d| > K, with the direction d (slot 52, read first) and the base point b (slot 51).
 ///
 /// Each compare is `comisd` with `ja`. Else `DCM2_gm_near_point(&R, &Q, g2, g1, &failed)` (0x5ccef0) gives the near
-/// points, and the result is L > |R − Q| if `failed` is false.
+/// points, and the result is L > |R − Q| if `failed` is false. The near points read L of the manager globals (+88,
+/// `globals.linear`), and the last compare reads the argument `linear`.
 ///
 /// # Panics
 ///
 /// Where [`gm_near_point_with_globals`] panics.
 #[must_use]
-pub fn tangent_with_ellipse(g1: &BondGeometry, g2: &BondGeometry, linear: f64, globals: &BondGlobals) -> bool {
+pub fn geometries_tangent(g1: &BondGeometry, g2: &BondGeometry, linear: f64, globals: &BondGlobals) -> bool {
+    let in_mask = |k: GeometryKind| (0..=21).contains(&k.0) && 0x3C_107E_u32 >> k.0 & 1 != 0;
+    if !in_mask(g1.kind) || !in_mask(g2.kind) || (g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE) {
+        return false;
+    }
+    let near = || {
+        let (r, q, failed) = gm_near_point_with_globals(g2, g1, globals.linear, globals);
+        !failed && !jbe(linear, (r - q).length())
+    };
     let ctx = &globals.view;
     let (e, o) = if g1.kind == GeometryKind::ELLIPSE {
         (g1, g2)
-    } else {
+    } else if g2.kind == GeometryKind::ELLIPSE {
         (g2, g1)
+    } else {
+        return near();
     };
     let c = e.ellipse_centre(ctx, true);
     let k = linear + e.ellipse_major_radius(ctx, true);
@@ -90,11 +108,7 @@ pub fn tangent_with_ellipse(g1: &BondGeometry, g2: &BondGeometry, linear: f64, g
         }
         _ => false,
     };
-    if far {
-        return false;
-    }
-    let (r, q, failed) = gm_near_point_with_globals(g2, g1, linear, globals);
-    !failed && !jbe(linear, (r - q).length())
+    !far && near()
 }
 
 /// `DCM2_gm_distance_to_point(p, g)` (0x5c2ec0) for a line or a circle: `|(p − q) × d̂|` for the line through `q`
@@ -149,52 +163,6 @@ pub fn lines_intersect(q1: Vec2, d1: Vec2, q2: Vec2, d2: Vec2, angular: f64) -> 
     }
     let t = (q2 - q1).cross(Vec2::new(d2.x / k, d2.y / k));
     Some(q1 + Vec2::new(d1.x * t, d1.y * t))
-}
-
-/// `DCM2_geometries_tangent(g1, g2, L)` (0x5cd530) for a line and a circle, or for two circles. The result is
-/// `L > |R − Q|` for the two near points of `DCM2_gm_near_point(&R, &Q, g2, g1, &f)`. Two lines are never tangent.
-///
-/// - A line and a circle: F is the foot of the centre on the line. If `|F − c| >= L`, `|R − Q|` is
-///   `| |F − c| − r |`. Else the line goes through the centre, and the near points are a radius apart.
-/// - Two circles, with `D = |c2 − c1|` (0x5cdca0, 0x5cdba0):
-///   - If `|D − r1| < L` and `|D − r2| < L`: R is c2 and Q is c1.
-///   - Else, if `|D − r1| >= L` and `r2 <= r1`: R is `c1 + r1·unit(c2 − c1)`, and Q is `c2 + r2·unit(R − c2)`.
-///   - Else: Q is `c2 + r2·unit(c1 − c2)`, and R is `c1 + r1·unit(Q − c1)`.
-///
-/// Interpretation: the flag `f` of the near point is false for these cases, and the case of a line through the
-/// centre gives the distance `r`.
-#[must_use]
-pub fn tangent(g1: GeometryValue, g2: GeometryValue, linear: f64) -> bool {
-    let along = |p: Vec2, r: f64, towards: Vec2| {
-        let u = towards.normalised();
-        p + Vec2::new(r * u.x, r * u.y)
-    };
-    let distance = match (g1, g2) {
-        (GeometryValue::Line { point, direction }, GeometryValue::Circle { centre, radius })
-        | (GeometryValue::Circle { centre, radius }, GeometryValue::Line { point, direction }) => {
-            let d = direction.normalised();
-            let s = (centre - point).dot(d);
-            let foot = point + Vec2::new(d.x * s, d.y * s);
-            let gap = (foot - centre).length();
-            if gap >= linear { (gap - radius).abs() } else { radius }
-        }
-        (GeometryValue::Circle { centre: c1, radius: r1 }, GeometryValue::Circle { centre: c2, radius: r2 }) => {
-            let d = (c2 - c1).length();
-            let (e1, e2) = ((d - r1).abs(), (d - r2).abs());
-            let (r, q) = if e1 < linear && e2 < linear {
-                (c2, c1)
-            } else if e1 >= linear && r2 <= r1 {
-                let r = along(c1, r1, c2 - c1);
-                (r, along(c2, r2, r - c2))
-            } else {
-                let q = along(c2, r2, c1 - c2);
-                (along(c1, r1, q - c1), q)
-            };
-            (r - q).length()
-        }
-        _ => return false,
-    };
-    linear > distance
 }
 
 #[cfg(test)]
@@ -255,15 +223,50 @@ mod tests {
         assert_eq!(parallel, None);
     }
 
+    /// The globals of a bond with the resolutions of the COMSOL options and the apply state 0.
+    fn globals() -> BondGlobals {
+        BondGlobals {
+            linear: L,
+            angular: 1.0e-11,
+            epsilon: 10.0 * f64::EPSILON,
+            accuracy: L,
+            best_code: false,
+            root_writes: true,
+            view: crate::construct::geometry::ViewContext {
+                state: crate::model::view::ApplyState(0),
+                angular: 1.0e-11,
+                epsilon: 10.0 * f64::EPSILON,
+                renorm: false,
+            },
+            correct_s_indices: false,
+            minimize_help_parameter_change: false,
+            circle_help_points: true,
+            prepare_undone: false,
+        }
+    }
+
+    /// `DCM2_geometries_tangent` of two values with the globals of [`globals`].
+    fn tangent(g1: GeometryValue, g2: GeometryValue) -> bool {
+        let geometry = |v: GeometryValue| {
+            let kind = if matches!(v, GeometryValue::Line { .. }) {
+                GeometryKind::LINE
+            } else {
+                GeometryKind::CIRCLE
+            };
+            BondGeometry::new(kind, v)
+        };
+        geometries_tangent(&geometry(g1), &geometry(g2), L, &globals())
+    }
+
     #[test]
     fn the_tangent_tests_of_lines_and_circles() {
-        assert!(tangent(line(0.0, 2.0, 1.0, 0.0), circle(5.0, 0.0, 2.0), L));
-        assert!(tangent(circle(5.0, 0.0, 2.0), line(0.0, -2.0, 1.0, 0.0), L));
-        assert!(!tangent(line(0.0, 3.0, 1.0, 0.0), circle(5.0, 0.0, 2.0), L));
-        assert!(!tangent(line(0.0, 0.0, 1.0, 0.0), circle(5.0, 0.0, 2.0), L));
-        assert!(tangent(circle(0.0, 0.0, 1.0), circle(3.0, 0.0, 2.0), L));
-        assert!(tangent(circle(0.0, 0.0, 3.0), circle(1.0, 0.0, 2.0), L));
-        assert!(!tangent(circle(0.0, 0.0, 1.0), circle(10.0, 3.0, 2.5), L));
-        assert!(!tangent(line(0.0, 0.0, 1.0, 0.0), line(0.0, 0.0, 0.0, 1.0), L));
+        assert!(tangent(line(0.0, 2.0, 1.0, 0.0), circle(5.0, 0.0, 2.0)));
+        assert!(tangent(circle(5.0, 0.0, 2.0), line(0.0, -2.0, 1.0, 0.0)));
+        assert!(!tangent(line(0.0, 3.0, 1.0, 0.0), circle(5.0, 0.0, 2.0)));
+        // The line goes through the centre: the near point of the circle is a radius from the foot.
+        assert!(!tangent(line(0.0, 0.0, 1.0, 0.0), circle(5.0, 0.0, 2.0)));
+        assert!(tangent(circle(0.0, 0.0, 1.0), circle(3.0, 0.0, 2.0)));
+        assert!(tangent(circle(0.0, 0.0, 3.0), circle(1.0, 0.0, 2.0)));
+        assert!(!tangent(circle(0.0, 0.0, 1.0), circle(10.0, 3.0, 2.5)));
     }
 }

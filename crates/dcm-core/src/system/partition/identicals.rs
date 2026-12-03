@@ -225,7 +225,11 @@ impl<F: Application> System<F> {
     /// `load_into_bond`, `DCM2_rigid_set_g_root`, and `DCM2_pos_type_class::satisfied` with
     /// `DCM2_geometry::identical`) are not ported (measured with `gdb` in the generated CAD model of the seed 6391:
     /// the original reads the base points of the two lines in the opposite order, and reads the two lines again in
-    /// `DCM2_pos_type_class::satisfied`).
+    /// `DCM2_pos_type_class::satisfied`). In the CAD model of the seed 33611 (size 30), the COINCIDENT of a part child
+    /// and a fixed line reads the part child in this sequence: `load_into_bond` of `DCM2_rigid_set_g_root` (the
+    /// direction, then the base point), `DCM2_r_l_l_d` (the base point), `DCM2_dm_line_line_root` (the direction),
+    /// `DCM2_dir_type_class::satisfied` (the direction), and `DCM2_pos_type_class::satisfied` (the direction, then
+    /// the base point). The port stops in `DCM2_pos_type_class::satisfied` of two lines (task B.5) after the make.
     fn make_fixed_identical(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
         assert!(
             !self.geometry(a1).frustum_reads && !self.geometry(a2).frustum_reads,
