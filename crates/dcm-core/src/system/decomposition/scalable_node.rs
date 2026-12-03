@@ -356,6 +356,19 @@ impl<F: Application> System<F> {
         if self.walk_status_rejects(walk, g) {
             return;
         }
+        if self.is_app_set(g) {
+            // `DCM2_set_g_node::all_connected` (slot 36, 0x269640): `g_hit` of the set, then slot 19 of the data with
+            // the member list, which is 0x269ae0 (`true`) for the six data classes of this walk. Thus each member
+            // from the head goes to the walk with no caller node. The walk does not read the bonds of the set.
+            if !self.scalable_walk_g_hit(walk, g) {
+                return;
+            }
+            for m in self.set_members(g) {
+                self.scalable_walk(walk, m, WalkCaller::None);
+            }
+            self.scalable_walk_split_nodes(walk, g);
+            return;
+        }
         let node = &self.g_nodes[g];
         // A star node (the type 15) has the base node data walk (`DCM2_g_node_data::all_connected`, 0x5df9b0): `g_hit`
         // of the computing object data (0x26ade0) gives it the computing object, `g_hit` of the scale data (0x26a9f0)
@@ -382,6 +395,12 @@ impl<F: Application> System<F> {
             return;
         }
         self.scalable_walk_bonds(walk, g, caller);
+        self.scalable_walk_split_nodes(walk, g);
+    }
+
+    /// The end of the node data walks of [`Self::scalable_walk`]: the split children of `g` with slot 11 of the data,
+    /// and the split parent with slot 10. O(c) in the children.
+    fn scalable_walk_split_nodes(&mut self, walk: &mut ScalableWalk, g: Id<GNode>) {
         if !matches!(
             walk.data,
             WalkData::ComputingObject(_) | WalkData::AffineComputingObject(_)
