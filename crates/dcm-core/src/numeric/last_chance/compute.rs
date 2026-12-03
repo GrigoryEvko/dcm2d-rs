@@ -137,6 +137,7 @@ impl<F: Application> System<F> {
         let modify = super::modify::LcModify::of(lc);
         lc.sub.last_chance_cost = lc.cost;
         lc.sub.last_chance_drag_mode = lc.drag_mode;
+        lc.sub.removed_components = Some(Vec::new());
         let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
         lc.cost = lc.sub.last_chance_cost;
         let seed = self.partition_of(lc.sub.seed);
@@ -148,6 +149,7 @@ impl<F: Application> System<F> {
                 "N.6 (part b)",
             );
         }
+        lc.sub.removed_components = None;
         self.lc_passify_active(&activations);
         if result <= 1 {
             return 1;
