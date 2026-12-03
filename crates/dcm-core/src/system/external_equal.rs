@@ -521,6 +521,28 @@ mod tests {
         assert_eq!(s.equal_size(size).active, 0);
     }
 
+    /// Slot 379 of a size of the application (`DCM2_external_equal_dist::historical_size_return`, 0x4bfa50) gives 1:
+    /// the effective value of its internal distance is valid for each s status of the size.
+    #[test]
+    fn the_effective_value_of_the_internal_distance_of_a_size_is_always_valid() {
+        let mut s = two_points_and_a_size();
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let size = s.add_g(AppPtr::from_addr(3)).expect("a size");
+        s.app.dimensions.insert(10, (DType::Equal, 0.0));
+        let d = s.add_d3(AppPtr::from_addr(10), g1, g2, size).expect("an EQUAL");
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let internal = s.external_equal[&d].internal.expect("slot 89 made the internal d node");
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        for status in [1, 3, 10, 11, 14] {
+            s.g_nodes[size].s_status[k] = status;
+            let (valid, value) = s.equal_distance_effective_value(internal);
+            assert!(valid, "the s status {status}");
+            assert_eq!(value.to_bits(), s.d_nodes[internal].data.value.to_bits());
+        }
+    }
+
     #[test]
     fn a_three_geometry_add_on_a_size_that_is_not_an_equal_gives_none() {
         let mut s = two_points_and_a_size();
