@@ -689,8 +689,21 @@ impl<F: Application> System<F> {
             self.assert_no_satisfied_reads(d);
             self.measure_offset_dimension(d).1
         } else if circle || ellipse {
-            self.assert_no_satisfied_reads(d);
-            let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+            // A TANGENT reads a part child in `DCM2_dm_distance` (0x395570): `DCM2_m_p_l`, the near points of
+            // `DCM2_dm_best_dimension_points`, and `DCM2_correct_dimension_points` with `circle_turning_point`
+            // (measured with `gdb` in the CAD model of the seed 5629, size 30). The readers of the geometries record
+            // these reads.
+            let tangent = node.kind == ConstraintKind::TANGENT;
+            if !tangent {
+                self.assert_no_satisfied_reads(d);
+            }
+            let [g1, g2] = ends.map(|g| {
+                if tangent {
+                    self.bond_geometry(g)
+                } else {
+                    self.quiet_geometry(g)
+                }
+            });
             let tol = PointTolerances {
                 linear,
                 accuracy: globals.accuracy,
@@ -763,7 +776,7 @@ impl<F: Application> System<F> {
     ///    `specified_half_spaces_satisfied` (0x40efa0, at 0x4122d7) asks slot 95 again, and then the half spaces of
     ///    the data decide.
     ///
-    /// The reads of a part child: slot 95 (in the caller), the measure of step 2, and slot 95 of step 4. Measured with
+    /// The reads of a part child: slot 95 (in the caller), the measures of steps 2 and 3, and slot 95 of step 4. Measured with
     /// `gdb` in the CAD models of the seeds 125, 3981, 11036, 8732, and 7399 (`failing_constraints`): the reads of the
     /// part child (0x40f32f, 0x411460, 0x4122dc) and the bits of m and t after the call at 0x41141e agree for the 19
     /// measures of the port.
@@ -790,7 +803,9 @@ impl<F: Application> System<F> {
         };
         let root = node.circle_roots[1];
         if (is_circle(kinds[0]) || is_circle(kinds[1])) && CircleRoot(root).is_minimum_distance() {
-            let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+            // The measure reads a part child: `DCM2_gm_distance_to_point` (0x5c2ec0) reads the direction of a line,
+            // then its base point (measured with `gdb` in the CAD model of the seed 27313, size 30).
+            let [g1, g2] = ends.map(|g| self.bond_geometry(g));
             let measured = dm_measured_distance(root, &g1, &g2, true, &node.data, &view, (linear, angular));
             // `comisd L, |…|` with `seta`: a NaN gives `false`.
             if jbe(linear, (m.abs() - measured.abs()).abs()) {

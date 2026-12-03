@@ -763,6 +763,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.ctf_set_flag_on_identicals(g, None, false, &mut flag);
+            if self.geometry(g).kind == GeometryKind::POINT {
+                self.mark_misc_unresolvable_point(p, g);
+                continue;
+            }
             if self.geometry(g).kind != GeometryKind::LINE {
                 continue;
             }
@@ -775,6 +779,93 @@ impl<F: Application> System<F> {
             }
             self.mark_misc_unresolvable_case_6(g);
             self.mark_misc_unresolvable_case_12(g);
+        }
+    }
+
+    /// The decompiled lines 1593 to 1736 of `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) for the point `g`: a
+    /// point on a fixed line and on a fixed circle that do not touch. O(b) in the COINCIDENT bonds of `g` and of its
+    /// identicals.
+    ///
+    /// 1. The type classes must be in use: the manager globals byte +16 (the t nodes) is 0 in the port, thus the
+    ///    options 1038100 or 10510 decide ([`Self::use_type_classes`]).
+    /// 2. The walk of `store_all_active(g, COINCIDENT)` from the first push. For a partner of the type 1 (a line) whose
+    ///    class of its full component (slot 334) has a fixed member M (`DCM2_type_class::fixed_member(false, null,
+    ///    NOT_GEOMETRY)`, 0xb33e10: the first member from the head with `global_fixed_state` 0), the line and M are
+    ///    kept (a later line replaces them). For a partner of the type 2 (a circle) with a fixed member C of its class:
+    ///    with a kept line, the walk stops for the act. Else the circle and C are kept. The walk ends after the last
+    ///    bond, or at the first bond after a kept line if a circle is kept.
+    /// 3. The act: `DCM2_cir_2d(C, true)` and `DCM2_ray_2d(M, true)` (0x567000: slot 169, then slot 172, thus a part
+    ///    child sends `DCM_line_point`, then `DCM_line_direction`). If `|(c − b) × d| − r` (`distance_to_vec`,
+    ///    0x567390) is more than L (manager globals +88), `g`, the line, and the circle get the status 2 (slot 29), in
+    ///    this sequence.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 37633 (size 30): the ray of the fixed part child sends the two
+    /// reads at the call 0x6b4f6d.
+    ///
+    /// # Panics
+    ///
+    /// If the types tables of the active tt are not complete ([`super::type_classes::TypeClasses::type_class`]), and
+    /// for a view that [`GeoView::make_from`] does not have.
+    fn mark_misc_unresolvable_point(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        use super::type_classes::GComp;
+        use super::type_classes::equivalent::{Geo2d, GeoView};
+        if !self.use_type_classes() {
+            return;
+        }
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+        let tt = self.active_tt(p);
+        let fixed_member = |s: &Self, x: Id<GNode>| {
+            let comp = GComp::of_kind(s.geometry(x).kind);
+            let class = s.type_classes.type_class(x, comp, tt)?;
+            let members = &s.type_classes.class(class).members;
+            members.iter().copied().find(|&m| s.global_fixed_state(m) == 0)
+        };
+        let (mut line, mut circle) = (None, None);
+        let mut act = None;
+        for h in stack {
+            let x = self.other_node(h);
+            match self.geometry(x).kind {
+                GeometryKind::LINE => {
+                    if let Some(m) = fixed_member(self, x) {
+                        line = Some((x, m));
+                    }
+                }
+                GeometryKind::CIRCLE => {
+                    if let Some(c) = fixed_member(self, x) {
+                        if let Some(l) = line {
+                            act = Some((l, (x, c)));
+                            break;
+                        }
+                        circle = Some((x, c));
+                    }
+                }
+                _ => {}
+            }
+            if let (Some(l), Some(c)) = (line, circle) {
+                act = Some((l, c));
+                break;
+            }
+        }
+        let Some(((line, m), (circle, c))) = act else {
+            return;
+        };
+        let view = self.bond_globals().view;
+        let make = |s: &Self, comp: GComp, x: Id<GNode>| {
+            GeoView::make_from(comp, &s.bond_geometry(x), &view, s.geometry(x).inverted())
+                .unwrap_or_else(|e| panic!("DCM2_mark_miscellaneous_unresolvable (0x6b3b90): {e}"))
+        };
+        let Geo2d::Cir { centre, radius, .. } = make(self, GComp::CIRCLE, c).geo else {
+            unreachable!("the view 514 of a circle is a DCM2_cir_2d");
+        };
+        let Geo2d::Ray { point, direction } = make(self, GComp::LINE, m).geo else {
+            unreachable!("the view 1025 of a line is a DCM2_ray_2d");
+        };
+        let distance = (centre - point).cross(direction).abs() - radius;
+        if distance > self.globals.resolutions.linear {
+            for n in [g, line, circle] {
+                self.set_node_status(n, NOT_RESOLVABLE);
+            }
         }
     }
 

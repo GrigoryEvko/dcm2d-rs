@@ -28,7 +28,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::measures::{ellipse_coincident_to_point, lines_intersect, point_on_curve, tangent, tangent_with_ellipse};
+use super::measures::{ellipse_coincident_to_point, geometries_tangent, lines_intersect, point_on_curve};
 use crate::branch::jbe;
 use crate::construct::identical::identical;
 use crate::model::arena::Id;
@@ -54,6 +54,10 @@ const BETWEEN_FIXED: u32 = 2;
 const IDENTITY: u32 = 1;
 /// The point count and the line count from which `add_coincidents` uses the k-d tree (0x25af90).
 const LARGE_MODEL: usize = 10_000;
+
+/// The infos of a `DCM2_bounded_lines_checker` (its hash table of `DCM2_bounded_info`): for each line that `get_info`
+/// read, its bounds (lo, hi), or `None` for a line with no bounds.
+type BoundedInfo = std::collections::HashMap<Id<GNode>, Option<(f64, f64)>>;
 
 /// Return `true` if the bit of the type `kind` is in `mask`.
 fn has_type(mask: u32, kind: GeometryKind) -> bool {
@@ -750,13 +754,13 @@ impl<F: Application> System<F> {
     ///
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
     /// lines, the circles, and the ellipses are simple tangents. A j in the identity class of i (g +144 more than 0)
-    /// gets no test. A pair with an ellipse gets [`tangent_with_ellipse`].
+    /// gets no test. Each pair gets [`geometries_tangent`], which records the reads of a part child.
     ///
     /// # Panics
     ///
     /// For a pair that is not a simple tangent (for example a spline, a tangent type of the mask 0x3C107E of
     /// `DCM2_tangent_geometry_type`, 0x5c15d0) with the type classes and the byte +32 equal to 0: the tangents at a
-    /// point (decompiled lines 159 to 204) come with task B.3. Also where [`tangent_with_ellipse`] panics.
+    /// point (decompiled lines 159 to 204) come with task B.3. Also where [`geometries_tangent`] panics.
     fn add_tangents(&mut self, b: BetweenFixed, g_fixed: &[Id<GNode>]) {
         let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
         let (mut n, mut lines) = (0, 0);
@@ -812,15 +816,17 @@ impl<F: Application> System<F> {
                         kind(self, j).0
                     );
                 }
-                self.assert_no_part_child([i, j], "DCM2_geometries_tangent", 0x5cd530);
-                let ellipse = kind(self, i) == GeometryKind::ELLIPSE || kind(self, j) == GeometryKind::ELLIPSE;
-                let touch = if ellipse {
-                    let globals = self.bond_globals();
-                    tangent_with_ellipse(&self.bond_geometry(i), &self.bond_geometry(j), linear, &globals)
-                } else {
-                    tangent(self.value(i), self.value(j), linear)
-                };
-                if touch {
+                let globals = self.bond_globals();
+                if geometries_tangent(&self.bond_geometry(i), &self.bond_geometry(j), linear, &globals) {
+                    // Measured with `gdb` in the `wide` model of the seed 2029 (size 30): `set_circle_root` of the
+                    // new TANGENT reads the part child in `DCM2_dimension_data::measured_circle_root` (the value, the
+                    // help point, `DCM2_gm_near_point`, and `circle_turning_point`) in a sequence that the port does
+                    // not give.
+                    assert!(
+                        !self.geometry(i).frustum_reads && !self.geometry(j).frustum_reads,
+                        "the reads of measured_circle_root in set_circle_root of a between-fixed TANGENT with a part \
+                         child are not ported: task K.3"
+                    );
                     self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
                 }
@@ -1629,13 +1635,11 @@ impl<F: Application> System<F> {
     /// - A parallel or a perpendicular (types 4 and 5) of two lines, and an identity coincident of a line:
     ///   `outside_bounded_ll` (0x2b8c00). Thus a parallel between two different fixed lines always goes.
     ///
-    /// # Panics
-    ///
-    /// For a bounded line (0x2b85a0: the line has coincidents of the application with two different fixed points)
-    /// that the checker tests: the bounds test is not ported.
+    /// A line with bounds (0x2b85a0: the line has coincidents of the application with fixed points that give two
+    /// different end points) keeps only the d nodes in its bounds ([`Self::outside_bounded_at`]).
     pub(super) fn erase_outside_bounded_lines(&mut self) {
         let list = self.partitions[self.main].system_dimensions;
-        let mut checked = HashSet::new();
+        let mut checked = BoundedInfo::new();
         let mut found = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let node = &self.d_nodes[d];
@@ -1648,10 +1652,10 @@ impl<F: Application> System<F> {
             let (point, line) = (GeometryKind::POINT, GeometryKind::LINE);
             let outside = match (node.kind, kinds) {
                 (ConstraintKind::COINCIDENT, [p, l]) if p == point && l == line => {
-                    self.outside_bounded_pl(&mut checked, g2)
+                    self.outside_bounded_pl(&mut checked, g1, g2)
                 }
                 (ConstraintKind::COINCIDENT, [l, p]) if l == line && p == point => {
-                    self.outside_bounded_pl(&mut checked, g1)
+                    self.outside_bounded_pl(&mut checked, g2, g1)
                 }
                 // An identity COINCIDENT (bit 0 of d +296) of a line gets the test of two lines.
                 (ConstraintKind::COINCIDENT, [l, _]) if l == line && node.flags & IDENTITY != 0 => {
@@ -1671,75 +1675,123 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_bounded_lines_checker::outside_bounded_pl(p, l)` (0x2b8f10) and (0x2b8b30) for a line `l` with no
-    /// bounds: `get_info(l)` ([`Self::bounded_info`]), then `false`. O(bonds).
-    ///
-    /// # Panics
-    ///
-    /// For a bounded line: the bounds test (the reads of the line and the compare with the bounds) is not ported.
-    fn outside_bounded_pl(&self, checked: &mut HashSet<Id<GNode>>, l: Id<GNode>) -> bool {
-        assert!(
-            !self.bounded_info(checked, l),
-            "the between-fixed test of a bounded line (0x2b85a0) is not ported: task K.3"
-        );
-        false
+    /// The base point and the unit direction of the line `l` in the present view: slot 51 (`line_base_point(true)`)
+    /// and slot 52 (`line_direction(true, true)`), with no record of the reads. O(1).
+    fn line_ray(&self, l: Id<GNode>) -> (Vec2, Vec2) {
+        let GeometryValue::Line { point, direction } = self.value(l) else {
+            unreachable!("the bounded lines checker reads only lines")
+        };
+        (point, direction.normalised())
+    }
+
+    /// `DCM2_bounded_lines_checker::outside_bounded_pl(p, l)` (0x2b8f10) of the point g node `p`, and
+    /// `outside_bounded_pl(v, l)` (0x2b8b30) of a vector: [`Self::outside_bounded_at`] with the position of `p` (slot
+    /// 50 with `true`, the first read of 0x2b8f10). O(bonds).
+    fn outside_bounded_pl(&self, checked: &mut BoundedInfo, p: Id<GNode>, l: Id<GNode>) -> bool {
+        let GeometryValue::Point { position } = self.value(p) else {
+            unreachable!("the first g node of outside_bounded_pl (0x2b8f10) is a point")
+        };
+        self.outside_bounded_at(checked, position, l)
+    }
+
+    /// `DCM2_bounded_lines_checker::outside_bounded_pl(v, l)` (0x2b8b30): `get_info(l)` ([`Self::bounded_info`]).
+    /// A line with no bounds gives `false`. Else the direction d and the base point b of the line (slots 52 and 51, in
+    /// this sequence) give t = (v − b) % d, and the result is `true` if lo − L > t or t > L + hi (`comisd` with `ja`,
+    /// thus a NaN gives `false`), with the bounds lo and hi of the info and L the linear resolution of the manager
+    /// globals of the line (+64, then +88). O(bonds).
+    fn outside_bounded_at(&self, checked: &mut BoundedInfo, v: Vec2, l: Id<GNode>) -> bool {
+        let Some((lo, hi)) = self.bounded_info(checked, l) else {
+            return false;
+        };
+        self.record_line_reads(l, &[LineRead::Direction, LineRead::Point]);
+        let (b, d) = self.line_ray(l);
+        let t = (v - b).dot(d);
+        let linear = self.globals.resolutions.linear;
+        lo - linear > t || t > linear + hi
     }
 
     /// `DCM2_bounded_lines_checker::outside_bounded_ll(l1, l2)` (0x2b8c00). O(bonds).
     ///
     /// The function reads the base point and the direction of `l1`, then of `l2` (slots 51 and 52 with `(true,
-    /// true)`). If the lines intersect (`A <= |d1 × d2|`), the result is `outside_bounded_pl` at the intersection for
-    /// `l1`, then for `l2`: `false` for lines with no bounds. Else, if `|(o2 − o1) × d1| > L`, the result is `true`.
-    /// Else the lines are collinear: `get_info(l1)`, and with no bounds the result is `false`, then the same for `l2`.
+    /// true)`). With k = d1 × d2:
     ///
-    /// # Panics
-    ///
-    /// For a bounded line, as [`Self::outside_bounded_pl`], and for two collinear bounded lines.
-    fn outside_bounded_ll(&self, checked: &mut HashSet<Id<GNode>>, l1: Id<GNode>, l2: Id<GNode>) -> bool {
+    /// - If the lines intersect (`A <= |k|`), the intersection is x = o2 + (((o2 − o1) × d1) / k)·d2, and the result is
+    ///   `outside_bounded_pl(x, l1)` ([`Self::outside_bounded_at`]), or else `outside_bounded_pl(x, l2)`.
+    /// - Else, if `|(o2 − o1) × d1| > L`, the result is `true`.
+    /// - Else the lines are collinear: `get_info(l1)`, then `get_info(l2)`. A line with no bounds gives `false`. With
+    ///   the bounds (lo1, hi1) and (lo2, hi2), s = (o2 + lo2·d2 − o1) % d1 and e = (o2 + hi2·d2 − o1) % d1, and the
+    ///   result is `true` if s − L > hi1 or lo1 > L + e.
+    fn outside_bounded_ll(&self, checked: &mut BoundedInfo, l1: Id<GNode>, l2: Id<GNode>) -> bool {
         let r = self.globals.resolutions;
         self.record_line_reads(l1, &[LineRead::Point, LineRead::Direction]);
         self.record_line_reads(l2, &[LineRead::Point, LineRead::Direction]);
-        let (
-            GeometryValue::Line {
-                point: o1,
-                direction: d1,
-            },
-            GeometryValue::Line {
-                point: o2,
-                direction: d2,
-            },
-        ) = (self.value(l1), self.value(l2))
-        else {
-            unreachable!("the two g nodes are lines")
-        };
-        let (d1, d2) = (d1.normalised(), d2.normalised());
-        if r.angular <= d1.cross(d2).abs() {
-            return self.outside_bounded_pl(checked, l1) || self.outside_bounded_pl(checked, l2);
+        let ((o1, d1), (o2, d2)) = (self.line_ray(l1), self.line_ray(l2));
+        let k = d1.cross(d2);
+        if r.angular <= k.abs() {
+            let x = o2 + d2 * ((o2 - o1).cross(d1) / k);
+            return self.outside_bounded_at(checked, x, l1) || self.outside_bounded_at(checked, x, l2);
         }
         if (o2 - o1).cross(d1).abs() > r.linear {
             return true;
         }
-        if !self.bounded_info(checked, l1) || !self.bounded_info(checked, l2) {
+        let Some((lo1, hi1)) = self.bounded_info(checked, l1) else {
             return false;
-        }
-        panic!("two collinear bounded fixed lines in step 10 of partition() are not ported: task K.3")
+        };
+        let Some((lo2, hi2)) = self.bounded_info(checked, l2) else {
+            return false;
+        };
+        let s = (o2 + d2 * lo2 - o1).dot(d1);
+        let e = (o2 + d2 * hi2 - o1).dot(d1);
+        s - r.linear > hi1 || lo1 > r.linear + e
     }
 
-    /// `DCM2_bounded_lines_checker::get_info(l)` (0x2b88c0): `true` if the line `l` is bounded
-    /// ([`Self::is_bounded_line`]). O(bonds).
+    /// `DCM2_bounded_lines_checker::get_info(l)` (0x2b88c0): the bounds (lo, hi) of the line `l`, or `None` for a
+    /// line with no bounds. O(bonds).
     ///
-    /// The first call for a line makes its info with `get_bounding_points` (0x2b85a0): each bond from the head, with
-    /// an application COINCIDENT and a fixed point at the other end, reads the position of the point, then the
-    /// direction and the base point of the line. The checker keeps the info, thus the next calls read nothing.
-    fn bounded_info(&self, checked: &mut HashSet<Id<GNode>>, l: Id<GNode>) -> bool {
-        if checked.insert(l) {
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[l].bonds) {
-                if self.bonding_point(h).is_some() {
-                    self.record_line_reads(l, &[LineRead::Direction, LineRead::Point]);
+    /// The first call for a line makes its info with `get_bounding_points` (0x2b85a0): each bond from the head (also a
+    /// passive bond), with an application COINCIDENT and a fixed point P at the other end ([`Self::bonding_point`]),
+    /// reads the position of P (slot 50), then the direction d and the base point b of the line (slots 52 and 51), and
+    /// t = (P − b) % d. The first such P is the minimum point and the maximum point. A later t that is not `t <= max`
+    /// (`comisd` with `jbe`, thus a NaN takes the branch `<=`) makes P the maximum point. Else a t with `min <= t`
+    /// false makes P the minimum point. The line has bounds if the minimum point and the maximum point are two
+    /// different nodes: then lo is the t of the minimum and hi the t of the maximum. The checker keeps the info, thus
+    /// the next calls read nothing.
+    fn bounded_info(&self, checked: &mut BoundedInfo, l: Id<GNode>) -> Option<(f64, f64)> {
+        if let Some(&info) = checked.get(&l) {
+            return info;
+        }
+        let mut min: Option<(Id<GNode>, f64)> = None;
+        let mut max: Option<(Id<GNode>, f64)> = None;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[l].bonds) {
+            let Some(p) = self.bonding_point(h) else {
+                continue;
+            };
+            let GeometryValue::Point { position } = self.value(p) else {
+                unreachable!("a bonding point is a point")
+            };
+            self.record_line_reads(l, &[LineRead::Direction, LineRead::Point]);
+            let (b, d) = self.line_ray(l);
+            let t = (position - b).dot(d);
+            match (min, max) {
+                (Some((_, lo)), Some((_, hi))) => {
+                    if !jbe(t, hi) {
+                        max = Some((p, t));
+                    } else if !jbe(lo, t) {
+                        min = Some((p, t));
+                    }
+                }
+                _ => {
+                    min = Some((p, t));
+                    max = Some((p, t));
                 }
             }
         }
-        self.is_bounded_line(l)
+        let info = match (min, max) {
+            (Some((a, lo)), Some((b, hi))) if a != b => Some((lo, hi)),
+            _ => None,
+        };
+        checked.insert(l, info);
+        info
     }
 
     /// The fixed point at the other end of the bond `h` of a line, if the d node of `h` is a COINCIDENT of the
@@ -1754,16 +1806,6 @@ impl<F: Application> System<F> {
         (node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::POINT).then_some(o)
     }
 
-    /// `DCM2_bounded_lines_checker` (0x2b85a0): `true` if the bond list of the line has coincidents (type 6) of the
-    /// application with two different fixed points. O(bonds).
-    fn is_bounded_line(&self, line: Id<GNode>) -> bool {
-        let points: HashSet<_> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[line].bonds)
-            .into_iter()
-            .filter_map(|h| self.bonding_point(h))
-            .collect();
-        points.len() >= 2
-    }
-
     /// `DCM2_g_node::rearrange_between_fixed()` (0x904700): `passify_all_active` (0x904990) calls it for a fixed or
     /// frozen node `g` with more than one active bond. O(b) in the active bonds of `g`.
     ///
@@ -1776,8 +1818,10 @@ impl<F: Application> System<F> {
     ///    `ALIGNMENT_LOCKED`).
     /// 2. The bond moves to the target (`DCM2_h_node::move_to_g_node`, [`Self::move_bond_to_g_node`]): an active bond
     ///    goes to the head of the bond list of the target.
-    /// 3. With r = 2, a PARALLEL, a PERPENDICULAR, or an identity d node gets a new root and dd +72. A d node of a
-    ///    different type gets `set_circle_root()` (0x407160).
+    /// 3. With r = 2, a PARALLEL or an identity d node gets the root 3 − r' (r' its own root, +244) and dd +72 = 2
+    ///    plus 1 for the pp alignment 2. A PERPENDICULAR gets the root 4 − r' and dd +72 = 5 for the pp alignment 4,
+    ///    else 4. The roots go through `set_circle_root(r, byte +138, 0)` (0x405b40). A d node of a different type
+    ///    gets `set_circle_root()` (0x407160) for each r.
     ///
     /// Measured with `gdb` in `x2_comsol_pattern` (step 801, the abort 2662, and the same at the aborts 3605, 5237,
     /// 7301, 10549, and 12639): the fixed line c45 has the active bonds PERPENDICULAR c138 (to c46), PARALLEL c135 (to
@@ -1789,8 +1833,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that no scenario measured: a d node with a bit of 0xE0, the root 2, and a moved d node of a type
-    /// that is not PARALLEL or PERPENDICULAR (task K.3). Also where [`Self::rearrange_bf_equivalences`] panics.
+    /// For the path that no scenario measured: a d node with a bit of 0xE0 (task K.3). Also where
+    /// [`Self::rearrange_bf_equivalences`] panics.
     pub(crate) fn rearrange_between_fixed(&mut self, g: Id<GNode>) {
         let active = self.active_bonds(g);
         let Some(&identity) = active
@@ -1814,17 +1858,23 @@ impl<F: Application> System<F> {
             self.d_nodes[d].data.flags &= !(ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED);
             self.move_bond_to_g_node(h, target);
             let node = &self.d_nodes[d];
-            let aligned = matches!(node.kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR);
-            assert!(
-                aligned || node.flags & IDENTITY != 0,
-                "set_circle_root (0x407160) of a moved d node of the type {} in rearrange_between_fixed (0x904700) \
-                 comes with task K.3",
-                node.kind.0
-            );
-            assert!(
-                root != 2,
-                "the root 2 of the identity bond in rearrange_between_fixed (0x904700) comes with task K.3"
-            );
+            let identity = node.flags & IDENTITY != 0;
+            let kind = node.kind;
+            let (moved_root, alignment) = (node.circle_roots[1], node.data.pp_alignment());
+            let writes = self.globals.root_writes;
+            if kind != ConstraintKind::PARALLEL && !identity {
+                if kind != ConstraintKind::PERPENDICULAR {
+                    self.set_circle_root(d);
+                } else if root == 2 {
+                    // 0x904917: the root 4 − r with the byte +138 and the chirality 0, then dd +72.
+                    self.set_circle_root_to(d, 4 - moved_root, writes, 0);
+                    self.d_nodes[d].data.alignments[0] = if alignment == 4 { 5 } else { 4 };
+                }
+            } else if root == 2 {
+                // 0x90486f: the root 3 − r with the byte +138 and the chirality 0, then dd +72.
+                self.set_circle_root_to(d, 3 - moved_root, writes, 0);
+                self.d_nodes[d].data.alignments[0] = i32::from(alignment == 2) + 2;
+            }
         }
     }
 
@@ -2520,11 +2570,16 @@ mod tests {
         assert!(s.d_nodes.contains(distance) && s.d_nodes.contains(parallel));
     }
 
+    /// With the root 2 of the identity bond, the moved PERPENDICULAR gets the root 4 − r and the alignment 4 (0x904917).
     #[test]
-    #[should_panic(expected = "the root 2 of the identity bond in rearrange_between_fixed (0x904700)")]
-    fn the_root_2_stops() {
-        let (mut s, [l1, ..], [.., identity]) = fixed_line_with_an_identical();
+    fn the_root_2_turns_the_root_of_a_moved_perpendicular() {
+        let (mut s, [l1, ..], [perpendicular, _, identity]) = fixed_line_with_an_identical();
         s.d_nodes[identity].circle_roots = [2, 2];
+        s.d_nodes[perpendicular].circle_roots = [1, 1];
+        s.d_nodes[perpendicular].data.alignments[0] = 2;
+        s.globals.root_writes = true;
         s.rearrange_between_fixed(l1);
+        assert_eq!(s.d_nodes[perpendicular].circle_roots, [3, 3]);
+        assert_eq!(s.d_nodes[perpendicular].data.alignments[0], 4);
     }
 }

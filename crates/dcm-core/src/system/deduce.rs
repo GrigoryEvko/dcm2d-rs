@@ -39,10 +39,9 @@ use dcm_types::enums::DType;
 use dcm_types::{AppPtr, ffi, handles};
 
 use super::nodes::GNode;
+use super::partition::measures::geometries_tangent;
 use super::{Partition, System};
 use crate::branch;
-use crate::construct::bond::BondGlobals;
-use crate::construct::geometry::BondGeometry;
 use crate::measure::allowed::{allowed_four, allowed_three};
 use crate::measure::dimension_points::{HelpVector, gm_near_point_with_globals};
 use crate::measure::generate_dimensions::{GeneratedHelp, gm_generate_dimensions};
@@ -1612,26 +1611,6 @@ fn new_help(kind: GeometryKind, q: Vec2) -> GeneratedHelp {
         .unwrap_or_else(|| not_ported("a geometry with no help point in deduce_constraint", 0x61_c610, "B.3"));
     help.new_vector(q);
     GeneratedHelp::Vector(help)
-}
-
-/// `DCM2_geometries_tangent(G1, G2, L)` (0x5cd530) of a line and a circle or an ellipse. O(1) plus the near point.
-///
-/// Each type must be in the mask 0x3C107E, and two lines are not tangent. With an ellipse, the far tests of
-/// [`crate::system::partition::measures::tangent_with_ellipse`] come first. Else `DCM2_gm_near_point(&R, &Q, G2, G1,
-/// &failed)` (0x5ccef0) gives the near points, and the result is L > |R − Q| if `failed` is false.
-fn geometries_tangent(g1: &BondGeometry<'_>, g2: &BondGeometry<'_>, linear: f64, globals: &BondGlobals) -> bool {
-    let in_mask = |k: GeometryKind| (0..=21).contains(&k.0) && 0x3C_107E_u32 >> k.0 & 1 != 0;
-    if !in_mask(g1.kind) || !in_mask(g2.kind) {
-        return false;
-    }
-    if g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE {
-        return false;
-    }
-    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
-        return super::partition::measures::tangent_with_ellipse(g1, g2, linear, globals);
-    }
-    let (r, q, failed) = gm_near_point_with_globals(g2, g1, globals.linear, globals);
-    !failed && !branch::jbe(linear, (r - q).length())
 }
 
 #[cfg(test)]

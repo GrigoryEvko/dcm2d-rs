@@ -1327,6 +1327,9 @@ impl<F: Application> System<F> {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
+            // The measure of `dm_residual` is not used, but it reads a part child (measured with `gdb` in the CAD
+            // model of the seed 15921, size 30: the direction, then the base point, before `gm_is_outside_circle`).
+            self.dm_residual_reads(d.data.kind, g1, g2);
             let (ok, m, side) = dm_residual_distance(&b1, &b2, &d.data, root, globals, tol, localising);
             let measure = if ok {
                 m
