@@ -434,6 +434,16 @@ impl<F: Application> System<F> {
     ///
     /// For a star d node with a helper object (+288) or a partition with t nodes (task B.4).
     pub(super) fn prune_symmetry_star_d(&mut self, d: Id<DNode>) {
+        self.prune_symmetry_star_d_with(d, NodeStatus::Redundant);
+    }
+
+    /// Slot 58 of the symmetry star d node `d` with the status `status`: the steps of
+    /// [`Self::prune_symmetry_star_d`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_symmetry_star_d`].
+    pub(crate) fn prune_symmetry_star_d_with(&mut self, d: Id<DNode>, status: NodeStatus) {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -449,7 +459,7 @@ impl<F: Application> System<F> {
                 self.d_nodes[x].equal.is_none(),
                 "DCM2_d_node::prune (0x4145f0) of a star d node with a helper object (+288) comes with task B.4"
             );
-            if !self.prune_without_t_nodes(x, NodeStatus::Redundant) {
+            if !self.prune_without_t_nodes(x, status) {
                 for y in done {
                     self.unprune_d_node(y);
                 }
