@@ -37,6 +37,26 @@ impl<F: Application> System<F> {
     /// With `on` false, for a node whose original is a set g node (the type bits 0x4000380): the port does not
     /// stack the split sets (task G.7).
     pub(crate) fn set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
+        // Slot 75 of a variable g node (a public variable, the variable of a chain, or a rho variable) is
+        // `DCM2_variable_g_node::set_undo_for_dynamic` (0xb7be10): only the byte +128 of its scalar freedom
+        // (`DCM2_scalar_freedom::set_undo_for_dynamic`, 0x59a8c0) becomes `on`. `reset_for_compute` (0x599f50) reads it
+        // in the states 4, 5, and 8.
+        let node = &mut self.g_nodes[g];
+        if let Some(rho) = node.rho_variable.as_deref_mut() {
+            rho.undo_for_dynamic = on;
+            return;
+        }
+        match (node.public_variable.as_deref_mut(), node.variable.as_deref_mut()) {
+            (Some(public), _) => {
+                public.undo_for_dynamic = on;
+                return;
+            }
+            (None, Some(chain)) => {
+                chain.undo_for_dynamic = on;
+                return;
+            }
+            (None, None) => {}
+        }
         if !on {
             let original = self.split_original(g);
             let split = self.geometry(original).type_bit & 0x0400_0380 != 0;
