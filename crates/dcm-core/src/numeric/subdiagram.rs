@@ -1579,14 +1579,15 @@ impl<F: Application> System<F> {
     ///    v record. The port has no offset node: the base `DCM2_g_node_data::offset_base` (0x2813f0) gives `g`. Thus
     ///    the step 2 adds nothing.
     ///
-    /// The help parameter of a spline gives `DCM2_help_parameter::vector(true)` (0x61c2d0): the point of the spline
-    /// at `parameter(true)` ([`System::spline_point`]). A help vector gives `DCM2_help_vector::vector(true)`.
+    /// The help parameter of a spline gives `DCM2_help_parameter::vector(true)` (0x61c2d0, slot 3 at 0xaa9067): the
+    /// point of the spline ([`System::spline_point`]) at the parameter of `vector`
+    /// ([`crate::model::help_parameter::HelpParameter::vector_parameter`]: in the apply states 6 and 9 the parameter
+    /// of slot 0 is not subtracted). A help vector gives `DCM2_help_vector::vector(true)`.
     ///
     /// # Panics
     ///
-    /// For a help parameter of a geometry that is not a spline (the evaluators of the types 4, 6, 18, 20, and 21), and
-    /// for a help parameter in the apply states 6 and 9, where `vector` does not subtract the parameter of slot 0
-    /// (task B.3).
+    /// For a help parameter of a geometry that is not a spline (the evaluators of the types 4, 6, 18, 20, and 21):
+    /// task B.3.
     fn box_parametric(&self, s: &Subdiagram, g: Id<GNode>, bbox: &mut Box2) {
         let state = self.globals.apply_state;
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
@@ -1604,12 +1605,7 @@ impl<F: Application> System<F> {
                      with task B.3",
                     self.geometry(g).kind.0
                 );
-                assert!(
-                    !matches!(state.0, 6 | 9),
-                    "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
-                    state.0
-                );
-                self.spline_point(g, p.help.parameter(state, true))
+                self.spline_point(g, p.help.vector_parameter(state, true))
             } else if let Some(v) = vector {
                 v.vector(state, true)
             } else {
