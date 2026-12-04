@@ -16,7 +16,7 @@ use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 use super::dependence_row::ChildRow;
 use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
-use super::subdiagram::Subdiagram;
+use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::construct::ellipse::dm_get_parameter;
 use crate::construct::geometry::BondGeometry;
@@ -1761,8 +1761,8 @@ impl<F: Application> System<F> {
                 // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step, the maximum only for a
                 // positive step.
                 if step < 0.0 {
-                    if let Some((value, minimum)) = self.variable_has_minimum(r.node, c) {
-                        let restriction = self.variable_restriction(value, step, minimum, r.node, flag);
+                    if let Some((value, minimum)) = self.variable_has_minimum(r, c) {
+                        let restriction = self.variable_restriction(value, step, minimum, r, flag);
                         scale = minsd(restriction, scale);
                     }
                 } else if step > 0.0 {
@@ -1791,20 +1791,42 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_subdiagram::variable_restriction(value, δ, minimum, bounded, g, flag)` (0x75dc60) with `bounded` set
-    /// (the flag of `variable_has_minimum`, which a circle radius sets). The result is the largest factor of a
-    /// negative step δ. O(1).
+    /// `DCM2_subdiagram::variable_restriction(value, δ, minimum, bounded, g, flag)` (0x75dc60) for the record `r` of
+    /// the node g. The result is the largest factor of a negative step δ. O(1).
     ///
-    /// `v = value + δ`. Without `flag`, a circle (the types 2 and 12) that can have a zero radius (slot 472,
-    /// [`Self::allow_zero_radius`], asked only in this case) with the linear accuracy a (g2 globals +88) more than
-    /// `|v|` (`comisd` with `ja` at 0x75dd78, thus a NaN goes on) gives `(a − value) / δ` (LABEL_8). Else the
-    /// result is 1.0 unless `(L + L) · 1.01 > v` (`ja` at 0x75dca6, thus a NaN gives 1.0). Then, if `1.01 · 10L ≤
+    /// `bounded` is the flag of `variable_has_minimum`, which only a circle radius and an ellipse radius set (the
+    /// types 2 and 3).
+    ///
+    /// With `bounded`: `v = value + δ`. Without `flag`, a circle (the types 2 and 12) that can have a zero radius
+    /// (slot 472, [`Self::allow_zero_radius`], asked only in this case) with the linear accuracy a (g2 globals +88)
+    /// more than `|v|` (`comisd` with `ja` at 0x75dd78, thus a NaN goes on) gives `(a − value) / δ` (LABEL_8). Else
+    /// the result is 1.0 unless `(L + L) · 1.01 > v` (`ja` at 0x75dca6, thus a NaN gives 1.0). Then, if `1.01 · 10L ≤
     /// value` (`jbe` at 0x75dd98, also for a NaN), the result is `((10L − value) · 0.8) / δ`. Else it is `(L + L −
-    /// value) / δ`. The `minimum` goes only into the path without `bounded`, which a circle and an ellipse do not
-    /// take.
+    /// value) / δ`.
+    ///
+    /// Without `bounded`: a node that is not a scalable set of the type 7 and not an anisotropically scalable set
+    /// (slot 117, the types 8 and 9) gives `(minimum − value) / δ` (LABEL_8). Else s is the angle scale of the
+    /// record (+40) for the type 7, and the scale of the record (+80) for the types 8 and 9. t is 1000·minimum if
+    /// `1.01 · 1000 · minimum < value` (`cmpltsd` and `blendvpd`, thus a NaN gives the minimum), else the minimum. The
+    /// result is `(t / value − 1) · s / δ` if `t > (δ / s + 1) · value`, else 1.0.
     #[must_use]
-    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, g: Id<GNode>, flag: bool) -> f64 {
-        let _ = minimum;
+    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, r: &NumericG, flag: bool) -> f64 {
+        let g = r.node;
+        let kind = self.geometry(g).kind.0;
+        if !matches!(kind, 2 | 3) {
+            let scale = match kind {
+                7 => r.angle_scale,
+                8 | 9 => r.scale_scale,
+                _ => return (minimum - value) / delta,
+            };
+            let thousand = 1000.0 * minimum;
+            let t = if 1.01 * thousand < value { thousand } else { minimum };
+            return if t > (delta / scale + 1.0) * value {
+                (t / value - 1.0) * scale / delta
+            } else {
+                1.0
+            };
+        }
         let l = self.globals.resolutions.linear;
         let twice = l + l;
         let v = value + delta;
@@ -1896,8 +1918,14 @@ impl<F: Application> System<F> {
                 if s.g[i].fixed[c] != 0 {
                     continue;
                 }
-                let minimum = self.variable_has_minimum(node, c);
+                let minimum = self.variable_has_minimum(&s.g[i], c);
                 let maximum = self.variable_has_maximum(node, c);
+                // A scale minimum of a set (the types 7 thru 9) has no `bounded` flag. The original then tests a
+                // node that is not a set of the type 7 and not an anisotropically scalable set (slot 117), thus a set
+                // changes nothing.
+                if matches!(self.geometry(node).kind.0, 7..=9) {
+                    continue;
+                }
                 if let Some((value, _)) = minimum {
                     // `comisd (L + L)·1.1, value` with `jbe` (0x75d957): a NaN does not fix the component.
                     if branch::jbe(bound, value) {

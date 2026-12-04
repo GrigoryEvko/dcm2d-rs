@@ -164,8 +164,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member or a support (with `supports`) that is a set: this is not in the slice. Also for the panics of
-    /// [`Self::save_help_point_copies`] and [`Self::save_variable_values`].
+    /// For the panics of [`Self::save_help_point_copies`] and [`Self::save_variable_values`].
     #[must_use]
     pub fn state_cache(&self, s: &Subdiagram, supports: bool) -> StateCache {
         self.try_state_cache(s, supports)
@@ -180,10 +179,10 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// The text of the stop for a member or a support that is a set, for a help point that is not a help parameter or
-    /// a help vector, and for the variable g node of a chain.
+    /// The text of the stop for a help point that is not a help parameter or a help vector, and for the variable g
+    /// node of a chain.
     pub fn try_state_cache(&self, s: &Subdiagram, supports: bool) -> Result<StateCache, String> {
-        let geometries = self.save_copies(&s.g, "save_geometries (0xa9fc60)")?;
+        let geometries = self.save_copies(&s.g, false);
         if let Some(stop) = self.help_point_copy_stop(s) {
             return Err(stop.into());
         }
@@ -200,7 +199,7 @@ impl<F: Application> System<F> {
             }
         }
         let support_geometries = if supports {
-            self.save_copies(&s.fixed, "save_supports (0xaa0a10)")?
+            self.save_copies(&s.fixed, true)
         } else {
             Vec::new()
         };
@@ -238,17 +237,17 @@ impl<F: Application> System<F> {
 
     /// The copies of `save_geometries` (0xa9fc60) for the members, or of `save_supports` (0xaa0a10) for the fixed
     /// neighbours: each record with none of the type bits 0xA703800 goes onto a stack, and the pops give the copies.
-    /// Thus the order is the reverse of the record order. O(n) in the records.
+    /// Thus the order is the reverse of the record order. O(n) in the records and the members of their sets.
     ///
-    /// # Errors
-    ///
-    /// The stop for a record that is a set (the type bits 0x4000380) with members: the children of the set also go
-    /// onto the stack. A set with no member adds only itself.
+    /// After a record that is a set (the type bits 0x4000380), each member of the set (slot 26, from the head of the
+    /// member list) with none of the type bits 0xA703800 also goes onto the stack. In `save_geometries`, a
+    /// regenerated parametric member (`a_regenerated_parametric(false)`) does not go onto the stack. `save_supports`
+    /// does not do this test (`members_of_supports`).
     fn save_copies(
         &self,
         records: &[super::subdiagram::NumericG],
-        function: &str,
-    ) -> Result<Vec<(Id<GNode>, TransformSlots)>, String> {
+        members_of_supports: bool,
+    ) -> Vec<(Id<GNode>, TransformSlots)> {
         let mut stack = Vec::new();
         for r in records {
             let type_bit = self.geometry(r.node).type_bit;
@@ -256,11 +255,17 @@ impl<F: Application> System<F> {
                 continue;
             }
             stack.push(r.node);
-            if type_bit & SET_TYPE_BITS != 0 && !self.set_members(r.node).is_empty() {
-                return Err(format!("the children of a set in {function} are not in the slice"));
+            if type_bit & SET_TYPE_BITS != 0 {
+                for m in self.set_members(r.node) {
+                    if self.geometry(m).type_bit & NOT_GEOMETRY_BITS == 0
+                        && (members_of_supports || !self.a_regenerated_parametric(m, false))
+                    {
+                        stack.push(m);
+                    }
+                }
             }
         }
-        Ok(stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect())
+        stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect()
     }
 
     /// The stop of [`Self::save_help_point_copies`] for `s`, or `None` if each help point of a d node record is a

@@ -720,7 +720,8 @@ impl<F: Application> System<F> {
     /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
     /// worst t status 1. The probe `the_numeric_compute_steps_agree` measures 0 at +360 after `resolve_more`. A point and
     /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 7 to 9 call slot 77
-    /// (`set_t_statuses(1)`): a set with no member gets the worst t status 1. The types 11 and 13 call slot
+    /// (`set_t_statuses(1)`): each member that is not fixed, then the set, gets the worst t
+    /// status 1. The types 11 and 13 call slot
     /// 272 (`equal_para`), and with a result `synch_help_points` of the equal parameter. Slot 272 of an equal size
     /// (`DCM2_equal_dist`, vtable 0xdc6670) is the base function (0x277550), thus an equal size goes to the next member
     /// with no change. Slot 272 of a `DCM2_variable_g_node` is also the base function (`DCM2_g_node::equal_para`, read
@@ -729,8 +730,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member of the types 7 to 9 with members, and for a member of the types 11, 13, or 27 that is not an
-    /// equal size or a variable g node.
+    /// For a member of the types 11, 13, or 27 that is not an equal size or a variable g node.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
         let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
         for row in s.rows.iter().rev() {
@@ -762,18 +762,17 @@ impl<F: Application> System<F> {
         assert!(
             s.g.iter().all(|r| {
                 let kind = self.geometry(r.node).kind.0;
-                !matches!(kind, 7..=9 | 11 | 13 | 27)
-                    || (matches!(kind, 7..=9) && self.set_members(r.node).is_empty())
+                !matches!(kind, 11 | 13 | 27)
                     || (matches!(kind, 11 | 13)
                         && (self.g_nodes[r.node].equal_size.is_some() || self.is_variable_g(r.node)))
             }),
-            "compute_succeeded (0x75e170) of the types 7 to 9 with members, 11, 13, or 27 is not in the slice"
+            "compute_succeeded (0x75e170) of the types 11, 13, or 27 is not in the slice"
         );
         // Slot 77 of a scalable set (`DCM2_set_g_node::set_t_statuses(1)`, 0x732050): the members that are not fixed,
         // then the set itself, get the worst t status 1.
         for r in &s.g {
             if matches!(self.geometry(r.node).kind.0, 7..=9) {
-                self.set_worst_t_status(r.node, crate::model::status::TStatus::Resolution);
+                self.set_t_statuses(r.node, crate::model::status::TStatus::Resolution);
             }
         }
     }

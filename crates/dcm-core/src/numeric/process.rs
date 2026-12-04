@@ -1685,7 +1685,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0). O(b) in the bonds.
     ///
-    /// The angle component gives `true`. Path B: a pattern node for the component `offset_1_component`
+    /// A set (the type bits 0x4000380) gives `true`. The angle component gives `true`. Path B: a pattern node for the component `offset_1_component`
     /// ([`Self::pattern_component_constrained`]), and an ellipse for its radii
     /// ([`Self::ellipse_component_constrained`]). For the other components, an active bond of the node with a d node of
     /// the
@@ -1694,7 +1694,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the effective types 16 to 39, which have their own tests, and for a set.
+    /// For the effective types 16 to 39, which have their own tests.
     fn record_component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
         self.record_component_constrained_flagged(s, g, c, &mut Vec::new())
     }
@@ -1708,12 +1708,12 @@ impl<F: Application> System<F> {
         c: i32,
         flagged: &mut Vec<Id<GNode>>,
     ) -> bool {
-        flagged.push(g);
         let geometry = self.geometry(g);
-        assert!(
-            geometry.type_bit & SET_TYPE_BITS == 0,
-            "component_constrained (0xab5fc0) of a set is not in the slice"
-        );
+        // A set (the type bits 0x4000380) gives `true` before the flag of the walk.
+        if geometry.type_bit & SET_TYPE_BITS != 0 {
+            return true;
+        }
+        flagged.push(g);
         if c == self.subdiagram_angle_component(s, g) {
             return true;
         }

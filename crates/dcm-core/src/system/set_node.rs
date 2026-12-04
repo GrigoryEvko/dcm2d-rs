@@ -692,6 +692,18 @@ impl<F: Application> System<F> {
             .expect("the data of a set g node")
     }
 
+    /// Slot 77 of a set g node, `DCM2_set_g_node::set_t_statuses(status)` (0x732050): each member that is not fixed
+    /// (+140 is not 0), from the head of the member list, then the set itself, gets the worst t status `status`
+    /// (`set_worst_t_status`). O(m) in the members.
+    pub(crate) fn set_t_statuses(&mut self, set: Id<GNode>, status: crate::model::status::TStatus) {
+        for m in self.set_members(set) {
+            if self.g_nodes[m].fixed.0 != 0 {
+                self.set_worst_t_status(m, status);
+            }
+        }
+        self.set_worst_t_status(set, status);
+    }
+
     /// `DCM2_set_g_node::average_value(false)` (0x960bd0): the mean of the positions of the members, which the
     /// function also writes into +584 ([`SetNodeData::mean`]). O(m) in the members.
     ///

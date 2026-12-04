@@ -295,12 +295,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.set_node_status(set, UNDER_DEF);
-        for &m in &members {
-            if self.g_nodes[m].fixed.0 != 0 {
-                self.set_worst_t_status(m, TStatus::Resolution);
-            }
-        }
-        self.set_worst_t_status(set, TStatus::Resolution);
+        self.set_t_statuses(set, TStatus::Resolution);
         self.set_node_restore_graph(set);
         true
     }

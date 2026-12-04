@@ -34,6 +34,15 @@ const FACTOR_STEP: f64 = 0.179_238_475;
 /// The number of components of the increment array of `modify_geometries` (48 bytes).
 const MAX_COMPONENTS: usize = 6;
 
+/// The option 10350: a uni-scalable set can have a negative scale.
+const NEGATIVE_UNI_SCALE_OPTION: i32 = 10350;
+
+/// The option 10370: the first scale of a bi-scalable set can be negative.
+const NEGATIVE_BI_SCALE_1_OPTION: i32 = 10370;
+
+/// The option 10380: the second scale of a bi-scalable set can be negative.
+const NEGATIVE_BI_SCALE_2_OPTION: i32 = 10380;
+
 /// Return the d node of a row whose vtable offset 368 (slot 46) is `DCM2_dimension_row::update_bonds` (0x6d0df0):
 /// the dynamic root update of that d node. Else `None`. O(1).
 ///
@@ -106,6 +115,10 @@ impl<F: Application> System<F> {
     /// The case 3 (an ellipse): the major radius (the component 3, slot 57 with `true`) and the minor radius (the
     /// component 4, slot 58 with `true`) have the minimum L. The other components have no minimum.
     ///
+    /// The sets have a minimum of the scale and do not set the flag (the sixth argument). Refer to
+    /// `scalable_set_minimum`. The flag is set for a circle and an ellipse only, thus
+    /// [`Self::variable_restriction`] finds it from the type of the node.
+    ///
     /// The cases 11 and 13 call slot 287 (`t_value_g_node`) of the g node. Only `DCM2_t_value_g_node` (0xb30110)
     /// overrides the base 0x270bf0, which gives null. The port has no t node, thus a variable g node, a
     /// `DCM2_equal_dist`, and each other node of these types have no minimum. Each type that has no case (the default
@@ -113,10 +126,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the scalable sets (the types 7, 8, and 9: `scale_transform1`, `scale_transform2`, and `min_scaling`) and
-    /// for a t node (the type 27, slot 279 `t_node`).
+    /// For a t node (the type 27, slot 279 `t_node`).
     #[must_use]
-    pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
+    pub fn variable_has_minimum(&self, r: &NumericG, c: usize) -> Option<(f64, f64)> {
+        let g = r.node;
         match self.geometry(g).kind.0 {
             // Slot 287 (`t_value_g_node`, 0x270bf0) gives null, thus the cases 11 and 13 return 0.
             11 | 13 => None,
@@ -137,9 +150,71 @@ impl<F: Application> System<F> {
                 Some((value, self.globals.resolutions.linear))
             }
             3 => None,
-            kind @ (7 | 8 | 9 | 27) => {
-                panic!("variable_has_minimum (0x75cf20) of the type {kind} is not in the slice")
+            kind @ 7..=9 => self.scalable_set_minimum(r, kind, c),
+            27 => panic!("variable_has_minimum (0x75cf20) of the type 27 is not in the slice"),
+            _ => None,
+        }
+    }
+
+    /// The cases 7 thru 9 of `variable_has_minimum` (0x75cf20): the scale components of a scalable set record `r`.
+    /// O(m) in the members for the type 7, else O(1).
+    ///
+    /// λ1 and λ2 are `scale_transform1` and `scale_transform2` (0x5b45f0) of the set geometry, with the angular
+    /// resolution A of the manager globals (+96) for the zero test. `min_scaling(A)` (0x967240) is 100·A.
+    ///
+    /// - The type 7 (a scalable set), the component 3: the value is λ1·L, with L the angle scale of the record
+    ///   (+40). The minimum m starts at 100·A·L. If the linear resolution E (+88) is more than m (`comisd` with
+    ///   `jbe`), each member, from the head of the member list, changes m. A circle (the types 2 and 12) that cannot
+    ///   have a zero radius (slot 472, [`Self::allow_zero_radius`]) with E ≤ r gives m = `maxsd(E / r, m)`, with r
+    ///   the radius of slot 432 with `false`. An ellipse (type 3) does the same with its major radius (slot 57) and then
+    ///   its minor radius (slot 58), each with `false`.
+    /// - The type 8 (a uni-scalable set), the component 3, without the option 10350: the value is λ1·S, with S the
+    ///   scale of the record (+80), and the minimum is 100·A·S.
+    /// - The type 9 (a bi-scalable set): the component 3 without the option 10370 as the type 8, and the component 4
+    ///   without the option 10380 with λ2.
+    fn scalable_set_minimum(&self, r: &NumericG, kind: i32, c: usize) -> Option<(f64, f64)> {
+        let g = r.node;
+        let res = self.globals.resolutions;
+        let state = self.globals.apply_state;
+        let slots = &self.geometry(g).slots;
+        match (kind, c) {
+            (7, 3) => {
+                let value = slots.scale_transform1(state, res.angular) * r.angle_scale;
+                let mut minimum = res.angular * 100.0 * r.angle_scale;
+                if branch::jbe(res.linear, minimum) {
+                    return Some((value, minimum));
+                }
+                // Each radius r gives `maxsd(E / r, m)` unless E > r (`comisd` with `ja`, thus a NaN goes on).
+                let limit = |radius: f64, minimum: &mut f64| {
+                    if branch::jbe(res.linear, radius) {
+                        *minimum = branch::maxsd(res.linear / radius, *minimum);
+                    }
+                };
+                let view = self.bond_globals().view;
+                for m in self.set_members(g) {
+                    let kind = self.geometry(m).kind.0;
+                    if matches!(kind, 2 | 12) && !self.allow_zero_radius(m) {
+                        limit(self.circle_radius(m, false), &mut minimum);
+                    }
+                    if kind == 3 {
+                        limit(self.bond_geometry(m).ellipse_major_radius(&view, false), &mut minimum);
+                        limit(self.bond_geometry(m).ellipse_minor_radius(&view, false), &mut minimum);
+                    }
+                }
+                Some((value, minimum))
             }
+            (8, 3) if !self.globals.options.flag(NEGATIVE_UNI_SCALE_OPTION) => Some((
+                slots.scale_transform1(state, res.angular) * r.scale_scale,
+                res.angular * 100.0 * r.scale_scale,
+            )),
+            (9, 3) if !self.globals.options.flag(NEGATIVE_BI_SCALE_1_OPTION) => Some((
+                slots.scale_transform1(state, res.angular) * r.scale_scale,
+                res.angular * 100.0 * r.scale_scale,
+            )),
+            (9, 4) if !self.globals.options.flag(NEGATIVE_BI_SCALE_2_OPTION) => Some((
+                slots.scale_transform2(state, res.angular) * r.scale_scale,
+                res.angular * 100.0 * r.scale_scale,
+            )),
             _ => None,
         }
     }
@@ -254,7 +329,7 @@ impl<F: Application> System<F> {
             // (`t_value_g_node`, 0x270bf0) gives null. A size (type 11) has the same cases and the same slot 287. The
             // vector of an equal derivative (type 14) goes to the default of the two functions, which gives `false`.
             assert!(
-                matches!(kind.0, 0..=3 | 5 | 11 | 13..=16),
+                matches!(kind.0, 0..=3 | 5 | 7..=9 | 11 | 13..=16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -262,7 +337,7 @@ impl<F: Application> System<F> {
                 if r.fixed[c] != 0 {
                     continue;
                 }
-                let Some(minimum) = self.variable_has_minimum(r.node, c) else {
+                let Some(minimum) = self.variable_has_minimum(r, c) else {
                     continue;
                 };
                 let column = usize::try_from(r.columns[c]).expect("a free component has a column");
@@ -669,9 +744,9 @@ mod tests {
             let k = s.globals.apply_state.slot();
             let t = s.geometry(sub.g[0].node).slots.slots[k];
             assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), expected, "{anti_coi}");
-            let (value, minimum) = s.variable_has_minimum(sub.g[0].node, 2).expect("a minimum");
+            let (value, minimum) = s.variable_has_minimum(&sub.g[0], 2).expect("a minimum");
             assert!(value > 1.0 && minimum == s.globals.resolutions.linear);
-            assert_eq!(s.variable_has_minimum(sub.g[0].node, 0), None);
+            assert_eq!(s.variable_has_minimum(&sub.g[0], 0), None);
         }
     }
 
