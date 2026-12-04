@@ -441,10 +441,10 @@ impl<F: Application> System<F> {
     ///
     /// The x2d freedom, the object +632, the types tables, the direction alignment table, and the passive repository
     /// have no state in the port. `remove_members_from_set` calls `DCM2_g_node::remove_set` of each member: an internal
-    /// set has no application member. Then `DCM2_node_list::move_to_list` puts each member, from the head, at the head
-    /// of the list of the set ("gtemp2" of `clean_up_nodes`). The third loop of `clean_up_nodes` moves the nodes of
-    /// "gtemp2" back into the unknown list, thus the members take the position of the set in their sequence. The port
-    /// puts them before the set. Then `DCM2_g_node::erase` (0x5fb5b0): the set has no bond, and its geometry is
+    /// set has no application member. Then `DCM2_node_list::move_to_list` (0x730b20) puts each member, from the head,
+    /// at the head of the list of the set ("gtemp2" of `clean_up_nodes`). The third loop of `clean_up_nodes` moves the
+    /// nodes of "gtemp2" back into the unknown list, thus the members take the position of the set in their sequence
+    /// (refer to `clean_up_g_lists`). Then `DCM2_g_node::erase` (0x5fb5b0): the set has no bond, and its geometry is
     /// internal, thus no `erasing` notice goes to the partition.
     ///
     /// `gdb` measured the `wide` model of the seed 6615: `DCM_check_type` after the reset reads the control points 4, 3,
@@ -457,7 +457,7 @@ impl<F: Application> System<F> {
         let list = self.g_nodes[set].links.list_field();
         let members = self.set_members_list(set);
         for m in self.set_members(set) {
-            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, Some(set));
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, None);
         }
         let bonds = self.g_nodes[set].bonds;
         let radius = self.g_nodes[set].radius_bonds;

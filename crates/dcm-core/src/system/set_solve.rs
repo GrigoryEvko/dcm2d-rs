@@ -129,16 +129,18 @@ impl<F: Application> System<F> {
     ///    members get it first, then the base function clears bit 0 of the geometry byte +372 (slot 41). The split sets
     ///    of `stack_all_split_sets` (0x604bf0) are only the set itself, which the loop skips.
     ///
-    /// The code 0 of a uni- or a bi-scalable set gives `false` with no change. A rigid set (0x966aa0) with a code that
-    /// is not 4 gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21. The codes 16 and
-    /// 17 go to [`Self::set_split_off_one_point`], and 18 and 19 to [`Self::set_split_off_two_point`] (the angle flag
-    /// is set for 17 and 19).
+    /// A uni- or a bi-scalable set takes the code 23 as the code 4. A rigid or a scalable set with a code that is not 4
+    /// gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21 (`split_off_set`,
+    /// 0x966c80). A uni- or a bi-scalable set gives `false` for each other code that is not 16 thru 18. The codes 16
+    /// and 17 go to [`Self::set_split_off_one_point`], and 18 and 19 to [`Self::set_split_off_two_point`] (the angle
+    /// flag is set for 17 and 19). A set with members goes to [`Self::rigid_set_resolve`] or to
+    /// [`Self::scalable_set_resolve`].
     ///
     /// # Panics
     ///
     /// For a scalable set after the equal parameter pruner (bit 1 of +488), for the codes 20 (`split_off_line_set`,
-    /// 0x962dc0) and 21 (`unsplit_translation_only`, 0x95f120) of a rigid set, for each code of a scalable set that is
-    /// not 4 (`split_off_set`, 0x966c80), for a scalable set with members, and where the split functions panic.
+    /// 0x962dc0) and 21 (`unsplit_translation_only`, 0x95f120), and where the split functions and the resolve of a set
+    /// with members panic.
     pub(crate) fn set_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let _ = unknown;
         let kind = self.app_set_data(g).kind;
@@ -147,17 +149,17 @@ impl<F: Application> System<F> {
             "the equal parameter pruner of DCM2_scalable_set_g_node::resolve (0x73bee0) comes with task C.1ev"
         );
         let code = self.set_resolvable(g);
-        if code == 0 && kind.anisotropic() {
-            return false;
-        }
-        // `DCM2_set_g_node::resolve` (0x966aa0) and `split_off_set` (0x966c80, which the resolve of a scalable set,
-        // 0x73bee0, calls): with a code that is not 4, the manager globals byte +239 (`DCM2_set_do_splitting`) clear
-        // gives 0, and a code that is not 16 thru 21 gives 0.
-        let splits = matches!(kind, SetKind::Rigid | SetKind::Scalable);
-        if splits && code != 4 && (!self.globals.decompose_before_numeric || !(16..=21).contains(&code)) {
-            return false;
-        }
-        if splits && code != 4 {
+        // The complete resolve: the code 4, and also the code 23 of a uni- or a bi-scalable set (0x2751a0).
+        let complete = code == 4 || (kind.anisotropic() && code == 23);
+        if !complete {
+            // `DCM2_set_g_node::resolve` (0x966aa0) and the resolve of a scalable set (0x73bee0) give each code that
+            // is not 4 to `split_off_set` (0x966c80). The resolve of a uni- or a bi-scalable set (0x2751a0) gives
+            // only the codes 16 thru 18 to it, and 0 for each other code. `split_off_set` gives 0 if the manager
+            // globals byte +239 (`DCM2_set_do_splitting`) is clear, or for a code that is not 16 thru 21.
+            let limit = if kind.anisotropic() { 18 } else { 21 };
+            if !self.globals.decompose_before_numeric || !(16..=limit).contains(&code) {
+                return false;
+            }
             return match code {
                 16 | 17 => self.set_split_off_one_point(p, g, code == 17, unknown),
                 18 | 19 => self.set_split_off_two_point(p, g, code == 19, unknown),
@@ -171,17 +173,12 @@ impl<F: Application> System<F> {
                 ),
             };
         }
-        assert!(
-            code == 4,
-            "DCM2_set_g_node::split_off_set (0x966c80) with the code {code} comes with task C.1ev"
-        );
         if !self.set_members(g).is_empty() {
-            assert!(
-                kind == SetKind::Rigid,
-                "the resolve of a scalable set with members (DCM2_scalable_set_g_node::resolve 0x73bee0, \
-                 DCM2_ani_scalable_set_g_node::resolve 0x2751a0) comes with task C.1jd"
-            );
-            self.rigid_set_resolve(p, g, unknown);
+            if kind == SetKind::Rigid {
+                self.rigid_set_resolve(p, g, unknown);
+            } else {
+                self.scalable_set_resolve(p, g, unknown);
+            }
             return true;
         }
         self.g_nodes[g].root_number = 0;
@@ -221,8 +218,12 @@ impl<F: Application> System<F> {
     /// geometry, for a set with members, and for the panics of [`Self::compute_ani_scalable_set_numerically`].
     pub(crate) fn set_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         let kind = self.app_set_data(g).kind;
-        if kind == SetKind::Rigid && !self.set_members(g).is_empty() {
-            return self.rigid_set_compute(g, args);
+        if !self.set_members(g).is_empty() {
+            return if kind == SetKind::Rigid {
+                self.rigid_set_compute(g, args)
+            } else {
+                self.scalable_set_compute(g, args)
+            };
         }
         self.assert_set_has_no_members(g, "the compute of a set", 0x96_3ca0);
         if kind != SetKind::Rigid && args.incremental {
@@ -294,7 +295,7 @@ impl<F: Application> System<F> {
     ///
     /// For the code 1 (`DCM2_geometry::set_transform`, 0x5b5ce0, task C.1fg), and for the panics of
     /// [`Self::collect_scalable_set_members`] and of the numeric compute.
-    fn compute_ani_scalable_set_numerically(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+    pub(super) fn compute_ani_scalable_set_numerically(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         let mut s = Subdiagram::new(g, true);
         s.scalable_set = true;
         self.collect_scalable_set_members(&mut s);
@@ -322,33 +323,75 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_scalable_set_subdiagram::collect_members` (slot 12, 0x955e80) of a set with no member. O(b) in the radius
-    /// bonds.
+    /// `DCM2_scalable_set_subdiagram::collect_members` (slot 12, 0x955e80). O(m · b) in the members and their bonds.
     ///
-    /// The function pushes the r node of each active radius bond (+52 is 0) of the set, in the order of the list
-    /// (+176), onto the v stack. Then it walks the members (slot 26), which are none, and pushes the set onto the
-    /// member stack. `initialise_arrays` copies each stack from its top: the member array is the set, and the v array
-    /// has the r nodes in the reverse order of the list. The fixed array is empty.
+    /// 1. The set gets the flag. The r node of each active radius bond (+52 is 0) of the set, in the order of the list
+    ///    (+176), goes onto the v stack.
+    /// 2. Each member, from the head: a fixed or frozen member (+140 is 0 or 1) goes onto the fixed stack. Each other
+    ///    member walks its active bonds: each d node with no flag gets the flag. A d node that is not invalid in the
+    ///    set (slot 266, [`Self::invalid_within_scalable_set`]), or that is on a curve length, goes onto the v stack.
+    ///    Then the partner of the bond, if it is not in the set and has no flag, goes onto the fixed stack and gets
+    ///    the flag.
+    /// 3. The r node of each of the first (active count) radius bonds of each member, from the head, goes onto the v
+    ///    stack.
+    /// 4. The set goes onto the member stack. `initialise_arrays` copies each stack from its top: each array has the
+    ///    reverse order of its pushes.
     ///
     /// # Panics
     ///
-    /// For a set with members (the member walk, task C.1fg).
+    /// For a partner that is a pattern star (the type 15, `add_star_node`).
     fn collect_scalable_set_members(&self, s: &mut Subdiagram) {
         let g = s.seed;
-        assert!(
-            self.set_members(g).is_empty(),
-            "the member walk of DCM2_scalable_set_subdiagram::collect_members (0x955e80) comes with task C.1fg"
-        );
-        let radius: Vec<_> = self.g_nodes[g].radius_bonds.map_or_else(Vec::new, |list| {
+        let mut v: Vec<VNode> = self.g_nodes[g].radius_bonds.map_or_else(Vec::new, |list| {
             nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
                 .into_iter()
                 .filter(|&h| !self.radius_bonds[h].passive)
-                .map(|h| self.radius_bonds[h].r_node)
+                .map(|h| VNode::R(self.radius_bonds[h].r_node))
                 .collect()
         });
+        let mut fixed = Vec::new();
+        let mut flagged_d = std::collections::HashSet::new();
+        let mut flagged_g = std::collections::HashSet::from([g]);
+        let members = self.set_members(g);
+        for &m in &members {
+            if self.g_nodes[m].fixed.0 <= 1 {
+                fixed.push(m);
+                continue;
+            }
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                if !flagged_d.insert(d) {
+                    continue;
+                }
+                if self.invalid_within_scalable_set(d) && !self.on_curve_length(d) {
+                    continue;
+                }
+                v.push(VNode::D(d));
+                let partner = self.other_node(h);
+                if self.my_set(partner) != Some(g) && flagged_g.insert(partner) {
+                    assert!(
+                        self.geometry(partner).kind.0 != 15,
+                        "add_star_node of DCM2_scalable_set_subdiagram::collect_members (0x955e80) comes with task \
+                         C.1jl"
+                    );
+                    fixed.push(partner);
+                }
+            }
+        }
+        for &m in &members {
+            if let Some(list) = self.g_nodes[m].radius_bonds {
+                let n = usize::try_from(self.g_nodes[m].radius_bond_counts.0[0]).unwrap_or(0);
+                for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                    .into_iter()
+                    .take(n)
+                {
+                    v.push(VNode::R(self.radius_bonds[h].r_node));
+                }
+            }
+        }
         s.g = vec![NumericG::new(g)];
-        s.fixed = Vec::new();
-        s.v = radius.iter().rev().map(|&r| NumericV::new(VNode::R(r))).collect();
+        s.fixed = fixed.iter().rev().map(|&x| NumericG::new(x)).collect();
+        s.v = v.iter().rev().map(|&x| NumericV::new(x)).collect();
     }
 
     /// `DCM2_bi_scalable_set_g_node::scale_disallowed` (slot 378, 0x2b9180). O(1).
@@ -361,7 +404,7 @@ impl<F: Application> System<F> {
     ///
     /// [`TransformSlots::scale_transform1`]: crate::model::view::TransformSlots::scale_transform1
     /// [`TransformSlots::scale_transform2`]: crate::model::view::TransformSlots::scale_transform2
-    fn bi_scale_disallowed(&self, g: Id<GNode>) -> bool {
+    pub(super) fn bi_scale_disallowed(&self, g: Id<GNode>) -> bool {
         let angular = self.globals.resolutions.angular;
         let slots = &self.geometry(g).slots;
         let lambda1 = slots.scale_transform1(self.globals.apply_state, angular);
@@ -389,7 +432,7 @@ impl<F: Application> System<F> {
     /// 10350, the result is `limit > |λ|`. Without it, a λ that is not 0 or more (also a NaN) gives `true`.
     ///
     /// [`TransformSlots::scale_transform1`]: crate::model::view::TransformSlots::scale_transform1
-    fn uni_scale_disallowed(&self, g: Id<GNode>) -> bool {
+    pub(super) fn uni_scale_disallowed(&self, g: Id<GNode>) -> bool {
         let angular = self.globals.resolutions.angular;
         let lambda = self
             .geometry(g)

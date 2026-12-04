@@ -30,17 +30,23 @@ const G_FLAG_16: u32 = 0x1_0000;
 /// The apply states whose jiggled state is 5 in `check_d_node` (the mask 0x2130 at 0x2dba01): 4, 5, 8, and 13.
 const JIGGLE_5_STATES: u32 = 0x2130;
 
-/// `DCM2_node_mover` (56 bytes): it moves a g node into a list for the check, and back to its position. The original
-/// also moves the offset base of the node and the members of a set. A g node of the port has no set, and the offset
-/// base of its node data is the node itself.
+/// `DCM2_node_mover` (56 bytes): it moves a g node into a list for the check, and back to its position. For a set
+/// member, the set moves and the member stays in the member list. Else the node moves, and then the offset base of
+/// its node data, if that is a different node.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeMover {
     /// The g node (+0)
     pub node: Id<GNode>,
-    /// The list of the node before the move (+8)
+    /// The list of the node (or of its set) before the move (+8)
     pub old_list: Option<Id<NodeList<GNode>>>,
-    /// The next node before the move, if it is not the node (+32): the move back puts the node before it
+    /// The next node of the node (or of its set) before the move, if it is not that node (+32): the move back puts
+    /// the node before it
     pub old_next: Option<Id<GNode>>,
+    /// The list of the offset base before the move (+16)
+    pub base_old_list: Option<Id<NodeList<GNode>>>,
+    /// The next node of the offset base before the move (+40). The original keeps it only if the next node of that
+    /// next node is not the offset base (the test at 0x688d93), thus a list of two nodes keeps no next node.
+    pub base_old_next: Option<Id<GNode>>,
     /// The list of the move (+24)
     pub target: Id<NodeList<GNode>>,
     /// The byte +48: the node is in the list of the move
@@ -55,6 +61,8 @@ impl NodeMover {
             node,
             old_list: None,
             old_next: None,
+            base_old_list: None,
+            base_old_next: None,
             target,
             moved: false,
         }
@@ -62,36 +70,84 @@ impl NodeMover {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_node_mover::move()` (0x68ab60, its part 0x688cf0): if the node is not moved, keep its list and its next
-    /// node, then `DCM2_g_node::move_to_list(target, null)` (slot 20, 0x5fae20) puts it at the head of the target.
-    /// O(1).
+    /// `DCM2_node_mover::move()` (0x68ab60, its part 0x688cf0). O(1) plus the depth of the offset tree.
+    ///
+    /// If the node is not moved, +16 becomes null, and:
+    /// - For a set member (`my_set(false)`): the mover keeps the list and the next node of the set, then
+    ///   `DCM2_g_node::move_to_list(target, null)` (slot 20, 0x5fae20) puts the set at the head of the target. The
+    ///   member stays in the member list.
+    /// - Else the mover keeps the list and the next node of the node, and slot 20 moves the node. Then, if the offset
+    ///   base of the node data (slot 13, `offset_base`) is a different node, the mover keeps its list and its next
+    ///   node (refer to [`NodeMover::base_old_next`]), and slot 20 moves the base to the head of the target too.
+    ///
+    /// `gdb` measured the wide model of the seed 4984: the second `DCM_check_type(DISTANCE, 9, 6)` moves the internal
+    /// set of the spline 7 (the point 6 is a member), and the point stays in the member list.
     pub(crate) fn mover_move(&mut self, mover: &mut NodeMover) {
         if mover.moved {
             return;
         }
+        mover.base_old_list = None;
         let g = mover.node;
+        if let Some(set) = self.my_set(g) {
+            let links = &self.g_nodes[set].links;
+            mover.old_list = links.list_field();
+            mover.old_next = links.next().filter(|&n| n != set);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, set, Some(mover.target), None);
+            mover.moved = true;
+            return;
+        }
         let links = &self.g_nodes[g].links;
         mover.old_list = links.list_field();
         mover.old_next = links.next().filter(|&n| n != g);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(mover.target), None);
+        let base = self.offset_base(g);
+        if base != g {
+            let links = &self.g_nodes[base].links;
+            mover.base_old_list = links.list_field();
+            let next = links.next();
+            let next_of_next = next.and_then(|n| self.g_nodes[n].links.next());
+            if next_of_next != Some(base) {
+                mover.base_old_next = next;
+            }
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, base, Some(mover.target), None);
+        }
         mover.moved = true;
     }
 
     /// `DCM2_node_mover::move_back()` (0x68ac30, its part 0x688db0): a moved node goes back to its list, before its
-    /// old next node (or to the head, if it was alone). O(1).
+    /// old next node (or to the head, if it was alone). For a set member, the set goes back. Else the offset base goes
+    /// back first (if it is a different node), and then the node. Then +16, +32, and +40 become null. O(1) plus the
+    /// depth of the offset tree.
     pub(crate) fn mover_move_back(&mut self, mover: &mut NodeMover) {
         if !mover.moved {
             return;
         }
-        move_to_list(
-            &mut self.g_nodes,
-            &mut self.g_lists,
-            mover.node,
-            mover.old_list,
-            mover.old_next,
-        );
+        let g = mover.node;
+        if let Some(set) = self.my_set(g) {
+            move_to_list(
+                &mut self.g_nodes,
+                &mut self.g_lists,
+                set,
+                mover.old_list,
+                mover.old_next,
+            );
+        } else {
+            let base = self.offset_base(g);
+            if base != g {
+                move_to_list(
+                    &mut self.g_nodes,
+                    &mut self.g_lists,
+                    base,
+                    mover.base_old_list,
+                    mover.base_old_next,
+                );
+            }
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, mover.old_list, mover.old_next);
+        }
         mover.moved = false;
+        mover.base_old_list = None;
         mover.old_next = None;
+        mover.base_old_next = None;
     }
 
     /// `DCM2_idimension_system::check(dimension, kind, g1, g2, null, &changed)` (0x2dcf90) in the partition `p`. The

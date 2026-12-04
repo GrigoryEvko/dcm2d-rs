@@ -162,14 +162,20 @@ impl<F: Application> System<F> {
         };
         self.store_transform_substitutions(s);
         // `regenerate_scalable_parametrics` (0xab8e50): slot 226 of each member of the types 7 to 9. Slot 226 of a
-        // bi-scalable set is `DCM2_set_g_node::regenerate_parametrics` (0x95ccd0), which walks only the members of
-        // the set.
+        // scalable and of a bi-scalable set is `DCM2_set_g_node::regenerate_parametrics` (0x95ccd0), and of a
+        // uni-scalable set 0x73a550, which also calls `update_scale_direction_from_set` (0x73a350). The two act only
+        // on a member of the set that is not fixed (+140) and is a regenerated parametric
+        // (`a_regenerated_parametric(false)`).
         assert!(
             s.g.iter().all(|r| {
-                let kind = self.geometry(r.node).kind.0;
-                !(7..=9).contains(&kind) || (kind == 9 && self.set_members(r.node).is_empty())
+                !(7..=9).contains(&self.geometry(r.node).kind.0)
+                    || self
+                        .set_members(r.node)
+                        .iter()
+                        .all(|&m| self.g_nodes[m].fixed.0 == 0 || !self.a_regenerated_parametric(m, false))
             }),
-            "regenerate_scalable_parametrics (compute, 0x762f50) is not in the slice"
+            "regenerate_scalable_parametrics (compute, 0x762f50) of a regenerated parametric set member comes with \
+             task C.1jl"
         );
         // v93 and v110: two caches of the same state. A pass with f3 = 1 saves its failed state into the second.
         let first = self.try_state_cache(s, false);

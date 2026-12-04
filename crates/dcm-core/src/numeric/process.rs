@@ -1083,14 +1083,13 @@ impl<F: Application> System<F> {
     /// scale, and the angle scale, and keeps the reference point (0, 0). A pattern star (type 15)
     /// goes to the default of the switch: it keeps (0, 0) and 1.0 (measured with `gdb` in
     /// `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). An anisotropically scalable set (the types 8
-    /// and 9) gets the angle scale (+40) and the scale S (+80, [`NumericG::scale_scale`]). The byte +382
-    /// (`fix_components`) is clear in the slice.
+    /// and 9) gets the angle scale (+40) and the scale S (+80, [`NumericG::scale_scale`]). A scalable set (the type 7)
+    /// gets the angle scale only. The byte +382 (`fix_components`) is clear in the slice.
     ///
     /// # Panics
     ///
     /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a size, a scalar (13), a vector (14,
-    /// the default of the switch), a pattern star,
-    /// a linear pattern, or a bi-scalable set. Measured with `gdb` in the wide model 17773: the record of a fixed
+    /// the default of the switch), a pattern star, a linear pattern, or a set of the types 7 thru 9. Measured with `gdb` in the wide model 17773: the record of a fixed
     /// bi-scalable set with no member has the reference point (0, 0), +40 = S/(2π), +72 = 1.0, and +80 = S. The
     /// constructor of `DCM2_numeric_geometry` (0x74dca0) does not call `init_for_foa` for it.
     fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, scales: RecordScales, flagged: &[Id<DNode>]) {
@@ -1115,9 +1114,15 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 9 | 11..=16),
+            matches!(kind, 0..=3 | 5 | 7..=9 | 11..=16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
+        if kind == 7 {
+            // The case 7 (LABEL_8): the angle scale (+400 of the subdiagram) only.
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = angle_scale;
+            return;
+        }
         if kind == 14 {
             // The type 14 (`VECTOR`, the `DCM2_equal_der` of an equal derivative) has no case: the default of the
             // switch (LABEL_9) keeps the reference point (0, 0) and the angle scale 1.0 of the constructor.
@@ -1125,7 +1130,7 @@ impl<F: Application> System<F> {
             r.angle_scale = 1.0;
             return;
         }
-        if kind == 9 {
+        if matches!(kind, 8 | 9) {
             r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.angle_scale = angle_scale;
             r.scale_scale = scales.scale;

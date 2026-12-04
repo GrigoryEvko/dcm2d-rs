@@ -1132,6 +1132,47 @@ mod tests {
     }
 
     #[test]
+    fn the_clean_up_loops_put_the_members_at_the_position_of_the_set_in_their_sequence() {
+        let (mut s, p, g, _) = comsol(&UNIFORM);
+        s.fix(g);
+        assert!(s.process_spline_g_nodes(p));
+        let unknown = s.partitions[p].unknown;
+        let before = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        let set = before[0];
+        let members = s.set_members(set);
+        s.clean_up_g_lists(unknown);
+        let after = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert!(!s.g_nodes.contains(set));
+        // The set is the head of the unknown list: its members take its position, in the sequence of the member
+        // list, and the other nodes keep their sequence after them.
+        assert_eq!(after[..members.len()], members[..]);
+        let rest: Vec<_> = before[1..].iter().copied().filter(|&x| s.g_nodes.contains(x)).collect();
+        assert_eq!(after[members.len()..], rest[..]);
+    }
+
+    #[test]
+    fn the_node_mover_of_a_set_member_moves_the_set() {
+        use crate::model::list::NodeList;
+        use crate::system::check_d_node::NodeMover;
+        let (mut s, p, g, _) = comsol(&UNIFORM);
+        s.fix(g);
+        assert!(s.process_spline_g_nodes(p));
+        let unknown = s.partitions[p].unknown;
+        let set = nodes_of(&s.g_nodes, &s.g_lists, unknown)[0];
+        let members = s.set_members(set);
+        let member = members[1];
+        let target = s.g_lists.insert(NodeList::new());
+        let mut mover = NodeMover::new(member, target);
+        s.mover_move(&mut mover);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, target), vec![set]);
+        assert_eq!(s.set_members(set), members);
+        s.mover_move_back(&mut mover);
+        assert!(nodes_of(&s.g_nodes, &s.g_lists, target).is_empty());
+        assert!(nodes_of(&s.g_nodes, &s.g_lists, unknown).contains(&set));
+        assert_eq!(s.set_members(set), members);
+    }
+
+    #[test]
     fn a_fixed_spline_goes_into_an_internal_rigid_set_with_its_control_points() {
         let (mut s, p, g, points) = comsol(&UNIFORM);
         s.fix(g);
@@ -1154,9 +1195,11 @@ mod tests {
             assert_eq!(s.d_nodes[d].flags & 2, 2);
             assert!(s.bonds[s.d_nodes[d].bonds[0]].passive);
         }
-        // The clean up puts the members at the position of the set, in the sequence of the member list.
+        // The clean up puts each member, from the head of the member list, at the head of the list of the set. The
+        // loops of `clean_up_nodes` then reverse the sequence again.
         s.clean_up_set(set);
         assert!(!s.g_nodes.contains(set));
+        expected.reverse();
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown)[..5], expected[..]);
         assert_eq!(s.my_set(g), None);
     }

@@ -20,7 +20,7 @@ use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::failure::{FlaggedNodes, SeekFixed};
-use super::nodes::{GNode, VNode};
+use super::nodes::{FixedState, GNode, VNode};
 use super::prepare::maxsd;
 use super::{Globals, Partition, System};
 use crate::model::arena::Id;
@@ -427,6 +427,10 @@ impl<F: Application> System<F> {
             // Slot 244 of a set g node is its own function (0x9638c0 and 0x7345c0).
             return self.jiggle_set(g, jiggler, size, rotate);
         }
+        if self.is_external_equal_dist(g) {
+            // Slot 244 of a `DCM2_external_equal_dist` is its own function (0x4bd9c0).
+            return self.external_equal_dist_jiggle(g, jiggler, size, rotate);
+        }
         let node = &self.g_nodes[g];
         if self.geometries[node.geometry].type_bit & NOT_GEOMETRY != 0 || (node.fixed.0 as u32) <= 1 {
             return false;
@@ -434,6 +438,31 @@ impl<F: Application> System<F> {
         let factor = jiggler.factor();
         self.gm_jiggle(g, factor, size, rotate, false);
         jiggler.inc_jiggle_factor();
+        true
+    }
+
+    /// `DCM2_external_equal_dist::jiggle(jiggler, size, rotate)` (slot 244, 0x4bd9c0) of the size `g` of an external
+    /// equal distance. The result is `true` if the value moved. O(1).
+    ///
+    /// A fixed size (+140 = 0) does not move. Else the generator makes `make_transform1((0, 0), factor)`, the jiggler
+    /// counts one more, and the scalar freedom gets `set_value(value(true) + x, false)`, with x the x of the
+    /// translation. The base function (0x591920) does not move the size, because its geometry type has a bit of
+    /// 0xA703800, and it does not count.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 6287 (size 30): the jiggle of the resolved list gives the
+    /// numerator 3 to the size 52, and the next geometry gets 4.
+    pub fn external_equal_dist_jiggle(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return false;
+        }
+        let generator = PerturbationGenerator::new(&self.globals, size, rotate);
+        let factor = jiggler.factor();
+        let t = generator.make_transform1(Vec2::new(0.0, 0.0), factor);
+        jiggler.inc_jiggle_factor();
+        let state = self.globals.apply_state;
+        let scalar = self.equal_size_mut(g);
+        let value = scalar.value_in(state);
+        scalar.set_value_in(state, value + t.tx);
         true
     }
 

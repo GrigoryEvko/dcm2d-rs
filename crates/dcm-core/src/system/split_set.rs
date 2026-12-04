@@ -302,16 +302,16 @@ impl<F: Application> System<F> {
     /// alignment table, and the passive repository have no state in the port. O(m) in the members.
     ///
     /// `remove_members_from_set` (0x72db10) calls `DCM2_g_node::remove_set` (0x5e73c0) of each member, which clears
-    /// its set of the application. Then `DCM2_node_list::move_to_list` moves the members into the list of `g`: the
-    /// member list of a set child in `clean_up_nodes` holds only the originals that `restore_set_members` (0x95d290)
-    /// put there, and they take the position of `g` in their sequence, as for an internal set. Then the base erase
-    /// ([`Self::erase_plain_g_node`]) and the member list.
+    /// its set of the application. Then `DCM2_node_list::move_to_list` (0x730b20) moves each member, from the head,
+    /// to the head of the list of `g`: the member list of a set child in `clean_up_nodes` holds only the originals
+    /// that `restore_set_members` (0x95d290) put there, and they take the position of `g` in their sequence, as for an
+    /// internal set. Then the base erase ([`Self::erase_plain_g_node`]) and the member list.
     pub(super) fn erase_set_split_child(&mut self, g: Id<GNode>) {
         let members = self.set_members_list(g);
         let list = self.g_nodes[g].links.list_field();
         for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
             self.g_nodes[m].original_set = None;
-            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, Some(g));
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, None);
         }
         self.erase_plain_g_node(g);
         self.set_lists.remove(&members);

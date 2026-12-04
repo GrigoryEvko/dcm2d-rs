@@ -15,6 +15,7 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::nodes::{DNode, FixedState, GNode};
+use super::set_node::SetKind;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::resolve::s_index::SIndexCase;
@@ -498,7 +499,9 @@ impl<F: Application> System<F> {
     /// 3. A set that is not `RESOLVED` gives `true`.
     /// 4. `compute_set(T)` (0x960080) with T the identity: `single_bond_compute_case` (0x95ffa0) finds the first member
     ///    with a really active bond, and its first bond with no bit 1 of +296. With no such member, T stays the
-    ///    identity and the members do not move.
+    ///    identity and the members do not move. A d node of the type 40 (the symmetry transforms), a midpoint d node
+    ///    (slot 295, `midpoint`), or an angle (slot 105, `an_angle`) gives a transform. Each other d node, for example
+    ///    the DISTANCE of `DCM_check_type`, gives the result 0 and T stays the identity.
     /// 5. `reshape_parametrics(incremental)` (0x960570): each member that is a regenerated parametric
     ///    (`a_regenerated_parametric(false)`) gets `regenerate_during_compute(true, false)`, and with the incremental
     ///    argument (the byte +2 of the arguments) the set and the member get `mark_incremental`.
@@ -508,8 +511,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member with a really active bond (the transforms of `compute_set`), and for a conic member (its
-    /// `degenerate_conic` test): task C.1gm.
+    /// For the transforms of `compute_set` (a single bond of the type 40, a midpoint, or an angle), and for a conic
+    /// member (its `degenerate_conic` test): task C.1gm.
     pub(crate) fn rigid_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         if self.g_nodes[set].root_number == -1 {
             self.set_node_status(set, UNDER_DEF);
@@ -527,11 +530,16 @@ impl<F: Application> System<F> {
         if self.g_status(set) != RESOLVED {
             return true;
         }
-        assert!(
-            members.iter().all(|&m| self.no_really_active(m)),
-            "the transform of DCM2_set_g_node::compute_set (0x960080) of a member with a really active bond comes \
-             with task C.1gm"
-        );
+        if let Some(h) = self.single_bond_compute_case(set) {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
+            assert!(
+                kind.0 != 40 && kind != crate::model::kinds::ConstraintKind::MIDPOINT && !self.d_an_angle(d),
+                "the transform of DCM2_set_g_node::compute_set (0x960080) of a member with a really active bond of \
+                 the type {} comes with task C.1gm",
+                kind.0
+            );
+        }
         for &m in &members {
             if self.a_regenerated_parametric(m, false) {
                 let _ = self.regenerate_during_compute(m, true, false);
@@ -567,6 +575,23 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_set_g_node::single_bond_compute_case()` (0x95ffa0): the first member of the set, from the head of the
+    /// member list, with a really active bond (`no_really_active(false)` gives `false`), and then its first bond, from
+    /// the head, whose d node has no bit 1 of +296. With no such member, the result is `None`. O(m + b).
+    ///
+    /// # Panics
+    ///
+    /// If the member has no bond without the bit 1: the walk of the original does not stop at the end of the list.
+    pub(crate) fn single_bond_compute_case(&self, set: Id<GNode>) -> Option<Id<super::nodes::Bond>> {
+        let member = self.set_members(set).into_iter().find(|&m| !self.no_really_active(m))?;
+        let list = self.g_nodes[member].bonds;
+        let bond = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, list)
+            .into_iter()
+            .find(|&h| self.d_nodes[self.bonds[h].d_node].flags & D_BETWEEN_FIXED == 0)
+            .expect("a member with a really active bond has a bond with no bit 1 (single_bond_compute_case, 0x95ffa0)");
+        Some(bond)
+    }
+
     /// `DCM2_g_node::splitting_equivalent(other)` (0x48d310): the same geometry type, and for a point or a circle
     /// the same concentric class (+152, not 0), for a line or an ellipse the same identity class (+144, more than 0),
     /// and for the types 4 thru 10 and 18 thru 21 the same node. O(1).
@@ -585,14 +610,50 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::unresolvable_renormalised_bond()` (slot 251, 0x4005a0): a directed d node (slot 82) whose two
-    /// ends are in one set, and slot 369 of that set gives `false` (a rigid set: 0x95bf90 gives 0). O(1).
+    /// ends are in one set, and slot 369 of that set ([`Self::set_resolvable_renormalised_bond`]) gives `false`. O(1).
     pub(crate) fn unresolvable_renormalised_bond(&self, d: Id<DNode>) -> bool {
         if !self.d_directed(d) {
             return false;
         }
         let [h1, h2] = self.d_nodes[d].bonds;
-        let set = self.my_set(self.bonds[h1].g_node);
-        set.is_some() && set == self.my_set(self.bonds[h2].g_node)
+        let Some(set) = self.my_set(self.bonds[h1].g_node) else {
+            return false;
+        };
+        Some(set) == self.my_set(self.bonds[h2].g_node) && !self.set_resolvable_renormalised_bond(set, d)
+    }
+
+    /// `DCM2_d_node::always_resolvable_renormalised_bond()` (slot 252, 0x4004b0): a directed d node (slot 82) whose
+    /// first end is in a set, and slot 369 of that set gives `true`. O(1).
+    pub(crate) fn always_resolvable_renormalised_bond(&self, d: Id<DNode>) -> bool {
+        if !self.d_directed(d) {
+            return false;
+        }
+        let h1 = self.d_nodes[d].bonds[0];
+        self.my_set(self.bonds[h1].g_node)
+            .is_some_and(|set| self.set_resolvable_renormalised_bond(set, d))
+    }
+
+    /// Slot 369 of the set g node `set` for the d node `d`. O(1).
+    ///
+    /// - A rigid, a bi-scalable, or an anisotropic set: `DCM2_set_g_node::solvable_in_set` (0x95bf90) gives 0.
+    /// - A scalable set (`resolvable_renormalised_bond`, 0x7319f0): `d` is directed, its two ends are in `set`, and its
+    ///   type is 0 or 43.
+    /// - A uni-scalable set (0x731a70): `d` is directed, its two ends are in `set`, its type is 0, 1, or 43, and slot
+    ///   368 of the set (`scaling_bond`, [`Self::ani_scaling_bond`]) gives `true`.
+    pub(crate) fn set_resolvable_renormalised_bond(&self, set: Id<GNode>, d: Id<DNode>) -> bool {
+        let kind = self.app_set_data(set).kind;
+        if !matches!(kind, SetKind::Scalable | SetKind::UniScalable) || !self.d_directed(d) {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if self.my_set(self.bonds[h1].g_node) != Some(set) || self.my_set(self.bonds[h2].g_node) != Some(set) {
+            return false;
+        }
+        let t = self.d_nodes[d].kind.0;
+        if kind == SetKind::Scalable {
+            return t == 0 || t == 43;
+        }
+        (t <= 1 || t == 43) && self.ani_scaling_bond(set, d)
     }
 
     /// The byte +528 of the marker (+328) of the renormalised d node `d`: the constructor of the marker writes its
@@ -601,7 +662,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a renormalised d node with no marker.
-    fn renormalised_marker_angles(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn renormalised_marker_angles(&self, d: Id<DNode>) -> bool {
         let marker = self
             .split_nodes
             .renormalised
