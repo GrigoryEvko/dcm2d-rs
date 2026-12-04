@@ -297,6 +297,7 @@ impl<F: Application> System<F> {
             .chain(plan.repeating_symmetric_loops.iter().map(|r| &r.members))
             .chain(&plan.half_hotdog_loops)
             .chain(&plan.circle_case_9_loops)
+            .chain(&plan.self_symmetric_circle_loops)
             .chain(&plan.zero_radius_circle_loops)
             .chain(&plan.circle_symmetry_loops)
         {
