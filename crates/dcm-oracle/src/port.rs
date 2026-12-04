@@ -3653,7 +3653,7 @@ impl PortPlay {
             PortPointer::D(d) => system.last_evaluation_type_d(d),
             PortPointer::R(r) => system.last_evaluation_type_r(r),
             PortPointer::E(e) => system.last_evaluation_type_e(e),
-            PortPointer::P(p) => system.last_evaluation_type_p(p),
+            PortPointer::P(p) => system.last_evaluation_type_p_api(p),
             other => unreachable!("the step gives a node, not {other:?}"),
         })?;
         self.finish_return(&name, Some(Value::Int(result.into())));

@@ -440,8 +440,9 @@ pub unsafe extern "C" fn DCM_last_evaluation_type_e(
     unsafe { evaluation_type(ds, "DCM_last_evaluation_type_e", en.cast(), &[is_e]) }
 }
 
-/// `DCM_last_evaluation_type_p(ds, pn)` (0x39ae70): the manager (0x6971d0). A null p node gives the evaluation type of
-/// the system. The core makes no p node, thus each other pointer stops the process.
+/// `DCM_last_evaluation_type_p(ds, pn)` (0x39ae70): `dimension_system::last_evaluation_type(p_node *)` (0x3b7160). A
+/// null p node gives the evaluation type of the system. For a p node, the original reads outside the p node (refer to
+/// `System::last_evaluation_type_p_api`), thus each other pointer stops the process.
 ///
 /// # Safety
 ///
@@ -456,7 +457,7 @@ pub unsafe extern "C" fn DCM_last_evaluation_type_p(
         if pn.is_null() {
             return system.last_evaluation_type().into();
         }
-        ffi::DCM_evaluation_type(system.last_evaluation_type_p(p_node(system, NAME, pn)))
+        ffi::DCM_evaluation_type(system.last_evaluation_type_p_api(p_node(system, NAME, pn)))
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, ABORTED, work) }

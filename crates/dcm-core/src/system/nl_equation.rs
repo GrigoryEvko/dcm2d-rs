@@ -28,6 +28,24 @@ const D_SOLVED: i32 = 11;
 /// The constraint type 25, which `DCM2_variable_g_node::distance_variable` (0xb7d6c0) excludes.
 const TYPE_25: i32 = 25;
 
+/// The switch of [`System::cfp_derivative_value`] in [`System::cf_derivative_value`]. With `false`, the term of the
+/// variable of a p node stops by name, as before the port of the function.
+///
+/// It is `false` because of the solves after it. Measured on the 410 API models (size 30) that stopped at the function:
+/// with the switch, 1 model agrees, 406 stop at later named points, and 3 differ (the seeds 4190, 4527, and 4677). The
+/// function agrees with the original in these 3 models (`gdb` in 4527: each of the 16 calls gives 1 and the derivative
+/// 0.0, and each step of the variable writes `set_locked_help_parameter` two times, as in the port). The differences
+/// come later, in numeric subdiagrams with no p node term and no variable of a p node: in 4190 the first Newton solve
+/// of `solve_constraints(check, rank, count)` (0x766e70) of a subdiagram of points and lines fails in the port and
+/// succeeds in the original, and in 4527 and 4677 the original calls `store_part_od_set` (0xaca180) in a resolve that
+/// the port does not do. TODO(task C.1jb follow-up): find these two causes, then make the switch `true`.
+const CFP_DERIVATIVE: bool = false;
+
+/// The residual of a result `(success, r)` of the residual of an e node, or `None` for a failure. O(1).
+const fn ok_residual((ok, r): (bool, f64)) -> Option<f64> {
+    if ok { Some(r) } else { None }
+}
+
 /// The values that `DCM_value` gives during a callback of a solve of `system`: [`System::variable_value`] of each
 /// public variable.
 #[derive(Debug)]
@@ -212,16 +230,18 @@ impl<F: Application> System<F> {
     ///
     /// If the callback does not give `DCM_EQUATION_OK`: the finite difference of the residual (`step_in_variable`,
     /// 0x2d4090) comes with task B.2 (the finite difference of a non-linear term). Also for the term of the variable of
-    /// a p node (`DCM2_cfp_node::derivative_value`, task B.2, part p).
+    /// a p node while the switch `CFP_DERIVATIVE` is `false`, and for the panics of [`Self::cfp_derivative_value`].
     #[must_use]
-    pub fn cf_derivative_value(&self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
-        // The term of the variable of a p node is a `DCM2_cfp_node`: its slot 30 is 0x2d4a10, a finite difference
-        // of the residual with `set_value` steps of the variable.
-        assert!(
-            !self.is_var_para_variable(v),
-            "DCM2_cfp_node::derivative_value (0x2d4a10) of the term of a p node comes with task B.2 (part p, the p \
-             nodes on curves)"
-        );
+    pub fn cf_derivative_value(&mut self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
+        if self.is_var_para_variable(v) {
+            if !CFP_DERIVATIVE {
+                panic!(
+                    "DCM2_cfp_node::derivative_value (0x2d4a10) of the term of a p node comes with task B.2 (part p, \
+                     the p nodes on curves)"
+                );
+            }
+            return self.cfp_derivative_value(e, v);
+        }
         let node = &self.e_nodes[e];
         let term = node
             .terms
@@ -245,6 +265,91 @@ impl<F: Application> System<F> {
              difference of a non-linear term)"
         );
         Some(d)
+    }
+
+    /// `DCM2_cfp_node::derivative_value(&d)` (slot 30, 0x2d4a10) of the term of the variable `v` of a p node P in the e
+    /// node `e`: a central finite difference of the residual (slot 84 of the e node, [`Self::e_residual`]) with steps
+    /// of the variable. The result is the derivative, or `None` for a failure. O(t) in the terms, with three or four
+    /// residual callbacks.
+    ///
+    /// C is the curve of P (`DCM2_p_node::parametric`, the cfp node +96 is its geometry), and x is the value of `v`
+    /// (`DCM2_variable_g_node::value`, read again before each step).
+    ///
+    /// 1. A variable of the application (its geometry has a frustum pointer) on a curve with `requires_parameter`
+    ///    (slot 84: the types 4, 5, 6, 20, and 21, or a curve with an extension) asks the application first
+    ///    (`DCM2_equation_coefficient::derivative`). The variable of a p node has no frustum pointer in the port.
+    /// 2. The limits of C (slot 66, `parametric_limits(&hi, &lo)`).
+    /// 3. The step h = `maxsd(√a, |x|·√a)` with a the parametric accuracy of C (slot 187, +440, from the inline
+    ///    `DCM2_cfp_node::step_in_variable`, 0x2d4160).
+    /// 4. x + h (`set_value`, [`Self::public_variable_set_value`]), then r1. With limits and a value of `v` out of
+    ///    [lo, hi], r1 fails with no callback. Then x − 2h (the step `h·−2`), r2 in the same way, and x + h again.
+    /// 5. With r1 and r2: the derivative is `−(r1 − r2)/(h·−2)` if the tolerance T is not more than |r2 − r1|, else
+    ///    0.0. T is the linear resolution (manager globals +88), or the relative resolution (+104) for an angle
+    ///    equation (slot 153). Else r0 is the residual at the value of step 4: with r1 and r0 the derivative is `(r1 −
+    ///    r0)/h`, with r0 and r2 `(r0 − r2)/h`, and else the result is a failure.
+    ///
+    /// # Panics
+    ///
+    /// For step 1 with a variable of the application (task B.2, part p), and for the panics of
+    /// [`Self::help_parameter_limits`] and of the residual.
+    pub fn cfp_derivative_value(&mut self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
+        let Some(VNode::D(d)) = self.public_variable(v).dimension else {
+            unreachable!("the variable of a p node has its d node");
+        };
+        let p = self
+            .var_para_pnode(d)
+            .expect("the d node of the variable of a p node has its p node");
+        let curve = self.bonds[self.p_nodes.nodes[p].bond].g_node;
+        let kind = u32::try_from(self.geometry(curve).kind.0).unwrap_or(u32::MAX);
+        let requires_parameter = kind <= 21 && (0x34_0070 >> kind) & 1 != 0;
+        assert!(
+            self.geometry(v).app.is_null() || !requires_parameter,
+            "DCM2_equation_coefficient::derivative (0x45d510) of DCM2_cfp_node::derivative_value (0x2d4a10) of a \
+             variable of the application comes with task B.2 (part p, the p nodes on curves)"
+        );
+        let limits = self.help_parameter_limits(curve, "DCM2_cfp_node::derivative_value (0x2d4a10)");
+        let r = self.globals.resolutions;
+        let root = d3u::maths::sqrt(limits.accuracy(r.relative));
+        let h = crate::branch::maxsd(root, self.variable_value(v).abs() * root);
+        // `comisd` with `jnb` (0x2d4d78 and 0x2d4e3e): a NaN value is out of the limits.
+        let out_of_limits = |s: &Self| {
+            let x = s.variable_value(v);
+            let inside = x >= limits.lo && limits.hi >= x;
+            limits.limited && !inside
+        };
+        let step = |s: &mut Self, delta: f64| {
+            let x = s.variable_value(v);
+            s.public_variable_set_value(v, x + delta);
+        };
+        step(self, h);
+        let r1 = if out_of_limits(self) {
+            None
+        } else {
+            ok_residual(self.e_residual(e))
+        };
+        let minus_two_h = h * -2.0;
+        step(self, minus_two_h);
+        let r2 = if out_of_limits(self) {
+            None
+        } else {
+            ok_residual(self.e_residual(e))
+        };
+        step(self, h);
+        if let (Some(r1), Some(r2)) = (r1, r2) {
+            let tolerance = if self.angle_equation(e) { r.relative } else { r.linear };
+            // `comisd T, |r2 − r1|` with `jbe` (0x2d4cbf): a NaN difference gives the quotient.
+            return Some(if crate::branch::jbe(tolerance, (r2 - r1).abs()) {
+                -(r1 - r2) / minus_two_h
+            } else {
+                0.0
+            });
+        }
+        let r0 = ok_residual(self.e_residual(e))?;
+        match (r1, r2) {
+            (Some(r1), _) => Some((r1 - r0) / h),
+            (None, Some(r2)) => Some((r0 - r2) / h),
+            (None, None) => None,
+        }
     }
 
     /// `DCM2_cf_node::thresholds(&low, &tolerance)` (0x2d41e0) of the cf node of a variable: the low tolerance (+40 of
@@ -396,7 +501,7 @@ mod tests {
 
     #[test]
     fn the_derivative_of_a_non_linear_term_is_the_callback_and_the_thresholds_of_a_free_variable() {
-        let (s, v, e) = system();
+        let (mut s, v, e) = system();
         assert_eq!(s.cf_derivative_value(e, v), Some(1.0));
         assert_eq!(
             s.app.take_log(),

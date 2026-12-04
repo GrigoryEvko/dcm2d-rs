@@ -19,8 +19,10 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
 use crate::system::System;
+use crate::system::compute::NOT_GEOMETRY_BITS;
 use crate::system::effectively_fixed::geometries_coincident;
 use crate::system::nodes::{DNode, FixedState, GNode};
+use crate::system::type_classes::{GComp, TypeClass};
 use dcm_frustum::app::Application;
 
 /// The type bits of the set nodes (`0x4000380`): the scalable sets and the sets
@@ -48,6 +50,16 @@ struct PlPruner {
     flagged: HashSet<Id<DNode>>,
 }
 
+/// The flag of the selector of the analysis of one set (`DCM2_auto_reset_flag` of `stack_nodes_to_analyse`): the type
+/// classes and the g nodes with the flag.
+#[derive(Debug, Default)]
+struct ClassFlag {
+    /// The classes with the flag
+    classes: HashSet<Id<TypeClass>>,
+    /// The g nodes with the flag
+    nodes: HashSet<Id<GNode>>,
+}
+
 /// The type bits of the geometries (`0xF047F`): the test before `analyse_node` (0x4fa5a0)
 const GEOMETRY_TYPE_BITS: u32 = 0xF_047F;
 
@@ -73,28 +85,35 @@ impl<F: Application> System<F> {
     ///
     /// The stack of the used d nodes (the fourth argument of `analyse_node`) serves all the nodes of the call.
     ///
+    /// The argument F of `prune_redundant_constraints(F)` is `skip`: a node with the flag F is skipped as a node with
+    /// the flag of the call. The analysis of the unknown list gives null (an empty `skip`), and the analysis of one set
+    /// gives the flag of the pre-resolved nodes. The concentric set pruner runs only in the analysis of the unknown
+    /// list (the byte +24).
+    ///
     /// # Panics
     ///
     /// For each path that no measured model reaches (task K.3).
-    pub(super) fn ctf_prune_redundant_constraints(&mut self, ctf: &Ctf) {
+    pub(super) fn ctf_prune_redundant_constraints(&mut self, ctf: &Ctf, skip: &HashSet<Id<GNode>>) {
         if nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown).is_empty() {
             return;
         }
-        self.ctf_concentric_set_pruner(ctf);
+        if ctf.set.is_none() {
+            self.ctf_concentric_set_pruner(ctf);
+        }
         let analyse = self.ctf_stack_nodes_to_analyse(ctf);
         let mut stack = self.ctf_points_on_parametrics_last(analyse);
         let mut flag = HashSet::new();
         let mut solved: Vec<Id<GNode>> = Vec::new();
         let mut used: Vec<Id<DNode>> = Vec::new();
         while let Some(g) = stack.pop() {
-            if flag.contains(&g) {
+            if flag.contains(&g) || skip.contains(&g) {
                 continue;
             }
             let identicals = self.ctf_filter_out_unsolvable(self.stack_identicals(g));
             let geometry = self.geometry(g);
             let kind = geometry.kind;
             if geometry.type_bit & SET_TYPE_BITS != 0 {
-                self.ctf_analyse_set(g, &mut solved, &mut used);
+                self.ctf_analyse_set(g, ctf.set.is_some(), &mut solved, &mut used);
             } else if geometry.type_bit & GEOMETRY_TYPE_BITS != 0
                 || Self::ctf_pattern_kind(kind)
                 || kind == GeometryKind::T_NODE
@@ -158,28 +177,195 @@ impl<F: Application> System<F> {
         stack
     }
 
-    /// `stack_nodes_to_analyse(stack)` (0x4f54b0) of an object with no set (+56 is null): each node of the unknown
-    /// list, from the head, that is free (+140 is not 0) goes on the stack. A star g node (slot 130) is skipped, and a
-    /// pattern node (the types 16 and 17) needs a bond whose d node is a star d node (slot 279). O(n · b).
+    /// `stack_nodes_to_analyse(stack)` (0x4f54b0). O(n · b).
+    ///
+    /// With no set (+56 is null): each node of the unknown list, from the head, that is free (+140 is not 0) goes on
+    /// the stack. A star g node (slot 130) is skipped, and a pattern node (the types 16 and 17) needs one of its
+    /// active bonds (the count +16 of the list +168, from the head) with a star d node (slot 279).
+    ///
+    /// With the set S of the analysis of one set, and with `use_type_classes` (the manager globals byte +16, option
+    /// 1038100, or option 10510 more than 0): [`Self::ctf_select_by_type_classes`]. Else each node of the unknown list,
+    /// from the head, with the same skips, and with a pattern node that needs a star d node whose `gact_node` or
+    /// `goth_node` has the graph node S: [`Self::ctf_set_candidate`] gives the node on the stack. A fixed node also
+    /// goes on the stack.
     pub(super) fn ctf_stack_nodes_to_analyse(&self, ctf: &Ctf) -> Vec<Id<GNode>> {
+        if let Some(set) = ctf.set
+            && self.use_type_classes()
+        {
+            return self.ctf_select_by_type_classes(ctf, set);
+        }
         let mut stack = Vec::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
             if self.g_nodes[g].star.is_some() {
                 continue;
             }
-            if Self::ctf_pattern_kind(self.geometry(g).kind) {
-                let star = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-                    .into_iter()
-                    .any(|h| self.star_of_d(self.bonds[h].d_node).is_some());
-                if !star {
-                    continue;
-                }
+            if Self::ctf_pattern_kind(self.geometry(g).kind) && !self.ctf_pattern_starred(g, ctf.set) {
+                continue;
             }
-            if self.g_nodes[g].fixed != FixedState::FIXED {
+            match ctf.set {
+                None => {
+                    if self.g_nodes[g].fixed != FixedState::FIXED {
+                        stack.push(g);
+                    }
+                }
+                Some(set) => stack.extend(self.ctf_set_candidate(g, set)),
+            }
+        }
+        stack
+    }
+
+    /// The test of a pattern node `g` of `stack_nodes_to_analyse` (0x4f54b0) and of the selector
+    /// (`flag_constrained_type_classes`, 0x4f4f00): one of the active bonds of `g`, from the head, has a star d node
+    /// (slot 279). With the set S of the analysis, the star also needs a `gact_node` or a `goth_node` whose graph node
+    /// is S. O(b).
+    fn ctf_pattern_starred(&self, g: Id<GNode>, set: Option<Id<GNode>>) -> bool {
+        self.active_bonds(g).into_iter().any(|h| {
+            self.star_of_d(self.bonds[h].d_node).is_some_and(|star| {
+                set.is_none_or(|s| {
+                    self.graph_node(self.gact_node(star)) == s || self.graph_node(self.goth_node(star)) == s
+                })
+            })
+        })
+    }
+
+    /// The node that `stack_nodes_to_analyse` (0x4f54b0, `LABEL_133`) pushes for a node `g` of the unknown list in the
+    /// analysis of the set S. O(m) in the members of a set.
+    ///
+    /// - A node that is not a set: `g` if it has none of the type bits 0xA703800 (the nodes that are not geometry).
+    /// - S: nothing.
+    /// - Another set: `g`, or the head of its member list if slot 233 (`single_active_node`) is `true`.
+    fn ctf_set_candidate(&self, g: Id<GNode>, set: Id<GNode>) -> Option<Id<GNode>> {
+        if self.geometry(g).type_bit & SET_TYPE_BITS == 0 {
+            return (self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0).then_some(g);
+        }
+        if g == set {
+            return None;
+        }
+        if self.single_active_node(g) {
+            self.set_members(g).first().copied()
+        } else {
+            Some(g)
+        }
+    }
+
+    /// The type class part of `stack_nodes_to_analyse` (0x4f54b0) in the analysis of the set S, with
+    /// `DCM2_selector_of_g_nodes_to_analyse::flag_constrained_type_classes` (0x4f4f00). O(m · c) for m members and the
+    /// classes c of their walks.
+    ///
+    /// One flag F holds the classes and the nodes. For each member M of S, from the head of the member list, the
+    /// direction class (`direction_class`, 0xb37320), the position class (`point_class`), and the type class
+    /// (`DCM2_g_node::type_class`, 0xb39120) of M, in this sequence, in the active types table of the partition of M:
+    /// a class C with no flag gets the flag, and the walk of its type nodes ([`Self::ctf_flag_class_nodes`]). Then
+    /// each class C that is not null gets `flag_constrained_type_classes(C)` ([`Self::ctf_flag_constrained_classes`]).
+    ///
+    /// At the end, each node of the unknown list with the flag, from the head, goes on the stack: for a set whose slot
+    /// 233 (`single_active_node`) is `true`, the head of its member list.
+    ///
+    /// # Panics
+    ///
+    /// For a type class of a member that is null: `flag_constrained_type_classes` reads its items with no test of
+    /// null. And for the types tables that are not complete.
+    fn ctf_select_by_type_classes(&self, ctf: &Ctf, set: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flag = ClassFlag::default();
+        for m in self.set_members(set) {
+            let tt = self.active_tt(self.partition_of(m));
+            let classes = [
+                self.type_classes.type_class(m, GComp::DIRECTION, tt),
+                self.type_classes.type_class(m, GComp::POSITION, tt),
+                self.type_classes
+                    .type_class(m, GComp::of_kind(self.geometry(m).kind), tt),
+            ];
+            for (k, class) in classes.into_iter().enumerate() {
+                let Some(c) = class else {
+                    assert!(
+                        k < 2,
+                        "flag_constrained_type_classes (0x4f4f00) of a member with no type class in \
+                         stack_nodes_to_analyse (0x4f54b0) reads a null class"
+                    );
+                    continue;
+                };
+                if flag.classes.insert(c) {
+                    self.ctf_flag_class_nodes(c, set, &mut flag);
+                }
+                self.ctf_flag_constrained_classes(c, set, &mut flag);
+            }
+        }
+        let mut stack = Vec::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
+            if !flag.nodes.contains(&g) {
+                continue;
+            }
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 && self.single_active_node(g) {
+                stack.extend(self.set_members(g).first().copied());
+            } else {
                 stack.push(g);
             }
         }
         stack
+    }
+
+    /// The walk of the type nodes of the class `c` (the list +72, from the head) of the selector, in the analysis of
+    /// the set S. O(t · b) for t type nodes. For the graph node N of the g node of each type node:
+    ///
+    /// - N with the flag, or a star g node (slot 130): skipped.
+    /// - A pattern node (the types 16 and 17): skipped if it fails [`Self::ctf_pattern_starred`] with S.
+    /// - A node that is not a set: flagged if it has none of the type bits 0xA703800.
+    /// - S: skipped. Another set: flagged, unless slot 233 (`single_active_node`) is `true` and its member list is
+    ///   empty.
+    fn ctf_flag_class_nodes(&self, c: Id<TypeClass>, set: Id<GNode>, flag: &mut ClassFlag) {
+        for &member in &self.type_classes.class(c).members {
+            let n = self.graph_node(member);
+            if flag.nodes.contains(&n) || self.g_nodes[n].star.is_some() {
+                continue;
+            }
+            if Self::ctf_pattern_kind(self.geometry(n).kind) && !self.ctf_pattern_starred(n, Some(set)) {
+                continue;
+            }
+            let bits = self.geometry(n).type_bit;
+            let flagged = if bits & SET_TYPE_BITS == 0 {
+                bits & NOT_GEOMETRY_BITS == 0
+            } else {
+                n != set && !(self.single_active_node(n) && self.set_members(n).is_empty())
+            };
+            if flagged {
+                flag.nodes.insert(n);
+            }
+        }
+    }
+
+    /// `DCM2_selector_of_g_nodes_to_analyse::flag_constrained_type_classes(c, F)` (0x4f4f00) in the analysis of the set
+    /// S. O(i · t) for i bond items and t type nodes.
+    ///
+    /// The bond items of `c` (the list +104), from the head, up to the first passive item (+52): the class of the
+    /// other item of the same d node (+80, its class +8 → +24) with no flag gets the flag and the walk of its type
+    /// nodes ([`Self::ctf_flag_class_nodes`]). Then, for an item with a third g node (slot 29, `gthird`: the hub of a
+    /// rigid star), the type class of that node (`DCM2_g_node::type_class`) gets the same steps.
+    fn ctf_flag_constrained_classes(&self, c: Id<TypeClass>, set: Id<GNode>, flag: &mut ClassFlag) {
+        for &t in &self.type_classes.class(c).items {
+            let item = self
+                .type_classes
+                .item(t)
+                .expect("a bond item of a type class is not erased");
+            if item.passive {
+                break;
+            }
+            let other = item.partner.and_then(|o| self.type_classes.item(o)).map(|o| o.class);
+            if let Some(o) = other
+                && flag.classes.insert(o)
+            {
+                self.ctf_flag_class_nodes(o, set, flag);
+            }
+            if let Some(hub) = item.rigid_star_hub {
+                let tt = self.active_tt(self.partition_of(hub));
+                if let Some(h) = self
+                    .type_classes
+                    .type_class(hub, GComp::of_kind(self.geometry(hub).kind), tt)
+                    && flag.classes.insert(h)
+                {
+                    self.ctf_flag_class_nodes(h, set, flag);
+                }
+            }
+        }
     }
 
     /// `filter_out_unsolvable(stack)` (0x4d1030): the stack keeps each node whose set (`my_set`) is null, fixed (+140
@@ -474,6 +660,7 @@ mod tests {
             p,
             unknown: partition.unknown,
             d_lists: [partition.dimensions; 4],
+            set: None,
         }
     }
 
@@ -522,7 +709,7 @@ mod tests {
     #[test]
     fn the_loop_analyses_the_free_point() {
         let (mut s, ctf, [a, b], d) = coincident_points();
-        s.ctf_prune_redundant_constraints(&ctf);
+        s.ctf_prune_redundant_constraints(&ctf, &HashSet::new());
         // `analyse_node` of the free point: the identical walk (the component 0) marks the COINCIDENT, and the bond
         // stack is empty, because the identity gives the bonds of the fixed point without the COINCIDENT.
         assert_eq!(s.d_nodes[d].number, 1);
@@ -537,7 +724,7 @@ mod tests {
         assert!(s.ctf_all_components_fixed(a) && s.ctf_all_components_fixed(b));
         assert!(s.ctf_is_all_used(d));
         // Step 2 has nothing to analyse: the free point is fixed, and its only bond is used.
-        s.ctf_prune_redundant_constraints(&ctf);
+        s.ctf_prune_redundant_constraints(&ctf, &HashSet::new());
         assert_eq!(s.d_nodes[d].number, 1);
     }
 

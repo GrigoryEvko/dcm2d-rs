@@ -233,6 +233,38 @@ impl<F: Application> System<F> {
         if normalise { direction.normalised() } else { direction }
     }
 
+    /// The scale direction of a uni- or a bi-scalable set in the present view: slot 77 or slot 78 of its geometry with
+    /// `(true, true)`. O(1).
+    ///
+    /// The direction of [`Self::aniso_set_direction`] turns by the rotation (c, s) of the transform of the geometry
+    /// (`DCM2_geometry::transform`) when the apply state is not 0: x' = c·x + s·y and y' = c·y − s·x.
+    ///
+    /// - With a cache: the cached direction turns (the packed sums `(s·y) + (c·x)` and `(c·y) + (−s·x)`), with no
+    ///   normalise.
+    /// - With no cache (`external_aniso_scal_set_dir(true, true)`, 0x5bb850): the direction of the application turns
+    ///   only if (c, s) is not exactly (1, 0) (`apply_tr_rotation_to`, 0x5b98a0), then `D3U_vec2::normalise`.
+    pub(crate) fn aniso_set_direction_turned(&self, g: Id<GNode>) -> Vec2 {
+        let view = self.bond_globals().view;
+        let turn = view.state.0 != 0;
+        let transform = || self.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+        if let Some(d) = self.g_nodes[g].app_set.as_deref().and_then(|d| d.direction) {
+            if !turn {
+                return d;
+            }
+            let t = transform();
+            return Vec2::new((t.s * d.y) + (t.c * d.x), (t.c * d.y) + ((-t.s) * d.x));
+        }
+        let (_, raw) = self.app.scale_direction(self.geometry(g).app);
+        let mut d = Vec2::new(raw[0], raw[1]);
+        if turn {
+            let t = transform();
+            if t.c != 1.0 || t.s != 0.0 {
+                d = Vec2::new((t.c * d.x) + (d.y * t.s), ((-t.s) * d.x) + (d.y * t.c));
+            }
+        }
+        d.normalised()
+    }
+
     /// Slot 47 of a g node (`update_scaling_centre_cache`) in the refresh of the scaling centres
     /// (`DCM2_g_node_list::update_scaling_centre_cache`, 0x725da0). O(1).
     ///

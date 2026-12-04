@@ -118,7 +118,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the block of the sets and of the cases.
-    pub(super) fn ctf_fixed_occ_walk(&mut self, p: Id<Partition>, fixed_sets: &HashSet<Id<GNode>>) {
+    pub(super) fn ctf_fixed_occ_walk(
+        &mut self,
+        p: Id<Partition>,
+        between: [Id<crate::model::list::NodeList<DNode>>; 2],
+        fixed_sets: &HashSet<Id<GNode>>,
+    ) {
         let partition = &self.partitions[p];
         let data = partition.global_data;
         let unknown = partition.unknown;
@@ -129,7 +134,7 @@ impl<F: Application> System<F> {
         let sets = data.sets != 0 || data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets != 0;
         let pre_resolved = if sets {
             let pre_resolved = self.fo_set_pre_resolve(p);
-            self.fo_analyse_sets(unknown, &pre_resolved, fixed_sets);
+            self.fo_analyse_sets(p, between, &pre_resolved, fixed_sets);
             pre_resolved
         } else {
             HashSet::new()
@@ -168,9 +173,8 @@ impl<F: Application> System<F> {
             }
         }
         self.fo_case_7(&nodes);
-        if sets {
-            self.fo_set_member_identicals(unknown);
-        }
+        self.fo_set_member_identicals(unknown);
+        self.fo_regenerate_set_parametrics(unknown);
     }
 
     /// The block of the sets of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 385 thru 852), with a set
@@ -277,33 +281,31 @@ impl<F: Application> System<F> {
         pre_resolved
     }
 
-    /// The analysis of each set of the unknown list after the block of the sets (decompiled lines 853 thru 878): a set
-    /// (the type bits 0x4000380) with no flag of the block and with all its components fixed in the analysis
-    /// (`fixed_sets`, the flag v323), and with no frozen member, gets its own `DCM2_constrained_to_fixed` and
-    /// `prune_redundant_constraints`. O(n · m).
-    ///
-    /// # Panics
-    ///
-    /// For such a set: the analysis of one set comes with task C.1gm.
+    /// The analysis of each set of the unknown list after the block of the sets (decompiled lines 853 thru 878), from
+    /// the head: a set (the type bits 0x4000380) with no flag of the block (`pre_resolved`, v325) and that does not
+    /// have all its components fixed in the analysis (`fixed_sets`, v323), with members and with no frozen member
+    /// (+140 is 1), gets [`Self::ctf_set_analysis`] with the flag of the block. With "use best code" (the manager
+    /// globals byte +19), only a rigid set (the type 10). O(n · a) for the cost a of one analysis.
     fn fo_analyse_sets(
-        &self,
-        unknown: Id<crate::model::list::NodeList<GNode>>,
+        &mut self,
+        p: Id<Partition>,
+        between: [Id<crate::model::list::NodeList<DNode>>; 2],
         pre_resolved: &HashSet<Id<GNode>>,
         fixed_sets: &HashSet<Id<GNode>>,
     ) {
+        let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if !self.is_app_set(g) || pre_resolved.contains(&g) || fixed_sets.contains(&g) {
+            if !self.is_app_set(g)
+                || (self.globals.use_best_code && self.geometry(g).kind != GeometryKind::SET)
+                || pre_resolved.contains(&g)
+                || fixed_sets.contains(&g)
+            {
                 continue;
             }
-            let frozen = self
-                .set_members(g)
-                .iter()
-                .any(|&m| self.g_nodes[m].fixed == FixedState::FROZEN);
-            assert!(
-                frozen || self.set_members(g).is_empty(),
-                "the DCM2_constrained_to_fixed of one set in DCM2_prune_constrained_to_fixed (0x4fc030) comes with \
-                 task C.1gm"
-            );
+            let members = self.set_members(g);
+            if !members.is_empty() && members.iter().all(|&m| self.g_nodes[m].fixed != FixedState::FROZEN) {
+                self.ctf_set_analysis(p, between, g, pre_resolved);
+            }
         }
     }
 
@@ -320,8 +322,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set that is not rigid with members: `regenerate_parametrics` (slot 226, decompiled lines 1989 thru 2003)
-    /// comes with task C.1gm. Also for the panics of [`Self::fo_prune`].
+    /// For the panics of [`Self::fo_prune`].
     fn fo_set_member_identicals(&mut self, unknown: Id<crate::model::list::NodeList<GNode>>) {
         for s in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             if !self.is_app_set(s) {
@@ -367,10 +368,36 @@ impl<F: Application> System<F> {
                     }
                 }
             }
+        }
+    }
+
+    /// The end of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 1988 thru 2003): without "use best
+    /// code" (the manager globals byte +19), each set of the unknown list that is not rigid (the type bits 0x4000380,
+    /// the type is not 10), from the head, gets slot 226 (`regenerate_parametrics`). O(n · m).
+    ///
+    /// `DCM2_set_g_node::regenerate_parametrics` (0x95ccd0, the types 7 and 9) acts only on a free member (+140 is not
+    /// 0) with `a_regenerated_parametric(false)`. The type 8 (`DCM2_uni_scalable_set_g_node`, 0x73a550) then calls
+    /// `update_scale_direction_from_set` (0x73a350), which also acts only for such a member.
+    ///
+    /// # Panics
+    ///
+    /// For such a member: `regenerate_during_compute` and the field +296 of the member come with task B.3.
+    fn fo_regenerate_set_parametrics(&self, unknown: Id<crate::model::list::NodeList<GNode>>) {
+        if self.globals.use_best_code {
+            return;
+        }
+        for s in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if !self.is_app_set(s) || self.geometry(s).kind == GeometryKind::SET {
+                continue;
+            }
+            let regenerated = self
+                .set_members(s)
+                .into_iter()
+                .any(|m| self.g_nodes[m].fixed != FixedState::FIXED && self.a_regenerated_parametric(m, false));
             assert!(
-                self.geometry(s).kind.0 == 10 || self.set_members(s).is_empty(),
-                "regenerate_parametrics (slot 226) of a set that is not rigid in DCM2_prune_constrained_to_fixed \
-                 (0x4fc030) comes with task C.1gm"
+                !regenerated,
+                "regenerate_parametrics (slot 226, 0x95ccd0) of a regenerated parametric member of a scalable set in \
+                 DCM2_prune_constrained_to_fixed (0x4fc030) comes with task B.3"
             );
         }
     }

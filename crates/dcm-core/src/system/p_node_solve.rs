@@ -312,6 +312,46 @@ impl<F: Application> System<F> {
         self.p_nodes.var_para.get(&d).copied()
     }
 
+    /// `DCM2_d_node::set_dimension_value(value, false)` (slot 117, 0x404660) of the PARAMETER_VALUE (46) d node `d` of
+    /// the variable of the terms of a p node. O(1).
+    ///
+    /// The p node P is `DCM2_g_node::parameter_node(g, d)` of the g node of the first bond of `d`: the p node of
+    /// `d` ([`Self::var_para_pnode`]). A free P (+248 is not 0) gives the value to the end of its bond (+112,
+    /// `DCM2_h_node::dim_end`): `DCM2_dim_end::set_locked_help_parameter(value)` (0x389970). The help parameter (+24)
+    /// gets `set_value(map_to_parametric_limits(value))` (slots 15 and 30, with the limits of the curve of P and the
+    /// tolerance E of the manager globals +104), its dword +32 becomes 1, and bit 0 of the flag word +36 of the end is
+    /// set. The clone p node of P (+152) is null in the port.
+    ///
+    /// # Panics
+    ///
+    /// If `d` has no p node, and for an end with a help point that is not a help parameter (task B.2, part p).
+    pub fn var_para_set_dimension_value(&mut self, d: Id<super::nodes::DNode>, value: f64) {
+        let p = self
+            .var_para_pnode(d)
+            .expect("the PARAMETER_VALUE d node of a variable has its p node");
+        if self.p_nodes.nodes[p].fixed == super::nodes::FixedState::FIXED {
+            return;
+        }
+        let h = self.p_nodes.nodes[p].bond;
+        let curve = self.bonds[h].g_node;
+        let owner = self.bonds[h].d_node;
+        let i = usize::from(self.d_nodes[owner].bonds[0] != h);
+        let limits = self.help_parameter_limits(curve, "DCM2_dim_end::set_locked_help_parameter (0x389970)");
+        let (state, tol) = (self.globals.apply_state, self.globals.resolutions.relative);
+        let data = &mut self.d_nodes[owner].data;
+        assert!(
+            data.vectors[i].is_none(),
+            "DCM2_dim_end::set_locked_help_parameter (0x389970) of a help vector comes with task B.2 (part p, the p \
+             nodes on curves)"
+        );
+        if let Some(end) = data.parameters[i].as_mut() {
+            let t = end.help.map_to_parametric_limits(value, limits, tol);
+            end.help.set_value(state, t);
+            end.help.dword_32 = 1;
+            end.mask |= 1;
+        }
+    }
+
     /// `DCM2_d_node::lock_help_points(d, g)` (0x856560) for a geometry `g` of the d node `d` with dimension data
     /// that is not single-geometry data: refer to [`Self::set_help_point_lock`]. O(1).
     fn lock_help_point(&mut self, d: Id<super::nodes::DNode>, g: Id<GNode>) {
@@ -712,6 +752,34 @@ mod tests {
         s.clean_up_listed_g_node(v);
         assert!(s.g_nodes.get(v).is_none());
         assert!(s.e_nodes[e].terms.iter().all(|t| t.variable != v));
+    }
+
+    #[test]
+    fn the_term_of_a_p_node_gets_a_central_difference_and_locks_the_help_parameter() {
+        let (mut s, _, [p20, _]) = system();
+        s.app.equations.insert(30, (1, -0.25));
+        let e = s.add_e(AppPtr::from_addr(30)).expect("an equation");
+        assert_eq!(s.add_p_term(AppPtr::from_addr(31), e, p20), 1);
+        s.p_node_before_preprocess(p20);
+        let v = s.p_nodes.nodes[p20].variable.expect("the variable +144");
+        let dcm_types::handles::AnyNode::V(handle) = crate::system::delete::v_handle(v) else {
+            panic!("a variable has a v handle")
+        };
+        s.app.residual_terms.insert(30, vec![(handle, 2.0)]);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let x = s.variable_value(v);
+        let _ = s.app.take_log();
+        let d = s.cfp_derivative_value(e, v).expect("a derivative");
+        // r = 2x − 0.25 is linear: the central difference gives 2 up to the rounding of the steps.
+        assert!((d - 2.0).abs() < 1.0e-6, "{d}");
+        let log = s.app.take_log();
+        assert_eq!(log.iter().filter(|l| l.starts_with("equation_residual")).count(), 2);
+        // The steps x + h, x − 2h, and x + h bring the variable back to x, up to the rounding.
+        assert!((s.variable_value(v) - x).abs() < 1.0e-12);
+        // The free p node locks the help parameter of the end of its bond (the ellipse, the end 1 of the coincident).
+        let d10 = s.bonds[s.p_nodes.nodes[p20].bond].d_node;
+        let end = s.d_nodes[d10].data.parameters[1].expect("the end");
+        assert_eq!((end.help.dword_32, end.mask & 1), (1, 1));
     }
 
     #[test]

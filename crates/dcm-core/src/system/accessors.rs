@@ -285,6 +285,29 @@ impl<F: Application> System<F> {
             _ => EvaluationType::NotEval as i32,
         }
     }
+
+    /// `dimension_system::last_evaluation_type(p_node *)` (0x3b7160), the method of `DCM_last_evaluation_type_p`
+    /// (0x39ae70) for a p node that is not null. O(1).
+    ///
+    /// The call at 0x3b7258 goes to `DCM2_idim_sys_manager::last_evaluation_type(DCM2_t_node *)` (0xaf85a0), not to the
+    /// p node method (0x6971d0, [`Self::last_evaluation_type_p`]). That function reads the p node as a g node:
+    /// `DCM2_g_node::not_computed` (0x5f5da0) reads the statuses +496, +500, and +504, and the incremental bit is bit 3 of
+    /// +488. A p node has 0x108 bytes, thus these reads are outside the p node, and the result depends on the heap of
+    /// the original. In the API models of the seeds 1551, 2367, and 3793 (size 30), the original gives 4 for a p node
+    /// with the public status 10 (in 1551 the call at 0x3b7258 does not reach 0x6971d0, measured with `gdb`), and the
+    /// p node method gives 2 or 0.
+    ///
+    /// # Panics
+    ///
+    /// Always: the port has no model of the memory after a p node (task B.2, part p).
+    #[must_use]
+    pub fn last_evaluation_type_p_api(&self, p: Id<PNode>) -> i32 {
+        let _ = &self.p_nodes.nodes[p];
+        panic!(
+            "DCM_last_evaluation_type_p (0x3b7160) reads a p node through the t node method (0xaf85a0), outside the \
+             p node: the result depends on the heap of the original (task B.2, part p)"
+        )
+    }
 }
 
 #[cfg(test)]
