@@ -205,6 +205,54 @@ pub fn t_e_conp_1d(a1: &BondData, a2: &mut BondData, t: &mut Transform2d) -> TSt
     }
 }
 
+/// `DCM2_t_e_conp_1d_1a(a1, a2, a3, T)` (0x450da0) with the CONCENTRIC bond `a1`, the DISTANCE bond `a2`, and the
+/// angle bond `a3` (the classes 4, 0, and 1 of `ellipse_compute_from_three`). O(k) in the iterations of the solve.
+///
+/// 1. `DCM2_t_pa_l_a(a3, T)` turns the ellipse. A failure gives `Failed`.
+/// 2. T gets the translation v = `gm_value_f(a1)` − `gm_value(a1)` (`then_translate`).
+/// 3. A copy of `a2` gets a copy of its geometry that moves (`DCM2_copy_geometry`, `load_geom(copy, false)`), and
+///    T moves the copy (`DCM2_gm_transform`).
+/// 4. The alias of the partner of the copy selects the construction: a point gives [`t_e_p_scale`], and the other
+///    aliases (but a line) give the status of step 1. Else the result is the worse of the two statuses. The
+///    dimension data of the copy goes back to `a2`, as in [`t_e_conp_1d`].
+///
+/// Measured with `gdb` in `cad_31025_30`: the path of `ellipse_compute_from_three` goes to this function and then to
+/// `t_e_p_scale`.
+///
+/// # Panics
+///
+/// For a line partner (`t_e_l_scale`, 0x450a20, task B.3), and for the panics of [`t_e_p_scale`].
+pub fn t_e_conp_1d_1a(a1: &BondData, a2: &mut BondData, a3: &BondData, t: &mut Transform2d) -> TStatus {
+    let turned = super::line_curve::t_pa_l_a(a3, t);
+    if turned == TStatus::Failed {
+        return turned;
+    }
+    let centre = a1.gm_value();
+    t.then_translate(a1.gm_value_f() - centre);
+    let view = a2.globals.view;
+    let mut b = *a2;
+    b.load_geom(
+        BondGeometry {
+            copy: true,
+            ..*a2.moving()
+        },
+        false,
+    );
+    if let Some(m) = b.moving.as_mut() {
+        m.apply_transform(t, &view);
+    }
+    let scaled = match b.gm_alias_f() {
+        GeometryKind::POINT => {
+            let status = t_e_p_scale(&mut b, t);
+            a2.dimension = b.dimension;
+            status
+        }
+        GeometryKind::LINE => not_ported("t_e_l_scale", 0x45_0a20, "B.3"),
+        _ => return turned,
+    };
+    turned.worse(scaled)
+}
+
 /// `t_e_p_scale(b, T)` (0x450280) of a bond `b` with a plain ellipse that moves and a point partner: the scale s of
 /// the two radii and the parameter t of the help point that put the point at the distance of the bond. The result is
 /// [`TStatus::Exact`] or [`TStatus::Failed`]. O(k) in the iterations of the solve.

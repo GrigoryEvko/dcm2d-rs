@@ -345,13 +345,13 @@ impl<F: Application> System<F> {
     ///    internal equal distances. 1 pattern star and 6 v records give `false` for 3 coincidents, one type 48, and
     ///    two types 47. Each other case gives r.
     ///
-    /// Slot 266 of a g node is not 0 only for a `DCM2_equal_size` (0x47f780 gives the node). Slot 112 is not 0 only
-    /// for a `DCM2_patt2d_star` (0x35c810). That class is a `DCM2_rigid_star_node` (constructor 0x7aa010), and the
-    /// port has no 2D pattern (`DCM_add_pattern_2d` comes with task B.4).
+    /// Slot 266 of a g node is not 0 only for a `DCM2_equal_size` (0x47f780 gives the node). Slot 112 (+896, the call
+    /// at 0xab7ba6) is not 0 only for a `DCM2_patt2d_star` (0x35c810): a star of the kind
+    /// [`crate::system::star::StarKind::Pattern2d`]. Thus a symmetry star or a pattern star in the records gives r.
     ///
     /// # Panics
     ///
-    /// For a rigid star record in step 2, and for the panics of [`Self::scalable_components`].
+    /// For the panics of [`Self::scalable_components`].
     #[must_use]
     pub fn scale_row_allowed(&self, s: &Subdiagram) -> bool {
         let p = self.subdiagram_partition(s);
@@ -361,15 +361,14 @@ impl<F: Application> System<F> {
         if self.scalable_components(s).is_none() {
             return false;
         }
-        let (mut points, mut lines, mut equal_sizes, pattern_stars) = (0, 0, 0, 0);
+        let (mut points, mut lines, mut equal_sizes, mut pattern_stars) = (0, 0, 0, 0);
         for r in s.g.iter().chain(&s.fixed) {
+            let star = self.g_nodes[r.node].star.as_ref().map(|x| x.kind);
             match self.geometry(r.node).kind.0 {
                 0 => points += 1,
                 1 => lines += 1,
                 _ if self.g_nodes[r.node].equal_size.is_some() => equal_sizes += 1,
-                _ if self.g_nodes[r.node].rigid_star.is_some() => {
-                    not_in_slice("patt2d_star (slot 112) of a rigid star in scale_row_allowed", 0xab_7ba6)
-                }
+                _ if star == Some(crate::system::star::StarKind::Pattern2d) => pattern_stars += 1,
                 _ => return true,
             }
         }

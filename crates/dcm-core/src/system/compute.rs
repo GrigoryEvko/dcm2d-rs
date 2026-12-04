@@ -951,6 +951,146 @@ impl<F: Application> System<F> {
         root
     }
 
+    /// The root of three bonds of an ellipse `g`: `DCM2_ellipse_set_g_g_g_root(g, h1, h2, h3, ok)` (0x9449b0). O(1).
+    ///
+    /// As [`Self::ellipse_set_g_g_root_keep`] with the solver `(3, ok)` and three bonds: the root of the solver is
+    /// `ellipse_root_from_three` (0x58daf0).
+    ///
+    /// # Panics
+    ///
+    /// As the loader.
+    pub fn ellipse_set_g_g_g_root_keep(&mut self, g: Id<GNode>, h: [Id<Bond>; 3], ok: Option<&mut bool>) -> i32 {
+        let bonds = h.map(|x| self.load_into_bond(x, false).0);
+        let mut solver = GeometrySolver::new(bonds.into());
+        solver.apply = true;
+        solver.translate_only = true;
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        let root = root_with_flag(&mut solver, ok);
+        let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
+        for (x, data) in h.into_iter().zip(data) {
+            self.store_bond_roots(x, data);
+        }
+        root
+    }
+
+    /// Move an ellipse `g` with three bonds: `DCM2_ellipse_set_g_g_g_compute(g, h1, h2, h3, root, prop, T, null)`
+    /// (0x2fb8f0). The construction writes T, and the caller applies it. `prop` has no effect. O(1) plus the
+    /// construction.
+    ///
+    /// 1. The solver `(3, geometry of g)` (the internal freedoms 3) gets the root `root`, and a copy of the geometry
+    ///    of `g` (`DCM2_copy_geometry`).
+    /// 2. `load_hnodes_into_geometry_solver` (0x2f87a0): each bond comes from the loader (d node slot 326) with the
+    ///    node `g` and the value, and gets the copy (`load_geom(copy, false)`). A loader that gives `false` gives
+    ///    `Failed`. The port does the writes of the three loaders first ([`Self::load_into_bond_writes`]), as
+    ///    [`Self::variable_circle_set_g_g_g_compute`] does. The status of the values is the worse `value_t_status`
+    ///    (slot 96): `Exact` for a d node with no value node.
+    /// 3. The dword +224 of bond 0 (m) gets `ellipse_three_distance_mode` if the three bonds have the classes
+    ///    0, 1, and 4.
+    /// 4. The result is the worse of `compute(T)` (`ellipse_compute_from_three`) and the status of step 2.
+    ///
+    /// # Panics
+    ///
+    /// For an m that is not 0 (`DCM2_t_e_conp_1dx_1a`, 0x44f740, task B.3), and as the loader and the construction.
+    pub fn ellipse_set_g_g_g_compute(
+        &mut self,
+        g: Id<GNode>,
+        h: [Id<Bond>; 3],
+        root: i32,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        let writes = h.map(|x| self.load_into_bond_writes(x, true));
+        let mut bonds = Vec::with_capacity(3);
+        for (x, w) in h.into_iter().zip(&writes) {
+            let (mut b, ok) = self.load_written_into_bond_with_node(x, g, true, w);
+            if !ok {
+                return TStatus::Failed;
+            }
+            let copy = BondGeometry {
+                copy: true,
+                ..self.bond_geometry(g)
+            };
+            b.load_geom(copy, false);
+            bonds.push(b);
+        }
+        let st = TStatus::Exact.worse(TStatus::Exact).worse(TStatus::Exact);
+        let classes = [0, 1, 2].map(|i| bonds[i].classify_type());
+        let partner = |class: i32| classes.iter().position(|&c| c == class).map(|i| self.partner(h[i]));
+        if let (Some(angle), Some(distance), Some(concentric)) = (partner(1), partner(0), partner(4)) {
+            assert!(
+                self.ellipse_three_distance_mode(g, angle, distance, concentric) == 0,
+                "DCM2_t_e_conp_1dx_1a (0x44f740) of the dword +224 of ellipse_compute_from_three comes with task B.3"
+            );
+        }
+        let mut solver = GeometrySolver::new(bonds);
+        solver.translate_only = true;
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        solver.root = root;
+        let r = solver.compute(t);
+        let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
+        drop(solver);
+        for (x, data) in h.into_iter().zip(data) {
+            self.store_bond_help_parameters(x, data);
+        }
+        r.worse(st)
+    }
+
+    /// The dword +224 (m) of `load_hnodes_into_geometry_solver` (0x2f87a0) for an ellipse `g` with three bonds: the
+    /// partners of the angle bond (the class 1), of the DISTANCE bond (0), and of the CONCENTRIC bond (4). O(n + b)
+    /// in the resolvable sets of `constrained_to`.
+    ///
+    /// 1. A DISTANCE partner that is not an alias point (`a_alias_point`): a line gives 2 if it is `parallel` to `g`
+    ///    (the parallel class +148), else 1 if it is `perpendicular`, else 0. Other types give 0.
+    /// 2. Else, with an angle partner that is not a line: 0.
+    /// 3. A point DISTANCE partner: the angle partner must be `constrained_to(concentric, true)` by a COINCIDENT
+    ///    (the type 6 at +236), and `constrained_to(distance, true)` by a COINCIDENT. A circle (2 or 12): the same,
+    ///    with the `concentric_point(distance, false)` of the circle in the second test. Else 0. Each other type
+    ///    has no test.
+    /// 4. Then 1 if the angle partner is `parallel` to `g`, else 2 if it is `perpendicular`, else 0.
+    fn ellipse_three_distance_mode(
+        &self,
+        g: Id<GNode>,
+        angle: Id<GNode>,
+        distance: Id<GNode>,
+        concentric: Id<GNode>,
+    ) -> i32 {
+        let parallel = |a: Id<GNode>| {
+            let c = self.g_nodes[a].classes[0];
+            c != 0 && self.g_nodes[g].classes[0] == c
+        };
+        let coincident = |a: Id<GNode>, b: Option<Id<GNode>>| {
+            b.and_then(|b| self.constrained_to(a, b))
+                .is_some_and(|d| self.d_nodes[d].kind == ConstraintKind::COINCIDENT)
+        };
+        if !self.a_alias_point(distance) {
+            if self.geometry(distance).kind != GeometryKind::LINE {
+                return 0;
+            }
+            return if parallel(distance) {
+                2
+            } else {
+                i32::from(self.perpendicular(distance, g))
+            };
+        }
+        if self.geometry(angle).kind != GeometryKind::LINE {
+            return 0;
+        }
+        let tested = match self.geometry(distance).kind.0 {
+            0 => Some(Some(distance)),
+            2 | 12 => Some(self.concentric_point(distance, false)),
+            _ => None,
+        };
+        if let Some(second) = tested
+            && !(coincident(angle, Some(concentric)) && coincident(angle, second))
+        {
+            return 0;
+        }
+        if parallel(angle) {
+            1
+        } else {
+            2 * i32::from(self.perpendicular(angle, g))
+        }
+    }
+
     /// Move an ellipse `g` with two bonds: `DCM2_ellipse_set_g_g_compute(g, h1, h2, root, prop, T, null)`
     /// (0x2fb4f0). The construction writes T, and the caller applies it. O(n) in the bonds of the node, plus the
     /// construction.

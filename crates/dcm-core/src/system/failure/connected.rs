@@ -2156,7 +2156,7 @@ impl<F: Application> System<F> {
     /// The search goes through the set of `a` from the top of its stack, and through the first n bonds of each node
     /// (n is the active count +16). The first bond with its partner in the set of `b` gives its d node. If no bond
     /// agrees, the search goes through the set of `b` in the same sequence, with the set of `a` as the target.
-    fn constrained_to(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Id<DNode>> {
+    pub(crate) fn constrained_to(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Id<DNode>> {
         let set_a = self.resolvable_set(a);
         let set_b = self.resolvable_set(b);
         let in_a: FlaggedNodes = set_a.iter().copied().collect();

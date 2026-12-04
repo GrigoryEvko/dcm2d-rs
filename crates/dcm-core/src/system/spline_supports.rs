@@ -479,18 +479,59 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_underdef_g_status_calc::check_if_has_translation(T, true, rotated)` (0xb635d0) of a transform with a
-    /// scale that is not the identity.
+    /// scale that is not the identity: `true` if no point is the fixed point of T. O(n) in the n points.
+    ///
+    /// 1. d becomes `maxsd(L, d)` with the linear resolution L, and v = −((0, 0) + (tx, ty)).
+    /// 2. With a > |c| (`ucomisd` with `cmova`, thus a NaN keeps it), `rotated` becomes `false`.
+    /// 3. λ is slot 28 of the scale (λ1), and q = (λ + λ)·c − λ·λ − 1.0.
+    /// 4. If E > |q| (manager globals +104) or `rotated` is `false`: v becomes v · (1.0 / (λ − 1.0)).
+    /// 5. Else w = v − λ·(c·v.x − s·v.y, c·v.y + s·v.x) (`addsubpd`), and e = −2.0·log10(|λ − 1.0|). With f =
+    ///    −log10(1.0 − c) if 1.0 > c, else 15.0: the exponent x is −0.0 if e < 0 and c is not less than 1.0, else
+    ///    −(15.0 − max(f, e)) with e = 0 for e < 0 (`comisd f, e` with `ja` selects f). Then 10^x · 10.0 replaces
+    ///    d if it is more, and v becomes w / q.
+    /// 6. Each point from index 0 (slot 50): `false` if d is more than |length(p − v)| (`comisd` with `ja`). Else the
+    ///    result is `true`.
+    ///
+    /// Measured with `gdb` in `cad_22306_30` (the iso scale of kind 1, with `rotated` false): step 4.
     ///
     /// # Panics
     ///
-    /// Always: the path with `a2` true (the centre of a scaled rotation, 0xb63615 thru 0xb6380d) comes with task B.3.
+    /// For an orthogonal scale (kind 2), whose slot 28 the port does not measure (task B.3).
     fn check_if_has_scaled_translation(&self, t: &Transform2d, calc: &RegeneratedCalc, rotated: bool) -> bool {
-        let _ = (self, calc);
-        panic!(
-            "check_if_has_translation (0xb635d0) of a transform with the scale kind {} (a2 true, a3 {rotated}) comes \
-             with task B.3",
+        use d3u::maths::{log10, pow};
+        assert!(
+            t.scale.kind() == 1,
+            "check_if_has_translation (0xb635d0) of a transform with the scale kind {} comes with task B.3",
             t.scale.kind()
         );
+        let linear = self.globals.resolutions.linear;
+        let mut d = if linear > calc.d { linear } else { calc.d };
+        let mut v = (Vec2::new(0.0, 0.0) + Vec2::new(t.tx, t.ty)) * -1.0;
+        let rotated = rotated && crate::branch::jbe(calc.a, t.c.abs());
+        let lambda = t.scale.lambda1();
+        let q = (lambda + lambda) * t.c - lambda * lambda - 1.0;
+        if self.globals.resolutions.relative > q.abs() || !rotated {
+            v = v * (1.0 / (lambda - 1.0));
+        } else {
+            let turned = Vec2::new(t.c * v.x - t.s * v.y, t.c * v.y + t.s * v.x);
+            let w = v - Vec2::new(turned.x * lambda, turned.y * lambda);
+            let e = -2.0 * log10((lambda - 1.0).abs());
+            let exponent = if 0.0 > e && crate::branch::jbe(1.0, t.c) {
+                -0.0
+            } else {
+                let e = if 0.0 > e { 0.0 } else { e };
+                let f = if 1.0 > t.c { -log10(1.0 - t.c) } else { 15.0 };
+                -(if f > e { 15.0 - f } else { 15.0 - e })
+            };
+            let bound = pow(10.0, exponent) * 10.0;
+            if bound > d {
+                d = bound;
+            }
+            v = Vec2::new(w.x / q, w.y / q);
+        }
+        calc.dependees
+            .iter()
+            .all(|&g| crate::branch::jbe(d, (self.dependee_point(g) - v).length().abs()))
     }
 
     /// `DCM2_underdef_g_status_calc::check_if_has_translation(T, false, true)` (0xb635d0) of a geometry vector of

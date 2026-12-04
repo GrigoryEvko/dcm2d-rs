@@ -24,9 +24,6 @@ use crate::system::type_classes::{GComp, TypeClass};
 
 /// The bit 0 of the d node flag word (+296): an identity (`DCM2_g_node::identity_dnode`, 0x5ead40)
 const D_IDENTITY: u32 = 1;
-/// The identity level at which the walk of `symmetric_to` (0xae0730) calls the template
-/// `store_all_active<DCM2_symmetry_to_given_axis>` (0xae0ecf): the original has three levels of its own loop
-const SYMMETRY_WALK_LEVELS: usize = 3;
 
 impl<F: Application> System<F> {
     /// `DCM2_g_node::symmetric_to(axis, false, &d, false, false)` (0xae0730) of `g`: the node that is symmetric to `g`
@@ -41,13 +38,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::self_symmetric`] (a node that is not a point or a line), and as [`Self::symmetry_to_axis_walk`].
+    /// As [`Self::self_symmetric`] (a node that is not a point or a line).
     pub(crate) fn symmetric_to(&self, g: Id<GNode>, axis: Id<GNode>) -> Option<(Id<GNode>, Option<Id<DNode>>)> {
         if self.self_symmetric(g, axis) {
             return Some((g, None));
         }
         let mut stack = Vec::new();
-        self.symmetry_to_axis_walk(g, None, axis, 0, &mut stack);
+        self.symmetry_to_axis_walk(g, None, axis, &mut stack);
         let &h = stack.last()?;
         let d = self.bonds[h].d_node;
         let star = self
@@ -57,8 +54,8 @@ impl<F: Application> System<F> {
         Some((partner, Some(d)))
     }
 
-    /// The walk of [`Self::symmetric_to`] (0xae0730, decompiled lines 263 thru 579) on the node `n` at the identity
-    /// level `level`, without the d node `skip` (the identity bond of the level before). O(n + b) in the identicals.
+    /// The walk of [`Self::symmetric_to`] (0xae0730, decompiled lines 263 thru 579) on the node `n`, without the d
+    /// node `skip` (the identity bond of the level before). O(n + b) in the identicals.
     ///
     /// For each of the first (active count, list +16) bonds h of the bond list (+168) of `n`, with its d node D:
     ///
@@ -68,18 +65,12 @@ impl<F: Application> System<F> {
     ///    (`DCM2_d_node::ignore`), and whose axis (slot 287) has the identity class (+144, more than 0) of `axis`:
     ///    h goes onto `stack` if the class of `n` is 0 or less, or is not the class of the other node of h.
     ///
-    /// # Panics
-    ///
-    /// For an identity bond at the fourth level: the original calls the template
-    /// `store_all_active<DCM2_symmetry_to_given_axis>` (0xae0ecf), which comes with task B.4.
-    fn symmetry_to_axis_walk(
-        &self,
-        n: Id<GNode>,
-        skip: Option<Id<DNode>>,
-        axis: Id<GNode>,
-        level: usize,
-        stack: &mut Vec<Id<Bond>>,
-    ) {
+    /// The original has three identity levels of its own loop. At the fourth level it calls the template
+    /// `store_all_active<DCM2_symmetry_to_given_axis>(filter, stack, D)` (0xae0ecf, the function 0xae19e0) on the
+    /// other node: the same steps, with `identity_dnode` (0x5ead40, the bit 0 of +296) and the filter `is_true`
+    /// (0xae1930, the star test and the class of the axis). The template unrolls three levels and then calls itself,
+    /// thus the walk has no last level.
+    fn symmetry_to_axis_walk(&self, n: Id<GNode>, skip: Option<Id<DNode>>, axis: Id<GNode>, stack: &mut Vec<Id<Bond>>) {
         for h in self.active_bonds(n) {
             let d = self.bonds[h].d_node;
             if Some(d) == skip {
@@ -87,12 +78,7 @@ impl<F: Application> System<F> {
             }
             let other = self.other_node(h);
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                assert!(
-                    level < SYMMETRY_WALK_LEVELS,
-                    "store_all_active<DCM2_symmetry_to_given_axis> (0xae0ecf) of the fourth identity level in \
-                     DCM2_g_node::symmetric_to (0xae0730) comes with task B.4"
-                );
-                self.symmetry_to_axis_walk(other, Some(d), axis, level + 1, stack);
+                self.symmetry_to_axis_walk(other, Some(d), axis, stack);
             } else if self.d_nodes[d].kind == ConstraintKind::SYMMETRY && self.symmetry_star_about(d, axis) {
                 let class = self.g_nodes[n].identity_class;
                 if class <= 0 || class != self.g_nodes[other].identity_class {

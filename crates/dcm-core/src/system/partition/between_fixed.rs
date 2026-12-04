@@ -1921,61 +1921,70 @@ impl<F: Application> System<F> {
     /// `make_constraint`, and no `process_new_constraint`. The `DCM2_h_type_class_data` (+72) of the two bonds of
     /// each new d node is null after the make (472 makes read), thus slot 210 made no bond data in the measure.
     ///
+    /// The sub classes: a slot for each of the `n_equiv_sub_classes` (0xb36bb0) sub classes of `g`, and the sub class
+    /// of each bond comes from [`equiv_sub_class`]. An equivalence other than 1 (the decompiled lines 297 to 347) makes
+    /// the d node of the bond's type (+236) if `DCM2_geometry::equivalent(P, c, F, c)` (0x5cab40,
+    /// [`Self::geometrically_equivalent`]) is true, with bit 2 of +296 and with no circle root. Measured with `gdb`
+    /// in `cad_4930_30` (the profile `cad`, `passify_all_active` of `DCM2_g_node::resolve`): three calls for a
+    /// circle, each with one bond of the equivalence 512 (`index_of_equiv_sub_class` gives the sub class 0), thus no
+    /// second loop.
+    ///
     /// # Panics
     ///
-    /// For the paths that no measure has (task K.3): a `g` that is not a line (`n_equiv_sub_classes`, 0xb36bb0), an
-    /// equivalence other than the direction 1 (the sub class at 0x903ef1, and `DCM2_geometry::equivalent` at
-    /// 0x904109), a new d node that counts as alignment specified (`process_new_constraint`, 0x85d640), and a system
-    /// d node of the stack that is not between fixed.
+    /// For the paths that no measure has (task K.3): a geometry type or an equivalence that [`equiv_sub_class`] does
+    /// not have, a new d node that counts as alignment specified (`process_new_constraint`, 0x85d640), and a system
+    /// d node of the stack that is not between fixed. Also for the panics of [`Self::geometrically_equivalent`].
     pub(crate) fn rearrange_bf_equivalences(&mut self, g: Id<GNode>) {
         let kind = self.geometry(g).kind;
-        assert!(
-            kind == GeometryKind::LINE,
-            "n_equiv_sub_classes (0xb36bb0) of a geometry of the type {} in rearrange_bf_equivalences (0x903e20) comes \
-             with task K.3",
-            kind.0
-        );
         let active = self.active_bonds(g);
-        // The first loop. Each bond of the port goes into the sub class 0 of the line.
-        let mut slot = None;
+        // The first loop: the first bond of each sub class goes into its slot.
+        let mut slots: [Option<Id<Bond>>; 2] = [None; 2];
         let mut second = false;
         for &h in &active {
-            if !self.bf_direction_equivalence(h) {
+            let Some(c) = self.bf_equivalence(h) else {
                 continue;
-            }
+            };
+            let slot = &mut slots[equiv_sub_class(kind, c)];
             if slot.is_some() {
                 second = true;
             } else {
-                slot = Some(h);
+                *slot = Some(h);
             }
         }
-        let Some(first) = slot.filter(|_| second) else {
+        if !second {
             return;
-        };
-        let target = self.partner(first);
+        }
         let p = self.partition_of(g);
         let list = self.partitions[p].system_dimensions;
         let mut stack = Vec::new();
         for &h in &active {
-            if !self.bf_direction_equivalence(h) {
+            let Some(c) = self.bf_equivalence(h) else {
                 continue;
-            }
+            };
+            let first = slots[equiv_sub_class(kind, c)].expect("the first loop fills the slot of each sub class");
+            let target = self.partner(first);
             let other = self.partner(h);
             if other == target {
                 continue;
             }
-            let view = self.bond_globals().view;
-            let angular = self.globals.resolutions.angular;
-            let (gf, gp) = (self.bond_geometry(target), self.bond_geometry(other));
-            let kind = if geometries_parallel(&gf, &gp, angular, &view) {
-                ConstraintKind::PARALLEL
-            } else if geometries_perpendicular(&gf, &gp, angular, &view) {
-                ConstraintKind::PERPENDICULAR
+            let made = if c == GComp::DIRECTION {
+                let view = self.bond_globals().view;
+                let angular = self.globals.resolutions.angular;
+                let (gf, gp) = (self.bond_geometry(target), self.bond_geometry(other));
+                if geometries_parallel(&gf, &gp, angular, &view) {
+                    ConstraintKind::PARALLEL
+                } else if geometries_perpendicular(&gf, &gp, angular, &view) {
+                    ConstraintKind::PERPENDICULAR
+                } else {
+                    // The jump to the label 23 at 0x9043c1: no make, and the bond stays.
+                    continue;
+                }
+            } else if self.geometrically_equivalent(other, c, target) {
+                self.d_nodes[self.bonds[h].d_node].kind
             } else {
-                // The jump to the label 23 at 0x9043c1: no make, and the bond stays.
                 continue;
             };
-            let d = self.make_constraint(target, other, kind, list);
+            let d = self.make_constraint(target, other, made, list);
             self.set_alignment(d);
             assert!(
                 !self.count_as_alignment_specified(d),
@@ -1984,10 +1993,12 @@ impl<F: Application> System<F> {
             );
             self.update_type_classes_of_new_d(p, d);
             self.d_nodes[d].flags |= BETWEEN_FIXED;
-            let pair = self.bonds[h].pair.expect("a bond of a between-fixed d node has a pair");
-            let root = self.alignment_root_of(&[first, pair]);
-            let writes = self.globals.root_writes;
-            self.set_circle_root_to(d, root, writes, 0);
+            if c == GComp::DIRECTION {
+                let pair = self.bonds[h].pair.expect("a bond of a between-fixed d node has a pair");
+                let root = self.alignment_root_of(&[first, pair]);
+                let writes = self.globals.root_writes;
+                self.set_circle_root_to(d, root, writes, 0);
+            }
             stack.push(h);
         }
         while let Some(h) = stack.pop() {
@@ -2011,30 +2022,35 @@ impl<F: Application> System<F> {
     }
 
     /// The test of a bond in the two loops of [`Self::rearrange_bf_equivalences`] (0x903e20, decompiled lines 98 to
-    /// 127 and 145 to 156). The result is `true` if the partner is fixed (+140 is 0) and `equivalence_constraining(d,
-    /// true)` (0x27b420) gives the direction (1), which `index_of_equiv_sub_class` (0xb367c0) of a line puts into the
-    /// sub class 0. A partner that is not fixed (0x903f46) or a d node with no equivalence (0x903f5a) gives `false`:
-    /// the loops go to the next bond. The function reads the partner first. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For an equivalence other than 1 (the offset 1024 of a line is the sub class 1, 0x903ef1, and the second loop
-    /// calls `DCM2_geometry::equivalent` at 0x904109): task K.3.
-    fn bf_direction_equivalence(&self, h: Id<Bond>) -> bool {
+    /// 127 and 145 to 156): the equivalence `equivalence_constraining(d, true)` (0x27b420) of the d node if the
+    /// partner is fixed (+140 is 0). A partner that is not fixed (0x903f46) or a d node with no equivalence (0x903f5a)
+    /// gives `None`: the loops go to the next bond. The function reads the partner first. O(1).
+    fn bf_equivalence(&self, h: Id<Bond>) -> Option<GComp> {
         let other = self.partner(h);
         if self.g_nodes[other].fixed != FixedState::FIXED {
-            return false;
+            return None;
         }
-        let d = self.bonds[h].d_node;
-        match self.equivalence_constraining(d, true) {
-            None => false,
-            Some(GComp::DIRECTION) => true,
-            Some(comp) => panic!(
-                "the equivalence {} in rearrange_bf_equivalences (0x903ef1, DCM2_geometry::equivalent at 0x904109) \
-                 comes with task K.3",
-                comp.0
-            ),
-        }
+        self.equivalence_constraining(self.bonds[h].d_node, true)
+    }
+}
+
+/// `DCM2_g_node::index_of_equiv_sub_class(c)` (0xb367c0) of a geometry of the type `kind`: a point has the sub class
+/// 0 (the component 512), a line the sub classes 0 (1) and 1 (1024), and a circle (the types 2 and 12) the sub
+/// classes 0 (512) and 1 (2). `n_equiv_sub_classes` (0xb36bb0) gives 1 for a point and 2 for a line or a circle. O(1).
+///
+/// # Panics
+///
+/// For the other types and for a component that is not in a sub class of the type (the original gives −1, and the
+/// caller indexes the array with it): task K.3.
+fn equiv_sub_class(kind: GeometryKind, c: GComp) -> usize {
+    match (kind.0, c.0) {
+        (0, 512) | (1, 1) | (2 | 12, 512) => 0,
+        (1, 1024) | (2 | 12, 2) => 1,
+        _ => panic!(
+            "index_of_equiv_sub_class (0xb367c0) of the type {} and the equivalence {} in rearrange_bf_equivalences \
+             (0x903e20) comes with task K.3",
+            kind.0, c.0
+        ),
     }
 }
 
@@ -2537,24 +2553,33 @@ mod tests {
         assert!(!s.active_bonds(l[0]).contains(&h));
     }
 
+    /// A point has one sub class (512). With no second bond in it, the function returns with no change.
     #[test]
-    #[should_panic(
-        expected = "n_equiv_sub_classes (0xb36bb0) of a geometry of the type 0 in rearrange_bf_equivalences"
-    )]
-    fn a_point_stops() {
+    fn a_point_with_one_bond_in_its_sub_class_changes_nothing() {
         let (mut s, [p, _], _) = two_points(1, 2);
+        let count = s.d_nodes.len();
         s.rearrange_bf_equivalences(p);
+        assert_eq!(s.d_nodes.len(), count);
     }
 
-    /// A COINCIDENT of two lines has the equivalence 1024 (the offset), which is the sub class 1 of a line.
+    /// A COINCIDENT of two lines has the equivalence 1024 (the offset), which is the sub class 1 of a line, and the
+    /// PARALLEL is in the sub class 0. Each sub class has one bond, thus the function returns with no change.
     #[test]
-    #[should_panic(expected = "the equivalence 1024 in rearrange_bf_equivalences (0x903ef1")]
-    fn the_offset_equivalence_stops() {
+    fn the_offset_equivalence_has_its_own_sub_class() {
         let (mut s, l, b) = fixed_lines(&[[1.0, 0.0], [1.0, 0.0]], &[1, 1, 1]);
         let coincident = s.make_between_fixed(b, l[0], l[2], ConstraintKind::COINCIDENT);
         s.d_nodes[coincident].flags &= !IDENTITY;
         let _ = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        let count = s.d_nodes.len();
         s.rearrange_bf_equivalences(l[0]);
+        assert_eq!(s.d_nodes.len(), count);
+    }
+
+    /// An ellipse has no sub class in the port (`index_of_equiv_sub_class`, task K.3).
+    #[test]
+    #[should_panic(expected = "index_of_equiv_sub_class (0xb367c0) of the type 3")]
+    fn an_ellipse_sub_class_stops() {
+        let _ = equiv_sub_class(GeometryKind::ELLIPSE, GComp(512));
     }
 
     /// A DISTANCE has no equivalence (0x903f5a): the loops ignore it, thus the sub class has one bond and the

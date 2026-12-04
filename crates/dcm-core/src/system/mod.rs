@@ -75,6 +75,7 @@ pub mod external_equal;
 pub mod failure;
 pub mod g2;
 pub mod graph_rules;
+pub mod half_hotdogs;
 pub mod help_parameters;
 pub mod help_point;
 pub mod interface;
@@ -193,6 +194,7 @@ pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;
 pub mod versions;
+pub mod zero_radii;
 pub mod zero_tangent_triangle;
 pub mod zero_triangles;
 
@@ -353,6 +355,11 @@ pub struct Partition {
     pub changed_status_copy: i32,
     /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
     pub global_data: prepare::GlobalData,
+    /// The pairs of parallel classes of the bad data of the global data (+224, `DCM2_baddata`, the two int vectors
+    /// +48 and +104): `set_conflicting_par_nos` (0x2b3830) of a conflict in `partition_parallels` adds a pair that is
+    /// not in the list, to a maximum of 0x7FFF pairs. `DCM2_baddata::zero` (0x2b3820) empties it in
+    /// `DCM2_global_data::zero` and in `prune_equivalent`.
+    pub conflicting_par_nos: Vec<(i32, i32)>,
     /// The solving mode m (+2432): `set_solving_mode` writes it. The constructor writes 1.
     pub mode: i32,
     /// The byte +2436: compute the statuses (the `re_evaluate` flag). `evaluate` writes 1.
@@ -586,6 +593,7 @@ impl Partition {
             last_e_status: 0,
             changed_status_copy: 0,
             global_data: prepare::GlobalData::default(),
+            conflicting_par_nos: Vec::new(),
             mode: 1,
             compute_statuses: false,
             state_check: Some((1, Vec::new())),
@@ -828,6 +836,11 @@ pub struct System<F> {
     /// clears it. `check_constraints_satisfied` (0x6389b0) does not test such a node. The port keeps the bit here,
     /// thus the v nodes have no field for it.
     pub no_satisfied_check: std::collections::HashSet<nodes::VNode>,
+    /// The satisfied cache of the d nodes (the bits 1 and 2 of the v node flag word +232): the result of the first
+    /// `satisfied_cached` (slot 126, 0x799550) of the d node. The v node constructor (0xb85ef0) writes 0, and only
+    /// `set_satisfied_and_exciting_caches` (slot 125) clears the valid bit 2 again. Refer to the function
+    /// `satisfied_cached` of the module [`zero_radii`].
+    pub satisfied_cache: std::collections::HashMap<Id<DNode>, bool>,
     /// The set g node of each member list (`DCM2_set_g_node_list`, slot 10 of the list): the owner of the list. A g
     /// node in such a list is a member of the set (`my_set`). Refer to [`set_node`].
     pub set_lists: std::collections::HashMap<Id<NodeList<GNode>>, Id<GNode>>,
@@ -921,6 +934,7 @@ impl<F: Application> System<F> {
             symmetric_midpoints: std::collections::HashMap::new(),
             second_jiggle_starts_set: false,
             no_satisfied_check: std::collections::HashSet::new(),
+            satisfied_cache: std::collections::HashMap::new(),
             set_lists: std::collections::HashMap::new(),
             master_statuses: solve_statuses::SolveStatuses::default(),
             signature: solve_statuses::AchievedSignature::default(),

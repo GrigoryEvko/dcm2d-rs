@@ -157,7 +157,7 @@ impl<F: Application> System<F> {
     /// `DCM2_ud_wd_check_p_node_statuses_of_g_node(g)` (0xb4b8d0): `find_pnodes` of the d node of each bond of the
     /// list +168 of `g`, from the head, then `DCM2_p_node::check_solved_status` of the first and of the second p
     /// node. O(b·p).
-    fn check_p_node_statuses_of_g_node(&mut self, g: Id<GNode>) {
+    pub(crate) fn check_p_node_statuses_of_g_node(&mut self, g: Id<GNode>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             for p in self.find_pnodes(self.bonds[h].d_node).into_iter().flatten() {
                 self.check_p_node_solved_status(p);
@@ -230,7 +230,7 @@ impl<F: Application> System<F> {
     /// same flagged nodes) to the original (slot 62) of its other node. Then each e node of the cf list of I (+344)
     /// with no status 14 or 15 gives the same call to the original of the node of each of its terms (+240) that is not
     /// I. O(n·b).
-    fn ud_wd_verify_support_statuses(&mut self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>) {
+    pub(crate) fn ud_wd_verify_support_statuses(&mut self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>) {
         let mut stack = Vec::new();
         self.ud_wd_identicals(g, &mut BTreeSet::new(), &mut stack);
         for &x in stack.iter().rev() {

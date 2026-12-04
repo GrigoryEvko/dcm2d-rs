@@ -446,27 +446,34 @@ impl<F: Application> System<F> {
 
     /// `DCM2_internal_freedom::add(r)` (0x660bd0) of an r node of the port. O(1).
     ///
-    /// Slot 82 of a plain or a lock r node (`renormalised`, 0x45bdd0) gives `false`, and an r node of the port has
-    /// no variable (+128). A rigid r node (+232 bit 0) merges a constrained value with its value (slot 95). Else slot
-    /// 145 (`DCM2_r_node::non_rigid_value`, measured) is `true` for a dimension (`a_dimension`), because slot 76
-    /// (`hes_node`) is the base function. Then, because the object at the partition +3280 is null,
+    /// Slot 82 of a plain or a lock r node (`renormalised`, 0x45bdd0) gives `false`. A rigid r node (+232 bit 0) with
+    /// no variable (+128) merges a fixed constrained value (0x303b50) with its value (slot 95,
+    /// `r_solved_value`), the scalar type of `f` (+208), and the index of the r node
+    /// (`DCM2_r_node::internal_freedom_index`, 0x940720, [`crate::system::zero_radii::r_internal_freedom_index`]).
+    /// Else slot 145 (`DCM2_r_node::non_rigid_value`, measured) is `true` for a dimension (`a_dimension`), because
+    /// slot 76 (`hes_node`) is the base function. Then, because the object at the partition +3280 is null,
     /// `DCM2_constrained_freedom::partially_define` (0x3021d0) merges the state with 1. Measured with `gdb`: each
     /// call in the six COMSOL scenarios with circles and in `c8_fillet` is a RADIUS (or a pattern value) with no rigid
-    /// bit, and it gives the state 1.
+    /// bit, and it gives the state 1. The rigid radius 0 of `add_zero_radius_constraint` (0xa1eda0) gives the fixed
+    /// value.
     ///
     /// # Errors
     ///
-    /// For a rigid r node: the index of the internal freedom of the r node (`DCM2_r_node::internal_freedom_index`,
-    /// 0x940720) is not ported.
+    /// None at this time: the result type is the type of the other callees of the make.
     pub fn add_r_node_to_internal_freedom(&mut self, f: Id<InternalFreedom>, r: Id<RNode>) -> Result<(), String> {
         let before = self.type_classes.freedoms[f].value.state;
         let node = &self.r_nodes[r];
         if node.rigid {
-            return Err(
-                "the value of a rigid r node (DCM2_constrained_value, 0x303b50) in DCM2_internal_freedom::add (0x660bd0, \
-                 task B.5, part t)"
-                    .to_owned(),
-            );
+            if node.variable.is_none() {
+                let index = crate::system::zero_radii::r_internal_freedom_index(node.kind);
+                let value = self.r_solved_value(r);
+                let resolutions = &self.globals.resolutions;
+                let scalar = self.type_classes.freedoms[f].scalar;
+                let fixed = ConstrainedValue::fixed(value, scalar, index, resolutions.linear, resolutions.angular);
+                self.type_classes.freedoms[f].value.merge(&fixed);
+            }
+            self.contradict_members_after(f, before);
+            return Ok(());
         }
         if a_dimension(node.kind) {
             let state = &mut self.type_classes.freedoms[f].value.state;
@@ -725,8 +732,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a rigid r node (the value of slot 95 in this walk), for two measured members with the same value (the
-    /// prune of the equal radius of their equivalence path), for the stack of r nodes (`set_status(14)` of an r
+    /// For a rigid r node (the value of slot 95 in this walk), for the stack of r nodes (`set_status(14)` of an r
     /// node), and for a circular pattern member (`prune_circular_pattern_angles`): task B.5, part t. And for a
     /// measured member with no measured value ([`Self::present_internal_freedom`]).
     pub fn prune_internal_freedom(&mut self, f: Id<InternalFreedom>) {
@@ -742,6 +748,8 @@ impl<F: Application> System<F> {
         };
         let members = freedom.members.clone();
         let mut value: Option<f64> = None;
+        // The first measured member (v52).
+        let mut first_member: Option<Id<GNode>> = None;
         for member in &members {
             let g = member.g;
             if !self.unmovable(g) && self.my_set(g).is_none() {
@@ -756,16 +764,39 @@ impl<F: Application> System<F> {
                 .unwrap_or_else(|e| panic!("DCM2_internal_freedom::prune (0x65ed10) stops at {e}"));
             let Some(first) = value else {
                 value = Some(measured);
+                first_member = Some(g);
                 continue;
             };
             if !jbe((measured - first).abs(), tolerance) {
                 self.contradict_members(f);
                 break;
             }
-            panic!(
-                "the prune of the equal radius of the equivalence path between two measured members in \
-                 DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
-            );
+            // `stack_equivalence_path(v52, g, DCM2_g_component(dim), stack, true, false, false)`: the first d node of
+            // the type 12 (EQUAL_RADIUS) from the top of the stack gets slot 58 (`prune(14)`). The component of the
+            // dimension types 3 and 10 is 2, and of 11 is 4 (0x5623e0).
+            if let Some(from) = first_member {
+                let comp = match member.dim {
+                    3 | 10 => GComp(2),
+                    11 => GComp(4),
+                    dim => panic!(
+                        "the component of the dimension type {dim} in DCM2_internal_freedom::prune (0x65ed10) comes \
+                         with task B.5, part t"
+                    ),
+                };
+                let equal = self
+                    .equivalence_path(from, g, comp)
+                    .into_iter()
+                    .find(|&d| self.d_nodes[d].kind == crate::model::ConstraintKind::EQUAL_RADIUS);
+                if let Some(d) = equal {
+                    assert!(
+                        self.d_nodes[d].equal.is_none(),
+                        "DCM2_d_node::prune (0x4145f0) of an EQUAL_RADIUS with a helper object (+288) in \
+                         DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
+                    );
+                    self.prune_without_t_nodes(d, crate::model::NodeStatus::Pruned);
+                }
+            }
+            value = Some(measured);
         }
         if value.is_some() {
             assert!(
@@ -1305,9 +1336,10 @@ mod tests {
         assert!(!s.merge_makes_constraint(f1, f2), "a radius and a minor radius");
     }
 
+    /// Two measured members with the same value and no equivalence path between them: no EQUAL_RADIUS to prune, and
+    /// no contradiction.
     #[test]
-    #[should_panic(expected = "the prune of the equal radius of the equivalence path between two measured members")]
-    fn the_prune_of_two_equal_measured_values_stops() {
+    fn two_equal_measured_values_with_no_path_change_nothing() {
         let (mut s, g, ..) = with_a_circle();
         let main = s.main;
         fixed_circle(&mut s, g[0], 0.9);
@@ -1316,6 +1348,9 @@ mod tests {
         let f2 = s.verify_equal_intf_node(main, g[1], RADIUS, 0).expect("a fixed circle");
         s.include_internal_freedom(f1, f2);
         assert_eq!(s.type_classes.freedoms[f1].value.state, FcState::Fixed);
+        let statuses: Vec<i32> = s.d_nodes.iter().map(|(_, d)| d.status).collect();
         s.prune_internal_freedom_list(main);
+        let after: Vec<i32> = s.d_nodes.iter().map(|(_, d)| d.status).collect();
+        assert_eq!(statuses, after);
     }
 }

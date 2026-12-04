@@ -727,12 +727,12 @@ impl<F: Application> System<F> {
         if self.use_t_nodes(p) {
             again(self.add_offset_equal_parameters(p))?;
         }
-        // The guard of `DCM2_imply_zero_radii` (line 1488) after the sixth test, and the guard of
-        // `DCM2_imply_half_hotdogs` (line 1498) after the seventh.
+        // `DCM2_imply_zero_radii` (line 1488) after the sixth test, and `DCM2_imply_half_hotdogs` (line 1498) after the
+        // seventh.
         self.aborts(1)?;
-        self.guard_imply_zero_radii(p);
+        again(self.imply_zero_radii(p))?;
         self.aborts(1)?;
-        self.guard_imply_half_hotdogs(p);
+        again(self.imply_half_hotdogs(p))?;
         // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
         self.apply_prune_move_transforms(p);
         Ok(counts)
@@ -1044,7 +1044,8 @@ impl<F: Application> System<F> {
     /// head, and the classes become 0 again. This pass reads only the between-fixed d nodes (bit 2 of +296), and it
     /// makes a redundant one passive (a stop of the port). Then the second pass runs `partition_geometry(n, c, &r, &s,
     /// false, a4)` on each node from the head, with c and r from 1, and adds s to the sum. The result is c − 1 and
-    /// r − 1. `DCM2_baddata::zero` on global data +224 has no state in the port.
+    /// r − 1. `DCM2_baddata::zero` on global data +224 empties the conflicting parallel classes after the reset of the
+    /// classes.
     pub fn prune_equivalent(&mut self, p: Id<Partition>, a4: bool) -> EquivalenceCounts {
         let unknown = self.partitions[p].unknown;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
@@ -1052,6 +1053,7 @@ impl<F: Application> System<F> {
             return EquivalenceCounts::default();
         }
         self.reset_equivalence_classes(&nodes);
+        self.partitions[p].conflicting_par_nos.clear();
         let data = &self.partitions[p].global_data;
         if data.fixed > 0 || data.frozen > 0 {
             let (mut class, mut radius, mut out) = (1, 1, 0);
@@ -1456,10 +1458,12 @@ impl<F: Application> System<F> {
     /// calls slot 58 (`DCM2_d_node::prune(14)`). The count increases only if the prune gives `false`. Then the loop
     /// continues from the bond before the kept one: the passive bond goes to the tail of the list.
     ///
+    /// A partner of a different class that is not 0 is a conflict: `g` gets the status 2 (slot 29), and the pair of
+    /// classes goes to the bad data ([`Partition::conflicting_par_nos`]). Measured with `gdb` in `cad_27006_30`.
+    ///
     /// # Panics
     ///
-    /// For a conflict of two classes (`set_status(NOT_RESOLVABLE)` and `set_conflicting_par_nos`, task L.3), and for
-    /// the constraint loop of `do_constraint_loop` (`collect_pp_loop`, 0x48fa30, task K.2).
+    /// For the constraint loop of `do_constraint_loop` (`collect_pp_loop`, 0x48fa30, task K.2).
     fn parallel_bonds(
         &mut self,
         g: Id<GNode>,
@@ -1518,11 +1522,17 @@ impl<F: Application> System<F> {
                     } else {
                         visited += 1;
                         if other_class != 0 {
-                            // A port of this path must also keep the list of `set_conflicting_par_nos` (0x2b3830),
-                            // which `conflicting_par_nos` of the symmetry ladder reads.
-                            not_in_slice("the conflict of two classes of partition_parallels", 0x49_0130, "L.3");
+                            // The conflict of two classes (0x490390 and 0x4904b0): slot 29 of `g` with the status 2,
+                            // and `set_conflicting_par_nos(class, other_class)` (0x2b3830). No recursion.
+                            self.set_g_status(g, 2);
+                            let partition = self.partition_of(g);
+                            let list = &mut self.partitions[partition].conflicting_par_nos;
+                            if !list.contains(&(class, other_class)) && list.len() < 0x7FFF {
+                                list.push((class, other_class));
+                            }
+                        } else {
+                            self.partition_parallels(other, class, perpendicular, first_pass, Some(d));
                         }
-                        self.partition_parallels(other, class, perpendicular, first_pass, Some(d));
                     }
                     active = self.g_nodes[g].bond_counts.0[0];
                 }

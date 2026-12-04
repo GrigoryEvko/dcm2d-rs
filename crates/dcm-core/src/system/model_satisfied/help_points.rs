@@ -296,26 +296,31 @@ impl<F: Application> System<F> {
     /// with a help point on the circle): h1 and h3 are `0xBFE873921B765B68 0x4002136CDA15AD2A`, and h2 and h4 are
     /// `0x400790F89D96525C 0x3FFB666F6746DF50`. The port gives the same bits.
     ///
+    /// The geometries record the reads of a part child in the sequence of the path. Measured with `gdb` in
+    /// `cad_27927_30` (`DCM_degree_of_singularity`, the TANGENT of the part child line 5 and the circle 16): the
+    /// base point of the line in `DCM2_dim_end::dm_help_point`, the base point and the direction in the projection of
+    /// `relaxed_hps`, then the direction, the base point, the base point, and the direction in `circle_turning_point`.
+    ///
     /// # Panics
     ///
-    /// For a NORMAL that is not a `DCM2_normal_d_node` (task S.3), for a part child at an end
-    /// (task K.3), and for the panics of [`relaxed_hps`], [`direction_at_hp`], and [`Self::half_spaces_satisfied`].
+    /// For a NORMAL that is not a `DCM2_normal_d_node` (task S.3), for a part child at an end with a spline or an
+    /// ellipse at an end (task K.3), and for the panics of [`relaxed_hps`], [`direction_at_hp`], and
+    /// [`Self::half_spaces_satisfied`].
     pub(super) fn help_points_model_satisfied(&self, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
         assert!(
             node.kind != ConstraintKind::NORMAL || self.is_normal_d(d),
             "a NORMAL that is not a DCM2_normal_d_node in DCM2_d_node::model_satisfied (0x6fc570) comes with task S.3"
         );
-        self.assert_no_satisfied_reads(d);
         let globals = self.bond_globals();
         let view = globals.view;
         let linear = self.globals.resolutions.linear;
         let [n1, n2] = node.bonds.map(|h| self.bonds[h].g_node);
-        let quiet = |g| BondGeometry {
-            frustum: None,
-            ..self.bond_geometry(g)
-        };
-        let (g1, g2) = (quiet(n1), quiet(n2));
+        let (g1, g2) = (self.bond_geometry(n1), self.bond_geometry(n2));
+        let curve = |g: &BondGeometry| g.kind == GeometryKind::SPLINE || is_ellipse_like(g.kind);
+        if curve(&g1) || curve(&g2) {
+            self.assert_no_satisfied_reads(d);
+        }
         let ([h1, h2, h3, h4], ok) = any_relaxed_hps(&node.data, &g1, &g2, &globals, linear);
         if !ok {
             return SS_NOT_SATISFIED;
