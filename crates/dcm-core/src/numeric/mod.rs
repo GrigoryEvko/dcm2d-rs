@@ -117,6 +117,7 @@ pub mod scales;
 pub mod scaling;
 pub mod second_rows;
 mod seek;
+mod set_derivatives;
 mod shared_angles;
 pub mod singular_tangent;
 pub mod singular_tangent_row;

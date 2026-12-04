@@ -382,21 +382,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a scalable set with free freedoms, and for a rigid set with a fixed member (the transform from the fixed member,
-    /// 0x963a6a): task C.1ev.
+    /// For a rigid set with a fixed member (the transform from the fixed member, 0x963a6a): task C.1ev. Also as
+    /// [`Self::transform_geometry`].
     pub(crate) fn jiggle_set(&mut self, g: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
         let data = self.app_set_data(g);
         if data.kind != SetKind::Rigid {
-            if self.global_fixed_state(g) != 2 {
-                return false;
-            }
-            let (free, _, _) = self.non_rigid_set_freedoms(g, true);
-            assert!(
-                free.total() == 0,
-                "the move of DCM2_non_rigid_set::jiggle (0x7345c0) of a set with free freedoms (slot 374, \
-                 make_appropriate_jiggle, and fixed_axis) comes with task C.1fg"
-            );
-            return false;
+            return self.non_rigid_set_jiggle(g, data.kind, jiggler, size);
         }
         if self.set_unmovable(g) {
             return false;
@@ -414,6 +405,77 @@ impl<F: Application> System<F> {
             }
         }
         self.apply_transform(g, &t);
+        true
+    }
+
+    /// `DCM2_non_rigid_set::jiggle(jiggler, size, rotate)` (0x7345c0) of a scalable, a uni-, or a bi-scalable set `g`
+    /// of the kind `kind`. The argument `rotate` has no effect. The result is `true` if the set moved. O(m + l² + p)
+    /// for the freedoms, and O(m) for the move.
+    ///
+    /// 1. No move if the global fixed state is not 2, or if the free freedoms of slot 88 (`fixed_freedoms`, the base
+    ///    0x733160 with `true`, [`Self::non_rigid_set_freedoms`]) are 0.
+    /// 2. The second call of `fixed_freedoms` gives the free description R and the fixed description F. Three flags
+    ///    go to slot 374 (`make_appropriate_jiggle`): a = R.translations > 0 or the code (+12) of R is 5, b =
+    ///    R.rotations > 0, and c = R.scales > 0. The disassembly (0x7346ae thru 0x734723, and 0x73138a thru 0x73139c)
+    ///    gives c to the byte +16 of the perturbation generator (the translation), b to the byte +17 (the rotation),
+    ///    and a to its scale type (+24).
+    /// 3. Slot 374: `DCM2_scalable_set_g_node::make_appropriate_jiggle` (0x731350) makes `make_transform1((0, 0),
+    ///    factor)` with the scale type a. `DCM2_ani_scalable_set_g_node::make_appropriate_jiggle` (0x275400) has the
+    ///    scale type 2·a and the scale direction e (slot 77 or 78 with `(true, true)`): `make_uni_aniso_transform((0,
+    ///    0), factor, e)` for the type 8, else `make_bi_aniso_transform`. The size of the generator is `size`.
+    /// 4. With F.scales = 1, R.scales = 1, and a fixed line member (`fixed_axis`, 0x734390, direction a): the
+    ///    translation of T loses its part across the line, `then_translate(−((t % n)·n))` with n = (a.y, −a.x).
+    /// 5. With a or b, no c, and a fixed member (`fixed_centre`, 0x7344b0, position C): T gets the translation C − S(R
+    ///    C), with the rotation R of T (`(s·C.y) + (c·C.x)` and `(c·C.y) + (−s·C.x)`, packed) and its scale S (slot
+    ///    24 of the scale).
+    /// 6. `inc_jiggle_factor`, then slot 236 (`transform_geometry(T, false)`, [`Self::transform_geometry`]).
+    fn non_rigid_set_jiggle(&mut self, g: Id<GNode>, kind: SetKind, jiggler: &mut Jiggler, size: f64) -> bool {
+        if self.global_fixed_state(g) != 2 {
+            return false;
+        }
+        let (free, _, _) = self.non_rigid_set_freedoms(g, true);
+        if free.total() == 0 {
+            return false;
+        }
+        let (r, f, _) = self.non_rigid_set_freedoms(g, true);
+        let a = r.translations > 0 || r.word_12 == 5;
+        let b = r.rotations > 0;
+        let c = r.scales > 0;
+        let factor = jiggler.factor();
+        let scale_type = i32::from(a) * if kind == SetKind::Scalable { 1 } else { 2 };
+        let mut generator = PerturbationGenerator::with_flags(&self.globals, c, b, scale_type);
+        generator.size = size;
+        let mut t = match kind {
+            SetKind::Scalable => generator.make_transform1(Vec2::ZERO, factor),
+            SetKind::UniScalable => {
+                let e = self.aniso_set_direction_turned(g);
+                generator.make_uni_aniso_transform(Vec2::ZERO, factor, e)
+            }
+            SetKind::BiScalable => {
+                let e = self.aniso_set_direction_turned(g);
+                generator.make_bi_aniso_transform(Vec2::ZERO, factor, e)
+            }
+            SetKind::Rigid => unreachable!("a rigid set has its own jiggle"),
+        };
+        if f.scales == 1
+            && r.scales == 1
+            && let Some(axis) = self.set_fixed_axis(g)
+        {
+            let n = Vec2::new(axis.y, -axis.x);
+            let across = t.translation().dot(n);
+            t.then_translate(-(n * across));
+        }
+        if (a || b)
+            && !c
+            && let Some(centre) = self.set_fixed_centre(g)
+        {
+            let x = (centre.y * t.s) + (centre.x * t.c);
+            let y = (centre.y * t.c) + (centre.x * (-t.s));
+            let (x, y) = t.scale.apply(x, y);
+            t.then_translate(centre - Vec2::new(x, y));
+        }
+        jiggler.inc_jiggle_factor();
+        self.transform_geometry(g, &t);
         true
     }
 
@@ -704,13 +766,14 @@ impl<F: Application> System<F> {
         self.set_worst_t_status(set, status);
     }
 
-    /// `DCM2_set_g_node::average_value(false)` (0x960bd0): the mean of the positions of the members, which the
-    /// function also writes into +584 ([`SetNodeData::mean`]). O(m) in the members.
+    /// `DCM2_set_g_node::average_value(flag)` (0x960bd0) with `flag` = `!project_lines`: the mean of the positions of
+    /// the members, which the function also writes into +584 ([`SetNodeData::mean`]). O(m) in the members.
     ///
-    /// The position of a member is slot 169 of its geometry (`value(true)`). For a line, it is the projection of
-    /// (0, 0) onto the line (`DCM2_gm_projected_point`). The sum goes from the head of the member list, then
-    /// `D3U_vec2::operator/=` divides each component by the count. A set with no member gives (0, 0).
-    pub(crate) fn set_average_value(&mut self, set: Id<GNode>) -> Vec2 {
+    /// The position of a member is slot 169 of its geometry (`value(true)`). With `project_lines` (the flag
+    /// `false`), the position of a line is the projection of (0, 0) onto the line (`DCM2_gm_projected_point`). The
+    /// sum goes from the head of the member list, then `D3U_vec2::operator/=` divides each component by the count. A
+    /// set with no member gives (0, 0).
+    pub(crate) fn set_average_value(&mut self, set: Id<GNode>, project_lines: bool) -> Vec2 {
         let members = self.set_members(set);
         let mut sum = Vec2::ZERO;
         if !members.is_empty() {
@@ -718,7 +781,7 @@ impl<F: Application> System<F> {
             for &m in &members {
                 let geometry = self.bond_geometry(m);
                 let mut value = geometry.value(&view);
-                if geometry.kind == GeometryKind::LINE {
+                if project_lines && geometry.kind == GeometryKind::LINE {
                     value = gm_projected_point(Vec2::ZERO, &geometry, &view).0;
                 }
                 sum = sum + value;
@@ -787,7 +850,7 @@ mod tests {
         s.set_fixed_state(set, FixedState::FIXED, 1);
         assert_eq!(s.app_set_data(set).unmovable, 1);
         assert!(s.unmovable(set));
-        assert_eq!(s.set_average_value(set), d3u::geom::Vec2::ZERO);
+        assert_eq!(s.set_average_value(set, true), d3u::geom::Vec2::ZERO);
     }
 
     /// A set of the type `kind` (app 1) with the points 2 and 3 as members and the DISTANCE 10 between them. Return

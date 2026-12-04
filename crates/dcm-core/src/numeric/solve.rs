@@ -711,7 +711,8 @@ impl<F: Application> System<F> {
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
     /// the cost of the jiggles.
     ///
-    /// The collection jiggles ([`Self::jiggle`]) the drag partner of each member ([`Self::jiggle_drag_partner`]), then
+    /// The collection jiggles ([`Self::jiggle`]) the drag partner of each member ([`Self::jiggle_drag_partner`]), and
+    /// for a set the drag partners of its members first. Then it jiggles
     /// each frozen fixed neighbour (+140 = 1) that is a geometry, and the ends of each renormalised d node (slot 656, slot 82)
     /// in a rigid set. Its destructor (0x760b50, [`Self::reset_jiggled_collection`]) resets these nodes. The port has
     /// no renormalised d node (slot 82 of a `DCM2_directed_d_node` is also `false`). Slot 26 of a member that is not a set gives no list of set members. The jiggle of a frozen
@@ -719,14 +720,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member, and for the panics of [`Self::jiggle`].
+    /// For the panics of [`Self::jiggle`].
     pub fn jiggled_collection(&mut self, s: &Subdiagram) -> JiggledCollection {
         let mut collection = JiggledCollection::new();
         for r in &s.g {
-            assert!(
-                self.geometry(r.node).type_bit & 0x0400_0380 == 0,
-                "the set members of DCM2_jiggled_collection (0x760f30) are not in the slice"
-            );
+            // Slot 26 of a set gives its member list: each member, from the head, comes before the set.
+            if self.geometry(r.node).type_bit & 0x0400_0380 != 0 {
+                for m in self.set_members(r.node) {
+                    self.jiggle_drag_partner(s, &mut collection, m);
+                }
+            }
             self.jiggle_drag_partner(s, &mut collection, r.node);
         }
         for r in &s.fixed {
@@ -1234,12 +1237,7 @@ impl<F: Application> System<F> {
             return;
         }
         let [g1, g2] = self.d_ends(d_id);
-        let record = |g| {
-            s.g.iter()
-                .chain(&s.fixed)
-                .find(|x| x.node == g)
-                .expect("each end of a row has a record")
-        };
+        let record = |g| Self::numeric_record(s, g).expect("each end of a row has a record");
         let v1 = self.numeric_geometry(record(g1)).value;
         let v2 = self.numeric_geometry(record(g2)).value;
         let res = &self.globals.resolutions;

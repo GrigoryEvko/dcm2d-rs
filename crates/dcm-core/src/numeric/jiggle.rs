@@ -14,6 +14,7 @@ use crate::branch;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
+use crate::model::transform::Transform2d;
 use crate::options::keys::ALLOW_ZERO_RADIUS;
 use crate::system::System;
 use crate::system::equal_distance::EqualSizeKind;
@@ -82,6 +83,14 @@ pub fn jiggle_vector(n: usize, factor: f64, size: f64) -> Vec<f64> {
         }
     }
     v
+}
+
+/// The scale increment of slot 2000 of a scalable set (`corrected_increment_on_freedom`, 0x731d40 and 0x275280) for
+/// the step data of the type 0: `((a / s) / (1.0 − a / s))·s`, in this order. The scale of a set is the product of the
+/// factors `1 + u/s` of its steps, thus the increment −b of the inverse step gives the factor `1/(1 + b/s)`. O(1).
+#[must_use]
+pub fn inverse_scale_increment(a: f64, s: f64) -> f64 {
+    a / s / (1.0 - a / s) * s
 }
 
 /// The sign test of `jiggle_and_restart` (0x761b90) for a free component with a minimum and no maximum. `x` is the
@@ -344,9 +353,9 @@ impl<F: Application> System<F> {
                 v[column] = jiggle_away_from_minimum(v[column], minimum);
             }
         }
-        // With `step_data`, the step data (NaN, −1, slot 14 of the subdiagram) go to `modify_geometries`, which gives
-        // them only to slot 2000 of a member. Slot 2000 is the base `corrected_increment_on_freedom` except for the
-        // scalable sets (0x731d40 and 0x275280), which the port does not make. Thus the step data change nothing.
+        // With `step_data`, the step data of the type 1 (the qword 0xFFFFFFFF00000001 at 0x7621c1) go to
+        // `modify_geometries`, which gives them only to slot 2000 of a member. Slot 2000 of a scalable set (0x731d40
+        // and 0x275280) changes an increment only for the type 0. Thus the step data change nothing.
         let _ = step_data;
         self.modify_geometries(s, &v);
         // Slot 680 (`recalculate_scales`) of each row from the head of the list +304: only an equal curvature row and
@@ -383,6 +392,20 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::canonical_modify`], [`Self::regenerate_members_with_dependees`], and of the dynamic root
     /// update.
     pub fn modify_geometries(&mut self, s: &mut Subdiagram, v: &[f64]) {
+        self.modify_geometries_with(s, v, false);
+    }
+
+    /// [`Self::modify_geometries`] with the step data of the type 0 if `inverse` is set (`apply_inverse_step`,
+    /// 0x761960). The other callers give no step data or a different type (1 for the jiggle, 2 for the trial steps of
+    /// `solve_constraints`, 3 for the Newton steps, 4 for `solve_overconstrained`, and 5 for `minimise`, read in the
+    /// disassembly). O(n + m).
+    ///
+    /// Slot 2000 of a scalable set (`corrected_increment_on_freedom`, 0x731d40 for the type 7 and 0x275280 for the
+    /// types 8 and 9) changes the increment a of a scale component (`scale_1_component`, 3, and for the type 9
+    /// `scale_2_component`, 4) for the step data of the type 0: `((a / s) / (1.0 − a / s))·s`, with s the angle scale
+    /// (+40) for the type 7 and the scale (+80) for the types 8 and 9. Thus the inverse of a scale step gives the
+    /// scale back. Slot 2000 of each other node is the base function, which the code does not call.
+    pub fn modify_geometries_with(&mut self, s: &mut Subdiagram, v: &[f64], inverse: bool) {
         s.modified = true;
         for i in 0..s.g.len() {
             let r = &s.g[i];
@@ -401,6 +424,9 @@ impl<F: Application> System<F> {
                 }
                 let column = usize::try_from(r.columns[c]).expect("a free component has a column");
                 *x = v[column];
+                if inverse {
+                    *x = self.corrected_increment_on_freedom(r, c, *x);
+                }
                 free = true;
             }
             if !free {
@@ -415,12 +441,9 @@ impl<F: Application> System<F> {
                 increments[a] = -increments[a];
             }
             self.canonical_modify(r, &increments);
-            // The cases 3 and 5 of `DCM2_gm_canonical_modify` (0x5c5d90) move the reference point (+8) of the numeric
-            // geometry with the translation.
-            if matches!(
-                self.geometry(s.g[i].node).kind,
-                GeometryKind::ELLIPSE | GeometryKind::SPLINE
-            ) {
+            // The cases 3 and 5 of `DCM2_gm_canonical_modify` (0x5c5d90) and slot 248 of the sets (the types 7 thru
+            // 10) move the reference point (+8) of the numeric geometry with the translation.
+            if matches!(self.geometry(s.g[i].node).kind.0, 3 | 5 | 7..=10) {
                 let r = &mut s.g[i];
                 r.reference = r.reference + Vec2::new(increments[0], increments[1]);
             }
@@ -441,6 +464,22 @@ impl<F: Application> System<F> {
             if let Some(d) = update_bonds_d_node(&s.rows[index]) {
                 self.d_dynamic_root_update(d);
             }
+        }
+    }
+
+    /// Slot 2000 of the record `r` with the step data of the type 0 (`corrected_increment_on_freedom(c, a,
+    /// step_data)`): refer to [`Self::modify_geometries_with`]. O(1).
+    fn corrected_increment_on_freedom(&self, r: &NumericG, c: usize, a: f64) -> f64 {
+        let kind = self.geometry(r.node).kind.0;
+        let s = match kind {
+            7 => r.angle_scale,
+            8 | 9 => r.scale_scale,
+            _ => return a,
+        };
+        if c == 3 || (kind == 9 && c == 4) {
+            inverse_scale_increment(a, s)
+        } else {
+            a
         }
     }
 
@@ -528,8 +567,65 @@ impl<F: Application> System<F> {
                 self.equal_der_canonical_modify(r.node, Vec2::new(increments[0], increments[1]));
             }
             13 => self.variable_canonical_modify(r, increments[0]),
+            7..=10 => self.set_canonical_modify(r, increments),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }
+    }
+
+    /// Slot 248 (`canonical_modify_ng(ng, u, k)`) of a set record `r`: the transform T of the increments u goes to
+    /// slot 236 of the set (`transform_geometry(T, false)`, [`Self::transform_geometry`]), which moves the members.
+    /// C is the reference point of the record (+8) before the step, t = (u0, u1), L the angle scale (+40), and S the
+    /// scale (+80). The reference point then gets `+ t`: refer to [`Self::modify_geometries`]. O(m) in the members.
+    ///
+    /// - The type 7 (`DCM2_scalable_set_g_node::canonical_modify_ng`, 0x7327d0): f = u3/L + 1.0. T is the rotation by
+    ///   u2/L (`set_rotation(double)`), then `then_scale(f)`, then the translation (C + t) − T(C), with `apply(C, E)`
+    ///   (E the relative resolution of the globals, +104). The original also multiplies the double +128 of the numeric
+    ///   geometry by f, which no function reads.
+    /// - The type 8 (`DCM2_uni_scalable_set_g_node::canonical_modify`, 0x73a6f0): T is the transform
+    ///   `DCM2_transform_2d(C, e1, u3/S + 1.0, u2/L, t)` (0xb18ed0), with the scale direction e1 (`get_set_e1(true)`).
+    /// - The type 9 (`DCM2_bi_scalable_set_g_node::canonical_modify`, 0x2b97b0): with k = 4, u4 becomes 0.0. T is
+    ///   `DCM2_transform_2d(C, e1, u3/S + 1.0, u4/S + 1.0, u2/L, t)` (0xb18fb0).
+    /// - The type 10 (`DCM2_set_g_node::canonical_modify_ng`, 0x963640): (s, c) = `sincos(u2/L)`, T is
+    ///   `set_rotation(C, s, c, L_res)` with the linear resolution of the globals (+88), then `then_translate(t)`.
+    fn set_canonical_modify(&mut self, r: &NumericG, increments: &[f64; MAX_COMPONENTS]) {
+        let kind = self.geometry(r.node).kind.0;
+        let res = self.globals.resolutions;
+        let c = r.reference;
+        let t = Vec2::new(increments[0], increments[1]);
+        let l = r.angle_scale;
+        let transform = match kind {
+            7 => {
+                let angle = increments[2] / l;
+                let f = increments[3] / l + 1.0;
+                let mut tr = Transform2d::IDENTITY;
+                tr.set_rotation(angle);
+                tr.then_scale_factor(f);
+                let p = tr.apply_with_tolerance(c, res.relative);
+                tr.then_translate((c + t) - p);
+                tr
+            }
+            8 | 9 => {
+                let angle = increments[2] / l;
+                let s = r.scale_scale;
+                let lambda1 = increments[3] / s + 1.0;
+                let lambda2 = if kind == 9 {
+                    let u4 = if r.columns.len() == 4 { 0.0 } else { increments[4] };
+                    u4 / s + 1.0
+                } else {
+                    1.0
+                };
+                let e1 = self.aniso_set_direction_turned(r.node);
+                Transform2d::anisotropic_about(c, e1, lambda1, lambda2, angle, t)
+            }
+            _ => {
+                let (sin, cos) = maths::sincos(increments[2] / l);
+                let mut tr = Transform2d::IDENTITY;
+                tr.set_rotation_about(c, sin, cos, res.linear);
+                tr.then_translate(t);
+                tr
+            }
+        };
+        self.transform_geometry(r.node, &transform);
     }
 
     /// The case 3 of `DCM2_gm_canonical_modify(ng, increments, k)` (0x5c5d90) for an ellipse record with k = 5
@@ -672,6 +768,18 @@ pub const VARIABLE_RECORD_SCALE: f64 = 1.0;
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::{circle_2_alone, free_angle_lines};
+
+    /// The corrected increment of an inverse step gives the scale back: the factor of the step times the factor of
+    /// its inverse is 1 to a few units of the last place.
+    #[test]
+    fn the_inverse_scale_increment_gives_the_scale_back() {
+        for (b, s) in [(0.3, 2.0), (-0.75, 3.0), (1.0e-3, 0.5)] {
+            let inverse = inverse_scale_increment(-b, s);
+            let product = (1.0 + b / s) * (1.0 + inverse / s);
+            assert!((product - 1.0).abs() < 4.0 * f64::EPSILON, "{b} {s} {product}");
+        }
+        assert_eq!(inverse_scale_increment(0.0, 2.0).to_bits(), 0.0_f64.to_bits());
+    }
 
     /// A distance variable adds the increment with no angle scale. The d node gets the new value of the variable.
     #[test]

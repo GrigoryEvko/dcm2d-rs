@@ -542,17 +542,21 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::get_s_of_g(g, ...)` (0x697bb0): slot 162 of `g` (`DCM2_g_node::get_s`, 0x289520)
-    /// gives the set of the origins (+8). Only `DCM2_g_node_origins::add_set` (0x2795b0) writes it, for a set of the
-    /// application, and the port makes no such set (its `DCM_move_to_set` puts no node into a set). Thus the result is
-    /// 0. O(1).
+    /// gives the set of the origins (+8, `DCM2_g_node_origins::get_s`, 0x279830), which `DCM2_g_node_origins::add_set`
+    /// (0x2795b0) of `DCM_move_to_set` writes ([`GNode::original_set`]). The result is 1 with the set and its
+    /// application pointer (`my_app_ptr`), else 0. O(1).
     ///
     /// # Panics
     ///
     /// If `g` is stale.
+    ///
+    /// [`GNode::original_set`]: super::nodes::GNode::original_set
     #[must_use]
     pub fn get_s_of_g(&self, g: Id<GNode>) -> Walk {
-        let _ = &self.g_nodes[g];
-        Walk::default()
+        match self.g_nodes[g].original_set {
+            Some(set) => Walk::first(vec![self.g_entry(set)], 1),
+            None => Walk::default(),
+        }
     }
 
     /// `DCM2_idim_sys_manager::get_p_of_g(g, n, ...)` (0x697b70): `DCM2_g_node::get_p` (0x289420) gives the p nodes of

@@ -499,6 +499,7 @@ impl<F: Application> System<F> {
             for d in &mut nr.delta {
                 *d *= factor;
             }
+            self.process_scalable_set_steps(s, &mut nr.delta);
             trial += 1;
         }
         let m = f64::from(s.m);
@@ -773,6 +774,48 @@ impl<F: Application> System<F> {
         for r in &s.g {
             if matches!(self.geometry(r.node).kind.0, 7..=9) {
                 self.set_t_statuses(r.node, crate::model::status::TStatus::Resolution);
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::process_scalable_sets(δ)` (0x75cd10): the scale steps of the anisotropically scalable sets
+    /// after a change of the step δ in `take_step_that_improves_solution`. O(n).
+    ///
+    /// The function acts only if the global data of the seed (g node +56) counts a uni- or a bi-scalable set (+108
+    /// and +112). For each member of the types 8 and 9 (slot 117, `any_kind_of_anisotropically_scalable_set`), the
+    /// record (`use_numericg`) gives the column j of the component 3. A negative j skips the member. With S the scale
+    /// of the record (+80) and x = δj / S: if |1 − (x + x)| ≥ E (the relative resolution, +104), δj becomes
+    /// `((1 − x) / (1 − (x + x)) − 1)·S`. A bi-scalable set does the same with the column of the component 4.
+    ///
+    /// # Panics
+    ///
+    /// For a bi-scalable set with a fixed component 4: the original then reads the vector at a negative index.
+    pub fn process_scalable_set_steps(&self, s: &Subdiagram, delta: &mut [f64]) {
+        let data = &self.partitions[self.partition_of(s.seed)].global_data;
+        if data.uni_scalable_sets + data.bi_scalable_sets == 0 {
+            return;
+        }
+        let relative = self.globals.resolutions.relative;
+        let correct = |d: &mut f64, scale: f64| {
+            let x = *d / scale;
+            if (1.0 - (x + x)).abs() >= relative {
+                *d = ((1.0 - x) / (1.0 - (x + x)) - 1.0) * scale;
+            }
+        };
+        for r in &s.g {
+            let kind = self.geometry(r.node).kind.0;
+            if !matches!(kind, 8 | 9) {
+                continue;
+            }
+            let record = s.record(self.use_numericg(s, r.node));
+            let Some(Ok(first)) = record.columns.get(3).map(|&c| usize::try_from(c)) else {
+                continue;
+            };
+            correct(&mut delta[first], record.scale_scale);
+            if kind == 9 {
+                let second = usize::try_from(record.columns[4])
+                    .expect("process_scalable_sets (0x75cd10) of a fixed second scale reads a negative index");
+                correct(&mut delta[second], record.scale_scale);
             }
         }
     }

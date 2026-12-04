@@ -499,6 +499,13 @@ pub struct Subdiagram {
     /// the pass, and `tidy_up` (0x75bd90) writes 0. With it, `init_numerics` adds the records of the fixed help
     /// points.
     pub fixed_hp_pass: bool,
+    /// The records of the set members at the ends of the v records (the g node +296 of a member, not in the arrays
+    /// +56 and +88). `init_numerics` (0xacc330) makes a record (`operator new(0x90)`) for each end of a d node record
+    /// whose graph node is a set, and for the g node of the radius bond of an r node record in a set. The index (+64)
+    /// of such a record is 0, thus `use_numericg` (0xab0670) gives the record of the set. The numeric geometry of
+    /// the record (+136) holds the reference point and the scales of the member for its derivatives, which
+    /// `convert_to_set_derivatives` (0x708ab0) changes into the derivatives of the set.
+    pub set_members: Vec<NumericG>,
 }
 
 impl Subdiagram {
@@ -595,6 +602,7 @@ impl Subdiagram {
             scalable_set: false,
             fixed_hps: Vec::new(),
             fixed_hp_pass: false,
+            set_members: Vec::new(),
         }
     }
 

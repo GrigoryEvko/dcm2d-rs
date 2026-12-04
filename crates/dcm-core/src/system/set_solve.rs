@@ -11,7 +11,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{GNode, VNode};
+use super::nodes::{FixedState, GNode, VNode};
 use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
@@ -23,6 +23,9 @@ use crate::resolve::s_index::SIndexCase;
 
 /// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
 const SCALING_CENTRE_OPTION: i32 = 10210;
+/// The scaling centre code 1 (+688): the application gave no centre, thus `deduce_scaling_centre` (0x734a70) can
+/// select a member as the centre (+680).
+const DEDUCED_CENTRE_CODE: i32 = 1;
 /// The option 10350: `scale_disallowed` of a uni-scalable set lets a negative scale through.
 const NEGATIVE_UNI_SCALE_OPTION: i32 = 10350;
 /// The option 10370 (`FBI_NEGATIVE_SCALING1`): `scale_disallowed` of a bi-scalable set lets a negative first scale
@@ -296,6 +299,15 @@ impl<F: Application> System<F> {
     /// For the code 1 (`DCM2_geometry::set_transform`, 0x5b5ce0, task C.1fg), and for the panics of
     /// [`Self::collect_scalable_set_members`] and of the numeric compute.
     pub(super) fn compute_ani_scalable_set_numerically(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+        let members = self.set_members(g);
+        assert!(
+            members.is_empty()
+                || !self.globals.options.flag(SCALING_CENTRE_OPTION)
+                || self.app_set_data(g).scaling_centre != DEDUCED_CENTRE_CODE,
+            "the deduced scaling centre (+680, deduce_scaling_centre 0x734a70, from process_non_rigid_sets) and the \
+             fixed centre of DCM2_ani_scalable_set_g_node::compute_set (DCM2_fixed_set::initialise 0xacbad0, 0x275d00) \
+             come with task C.1jn"
+        );
         let mut s = Subdiagram::new(g, true);
         s.scalable_set = true;
         self.collect_scalable_set_members(&mut s);
@@ -320,6 +332,17 @@ impl<F: Application> System<F> {
              (compute_ani_scalable_set_numerically, 0x275b50, DCM2_geometry::set_transform 0x5b5ce0) comes with task \
              C.1fg"
         );
+        // The code 2: `get_transform` of the set, then `set_transforms_on_geometry(T, false)` (0x275a90): each member
+        // that is not fixed (+140) and is not a regenerated parametric gets `set_scale_transform_on_geometry`, then
+        // slot 226 (`regenerate_parametrics`).
+        let view = self.bond_globals().view;
+        let t = self.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+        for m in members {
+            if self.g_nodes[m].fixed != FixedState::FIXED && !self.a_regenerated_parametric(m, false) {
+                self.set_scale_transform_on_geometry(m, &t);
+            }
+        }
+        self.set_regenerate_parametrics(g);
         true
     }
 
@@ -340,7 +363,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a partner that is a pattern star (the type 15, `add_star_node`).
-    fn collect_scalable_set_members(&self, s: &mut Subdiagram) {
+    pub(super) fn collect_scalable_set_members(&self, s: &mut Subdiagram) {
         let g = s.seed;
         let mut v: Vec<VNode> = self.g_nodes[g].radius_bonds.map_or_else(Vec::new, |list| {
             nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)

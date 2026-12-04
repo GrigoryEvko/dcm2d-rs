@@ -933,8 +933,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of the type 10 (`process_fixed_sets`, 0xacbd60), for a d node with an end that is a set, and for
-    /// an r node of a set member.
+    /// For a member of the type 10 (`process_fixed_sets`, 0xacbd60).
     pub fn init_numerics(&self, s: &mut Subdiagram) {
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
@@ -942,16 +941,13 @@ impl<F: Application> System<F> {
         );
         // The loop of the v records (0xacc330, decompiled line 404) writes each record into +136 of its v node.
         s.numerics = true;
-        for r in &s.v {
-            let ends = match r.node {
-                VNode::D(d) => self.d_ends(d).to_vec(),
-                // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the node +240.
-                VNode::R(r) => vec![self.radius_bond_owner(r)],
-            };
-            assert!(
-                ends.iter().all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0),
-                "the set ends of a v node (init_numerics, 0xacc330) are not in the slice"
-            );
+        // The first loop of the v records makes a record (g node +296) for each set member at an end. A record of an
+        // earlier `init_numerics` stays until `reset_flags`.
+        let first_new_member = s.set_members.len();
+        for g in self.set_member_ends(s) {
+            if !s.set_members.iter().any(|r| r.node == g) {
+                s.set_members.push(NumericG::new(g));
+            }
         }
         if s.v
             .iter()
@@ -988,6 +984,18 @@ impl<F: Application> System<F> {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
+        }
+        // The last loop of the v records (decompiled lines 404 thru 455): `init_numeric_g(record, 0)` of each new
+        // member record, then +64 becomes 0. The components keep the column 1 of `initialise(k, 0)`, which no reader
+        // takes: `use_numericg` gives the record of the set for an index of 0.
+        let freedoms: Vec<usize> = s.set_members[first_new_member..]
+            .iter()
+            .map(|r| self.subdiagram_n_freedoms(s, r.node))
+            .collect();
+        for (r, k) in s.set_members[first_new_member..].iter_mut().zip(freedoms) {
+            self.init_numeric_g(r, k, 0, scales, &flagged);
+            r.index = 0;
+            r.owners.fill(0);
         }
         let para_scales: Vec<(bool, usize, f64)> = (s.g.iter().map(|r| (false, r.node)))
             .enumerate()
@@ -1028,6 +1036,26 @@ impl<F: Application> System<F> {
         if s.last_chance {
             self.lc_numeric_statuses(s);
         }
+    }
+
+    /// The set members at the ends of the v records of `s`, in the sequence of the first loop of `init_numerics`
+    /// (0xacc330): the two ends of each d node record whose graph node (`DCM2_h_node::graph_node`) is a set (the type
+    /// bits 0x4000380), and the g node of the radius bond of each r node record in a set (`my_set`). A member can
+    /// occur more than one time. O(m) in the v records.
+    fn set_member_ends(&self, s: &Subdiagram) -> Vec<Id<GNode>> {
+        let in_set = |g: Id<GNode>| {
+            self.my_set(g)
+                .is_some_and(|set| self.geometry(set).type_bit & SET_TYPE_BITS != 0)
+        };
+        let mut ends = Vec::new();
+        for v in &s.v {
+            match v.node {
+                VNode::D(d) => ends.extend(self.d_ends(d).into_iter().filter(|&g| in_set(g))),
+                // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the node +240.
+                VNode::R(r) => ends.extend(Some(self.radius_bond_owner(r)).filter(|&g| in_set(g))),
+            }
+        }
+        ends
     }
 
     /// Slot 169 of an r node (`allocate_matrix_row(subdiagram)`): `DCM2_r_node::allocate_matrix_row` (0x93de00, the
@@ -1350,20 +1378,14 @@ impl<F: Application> System<F> {
     /// component has its own record (`ng_comp`), and +60 is 0 in each record. `align_children` runs later
     /// ([`Self::align_children`]).
     ///
+    /// A set record has no collapse: slot 64 (`split_original`) of a set is the set itself, thus no other record has
+    /// the same original. The duplicate tests compare the records of `use_numericg`, which gives the record of its
+    /// set to a member at an end.
+    ///
     /// # Panics
     ///
-    /// For a set record in a subdiagram with two records or more, which `collapse_children` can change (the pairs of a
-    /// fixed record and a member, and the pairs of two members), and where [`Self::remove_children`] panics. O(m²) in
-    /// the v records.
+    /// Where [`Self::remove_children`] panics. O(m²) in the v records.
     pub fn process_children(&mut self, s: &mut Subdiagram) {
-        assert!(
-            s.g.len() + s.fixed.len() <= 1
-                || s.g
-                    .iter()
-                    .chain(&s.fixed)
-                    .all(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS == 0),
-            "remove_children (0xac7520) of a set is not in the slice"
-        );
         self.remove_children(s);
         // `solve_rigid_distances_with` (0xab5420): with +376 clear and in the diagnostic mode, each bond of a fixed line
         // from the head whose other bond (+64) does not have the passive state 1, whose d node has a v record (slot
@@ -1399,8 +1421,11 @@ impl<F: Application> System<F> {
     /// 1. `initialise_rigid_centre(record, null)` (0xaaf3e0) of each member record: an ellipse (the type 3) gets its
     ///    centre (slot 55 with `true`) as the reference point. The other types of the port go to the default of the
     ///    switch, which changes nothing.
-    /// 2. The ends of each required v record of a d node whose record is a set (the type bits 0x4000380) get
-    ///    `initialise_rigid_centre` with the graph node of the bond. The slice has no set record.
+    /// 2. For each required v record (`DCM2_numeric_v::required(false)`) of a d node, from the first end to the second
+    ///    end: an end whose record (`use_numericg`) is a set (the type bits 0x4000380) and whose own type is not 1 (a
+    ///    line) gets `initialise_rigid_centre(member record, graph node)`. The graph node of the bond is the set, thus
+    ///    the record of the member (g node +296) gets `average_value(true)` of the set as its reference point. A line
+    ///    member keeps the box centre of `init_numeric_g`.
     /// 3. A member with an offset node (slot 96 of +120) gets the reference point of the record of its set. The port
     ///    has no offset node.
     ///
@@ -1411,24 +1436,16 @@ impl<F: Application> System<F> {
     /// A spline (the type 5) gets the point of `spline_rigid_centre`: the middle of P(lo) and P(0.69827 × hi), in a
     /// maximum distance of 5S from the box centre.
     ///
-    /// # Panics
-    ///
-    /// A set member (the cases 7 to 10) gets `DCM2_set_g_node::average_value(true)` (0x960bd0) of slot 228 (the set
-    /// itself): the mean of the members, which the function also writes into +584. The byte +368 of the subdiagram,
-    /// which selects slot 372 in place of the average, is 0 in the port. A set with no member gives (0, 0).
+    /// A set (the cases 7 to 10) gets `DCM2_set_g_node::average_value(true)` (0x960bd0) of slot 228 (the set itself):
+    /// the mean of the members with no projection of the lines, which the function also writes into +584. The byte
+    /// +368 of the subdiagram, which selects slot 372 in place of the average, is 0 in the port. A set with no member
+    /// gives (0, 0).
     ///
     /// # Panics
     ///
     /// For a member of the types 4, 6, 18 to 21, and 26 (the evaluators of the other parametrics and the relative
-    /// transform), for an offset ellipse (type 19), and for a set record with members (the average with the flag
-    /// `true`, and the ends of the v records in step 2, task C.1fg).
+    /// transform), and for an offset ellipse (type 19).
     pub fn initialise_rigid_centres(&mut self, s: &mut Subdiagram) {
-        assert!(
-            s.g.iter()
-                .chain(&s.fixed)
-                .all(|r| self.geometry(r.node).type_bit & 0x0400_0380 == 0 || self.set_members(r.node).is_empty()),
-            "the set records with members of initialise_rigid_centres (0xab0710) come with task C.1fg"
-        );
         let view = self.bond_globals().view;
         // Only the parametric case reads the sizes (+240 and +288).
         let size = s.size.map(|z| (z.size, z.centre));
@@ -1444,8 +1461,30 @@ impl<F: Application> System<F> {
                     let (size, centre) = size.expect("estimate_size runs before initialise_rigid_centres");
                     r.reference = self.spline_rigid_centre(r.node, size, centre);
                 }
-                7..=10 => r.reference = self.set_average_value(r.node),
+                7..=10 => r.reference = self.set_average_value(r.node, false),
                 _ => {}
+            }
+        }
+        // Step 2: the member records at the ends of the required d node records.
+        let ends: Vec<Id<GNode>> =
+            s.v.iter()
+                .filter(|v| required(v))
+                .filter_map(|v| match v.node {
+                    VNode::D(d) => Some(self.d_ends(d)),
+                    VNode::R(_) => None,
+                })
+                .flatten()
+                .collect();
+        for g in ends {
+            let Some(set) = self.my_set(g) else {
+                continue;
+            };
+            if self.geometry(g).kind == GeometryKind::LINE || s.record_of(set).is_none() {
+                continue;
+            }
+            let reference = self.set_average_value(set, false);
+            if let Some(r) = s.set_members.iter_mut().find(|r| r.node == g) {
+                r.reference = reference;
             }
         }
     }
