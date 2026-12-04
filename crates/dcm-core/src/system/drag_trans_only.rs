@@ -159,7 +159,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::make_trans_only_line(a1, a2)` (0x4325c0) with `a2` false: the translation-only line of the
     /// dragged node `g`. The result is the new PARALLEL, or `None`. O(n + b) in the walk of `fixed_set`.
     ///
-    /// 1. For a set (the type bits 0x4000380), the directed node N is [`Self::directed_node_in_set`]. Else N is `g`.
+    /// 1. The directed node N ([`Self::directed_node`]): a member of a set, or `g`.
     /// 2. `fixed_set(3, true)` of N ([`Self::fixed_set_with_identities`]). A result that is not null goes into the
     ///    drag data of `g` (+32), and the function stops with `None`. For a free node, the result is null if no fixed
     ///    node is in the walk.
@@ -170,7 +170,7 @@ impl<F: Application> System<F> {
     ///
     /// For `a2` (the pruned `make_constraint`), and for a new PARALLEL that counts as alignment specified
     /// (`process_new_constraint`, task B.4). For a parametric curve (the types 4 to 6) with no fixed set: the drag of
-    /// a parametric curve comes with task B.3. As [`Self::directed_node_in_set`].
+    /// a parametric curve comes with task B.3.
     pub fn make_trans_only_line(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> Option<Id<DNode>> {
         let node = self.directed_node(g, "make_trans_only_line (0x4325c0)");
         if let Some(set) = self.fixed_set_with_identities(node, BOND_TYPE_3) {
@@ -189,37 +189,54 @@ impl<F: Application> System<F> {
     }
 
     /// The directed node of the dragged node `g` in `make_trans_only_line` (0x4325c0) and `make_rotating_line`
-    /// (0x4322c0): [`Self::directed_node_in_set`] for a set (the type bits 0x4000380 of +28), else `g`. O(m).
+    /// (0x4322c0): for a set (the type bits 0x4000380 of +28), the static `directed_node_in_set(set, &g)`
+    /// (0x432170), else `g`. O(m) in the members of a set.
     ///
-    /// # Panics
+    /// `directed_node_in_set` gives the first member of the member list of the set (slot 26, from the head) that is an
+    /// angular geometry ([`Self::directed_node_in_set`]). With no such member, it makes a new internal line in the
+    /// member list ([`Self::make_directed_line_in_set`]). Measured with `gdb` in the `wide` model 197 (task C.1iz):
+    /// a uni-scalable set (the type 8) with no member takes that path (0x43227c).
     ///
-    /// As [`Self::directed_node_in_set`], with `caller` in the message.
-    #[must_use]
-    pub fn directed_node(&self, g: Id<GNode>, caller: &str) -> Id<GNode> {
+    /// `caller` names the caller in the messages of the panics.
+    pub fn directed_node(&mut self, g: Id<GNode>, caller: &str) -> Id<GNode> {
+        let _ = caller;
         if self.geometry(g).type_bit & SET_TYPE_BITS == 0 {
             return g;
         }
-        self.directed_node_in_set(g).unwrap_or_else(|| {
-            panic!(
-                "the new line of directed_node_in_set (0x432170) for a set with no angular member in {caller} comes \
-                 with task B.5"
-            )
-        })
+        match self.directed_node_in_set(g) {
+            Some(member) => member,
+            None => self.make_directed_line_in_set(g),
+        }
     }
 
-    /// The static `directed_node_in_set(set, &g)` (0x432170): the first member of the member list of the set (slot 26,
-    /// from the head) that is an angular geometry (`an_angular_geometry(false)`, the bit of the type in 0x3D007A).
-    /// O(m) in the members.
-    ///
-    /// With no such member, the original makes a new internal line through (0, 0) with the direction (1, 0) in the
-    /// member list (the g node constructor with a6 = 1, `DCM2_g_node::initialise`, and `store_in_cache`). The port
-    /// gives `None` there (task B.5). Measured with `gdb` in the `wide` model 197 (task C.1iz): the uni-scalable set
-    /// (the type 8) takes that path (0x43227c), and then `transform_for_jiggled_drag` (0x436b60) jiggles the set. The
-    /// port has no jiggle of a set either. In the port, the first 40 `wide` models of the old stop find no angular
-    /// member.
+    /// The walk of `directed_node_in_set` (0x432170): the first member of the member list of the set (slot 26, from
+    /// the head) that is an angular geometry (`an_angular_geometry(false)`, the bit of the type in 0x3D007A). O(m) in
+    /// the members.
     #[must_use]
     pub fn directed_node_in_set(&self, set: Id<GNode>) -> Option<Id<GNode>> {
         self.set_members(set).into_iter().find(|&m| self.an_angular_geometry(m))
+    }
+
+    /// The new line of `directed_node_in_set` (0x432170) for a set with no angular member: a new internal `DCM2_line`
+    /// (0x5c9c10) through (0, 0) with the direction (1, 0), with no application pointer. The g node constructor
+    /// (a6 = 1) puts it at the head of the member list of the set (slot 26), and the geometry takes the next creation
+    /// number. Then `DCM2_g_node::initialise` (0x5fa9b0) and `store_in_cache`, which has no positions cache in the
+    /// port. The line is not fixed. The next `reset` erases it as an internal node with no application pointer. O(1).
+    pub fn make_directed_line_in_set(&mut self, set: Id<GNode>) -> Id<GNode> {
+        let p = self.partition_of(set);
+        let members = self.set_members_list(set);
+        let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Line {
+            point: d3u::geom::Vec2::ZERO,
+            direction: d3u::geom::Vec2::new(1.0, 0.0),
+        });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let line = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(members), None);
+        self.set_creation_number(line);
+        self.initialise_g_node(p, line);
+        line
     }
 
     /// The common steps of `make_trans_only_line` (0x4325c0) and `make_rotating_line` (0x4322c0) for the dragged node
@@ -309,22 +326,30 @@ impl<F: Application> System<F> {
     /// Then a new `DCM2_depth_root_seed` of the partner goes into the seed list +2640, which the port does not keep
     /// (refer to [`Self::set_minimum_move_depths`]).
     ///
+    /// The types 7 to 10 (the sets) get a point partner (`make_set_drag_partner` in the module `set_drag`), and the
+    /// partner gets the
+    /// splittable state 0. Then `DCM2_depth_root_seed_list::replace(set, partner)` on the seed list +2640, which the
+    /// port does not keep.
+    ///
     /// The other cases of the switch on the geometry type: the types 4 to 6 (the parametric curves) get a point
-    /// partner with the splittable state 2 and a depth root seed. The types 7 to 10 (the sets) get a point partner
-    /// with the splittable state 0 and `DCM2_depth_root_seed_list::replace`. The types 0 and 2 do not change.
+    /// partner with the splittable state 2 and a depth root seed. The types 0 and 2 do not change.
     ///
     /// # Panics
     ///
-    /// For the types 4 to 10 (task B.3 for the parametric curves, task B.5 for the sets).
+    /// For the types 4 to 6 (task B.3), and where `make_set_drag_partner` panics (a set in a localised mode).
     pub fn set_drag_translate(&mut self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
             1 | 3 => {
                 self.make_drag_partner(g, GeometryKind::POINT, true);
                 self.set_splittable_state(g, SPLITTABLE_2);
             }
-            kind @ 4..=10 => panic!(
+            7..=10 => {
+                let partner = self.make_set_drag_partner(g);
+                self.set_splittable_state(partner, 0);
+            }
+            kind @ 4..=6 => panic!(
                 "set_drag_translate (0x433e70) of the geometry type {kind} (make_drag_partner and the depth root seed) \
-                 comes with task B.3 or B.5"
+                 comes with task B.3"
             ),
             _ => {}
         }
