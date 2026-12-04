@@ -28,19 +28,6 @@ const D_SOLVED: i32 = 11;
 /// The constraint type 25, which `DCM2_variable_g_node::distance_variable` (0xb7d6c0) excludes.
 const TYPE_25: i32 = 25;
 
-/// The switch of [`System::cfp_derivative_value`] in [`System::cf_derivative_value`]. With `false`, the term of the
-/// variable of a p node stops by name, as before the port of the function.
-///
-/// It is `false` because of the solves after it. Measured on the 410 API models (size 30) that stopped at the function:
-/// with the switch, 1 model agrees, 406 stop at later named points, and 3 differ (the seeds 4190, 4527, and 4677). The
-/// function agrees with the original in these 3 models (`gdb` in 4527: each of the 16 calls gives 1 and the derivative
-/// 0.0, and each step of the variable writes `set_locked_help_parameter` two times, as in the port). The differences
-/// come later, in numeric subdiagrams with no p node term and no variable of a p node: in 4190 the first Newton solve
-/// of `solve_constraints(check, rank, count)` (0x766e70) of a subdiagram of points and lines fails in the port and
-/// succeeds in the original, and in 4527 and 4677 the original calls `store_part_od_set` (0xaca180) in a resolve that
-/// the port does not do. TODO(task C.1jb follow-up): find these two causes, then make the switch `true`.
-const CFP_DERIVATIVE: bool = false;
-
 /// The residual of a result `(success, r)` of the residual of an e node, or `None` for a failure. O(1).
 const fn ok_residual((ok, r): (bool, f64)) -> Option<f64> {
     if ok { Some(r) } else { None }
@@ -220,6 +207,7 @@ impl<F: Application> System<F> {
     /// `DCM2_cf_node::derivative_value(&d)` (slot 30, 0x2d4eb0) of the term of the variable `v` in the e node `e`. The
     /// result is the derivative, or `None` for a failure. O(t) in the terms.
     ///
+    /// - The term of the variable of a p node is a `DCM2_cfp_node`: [`Self::cfp_derivative_value`].
     /// - A linear expression (`linear_expression`, slot 155) gives the coefficient of the term (+16,
     ///   `DCM2_equation_coefficient::value` 0x45d470).
     /// - Else, for a variable that is not a system geometry (`DCM2_g_node::system(false)`) in an e node that is not a
@@ -229,17 +217,11 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the callback does not give `DCM_EQUATION_OK`: the finite difference of the residual (`step_in_variable`,
-    /// 0x2d4090) comes with task B.2 (the finite difference of a non-linear term). Also for the term of the variable of
-    /// a p node while the switch `CFP_DERIVATIVE` is `false`, and for the panics of [`Self::cfp_derivative_value`].
+    /// 0x2d4090) comes with task B.2 (the finite difference of a non-linear term). Also for the panics of
+    /// [`Self::cfp_derivative_value`].
     #[must_use]
     pub fn cf_derivative_value(&mut self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
         if self.is_var_para_variable(v) {
-            if !CFP_DERIVATIVE {
-                panic!(
-                    "DCM2_cfp_node::derivative_value (0x2d4a10) of the term of a p node comes with task B.2 (part p, \
-                     the p nodes on curves)"
-                );
-            }
             return self.cfp_derivative_value(e, v);
         }
         let node = &self.e_nodes[e];
@@ -284,8 +266,8 @@ impl<F: Application> System<F> {
     /// 4. x + h (`set_value`, [`Self::public_variable_set_value`]), then r1. With limits and a value of `v` out of
     ///    [lo, hi], r1 fails with no callback. Then x − 2h (the step `h·−2`), r2 in the same way, and x + h again.
     /// 5. With r1 and r2: the derivative is `−(r1 − r2)/(h·−2)` if the tolerance T is not more than |r2 − r1|, else
-    ///    0.0. T is the linear resolution (manager globals +88), or the relative resolution (+104) for an angle
-    ///    equation (slot 153). Else r0 is the residual at the value of step 4: with r1 and r0 the derivative is `(r1 −
+    ///    0.0. T is the linear accuracy of the g2 globals (+88 of the g2 globals of the global data of the cf node),
+    ///    or the relative resolution (manager globals +104) for an angle equation (slot 153). Else r0 is the residual at the value of step 4: with r1 and r0 the derivative is `(r1 −
     ///    r0)/h`, with r0 and r2 `(r0 − r2)/h`, and else the result is a failure.
     ///
     /// # Panics
@@ -336,7 +318,12 @@ impl<F: Application> System<F> {
         };
         step(self, h);
         if let (Some(r1), Some(r2)) = (r1, r2) {
-            let tolerance = if self.angle_equation(e) { r.relative } else { r.linear };
+            // 0x2d4c6b: the linear accuracy of the g2 globals (+256 of the global data +56, then +88).
+            let tolerance = if self.angle_equation(e) {
+                r.relative
+            } else {
+                self.globals.linear_accuracy
+            };
             // `comisd T, |r2 − r1|` with `jbe` (0x2d4cbf): a NaN difference gives the quotient.
             return Some(if crate::branch::jbe(tolerance, (r2 - r1).abs()) {
                 -(r1 - r2) / minus_two_h

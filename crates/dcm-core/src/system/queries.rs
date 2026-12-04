@@ -863,26 +863,29 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::changed(node, longevity)` (0x6937c0 thru 0x693a00): the change mark of the node, the
-    /// changed status of its partition, and the incremental state of the manager (+2240, +2200). A g node also marks
-    /// each part child.
+    /// changed status of its partition, and the changed status of the manager (+2240, +2200). A g node also marks
+    /// each part child. Refer to [`Self::changed_g`] and [`Self::changed_d`]. The C functions do not call this function
+    /// for a null node.
     ///
     /// # Panics
     ///
-    /// Always: `DCM2_g_node::propagate_changed` and the incremental evaluation of a changed partition come with task
-    /// K.4. The C functions do not call this function for a null node.
+    /// For an r node and an e node (`DCM_changed_r` 0x693920 and `DCM_changed_e` 0x693a00, task K.4), and for the
+    /// panics of [`Self::changed_d`].
     pub fn changed_node(&mut self, node: Walked, longevity: i32) {
-        let _ = (self.partition_of_walked(node), longevity);
-        let (function, address) = match node {
-            Walked::G(_) | Walked::V(_) => ("DCM_changed_g", 0x69_37c0),
-            Walked::D(_) => ("DCM_changed_d", 0x69_3840),
-            Walked::R(_) => ("DCM_changed_r", 0x69_3920),
-            Walked::E(_) => ("DCM_changed_e", 0x69_3a00),
-        };
-        not_ported(
-            function,
-            address,
-            "K.4 (the incremental evaluation of the changed nodes)",
-        )
+        match node {
+            Walked::G(g) | Walked::V(g) => self.changed_g(g, longevity),
+            Walked::D(d) => self.changed_d(d, longevity),
+            Walked::R(_) => not_ported(
+                "DCM_changed_r",
+                0x69_3920,
+                "K.4 (the incremental evaluation of the changed nodes)",
+            ),
+            Walked::E(_) => not_ported(
+                "DCM_changed_e",
+                0x69_3a00,
+                "K.4 (the incremental evaluation of the changed nodes)",
+            ),
+        }
     }
 
     /// `DCM2_idim_sys_manager::get_d_of_p` (0x697f30), `get_e_of_p` (0x697fa0), and `get_g_of_p` (0x697f70): the
@@ -1029,10 +1032,49 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM_changed_d (0x693840) comes with task K.4")]
-    fn a_change_mark_stops() {
+    fn a_change_mark_of_a_d_node_gives_d_unknown_and_the_changed_statuses() {
         let (mut s, _, d, _) = system();
+        s.d_nodes[d[0]].status = 11;
+        s.d_nodes[d[0]].previous_status = [11, 11];
+        let p = s.partition_of_d(d[0]);
+        assert_eq!(s.partitions[p].changed_status, 4, "the reset of the adds writes 4");
+        s.partitions[p].changed_status = 0;
         s.changed_node(Walked::D(d[0]), 0);
+        assert_eq!(s.app.take_log(), ["d_status(11, 0, 10)"]);
+        assert_eq!((s.d_nodes[d[0]].changed, s.d_nodes[d[0]].status), (0, 0));
+        assert_eq!(s.d_nodes[d[0]].previous_status, [0, 0]);
+        assert_eq!(s.partitions[p].changed_status, 2, "until re_evaluate");
+        assert_eq!(s.manager_changed, [2, 0]);
+        assert!(s.changed_counter);
+        // The same mark again changes nothing. The other longevity gives the status 3 of the two kinds.
+        s.changed_node(Walked::D(d[0]), 0);
+        assert!(s.app.take_log().is_empty());
+        s.changed_node(Walked::D(d[1]), 1);
+        assert_eq!(s.partitions[p].changed_status, 3);
+        assert_eq!(s.manager_changed, [3, 0]);
+    }
+
+    #[test]
+    fn a_change_mark_of_a_g_node_gives_the_status_of_its_fixed_state_with_no_callback() {
+        let (mut s, g, _, _) = system();
+        s.fix(g[0]);
+        let _ = s.app.take_log();
+        let p = s.partition_of(g[1]);
+        s.partitions[p].changed_status = 0;
+        s.changed_node(Walked::G(g[1]), 1);
+        s.changed_node(Walked::G(g[0]), 1);
+        assert!(s.app.take_log().is_empty());
+        assert_eq!((s.g_nodes[g[1]].changed, s.g_nodes[g[1]].status), (1, 0));
+        assert_eq!((s.g_nodes[g[0]].status, s.g_nodes[g[0]].previous_status), (1, [1, 1]));
+        assert_eq!(s.partitions[p].changed_status, 1, "until evaluate");
+        assert_eq!(s.manager_changed, [0, 0], "a g node does not change the manager status");
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_changed_r (0x693920) comes with task K.4")]
+    fn a_change_mark_of_an_r_node_stops() {
+        let (mut s, _, _, r) = system();
+        s.changed_node(Walked::R(r), 0);
     }
 
     #[test]

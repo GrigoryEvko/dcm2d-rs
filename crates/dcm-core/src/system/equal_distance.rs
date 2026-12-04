@@ -1221,7 +1221,11 @@ impl<F: Application> System<F> {
     /// d node, if that d node is not in `system_dimension_list` (slot 129), has no bit 1 of +296, no variable (+128),
     /// no rigidity (+232 bit 0), and slot 276 (`constraint_solvability_state(0, 0, 0)`) gives 4.
     ///
-    /// The port takes the active bonds of the DISTANCE d nodes in the sequence of the bond list.
+    /// `store_all_active(g1, 0, stack, null)` (0x5ea880, `store_active_bonds_of_kind`) also walks the
+    /// identicals of g1, and it does not push a bond to a node of the identity class of g1. The walk reads the stack
+    /// from its top: the last push first. Measured with `gdb` in the COMSOL model 2231 (`re_evaluate` 13): the
+    /// equal size of two hes nodes gets two d nodes on the parallel stack of `mark_unresolvable`, and the status 2
+    /// of its ends.
     #[must_use]
     pub fn distance_in_parallel(&self, d: Id<DNode>) -> Option<Id<DNode>> {
         let [g1, g2] = self.equal_ends(d);
@@ -1231,22 +1235,21 @@ impl<F: Application> System<F> {
         let class = self.g_nodes[g2].identity_class;
         let p = self.partition_of_d(d);
         let system = self.partitions[p].system_dimensions;
-        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
-            .into_iter()
-            .filter(|&h| !self.bonds[h].passive && self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE)
-            .find_map(|h| {
-                let x = self.bonds[h].d_node;
-                let node = &self.d_nodes[x];
-                let partner = self.partner(h);
-                let candidate = class > 0
-                    && self.g_nodes[partner].identity_class == class
-                    && node.links.list() != Some(system)
-                    && node.flags & 2 == 0
-                    && !node.rigid
-                    && !self.has_variable(x)
-                    && self.constraint_solvability_state(x, 0) == 4;
-                candidate.then_some(x)
-            })
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(g1, ConstraintKind::DISTANCE, None, &mut stack);
+        stack.into_iter().rev().find_map(|h| {
+            let x = self.bonds[h].d_node;
+            let node = &self.d_nodes[x];
+            let partner = self.partner(h);
+            let candidate = class > 0
+                && self.g_nodes[partner].identity_class == class
+                && node.links.list() != Some(system)
+                && node.flags & 2 == 0
+                && !node.rigid
+                && !self.has_variable(x)
+                && self.constraint_solvability_state(x, 0) == 4;
+            candidate.then_some(x)
+        })
     }
 
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of an internal distance of two points, for the case 4

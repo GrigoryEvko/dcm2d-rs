@@ -218,7 +218,7 @@ pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
 /// The slots of the geometry `DCM2_relative_transform` (0xe121b8) that differ from the plain `DCM2_geometry`
 /// (0xdda6f8), slots 2 to 199.
 ///
-/// The port functions of the ported rows: `read_relative_transform` (175).
+/// The port functions of the ported rows: `read_relative_transform` (175) and `relative_transform_satisfied` (181).
 pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
     row(38, "DCM2_relative_transform::apply_transform", 0x94_a8d0, false),
     row(
@@ -233,7 +233,7 @@ pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
         181,
         "DCM2_relative_transform::relative_transform_satisfied",
         0x94_ad00,
-        false,
+        true,
     ),
     row(
         182,
@@ -269,7 +269,8 @@ pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
 
 /// The slots of `DCM2_equal_relative_transform` (0xe13500) that differ from `DCM2_d_node` (0xdb7590), slots 2 to 332.
 ///
-/// The port functions of the ported rows: `activate_equal_relative_transform` (52),
+/// The port functions of the ported rows: `equal_relative_transform_compute_output_status` (42),
+/// `activate_equal_relative_transform` (52),
 /// `prepare_equal_relative_transform_for_resolve` (89), the base flood fill, which adds the third geometry (174), and
 /// the field `System::equal_relative_transforms` (280, 284, 285, 295, and 296).
 pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
@@ -279,7 +280,7 @@ pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
         42,
         "DCM2_equal_relative_transform::compute_output_status",
         0x94_bd80,
-        false,
+        true,
     ),
     row(52, "DCM2_equal_relative_transform::activate", 0x94_bde0, true),
     row(
@@ -534,6 +535,26 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_equal_relative_transform::compute_output_status(s)` (slot 42, 0x94bd80) of the EQUAL_RELATIVE_TRANSFORM d
+    /// node `d`. The result is the new public status (+216). O(1).
+    ///
+    /// 1. The base `DCM2_v_node::compute_output_status` (0xb85600): `DCM2_worse_d_node_status(+216, s)`.
+    /// 2. The star (+320, slot 296): the worse of `DCM2_star_node::d_status` of the star (`CSWTCH_288` of its internal
+    ///    status, [`super::symmetric::star_d_status`]) and the result of step 1.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not an EQUAL_RELATIVE_TRANSFORM d node, or if it has no star (the original reads the null star).
+    #[must_use]
+    pub fn equal_relative_transform_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
+        let base = super::statuses::worse_d_node_status(self.d_nodes[d].status, s);
+        let star = self
+            .equal_relative_transform_d(d)
+            .and_then(|data| data.star)
+            .unwrap_or_else(|| panic!("compute_output_status (0x94bd80) of the d node {d:?} reads a null star"));
+        super::statuses::worse_d_node_status(super::symmetric::star_d_status(self.s_status(star)), base)
+    }
+
     /// The stop of `stop_at_override` for an EQUAL_RELATIVE_TRANSFORM d node ([`EQUAL_RELATIVE_TRANSFORM_D_SLOTS`]).
     /// Each other d node returns. O(k) in the rows of the table.
     ///
@@ -569,9 +590,14 @@ mod tests {
     /// A system with the points 1 and 2, the relative transform 10 with the translation (0.5, 1.5), and the dimension
     /// 20 of the type 30. Return the system and the two points.
     fn system() -> (System<TestApp>, Vec<Id<GNode>>) {
+        system_with([1.0, 2.0])
+    }
+
+    /// The system of [`system`] with the point 2 at `second`.
+    fn system_with(second: [f64; 2]) -> (System<TestApp>, Vec<Id<GNode>>) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
-        s.app.shapes.insert(2, Shape::Point([1.0, 2.0]));
+        s.app.shapes.insert(2, Shape::Point(second));
         s.app
             .relative_transforms
             .insert(10, [[1.0, 0.0, 0.5], [0.0, 1.0, 1.5], [0.0, 0.0, 1.0]]);
@@ -676,11 +702,26 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the under-defined bits of the geometry type 26")]
-    fn a_solve_with_a_relative_transform_and_no_d_node_passes_the_compute_and_stops_at_the_under_defined_bits() {
+    #[should_panic(expected = "DCM2_relative_transform_node::mark_resolved (0x94ba00, slot 178")]
+    fn a_solve_with_a_relative_transform_stops_at_the_mark_resolved_of_the_node() {
         let (mut s, _) = system();
         let _ = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
         s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+    }
+
+    #[test]
+    fn the_under_defined_bits_of_a_relative_transform_compare_its_transforms() {
+        let (mut s, _) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let jiggled = crate::model::view::ApplyState(2);
+        assert_eq!(s.underdefined_calculate(node, 1.0e-8, 1.0e-11, jiggled, false), 0);
+        // The state 2 reads the slot 2 of the transforms: a translation of 1.0 moves the node.
+        let g = s.g_nodes[node].geometry;
+        s.geometries[g].slots.slots[2].tx = 1.0;
+        assert_eq!(
+            s.underdefined_calculate(node, 1.0e-8, 1.0e-11, jiggled, false),
+            super::super::statuses::POSITION_BIT
+        );
     }
 
     #[test]
@@ -730,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_equal_relative_transform::compute_output_status (0x94bd80, slot 42")]
+    #[should_panic(expected = "DCM2_equal_relative_transform::clean_up (0x94bb70, slot 37")]
     fn the_guard_stops_at_a_slot_of_the_d_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
@@ -738,5 +779,52 @@ mod tests {
         s.stop_at_override(d, 174);
         s.stop_at_override(d, 89);
         s.stop_at_override(d, 42);
+        s.stop_at_override(d, 37);
+    }
+
+    #[test]
+    fn the_case_30_of_satisfied_compares_the_transformed_first_point_with_the_second() {
+        for (second, expected) in [([1.0, 2.0], false), ([0.5, 1.5], true)] {
+            let (mut s, g) = system_with(second);
+            let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+            let d = s.add_d3(AppPtr::from_addr(20), g[0], g[1], node).expect("a d node");
+            assert_eq!(
+                s.d_satisfied_measure(d),
+                crate::system::satisfied::SatisfiedMeasure::Measured
+            );
+            assert_eq!(s.d_node_satisfied(d), expected, "the point 2 at {second:?}");
+            let slot = super::super::edit::status_slot(s.globals.apply_state.0);
+            s.d_nodes[d].s_status[slot] = 14;
+            assert!(s.d_node_satisfied(d), "the internal status 14 gives true");
+        }
+    }
+
+    #[test]
+    fn the_output_status_is_the_worse_of_the_base_and_the_star() {
+        let (mut s, g) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let d = s.add_d3(AppPtr::from_addr(20), g[0], g[1], node).expect("a d node");
+        s.activate(d);
+        let star = s
+            .equal_relative_transform_d(d)
+            .and_then(|data| data.star)
+            .expect("slot 89 made the star");
+        let slot = super::super::edit::status_slot(s.globals.apply_state.0);
+        s.d_nodes[d].status = 11;
+        for internal in [0, 3, 10, 13] {
+            s.g_nodes[star].s_status[slot] = internal;
+            let star_status = super::super::symmetric::star_d_status(internal);
+            assert_eq!(
+                s.equal_relative_transform_compute_output_status(d, 11),
+                super::super::statuses::worse_d_node_status(star_status, 11),
+                "the internal star status {internal}"
+            );
+        }
+        s.g_nodes[star].s_status[slot] = 3;
+        assert_ne!(
+            s.equal_relative_transform_compute_output_status(d, 11),
+            11,
+            "an over-defined star gives a worse status"
+        );
     }
 }

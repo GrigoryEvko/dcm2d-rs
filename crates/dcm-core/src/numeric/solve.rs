@@ -124,6 +124,13 @@ pub enum RowAt {
 }
 
 impl Subdiagram {
+    /// `true` if the row list +304 has no row: no matrix row ([`Self::rows`]) and no equation row
+    /// ([`Self::nl_rows`]). O(1).
+    #[must_use]
+    pub fn row_list_empty(&self) -> bool {
+        self.rows.is_empty() && self.nl_rows.is_empty()
+    }
+
     /// The rows of the list +304 in the order of the construction (the walk from the tail with +24). The equation
     /// row of each e record is at its position ([`Self::equation_row_after`]), and the equation rows at one position
     /// are in the sequence of [`Self::equation_order`]. O(m).
@@ -793,7 +800,9 @@ impl<F: Application> System<F> {
     /// For a mode that is not 0 or 1, for a member of the type 4 (`a_regenerated_parametric`), and for the panics of
     /// the steps.
     pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
-        if s.rows.is_empty() {
+        // The head of the row list +304: an equation row is also a row. Measured with `gdb` in the API model of
+        // seed 4190: the pre-solve of a subdiagram with only the equation row of a circle computes its residual.
+        if s.row_list_empty() {
             return true;
         }
         self.initialise_accuracies_inline(s);
@@ -1514,7 +1523,7 @@ impl<F: Application> System<F> {
         if node.kind == ConstraintKind::DISTANCE_SIZE_VALUE {
             // The case 0x27: slot 268 of the size of `use_gnode` (the size itself), then slot 377 (`size`). Slot 105
             // (`an_angle`) is `false`, thus no angle scale.
-            let measure = self.equal_scalar_size(self.radius_bond_owner(n));
+            let measure = self.equal_scalar_size(self.use_gnode(s, self.radius_bond_owner(n)));
             let residual = r_node_residual(node.kind, Some(measure), self.r_effective_value(n), false, 1.0);
             let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
             r[number] = residual;
@@ -1525,12 +1534,14 @@ impl<F: Application> System<F> {
             "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
             node.kind.0
         );
-        // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`.
+        // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`,
+        // or the node of the parent record after `remove_children` (decompiled 0x93f930 and 0xab0460).
         let owner = self.radius_bond_owner(n);
+        let used = self.use_gnode(s, owner);
         let record =
             s.g.iter()
                 .chain(&s.fixed)
-                .find(|x| x.node == owner)
+                .find(|x| x.node == used)
                 .expect("the geometry of a radius row has a record");
         let value = self.numeric_geometry(record).value;
         let circular = self.geometry(owner).kind.0 == 17;
@@ -2060,7 +2071,7 @@ impl<F: Application> System<F> {
     ///
     /// Before `estimate_size`, and for the panics of [`Self::parameter_size`].
     pub fn initialise_accuracies_inline(&self, s: &mut Subdiagram) {
-        if s.rows.is_empty() {
+        if s.row_list_empty() {
             return;
         }
         let r = &self.globals.resolutions;

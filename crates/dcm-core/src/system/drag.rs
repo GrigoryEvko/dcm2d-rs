@@ -183,6 +183,14 @@ impl<F: Application> System<F> {
         option: i32,
         mode: i32,
     ) -> (EvaluationType, DraggingResult) {
+        // The manager words +2240 and +2244 (`DCM_changed_d`) give `calculate_changed_status` of the manager, the
+        // changed partitions of `DCM2_partition::partition`, `set_incrementals` in `drag`, and `reset_changed_status`
+        // of the manager at the end.
+        assert!(
+            self.manager_changed == [0, 0],
+            "the changed status of the manager (+2240, DCM_changed_d) in dynamic_evaluate_internal (0x69d330) comes \
+             with task K.4"
+        );
         self.open_master_statuses();
         let result = self.dynamic_evaluate_window(partitions, drags, option, mode);
         self.close_master_statuses();
