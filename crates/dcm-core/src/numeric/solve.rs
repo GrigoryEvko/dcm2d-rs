@@ -1526,8 +1526,7 @@ impl<F: Application> System<F> {
             node.kind.0
         );
         // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`,
-        // or the parent of its record after `remove_children`. Measured with `gdb` in the COMSOL model 33853: the
-        // residual of the radius row of a collapsed circle is the radius of its parent.
+        // or the node of the parent record after `remove_children` (decompiled 0x93f930 and 0xab0460).
         let owner = self.radius_bond_owner(n);
         let used = self.use_gnode(s, owner);
         let record =
