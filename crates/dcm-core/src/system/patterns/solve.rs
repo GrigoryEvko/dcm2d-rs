@@ -227,10 +227,15 @@ impl<F: Application> System<F> {
     /// 4. `the_internal_compute_method(args byte 1, null)`: [`TStatus::Failed`] gives `false`.
     /// 5. Slot 186 (`restore_graph`), then the transform of the geometry (`DCM2_geometry::transform`, 0x5b4480).
     ///    With the incremental byte (2) and a transform that is not an offset identity (with the relative resolution
-    ///    of the manager globals +104 and the angular resolution), [`Self::mark_incremental`]: a pattern node is not a
-    ///    parametric curve or a set, thus only its bit 0 of +488 changes.
+    ///    of the manager globals +104 and the incremental accuracy of the g2 globals +96, `movsd xmm0, [r12+60h]` at
+    ///    0x79dff7), [`Self::mark_incremental`]: a pattern node is not a parametric curve or a set, thus only its bit
+    ///    0 of +488 changes.
     ///
     /// The function writes no t status, and the byte 3 (`status_only`) has no effect.
+    ///
+    /// Pitfall: the incremental accuracy is not the angular resolution. In the `wide` model 18256, `gdb` measures
+    /// 8.6e-14 for it, and the offset 2.66e-14 of the pattern value after a reset marks the node. The angular
+    /// resolution (1e-11) does not, and the incremental computes of the next drags did not move the value.
     pub(crate) fn pattern_node_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         use crate::model::status::TStatus;
         let node = &self.g_nodes[g];
@@ -250,7 +255,7 @@ impl<F: Application> System<F> {
                 .geometry(g)
                 .slots
                 .read(self.globals.apply_state, r.angular, r.relative);
-            if !t.am_i_offset_identity(r.relative, r.angular) {
+            if !t.am_i_offset_identity(r.relative, self.globals.incremental_accuracy) {
                 self.mark_incremental(g);
             }
         }
