@@ -154,7 +154,7 @@ impl<F: Application> System<F> {
     ///
     /// Measured in `p4_relative_transform` (`DCM2_prune_part_pins`): the pins of the types 64 and 65 give the
     /// relative transform node g8.
-    pub(super) fn pin_hub_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+    pub(crate) fn pin_hub_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         let kind = self.d_nodes[d].kind;
         if kind == ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END || kind == TYPE_65 {
             let star = self.ert_star_of_d(d)?;
