@@ -138,6 +138,7 @@ pub mod rigid_star;
 pub mod rigidity;
 pub mod satisfied;
 mod scalable_prune;
+mod scalable_set_resolvable;
 pub mod set_node;
 mod set_parallels;
 mod set_resolvable;

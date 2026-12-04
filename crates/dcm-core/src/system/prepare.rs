@@ -284,13 +284,11 @@ impl<F: Application> System<F> {
     /// `DCM2_geometry::apply_transform_to` (0x5b6f50).
     ///
     /// The state 0 gives the cached position. Else the read of `DCM2_geometry::transform` applies with the
-    /// tolerance E (manager globals +104), unless it is exactly the identity. The "no cache" switch (manager
-    /// globals byte +146) is 0, thus the frustum path does not occur.
+    /// tolerance E (manager globals +104), unless it is exactly the identity: the rotation (1, 0), no offsets, no
+    /// translation, and a scale of the kind 0 or whose slot 15 (`v_am_i_identity`, [`Scale::is_exact_identity`])
+    /// gives `true`. The "no cache" switch (manager globals byte +146) is 0, thus the frustum path does not occur.
     ///
-    /// # Panics
-    ///
-    /// For an exact identity rotation and translation with a scale that is not the identity (slot 15 of the
-    /// scale object, task B.5).
+    /// [`Scale::is_exact_identity`]: crate::model::transform::Scale::is_exact_identity
     pub(crate) fn transformed_position(&self, g: Id<GNode>, p: Vec2) -> Vec2 {
         let state = self.globals.apply_state;
         if state.0 == 0 {
@@ -299,11 +297,7 @@ impl<F: Application> System<F> {
         let r = &self.globals.resolutions;
         let t = self.geometry(g).slots.read(state, r.angular, r.relative);
         let exact = t.c == 1.0 && t.s == 0.0 && t.offset_1 == 0.0 && t.offset_2 == 0.0 && t.tx == 0.0 && t.ty == 0.0;
-        if exact {
-            assert!(
-                t.scale.kind() == 0,
-                "the identity test of a scale (slot 15) comes with task B.5"
-            );
+        if exact && t.scale.is_exact_identity() {
             return p;
         }
         t.apply_with_tolerance(p, r.relative)
