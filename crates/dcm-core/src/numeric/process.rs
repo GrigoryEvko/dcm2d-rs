@@ -612,59 +612,105 @@ impl<F: Application> System<F> {
     /// ([`Self::r_required_value`]).
     pub fn initialise_variables(&mut self, s: &Subdiagram) {
         let in_subdiagram = |d| s.v.iter().any(|v| v.node == VNode::D(d));
+        let r_in_subdiagram = |x| s.v.iter().any(|v| v.node == VNode::R(x));
+        for r in &s.g {
+            let free = r.fixed.first().is_none_or(|&x| x == 0);
+            self.initialise_variable(r.node, free, &in_subdiagram, &r_in_subdiagram);
+        }
+    }
+
+    /// `DCM2_subdiagram::non_incremental_compute()` (0x75eec0), slot 78 of a numeric node
+    /// (`DCM2_numerical_g_node::non_incremental_compute`, 0x35d650) in `compute_incremental_core` (0x65a900). O(n) in
+    /// the members.
+    ///
+    /// For each member, from the record 0: a regenerated parametric (`a_regenerated_parametric(false)`) gets
+    /// `regenerate_during_compute(true, false)`. Then slot 259 (`initialise_variable`) of slot 309 (`variable_g`: the
+    /// node for a variable g node, else null) and of slot 266 (`equal_size`: the node for an equal size, else null).
+    ///
+    /// The subdiagram is not in a process: `reset_flags` (0xabb690) at the end of `resolvable` and of `tidy_up`
+    /// cleared the record pointers of the g nodes (+296) and of the v nodes (+136). Thus each equal distance is free
+    /// (`DCM2_equal_dist::initialise_variable`, 0x483d90, tests the pointer +296 first), and no d node has a v record
+    /// (slot 103). An equal distance with hes nodes then gets the size 0.0 from `average_in_subdiagram` (0x483c80).
+    /// Measured with `gdb` in the CAD model of the seed 1377 (the first drag): the equal distance of the DISTANCE
+    /// between the points app#31 and app#19 gets +552 = 0.0 here, and the next `failing_constraints` (0x4359f0) finds
+    /// that DISTANCE not satisfied (its slot 95 gives 0.0).
+    ///
+    /// # Panics
+    ///
+    /// For the variable g node of a chain (task K.6c), for the panics of the slot 259 of the equal sizes, and for the
+    /// panics of `regenerate_during_compute`.
+    pub fn subdiagram_non_incremental_compute(&mut self, s: &Subdiagram) {
         for r in &s.g {
             let v = r.node;
-            if self.g_nodes[v].equal_size.is_some() {
-                match self.equal_size(v).kind {
-                    EqualSizeKind::Dist => {
-                        let free = r.fixed.first().is_none_or(|&x| x == 0);
-                        self.equal_dist_initialise_variable(v, free, &in_subdiagram);
-                    }
-                    // A size of the application: `DCM2_external_equal_dist` (vtable 0xdce8e0) has its own slot 259,
-                    // which also reads the DISTANCE_SIZE_VALUE r nodes of the size.
-                    EqualSizeKind::External => {
-                        let free = r.fixed.first().is_none_or(|&x| x == 0);
-                        let r_in_subdiagram = |x| s.v.iter().any(|v| v.node == VNode::R(x));
-                        self.external_equal_dist_initialise_variable(v, free, &in_subdiagram, &r_in_subdiagram);
-                    }
-                    EqualSizeKind::Dir => self.equal_dir_initialise_variable(v),
-                    EqualSizeKind::Cur => self.equal_cur_initialise_variable(v),
-                    EqualSizeKind::CurD => self.equal_cur_d_initialise_variable(v),
-                    EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_initialise_variable(v),
-                    EqualSizeKind::Para => self.equal_para_initialise_variable(v, &in_subdiagram),
-                }
-                continue;
+            if self.a_regenerated_parametric(v, false) {
+                let _ = self.regenerate_during_compute(v, true, false);
             }
-            if !self.is_variable_g(v) {
-                continue;
+            if self.g_nodes[v].equal_size.is_some() || self.is_variable_g(v) {
+                self.initialise_variable(v, true, &|_| false, &|_| false);
             }
-            assert!(
-                self.is_public_variable(v),
-                "initialise_variable (0xb7def0) of the variable g node of a chain comes with task K.6c"
-            );
-            let old = self.public_variable(v).value_in(self.globals.apply_state);
-            let resolutions = self.globals.resolutions;
-            let measured = match self.public_variable(v).dimension {
-                None => continue,
-                Some(VNode::D(d)) => {
-                    let measured = self.d_required_value(d);
-                    if self.d_an_angle(d) {
-                        measured.map(|x| closest_equivalent_angle(x, old, resolutions.relative))
-                    } else {
-                        measured
-                    }
-                }
-                // Slot 94 of an r node is `DCM2_v_node::required_value` (0xb85640). `add_radius_variable` makes no
-                // variable of an angle r node.
-                Some(VNode::R(r)) => self.r_required_value(r),
-            };
-            let mut value = measured.unwrap_or(old);
-            // Slot 368 (`preserve_winding`) is 1 for the winding angle g node of an arc length (0x287c60).
-            if self.arc_lengths.values().any(|a| a.angle_variable == Some(v)) {
-                value = closest_equivalent_angle(value, old, resolutions.angular);
-            }
-            self.public_variable_set_value(v, value);
         }
+    }
+
+    /// Slot 259 (`initialise_variable`) of the member `v`. `free` is the test of the record of `v` that an equal
+    /// distance does, and `in_subdiagram` and `r_in_subdiagram` give the v records of the d nodes and of the r nodes
+    /// (slot 103, `numeric_v`). The slot is empty for each class except the classes of this function. O(h) in the
+    /// hes nodes of an equal size.
+    ///
+    /// # Panics
+    ///
+    /// For the variable g node of a chain (task K.6c), and for the panics of the slots of the equal sizes.
+    fn initialise_variable(
+        &mut self,
+        v: Id<GNode>,
+        free: bool,
+        in_subdiagram: &dyn Fn(Id<crate::system::nodes::DNode>) -> bool,
+        r_in_subdiagram: &dyn Fn(Id<crate::system::nodes::RNode>) -> bool,
+    ) {
+        if self.g_nodes[v].equal_size.is_some() {
+            match self.equal_size(v).kind {
+                EqualSizeKind::Dist => self.equal_dist_initialise_variable(v, free, in_subdiagram),
+                // A size of the application: `DCM2_external_equal_dist` (vtable 0xdce8e0) has its own slot 259,
+                // which also reads the DISTANCE_SIZE_VALUE r nodes of the size.
+                EqualSizeKind::External => {
+                    self.external_equal_dist_initialise_variable(v, free, in_subdiagram, r_in_subdiagram);
+                }
+                EqualSizeKind::Dir => self.equal_dir_initialise_variable(v),
+                EqualSizeKind::Cur => self.equal_cur_initialise_variable(v),
+                EqualSizeKind::CurD => self.equal_cur_d_initialise_variable(v),
+                EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_initialise_variable(v),
+                EqualSizeKind::Para => self.equal_para_initialise_variable(v, in_subdiagram),
+            }
+            return;
+        }
+        if !self.is_variable_g(v) {
+            return;
+        }
+        assert!(
+            self.is_public_variable(v),
+            "initialise_variable (0xb7def0) of the variable g node of a chain comes with task K.6c"
+        );
+        let old = self.public_variable(v).value_in(self.globals.apply_state);
+        let resolutions = self.globals.resolutions;
+        let measured = match self.public_variable(v).dimension {
+            None => return,
+            Some(VNode::D(d)) => {
+                let measured = self.d_required_value(d);
+                if self.d_an_angle(d) {
+                    measured.map(|x| closest_equivalent_angle(x, old, resolutions.relative))
+                } else {
+                    measured
+                }
+            }
+            // Slot 94 of an r node is `DCM2_v_node::required_value` (0xb85640). `add_radius_variable` makes no
+            // variable of an angle r node.
+            Some(VNode::R(r)) => self.r_required_value(r),
+        };
+        let mut value = measured.unwrap_or(old);
+        // Slot 368 (`preserve_winding`) is 1 for the winding angle g node of an arc length (0x287c60).
+        if self.arc_lengths.values().any(|a| a.angle_variable == Some(v)) {
+            value = closest_equivalent_angle(value, old, resolutions.angular);
+        }
+        self.public_variable_set_value(v, value);
     }
 
     /// `DCM2_subdiagram::update_number_size()` (0xabd160): for the last commands 4 and 7 of the partition (+2800), a
