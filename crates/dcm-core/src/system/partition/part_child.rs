@@ -19,6 +19,7 @@
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::erase::remove_first;
 use crate::system::nodes::{FixedState, GNode, Geometry};
@@ -122,7 +123,15 @@ impl<F: Application> System<F> {
                 replaces_ref(kind),
                 "a part child of a d node of type {kind} keeps the reference to its parent (0x6ab700): task K.3"
             );
-            self.stop_at_override(d, 306);
+            if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
+                // `DCM2_symmetric_d_node::replace_ref` (0x403370): the axis (+312) of the parent becomes the child,
+                // then the base function.
+                if self.d_nodes[d].extra[0] == Some(g) {
+                    self.d_nodes[d].extra[0] = Some(child);
+                }
+            } else {
+                self.stop_at_override(d, 306);
+            }
         }
         let number = self.g_nodes[g].number;
         let node = &mut self.g_nodes[child];
