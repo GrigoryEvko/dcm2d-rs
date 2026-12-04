@@ -8,7 +8,7 @@
 //! - 4: all the freedoms are known.
 //!
 //! Each `add` gives `true` if it changed the kind. The transform (+48) and the byte +104 are only written by the add of
-//! a rigid set or a relative transform node, which the port does not have.
+//! a rigid set or a relative transform node. The port has the rigid set, but no relative transform node.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -18,6 +18,7 @@ use super::nodes::GNode;
 use super::type_classes::GComp;
 use crate::branch::jbe;
 use crate::model::arena::Id;
+use crate::model::transform::Transform2d;
 
 /// The rigid geometry types of `rigid_geometry_type` (0x92d3c0): the kinds of [`RigidFreedoms`] that one geometry
 /// gives.
@@ -43,6 +44,8 @@ pub(crate) struct RigidFreedoms {
     pub position: Vec2,
     /// The direction (+24)
     pub direction: Vec2,
+    /// The transform (+48) with the byte +104: only the add of a rigid set to an empty object writes it
+    pub transform: Option<Transform2d>,
 }
 
 impl Default for RigidFreedoms {
@@ -60,7 +63,14 @@ impl RigidFreedoms {
             kind: rigid_type::NONE,
             position: Vec2::ZERO,
             direction: Vec2::ZERO,
+            transform: None,
         }
+    }
+
+    /// `DCM2_rigid_freedoms::add(other)` (0x92dae0): [`Self::add`] with the kind, the position, and the direction of
+    /// `other`. The transform of `other` has no effect. O(1).
+    pub(crate) fn add_freedoms(&mut self, other: &Self, linear: f64, angular: f64) -> bool {
+        self.add(other.kind, other.position, other.direction, linear, angular)
     }
 
     /// `DCM2_rigid_freedoms::add(type, position, direction)` (0x92d730): add one rigid geometry. `linear` is the
@@ -179,26 +189,46 @@ impl<F: Application> System<F> {
     /// bit 0 (a line, the parametric curves, the conic, the ellipse) also reads the direction (slot 172,
     /// `direction(true, true)`). Then [`RigidFreedoms::add`] with `rigid_geometry_type(comp)`.
     ///
+    /// A rigid set (the component 196608, LABEL_13 at 0x92dc3d) reads the transform of its geometry in the present
+    /// state (`DCM2_geometry::transform`, 0x5b4480). Only an empty object changes: it gets the kind 4, the transform
+    /// with the byte +104, and the position and the direction (−123, −456). Else the result is `false`.
+    ///
     /// # Panics
     ///
-    /// For a relative transform node (0x8000) and a rigid set (196608): the transform of the geometry (0x92dc3d)
-    /// comes with task K.3.
+    /// For a relative transform node (0x8000): the transform of its geometry comes with task K.3.
     pub(crate) fn rigid_freedoms_add(&self, rf: &mut RigidFreedoms, g: Id<GNode>) -> bool {
         let comp = i32::try_from(GComp::of_kind(self.geometry(g).kind).0).unwrap_or(i32::MAX);
         assert!(
-            comp != 0x8000 && comp != 196_608,
-            "the transform of a set or a relative transform node in DCM2_rigid_freedoms::add (0x92dc3d) comes with \
-             task K.3"
+            comp != 0x8000,
+            "the transform of a relative transform node in DCM2_rigid_freedoms::add (0x92dc3d) comes with task K.3"
         );
+        if comp == 196_608 {
+            if rf.kind != rigid_type::NONE {
+                return false;
+            }
+            let r = self.globals.resolutions;
+            let t = self
+                .geometry(g)
+                .slots
+                .read(self.globals.apply_state, r.angular, r.relative);
+            let marker = Vec2::new(-123.0, -456.0);
+            *rf = RigidFreedoms {
+                kind: rigid_type::FULL,
+                position: marker,
+                direction: marker,
+                transform: Some(t),
+            };
+            return true;
+        }
+        // The geometry is read only for a position or a direction: the geometry of a set has no value.
         let view = self.bond_globals().view;
-        let geometry = self.bond_geometry(g);
         let position = if has_gm_value(comp) {
-            geometry.value(&view)
+            self.bond_geometry(g).value(&view)
         } else {
             Vec2::ZERO
         };
         let direction = if comp & 1 != 0 || (comp == 1024 && rf.kind == rigid_type::LINE) {
-            geometry.direction(&view)
+            self.bond_geometry(g).direction(&view)
         } else {
             Vec2::ZERO
         };
@@ -206,7 +236,7 @@ impl<F: Application> System<F> {
             rigid_geometry_type(comp),
             position,
             direction,
-            self.globals.linear_accuracy,
+            self.globals.resolutions.linear,
             view.angular,
         )
     }

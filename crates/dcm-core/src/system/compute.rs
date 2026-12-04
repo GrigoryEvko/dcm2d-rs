@@ -470,16 +470,45 @@ impl<F: Application> System<F> {
     /// 0x591660). The code calls geometry slot 38 only if the type bit has no bit of 0xA703800. O(1), or O(m) for a
     /// set with m members.
     ///
-    /// A set g node has its own slot 236 (`DCM2_set_g_node::transform_geometry`, 0x963590): slot 236 of each member,
-    /// from the head of the member list, then the base function on the set.
+    /// A rigid set g node has its own slot 236 (`DCM2_set_g_node::transform_geometry`, 0x963590): slot 236 of each
+    /// member, from the head of the member list, then the base function on the set.
+    ///
+    /// The scalable set (`DCM2_scalable_set_g_node::transform_geometry`, 0x73bb40) and the uni- and bi-scalable sets
+    /// (`DCM2_ani_scalable_set_g_node::transform_geometry`, 0x276050) first restrict the scale of a copy T' of T
+    /// (`restrict_scaling_on_transform`). For a T with no scale, the restrict does not change T': slot 112 of the
+    /// identity scale (`bound_product_away_from_degeneracy`, 0x2667b0) gives 0. Then:
+    ///
+    /// - The scalable set changes T' for its fixed freedoms (`modify_transform_for_fixed`, 0x737df0). A set with no
+    ///   member has no freedom (`analyse_symmetries`), and the fixed description {0, 0, 0, 1} agrees with the free
+    ///   description, thus T' becomes the identity. Measured in the `wide` model 9507: the drag of a frozen empty
+    ///   scalable set gives no `transform` callback. Each free member then gets `scale_transform_geometry`, the set
+    ///   gets the base function with T', and slot 226 (`regenerate_parametrics`) walks the members.
+    /// - The uni- and the bi-scalable set give the base function with T' to the set, then the scale transform of the
+    ///   set to each free member (`set_transforms_on_geometry`, 0x275a90), and slot 226.
+    ///
+    /// # Panics
+    ///
+    /// For a scalable, a uni-, or a bi-scalable set with members or with a T that has a scale (task C.1fg).
     pub fn transform_geometry(&mut self, g: Id<GNode>, t: &Transform2d) {
-        if self.is_app_set(g) {
-            for m in self.set_members(g) {
-                self.transform_geometry(m, t);
+        let mut t = *t;
+        if let Some(kind) = self.g_nodes[g].app_set.as_deref().map(|d| d.kind) {
+            if kind == super::set_node::SetKind::Rigid {
+                for m in self.set_members(g) {
+                    self.transform_geometry(m, &t);
+                }
+            } else {
+                assert!(
+                    self.set_members(g).is_empty() && t.scale.kind() == 0,
+                    "the transform_geometry of a scalable set with members or a scale (0x73bb40 and 0x276050, \
+                     restrict_scaling_on_transform and set_transforms_on_geometry) comes with task C.1fg"
+                );
+                if kind == super::set_node::SetKind::Scalable {
+                    t.set_identity();
+                }
             }
         }
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0 {
-            self.gm_transform(g, t);
+            self.gm_transform(g, &t);
         }
     }
 

@@ -511,13 +511,29 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::unmovable_without_dragged()` (0x5e66e0, slot 95) of a node of a partition list. O(1).
+    /// Slot 95 of a g node (`unmovable_without_dragged()`). O(1), or O(m) for a set.
     ///
-    /// A fixed node (+140 = 0) with no bit 27 of +488 (bit 3 of the byte +491) gives `true` for the drag status 0, 4,
-    /// or 9 or more (0x5e679d: `ja` on the status, and on the status minus 5). Each other case goes to the slots 10 and
-    /// 7 of the list of the node, which give `false` and null for a partition list: the result is `false`.
+    /// - A set g node (`DCM2_set_g_node::unmovable_without_dragged`, 0x95d720, the same slot in each set class):
+    ///   [`Self::set_unmovable_without_dragged`].
+    /// - Each other node (`DCM2_g_node::unmovable_without_dragged`, 0x5e66e0): `true` if [`Self::fixed_not_dragged`].
+    ///   Else the slots 10 and 7 of the list of the node give its set (null for a partition list, thus `false`). A
+    ///   member of a set gives slot 95 of its set.
     #[must_use]
     pub fn unmovable_without_dragged(&self, g: Id<GNode>) -> bool {
+        if self.is_app_set(g) {
+            return self.set_unmovable_without_dragged(g);
+        }
+        if self.fixed_not_dragged(g) {
+            return true;
+        }
+        self.my_set(g)
+            .is_some_and(|set| set != g && self.unmovable_without_dragged(set))
+    }
+
+    /// `DCM2_g_node::fixed_not_dragged()` (0x5e3640): a fixed node (+140 = 0) with no bit 27 of +488 (bit 3 of the
+    /// byte +491) and the drag status 0, 4, or 9 or more (`ja` on the status, and on the status minus 5). O(1).
+    #[must_use]
+    pub fn fixed_not_dragged(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.fixed != FixedState::FIXED || node.flags & UNMOVABLE_BIT_491 != 0 {
             return false;
