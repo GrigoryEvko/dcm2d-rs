@@ -630,9 +630,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a result 0 of `two_equal_d_plus_one` (task G.7), for a result `false` of slot 156 (0x614420, task G.7),
-    /// and where [`t_2d`] panics.
+    /// For a result `false` of slot 156 (0x614420, task G.7), and where [`t_2d`] panics.
+    ///
+    /// A result 0 of `two_equal_d_plus_one` makes `DCM2_2_equal_d_plus_1_bond_data` give 0 (0x614065), thus the
+    /// result is 0 ([`TStatus::Failed`]) with no bond.
     pub fn two_equal_d_plus_one_compute(&mut self, h: [Id<Bond>; 3], root: i32, t: &mut Transform2d) -> TStatus {
+        if self.two_equal_d_plus_one([h[2], h[1], h[0]]).is_none() {
+            return TStatus::Failed;
+        }
         let parts = self.two_equal_d_plus_one_parts(h, "DCM2_2_equal_d_plus_1_compute (0x2f99e0)");
         let (valid, value) = self.d_effective_value_writes(self.bonds[parts.c].d_node);
         assert!(
@@ -765,6 +770,24 @@ mod tests {
         assert_eq!((t.c, t.s, t.tx, t.ty), (1.0, 0.0, -0.5, -0.25));
         assert_eq!(s.g_g_g_g_compute(h, false), TStatus::Exact);
         assert_eq!(s.slot_50_point(m), Vec2::new(0.0, 0.0));
+    }
+
+    /// Three bonds with no two internal distances of one equal size give the result 0 of the compute, with no change
+    /// of the transform.
+    #[test]
+    fn the_compute_of_bonds_with_no_two_internal_distances_fails() {
+        use crate::model::status::TStatus;
+        use crate::model::transform::Transform2d;
+
+        let (mut s, [m, ..], own) = midpoint(false);
+        let c = s
+            .active_bonds(m)
+            .into_iter()
+            .find(|&h| s.bonds[h].d_node == own)
+            .expect("the COINCIDENT");
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.two_equal_d_plus_one_compute([c, c, c], 1, &mut t), TStatus::Failed);
+        assert_eq!((t.c, t.s, t.tx, t.ty), (1.0, 0.0, 0.0, 0.0));
     }
 
     /// The util of the point m has D = 3 and V = 2, and the test is `true`. With two bonds only, it is `false`.

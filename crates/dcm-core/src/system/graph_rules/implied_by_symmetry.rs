@@ -4,7 +4,7 @@
 //! The function calls these rules (the decompiled lines of 0xa7ca30). A rule that gives `true` before the step 6 stops
 //! the function with `true`. From the step 6, each rule runs, and the result is the OR of the results:
 //!
-//! 1. "circle_coincident_due_to_symmetry" (lines 291 to 605, inline): a guard.
+//! 1. "circle_coincident_due_to_symmetry" (lines 291 to 605, inline): a port (task C.1iz).
 //! 2. `impose_symmetry_zero_diamond` (0xa57cd0, lines 609 to 713): a guard.
 //! 3. `self_symmetry_triangles(list, list, true)` (0xa7c860, line 718): a port (refer to `System::self_symmetry_triangles`
 //!    in the module `prune`).
@@ -49,6 +49,8 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use crate::branch::jbe;
+use crate::measure::geometries::gm_distance_to_point;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
@@ -101,14 +103,16 @@ impl<F: Application> System<F> {
     }
 
     /// The rules of `DCM2_constraints_implied_by_symmetry(system, list, true)` (0xa7ca30) before
-    /// `self_symmetry_triangles`: the steps 1 and 2 of the module doc. The result is `true` if the step 2 made a d
-    /// node: then the original returns `true` at once. O(d·b²) plus the walks.
+    /// `self_symmetry_triangles`: the steps 1 and 2 of the module doc. The result is `true` if a step made a d node:
+    /// then the original returns `true` at once. O(d·b²) plus the walks.
     ///
     /// # Panics
     ///
-    /// As the guard and [`Self::impose_symmetry_zero_diamonds`].
+    /// As [`Self::circle_coincident_due_to_symmetry`] and [`Self::impose_symmetry_zero_diamonds`].
     pub(in crate::system) fn implied_by_symmetry_before_triangles(&mut self, p: Id<Partition>) -> bool {
-        self.guard_circle_coincident_due_to_symmetry(p);
+        if self.circle_coincident_due_to_symmetry(p) {
+            return true;
+        }
         self.impose_symmetry_zero_diamonds(p)
     }
 
@@ -132,18 +136,39 @@ impl<F: Application> System<F> {
         made
     }
 
-    /// The guard of the rule "circle_coincident_due_to_symmetry" (lines 291 to 605 of 0xa7ca30). O(d·b²).
+    /// The rule "circle_coincident_due_to_symmetry" (lines 291 to 605 of 0xa7ca30). The result is `true` if the rule
+    /// made a COINCIDENT. O(d·b²) plus the walks.
     ///
     /// For each type 41 d node of the system dimension list with an active first bond, with the ends A (slot 282) and
     /// O (slot 283) and the axis X: if A is a point and A and O are not in one identity class, each COINCIDENT of A to
-    /// a circle C (the type 2 or 12) and each COINCIDENT of O to a node with the class of C (more than 0) make a pair.
-    /// A pair whose concentric point of C (`concentric_point(C, 0)`) is coincident to X goes to the next bond.
+    /// a circle C (the type 2 or 12, `store_all_active(A, 6)` from the top) and each COINCIDENT of O to a node with
+    /// the class of C (more than 0) make a pair. With the class of C 0 or less, the walk goes to the next bond of A.
+    ///
+    /// 1. CP is `concentric_point(C, false)`. If CP is `coincident_to` X, the walk goes to the next bond of A.
+    /// 2. If X is fixed ([`Self::ccs_axis_fixed`]), the reference F is CP if CP is fixed
+    ///    (`identical_or_line_positioned_to_fixed`), else [`Self::ccs_symmetric_fixed_centre`] of C. With an F whose
+    ///    position (slot 169) has a distance to X (`DCM2_gm_distance_to_point`) more than the linear resolution L
+    ///    (`comisd` with `ja`), the walk goes to the next bond of A.
+    /// 3. With the base point b (slot 51) and the direction u (slot 52) of X, and the centre c of C (slot 53): if
+    ///    |(c − b) × u| is not more than L (`jbe`), the act follows. Else t1 = (A − b) × u and t2 = (O − b) × u with
+    ///    the positions of A and O (slot 50): if L is not more than t1 (`jbe`), the act needs `L > t2` (`ja`), else
+    ///    it needs that `L > t2` is false. With no act, the walk goes to the next bond of O.
+    /// 4. The act: with no CP, `make_concentric_point(C, list)` (0x5f16b0). Then `make_constraint(X, CP, COINCIDENT,
+    ///    list, null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0). With `collect_constraint_loops(0)`, a
+    ///    loop "circle_coincident_due_to_symmetry" gets the star d node, the d nodes of the two COINCIDENT bonds, the
+    ///    path of CP and C (512) with `collect_constraint_loops(2)`, and the new d node. The walk goes to the next
+    ///    bond of A.
     ///
     /// # Panics
     ///
-    /// For another pair: the fixed tests and the distance tests before the CONCENTRIC of the rule come with task B.4.
-    fn guard_circle_coincident_due_to_symmetry(&self, p: Id<Partition>) {
-        for d in self.ibs_axis_stars(self.partitions[p].system_dimensions) {
+    /// For the panics of the make and of the walks.
+    fn circle_coincident_due_to_symmetry(&mut self, p: Id<Partition>) -> bool {
+        let list = self.partitions[p].system_dimensions;
+        let mut made = false;
+        for d in self.ibs_axis_stars(list) {
+            if self.bonds[self.d_nodes[d].bonds[0]].passive {
+                continue;
+            }
             let (a, o, axis) = self.symmetry_star_nodes(d);
             if self.geometry(a).kind != GeometryKind::POINT || self.ibs_one_class(a, o) {
                 continue;
@@ -155,20 +180,123 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 for &k in &o_bonds {
-                    if !self.ibs_one_class(self.other_node(k), c) {
+                    let class = self.ibs_class(c);
+                    if class <= 0 {
+                        break;
+                    }
+                    if self.ibs_class(self.other_node(k)) != class {
                         continue;
                     }
                     let centre = self.concentric_point(c, false);
                     if centre.is_some_and(|q| self.coincident_to(q, axis)) {
+                        break;
+                    }
+                    if self.ccs_axis_fixed(axis) && self.ccs_reference_off_axis(c, centre, axis) {
+                        break;
+                    }
+                    if !self.ccs_centre_side_act(a, o, c, axis) {
                         continue;
                     }
-                    panic!(
-                        "circle_coincident_due_to_symmetry in DCM2_constraints_implied_by_symmetry (0xa7ca30) comes \
-                         with task B.4"
-                    );
+                    let centre = match centre {
+                        Some(q) => q,
+                        None => self.make_concentric_point(c, list),
+                    };
+                    let new = self.make_constraint(axis, centre, ConstraintKind::COINCIDENT, list);
+                    self.update_type_classes_of_new_d(p, new);
+                    if self.collect_constraint_loops(p, 0) {
+                        let mut members = vec![d, self.bonds[h].d_node, self.bonds[k].d_node];
+                        if self.collect_constraint_loops(p, 2) {
+                            members.extend(self.equivalence_path(centre, c, GComp::POSITION));
+                        }
+                        members.push(new);
+                        self.partitions[p].plan.circle_symmetry_loops.push(members);
+                    }
+                    made = true;
+                    break;
                 }
             }
         }
+        made
+    }
+
+    /// The test of X of step 2 of [`Self::circle_coincident_due_to_symmetry`] (`LABEL_56`): `true` if X is fixed (+140
+    /// is 0), if `identical_or_line_positioned_to_fixed(X)`, or if two fixed points of `store_all_active(X, 6)` (from
+    /// the top) are not `coincident_to` each other (the first fixed point and a later one). O(n + b).
+    fn ccs_axis_fixed(&self, axis: Id<GNode>) -> bool {
+        if self.g_nodes[axis].fixed.0 == 0 || self.identical_or_line_positioned_to_fixed(axis) {
+            return true;
+        }
+        let mut first: Option<Id<GNode>> = None;
+        for h in self.active_stack(axis, ConstraintKind::COINCIDENT) {
+            let q = self.other_node(h);
+            if self.geometry(q).kind != GeometryKind::POINT || self.g_nodes[q].fixed.0 != 0 {
+                continue;
+            }
+            match first {
+                None => first = Some(q),
+                Some(f) if !self.coincident_to(q, f) => return true,
+                Some(_) => {}
+            }
+        }
+        false
+    }
+
+    /// The reference F of step 2 of [`Self::circle_coincident_due_to_symmetry`] and its distance test: `true` if F is
+    /// more than the linear resolution away from X (`ja`). O(n·b) for the walks.
+    fn ccs_reference_off_axis(&self, c: Id<GNode>, centre: Option<Id<GNode>>, axis: Id<GNode>) -> bool {
+        let reference = match centre {
+            Some(q) if self.identical_or_line_positioned_to_fixed(q) => Some(q),
+            _ => self.ccs_symmetric_fixed_centre(c, axis),
+        };
+        let Some(f) = reference else {
+            return false;
+        };
+        let view = self.bond_globals().view;
+        let position = self.bond_geometry(f).value(&view);
+        gm_distance_to_point(position, &self.bond_geometry(axis), &view) > self.globals.resolutions.linear
+    }
+
+    /// The fixed centre of step 2 of [`Self::circle_coincident_due_to_symmetry`]: the static `fixed_centre(C)`
+    /// (0xa48aa0) if it is not null. Else each node N of `stack_concentric(C, true)` (0x60b630, from the top) gives
+    /// `symmetric_to(N, X, true, null, false, false)` (0xae0730); the nodes that are not null go onto a stack U. The
+    /// result is the first `fixed_centre` of a node of U (from the top) that is not null. O(n·b).
+    fn ccs_symmetric_fixed_centre(&self, c: Id<GNode>, axis: Id<GNode>) -> Option<Id<GNode>> {
+        if let Some(f) = self.ccs_fixed_centre(c) {
+            return Some(f);
+        }
+        let symmetric: Vec<Id<GNode>> = self
+            .stack_concentric_active(c)
+            .into_iter()
+            .rev()
+            .filter_map(|n| self.symmetric_to_through_all_with_d(n, axis).0)
+            .collect();
+        symmetric.into_iter().rev().find_map(|n| self.ccs_fixed_centre(n))
+    }
+
+    /// The static `fixed_centre(g)` (0xa48aa0): the first fixed node (+140 is 0) of `stack_concentric(g, true)`
+    /// (0x60b630), from the top of the stack. O(n·b).
+    fn ccs_fixed_centre(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        self.stack_concentric_active(g)
+            .into_iter()
+            .rev()
+            .find(|&n| self.g_nodes[n].fixed.0 == 0)
+    }
+
+    /// The side test of step 3 of [`Self::circle_coincident_due_to_symmetry`]. O(1).
+    fn ccs_centre_side_act(&self, a: Id<GNode>, o: Id<GNode>, c: Id<GNode>, axis: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let line = self.bond_geometry(axis);
+        let base = line.line_base_point(&view);
+        let u = line.line_direction(&view, true, true);
+        let centre = self.bond_geometry(c).value(&view);
+        if jbe((centre - base).cross(u).abs(), linear) {
+            return true;
+        }
+        let t1 = (self.bond_geometry(a).value(&view) - base).cross(u);
+        let t2 = (self.bond_geometry(o).value(&view) - base).cross(u);
+        // The two branches of `comisd L, t2`: `ja` after a `jbe` of t1, else its fall-through.
+        if jbe(linear, t1) { linear > t2 } else { jbe(linear, t2) }
     }
 
     /// The walk of `impose_symmetry_zero_diamond` (lines 609 to 713 of 0xa7ca30). The result is `true` if a call made

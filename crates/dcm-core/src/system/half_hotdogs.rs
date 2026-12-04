@@ -64,22 +64,21 @@ fn too_small(linear: f64, v: f64) -> bool {
     linear > v.abs()
 }
 
-/// The stop of the port at a make of [`System::imply_half_hotdogs`]. The tests before each make agree with the
-/// original, and the make after the stop is the port of the original, but the sessions after the make do not agree.
+/// The stop of the port at the TANGENT make of [`System::half_hotdog_new_tangent`]. The tests before the make agree
+/// with the original, and the make after the stop is the port of the original, but no measured session reaches it.
 ///
-/// Measured with `gdb` (0xa0f763 and 0xa0f941, 2026-12-04): the CAD model 31895 makes the EQUAL_RADIUS in each
-/// evaluation, and the COMSOL model 14899 makes the PARALLEL in the same calls of the rule as the port. Then in
-/// 31895 the first solve gives other bits (1 ULP) for the dimension points, and in 14899 `resolve_more` goes to the
-/// level of three bonds of a circle (0x9152d0), which the original does not call in that evaluation. Thus each make
-/// stays a named stop until these differences have a root cause.
+/// The PARALLEL and the EQUAL_RADIUS makes have no stop. Measured with `gdb` (task C.1iz): after the make, the
+/// original prunes the TANGENT of the second circle to L in `prune_circle_case_9` (0xa2c690), in the CAD model 31895
+/// (the EQUAL_RADIUS) and in the COMSOL model 14899 (the PARALLEL). The module `graph_rules::circle_case_9` has the
+/// port of that case, and the two models agree.
 ///
 /// # Panics
 ///
 /// Always.
-fn stop_at_half_hotdog_make(what: &str) {
+fn stop_at_half_hotdog_tangent() {
     panic!(
-        "{what} of two circles with a common tangent line of DCM2_imply_half_hotdogs (0xa0e6c0): the sessions after \
-         the make do not agree (task C.1gp)"
+        "the TANGENT of F and L with a help point of two circles with a common tangent line of \
+         DCM2_imply_half_hotdogs (0xa0e6c0): no measured session reaches the make (task C.1gp)"
     );
 }
 
@@ -107,8 +106,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At each make: the sessions after the make do not agree (`stop_at_half_hotdog_make`, task C.1gp). For a class
-    /// or an item that a make erases, and for the panics of the callees.
+    /// At the TANGENT make: no measured session reaches it (`stop_at_half_hotdog_tangent`, task C.1gp). For a class or
+    /// an item that a make erases, and for the panics of the callees.
     pub(crate) fn imply_half_hotdogs(&mut self, p: Id<Partition>) -> bool {
         if !self.use_type_classes() {
             return false;
@@ -398,7 +397,6 @@ impl<F: Application> System<F> {
             if !self.allowed_implication(line, l) || self.parallel_contradiction(line, l) {
                 return false;
             }
-            stop_at_half_hotdog_make("the PARALLEL of M and L");
             let list = self.partitions[data.p].system_dimensions;
             let d = self.make_unpruned_constraint(line, l, ConstraintKind::PARALLEL, list);
             self.set_alignment(d);
@@ -432,7 +430,6 @@ impl<F: Application> System<F> {
             return false;
         }
         let list = self.partitions[data.p].system_dimensions;
-        stop_at_half_hotdog_make("the EQUAL_RADIUS of C and E");
         let d = self.make_constraint(circle, other_circle, ConstraintKind::EQUAL_RADIUS, list);
         self.update_type_classes_of_new_d(data.p, d);
         let class = self.g_nodes[circle].classes[2];
@@ -604,7 +601,7 @@ impl<F: Application> System<F> {
         let gg = self.bond_geometry(g);
         let help: Vec2 = gg.value(&view) + u * gg.radius(&view);
         let list = self.partitions[p].system_dimensions;
-        stop_at_half_hotdog_make("the TANGENT of F and L with a help point");
+        stop_at_half_hotdog_tangent();
         let tangent = self.construct_plain_d_node(g, l, ConstraintKind::TANGENT, list);
         let kind = self.geometry(g).kind;
         let mut source = VectorEnd::new(kind).expect("a circle has a help vector");
