@@ -170,6 +170,18 @@ pub struct PlanState {
     /// `add_constraint_loop` (0x9fb1f0) put into the loop list of the partition (+256): the d nodes of the adds and
     /// of the paths, each path read after the make. `clean_up_nodes` (0x640850) empties the loop list.
     pub half_hotdog_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects ("prune_circle_case_9") that `prune_circle_case_9` (0xa2c690) puts into the
+    /// loop list of the partition (+256): the d nodes of the adds and of the paths. `clean_up_nodes` (0x640850)
+    /// empties the loop list.
+    pub circle_case_9_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects ("imply_equal_radii_from_rigid_radii") of
+    /// `DCM2_imply_equal_radii_from_rigid_radii` (0x8dd550): the two RADIUS r nodes and the new EQUAL_RADIUS.
+    /// `clean_up_nodes` (0x640850) empties the loop list.
+    pub rigid_radii_loops: Vec<super::rigid_radii::RigidRadiiLoop>,
+    /// The `DCM2_constraint_loop` objects ("imply_zero_radius_circle_case_1") of
+    /// `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600): the d nodes of the path from the circle to its
+    /// centre, the COINCIDENT of the point, and the new IDENTICAL. `clean_up_nodes` (0x640850) empties the loop list.
+    pub zero_radius_circle_loops: Vec<Vec<Id<super::nodes::DNode>>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

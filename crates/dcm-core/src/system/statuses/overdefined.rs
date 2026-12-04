@@ -279,6 +279,11 @@ impl<F: Application> System<F> {
         for nodes in &plan.circle_on_line_loops {
             push(self, ds(nodes));
         }
+        for record in &plan.rigid_radii_loops {
+            let mut nodes: Vec<LoopMember> = record.radii.iter().map(|&r| LoopMember::R(r)).collect();
+            nodes.push(LoopMember::D(record.implied));
+            push(self, nodes);
+        }
         for record in &plan.concentric_point_loops {
             let mut nodes = ds(&record.members);
             nodes.push(LoopMember::D(record.implied));
@@ -291,6 +296,8 @@ impl<F: Application> System<F> {
             .chain(&plan.symmetry_star_loops)
             .chain(plan.repeating_symmetric_loops.iter().map(|r| &r.members))
             .chain(&plan.half_hotdog_loops)
+            .chain(&plan.circle_case_9_loops)
+            .chain(&plan.zero_radius_circle_loops)
         {
             push(self, ds(members));
         }

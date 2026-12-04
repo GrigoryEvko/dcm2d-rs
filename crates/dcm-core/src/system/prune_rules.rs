@@ -312,7 +312,7 @@
 //! | 1325 | `DCM2_imply_fixed_al_tan(.., 0)` (0xa12ef0) | 0 | 0 | 0 | none |
 //! | 1331 | `DCM2_prune_offset_equal_distances` (0x8e2110) | 0 | 0 | 0 | port |
 //! | 1340 | `DCM2_imply_spline_interp_point_constraints` (0x9a8550) | 0 | 0 | 0 | none |
-//! | 1348 | `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | 1: 13921 | 0 | 0 | guard |
+//! | 1348 | `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | 1: 13921 | 0 | 0 | port (the module `zero_radius_circles`, task C.1iz) |
 //! | 1361 | `DCM2_equal_distances_from_rigid_dimensions(.., 0, ..)` (0x8b9040), without the byte +19 | 0 | 0 | 0 | none |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | 0 | 0 | 0 | none |
 //! | 1378 | `DCM2_constraints_implied_by_circle_normals` (0xa13c70) | 0 | 0 | 0 | none |
@@ -326,7 +326,7 @@
 //! | 1467 | `DCM2_imply_more_from_t_nodes` (0xb0f300) | 0 | 0 | 0 | none |
 //! | 1477, 2106 | `DCM2_add_offset_equal_parameters` (0x46b680) | 0 | 0 | 0 | port |
 //! | 1488 | `DCM2_imply_zero_radii` (0xa1ef80) | 1: 13921 (`add_zero_radius_constraint`) | 0 | 0 | guard (`guard_imply_zero_radii`) |
-//! | 1498 | `DCM2_imply_half_hotdogs` (0xa0e6c0) | 1: 31895 (the EQUAL_RADIUS of 0xa0f763) | 1: 14899 | 0 | guard (`guard_imply_half_hotdogs`) |
+//! | 1498 | `DCM2_imply_half_hotdogs` (0xa0e6c0) | 1: 31895 (the EQUAL_RADIUS of 0xa0f763) | 1: 14899 | 0 | port (the module `half_hotdogs`, with a stop at the TANGENT make, task C.1iz), guard (`guard_imply_half_hotdogs`) where the types tables are not complete |
 //! | 1513, 1985 | `DCM2_separate_rigid_splines` (0x93c250) | 0 | 0 | 0 | none |
 //! | 1568, 2304 | `modify_type_classes` (0xb32240) | 0 | 0 | 0 | none (reads only) |
 //! | 1570, 1571 | `erase_empty_classes` of the types tables and of the direction alignment table | 35,225 and 27,302 | 6,165 and 2,121 | off | port |
@@ -334,7 +334,7 @@
 //! | 1578 | `DCM2_prune_rigid_radii` (0xa19930) | 0 | 0 | 0 | none |
 //! | 1579 | `DCM2_occ_circle_radius_distances(.., 0)` (0xa10d50) | 0 | 0 | 0 | guard (`guard_occ_circle_radius_distances`) |
 //! | 1610 | `DCM2_pp_alignment_handler::free_stage` (0x85de10) | 16,632 | 1,423 | off | port (`pp_alignment`) |
-//! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and a guard for the line 1619 (`guard_circle_tangents_null_list`) |
+//! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and a port of the first part of the line 1619 (`circle_tangents_null_list`, task C.1iz) |
 //! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 198: 191 in the case 2, 6 in the case 12 (5324, 6584, 6825, 10051, 12134, 33468), 1 in the case 6 (38800) | 0 | 41: 13 in the case 3, 28 in the case 2 | port of the cases 2, 3, 6, and 12 and of the parallel lines case; the other cases do not act in the measure |
 //! | 1637, 1644, 1648, 1652 | the directed distances, the relative transforms, the bonds between offsets, the splits | 0 | 0 | 5 (line 1637) | port |
 //! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | none |
@@ -382,8 +382,8 @@
 //!
 //! - `DCM2_constraints_implied_by_circle_tangents` with a null list (line 1619) acts only in the CAD seed 13921 (the
 //!   prune at 0xa14b4e, 26 times), and `prune_midpoint_case_5` (0xa58a60) of `midpoint_occs` (line 1839) only in the
-//!   CAD seed 29103. Each one has a guard: `guard_circle_tangents_null_list` (the module `prune_late_guards`) and the
-//!   guard of the module `graph_rules::symmetry_cases`.
+//!   CAD seed 29103. The first has a port (`circle_tangents_null_list` of the module `prune_late_guards`, task C.1iz),
+//!   and the second has the guard of the module `graph_rules::symmetry_cases`.
 //! - `DCM2_mark_miscellaneous_unresolvable` (line 1633): a breakpoint on each slot 29 call of the function and of its
 //!   cases, in the 198 CAD and the 41 `wide` models of the effect files, sees only the cases 2, 3, 6, and 12, which
 //!   have a port. The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled lines 570 to 1135), the
@@ -648,29 +648,6 @@ impl<F: Application> System<F> {
              fixed geometries in DCM2_prune_reflexive (0xa2e4c0) comes with task B.4"
         );
         let _ = self.prune_without_t_nodes(d, NodeStatus::Redundant);
-    }
-
-    /// The guard of `DCM2_imply_equal_radii_from_rigid_radii(system)` (0x8dd550, decompiled line 635 of
-    /// `prune_overconstrained`). O(r).
-    ///
-    /// The rule collects the free circles of `unknown_list` whose RADIUS r node (`flag_unfixed_equal_radius`,
-    /// 0x8dd330) has the rigidity bit (+232 bit 0) and no variable. Two such circles with radii that agree to the
-    /// linear resolution get an implied EQUAL_RADIUS. Thus the rule cannot act without a rigid RADIUS r node.
-    ///
-    /// # Panics
-    ///
-    /// For a rigid RADIUS r node in the partition: task B.4.
-    pub(crate) fn guard_imply_equal_radii_from_rigid_radii(&self, p: Id<Partition>) {
-        let q = &self.partitions[p];
-        for list in [q.radii, q.system_radii].into_iter().flatten() {
-            for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
-                let node = &self.r_nodes[r];
-                assert!(
-                    node.kind != ConstraintKind::RADIUS || !node.rigid,
-                    "DCM2_imply_equal_radii_from_rigid_radii (0x8dd550) for a rigid RADIUS comes with task B.4"
-                );
-            }
-        }
     }
 
     /// The guard of `DCM2_occ_circle_radius_distances(system, imply)` (0xa10d50, decompiled line 695 with `imply`
@@ -1626,20 +1603,6 @@ mod tests {
         let (mut s, d) = equal_radius_in_classes([5, 5]);
         s.d_nodes[d].flags |= D_BETWEEN_FIXED;
         s.prune_reflexive(s.main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_imply_equal_radii_from_rigid_radii (0x8dd550)")]
-    fn a_rigid_radius_stops_at_the_rigid_radii_rule() {
-        let mut app = TestApp::default();
-        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 2.0));
-        app.dimensions.insert(10, (DType::Radius, 2.0));
-        let mut s = System::new(app, 1.0e-8, 1000.0);
-        let g = s.add_g(AppPtr::from_addr(1)).expect("a circle");
-        let r = s.add_r(AppPtr::from_addr(10), g).expect("a radius");
-        s.guard_imply_equal_radii_from_rigid_radii(s.main);
-        s.r_nodes[r].rigid = true;
-        s.guard_imply_equal_radii_from_rigid_radii(s.main);
     }
 
     #[test]

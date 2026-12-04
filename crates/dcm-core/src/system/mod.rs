@@ -133,6 +133,7 @@ pub mod refresh;
 pub mod relative_transform;
 pub mod resolve;
 mod rigid_freedoms;
+pub mod rigid_radii;
 pub mod rigid_star;
 pub mod rigidity;
 pub mod satisfied;
@@ -195,6 +196,7 @@ pub mod variable_solve;
 pub mod variables;
 pub mod versions;
 pub mod zero_radii;
+pub mod zero_radius_circles;
 pub mod zero_tangent_triangle;
 pub mod zero_triangles;
 

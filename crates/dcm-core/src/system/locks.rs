@@ -366,6 +366,9 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.symmetry_star_loops.clear();
         self.partitions[p].plan.zero_radius_loops.clear();
         self.partitions[p].plan.half_hotdog_loops.clear();
+        self.partitions[p].plan.circle_case_9_loops.clear();
+        self.partitions[p].plan.rigid_radii_loops.clear();
+        self.partitions[p].plan.zero_radius_circle_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
             return;
         };
