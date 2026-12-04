@@ -16,6 +16,7 @@
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::e_node::ENode;
@@ -32,6 +33,16 @@ const D_FLAG_4: u32 = 4;
 const STAR_TYPE: i32 = 15;
 /// The constraint types of `currently_regenerating` (0x795300): 15 (`DEPENDENCE`) and 24.
 const REGENERATING_TYPES: [i32; 2] = [15, 24];
+
+/// The two arguments of `collect_local_subdiagram` (0x684c40) that stay the same in the walk: the set bond type (a2)
+/// and the symmetric pairs (a3).
+#[derive(Clone, Copy, Debug)]
+struct LocalStep {
+    /// The set bond type (+3680 of the subdiagram)
+    kind: i32,
+    /// The byte +3678 of the subdiagram: the walk goes through the symmetric pairs
+    pairs: bool,
+}
 
 /// A v node of the local data (+2224): a d node or an r node (the v records of the subdiagram), or an e node (the
 /// e records, which the port keeps in `Subdiagram::equations`).
@@ -132,6 +143,24 @@ impl<F: Application> System<F> {
     /// [`Self::collect_local_data`].
     #[must_use]
     pub fn collect_local_data_of_kind(&self, seed: Id<GNode>, kind: i32) -> Option<LocalData> {
+        self.collect_local_data_walk(seed, kind, false)
+    }
+
+    /// The walk of [`Self::collect_local_data_of_kind`] with the byte +3678 of the constructor 0x6839b0 set: the walk
+    /// goes through the symmetric pairs (`calculate_symmetric_pair_s_index`, 0x91d3f0): the SYMMETRY bonds put the
+    /// star onto the members and its axis onto the fixed neighbours, and the walk goes on to the star partners. O(n²)
+    /// as the walk.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::collect_local_data_of_kind`].
+    #[must_use]
+    pub fn collect_local_data_with_pairs(&self, seed: Id<GNode>, kind: i32) -> Option<LocalData> {
+        self.collect_local_data_walk(seed, kind, true)
+    }
+
+    /// The walk of `collect_members` (0x686440) from the seed with the kind and the byte +3678 (`pairs`). O(n²).
+    fn collect_local_data_walk(&self, seed: Id<GNode>, kind: i32, pairs: bool) -> Option<LocalData> {
         let alias_parametric = self.an_alias_parametric(seed);
         assert!(
             !alias_parametric || matches!(self.geometry(seed).kind.0, 3 | 5),
@@ -141,7 +170,8 @@ impl<F: Application> System<F> {
         );
         let mut data = LocalData::default();
         let mut counter = alias_parametric.then_some(0);
-        self.local_walk(seed, seed, &mut data, kind, 0, None, &mut counter)
+        let step = LocalStep { kind, pairs };
+        self.local_walk(seed, seed, &mut data, step, 0, None, &mut counter)
             .then_some(data)
     }
 
@@ -211,17 +241,30 @@ impl<F: Application> System<F> {
     /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
     /// with offset curves. The port has no such node: the geometry types of the offset curves stop in the prepare (for
     /// example the type 19). Thus the walk does not test them.
+    ///
+    /// With the symmetric pairs (`step.pairs`, the argument a3 of the original), the walk has three more steps:
+    ///
+    /// - After step 3, the star partners (`DCM2_h_node::star_partner`) of the active SYMMETRY bonds (the type 40) of
+    ///   the node. A point or a circle (the types 0, 2, and 12) reads them with `store_active_along(1, 40)` (the walk of
+    ///   the along bonds of the bond type 1), each other node with `store_all_active(40)`.
+    /// - In step 4, a SYMMETRY bond puts the other node (the star) onto the members, with its freedoms, and the axis
+    ///   of the star (slot 287) onto the fixed neighbours. It adds no rows. A bond whose partner is equivalent by the
+    ///   bond type of the kind (`equivalent_by_bond_type`) to one of the star partners takes the path of a bond inside
+    ///   the set (`LABEL_88`).
+    /// - In step 7, a SYMMETRY bond goes on to its star partner with the symmetric pairs, from the other type 40 d
+    ///   node of its star (+528 or +536).
     #[allow(clippy::too_many_arguments)]
     fn local_walk(
         &self,
         seed: Id<GNode>,
         g: Id<GNode>,
         data: &mut LocalData,
-        kind: i32,
+        step: LocalStep,
         a6: i32,
         from: Option<Id<DNode>>,
         counter: &mut Option<i32>,
     ) -> bool {
+        let kind = step.kind;
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 || self.unmovable(g) {
             data.push_fixed(g);
             return true;
@@ -240,6 +283,11 @@ impl<F: Application> System<F> {
             None => freedoms,
         };
         let angular = super::super::resolve::angular_freedoms(self.geometry(g).kind);
+        let star_partners = if step.pairs {
+            self.local_star_partners(g)
+        } else {
+            Vec::new()
+        };
         let bonds = self.active_bonds(g);
         let mut a6 = a6;
         let mut angle_rows = 0;
@@ -251,7 +299,22 @@ impl<F: Application> System<F> {
             }
             let partner = self.other_node(h);
             let variable = self.local_variable_of(d);
-            if self.internal_to_resolvable_set(d, kind) == 1 && !self.unmovable(partner) {
+            let inside = self.internal_to_resolvable_set(d, kind) == 1;
+            if step.pairs && self.d_nodes[d].kind == ConstraintKind::SYMMETRY {
+                // The decompiled lines 293 thru 298, then `LABEL_44`: the star and the axis of the star.
+                if data.push_member(partner) {
+                    data.freedoms += i32::try_from(self.g_nodes[partner].freedoms).unwrap_or(i32::MAX);
+                }
+                let axis = self
+                    .symmetry_axis(d)
+                    .expect("slot 287 of a SYMMETRY d node gives the axis of its star");
+                data.push_fixed(axis);
+            } else if (step.pairs
+                && star_partners
+                    .iter()
+                    .any(|&q| self.equivalent_by_bond_type(partner, q, kind)))
+                || (inside && !self.unmovable(partner))
+            {
                 // `LABEL_88`: only the first bond of the d node (d +120) goes to the variable.
                 if let Some(v) = variable
                     && self.d_nodes[d].bonds[0] == h
@@ -357,17 +420,46 @@ impl<F: Application> System<F> {
             {
                 continue;
             }
+            if step.pairs && self.d_nodes[d].kind == ConstraintKind::SYMMETRY {
+                // The decompiled lines 569 thru 577: the star partner, from the other type 40 d node of the star.
+                let star = self.other_node(h);
+                let [d1, d2, _] = self.star_d_nodes(star);
+                let other = if d1 == d { d2 } else { d1 };
+                let next = self.star_partner(h);
+                if !self.local_walk(seed, next, data, step, a6, Some(other), counter) {
+                    return false;
+                }
+                continue;
+            }
             let partner = self.other_node(h);
             let inside = self.internal_to_resolvable_set(d, kind) == 1 && !data.is_member(partner);
             // `resolvable_set_bond(kind, false)` (0x406ac0) of the kinds 3 and 4 is false for a d node with a
             // variable (d +128). The port function of `sets.rs` takes no variable, thus the walk tests it here.
             let set_bond = self.resolvable_set_bond(d, kind, false)
                 && !(matches!(kind, 3 | 4) && self.local_variable_of(d).is_some());
-            if (set_bond || inside) && !self.local_walk(seed, partner, data, kind, a6, Some(d), counter) {
+            if (set_bond || inside) && !self.local_walk(seed, partner, data, step, a6, Some(d), counter) {
                 return false;
             }
         }
         true
+    }
+
+    /// The star partners of the walk with the symmetric pairs (the decompiled lines 211 thru 276 of 0x684c40): the
+    /// star partner of each active SYMMETRY bond of `g`. A point or a circle (the types 0, 2, and 12) reads the bonds
+    /// with `store_active_along(1, 40)` (0x5eb6d0): the bonds of the type 40 that are not along bonds of the bond type 1,
+    /// of `g` and of the nodes of its along bonds. Each other node reads them with `store_all_active(40)`. The walk
+    /// only tests if a partner is in the result, thus the sequence is not kept. O(n + b) in the nodes of the walk.
+    fn local_star_partners(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let kind = self.geometry(g).kind.0;
+        let bonds = if (kind & !2) != 0 && kind != 12 {
+            self.active_stack(g, ConstraintKind::SYMMETRY)
+        } else {
+            self.store_active_along(g, 1, false)
+                .into_iter()
+                .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::SYMMETRY)
+                .collect()
+        };
+        bonds.into_iter().map(|h| self.star_partner(h)).collect()
     }
 
     /// `DCM2_star_d_node::other_two_nodes(&a, &b)` (0x9cbf10) of the star d node `d`, which is slot 324 of `d`

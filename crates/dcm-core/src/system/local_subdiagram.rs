@@ -157,6 +157,7 @@ impl<F: Application> System<F> {
     /// constructor 0x683910.
     fn collect_local_members(&self, s: &mut Subdiagram) {
         let data = match s.local_kind {
+            Some(kind) if s.local_symmetric_pairs => self.collect_local_data_with_pairs(s.seed, kind),
             Some(kind) => self.collect_local_data_of_kind(s.seed, kind),
             None => self.collect_local_data(s.seed),
         };

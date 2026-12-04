@@ -16,6 +16,7 @@ use dcm_frustum::app::Application;
 use super::System;
 use super::nodes::{DNode, FixedState, GNode};
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::resolve::s_index::SIndexCase;
 
 /// The bit 1 of d node +296: a between-fixed d node.
@@ -53,6 +54,40 @@ struct Counts {
     angles: i32,
 }
 
+/// The counts after the walk of the angles (decompiled lines 302 thru 382), or the counts of the walk of the members
+/// if the walk of the angles does not run.
+struct AngleWalk {
+    /// v66: the parts, with the second part of the walk
+    parts: Vec<Id<GNode>>,
+    /// v56, then v60: the part count
+    part_count: i32,
+    /// v61, then v55: the angles that no part explains
+    angles: i32,
+    /// v51: the d nodes of the type 41
+    type_41: i32,
+    /// v14, then v34: the d nodes of the type 42
+    type_42: i32,
+    /// v65\[0\]: each counted angle is on a line, thus `line_set_resolvable` runs at `LABEL_138`
+    line_set: bool,
+    /// The walk ran
+    walked: bool,
+}
+
+impl AngleWalk {
+    /// The counts of the walk of the members, with no walk of the angles (`LABEL_60`). O(1).
+    fn none(c: &Counts) -> Self {
+        Self {
+            parts: c.parts.clone(),
+            part_count: c.part_count,
+            angles: c.angles,
+            type_41: 0,
+            type_42: 0,
+            line_set: true,
+            walked: false,
+        }
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_set_g_node::resolvable` (0x95f4e0) of the rigid set `set` with members, with no alt and no stack. The
     /// result is the code. O(m · b) in the members and their bonds.
@@ -73,13 +108,13 @@ impl<F: Application> System<F> {
     /// 4. Internal constraints of m (slot 200) give 0. With S, m becomes a part: a new part, or the part that is
     ///    splitting equivalent to it.
     ///
+    /// With at most two parts and an angle, the walk of the angles ([`Self::rigid_set_angle_walk`]) changes the counts.
     /// Then the counts select the code: refer to [`Self::rigid_set_code`]. The s index of the set gets the case 4.
     ///
     /// # Panics
     ///
     /// For an unresolvable renormalised bond (a directed d node in the set), for two splitting equivalent parts, for
-    /// a third part with rows, for the walk of the angles (decompiled lines 120 thru 218), and where
-    /// [`Self::rigid_set_code`] panics: task C.1gm.
+    /// a third part with rows, and where [`Self::rigid_set_code`] panics: task C.1gm.
     pub(crate) fn rigid_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         let set_free = self.g_nodes[set].fixed == FixedState::FREE;
         let p = self.partition_of(set);
@@ -161,12 +196,68 @@ impl<F: Application> System<F> {
         } else {
             true
         };
-        if few_parts && c.angles > 0 {
-            not_ported("the walk of the angles");
-        }
-        let code = self.rigid_set_code(&c);
+        let w = if few_parts && c.angles > 0 {
+            self.rigid_set_angle_walk(set, &c)
+        } else {
+            AngleWalk::none(&c)
+        };
+        let code = self.rigid_set_code(&c, &w);
         self.set_s_index_case(set, SIndexCase::LARGE);
         code
+    }
+
+    /// The walk of the angles of `DCM2_set_g_node::resolvable` (0x95f4e0, decompiled lines 302 thru 382) after the walk
+    /// of the members, with at most two parts and an angle. O(m · b) in the members and their bonds.
+    ///
+    /// Each active bond of each member m, from the head of the member list, with no bit 1 of +296: the type 41 and
+    /// the type 42 count. An angle (slot 204, `angle(false)`) that is not a non-rigid bond then counts as an angle
+    /// of the walk, unless m is splitting equivalent to the first part, or to the second part of two. With one part,
+    /// a globally free line m becomes the second part, and its angle does not count. An angle of a member that is not
+    /// a line clears the flag "line set" (v65\[0\]).
+    fn rigid_set_angle_walk(&self, set: Id<GNode>, c: &Counts) -> AngleWalk {
+        let mut w = AngleWalk {
+            parts: c.parts.clone(),
+            part_count: c.part_count,
+            angles: 0,
+            type_41: 0,
+            type_42: 0,
+            line_set: true,
+            walked: true,
+        };
+        for m in self.set_members(set) {
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                if node.flags & D_BETWEEN_FIXED != 0 {
+                    continue;
+                }
+                match node.kind.0 {
+                    41 => w.type_41 += 1,
+                    42 => w.type_42 += 1,
+                    _ => {}
+                }
+                if !d_angle(node.kind.0, false) || self.non_rigid_bond(d) {
+                    continue;
+                }
+                let line = self.geometry(m).kind == GeometryKind::LINE;
+                if w.part_count != 0 {
+                    if self.splitting_equivalent(m, w.parts[0]) {
+                        continue;
+                    }
+                    if w.part_count == 2 && self.splitting_equivalent(m, w.parts[1]) {
+                        continue;
+                    }
+                    if w.part_count == 1 && line && self.global_fixed_state(m) == 2 {
+                        w.parts.push(m);
+                        w.part_count = 2;
+                        continue;
+                    }
+                }
+                w.line_set &= line;
+                w.angles += 1;
+            }
+        }
+        w
     }
 
     /// The test of two parts at `LABEL_17` (0x95f8a0): `true` if the alias (slot 3 of the geometry, 0 for a point, a
@@ -211,62 +302,81 @@ impl<F: Application> System<F> {
     /// - With A: no part, no angle, and no rows give 4. If the rows are 0 and each part is held (the held count is
     ///   the part count), no angle gives 4. Else the tail gets "last" = `true`, "held" = `true`, and "no rows" =
     ///   the rows are 0.
-    fn rigid_set_code(&self, c: &Counts) -> i32 {
+    fn rigid_set_code(&self, c: &Counts, w: &AngleWalk) -> i32 {
         let a = !c.regenerated && c.non_rigid == 0 && c.renormalised == 0;
         if !a {
             return match c.renormalised {
-                0 => self.rigid_set_tail(c, !c.regenerated, false, c.rows == 0),
-                2 if c.angles == 0 && c.part_count <= 1 => 21,
+                0 => self.rigid_set_tail(c, w, !c.regenerated, false, c.rows == 0),
+                2 if w.angles == 0 && w.part_count <= 1 => 21,
                 _ => 0,
             };
         }
-        if c.part_count == 0 && c.angles == 0 && c.rows == 0 {
+        // `LABEL_60` (no walk of the angles): no part, no angle, and no rows give 4.
+        if !w.walked && c.part_count == 0 && c.angles == 0 && c.rows == 0 {
             return 4;
         }
-        if c.rows == 0 && c.part_count == c.held && c.angles == 0 {
+        // `LABEL_129`: the part count after the walk, and the angle count before it (v55).
+        if c.rows == 0 && w.part_count == c.held && c.angles == 0 {
             return 4;
         }
-        self.rigid_set_tail(c, true, true, c.rows == 0)
+        self.rigid_set_tail(c, w, true, true, c.rows == 0)
     }
 
     /// The tail `LABEL_65` of [`Self::rigid_set_code`]. `last` is v65\[2\], `held` is v64, and `no_rows` is v35. The
-    /// flag v65\[0\] is `true` on each path of the port. O(1).
+    /// parts and the angles are the counts of `w`. O(1).
     ///
-    /// - No part and no angle: 4 with `last` and no non-rigid bond, else `line_set_resolvable` (`LABEL_138`).
-    /// - No part and one angle: with `last` and no non-rigid bond, 4 if the bit 0 of +228 of the angle is clear, else
-    ///   `LABEL_138`.
+    /// - No part and no angle: 4 with `last` and no non-rigid bond, else `LABEL_138`.
+    /// - No part and one angle: with `last`, no non-rigid bond, and no d node of the types 41 and 42 in the walk of
+    ///   the angles, 4 if the bit 0 of +228 of the last angle of the walk of the members is clear. Else `LABEL_138`.
     /// - One part and no angle: 16 if the part is splittable (`splittable_geometry(false)`), else 0. One part and
     ///   angles: 17 if `is_splittable_geometry(part, true)`, else 0.
-    /// - Two parts that are not globally free: 4 with `held`, `no_rows`, and no angle, else 0. Else, with no angle,
-    ///   18 if `splittable_with(a, b, false, true)` ([`Self::split_splittable_with`]) gives `true`, else 0: v32 (the
-    ///   part count) is 2, thus `is_splittable_geometry` does not run. With angles, `splittable_with(a, b, true,
-    ///   true)` gives 19.
-    /// - Each other count: `LABEL_138`.
+    /// - Two parts that are not globally free: 4 with `held`, `no_rows`, and no angle before the walk, else 0. Else,
+    ///   with no angle, 18 if `splittable_with(a, b, false, true)` ([`Self::split_splittable_with`]) gives `true`.
+    ///   Else a part count of 1 before the walk gives 17 if `is_splittable_geometry(a, true)`, and 2 gives 0. With
+    ///   angles, `splittable_with(a, b, true, true)` gives 19.
+    /// - Each other count: `LABEL_138`, which gives 0 if an angle of the walk is not on a line (the flag v65\[0\]),
+    ///   else `line_set_resolvable`.
     ///
     /// # Panics
     ///
-    /// For `line_set_resolvable`, the bit 0 of +228, `is_splittable_geometry`, and `splittable_with` with angles: task
+    /// For `line_set_resolvable`, `is_splittable_geometry`, and `splittable_with` with angles: task
     /// C.1gm.
-    fn rigid_set_tail(&self, c: &Counts, last: bool, held: bool, no_rows: bool) -> i32 {
-        match (c.part_count, c.angles) {
+    fn rigid_set_tail(&self, c: &Counts, w: &AngleWalk, last: bool, held: bool, no_rows: bool) -> i32 {
+        // `LABEL_138`: with the flag "line set" (v65[0]) clear, `LABEL_126` gives 0.
+        let line_set_resolvable = || {
+            if w.line_set {
+                not_ported("line_set_resolvable")
+            }
+            0
+        };
+        match (w.part_count, w.angles) {
             (0, 0) if last && c.non_rigid == 0 => 4,
-            (0, 1) if last && c.non_rigid == 0 => not_ported("the bit 0 of +228 of an angle"),
-            (1, 0) => 16 * i32::from(self.split_splittable_geometry(c.parts[0], false)),
+            (0, 0) => line_set_resolvable(),
+            // The bit 0 of the v node flag word +228 is set only by `mark_dependents` of the two inequality e nodes
+            // (0x65afb0, 0x65b030), by `replace_2d_patterns` (0x7aaf70) on a pattern value r node, and by
+            // `DCM2_directed_d_node::initialise` (0x414ae0) from its original DISTANCE (+312), which is a d node. Thus
+            // the bit of an angle d node is 0, and the code is 4.
+            (0, 1) if last && c.non_rigid == 0 && w.type_41 == 0 && w.type_42 == 0 => 4,
+            (0, 1) => line_set_resolvable(),
+            (1, 0) => 16 * i32::from(self.split_splittable_geometry(w.parts[0], false)),
             (1, _) => not_ported("is_splittable_geometry of one part with angles"),
             (2, _) => {
                 let free = |g: Id<GNode>| self.global_fixed_state(g) == 2;
-                if !free(c.parts[0]) && !free(c.parts[1]) {
+                if !free(w.parts[0]) && !free(w.parts[1]) {
+                    // v33: the angle count before the walk.
                     4 * i32::from(held && no_rows && c.angles == 0)
-                } else if c.angles != 0 {
+                } else if w.angles != 0 {
                     not_ported("splittable_with of two parts with angles")
-                } else if self.split_splittable_with(c.parts[0], c.parts[1], false, true) {
+                } else if self.split_splittable_with(w.parts[0], w.parts[1], false, true) {
                     18
+                } else if c.part_count == 1 {
+                    // v32, the part count before the walk: the walk made the second part.
+                    not_ported("is_splittable_geometry of the part before the walk of the angles")
                 } else {
-                    // v32 (the part count before the walk of the angles) is 2, thus `LABEL_126`.
                     0
                 }
             }
-            _ => not_ported("line_set_resolvable"),
+            _ => line_set_resolvable(),
         }
     }
 

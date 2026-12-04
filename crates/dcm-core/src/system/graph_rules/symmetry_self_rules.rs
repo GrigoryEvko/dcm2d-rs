@@ -3,8 +3,9 @@
 //!
 //! Each function has a port of the read paths that the measured models take, and of some more read-only tests.
 //! The first branch after these tests that can change the graph (a `prune(14)`, a constraint loop, or a flag that
-//! stays) stops with a named panic. Thus no rule changes the graph in silence. The exception is
-//! `prune_symmetric_lines_coi_to_self_symm_point`, whose prune is a port (the CAD model of the seed 27006).
+//! stays) stops with a named panic. Thus no rule changes the graph in silence. The exceptions are
+//! `prune_symmetric_lines_coi_to_self_symm_point`, whose prune is a port (the CAD model of the seed 27006), and
+//! `prune_coi_on_self_symmetric_circle` with `DCM2_active_through_ladder` (the COMSOL model of the seed 4905).
 //!
 //! Measured with `gdb` in two ways, always only in a call from 0xa810c0:
 //!
@@ -29,9 +30,10 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::status::NodeStatus;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
-use crate::system::type_classes::TcItem;
+use crate::system::type_classes::{GComp, TcItem, TypeClass};
 
 /// The number of `symmetric_to` calls in the chain of a fan of `prune_vertices_of_symmetry_fans` (0xa68070 thru
 /// 0xa68332). The node of the last call goes to `DCM2_fan_of_symmetry_lines::flagging_fan` (0xa81660).
@@ -213,17 +215,21 @@ impl<F: Application> System<F> {
     /// 2. For each bond of gact from the top of its stack, to a circle C (the type 2 or 12): if C is coincident to
     ///    goth (slot 283, `coincident_to(goth, &h29, null)`, 0xa69207), if C has a concentric point P
     ///    (`concentric_point(false)`, 0xa69219), and if a bond of the stack of the axis goes to the class of P
-    ///    (`coincident_to(P, &h30, stack)`, 0xa6923c): `DCM2_active_through_ladder(h30)` (0xa69260) decides if the
-    ///    d node of h29 gets `prune(14)` (0xa6928a) with a constraint loop.
+    ///    (`coincident_to(P, &h30, stack)`, 0xa6923c): `DCM2_active_through_ladder(h30)` (0xa69260,
+    ///    [`Self::active_through_ladder`]) decides if the d node of h29 gets `prune(14)` (0xa6928a, slot 58).
+    /// 3. After the prune, with `collect_constraint_loops(1)`, the loop "prune_coi_on_self_symmetric_circle": `d`,
+    ///    the d nodes of the bond of gact, of h30, and of h29, and the path of the position from C to P
+    ///    (`add_path`). The result is `true` if a prune acted.
     ///
     /// Measured: in `x2_comsol_mirror` and in 7 of the 67 COMSOL models of the class "agree" (for example the seeds
     /// 5563, 5995, and 11216), the two stacks are not empty, and no bond of gact goes to a circle. In 100
     /// generated models a bond goes to a circle (the call at 0xa69207). Only in the COMSOL seed 4905 that circle is
-    /// coincident to goth, its concentric point has a bond from the axis, and the prune acts.
+    /// coincident to goth, its concentric point has a bond from the axis, and the prune acts. Then the over-defined
+    /// statuses of the loop agree with the original.
     ///
     /// # Panics
     ///
-    /// Where the original calls `DCM2_active_through_ladder`: task B.4.
+    /// As [`Self::active_through_ladder`] and the prune of the d node (slot 58).
     pub(in crate::system) fn prune_coi_on_self_symmetric_circle(&mut self, d: Id<DNode>) -> bool {
         let (gact, goth, axis) = self.symmetry_star_nodes(d);
         if self.geometry(gact).kind != GeometryKind::POINT {
@@ -237,19 +243,96 @@ impl<F: Application> System<F> {
         if on_axis.is_empty() {
             return false;
         }
+        let mut pruned = false;
         for h in points {
             let circle = self.other_node(h);
-            if !circle_kind(self.geometry(circle).kind) || self.coincident_bond_to(circle, goth).is_none() {
+            if !circle_kind(self.geometry(circle).kind) {
                 continue;
             }
+            let Some(h29) = self.coincident_bond_to(circle, goth) else {
+                continue;
+            };
             let Some(centre) = self.concentric_point(circle, false) else {
                 continue;
             };
-            assert!(
-                self.coincident_bond_in(&on_axis, centre).is_none(),
-                "DCM2_active_through_ladder (0xa69260) and the prune of the COINCIDENT of a circle in \
-                 prune_coi_on_self_symmetric_circle (0xa69010) come with task B.4"
-            );
+            let Some(h30) = self.coincident_bond_in(&on_axis, centre) else {
+                continue;
+            };
+            if !self.active_through_ladder(h30) {
+                continue;
+            }
+            let coincident = self.bonds[h29].d_node;
+            let _ = self.prune_d_node(coincident, NodeStatus::Pruned);
+            let p = self.partition_of(gact);
+            if self.collect_constraint_loops(p, 1) {
+                let mut members = vec![d, self.bonds[h].d_node, self.bonds[h30].d_node, coincident];
+                members.extend(self.equivalence_path(circle, centre, GComp::POSITION));
+                self.partitions[p].plan.self_symmetric_circle_loops.push(members);
+            }
+            pruned = true;
+        }
+        pruned
+    }
+
+    /// `DCM2_active_through_ladder(h, null)` (0xa81d00): `true` if the bond `h` (a COINCIDENT of the axis X to a point
+    /// P) is active through a ladder of symmetry stars. O(s·b) for s SYMMETRY bonds of the walk and b bonds of the
+    /// stack.
+    ///
+    /// The stack S has the COINCIDENT bonds of P (`store_all_bonds(6)`, passive bonds also) to a line, pushed in the
+    /// read order of the bonds of P, thus read in the opposite order. The walk starts at the other bond h' of the d
+    /// node of `h` (`travel_ladder_recursively`, 0xa81a00, which the constructor has unrolled three times): an
+    /// active h' (+52 is 0) gives `true`. Else the type class of the other node N of h' (X) gets a flag (a class with
+    /// the flag gives `false`). For each active SYMMETRY bond of N (`store_all_active(40)`, from the top): if a bond
+    /// of S goes to the axis of its star (slot 287, `coincident_to` with S) and is active, and a bond k of S goes to
+    /// the star partner, the walk continues from k. The flag of the type classes (an auto reset flag) goes at the
+    /// end.
+    ///
+    /// # Panics
+    ///
+    /// If a node of the walk has no type class (the original reads +32 of a null class).
+    fn active_through_ladder(&self, h: Id<Bond>) -> bool {
+        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        let point = self.bonds[pair].g_node;
+        let stack: Vec<Id<Bond>> = self
+            .all_bonds_stack(point, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .filter(|&k| self.geometry(self.other_node(k)).kind == GeometryKind::LINE)
+            .rev()
+            .collect();
+        let mut flagged = HashSet::new();
+        self.travel_ladder_recursively(pair, &stack, &mut flagged)
+    }
+
+    /// `DCM2_active_through_ladder::travel_ladder_recursively(h, S)` (0xa81a00) with the flagged type classes
+    /// `flagged`: the step of [`Self::active_through_ladder`] from the bond `h`. O(s·b).
+    fn travel_ladder_recursively(&self, h: Id<Bond>, stack: &[Id<Bond>], flagged: &mut HashSet<Id<TypeClass>>) -> bool {
+        if !self.bonds[h].passive {
+            return true;
+        }
+        let other = self.other_node(h);
+        let class = self
+            .node_type_class(other)
+            .expect("DCM2_active_through_ladder reads the type class (+32) of each node of the walk");
+        if !flagged.insert(class) {
+            return false;
+        }
+        for s in self.active_stack(other, ConstraintKind::SYMMETRY) {
+            let axis = self
+                .symmetry_axis(self.bonds[s].d_node)
+                .expect("slot 287 of a SYMMETRY d node gives the axis of its star");
+            if self
+                .coincident_bond_in(stack, axis)
+                .is_none_or(|k| self.bonds[k].passive)
+            {
+                continue;
+            }
+            let partner = self.star_partner(s);
+            let Some(k) = self.coincident_bond_in(stack, partner) else {
+                continue;
+            };
+            if self.travel_ladder_recursively(k, stack, flagged) {
+                return true;
+            }
         }
         false
     }
@@ -832,10 +915,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_active_through_ladder (0xa69260)")]
-    fn a_circle_through_the_two_ends_with_its_centre_on_the_axis_stops_the_rule() {
+    fn a_circle_through_the_two_ends_with_its_centre_on_the_axis_prunes_the_coincident_of_goth() {
         let (mut s, _, d) = circles(&[]);
-        s.prune_coi_on_self_symmetric_circle(d);
+        let (gact, goth, _) = s.symmetry_star_nodes(d);
+        let circle = s
+            .active_stack(gact, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .map(|h| s.other_node(h))
+            .find(|&c| super::circle_kind(s.geometry(c).kind))
+            .expect("a circle on gact");
+        let h29 = s
+            .coincident_bond_to(circle, goth)
+            .expect("the COINCIDENT of the circle and goth");
+        assert!(!s.bonds[h29].passive);
+        // The COINCIDENT of the axis and the centre is active, thus the ladder walk gives `true` at its first bond.
+        assert!(s.prune_coi_on_self_symmetric_circle(d));
+        assert!(s.bonds[h29].passive);
     }
 
     #[test]

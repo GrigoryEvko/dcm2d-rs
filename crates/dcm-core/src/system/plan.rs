@@ -174,6 +174,10 @@ pub struct PlanState {
     /// loop list of the partition (+256): the d nodes of the adds and of the paths. `clean_up_nodes` (0x640850)
     /// empties the loop list.
     pub circle_case_9_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects ("prune_coi_on_self_symmetric_circle") of
+    /// `prune_coi_on_self_symmetric_circle` (0xa69010): the d nodes of the adds and of the path. `clean_up_nodes`
+    /// (0x640850) empties the loop list.
+    pub self_symmetric_circle_loops: Vec<Vec<Id<super::nodes::DNode>>>,
     /// The `DCM2_constraint_loop` objects ("imply_equal_radii_from_rigid_radii") of
     /// `DCM2_imply_equal_radii_from_rigid_radii` (0x8dd550): the two RADIUS r nodes and the new EQUAL_RADIUS.
     /// `clean_up_nodes` (0x640850) empties the loop list.

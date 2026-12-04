@@ -425,6 +425,9 @@ pub struct Subdiagram {
     /// the walk of `collect_members` (slot 96, 0x686440). `None` for the constructor 0x683910, which writes 3 for a
     /// line seed and 1 for each other seed, and for each other subdiagram.
     pub local_kind: Option<i32>,
+    /// The byte +3678 of a `DCM2_local_subdiagram` of the constructor 0x6839b0 (its argument a4): the walk of
+    /// `collect_members` goes through the symmetric pairs (`calculate_symmetric_pair_s_index`, 0x91d3f0).
+    pub local_symmetric_pairs: bool,
     /// `true` for the subdiagram of a `DCM2_last_chance_subdiag` (vtable slots 0 thru 16 read with `gdb`): slot 14
     /// (`is_last_chance`, 0x67d270) gives 1. The class also replaces the slots 0 (`init_numerics`, 0x677a50), 3
     /// (`removed_components`), 4 (`update_last_chance_cost`), 6 (`lc_modify_transforms`, 0x679c70), 7 (`set_roots`,
@@ -574,6 +577,7 @@ impl Subdiagram {
             min_rows: Vec::new(),
             flag_359: false,
             local_kind: None,
+            local_symmetric_pairs: false,
             last_chance: false,
             last_chance_cost: 0,
             removed_components: None,
