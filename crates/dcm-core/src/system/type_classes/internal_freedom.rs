@@ -446,27 +446,34 @@ impl<F: Application> System<F> {
 
     /// `DCM2_internal_freedom::add(r)` (0x660bd0) of an r node of the port. O(1).
     ///
-    /// Slot 82 of a plain or a lock r node (`renormalised`, 0x45bdd0) gives `false`, and an r node of the port has
-    /// no variable (+128). A rigid r node (+232 bit 0) merges a constrained value with its value (slot 95). Else slot
-    /// 145 (`DCM2_r_node::non_rigid_value`, measured) is `true` for a dimension (`a_dimension`), because slot 76
-    /// (`hes_node`) is the base function. Then, because the object at the partition +3280 is null,
+    /// Slot 82 of a plain or a lock r node (`renormalised`, 0x45bdd0) gives `false`. A rigid r node (+232 bit 0) with
+    /// no variable (+128) merges a fixed constrained value (0x303b50) with its value (slot 95,
+    /// `r_solved_value`), the scalar type of `f` (+208), and the index of the r node
+    /// (`DCM2_r_node::internal_freedom_index`, 0x940720, [`crate::system::zero_radii::r_internal_freedom_index`]).
+    /// Else slot 145 (`DCM2_r_node::non_rigid_value`, measured) is `true` for a dimension (`a_dimension`), because
+    /// slot 76 (`hes_node`) is the base function. Then, because the object at the partition +3280 is null,
     /// `DCM2_constrained_freedom::partially_define` (0x3021d0) merges the state with 1. Measured with `gdb`: each
     /// call in the six COMSOL scenarios with circles and in `c8_fillet` is a RADIUS (or a pattern value) with no rigid
-    /// bit, and it gives the state 1.
+    /// bit, and it gives the state 1. The rigid radius 0 of `add_zero_radius_constraint` (0xa1eda0) gives the fixed
+    /// value.
     ///
     /// # Errors
     ///
-    /// For a rigid r node: the index of the internal freedom of the r node (`DCM2_r_node::internal_freedom_index`,
-    /// 0x940720) is not ported.
+    /// None at this time: the result type is the type of the other callees of the make.
     pub fn add_r_node_to_internal_freedom(&mut self, f: Id<InternalFreedom>, r: Id<RNode>) -> Result<(), String> {
         let before = self.type_classes.freedoms[f].value.state;
         let node = &self.r_nodes[r];
         if node.rigid {
-            return Err(
-                "the value of a rigid r node (DCM2_constrained_value, 0x303b50) in DCM2_internal_freedom::add (0x660bd0, \
-                 task B.5, part t)"
-                    .to_owned(),
-            );
+            if node.variable.is_none() {
+                let index = crate::system::zero_radii::r_internal_freedom_index(node.kind);
+                let value = self.r_solved_value(r);
+                let resolutions = &self.globals.resolutions;
+                let scalar = self.type_classes.freedoms[f].scalar;
+                let fixed = ConstrainedValue::fixed(value, scalar, index, resolutions.linear, resolutions.angular);
+                self.type_classes.freedoms[f].value.merge(&fixed);
+            }
+            self.contradict_members_after(f, before);
+            return Ok(());
         }
         if a_dimension(node.kind) {
             let state = &mut self.type_classes.freedoms[f].value.state;

@@ -128,6 +128,9 @@ impl<F: Application> System<F> {
         let point = self.new_internal_point(circle, self.g_nodes[circle].depth, unknown);
         let d = self.make_unpruned_constraint(circle, point, ConstraintKind::CONCENTRIC, list);
         self.d_nodes[d].data.alignments[0] = 0;
+        // Slot 210 of the initialise (`update_type_classes(true, true)`) acts only if the classes can change, as in
+        // `DCM2_imply_zero_radii` (0xa1ef80).
+        self.update_type_classes_of_new_d(p, d);
         self.g_nodes[point].classes[1] = self.g_nodes[circle].classes[1];
         self.partitions[p].plan.identity_count += 1;
         self.g_nodes[point].identity_class = self.partitions[p].plan.identity_count;
@@ -153,6 +156,11 @@ impl<F: Application> System<F> {
         self.set_creation_number(point);
         let p = self.owner[&unknown];
         self.initialise_g_node(p, point);
+        // `DCM2_g_node::initialise` (0x5fa9b0) calls `create_new_type_classes` (0xb39630) if the classes can change.
+        if self.modify_type_classes(p) {
+            self.create_new_type_classes_of_node(p, point, 0);
+            self.create_new_type_classes_of_node(p, point, 1);
+        }
         self.g_nodes[point].depth = depth;
         self.g_nodes[point].concentric_circle = Some(g);
         point

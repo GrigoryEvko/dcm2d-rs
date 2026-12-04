@@ -336,6 +336,16 @@ impl<F: Application> System<F> {
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
+        for members in &plan.zero_radius_loops {
+            let nodes = members
+                .iter()
+                .map(|&v| match v {
+                    crate::system::nodes::VNode::D(d) => LoopMember::D(d),
+                    crate::system::nodes::VNode::R(r) => LoopMember::R(r),
+                })
+                .collect();
+            push(self, nodes);
+        }
         loops
     }
 

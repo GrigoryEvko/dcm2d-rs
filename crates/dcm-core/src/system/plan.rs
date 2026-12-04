@@ -162,6 +162,10 @@ pub struct PlanState {
     /// symmetry branches of `split_angular` (0x902220): the new SYMMETRIC d node and the third d node of the old star.
     /// `clean_up_nodes` (0x640850) empties the loop list.
     pub symmetry_star_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects ("DCM2_imply_zero_radii") that `DCM2_imply_zero_radii` (0xa1ef80) puts into
+    /// the loop list of the partition (+256): refer to [`super::zero_radii::ZeroRadiusLoop`]. `clean_up_nodes`
+    /// (0x640850) empties the loop list.
+    pub zero_radius_loops: Vec<super::zero_radii::ZeroRadiusLoop>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

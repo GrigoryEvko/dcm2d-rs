@@ -309,8 +309,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_imply_zero_radii(system)` (0xa1ef80, decompiled line 1488 of `prune_overconstrained`). O(c·b)
-    /// for c circles with b bonds, plus the walks of `concentric_point`.
+    /// The guard of `DCM2_imply_zero_radii(system)` (0xa1ef80, decompiled line 1488 of `prune_overconstrained`) for
+    /// types tables that are not complete: [`Self::imply_zero_radii`] cannot read the classes then. O(c·b) for c
+    /// circles with b bonds, plus the walks of `concentric_point`.
     ///
     /// The rule acts only with `use_type_classes`. It walks the circle classes (the list +40 of the active types
     /// table). Each of its three acts makes the radius of a circle C zero:

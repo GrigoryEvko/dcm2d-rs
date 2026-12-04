@@ -364,6 +364,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.repeating_symmetric_loops.clear();
         self.partitions[p].plan.symmetry_identical_loops.clear();
         self.partitions[p].plan.symmetry_star_loops.clear();
+        self.partitions[p].plan.zero_radius_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
             return;
         };
