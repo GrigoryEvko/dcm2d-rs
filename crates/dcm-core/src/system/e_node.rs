@@ -586,9 +586,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::changed(e, longevity)` (0x65a7e0). O(1).
     ///
     /// With the last command 8 (the replace path), nothing changes. Else, if the change mark of `e` is 2 or not
-    /// `longevity`: slot 110 ([`Self::propagate_changed_e`]) writes the mark and the status `D_UNKNOWN`. Then the
-    /// incremental status (+2816) 1 or 3 becomes 2, and the changed status (+2776) gets the rules of the original. A
-    /// mark that was not 2 gives the changed status 4.
+    /// `longevity`: slot 110 ([`Self::propagate_changed_e`]) writes the mark and the status `D_UNKNOWN`. Then
+    /// [`Self::note_partition_change`].
     pub(crate) fn changed_e(&mut self, p: Id<Partition>, e: Id<ENode>, longevity: i32) {
         if self.partitions[p].last_command == 8 {
             return;
@@ -598,19 +597,7 @@ impl<F: Application> System<F> {
             return;
         }
         self.propagate_changed_e(e, longevity);
-        let partition = &mut self.partitions[p];
-        if partition.incremental_status & !2 == 1 {
-            partition.incremental_status = 2;
-        }
-        match partition.changed_status {
-            1 if longevity == CHANGED_UNTIL_RE_EVALUATE => partition.changed_status = 3,
-            2 if longevity == 1 => partition.changed_status = 3,
-            0 => partition.changed_status = i32::from(longevity != 1) + 1,
-            _ => {}
-        }
-        if old != NO_CHANGE {
-            partition.changed_status = 4;
-        }
+        self.note_partition_change(p, longevity, old);
     }
 
     /// `DCM2_e_node::propagate_changed(longevity, version)` (slot 110, 0x458620). O(1).

@@ -36,7 +36,7 @@ use crate::model::dimension::DimensionData;
 use crate::model::dimension::flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{Links, NodeList, move_all, move_to_list, move_to_tail, nodes_of};
+use crate::model::list::{Links, NodeList, move_all, move_to_head, move_to_list, move_to_tail, nodes_of};
 use crate::system::failure::rig::{geometries_concentric, geometries_parallel, geometries_perpendicular};
 use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
@@ -846,8 +846,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of a fixed set that is not fixed (the drag tests of the decompiled lines 489 thru 506), and for a
-    /// dragged set with members (the decompiled lines 373 thru 430): task C.1gm.
+    /// For a member of a fixed set that is not fixed (the drag tests of the decompiled lines 489 thru 506): task C.1gm.
+    /// A dragged set uses [`Self::dragged_set_equivalents_list`].
     pub(crate) fn add_equivalents(&mut self, b: BetweenFixed) {
         let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
@@ -859,15 +859,12 @@ impl<F: Application> System<F> {
         while let Some(g) = self.g_lists[unknown].head() {
             self.g_nodes[g].number = counter;
             counter += 1;
-            let target = if self.is_app_set(g) && !self.being_dragged_directly(g, true) {
-                sets
-            } else {
-                assert!(
-                    !self.is_app_set(g) || self.set_members(g).is_empty(),
-                    "the members of a dragged set in DCM2_between_fixed::add_equivalents (0x25d930) come with task \
-                     C.1gm"
-                );
+            let target = if !self.is_app_set(g) {
                 self.equivalents_list(g, [fixed, drag_fixed, trans_only, temp])
+            } else if self.being_dragged_directly(g, true) {
+                self.dragged_set_equivalents_list(b, g, sets, temp)
+            } else {
+                sets
             };
             self.ph(g, target);
         }
@@ -955,17 +952,13 @@ impl<F: Application> System<F> {
     ///   angular geometry (`an_angular_geometry(false)`) with the drag type 1 (translation) goes to
     ///   "g_trans_only_fixed", and each other node goes to "g_temp".
     ///
-    /// A dragged set g node with no member keeps the path of the port before the drag branch (the fixed state only).
-    /// A set that is not dragged goes to "g_sets" in [`Self::add_equivalents`].
+    /// A set g node uses [`Self::dragged_set_equivalents_list`] or "g_sets" in [`Self::add_equivalents`].
     fn equivalents_list(
         &self,
         g: Id<GNode>,
         [fixed, drag_fixed, trans_only, temp]: [Id<NodeList<GNode>>; 4],
     ) -> Id<NodeList<GNode>> {
         let held = self.g_nodes[g].fixed == FixedState::FIXED;
-        if self.is_app_set(g) {
-            return if held { fixed } else { temp };
-        }
         let status = self.drag_status(g);
         if !self.being_dragged_directly(g, true) {
             return if held && status != 8 { fixed } else { temp };
@@ -979,6 +972,44 @@ impl<F: Application> System<F> {
         } else {
             temp
         }
+    }
+
+    /// The list of the first loop of `add_equivalents` (0x25d930, decompiled lines 313 thru 460) for a set g node `g`
+    /// that `being_dragged_directly(true)` accepts: "g_sets" or "g_temp". O(f²) in the members.
+    ///
+    /// 1. A fixed set (+140 is 0) with the drag type 1 goes to "g_sets" (LABEL_57).
+    /// 2. Each other fixed set goes to "g_temp". The test of `an_angular_geometry(false)` before (decompiled line 375)
+    ///    sends only the drag type 1 to "g_trans_only_fixed", and step 1 took that type.
+    /// 3. With the byte +32 equal to 1, a free set goes to "g_temp".
+    /// 4. Else (decompiled lines 384 thru 430) the members go onto a stack from the head of the member list. Then
+    ///    `add_angular_constraints` and `add_concentrics` of the member list, and each member from the top of the
+    ///    stack goes to the head of its list (`DCM2_node::move_to_head`): the member list gets its order back. The set
+    ///    goes to "g_sets".
+    fn dragged_set_equivalents_list(
+        &mut self,
+        b: BetweenFixed,
+        g: Id<GNode>,
+        sets: Id<NodeList<GNode>>,
+        temp: Id<NodeList<GNode>>,
+    ) -> Id<NodeList<GNode>> {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return if self.g_nodes[g].drag.map_or(7, |d| d.kind) == 1 {
+                sets
+            } else {
+                temp
+            };
+        }
+        if b.in_partition {
+            return temp;
+        }
+        let stack = self.set_members(g);
+        let members = self.set_members_list(g);
+        self.add_angular_constraints(b, members);
+        self.add_concentrics(b, members);
+        for &m in stack.iter().rev() {
+            move_to_head(&mut self.g_nodes, &mut self.g_lists, m);
+        }
+        sets
     }
 
     /// `DCM2_between_fixed::add_concentrics(L)` (0x25d4a0): the lines go to "g_done", the circles stay in L, and the

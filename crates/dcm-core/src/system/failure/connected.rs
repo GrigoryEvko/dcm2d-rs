@@ -30,8 +30,8 @@
 //! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. The
 //! split data (+112) of a node gives its split children and its split parent ([`crate::system::split_off::SplitNodes`]).
 //! Thus the walk of the port has only the steps above. A g node with a type bit of 0xA703800 (a node that is not a
-//! geometry) goes through the same steps if its class has the base slots of the walk: the pattern, midpoint, and
-//! symmetry stars, the linear pattern node, the chain, and the variable g node. A resolved set and an equal size have
+//! geometry) goes through the same steps if its class has the base slots of the walk: the pattern, midpoint,
+//! symmetry, and equal relative transform stars, the linear pattern node, the chain, and the variable g node. A resolved set and an equal size have
 //! their own slot 36. The other nodes that are not a geometry stop the port.
 //!
 //! A numeric node (`DCM2_numerical_g_node`) has its own slots 72, 73, and 74. The module `numerical` holds them. Slots
@@ -1306,8 +1306,8 @@ impl<F: Application> System<F> {
     }
 
     /// `true` for a node that is not a geometry, but whose walk has only the steps of a plain node: a
-    /// `DCM2_pattern_star`, a `DCM2_midpt_star`, and a `DCM2_symmetry_star` (type 15), and a
-    /// `DCM2_linear_pattern_node` (type 16). O(1).
+    /// `DCM2_pattern_star`, a `DCM2_midpt_star`, a `DCM2_symmetry_star`, and a `DCM2_equal_relative_transform_star`
+    /// (type 15), and a `DCM2_linear_pattern_node` (type 16). O(1).
     ///
     /// Measured with `gdb` in the generated seed 3343 (`jiggle_unresolved_list`, `transform_unresolved`): the pattern
     /// star and the linear pattern node use `DCM2_g_node_data::all_connected` (0x5df9b0). Their computing object
@@ -1319,8 +1319,14 @@ impl<F: Application> System<F> {
     /// the relocations of the vtables 0xdd8da0 and 0xe1e4d8). Their star d nodes have the base slots 36, 30, 82, 164,
     /// and 262. Measured with `gdb` in the generated CAD seed 11360: the walk of `not_changed` visits the midpoint
     /// star with a `DCM2_g_node_data`, and the star gives the partners of its two bonds, in the sequence of its bond
-    /// list. The other stars (`DCM2_patt2d_star` and `DCM2_equal_relative_transform_star`) are not measured and stop
-    /// the walk.
+    /// list.
+    ///
+    /// The star of an equal relative transform (`DCM2_equal_relative_transform_star`, vtable 0xe13f70) has the base
+    /// slots 36 (`DCM2_g_node::all_connected`), 48 (`parent`), 59 (`position_only_partner`), 69, 70, 94 (`unmovable`),
+    /// 241, and 310 (`variable_g`), and its star d nodes (vtable 0xe14b38) have the base slot 36
+    /// (`DCM2_d_node::all_connected`) and the base slot 262 (`internal_to_set`). Measured with `gdb` in the loaded
+    /// library (the API model of seed 4190). The 2D pattern star (`DCM2_patt2d_star`) is not measured and stops the
+    /// walk.
     ///
     /// A `DCM2_chain_g_node` (vtable 0xda3ed8) also has the base slots of the walk. Measured with `gdb` in the
     /// generated COMSOL seed 11955 (step 407): `set_uncomputed_statuses` of a chain gives a walk of `not_changed` and a
@@ -1330,10 +1336,12 @@ impl<F: Application> System<F> {
         use crate::system::star::StarKind;
         let node = &self.g_nodes[g];
         match self.geometry(g).kind {
-            GeometryKind::STAR_NODE => node
-                .star
-                .as_ref()
-                .is_some_and(|s| matches!(s.kind, StarKind::Pattern | StarKind::Midpoint | StarKind::Symmetry)),
+            GeometryKind::STAR_NODE => node.star.as_ref().is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    StarKind::Pattern | StarKind::Midpoint | StarKind::Symmetry | StarKind::EqualRelativeTransform
+                )
+            }),
             GeometryKind::LINEAR_PATTERN => node.pattern.is_some(),
             _ => node.chain.is_some(),
         }

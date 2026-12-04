@@ -23,6 +23,13 @@ use crate::model::list::{NodeList, nodes_of};
 /// The mark "no change": the g node constructor (0x5e4ee0) writes the qword 0x2FFFFFFFF at +312, and the v node
 /// constructor (0xb85ef0) writes the qword 2 at +144.
 pub const NO_CHANGE: i32 = 2;
+/// The mark `CHANGED_UNTIL_RE_EVALUATE` of `DCM_changed_longevity`
+pub const CHANGED_UNTIL_RE_EVALUATE: i32 = 0;
+/// The mark `CHANGED_UNTIL_EVALUATE` of `DCM_changed_longevity`
+pub const CHANGED_UNTIL_EVALUATE: i32 = 1;
+/// The option 10430, which `DCM2_dimension_data::can_incrementally_update_value` (0x3854d0) reads for a rigid
+/// dimension
+const OPTION_10430: i32 = 10_430;
 
 /// The step of `worst_changed_status` for one node with the mark `mark` (0x72bed0, 0x72e090, and 0x72eea0).
 ///
@@ -124,6 +131,161 @@ impl<F: Application> System<F> {
                 node.changed = reset_mark(node.changed, a);
             }
         }
+    }
+
+    /// The end of `DCM2_idimension_system::changed(node, longevity)` (0x65a4e0, 0x65a5a0, 0x65a6c0, and 0x65a7e0)
+    /// after the propagate of the node. `old` is the mark of the node before the propagate. O(1).
+    ///
+    /// The incremental status (+2816) 1 or 3 becomes 2. The changed status (+2776) 0 becomes 1 for "until
+    /// `evaluate`" and 2 for "until `re_evaluate`". The status 1 with "until `re_evaluate`" and the status 2 with
+    /// "until `evaluate`" become 3. A mark that was not 2 gives the changed status 4.
+    pub fn note_partition_change(&mut self, p: Id<Partition>, longevity: i32, old: i32) {
+        let partition = &mut self.partitions[p];
+        if partition.incremental_status & !2 == 1 {
+            partition.incremental_status = 2;
+        }
+        match partition.changed_status {
+            1 if longevity == CHANGED_UNTIL_RE_EVALUATE => partition.changed_status = 3,
+            2 if longevity == CHANGED_UNTIL_EVALUATE => partition.changed_status = 3,
+            0 => partition.changed_status = i32::from(longevity != CHANGED_UNTIL_EVALUATE) + 1,
+            _ => {}
+        }
+        if old != NO_CHANGE {
+            partition.changed_status = 4;
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::changed(g, longevity)` (0x6937c0) of `DCM_changed_g`: [`Self::partition_changed_g`] of
+    /// `g`, then of each part child of `g` (`DCM2_g_node::part_child(i)`, from the index 0), each in its own
+    /// partition (slot 224). The manager status (+2240) does not change. O(c) in the part children.
+    pub fn changed_g(&mut self, g: Id<GNode>, longevity: i32) {
+        let p = self.partition_of(g);
+        self.partition_changed_g(p, g, longevity);
+        for child in self.g_nodes[g].part_children.clone() {
+            let q = self.partition_of(child);
+            self.partition_changed_g(q, child, longevity);
+        }
+    }
+
+    /// `DCM2_idimension_system::changed(g, longevity)` (0x65a4e0). O(1).
+    ///
+    /// With the last command 8 (the replace path), nothing changes. Else, if the mark of `g` (+316) is 2 or not
+    /// `longevity`: `DCM2_g_node::propagate_changed` (0x5f5a50, a direct call, also for a variable g node), then
+    /// [`Self::note_partition_change`].
+    ///
+    /// `propagate_changed` writes the mark, and the public status (+496) and the two previous statuses (+500, +504)
+    /// get `G_FIXED` (1) for the fixed state (+140) 0, `G_FROZEN` (2) for the fixed state 1, and else 0. It makes no
+    /// callback.
+    pub fn partition_changed_g(&mut self, p: Id<Partition>, g: Id<GNode>, longevity: i32) {
+        if self.partitions[p].last_command == 8 {
+            return;
+        }
+        let old = self.g_nodes[g].changed;
+        if old != NO_CHANGE && longevity == old {
+            return;
+        }
+        let node = &mut self.g_nodes[g];
+        node.changed = longevity;
+        let status = match node.fixed {
+            super::nodes::FixedState::FIXED => 1,
+            super::nodes::FixedState::FROZEN => 2,
+            _ => 0,
+        };
+        (node.status, node.previous_status) = (status, [status, status]);
+        self.note_partition_change(p, longevity, old);
+    }
+
+    /// `DCM2_idim_sys_manager::changed(d, longevity)` (0x693840) of `DCM_changed_d`. O(1).
+    ///
+    /// 1. Slot 111 (`DCM2_v_node::changed_has_no_effect`, 0xb85b40, [`Self::changed_has_no_effect`]) gives `true`:
+    ///    nothing changes.
+    /// 2. [`Self::partition_changed_d`] in the partition of `d` (slot 224).
+    /// 3. The manager status (+2240, [`System::manager_changed`]) gets the rules of `update_changed_status`
+    ///    (0x68bde0): 0 becomes 1 for "until `evaluate`" and 2 for "until `re_evaluate`", 1 with "until
+    ///    `re_evaluate`" and 2 with "until `evaluate`" become 3, and the status 4 returns with no other step. Each
+    ///    other path makes the counter object (+2200) if there is none.
+    pub fn changed_d(&mut self, d: Id<DNode>, longevity: i32) {
+        if self.changed_has_no_effect(d) {
+            return;
+        }
+        let p = self.partition_of_d(d);
+        self.partition_changed_d(p, d, longevity);
+        let status = &mut self.manager_changed[0];
+        match *status {
+            1 if longevity == CHANGED_UNTIL_RE_EVALUATE => *status = 3,
+            2 if longevity == CHANGED_UNTIL_EVALUATE => *status = 3,
+            0 => *status = i32::from(longevity != CHANGED_UNTIL_EVALUATE) + 1,
+            4 => return,
+            _ => {}
+        }
+        self.changed_counter = true;
+    }
+
+    /// `DCM2_v_node::changed_has_no_effect()` (slot 111, 0xb85b40) of a d node: `true` if the `e_status` of its
+    /// partition (+2788) is 1, the flag bit 0 of the dimension data (+120) is set, and
+    /// `DCM2_dimension_data::can_incrementally_update_value` (0x3854d0) does not give 1. That function gives 1 for a
+    /// rigidity (+88) that is not 1, else the value of option 10430. The caller reads the low byte of `value ^ 1`.
+    /// O(1).
+    #[must_use]
+    pub fn changed_has_no_effect(&self, d: Id<DNode>) -> bool {
+        let p = self.partition_of_d(d);
+        let data = &self.d_nodes[d].data;
+        if self.partitions[p].e_status != 1 || data.flags & 1 == 0 {
+            return false;
+        }
+        let can = if data.rigidity == 1 {
+            self.globals.options.get(OPTION_10430)
+        } else {
+            1
+        };
+        (can ^ 1) & 0xff != 0
+    }
+
+    /// `DCM2_idimension_system::changed(d, longevity)` (0x65a5a0). O(1).
+    ///
+    /// With the last command 8, nothing changes. Else, if the mark of `d` (+144) is 2 or not `longevity`: slot 110
+    /// (`DCM2_d_node::propagate_changed(longevity, version)`, 0x3ffd70, with the version of option 10060), then
+    /// [`Self::note_partition_change`].
+    ///
+    /// `propagate_changed` writes the mark, then `DCM2_dimension_data::status(+216, D_UNKNOWN, version)` (0x3846d0):
+    /// with an application pointer (+24) and a status that is not `D_UNKNOWN` (0), the callback `d_status(status,
+    /// D_UNKNOWN)` with the conversions of the version. Then the status (+216) and the two previous statuses (+220,
+    /// +224) get `D_UNKNOWN`.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a variable (+128): `DCM2_variable_g_node::propagate_changed` (0xb7f0e0) comes with task K.4.
+    pub fn partition_changed_d(&mut self, p: Id<Partition>, d: Id<DNode>, longevity: i32) {
+        if self.partitions[p].last_command == 8 {
+            return;
+        }
+        let old = self.d_nodes[d].changed;
+        if old != NO_CHANGE && longevity == old {
+            return;
+        }
+        assert!(
+            self.v_variable_g(super::nodes::VNode::D(d)).is_none(),
+            "DCM2_variable_g_node::propagate_changed (0xb7f0e0) of the variable of a d node in DCM_changed_d comes with \
+             task K.4"
+        );
+        let node = &mut self.d_nodes[d];
+        node.changed = longevity;
+        let (status, app) = (node.status, node.app);
+        if status != 0 && !app.is_null() {
+            let version = self.globals.options.get(crate::options::keys::VERSION_NUMBER);
+            let convert = |v: i32| {
+                let v = super::output::convert_not_changed(
+                    version,
+                    crate::model::status::convert_not_consistent(version, v),
+                );
+                dcm_types::enums::DNodeStatus::try_from(dcm_types::ffi::d_node_status(v))
+                    .expect("the status maps give the values 0 to 11 only")
+            };
+            self.app.d_status(convert(status), convert(0), app);
+        }
+        let node = &mut self.d_nodes[d];
+        (node.status, node.previous_status) = (0, [0, 0]);
+        self.note_partition_change(p, longevity, old);
     }
 
     /// `DCM2_idimension_system::reset_incremental_things(a)` (0x65a470). O(n) in the nodes.
