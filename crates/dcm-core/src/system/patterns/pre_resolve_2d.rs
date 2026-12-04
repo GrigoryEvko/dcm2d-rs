@@ -521,31 +521,17 @@ impl<F: Application> System<F> {
     /// in the binary) and of a 2D pattern star. The result is `true` if the three star d nodes are
     /// pruned. O(1).
     ///
-    /// `DCM2_star_node::prune_whole` (0x9cd370) gives each of the three star d nodes (+528, +536, +544), in this
-    /// sequence, `DCM2_d_node::prune(status)` (0x4145f0, with +288 null thus [`Self::prune_without_t_nodes`]). If the
-    /// first prune fails, the function stops. If the three succeed, the component of the rigid star (+552) becomes 0.
+    /// Refer to [`Self::prune_star_whole`].
     ///
     /// # Panics
     ///
-    /// If `star` is not a rigid star, and if the second or the third prune fails (`DCM2_d_node::unprune` of the
-    /// previous star d nodes): task B.4.
+    /// If `star` is not a rigid star, and for the panics of [`Self::prune_star_whole`].
     pub(crate) fn prune_rigid_star_whole(&mut self, star: Id<GNode>, status: NodeStatus) -> bool {
-        let [d1, d2, d3] = self.star_d_nodes(star);
-        if !self.prune_without_t_nodes(d1, status) {
-            return false;
-        }
-        for d in [d2, d3] {
-            assert!(
-                self.prune_without_t_nodes(d, status),
-                "DCM2_d_node::unprune in DCM2_star_node::prune_whole (0x9cd370) comes with task B.4"
-            );
-        }
-        self.g_nodes[star]
-            .rigid_star
-            .as_mut()
-            .expect("prune_whole (0x931c50) of a rigid star")
-            .component = 0;
-        true
+        assert!(
+            self.g_nodes[star].rigid_star.is_some(),
+            "prune_whole (0x931c50) of a rigid star"
+        );
+        self.prune_star_whole(star, status)
     }
 
     /// `patt2d_preproc_eq_dis2(sys_dims)` (0x8657a0): it returns if the list is empty or the global data has no

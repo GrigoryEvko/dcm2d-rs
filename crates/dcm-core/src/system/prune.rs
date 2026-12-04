@@ -425,7 +425,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.symmetry_implied_by_pattern_restorer(p);
-        if self.abort_tests(5) {
+        // `DCM2_prune_symmetry_fans` (line 1894, the module `graph_rules::symmetry_fans`) after the second of the
+        // five tests of the lines 1880 to 1912.
+        if self.abort_tests(2) {
+            return false;
+        }
+        self.prune_symmetry_fans(p);
+        if self.abort_tests(3) {
             return false;
         }
         let _ = self.prune_part_symmetries(p);

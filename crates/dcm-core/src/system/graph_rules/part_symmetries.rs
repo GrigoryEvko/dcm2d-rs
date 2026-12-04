@@ -32,9 +32,9 @@ const D_IDENTITY: u32 = 1;
 
 /// The result of `DCM2_g_node_util::midway_point(a, b, null, &line, null, &d)` (0x609e60) with no stack.
 #[derive(Clone, Copy, Debug)]
-struct Midway {
+pub(super) struct Midway {
     /// The midway point: the intersection point of the axis of the pair and the line through the two points
-    point: Id<GNode>,
+    pub(super) point: Id<GNode>,
     /// The line through the two points (the out argument a4)
     line: Id<GNode>,
     /// The d node of the symmetry bond of the axis of the pair (the out argument a6)
@@ -822,7 +822,7 @@ impl<F: Application> System<F> {
     ///    `collect_active_symmetries(a)` whose star partner has the class of `b` or is concentric to `b`. For a line
     ///    `a` the original reads the direction of X, and without a vector it does not use it. With no bond, null.
     /// 4. The result is the intersection point of X and L (`DCM2_g_node::intersection_point`).
-    fn midway_point(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Midway> {
+    pub(super) fn midway_point(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Midway> {
         if self.same_class(a, b) {
             return None;
         }

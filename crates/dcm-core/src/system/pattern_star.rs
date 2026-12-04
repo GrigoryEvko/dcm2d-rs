@@ -26,6 +26,7 @@ use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
+use crate::model::status::NodeStatus;
 
 /// The slots of the primary d node vtable (2 to 331) that `DCM2_pattern_d_node` (0xe049e8) overrides: the slot, the
 /// function, and its address. The base is the vtable of `DCM2_d_node` (0xdb7590), measured with `gdb`. Slot 60 is not
@@ -189,20 +190,18 @@ impl<F: Application> System<F> {
     /// component goes. O(1).
     ///
     /// The query `an_angular_geometry(false)` of the star has no effect. The component +552 goes from 3 to 1. With
-    /// the component 2, `prune_whole(PRUNED)` (slot 367) would follow. With the component 0 or 1, the result is
-    /// `false`. Else the rows (+248, slot 64 `n_constraints`) of the three star d nodes decrease by 1.
+    /// the component 2, `prune_whole(PRUNED)` (slot 367, `prune_star_whole`) follows. With the component 0 or 1, the
+    /// result is `false`. Else the rows (+248, slot 64 `n_constraints`) of the three star d nodes decrease by 1.
     ///
     /// # Panics
     ///
-    /// If `star` is not a rigid star, and for the component 2 (`prune_whole`): task B.4.
+    /// If `star` is not a rigid star, and for the panics of `prune_star_whole`.
     pub fn prune_rigid_star_angle_component(&mut self, star: Id<GNode>) -> bool {
-        let data = self.g_nodes[star]
-            .rigid_star
-            .as_mut()
-            .expect("prune_angle_component (0x931c70) of a rigid star");
-        match data.component {
-            3 => data.component = 1,
-            2 => panic!("prune_whole (slot 367) of prune_angle_component (0x931c70) comes with task B.4"),
+        match self.rigid_component(star, "prune_angle_component (0x931c70) of a rigid star") {
+            3 => self.set_rigid_component(star, 1),
+            2 => {
+                self.prune_star_whole(star, NodeStatus::Pruned);
+            }
             _ => return false,
         }
         for d in self.star_d_nodes(star) {
@@ -217,29 +216,77 @@ impl<F: Application> System<F> {
     ///
     /// The type of gact (an unsigned compare) gives the rows: 2 for an ellipse, 1 for a point, a line, a circle, and a
     /// fixed radius circle (the types 0 thru 2 and 12). Each other type gives `true` with no change. The component
-    /// +552 goes from 3 to 2. With the component 1, `prune_whole(PRUNED)` (slot 367) follows. With another component,
-    /// the result is `false`. Then the rows (+248) of the three star d nodes decrease, and the result is `true`.
+    /// +552 goes from 3 to 2. With the component 1, `prune_whole(PRUNED)` (slot 367, `prune_star_whole`) follows.
+    /// With another component, the result is `false`. Then the rows (+248) of the three star d nodes decrease, and the
+    /// result is `true`.
     ///
     /// # Panics
     ///
-    /// If `star` is not a rigid star, and for the component 1 (`prune_whole`): task B.4.
+    /// If `star` is not a rigid star, and for the panics of `prune_star_whole`.
     pub fn prune_rigid_star_non_angle_component(&mut self, star: Id<GNode>) -> bool {
         let rows = match u32::try_from(self.geometry(self.gact_node(star)).kind.0).unwrap_or(u32::MAX) {
             3 => 2,
             0..=2 | 12 => 1,
             _ => return true,
         };
-        let data = self.g_nodes[star]
-            .rigid_star
-            .as_mut()
-            .expect("prune_non_angle_component (0x931de0) of a rigid star");
-        match data.component {
-            3 => data.component = 2,
-            1 => panic!("prune_whole (slot 367) of prune_non_angle_component (0x931de0) comes with task B.4"),
+        match self.rigid_component(star, "prune_non_angle_component (0x931de0) of a rigid star") {
+            3 => self.set_rigid_component(star, 2),
+            1 => {
+                self.prune_star_whole(star, NodeStatus::Pruned);
+            }
             _ => return false,
         }
         for d in self.star_d_nodes(star) {
             self.d_nodes[d].rows -= rows;
+        }
+        true
+    }
+
+    /// The component +552 of the rigid star `star`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `star` is not a rigid star, with the message `what`.
+    fn rigid_component(&self, star: Id<GNode>, what: &str) -> i32 {
+        self.g_nodes[star].rigid_star.as_ref().expect(what).component
+    }
+
+    /// Write `component` into the component +552 of the rigid star `star`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `star` is not a rigid star.
+    fn set_rigid_component(&mut self, star: Id<GNode>, component: i32) {
+        self.g_nodes[star]
+            .rigid_star
+            .as_mut()
+            .expect("the component (+552) of a rigid star")
+            .component = component;
+    }
+
+    /// Slot 367 (`prune_whole(status)`) of the star `star`. The result is `true` if the three star d nodes are
+    /// pruned. O(1), plus the moves of the bonds.
+    ///
+    /// `DCM2_star_node::prune_whole` (0x9cd370): `DCM2_d_node::prune(status)` (0x4145f0, [`Self::prune_d_node`]) of
+    /// the star d nodes +528, +536, and +544, in this sequence. If a prune fails, the d nodes before it get
+    /// `DCM2_d_node::unprune` (0x413ab0, [`Self::unprune_d_node_any`]) and the result is `false`. A rigid star has
+    /// `DCM2_rigid_star_node::prune_whole` (0x931c50): after a `true` result, its component becomes 0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::prune_d_node`].
+    pub(crate) fn prune_star_whole(&mut self, star: Id<GNode>, status: NodeStatus) -> bool {
+        let nodes = self.star_d_nodes(star);
+        for (k, &d) in nodes.iter().enumerate() {
+            if !self.prune_d_node(d, status) {
+                for &x in &nodes[..k] {
+                    self.unprune_d_node_any(x);
+                }
+                return false;
+            }
+        }
+        if let Some(rigid) = self.g_nodes[star].rigid_star.as_mut() {
+            rigid.component = 0;
         }
         true
     }
@@ -250,33 +297,33 @@ impl<F: Application> System<F> {
     /// The type of gact selects the rows: 1 for a line, 2 for an ellipse. Then the component +552 goes from 3 to 2
     /// (with the component 1, `prune_whole(PRUNED)` follows, with another component the result is `false`), and the
     /// rows (+248, slot 64 `n_constraints`) of the three star d nodes decrease by the rows. For a point or a circle
-    /// (`LABEL_17`), only the components 1 and 3 go, with `prune_whole`. Each other type gives `false`.
+    /// (`LABEL_17`), only the components 1 and 3 go, with `prune_whole`, and the result is `true`. Each other type
+    /// gives `false`.
     ///
     /// # Panics
     ///
-    /// If `star` is not a rigid star, and for `prune_whole` (slot 367): task B.4.
+    /// If `star` is not a rigid star, and for the panics of `prune_star_whole`.
     pub fn prune_rigid_star_centre_component(&mut self, star: Id<GNode>) -> bool {
         let kind = self.geometry(self.gact_node(star)).kind.0;
-        let data = self.g_nodes[star]
-            .rigid_star
-            .as_mut()
-            .expect("prune_centre_component (0x932080) of a rigid star");
+        let component = self.rigid_component(star, "prune_centre_component (0x932080) of a rigid star");
         let rows = match kind {
             1 => 1,
             3 => 2,
+            // `LABEL_17`: the components 1 and 3 give `prune_whole`, and the result is `true` after it.
             0 | 2 => {
-                assert!(
-                    data.component & !2 != 1,
-                    "prune_whole (slot 367) of prune_centre_component (0x932080) of a point or a circle comes with \
-                     task B.4"
-                );
-                return false;
+                if component & !2 != 1 {
+                    return false;
+                }
+                self.prune_star_whole(star, NodeStatus::Pruned);
+                return true;
             }
             _ => return false,
         };
-        match data.component {
-            3 => data.component = 2,
-            1 => panic!("prune_whole (slot 367) of prune_centre_component (0x932080) comes with task B.4"),
+        match component {
+            3 => self.set_rigid_component(star, 2),
+            1 => {
+                self.prune_star_whole(star, NodeStatus::Pruned);
+            }
             _ => return false,
         }
         for d in self.star_d_nodes(star) {
