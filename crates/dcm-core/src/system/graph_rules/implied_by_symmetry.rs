@@ -24,8 +24,9 @@
 //!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
 //!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860). The case 1 of
 //!     `imply_extra_symmetries`, the case 4 of `midpoint_occs` (`midpoints_imply_parallel_case_4_from_vertex`,
-//!     0xa52a80), and `imply_equivalences` up to the make of a concentric leader are ports, and the others are
-//!     guards. `imply_equivalences` and the guard of the rectangles are in this module, and the other guards (also
+//!     0xa52a80), `imply_equivalences` up to the make of a concentric leader, and the rectangles (the module
+//!     `symmetric_rectangles`) are ports, and the others are guards. `imply_equivalences` is in this module, and the
+//!     other guards (also
 //!     the cases 2 to 4 of `imply_extra_symmetries`) are in the module `symmetry_late_guards`. Two rules have no guard:
 //!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `midpoint_occs`), and
 //!     `midpoint_circle_lines`. A guard of `midpoint_circle_lines` up to the decompiled line 271 (a point P and its
@@ -821,7 +822,7 @@ impl<F: Application> System<F> {
         for list in [dimensions, system] {
             made |= self.midpoint_occs(list, system);
         }
-        self.guard_symmetric_rectangles(p);
+        made |= self.symmetric_rectangles(p);
         self.guard_equal_distance_symmetries(system);
         self.guard_sym_equal_radii(p);
         for list in [dimensions, system] {
@@ -1081,33 +1082,6 @@ impl<F: Application> System<F> {
             }
         }
         made
-    }
-
-    /// The guard of the rectangles of lines 1548 to 1684 of 0xa7ca30 (`DCM2_rectangle::collect_rectangles` and
-    /// `create_coi_to_side_midpoint`, 0xa4bdf0). O(n·b).
-    ///
-    /// A point of `unknown_list` with two or more active SYMMETRY bonds and more than two active COINCIDENT bonds to
-    /// lines goes to `collect_rectangles`.
-    ///
-    /// # Panics
-    ///
-    /// For such a point: task B.4.
-    fn guard_symmetric_rectangles(&self, p: Id<Partition>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if self.geometry(g).kind != GeometryKind::POINT || self.active_stack(g, ConstraintKind::SYMMETRY).len() <= 1
-            {
-                continue;
-            }
-            let lines = self
-                .active_stack(g, ConstraintKind::COINCIDENT)
-                .into_iter()
-                .filter(|&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE)
-                .count();
-            assert!(
-                lines <= 2,
-                "DCM2_rectangle::collect_rectangles and create_coi_to_side_midpoint (0xa4bdf0) come with task B.4"
-            );
-        }
     }
 }
 
