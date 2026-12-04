@@ -602,7 +602,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::on_curve_length()` (0x406210): a PARAMETER_VALUE (46) whose p node (`DCM2_g_node::parameter_node`
     /// of its first end) has a bond of a d node of the type 25. O(n) in the p nodes of the first end.
-    fn on_curve_length(&self, d: Id<super::nodes::DNode>) -> bool {
+    pub(crate) fn on_curve_length(&self, d: Id<super::nodes::DNode>) -> bool {
         self.d_nodes[d].kind.0 == 46
             && self
                 .parameter_node_of_value(d)
