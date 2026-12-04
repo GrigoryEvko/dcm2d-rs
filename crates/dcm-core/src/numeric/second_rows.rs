@@ -789,7 +789,7 @@ impl<F: Application> System<F> {
             );
         }
         let ends = records.map(|r| self.parametric_end(r));
-        let curves = p.parameters.map(|q| self.pt_on_curve(s, &q));
+        let curves = p.parameters.map(|q| self.pt_on_curve(&q));
         let second_end = |i: usize| SecondEnd {
             end: &ends[i],
             curve: &curves[i],
