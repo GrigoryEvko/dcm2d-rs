@@ -15,6 +15,7 @@ use dcm_frustum::app::Application;
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::partition::BetweenFixed;
 use super::pp_alignment::PpAlignmentHandler;
+use super::type_classes::{GComp, TypeClass};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -1021,17 +1022,110 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The interpretation of `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) in
-    /// [`Self::strip_zero_diamonds`]: a COINCIDENT d node of `dimension_list` or `system_dimension_list` connects a
-    /// point and a line. O(d).
+    /// `DCM2_any_po_li_coincidents_between_unfixed::any_found(unknown_list)` (0x419490) of the partition `p`: the
+    /// search `do_search` (0x419030), because each caller makes a new object with an empty cache. O(n + i) for n nodes
+    /// and i bond items of their classes.
+    ///
+    /// 1. An empty `unknown_list` gives `true`.
+    /// 2. Without `use_type_classes` (the manager globals byte +16, option 1038100, or option 10510 more than 0), the
+    ///    result is `true` with no search.
+    /// 3. `cache_type_classes` (0x418ee0) collects four sets of classes of the active types tables, each class one
+    ///    time: the position classes (512) of the points (the type 0) with no fixed member, the position classes with a
+    ///    fixed member, and the same two sets of the line classes (1025) of the lines (the type 1). A node with a
+    ///    member list (slot 26, a set) gives the classes of its members. A fixed member is a member with the global
+    ///    fixed state 0 (`DCM2_type_class::has_fixed_member`, 0xb33d90).
+    /// 4. With no free point class and no free line class, the result is `false`. Else the result is `true` if a bond
+    ///    item of a free point class has an active COINCIDENT d node (the first bond +120 is not passive) whose other
+    ///    item is in a free line class or in a fixed line class, or if a bond item of a fixed point class has such a d
+    ///    node to a free line class.
+    ///
+    /// Measured with the abort tests of the COMSOL session 24062: the unknown list has points and lines, a COINCIDENT
+    /// joins two fixed geometries, and the original does no search of `find_all_diamonds` and no abort test in it.
+    ///
+    /// With types tables that are not complete (a mark of the make), the port cannot read the classes. It then gives
+    /// the earlier approximation: a COINCIDENT d node of `dimension_list` or `system_dimension_list` connects a point
+    /// and a line.
     pub(in crate::system) fn point_line_coincident(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
-        [q.dimensions, q.system_dimensions].into_iter().any(|list| {
-            nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {
+        let unknown = nodes_of(&self.g_nodes, &self.g_lists, q.unknown);
+        if unknown.is_empty() || !self.use_type_classes() {
+            return true;
+        }
+        let tt = self.active_tt(p);
+        if !self.type_classes.marks(p, tt).is_empty() {
+            return [q.dimensions, q.system_dimensions].into_iter().any(|list| {
+                nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {
+                    let node = &self.d_nodes[d];
+                    let mut kinds = node.bonds.map(|h| self.geometry(self.bonds[h].g_node).kind);
+                    kinds.sort_by_key(|kind| kind.0);
+                    node.kind.0 == COINCIDENT && kinds == [GeometryKind::POINT, GeometryKind::LINE]
+                })
+            });
+        }
+        let classes = |kind: GeometryKind, comp: GComp, fixed: bool| {
+            let mut out: Vec<Id<TypeClass>> = Vec::new();
+            self.po_li_cache_type_classes(&unknown, kind, comp, fixed, tt, &mut out);
+            out
+        };
+        let free_points = classes(GeometryKind::POINT, GComp::POSITION, false);
+        let fixed_points = classes(GeometryKind::POINT, GComp::POSITION, true);
+        let free_lines = classes(GeometryKind::LINE, GComp::LINE, false);
+        let fixed_lines = classes(GeometryKind::LINE, GComp::LINE, true);
+        if free_lines.is_empty() && free_points.is_empty() {
+            return false;
+        }
+        self.po_li_any_coincidents(&free_points, &free_lines)
+            || self.po_li_any_coincidents(&free_points, &fixed_lines)
+            || self.po_li_any_coincidents(&fixed_points, &free_lines)
+    }
+
+    /// `DCM2_any_po_li_coincidents_between_unfixed::cache_type_classes(set, list, type, comp, fixed)` (0x418ee0): the
+    /// classes of the component `comp` of the nodes of the type `kind` in `nodes`, from the head, with a fixed member
+    /// if `fixed`, else with no fixed member. Each class goes one time into `out`, in the order of the first push. A
+    /// node with a member list (slot 26) gives the classes of its members. O(n·m) for n nodes and m members of a class.
+    fn po_li_cache_type_classes(
+        &self,
+        nodes: &[Id<GNode>],
+        kind: GeometryKind,
+        comp: GComp,
+        fixed: bool,
+        tt: u8,
+        out: &mut Vec<Id<TypeClass>>,
+    ) {
+        for &g in nodes {
+            if let Some(members) = self.g_nodes[g].app_set.as_deref().map(|data| data.members) {
+                let members = nodes_of(&self.g_nodes, &self.g_lists, members);
+                self.po_li_cache_type_classes(&members, kind, comp, fixed, tt, out);
+                continue;
+            }
+            if self.geometry(g).kind != kind {
+                continue;
+            }
+            let Some(c) = self.type_classes.type_class(g, comp, tt) else {
+                continue;
+            };
+            let has_fixed = (self.type_classes.class(c).members.iter()).any(|&m| self.global_fixed_state(m) == 0);
+            if has_fixed == fixed && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+
+    /// `DCM2_any_po_li_coincidents_between_unfixed::any_coincidents(a, b)` (0x419400) and the same loops of
+    /// `do_search`: `true` if a bond item of a class of `from` has an active COINCIDENT d node (the first bond is not
+    /// passive) whose other item is in a class of `to`. O(c·i) for c classes with i items.
+    fn po_li_any_coincidents(&self, from: &[Id<TypeClass>], to: &[Id<TypeClass>]) -> bool {
+        from.iter().any(|&c| {
+            self.type_classes.class(c).items.iter().any(|&t| {
+                let Some(item) = self.type_classes.item(t) else {
+                    return false;
+                };
+                let d = self.bonds[item.bond].d_node;
                 let node = &self.d_nodes[d];
-                let mut kinds = node.bonds.map(|h| self.geometry(self.bonds[h].g_node).kind);
-                kinds.sort_by_key(|kind| kind.0);
-                node.kind.0 == COINCIDENT && kinds == [GeometryKind::POINT, GeometryKind::LINE]
+                let other = item.partner.and_then(|o| self.type_classes.item(o)).map(|o| o.class);
+                !self.bonds[node.bonds[0]].passive
+                    && node.kind.0 == COINCIDENT
+                    && other.is_some_and(|o| to.contains(&o))
             })
         })
     }
