@@ -157,7 +157,8 @@ impl<F: Application> System<F> {
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
     /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15),
-    /// SIMPLE_DEPENDENCE (24), PATTERNED_2D (26) of two points, the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
+    /// SIMPLE_DEPENDENCE (24), PATTERNED_2D (26) of two points, EQUAL_RELATIVE_TRANSFORM (30,
+    /// [`Self::equal_relative_transform_satisfied`]), the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
     /// pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]), DIRECTED_DISTANCE (43,
     /// [`Self::directed_vector_satisfied`]), PARAMETER_VALUE (46), the star d nodes
     /// of a midpoint star (47 and 48, [`Self::midstar_satisfied`]), and PATT2D_EQ_LINK (63).
@@ -173,8 +174,8 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 40 | 41 | 42 | 43 | 46 | 47 | 48
-            | 63 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 30 | 40 | 41 | 42 | 43 | 46 | 47
+            | 48 | 63 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -328,6 +329,14 @@ impl<F: Application> System<F> {
                     "satisfied (0x40f150) of a pattern d node with a handler at +288 comes with task S.3"
                 );
                 return self.pattern_star_satisfied(d);
+            }
+            30 => {
+                assert!(
+                    node.equal.is_none(),
+                    "satisfied (0x40f150) of an EQUAL_RELATIVE_TRANSFORM d node with a handler at +288 comes with task \
+                     S.3"
+                );
+                return self.equal_relative_transform_satisfied(d);
             }
             47 | 48 => {
                 // The cases 47 and 48 (decompiled lines 609 and 1649) go to LABEL_18 and LABEL_48 with the three ends of

@@ -707,6 +707,14 @@ pub struct System<F> {
     pub re_evaluate_checker: Option<manager::ReEvaluateChecker>,
     /// Manager byte +1121: a partition has a changed status of 1, 2, or 3 at the start of `re_evaluate`
     pub changes_marked: bool,
+    /// The changed status of the manager (the dwords +2240 and +2244): `DCM_changed_d` writes +2240 with the rules of
+    /// a partition, and `reset_changed_status` of the manager (0x698960) moves it to +2244. Only the drag
+    /// (`dynamic_evaluate_internal`, 0x69d330) reads the two words. Refer to `System::changed_node`.
+    pub manager_changed: [i32; 2],
+    /// The counter object of the changes at manager +2200 (vtable 0xd96c48, 16 bytes): `DCM_changed_d` makes it
+    /// with the count 0, and `reset_changed_status` of the manager deletes it when the two words of
+    /// [`Self::manager_changed`] are 0.
+    pub changed_counter: bool,
     /// The partition shuffle of the manager (+2516 and +2520): `DCM2_set_shuffle_partitions` writes it
     pub partition_shuffle: list_ints::PartitionShuffle,
     /// The PGM interface of the manager (+2448): the 24 bytes of the object that
@@ -897,6 +905,8 @@ impl<F: Application> System<F> {
             last_result: dcm_types::enums::EvaluationType::NotEval,
             re_evaluate_checker: None,
             changes_marked: false,
+            manager_changed: [0, 0],
+            changed_counter: false,
             partition_shuffle: list_ints::PartitionShuffle::default(),
             pgm_interface: None,
             rigidity: None,
