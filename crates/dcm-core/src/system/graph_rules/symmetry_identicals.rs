@@ -444,9 +444,27 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::prune_symmetry_star_d`].
     pub(crate) fn prune_symmetry_star_d_with(&mut self, d: Id<DNode>, status: NodeStatus) {
+        assert!(
+            self.symmetry_star_of_d(d).is_some(),
+            "a d node of the type 40 is a star d node of a symmetry star"
+        );
+        self.prune_star_d_with(d, status);
+    }
+
+    /// `DCM2_star_d_node::prune(status)` (slot 58, 0x9caf90) of a star d node `d` of each star class: slot 367 of
+    /// its star (the node of the second bond, slot 279 then slot 130). The rigid stars (`DCM2_symmetry_star`,
+    /// `DCM2_pattern_star`, `DCM2_patt2d_star`, and `DCM2_equal_relative_transform_star`) have
+    /// `DCM2_rigid_star_node::prune_whole` (0x931c50), and `DCM2_midpt_star` has `DCM2_star_node::prune_whole`
+    /// (0x9cd370), read from the vtables of the file. The two prune the three star d nodes as
+    /// [`Self::prune_symmetry_star_d`] tells, and only a rigid star writes 0 into its components (+552). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node, and as [`Self::prune_symmetry_star_d`].
+    pub(crate) fn prune_star_d_with(&mut self, d: Id<DNode>, status: NodeStatus) {
         let star = self
-            .symmetry_star_of_d(d)
-            .expect("a d node of the type 40 is a star d node of a symmetry star");
+            .star_of_d(d)
+            .expect("DCM2_star_d_node::prune (0x9caf90) of a star d node");
         let p = self.partition_of_d(d);
         assert!(
             !self.use_t_nodes(p),

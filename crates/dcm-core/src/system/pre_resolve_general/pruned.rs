@@ -546,17 +546,18 @@ impl<F: Application> System<F> {
 
     /// Slot 58 of a pruned d node `d` with the status 14 (0x862f53): `DCM2_d_node::prune(14)` (0x4145f0). With no
     /// helper object (+288) and no t node, that function is `prune_without_t_nodes` (0x4144f0): the status 14 and two
-    /// passive bonds. O(1), plus the moves of the bonds.
+    /// passive bonds. O(1), plus the moves of the bonds. A star d node has `DCM2_star_d_node::prune` (0x9caf90,
+    /// `prune_star_d_with`): the prune of its whole star.
     ///
     /// # Panics
     ///
-    /// For a star d node (`DCM2_star_d_node::prune`, 0x9caf90) or a d node with a helper object (slot 13 of the
-    /// helper): task B.4.
+    /// For a d node with a helper object (slot 13 of the helper): task B.4. As `prune_star_d_with`: a star d node
+    /// with a helper object, or a partition with t nodes.
     pub fn prg_prune_d_node(&mut self, d: Id<DNode>) {
-        assert!(
-            self.star_of_d(d).is_none(),
-            "slot 58 of a pruned star d node in DCM2_pre_resolve_general (0x862f53) comes with task B.4"
-        );
+        if self.star_of_d(d).is_some() {
+            self.prune_star_d_with(d, NodeStatus::Pruned);
+            return;
+        }
         assert!(
             self.d_nodes[d].equal.is_none(),
             "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) comes with task B.4"

@@ -1089,13 +1089,20 @@ impl<F: Application> System<F> {
         // 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283, and 287 are the base functions, which
         // give 0. Thus the case goes to its end (LABEL_9) with no change. A size of the application (the type 11, the
         // same case 0xB, vtable 0xdce8e0) has the same base functions. A `DCM2_equal_dir` has the angle scale (refer to
-        // the branch below).
+        // the branch below). The variable of a chain (the same class, vtable 0xde12b8) has its cf node (+528), thus
+        // slot 83 gives `an_angle` (slot 105) of its d node.
         let equal_size = self.g_nodes[r.node].equal_size.is_some();
-        let angle_variable =
-            kind == 13 && !equal_size && self.is_public_variable(r.node) && self.public_variable(r.node).kind == 1;
+        let chain_variable = self.g_nodes[r.node].variable.as_deref().map(|v| v.d_node);
+        let angle_variable = kind == 13
+            && !equal_size
+            && match chain_variable {
+                Some(d) => self.d_an_angle(d),
+                None => self.is_public_variable(r.node) && self.public_variable(r.node).kind == 1,
+            };
         assert!(
             kind != 13
                 || equal_size
+                || chain_variable.is_some()
                 || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 1 | 3)),
             "init_numeric_g (0xab7f00) of a variable of the type 46 comes with task N.3"
         );

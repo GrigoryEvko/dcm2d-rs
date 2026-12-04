@@ -941,6 +941,29 @@ mod tests {
         assert_eq!(m.s.d_nodes[d].data.value(), d3u::geom::Vec2::new(4.5, 1.5).length());
     }
 
+    /// `recompute_chain` (0x2d9330) of the last chance: the internal d node becomes passive, the compute moves the
+    /// inner members as slot 185 does, and the end roots keep their values after the compute.
+    #[test]
+    fn the_recompute_of_a_chain_keeps_the_end_roots() {
+        let (mut m, chain) = chain_four();
+        let p = m.partition();
+        let unknown = m.s.partitions[p].unknown;
+        assert!(m.s.resolve_node(p, chain, unknown));
+        m.s.chain_data_mut(chain).end_roots = [-1, 3];
+        let d = m.s.chain_data(chain).d_node.expect("the internal d node");
+        assert!(m.s.recompute_chain(chain, true, false));
+        assert_eq!(m.s.chain_data(chain).end_roots, [-1, 3]);
+        let [b0, b1] = m.s.d_nodes[d].bonds;
+        assert!(m.s.bonds[b0].passive && m.s.bonds[b1].passive);
+        let data = m.s.chain_data(chain).clone();
+        let view = m.s.bond_globals().view;
+        let position = |s: &System<TestApp>, g| s.bond_geometry(g).value(&view);
+        for pair in data.members.windows(2) {
+            let length = (position(&m.s, pair[1]) - position(&m.s, pair[0])).length();
+            assert!((length - 2.0).abs() < 1e-12, "{length}");
+        }
+    }
+
     /// `computed_end_on_line_root` with two ends on one line: 1 if the end is in the direction of the line from the
     /// other end, else 2. With no COINCIDENT bond, 0.
     #[test]
