@@ -231,6 +231,70 @@ impl Scale {
         }
     }
 
+    /// Keep the product of this scale and the scale `a` away from 0: slot 14 (`bound_product_away_from_degeneracy(a,
+    /// m)`). The result is `true` if a factor changed. O(1).
+    ///
+    /// Each compare is `comisd m, x` with `ja`, thus a NaN gives no change.
+    ///
+    /// - Kind 0 (0x2667b0): `false`.
+    /// - Kind 1 (0xb14fe0): for an `a` of kind 0, λ becomes m if m > λ. For an `a` of kind 1, λ becomes m / λa if
+    ///   m > λa·λ (λa is slot 26). For an `a` of kind 2, with n = `minsd(|λ2a|, |λ1a|)`, λ becomes ±m / n if m > n·λ.
+    ///   The sign is the sign of λ (`cmpltsd` and `blendvpd`: −m only if λ < 0).
+    /// - Kind 2 (0xb151f0): λ1 becomes m / λ1a if m > |λ1a·λ1| (m if `a` is kind 0 and m > |λ1|). Then λ2 in the same
+    ///   way with λ2a.
+    pub fn bound_product_away_from_degeneracy(&mut self, a: &Self, m: f64) -> bool {
+        let a_kind = a.kind();
+        match self {
+            Self::Identity => false,
+            Self::Iso(lambda) => {
+                if a_kind == 0 {
+                    let bound = m > *lambda;
+                    if bound {
+                        *lambda = m;
+                    }
+                    bound
+                } else if a_kind == 1 {
+                    let bound = m > a.iso_scale() * *lambda;
+                    if bound {
+                        *lambda = m / a.iso_scale();
+                    }
+                    bound
+                } else {
+                    let n = branch::minsd(a.lambda2().abs(), a.lambda1().abs());
+                    let bound = m > n * *lambda;
+                    if bound {
+                        let signed = if *lambda < 0.0 { -m } else { m };
+                        *lambda = signed / n;
+                    }
+                    bound
+                }
+            }
+            Self::Orth { lambda1, lambda2, .. } => {
+                let mut changed = false;
+                if a_kind == 0 {
+                    if m > lambda1.abs() {
+                        *lambda1 = m;
+                        changed = true;
+                    }
+                    if m > lambda2.abs() {
+                        *lambda2 = m;
+                        changed = true;
+                    }
+                } else {
+                    if m > (a.lambda1() * *lambda1).abs() {
+                        *lambda1 = m / a.lambda1();
+                        changed = true;
+                    }
+                    if m > (a.lambda2() * *lambda2).abs() {
+                        *lambda2 = m / a.lambda2();
+                        changed = true;
+                    }
+                }
+                changed
+            }
+        }
+    }
+
     /// Apply `other` after this scale: slot 9 (`then_scale`).
     ///
     /// Kind 0 does nothing (0x266900). Kind 1 gives `λ = λ_other · λ` (0xb1b990). Kind 2 multiplies the two
@@ -401,6 +465,82 @@ impl Transform2d {
         self.offset_1 = 0.0;
         self.offset_2 = 0.0;
         self.scale.set_identity();
+    }
+
+    /// Replace the scale with a rigid motion that moves the point `p` to the same place:
+    /// `DCM2_simplify_transform::point(p, T, true, tol)` (0xb1b200, and the part 0xb19080). O(1).
+    ///
+    /// A scale of kind 0 changes nothing. R(q) is the rotation (c, s) of q, as the original computes it:
+    /// `((q.y·s) + (c·q.x), (q.y·c) + ((−s)·q.x))`.
+    ///
+    /// - A scale of kind 1, or an isotropic scale (slot 16): (c, s) becomes (1, 0) if `tol` is more than |s| and |c|,
+    ///   else `sincos(atan2(s, c))`. The translation becomes `0 + (t + (λ − 1)·R(p))`, with λ the slot 26.
+    /// - Else the translation becomes `(T(p) − R(p)) + 0`, and (c, s) stays.
+    ///
+    /// Then the offsets are 0 and the scale gets its slot 2 (`set_identity`, the kind stays). The additions of 0 change
+    /// a negative zero to a positive zero, as the original does.
+    pub fn simplify_at_point(&mut self, p: Vec2, tol: f64) {
+        if self.scale.kind() == 0 {
+            return;
+        }
+        let (c, s) = (self.c, self.s);
+        let rotated = Vec2::new((p.y * s) + (c * p.x), (p.y * c) + ((-s) * p.x));
+        if self.scale.kind() <= 1 || self.scale.is_isotropic() {
+            let (c2, s2) = if tol > s.abs() && tol > c.abs() {
+                (1.0, 0.0)
+            } else {
+                let (sin, cos) = maths::sincos(maths::atan2(s, c));
+                (cos, sin)
+            };
+            let k = self.scale.iso_scale() - 1.0;
+            let shift = Vec2::new(rotated.x * k, rotated.y * k);
+            let (tx, ty) = (self.tx + shift.x, self.ty + shift.y);
+            self.c = c2;
+            self.s = s2;
+            self.offset_1 = 0.0;
+            self.offset_2 = 0.0;
+            self.scale.set_identity();
+            self.tx = 0.0 + tx;
+            self.ty = 0.0 + ty;
+        } else {
+            let q = self.apply(p) - rotated;
+            self.tx = q.x + 0.0;
+            self.ty = q.y + 0.0;
+            self.scale.set_identity();
+            self.offset_1 = 0.0;
+            self.offset_2 = 0.0;
+        }
+    }
+
+    /// Replace the scale with a rigid motion that moves the line through `p` with the direction `d` onto its scaled
+    /// image: `DCM2_simplify_transform::line(p, d, T, true, L, A, E)` (0xb1b220). O(1).
+    ///
+    /// T0 is a copy of the transform. A scale that is not kind 0 gets [`Self::simplify_at_point`] at `p` with E. Then
+    /// u is the normalised rotation of T0 of the scaled direction (slot 24 of the scale of T0), and w the rotation of
+    /// the transform of `d`. The transform turns around T0(p) by the angle from w to u: [`Self::then_rotate_composed`]
+    /// with the sine −(w × u) and the cosine w % u.
+    pub fn simplify_along_line(&mut self, p: Vec2, d: Vec2, linear: f64, angular: f64, epsilon: f64) {
+        let t0 = *self;
+        if self.scale.kind() != 0 {
+            self.simplify_at_point(p, epsilon);
+        }
+        let (x, y) = t0.scale.apply(d.x, d.y);
+        let u = Vec2::new((y * t0.s) + (t0.c * x), (y * t0.c) + ((-t0.s) * x)).normalised();
+        let w = Vec2::new((d.y * self.s) + (self.c * d.x), (d.y * self.c) + ((-self.s) * d.x));
+        let cosine = w.dot(u);
+        let sine = w.cross(u);
+        let centre = t0.apply(p);
+        self.then_rotate_composed(centre, -sine, cosine, linear, angular, epsilon);
+    }
+
+    /// Remove a scale that is the identity: `remove_scale_trf(tol)` (0xb1a9d0). O(1).
+    ///
+    /// A scale of kind 2 that is the identity to `tol` (slot 17, [`Scale::is_identity`]) becomes the shared kind-0
+    /// scale. A scale of kind 1 keeps its object, also if it is the identity.
+    pub fn remove_scale_trf(&mut self, tol: f64) {
+        if self.scale.kind() == 2 && self.scale.is_identity(tol) {
+            self.scale = Scale::Identity;
+        }
     }
 
     /// Add a translation after the transform: `then_translate` (0xb18630).
@@ -1224,5 +1364,98 @@ mod tests {
                 e: Vec2::new(1.0, 0.0)
             }
         );
+    }
+
+    #[test]
+    fn the_bound_keeps_the_product_of_the_scales_away_from_zero() {
+        // Kind 0 never changes.
+        let mut identity = Scale::Identity;
+        assert!(!identity.bound_product_away_from_degeneracy(&Scale::Iso(1.0e-9), 1.0e-4));
+        // Kind 1 with a kind-1 scale: λ becomes m / λa if m > λa·λ.
+        let mut iso = Scale::Iso(0.5);
+        assert!(iso.bound_product_away_from_degeneracy(&Scale::Iso(1.0e-4), 1.0e-3));
+        assert_eq!(iso, Scale::Iso(1.0e-3 / 1.0e-4));
+        assert!(!iso.bound_product_away_from_degeneracy(&Scale::Iso(1.0), 1.0e-3));
+        // Kind 1 with a kind-2 scale: the smaller |λ| of the two, and the sign of λ.
+        let a = Scale::Orth {
+            lambda1: 2.0,
+            lambda2: -0.5,
+            e: Vec2::new(1.0, 0.0),
+        };
+        let mut negative = Scale::Iso(-1.0e-6);
+        assert!(negative.bound_product_away_from_degeneracy(&a, 1.0e-3));
+        assert_eq!(negative, Scale::Iso(-1.0e-3 / 0.5));
+        // Kind 2: each factor on its own, and a NaN changes nothing.
+        let mut orth = Scale::Orth {
+            lambda1: 1.0e-6,
+            lambda2: 1.0,
+            e: Vec2::new(0.0, 1.0),
+        };
+        assert!(orth.bound_product_away_from_degeneracy(&Scale::Identity, 1.0e-3));
+        assert_eq!(orth.lambda1(), 1.0e-3);
+        assert_eq!(orth.lambda2(), 1.0);
+        assert!(!orth.bound_product_away_from_degeneracy(&Scale::Iso(f64::NAN), 1.0e-3));
+    }
+
+    #[test]
+    fn remove_scale_trf_drops_only_an_identity_of_kind_2() {
+        let orth = |lambda1| Scale::Orth {
+            lambda1,
+            lambda2: 1.0,
+            e: Vec2::new(1.0, 0.0),
+        };
+        let mut t = Transform2d {
+            scale: orth(1.0),
+            ..Transform2d::IDENTITY
+        };
+        t.remove_scale_trf(1.0e-10);
+        assert_eq!(t.scale, Scale::Identity);
+        t.scale = orth(2.0);
+        t.remove_scale_trf(1.0e-10);
+        assert_eq!(t.scale, orth(2.0));
+        t.scale = Scale::Iso(1.0);
+        t.remove_scale_trf(1.0e-10);
+        assert_eq!(t.scale, Scale::Iso(1.0));
+    }
+
+    #[test]
+    fn the_simplified_transforms_keep_the_image_of_the_point_and_of_the_line() {
+        let (c, s) = (0.6, 0.8);
+        let scaled = |scale| Transform2d {
+            scale,
+            c,
+            s,
+            tx: 1.5,
+            ty: -2.0,
+            ..Transform2d::IDENTITY
+        };
+        let p = Vec2::new(3.0, 1.0);
+        let close = |a: Vec2, b: Vec2| (a - b).length() < 1.0e-12;
+        // An isotropic scale: the rotation stays, and the point goes to the same place.
+        let iso = scaled(Scale::Iso(2.0));
+        let mut rigid = iso;
+        rigid.simplify_at_point(p, 1.0e-10);
+        assert_eq!(rigid.scale, Scale::Iso(1.0));
+        assert!(close(rigid.apply(p), iso.apply(p)));
+        // An anisotropic scale: the rotation stays, and the translation moves the point.
+        let orth = scaled(Scale::Orth {
+            lambda1: 2.0,
+            lambda2: 0.5,
+            e: Vec2::new(1.0, 0.0),
+        });
+        let mut rigid = orth;
+        rigid.simplify_at_point(p, 1.0e-10);
+        assert_eq!((rigid.c, rigid.s), (c, s));
+        assert!(rigid.scale.is_identity(1.0e-15));
+        assert!(close(rigid.apply(p), orth.apply(p)));
+        // The line: the base point goes to the same place, and the direction turns to the scaled direction.
+        let mut line = orth;
+        line.simplify_along_line(p, Vec2::new(1.0, 1.0), 1.0e-8, 1.0e-10, 1.0e-10);
+        assert!(close(line.apply(p), orth.apply(p)));
+        let image = |t: &Transform2d, v: Vec2| (t.apply(p + v) - t.apply(p)).normalised();
+        assert!(close(
+            image(&line, Vec2::new(1.0, 1.0)),
+            image(&orth, Vec2::new(1.0, 1.0))
+        ));
     }
 }
