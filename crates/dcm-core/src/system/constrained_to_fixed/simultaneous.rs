@@ -49,10 +49,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the entry of the functions that the port does not have: the numeric subdiagram of a circle whose three bonds
-    /// give the root −1 (`collect_members` with the three bonds, `estimate_size`, and `compute(0, 1, 1, 1)`), and
-    /// `DCM2_dimension_data::reset_given` of a help point (the result −1 with bonds): task K.3. Also where the root
-    /// and the compute of the three bonds panic. A linear pattern node (the type 16) goes to
+    /// At the entry of the numeric subdiagram of a circle whose three bonds give the root −1 (`collect_members` with
+    /// the three bonds, `estimate_size`, and `compute(0, 1, 1, 1)`), which the port does not have: task K.3. Also
+    /// where the root and the compute of the three bonds panic. A linear pattern node (the type 16) goes to
     /// [`Self::ctf_solve_linear_pattern_simultaneous`] after the test of the bond count.
     pub(super) fn ctf_solve_simultaneous_case(
         &mut self,
@@ -217,28 +216,47 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The end with the result −1 (0x4f3006): `DCM2_dimension_data::reset_given(g)` (0x384c80) for the two ends of the
-    /// d nodes of the bonds of the construction, which are the two bonds `construction` from the top for f 2. With no
-    /// bond in the construction (each other f) the result is −1. O(1).
-    ///
-    /// `reset_given(g)` clears bit 0 of +36 of the help point of the data (+32 or +40) whose geometry (+16) is `g`.
-    /// With no help point at an end, it does nothing.
-    ///
-    /// # Panics
-    ///
-    /// For f 2 and a d node with a help point: the given bit of the help point is not ported (task K.3).
-    fn ctf_simultaneous_failure(&self, freedoms: i32, construction: &[Id<Bond>]) -> i32 {
-        if freedoms == 2 {
-            for &h in construction.iter().take(2) {
-                if self.d_nodes[self.bonds[h].d_node].data.help_points.contains(&true) {
-                    not_ported(
-                        "DCM2_dimension_data::reset_given of a help point in solve_simultaneous_case",
-                        0x4f_3006,
-                    );
+    /// The end with the result −1 (`LABEL_112`, 0x4f2f89): `DCM2_dimension_data::reset_given(x)` (0x384c80) for the
+    /// two geometries x of each bond of the construction, the own node (h +8 +24) first, then the other node (the pair
+    /// h +64). A geometry with a type bit of 0xA703800 (+28) has no reset. The construction is the bonds
+    /// `construction` from the top: two for f 2 (b1 and b2), three for f 3 (b1, b2, and b3). With no bond in the
+    /// construction (each other f) the result is −1. O(1).
+    fn ctf_simultaneous_failure(&mut self, freedoms: i32, construction: &[Id<Bond>]) -> i32 {
+        if matches!(freedoms, 2 | 3) {
+            for &h in construction {
+                let d = self.bonds[h].d_node;
+                for x in [self.bonds[h].g_node, self.other_node(h)] {
+                    if self.geometry(x).type_bit & 0xA70_3800 == 0 {
+                        self.reset_given(d, x);
+                    }
                 }
             }
         }
         SIMULTANEOUS_STOP
+    }
+
+    /// `DCM2_dimension_data::reset_given(x)` (0x384c80) of the data of `d`: bit 0 of the flag word +36 of the end
+    /// (+32, then +40) whose geometry (+16) is the geometry of `x` (`matches_fp`) clears. An end with no help object
+    /// is null in the original, and the test goes to the next end. O(1).
+    fn reset_given(&mut self, d: Id<DNode>, x: Id<GNode>) {
+        let geometry = self.g_nodes[x].geometry;
+        for i in 0..2 {
+            let data = &self.d_nodes[d].data;
+            if data.parameters[i].is_none() && data.vectors[i].is_none() {
+                continue;
+            }
+            let end = self.bonds[self.d_nodes[d].bonds[i]].g_node;
+            if !self.matches_fp(self.g_nodes[end].geometry, geometry) {
+                continue;
+            }
+            let data = &mut self.d_nodes[d].data;
+            if let Some(end) = data.parameters[i].as_mut() {
+                end.mask &= !1;
+            } else if let Some(end) = data.vectors[i].as_mut() {
+                end.mask &= !1;
+            }
+            return;
+        }
     }
 
     /// `DCM2_constrained_to_fixed::simple_not_resolvable(h1, h2)` (0x4d8820): `true` if the two bonds of a point

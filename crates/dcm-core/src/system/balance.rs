@@ -321,6 +321,7 @@ impl<F: Application> System<F> {
         self.partitions[p].deduce.changed = true;
         self.reset(p, true);
         self.partitions[p].global_data.zero();
+        self.partitions[p].conflicting_par_nos.clear();
         self.refresh_partition_with(p, true, 3, 15);
         self.partitions[p].global_data.types_table = 0;
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {

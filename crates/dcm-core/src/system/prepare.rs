@@ -807,6 +807,7 @@ impl<F: Application> System<F> {
     /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
         self.partitions[p].global_data.zero();
+        self.partitions[p].conflicting_par_nos.clear();
         self.partitions[p].subdiagram_made.set(false);
         let unknown = self.partitions[p].unknown;
         self.initialise_for_resolve(unknown, false);
