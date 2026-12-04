@@ -52,6 +52,17 @@ struct Arm {
     bond: Id<Bond>,
 }
 
+/// The act of one pair of arms of the rule of the COINCIDENT points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiamondAct {
+    /// The IDENTICAL of the two points of the first test (decompiled line 471). The walk goes on with the next bond a
+    /// (`LABEL_66`, then `LABEL_20`).
+    Points,
+    /// The COINCIDENT of the two circles of the second test (decompiled line 536). The walk goes on with the next bond
+    /// b (`LABEL_50`).
+    Circles,
+}
+
 /// The state of the circle loop that the rules read.
 #[derive(Clone, Copy, Debug)]
 struct Loop<'a> {
@@ -211,8 +222,13 @@ impl<F: Application> System<F> {
                 if class > 0 && class == self.g_nodes[arm_a.far].identity_class {
                     continue;
                 }
-                if self.zero_diamond_circle_pair(p, &stack, j, [arm_a, arm_b], state) {
-                    count += 1;
+                match self.zero_diamond_circle_pair(p, &stack, j, [arm_a, arm_b], state) {
+                    Some(DiamondAct::Points) => {
+                        count += 1;
+                        break;
+                    }
+                    Some(DiamondAct::Circles) => count += 1,
+                    None => {}
                 }
             }
         }
@@ -220,7 +236,7 @@ impl<F: Application> System<F> {
     }
 
     /// The tests and the act of the pair of the arms (C1, P1) and (C2, P2) of the bonds `stack[..j]` and `stack[j]`
-    /// (decompiled lines 384 to 600). The result is `true` after an act. O(b³) for b COINCIDENT bonds.
+    /// (decompiled lines 384 to 600). The result is the act, or `None`. O(b³) for b COINCIDENT bonds.
     ///
     /// For each bond of `store_all_active(COINCIDENT)` of P1, the arm (X, P1') of its pair: X is a circle without the
     /// flag of the loop and not in the identity class of C1, the arm is not between fixed nodes
@@ -231,18 +247,20 @@ impl<F: Application> System<F> {
     ///
     /// 1. The first test: [`st_zero_diamond`] of the bond data of a, b, X, and Y, C1 or P1 not fixed, slot 262 of the
     ///    d node of a false, the arms of b, X, and Y not between fixed nodes, `allowed_implication(P1, P2)`, and no
-    ///    `causes_tc_contradiction(P1, P2, IDENTICAL)`. Then `DCM2_g_node_util::allowed_merge` (0x60b9d0) decides the
-    ///    IDENTICAL of P1 and P2: a named stop.
+    ///    `causes_tc_contradiction(P1, P2, IDENTICAL)`. Then `DCM2_g_node_util::allowed_merge(P1, P2, C1, X)`
+    ///    (0x60b9d0, [`Self::allowed_merge`]) decides the act: `make_constraint(P1, IDENTICAL, P2,
+    ///    system_dimension_list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0, [`Self::make_identical`]) and
+    ///    slot 58 (`prune(14)`) of the d nodes of Y and of b ([`DiamondAct::Points`]).
     /// 2. The second test: [`st_zero_diamond_6`] of the bond data of a, X, b, Y, k, and Z, X or P1' not fixed, slot
     ///    262 of the d node of X false, Y or P2' not fixed, slot 262 of the d node of Y false, and the arm of Z not
     ///    between fixed nodes. Then C1 and X are not two members of one set (`my_set`), `allowed_implication(C1, X)`,
     ///    no `causes_tc_contradiction(C1, X, COINCIDENT)`, and one of the two has no fixed set (`fixed_set`). The act:
     ///    `make_constraint(C1, X, COINCIDENT, system_dimension_list, null, true, null, true, NOT_SPECIFIED, 3, false)`
-    ///    (0x5f0ff0) and slot 58 (`prune(14)`) of the d nodes of X, Y, and Z.
+    ///    (0x5f0ff0) and slot 58 (`prune(14)`) of the d nodes of X, Y, and Z ([`DiamondAct::Circles`]).
     ///
     /// # Panics
     ///
-    /// For `allowed_merge` (0x60b9d0), and as [`Self::causes_identical_contradiction`] and the act.
+    /// As [`Self::causes_identical_contradiction`] and the acts.
     fn zero_diamond_circle_pair(
         &mut self,
         p: Id<Partition>,
@@ -250,7 +268,7 @@ impl<F: Application> System<F> {
         j: usize,
         [arm_a, arm_b]: [Arm; 2],
         state: Loop,
-    ) -> bool {
+    ) -> Option<DiamondAct> {
         let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
         let (c1, p1, p2) = (arm_a.near, arm_a.far, arm_b.far);
         for e in self.zero_diamond_stack(p1, ConstraintKind::COINCIDENT) {
@@ -298,8 +316,14 @@ impl<F: Application> System<F> {
                             && self.allowed_implication(p1, p2)
                         {
                             let tt = self.active_tt(p);
-                            if !self.causes_identical_contradiction(p1, p2, tt) {
-                                not_ported("DCM2_g_node_util::allowed_merge of the COINCIDENT points", 0x60_b9d0);
+                            if !self.causes_identical_contradiction(p1, p2, tt)
+                                && self.allowed_merge(p1, p2, c1, arm_x.near)
+                            {
+                                self.make_identical(p, p1, p2, state.list);
+                                for arm in [arm_y, arm_b] {
+                                    self.prune_concentric_coincident(self.bonds[arm.bond].d_node);
+                                }
+                                return Some(DiamondAct::Points);
                             }
                         }
                         if self.zero_diamond_second_test(p, [arm_a, arm_x, arm_b, arm_y, arm_k, arm_z]) {
@@ -308,13 +332,13 @@ impl<F: Application> System<F> {
                             for d in pruned {
                                 self.prune_concentric_coincident(d);
                             }
-                            return true;
+                            return Some(DiamondAct::Circles);
                         }
                     }
                 }
             }
         }
-        false
+        None
     }
 
     /// The second test of [`Self::zero_diamond_circle_pair`] for the arms a, X, b, Y, k, and Z, in this sequence

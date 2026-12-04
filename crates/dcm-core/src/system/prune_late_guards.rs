@@ -109,8 +109,8 @@ impl<F: Application> System<F> {
         matches!(self.geometry(g).kind.0, 2 | 12)
     }
 
-    /// The guard of `DCM2_constraints_implied_by_circle_tangents(unknown_list, null, global)` (0xa14450, decompiled
-    /// line 1619 of `prune_overconstrained`). O(c·b²) for c circles with b TANGENT and DISTANCE bonds.
+    /// `DCM2_constraints_implied_by_circle_tangents(unknown_list, null, global)` (0xa14450, decompiled line 1619 of
+    /// `prune_overconstrained`, the caller reads no result). O(c·b²) for c circles with b TANGENT and DISTANCE bonds.
     ///
     /// With a null list, the rule reads each circle C (the types 2 and 12) of `unknown_list` with no flag (the flag
     /// goes to C and its identicals). C must have a concentric point Z (`concentric_point(false)`), and the r node of
@@ -118,24 +118,25 @@ impl<F: Application> System<F> {
     /// With r its value (slot 95), each active TANGENT of C (`store_all_active(7)`, from the top) to a line L gives:
     ///
     /// 1. If r is 0 and Z is coincident to L (`coincident_to`): slot 58 of the TANGENT with the status 14 (0xa14b4e).
-    /// 2. Else the first active DISTANCE of Z (`store_all_active(0)`) to L whose d node is rigid with the value r (the
-    ///    compare is exact): slot 58 of that DISTANCE with the status 14.
+    /// 2. Else the first active DISTANCE of Z (`store_all_active(0)`, from the top) to L whose d node is rigid with
+    ///    the value r (the compare is exact): slot 58 of that DISTANCE with the status 14.
     ///
-    /// After one prune the rule goes to the next circle. The second part of the rule (decompiled lines 549 to 1186,
-    /// with the TANGENT count of the global data) makes no change in the measure.
+    /// After one prune the rule goes to the next circle. Not ported: the second part of the rule (decompiled lines 549
+    /// to 1186, with the TANGENT count of the global data), which makes no change in the measure.
     ///
     /// Measured with `gdb` (a breakpoint on each make and prune of the rule, task C.1gs): only the CAD seed 13921
-    /// (size 30) acts, 26 times at 0xa14b4e. That seed stops before at the guard of
-    /// `DCM2_constraints_implied_by_equal_radii`.
+    /// (size 30) acts, 26 times at 0xa14b4e (the prune of the TANGENT).
     ///
     /// # Panics
     ///
-    /// For a prune of the first part: task B.4.
-    pub(crate) fn guard_circle_tangents_null_list(&self, p: Id<Partition>) {
+    /// For the panics of the prunes.
+    pub(crate) fn circle_tangents_null_list(&mut self, p: Id<Partition>) {
+        let mut flagged = std::collections::HashSet::new();
         for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if !self.circle_type(c) {
+            if !self.circle_type(c) || flagged.contains(&c) {
                 continue;
             }
+            self.flag_active_identicals(c, &mut flagged);
             let Some(centre) = self.concentric_point(c, false) else {
                 continue;
             };
@@ -155,16 +156,23 @@ impl<F: Application> System<F> {
                 if self.geometry(line).kind != GeometryKind::LINE {
                     continue;
                 }
-                let through_centre = radius == 0.0 && self.coincident_to(centre, line);
-                let measured = self.active_stack(centre, ConstraintKind::DISTANCE).iter().any(|&k| {
-                    let d = self.bonds[k].d_node;
-                    self.other_node(k) == line && self.d_nodes[d].rigid && self.d_nodes[d].data.value() == radius
-                });
-                assert!(
-                    !through_centre && !measured,
-                    "the prune of DCM2_constraints_implied_by_circle_tangents (0xa14450) with a null list comes with \
-                     task B.4"
-                );
+                let pruned = if radius == 0.0 && self.coincident_to(centre, line) {
+                    Some(self.bonds[h].d_node)
+                } else {
+                    self.active_stack(centre, ConstraintKind::DISTANCE)
+                        .into_iter()
+                        .map(|k| (k, self.bonds[k].d_node))
+                        .find(|&(k, d)| {
+                            self.other_node(k) == line
+                                && self.d_nodes[d].rigid
+                                && self.d_nodes[d].data.value() == radius
+                        })
+                        .map(|(_, d)| d)
+                };
+                if let Some(d) = pruned {
+                    let _ = self.prune_d_node(d, NodeStatus::Pruned);
+                    break;
+                }
             }
         }
     }
@@ -307,41 +315,6 @@ impl<F: Application> System<F> {
             }
         }
         changed
-    }
-
-    /// The guard of `DCM2_constraints_implied_by_zero_radius_circles(unknown_list, system_dimension_list, global)`
-    /// (0xa0d600, decompiled line 1348 of `prune_overconstrained`). O(c·b) for c circles with b bonds.
-    ///
-    /// For each circle C (the types 2 and 12) of `unknown_list` with no fixed set, or with a fixed set whose radius
-    /// is not more than the linear resolution, the rule takes the concentric point CP of C
-    /// (`concentric_point(false)`). If CP is coincident to C (a circle of the radius 0), each active COINCIDENT of C
-    /// to a point P of a different identity class from CP gets the IDENTICAL of P and CP if
-    /// `DCM2_g_node::allowed_implication` (0x5ef3e0) is true ("imply_zero_radius_circle_case_1"). Measured: the CAD
-    /// seed 13921, which stops before at the zero radius test of `valid_radius`.
-    ///
-    /// # Panics
-    ///
-    /// Before the act, without the radius test of a fixed set and without `allowed_implication`: task C.1gk.
-    pub(crate) fn guard_constraints_implied_by_zero_radius_circles(&self, p: Id<Partition>) {
-        for c in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if !self.circle_type(c) {
-                continue;
-            }
-            let Some(centre) = self.concentric_point(c, false) else {
-                continue;
-            };
-            if !self.coincident_to(centre, c) {
-                continue;
-            }
-            for h in self.active_stack(c, ConstraintKind::COINCIDENT) {
-                let point = self.other_node(h);
-                assert!(
-                    self.geometry(point).kind != GeometryKind::POINT || self.same_identity(point, centre),
-                    "the IDENTICAL of a point and the centre of a circle of the radius 0 in \
-                     DCM2_constraints_implied_by_zero_radius_circles (0xa0d600) comes with task C.1gk"
-                );
-            }
-        }
     }
 
     /// The guard of `DCM2_imply_zero_radii(system)` (0xa1ef80, decompiled line 1488 of `prune_overconstrained`) for

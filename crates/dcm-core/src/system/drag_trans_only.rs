@@ -159,39 +159,73 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::make_trans_only_line(a1, a2)` (0x4325c0) with `a2` false: the translation-only line of the
     /// dragged node `g`. The result is the new PARALLEL, or `None`. O(n + b) in the walk of `fixed_set`.
     ///
-    /// 1. `fixed_set(3, true)` of `g` ([`Self::fixed_set_with_identities`]). A result that is not null goes into the
-    ///    drag data (+32), and the function stops with `None`. For a free node, the result is null if no fixed node
-    ///    is in the walk.
-    /// 2. [`Self::make_drag_line`] makes the line, with the drag status 7 and the drag type 1, and its PARALLEL to
-    ///    `g`. A line and an ellipse take this path. The line of an ellipse has the direction of the major axis.
+    /// 1. For a set (the type bits 0x4000380), the directed node N is [`Self::directed_node_in_set`]. Else N is `g`.
+    /// 2. `fixed_set(3, true)` of N ([`Self::fixed_set_with_identities`]). A result that is not null goes into the
+    ///    drag data of `g` (+32), and the function stops with `None`. For a free node, the result is null if no fixed
+    ///    node is in the walk.
+    /// 3. [`Self::make_drag_line`] makes the line of N, with the drag status 7 and the drag type 1, and its PARALLEL
+    ///    to N. A line and an ellipse take this path. The line of an ellipse has the direction of the major axis.
     ///
     /// # Panics
     ///
-    /// For a set (`directed_node_in_set`, task B.5), for `a2` (the pruned `make_constraint`), and for a new PARALLEL
-    /// that counts as alignment specified (`process_new_constraint`, task B.4). For a parametric curve (the types 4
-    /// to 6) with no fixed set: the drag of a parametric curve comes with task B.3.
+    /// For `a2` (the pruned `make_constraint`), and for a new PARALLEL that counts as alignment specified
+    /// (`process_new_constraint`, task B.4). For a parametric curve (the types 4 to 6) with no fixed set: the drag of
+    /// a parametric curve comes with task B.3. As [`Self::directed_node_in_set`].
     pub fn make_trans_only_line(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> Option<Id<DNode>> {
-        assert!(
-            self.geometry(g).type_bit & SET_TYPE_BITS == 0,
-            "directed_node_in_set in make_trans_only_line (0x4325c0) comes with task B.5"
-        );
-        if let Some(set) = self.fixed_set_with_identities(g, BOND_TYPE_3) {
+        let node = self.directed_node(g, "make_trans_only_line (0x4325c0)");
+        if let Some(set) = self.fixed_set_with_identities(node, BOND_TYPE_3) {
             if let Some(data) = &mut self.g_nodes[g].drag {
                 data.fixed_set = Some(set);
             }
             return None;
         }
-        let kind = self.geometry(g).kind.0;
+        let kind = self.geometry(node).kind.0;
         assert!(
             !(4..=6).contains(&kind),
             "the translation-only line of the parametric geometry type {kind} in make_trans_only_line (0x4325c0) \
              comes with task B.3"
         );
-        Some(self.make_drag_line(g, DragLine::TransOnly, a1, a2))
+        Some(self.make_drag_line(g, node, DragLine::TransOnly, a1, a2))
     }
 
-    /// The common steps of `make_trans_only_line` (0x4325c0) and `make_rotating_line` (0x4322c0) for a node `g` with
-    /// no set: the helper line and its PARALLEL. The result is the PARALLEL. O(1).
+    /// The directed node of the dragged node `g` in `make_trans_only_line` (0x4325c0) and `make_rotating_line`
+    /// (0x4322c0): [`Self::directed_node_in_set`] for a set (the type bits 0x4000380 of +28), else `g`. O(m).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::directed_node_in_set`], with `caller` in the message.
+    #[must_use]
+    pub fn directed_node(&self, g: Id<GNode>, caller: &str) -> Id<GNode> {
+        if self.geometry(g).type_bit & SET_TYPE_BITS == 0 {
+            return g;
+        }
+        self.directed_node_in_set(g).unwrap_or_else(|| {
+            panic!(
+                "the new line of directed_node_in_set (0x432170) for a set with no angular member in {caller} comes \
+                 with task B.5"
+            )
+        })
+    }
+
+    /// The static `directed_node_in_set(set, &g)` (0x432170): the first member of the member list of the set (slot 26,
+    /// from the head) that is an angular geometry (`an_angular_geometry(false)`, the bit of the type in 0x3D007A).
+    /// O(m) in the members.
+    ///
+    /// With no such member, the original makes a new internal line through (0, 0) with the direction (1, 0) in the
+    /// member list (the g node constructor with a6 = 1, `DCM2_g_node::initialise`, and `store_in_cache`). The port
+    /// gives `None` there (task B.5). Measured with `gdb` in the `wide` model 197 (task C.1iz): the uni-scalable set
+    /// (the type 8) takes that path (0x43227c), and then `transform_for_jiggled_drag` (0x436b60) jiggles the set. The
+    /// port has no jiggle of a set either. In the port, the first 40 `wide` models of the old stop find no angular
+    /// member.
+    #[must_use]
+    pub fn directed_node_in_set(&self, set: Id<GNode>) -> Option<Id<GNode>> {
+        self.set_members(set).into_iter().find(|&m| self.an_angular_geometry(m))
+    }
+
+    /// The common steps of `make_trans_only_line` (0x4325c0) and `make_rotating_line` (0x4322c0) for the dragged node
+    /// `owner` and its directed node `g` (`owner` itself, or the node of `directed_node_in_set` for a set): the helper
+    /// line and its PARALLEL to `g`. The drag data of `owner` gets the line, and the partition of `owner` gets the
+    /// line and the PARALLEL. The result is the PARALLEL. O(1).
     ///
     /// 1. The point q = v + (4.35632246547·d)·L, with v slot 169 (`value(false)`), d slot 172 (`direction(false,
     ///    true)`), and L the linear resolution (manager globals +88). For an ellipse, v is the centre and d the
@@ -203,7 +237,7 @@ impl<F: Application> System<F> {
     /// 3. New drag data with the splittable state 2. The translation-only line gets the drag status 7 and the drag
     ///    type 1, the rotating line the drag status 8 and the drag type 9. The graph depth (+448) of `g` is −1 in the
     ///    port, thus `set_graph_depth` does not run. `store_in_cache` has no positions cache in the port.
-    /// 4. The drag data of `g` gets the line (+24 or +40). Then `make_constraint(g, line, PARALLEL, +144, null, 0,
+    /// 4. The drag data of `owner` gets the line (+24 or +40). Then `make_constraint(g, line, PARALLEL, +144, null, 0,
     ///    null, a2, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) and the bit 0x200 of the v node flag word +228, which has no
     ///    state in the port (only the constraint loops read it). The initialise of the d node calls slot 258
     ///    (`set_alignment`).
@@ -213,13 +247,13 @@ impl<F: Application> System<F> {
     ///
     /// For `a2` (the pruned `make_constraint`, task K.5), and for a new PARALLEL that counts as alignment specified
     /// (`process_new_constraint`, task B.4).
-    pub fn make_drag_line(&mut self, g: Id<GNode>, which: DragLine, a1: bool, a2: bool) -> Id<DNode> {
+    pub fn make_drag_line(&mut self, owner: Id<GNode>, g: Id<GNode>, which: DragLine, a1: bool, a2: bool) -> Id<DNode> {
         assert!(
             !a2,
             "make_trans_only_line (0x4325c0) and make_rotating_line (0x4322c0) with a2 (the pruned make_constraint) \
              come with task K.5"
         );
-        let p = self.partition_of(g);
+        let p = self.partition_of(owner);
         let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let raw = crate::construct::geometry::ViewContext {
             state: ApplyState(0),
@@ -246,7 +280,7 @@ impl<F: Application> System<F> {
             DragLine::TransOnly => (DRAG_STATUS_7, super::drag_plan::DRAG_TRANSLATION),
             DragLine::Rotating => (DRAG_STATUS_8, DRAG_TYPE_9),
         };
-        if let Some(data) = &mut self.g_nodes[g].drag {
+        if let Some(data) = &mut self.g_nodes[owner].drag {
             match which {
                 DragLine::TransOnly => data.trans_only = Some(line),
                 DragLine::Rotating => data.rotating = Some(line),
