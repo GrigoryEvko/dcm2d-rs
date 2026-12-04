@@ -864,6 +864,9 @@ impl<F: Application> System<F> {
         plan.level_1_heap = crate::model::heap::Heap::new();
         plan.level_1_items = crate::model::arena::Arena::new();
         plan.level_1_table.clear();
+        plan.undesirable_heap = crate::model::heap::Heap::new();
+        plan.undesirable_items = crate::model::arena::Arena::new();
+        plan.undesirable_table.clear();
         self.partitions[p].plan_counter = 1;
         self.initialise_accuracies(p);
         self.partitions[p].global_data.types_table = 0;

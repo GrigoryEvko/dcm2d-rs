@@ -150,7 +150,8 @@ impl<F: Application> System<F> {
     ///    the walk with `true`. A non-rigid bond does nothing. Else d' is `d`, or `d + 1` if the d node is not an
     ///    equivalence. Slot 175 of the d node gives the midpoint (only the type 14), which gets d'. Else the variable of
     ///    the d node (+128), if it has one, gets `d` with a null rigid collection ([`Self::variable_set_depth`]), and
-    ///    the node at the other end gets d'.
+    ///    the graph node of the other bond (`DCM2_h_node::graph_node`, 0x61db60: the set of a set member,
+    ///    [`Self::graph_node`]) gets d'.
     /// 4. Each radius bond (+176): the circle of the r node gets `d + 1`, then the variable of the r node (+128), if
     ///    it has one, gets `d + 1` with the same rigid collection.
     /// 5. The set of the node (`my_set`) gets `d`. A dragged node gets `set_profile_depths` (0x42e870), which acts only
@@ -158,8 +159,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the recursion budget (+2672), for a set g node (0x95cbd0), a p node with terms (the list +136) on the pair of
-    /// a bond, and for a dragged node in a partition with an EQUAL_DISTANCE (task K.5). Also for the panics of
+    /// At the recursion budget (+2672), for a resolved set, a p node with terms (the list +136) on the pair of a bond,
+    /// and for a dragged node in a partition with an EQUAL_DISTANCE (task K.5). Also for the panics of
     /// [`Self::variable_set_depth`].
     pub fn set_depth(
         &mut self,
@@ -172,7 +173,58 @@ impl<F: Application> System<F> {
         if self.is_variable_g(g) {
             return self.variable_set_depth(g, d, origin, rc, level);
         }
+        if self.g_nodes[g].app_set.is_some() {
+            return self.set_node_set_depth(g, d, origin, rc, level);
+        }
         self.g_set_depth(g, d, origin, rc, level)
+    }
+
+    /// `DCM2_set_g_node::set_depth(d, origin, rc)` (slot 109, 0x95cbd0) of the set g node `set`. The result is `true`
+    /// if the set takes the depth. O(m) in the members, and the walk below them.
+    ///
+    /// 1. A fixed set (+140 is 0) gives `false`.
+    /// 2. With no depth (+272 is −1), or with a depth more than `d` when the set is not the origin: the depth becomes
+    ///    `d`, the key (+264) 0.0, and a null origin becomes the set. Then each member of the member list (slot 26,
+    ///    `glist`) from the head gets `d` with the same origin and rigid collection (slot 109). The result is `true`.
+    /// 3. Else `false`.
+    ///
+    /// The function does not use the recursion budget +2672, thus the members get the same nesting level.
+    ///
+    /// Measured with `gdb` in the generated wide model of seed 4046 (the first drag): the dragged line has a passive
+    /// type 19 bond to a spline of an internal rigid set. The set gets the depth 2 through the graph node of the
+    /// bond, and its five members (the four control points and the spline) get the depth 2 from the set.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::set_depth`] of the members.
+    pub fn set_node_set_depth(
+        &mut self,
+        set: Id<GNode>,
+        d: i32,
+        origin: Option<Id<GNode>>,
+        rc: Option<&RigidCollection>,
+        level: u32,
+    ) -> bool {
+        let node = &self.g_nodes[set];
+        if node.fixed == FixedState::FIXED {
+            return false;
+        }
+        let own = node.depth;
+        if !(own == -1 || (d < own && origin != Some(set))) {
+            return false;
+        }
+        let node = &mut self.g_nodes[set];
+        (node.depth, node.heap_key) = (d, 0.0);
+        let origin = origin.unwrap_or(set);
+        let members = node
+            .app_set
+            .as_ref()
+            .map(|data| data.members)
+            .expect("a set g node has its member list");
+        for member in nodes_of(&self.g_nodes, &self.g_lists, members) {
+            self.set_depth(member, d, Some(origin), rc, level);
+        }
+        true
     }
 
     /// `DCM2_variable_g_node::set_depth(d, origin, rc)` (slot 109, 0xb7fb60). The result is the result of the base
@@ -309,7 +361,7 @@ impl<F: Application> System<F> {
             if let Some(v) = self.v_variable_g(super::nodes::VNode::D(dn)) {
                 self.set_depth(v, d, Some(origin), None, level + 1);
             }
-            let other = self.partner(h);
+            let other = self.graph_node(self.partner(h));
             self.set_depth(other, next, Some(origin), rc, level + 1);
             // `DCM2_g_node::parameter_node(h)` (0x854f50) of the partner and the pair bond: only a p node with terms
             // (the list +136) walks the e nodes of the terms (decompiled lines 130 thru 180).
@@ -999,6 +1051,37 @@ mod tests {
         assert!(!s.set_depth(g[1], 3, Some(g[3]), None, 0));
         assert!(s.set_depth(g[1], 2, Some(g[3]), None, 0));
         assert_eq!(s.g_nodes[g[1]].depth, 2);
+    }
+
+    /// The point 1 is at the distance 1 from the point 0, and the points 1 and 2 are the members of an internal rigid
+    /// set. The bond of the point 0 goes to the graph node of the point 1 (the set), and the set gives its depth to
+    /// each member. The point 2 has no bond, thus only the set gives it a depth.
+    #[test]
+    fn set_depth_goes_through_a_set_to_each_member() {
+        let shapes = [
+            Shape::Point([0.0, 0.0]),
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([2.0, 0.0]),
+        ];
+        let (mut s, g) = model(&shapes, &[(10, DType::Distance, 1.0, 0, 1)], &[]);
+        let p = s.partition_of(g[0]);
+        let unknown = s.partitions[p].unknown;
+        let set = s.new_internal_set(unknown);
+        s.add_to_set(g[1], set);
+        s.add_to_set(g[2], set);
+        assert_eq!(s.graph_node(g[1]), set);
+        assert!(s.set_depth(g[0], 1, Some(g[0]), None, 0));
+        let depths: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].depth).collect();
+        assert_eq!(depths, [1, 2, 2]);
+        assert_eq!(s.g_nodes[set].depth, 2);
+        assert_eq!(s.g_nodes[set].heap_key.to_bits(), 0.0_f64.to_bits());
+        // The set has a depth that is not more than 2, thus a second walk changes nothing.
+        assert!(!s.set_node_set_depth(set, 2, Some(g[0]), None, 0));
+        // A fixed set takes no depth.
+        s.g_nodes[set].fixed = FixedState::FIXED;
+        s.g_nodes[set].depth = -1;
+        assert!(!s.set_node_set_depth(set, 1, Some(g[0]), None, 0));
+        assert_eq!(s.g_nodes[set].depth, -1);
     }
 
     #[test]

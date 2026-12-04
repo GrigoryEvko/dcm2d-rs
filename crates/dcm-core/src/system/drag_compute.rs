@@ -545,7 +545,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::reset_for_compute_for_drag(a1)` (0x4379d0). The result is `false` after an abort or
     /// a failure of `process_chirality_changes`. O(n).
     ///
-    /// 1. `reset_status` on the resolved list: each node gets the status 11. Then `update_rigid_splines_and_conics`
+    /// 1. `reset_status` on the resolved list: each node and each member of a set gets the status 11. Then
+    ///    `update_rigid_splines_and_conics`
     ///    (0x636150, refer to `system::spline_reset`).
     /// 2. `reset_geometry_for_compute` and `reset_positioned` on the resolved and the unresolved list.
     /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
@@ -577,7 +578,10 @@ impl<F: Application> System<F> {
     pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let q = &self.partitions[p];
         let (resolved, unresolved, unknown) = (q.resolved, q.unresolved, q.unknown);
-        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+        // `DCM2_g_node_list::reset_status` (0x72a3c0) also walks the member list of a set: slot 96 of a set
+        // (`set_member_statuses(11)`, 0x95c830) gives its members the status 11 (measured with `gdb` in the drags of
+        // the generated wide model of seed 15376).
+        for g in self.g_list_tree(resolved) {
             self.set_g_status(g, RESOLVED);
         }
         self.update_rigid_splines_and_conics(p);
@@ -712,8 +716,8 @@ impl<F: Application> System<F> {
     /// the nodes, plus the compute.
     ///
     /// An empty resolved list gives `true`. Else the byte +2813 becomes 1, and the walk goes from the head of the
-    /// resolved list. A node with no incremental bit and no bit 6 of +488 gets slot 78 (`non_incremental_compute`, the
-    /// base function, which the code does not call) and slot 186 ([`Self::restore_graph`]). Else the abort test, then
+    /// resolved list. A node with no incremental bit and no bit 6 of +488 gets slot 78
+    /// ([`Self::non_incremental_compute`]) and slot 186 ([`Self::restore_graph`]). Else the abort test, then
     /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. A success and a node with no incremental
     /// bit get the flag of the computed nodes (+3112, [`super::Partition::computed`]). At the end: the byte +2721 = 1,
     /// `store_conic_and_spline_positions` (no conic or spline), `DCM2_dynamic_root_update` on each d node of the
@@ -731,6 +735,7 @@ impl<F: Application> System<F> {
         let mut aborted = false;
         for g in nodes {
             if self.g_nodes[g].flags & (G_INCREMENTAL | G_COMPUTE_AGAIN) == 0 {
+                self.non_incremental_compute(g);
                 self.restore_graph(g);
                 self.mark_computed(p, g, true);
                 continue;
@@ -802,7 +807,10 @@ impl<F: Application> System<F> {
     /// 2. With slot 120 (`a_resolved_set`), the d node of each support ([`Self::failing_support_constraints`]).
     /// 3. With slot 55 (`system(false)`) false, slot 309 (`variable_g`) and `cf_of_variable_v` (0xb7c300): the v node
     ///    of the cf node of a variable. The port does not measure it (refer to the comment in the code).
-    /// 4. Slot 26 (`glist`): the base function (0x5f0fd0) gives null, and the port has no class with a list.
+    /// 4. Slot 26 (`glist`): the member list of a set g node gets the same function. The base function (0x5f0fd0)
+    ///    gives null for the other classes. Measured with `gdb` in the generated wide model of seed 15376 (the first
+    ///    drag): the members of the internal rigid set of a spline ask a DISTANCE and a PERPENDICULAR, which read the
+    ///    direction of a fixed line in `measure_dimension` and in `pp_alignment_satisfied`.
     /// 5. Slot 124 (`numerical_g_node`): only `DCM2_numerical_g_node` gives itself. Then each record of the v array
     ///    (+64, +72) of its subdiagram (slot 125, `get_subdiagram`: +528) asks slot 107 of its v node
     ///    ([`Self::failing_numerical_constraints`]).
@@ -842,6 +850,11 @@ impl<F: Application> System<F> {
                 !self.is_variable_g(g) || self.is_public_variable(g),
                 "failing_constraints (0x4359f0) of the variable of a chain comes with task K.6c"
             );
+            if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members)
+                && self.failing_constraints(members)
+            {
+                return true;
+            }
             if self.failing_numerical_constraints(g) {
                 return true;
             }
