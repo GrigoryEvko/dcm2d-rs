@@ -983,6 +983,7 @@ impl<F: Application> System<F> {
         with_stack: bool,
         alt: bool,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
+        self.stop_at_relative_transform_slot(g, 165);
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new(), g);
         }
@@ -1222,6 +1223,9 @@ impl<F: Application> System<F> {
     /// 0x46a700, decompiled lines 57 to 131) and a second call without `prune` (`equal_para_pruner_mark_resolved` of
     /// the module `equal_para_prune`).
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
+        // Measured with `gdb` in the API model of seed 7: `resolve_level` calls slot 178 of the relative transform
+        // node, and `resolve_more` calls its slot 174 with `split_off_two_point` of the instance set.
+        self.stop_at_relative_transform_slot(g, 178);
         if self.g_nodes[g].star.is_some() {
             // `DCM2_star_node::mark_resolved` (0x9ccdb0): 4 if slot 165 gives a result that is not 0.
             return self.star_resolvable(g);
@@ -2154,6 +2158,7 @@ impl<F: Application> System<F> {
     /// [`Self::split_radius`], with the system dimension list (+144) of `p` as D. Then the plain path follows. The
     /// code 9 is [`Self::position_only_symmetric_pair_resolve`].
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        self.stop_at_relative_transform_slot(g, 174);
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
         }

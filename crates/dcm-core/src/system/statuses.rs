@@ -256,10 +256,13 @@ impl<F: Application> System<F> {
         if self.geometry(g).offset.is_some() {
             return self.offset_underdefined_calculate(g, d, a, at, a5);
         }
-        // The case 5 is the same entry of the jump table as the case 4: a spline (a member of a rigid set).
+        // The cases 5 and 26 are the same entry of the jump table as the case 4: a spline (a member of a rigid set) and
+        // a relative transform node.
         if matches!(
             self.geometry(g).kind,
-            crate::model::kinds::GeometryKind::PARAMETRIC | crate::model::kinds::GeometryKind::SPLINE
+            crate::model::kinds::GeometryKind::PARAMETRIC
+                | crate::model::kinds::GeometryKind::SPLINE
+                | crate::model::kinds::GeometryKind::RELATIVE_TRANSFORM
         ) {
             return self.transform_underdefined_calculate(g, d, a, at);
         }
@@ -298,7 +301,8 @@ impl<F: Application> System<F> {
     }
 
     /// The cases 4, 5, 6, 10, and 26 of `DCM2_underdef_g_status_calc::calculate()` (0xb60640, the jump table entry
-    /// 0xb60750) for a parametric curve of the application: the transforms of the geometry, with no callback. O(1).
+    /// 0xb60750) for a parametric curve of the application, a spline, and a relative transform node: the transforms of
+    /// the geometry, with no callback. O(1).
     ///
     /// T' is `DCM2_geometry::transform` (0x5b4480) in the state `at`, or the identity for `at` = 0. T is the same in
     /// the current state s0. The rotation of a transform (`DCM2_transform_2d::rotation`, 0xb1a6d0) with E (manager
@@ -939,6 +943,10 @@ impl<F: Application> System<F> {
         }
         if self.is_external_equal_d(d) {
             self.d_nodes[d].status = self.external_equal_compute_output_status(d, s);
+            return;
+        }
+        if self.equal_relative_transform_d(d).is_some() {
+            self.d_nodes[d].status = self.equal_relative_transform_compute_output_status(d, s);
             return;
         }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {

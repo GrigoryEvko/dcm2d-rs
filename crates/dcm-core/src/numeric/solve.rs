@@ -124,6 +124,13 @@ pub enum RowAt {
 }
 
 impl Subdiagram {
+    /// `true` if the row list +304 has no row: no matrix row ([`Self::rows`]) and no equation row
+    /// ([`Self::nl_rows`]). O(1).
+    #[must_use]
+    pub fn row_list_empty(&self) -> bool {
+        self.rows.is_empty() && self.nl_rows.is_empty()
+    }
+
     /// The rows of the list +304 in the order of the construction (the walk from the tail with +24). The equation
     /// row of each e record is at its position ([`Self::equation_row_after`]), and the equation rows at one position
     /// are in the sequence of [`Self::equation_order`]. O(m).
@@ -793,7 +800,9 @@ impl<F: Application> System<F> {
     /// For a mode that is not 0 or 1, for a member of the type 4 (`a_regenerated_parametric`), and for the panics of
     /// the steps.
     pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
-        if s.rows.is_empty() {
+        // The head of the row list +304: an equation row is also a row. Measured with `gdb` in the API model of
+        // seed 4190: the pre-solve of a subdiagram with only the equation row of a circle computes its residual.
+        if s.row_list_empty() {
             return true;
         }
         self.initialise_accuracies_inline(s);
@@ -2060,7 +2069,7 @@ impl<F: Application> System<F> {
     ///
     /// Before `estimate_size`, and for the panics of [`Self::parameter_size`].
     pub fn initialise_accuracies_inline(&self, s: &mut Subdiagram) {
-        if s.rows.is_empty() {
+        if s.row_list_empty() {
             return;
         }
         let r = &self.globals.resolutions;

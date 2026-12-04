@@ -40,6 +40,10 @@ pub const ERT_CEN: ConstraintKind = ConstraintKind::EQUAL_RELATIVE_TRANSFORM_CEN
 const BOTH_COMPONENTS: i32 = 3;
 /// The status `REDUNDANT` that slot 29 writes into the EQUAL_RELATIVE_TRANSFORM d node (0x94c230).
 const REDUNDANT: i32 = 15;
+/// The internal status with which the case 30 of `satisfied` (0x40f150) gives `true` (LABEL_20).
+const STATUS_14: i32 = 14;
+/// The geometry types of `DCM2_geometry::directed` (0x5c12c0): the bit of the type in 0x23D007A.
+const DIRECTED_TYPES: u32 = 0x23D_007A;
 
 impl<F: Application> System<F> {
     /// The case 65 of `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150, decompiled lines 1829 to 1861): the star
@@ -161,6 +165,141 @@ impl<F: Application> System<F> {
         }
         let cross = u.cross(v);
         u.dot(v) > 0.0 && self.globals.resolutions.angular > cross.abs()
+    }
+
+    /// The case 30 of `DCM2_d_node::satisfied(option, a2, a3)` (slot 107, 0x40f150, decompiled lines 1441 thru 1465 and
+    /// LABEL_96) of the EQUAL_RELATIVE_TRANSFORM d node `d`. O(1).
+    ///
+    /// A is the geometry of the g node of the first bond (+120), B the geometry of the g node of its pair (+64), and C
+    /// the geometry of the relative transform node (slot 295, +312). Slot 95 (`solved_value`) has no effect. The root
+    /// r is root 1 of the dimension data (slot 302, `ert_dimension_data`, is the base function, thus slot 40). The
+    /// result is slot 181 of C (`relative_transform_satisfied(A, B, r, true)`,
+    /// [`Self::relative_transform_satisfied`]), but the internal status 14 of `d` gives `true` (LABEL_20).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not an EQUAL_RELATIVE_TRANSFORM d node, and for the panics of [`Self::relative_transform_satisfied`].
+    #[must_use]
+    pub fn equal_relative_transform_satisfied(&self, d: Id<DNode>) -> bool {
+        let t = self
+            .equal_relative_transform_d(d)
+            .unwrap_or_else(|| panic!("the case 30 of satisfied (0x40f150) of the d node {d:?}, which is not type 30"))
+            .node;
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        let (a, b) = (self.bonds[first].g_node, self.bonds[pair].g_node);
+        let root = self.d_nodes[d].data.root(1);
+        let satisfied = self.relative_transform_satisfied(t, a, b, root, true);
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.d_nodes[d].s_status[k] == STATUS_14 || satisfied
+    }
+
+    /// `DCM2_relative_transform::relative_transform_satisfied(A, B, root, a4)` (slot 181, 0x94ad00) of the relative
+    /// transform node `t`. O(1).
+    ///
+    /// R is the relative transform of `t` (`relative_transform_of`: the initial transform, the transform of the
+    /// geometry in a state that is not 0, and `normalise_rotation`). Slot 123 (`a_copy_parametric`) of A and of B is
+    /// the base function, which gives `false`. Then the type of A selects the component c of
+    /// `rt_satisfied_using_copy(A, B, R, c)` (0x94abb0, the private function `rt_satisfied_using_copy` of this
+    /// module):
+    ///
+    /// - A point, a line, or an offset curve (the types 0, 1, and 18 thru 21): `DCM2_g_component(type)`.
+    /// - A circle (the types 2 and 12): 514 with `a4`, else 512.
+    /// - An ellipse (3): 519 with `a4`, else 513.
+    /// - The other types that are not curves give `false`.
+    ///
+    /// The root goes only into the path of the parametric curves (LABEL_8).
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve, a spline, or a conic A (the types 4, 5, and 6, task B.3), and for the panics of
+    /// `rt_satisfied_using_copy`: a component that is not 512 or the full component of the two types (task B.4), and
+    /// the panics of `identical`.
+    #[must_use]
+    pub fn relative_transform_satisfied(&self, t: Id<GNode>, a: Id<GNode>, b: Id<GNode>, root: i32, a4: bool) -> bool {
+        let r = self.relative_transform_of(t);
+        let kind = self.geometry(a).kind;
+        let component = match kind.0 {
+            0 | 1 | 18..=21 => super::type_classes::GComp::of_kind(kind).0,
+            2 | 12 => {
+                if a4 {
+                    514
+                } else {
+                    512
+                }
+            }
+            3 => {
+                if a4 {
+                    519
+                } else {
+                    513
+                }
+            }
+            4..=6 => panic!(
+                "relative_transform_satisfied (0x94ad00) of the geometry type {} with the root {root} comes with task \
+                 B.3",
+                kind.0
+            ),
+            _ => return false,
+        };
+        self.rt_satisfied_using_copy(a, b, &r, component)
+    }
+
+    /// `rt_satisfied_using_copy(A, B, R, c)` (0x94abb0): a copy of A gets R (`DCM2_copy_geometry::apply_transform(R,
+    /// false)`), and `DCM2_geometry::equivalent(copy, c, B, c)` (0x5cab40) compares it with B. For a directed copy
+    /// (`DCM2_geometry::directed`, 0x5c12c0: the bit of the type in 0x23D007A), the result is also
+    /// `DCM2_geometry::aligned(copy, B)` (0x5c12e0): u · v > 0, with u the direction of the copy and v the direction
+    /// of B (slot 172 with `(true, true)`). The g2 state 0 becomes the state 11 (`DCM2_apply_transforms`) for the copy
+    /// and the compare. O(1).
+    ///
+    /// `equivalent(copy, c, B, c)` with L and A the linear and the angular resolutions (manager globals +88 and +96):
+    ///
+    /// - The component 512: L > |p − q|, with p and q the values (slot 169 with `true`) of the copy and of B.
+    /// - The full component of the two types (`DCM2_g_component(type)`): `DCM2_geometry::identical(copy, B, L, A,
+    ///   false)`.
+    ///
+    /// # Panics
+    ///
+    /// For a different component (`DCM2_geometry::equivalent(c, B)`, 0x5c46d0, and `DCM2_geometries_equivalent`): task
+    /// B.4. Also for the panics of `identical`.
+    fn rt_satisfied_using_copy(
+        &self,
+        a: Id<GNode>,
+        b: Id<GNode>,
+        r: &crate::model::transform::Transform2d,
+        component: u32,
+    ) -> bool {
+        let mut view = self.bond_globals().view;
+        if view.state.0 == 0 {
+            view.state = crate::model::view::ApplyState(11);
+        }
+        let mut copy = crate::construct::geometry::BondGeometry {
+            copy: true,
+            ..self.bond_geometry(a)
+        };
+        copy.apply_transform(r, &view);
+        let other = self.bond_geometry(b);
+        let res = self.globals.resolutions;
+        let full = |kind: GeometryKind| super::type_classes::GComp::of_kind(kind).0 == component;
+        let equivalent = if component == 512 {
+            res.linear > (copy.value(&view) - other.value(&view)).length()
+        } else {
+            assert!(
+                full(copy.kind) && full(other.kind),
+                "DCM2_geometry::equivalent (0x5c46d0) of the component {component} and the geometry types {} and {} \
+                 in rt_satisfied_using_copy (0x94abb0) comes with task B.4",
+                copy.kind.0,
+                other.kind.0
+            );
+            crate::construct::identical::identical(&copy, &other, res.linear, res.angular, false, &view)
+        };
+        let directed = u32::try_from(copy.kind.0).is_ok_and(|k| k <= 25 && (DIRECTED_TYPES >> k) & 1 != 0);
+        if !(equivalent && directed) {
+            return equivalent;
+        }
+        copy.direction(&view).dot(other.direction(&view)) > 0.0
     }
 
     /// Return the star g node of a star d node of an equal relative transform star (slot 153 of the star,

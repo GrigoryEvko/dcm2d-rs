@@ -776,7 +776,37 @@ impl<F: Application> System<F> {
         self.member_renormalised(walk, g);
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
+        } else {
+            self.member_geometry_cf_list(walk, g);
         }
+    }
+
+    /// The cf list (+344) of the geometry `g` in `DCM2_g_node_data::all_connected` (0x5df9b0, the loop after LABEL_42):
+    /// the g node terms (`DCM2_gcf_node`, one for each freedom) of the non-linear e nodes of `DCM_add_g_to_e`. For each
+    /// active cf node, `v_hit` (slot 8) gives `true`, and the e node of the cf node goes to [`Self::member_e_node`].
+    /// A passive cf node gives nothing. O(e·t) in the e nodes and their terms.
+    ///
+    /// Measured with `gdb` in the API model of seed 4190: after `DCM_erase_v` removed the variable term of the e node
+    /// 44, the subdiagrams of `seek_numerical` (0x648f90) get the e node through the term of the circle, and each
+    /// resolve has one row.
+    ///
+    /// # Panics
+    ///
+    /// If `g` has active terms in two e nodes: the sequence of their cf nodes is not measured (task N.3).
+    fn member_geometry_cf_list(&self, walk: &mut MemberWalk, g: Id<GNode>) {
+        let mut equations = self
+            .e_nodes
+            .iter()
+            .filter(|(_, node)| node.terms.iter().any(|t| t.variable == g && !t.passive))
+            .map(|(e, _)| e);
+        let Some(e) = equations.next() else {
+            return;
+        };
+        assert!(
+            equations.next().is_none(),
+            "the cf list of a geometry with the terms of two e nodes in collect_members (0xabdff0) comes with task N.3"
+        );
+        self.member_e_node(walk, e);
     }
 
     /// `DCM2_set_g_node::all_connected(search, caller)` (slot 36, 0x269640) with `DCM2_subdiagram_data`. O(m) in the
@@ -1683,6 +1713,28 @@ pub(crate) mod tests {
         sub.diagnostic = true;
         s.estimate_size(&mut sub);
         assert_eq!(sub.size, normal);
+    }
+
+    /// A free circle with a g node term in a non-linear equation, after the preparation: the walk of `collect_members`
+    /// from the circle gets the e node through the cf list of the circle, and the equation row is a row of the list.
+    #[test]
+    fn the_walk_of_a_geometry_gets_the_e_node_of_its_term() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.equations.insert(9, (1, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("circle 1");
+        let e = s.add_e(AppPtr::from_addr(9)).expect("a non-linear equation");
+        assert_eq!(s.add_g_to_e(AppPtr::NULL, e, c), 1);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(c, false);
+        s.collect_members(&mut sub);
+        assert_eq!(sub.g.iter().map(|r| r.node).collect::<Vec<_>>(), [c]);
+        assert_eq!(sub.equations, [e]);
+        assert!(sub.row_list_empty(), "no row before process_for_resolve");
+        sub.nl_rows.push(0);
+        assert!(!sub.row_list_empty(), "an equation row is a row of the list +304");
     }
 
     /// The model of `n3_angle_lines_numerical_free` after the preparation, with the backdoor `all_numerical`: the fixed
