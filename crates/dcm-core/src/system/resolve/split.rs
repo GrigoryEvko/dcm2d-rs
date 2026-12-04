@@ -320,6 +320,12 @@ impl<F: Application> System<F> {
             class.equal_size = None;
         } else if self.is_arc_length(d) {
             self.clean_up_arc_length(d);
+        } else if let Some(ert) = self.equal_relative_transforms.get_mut(&d) {
+            // `DCM2_equal_relative_transform::clean_up` (0x94bb70): null into +336 and zero into +320 and +328 (the
+            // star). The clean up of the nodes erases the star g node (`DCM2_equal_relative_transform_star::erase`,
+            // 0x94b950, which writes null into +320 again) and its star d nodes from the system dimension list.
+            ert.star = None;
+            ert.qwords_328 = [0, 0];
         } else {
             self.stop_at_override(d, 37);
         }

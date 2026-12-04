@@ -259,6 +259,12 @@ impl<F: Application> System<F> {
             self.erase_plain_g_node(g);
             return true;
         }
+        // An instance marker (`DCM2_marker_g_node`) has no bond, and the initialise of its relative transform node
+        // clears the computing object (+304).
+        if self.split_nodes.instance_markers.remove(&g).is_some() {
+            self.erase_plain_g_node(g);
+            return true;
+        }
         if let Some(m) = self.split_nodes.markers.remove(&g) {
             // Step 2 of `clean_up_nodes` erased the two renormalised d nodes of the marker with the system dimension
             // list. The marker has no bond, and `DCM2_split_marker_g_node::system` (0x9b0710) gives 1.

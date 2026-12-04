@@ -19,7 +19,9 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
-use crate::system::nodes::{DNode, GNode};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
 
@@ -54,6 +56,17 @@ pub struct InstanceSplitData {
     pub level: i32,
     /// The code (+36): 0 (no resolve), 4, 28, or 29
     pub code: i32,
+}
+
+/// An instance marker: `DCM2_two_point_instance_marker` (0x230 bytes, constructor 0x6558d0, vtable 0xde4a20) or
+/// `DCM2_one_point_instance_marker` (constructor 0x655840). The g node of the marker is a `DCM2_marker_g_node` of the
+/// type `NOT_GEOMETRY` in the resolved list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstanceMarker {
+    /// The relative transform node (+536)
+    pub node: Id<GNode>,
+    /// The bonds of the star d nodes (+544, +552): the second is `None` for the one-point marker
+    pub bonds: [Option<Id<Bond>>; 2],
 }
 
 impl InstanceSplitData {
@@ -303,10 +316,7 @@ impl<F: Application> System<F> {
             }
             code => {
                 let split = match code {
-                    CODE_ONE_POINT => panic!(
-                        "DCM2_instance_set_split_data::split_off_one_point (0x663c50) of a relative transform node \
-                         comes with task C.1jj"
-                    ),
+                    CODE_ONE_POINT => self.instance_split_off_one_point(p, node, unknown),
                     CODE_TWO_POINT => self.instance_split_off_two_point(p, node, unknown),
                     _ => false,
                 };
@@ -385,34 +395,39 @@ impl<F: Application> System<F> {
     ///    `virtual_bond_type(a1, a2)` ([`Self::virtual_bond_type`]) gives the path: the types 1, 4, and 5 the angle
     ///    path, the types 0, 6, and 7 the centre path, and each other type the result `false`.
     ///
+    /// 3. The centre path with the two active centres (`instance_centre_split` of this module) can give `false`. Else
+    ///    the marker (`two_point_instance_marker` of this module) and the result `true`.
+    ///
     /// # Panics
     ///
-    /// For the steps that have no port: the paths after `virtual_bond_type` (task C.1jj).
+    /// For the angle path (the equal angle d node, task C.1jj), and where the steps panic.
     pub fn instance_split_off_two_point(
         &mut self,
-        _p: Id<Partition>,
+        p: Id<Partition>,
         node: Id<GNode>,
-        _unknown: Id<NodeList<GNode>>,
+        unknown: Id<NodeList<GNode>>,
     ) -> bool {
-        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[node].bonds);
-        let (Some(&h1), Some(&h2)) = (bonds.first(), bonds.get(1)) else {
-            panic!("split_off_two_point (0x6642a0) of a relative transform node with less than two bonds");
-        };
+        let (h1, h2) = self.first_two_bonds(node);
         let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
         self.set_transients(node, Some(d1), Some(d2));
         let (a1, a2) = (self.star_orig_gact(d1), self.star_orig_gact(d2));
         let (o1, o2) = (self.star_orig_goth(d1), self.star_orig_goth(d2));
         match self.virtual_bond_type(a1, a2) {
-            1 | 4 | 5 => panic!(
-                "the angle path of split_off_two_point (0x6642a0, the equal angle d node 0x4645a0) comes with task C.1jj"
-            ),
+            1 | 4 | 5 => {
+                // The label 13: with the two active angles (slot 296, `active_angle`) the original makes a
+                // `DCM2_equal_angle_d_node` (0x4645a0) before the marker.
+                assert!(
+                    !(self.active_angle_component(d1) && self.active_angle_component(d2)),
+                    "the equal angle d node of split_off_two_point (0x6642a0, 0x4645a0) comes with task C.1jj"
+                );
+                self.two_point_instance_marker(p, node, [h1, h2], unknown)
+            }
             0 | 6 | 7 => {
-                let p = self.partition_of(node);
                 let centres = self.active_centre_component(d1) && self.active_centre_component(d2);
                 if centres && !self.instance_centre_split(p, [a1, a2, o1, o2]) {
                     return false;
                 }
-                self.two_point_instance_marker(node, d1, d2)
+                self.two_point_instance_marker(p, node, [h1, h2], unknown)
             }
             _ => false,
         }
@@ -502,16 +517,203 @@ impl<F: Application> System<F> {
     }
 
     /// The label 18 of `split_off_two_point` (0x6642a0): the `DCM2_two_point_instance_marker(node, h1, h2, R)`
-    /// (0x6558d0) and the steps after it.
+    /// (0x6558d0) and the steps after it, refer to [`Self::new_instance_marker`]. Then slot 177
+    /// (`move_now_resolvable_to_unknown_list`) of the star of d1 (slot 296) and of the star of d2. The result is
+    /// `true`. O(b) and the cost of the second resolve.
+    fn two_point_instance_marker(
+        &mut self,
+        p: Id<Partition>,
+        node: Id<GNode>,
+        [h1, h2]: [Id<Bond>; 2],
+        unknown: Id<NodeList<GNode>>,
+    ) -> bool {
+        self.new_instance_marker(p, node, [Some(h1), Some(h2)], unknown);
+        for d in [self.bonds[h1].d_node, self.bonds[h2].d_node] {
+            if let Some(star) = self.star_of_d(d) {
+                let _ = self.move_now_resolvable_to_unknown_list(p, star, unknown);
+            }
+        }
+        true
+    }
+
+    /// The first two bonds of the list +168 of `node`, from the head, active or passive (`*(list + 8)` and its next
+    /// +16). O(b).
     ///
     /// # Panics
     ///
-    /// Always: the instance marker and its compute (`DCM2_instance_marker::compute`, 0x6554c0) come with task C.1jj.
-    fn two_point_instance_marker(&mut self, _node: Id<GNode>, _d1: Id<DNode>, _d2: Id<DNode>) -> bool {
-        panic!(
-            "DCM2_two_point_instance_marker (0x6558d0) and DCM2_instance_marker::compute (0x6554c0) of \
-             split_off_two_point come with task C.1jj"
-        )
+    /// For a node with less than two bonds.
+    fn first_two_bonds(&self, node: Id<GNode>) -> (Id<crate::system::nodes::Bond>, Id<crate::system::nodes::Bond>) {
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[node].bonds);
+        let (Some(&h1), Some(&h2)) = (bonds.first(), bonds.get(1)) else {
+            panic!("split_off_two_point (0x6642a0) of a relative transform node with less than two bonds");
+        };
+        (h1, h2)
+    }
+
+    /// The constructor of an instance marker and the steps of the split after it (the two-point marker 0x6558d0 in
+    /// `split_off_two_point`, the one-point marker 0x655840 in `split_off_one_point` 0x663c50). O(b) and the cost of
+    /// the second resolve.
+    ///
+    /// 1. `DCM2_marker_g_node(R, false, …)` (0x6af890): a g node of the type `NOT_GEOMETRY` at the head of the
+    ///    resolved list. The node (+536) and the bonds (+544, +552) of the marker, and the computing object (+304) of
+    ///    the relative transform node becomes the marker (`set_computing_object`, 0x5e53a0).
+    /// 2. Slot 181 of the node (`passify_all_active`), slot 176 (`move_supports` on U), and slot 174 of the node
+    ///    again ([`Self::relative_transform_resolve`]): the d nodes of the bonds have the status 11 now, thus the
+    ///    code 4 resolves the node with no split.
+    fn new_instance_marker(
+        &mut self,
+        p: Id<Partition>,
+        node: Id<GNode>,
+        bonds: [Option<Id<crate::system::nodes::Bond>>; 2],
+        unknown: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
+        let marker = self.new_marker_g_node(p);
+        self.split_nodes
+            .instance_markers
+            .insert(marker, InstanceMarker { node, bonds });
+        self.g_nodes[node].computing_object = Some(marker);
+        self.passify_all_active(node);
+        self.move_supports(p, node, unknown);
+        let _ = self.relative_transform_resolve(p, node, unknown);
+        marker
+    }
+
+    /// `DCM2_instance_set_split_data::split_off_one_point(R, U, D)` (0x663c50). The result is `true`. O(b) and the
+    /// cost of the second resolve.
+    ///
+    /// The head bond of the list +168 of the node, active or passive, gives the d node d1. `set_transients(d1,
+    /// null)`, then the `DCM2_one_point_instance_marker(node, h1, R)` (0x655840) and the steps of
+    /// `new_instance_marker` of this module.
+    pub fn instance_split_off_one_point(
+        &mut self,
+        p: Id<Partition>,
+        node: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) -> bool {
+        let h1 = self.bond_lists[self.g_nodes[node].bonds]
+            .head()
+            .expect("split_off_one_point (0x663c50) of a relative transform node with a bond");
+        let d1 = self.bonds[h1].d_node;
+        self.set_transients(node, Some(d1), None);
+        self.new_instance_marker(p, node, [Some(h1), None], unknown);
+        true
+    }
+
+    /// `true` if `g` is an instance marker (`DCM2_marker_g_node::instance_marker`, 0x655f50). O(log n).
+    #[must_use]
+    pub fn is_instance_marker(&self, g: Id<GNode>) -> bool {
+        self.split_nodes.instance_markers.contains_key(&g)
+    }
+
+    /// `DCM2_instance_marker::compute(args)` (slot 185, 0x6554c0) of the marker `marker`. The result is the result of
+    /// slot 368 (`compute_transform`). O(1).
+    ///
+    /// 1. T from the identity: slot 368 (`instance_compute_transform` of this module).
+    /// 2. The node N (+536): slot 187 (`restore_subgraphs`) if the byte 3 of the arguments is clear, slot 186
+    ///    (`restore_graph`), and slot 214 (`activate_transient_bonds`).
+    /// 3. With the result `true`: R is the relative transform of N (`DCM2_geometry::relative_transform(true)`),
+    ///    `set_inverse(R, E)` gives I, `T.apply(I)` gives T ∘ I, and slot 38 of the geometry of N
+    ///    (`DCM2_relative_transform::apply_transform(T ∘ I, false)`, which is `DCM2_geometry::apply_transform`) writes
+    ///    it into the slot of the state. The t status is 2. With `false`, N gets the status 8 (`set_status(8, 0)`), and
+    ///    the t status is 0.
+    /// 4. With the byte 2 of the arguments, `mark_incremental` of the marker. Then `set_worst_t_status` of the marker
+    ///    and of N.
+    ///
+    /// # Panics
+    ///
+    /// If `marker` is not an instance marker, and where slot 368 panics.
+    pub fn instance_marker_compute(&mut self, marker: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        let m = self.split_nodes.instance_markers[&marker];
+        let (ok, t) = self.instance_compute_transform(&m);
+        let node = m.node;
+        if !args.status_only {
+            self.restore_subgraphs(node);
+        }
+        self.restore_graph(node);
+        self.activate_transient_bonds(node);
+        let status = if ok {
+            let view = self.bond_globals().view;
+            let r = self.relative_transform_of(node);
+            let mut inverse = Transform2d::IDENTITY;
+            let _ = inverse.set_inverse(&r, view.epsilon);
+            t.compose_onto(&mut inverse, view.angular, view.epsilon, false);
+            self.geometry_mut(node)
+                .slots
+                .apply(view.state, &inverse, false, view.angular, view.epsilon, view.renorm);
+            TStatus::Exact
+        } else {
+            self.set_node_status(node, 8);
+            TStatus::Failed
+        };
+        if args.incremental {
+            self.mark_incremental(marker);
+        }
+        self.set_worst_t_status(marker, status);
+        self.set_worst_t_status(node, status);
+        ok
+    }
+
+    /// Slot 368 of an instance marker (`compute_transform(&T)`): the result and T. O(1).
+    ///
+    /// R is the relative transform of the node (`DCM2_geometry::relative_transform(true)`). For each bond i, Ai and
+    /// Oi are the gact and the goth nodes of the star d node di (slots 282 and 283). T starts as R. U is the result of
+    /// `DCM2_gm_align(U, …, rotate true)` from the identity, and T becomes U ∘ T.
+    ///
+    /// - The two-point marker (0x655bc0): the copies C1 and C2 of A1 and A2 (`DCM2_copy_geometry`, whose transforms
+    ///   are the identity with the offset 1 of each slot) get R. If d1 does not have the two active components
+    ///   (slots 303 and 304), `gm_align(C2, O2, C1, O1)` and the result 1. Else if d2 does not have them,
+    ///   `gm_align(C1, O1, C2, O2)` and the result 1. Else `gm_align(C1, O1, C2, O2)` and its result.
+    /// - The one-point marker (0x655990): the copy C1 of A1 with the transforms of A1 (`copy_transforms_from`, the
+    ///   manager globals byte +19 is 0) gets R. Then `gm_align(C1, O1)` and its result.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with no star (`BUG` in the original), and where [`Self::gm_align_geometries`] panics.
+    fn instance_compute_transform(&self, m: &InstanceMarker) -> (bool, Transform2d) {
+        let view = self.bond_globals().view;
+        let node = m.node;
+        let r = self.relative_transform_of(node);
+        let mut t = Transform2d::IDENTITY;
+        r.compose_onto(&mut t, view.angular, view.epsilon, false);
+        let d = |h: Id<crate::system::nodes::Bond>| self.bonds[h].d_node;
+        let (u, ok) = match m.bonds {
+            [Some(h1), Some(h2)] => {
+                let (d1, d2) = (d(h1), d(h2));
+                let copy = |a: Id<GNode>| {
+                    let mut c = crate::construct::geometry::BondGeometry {
+                        copy: true,
+                        ..self.bond_geometry(a)
+                    };
+                    for slot in &mut c.slots.slots {
+                        let offset = slot.offset_1;
+                        slot.set_identity();
+                        slot.offset_1 = offset;
+                    }
+                    c.apply_transform(&r, &view);
+                    c
+                };
+                let (c1, c2) = (copy(self.star_orig_gact(d1)), copy(self.star_orig_gact(d2)));
+                let o1 = self.bond_geometry(self.star_orig_goth(d1));
+                let o2 = self.bond_geometry(self.star_orig_goth(d2));
+                let full = |d: Id<DNode>| self.active_angle_component(d) && self.active_centre_component(d);
+                if !full(d1) {
+                    (self.gm_align_geometries(&c2, &o2, Some((&c1, &o1)), true).0, true)
+                } else if !full(d2) {
+                    (self.gm_align_geometries(&c1, &o1, Some((&c2, &o2)), true).0, true)
+                } else {
+                    self.gm_align_geometries(&c1, &o1, Some((&c2, &o2)), true)
+                }
+            }
+            [Some(h1), None] => {
+                let d1 = d(h1);
+                let c1 = self.relative_transform_copy(node, self.star_orig_gact(d1));
+                let o1 = self.bond_geometry(self.star_orig_goth(d1));
+                self.gm_align_geometries(&c1, &o1, None, true)
+            }
+            _ => panic!("an instance marker has its first bond"),
+        };
+        u.compose_onto(&mut t, view.angular, view.epsilon, false);
+        (ok, t)
     }
 
     /// `DCM2_instance_set_split_data::virtual_bond_type(a1, a2)` (0x663b20). O(b) in the bonds of `a1`.

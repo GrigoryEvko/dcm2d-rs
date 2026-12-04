@@ -165,7 +165,7 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> Relat
 /// (0x94b8c0 gives 1 and changes nothing, refer to `System::g_node_compute`), and
 /// `initialise_relative_transform_node` (194).
 pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
-    row(37, "DCM2_relative_transform_node::clean_up", 0x94_b970, false),
+    row(37, "DCM2_relative_transform_node::clean_up", 0x94_b970, true),
     row(
         152,
         "DCM2_relative_transform_node::relative_transform_node",
@@ -276,7 +276,7 @@ pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
 /// the field `System::equal_relative_transforms` (280, 284, 285, 295, and 296).
 pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
     row(21, "DCM2_equal_relative_transform::erase", 0x94_bb40, false),
-    row(37, "DCM2_equal_relative_transform::clean_up", 0x94_bb70, false),
+    row(37, "DCM2_equal_relative_transform::clean_up", 0x94_bb70, true),
     row(
         42,
         "DCM2_equal_relative_transform::compute_output_status",
@@ -793,16 +793,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_relative_transform_node::clean_up (0x94b970, slot 37")]
+    #[should_panic(expected = "DCM2_pin_hub::pin_hub (0x7a54f0, slot 264")]
     fn the_guard_stops_at_a_slot_of_the_relative_transform_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
-        s.stop_at_relative_transform_slot(g[0], 37);
+        s.stop_at_relative_transform_slot(g[0], 264);
+        s.stop_at_relative_transform_slot(node, 37);
         s.stop_at_relative_transform_slot(node, 152);
         s.stop_at_relative_transform_slot(node, 165);
         s.stop_at_relative_transform_slot(node, 185);
         s.stop_at_relative_transform_geometry_slot(node, 175);
-        s.stop_at_relative_transform_slot(node, 37);
+        s.stop_at_relative_transform_slot(node, 264);
     }
 
     #[test]
@@ -829,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_equal_relative_transform::clean_up (0x94bb70, slot 37")]
+    #[should_panic(expected = "DCM2_equal_relative_transform::erase (0x94bb40, slot 21")]
     fn the_guard_stops_at_a_slot_of_the_d_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
@@ -838,6 +839,7 @@ mod tests {
         s.stop_at_override(d, 89);
         s.stop_at_override(d, 42);
         s.stop_at_override(d, 37);
+        s.stop_at_override(d, 21);
     }
 
     #[test]

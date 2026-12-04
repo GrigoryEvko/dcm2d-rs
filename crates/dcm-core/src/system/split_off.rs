@@ -74,6 +74,8 @@ pub struct SplitNodes {
     pub renormalised_ends: BTreeMap<Id<DNode>, [Id<GNode>; 2]>,
     /// The one-point markers (`split_one_point.rs`)
     pub one_point_markers: BTreeMap<Id<GNode>, OnePointMarker>,
+    /// The instance markers of the relative transform nodes (`relative_transform/split.rs`)
+    pub instance_markers: BTreeMap<Id<GNode>, super::relative_transform::split::InstanceMarker>,
     /// The original (+312) of each `DCM2_copy_d_node` (0x140 bytes, constructor 0x40d2d0) that `copy_bond` (0x9b52f0)
     /// makes. The vtable 0xdb8a70 overrides only slot 43 (`set_output_status`, 0x3fe390) and slot 160 (`original`,
     /// 0x3fe380). Refer to [`System::d_original`].
