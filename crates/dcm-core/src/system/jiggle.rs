@@ -518,7 +518,8 @@ impl<F: Application> System<F> {
     ///    gets a jiggle with no rotation (the private function `jiggle_misc_line`).
     /// 4. The other types: an equal size (slot 270 of a `DCM2_equal_dist` is not the base function) gets the equal
     ///    size branch (the private function `jiggle_misc_equal_size`). For the other g nodes slot 270 is the base
-    ///    function, and slot 310 (`variable_g`) gives null.
+    ///    function. Then slot 310 (`variable_g`) of a variable g node gives the node, and the node gets the variable
+    ///    branch (the private function `jiggle_misc_variable`). Slot 310 of the other g nodes gives null.
     ///
     /// The steps 2 thru 4 are one loop over the nodes, in the order of the list. With a flag `flag` (the fourth
     /// argument, decompiled line 164), the loop skips each node with no flag. The step 1 of the circles does not read
@@ -572,6 +573,7 @@ impl<F: Application> System<F> {
                 GeometryKind::POINT => self.jiggle_point_with_one_bond(g, jiggler, size),
                 GeometryKind::LINE => self.jiggle_misc_line(g, jiggler, size),
                 _ if self.is_equal_dist(g) => self.jiggle_misc_equal_size(g, jiggler, size),
+                _ if self.is_variable_g(g) => self.jiggle_misc_variable(g, jiggler, size),
                 _ => {}
             }
         }
@@ -629,8 +631,8 @@ impl<F: Application> System<F> {
     /// the jiggle needs all of these conditions:
     ///
     /// 1. The two bonds of the d node are passive (+52 is not 0, 0x66551f and 0x66552e).
-    /// 2. The two graph nodes (`DCM2_g_node::graph_node`, 0x5e52e0: the node itself, because the port has no set) are
-    ///    different (0x66555f).
+    /// 2. The two graph nodes (`DCM2_g_node::graph_node`, 0x5e52e0: the set of a set member, else the node) are
+    ///    different (0x66555f). The conditions 3 thru 5 read the graph nodes.
     /// 3. The integer +48 of the first end is not 0, and the second end has the same integer (0x66556f, 0x665577).
     /// 4. The two ends are points (0x66558a, 0x66559c).
     /// 5. One of the two ends has no active bond, or each end has exactly one active bond and the partners of their
@@ -668,7 +670,7 @@ impl<F: Application> System<F> {
         if !(self.bonds[h1].passive && self.bonds[h2].passive) {
             return;
         }
-        let [a, b] = [h1, h2].map(|h| self.bonds[h].g_node);
+        let [a, b] = [h1, h2].map(|h| self.graph_node(self.bonds[h].g_node));
         if a == b {
             return;
         }
@@ -697,9 +699,48 @@ impl<F: Application> System<F> {
                 return;
             }
         }
-        // `LABEL_29` (0x66516f): the copy of the jiggler, and slot 244 of the second end (0x6651bb).
+        self.jiggle_misc_second_end(b, jiggler, size);
+    }
+
+    /// The variable branch of `DCM2_jiggle_misc` (0x664f50, decompiled lines 283 thru 310) for the variable g node
+    /// `g`. O(1), plus the jiggle.
+    ///
+    /// Slot 310 (`variable_g`) of a `DCM2_variable_g_node` gives the node. `cf_of_variable_v` (0xb7c300) gives the cf
+    /// node (+128) of `variable_v` (0xb7c0c0), and the v node (+56) of that cf node must be a d node (slot 3,
+    /// `a_d_node`). Then slot 65 (`actual_d_node`, the d node itself) gives the d node, and the graph nodes
+    /// (`DCM2_g_node::graph_node`, 0x5e52e0) of its two ends (the g node of the first bond +120, then of its pair
+    /// +64) must be different and have the same integer +48, not 0. Then `LABEL_29` jiggles the second end
+    /// ([`Self::jiggle_misc_second_end`]).
+    ///
+    /// `variable_v` gives the v node of the cf node +528 of a public variable or of the variable of a chain: the walk
+    /// of the cf list (+344) skips the e nodes and, after the active cf nodes, the v node of +528 itself, thus it
+    /// comes back to that v node. The r node of a variable from `DCM_add_vr` is not a d node.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 31414: in the jiggled compute of the `DCM_re_evaluate(1)` at
+    /// the step 4386, `LABEL_29` (0x66516f) runs for a `DCM2_variable_g_node`, and slot 244 of a point follows with
+    /// the factor 0.9 (`DCM2_gm_jiggle` from `DCM2_jiggle_misc`).
+    fn jiggle_misc_variable(&mut self, g: Id<GNode>, jiggler: &Jiggler, size: f64) {
+        let Some((VNode::D(d), _)) = self.variable_g_v_node(g) else {
+            return;
+        };
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let [a, b] = [h1, h2].map(|h| self.graph_node(self.bonds[h].g_node));
+        if a == b {
+            return;
+        }
+        let (na, nb) = (self.g_nodes[a].number, self.g_nodes[b].number);
+        if na != nb || na == 0 {
+            return;
+        }
+        self.jiggle_misc_second_end(b, jiggler, size);
+    }
+
+    /// `LABEL_29` of `DCM2_jiggle_misc` (0x66516f): a copy of the jiggler, after `inc_jiggle_factor` if the integer
+    /// +48 of `b` is its numerator. Then `b` gets the numerator as its integer, and slot 244 (`jiggle(copy, true,
+    /// size)`, 0x6651bb). O(1), plus the jiggle.
+    fn jiggle_misc_second_end(&mut self, b: Id<GNode>, jiggler: &Jiggler, size: f64) {
         let mut copy = *jiggler;
-        if nb == copy.numerator {
+        if self.g_nodes[b].number == copy.numerator {
             copy.inc_jiggle_factor();
         }
         self.g_nodes[b].number = copy.numerator;
