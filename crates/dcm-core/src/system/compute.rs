@@ -350,7 +350,8 @@ impl<F: Application> System<F> {
     /// Then [`Self::set_p_node_compute_statuses`] (0x8563d0) with `UNDER_DEF` and `false` writes the status of the
     /// parameter nodes of the bonds. `DCM2_g_node::compute` has an inline copy of these two steps.
     ///
-    /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040), and of a split marker
+    /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040), of a set g node
+    /// [`Self::set_node_restore_graph`] (0x95d000), and of a split marker
     /// [`Self::marker_restore_graph`] (0x9b1b00 and 0x9b19a0). Slot 186 of a variable g node is
     /// `DCM2_variable_g_node::restore_graph` (0xb7bd80): slot 214 (`activate_transient_bonds`, 0xb7d5d0), then the
     /// status 11 becomes 13 (`set_status(13, 0)`), with no p node status. Slot 186 of a partly over-defined node is
@@ -376,6 +377,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].set.is_some() {
             self.set_restore_graph(g);
+            return;
+        }
+        if self.is_app_set(g) {
+            self.set_node_restore_graph(g);
             return;
         }
         if self.is_split_marker(g) {

@@ -1071,11 +1071,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_list::reset_equivalence_classes()` (0x727750): `DCM2_g_node::reset_equivalence_classes`
-    /// (0x5e82e0) writes 0 into the 16 bytes +148 to +163 of each node. The recursion into the sub-lists (slot 26)
-    /// has no work in the slice, because no node has a sub-list. O(n).
+    /// (0x5e82e0) writes 0 into the 16 bytes +148 to +163 of each node. Then the member list of a set g node (slot 26,
+    /// `glist`) gets the same function, before the next node. O(n) in the nodes and the members of their sets.
+    ///
+    /// Measured with `gdb` in the generated wide model of seed 4811 (the solve before the evaluate of step 4578):
+    /// `partition_set_geometry` of the internal rigid set of a spline gives the classes 3 thru 6 to its members,
+    /// thus the classes of the members of the solve before do not stay.
     pub(crate) fn reset_equivalence_classes(&mut self, nodes: &[Id<GNode>]) {
         for &g in nodes {
             self.g_nodes[g].classes = [0; 4];
+            if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members) {
+                let members = nodes_of(&self.g_nodes, &self.g_lists, members);
+                self.reset_equivalence_classes(&members);
+            }
         }
     }
 
@@ -1128,9 +1136,13 @@ impl<F: Application> System<F> {
     /// recursion.
     ///
     /// The parallel class (+148) of the set gets a1, and the concentric class (+152) gets a1 + 1. Then each member,
-    /// from the head of the member list, with an active bond (the count +16 of +168), or that is not fixed (+140 is not
-    /// 0), or with `a5`, gets `partition_geometry(next, a2, a3, a4, false)` with the next free class from a1 + 2. a3 gets
-    /// the sum of the counts of the members.
+    /// from the head of the member list, with an active bond (the count +16 of +168), or that is fixed (+140 is 0), or
+    /// with `a5`, gets `partition_geometry(next, a2, a3, a4, false)` with the next free class from a1 + 2. a3 gets the
+    /// sum of the counts of the members.
+    ///
+    /// Measured with `gdb` in the generated wide model of seed 4811: the internal rigid set of a spline has the
+    /// members 6, 5, 9, 8, 7, and 4. The free points 6 and 5 have no active bond, thus only the fixed spline 9 and the
+    /// points 8, 7, and 4 get classes (3 thru 6).
     fn partition_set_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
         self.g_nodes[g].classes[0] = a1;
         self.g_nodes[g].classes[1] = a1 + 1;
@@ -1138,7 +1150,7 @@ impl<F: Application> System<F> {
         let mut sum = 0;
         for m in self.set_members(g) {
             let member = &self.g_nodes[m];
-            if member.bond_counts.0[0] != 0 || member.fixed != FixedState::FIXED || a5 {
+            if member.bond_counts.0[0] != 0 || member.fixed == FixedState::FIXED || a5 {
                 next = self.partition_geometry(m, next, a2, a3, a4, false);
                 sum += *a3;
             }
@@ -1946,6 +1958,70 @@ mod tests {
         };
         s.add_equivalents(b);
         (s, g)
+    }
+
+    /// An internal rigid set with the members 1 (free, with no bond), 2 (fixed, with no bond), and 3 (free, with a
+    /// COINCIDENT to the point 4). Return the system, the set, and the four points.
+    fn set_of_three_points() -> (System<TestApp>, Id<GNode>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        for (a, x) in (1..=4).zip([0.0, 1.0, 2.0, 2.0]) {
+            app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        s.add_d(AppPtr::from_addr(10), g[2], g[3]).expect("a coincident");
+        s.fix(g[1]);
+        let unknown = s.partitions[s.main].unknown;
+        let set = s.new_internal_set(unknown);
+        for &m in g[..3].iter().rev() {
+            s.add_to_set(m, set);
+        }
+        assert_eq!(s.set_members(set), g[..3]);
+        (s, set, g)
+    }
+
+    /// `partition_geometry` of a set visits a member with an active bond or a fixed member: the free point with no
+    /// bond gets no class.
+    #[test]
+    fn a_set_gives_classes_to_its_fixed_members_and_to_its_members_with_a_bond() {
+        let (mut s, set, g) = set_of_three_points();
+        let (mut radius, mut count) = (1, 0);
+        let next = s.partition_geometry(set, 1, &mut radius, &mut count, false, false);
+        assert_eq!(s.g_nodes[set].classes[..2], [1, 2]);
+        assert_eq!(s.g_nodes[g[0]].classes, [0; 4]);
+        assert_eq!(s.g_nodes[g[1]].classes[1], 3);
+        assert_eq!(s.g_nodes[g[2]].classes[1], 4);
+        assert_eq!(next, 5);
+    }
+
+    /// Slot 186 of a set g node gives the status 13 to the set and to each member with the status 11. A member with a
+    /// different status does not change.
+    #[test]
+    fn restore_graph_of_a_set_gives_the_resolved_members_the_status_13() {
+        let (mut s, set, g) = set_of_three_points();
+        let resolved = crate::system::resolve::RESOLVED;
+        for &x in [set, g[0], g[1]].iter() {
+            s.set_node_status(x, resolved);
+        }
+        s.set_node_status(g[2], 1);
+        s.restore_graph(set);
+        let statuses: Vec<i32> = [set, g[0], g[1], g[2]].iter().map(|&x| s.g_status(x)).collect();
+        assert_eq!(statuses, [13, 13, 13, 1]);
+    }
+
+    /// `reset_equivalence_classes` of a list with a set also resets the members of the set.
+    #[test]
+    fn the_reset_of_the_classes_goes_into_the_member_list_of_a_set() {
+        let (mut s, set, g) = set_of_three_points();
+        for &x in g.iter().chain([&set]) {
+            s.g_nodes[x].classes = [7, 8, 9, 10];
+        }
+        s.reset_equivalence_classes(&[set]);
+        assert!(g[..3].iter().chain([&set]).all(|&x| s.g_nodes[x].classes == [0; 4]));
+        assert_eq!(s.g_nodes[g[3]].classes, [7, 8, 9, 10]);
     }
 
     /// The free points 1 and 2 with the DISTANCE 10 between them, in their partition, after the steps of

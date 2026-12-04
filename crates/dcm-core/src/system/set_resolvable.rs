@@ -429,6 +429,17 @@ impl<F: Application> System<F> {
             "degenerate_conic of a conic member in DCM2_set_g_node::unacceptable_geometry_solution (0x95cf70) comes \
              with task C.1gm"
         );
+        self.set_node_restore_graph(set);
+        true
+    }
+
+    /// `DCM2_set_g_node::restore_graph()` (slot 186, 0x95d000): the set and then each member of its member list (slot
+    /// 26, from the head) with the status `RESOLVED` (11) get the status 13 (slot 29). The members get no p node
+    /// status. O(m) in the members.
+    ///
+    /// Measured with `gdb` in the drags of the generated wide model of seed 15376: `reset_for_compute_for_drag` gives
+    /// the members of the internal rigid set of a spline the status 11, and this function then gives them 13.
+    pub fn set_node_restore_graph(&mut self, set: Id<GNode>) {
         if self.g_status(set) == RESOLVED {
             self.set_node_status(set, UNDER_DEF);
         }
@@ -437,7 +448,6 @@ impl<F: Application> System<F> {
                 self.set_node_status(m, UNDER_DEF);
             }
         }
-        true
     }
 
     /// `DCM2_g_node::splitting_equivalent(other)` (0x48d310): the same geometry type, and for a point or a circle
