@@ -694,6 +694,25 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `DCM2_d_node::invalid_within_scalable_set()` (slot 266, 0x402fc0) with the base slot 265: `false` for a d node
+    /// that is not within a set (slot 263) and for the types 0, 25, and 43. A d node of the type 1 or 5 whose first
+    /// graph node is an anisotropically scalable set (slot 117) is invalid if its second graph node is a different
+    /// node. Each other d node within a set is invalid. O(1).
+    pub(crate) fn invalid_within_scalable_set(&self, d: Id<DNode>) -> bool {
+        if !self.within_set(d) {
+            return false;
+        }
+        let t = self.d_nodes[d].kind.0;
+        if matches!(t, 0 | 25 | 43) {
+            return false;
+        }
+        let graph = self.d_graph(d, 0);
+        if matches!(t, 1 | 5) && self.is_app_set(graph) && self.app_set_data(graph).kind.anisotropic() {
+            return self.d_graph(d, 1) != graph;
+        }
+        true
+    }
+
     /// `DCM2_d_node::valid_within_scalable_set()` (slot 264, 0x403710) of a d node within an anisotropically
     /// scalable set. O(1).
     ///

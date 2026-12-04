@@ -1,8 +1,9 @@
-//! The resolve of a scalable set with members (slot 174, task C.1jl): `DCM2_scalable_set_g_node::resolve`
-//! (0x73bee0, the type 7) and `DCM2_ani_scalable_set_g_node::resolve` (0x2751a0, the types 8 and 9) with the code 4,
-//! or the code 23 of a uni- or a bi-scalable set.
+//! The resolve and the compute of a scalable set with members (slots 174 and 185, task C.1jl):
+//! `DCM2_scalable_set_g_node::resolve` (0x73bee0, the type 7) and `DCM2_ani_scalable_set_g_node::resolve` (0x2751a0,
+//! the types 8 and 9) with the code 4, or the code 23 of a uni- or a bi-scalable set, and
+//! `DCM2_scalable_set_g_node::compute` (0x737a20) and `DCM2_ani_scalable_set_g_node::compute` (0x275f70).
 //!
-//! The steps of the original:
+//! The steps of the resolve in the original:
 //!
 //! 1. A scalable set: `remove_fixed_geometries(U, D)` (0x735610). The uni- and the bi-scalable sets do not call it.
 //! 2. `DCM2_set_g_node::process_complete_resolve` (0x960330).
@@ -22,11 +23,18 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
+use crate::model::status::TStatus;
 
 /// The bit 1 of d node +296: a between-fixed d node.
 const D_BETWEEN_FIXED: u32 = 2;
 /// The internal status `RESOLVED`.
 const RESOLVED: i32 = 11;
+/// The internal status `UNDER_DEF`.
+const UNDER_DEF: i32 = 13;
+/// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
+const SCALING_CENTRE_OPTION: i32 = 10210;
+/// The geometry type of a conic member, whose slot 76 (`degenerate_conic`) has no port here.
+const CONIC: i32 = 6;
 /// The type bits of a set g node (`DCM2_set_g_node` and its subclasses).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 
@@ -219,5 +227,174 @@ impl<F: Application> System<F> {
                 geometry.flags_372 &= !1;
             }
         }
+    }
+
+    /// Slot 185 (`compute(args)`) of the scalable, uni-scalable, or bi-scalable set `set` with members:
+    /// `DCM2_scalable_set_g_node::compute` (0x737a20) or `DCM2_ani_scalable_set_g_node::compute` (0x275f70). O(m · b)
+    /// plus the compute of a bi-scalable set.
+    ///
+    /// 1. With the incremental argument (byte +2), `mark_incremental`.
+    /// 2. The root −1 gives the status 13 and `true`.
+    /// 3. Slot 226 (`regenerate_parametrics`, 0x95ccd0) acts only on a member that is not fixed (+140) and is a
+    ///    regenerated parametric (`a_regenerated_parametric(false)`).
+    /// 4. `compute_set`: a scalable set (0x7378a0) and a uni- or a bi-scalable set (0x275d00) go to
+    ///    `compute_set_with_centre` without the scaling centre option 10210 or without a centre geometry. Refer to
+    ///    [`Self::scalable_compute_set_with_centre`].
+    /// 5. A result `false` gives `false`. Then slot 76 (`unacceptable_geometry_solution`, 0x95cf70, the members) of a
+    ///    scalable set, or slot 378 (`scale_disallowed`) of a uni- or a bi-scalable set: `true` gives `false`.
+    /// 6. The status 13, slot 77 (`set_t_statuses(1)`, 0x732050: each member that is not fixed, then the set, gets
+    ///    the worse t status), and slot 186 (`restore_graph`, [`Self::set_node_restore_graph`]). The result is
+    ///    `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric member that is not fixed, for the option 10210 with a centre geometry, for a
+    /// conic member of a scalable set, and for the panics of [`Self::scalable_compute_set_with_centre`].
+    pub(crate) fn scalable_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        let kind = self.app_set_data(set).kind;
+        if args.incremental {
+            self.mark_incremental(set);
+        }
+        if self.g_nodes[set].root_number == -1 {
+            self.set_node_status(set, UNDER_DEF);
+            return true;
+        }
+        let members = self.set_members(set);
+        if members
+            .iter()
+            .any(|&m| self.g_nodes[m].fixed.0 != 0 && self.a_regenerated_parametric(m, false))
+        {
+            not_ported(
+                "regenerate_parametrics (slot 226, 0x95ccd0) of a regenerated parametric member",
+                0x95_ccd0,
+            );
+        }
+        let centre = self.globals.options.flag(SCALING_CENTRE_OPTION)
+            && !self.app_set_data(set).scaling_centre_geometry.is_null();
+        if centre {
+            not_ported(
+                "compute_set with the scaling centre geometry of the option 10210",
+                0x73_78a0,
+            );
+        }
+        if !self.scalable_compute_set_with_centre(set, args) {
+            return false;
+        }
+        let unacceptable = match kind {
+            SetKind::Scalable => {
+                if members.iter().any(|&m| self.geometry(m).kind.0 == CONIC) {
+                    not_ported("degenerate_conic of a conic member (slot 76, 0x95cf70)", 0x73_7a20);
+                }
+                false
+            }
+            SetKind::UniScalable => self.uni_scale_disallowed(set),
+            SetKind::BiScalable => self.bi_scale_disallowed(set),
+            SetKind::Rigid => unreachable!("a rigid set has its own compute"),
+        };
+        if unacceptable {
+            return false;
+        }
+        self.set_node_status(set, UNDER_DEF);
+        for &m in &members {
+            if self.g_nodes[m].fixed.0 != 0 {
+                self.set_worst_t_status(m, TStatus::Resolution);
+            }
+        }
+        self.set_worst_t_status(set, TStatus::Resolution);
+        self.set_node_restore_graph(set);
+        true
+    }
+
+    /// `compute_set_with_centre` without the scaling centre: slot 376 of a uni- or a bi-scalable set, or
+    /// `DCM2_scalable_set_g_node::compute_set_with_centre(args, false)` (0x7372e0). O(m · b).
+    ///
+    /// The count N is the result of `find_bonds_on_set` ([`Self::scalable_bonds_on_set`]) plus the active radius
+    /// bonds of the set (+176, +52 is 0). A scalable set (0x7372e0) or a uni-scalable set (0x73a090) with N = 0 gives
+    /// `true` and no transform. A bi-scalable set (0x2b9170) goes to the numeric compute.
+    ///
+    /// # Panics
+    ///
+    /// For a scalable or a uni-scalable set with N more than 0 (the transform from the bonds on the set), and for the
+    /// panics of the numeric compute of a bi-scalable set.
+    fn scalable_compute_set_with_centre(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        let kind = self.app_set_data(set).kind;
+        if kind == SetKind::BiScalable {
+            return self.compute_ani_scalable_set_numerically(set, args);
+        }
+        let mut count = self.scalable_bonds_on_set(set);
+        if self.has_active_radius_bond(set) {
+            count += 1;
+        }
+        if count != 0 {
+            not_ported(
+                "the transform of compute_set_with_centre from the bonds on the set (0x7372e0, 0x73a090)",
+                0x73_72e0,
+            );
+        }
+        true
+    }
+
+    /// The count of `find_bonds_on_set` of a scalable set (0x735a90) or of a uni-scalable set (0x7382c0). O(m · b).
+    ///
+    /// Each member, from the head, with a really active bond (a scalable set: `no_really_active_d_or_r`, a
+    /// uni-scalable set: `no_really_active`) counts each d node of its active bonds one time, if it has no bit 1 of
+    /// +296 and is not on a curve length. The member of a scalable set then counts the r node of each of its active
+    /// radius bonds one time.
+    ///
+    /// # Panics
+    ///
+    /// For a member with a scalable renormalised bond (`DCM2_g_node::scalable_renormalised_bond`, 0x8fcd80).
+    fn scalable_bonds_on_set(&self, set: Id<GNode>) -> i32 {
+        let scalable = self.app_set_data(set).kind == SetKind::Scalable;
+        let mut seen_d = std::collections::HashSet::new();
+        let mut seen_r = std::collections::HashSet::new();
+        let mut count = 0;
+        for m in self.set_members(set) {
+            if self.scalable_renormalised_bond(set, m) {
+                not_ported("find_bonds_on_set of a scalable renormalised bond", 0x73_5a90);
+            }
+            let active = if scalable {
+                !self.no_really_active(m) || self.has_active_radius_bond(m)
+            } else {
+                !self.no_really_active(m)
+            };
+            if active {
+                for h in self.active_bonds(m) {
+                    let d = self.bonds[h].d_node;
+                    if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 || self.on_curve_length(d) {
+                        continue;
+                    }
+                    if seen_d.insert(d) {
+                        count += 1;
+                    }
+                }
+            }
+            if scalable && let Some(list) = self.g_nodes[m].radius_bonds {
+                let n = usize::try_from(self.g_nodes[m].radius_bond_counts.0[0]).unwrap_or(0);
+                for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                    .into_iter()
+                    .take(n)
+                {
+                    if seen_r.insert(self.radius_bonds[h].r_node) {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// `true` if `DCM2_g_node::scalable_renormalised_bond()` (0x8fcd80) of the member `m` of the non-rigid set `set`
+    /// gives a d node: a bond of `m`, from the head, whose partner is in `set`, whose d node is directed (slot 82),
+    /// and whose type is 0 or 43, or 1 for a uni- or a bi-scalable set. O(b).
+    fn scalable_renormalised_bond(&self, set: Id<GNode>, m: Id<GNode>) -> bool {
+        let ani = self.app_set_data(set).kind.anisotropic();
+        let list = self.g_nodes[m].bonds;
+        nodes_of(&self.bonds, &self.bond_lists, list).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            let partner = self.other_node(h);
+            let t = self.d_nodes[d].kind.0;
+            self.my_set(partner) == Some(set) && self.d_directed(d) && (t == 0 || t == 43 || (ani && t == 1))
+        })
     }
 }
