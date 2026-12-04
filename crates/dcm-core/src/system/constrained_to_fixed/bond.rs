@@ -167,12 +167,13 @@ impl<F: Application> System<F> {
     ///    follow with the equal radii and the component 8, and the result is 1. A line or a circle with none of
     ///    the components gives 6, and so do the parametric curves (the types 4 thru 6). An ellipse goes to
     ///    [`Self::ctf_coincident_ellipse`]. The other types give 0.
+    /// 3. A failure of `DCM2_t_1d_1a` (0x4e71a2) or of `DCM2_t_c_cp_1d` (0x4e76c3) gives 5 with no change.
     ///
     /// # Panics
     ///
-    /// For a point with "use best code" or a t node at the other bond (h +64 +80), for a point on a parametric curve
-    /// (`DCM2_h_node::has_fixed_parameter`), and for a failure of `DCM2_t_1d_1a` or `DCM2_t_c_cp_1d` (no measured model
-    /// has one): task K.3. Also for the equal ellipse radii of the walk of an ellipse (`make_major_radii_equal`).
+    /// For a point with "use best code" or a t node at the other bond (h +64 +80), and for a point on a parametric
+    /// curve (`DCM2_h_node::has_fixed_parameter`): task K.3. Also for the equal ellipse radii of the walk of an
+    /// ellipse (`make_major_radii_equal`).
     pub(super) fn ctf_analyse_coincident(
         &mut self,
         g: Id<GNode>,
@@ -205,22 +206,21 @@ impl<F: Application> System<F> {
             }
             1 if number & 5 == 0 => BondResult::Simultaneous,
             1 => {
-                let t = {
-                    let globals = self.bond_globals();
-                    let line = || Some(self.bond_geometry(g));
-                    let b = BondData::new(line(), Some(self.bond_geometry(o)), None, true, 0.0, None, globals);
-                    let a = BondData::new(line(), line(), None, true, 0.0, None, globals);
-                    let mut t = Transform2d::IDENTITY;
-                    if t_1d_1a(&b, &a, &mut t, None) == TStatus::Failed {
-                        not_ported("the failure of DCM2_t_1d_1a in analyse_coincident", 0x4e_71a2);
-                    }
-                    t
-                };
+                let globals = self.bond_globals();
+                let line = || Some(self.bond_geometry(g));
+                let b = BondData::new(line(), Some(self.bond_geometry(o)), None, true, 0.0, None, globals);
+                let a = BondData::new(line(), line(), None, true, 0.0, None, globals);
+                let mut t = Transform2d::IDENTITY;
+                if t_1d_1a(&b, &a, &mut t, None) == TStatus::Failed {
+                    return BondResult::Inconsistent;
+                }
                 self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d))
             }
             2 if number & 3 == 0 => BondResult::Simultaneous,
             2 => {
-                let t = self.ctf_circle_radius_transform(g, h, o, 0.0, "analyse_coincident", 0x4e_76c3);
+                let Some(t) = self.ctf_circle_radius_transform(g, h, o, 0.0) else {
+                    return BondResult::Inconsistent;
+                };
                 self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
             }
             3 => self.ctf_coincident_ellipse(g, h, o, identicals),
@@ -395,20 +395,13 @@ impl<F: Application> System<F> {
     }
 
     /// The transform of `DCM2_t_c_cp_1d(g, bond data (g, o, end of h, root of chirality 1, value), T)`: the radius
-    /// of the circle g with its centre fixed. O(1).
+    /// of the circle g with its centre fixed. `None` for a failure, which the two callers (0x4e76c3 and 0x4eb0c1)
+    /// change into the result 5. O(1).
     ///
     /// # Panics
     ///
-    /// For a failure (`what` and `address` name the caller), and for the panics of [`t_c_cp_1d`].
-    fn ctf_circle_radius_transform(
-        &self,
-        g: Id<GNode>,
-        h: Id<Bond>,
-        o: Id<GNode>,
-        value: f64,
-        what: &str,
-        address: u32,
-    ) -> Transform2d {
+    /// For the panics of [`t_c_cp_1d`].
+    fn ctf_circle_radius_transform(&self, g: Id<GNode>, h: Id<Bond>, o: Id<GNode>, value: f64) -> Option<Transform2d> {
         let node = &self.d_nodes[self.bonds[h].d_node];
         let b = BondData::with_root(
             Some(self.bond_geometry(g)),
@@ -420,10 +413,7 @@ impl<F: Application> System<F> {
             self.bond_globals(),
         );
         let mut t = Transform2d::IDENTITY;
-        if t_c_cp_1d(&self.bond_geometry(g), g == o, &b, &mut t) == TStatus::Failed {
-            not_ported(&format!("the failure of DCM2_t_c_cp_1d in {what}"), address);
-        }
-        t
+        (t_c_cp_1d(&self.bond_geometry(g), g == o, &b, &mut t) != TStatus::Failed).then_some(t)
     }
 
     /// `DCM2_constrained_to_fixed::analyse_tangent(g, h, o, identicals)` (0x4eaef0). O(n + b).
@@ -431,13 +421,14 @@ impl<F: Application> System<F> {
     /// 1. If o is not fixed: 0. If g is fixed: 2 if `satisfied_with_parameter_constraints(d)`, else 5.
     /// 2. A line g with the components 5: `DCM2_rigid_set_g_compute(h, 0, false, true, T)` moves the line, the
     ///    equivalences follow with the identity and the component 64, and the result is 1 (5 for a failure). A line
-    ///    with none of them gives 6. A circle g with the centre: as in [`Self::ctf_analyse_coincident`], else 6.
-    ///    The parametric curves (the types 4 thru 6) give 6, and the other types 0.
+    ///    with none of them gives 6. A circle g with the centre: as in [`Self::ctf_analyse_coincident`] (5 for a
+    ///    failure of `DCM2_t_c_cp_1d`, 0x4eb0c1), else 6. The parametric curves (the types 4 thru 6) give 6, and the
+    ///    other types 0.
     ///
     /// # Panics
     ///
-    /// For an ellipse (0x4eb0d0), for a line with "use best code" or a t node at the other bond and a curve o (the
-    /// type bits 0xF0078), and for a failure of `DCM2_t_c_cp_1d`: task K.3.
+    /// For an ellipse (0x4eb0d0), and for a line with "use best code" or a t node at the other bond and a curve o (the
+    /// type bits 0xF0078): task K.3.
     pub(super) fn ctf_analyse_tangent(
         &mut self,
         g: Id<GNode>,
@@ -469,7 +460,9 @@ impl<F: Application> System<F> {
             }
             2 if number & 3 == 0 => BondResult::Simultaneous,
             2 => {
-                let t = self.ctf_circle_radius_transform(g, h, o, 0.0, "analyse_tangent", 0x4e_b6a0);
+                let Some(t) = self.ctf_circle_radius_transform(g, h, o, 0.0) else {
+                    return BondResult::Inconsistent;
+                };
                 self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
             }
             3 => not_ported("the ellipse of analyse_tangent", 0x4e_b0d0),

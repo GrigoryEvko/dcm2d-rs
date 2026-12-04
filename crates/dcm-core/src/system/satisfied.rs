@@ -278,10 +278,14 @@ impl<F: Application> System<F> {
             return self.equal_derivative_vector_satisfied(d);
         }
         match node.kind.0 {
-            9 | 13 | 46 => {
+            // Slot 107 of a `DCM2_symmetric_d_node` (0x40f150 case 9): the geometries record the reads of a part child
+            // in the sequence of `DCM2_geometries_symmetric`. Measured with `gdb` in `cad_9912_30` (the evaluate of
+            // the step 421, `post_solve_satisfied`): two lines with the part child as the second geometry, whose
+            // reflection `DCM2_line::DCM2_line` (0x5c9ce0) reads the base point, then the direction.
+            9 => return self.symmetric_satisfied(d),
+            13 | 46 => {
                 self.assert_no_satisfied_reads(d);
                 return match node.kind.0 {
-                    9 => self.symmetric_satisfied(d),
                     13 => self.equal_distance_satisfied(d),
                     _ => self.parameter_value_satisfied(d),
                 };
