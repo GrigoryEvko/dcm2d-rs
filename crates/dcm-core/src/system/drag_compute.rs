@@ -806,7 +806,7 @@ impl<F: Application> System<F> {
     /// 1. Slot 107 (`satisfied(1, 1, 0)`) of the d node of each active bond ([`Self::failing_bond_constraints`]).
     /// 2. With slot 120 (`a_resolved_set`), the d node of each support ([`Self::failing_support_constraints`]).
     /// 3. With slot 55 (`system(false)`) false, slot 309 (`variable_g`) and `cf_of_variable_v` (0xb7c300): the v node
-    ///    of the cf node of a variable. The port does not measure it (refer to the comment in the code).
+    ///    of the cf node of a variable ([`Self::failing_variable_constraint`]).
     /// 4. Slot 26 (`glist`): the member list of a set g node gets the same function. The base function (0x5f0fd0)
     ///    gives null for the other classes. Measured with `gdb` in the generated wide model of seed 15376 (the first
     ///    drag): the members of the internal rigid set of a spline ask a DISTANCE and a PERPENDICULAR, which read the
@@ -826,7 +826,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a chain variable (task K.6c), and for the panics of the measures.
+    /// For the panics of the measures.
     #[must_use]
     pub fn failing_constraints(&self, list: Id<crate::model::list::NodeList<GNode>>) -> bool {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -842,14 +842,9 @@ impl<F: Application> System<F> {
             if self.failing_bond_constraints(g) || self.failing_support_constraints(g) {
                 return true;
             }
-            // Slot 55 (`system(false)`) and slot 309 (`variable_g`): only a `DCM2_variable_g_node` has a variable. The
-            // v node of its cf node (`variable_v`, 0xb7c0c0) is not ported, thus the port assumes that it is satisfied
-            // after the compute, as before the port of this function.
-            // TODO(task K.6c): port `DCM2_variable_g_node::variable_v` and ask slot 107 of its cf node.
-            assert!(
-                !self.is_variable_g(g) || self.is_public_variable(g),
-                "failing_constraints (0x4359f0) of the variable of a chain comes with task K.6c"
-            );
+            if !self.system_node(g) && self.failing_variable_constraint(g) {
+                return true;
+            }
             if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members)
                 && self.failing_constraints(members)
             {
@@ -882,6 +877,32 @@ impl<F: Application> System<F> {
             crate::numeric::subdiagram::VRecord::V(super::nodes::VNode::R(r)) => !self.r_node_satisfied(r),
             crate::numeric::subdiagram::VRecord::E(e) => !self.e_node_satisfied(e),
         })
+    }
+
+    /// Step 3 of [`Self::failing_constraints`] for the node `g`, after the test of slot 55 (`system(false)`): `true` if
+    /// slot 107 (`satisfied(1, 1, 0)`) of the v node of the cf node of the variable of `g` is false. O(1), plus the
+    /// measure.
+    ///
+    /// Slot 309 (`variable_g`) gives the node only for a `DCM2_variable_g_node`. `cf_of_variable_v` (0xb7c300) gives
+    /// the cf node (+128) of `variable_v` (0xb7c0c0), and slot 107 of its v node (+56) follows (0x435ad7 thru
+    /// 0x435aea). `variable_v` skips the e nodes, thus the v node is the d node of a dimension variable or of the
+    /// variable of a chain, or the r node of a variable from `DCM_add_vr` (refer to `variable_g_v_node`). A free
+    /// variable has no v node. The port does not read a v node of the rho variable of a conic.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 20646 (the second drag sub-step of `DCM_dynamic_evaluateg` at
+    /// the step 1187): slot 107 of the DISTANCE d node of a variable gives 0 from 0x435aea, thus `compute_incrementally`
+    /// runs `compute_incremental_core` again.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::bond_d_node_satisfied`] and [`Self::r_node_satisfied`].
+    #[must_use]
+    pub fn failing_variable_constraint(&self, g: Id<GNode>) -> bool {
+        match self.variable_g_v_node(g) {
+            Some((super::nodes::VNode::D(d), _)) => !self.bond_d_node_satisfied(d),
+            Some((super::nodes::VNode::R(r), _)) => !self.r_node_satisfied(r),
+            None => false,
+        }
     }
 
     /// Step 1 of [`Self::failing_constraints`] for the node `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d
