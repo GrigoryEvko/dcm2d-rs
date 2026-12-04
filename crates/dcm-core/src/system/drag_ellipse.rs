@@ -31,9 +31,6 @@ use crate::model::list::{NodeList, move_to_list};
 /// this bit is not the bond of the line.
 const D_FLAG_2: u32 = 2;
 
-/// The type bits of the sets (`DCM2_set_g_node`).
-const SET_TYPE_BITS: u32 = 0x0400_0380;
-
 impl<F: Application> System<F> {
     /// `DCM2_g_node::drag_rotating_line()` (0x42de40): the rotating line of the drag data (+40), or `None` with no
     /// drag data. O(1).
@@ -63,13 +60,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set (`directed_node_in_set`, task B.5), and where [`Self::make_drag_line`] panics.
+    /// Where [`Self::directed_node`] and [`Self::make_drag_line`] panic.
     pub fn make_rotating_line(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> Id<DNode> {
-        assert!(
-            self.geometry(g).type_bit & SET_TYPE_BITS == 0,
-            "directed_node_in_set in make_rotating_line (0x4322c0) comes with task B.5"
-        );
-        self.make_drag_line(g, DragLine::Rotating, a1, a2)
+        let node = self.directed_node(g, "make_rotating_line (0x4322c0)");
+        self.make_drag_line(g, node, DragLine::Rotating, a1, a2)
     }
 
     /// `DCM2_g_node::unfix_ellipse_translate(last, U)` (0x434630). The result is 0, 1, or 2. O(b) in the bonds of the
