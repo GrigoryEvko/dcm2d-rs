@@ -150,13 +150,14 @@ impl<F: Application> System<F> {
         if code == 0 && kind.anisotropic() {
             return false;
         }
-        // `DCM2_set_g_node::resolve` (0x966aa0): with a code that is not 4, the manager globals byte +239
-        // (`DCM2_set_do_splitting`) clear gives 0, and a code that is not 16 thru 21 gives 0.
-        if kind == SetKind::Rigid && code != 4 && (!self.globals.decompose_before_numeric || !(16..=21).contains(&code))
-        {
+        // `DCM2_set_g_node::resolve` (0x966aa0) and `split_off_set` (0x966c80, which the resolve of a scalable set,
+        // 0x73bee0, calls): with a code that is not 4, the manager globals byte +239 (`DCM2_set_do_splitting`) clear
+        // gives 0, and a code that is not 16 thru 21 gives 0.
+        let splits = matches!(kind, SetKind::Rigid | SetKind::Scalable);
+        if splits && code != 4 && (!self.globals.decompose_before_numeric || !(16..=21).contains(&code)) {
             return false;
         }
-        if kind == SetKind::Rigid && code != 4 {
+        if splits && code != 4 {
             return match code {
                 16 | 17 => self.set_split_off_one_point(p, g, code == 17, unknown),
                 18 | 19 => self.set_split_off_two_point(p, g, code == 19, unknown),
