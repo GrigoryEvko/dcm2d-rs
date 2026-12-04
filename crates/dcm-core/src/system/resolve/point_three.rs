@@ -17,6 +17,7 @@ use crate::construct::bond::BondData;
 use crate::construct::geometry::BondGeometry;
 use crate::construct::midstar::make_midstar_axis;
 use crate::construct::points_lines::two_bonds::{r_2d, t_2d};
+use crate::construct::points_lines::{r_p_l, r_p_p, t_p_l, t_p_p};
 use crate::construct::s_index::singular_index;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -31,8 +32,9 @@ use crate::system::nodes::{Bond, GNode};
 struct EqualPlusOneParts {
     /// The point of the three bonds (the node of a)
     g: Id<GNode>,
-    /// The midstar axis of the partners of a and b
-    axis: BondGeometry<'static>,
+    /// The midstar axis of the partners of a and b, or `None` for the one bond of two partners nearer than the
+    /// linear resolution (0x614258)
+    axis: Option<BondGeometry<'static>>,
     /// The bond without an internal equal dimension (c)
     c: Id<Bond>,
 }
@@ -449,7 +451,9 @@ impl<F: Application> System<F> {
     ///    value is `circle_root(1)` (+244) of the d node.
     ///
     /// The root is `DCM2_r_2d(b1, b2, false, ok)` (0xb24020, [`r_2d`]). The dimension data of b2 goes back to the d
-    /// node of c.
+    /// node of c. For the one bond of step 2 (`two_equal_d_plus_one_one_bond`), the root is
+    /// `DCM2_r_p_l(b, null)` if the alias of its partner (`gm_alias_f`) is not 0, else `DCM2_r_p_p(b)` (0x614504),
+    /// and the dimension data of b goes back to the d node of c.
     ///
     /// # Measured (`gdb` in `x2_comsol_mirror`, n = 5367)
     ///
@@ -458,13 +462,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a result 0 of `two_equal_d_plus_one`, and for the one bond of two partners nearer than the linear
-    /// resolution (`DCM2_r_p_l` or `DCM2_r_p_p` at 0x614504): task G.7. Also where [`r_2d`] panics.
+    /// For a result 0 of `two_equal_d_plus_one`: task G.7. Also where [`r_2d`] and `DCM2_r_p_p` panic.
     pub fn two_equal_d_plus_one_root(&mut self, h: [Id<Bond>; 3], keep: Option<&mut bool>) -> i32 {
         let parts = self.two_equal_d_plus_one_parts(h, "DCM2_2_equal_d_plus_1_root (0x614450)");
         let d = self.bonds[parts.c].d_node;
-        let value = f64::from(self.d_nodes[d].circle_roots[1]);
-        let (root, data) = {
+        let (root, data) = if parts.axis.is_none() {
+            let mut b = self.two_equal_d_plus_one_one_bond(&parts);
+            let root = if b.gm_alias_f().0 != 0 {
+                r_p_l(&mut b, None)
+            } else {
+                r_p_p(&mut b)
+            };
+            (root, b.dimension)
+        } else {
+            let value = f64::from(self.d_nodes[d].circle_roots[1]);
             let (mut b1, mut b2) = self.two_equal_d_plus_one_bonds(&parts, value);
             (r_2d(&mut b1, &mut b2, false, keep), b2.dimension)
         };
@@ -483,13 +494,12 @@ impl<F: Application> System<F> {
     ///    linear resolution is more than |A − B| (`comisd` with `ja` at 0x6140db), the function makes one bond only.
     /// 3. Else the axis is `DCM2_make_midstar_axis(A, B, 1)` (in `DCM2_bond_data_for_2ed_hs`, 0x904c90).
     ///
+    /// The partners of a and b are points (`two_equal_d_plus_one` tests it), thus the type tests of the original
+    /// (+24 of the two geometries) do not select the two bonds.
+    ///
     /// # Panics
     ///
-    /// For a result 0 of `two_equal_d_plus_one` (the caller gives 0), and for the one bond of two partners nearer
-    /// than the linear resolution (0x614258): task G.7. The port of the one bond (`DCM2_r_p_l` or `DCM2_r_p_p`, and
-    /// `DCM2_t_p_l` or `DCM2_t_p_p`) was tried in `cad_17194_30`: the roots and the transforms agree, but the next
-    /// `DCM_dynamic_evaluateg` (call 89) of the original reads the part children 17 and 9 in the opposite sequence
-    /// (the order of the geometry cache update), for a cause that is not found.
+    /// For a result 0 of `two_equal_d_plus_one` (the caller gives 0): task G.7.
     fn two_equal_d_plus_one_parts(&self, h: [Id<Bond>; 3], caller: &str) -> EqualPlusOneParts {
         let Some(split) = self.two_equal_d_plus_one([h[2], h[1], h[0]]) else {
             panic!(
@@ -504,16 +514,30 @@ impl<F: Application> System<F> {
         let difference = self.slot_50_point(pa) - self.slot_50_point(pb);
         let globals = self.bond_globals();
         let near = globals.linear > difference.length();
-        assert!(
-            !near,
-            "the one bond of DCM2_2_equal_d_plus_1_bond_data (0x614258) in {caller} for two partners nearer than the \
-             linear resolution comes with task G.7"
-        );
         EqualPlusOneParts {
             g: self.bonds[a].g_node,
-            axis: make_midstar_axis(&self.bond_geometry(pa), &self.bond_geometry(pb), 1, &globals.view),
+            axis: (!near)
+                .then(|| make_midstar_axis(&self.bond_geometry(pa), &self.bond_geometry(pb), 1, &globals.view)),
             c,
         }
+    }
+
+    /// The one bond of `DCM2_2_equal_d_plus_1_bond_data` (0x614258 thru 0x614384) for two partners nearer than the
+    /// linear resolution: `DCM2_bond_data(g, f, data, first, 0.0, null)` (0x2bbcb0) with g the geometry of the
+    /// point (the node of a), f the geometry of the partner of c, data the dimension data of the d node of c (slot
+    /// 40), and first `true` if c is the first bond of that d node (+120). The second bond is null. O(1).
+    fn two_equal_d_plus_one_one_bond(&self, parts: &EqualPlusOneParts) -> BondData<'_> {
+        let c = parts.c;
+        let d = self.bonds[c].d_node;
+        BondData::new(
+            Some(self.bond_geometry(parts.g)),
+            Some(self.bond_geometry(self.other_node(c))),
+            Some(self.d_nodes[d].data),
+            self.d_nodes[d].bonds[0] == c,
+            0.0,
+            None,
+            self.bond_globals(),
+        )
     }
 
     /// The two bonds of `DCM2_2_equal_d_plus_1_bond_data` (0x613f80) with the value `value` of the second bond.
@@ -523,13 +547,17 @@ impl<F: Application> System<F> {
     /// `DCM2_bond_data(g, f, data, first, value, null)` (0x2bbcb0) of c: g is the geometry of the end of c, f the
     /// geometry of its partner, data the dimension data of its d node (slot 40), and first is `true` if c is the
     /// first bond of the d node (+120).
+    ///
+    /// # Panics
+    ///
+    /// For the parts of the one bond (no axis).
     fn two_equal_d_plus_one_bonds(&self, parts: &EqualPlusOneParts, value: f64) -> (BondData<'_>, BondData<'_>) {
         let globals = self.bond_globals();
         let c = parts.c;
         let d = self.bonds[c].d_node;
         let b1 = BondData::new(
             Some(self.bond_geometry(parts.g)),
-            Some(parts.axis),
+            Some(parts.axis.expect("the two bonds have the midstar axis")),
             None,
             true,
             0.0,
@@ -588,7 +616,9 @@ impl<F: Application> System<F> {
     /// `DCM2_2_equal_d_plus_1_bond_data(h1, h2, h3, &line, &b1, &b2, true)` (0x613f80) makes the two bonds as in
     /// [`Self::two_equal_d_plus_one_root`], but the value of b2 is the value of slot 156 (`effective_value`, 0x614383)
     /// of the d node of c, with its writes ([`Self::d_effective_value_writes`]). A result `false` of slot 156 gives 0.
-    /// The result is `DCM2_t_2d(b1, b2, root, T, false, false, 0.0)` (0xb259b0, [`t_2d`]).
+    /// The result is `DCM2_t_2d(b1, b2, root, T, false, false, 0.0)` (0xb259b0, [`t_2d`]). For the one bond, the
+    /// value of slot 156 goes to the value of the bond (+64) after its constructor, and the result is
+    /// `DCM2_t_p_l(b, T)` or `DCM2_t_p_p(b, T)` (the alias of the partner selects, as in the root).
     ///
     /// # Measured (`gdb` in `x2_comsol_mirror`, n = 5453)
     ///
@@ -600,8 +630,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a result 0 of `two_equal_d_plus_one` and for two partners nearer than the linear resolution (0x614258,
-    /// task G.7), for a result `false` of slot 156 (0x614420, task G.7),
+    /// For a result 0 of `two_equal_d_plus_one` (task G.7), for a result `false` of slot 156 (0x614420, task G.7),
     /// and where [`t_2d`] panics.
     pub fn two_equal_d_plus_one_compute(&mut self, h: [Id<Bond>; 3], root: i32, t: &mut Transform2d) -> TStatus {
         let parts = self.two_equal_d_plus_one_parts(h, "DCM2_2_equal_d_plus_1_compute (0x2f99e0)");
@@ -611,6 +640,17 @@ impl<F: Application> System<F> {
             "a result false of slot 156 in DCM2_2_equal_d_plus_1_bond_data (0x614420) of DCM2_2_equal_d_plus_1_compute \
              (the result 0) comes with task G.7"
         );
+        if parts.axis.is_none() {
+            // The constructor gets the value 0.0 (thus the sign test of the value gives `positive`), and the value of
+            // slot 156 goes to +64 after it.
+            let mut b = self.two_equal_d_plus_one_one_bond(&parts);
+            b.value = value;
+            return if b.gm_alias_f().0 != 0 {
+                t_p_l(&b, t)
+            } else {
+                t_p_p(&b, t)
+            };
+        }
         let (mut b1, mut b2) = self.two_equal_d_plus_one_bonds(&parts, value);
         t_2d(&mut b1, &mut b2, root, t, false, None)
     }

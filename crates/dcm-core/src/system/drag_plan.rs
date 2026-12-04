@@ -691,14 +691,14 @@ impl<F: Application> System<F> {
     /// (global data +104, +108, and +112) are 0 in the port. Then (measured in `c8_over_defined`):
     ///
     /// - A fixed point (+140 is 0): the point becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. Else
-    ///   the point goes to the head of `U` (slot 20), and each chain of +248 gets slot 202. With `last`,
-    ///   [`Self::add_minimum_constraint`] gives the point a point partner and a minimum DISTANCE, and the result is 1.
-    ///   Else 2.
+    ///   the point goes to the head of `U` (slot 20), and each chain of +248 gets slot 202
+    ///   ([`Self::move_to_unknown_list`]). With `last`, [`Self::add_minimum_constraint`] gives the point a point
+    ///   partner and a minimum DISTANCE, and the result is 1. Else 2.
     /// - A point that is not fixed: [`Self::unfix_point_partner`].
     ///
     /// # Panics
     ///
-    /// For a point with chains (slot 202, task K.6), and where [`Self::unfix_point_partner`] panics.
+    /// Where [`Self::unfix_point_partner`] panics.
     fn unfix_point_position(&mut self, g: Id<GNode>, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.g_nodes[g].fixed != FixedState::FIXED {
             return self.unfix_point_partner(g, unknown);
@@ -709,10 +709,12 @@ impl<F: Application> System<F> {
             return 0;
         }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
-        assert!(
-            self.g_nodes[g].chains.is_empty(),
-            "slot 202 of the chains of a dragged point in unfix_point_position (0xb40e30) comes with task K.6"
-        );
+        // Each chain of +248 (a list that ends at a null entry) gets slot 202 (`move_to_unknown_list(U, true)`,
+        // 0x2d6930 for a chain g node). The bool argument has no effect.
+        let p = self.partition_of(g);
+        for c in self.g_nodes[g].chains.clone() {
+            self.move_to_unknown_list(p, c, unknown);
+        }
         if last {
             self.add_minimum_constraint(g, g);
             return 1;

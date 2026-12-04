@@ -1133,6 +1133,12 @@ impl<F: Application> System<F> {
     ///
     /// For an internal equal angle.
     ///
+    /// The measures read the dimension data that slot 170 (`compute_dimension_data`) of the d node gives: for a
+    /// renormalised d node, the data of the active member of its ring ([`System::dimension_data_owner`]), which can be
+    /// the partner. Measured with `gdb` in the CAD model of the seed 19814 (size 30): a renormalised point-line
+    /// DISTANCE that is not active has the roots 1 and 1, its active partner the roots 2 and 2, and `dm_residual`
+    /// reads the partner (the residual is negated).
+    ///
     /// A TANGENT whose data has a specified alignment goes to `write_fa_residual` (`fa_residual`, 0x4c00a0) before the other paths. A
     /// renormalised DIRECTED_DISTANCE with the byte +377 clear takes the component k of `directed_vector(true)`
     /// ([`System::d_directed_vector`]) as its target.
@@ -1194,10 +1200,12 @@ impl<F: Application> System<F> {
             return;
         }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
-        // Slot 170 of the d node (vtable +1360) before the loop: the reads of a renormalised d node.
+        // Slot 170 of the d node (vtable +1360) before the loop: the reads of a renormalised d node. The measures read
+        // the data that the slot gives: the data of the active member of the ring of a renormalised d node.
         self.compute_dimension_data_reads(d_id);
         let d = &self.d_nodes[d_id];
-        if d.data.kind == ConstraintKind::TANGENT && d.data.flags & flags::ALIGNMENT_SPECIFIED != 0 {
+        let data = &self.d_nodes[self.dimension_data_owner(d_id)].data;
+        if data.kind == ConstraintKind::TANGENT && data.flags & flags::ALIGNMENT_SPECIFIED != 0 {
             self.write_fa_residual(row, d_id, r);
             return;
         }
@@ -1232,9 +1240,9 @@ impl<F: Application> System<F> {
                 continue;
             };
             let k = i32::try_from(k).unwrap_or(i32::MAX);
-            self.dm_residual_reads(d.data.kind, g1, g2);
+            self.dm_residual_reads(data.kind, g1, g2);
             let curve = |first| self.curve_end_point(d_id, [g1, g2], first);
-            let measure = dm_residual_with_curve(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative, curve);
+            let measure = dm_residual_with_curve(&v1, &v2, data.kind, data.roots[1], k, res.relative, curve);
             let (measure, target) = if internal {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
             } else if directed {
@@ -1323,7 +1331,7 @@ impl<F: Application> System<F> {
         };
         let [g1, g2] = self.d_ends(d_id);
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-        r[number] = self.fa_residual(&b1, &b2, &self.d_nodes[d_id].data);
+        r[number] = self.fa_residual(&b1, &b2, &self.d_nodes[self.dimension_data_owner(d_id)].data);
     }
 
     /// `DCM2_derivatives::fa_residual(g1, g2, data)` (0x4c00a0): the residual of a TANGENT with a specified alignment.
@@ -1397,19 +1405,21 @@ impl<F: Application> System<F> {
         let localising =
             self.use_hp_for_deriv_and_residual(s, d_id) || self.solving_mode_localising(self.partition_of_d(d_id));
         let root = d.circle_roots[1];
-        let target = d.data.value();
+        // The data of slot 170 (vtable +1360): the data of the active member of the ring of a renormalised d node.
+        let data = &self.d_nodes[self.dimension_data_owner(d_id)].data;
+        let target = data.value();
         for &number in &row.numbers {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
             // The measure of `dm_residual` is not used, but it reads a part child (measured with `gdb` in the CAD
             // model of the seed 15921, size 30: the direction, then the base point, before `gm_is_outside_circle`).
-            self.dm_residual_reads(d.data.kind, g1, g2);
-            let (ok, m, side) = dm_residual_distance(&b1, &b2, &d.data, root, globals, tol, localising);
+            self.dm_residual_reads(data.kind, g1, g2);
+            let (ok, m, side) = dm_residual_distance(&b1, &b2, data, root, globals, tol, localising);
             let measure = if ok {
                 m
             } else {
-                dm_measured_distance(root, &b1, &b2, true, &d.data, &globals.view, (res.linear, res.angular))
+                dm_measured_distance(root, &b1, &b2, true, data, &globals.view, (res.linear, res.angular))
             };
             if !side {
                 s.flag_378.set(true);
