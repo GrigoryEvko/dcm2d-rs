@@ -258,7 +258,13 @@ impl<F: Application> System<F> {
     /// constructor `DCM2_dimension_data` (0x383d00). O(1).
     ///
     /// The callbacks are the ones of [`Self::encode_help_points`]: none for two geometries that are not curves.
-    fn new_dd_from_hps(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> DimensionData {
+    pub(super) fn new_dd_from_hps(
+        &mut self,
+        ad: AppPtr,
+        kind: ConstraintKind,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) -> DimensionData {
         let code = self.encode_help_points(ad, kind, g1, g2);
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let mut data = DimensionData::new(kind, !ad.is_null(), 0.0, 0, None, Some(kinds));
