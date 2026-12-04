@@ -13,7 +13,7 @@ use dcm_types::enums::DraggingResult;
 use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
-use super::nodes::{Bond, DNode, GNode};
+use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -384,6 +384,11 @@ impl<F: Application> System<F> {
             kind & !9 == 0 && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
+        if self.my_set(g).is_some() {
+            self.set_member_drag_transform(g, a4);
+            self.drag_transform_tail(g, kind, t, value);
+            return;
+        }
         if self.drag_partner(g).is_some() {
             let k = self.globals.apply_state.slot();
             let saved = self.geometry(g).slots.slots[k];
@@ -407,9 +412,7 @@ impl<F: Application> System<F> {
             let moves = if self.unmovable(x) {
                 self.drag_status(x) == DRAG_RESET
             } else {
-                self.s_status(x) == RESOLVED
-                    && self.geometry(x).type_bit & SET_TYPE_BITS == 0
-                    && (a4 || self.g_nodes[x].root_number != -1)
+                self.s_status(x) == RESOLVED && self.my_set(x).is_none() && (a4 || self.g_nodes[x].root_number != -1)
             };
             if moves {
                 self.set_forward_transform(x, t);
@@ -417,6 +420,47 @@ impl<F: Application> System<F> {
             }
         }
         self.drag_transform_tail(g, kind, t, value);
+    }
+
+    /// The part of [`Self::set_drag_transform`] (0x430690, decompiled lines 410 thru 452) for a node `g` with a set
+    /// (`my_set(false)`) and the drag types 0, 1, 8, and 9. The node itself gets no transform. O(1).
+    ///
+    /// 1. A node with a drag partner gives T to the geometry of the partner.
+    /// 2. Without `a4`, nothing more.
+    /// 3. A node with a translation-only line or a rotating line gives T to the geometry of the line, and becomes
+    ///    incremental.
+    /// 4. Else, if the set has the geometry type 10 (`my_set(true)`), is not fixed (+140 is not 0), and has no fixed
+    ///    member (slot 87, `contains_fixed`: `n_fixed` +568 is more than 0), slot 108 of the set
+    ///    (`DCM2_set_g_node::set_drag_transform`, 0x9641b0) moves the set.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 2269: the dragged control point of a spline in the internal
+    /// rigid set of the spline gets no transform.
+    ///
+    /// # Panics
+    ///
+    /// For the steps 1, 3, and 4 (task K.5).
+    fn set_member_drag_transform(&mut self, g: Id<GNode>, a4: bool) {
+        assert!(
+            self.drag_partner(g).is_none(),
+            "the drag partner of a member of a set in set_drag_transform (0x430690) comes with task K.5"
+        );
+        if !a4 {
+            return;
+        }
+        assert!(
+            self.drag_trans_only_line(g).is_none() && self.drag_rotating_line(g).is_none(),
+            "the drag line of a member of a set in set_drag_transform (0x430690) comes with task K.5"
+        );
+        let Some(set) = self.my_set(g) else {
+            return;
+        };
+        let moves = self.geometry(set).kind.0 == 10
+            && self.g_nodes[set].fixed != FixedState::FIXED
+            && self.app_set_data(set).fixed_members <= 0;
+        assert!(
+            !moves,
+            "DCM2_set_g_node::set_drag_transform (0x9641b0) of the set of a dragged member comes with task K.5"
+        );
     }
 
     /// Slot 108 of each split child of `g` (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0 until the null
@@ -806,7 +850,7 @@ impl<F: Application> System<F> {
     /// 1. Slot 107 (`satisfied(1, 1, 0)`) of the d node of each active bond ([`Self::failing_bond_constraints`]).
     /// 2. With slot 120 (`a_resolved_set`), the d node of each support ([`Self::failing_support_constraints`]).
     /// 3. With slot 55 (`system(false)`) false, slot 309 (`variable_g`) and `cf_of_variable_v` (0xb7c300): the v node
-    ///    of the cf node of a variable. The port does not measure it (refer to the comment in the code).
+    ///    of the cf node of a variable ([`Self::failing_variable_constraint`]).
     /// 4. Slot 26 (`glist`): the member list of a set g node gets the same function. The base function (0x5f0fd0)
     ///    gives null for the other classes. Measured with `gdb` in the generated wide model of seed 15376 (the first
     ///    drag): the members of the internal rigid set of a spline ask a DISTANCE and a PERPENDICULAR, which read the
@@ -826,7 +870,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a chain variable (task K.6c), and for the panics of the measures.
+    /// For the panics of the measures.
     #[must_use]
     pub fn failing_constraints(&self, list: Id<crate::model::list::NodeList<GNode>>) -> bool {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -842,14 +886,9 @@ impl<F: Application> System<F> {
             if self.failing_bond_constraints(g) || self.failing_support_constraints(g) {
                 return true;
             }
-            // Slot 55 (`system(false)`) and slot 309 (`variable_g`): only a `DCM2_variable_g_node` has a variable. The
-            // v node of its cf node (`variable_v`, 0xb7c0c0) is not ported, thus the port assumes that it is satisfied
-            // after the compute, as before the port of this function.
-            // TODO(task K.6c): port `DCM2_variable_g_node::variable_v` and ask slot 107 of its cf node.
-            assert!(
-                !self.is_variable_g(g) || self.is_public_variable(g),
-                "failing_constraints (0x4359f0) of the variable of a chain comes with task K.6c"
-            );
+            if !self.system_node(g) && self.failing_variable_constraint(g) {
+                return true;
+            }
             if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members)
                 && self.failing_constraints(members)
             {
@@ -882,6 +921,32 @@ impl<F: Application> System<F> {
             crate::numeric::subdiagram::VRecord::V(super::nodes::VNode::R(r)) => !self.r_node_satisfied(r),
             crate::numeric::subdiagram::VRecord::E(e) => !self.e_node_satisfied(e),
         })
+    }
+
+    /// Step 3 of [`Self::failing_constraints`] for the node `g`, after the test of slot 55 (`system(false)`): `true` if
+    /// slot 107 (`satisfied(1, 1, 0)`) of the v node of the cf node of the variable of `g` is false. O(1), plus the
+    /// measure.
+    ///
+    /// Slot 309 (`variable_g`) gives the node only for a `DCM2_variable_g_node`. `cf_of_variable_v` (0xb7c300) gives
+    /// the cf node (+128) of `variable_v` (0xb7c0c0), and slot 107 of its v node (+56) follows (0x435ad7 thru
+    /// 0x435aea). `variable_v` skips the e nodes, thus the v node is the d node of a dimension variable or of the
+    /// variable of a chain, or the r node of a variable from `DCM_add_vr` (refer to `variable_g_v_node`). A free
+    /// variable has no v node. The port does not read a v node of the rho variable of a conic.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 20646 (the second drag sub-step of `DCM_dynamic_evaluateg` at
+    /// the step 1187): slot 107 of the DISTANCE d node of a variable gives 0 from 0x435aea, thus `compute_incrementally`
+    /// runs `compute_incremental_core` again.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::bond_d_node_satisfied`] and [`Self::r_node_satisfied`].
+    #[must_use]
+    pub fn failing_variable_constraint(&self, g: Id<GNode>) -> bool {
+        match self.variable_g_v_node(g) {
+            Some((super::nodes::VNode::D(d), _)) => !self.bond_d_node_satisfied(d),
+            Some((super::nodes::VNode::R(r), _)) => !self.r_node_satisfied(r),
+            None => false,
+        }
     }
 
     /// Step 1 of [`Self::failing_constraints`] for the node `g`: `true` if slot 107 (`satisfied(1, 1, 0)`) of the d

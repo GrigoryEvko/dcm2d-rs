@@ -390,7 +390,7 @@ impl<F: Application> System<F> {
         let no_centre = |x: Option<Id<DNode>>| star_d(x).is_some_and(|x| !self.star_active_centre(x));
         let act = !hits.contains(&d)
             && self.d_nodes[d].flags & D_FLAG_2 == 0
-            && self.symmetric_help_points(ladder.p, first, h)
+            && self.symmetric_help_points(ladder.p, first, h, rung.axis)
             && !(self.d_nodes[d].kind == ConstraintKind::COINCIDENT && (no_centre(rung.d1) || no_centre(rung.d2)))
             && self.prune_symmetric_parameters(ladder.p, h);
         if act {
@@ -669,7 +669,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`relaxed_hps`] and of the help vector of an end with a help parameter (task B.3).
-    fn build_symmetric_hp(&self, g: Id<GNode>, s: Id<GNode>, axis: Id<GNode>, d: Id<DNode>) -> Vec2 {
+    pub(super) fn build_symmetric_hp(&self, g: Id<GNode>, s: Id<GNode>, axis: Id<GNode>, d: Id<DNode>) -> Vec2 {
         let data = self.d_nodes[d].data;
         let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let class = self.g_nodes[ends[0]].identity_class;
@@ -733,6 +733,11 @@ impl<F: Application> System<F> {
     /// point dimension of [`Self::build_symmetric_dimension`]: the d node constructor (0x405980) gives each end with a
     /// help point of the dimension a help vector whose source is that help point (`new_dd_from_hps`, 0x405580), then
     /// slot 39 (`just_constructed`) and slot 51 (`initialise`), as [`Self::make_constraint`]. O(1).
+    ///
+    /// The ends exist before `just_constructed`: its `DCM2_dimension_data::initialise` refreshes each end
+    /// (`update_hp_cache(end, false)`), which gives the help vector the vector of its source. The root of the d node
+    /// (`set_circle_root`) then reads that vector. Measured with `gdb` in the COMSOL model 8742: the TANGENT d nodes
+    /// of `propagate_ladder` have the root 79 at `classify_help_point_type`, and the help point class 0.
     fn make_constraint_with_help_vectors(
         &mut self,
         s1: Id<GNode>,
@@ -742,7 +747,6 @@ impl<F: Application> System<F> {
         sources: [Option<VectorEnd>; 2],
     ) -> Id<DNode> {
         let d = self.construct_plain_d_node(s1, s2, kind, list);
-        self.just_constructed(d);
         let ends = [s1, s2].map(|g| self.geometry(g).kind);
         let data = &mut self.d_nodes[d].data;
         for (i, source) in sources.into_iter().enumerate() {
@@ -752,6 +756,7 @@ impl<F: Application> System<F> {
                 data.vector_source[i] = Some(source);
             }
         }
+        self.just_constructed(d);
         self.initialise_new_d_node(d);
         self.prune_new_identity(s1, s2, d);
         d

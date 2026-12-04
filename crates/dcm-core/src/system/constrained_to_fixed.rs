@@ -77,7 +77,7 @@
 //! ### The present stops of step 2
 //!
 //! - `DCM2_equal_scalar::set_size` in `solve_equiv_match` (0x4da4c5)
-//! - The circle of three bonds of `solve_simultaneous_case` (`DCM2_variable_circle_set_g_g_g_root`)
+//! - The numeric subdiagram of a circle whose three bonds give the root −1 in `solve_simultaneous_case`
 //! - `DCM2_t_make_centre_cpatterned` and `DCM2_t_make_angle_cpatterned` in `analyse_circular_pattern`, and the tests
 //!   of two lines of a circular pattern (slots 179 and 180 of `DCM2_circular_pattern`)
 //! - `DCM2_t_make_centre_lpatterned` of a line in `analyse_linear_pattern` (`t_lpos_l_lpattern`)

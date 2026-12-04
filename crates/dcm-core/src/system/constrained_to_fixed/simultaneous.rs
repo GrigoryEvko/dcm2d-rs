@@ -36,7 +36,11 @@ impl<F: Application> System<F> {
     ///    (slot 29) until the end, except an equal size of the identity class of an equal size before it.
     /// 4. f 2: T from `DCM2_rigid_set_g_g_root(b1, b2, false)` and `DCM2_rigid_set_g_g_compute(b1, b2, root, false,
     ///    false, T)` (no compute for the root −1). A point g with a point at b1 and `prune_occ_point_case(b1, b2)`
-    ///    gives 0. f 3: `DCM2_variable_circle_set_g_g_g_root`. Each other f gives −1.
+    ///    gives 0. f 3: `DCM2_variable_circle_set_g_g_g_root(g, b1, b2, b3, null, false, null)` (0x9474c0,
+    ///    [`Self::variable_circle_set_g_g_g_root`]), and with a root that is not −1,
+    ///    `DCM2_variable_circle_set_g_g_g_compute(g, b1, b2, b3, root, false, T, null)` (0x2fbad0,
+    ///    [`Self::variable_circle_set_g_g_g_compute`]). The root −1 of a node that is not a circle (the types 2 and
+    ///    12) is a failure. Each other f gives −1.
     /// 5. With a failure: −1. Else `transform_stack(identicals, T)`, `fix_and_solve_identity(g, X)`, each node of X,
     ///    from the top, that is not of the identity class of `g` goes onto `solved`, and each bond from the top gets
     ///    `mark_single_bond_used` and goes onto `used`. Each bond of R, from the top, goes to `analyse_bond`: 2, 3,
@@ -45,9 +49,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the entry of `DCM2_variable_circle_set_g_g_g_root` (three bonds), which the port does not have: task K.3. A
-    /// linear pattern node (the type 16)
-    /// goes to [`Self::ctf_solve_linear_pattern_simultaneous`] after the test of the bond count.
+    /// At the entry of the numeric subdiagram of a circle whose three bonds give the root −1 (`collect_members` with
+    /// the three bonds, `estimate_size`, and `compute(0, 1, 1, 1)`), which the port does not have: task K.3. Also
+    /// where the root and the compute of the three bonds panic. A linear pattern node (the type 16) goes to
+    /// [`Self::ctf_solve_linear_pattern_simultaneous`] after the test of the bond count.
     pub(super) fn ctf_solve_simultaneous_case(
         &mut self,
         g: Id<GNode>,
@@ -145,10 +150,22 @@ impl<F: Application> System<F> {
                 }
                 status != TStatus::Failed
             }
-            3 => not_ported(
-                "DCM2_variable_circle_set_g_g_g_root in solve_simultaneous_case",
-                0x4f_323f,
-            ),
+            3 => {
+                let h = [top(bonds, 0), top(bonds, 1), top(bonds, 2)];
+                let root = self.variable_circle_set_g_g_g_root(g, h, false);
+                if root == -1 {
+                    if matches!(self.geometry(g).kind.0, 2 | 12) {
+                        not_ported(
+                            "the numeric subdiagram (collect_members of the three bonds, then compute) of a circle \
+                             with no root in solve_simultaneous_case",
+                            0x4f_3263,
+                        );
+                    }
+                    false
+                } else {
+                    self.variable_circle_set_g_g_g_compute(g, h, root, false, &mut t) != TStatus::Failed
+                }
+            }
             _ => false,
         };
         // 0x4f2b9e: the statuses go back after the construction, and again at the end (0x4f2df3).
@@ -201,11 +218,12 @@ impl<F: Application> System<F> {
 
     /// The end with the result −1 (`LABEL_112`, 0x4f2f89): `DCM2_dimension_data::reset_given(x)` (0x384c80) for the
     /// two geometries x of each bond of the construction, the own node (h +8 +24) first, then the other node (the pair
-    /// h +64). A geometry with a type bit of 0xA703800 (+28) has no reset. The construction is the two bonds
-    /// `construction` from the top for f 2. With no bond in the construction (each other f) the result is −1. O(1).
+    /// h +64). A geometry with a type bit of 0xA703800 (+28) has no reset. The construction is the bonds
+    /// `construction` from the top: two for f 2 (b1 and b2), three for f 3 (b1, b2, and b3). With no bond in the
+    /// construction (each other f) the result is −1. O(1).
     fn ctf_simultaneous_failure(&mut self, freedoms: i32, construction: &[Id<Bond>]) -> i32 {
-        if freedoms == 2 {
-            for &h in construction.iter().take(2) {
+        if matches!(freedoms, 2 | 3) {
+            for &h in construction {
                 let d = self.bonds[h].d_node;
                 for x in [self.bonds[h].g_node, self.other_node(h)] {
                     if self.geometry(x).type_bit & 0xA70_3800 == 0 {
@@ -321,5 +339,67 @@ impl<F: Application> System<F> {
             prune.push(d1);
         }
         identical
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// The fixed points 1 at (0, 0), 2 at (4, 0), and 3 at (0, 2), and the free circle 4 at (1, 1) with the radius
+    /// 0.5, with a COINCIDENT from each point to the circle. The circle through the three points has the centre
+    /// (2, 1) and the radius √5. The result is the system, the circle, and the three bonds of the circle.
+    fn circle_on_three_points() -> (System<TestApp>, Id<GNode>, Vec<Id<Bond>>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([4.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([0.0, 2.0]));
+        app.shapes.insert(4, Shape::Circle([1.0, 1.0], 0.5));
+        for d in [10, 11, 12] {
+            app.dimensions.insert(d, (DType::Coincident, 0.0));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let points = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let circle = s.add_g(AppPtr::from_addr(4)).expect("a circle");
+        let d_nodes: Vec<Id<DNode>> = [10, 11, 12]
+            .iter()
+            .zip(points)
+            .map(|(&d, p)| s.add_d(AppPtr::from_addr(d), p, circle).expect("a coincident"))
+            .collect();
+        for p in points {
+            s.fix(p);
+        }
+        s.partition();
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let bonds = d_nodes
+            .iter()
+            .map(|&d| {
+                let [h1, h2] = s.d_nodes[d].bonds;
+                if s.bonds[h1].g_node == circle { h1 } else { h2 }
+            })
+            .collect();
+        (s, circle, bonds)
+    }
+
+    /// The three bonds of a free circle with three freedoms: `DCM2_variable_circle_set_g_g_g_root` and
+    /// `DCM2_variable_circle_set_g_g_g_compute` move the circle through the three fixed points, and each d node is
+    /// used.
+    #[test]
+    fn three_coincident_points_solve_a_circle() {
+        let (mut s, circle, mut bonds) = circle_on_three_points();
+        assert_eq!(s.g_nodes[circle].freedoms, 3);
+        let (mut used, mut prunes, mut solved) = (Vec::new(), Prunes::default(), Vec::new());
+        let result = s.ctf_solve_simultaneous_case(circle, &mut bonds, &[circle], &mut used, &mut prunes, &mut solved);
+        assert_eq!(result, 1);
+        assert_eq!(used.len(), 3);
+        assert!(used.iter().all(|&d| s.d_nodes[d].number & 1 != 0));
+        let view = s.bond_globals().view;
+        let geometry = s.bond_geometry(circle);
+        let centre = geometry.value(&view);
+        assert!((centre - d3u::geom::Vec2::new(2.0, 1.0)).length() < 1e-9, "{centre:?}");
+        assert!((geometry.radius(&view) - d3u::maths::sqrt(5.0)).abs() < 1e-9);
     }
 }

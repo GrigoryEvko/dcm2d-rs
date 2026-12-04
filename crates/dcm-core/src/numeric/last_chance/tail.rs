@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::{LastChance, LcReturn, not_ported};
+use super::{LastChance, LcReturn};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::numeric::subdiagram::VRecord;
@@ -158,8 +158,8 @@ impl<F: Application> System<F> {
     /// 1. A node with the flag B gets slot 214 (`activate_transient_bonds`) and loses the flag.
     /// 2. A node with the flag A gets slot 54 (`reset_positioned_splits`) and slot 101 (`reset_status`), and then the
     ///    compute: `compute_node(node, normal, incremental, status_only)` ([`Self::compute_node`]), or
-    ///    `recompute_chain` for a chain (the type 22). A failure makes the result `false`, and without `status_only`
-    ///    it clears +2813.
+    ///    [`Self::recompute_chain`] for a chain (the type 22), with no try of a last chance. A failure makes the
+    ///    result `false`, and without `status_only` it clears +2813.
     ///
     /// Slot 54 is empty for a plain node and a resolved set. The markers have their own slot 54 (0x9b4af0 and
     /// 0x9b1a10), which calls slot 53 (`reset_positioned`) of the split nodes: that slot clears the "positioned" flag
@@ -169,8 +169,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a chain: `DCM2_chain_g_node::recompute_chain` comes with task N.6, part b. Also where `compute_node`
-    /// panics.
+    /// Where `compute_node` and `recompute_chain` panic.
     fn lc_compute_flagged(
         &mut self,
         p: Id<Partition>,
@@ -191,14 +190,11 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.set_node_status(g, RESOLVED);
-            if self.geometry(g).kind.0 == CHAIN {
-                not_ported(
-                    "DCM2_chain_g_node::recompute_chain in lc_compute_flagged",
-                    0x67_1790,
-                    "N.6 (part b)",
-                );
-            }
-            let computed = self.compute_node(p, g, normal, incremental, status_only);
+            let computed = if self.geometry(g).kind.0 == CHAIN {
+                self.recompute_chain(g, normal, incremental)
+            } else {
+                self.compute_node(p, g, normal, incremental, status_only)
+            };
             self.mark_computed(p, g, computed);
             if !computed {
                 ok = false;

@@ -14,6 +14,8 @@
 //! (refer to `drag_radius`). A translated line or ellipse gets a translation-only line (refer to `drag_trans_only`),
 //! and a dragged ellipse gets a point partner and, for a rotation, a rotating line (refer to `drag_ellipse`).
 
+use std::collections::{HashMap, HashSet};
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
@@ -56,6 +58,18 @@ const OFFSET_TYPE_BITS: u32 = 0xF0000;
 
 /// The type bits of the circles (`DCM2_geometry::reset_inversion_flag_cache`, 0x663690).
 const CIRCLE_TYPE_BITS: u32 = 0x404;
+
+/// `DCM2_set_freedom_info` (0x20 bytes, the value of the hash table +1056 of `DCM2_dragged_geometry_analyser`) of
+/// one set: the drags of the members of the set in one `prepare_for_resolve`. The set itself (+0) is the key.
+#[derive(Clone, Copy, Debug, Default)]
+struct SetFreedomInfo {
+    /// The first position drag (+8)
+    first: Option<Id<GNode>>,
+    /// The second position drag, or the first dragged line (+16)
+    second: Option<Id<GNode>>,
+    /// The radius, scale, or offset distance drag (+24)
+    value: Option<Id<GNode>>,
+}
 
 /// `DCM2_drag_data` (80 bytes at g node +328, constructor 0x42dcf0) for the slice.
 ///
@@ -406,32 +420,118 @@ impl<F: Application> System<F> {
     /// Step 13 of `prepare_for_resolve` (0x64eaf0): for each drag that `DCM2_dragged_geometry_analyser::add`
     /// (0x42a850) accepts, `apply_drag`. O(n) in the drags.
     ///
-    /// The analyser accepts each node with no set. The flag of the `DCM2_auto_reset_flag` that each node gets has no
-    /// effect after the step.
+    /// The analyser accepts each node with no set, and gives a member of a set to the `DCM2_set_freedom_info` of its
+    /// set (`set_freedom_info_add`). After `apply_drag`, the node gets the flag of the `DCM2_auto_reset_flag`
+    /// of the step: a second drag of the same node then goes past the tests of the unmovable nodes in
+    /// [`Self::apply_drag_flagged`].
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 2269: the drag of a control point of a spline in the
+    /// internal rigid set of the spline goes to `DCM2_set_freedom_info::add` (0x42a6c0) with an empty info, which gives
+    /// 1. Then `apply_drag` gives the control point the drag status 4 and does not move it.
     ///
     /// # Panics
     ///
-    /// For a member of the internal rigid set of a spline (`process_spline_and_set_stack`, 0x9a1ad0): the analyser
-    /// (`DCM2_set_freedom_info::add`, 0x42a6c0) and the drag of a member of a set come with task C.1gm. Measured in the
-    /// `wide` model of the seed 5618: the original does not move the dragged control point.
+    /// Where [`Self::apply_drag_flagged`] panics.
     pub fn apply_drags(&mut self, p: Id<Partition>) {
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
+        let mut infos: HashMap<Id<GNode>, SetFreedomInfo> = HashMap::new();
+        let mut flagged: HashSet<Id<GNode>> = HashSet::new();
         for (g, kind) in pairs {
-            assert!(
-                self.my_set(g).is_none_or(|s| !self.system_node(s)),
-                "the drag of a member of the internal rigid set of a spline (DCM2_set_freedom_info::add, 0x42a6c0) \
-                 comes with task C.1gm"
-            );
-            self.apply_drag(g, kind);
+            let accepted = match self.my_set(g) {
+                None => true,
+                Some(set) => {
+                    let mut info = infos.remove(&set).unwrap_or_default();
+                    let accepted = self.set_freedom_info_add(set, &mut info, g, kind);
+                    infos.insert(set, info);
+                    accepted
+                }
+            };
+            if accepted {
+                self.apply_drag_flagged(g, kind, flagged.contains(&g));
+                flagged.insert(g);
+            }
         }
     }
 
-    /// `DCM2_g_node::apply_drag(type, flag)` (0x433fe0) for a node with no set and the drag type 0 or 1.
+    /// `DCM2_set_freedom_info::add(g, type)` (0x42a6c0) of the info of the set `set`: `true` if the drag of the member
+    /// `g` goes to `apply_drag`. O(1).
     ///
-    /// A node with a type bit of 0xA703800 does not change. A node that cannot move (slot 94, `unmovable`) gets the
-    /// drag status 4. Else the status 3 and the switch on the drag type: for the types 0 and 1 with no angular freedom
-    /// (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. For
+    /// The info keeps the first position drag (+8), the second position drag or the line (+16), and the value drag
+    /// (+24) of the set.
+    ///
+    /// 1. With the two position drags, a set of the geometry type 10 or a value drag gives `false`.
+    /// 2. A radius, scale, or offset distance drag (`dragging_radius`, the types 2 thru 4 and 8, the type 6, and the
+    ///    type 5) becomes the value drag if there is none (`true`), else `false`.
+    /// 3. A drag that is not a position drag (`dragging_position`: the types 0, 1, 8, and 9) gives `true`.
+    /// 4. A line: with no second drag, it becomes the second drag (`true`). A line parallel to the second drag
+    ///    (`DCM2_g_node::parallel`, the parallel class +148) gives `false`. Else `true`, and it becomes the first drag
+    ///    if there is none.
+    /// 5. A node with a type bit of 0xA703800 gives `true`. With no first drag, the node becomes the first drag
+    ///    (`true`). A node of the identity class (+144, more than 0) of the first drag, or concentric to it (the
+    ///    concentric class +152), gives `false`. Else the node becomes the second drag if there is none. The result
+    ///    is `true`.
+    fn set_freedom_info_add(&self, set: Id<GNode>, info: &mut SetFreedomInfo, g: Id<GNode>, kind: i32) -> bool {
+        if info.second.is_some() && info.first.is_some() && (self.geometry(set).kind.0 == 10 || info.value.is_some()) {
+            return false;
+        }
+        if dragging_radius(kind) || kind == 6 || kind == 5 {
+            if info.value.is_none() {
+                info.value = Some(g);
+                return true;
+            }
+            return false;
+        }
+        if kind & !9 != 0 {
+            return true;
+        }
+        if self.geometry(g).kind == GeometryKind::LINE {
+            let Some(second) = info.second else {
+                info.second = Some(g);
+                return true;
+            };
+            if self.same_parallel_class(second, g) {
+                return false;
+            }
+            if info.first.is_none() {
+                info.first = Some(g);
+            }
+            return true;
+        }
+        if self.geometry(g).is_not_geometry() {
+            return true;
+        }
+        let Some(first) = info.first else {
+            info.first = Some(g);
+            return true;
+        };
+        let class = self.g_nodes[first].identity_class;
+        if (class > 0 && class == self.g_nodes[g].identity_class) || self.concentric(first, g) {
+            return false;
+        }
+        if info.second.is_none() {
+            info.second = Some(g);
+        }
+        true
+    }
+
+    /// `DCM2_g_node::apply_drag(type, flag)` (0x433fe0) with a node that has no flag of the step: refer to
+    /// [`Self::apply_drag_flagged`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::apply_drag_flagged`].
+    pub fn apply_drag(&mut self, g: Id<GNode>, kind: i32) {
+        self.apply_drag_flagged(g, kind, false);
+    }
+
+    /// `DCM2_g_node::apply_drag(type, flag)` (0x433fe0). `flagged` is `true` if the node has the flag of the step.
+    ///
+    /// A node with a type bit of 0xA703800 does not change. A node with no flag gets the drag status 4 and does not
+    /// change if it cannot move (slot 94, `unmovable`), or if the spline count of the global data (+28) is not 0, its
+    /// set has fixed members (`n_fixed`, +568), and a member of the set (from the head of the member list) is a fixed
+    /// spline (the type 5 with +140 equal to 0). Else the status 3 and the switch on the drag type: for the types 0
+    /// and 1 with no angular freedom (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. For
     /// the type 1 with angular freedoms, [`Self::set_drag_translate`]. For the type 2, [`Self::set_drag_radius`] and
     /// the bit 0x800000 of +488. The temporary view mode 0 of the original changes the view only with the manager
     /// globals byte +19, which the mode 0 does not set.
@@ -440,11 +540,11 @@ impl<F: Application> System<F> {
     ///
     /// For a drag type other than 0, 1, and 2. Also where [`Self::set_drag_position`], [`Self::set_drag_rotate`],
     /// [`Self::set_drag_translate`], and [`Self::set_drag_radius`] panic.
-    pub fn apply_drag(&mut self, g: Id<GNode>, kind: i32) {
+    pub fn apply_drag_flagged(&mut self, g: Id<GNode>, kind: i32, flagged: bool) {
         if self.geometry(g).is_not_geometry() {
             return;
         }
-        if self.unmovable(g) {
+        if !flagged && (self.unmovable(g) || self.drag_held_by_fixed_spline(g)) {
             self.set_drag_status(g, DRAG_NOT_APPLIED);
             return;
         }
@@ -460,6 +560,25 @@ impl<F: Application> System<F> {
             }
             _ => panic!("the drag type {kind} in apply_drag (0x433fe0) comes with task K.5"),
         }
+    }
+
+    /// The set test of `apply_drag` (0x434070 thru 0x434100): `true` if the spline count of the global data (+28) is
+    /// not 0, the node has a set (`my_set`), the set has fixed members (`n_fixed`, +568), and a member of the set
+    /// (slot 26, from the head) is a fixed spline (the type 5 with +140 equal to 0). O(m) in the members.
+    fn drag_held_by_fixed_spline(&self, g: Id<GNode>) -> bool {
+        let p = self.partition_of(g);
+        if self.partitions[p].global_data.splines == 0 {
+            return false;
+        }
+        let Some(set) = self.my_set(g) else {
+            return false;
+        };
+        if self.app_set_data(set).fixed_members <= 0 {
+            return false;
+        }
+        self.set_members(set)
+            .into_iter()
+            .any(|m| self.geometry(m).kind == GeometryKind::SPLINE && self.g_nodes[m].fixed == FixedState::FIXED)
     }
 
     /// `DCM2_g_node::set_drag_position(type)` (0x433db0) for a point and a circle. O(n + b), as

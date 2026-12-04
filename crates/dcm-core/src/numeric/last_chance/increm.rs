@@ -58,7 +58,6 @@ impl GetDepWalk<'_> {
 
 /// The slots of `DCM2_lc_get_dep_data` (vtable 0xde72d0).
 impl LcVisitor for GetDepWalk<'_> {
-    const NAME: &'static str = "DCM2_lc_get_dep_data";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }

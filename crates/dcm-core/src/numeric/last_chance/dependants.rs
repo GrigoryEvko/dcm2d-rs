@@ -155,8 +155,6 @@ impl LcFlags {
 /// result of its slot. The walk calls the slots in the sequence of the original, thus a hit with a side effect
 /// (a push, or a byte of the visitor) occurs at the same point.
 pub(super) trait LcVisitor {
-    /// The name of the class of the visitor, for the named stops of the walk
-    const NAME: &'static str;
     /// The g nodes with the flag of the walk (+8 of the visitor)
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>>;
     /// The e nodes with the flag of the walk (+8 of the visitor), which `DCM2_e_node::all_connected` (0x458b10) sets
@@ -244,7 +242,6 @@ struct LcWalk<'a> {
 
 /// The slots of `DCM2_last_chance_data` (vtable 0xde7130). `abort` is the base (0x269aa0), which gives 0.
 impl LcVisitor for LcWalk<'_> {
-    const NAME: &'static str = "DCM2_last_chance_data";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }
@@ -372,38 +369,18 @@ impl<F: Application> System<F> {
         self.g_nodes[g].equal_size.is_some().then_some(g)
     }
 
-    /// Stop for a node of a class that the walk of the port does not have. The walk has a plain node (also a split
-    /// child or parent, whose class is `DCM2_g_node`, measured with `gdb`), a resolved set, and an equal size. O(1).
-    ///
-    /// The angular, position, and radius split children (`DCM2_angular_g_node`, `DCM2_position_g_node`, and
-    /// `DCM2_radius_g_node`) have the base slot 36 (`all_connected`), read with `gdb` in the vtables by the
-    /// coordinator of the port. Thus the walk goes through them as through a plain node.
-    ///
-    /// A variable g node (`DCM2_variable_g_node`, vtable 0xde12b8), the stars (the five classes of `node.star`, also
-    /// the rigid stars), the pattern nodes (`DCM2_linear_pattern_node`, `DCM2_circular_pattern_node`, and
-    /// `DCM2_patt2d_g_node`), and the part children (`DCM2_part_g_node`) have the base slot 36 (0x2834a0, read from
-    /// the vtables of the file), thus the walk goes through them as through a plain node. A variable also has its cf
-    /// list (+344). The numeric nodes (`DCM2_numerical_g_node`), the symmetric pairs, the ladder resolved sets, and
-    /// the split markers (`DCM2_two_point_marker`, `DCM2_one_point_marker`) also have the base slot 36. The chains
-    /// (`DCM2_chain_g_node`) have it too, but their other slots of the last chance are not ported.
-    fn lc_walk_class<V: LcVisitor>(&self, g: Id<GNode>) {
-        let node = &self.g_nodes[g];
-        let class = if node.chain.is_some() { "a chain" } else { "" };
-        if !class.is_empty() {
-            not_ported(
-                &format!("the walk of {} through a node class ({class})", V::NAME),
-                0x60_cc00,
-                "N.6 (part b)",
-            );
-        }
-    }
-
     /// `DCM2_depth_first_recursive_search::next(g, arriving)` (0x26b490): slot 36 (`all_connected`) of `g`. A
     /// resolved set has `DCM2_resolved_set::all_connected` (0x2695d0), an equal size has
     /// `DCM2_equal_size::all_connected` (0x269950), and each other node has `DCM2_g_node_data::all_connected`
     /// (0x5df9b0). O(n + b) for the walk below the node.
+    ///
+    /// The split children (`DCM2_angular_g_node`, `DCM2_position_g_node`, and `DCM2_radius_g_node`), a variable g
+    /// node (`DCM2_variable_g_node`, vtable 0xde12b8), the stars, the pattern nodes, the part children, the numeric
+    /// nodes, the symmetric pairs, the ladder resolved sets, the split markers, and the chains
+    /// (`DCM2_chain_g_node`, vtable 0xda3ed8) have the base slot 36 (0x2834a0, read from the vtables of the file).
+    /// Thus the walk goes through them as through a plain node. The slots of a chain that `g_hit` reads are the
+    /// base slots 120 thru 122, 168, 222, and 252, and slot 58 (`computing_object_type`, 0x2d9f20) gives 10.
     pub(super) fn lc_next<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
-        self.lc_walk_class::<V>(g);
         if self.g_nodes[g].set.is_some() {
             self.lc_set_walk(w, g);
         } else if self.g_nodes[g].equal_size.is_some() {
@@ -810,7 +787,6 @@ impl<F: Application> System<F> {
                 let size = self
                     .equal_size_of_d(d)
                     .expect("an internal equal dimension has an equal size (slot 77)");
-                self.lc_walk_class::<V>(size);
                 self.lc_equal_size_walk(w, size, Some(d));
             }
         }
