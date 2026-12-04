@@ -13,7 +13,7 @@ use dcm_types::enums::DraggingResult;
 use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
-use super::nodes::{Bond, DNode, GNode};
+use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -384,6 +384,11 @@ impl<F: Application> System<F> {
             kind & !9 == 0 && self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
+        if self.my_set(g).is_some() {
+            self.set_member_drag_transform(g, a4);
+            self.drag_transform_tail(g, kind, t, value);
+            return;
+        }
         if self.drag_partner(g).is_some() {
             let k = self.globals.apply_state.slot();
             let saved = self.geometry(g).slots.slots[k];
@@ -407,9 +412,7 @@ impl<F: Application> System<F> {
             let moves = if self.unmovable(x) {
                 self.drag_status(x) == DRAG_RESET
             } else {
-                self.s_status(x) == RESOLVED
-                    && self.geometry(x).type_bit & SET_TYPE_BITS == 0
-                    && (a4 || self.g_nodes[x].root_number != -1)
+                self.s_status(x) == RESOLVED && self.my_set(x).is_none() && (a4 || self.g_nodes[x].root_number != -1)
             };
             if moves {
                 self.set_forward_transform(x, t);
@@ -417,6 +420,47 @@ impl<F: Application> System<F> {
             }
         }
         self.drag_transform_tail(g, kind, t, value);
+    }
+
+    /// The part of [`Self::set_drag_transform`] (0x430690, decompiled lines 410 thru 452) for a node `g` with a set
+    /// (`my_set(false)`) and the drag types 0, 1, 8, and 9. The node itself gets no transform. O(1).
+    ///
+    /// 1. A node with a drag partner gives T to the geometry of the partner.
+    /// 2. Without `a4`, nothing more.
+    /// 3. A node with a translation-only line or a rotating line gives T to the geometry of the line, and becomes
+    ///    incremental.
+    /// 4. Else, if the set has the geometry type 10 (`my_set(true)`), is not fixed (+140 is not 0), and has no fixed
+    ///    member (slot 87, `contains_fixed`: `n_fixed` +568 is more than 0), slot 108 of the set
+    ///    (`DCM2_set_g_node::set_drag_transform`, 0x9641b0) moves the set.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 2269: the dragged control point of a spline in the internal
+    /// rigid set of the spline gets no transform.
+    ///
+    /// # Panics
+    ///
+    /// For the steps 1, 3, and 4 (task K.5).
+    fn set_member_drag_transform(&mut self, g: Id<GNode>, a4: bool) {
+        assert!(
+            self.drag_partner(g).is_none(),
+            "the drag partner of a member of a set in set_drag_transform (0x430690) comes with task K.5"
+        );
+        if !a4 {
+            return;
+        }
+        assert!(
+            self.drag_trans_only_line(g).is_none() && self.drag_rotating_line(g).is_none(),
+            "the drag line of a member of a set in set_drag_transform (0x430690) comes with task K.5"
+        );
+        let Some(set) = self.my_set(g) else {
+            return;
+        };
+        let moves = self.geometry(set).kind.0 == 10
+            && self.g_nodes[set].fixed != FixedState::FIXED
+            && self.app_set_data(set).fixed_members <= 0;
+        assert!(
+            !moves,
+            "DCM2_set_g_node::set_drag_transform (0x9641b0) of the set of a dragged member comes with task K.5"
+        );
     }
 
     /// Slot 108 of each split child of `g` (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0 until the null

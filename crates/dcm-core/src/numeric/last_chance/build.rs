@@ -80,7 +80,6 @@ impl QueryWalk<'_> {
 /// The walks of `x2_comsol_polygon` call only `g_hit` and `d_hit` (measured with `gdb`). The other slots come from
 /// the decompiled code and the disassembly.
 impl LcVisitor for QueryWalk<'_> {
-    const NAME: &'static str = "DCM2_lc_query_dep_data";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }

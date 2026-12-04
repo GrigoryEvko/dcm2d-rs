@@ -196,6 +196,35 @@ impl<F: Application> System<F> {
         self.chain_lengths_agree(&data.members, &data.d_nodes)
     }
 
+    /// `DCM2_chain_g_node::recompute_chain(normal, incremental)` (0x2d9330), which `lc_compute_flagged` (0x671790)
+    /// calls for a chain. The result is the result of the compute. O(n²) in the members, as [`Self::chain_compute`].
+    ///
+    /// 1. `make_passive` (0x4077b0) of the internal d node (+560).
+    /// 2. The two end roots (the qword +552) become −1 for the compute, thus the compute computes no end.
+    /// 3. Slot 185 ([`Self::chain_compute`]) with the bytes (`normal`, 0, `incremental`, 0).
+    /// 4. The end roots get their values again.
+    ///
+    /// # Panics
+    ///
+    /// If the chain has no internal d node, and where [`Self::chain_compute`] panics.
+    pub fn recompute_chain(&mut self, chain: Id<GNode>, normal: bool, incremental: bool) -> bool {
+        let d = self
+            .chain_data(chain)
+            .d_node
+            .expect("DCM2_chain_g_node::recompute_chain (0x2d9330) reads the internal d node (+560)");
+        self.make_passive(d);
+        let roots = std::mem::replace(&mut self.chain_data_mut(chain).end_roots, [-1, -1]);
+        let args = ComputeArgs {
+            normal_pass: normal,
+            transform_propagation: false,
+            incremental,
+            status_only: false,
+        };
+        let computed = self.chain_compute(chain, &args);
+        self.chain_data_mut(chain).end_roots = roots;
+        computed
+    }
+
     /// The length ℓ between the two ends of a chain (0x2d7810 thru 0x2d7c72). O(n) in the d nodes.
     ///
     /// 1. S is the sum of the d nodes, and R their minimum reach ([`sum_and_reach`]). With one member or less, the
