@@ -590,6 +590,6 @@ impl<F: Application> System<F> {
 }
 
 /// `DCM2_d_node::angle(a1)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63, and with `a1` also 49 and 73. O(1).
-const fn d_angle(kind: i32, a1: bool) -> bool {
+pub(super) const fn d_angle(kind: i32, a1: bool) -> bool {
     (a1 && matches!(kind, 49 | 73)) || matches!(kind, 1 | 4 | 5 | 63)
 }

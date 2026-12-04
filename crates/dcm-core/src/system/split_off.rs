@@ -41,8 +41,12 @@ pub struct TwoPointMarker {
     pub split_a: bool,
     /// The second node is split (+569)
     pub split_b: bool,
-    /// The dword +532: the result of `translation_only` of the split object, or 2 for the line set object
+    /// The dword +532: the result of `translation_only` of the split object, or 2 for the line set object. The split
+    /// of a rigid set gives its angle flag.
     pub kind: i32,
+    /// The set (+536) of the split of a rigid set (`split_off_two_point`, 0x965a60), or `None` for a split of
+    /// `DCM2_split`. Only the export reads it.
+    pub set: Option<Id<GNode>>,
 }
 
 /// The data of a `DCM2_renormalise_d_node` (0x160 bytes, constructor 0x40e380).
@@ -1495,7 +1499,13 @@ impl<F: Application> System<F> {
     /// The constructor (0x40e380) writes the renormalised data (+312, +320) before slot 51. Thus the
     /// `DCM2_dynamic_root_update` of `activate` reads slot 170 of the new d node (measured with `gdb` in
     /// `x2_comsol_polygon` at abort 2650: 22 calls, each with a root write on the first bond of the d node).
-    fn add_renormalised_bond(&mut self, a: Id<GNode>, b: Id<GNode>, list: Id<NodeList<DNode>>, kind: i32) -> Id<DNode> {
+    pub(super) fn add_renormalised_bond(
+        &mut self,
+        a: Id<GNode>,
+        b: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+        kind: i32,
+    ) -> Id<DNode> {
         let d = self.construct_plain_d_node(a, b, ConstraintKind(kind), list);
         self.split_nodes.renormalised_ends.insert(d, [a, b]);
         self.split_nodes.renormalised.insert(
@@ -1972,6 +1982,7 @@ impl<F: Application> System<F> {
                 } else {
                     i32::from(translation)
                 },
+                set: None,
             },
         );
         s.markers.push(marker);
@@ -1986,7 +1997,7 @@ impl<F: Application> System<F> {
     /// The constructor `DCM2_two_point_marker` (0x9b2740) and `DCM2_marker_g_node` (0x6af890): a g node of the type
     /// `NOT_GEOMETRY` at the head of the resolved list of `p`, with no creation number. R2 (+544) and its partner R1
     /// get the marker (+328). Return the marker. O(1).
-    fn new_two_point_marker(&mut self, p: Id<Partition>, data: TwoPointMarker) -> Id<GNode> {
+    pub(super) fn new_two_point_marker(&mut self, p: Id<Partition>, data: TwoPointMarker) -> Id<GNode> {
         let marker = self.new_marker_g_node(p);
         self.split_nodes.markers.insert(marker, data);
         let r1 = self.split_nodes.renormalised[&data.split].partner;

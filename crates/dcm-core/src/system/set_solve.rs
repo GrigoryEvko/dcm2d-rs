@@ -130,12 +130,15 @@ impl<F: Application> System<F> {
     ///    of `stack_all_split_sets` (0x604bf0) are only the set itself, which the loop skips.
     ///
     /// The code 0 of a uni- or a bi-scalable set gives `false` with no change. A rigid set (0x966aa0) with a code that
-    /// is not 4 gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21.
+    /// is not 4 gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21. The codes 16 and
+    /// 17 go to [`Self::set_split_off_one_point`], and 18 and 19 to [`Self::set_split_off_two_point`] (the angle flag
+    /// is set for 17 and 19).
     ///
     /// # Panics
     ///
-    /// For a scalable set after the equal parameter pruner (bit 1 of +488), for each other code that is not 4
-    /// (`split_off_set`, 0x966c80, and the split functions of the rigid set), and for a scalable set with members.
+    /// For a scalable set after the equal parameter pruner (bit 1 of +488), for the codes 20 (`split_off_line_set`,
+    /// 0x962dc0) and 21 (`unsplit_translation_only`, 0x95f120) of a rigid set, for each code of a scalable set that is
+    /// not 4 (`split_off_set`, 0x966c80), for a scalable set with members, and where the split functions panic.
     pub(crate) fn set_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let _ = unknown;
         let kind = self.app_set_data(g).kind;
@@ -154,13 +157,18 @@ impl<F: Application> System<F> {
             return false;
         }
         if kind == SetKind::Rigid && code != 4 {
-            let split = match code {
-                16 | 17 => "split_off_one_point (0x962460)",
-                18 | 19 => "split_off_two_point (0x965a60)",
-                20 => "split_off_line_set (0x962dc0)",
-                _ => "unsplit_translation_only (0x95f120)",
+            return match code {
+                16 | 17 => self.set_split_off_one_point(p, g, code == 17, unknown),
+                18 | 19 => self.set_split_off_two_point(p, g, code == 19, unknown),
+                20 => panic!(
+                    "split_off_line_set (0x962dc0) of DCM2_set_g_node::resolve (0x966aa0) with the code 20 comes \
+                     with task C.1ev"
+                ),
+                _ => panic!(
+                    "unsplit_translation_only (0x95f120) of DCM2_set_g_node::resolve (0x966aa0) with the code 21 \
+                     comes with task C.1ev"
+                ),
             };
-            panic!("{split} of DCM2_set_g_node::resolve (0x966aa0) with the code {code} comes with task C.1ev");
         }
         assert!(
             code == 4,

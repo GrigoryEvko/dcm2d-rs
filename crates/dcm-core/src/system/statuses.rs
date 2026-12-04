@@ -775,27 +775,33 @@ impl<F: Application> System<F> {
         self.keep_worse_g_node_status(g, status);
     }
 
-    /// `DCM2_split_child_data::set_output_status(s)` (0x9aef50) of the split child `g` of `parent`: slot 68 of the
-    /// parent ([`Self::set_output_status`]) gets `s`. O(1).
+    /// `DCM2_split_child_data::set_output_status(s)` (0x9aef50) of the split child `g` of `parent`. O(d) in the depth
+    /// of the split parents.
     ///
-    /// The steps that the port does not have, with a named panic: a frozen child (+140 = 1, the decompiled lines 35 to
-    /// 56: `G_FROZEN` to a free node of the parent), and a child in a set (`my_set`, the lines 90 to 132: the status
-    /// of the parent to the set). `make_split_child` gives the child the fixed state 2 (free), and the port stops for
-    /// a parent in a set.
+    /// 1. A frozen child (+140 is 1) whose original (slot 62 of the parent: the root of the split parents) is free
+    ///    (+140 is 2) gives `G_FROZEN` to slot 68 of the original. The split of a rigid set makes such a child
+    ///    (`split_off_one_point`, 0x962460).
+    /// 2. Slot 68 of the parent ([`Self::set_output_status`]) gets `s`.
+    /// 3. A child in a set (`my_set`, the member of a split of a rigid set) gives the public status of its parent
+    ///    (+496) to slot 68 of the set, if that status is not 1 (`G_FIXED`) and not 2 (`G_FROZEN`).
     ///
-    /// # Panics
-    ///
-    /// For a frozen child and for a child in a set.
+    /// Measured with `gdb` in the `wide` model of the seed 16416 (step 20): the split child of the spline 10 is a
+    /// member of the internal set of a whole lock, and the status 10 of the spline goes to the set and then to the
+    /// control points (`set_set_status`).
     pub fn split_child_set_output_status(&mut self, g: Id<GNode>, parent: Id<GNode>, s: i32) {
-        assert!(
-            self.g_nodes[g].fixed != FixedState::FROZEN,
-            "DCM2_split_child_data::set_output_status (0x9aef50) of a frozen split child comes with task X.6"
-        );
+        if self.g_nodes[g].fixed == FixedState::FROZEN {
+            let original = self.split_root(parent);
+            if self.g_nodes[original].fixed == FixedState::FREE {
+                self.set_output_status(original, G_FROZEN);
+            }
+        }
         self.set_output_status(parent, s);
-        assert!(
-            self.g_nodes[g].set.is_none(),
-            "DCM2_split_child_data::set_output_status (0x9aef50) of a split child in a set comes with task X.6"
-        );
+        if let Some(set) = self.my_set(g) {
+            let status = self.g_nodes[parent].status;
+            if status != G_FIXED && status != G_FROZEN {
+                self.set_output_status(set, status);
+            }
+        }
     }
 
     /// `set_list_output_statuses(DCM2_g_node_list *, bool)` (0x62d610): each node of the list from the head whose
@@ -1783,14 +1789,43 @@ mod tests {
         assert_eq!((s.d_nodes[original].status, s.d_nodes[copy].status), (expected, 0));
     }
 
-    /// A frozen split child stops: its branch of 0x9aef50 has no port.
+    /// A frozen split child gives `G_FROZEN` to its free original first (0x9aef50), and the worse rank of `G_FROZEN`
+    /// keeps it against the status of the call.
     #[test]
-    #[should_panic(expected = "of a frozen split child comes with task X.6")]
-    fn a_frozen_split_child_stops() {
+    fn a_frozen_split_child_freezes_its_free_original() {
         let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
         s.split_nodes.parent.insert(g[1], g[0]);
         s.g_nodes[g[1]].fixed = FixedState::FROZEN;
+        s.g_nodes[g[0]].status = 0;
         s.set_output_status(g[1], G_OVER_DEFINED);
+        assert_eq!(s.g_nodes[g[0]].status, G_FROZEN);
+    }
+
+    /// A split child in a set gives the public status of its parent to the set (0x9aef50, the wide model of the seed
+    /// 16416): the status 10 of the parent goes to the set, but `G_FIXED` does not.
+    #[test]
+    fn a_split_child_in_a_set_gives_the_status_of_its_parent_to_the_set() {
+        let (mut s, g) = solved(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([1.0, 0.0])),
+            (3, Shape::Point([2.0, 0.0])),
+        ]);
+        // The point 3 has the part of the set: slot 68 of a set is the base function.
+        let set = g[2];
+        let members = s.g_lists.insert(NodeList::new());
+        s.set_lists.insert(members, set);
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g[1], Some(members), None);
+        s.split_nodes.parent.insert(g[1], g[0]);
+        for x in [g[0], set] {
+            s.g_nodes[x].status = 0;
+        }
+        s.set_output_status(g[1], 10);
+        assert_eq!((s.g_nodes[g[0]].status, s.g_nodes[set].status), (10, 10));
+        s.g_nodes[set].status = 0;
+        s.g_nodes[g[0]].fixed = FixedState::FIXED;
+        s.g_nodes[g[0]].status = 0;
+        s.set_output_status(g[1], 10);
+        assert_eq!((s.g_nodes[g[0]].status, s.g_nodes[set].status), (G_FIXED, 0));
     }
 
     /// The unify of a partition writes the s statuses of each node of the resolved list (0x6336a0).
