@@ -999,7 +999,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_type_class::type_class(comp)` (0xb33f30) of `c`: with `comp` a sub component of the kind of `c`, the
     /// class of the type node of the first member of `c` for `comp`, else `None`. O(1).
-    fn sub_class_of(&self, c: Id<TypeClass>, comp: GComp) -> Option<Id<TypeClass>> {
+    pub(super) fn sub_class_of(&self, c: Id<TypeClass>, comp: GComp) -> Option<Id<TypeClass>> {
         let class = self.type_classes.class(c);
         if !class.kind().has_sub_component(comp) {
             return None;
