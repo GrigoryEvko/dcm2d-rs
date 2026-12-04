@@ -41,8 +41,12 @@ pub struct TwoPointMarker {
     pub split_a: bool,
     /// The second node is split (+569)
     pub split_b: bool,
-    /// The dword +532: the result of `translation_only` of the split object, or 2 for the line set object
+    /// The dword +532: the result of `translation_only` of the split object, or 2 for the line set object. The split
+    /// of a rigid set gives its angle flag.
     pub kind: i32,
+    /// The set (+536) of the split of a rigid set (`split_off_two_point`, 0x965a60), or `None` for a split of
+    /// `DCM2_split`. Only the export reads it.
+    pub set: Option<Id<GNode>>,
 }
 
 /// The data of a `DCM2_renormalise_d_node` (0x160 bytes, constructor 0x40e380).
@@ -1497,7 +1501,13 @@ impl<F: Application> System<F> {
     /// The constructor (0x40e380) writes the renormalised data (+312, +320) before slot 51. Thus the
     /// `DCM2_dynamic_root_update` of `activate` reads slot 170 of the new d node (measured with `gdb` in
     /// `x2_comsol_polygon` at abort 2650: 22 calls, each with a root write on the first bond of the d node).
-    fn add_renormalised_bond(&mut self, a: Id<GNode>, b: Id<GNode>, list: Id<NodeList<DNode>>, kind: i32) -> Id<DNode> {
+    pub(super) fn add_renormalised_bond(
+        &mut self,
+        a: Id<GNode>,
+        b: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+        kind: i32,
+    ) -> Id<DNode> {
         let d = self.construct_plain_d_node(a, b, ConstraintKind(kind), list);
         self.split_nodes.renormalised_ends.insert(d, [a, b]);
         self.split_nodes.renormalised.insert(
@@ -1974,6 +1984,7 @@ impl<F: Application> System<F> {
                 } else {
                     i32::from(translation)
                 },
+                set: None,
             },
         );
         s.markers.push(marker);
@@ -1988,7 +1999,7 @@ impl<F: Application> System<F> {
     /// The constructor `DCM2_two_point_marker` (0x9b2740) and `DCM2_marker_g_node` (0x6af890): a g node of the type
     /// `NOT_GEOMETRY` at the head of the resolved list of `p`, with no creation number. R2 (+544) and its partner R1
     /// get the marker (+328). Return the marker. O(1).
-    fn new_two_point_marker(&mut self, p: Id<Partition>, data: TwoPointMarker) -> Id<GNode> {
+    pub(super) fn new_two_point_marker(&mut self, p: Id<Partition>, data: TwoPointMarker) -> Id<GNode> {
         let marker = self.new_marker_g_node(p);
         self.split_nodes.markers.insert(marker, data);
         let r1 = self.split_nodes.renormalised[&data.split].partner;
@@ -2814,12 +2825,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_renormalise_d_node::move_dependent(U)` (slot 63, 0x3fe920) of the renormalised d node `d`: if exactly one
-    /// member of the ring (with `d`) has the byte +320, slot 177 (`move_now_resolvable_to_unknown_list`) of the g
-    /// node of its first bond (+120) and then of its pair bond (+64), each if its status is not 11. O(r + b) in the
-    /// ring and the bonds of the two g nodes.
+    /// member of the ring (with `d`) has the byte +320, slot 177 (`move_now_resolvable_to_unknown_list`) of the graph
+    /// node (`DCM2_h_node::graph_node`: the set of a member) of its first bond (+120) and then of its pair bond (+64),
+    /// each if its status is not 11. O(r + b) in the ring and the bonds of the two g nodes.
     ///
     /// Measured with `gdb` in the step 538 of `x2_comsol_polygon`: at the abort count 2694, the move of the renormalised
-    /// d node with the creation number 69 puts the points 26 and 29 into the unknown list.
+    /// d node with the creation number 69 puts the points 26 and 29 into the unknown list. In the `wide` model of the
+    /// seed 16158 (a split of a rigid set), the ends of the renormalised d node of the children are members, and the
+    /// set goes to the unknown list: its next resolvable test gives 4.
     pub fn renormalised_move_dependent(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
         let [x] = self.active_ring_members(d, d)[..] else {
             return;
@@ -2827,7 +2840,7 @@ impl<F: Application> System<F> {
         let h1 = self.d_nodes[x].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
         for h in [h1, h2] {
-            let end = self.bonds[h].g_node;
+            let end = self.graph_node(self.bonds[h].g_node);
             if self.g_status(end) != super::resolve::RESOLVED {
                 self.move_now_resolvable_to_unknown_list(p, end, unknown);
             }

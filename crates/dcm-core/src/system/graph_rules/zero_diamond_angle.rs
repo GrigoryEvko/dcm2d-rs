@@ -517,7 +517,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_geometry::measured_angle(b, &x)` (0x5c0d80) of the geometries of `a` and `b`: `atan2(da × db, da · db)`
     /// with the directions of slot 172 (`(true, true)`). O(1).
-    fn measured_angle(&self, a: Id<GNode>, b: Id<GNode>) -> f64 {
+    pub(crate) fn measured_angle(&self, a: Id<GNode>, b: Id<GNode>) -> f64 {
         let view = self.bond_globals().view;
         let da = self.bond_geometry(a).direction(&view);
         let db = self.bond_geometry(b).direction(&view);

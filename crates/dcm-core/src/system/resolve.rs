@@ -337,7 +337,7 @@ impl<F: Application> System<F> {
     /// The data of the rigid star of a star d node: the star g node at the other end of the d node (the slots 279 and
     /// 280, `star_node` and `rigid_star_node`), if it is a rigid star (a symmetry, pattern, 2D pattern, or equal
     /// relative transform star). `None` for each other d node, also for a star d node of a midpoint star. O(1).
-    fn rigid_star_data_of_d(&self, d: Id<DNode>) -> Option<RigidStarData> {
+    pub(super) fn rigid_star_data_of_d(&self, d: Id<DNode>) -> Option<RigidStarData> {
         self.star_of_d(d).and_then(|star| self.g_nodes[star].rigid_star)
     }
 

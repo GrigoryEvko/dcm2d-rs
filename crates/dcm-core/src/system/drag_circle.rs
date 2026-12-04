@@ -229,16 +229,18 @@ impl<F: Application> System<F> {
     /// no `point` argument in that case.
     ///
     /// An ellipse takes the default case of the switch: the DISTANCE joins `point` to the partner that the ellipse has
-    /// before the call. The other steps are the steps of a circle.
+    /// before the call. The other steps are the steps of a circle. A set (the types 7 thru 10) with a `point` (the
+    /// internal point of `unfix_set_translate`, 0x434bc0) takes the same steps with the partner of the set.
     ///
     /// # Panics
     ///
-    /// For a node that is not a point, a circle, or an ellipse, and for a circle or an ellipse with no partner (task
-    /// K.5).
+    /// For a node that is not a point, a circle, an ellipse, or a set, and for a circle, an ellipse, or a set with no
+    /// partner (task K.5).
     pub fn add_minimum_constraint(&mut self, g: Id<GNode>, point: Id<GNode>) -> Id<DNode> {
         let kind = self.geometry(g).kind;
         assert!(
-            matches!(kind, GeometryKind::CIRCLE | GeometryKind::POINT | GeometryKind::ELLIPSE),
+            matches!(kind, GeometryKind::CIRCLE | GeometryKind::POINT | GeometryKind::ELLIPSE)
+                || (7..=10).contains(&kind.0),
             "add_minimum_constraint (0x433b70) of the geometry type {} comes with task K.5",
             kind.0
         );

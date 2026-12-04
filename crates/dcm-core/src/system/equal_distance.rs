@@ -54,6 +54,11 @@ const MERGED_PAIRS: usize = 3;
 const MERGED_ENDS_MIN: usize = 5;
 /// The maximum number of different ends of a merged equal size in the measured configurations of the guard.
 const MERGED_ENDS_MAX: usize = 6;
+/// The number of different pairs of the hes nodes of an equal size after the merge of `imply_ed_case_5`
+/// (0x8c4aa0), in the guard of the prune.
+const RECTANGLE_PAIRS: usize = 4;
+/// The number of different ends of an equal size after the merge of `imply_ed_case_5`, in the guard of the prune.
+const RECTANGLE_ENDS: usize = 8;
 /// The type bits of a geometry with a radius, which `DCM2_equal_distance_handler::effective_value` tests (0x46eeaf).
 const RADIUS_BITS: u32 = 0x404;
 
@@ -1628,6 +1633,13 @@ impl<F: Application> System<F> {
     /// `equal_bond_pruned`). With this family, 39 of the 43 models agree, and the 4 others stop at named points of
     /// other tasks.
     ///
+    /// The rectangle configuration (task C.1jh): `imply_ed_case_5` (0x8c4aa0, refer to the module
+    /// `equal_distance_case_5`) merges two equal sizes of two pairs each into one equal size with four hes nodes on
+    /// four different pairs of points, with eight different ends. The same probe of all the solves of the COMSOL model
+    /// of the seed 21173 with `gdb` finds two sources of change with an equal distance frame under 0x644410:
+    /// `imply_ed_case_5` (the destructor of the merged equal size in `DCM2_equal_dist::make_equal`, 4 hits) and
+    /// `DCM2_prune_equal_distance_case_1` (`DCM2_d_node::prune`, 4 hits). The port has the two rules.
+    ///
     /// # Panics
     ///
     /// For a configuration that is not in the measured family, for example six equal sizes in a partition, or a hes
@@ -1638,8 +1650,8 @@ impl<F: Application> System<F> {
             p.is_some_and(|p| self.measured_equal_size(p, g)),
             "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (more \
              than five equal sizes in a partition, or an equal size that does not have two DISTANCE hes nodes of two \
-             points with three or four different ends, or four on three pairs with five or six ends) come with task \
-             B.4"
+             points with three or four different ends, or four on three pairs with five or six ends, or four on four \
+             pairs with eight ends) come with task B.4"
         );
     }
 
@@ -1667,7 +1679,8 @@ impl<F: Application> System<F> {
                             pairs.push([a, b]);
                         }
                     }
-                    pairs.len() == MERGED_PAIRS && (MERGED_ENDS_MIN..=MERGED_ENDS_MAX).contains(&ends.len())
+                    (pairs.len() == MERGED_PAIRS && (MERGED_ENDS_MIN..=MERGED_ENDS_MAX).contains(&ends.len()))
+                        || (pairs.len() == RECTANGLE_PAIRS && ends.len() == RECTANGLE_ENDS)
                 }
                 _ => false,
             }

@@ -658,8 +658,10 @@ impl<F: Application> System<F> {
     /// other than 1 and 9 `unfix_line_rotate`. A circle (the
     /// types 2 and 12) with the drag type 2 gets [`Self::unfix_radius_freedom`], and with a drag type other than 2 and
     /// 8 [`Self::unfix_circle_position`] with `last`. An ellipse (the type 3) with the drag type 1 gets
-    /// [`Self::unfix_ellipse_translate`], and with the drag type 0 or 9 [`Self::unfix_ellipse_rotate`]. Slot 92
-    /// (`update_unmovable_status`) at the end changes nothing for a node of a partition list.
+    /// [`Self::unfix_ellipse_translate`], and with the drag type 0 or 9 [`Self::unfix_ellipse_rotate`]. A set (the
+    /// types 7 thru 10) with the drag type 1 gets [`Self::unfix_set_translate`], and a uni- or a bi-scalable set with
+    /// another drag type gives 0. Slot 92 (`update_unmovable_status`) at the end changes nothing for a node of a
+    /// partition list, and writes +528 of a set (`DCM2_set_g_node::update_unmovable_status`, 0x95e470).
     ///
     /// # Panics
     ///
@@ -669,7 +671,7 @@ impl<F: Application> System<F> {
         if self.drag_status(g) == DRAG_NOT_APPLIED {
             return 0;
         }
-        match (self.geometry(g).kind.0, kind) {
+        let result = match (self.geometry(g).kind.0, kind) {
             (0, _) => self.unfix_point_position(g, last, unknown),
             (1, DRAG_TRANSLATION) => self.unfix_line_translate(g, unknown),
             (1, k) if k != 9 => self.unfix_line_rotate(g, unknown),
@@ -677,11 +679,19 @@ impl<F: Application> System<F> {
             (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
             (3, DRAG_TRANSLATION) => self.unfix_ellipse_translate(g, last, unknown),
             (3, DRAG_GENERAL | 9) => self.unfix_ellipse_rotate(g, last, unknown),
+            (7..=10, DRAG_TRANSLATION) => self.unfix_set_translate(g, last, unknown),
+            // A uni- or a bi-scalable set with another drag type gives 0.
+            (8 | 9, _) => 0,
             (geometry_kind, _) => panic!(
                 "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes \
                  with task K.5"
             ),
+        };
+        // Slot 92 (`update_unmovable_status`): the function of a set (0x95e470) writes +528.
+        if self.is_app_set(g) {
+            self.update_set_unmovable_status(g);
         }
+        result
     }
 
     /// `DCM2_g_node::unfix_point_position(last, U)` (0xb40e30). The result is 0, 1, or 2. O(b) in the bonds, plus
