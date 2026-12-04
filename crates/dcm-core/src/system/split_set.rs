@@ -149,7 +149,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a conic, an offset node, and an ellipse of step 3 (task B.5), and where [`Self::split_spline_data`] panics.
-    fn make_member_split_child(&mut self, p: Id<Partition>, m: Id<GNode>, list: Id<NodeList<GNode>>) -> Id<GNode> {
+    pub(super) fn make_member_split_child(
+        &mut self,
+        p: Id<Partition>,
+        m: Id<GNode>,
+        list: Id<NodeList<GNode>>,
+    ) -> Id<GNode> {
         let kind = self.geometry(m).kind;
         if kind.0 == 6 {
             not_ported("make_split_child(list) of a conic (DCM2_conic_g_node_data)", 0x73_d1a0);
@@ -173,7 +178,10 @@ impl<F: Application> System<F> {
                     self.make_fixed_radius_circle(m);
                 }
             }
-            3 if self.g_nodes[m].fixed != FixedState::FIXED => {
+            // `DCM2_g_node::in_scalable_set` (0x5f3d60): a set of the member that is not a rigid set (the type 10).
+            3 if self.g_nodes[m].fixed != FixedState::FIXED
+                && self.my_set(m).is_none_or(|s| self.geometry(s).kind.0 == 10) =>
+            {
                 not_ported("the radius freedoms of an ellipse in make_split_child(list)", 0x73_d1a0);
             }
             _ => {}

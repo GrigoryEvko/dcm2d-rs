@@ -13,7 +13,7 @@ use super::nodes::{DNode, FixedState, GNode};
 use super::rigid_freedoms::rigid_type;
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
 use crate::model::transform::Transform2d;
@@ -174,19 +174,30 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_g_node_util::direction_fixed_relative_to_set(set, g)` (0x608ea0). Slot 117 of the set
-    /// (`any_kind_of_anisotropically_scalable_set`) gives `false` for a set that is not anisotropic, and then the
-    /// result is `true` with no read. O(1).
+    /// `DCM2_g_node_util::direction_fixed_relative_to_set(set, g)` (0x608ea0). O(1).
     ///
-    /// # Panics
-    ///
-    /// For an anisotropically scalable set: the compare of the directions of the set and of `g`.
+    /// Slot 117 of the set (`any_kind_of_anisotropically_scalable_set`) gives `false` for a set that is not
+    /// anisotropic, and then the result is `true` with no read. Else E is the scale direction of the set (slot 77 or
+    /// 78 with `(true, true)`, [`Self::aniso_set_direction_turned`]) and D the direction of `g` (slot 172 with
+    /// `(true, true)`). The result is `true`, but if |E × D| is more than the angular resolution, the result is
+    /// |E · D| ≤ the angular resolution (E and D are perpendicular). A NaN gives `false` in the two compares. A spline
+    /// `g` (the type 5) gives `false`.
     fn direction_fixed_relative_to_set(&self, set: Id<GNode>, g: Id<GNode>) -> bool {
-        let _ = g;
-        if self.is_app_set(set) && self.app_set_data(set).kind.anisotropic() {
-            not_ported("direction_fixed_relative_to_set of an anisotropic set", 0x60_8ea0);
+        if !self.is_app_set(set) || !self.app_set_data(set).kind.anisotropic() {
+            return true;
         }
-        true
+        let e = self.aniso_set_direction_turned(set);
+        let view = self.bond_globals().view;
+        let d = self.bond_geometry(g).direction(&view);
+        let angular = self.globals.resolutions.angular;
+        let mut result = true;
+        if e.cross(d).abs() > angular {
+            result = e.dot(d).abs() <= angular;
+        }
+        if self.geometry(g).kind == GeometryKind::SPLINE {
+            return false;
+        }
+        result
     }
 
     /// `fixed_or_effectively_fixed_rigid_set(g)` (0x4cccc0) of the rigid set `g`: `false` with no fixed member (slot

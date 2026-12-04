@@ -761,6 +761,12 @@ impl<F: Application> System<F> {
         {
             self.point_walk(data, parent, None, walked);
         }
+        // The set of a member (`my_set`): slot 9 of the one-point and of the two-point data (0x269ae0) gives `true`.
+        // Measured with `gdb` in the wide model of the seed 16416: the walk from the split child of a member of a rigid
+        // set goes to the set, and then to the other members.
+        if let Some(set) = self.my_set(g) {
+            self.point_walk(data, set, None, walked);
+        }
         // `all_con_hr` (0x5df600) of an r node with a variable (+128): `v_hit` of a point data (0x269dd0, 0x269e20)
         // with the cf node of the variable (`cf_of_variable_v`) needs slot 309 (`variable_g`) of the owner of the cf
         // list to be null. That owner is the variable g node, and its slot 309 gives the node itself, thus `v_hit`

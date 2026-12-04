@@ -14,7 +14,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{FixedState, GNode};
+use super::nodes::{Bond, FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -22,6 +22,8 @@ use crate::model::list::nodes_of;
 
 /// The bit 1 of d node +296: a d node between two fixed geometries, or between two members of a set.
 const D_BETWEEN_FIXED: u32 = 2;
+/// The bit 0 of d node +296: an identity d node.
+const D_IDENTITY: u32 = 1;
 /// The bit 0x20 of g node +488, which `stack_passive_in_set` (0x79b750) tests.
 const G_FLAG_20: u32 = 0x20;
 
@@ -159,28 +161,119 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The guard of `process_scalable_set_2(set, list)` (0x93b470). The rule reads only a member that is an angular
-    /// geometry (`an_angular_geometry(false)`) with a direct PARALLEL bond to a fixed node (+140 is 0). Then it can
-    /// make a DISTANCE d node and prune a d node (the status 14).
+    /// The walk of `process_scalable_set_2(set, list)` (0x93b470) up to its first change of the graph. The result of
+    /// the rule is `false` with no change if the walk does not get to that change. O(m² · b) in the members and the
+    /// identity bonds.
+    ///
+    /// 1. Slot 117 (`any_kind_of_anisotropically_scalable_set`) of the set gives `false` at once.
+    /// 2. The members from the head: the first angular member A (`an_angular_geometry(false)`) that is new in the
+    ///    flagged nodes F, and that has a direct PARALLEL bond (`store_all_direct_bonds(4)`: the bonds of the full list
+    ///    with no `ignore`, read from the top of the stack) to a fixed node (+140 is 0), selects the bond B.
+    /// 3. Then each member P from the head that is a free point (+140 is not 0, the type 0) and new in F: the identity
+    ///    bonds of the identicals of P (`stack_identicals(stack, hstack, false)`), from the top of the stack. Each bond
+    ///    h puts its two ends X and Y into F. Until a fixed end in the set (`graph_node` is the set) is found: with no
+    ///    candidate yet and slot 276 (`constraint_solvability_state(0, 0, 0)`) 4, h is the candidate if Y is fixed and
+    ///    X is in the set, and the other bond of h if Y is in the set and X is fixed. A fixed end in the set clears the
+    ///    candidate. The first candidate of the walk is kept. The second candidate goes to the compare of the angles
+    ///    (`angle_from_line_to_point_dir`), which can make a DISTANCE and prune a d node.
+    ///
+    /// Measured with `gdb` in the `wide` models of the seeds 8557, 3938, and 7823: each call gives 0 and no call
+    /// gets to `angle_from_line_to_point_dir`.
     ///
     /// # Panics
     ///
-    /// For such a member.
+    /// For a second candidate (the compare of the angles, the DISTANCE, and the constraint loop).
     fn guard_process_scalable_set_2(&self, set: Id<GNode>) {
-        for g in self.set_members(set) {
-            if !self.an_angular_geometry(g) {
+        if self.is_app_set(set) && self.app_set_data(set).kind.anisotropic() {
+            return;
+        }
+        let members = self.set_members(set);
+        let mut flagged: Vec<Id<GNode>> = Vec::new();
+        let push = |flagged: &mut Vec<Id<GNode>>, g: Id<GNode>| {
+            let new = !flagged.contains(&g);
+            if new {
+                flagged.push(g);
+            }
+            new
+        };
+        let found = members.iter().copied().find(|&a| {
+            if !self.an_angular_geometry(a) || !push(&mut flagged, a) {
+                return false;
+            }
+            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[a].bonds)
+                .into_iter()
+                .filter(|&h| {
+                    let d = self.bonds[h].d_node;
+                    !self.d_ignore(d) && self.d_nodes[d].kind == ConstraintKind::PARALLEL
+                })
+                .rev()
+                .any(|h| self.g_nodes[self.other_node(h)].fixed == FixedState::FIXED)
+        });
+        if found.is_none() {
+            return;
+        }
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED;
+        let mut first = None;
+        for &p in &members {
+            if fixed(p) || self.geometry(p).kind != GeometryKind::POINT || !push(&mut flagged, p) {
                 continue;
             }
-            let fixed_parallel = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-                .into_iter()
-                .any(|h| {
-                    self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::PARALLEL
-                        && self.g_nodes[self.other_node(h)].fixed == FixedState::FIXED
-                });
-            assert!(
-                !fixed_parallel,
-                "process_scalable_set_2 (0x93b470) of a member with a PARALLEL to a fixed node comes with task C.1ev"
-            );
+            let mut bonds = Vec::new();
+            self.identity_bonds_of_identicals(p, &mut vec![p], &mut bonds);
+            let (mut held, mut candidate) = (false, None);
+            while let Some(h) = bonds.pop() {
+                let (x, y) = (self.bonds[h].g_node, self.other_node(h));
+                push(&mut flagged, x);
+                push(&mut flagged, y);
+                if held {
+                    continue;
+                }
+                let (x_in, y_in) = (self.graph_node(x) == set, self.graph_node(y) == set);
+                if (x_in && fixed(x)) || (y_in && fixed(y)) {
+                    held = true;
+                    continue;
+                }
+                if candidate.is_none() && self.constraint_solvability_state(self.bonds[h].d_node, 0) == 4 {
+                    if fixed(y) && x_in {
+                        candidate = Some(h);
+                    } else if y_in && fixed(x) {
+                        candidate = self.bonds[h].pair;
+                    }
+                }
+            }
+            if held {
+                candidate = None;
+            }
+            if let Some(h) = candidate {
+                assert!(
+                    first.is_none(),
+                    "the compare of the angles of process_scalable_set_2 (0x93b470, angle_from_line_to_point_dir) comes \
+                     with task C.1ev"
+                );
+                first = Some(h);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_util::stack_identicals(g, flag, stack, hstack, false, false, false, false)` (0x606310) from `g`:
+    /// each active bond of `g` from the head (a passive bond ends the walk of `g`) whose d node is an identity (the
+    /// bit 0 of +296) and whose other end has no flag goes onto `bonds`, and the walk continues at the other end.
+    /// `visited` holds the nodes with the flag. O(n · b).
+    fn identity_bonds_of_identicals(&self, g: Id<GNode>, visited: &mut Vec<Id<GNode>>, bonds: &mut Vec<Id<Bond>>) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.bonds[h].passive {
+                return;
+            }
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            if visited.contains(&other) {
+                continue;
+            }
+            bonds.push(h);
+            visited.push(other);
+            self.identity_bonds_of_identicals(other, visited, bonds);
         }
     }
 

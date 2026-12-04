@@ -32,8 +32,12 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 pub struct OnePointMarker {
     /// The split child of the node of the cut vertex (+544)
     pub child: Id<GNode>,
-    /// The dword +532: the result of `translation_only` of the split object
+    /// The dword +532: the result of `translation_only` of the split object. The split of a rigid set gives its angle
+    /// flag.
     pub kind: i32,
+    /// The set (+536) of the split of a rigid set (`split_off_one_point`, 0x962460), or `None` for a split of
+    /// `DCM2_split`. Only the export reads it.
+    pub set: Option<Id<GNode>>,
 }
 
 /// Panic for a branch of the one-point split-off that the scenarios of task B.5 do not take.
@@ -159,6 +163,7 @@ impl<F: Application> System<F> {
             OnePointMarker {
                 child,
                 kind: i32::from(translation),
+                set: None,
             },
         );
         s.markers.push(marker);
