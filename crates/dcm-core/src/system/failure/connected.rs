@@ -1831,7 +1831,7 @@ impl<F: Application> System<F> {
 
     /// The v node of the variable g node `v` (`variable_v`, the owner of the cf node +528): a d node, or the r node of
     /// a variable from `DCM_add_vr`, with the passive state of that cf node (+52). `None` for a free variable. O(1).
-    fn variable_g_v_node(&self, v: Id<GNode>) -> Option<(VNode, bool)> {
+    pub(crate) fn variable_g_v_node(&self, v: Id<GNode>) -> Option<(VNode, bool)> {
         let node = &self.g_nodes[v];
         if let Some(public) = node.public_variable.as_ref() {
             return public.dimension.map(|owner| (owner, public.dimension_passive));
