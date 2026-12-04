@@ -443,9 +443,9 @@ impl<F: Application> System<F> {
     /// have no state in the port. `remove_members_from_set` calls `DCM2_g_node::remove_set` of each member: an internal
     /// set has no application member. Then `DCM2_node_list::move_to_list` puts each member, from the head, at the head
     /// of the list of the set ("gtemp2" of `clean_up_nodes`). The third loop of `clean_up_nodes` moves the nodes of
-    /// "gtemp2" back into the unknown list, thus the members take the position of the set in their sequence. The port
-    /// puts them before the set. Then `DCM2_g_node::erase` (0x5fb5b0): the set has no bond, and its geometry is
-    /// internal, thus no `erasing` notice goes to the partition.
+    /// "gtemp2" back into the unknown list, thus the members take the position of the set in their sequence (refer to
+    /// [`Self::move_members_to_set_position`]). Then `DCM2_g_node::erase` (0x5fb5b0): the set has no bond, and its
+    /// geometry is internal, thus no `erasing` notice goes to the partition.
     ///
     /// `gdb` measured the `wide` model of the seed 6615: `DCM_check_type` after the reset reads the control points 4, 3,
     /// 2, and 1, the sequence of the member list.
@@ -454,11 +454,9 @@ impl<F: Application> System<F> {
     ///
     /// For a set with a bond or a radius bond: task C.1gm.
     fn erase_internal_set(&mut self, set: Id<GNode>) {
-        let list = self.g_nodes[set].links.list_field();
         let members = self.set_members_list(set);
-        for m in self.set_members(set) {
-            move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, Some(set));
-        }
+        let nodes = self.set_members(set);
+        self.move_members_to_set_position(set, &nodes);
         let bonds = self.g_nodes[set].bonds;
         let radius = self.g_nodes[set].radius_bonds;
         assert!(
@@ -474,6 +472,32 @@ impl<F: Application> System<F> {
             self.radius_bond_lists.remove(l);
         }
         self.geometries.remove(node.geometry);
+    }
+
+    /// Put `members`, in their sequence, into the list of `set` at the position of `set`: the result of the erase of a
+    /// set in the loop "gtemp2" of `clean_up_nodes` (0x640850). O(m) in the members.
+    ///
+    /// In the original, the set is the head of "gtemp2" when it erases itself, thus the members go to the head of that
+    /// list. The two reversals of "gtemp" and "gtemp2" then put them at the position of the set in the unknown list.
+    /// The port erases the set in the unknown list. A move before a node (`move_to_list` with a position) does not
+    /// change the head, thus a move before the head puts the node at the tail. Thus, if the set is the head of its list,
+    /// the members go to the head from the last member to the first.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 19428 (size 30, the reset of `DCM_add_r` before the last
+    /// `DCM_re_evaluate`): the set of the spline 17 is the head of the unknown list, and the next refresh reads the
+    /// control points and the spline (16, 15, 14, 13, 12, 17) before the lines 2 and 3.
+    pub(super) fn move_members_to_set_position(&mut self, set: Id<GNode>, members: &[Id<GNode>]) {
+        let list = self.g_nodes[set].links.list_field();
+        let head = list.and_then(|l| self.g_lists[l].head());
+        if head == Some(set) {
+            for &m in members.iter().rev() {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, None);
+            }
+        } else {
+            for &m in members {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, Some(set));
+            }
+        }
     }
 
     /// `process_splines_wrt_sets(list, D)` (0x9a3270): put each spline of `list` into one of four stacks, then
