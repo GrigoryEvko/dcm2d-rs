@@ -84,6 +84,7 @@ mod spline_tangents;
 mod sym_top_diamond;
 mod symmetry_cases;
 mod symmetry_diamonds;
+mod symmetry_fans;
 mod symmetry_identicals;
 mod symmetry_implies_identical;
 mod symmetry_ladder;
