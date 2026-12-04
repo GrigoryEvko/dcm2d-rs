@@ -13,6 +13,7 @@ use crate::branch::{jb, jbe};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
+use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::nodes::{DNode, GNode};
@@ -98,19 +99,6 @@ impl<F: Application> System<F> {
         d_nodes.iter().map(|&d| self.d_nodes[d].data.value()).collect()
     }
 
-    /// `DCM2_g_node::drag_partner()` of an end of a chain. With no drag data, the end has no partner. O(1).
-    ///
-    /// # Panics
-    ///
-    /// If the end has drag data: the drag of a chain end comes with task K.6c.
-    fn chain_drag_partner(&self, end: Id<GNode>) -> Option<Id<GNode>> {
-        assert!(
-            self.g_nodes[end].drag.is_none(),
-            "drag_partner of a chain end in DCM2_chain_g_node::compute (0x2d7810) comes with task K.6c"
-        );
-        None
-    }
-
     /// `DCM2_g_node::stack_all_identicals(stack)` (0x5fc4c0, [`Self::prg_stack_all_identicals`]) of a member in the
     /// chain compute: the member and its identicals, in the sequence of the pops. O(k·b).
     ///
@@ -148,9 +136,13 @@ impl<F: Application> System<F> {
     ///    of `placement` and `restore_graph` (slot 186).
     /// 7. The result is `true` if each d node agrees with the distance of its members to L (`comisd` with `setnb`).
     ///
+    /// In an incremental pass (the byte 2 of the arguments), the variable gets [`Self::mark_incremental_linked`]
+    /// after step 2. After step 7, the chain gets [`Self::mark_incremental`] and each member
+    /// [`Self::mark_incremental_linked`]. The returns of steps 3 and 4 come before this mark.
+    ///
     /// # Panics
     ///
-    /// For an incremental pass (`mark_incremental_linked`, 0x2d74c0, task K.6c), and for the panics of the helpers.
+    /// For the panics of the helpers.
     pub fn chain_compute(&mut self, chain: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(chain) != RESOLVED || self.g_nodes[chain].root_number == -1 {
             return true;
@@ -160,16 +152,15 @@ impl<F: Application> System<F> {
         if n == 0 {
             return true;
         }
-        assert!(
-            !args.incremental,
-            "mark_incremental_linked (0x2d74c0) in DCM2_chain_g_node::compute comes with task K.6c"
-        );
         let (first, last) = (data.members[0], data.members[n - 1]);
         let length = self.chain_end_length(chain);
         let d = data.d_node.expect("a resolved chain has an internal d node");
         self.d_nodes[d].data.set_value(length);
         let v = data.variable.expect("a resolved chain has a variable g node");
         self.variable_set_value(v, length);
+        if args.incremental {
+            self.mark_incremental_linked(v);
+        }
         for (index, end) in [(0, first), (1, last)] {
             let root = data.end_roots[index];
             if root >= 0 && !self.compute_chain_end(d, end, root) {
@@ -193,7 +184,31 @@ impl<F: Application> System<F> {
         }
         let k = self.chain_anchor(&data.members, &data.d_nodes, p_last);
         self.place_chain_members(&data.members, &data.d_nodes, k);
-        self.chain_lengths_agree(&data.members, &data.d_nodes)
+        let agree = self.chain_lengths_agree(&data.members, &data.d_nodes);
+        if args.incremental {
+            self.mark_incremental(chain);
+            for &m in &data.members {
+                self.mark_incremental_linked(m);
+            }
+        }
+        agree
+    }
+
+    /// The static `mark_incremental_linked(g)` (0x2d74c0): [`Self::mark_incremental`] of `g`, then the same
+    /// function on the node of the other bond (+64) of each passive bond (+52 is not 0) of `g` (all the bond list
+    /// +168, from the head) whose other bond is active (+52 is not 1). O(n + b) in the nodes and the bonds of the
+    /// walk. The original has no flag for the nodes of the walk: a node can get the function more than one time.
+    pub fn mark_incremental_linked(&mut self, g: Id<GNode>) {
+        self.mark_incremental(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if !self.bonds[h].passive {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            if !self.bonds[pair].passive {
+                self.mark_incremental_linked(self.bonds[pair].g_node);
+            }
+        }
     }
 
     /// `DCM2_chain_g_node::recompute_chain(normal, incremental)` (0x2d9330), which `lc_compute_flagged` (0x671790)
@@ -247,7 +262,7 @@ impl<F: Application> System<F> {
         };
         let (first, last) = (data.members[0], data.members[n - 1]);
         let [root_first, root_last] = data.end_roots;
-        let position = |s: &Self, end: Id<GNode>, root: i32| match s.chain_drag_partner(end) {
+        let position = |s: &Self, end: Id<GNode>, root: i32| match s.drag_partner(end) {
             Some(partner) if root >= 0 => s.chain_position(partner),
             _ => s.chain_position(end),
         };
@@ -398,6 +413,47 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The points 1, 2, and 3 with the DISTANCE bonds 1–2 and 2–3. The walk goes from a passive bond to its active
+    /// other bond only.
+    #[test]
+    fn mark_incremental_linked_goes_from_a_passive_bond_to_an_active_other_bond() {
+        use crate::system::drag_compute::G_INCREMENTAL;
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, x) in [(1, 0.0), (2, 1.0), (3, 2.0)] {
+            s.app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let distance = |s: &mut System<TestApp>, ad: usize, a: Id<GNode>, b: Id<GNode>| {
+            s.app.dimensions.insert(ad, (DType::Distance, 1.0));
+            s.add_d(AppPtr::from_addr(ad), a, b).expect("a DISTANCE")
+        };
+        let d12 = distance(&mut s, 11, g[0], g[1]);
+        let d23 = distance(&mut s, 12, g[1], g[2]);
+        let bond = |s: &System<TestApp>, d: Id<DNode>, at: Id<GNode>| {
+            s.d_nodes[d]
+                .bonds
+                .into_iter()
+                .find(|&h| s.bonds[h].g_node == at)
+                .expect("a bond of the d node on the node")
+        };
+        let marked = |s: &System<TestApp>| g.map(|x| s.g_nodes[x].flags & G_INCREMENTAL != 0);
+        // The bond of d12 on the point 1 is passive, and its other bond on the point 2 is active. The bond of d23 on
+        // the point 2 is active, thus the walk stops at the point 2.
+        let h1 = bond(&s, d12, g[0]);
+        s.bonds[h1].passive = true;
+        s.mark_incremental_linked(g[0]);
+        assert_eq!(marked(&s), [true, true, false]);
+        // With the bond of d23 on the point 2 passive, the walk also gets to the point 3.
+        let h2 = bond(&s, d23, g[1]);
+        s.bonds[h2].passive = true;
+        s.mark_incremental_linked(g[0]);
+        assert_eq!(marked(&s), [true, true, true]);
+    }
 
     /// The sum and the minimum reach of three d nodes, and of one long d node.
     #[test]

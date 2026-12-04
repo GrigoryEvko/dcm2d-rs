@@ -556,22 +556,33 @@ impl<F: Application> System<F> {
     /// `b` (`h_from_mutual1` and `h_from_mutual2` of the first entry). O(b·b′) in the bonds of `a` and of the points.
     ///
     /// `mark_coincidences` (slot 416) flags the point classes of the COINCIDENT bonds of the class of `a`, and
-    /// `common_coincidence` keeps those with a COINCIDENT to the class of `b`.
+    /// `common_coincidence` keeps those with a COINCIDENT to the class of `b`. Each point class gives one entry (the
+    /// flag of `common_coincidence`), and `coincident` (slot 256) takes the first item of the class of `a` to the
+    /// point.
+    ///
+    /// The item list of a type class (+104) has the active bonds of the node in the opposite sequence of its bond
+    /// list, then the passive bonds (measured with `gdb` in the CAD model of the seed 690). Thus the walk reads the
+    /// active bonds of `a` from the tail, then the passive bonds, and keeps the first bond to each point. In that
+    /// model `a` has an active and a passive COINCIDENT to the same point, and the original gives one entry.
     ///
     /// # Panics
     ///
-    /// For more than one point: the order of the bond list of a type class (+104) is not measured.
+    /// For more than one point: the order of the entries of the stack is not measured.
     #[must_use]
     pub fn mutual_coincident(&self, a: Id<GNode>, b: Id<GNode>) -> Option<(Id<Bond>, Id<Bond>)> {
         let mut found = Vec::new();
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[a].bonds) {
+        let mut points = Vec::new();
+        let list = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[a].bonds);
+        let (passive, active): (Vec<_>, Vec<_>) = list.into_iter().partition(|&h| self.bonds[h].passive);
+        for h in active.into_iter().rev().chain(passive) {
             if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
                 continue;
             }
             let p = self.far_end(h);
-            if self.geometry(p).kind != GeometryKind::POINT {
+            if self.geometry(p).kind != GeometryKind::POINT || points.contains(&p) {
                 continue;
             }
+            points.push(p);
             let on_b = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[p].bonds)
                 .into_iter()
                 .find(|&x| {
@@ -584,8 +595,8 @@ impl<F: Application> System<F> {
         }
         assert!(
             found.len() <= 1,
-            "more than one mutual coincident (DCM2_pos_type_class::mutual_coincident, 0xb3d080): the order of the \
-             bond list of a type class is not measured (task N.3, part s)"
+            "more than one mutual coincident point (DCM2_pos_type_class::mutual_coincident, 0xb3d080): the order of \
+             the entries of the stack is not measured (task N.3, part s)"
         );
         found.pop()
     }
@@ -1603,6 +1614,22 @@ mod tests {
         assert!(s.path_between(c, l, IDENTITY_BOND, None));
         assert!(s.path_between(l, p, IDENTITY_BOND, None));
         assert!(!s.path_between(c, l, IDENTITY_BOND, Some(d[2])));
+    }
+
+    /// A second COINCIDENT 13 of the point 1 and the line 3, with passive bonds, gives no second entry: the point
+    /// class gives one entry, with the active COINCIDENT 12 (the passive items come last in the class).
+    #[test]
+    fn mutual_coincident_gives_one_entry_for_a_point_with_two_coincidents() {
+        let (mut s, [p, c, l], d) = point_on_circle(true, true);
+        s.app.dimensions.insert(13, (DType::Coincident, 0.0));
+        let extra = s.add_d(AppPtr::from_addr(13), p, l).expect("a second COINCIDENT");
+        for h in s.d_nodes[extra].bonds {
+            s.bonds[h].passive = true;
+        }
+        let (m1, m2) = s.mutual_coincident(l, c).expect("the point 1");
+        assert_eq!(s.bonds[m1].d_node, d[2]);
+        assert_eq!(s.bonds[m1].g_node, p);
+        assert_eq!(s.bonds[m2].d_node, d[0]);
     }
 
     #[test]

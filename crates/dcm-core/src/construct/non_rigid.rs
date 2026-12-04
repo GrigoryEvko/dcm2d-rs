@@ -16,7 +16,8 @@ use super::bond::{BondData, RADIUS_TYPE_BITS};
 use super::circle_centre::valid_radius;
 use super::circle_centre::{t_c_cp_1d, then_offset_1};
 use super::circle_three::{
-    current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_pll, t_c_ppl, t_c_ppp, t_cp_ll_l, t_cp_pl_l, t_cp_pl_p, t_cp_pp_l,
+    current_signed_distance, r_c_ppp, r_cp_pp_l, t_c_pll, t_c_ppl, t_c_ppp, t_cp_ll_l, t_cp_ll_p, t_cp_pl_l, t_cp_pl_p,
+    t_cp_pp_l,
 };
 use super::dispatch::{FrustumQuestion, GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
@@ -1201,7 +1202,8 @@ impl GeometrySolver<'_> {
     ///    table at 0x5902a0 (each with the bonds in its sequence and the root +1644). After `DCM2_t_c_ppp` (the row 0)
     ///    and `DCM2_t_cp_pp_l` (the rows 65, 260, and 1040, [`t_cp_pp_l`]), `circle_inverted` with the root function
     ///    can set T to the identity and give 0 ([`Self::circle_inverted`]). The port has `DCM2_t_c_ppp`
-    ///    ([`t_c_ppp`]), `DCM2_t_cp_pp_p`, `DCM2_t_cp_pp_l`, and `DCM2_t_cp_pl_l` ([`t_cp_pl_l`]). A construction that
+    ///    ([`t_c_ppp`]), `DCM2_t_cp_pp_p`, `DCM2_t_cp_pp_l`, `DCM2_t_cp_pl_l` ([`t_cp_pl_l`]), and `DCM2_t_cp_ll_p`
+    ///    (the rows 84, 273, and 1029, [`t_cp_ll_p`], measured in the CAD seed 25082). A construction that
     ///    asks the frustum gives 0 and the question ([`FrustumAnswers`](super::dispatch::FrustumAnswers)).
     /// 4. Two bonds to the centre (the rows 320, 1088, and 1280 plus the bits of 0x330033): `compute_from_two_rigid` of
     ///    the two bonds to the centre ([`GeometrySolver::compute_from_two_rigid`]). After a success, T moves a copy of
@@ -1253,6 +1255,9 @@ impl GeometrySolver<'_> {
                 85 => return t_cp_ll_l(&b[0], &b[1], &b[2], t),
                 277 => return t_cp_ll_l(&b[0], &b[2], &b[1], t),
                 1045 => return t_cp_ll_l(&b[1], &b[2], &b[0], t),
+                84 => return t_cp_ll_p(&b[0], &b[1], &b[2], root, t),
+                273 => return t_cp_ll_p(&b[0], &b[2], &b[1], root, t),
+                1029 => return t_cp_ll_p(&b[1], &b[2], &b[0], root, t),
                 64 => return t_cp_pp_p(&b[0], &b[1], &b[2], root, t),
                 68 => return t_cp_pl_p(&b[0], &b[1], &b[2], root, t),
                 80 => return t_cp_pl_p(&b[1], &b[0], &b[2], root, t),
@@ -1276,7 +1281,6 @@ impl GeometrySolver<'_> {
             let function = match row {
                 3 | 12 | 48 => "DCM2_t_c_pppa",
                 21 => "DCM2_t_c_lll",
-                84 | 273 | 1029 => "DCM2_t_cp_ll_p",
                 _ => return TStatus::Failed,
             };
             not_ported(

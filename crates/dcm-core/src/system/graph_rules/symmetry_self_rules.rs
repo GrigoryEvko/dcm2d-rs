@@ -3,7 +3,8 @@
 //!
 //! Each function has a port of the read paths that the measured models take, and of some more read-only tests.
 //! The first branch after these tests that can change the graph (a `prune(14)`, a constraint loop, or a flag that
-//! stays) stops with a named panic. Thus no rule changes the graph in silence.
+//! stays) stops with a named panic. Thus no rule changes the graph in silence. The exception is
+//! `prune_symmetric_lines_coi_to_self_symm_point`, whose prune is a port (the CAD model of the seed 27006).
 //!
 //! Measured with `gdb` in two ways, always only in a call from 0xa810c0:
 //!
@@ -49,6 +50,15 @@ struct FanVertex {
     first: Id<DNode>,
     /// The d node of the bond of the other item of the second item (v115 +56)
     second: Id<DNode>,
+}
+
+/// The nodes with the bit of the `DCM2_auto_reset_flag` of `prune_symmetric_lines_coi_to_self_symm_point` (0xa807c0)
+/// that `find_active_representative` (0xa7fd20) reads and sets. The order of the flags has no effect.
+struct RepresentativeFlags {
+    /// The flagged d nodes
+    d_nodes: HashSet<Id<DNode>>,
+    /// The flagged stars (slot 279 of a star d node)
+    stars: HashSet<Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -329,18 +339,21 @@ impl<F: Application> System<F> {
     /// 1. gact (slot 282) must be a line, and all the COINCIDENT bonds of the axis (slot 287, `store_all_bonds(6)`,
     ///    0xa80854) must not be empty.
     /// 2. P is the intersection point of gact and goth (slot 283, `intersection_point`, 0xa808b0,
-    ///    [`Self::intersection_point`]). If P is not null and a bond of the stack of the axis goes to the class of P
-    ///    (`coincident_to(P, &h24, stack)`, 0xa808cb), the original flags four nodes, and
-    ///    `find_active_representative` (0xa809cb) decides the `prune(14)` (0xa809ec) of the d node of h22.
+    ///    [`Self::intersection_point`]), with h22 the COINCIDENT of gact and P and h23 the COINCIDENT of goth. If P
+    ///    is not null and a bond h24 of the stack of the axis goes to the class of P (`coincident_to(P, &h24,
+    ///    stack)`, 0xa808cb), a `DCM2_auto_reset_flag` flags the d nodes of h22 and h23, the star of `d` (slot 279),
+    ///    and the d node of h24.
+    /// 3. If `find_active_representative` of the other bond of h24 (+64, 0xa809cb,
+    ///    [`Self::find_active_representative`]) is `true`, the d node of h22 gets `prune(14)` (0xa809ec,
+    ///    [`Self::prune_d_node`]). With `collect_constraint_loops(1)`, the loop
+    ///    "prune_symmetric_lines_coi_to_self_symm_point" gets the d nodes of h22, h23, and h24, and `d` (the
+    ///    loop is in [`super::super::plan::PlanState::symmetry_identical_loops`]). The result is the result of
+    ///    `find_active_representative`.
     ///
     /// Measured: in `b4s_symmetric_lines` the stack of the axis is empty. In `x2_comsol_mirror`, in the COMSOL seed
     /// 2538 of the class "agree", and in the other generated models with a line gact, the intersection point is null,
-    /// except in 5 CAD models (for example the seeds 7375, 7751, and 8203). In these, no bond of the axis goes to the class of P
-    /// (no call at 0xa808e4).
-    ///
-    /// # Panics
-    ///
-    /// For the bond of step 2: task B.4.
+    /// except in 5 CAD models (for example the seeds 7375, 7751, and 8203). In these, no bond of the axis goes to the
+    /// class of P (no call at 0xa808e4). In the CAD model of the seed 27006, a bond goes to the class of P.
     pub(in crate::system) fn prune_symmetric_lines_coi_to_self_symm_point(&mut self, d: Id<DNode>) -> bool {
         let (gact, goth, axis) = self.symmetry_star_nodes(d);
         if self.geometry(gact).kind != GeometryKind::LINE {
@@ -350,14 +363,89 @@ impl<F: Application> System<F> {
         if on_axis.is_empty() {
             return false;
         }
-        let Some((point, ..)) = self.intersection_point(gact, goth) else {
+        let Some((point, h22, h23)) = self.intersection_point(gact, goth) else {
             return false;
         };
-        assert!(
-            self.coincident_bond_in(&on_axis, point).is_none(),
-            "find_active_representative (0xa809cb) and the prune of a symmetric line in \
-             prune_symmetric_lines_coi_to_self_symm_point (0xa807c0) come with task B.4"
-        );
+        let Some(h24) = self.coincident_bond_in(&on_axis, point) else {
+            return false;
+        };
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("a type 41 d node is a star d node of a symmetry star");
+        let [d22, d23, d24] = [h22, h23, h24].map(|h| self.bonds[h].d_node);
+        let mut flags = RepresentativeFlags {
+            d_nodes: HashSet::from([d22, d23, d24]),
+            stars: HashSet::from([star]),
+        };
+        let pair = self.bonds[h24]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        if !self.find_active_representative(pair, &mut flags) {
+            return false;
+        }
+        self.prune_d_node(d22, crate::model::status::NodeStatus::Pruned);
+        let p = self.partition_of(point);
+        if self.collect_constraint_loops(p, 1) {
+            self.partitions[p]
+                .plan
+                .symmetry_identical_loops
+                .push(vec![d22, d23, d24, d]);
+        }
+        true
+    }
+
+    /// The static `find_active_representative(h, flag)` (0xa7fd20): `true` if `h` is active (+52 is 0), or if a
+    /// chain of symmetric COINCIDENT bonds from `h` gets to an active bond. O(s·b) for each bond of the chain, with s
+    /// SYMMETRY bonds and b COINCIDENT bonds.
+    ///
+    /// With A the node of `h` and B the node of its other bond (+64), for a passive `h`:
+    ///
+    /// 1. For each active SYMMETRY bond k of A (`store_all_active(40)`, from the top) whose star (slot 279 of its d
+    ///    node) has no flag: Q is the star partner of k and X the axis (slot 287). If `symmetric_to(B, X)` gives a
+    ///    node S, and `all_coincident_to(Q, S, &d, &c, null)` ([`Self::all_coincident_bond`]) gives a bond c whose d
+    ///    node has no flag, that d node gets the flag. If the function of c gives `true`, the result is `true`.
+    /// 2. Then the same for each active SYMMETRY bond k of B, with Q its star partner: `symmetric_to(A, X, &d)` must
+    ///    give a node S and a d node (a node that is symmetric to itself has no d node), and the bond c is
+    ///    `all_coincident_to(S, Q, &d, &c, null)`.
+    /// 3. Else the result is `false`.
+    fn find_active_representative(&self, h: Id<Bond>, flags: &mut RepresentativeFlags) -> bool {
+        if !self.bonds[h].passive {
+            return true;
+        }
+        let a = self.bonds[h].g_node;
+        let b = self.other_node(h);
+        for k in self.active_stack(a, ConstraintKind::SYMMETRY) {
+            let kd = self.bonds[k].d_node;
+            if self.symmetry_star_of_d(kd).is_some_and(|s| flags.stars.contains(&s)) {
+                continue;
+            }
+            let partner = self.star_partner(k);
+            let Some((s, _)) = self.symmetric_to(b, self.star_axis(kd)) else {
+                continue;
+            };
+            let Some(c) = self.all_coincident_bond(partner, s) else {
+                continue;
+            };
+            if flags.d_nodes.insert(self.bonds[c].d_node) && self.find_active_representative(c, flags) {
+                return true;
+            }
+        }
+        for k in self.active_stack(b, ConstraintKind::SYMMETRY) {
+            let kd = self.bonds[k].d_node;
+            if self.symmetry_star_of_d(kd).is_some_and(|s| flags.stars.contains(&s)) {
+                continue;
+            }
+            let partner = self.star_partner(k);
+            let Some((s, Some(_))) = self.symmetric_to(a, self.star_axis(kd)) else {
+                continue;
+            };
+            let Some(c) = self.all_coincident_bond(s, partner) else {
+                continue;
+            };
+            if flags.d_nodes.insert(self.bonds[c].d_node) && self.find_active_representative(c, flags) {
+                return true;
+            }
+        }
         false
     }
 
@@ -652,10 +740,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "prune_symmetric_lines_coi_to_self_symm_point (0xa807c0)")]
-    fn the_common_point_of_symmetric_lines_on_the_axis_stops_the_rule() {
-        let (mut s, _, d) = lines(&[(DType::Coincident, 4, 3)]);
-        s.prune_symmetric_lines_coi_to_self_symm_point(d);
+    fn the_common_point_of_symmetric_lines_on_the_axis_prunes_the_coincident_of_gact() {
+        let (mut s, g, d) = lines(&[(DType::Coincident, 4, 3)]);
+        let (gact, goth, _) = s.symmetry_star_nodes(d);
+        let (point, h22, h23) = s.intersection_point(gact, goth).expect("the point 4");
+        assert_eq!(point, g[3]);
+        assert!(
+            !s.bonds[h22].passive,
+            "the bond on the point is active: its own representative"
+        );
+        assert!(s.prune_symmetric_lines_coi_to_self_symm_point(d));
+        assert!(s.bonds[h22].passive, "prune(14) of the d node of h22");
+        assert!(!s.bonds[h23].passive);
     }
 
     #[test]
