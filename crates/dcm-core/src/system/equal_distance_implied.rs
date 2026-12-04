@@ -20,7 +20,7 @@
 //! | `DCM2_imply_missing_rectangle_edges` (0x8b5a10) | 5 | 2 | 3 | port ([`System::imply_missing_rectangle_edges`]) |
 //! | `imply_ed_constraints_case_2` (0x8ce850): a constraint and a prune | 3 | 0 | 0 | port ([`System::imply_ed_constraints_case_2`]) |
 //! | `imply_ed_case_9` (0x8c2040): an IDENTICAL of two lines | 1 | 0 | 0 | port ([`System::imply_ed_case_9`]) |
-//! | `imply_ed_case_5` (0x8c4aa0) | 0 | 1 | 0 | open |
+//! | `imply_ed_case_5` (0x8c4aa0): a merge of two equal sizes | 0 | 1 | 0 | port ([`System::imply_ed_case_5_all`]) |
 //! | `imply_ed_constraints_case_23` (0x8c3510): an IDENTICAL | 0 | 0 | 0 | port ([`System::imply_ed_constraints_case_23`]) |
 //!
 //! The rules with no act in the measure and no port: `imply_ed_case_3` (0x8c60f0), `_4` (0x8beb60), `_8` (0x8beee0),
@@ -90,13 +90,14 @@ impl<F: Application> System<F> {
         }
         let case_1 = self.imply_ed_constraints_case_1(p);
         let case_2 = self.imply_ed_constraints_case_2(p);
+        let case_5 = self.imply_ed_case_5_all(p);
         let case_9 = self.imply_ed_case_9_all(p);
         let case_18 = self.imply_ed_case_18_all(p);
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
         let from_points = self.imply_ed_constraints_from_points(p);
         let rectangle = self.imply_missing_rectangle_edges(p);
-        case_1 || case_2 || case_9 || case_18 || case_23 || midpoints || from_points || rectangle
+        case_1 || case_2 || case_5 || case_9 || case_18 || case_23 || midpoints || from_points || rectangle
     }
 
     /// The loop of `imply_ed_case_9` (0x8c2040) in `DCM2_constraints_implied_by_equal_distances` (decompiled lines 260

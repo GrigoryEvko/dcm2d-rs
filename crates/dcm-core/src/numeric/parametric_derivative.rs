@@ -170,11 +170,16 @@ impl<F: Application> System<F> {
     /// snapped value (slot 227, the identity for an ellipse) and the side of the parameter: slot 61 of the geometry
     /// with `true`. For each other geometry, the value and three zero vectors.
     ///
+    /// The geometry is the geometry (+64 of the numeric parameter) of the g node of the bond (+40), which the
+    /// constructor of `DCM2_subdiagram_parameter` (0xacf030) gives, not the geometry of the record. Measured with
+    /// `gdb` in the `wide` model of the seed 17712: the curve data comes from a `DCM2_ellipse`, whose evaluator
+    /// normalises the turned direction, where the record has a copy geometry.
+    ///
     /// # Panics
     ///
     /// For a parametric geometry other than an ellipse (slot 227 and slot 61, task N.3).
-    pub fn pt_on_curve(&self, s: &Subdiagram, p: &SubdiagramParameter) -> CurveData {
-        let g = s.record(p.record).node;
+    pub fn pt_on_curve(&self, p: &SubdiagramParameter) -> CurveData {
+        let g = p.g;
         let t = p.numeric.value;
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 3..=6 | 18..=21) {
@@ -231,7 +236,7 @@ impl<F: Application> System<F> {
                 base: self.node_base_value(q.g),
                 ..self.parametric_end(s.record(q.record))
             }),
-            curves: [a, b].map(|q| self.pt_on_curve(s, q)),
+            curves: [a, b].map(|q| self.pt_on_curve(q)),
             states: [a, b].map(|q| ParameterState {
                 locked: q.numeric.locked,
                 side: self.pn_discon_side(p.d, q.end),

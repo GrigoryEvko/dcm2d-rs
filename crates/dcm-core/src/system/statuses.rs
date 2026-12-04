@@ -1537,18 +1537,22 @@ impl<F: Application> System<F> {
     /// under `gdb` measures each call of `k2c_over_defined`, `o4_tangent_circles`, and `k2_over_defined_point` on a
     /// fixed end.
     ///
-    /// Else a copy of slot 0 of the geometry (+56) gets `am_i_identity(E, L)` (0xb1a0c0), with E the relative
-    /// resolution (manager globals +104, through the g node +64) and L the linear resolution (+88 of the globals at
-    /// the geometry +8). The identity gives `false`. Else slot 27 (`DCM2_geometry::reset_transform(false)`,
-    /// [`Self::reset_transform`]) and the result `true`.
+    /// Else a copy of slot 0 of the geometry (+56) gets `am_i_identity(E, Lg)` (0xb1a0c0), with E the relative
+    /// resolution (manager globals +104, through the g node +64) and Lg the linear accuracy (+88 of the g2 globals at
+    /// the geometry +8, not the linear resolution of the manager globals). The identity gives `false`. Else slot 27
+    /// (`DCM2_geometry::reset_transform(false)`, [`Self::reset_transform`]) and the result `true`.
+    ///
+    /// Measured with `gdb` in the 23rd evaluation of the COMSOL model of the seed 13832: Lg is 6.155545197248773e-13,
+    /// and the translation (1.0969e-13, 3.5385e-12) of a point of a resolved set is not the identity, thus the
+    /// transform goes back to the identity and the point sends no `transform`.
     pub fn reset_transform_if_overdefined(&mut self, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         let node = &self.g_nodes[g];
         if !(kind == 12 || (kind as u32) <= 2) || node.fixed == FixedState::FIXED || node.status != G_OVER_DEFINED {
             return false;
         }
-        let r = self.globals.resolutions;
-        if self.geometry(g).slots.slots[0].am_i_identity(r.relative, r.linear) {
+        let (epsilon, accuracy) = (self.globals.resolutions.relative, self.globals.linear_accuracy);
+        if self.geometry(g).slots.slots[0].am_i_identity(epsilon, accuracy) {
             return false;
         }
         self.reset_transform(g, false);
