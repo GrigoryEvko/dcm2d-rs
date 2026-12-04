@@ -355,12 +355,28 @@ impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::restore_graph` (0xb7bd80): slot 214 (`activate_transient_bonds`, 0xb7d5d0), then the
     /// status 11 becomes 13 (`set_status(13, 0)`), with no p node status. Slot 186 of a partly over-defined node is
     /// [`Self::part_od_restore_graph`] (0x35d720), and of a scalable g node [`Self::scalable_restore_graph`]
-    /// (0x35cde0).
+    /// (0x35cde0). Slot 186 of a numeric node is [`Self::numerical_restore_graph`] (0x35e180), and of an equal size
+    /// `DCM2_equal_size::restore_graph` (0x480320): the status 11 becomes 13 (slot 29), with no p node status.
     ///
     /// # Panics
     ///
     /// For the variable of a chain, whose slot 214 comes with task K.6c.
     pub fn restore_graph(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].subdiagram.is_some() {
+            let s = *self.g_nodes[g]
+                .subdiagram
+                .take()
+                .expect("a numeric node holds its subdiagram");
+            self.numerical_restore_graph(g, &s);
+            self.g_nodes[g].subdiagram = Some(Box::new(s));
+            return;
+        }
+        if self.g_nodes[g].equal_size.is_some() {
+            if self.s_status(g) == RESOLVED {
+                self.set_g_status(g, UNDER_DEF);
+            }
+            return;
+        }
         if self.is_variable_g(g) {
             if self.is_public_variable(g) {
                 self.public_variable_activate_transient_bonds(g);
@@ -409,6 +425,39 @@ impl<F: Application> System<F> {
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
             self.set_p_node_compute_statuses(g, UNDER_DEF, false);
+        }
+    }
+
+    /// Slot 78 (`non_incremental_compute`) of a node in `compute_incremental_core` (0x65a900). The base function
+    /// (0x2771d0) is empty. O(n) in the members of a numeric node.
+    ///
+    /// - A numeric node: `DCM2_numerical_g_node::non_incremental_compute` (0x35d650), that is
+    ///   [`Self::subdiagram_non_incremental_compute`] of its subdiagram.
+    /// - An equal size: `DCM2_equal_size::non_incremental_compute` (0x47f7c0) acts only for an array +536 with one hes
+    ///   node: slot 53 of the d node.
+    ///
+    /// The slot 78 of a t node (0xb01690) and of a partial resolve node (0x7975e0) are not in the port, because the
+    /// port has no such node (measured in the vtables of the loaded library: the other g node classes have the base).
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with an array +536 of one hes node (task C.1ez), and for the panics of
+    /// [`Self::subdiagram_non_incremental_compute`].
+    pub fn non_incremental_compute(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].subdiagram.is_some() {
+            let s = *self.g_nodes[g]
+                .subdiagram
+                .take()
+                .expect("a numeric node holds its subdiagram");
+            self.subdiagram_non_incremental_compute(&s);
+            self.g_nodes[g].subdiagram = Some(Box::new(s));
+            return;
+        }
+        if self.g_nodes[g].equal_size.is_some() {
+            assert!(
+                self.equal_size(g).defining.as_ref().is_none_or(|a| a.len() != 1),
+                "non_incremental_compute (0x47f7c0) of a size with one defining hes node comes with task C.1ez"
+            );
         }
     }
 
