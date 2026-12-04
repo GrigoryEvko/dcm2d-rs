@@ -59,6 +59,8 @@ use crate::system::{Partition, System};
 
 /// The type 42: the d node of a pattern star
 const PATTERN_STAR_D: ConstraintKind = ConstraintKind(42);
+/// The geometry type 17: a circular pattern node
+const CIRCULAR_PATTERN: i32 = 17;
 /// The type bits (geometry +28) of the nodes that the zero diamond loop of 0xa7ca30 (line 625) skips
 const ZERO_DIAMOND_SKIP_BITS: u32 = 0x0A70_3800;
 /// The bond type 1 of `store_active_along` (0xa604df): the bit 1 of the d node properties (+284)
@@ -589,7 +591,8 @@ impl<F: Application> System<F> {
     ///    Y are not symmetric about `l` (`symmetric_with`):
     /// 3. The first bond of the walk of the step 1 whose circle C' has the class of C and whose other node Y' has the
     ///    class of Y (each more than 0), with no circular closed pattern of X and Y
-    ///    (`DCM2_g_node::circular_closed_patterned`) and no pattern test that rejects it, gives the make.
+    ///    (`DCM2_g_node::circular_closed_patterned`) and no pattern test that rejects it ([`Self::self_sym_match`]),
+    ///    gives the make.
     /// 4. With the values x, y', c, c' (slot 169) of X, Y', C, and C', and the base point b (slot 51) and the
     ///    direction m (slot 172) of M: with u = (x − b)·m − (c − b)·m and v = (y' − b)·m − (c' − b)·m (`%` is the dot
     ///    product), and L the linear resolution: if (L > u and L > v) or (u > −L and v > −L), the IDENTICAL of X and Y
@@ -601,9 +604,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a pattern star bond (the type 42) of X in the step 3: the pattern tests (slot 290 of the pattern d node,
-    /// `pattern_reference`, `fixed_set`, `concentric`, and `line_through_points` of the pattern centre) come with task
-    /// B.4. Also as the makes.
+    /// As the makes.
     fn imply_symmetries_from_self_syms(&mut self, l: Id<GNode>, list: Id<NodeList<DNode>>) -> bool {
         let mut result = false;
         for c0 in self.active_stack(l, ConstraintKind::COINCIDENT) {
@@ -632,7 +633,7 @@ impl<F: Application> System<F> {
                         if !((cy <= 0 || self.ibs_class(x) != cy) && free) || self.symmetric_with(x, y, l) {
                             continue;
                         }
-                        let Some(h103) = self.self_sym_match(&along, circle, x, y, m) else {
+                        let Some(h103) = self.self_sym_match(&along, circle, [x, y, m, l]) else {
                             continue;
                         };
                         let walk = SelfSymWalk {
@@ -652,20 +653,24 @@ impl<F: Application> System<F> {
         result
     }
 
-    /// The step 3 of [`Self::imply_symmetries_from_self_syms`]: the first bond of `along` whose circle has the class
-    /// of `circle` and whose other node has the class of `y`, with no test that rejects it. O(s·b).
+    /// The step 3 of [`Self::imply_symmetries_from_self_syms`] (decompiled lines 233 thru 395): the first bond of
+    /// `along` whose circle has the class of `circle` and whose other node has the class of `y`, with no test that
+    /// rejects it. O(s·(b + p²)) for s bonds of `along`, b bonds of `x`, and p pattern star bonds.
     ///
-    /// # Panics
+    /// A bond is rejected if:
     ///
-    /// For a pattern star bond of `x`: task B.4.
-    fn self_sym_match(
-        &self,
-        along: &[Id<Bond>],
-        circle: Id<GNode>,
-        x: Id<GNode>,
-        y: Id<GNode>,
-        _m: Id<GNode>,
-    ) -> Option<Id<Bond>> {
+    /// 1. `x` and `y` are circular closed patterned (`DCM2_g_node::circular_closed_patterned`).
+    /// 2. Or one of the first (active count) bonds of `x` from the head is a pattern star bond (the type 42) whose
+    ///    star partner has the identity class (+144, more than 0) of `y`, with a circular pattern node (slot 290, the
+    ///    type 17) whose reference (slot 369) has a fixed set (`fixed_set(null, null)`) or is coincident to `m`
+    ///    (`coincident_to(m, null, null)`).
+    /// 3. Or, for a circle `circle` (the type 2 or 12): an active pattern star bond k of `x` (`store_all_active(42)`,
+    ///    from the top) has a circular pattern node P whose reference R is concentric to `circle`
+    ///    (`DCM2_g_node::concentric`), and an active pattern star bond k′ of `y` has a circular pattern node in the
+    ///    identity class of P. With Q and Q′ the star partners of k and k′: the lines through Q and R and through Q′
+    ///    and R (`line_through_points(…, true)`) exist and are perpendicular, and one of the two has the identity
+    ///    class of `l`.
+    fn self_sym_match(&self, along: &[Id<Bond>], circle: Id<GNode>, [x, y, m, l]: [Id<GNode>; 4]) -> Option<Id<Bond>> {
         along.iter().copied().find(|&h103| {
             if !self.ibs_one_class(self.bonds[h103].g_node, circle) || !self.ibs_one_class(self.other_node(h103), y) {
                 return false;
@@ -673,15 +678,75 @@ impl<F: Application> System<F> {
             if self.circular_closed_patterned(x, y) {
                 return false;
             }
-            let pattern = self
-                .active_bonds(x)
-                .into_iter()
-                .any(|h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_D);
-            assert!(
-                !pattern,
-                "the pattern tests of imply_symmetries_from_self_syms (0xa603b0) come with task B.4"
-            );
-            true
+            if self.self_sym_fixed_pattern(x, y, m) {
+                return false;
+            }
+            !(is_circle(self.geometry(circle).kind) && self.self_sym_perpendicular_patterns(circle, x, y, l))
+        })
+    }
+
+    /// The pattern star partner of the end `g` of the pattern star bond `h`, and the pattern node of `h` if it is a
+    /// circular pattern (the type 17). O(log n).
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the type 42 with no pattern star or no star partner.
+    fn self_sym_pattern_ends(&self, h: Id<Bond>) -> (Id<GNode>, Option<Id<GNode>>) {
+        let star = self
+            .pattern_star_of_d(self.bonds[h].d_node)
+            .expect("a bond of the type 42 is a bond of a pattern star");
+        let partner = self
+            .star_partner_of(star, self.bonds[h].g_node)
+            .expect("an end of a pattern star has a partner (DCM2_h_node::star_partner)");
+        let pattern = self
+            .bond_pattern_node(h)
+            .filter(|&n| self.geometry(n).kind.0 == CIRCULAR_PATTERN);
+        (partner, pattern)
+    }
+
+    /// The test 2 of [`Self::self_sym_match`] (decompiled lines 255 thru 289). O(b).
+    fn self_sym_fixed_pattern(&self, x: Id<GNode>, y: Id<GNode>, m: Id<GNode>) -> bool {
+        self.active_bonds(x).into_iter().any(|h| {
+            if self.d_nodes[self.bonds[h].d_node].kind != PATTERN_STAR_D {
+                return false;
+            }
+            let (partner, pattern) = self.self_sym_pattern_ends(h);
+            if !self.ibs_one_class(partner, y) {
+                return false;
+            }
+            pattern.is_some_and(|n| {
+                let reference = self.pattern_reference(n);
+                self.fixed_set_node(reference, None).is_some() || self.coincident_bond_to(reference, m).is_some()
+            })
+        })
+    }
+
+    /// The test 3 of [`Self::self_sym_match`] (decompiled lines 290 thru 395). O(p²·c²) for p pattern star bonds
+    /// and c COINCIDENT bonds.
+    fn self_sym_perpendicular_patterns(&self, circle: Id<GNode>, x: Id<GNode>, y: Id<GNode>, l: Id<GNode>) -> bool {
+        let of_y = self.active_stack(y, PATTERN_STAR_D);
+        self.active_stack(x, PATTERN_STAR_D).into_iter().any(|k| {
+            let (q, pattern) = self.self_sym_pattern_ends(k);
+            let Some(pattern) = pattern else {
+                return false;
+            };
+            let reference = self.pattern_reference(pattern);
+            if !self.concentric(reference, circle) {
+                return false;
+            }
+            of_y.iter().any(|&k2| {
+                let (q2, pattern2) = self.self_sym_pattern_ends(k2);
+                if !pattern2.is_some_and(|n| self.ibs_one_class(n, pattern)) {
+                    return false;
+                }
+                let Some(first) = self.line_through_points(q, reference) else {
+                    return false;
+                };
+                let Some(second) = self.line_through_points(q2, reference) else {
+                    return false;
+                };
+                self.perpendicular(first, second) && (self.ibs_one_class(first, l) || self.ibs_one_class(second, l))
+            })
         })
     }
 
