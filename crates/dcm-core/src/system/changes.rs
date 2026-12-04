@@ -287,11 +287,8 @@ impl<F: Application> System<F> {
     /// `propagate_changed` writes the mark, then `DCM2_dimension_data::status(+216, D_UNKNOWN, version)` (0x3846d0):
     /// with an application pointer (+24) and a status that is not `D_UNKNOWN` (0), the callback `d_status(status,
     /// D_UNKNOWN)` with the conversions of the version. Then the status (+216) and the two previous statuses (+220,
-    /// +224) get `D_UNKNOWN`.
-    ///
-    /// # Panics
-    ///
-    /// For a d node with a variable (+128): `DCM2_variable_g_node::propagate_changed` (0xb7f0e0) comes with task K.4.
+    /// +224) get `D_UNKNOWN`. Last, a d node with a variable (+128) gives
+    /// [`Self::variable_propagate_changed`] of the variable.
     pub fn partition_changed_d(&mut self, p: Id<Partition>, d: Id<DNode>, longevity: i32) {
         if self.partitions[p].last_command == 8 {
             return;
@@ -300,18 +297,60 @@ impl<F: Application> System<F> {
         if old != NO_CHANGE && longevity == old {
             return;
         }
-        assert!(
-            self.v_variable_g(super::nodes::VNode::D(d)).is_none(),
-            "DCM2_variable_g_node::propagate_changed (0xb7f0e0) of the variable of a d node in DCM_changed_d comes with \
-             task K.4"
-        );
         let node = &mut self.d_nodes[d];
         node.changed = longevity;
         let (status, app) = (node.status, node.app);
         self.unknown_status_callback(status, app);
         let node = &mut self.d_nodes[d];
         (node.status, node.previous_status) = (0, [0, 0]);
+        if let Some(v) = self.v_variable_g(super::nodes::VNode::D(d)) {
+            self.variable_propagate_changed(v, longevity);
+        }
         self.note_partition_change(p, longevity, old);
+    }
+
+    /// `DCM2_variable_g_node::propagate_changed(longevity)` (0xb7f0e0) of the public variable `v`, from slot 110 of
+    /// its d node or r node. O(e) in the e nodes of the variable.
+    ///
+    /// 1. The mark (+316) gets `longevity`. The previous status +504 gets the status (+496), and the status becomes 0.
+    /// 2. Slot 208 (`DCM2_g_node::output_status(0)`, 0x277460) calls `DCM2_g_node_data::output_status(0)` (0x5de910):
+    ///    the callback `v_status(previous, 0)` if the two differ. Then +504 becomes 0.
+    /// 3. Slot 27 of the scalar freedom (+208): `DCM2_scalar_freedom::reset_transform(false)` (0x599a60).
+    /// 4. Slot 369: `DCM2_variable_g_node::set_value(value(true), false, false)` (0xb7d820) with the value of the
+    ///    present state.
+    /// 5. Each cf node of the list +344 (from the head) that is an e node term (slot 4): slot 110 of its e node
+    ///    (`DCM2_e_node::propagate_changed`, 0x458620) with `longevity`. The e nodes of the port are in [`super::variables::
+    ///    PublicVariable::equations`], newest first, as the constructors of the cf nodes put them at the head.
+    ///
+    /// The slots were read with `gdb` in the API model of seed 249.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a public variable.
+    pub fn variable_propagate_changed(&mut self, v: Id<GNode>, longevity: i32) {
+        let node = &mut self.g_nodes[v];
+        node.changed = longevity;
+        node.previous_status[1] = node.status;
+        node.status = 0;
+        self.output_g_status(v, false);
+        self.g_nodes[v].previous_status[1] = 0;
+        let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
+        let epsilon = self.globals.resolutions.relative;
+        let variable = self.public_variable_mut(v);
+        let undo_for_dynamic = variable.undo_for_dynamic;
+        crate::model::scalar_freedom::reset_transform(
+            &mut variable.transforms,
+            state,
+            false,
+            undo_for_dynamic,
+            undone,
+            epsilon,
+        );
+        let value = variable.value_in(state);
+        self.public_variable_set_value_with(v, value, false);
+        for e in self.public_variable(v).equations.clone() {
+            self.propagate_changed_e(e, longevity);
+        }
     }
 
     /// `DCM2_idimension_system::changed(r, longevity)` (0x65a6c0). The code is the code of
@@ -320,11 +359,8 @@ impl<F: Application> System<F> {
     /// `DCM2_r_node::propagate_changed(longevity, version)` (0x93e510) writes the mark (+144), then
     /// `DCM2_dimension_data::status(+216, D_UNKNOWN, version)` (0x3846d0) of the dimension data of slot 40 (+112):
     /// the callback `d_status(status, D_UNKNOWN)` for an application pointer (+24) and a status that is not
-    /// `D_UNKNOWN`. Then the status (+216) and the two previous statuses (+220, +224) get `D_UNKNOWN`.
-    ///
-    /// # Panics
-    ///
-    /// For an r node with a variable (+128): `DCM2_variable_g_node::propagate_changed` (0xb7f0e0) comes with task K.4.
+    /// `D_UNKNOWN`. Then the status (+216) and the two previous statuses (+220, +224) get `D_UNKNOWN`. Last, an r node
+    /// with a variable (+128) gives [`Self::variable_propagate_changed`] of the variable.
     pub fn partition_changed_r(&mut self, p: Id<Partition>, r: Id<RNode>, longevity: i32) {
         if self.partitions[p].last_command == 8 {
             return;
@@ -333,17 +369,15 @@ impl<F: Application> System<F> {
         if old != NO_CHANGE && longevity == old {
             return;
         }
-        assert!(
-            self.v_variable_g(super::nodes::VNode::R(r)).is_none(),
-            "DCM2_variable_g_node::propagate_changed (0xb7f0e0) of the variable of an r node in DCM_changed_r comes \
-             with task K.4"
-        );
         let node = &mut self.r_nodes[r];
         node.changed = longevity;
         let (status, app) = (node.status, node.app);
         self.unknown_status_callback(status, app);
         let node = &mut self.r_nodes[r];
         (node.status, node.previous_status) = (0, [0, 0]);
+        if let Some(v) = self.v_variable_g(super::nodes::VNode::R(r)) {
+            self.variable_propagate_changed(v, longevity);
+        }
         self.note_partition_change(p, longevity, old);
     }
 

@@ -1085,6 +1085,33 @@ mod tests {
         assert_eq!(s.manager_changed, [3, 0]);
     }
 
+    /// The change mark of a d node with a variable goes to the variable (0xb7f0e0) and to the e nodes of its terms:
+    /// each gets the mark and the status 0.
+    #[test]
+    fn a_change_mark_of_a_d_node_goes_to_its_variable_and_its_equations() {
+        let mut app = TestApp::default();
+        app.shapes
+            .extend([(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([3.0, 4.0]))]);
+        app.dimensions.insert(3, (DType::Distance, 5.0));
+        app.equations.insert(5, (0, 1.0));
+        app.coefficients.insert(6, 1.0);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("a distance");
+        let v = s.add_vd(AppPtr::from_addr(4), d);
+        let e = s.add_e(AppPtr::from_addr(5)).expect("an equation");
+        s.add_v_to_e(AppPtr::from_addr(6), e, v);
+        s.g_nodes[v].status = 10;
+        s.e_nodes[e].changed = 2;
+        let _ = s.app.take_log();
+        s.changed_node(Walked::D(d), 1);
+        assert_eq!((s.g_nodes[v].changed, s.g_nodes[v].status), (1, 0));
+        assert_eq!(s.g_nodes[v].previous_status[1], 0);
+        assert_eq!(s.e_nodes[e].changed, 1);
+        assert!(s.app.take_log().iter().any(|l| l.starts_with("v_status(10, 0")));
+    }
+
     #[test]
     fn a_variable_gives_its_dimension_and_its_equations() {
         let mut app = TestApp::default();
