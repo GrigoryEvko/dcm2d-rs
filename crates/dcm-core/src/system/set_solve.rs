@@ -52,19 +52,23 @@ impl<F: Application> System<F> {
     ///
     /// The internal status 2 gives 0. A set with no member gives 4: the rigid set (`DCM2_set_g_node::resolvable`,
     /// 0x95f4e0) also writes the case 4 into its s index, and the scalable set (0x733250) and the anisotropically
-    /// scalable set (0x276190) do not.
+    /// scalable set (0x276190) do not. A set with members goes to [`Self::rigid_set_resolvable`],
+    /// [`Self::scalable_set_resolvable`], or [`Self::ani_scalable_set_resolvable`].
     ///
     /// # Panics
     ///
-    /// For a set with members.
+    /// Where the functions of a set with members panic.
     pub(crate) fn set_resolvable(&mut self, g: Id<GNode>) -> i32 {
         if self.g_status(g) == 2 {
             return 0;
         }
-        if self.app_set_data(g).kind == SetKind::Rigid && !self.set_members(g).is_empty() {
-            return self.rigid_set_resolvable(g);
+        if !self.set_members(g).is_empty() {
+            return match self.app_set_data(g).kind {
+                SetKind::Rigid => self.rigid_set_resolvable(g),
+                SetKind::Scalable => self.scalable_set_resolvable(g),
+                SetKind::UniScalable | SetKind::BiScalable => self.ani_scalable_set_resolvable(g),
+            };
         }
-        self.assert_set_has_no_members(g, "the resolvable test of a set", 0x95_f4e0);
         if self.app_set_data(g).kind == SetKind::Rigid {
             self.set_s_index_case(g, SIndexCase::LARGE);
         }
@@ -75,11 +79,16 @@ impl<F: Application> System<F> {
     ///
     /// - A rigid set (0x95bf60): the code of slot 165 goes into +288, and the level is 1 for a code that is not 0.
     /// - A scalable set (0x731dd0): bit 1 of +488 goes, the code goes into +288, and a code that is not 0 writes the
-    ///   case 4 into the s index and gives 1. The code 0 with `prune` looks for a spline member for the equal parameter
-    ///   pruner: a set with no member gives 0.
+    ///   case 4 into the s index and gives 1. The code 0 with `prune` looks for a spline member (the type 5, from the
+    ///   head) for the equal parameter pruner: with no spline member, the result is 0.
     /// - A uni- or a bi-scalable set (0x275150): the code goes into +288. The code 23 gives 2, and each other code that
     ///   is not 0 writes the case 4 into the s index and gives 1.
-    pub(crate) fn set_mark_resolved(&mut self, g: Id<GNode>) -> i32 {
+    ///
+    /// # Panics
+    ///
+    /// For the equal parameter pruner of a spline member (`DCM2_equal_para_pruner::run(1)`, 0x46a700), and where
+    /// [`Self::set_resolvable`] panics.
+    pub(crate) fn set_mark_resolved(&mut self, g: Id<GNode>, prune: bool) -> i32 {
         let kind = self.app_set_data(g).kind;
         if kind == SetKind::Scalable {
             self.g_nodes[g].flags &= !PRUNER_ACTED;
@@ -87,6 +96,13 @@ impl<F: Application> System<F> {
         let code = self.set_resolvable(g);
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
+            assert!(
+                kind != SetKind::Scalable
+                    || !prune
+                    || self.set_members(g).iter().all(|&m| self.geometry(m).kind.0 != 5),
+                "the equal parameter pruner of a spline member of a scalable set (DCM2_scalable_set_g_node::\
+                 mark_resolved, 0x731dd0) comes with task C.1jd"
+            );
             return 0;
         }
         match kind {
@@ -151,6 +167,11 @@ impl<F: Application> System<F> {
             "DCM2_set_g_node::split_off_set (0x966c80) with the code {code} comes with task C.1ev"
         );
         if !self.set_members(g).is_empty() {
+            assert!(
+                kind == SetKind::Rigid,
+                "the resolve of a scalable set with members (DCM2_scalable_set_g_node::resolve 0x73bee0, \
+                 DCM2_ani_scalable_set_g_node::resolve 0x2751a0) comes with task C.1jd"
+            );
             self.rigid_set_resolve(p, g, unknown);
             return true;
         }

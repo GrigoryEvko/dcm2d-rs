@@ -535,6 +535,10 @@ impl<F: Application> System<F> {
     /// [`Self::midstar_satisfied`] for the types 47 and 48, and [`Self::symmetry_star_satisfied`] for the types 40
     /// and 41. O(1).
     ///
+    /// The type 64 (decompiled lines 1820 to 1828) reads slot 282 (`star_orig_gact`), slot 283 (`star_orig_goth`),
+    /// slot 295, and slot 95 (`solved_value`), and goes to `LABEL_20`: the result is `true`. The reads have no side
+    /// effect. The type 65 is [`Self::ert_centre_satisfied`].
+    ///
     /// # Panics
     ///
     /// For a star d node of a different type.
@@ -542,6 +546,8 @@ impl<F: Application> System<F> {
     pub fn star_d_node_satisfied(&self, d: Id<DNode>) -> bool {
         match self.d_nodes[d].kind.0 {
             40 | 41 => self.symmetry_star_satisfied(d),
+            64 => true,
+            65 => self.ert_centre_satisfied(d),
             _ => self.midstar_satisfied(d),
         }
     }

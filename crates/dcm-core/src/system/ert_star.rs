@@ -42,6 +42,127 @@ const BOTH_COMPONENTS: i32 = 3;
 const REDUNDANT: i32 = 15;
 
 impl<F: Application> System<F> {
+    /// The case 65 of `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150, decompiled lines 1829 to 1861): the star
+    /// d node `d` on the relative transform node T of an equal relative transform star. O(1).
+    ///
+    /// A slot 122 (`is_a_minimum`) that gives `true` gives `true` first. A is the geometry of `star_orig_gact` (slot
+    /// 282, the end of the first star d node), B the geometry of `star_orig_goth` (slot 283), and C the geometry of T.
+    /// The root r is root 1 of the dimension data of the EQUAL_RELATIVE_TRANSFORM d node (slot 302,
+    /// `ert_dimension_data`, 0x94bce0).
+    ///
+    /// 1. With the centre component (slot 304), slot 182 of C ([`Self::relative_transform_centre_satisfied`]) must be
+    ///    `true`, else the result is `false`.
+    /// 2. With no angle component (slot 303), the result is `true`. Else it is slot 183 of C with r
+    ///    ([`Self::relative_transform_angle_satisfied`]).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of an equal relative transform star.
+    #[must_use]
+    pub fn ert_centre_satisfied(&self, d: Id<DNode>) -> bool {
+        if self.is_a_minimum(d) {
+            return true;
+        }
+        let star = self
+            .ert_star_of_d(d)
+            .expect("the case 65 of satisfied (0x40f150) needs an equal relative transform star");
+        let origin = self
+            .ert_star_origin(d)
+            .expect("an equal relative transform star has its origin");
+        let (a, b) = (self.gact_node(star), self.goth_node(star));
+        let t = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let root = self.d_nodes[origin].data.root(1);
+        let centre = self.active_centre_component(d);
+        if centre && !self.relative_transform_centre_satisfied(t, a, b) {
+            let _ = self.active_angle_component(d) && self.relative_transform_angle_satisfied(t, a, b, root);
+            return false;
+        }
+        !self.active_angle_component(d) || self.relative_transform_angle_satisfied(t, a, b, root)
+    }
+
+    /// `DCM2_geometry::relative_transform(true)` (0x94a3d0, the constant propagation of 0x94a6a0) of the relative
+    /// transform node `t`. O(1).
+    ///
+    /// R is the initial relative transform (+392, slot 185 `initial_relative_transform`, 0x94a1c0). In an
+    /// apply-transforms state that is not 0, the transform of the geometry of `t` (`DCM2_geometry::transform`) goes
+    /// onto R (`DCM2_transform_2d::apply(R, A, E, false)`, A and E the manager globals +96 and +104). Then
+    /// `normalise_rotation` (0xb1a960) divides c and s by √(c·c + s·s).
+    fn relative_transform_of(&self, t: Id<GNode>) -> crate::model::transform::Transform2d {
+        let mut r = self
+            .geometry(t)
+            .relative_transform
+            .expect("the geometry of a relative transform node has its transform")
+            .transform;
+        let view = self.bond_globals().view;
+        if view.state.0 != 0 {
+            let own = self.geometry(t).slots.read(view.state, view.angular, view.epsilon);
+            own.compose_onto(&mut r, view.angular, view.epsilon, false);
+        }
+        let n = d3u::maths::sqrt((r.c * r.c) + (r.s * r.s));
+        r.c /= n;
+        r.s /= n;
+        r
+    }
+
+    /// The copy of the geometry of `a` with the relative transform of `t`: `DCM2_copy_geometry(a)`,
+    /// `copy_transforms_from` (the transforms of `a`), and `DCM2_copy_geometry::apply_transform(R, false)` (0x5da760).
+    fn relative_transform_copy(&self, t: Id<GNode>, a: Id<GNode>) -> crate::construct::geometry::BondGeometry<'_> {
+        let view = self.bond_globals().view;
+        let r = self.relative_transform_of(t);
+        let mut copy = crate::construct::geometry::BondGeometry {
+            copy: true,
+            ..self.bond_geometry(a)
+        };
+        copy.apply_transform(&r, &view);
+        copy
+    }
+
+    /// `DCM2_relative_transform::relative_transform_centre_satisfied(A, B)` (slot 182, 0x94b730) of the relative
+    /// transform node `t`. O(1).
+    ///
+    /// The copy of A with the relative transform R (`relative_transform_copy`). For a line A, m = |(p − q) × u|
+    /// with p the base point of the copy (`line_base_point(true)`), q the base point of B (slot 51 with `true`), and u
+    /// the direction of B (slot 52 with `(true, true)`). Else m = |p − q| with the values (slot 169 with `true`) of the
+    /// copy and of B. The result is L > m, with L the linear resolution (manager globals +88).
+    #[must_use]
+    pub fn relative_transform_centre_satisfied(&self, t: Id<GNode>, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let copy = self.relative_transform_copy(t, a);
+        let other = self.bond_geometry(b);
+        let m = if self.geometry(a).kind == GeometryKind::LINE {
+            let p = copy.line_base_point(&view);
+            let q = other.line_base_point(&view);
+            let u = other.line_direction(&view, true, true);
+            (p - q).cross(u).abs()
+        } else {
+            (copy.value(&view) - other.value(&view)).length()
+        };
+        self.globals.resolutions.linear > m
+    }
+
+    /// `DCM2_relative_transform::relative_transform_angle_satisfied(A, B, root)` (slot 183, 0x94b5b0) of the relative
+    /// transform node `t`. O(1).
+    ///
+    /// The result is `true` for an A whose alias (slot 3) is 0. Else u is the direction of the copy of A with the
+    /// relative transform R (`DCM2_copy_geometry::direction(true, true)`), and v the direction of B (slot 172 with
+    /// `(true, true)`), with the opposite sign for the root 2. The result is A > |u × v| if u · v > 0, else `false`,
+    /// with A the angular resolution (manager globals +96).
+    #[must_use]
+    pub fn relative_transform_angle_satisfied(&self, t: Id<GNode>, a: Id<GNode>, b: Id<GNode>, root: i32) -> bool {
+        if self.bond_geometry(a).alias().0 == 0 {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let copy = self.relative_transform_copy(t, a);
+        let u = copy.direction(&view);
+        let mut v = self.bond_geometry(b).direction(&view);
+        if root == 2 {
+            v = -v;
+        }
+        let cross = u.cross(v);
+        u.dot(v) > 0.0 && self.globals.resolutions.angular > cross.abs()
+    }
+
     /// Return the star g node of a star d node of an equal relative transform star (slot 153 of the star,
     /// `equal_relative_transform_star`, 0x94b8f0), or `None` for another d node. O(1).
     #[must_use]

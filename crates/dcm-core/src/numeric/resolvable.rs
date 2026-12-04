@@ -151,11 +151,22 @@ impl<F: Application> System<F> {
         self.estimate_size(s);
         self.re_order_nodes(s);
         self.store_transform_substitutions(s);
-        // Slot 1808 (`set_set_status`) of each member of the types 7 to 9.
-        assert!(
-            s.g.iter().all(|r| !(7..=9).contains(&self.geometry(r.node).kind.0)),
-            "set_set_status of a member (resolvable, 0xaca400) is not in the slice"
-        );
+        // Slot 226 (+1808, `regenerate_parametrics`) of each member of the types 7 to 9: `DCM2_set_g_node::
+        // regenerate_parametrics` (0x95ccd0), and for a uni-scalable set also `update_scale_direction_from_set`
+        // (0x73a350, through 0x73a550). The two functions act only on a set member that is not fixed (+140) and is a
+        // regenerated parametric (`a_regenerated_parametric(false)`).
+        for r in &s.g {
+            if !(7..=9).contains(&self.geometry(r.node).kind.0) {
+                continue;
+            }
+            assert!(
+                self.set_members(r.node)
+                    .iter()
+                    .all(|&m| self.g_nodes[m].fixed.0 == 0 || !self.a_regenerated_parametric(m, false)),
+                "regenerate_parametrics (slot 226, 0x95ccd0) of a set with a regenerated parametric member in \
+                 DCM2_subdiagram::resolvable (0xaca400) comes with task C.1jd"
+            );
+        }
         if s.g.iter().any(|r| self.numerically_singular(r.node, s)) {
             s.numerically_singular = true;
         }

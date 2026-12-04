@@ -160,7 +160,8 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> Relat
 /// The slots of `DCM2_relative_transform_node` (0xe12958) that differ from `DCM2_g_node` (0xe0cb18), slots 2 to 370.
 /// The slots 367 thru 370 are the slots of `DCM2_pin_hub`, which the base class does not have.
 ///
-/// The port functions of the ported rows: the field `GNode::relative_transform` (152) and
+/// The port functions of the ported rows: the field `GNode::relative_transform` (152), the compute of slot 185
+/// (0x94b8c0 gives 1 and changes nothing, refer to `System::g_node_compute`), and
 /// `initialise_relative_transform_node` (194).
 pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
     row(37, "DCM2_relative_transform_node::clean_up", 0x94_b970, false),
@@ -173,7 +174,7 @@ pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
     row(165, "DCM2_relative_transform_node::resolvable", 0x94_b990, false),
     row(174, "DCM2_relative_transform_node::resolve", 0x94_bef0, false),
     row(178, "DCM2_relative_transform_node::mark_resolved", 0x94_ba00, false),
-    row(185, "DCM2_relative_transform_node::compute", 0x94_b8c0, false),
+    row(185, "DCM2_relative_transform_node::compute", 0x94_b8c0, true),
     row(194, "DCM2_relative_transform_node::initialise", 0x94_b980, true),
     row(
         213,
@@ -675,8 +676,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_relative_transform_node::compute (0x94b8c0")]
-    fn a_solve_with_a_relative_transform_and_no_d_node_passes_the_prune_and_stops_at_the_compute_of_the_node() {
+    #[should_panic(expected = "the under-defined bits of the geometry type 26")]
+    fn a_solve_with_a_relative_transform_and_no_d_node_passes_the_compute_and_stops_at_the_under_defined_bits() {
         let (mut s, _) = system();
         let _ = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
         s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
@@ -694,14 +695,28 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_relative_transform_node::compute (0x94b8c0, slot 185")]
+    #[should_panic(expected = "DCM2_relative_transform_node::resolvable (0x94b990, slot 165")]
     fn the_guard_stops_at_a_slot_of_the_relative_transform_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
-        s.stop_at_relative_transform_slot(g[0], 185);
+        s.stop_at_relative_transform_slot(g[0], 165);
         s.stop_at_relative_transform_slot(node, 152);
-        s.stop_at_relative_transform_geometry_slot(node, 175);
         s.stop_at_relative_transform_slot(node, 185);
+        s.stop_at_relative_transform_geometry_slot(node, 175);
+        s.stop_at_relative_transform_slot(node, 165);
+    }
+
+    #[test]
+    fn the_compute_of_a_relative_transform_node_gives_true_with_no_change() {
+        let (mut s, _) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(s.g_node_compute(node, &args));
     }
 
     #[test]

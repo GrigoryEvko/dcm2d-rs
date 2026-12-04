@@ -1245,7 +1245,7 @@ impl<F: Application> System<F> {
             return self.radius_freedom_mark_resolved(g);
         }
         if self.is_app_set(g) {
-            return self.set_mark_resolved(g);
+            return self.set_mark_resolved(g, prune);
         }
         assert!(
             self.g_nodes[g].variable.is_none(),
@@ -1297,7 +1297,7 @@ impl<F: Application> System<F> {
             return (self.radius_freedom_mark_resolved(g), g);
         }
         if self.is_app_set(g) {
-            return (self.set_mark_resolved(g), g);
+            return (self.set_mark_resolved(g, prune), g);
         }
         let node = &self.g_nodes[g];
         assert!(

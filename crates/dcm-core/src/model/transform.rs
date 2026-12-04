@@ -82,6 +82,21 @@ impl Scale {
         }
     }
 
+    /// Return `true` if the scale is exactly the identity: slot 15 (`v_am_i_identity()`). Kind 1 needs λ = 1.0
+    /// (0xb1b9c0), and kind 2 needs λ1 = λ2 = 1.0 (0xb1ba70). The kind 0 is not asked: the callers test the kind first.
+    #[must_use]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the original compares the scale factors with 1.0 exactly"
+    )]
+    pub fn is_exact_identity(&self) -> bool {
+        match *self {
+            Self::Identity => true,
+            Self::Iso(lambda) => lambda == 1.0,
+            Self::Orth { lambda1, lambda2, .. } => lambda1 == 1.0 && lambda2 == 1.0,
+        }
+    }
+
     /// Return `true` if the scale is the identity to a tolerance: slot 17. The tests are strict:
     /// `tol > |λ − 1|` (0xb14ca0, 0xb14df0). A NaN λ gives `false`.
     #[must_use]

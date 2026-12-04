@@ -2028,8 +2028,11 @@ impl<F: Application> System<F> {
         if let Some(done) = self.pattern_2d_compute(g, args) {
             return done;
         }
-        // Slot 185 of a relative transform node (0x94b8c0) has no port.
-        self.stop_at_relative_transform_slot(g, 185);
+        // Slot 185 of a relative transform node (`DCM2_relative_transform_node::compute`, 0x94b8c0) gives 1 and changes
+        // nothing.
+        if self.g_nodes[g].relative_transform.is_some() {
+            return true;
+        }
         // Slot 185 of a star g node is `DCM2_star_node::compute` (0x9ccd40).
         if self.g_nodes[g].star.is_some() {
             return self.star_compute(g);

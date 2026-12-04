@@ -1156,11 +1156,12 @@ impl<F: Application> System<F> {
     /// (+120): a renormalised d node (slot 82) goes onto the flagged nodes at +3248, and each other d node onto the
     /// flagged nodes at +1096, except a d node of the type 46 with a variable (+128) between two unmovable nodes. The
     /// result is then `true`. The test of slot 262 (`internal_to_set`) for a d node with no variable acts only for a
-    /// set whose slot 111 is not the base `a_non_rigid_set`, thus not for a `DCM2_set_g_node`.
+    /// set whose slot 111 is not the base `a_non_rigid_set`, thus not for a `DCM2_set_g_node`: in a scalable set, a d
+    /// node that is not a scaling bond (slot 368, [`System::set_scaling_bond`]) gives `false`.
     ///
     /// # Panics
     ///
-    /// For a d node in a scalable set (slot 368 of the set data, task B.5).
+    /// For the panics of [`System::set_scaling_bond`].
     fn member_d_hit(&self, walk: &mut MemberWalk, h: Id<Bond>) -> bool {
         let bond = &self.bonds[h];
         let pair = bond.pair.expect("a bond of a d node has a pair");
@@ -1176,17 +1177,19 @@ impl<F: Application> System<F> {
             return false;
         }
         // Slot 262 (`internal_to_set`, 0x404ad0) of a d node with no variable: the two graph nodes are one set. Slot
-        // 111 of a `DCM2_set_g_node` is the base `a_non_rigid_set` (0x270bb0), which the test skips. Only the
-        // scalable sets read slot 368 of their set data.
+        // 111 of a `DCM2_set_g_node` is the base `a_non_rigid_set` (0x270bb0), which the test skips. A scalable set
+        // (slot 111 is `DCM2_non_rigid_set::a_non_rigid_set`, 0x2777e0) gives its slot 368 (`scaling_bond`) through
+        // slot 228 (`set_gnode`, 0x2777c0, the set itself): a d node that is not a scaling bond stops the walk.
         let graph = self.graph_node(bond.g_node);
-        assert!(
-            self.v_variable_g(VNode::D(d)).is_some()
-                || self.d_nodes[d].kind.0 == 46
-                || graph != self.graph_node(self.bonds[pair].g_node)
-                || !self.is_app_set(graph)
-                || self.app_set_data(graph).kind == SetKind::Rigid,
-            "slot 368 of a scalable set in DCM2_subdiagram_data::d_hit (0x26c900) comes with task B.5"
-        );
+        if self.v_variable_g(VNode::D(d)).is_none()
+            && self.d_nodes[d].kind.0 != 46
+            && graph == self.graph_node(self.bonds[pair].g_node)
+            && self.is_app_set(graph)
+            && self.app_set_data(graph).kind != SetKind::Rigid
+            && !self.set_scaling_bond(graph, d)
+        {
+            return false;
+        }
         let other = self.bonds[pair].g_node;
         if status == 1 && self.s_status(other) == STATUS_11 {
             return false;
