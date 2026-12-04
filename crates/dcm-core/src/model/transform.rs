@@ -409,6 +409,53 @@ impl Transform2d {
         self.ty = v.y + self.ty;
     }
 
+    /// Scale the transform by the factor `a` around the origin after it: `then_scale(const double &)` (0xb186d0).
+    ///
+    /// The translation becomes `(tx·a, ty·a)`. Then slot 10 of the scale (`then_iso_scale`): kind 1 gives `λ·a`
+    /// (0xb1b980), and kind 2 adds `a` to λ1 and λ2 (0xb1ba50, an addition in the original). A kind-0 scale becomes
+    /// a kind-1 scale ([`Self::set_scale`]) if `a` is not 1.0. O(1).
+    pub fn then_scale_factor(&mut self, a: f64) {
+        self.tx = self.tx * a;
+        self.ty = self.ty * a;
+        match &mut self.scale {
+            Scale::Identity => {
+                if a != 1.0 {
+                    self.set_scale(a);
+                }
+            }
+            Scale::Iso(lambda) => *lambda = *lambda * a,
+            Scale::Orth { lambda1, lambda2, .. } => {
+                *lambda1 = *lambda1 + a;
+                *lambda2 = *lambda2 + a;
+            }
+        }
+    }
+
+    /// A rotation by `angle` and an anisotropic scale around the centre `p`, then the translation `t`:
+    /// `DCM2_transform_2d(P, e, λ1, λ2, angle, t)` (0xb18fb0), and with λ2 = 1.0 the constructor
+    /// `DCM2_transform_2d(P, e, λ, angle, t)` (0xb18ed0). O(1).
+    ///
+    /// The offsets are 0, (c, s) comes from C `sincos(angle)`, and the scale is a kind-2 scale with λ1 along `e` and
+    /// λ2 across it. With the translation 0, q = [`Self::apply`] of `p`. Then the translation is `(t − q) + p`, thus
+    /// the transform moves `p` by `t`.
+    #[must_use]
+    pub fn anisotropic_about(p: Vec2, e: Vec2, lambda1: f64, lambda2: f64, angle: f64, t: Vec2) -> Self {
+        let (s, c) = maths::sincos(angle);
+        let mut tr = Self {
+            offset_1: 0.0,
+            offset_2: 0.0,
+            scale: Scale::Orth { lambda1, lambda2, e },
+            c,
+            s,
+            tx: 0.0,
+            ty: 0.0,
+        };
+        let q = tr.apply(p);
+        tr.tx = (t.x - q.x) + p.x;
+        tr.ty = (t.y - q.y) + p.y;
+        tr
+    }
+
     /// Set a pure rotation by the angle `a`: `set_rotation` (0xb17ff0), with C `sincos`.
     pub fn set_rotation(&mut self, a: f64) {
         let (s, c) = maths::sincos(a);
