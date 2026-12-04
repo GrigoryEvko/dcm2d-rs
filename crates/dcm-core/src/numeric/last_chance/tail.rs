@@ -163,7 +163,7 @@ impl<F: Application> System<F> {
     ///
     /// Slot 54 is empty for a plain node and a resolved set. The markers have their own slot 54 (0x9b4af0 and
     /// 0x9b1a10), which calls slot 53 (`reset_positioned`) of the split nodes: that slot clears the "positioned" flag
-    /// of the split data, which the port does not keep. Slot 101 is the base (0x5edf90) for the classes of the port:
+    /// of the split data ([`Self::reset_positioned_splits`]). Slot 101 is the base (0x5edf90) for the classes of the port:
     /// slot 29 with the status 11, then slot 96 (`set_member_statuses`), which has no body. A success gives the node
     /// the flag +3112 of the system ([`crate::system::Partition::computed`]), and a failure clears it.
     ///
@@ -189,6 +189,7 @@ impl<F: Application> System<F> {
             if !compute.contains(&g) {
                 continue;
             }
+            self.reset_positioned_splits(g);
             self.set_node_status(g, RESOLVED);
             let computed = if self.geometry(g).kind.0 == CHAIN {
                 self.recompute_chain(g, normal, incremental)
