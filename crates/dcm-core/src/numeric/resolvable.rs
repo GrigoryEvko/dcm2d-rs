@@ -884,8 +884,14 @@ impl<F: Application> System<F> {
     /// makes it `true`. So does an end of the d node that is an alias parametric, or a dragged first end with the
     /// second end as its drag partner. Last, a row with the status 0 makes the result `true`.
     ///
-    /// The slice has no e node. A minimum d node (slot 976, `is_a_minimum`, 0xab8525) has the type 0. The drag test
-    /// is [`Self::being_dragged_directly`] of the first end with `false`, and the second end is its drag partner.
+    /// The port keeps the e records apart from the v records ([`Subdiagram::equations`]). Each test gives `true` or
+    /// goes to the next record, thus the sequence of the records has no effect: an e record makes the result `true`.
+    /// Measured with `gdb` in the API model of seed 3351 (the third `re_evaluate`): the local subdiagram of a circle
+    /// with n = m = 4 and three e records calls `renormalised_angle_loop` and the trial path, and not
+    /// `globally_overconstrained`, because `always_solve` is `true`.
+    ///
+    /// A minimum d node (slot 976, `is_a_minimum`, 0xab8525) has the type 0. The drag test is
+    /// [`Self::being_dragged_directly`] of the first end with `false`, and the second end is its drag partner.
     ///
     /// An internal equal distance (the type 0 with a handler at +288, `an_internal_equal_dimension` at 0xab8437) makes
     /// the result `true` before the test of a minimum. Measured with `gdb` in `b4_equal_distance` (the first
@@ -893,6 +899,9 @@ impl<F: Application> System<F> {
     /// gives 23.
     #[must_use]
     pub fn always_solve(&self, s: &Subdiagram) -> bool {
+        if !s.equations.is_empty() {
+            return true;
+        }
         for r in &s.v {
             // An r node record is not an e node and not a d node (refer to `not_resolvable`): only its rows count.
             if let VNode::D(d) = r.node {
