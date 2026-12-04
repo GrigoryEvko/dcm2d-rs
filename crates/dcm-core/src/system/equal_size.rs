@@ -581,11 +581,23 @@ impl<F: Application> System<F> {
     /// its two internal distances (+344 and +352): `true` if L (manager globals +88) is more than
     /// [`Self::equal_distance_delta`]. O(1).
     ///
+    /// Without the two internal distances (before slot 89, or after the clean-up of the d node), the result is
+    /// `true` if slot 259 ([`Self::d_model_satisfied`]) gives a status more than 2 that is not 5. Measured with `gdb`
+    /// in the CAD model of the seed 24743: the `DCM_fix` of step 125 cleans up the d node (+344 and +352 are null), and
+    /// the `DCM_evaluate` of step 126 calls `satisfied` with no `prepare_for_resolve`.
+    ///
     /// # Panics
     ///
-    /// For an EQUAL_DISTANCE d node before slot 89 (slot 259, task B.4), and for the stops of the delta.
+    /// For the stops of the delta and of slot 259.
     #[must_use]
     pub fn equal_distance_satisfied(&self, d: Id<DNode>) -> bool {
+        if !matches!(
+            self.d_nodes[d].equal,
+            Some(super::equal_distance::EqualLink::Owner { .. })
+        ) {
+            let status = self.d_model_satisfied(d);
+            return status > 2 && status != 5;
+        }
         // `comisd L, |delta|` with `setnbe` (0x462f39): a NaN gives false, as `>` in Rust.
         self.globals.resolutions.linear > self.equal_distance_delta(d)
     }
