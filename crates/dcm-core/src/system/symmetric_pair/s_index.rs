@@ -3,7 +3,6 @@
 
 use dcm_frustum::app::Application;
 
-use super::not_ported;
 use crate::construct::bond::BondData;
 use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
@@ -32,8 +31,10 @@ impl<F: Application> System<F> {
     ///   the axis of D if the own node of the bond is not `g`. With the correct s indices, the type classes can give
     ///   2.0. Else the value of `DCM2_singular_index` (or `DCM2_singular_index_ud` for a variable circle) of the two
     ///   bonds from `g` to the copies.
-    /// - Three bonds: the local subdiagram of `g` (constructor 0x6839b0 with the set bond type 1, a4 = 1, and a5 = 0)
-    ///   and its `mark_resolved(&s, 0)`. A result other than 1 gives 0.0, else the estimate.
+    /// - Three bonds: the local subdiagram of `g` (constructor 0x6839b0 with the set bond type 1, a4 = 1, and a5 = 0,
+    ///   thus the walk goes through the symmetric pairs: [`Self::collect_local_data_with_pairs`]) and its
+    ///   `mark_resolved(&s, 0)` ([`Self::local_mark_resolved`]). A result other than 1 gives 0.0, else the estimate,
+    ///   which starts at 0.0.
     /// - Each other count: 2.0.
     ///
     /// Measured in the 196 generated COMSOL models (size 30) that stopped here before this port: each first call has
@@ -44,8 +45,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For three bonds: the walk of the local subdiagram with a4 = 1 (`collect_local_subdiagram` with the symmetric
-    /// pairs, 0x684c40, task B.4). For two bonds: if D is null, for a partner that `DCM2_t_make_symmetric` does not
+    /// For three bonds: the panics of the walk and of the rank test. For two bonds: if D is null, for a partner that `DCM2_t_make_symmetric` does not
     /// have (for example a circle, `DCM2_t_make_radii_equal`, task B.4), for the type classes of a make that stopped,
     /// for `offset_constrained` (task B.5), and for the panics of the s index functions.
     pub fn calculate_symmetric_pair_s_index(&mut self, g: Id<GNode>) -> f64 {
@@ -54,12 +54,17 @@ impl<F: Application> System<F> {
         match stack[..] {
             // The original pops the top (v7) first, then the second bond (v1).
             [h1, h7] => self.symmetric_pair_two_bond_s_index(g, h7, h1, d40),
-            [_, _, _] => not_ported(
-                "the local subdiagram with the symmetric pairs (constructor 0x6839b0 with a4 = 1, then the walk of \
-                 collect_local_subdiagram, 0x684c40) of calculate_symmetric_pair_s_index",
-                0x91_d3f0,
-                "B.4",
-            ),
+            [_, _, _] => {
+                self.note_subdiagram();
+                let mut s = crate::system::local_subdiagram::new_local_subdiagram_of_kind(g, 1);
+                s.local_symmetric_pairs = true;
+                let mut estimate = 0.0;
+                if self.local_mark_resolved(&mut s, &mut estimate, false) == 1 {
+                    estimate
+                } else {
+                    0.0
+                }
+            }
             _ => 2.0,
         }
     }
