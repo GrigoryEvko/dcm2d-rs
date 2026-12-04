@@ -264,10 +264,25 @@ impl<F: Application> System<F> {
         if rank.rank + rank.count != s.m {
             return self.resolvable_after_solve(s, params, rank, executed, estimate, &trial_cache);
         }
-        assert!(
-            !(s.fixed_components == 0 && s.flag_192 && rank.rank + rank.count + 2 >= s.n),
-            "globally_overconstrained (resolvable, 0xaca400) is not in the slice"
-        );
+        if s.fixed_components == 0
+            && s.flag_192
+            && rank.rank + rank.count + 2 >= s.n
+            && self.subdiagram_globally_overconstrained(s)
+        {
+            // LABEL_118 with v48 = 0 (the result of the user abort test): the state 1 goes to LABEL_150, another
+            // state to LABEL_119.
+            if s.state == 1 {
+                self.calculate_if_internally_well_defined(s);
+            }
+            if params.0[3] {
+                return self.resolvable_label_137(s, &trial_cache, false);
+            }
+            // LABEL_120: the state 2 goes to LABEL_122, another state to LABEL_121.
+            if s.state != 2 {
+                self.check_derivatives(s);
+            }
+            return self.resolvable_end(s);
+        }
         // LABEL_147 and LABEL_149.
         if let Some(estimate) = estimate {
             *estimate = rank.estimate;

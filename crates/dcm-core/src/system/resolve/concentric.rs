@@ -8,7 +8,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The bit 0x8000 of the g node flags (+488, the sign bit of the byte +489): the walk of `concentric_point` stops at
 /// the node.
@@ -96,32 +96,37 @@ impl<F: Application> System<F> {
     /// The walk prefers a bond whose two halves are active (+52 of the bond and of its pair): the first such bond
     /// ends the walk. Else the first bond with one active half, else the first bond with no active half.
     pub(crate) fn all_coincident_d(&self, g: Id<GNode>, point: Id<GNode>) -> Option<Id<DNode>> {
+        self.all_coincident_bond(g, point).map(|h| self.bonds[h].d_node)
+    }
+
+    /// `DCM2_g_node::all_coincident_to(point, &d, &h, null)` (0x5f2390) of `g`: the bond that the original writes into
+    /// `h`, with the selection of [`Self::all_coincident_d`]. Its d node is the d node of the result. O(b).
+    pub(crate) fn all_coincident_bond(&self, g: Id<GNode>, point: Id<GNode>) -> Option<Id<Bond>> {
         let mut stack = Vec::new();
         self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
         let class = self.g_nodes[point].identity_class;
-        let mut found: Option<(Id<DNode>, bool)> = None;
+        let mut found: Option<(Id<Bond>, bool)> = None;
         for &h in stack.iter().rev() {
             let c = self.g_nodes[self.other_node(h)].identity_class;
             if c <= 0 || c != class {
                 continue;
             }
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-            let d = self.bonds[h].d_node;
             match (self.bonds[h].passive, self.bonds[pair].passive) {
-                (false, false) => return Some(d),
+                (false, false) => return Some(h),
                 (true, true) => {
                     if found.is_none() {
-                        found = Some((d, false));
+                        found = Some((h, false));
                     }
                 }
                 _ => {
                     if !found.is_some_and(|(_, half)| half) {
-                        found = Some((d, true));
+                        found = Some((h, true));
                     }
                 }
             }
         }
-        found.map(|(d, _)| d)
+        found.map(|(h, _)| h)
     }
 }
 
