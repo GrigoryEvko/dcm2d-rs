@@ -410,21 +410,20 @@ impl<F: Application> System<F> {
     /// The root of a node with three support bonds: `DCM2_g_g_g_g_root(h1, h2, h3, ok)` (0x614640), with the flag
     /// `keep` of the caller as `ok`. O(1) plus the root function.
     ///
-    /// The type of the node g of `h1` selects the function: an ellipse (3) `DCM2_ellipse_set_g_g_g_root`, a point (0)
-    /// [`Self::two_equal_d_plus_one_root`], a variable circle (`a_variable_circle`)
-    /// `DCM2_variable_circle_set_g_g_g_root(g, h1, h2, h3, null, true, ok)`
+    /// The type of the node g of `h1` selects the function: an ellipse (3) `DCM2_ellipse_set_g_g_g_root`
+    /// ([`Self::ellipse_set_g_g_g_root_keep`]), a point (0) [`Self::two_equal_d_plus_one_root`], a variable circle
+    /// (`a_variable_circle`) `DCM2_variable_circle_set_g_g_g_root(g, h1, h2, h3, null, true, ok)`
     /// (`variable_circle_set_g_g_g_root_keep` of `resolve/unresolvable_circle.rs`), and each other node −1.
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3), and as the root functions.
+    /// As the root functions.
     pub fn g_g_g_g_root_keep(&mut self, h: [Id<Bond>; 3], keep: Option<&mut bool>) -> i32 {
         let g = self.bonds[h[0]].g_node;
         let kind = self.geometry(g).kind;
-        assert!(
-            kind != GeometryKind::ELLIPSE,
-            "DCM2_ellipse_set_g_g_g_root of DCM2_g_g_g_g_root (0x614640) comes with task B.3"
-        );
+        if kind == GeometryKind::ELLIPSE {
+            return self.ellipse_set_g_g_g_root_keep(g, h, keep);
+        }
         if kind == GeometryKind::POINT {
             return self.two_equal_d_plus_one_root(h, keep);
         }
@@ -487,7 +486,10 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a result 0 of `two_equal_d_plus_one` (the caller gives 0), and for the one bond of two partners nearer
-    /// than the linear resolution (0x614258): task G.7. No scenario gives them.
+    /// than the linear resolution (0x614258): task G.7. The port of the one bond (`DCM2_r_p_l` or `DCM2_r_p_p`, and
+    /// `DCM2_t_p_l` or `DCM2_t_p_p`) was tried in `cad_17194_30`: the roots and the transforms agree, but the next
+    /// `DCM_dynamic_evaluateg` (call 89) of the original reads the part children 17 and 9 in the opposite sequence
+    /// (the order of the geometry cache update), for a cause that is not found.
     fn two_equal_d_plus_one_parts(&self, h: [Id<Bond>; 3], caller: &str) -> EqualPlusOneParts {
         let Some(split) = self.two_equal_d_plus_one([h[2], h[1], h[0]]) else {
             panic!(
@@ -559,22 +561,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse (0x2fb8f0, task B.3), and as [`Self::variable_circle_set_g_g_g_compute`] (with the node of
+    /// As [`Self::ellipse_set_g_g_g_compute`] and [`Self::variable_circle_set_g_g_g_compute`] (with the node of
     /// `h1`, `prop`, and no star set).
     pub fn g_g_g_g_compute(&mut self, h: [Id<Bond>; 3], prop: bool) -> TStatus {
         let n = self.bonds[h[0]].g_node;
-        let circle = match self.geometry(n).kind.0 {
-            0 => false,
-            3 => not_in_slice("DCM2_ellipse_set_g_g_g_compute", 0x2f_b8f0, "B.3"),
-            2 | 12 => true,
-            _ => return TStatus::Failed,
-        };
+        let kind = self.geometry(n).kind.0;
+        if !matches!(kind, 0 | 2 | 3 | 12) {
+            return TStatus::Failed;
+        }
         let root = self.g_nodes[n].root_number;
         let mut t = Transform2d::IDENTITY;
-        let r = if circle {
-            self.variable_circle_set_g_g_g_compute(n, h, root, prop, &mut t)
-        } else {
-            self.two_equal_d_plus_one_compute(h, root, &mut t)
+        let r = match kind {
+            0 => self.two_equal_d_plus_one_compute(h, root, &mut t),
+            3 => self.ellipse_set_g_g_g_compute(n, h, root, &mut t),
+            _ => self.variable_circle_set_g_g_g_compute(n, h, root, prop, &mut t),
         };
         if r != TStatus::Failed {
             self.gm_transform(n, &t);

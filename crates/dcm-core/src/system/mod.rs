@@ -355,6 +355,11 @@ pub struct Partition {
     pub changed_status_copy: i32,
     /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
     pub global_data: prepare::GlobalData,
+    /// The pairs of parallel classes of the bad data of the global data (+224, `DCM2_baddata`, the two int vectors
+    /// +48 and +104): `set_conflicting_par_nos` (0x2b3830) of a conflict in `partition_parallels` adds a pair that is
+    /// not in the list, to a maximum of 0x7FFF pairs. `DCM2_baddata::zero` (0x2b3820) empties it in
+    /// `DCM2_global_data::zero` and in `prune_equivalent`.
+    pub conflicting_par_nos: Vec<(i32, i32)>,
     /// The solving mode m (+2432): `set_solving_mode` writes it. The constructor writes 1.
     pub mode: i32,
     /// The byte +2436: compute the statuses (the `re_evaluate` flag). `evaluate` writes 1.
@@ -588,6 +593,7 @@ impl Partition {
             last_e_status: 0,
             changed_status_copy: 0,
             global_data: prepare::GlobalData::default(),
+            conflicting_par_nos: Vec::new(),
             mode: 1,
             compute_statuses: false,
             state_check: Some((1, Vec::new())),

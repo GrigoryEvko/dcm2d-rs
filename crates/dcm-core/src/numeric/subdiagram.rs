@@ -1579,15 +1579,14 @@ impl<F: Application> System<F> {
     ///    v record. The port has no offset node: the base `DCM2_g_node_data::offset_base` (0x2813f0) gives `g`. Thus
     ///    the step 2 adds nothing.
     ///
-    /// The help parameter of a spline gives `DCM2_help_parameter::vector(true)` (0x61c2d0, slot 3 at 0xaa9067): the
-    /// point of the spline ([`System::spline_point`]) at the parameter of `vector`
-    /// ([`crate::model::help_parameter::HelpParameter::vector_parameter`]: in the apply states 6 and 9 the parameter
-    /// of slot 0 is not subtracted). A help vector gives `DCM2_help_vector::vector(true)`.
+    /// The help parameter of a spline gives `DCM2_help_parameter::vector(true)` (0x61c2d0): the point of the spline
+    /// ([`System::spline_point`]) at the parameter of `vector`, which in the apply states 6 and 9 does not subtract
+    /// the parameter of slot 0 (`vector_parameter`). A help vector gives `DCM2_help_vector::vector(true)`.
     ///
     /// # Panics
     ///
-    /// For a help parameter of a geometry that is not a spline (the evaluators of the types 4, 6, 18, 20, and 21):
-    /// task B.3.
+    /// For a help parameter of a geometry that is not a spline (the evaluators of the types 4, 6, 18, 20, and 21, task
+    /// B.3).
     fn box_parametric(&self, s: &Subdiagram, g: Id<GNode>, bbox: &mut Box2) {
         let state = self.globals.apply_state;
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {

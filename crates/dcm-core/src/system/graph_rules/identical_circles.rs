@@ -67,9 +67,6 @@ const PATTERN_STAR_D: i32 = 42;
 /// The component 2 (the radius) of `DCM2_constraint_loop::add_path`.
 const RADIUS: GComp = GComp(2);
 
-/// The bit 1 of d node +296: a d node between two fixed geometries, with its own slot 58.
-const D_BETWEEN_FIXED: u32 = 2;
-
 /// One call on a `DCM2_constraint_loop` ("DCM2_prune_implied_identical_circles") before the make of its IDENTICAL, in
 /// the sequence of the original.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,14 +415,17 @@ impl<F: Application> System<F> {
     /// (+288) and no t node, that function is `prune_without_t_nodes(14)` (0x4144f0): the status 14 and two passive
     /// bonds. O(1), plus the moves of the bonds.
     ///
+    /// A between-fixed d node goes to `prune_without_t_nodes` too, which gives `false` and does not change it.
+    /// Measured with `gdb` in `cad_12508_30`: a COINCIDENT with +296 = 2 and no helper object.
+    ///
     /// # Panics
     ///
-    /// For a d node with a helper object, or of a between-fixed list: task X.4.
+    /// For a d node with a helper object (slot 13 of the helper): task X.4.
     pub(crate) fn prune_concentric_coincident(&mut self, d: Id<DNode>) {
         assert!(
-            self.d_nodes[d].equal.is_none() && self.d_nodes[d].flags & D_BETWEEN_FIXED == 0,
-            "DCM2_d_node::prune (0x4145f0) of a COINCIDENT with a helper object (+288) or between two fixed geometries \
-             in DCM2_prune_implied_identical_circles (0xa3bd00) comes with task X.4"
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a COINCIDENT with a helper object (+288) in \
+             DCM2_prune_implied_identical_circles (0xa3bd00) comes with task X.4"
         );
         let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
     }

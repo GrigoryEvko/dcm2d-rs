@@ -122,10 +122,10 @@ pub fn ellipse_near_point(
             status
         }
         GeometryKind::LINE => {
-            let d = g.line_direction(ctx, true, true);
-            let base = g.line_base_point(ctx);
-            let t = super::ellipse::ellipse_parameter_line(base, d, ellipse, ctx);
-            he.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+            // The projection for `hg`, which this caller does not keep: the reads of a part child line (the base
+            // point, then the direction) are measured with `gdb` in `cad_9205_30` (`DCM2_dm_relax_parameter` of
+            // `DCM2_r_pa_l`).
+            let _ = ellipse_line_near_point(ellipse, g, he, globals);
             1
         }
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
@@ -135,6 +135,23 @@ pub fn ellipse_near_point(
         GeometryKind(17) => panic!("DCM2_ellipse_near_point (0x446980) of the type 17 comes with task B.4"),
         _ => 0,
     }
+}
+
+/// The case 1 (a line `g`) of `DCM2_ellipse_near_point` (0x446980): d = `line_direction(true, true)` (slot 52), b =
+/// `line_base_point(true)` (slot 51), and `he.new_parameter(ellipse_parameter_line(b, d))`. The result is the
+/// projection of `he.vector(true)` onto the line (`DCM2_gm_projected_point`, with no flag), the point of `hg`. O(1).
+fn ellipse_line_near_point(
+    ellipse: &BondGeometry,
+    g: &BondGeometry,
+    he: &mut HelpParameter,
+    globals: &BondGlobals,
+) -> Vec2 {
+    let ctx = &globals.view;
+    let d = g.line_direction(ctx, true, true);
+    let base = g.line_base_point(ctx);
+    let t = super::ellipse::ellipse_parameter_line(base, d, ellipse, ctx);
+    he.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+    gm_projected_point(help_parameter_point(ellipse, he, ctx), g, ctx).0
 }
 
 /// The case 3 of `DCM2_gm_near_point(&q, g, ellipse, &failed)` (0x5ccef0): the near point on an ellipse with no
@@ -174,9 +191,8 @@ pub fn gm_ellipse_near_point(g: &BondGeometry, ellipse: &BondGeometry, globals: 
             hg.vector(ctx.state, true)
         }
         GeometryKind::LINE => {
-            ellipse_near_point(ellipse, g, &mut he, globals);
             let mut hg = HelpVector::default();
-            hg.new_vector(gm_projected_point(help_parameter_point(ellipse, &he, ctx), g, ctx).0);
+            hg.new_vector(ellipse_line_near_point(ellipse, g, &mut he, globals));
             hg.vector(ctx.state, true)
         }
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {

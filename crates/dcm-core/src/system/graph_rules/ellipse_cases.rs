@@ -1059,8 +1059,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a null ellipse class, direction class, internal freedom, or point class (the original reads a null
-    /// pointer). For a fixed F (the state 3): `DCM2_internal_freedom::fixed` (0x65fba0) and `stack_all_rigid_r` come
-    /// with task B.5, part t. For the constraint
+    /// pointer). For the constraint
     /// loop of the act, for a rigid star d node (`DCM2_rigid_star_node::prune_centre_component`), and for the panics of
     /// the readers: task B.3.
     pub(crate) fn prune_ellipse_rigid_distances(&mut self, e: Id<GNode>, minor: bool) -> bool {
@@ -1121,13 +1120,11 @@ impl<F: Application> System<F> {
         if line_1.is_none() && line_2.is_none() {
             return false;
         }
-        assert!(
-            !fixed,
-            "the value of a fixed internal freedom (DCM2_internal_freedom::fixed, 0x65fba0) and stack_all_rigid_r in \
-             prune_ellipse_rigid_distances (0xa2aa60) come with task B.5 (part t)"
-        );
         let mut stack = Vec::new();
-        let mut value = 0.0;
+        // `DCM2_internal_freedom::fixed(&v)` (0x65fba0): the state 3 gives `DCM2_constrained_value::value(0)` (0x304230,
+        // the value +72 with no range, refer to `ConstrainedValue`). `stack_all_rigid_r` only gives the r node of the
+        // constraint loop, which the port does not have (the stop below).
+        let mut value = if fixed { freedom.value.values[0] } else { 0.0 };
         let calls = [
             (line_1, line_2, line_3, true),
             (line_2, line_3, None, false),

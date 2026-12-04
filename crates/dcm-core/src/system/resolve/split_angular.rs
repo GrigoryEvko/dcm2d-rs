@@ -407,22 +407,27 @@ impl<F: Application> System<F> {
     /// COMSOL models that stopped at bit 3: 24 calls give 0 (22 times) or 1 (2 times), and `make_under_defined` does not
     /// occur.
     ///
+    /// With bit 3 and the result 1: `make_under_defined(this, 16)` (0x60b8a0, [`Self::make_under_defined`]), then
+    /// `check_support_statuses` (0xb4f090: `DCM2_ud_wd::verify_support_statuses` with new flagged nodes), then
+    /// `find_pnodes` of the d node of each bond of the list +168 from the head, and `DCM2_p_node::check_solved_status`
+    /// of the first and the second p node. Measured with `gdb` in `cad_18385_30`: refer to the commit of this port.
+    ///
     /// # Panics
     ///
-    /// For an angular child with bit 3 of +508 and the result 1: `make_under_defined(this, 16)` (0x60b8a0),
-    /// `check_support_statuses` (0xb4f090, with `DCM2_ud_wd::verify_support_statuses`), and the p nodes come with task
-    /// G.7. For the panics of `local_total_constraints`: a cf node, a directed distance, an internal equal dimension
-    /// or distance, a star or p node d node, the types 15 and 24, and `c_l_topology_ok`.
-    pub fn check_solved_status(&self, g: Id<GNode>) {
+    /// For the panics of `local_total_constraints`: a cf node, a directed distance, an internal equal dimension or
+    /// distance, a star or p node d node, the types 15 and 24, and `c_l_topology_ok`. Also for the panics of the
+    /// support statuses.
+    pub fn check_solved_status(&mut self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
         if node.angular.is_none() || node.underdefined & UNDER_DEFINED_BIT_3 == 0 {
             return;
         }
-        assert!(
-            self.local_total_constraints(g) != 1,
-            "make_under_defined (0x60b8a0) and check_support_statuses (0xb4f090) of \
-             DCM2_angular_g_node::check_solved_status (0xb4f120) come with task G.7"
-        );
+        if self.local_total_constraints(g) != 1 {
+            return;
+        }
+        self.make_under_defined(g, 16);
+        self.ud_wd_verify_support_statuses(g, &mut std::collections::BTreeSet::new());
+        self.check_p_node_statuses_of_g_node(g);
     }
 
     /// `DCM2_ud_wd::local_total_constraints(stack)` (0xb4a190) of the ud wd object of `g`: the sum of
@@ -1132,11 +1137,10 @@ mod tests {
             total, 2,
             "a row for each of the two PARALLEL bonds of the child to a solved end"
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.check_solved_status(child)));
+        s.check_solved_status(child);
         assert_eq!(
-            result.is_err(),
-            total == 1,
-            "only the result 1 stops at make_under_defined"
+            s.g_nodes[child].underdefined, 8,
+            "only the result 1 makes the child under defined"
         );
     }
 

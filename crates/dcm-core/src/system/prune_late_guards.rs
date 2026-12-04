@@ -169,18 +169,60 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The case 2 of [`Self::constraints_implied_by_equal_radii`] (decompiled lines 70 thru 160): each active TANGENT
+    /// of the circle `c` (`store_all_active(7)`, from the top) to a circle D of a different identity class with the
+    /// equal radius class of `c`, whose `tangent_alignment` (the data +84) is not 1 and whose circle root of the
+    /// chirality 1 is not `DCM2_dm_circle_root_tangent_outside`, makes the IDENTICAL of `c` and D (`make_constraint(c,
+    /// 8, D, system_dimension_list, null, null, NOT_SPECIFIED, false, true)` at 0x8dbe55). The walk continues after a
+    /// make. Measured with `gdb` in `cad_13921_30`. O(b) plus the makes.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_identical`].
+    fn equal_radii_case_2(&mut self, p: Id<Partition>, c: Id<GNode>) -> bool {
+        let mut changed = false;
+        for h in self.active_stack(c, ConstraintKind::TANGENT) {
+            let d = self.other_node(h);
+            if !self.circle_type(d) || self.same_identity(d, c) || !self.equal_radius_classes(d, c) {
+                continue;
+            }
+            let t = self.bonds[h].d_node;
+            if self.d_nodes[t].data.tan_alignment() == 1
+                || crate::measure::roots::CircleRoot(self.d_nodes[t].circle_roots[1]).tangent_outside()
+            {
+                continue;
+            }
+            // The constraint loop "imply_er_case_2": `add(t)`, `add_path(c, D, 2)`, then `add_implied` of the new
+            // IDENTICAL. The port keeps it with the loops of the identical circles.
+            use crate::system::graph_rules::{CircleLoopStep, IdenticalCircleLoop};
+            let looped = self.collect_constraint_loops(p, 0).then(|| {
+                self.add_path_steps(vec![
+                    CircleLoopStep::Add(t),
+                    CircleLoopStep::Path(c, d, super::type_classes::GComp(2)),
+                ])
+            });
+            let list = self.partitions[p].system_dimensions;
+            let implied = self.make_identical(p, c, d, list);
+            if let Some(steps) = looped {
+                self.partitions[p]
+                    .plan
+                    .identical_circle_loops
+                    .push(IdenticalCircleLoop { steps, implied });
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// `DCM2_constraints_implied_by_equal_radii(unknown_list, system_dimension_list, +56, global)` (0x8db5f0, decompiled
-    /// line 1295 of `prune_overconstrained`) with the act of the case 3 and the guard of the case 2. The result is
-    /// `true` if the rule made a d node. O(c·b³) for c circles with b COINCIDENT bonds.
+    /// line 1295 of `prune_overconstrained`) with the act of the cases 2 and 3. The result is `true` if the rule made a
+    /// d node. O(c·b³) for c circles with b COINCIDENT bonds.
     ///
     /// The rule acts only with an EQUAL_RADIUS count (global data +56) that is not 0. It walks `unknown_list` from the
     /// head. Each circle C (the types 2 and 12) with no flag of the `DCM2_auto_reset_flag` of the rule gets the flag on
     /// it and its identicals (`set_flag_on_identicals`, [`Self::flag_identicals_in_order`]), then the cases:
     ///
-    /// - `prune_imply_er_case_2` (decompiled lines 41 thru 330): an active TANGENT of C to a circle D of a different
-    ///   identity class with the equal radius class of C (`DCM2_g_node::equal_radius`, 0x48d110). The original then
-    ///   tests `tangent_alignment` and `DCM2_dm_circle_root_tangent_outside` of the TANGENT, and makes the IDENTICAL
-    ///   of C and D (`make_constraint` at 0x8dbe55). Measured: the CAD seed 13921.
+    /// - The case 2: [`Self::equal_radii_case_2`].
     /// - `prune_imply_er_case_3` (lines 345 thru 515): an active COINCIDENT of C to a point P, an active COINCIDENT of P
     ///   to a circle E of a different identity class with the equal radius class of C (not two fixed sets), and an
     ///   active COINCIDENT of E to a point Q of a different identity class from P that is coincident to C. If no line
@@ -196,8 +238,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Before the act of the case 2 (without the root tests): task C.1gk. For the constraint loop of the case 3. Also
-    /// as [`st_prune_imply_er_case_3`] and [`Self::make_identical`].
+    /// For the constraint loops of the cases 2 and 3. Also as [`st_prune_imply_er_case_3`] and
+    /// [`Self::make_identical`].
     pub(crate) fn constraints_implied_by_equal_radii(&mut self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.equal_radii == 0 {
             return false;
@@ -209,14 +251,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.flag_identicals_in_order(c, &mut flagged);
-            for h in self.active_stack(c, ConstraintKind::TANGENT) {
-                let d = self.other_node(h);
-                assert!(
-                    !(self.circle_type(d) && !self.same_identity(d, c) && self.equal_radius_classes(d, c)),
-                    "the IDENTICAL of two tangent circles with equal radii of prune_imply_er_case_2 in \
-                     DCM2_constraints_implied_by_equal_radii (0x8db5f0) comes with task C.1gk"
-                );
-            }
+            changed |= self.equal_radii_case_2(p, c);
             for hp in self.active_stack(c, ConstraintKind::COINCIDENT) {
                 let point = self.other_node(hp);
                 if self.geometry(point).kind != GeometryKind::POINT {
@@ -809,8 +844,19 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The steps 1 and 2 of [`Self::guard_prune_sym_fixed_occ`] for the first star d node `d`. O(b³).
-    fn guard_prune_occ_to_fixed_3(&self, d: Id<super::nodes::DNode>) {
+    /// `prune_occ_to_fixed_3(d)` (0xa8e2d0) for the first star d node `d` of [`Self::guard_prune_sym_fixed_occ`]: the
+    /// steps 1 and 2, then for each SYMMETRY bond with a fixed star partner set P (`fixed_set`) the step 3. O(b³).
+    ///
+    /// 3. W is `angle_to_fixed(X)` and V is `angle_to_fixed(L)`, each read one time (W for the function, V for each L).
+    ///    A W or V that is null, or that is not `parallel` or `perpendicular` to X (or to L), stops the function. u is
+    ///    the direction of V (slot 172 with `(1, 1)`), turned to (u.y, −u.x) if V is perpendicular to L, and w the
+    ///    direction of W, turned in the same way if W is perpendicular to X. r = (2·w)·(u % w) − u. e = p(F) − p(P)
+    ///    with the values of the geometries of the two sets (slot 50). If L > |e × r|, or else A > |D3U_normalise(e) ×
+    ///    r| (with L and A the resolutions of the globals of X), slot 58 (`prune(14)`) of the d node of the COINCIDENT
+    ///    of L and Q.
+    ///
+    /// Measured with `gdb` in `cad_7725_30`.
+    fn guard_prune_occ_to_fixed_3(&mut self, d: Id<super::nodes::DNode>) {
         let Some(axis) = self.symmetry_axis(d) else {
             return;
         };
@@ -824,12 +870,27 @@ impl<F: Application> System<F> {
         if fa.is_some() == fb.is_some() {
             return;
         }
-        let free = if fb.is_some() { a } else { b };
+        let (free, set) = match (fa, fb) {
+            (_, Some(f)) => (a, f),
+            (Some(f), None) => (b, f),
+            (None, None) => return,
+        };
+        let parallel = |s: &Self, x: Id<GNode>, y: Id<GNode>| {
+            let c = s.g_nodes[x].classes[0];
+            c != 0 && s.g_nodes[y].classes[0] == c
+        };
+        let usable = |s: &Self, f: Option<Id<GNode>>, x: Id<GNode>| {
+            f.is_some_and(|f| parallel(s, f, x) || s.perpendicular(f, x))
+        };
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        let mut w_fixed: Option<Id<GNode>> = None;
         for hl in self.active_stack(free, ConstraintKind::COINCIDENT) {
             let line = self.other_node(hl);
             if self.geometry(line).kind != GeometryKind::LINE {
                 continue;
             }
+            let mut v_fixed: Option<Id<GNode>> = None;
             for hq in self.active_stack(line, ConstraintKind::COINCIDENT) {
                 let q = self.other_node(hq);
                 if self.geometry(q).kind != GeometryKind::POINT || self.same_identity(q, free) {
@@ -837,12 +898,44 @@ impl<F: Application> System<F> {
                 }
                 for hs in self.active_stack(q, SYMMETRY) {
                     let ds = self.bonds[hs].d_node;
-                    let same_axis = self.symmetry_axis(ds).is_some_and(|x| self.same_identity(x, axis));
-                    assert!(
-                        !same_axis || self.fixed_set_node(self.star_partner(hs), None).is_none(),
-                        "the prune of a COINCIDENT of prune_occ_to_fixed_3 in DCM2_prune_sym_fixed_occ (0xa96b70) \
-                         comes with task C.1gk"
-                    );
+                    if !self.symmetry_axis(ds).is_some_and(|x| self.same_identity(x, axis)) {
+                        continue;
+                    }
+                    let Some(partner_set) = self.fixed_set_node(self.star_partner(hs), None) else {
+                        continue;
+                    };
+                    if w_fixed.is_none() {
+                        w_fixed = self.angle_to_fixed(axis);
+                        if !usable(self, w_fixed, axis) {
+                            return;
+                        }
+                    }
+                    if v_fixed.is_none() {
+                        v_fixed = self.angle_to_fixed(line);
+                        if !usable(self, v_fixed, line) {
+                            return;
+                        }
+                    }
+                    let (wf, vf) = (w_fixed.expect("W is read"), v_fixed.expect("V is read"));
+                    let turned = |s: &Self, f: Id<GNode>, x: Id<GNode>| {
+                        let u = s.bond_geometry(f).direction(&view);
+                        if s.perpendicular(f, x) { Vec2::new(u.y, -u.x) } else { u }
+                    };
+                    let u = turned(self, vf, line);
+                    let w = turned(self, wf, axis);
+                    let r = Vec2::new(2.0 * w.x, 2.0 * w.y) * u.dot(w) - u;
+                    let pp = self.bond_geometry(partner_set).value(&view);
+                    let pf = self.bond_geometry(set).value(&view);
+                    let e = pf - pp;
+                    if linear > e.cross(r).abs() || angular > crate::measure::derivative::normalise(e).cross(r).abs() {
+                        let coincident = self.bonds[hq].d_node;
+                        assert!(
+                            self.d_nodes[coincident].equal.is_none(),
+                            "DCM2_d_node::prune (0x4145f0) of a COINCIDENT with a helper object (+288) in \
+                             prune_occ_to_fixed_3 (0xa8e2d0) comes with task C.1gk"
+                        );
+                        self.prune_without_t_nodes(coincident, crate::model::NodeStatus::Pruned);
+                    }
                 }
             }
         }
