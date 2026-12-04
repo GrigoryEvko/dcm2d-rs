@@ -475,13 +475,44 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::list_g_nodes(0, null, null, 0)`: the count of the g nodes of a partition. O(n).
+    /// `DCM2_idimension_system::list_g_nodes(0, null, null, 0)` (0x277c60): the count of the application g nodes of a
+    /// partition. O(n) in the g nodes and the members of the sets.
+    ///
+    /// The walk reads the lists +56 thru +96 (the port keeps the unknown, the resolved, the unresolved, and the
+    /// dormant list). `collect_g_list` (0x277980) counts a node that is its own part parent (slot 316), is not a
+    /// system node (bit 0 of +492 without bit 1, or slot 57 false; the port reads slot 55), and has no type bit of
+    /// 0xA703800 or is an equal size (slot 266) with an application pointer. After each list, `list_g_nodes_in_list`
+    /// (0x277b00) counts the member list of each set (the type bits 0x4000380) of that list with the same rule.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 1004 (size 30, the `DCM_evaluate` after `DCM_add_g` of the
+    /// free point 48): the reuse partition holds only the part children of the fixed lines 2 and 3, thus its count
+    /// is 0, and the point joins it.
     fn list_g_nodes(&self, p: Id<Partition>) -> i32 {
+        let counted = |g: Id<GNode>| {
+            let node = &self.g_nodes[g];
+            let geometry = self.geometry(g);
+            let system = if node.flags_492 & 1 != 0 && node.flags_492 & 2 == 0 {
+                false
+            } else {
+                self.system_node(g)
+            };
+            let sized = node.equal_size.is_some() && !geometry.app.is_null();
+            self.part_parent(g) == g && !system && (sized || geometry.type_bit & NOT_GEOMETRY_TYPES == 0)
+        };
         let q = &self.partitions[p];
-        let count: usize = [q.unknown, q.resolved, q.unresolved]
-            .iter()
-            .map(|&list| nodes_of(&self.g_nodes, &self.g_lists, list).len())
-            .sum();
+        let mut count = 0_usize;
+        for list in [Some(q.unknown), Some(q.resolved), Some(q.unresolved), q.dormant]
+            .into_iter()
+            .flatten()
+        {
+            let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+            count += nodes.iter().filter(|&&g| counted(g)).count();
+            for &g in &nodes {
+                if self.geometry(g).type_bit & SET_TYPES != 0 && self.g_nodes[g].app_set.is_some() {
+                    count += self.set_members(g).into_iter().filter(|&m| counted(m)).count();
+                }
+            }
+        }
         i32::try_from(count).expect("the node count fits in an int")
     }
 
