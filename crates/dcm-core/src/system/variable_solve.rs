@@ -264,7 +264,7 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::cf_derivative_value`].
     #[must_use]
-    pub fn public_variable_s_index(&self, v: Id<GNode>) -> SIndex {
+    pub fn public_variable_s_index(&mut self, v: Id<GNode>) -> SIndex {
         let cfs = self.active_cfs(v);
         let [Cf::Equation(e)] = cfs[..] else {
             return SIndex::new(SIndexCase(4));
@@ -505,20 +505,23 @@ impl<F: Application> System<F> {
     /// The d node of the variable of the terms of a p node is a PARAMETER_VALUE (46): its slot 117 does not write the
     /// dimension data. With a3 `true` it does nothing. With a3 `false` and a free p node, it writes the value into
     /// the help parameter of the end of the bond of the p node (`DCM2_dim_end::set_locked_help_parameter`, 0x389970).
-    /// Only `reset_geometry_for_compute` (0xb7e280) and `initialise_for_resolve` (0xb7e220) give a3 `true`.
+    /// Only `reset_geometry_for_compute` (0xb7e280) and `initialise_for_resolve` (0xb7e220) give a3 `true`. As for the
+    /// other d nodes, the write occurs two times ([`Self::var_para_set_dimension_value`]).
     ///
     /// # Panics
     ///
-    /// For the variable of the terms of a p node with a3 `false` (task B.2, part p).
+    /// For the panics of [`Self::var_para_set_dimension_value`].
     pub fn public_variable_set_value_with(&mut self, v: Id<GNode>, value: f64, a3: bool) {
         if self.is_var_para_variable(v) {
-            assert!(
-                a3,
-                "DCM2_variable_g_node::set_value (0xb7d820) of the variable of a p node with set_locked_help_parameter \
-                 (0x389970) comes with task B.2 (part p, the p nodes on curves)"
-            );
             let state = self.globals.apply_state;
             self.public_variable_mut(v).set_value_in(state, value);
+            if !a3 {
+                let Some(VNode::D(d)) = self.public_variable(v).dimension else {
+                    unreachable!("the variable of a p node has its d node");
+                };
+                self.var_para_set_dimension_value(d, value);
+                self.var_para_set_dimension_value(d, value);
+            }
             return;
         }
         let state = self.globals.apply_state;
