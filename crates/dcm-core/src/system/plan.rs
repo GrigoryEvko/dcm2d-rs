@@ -1134,8 +1134,11 @@ impl<F: Application> System<F> {
                 node.stored_status = [node.s_status[k]; 2];
             }
         }
+        // `DCM2_s_node_list::copy_status_to_computing_slots` (0x9d75c0) and `set_statuses_from_current` (0x9d7220) also
+        // walk the member list (slot 26) of each set, after the set. Measured with `gdb` in the `wide` model of the
+        // seed 11329: the spline in the internal rigid set gets the stored status 11, which `undo` gives back.
         for list in [resolved, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 let node = &mut self.g_nodes[g];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
