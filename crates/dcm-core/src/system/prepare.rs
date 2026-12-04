@@ -964,7 +964,7 @@ impl<F: Application> System<F> {
     /// Thus the unknown list keeps its sequence, and the members of an erased set take the position of the set, in
     /// the sequence of the member list. `gdb` measured the wide model of the seed 4984: an internal set at the head of
     /// the unknown list gives its members first, and the line 11 after them.
-    fn clean_up_g_lists(&mut self, unknown: Id<NodeList<GNode>>) {
+    pub(super) fn clean_up_g_lists(&mut self, unknown: Id<NodeList<GNode>>) {
         let gtemp = self.g_lists.insert(NodeList::new());
         while let Some(g) = self.g_lists[unknown].head() {
             if self.is_app_set(g) {
