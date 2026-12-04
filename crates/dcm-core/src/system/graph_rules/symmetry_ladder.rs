@@ -456,11 +456,11 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_baddata::zero` (0x2b3820) empties the list in `prune_equivalent` and in `DCM2_global_data::zero`. The only
     /// writer, `set_conflicting_par_nos` (0x2b3830), is in the conflict of two classes of `partition_parallels`
-    /// (0x490130), and the port stops there before the write (refer to `parallel_bonds` in `system/prune.rs`). Thus
-    /// the list is empty in each state of the port, and the result is `false`. A port of that conflict must also keep
-    /// the list.
-    fn conflicting_par_nos(_classes: (i32, i32)) -> bool {
-        false
+    /// (0x490130). The list is [`crate::system::Partition::conflicting_par_nos`] of the partition of `g`.
+    fn conflicting_par_nos(&self, g: Id<GNode>, classes: (i32, i32)) -> bool {
+        self.partitions[self.partition_of(g)]
+            .conflicting_par_nos
+            .contains(&classes)
     }
 
     /// The imply mode of the body (LABEL_26, 0xa9e9a0): the result and the rung bond of the recursion. O(1) plus the
@@ -506,7 +506,7 @@ impl<F: Application> System<F> {
             return (false, rung_bond);
         }
         let classes = (self.g_nodes[s1].classes[0], self.g_nodes[s2].classes[0]);
-        if matches!(ladder.kind.0, 4 | 5) && Self::conflicting_par_nos(classes) {
+        if matches!(ladder.kind.0, 4 | 5) && self.conflicting_par_nos(s1, classes) {
             return (false, rung_bond);
         }
         let mut result = false;

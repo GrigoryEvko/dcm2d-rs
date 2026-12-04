@@ -126,7 +126,7 @@ pub fn m_1d_info(bond: &mut BondData) -> (bool, MInfo) {
         3 => m_pa_p(bond),
         8 => value(m_p_l(bond)),
         9 => value(m_l_l_d(bond)),
-        0x0B => curve_measure("DCM2_m_pa_l", 0x78_b240),
+        0x0B => m_pa_l(bond),
         0x18 => value(m_p_pa(bond)),
         0x19 => curve_measure("DCM2_m_l_pa", 0x78_a950),
         0x1B => curve_measure("DCM2_m_pa_pa", 0x78_b4a0),
@@ -187,6 +187,54 @@ pub fn m_pa_p(bond: &mut BondData) -> (bool, MInfo) {
             dm_set_help_parameter(d, bond.order, curve.kind, t, view.state);
         }
         info.pos_dir = Some(Vec2::new(n.y, -n.x) * s_dir);
+        info.t1 = Some(t);
+    }
+    (ok, info)
+}
+
+/// `DCM2_m_pa_l(bond, info)` (0x78b240): the geometry that moves is a curve with the alias 3, and the partner is a
+/// line. O(k) in the iterations of `DCM2_dm_relax_parameter`.
+///
+/// 1. With the side 2 of the curve (`pn_discon_side`), t and the flag come from `DCM2_dm_relax_parameter`. Else t is
+///    `current_parameter` of the end of the curve, and the flag is `true` (in `DCM2_m_pa_p` it is `false`).
+/// 2. P is slot 61 of the curve at t with `true` and the side. s = `2·(root = 2) − 1`, with the root 1 of the
+///    dimension data or the local root (+56).
+/// 3. d = `gm_direction_f`, then f = `gm_value_f`. The value is `((P − f)·s) × d`, also for the flag `false`.
+/// 4. With the flag, `DCM2_dm_set_help_parameter` writes t to the end of the curve, and the info gets the direction
+///    `s·!n` with n = `D3U_normalise(gm_direction_f)` (a second read) and `!n` = (n.y, −n.x), and the parameter t.
+///
+/// # Panics
+///
+/// For a bond with no dimension data (the original reads it with no check), for a curve with no port of slot 61, and
+/// for the panics of `DCM2_dm_relax_parameter` and `current_parameter`.
+pub fn m_pa_l(bond: &mut BondData) -> (bool, MInfo) {
+    use crate::construct::ellipse::{current_parameter_f, dm_relax_parameter, dm_set_help_parameter, pn_discon_side};
+    let Some(data) = bond.dimension else {
+        panic!("DCM2_m_pa_l (0x78b240) of a bond with no dimension data comes with task B.3");
+    };
+    let globals = bond.globals;
+    let view = globals.view;
+    let curve = *bond.moving();
+    let side = pn_discon_side(bond);
+    let (ok, t) = if side == 2 {
+        dm_relax_parameter(&data, bond.order, &curve, bond.fixed(), &globals)
+    } else {
+        (true, current_parameter_f(&data, bond.order, &view))
+    };
+    let (point, _) = crate::construct::spline_root::parametric_point(&curve, &view, t, side);
+    let s = f64::from(2 * i32::from(bond.kept_root() == 2) - 1);
+    let d = bond.gm_direction_f();
+    let f = bond.gm_value_f();
+    let mut info = MInfo {
+        meas: Some(((point - f) * s).cross(d)),
+        ..MInfo::default()
+    };
+    if ok {
+        if let Some(data) = bond.dimension.as_mut() {
+            dm_set_help_parameter(data, bond.order, curve.kind, t, view.state);
+        }
+        let n = crate::measure::derivative::normalise(bond.gm_direction_f());
+        info.pos_dir = Some(Vec2::new(n.y, -n.x) * s);
         info.t1 = Some(t);
     }
     (ok, info)

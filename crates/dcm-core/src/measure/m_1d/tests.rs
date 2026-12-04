@@ -1,6 +1,6 @@
 use d3u::geom::Vec2;
 
-use super::{dm_distance_m_1d, m_1d, m_pa_p, takes_m_1d};
+use super::{dm_distance_m_1d, m_1d, m_pa_l, m_pa_p, takes_m_1d};
 use crate::construct::bond::BondData;
 use crate::construct::bond::tests::{circle, globals, line, point};
 use crate::construct::geometry::BondGeometry;
@@ -148,7 +148,7 @@ fn a_point_and_an_ellipse_give_the_signed_distance_to_the_near_point() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_m_pa_l (0x78b240) of DCM2_m_1d comes with task B.3")]
+#[should_panic(expected = "DCM2_m_l_pa (0x78a950) of DCM2_m_1d comes with task B.3")]
 fn the_other_curve_cases_stop() {
     let l = line((0.0, 0.0), (1.0, 0.0));
     let e = BondGeometry::new(
@@ -157,7 +157,25 @@ fn the_other_curve_cases_stop() {
             position: Vec2::new(1.0, 0.0),
         },
     );
-    let _ = dm_distance_m_1d(&e, &l, &distance(1.0, &e, &l, 0), 0, globals());
+    let _ = dm_distance_m_1d(&l, &e, &distance(1.0, &l, &e, 0), 0, globals());
+}
+
+/// `DCM2_m_pa_l` with no dimension data stops: the original reads the data with no check.
+#[test]
+#[should_panic(expected = "DCM2_m_pa_l (0x78b240) of a bond with no dimension data")]
+fn m_pa_l_with_no_dimension_data_stops() {
+    let l = line((0.0, 2.0), (1.0, 0.0));
+    let e = BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        GeometryValue::Ellipse {
+            centre: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 3.0,
+            minor_radius: 1.0,
+        },
+    );
+    let mut bond = BondData::with_root(Some(e), Some(l), None, true, 0, 0.0, globals());
+    let _ = m_pa_l(&mut bond);
 }
 
 /// `DCM2_m_pa_p` with no dimension data stops: the original reads the data with no check.

@@ -736,7 +736,9 @@ impl<F: Application> System<F> {
                     "the dimension points of DCM2_dm_best_dimension_points (0x390540) with a help point and a part \
                      child in satisfied (0x40f150) are not measured: task K.3"
                 );
-                let _ = crate::measure::dimension_points::gm_near_point(&g2, &g1, &view, linear);
+                // The near point of an ellipse (the case 3) reads the globals of the geometry: measured with `gdb` in
+                // `cad_9205_30` (a TANGENT of an ellipse and a part child line after `DCM2_m_pa_l`).
+                let _ = crate::measure::dimension_points::gm_near_point_with_globals(&g2, &g1, linear, &globals);
             }
             // `verify_min_dist_satisfied` (0x40a650) acts only with a circle end.
             if distance && !ellipse && CircleRoot(root).is_minimum_distance() {

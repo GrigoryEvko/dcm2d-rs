@@ -61,7 +61,7 @@ impl GeometrySolver<'_> {
                         self.variable_circle_compute_from_three(&mut t)
                     }
                 }
-                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_three", 0x58_f690, "B.3"),
+                Some(GeometryKind::ELLIPSE) => self.ellipse_compute_from_three(&mut t),
                 _ => TStatus::Failed,
             },
             4 if self.geometry_kind() == Some(GeometryKind::ELLIPSE) => {
@@ -117,7 +117,7 @@ impl GeometrySolver<'_> {
                         self.variable_circle_compute_from_three(t)
                     }
                 }
-                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_three", 0x58_f690, "B.3"),
+                Some(GeometryKind::ELLIPSE) => self.ellipse_compute_from_three(t),
                 _ => TStatus::Failed,
             },
             4 if self.geometry_kind() == Some(GeometryKind::ELLIPSE) => {
@@ -211,11 +211,80 @@ impl GeometrySolver<'_> {
             }
             3 => match self.geometry_kind() {
                 Some(GeometryKind::CIRCLE) => self.variable_circle_root_from_three(),
-                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_root_from_three", 0x58_daf0, "B.3"),
+                Some(GeometryKind::ELLIPSE) => self.ellipse_root_from_three(),
                 _ => -1,
             },
             _ => -1,
         }
+    }
+
+    /// The construction of an ellipse with three bonds into T: `DCM2_geometry_solver::ellipse_compute_from_three(T)`
+    /// (0x58f690). O(k) in the iterations of the solve.
+    ///
+    /// With c1, c2, and c3 the classes of the three bonds (`classify_type`) and k = c3 + 8·(c2 + 8·c1), the cases 12,
+    /// 33, 68, 96, 257, and 264 have one bond of each of the classes 4 (a CONCENTRIC), 0 (a DISTANCE), and 1 (an
+    /// angle). With m the dword +224 of bond 0 and f the internal freedoms (+1660): m ≠ 0 and f & m ≠ 0 give
+    /// `DCM2_t_e_conp_1dx_1a`, else f ≠ 3 gives `Failed`, else `DCM2_t_e_conp_1d_1a(CONCENTRIC, DISTANCE, angle, T)`
+    /// ([`t_e_conp_1d_1a`](super::ellipse_scale::t_e_conp_1d_1a)). Each other k gives `Failed`.
+    ///
+    /// The port does not keep m: `DCM2_ellipse_set_g_g_g_compute` stops before the compute for an m that is not 0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`t_e_conp_1d_1a`](super::ellipse_scale::t_e_conp_1d_1a).
+    fn ellipse_compute_from_three(&mut self, t: &mut Transform2d) -> TStatus {
+        let classes = [0, 1, 2].map(|i| self.bonds[i].classify_type());
+        if !matches!(
+            classes[2] + 8 * (classes[1] + 8 * classes[0]),
+            12 | 33 | 68 | 96 | 257 | 264
+        ) {
+            return TStatus::Failed;
+        }
+        if self.internal_freedoms != 3 {
+            return TStatus::Failed;
+        }
+        let index = |class: i32| {
+            classes
+                .iter()
+                .position(|&c| c == class)
+                .expect("each case of the table has the three classes")
+        };
+        let (concentric, distance, angle) = (index(4), index(0), index(1));
+        let mut b = self.bonds[distance];
+        let status = super::ellipse_scale::t_e_conp_1d_1a(&self.bonds[concentric], &mut b, &self.bonds[angle], t);
+        self.bonds[distance] = b;
+        status
+    }
+
+    /// The root of an ellipse with three bonds: `DCM2_geometry_solver::ellipse_root_from_three()` (0x58daf0). O(1).
+    ///
+    /// With c1, c2, and c3 the classes of the three bonds (`classify_type`), a1, a2, and a3 the aliases of their
+    /// partners (`gm_alias_f`), and k = c3 + 13·c2 + 169·c1: internal freedoms (+1660) other than 3 give −1. Else:
+    ///
+    /// | k | Root |
+    /// |---|---|
+    /// | 17 and 53 | 0. If a1 is an ellipse, the flag (+1648) becomes `false` |
+    /// | 173 and 677 | 0. If a2 is an ellipse, the flag becomes `false` |
+    /// | 221 and 689 | 0. If a3 is an ellipse, the flag becomes `false` |
+    /// | other | −1 |
+    fn ellipse_root_from_three(&mut self) -> i32 {
+        let [c1, c2, c3] = [0, 1, 2].map(|i| self.bonds[i].classify_type());
+        let aliases = [0, 1, 2].map(|i| self.bonds[i].gm_alias_f());
+        if self.internal_freedoms != 3 {
+            return -1;
+        }
+        let ellipse = match c3 + 13 * c2 + 169 * c1 {
+            17 | 53 => aliases[0],
+            173 | 677 => aliases[1],
+            221 | 689 => aliases[2],
+            _ => return -1,
+        };
+        if ellipse == GeometryKind::ELLIPSE
+            && let Some(flag) = self.flag.as_mut()
+        {
+            *flag = false;
+        }
+        0
     }
 
     /// The construction of an ellipse with two bonds into T: `DCM2_geometry_solver::ellipse_compute_from_two(T)`
