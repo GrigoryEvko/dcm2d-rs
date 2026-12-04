@@ -177,10 +177,10 @@ impl<F: Application> System<F> {
     /// 1. With `t = 0.002 · S`: a member circle (type 2 or 12) with `t > r` (`ja`, slot 432 with 1) gives `true`.
     /// 2. A v record that is a d node (slot 24) with an actual d node (slot 520) of the type 0 and
     ///    `|solved_value| ≤ t` (slot 760) gives `true` if its row (slot 824, `numeric_v`, +8) has active rows and
-    ///    the type (slot 416) 10. The row of a d node of the port is a `DCM2_dimension_row`, whose type (0x6cedb0)
-    ///    is 1. Thus this step gives `false`, but the solved value of each such d node ([`Self::solved_value`]) reads
-    ///    a part child: measured with `gdb` in the CAD model of the seed 13958 (size 30), `DCM2_dm_measured_value` of
-    ///    a renormalised DISTANCE reads the direction, then the base point of its line.
+    ///    the type (slot 416) 10. Only a `DCM2_pp_on_l_row` has the type 10 (0x6cee70): a `DCM2_dimension_row` has
+    ///    the type 1 (0x6cedb0). The solved value of each such d node ([`Self::solved_value`]) can read a part child:
+    ///    measured with `gdb` in the CAD model of the seed 13958 (size 30), `DCM2_dm_measured_value` of a
+    ///    renormalised DISTANCE reads the direction, then the base point of its line.
     ///
     /// # Panics
     ///
@@ -203,11 +203,20 @@ impl<F: Application> System<F> {
         }
         for r in &s.v {
             // Slot 24 (`a_d_node`) and slot 520 (`actual_d_node`, the d node itself) of the v record, then the type 0.
-            if let VNode::D(d) = r.node
-                && self.d_nodes[d].kind.0 == 0
-            {
-                // The value only reads: the row of the d node is never of the type 10.
-                let _ = self.solved_value(d);
+            let VNode::D(d) = r.node else { continue };
+            if self.d_nodes[d].kind.0 != 0 {
+                continue;
+            }
+            // `andpd`, then `comisd` with `jbe`: a NaN does not pass.
+            if !crate::branch::jbe(self.solved_value(d).abs(), limit) {
+                continue;
+            }
+            // Slot 824 (`numeric_v`) of the d node, then its matrix row (+8): only a `DCM2_pp_on_l_row` has the type
+            // 10 (0x6cee70). Measured with `gdb` in the API model of the seed 4677: a removed distance of two points
+            // on a line asks for the second pre-solve.
+            let row = (s.v.iter().position(|v| v.node == VNode::D(d))).and_then(|i| s.row_of_record(i));
+            if row.is_some_and(|i| s.rows[i].n_active_rows() != 0 && s.rows[i].pp_on_l.is_some()) {
+                return true;
             }
         }
         false

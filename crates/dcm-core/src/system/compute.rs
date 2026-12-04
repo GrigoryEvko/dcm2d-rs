@@ -2053,6 +2053,10 @@ impl<F: Application> System<F> {
         if self.is_split_marker(g) {
             return self.split_marker_compute(g, args);
         }
+        // Slot 185 of an instance marker is `DCM2_instance_marker::compute` (0x6554c0).
+        if self.is_instance_marker(g) {
+            return self.instance_marker_compute(g, args);
+        }
         // Slot 185 of a radius freedom is `DCM2_radius_freedom::compute` (0x93f820).
         if self.is_radius_freedom(g) {
             return self.radius_freedom_compute(g);
@@ -2475,12 +2479,18 @@ impl<F: Application> System<F> {
             self.reset_dimension_help_points(p, d, a1);
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
-            // Slot 189 of a directed d node (0x3feaa0) calls the base first, then tests its p nodes.
-            if !self.d_is_directed(d) {
+            // Slot 189 of a directed d node (0x3feaa0) calls the base first, then tests its p nodes. Slot 189 of an
+            // EQUAL_DISTANCE (0x4658e0, the d node of an instance marker in `split_off_two_point`) calls the base
+            // first, then slot 17 of its two dimension data.
+            let equal_distance = self.d_nodes[d].kind.0 == 13;
+            if !self.d_is_directed(d) && !equal_distance {
                 self.stop_at_override(d, 189);
             }
             self.reset_d_status(d);
             self.reset_dimension_help_points(p, d, a1);
+            if equal_distance {
+                self.equal_distance_reset_for_compute(d);
+            }
             if self.d_is_directed(d) {
                 self.check_directed_reset_for_compute(d);
             }

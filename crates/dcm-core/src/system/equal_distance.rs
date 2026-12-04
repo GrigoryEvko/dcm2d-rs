@@ -357,7 +357,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.equal_size_classes += 1;
         let class = self.partitions[p].plan.equal_size_classes;
         let size = self.new_equal_dist(p, class);
-        self.mark_scalar_type_classes(p);
+        self.mark_scalar_type_classes(p, size);
         self.partitions[p].plan.identity_count += 1;
         self.g_nodes[size].identity_class = self.partitions[p].plan.identity_count;
         let [h1, h2] = self.d_nodes[d].bonds;
