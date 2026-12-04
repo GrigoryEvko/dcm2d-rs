@@ -10,7 +10,7 @@
 use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, FixedState, GNode};
-use super::rigid_freedoms::{RigidFreedoms, rigid_type};
+use super::rigid_freedoms::rigid_type;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
@@ -191,46 +191,13 @@ impl<F: Application> System<F> {
 
     /// `fixed_or_effectively_fixed_rigid_set(g)` (0x4cccc0) of the rigid set `g`: `false` with no fixed member (slot
     /// 87, `contains_fixed`, the count +568). Else the result is `true` if the fixed rigid freedoms of the set
-    /// (slot 90, `DCM2_set_g_node::fixed_rigid_freedoms(false)`, 0x95c8d0) are a full body. O(m).
-    ///
-    /// The freedoms of a set that is not free (+140 is 0 or 1, an unsigned compare) come from the geometry of the
-    /// set. Else each member from the head gives `DCM2_g_node::fixed_rigid_freedoms(false)` (0x5e5520): the
-    /// geometry of the member (`DCM2_rigid_freedoms::add(geometry)`) if slot 94 (`unmovable(null)`) gives `true`,
-    /// else no freedom. The freedoms of the members add (`DCM2_rigid_freedoms::add(freedoms)`, 0x92dae0) until a
-    /// change gives a full body.
-    ///
-    /// # Panics
-    ///
-    /// For a set that is not free (the freedoms of the geometry of a set), and for a member that is a set.
+    /// (slot 90, `DCM2_set_g_node::fixed_rigid_freedoms(false)`, 0x95c8d0, [`Self::set_fixed_rigid_freedoms`]) are a
+    /// full body. O(m).
     fn fixed_or_effectively_fixed_rigid_set(&self, g: Id<GNode>) -> bool {
         if self.app_set_data(g).fixed_members <= 0 {
             return false;
         }
-        if (self.g_nodes[g].fixed.0 as u32) <= 1 {
-            not_ported("the fixed rigid freedoms of the geometry of a set", 0x95_c8d0);
-        }
-        let mut rf = RigidFreedoms::new();
-        let view = self.bond_globals().view;
-        for m in self.set_members(g) {
-            if self.is_app_set(m) {
-                not_ported("the fixed rigid freedoms of a set in a set", 0x95_c8d0);
-            }
-            let mut member = RigidFreedoms::new();
-            if self.unmovable(m) {
-                self.rigid_freedoms_add(&mut member, m);
-            }
-            let changed = rf.add(
-                member.kind,
-                member.position,
-                member.direction,
-                self.globals.linear_accuracy,
-                view.angular,
-            );
-            if changed && rf.kind == rigid_type::FULL {
-                break;
-            }
-        }
-        rf.kind == rigid_type::FULL
+        self.set_fixed_rigid_freedoms(g, false).kind == rigid_type::FULL
     }
 
     /// `DCM2_set_parallels_pruner::prune_loops(g)` (0x4e9d60). O(n · b) for the walk from `g`.

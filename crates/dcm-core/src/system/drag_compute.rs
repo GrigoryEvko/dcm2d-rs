@@ -7,6 +7,9 @@
 //! state 4 (slot 0 ∘ slot 1) when an undo of the previous state is possible, else in the state 1 (slot 0). The
 //! dragged nodes there have the target transform, and only the nodes with the incremental bit are computed again.
 
+use std::collections::HashSet;
+
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;
 
@@ -14,6 +17,7 @@ use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::rigid_freedoms::{RigidFreedoms, rigid_type};
 use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -103,12 +107,20 @@ impl<F: Application> System<F> {
     /// with no drag. O(n) in the drags.
     ///
     /// The jiggle number v starts at 1 (4 with `a2`). For each drag, `transform_for_jiggled_drag` gives the jiggled
-    /// transform T of the number v. With no set, the rigid freedoms have the kind 0, thus the types 0, 1, and 9 have
-    /// one path. Then with `a1`, [`Self::set_drag_transform`] gives T to the node. Without `a1`, slot 236
-    /// (`transform_geometry(T, false)`) applies T to the geometry in the present state. Then the translation-only line
-    /// (drag data +24), the rotating line (+40), and the drag partner get T in the same way (decompiled lines 111
-    /// thru 125). If the byte +2592 is clear, v becomes
-    /// v + 1, and 1 after 10. At the end, the manager globals byte +27 becomes 1. The port has no reader of that byte.
+    /// transform T of the number v and the rigid freedoms F of a set (one flag set for all the drags). The kind of F
+    /// selects the path of the types 0, 1, and 9 (decompiled lines 78 thru 160):
+    ///
+    /// - The types 0 and 9: with the kind 0, T. With the kind 2 (a fixed position c), T then the translation
+    ///   c − T(c), thus c does not move. With the kinds 1, 3, and 4, the node gets T only with `a1`.
+    /// - The type 1: with the kinds 0 and 1, T. With the kind 3 (a fixed line with the direction d), the translation
+    ///   of T becomes |t|·d. With the kinds 2 and 4, the node gets T only with `a1`.
+    ///
+    /// Then with `a1`, [`Self::set_drag_transform`] gives T to the node. Without `a1`, slot 236
+    /// (`transform_geometry(T, false)`) applies T to the set of the node (`my_set`), else to the node. Then the
+    /// translation-only line (drag data +24) and the rotating line (+40) get T in the same way, and the drag partner
+    /// gets the transform of `transform_for_jiggled_drag` with no change of the kind (decompiled lines 111 thru 125).
+    /// If the byte +2592 is clear, v becomes v + 1, and 1 after 10. At the end, the manager globals byte +27 becomes
+    /// 1. The port has no reader of that byte.
     ///
     /// The radius drag (type 2, measured in `c8_radius_drag`): the value is `r + o`, with r the radius in the present
     /// view (geometry slot 54, `radius(true)`) and o the offset of `transform_for_jiggled_drag`. With `a1`,
@@ -125,32 +137,54 @@ impl<F: Application> System<F> {
         }
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         let mut v = if a2 { 4 } else { 1 };
+        let mut flagged = HashSet::new();
         for (g, kind) in pairs {
-            let Some((t, offset)) = self.transform_for_jiggled_drag(p, g, kind, v) else {
+            let Some((jiggled, offset, freedoms)) = self.transform_for_jiggled_drag(p, g, kind, v, Some(&mut flagged))
+            else {
                 continue;
             };
             assert!(
                 matches!(kind, 0 | 1 | 2 | 9),
                 "jiggle_dragged_geometries (0x436eb0) of the drag type {kind} comes with task K.5"
             );
+            let mut t = jiggled;
+            // `None`: the path LABEL_53, which gives T only with `a1`.
+            let full = match (kind, freedoms.kind) {
+                (DRAG_RADIUS, _) => None,
+                (0 | 9, rigid_type::NONE) | (1, rigid_type::NONE | rigid_type::DIRECTION) => Some(()),
+                (0 | 9, rigid_type::POSITION) => {
+                    let c = freedoms.position;
+                    t.then_translate(c - t.apply(c));
+                    Some(())
+                }
+                (1, rigid_type::LINE) => {
+                    let length = Vec2::new(t.tx, t.ty).length();
+                    t.set_translation(freedoms.direction * length);
+                    Some(())
+                }
+                _ => None,
+            };
             if kind == DRAG_RADIUS {
                 self.jiggle_radius(g, kind, &t, offset, a1);
             } else if a1 {
                 self.set_drag_transform(g, kind, &t, None, true);
-            } else {
-                let geometry_kind = self.geometry(g).kind.0;
-                assert!(
-                    !(4..=6).contains(&geometry_kind),
-                    "a_regenerated_parametric (0x7953c0) in jiggle_dragged_geometries comes with task B.3"
-                );
-                self.transform_geometry(g, &t);
-                let helpers = [
-                    self.drag_trans_only_line(g),
-                    self.drag_rotating_line(g),
-                    self.drag_partner(g),
-                ];
-                for helper in helpers.into_iter().flatten() {
-                    self.transform_geometry(helper, &t);
+            } else if full.is_some() {
+                if let Some(set) = self.my_set(g) {
+                    self.transform_geometry(set, &t);
+                } else {
+                    let geometry_kind = self.geometry(g).kind.0;
+                    assert!(
+                        !(4..=6).contains(&geometry_kind),
+                        "a_regenerated_parametric (0x7953c0) in jiggle_dragged_geometries comes with task B.3"
+                    );
+                    self.transform_geometry(g, &t);
+                }
+                let lines = [self.drag_trans_only_line(g), self.drag_rotating_line(g)];
+                for line in lines.into_iter().flatten() {
+                    self.transform_geometry(line, &t);
+                }
+                if let Some(partner) = self.drag_partner(g) {
+                    self.transform_geometry(partner, &jiggled);
                 }
             }
             if !self.partitions[p].drag_a8 {
@@ -183,18 +217,25 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::transform_for_jiggled_drag(node, type, v, &freedoms, &T, &offset, flagged, 0)`
-    /// (0x436b60) for a node with no set. The result is the jiggled transform and its offset. O(b) in the bonds of the
-    /// node.
+    /// (0x436b60). The result is the jiggled transform, its offset, and the rigid freedoms of a set, or `None`.
+    /// `flagged` is the `DCM2_flagged_g_nodes` of the caller. O(b) in the bonds of the node, plus O(m) in the members
+    /// of a set.
     ///
-    /// The generator (0xb2a090) translates, rotates for the types 0 and 9, and does not scale. Its size (+32) is 1.0.
-    /// `set_scale_and_make_transform` (0x602580) then uses the centre (0, 0) (`gnode_find_centre` with no set) and
-    /// the factor `v·0.1`:
-    ///
-    /// - `make_transform2` (0xb2a610): the offset `((md·s)·size)·1.92837465` with s = factor + 1, and the transform
-    ///   of `make_transform1`.
-    /// - [`Self::set_scale_if_trf_too_big`]: if it gives a new size, `make_transform2` runs again with that size.
-    /// - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline
-    ///   (`coi_to_discontinuity`, 0x60abf0) and on the type 10.
+    /// 1. A member of a set whose slot 95 ([`Self::unmovable_without_dragged`]) gives `true` gives `None`.
+    /// 2. The rigid freedoms F: a set reads its own slot 90 ([`Self::fixed_rigid_freedoms`] with `true`), and a member
+    ///    reads slot 90 of its set. With `flagged`, only the first push of the node reads them. A node with no set,
+    ///    and a node that is in `flagged` already, have no freedoms.
+    /// 3. The generator (0xb2a090) does not scale. With the kind 2 of F (a fixed position), it rotates only. With the
+    ///    kind 3 (a fixed line), it translates only. Else it translates, and it rotates for the drag types 0 and 9.
+    ///    Its size (+32) is 1.0.
+    /// 4. `set_scale_and_make_transform` (0x602580) with the factor `v·0.1`: the centre of `gnode_find_centre`
+    ///    (0x601a00) is the fixed position of a set (slot 90 of the set with `false` gives the kind 2), if the set
+    ///    has a fixed member (slot 87, the count +568). Else the centre is (0, 0).
+    ///    - `make_transform2` (0xb2a610): the offset `((md·s)·size)·1.92837465` with s = factor + 1, and the
+    ///      transform of `make_transform1`.
+    ///    - [`Self::set_scale_if_trf_too_big`]: if it gives a new size, `make_transform2` runs again with that size.
+    ///    - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline
+    ///      (`coi_to_discontinuity`, 0x60abf0) and on the point members of a rigid set (the type 10).
     ///
     /// A direction class (`DCM2_g_node::direction_class`, 0xb37320) with the fixed state 3 (`fc_state`, 0xb327a0)
     /// stops the rotation. Measured with `gdb` in the CAD model of the seed 8839 (a line parallel to a line with a
@@ -202,27 +243,37 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a spline, the type 10, and a direction
-    /// class in types tables that the make did not complete.
-    pub fn transform_for_jiggled_drag(
+    /// For the scale drag (type 6), a point (or a point member of a rigid set) with a COINCIDENT bond to a spline, and
+    /// a direction class in types tables that the make did not complete.
+    pub(crate) fn transform_for_jiggled_drag(
         &self,
         p: Id<Partition>,
         g: Id<GNode>,
         kind: i32,
         v: i32,
-    ) -> Option<(Transform2d, f64)> {
+        flagged: Option<&mut HashSet<Id<GNode>>>,
+    ) -> Option<(Transform2d, f64, RigidFreedoms)> {
         let _ = p;
+        let set = self.my_set(g);
+        if set.is_some_and(|s| self.unmovable_without_dragged(s)) {
+            return None;
+        }
         assert!(
             kind != 6,
             "the scale drag in transform_for_jiggled_drag (0x436b60) comes with task K.5"
         );
         let geometry = self.geometry(g);
-        assert!(
-            geometry.type_bit & SET_TYPE_BITS == 0 && geometry.kind.0 != 10,
-            "the jiggle of a set in transform_for_jiggled_drag (0x436b60) comes with task B.5"
-        );
-        if geometry.kind.0 == 0 {
-            for h in self.active_bonds(g) {
+        let points: Vec<Id<GNode>> = match geometry.kind.0 {
+            0 => vec![g],
+            10 => self
+                .set_members(g)
+                .into_iter()
+                .filter(|&m| self.geometry(m).kind.0 == 0)
+                .collect(),
+            _ => Vec::new(),
+        };
+        for point in points {
+            for h in self.active_bonds(point) {
                 let d = self.bonds[h].d_node;
                 let spline =
                     self.d_nodes[d].kind == ConstraintKind::COINCIDENT && self.geometry(self.partner(h)).kind.0 == 4;
@@ -232,24 +283,60 @@ impl<F: Application> System<F> {
                 );
             }
         }
+        // The node whose slot 90 gives the freedoms: the set itself, or the set of a member.
+        let owner = if geometry.type_bit & SET_TYPE_BITS != 0 {
+            Some(g)
+        } else {
+            set
+        };
+        let first = match flagged {
+            Some(flagged) => owner.is_some() && flagged.insert(g),
+            None => owner.is_some(),
+        };
+        let freedoms = match owner {
+            Some(o) if first => self.fixed_rigid_freedoms(o, true),
+            _ => RigidFreedoms::new(),
+        };
         // A direction class with the fixed state (3) stops the rotation (decompiled lines 54 to 62).
         let fixed_direction = self
             .jiggle_direction_class(g)
             .is_some_and(|c| self.type_classes.class_unchecked(c).state == FcState::Fixed);
         let rotate = (kind == 9 || kind == 0) && !fixed_direction;
+        let (translate, rotate) = match freedoms.kind {
+            rigid_type::POSITION => (false, rotate),
+            rigid_type::LINE => (true, false),
+            _ => (true, rotate),
+        };
         let mut generator = PerturbationGenerator::new(&self.globals, 1.0, rotate);
+        generator.translate = translate;
+        let centre = self.gnode_find_centre(g);
         let factor = f64::from(v) * 0.1;
         let make_transform2 = |generator: &PerturbationGenerator| {
             let s = factor + 1.0;
             let offset = ((generator.minimum_distance() * s) * generator.size) * OFFSET_1;
-            (generator.make_transform1(d3u::geom::Vec2::ZERO, factor), offset)
+            (generator.make_transform1(centre, factor), offset)
         };
         let (mut t, mut offset) = make_transform2(&generator);
         if let Some(size) = self.set_scale_if_trf_too_big(&generator, g, &t) {
             generator.size = size;
             (t, offset) = make_transform2(&generator);
         }
-        Some((t, offset))
+        Some((t, offset, freedoms))
+    }
+
+    /// `DCM2_gnode_perturbation_generator::gnode_find_centre(g)` (0x601a00): (0, 0), or for a set g node (slot 228,
+    /// `set_gnode`, gives the node only for a set) with a fixed member (slot 87, `contains_fixed`) whose slot 90
+    /// ([`Self::fixed_rigid_freedoms`] with `false`) gives the kind 2, the fixed position. O(m) in the members.
+    fn gnode_find_centre(&self, g: Id<GNode>) -> Vec2 {
+        if !self.is_app_set(g) || self.app_set_data(g).fixed_members <= 0 {
+            return Vec2::ZERO;
+        }
+        let freedoms = self.fixed_rigid_freedoms(g, false);
+        if freedoms.kind == rigid_type::POSITION {
+            freedoms.position
+        } else {
+            Vec2::ZERO
+        }
     }
 
     /// `DCM2_g_node::direction_class()` (0xb37320) for `transform_for_jiggled_drag` (0x436b60). O(1).
@@ -349,6 +436,8 @@ impl<F: Application> System<F> {
     /// [`Self::set_drag_partner_transform`] gives `true`, the saved slot goes back (`dcm_set_transform_for_drag`,
     /// 0x5b5fc0), and the node becomes incremental. Then the step 3 (LABEL_11).
     ///
+    /// A set g node has its own slot 108: refer to `set_set_drag_transform` in the module `set_drag`.
+    ///
     /// A node with no partner and a translation-only line (refer to `drag_trans_only`) or a rotating line (refer to
     /// `drag_ellipse`) also does not do the step 2: T goes into the slot of the state, the node becomes incremental,
     /// and [`Self::set_drag_partner_transform`] turns the lines onto the node. Then the step 3.
@@ -362,6 +451,10 @@ impl<F: Application> System<F> {
     /// For the offset, scale, and other drag types, a set, and a point with a radius drag (task K.5). Also where
     /// [`Self::set_drag_radius_value`] panics.
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
+        if self.is_app_set(g) {
+            self.set_set_drag_transform(g, kind, t, value);
+            return;
+        }
         if self.split_parent(g).is_some() && self.s_status(g) == 1 {
             return;
         }
@@ -1102,8 +1195,8 @@ mod tests {
     fn the_jiggle_numbers_go_from_1_and_give_different_transforms() {
         let (mut s, [g1, g2], p) = system();
         s.prepare_drag(p, &[drag(g1), drag(g2)], 5).expect("no abort");
-        let (t1, o1) = s.transform_for_jiggled_drag(p, g1, 0, 1).expect("a transform");
-        let (t2, _) = s.transform_for_jiggled_drag(p, g1, 0, 2).expect("a transform");
+        let (t1, o1, _) = s.transform_for_jiggled_drag(p, g1, 0, 1, None).expect("a transform");
+        let (t2, _, _) = s.transform_for_jiggled_drag(p, g1, 0, 2, None).expect("a transform");
         assert_ne!(t1, t2);
         assert!(o1 > 0.0);
         // Without a1, the jiggle applies the transform of the numbers 1 and 2 to slot 0 (the state 1).
@@ -1150,8 +1243,8 @@ mod tests {
         );
         // The jiggle moves the point much less than 0.05, thus its size stays 1.
         let p = s.partition_of(g[0]);
-        let (jiggled, _) = s.transform_for_jiggled_drag(p, g[0], 1, 1).expect("a transform");
-        assert_eq!(jiggled, generator.make_transform1(d3u::geom::Vec2::ZERO, 0.1));
+        let (jiggled, _, _) = s.transform_for_jiggled_drag(p, g[0], 1, 1, None).expect("a transform");
+        assert_eq!(jiggled, generator.make_transform1(Vec2::ZERO, 0.1));
     }
 
     #[test]
@@ -1165,7 +1258,9 @@ mod tests {
         s.prepare_drag(p, &[translation], 5).expect("no abort");
         s.apply_drag(circle, 1);
         let partner = s.drag_partner(circle).expect("a point partner");
-        let (t, _) = s.transform_for_jiggled_drag(p, circle, 1, 1).expect("a transform");
+        let (t, _, _) = s
+            .transform_for_jiggled_drag(p, circle, 1, 1, None)
+            .expect("a transform");
         assert!(s.jiggle_dragged_geometries(p, false, false));
         let k = s.globals.apply_state.slot();
         assert_eq!(s.geometry(circle).slots.slots[k], t);
@@ -1192,8 +1287,8 @@ mod tests {
     fn the_jiggle_of_a_radius_drag_adds_the_offset_to_the_radius() {
         let (mut s, circle, p) = radius_drag();
         assert_eq!(s.partitions[p].drag_arrays.values, [2.8]);
-        let (t, offset) = s
-            .transform_for_jiggled_drag(p, circle, DRAG_RADIUS, 1)
+        let (t, offset, _) = s
+            .transform_for_jiggled_drag(p, circle, DRAG_RADIUS, 1, None)
             .expect("a transform");
         // Without a1, only the offset 1 of the slot of the state changes. T has no effect.
         assert!(s.jiggle_dragged_geometries(p, false, false));

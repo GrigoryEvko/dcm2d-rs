@@ -2456,8 +2456,8 @@ impl<F: Application> System<F> {
     ///    - A system PARALLEL with the bit 3 of +296 (`add_required_parallels`), no bit 12, not in the auto dimension
     ///      list (+2912, empty in the port), and ends of one identity class (+144, not 0): the d node goes in the same
     ///      way. It is a system d node of the system dimension list (+144).
-    ///    - Each other bond moves to p (`DCM2_split::move_h_to_g_node`, 0x9bef00). The help point references (+256,
-    ///      +264) of the d node have no state in the port.
+    ///    - Each other bond moves to p (`DCM2_split::move_h_to_g_node`, 0x9bef00), and a reference (+256 or +264) of
+    ///      the d node to c becomes p ([`Self::unsplit_reference`]).
     /// 3. The head of step 1 goes to the head again.
     /// 4. The r node of the head of the radius bonds (+176) of c, until the list is empty: a renormalised r node
     ///    (slot 82) gets slot 159 (`renormalise_r_node`, 0x944710, the node itself) and
@@ -2465,8 +2465,8 @@ impl<F: Application> System<F> {
     ///    an r node that is not renormalised stops it never.
     /// 5. c leaves the children of its parent. Each child of c (`child(k)` from the index 0) gets p as its parent
     ///    (`DCM2_split_child_data::set_parent`, 0x9b0670) and goes to the index 0 of the children of p
-    ///    (`add_child`, 0x9ae2e0). The references +256 and +264 of the d nodes of the bonds of the child have no state
-    ///    in the port. c has no active cf node. Then the erase (slot 21) of c.
+    ///    (`add_child`, 0x9ae2e0). A reference to c of the d node of each bond of the child becomes p
+    ///    ([`Self::unsplit_child_reference`]). c has no active cf node. Then the erase (slot 21) of c.
     ///
     /// # Panics
     ///
@@ -2495,6 +2495,7 @@ impl<F: Application> System<F> {
                 self.split_set_control_point(h);
             }
             self.move_bond_to_g_node(h, p);
+            self.unsplit_reference(d, h, c, p);
         }
         if let Some(head) = head {
             move_to_head(&mut self.bonds, &mut self.bond_lists, head);
@@ -2519,8 +2520,59 @@ impl<F: Application> System<F> {
         for k in self.split_nodes.children.remove(&c).unwrap_or_default() {
             self.split_nodes.parent.insert(k, p);
             self.split_nodes.children.entry(p).or_default().insert(0, k);
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[k].bonds) {
+                self.unsplit_child_reference(self.bonds[h].d_node, c, p);
+            }
         }
         self.erase_plain_g_node(c);
+    }
+
+    /// The reference of the d node `d` after the move of its bond `h` from the child `c` to `p` in
+    /// `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 439 to 446): if `h` is the first bond (+120) and
+    /// the reference +256 is `c`, +256 becomes `p`. Else if `h` is the second bond and +264 is `c`, +264 becomes `p`.
+    /// O(log n).
+    ///
+    /// The port keeps a reference only where [`Self::initial_g_node`] does not compute it from the parents: the
+    /// moved bonds ([`SplitNodes::moved_refs`]) and the renormalised d nodes ([`SplitNodes::renormalised_ends`]).
+    /// Measured in the CAD model 15088: the unsplit of a marker in `resolve_more` of `DCM_degree_of_singularity` erases
+    /// a child that two renormalised d nodes of other markers have as their end. `DCM_underdefined_dof` then reads
+    /// their references.
+    fn unsplit_reference(&mut self, d: Id<DNode>, h: Id<Bond>, c: Id<GNode>, p: Id<GNode>) {
+        let index = usize::from(self.d_nodes[d].bonds[0] != h);
+        if self.stored_reference(d, index) == Some(c) {
+            self.set_stored_reference(d, index, p);
+        }
+    }
+
+    /// The step of `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 525 thru 543) for each bond of a
+    /// child of the erased child `c`: if the reference +256 of its d node is `c`, +256 becomes `p`, else if +264 is
+    /// `c`, +264 becomes `p`. Only a stored reference (refer to [`Self::unsplit_reference`]) can change. O(log n).
+    fn unsplit_child_reference(&mut self, d: Id<DNode>, c: Id<GNode>, p: Id<GNode>) {
+        if self.stored_reference(d, 0) == Some(c) {
+            self.set_stored_reference(d, 0, p);
+        } else if self.stored_reference(d, 1) == Some(c) {
+            self.set_stored_reference(d, 1, p);
+        }
+    }
+
+    /// The stored reference of the bond `index` (0 for +256, 1 for +264) of `d`, in the sequence of
+    /// [`Self::initial_g_node`]: the reference of a moved bond, else the end of a renormalised d node. O(log n).
+    fn stored_reference(&self, d: Id<DNode>, index: usize) -> Option<Id<GNode>> {
+        let h = self.d_nodes[d].bonds[index];
+        if let Some(&reference) = self.split_nodes.moved_refs.get(&h) {
+            return Some(reference);
+        }
+        self.split_nodes.renormalised_ends.get(&d).map(|ends| ends[index])
+    }
+
+    /// Write `g` into the stored reference of the bond `index` of `d` (refer to [`Self::stored_reference`]). O(log n).
+    fn set_stored_reference(&mut self, d: Id<DNode>, index: usize, g: Id<GNode>) {
+        let h = self.d_nodes[d].bonds[index];
+        if let Some(reference) = self.split_nodes.moved_refs.get_mut(&h) {
+            *reference = g;
+        } else if let Some(ends) = self.split_nodes.renormalised_ends.get_mut(&d) {
+            ends[index] = g;
+        }
     }
 
     /// The test of `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 400 to 416) for a d node that is not

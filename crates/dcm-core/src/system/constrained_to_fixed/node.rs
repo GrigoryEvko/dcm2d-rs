@@ -7,13 +7,14 @@
 use std::collections::HashSet;
 
 use super::equivalences::{Make, RIGID_DIMENSIONS};
-use super::{bond_type, not_ported};
+use super::{bond_type, comp, not_ported};
 use crate::model::arena::{Arena, Id};
 use crate::model::heap::{Heap, HeapItem};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, FixedState, GNode, RadiusBond};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, RadiusBond};
 use dcm_frustum::app::Application;
 
 /// Bit 0 of the flag word +296 of a d node: an identity (`DCM2_g_node::identity_dnode`, 0x5ead40)
@@ -21,6 +22,9 @@ const D_IDENTITY: u32 = 1;
 
 /// Bit 1 of the flag word +296 of a d node: the bond walk of `analyse_node` skips the node
 const D_SKIP: u32 = 2;
+
+/// The internal status that `DCM2_r_node::prune` (0x942a40) writes
+const R_PRUNED: i32 = 11;
 
 /// The result of `analyse_bond` (0x4efb40): what `analyse_node` does with the bond.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,7 +106,7 @@ impl<F: Application> System<F> {
     /// 2. A regenerated parametric gives [`Self::ctf_analyse_dependence_bonds`]. For a circle, an ellipse, a
     ///    fixed radius circle, or a linear pattern (the types 2, 3, 12, 16, with the manager globals byte +235 and the
     ///    byte +24 of the analysis, which is 1): the rigid r nodes of the active radius bonds of `g` and of its
-    ///    identicals with no mark go to `analyse_rigid_rnode` (it stops by name).
+    ///    identicals with no mark go to `analyse_rigid_rnode` ([`Self::ctf_rigid_radii`]).
     /// 3. The bond stack B: the bonds of `g` (the active count of the list +168, from the head). The bonds of an
     ///    identity d node give the filtered bonds of the other node ([`Self::ctf_store_filtered`]), and each other bond
     ///    that passes [`Self::ctf_analyse_node_filter`] goes on B. Then [`Self::ctf_sort_bonds_in_importance`].
@@ -127,8 +131,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `analyse_rigid_rnode`, which the port does not have (task K.3), and for the panics of the analyses of the
-    /// bonds.
+    /// Where [`Self::ctf_analyse_rigid_rnode`] panics, and for the panics of the analyses of the bonds.
     pub(super) fn ctf_analyse_node(
         &mut self,
         g: Id<GNode>,
@@ -146,7 +149,7 @@ impl<F: Application> System<F> {
         // 0x4f6427: the manager globals byte +235 and the byte +24 of the analysis (the constructor writes 1). The type
         // bits 0x11008 are the types 3, 12, and 16.
         if RIGID_DIMENSIONS && matches!(self.geometry(g).kind.0, 2 | 3 | 12 | 16) {
-            self.ctf_rigid_radii(g);
+            self.ctf_rigid_radii(g, identicals);
         }
         let mut bonds = Vec::new();
         let set = self.my_set(g);
@@ -335,19 +338,90 @@ impl<F: Application> System<F> {
 
     /// The rigid r nodes of `analyse_node` (0x4f6432 thru 0x4f64c0): `store_all_active_radii(g)` (0x5ed4d0), then
     /// each active radius bond, from the top, whose r node is rigid, has no variable (+128), and has no used mark (bit 0
-    /// of +48) goes to `analyse_rigid_rnode` (0x4dd290). O(r) in the radius bonds of the identicals.
+    /// of +48) goes to [`Self::ctf_analyse_rigid_rnode`]. The result 2 prunes the r node (slot 58 with the status 14,
+    /// `DCM2_r_node::prune`, 0x942a40: `DCM2_hr_node::passify` of its radius bond, then the status 11, `mov esi, 0Bh`,
+    /// whatever the argument). The result 5 writes 0 into the integer +48 of each identical, and the walk continues.
+    /// O(r) in the radius bonds of the identicals.
     ///
     /// # Panics
     ///
-    /// At `analyse_rigid_rnode`: no measured model reaches it (task K.3).
-    fn ctf_rigid_radii(&self, g: Id<GNode>) {
+    /// Where [`Self::ctf_analyse_rigid_rnode`] panics.
+    fn ctf_rigid_radii(&mut self, g: Id<GNode>, identicals: &[Id<GNode>]) {
         let radii = self.store_all_active_radii(g);
         for &hr in radii.iter().rev() {
-            let r = &self.r_nodes[self.radius_bonds[hr].r_node];
-            if !self.radius_bonds[hr].passive && r.rigid && r.number & 1 == 0 {
-                not_ported("analyse_rigid_rnode in analyse_node", 0x4f_64a7);
+            let rn = self.radius_bonds[hr].r_node;
+            let r = &self.r_nodes[rn];
+            if self.radius_bonds[hr].passive || !r.rigid || r.variable.is_some() || r.number & 1 != 0 {
+                continue;
+            }
+            match self.ctf_analyse_rigid_rnode(g, rn, identicals) {
+                2 => {
+                    let bond = self.r_nodes[rn].bond;
+                    self.passify_radius_bond(bond);
+                    self.set_r_status(rn, R_PRUNED);
+                }
+                5 => self.ctf_inconsistent(identicals),
+                _ => {}
             }
         }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_rigid_rnode(g, r, identicals)` (0x4dd290). The result is 1, 2 (the r node
+    /// is redundant), or 5 (the r node is not consistent). O(n + b) in the identicals and the walk of the
+    /// equivalences.
+    ///
+    /// 1. If the components of `g` that the integer +48 marks already fix the size: the result is 2 if slot 107 of the
+    ///    r node (`satisfied(0, 0, false)`, [`Self::r_node_satisfied`]) gives `true`, else 5. The size is fixed for
+    ///    the mark 1 (all), and else by the geometry type: bit 1 for a point and a fixed radius circle (0 and 12), 68
+    ///    for a line and a rigid set (1 and 10), 10 for a circle (2), 54 for an ellipse (3), 1 for the types 4 thru 9,
+    ///    132 for a linear pattern (16), 130 for a circular pattern (17), and bit 7 for the type 27.
+    /// 2. Else, for a RADIUS (3): T is the identity with the offset 1 equal to v − r, with v slot 95 of the r node
+    ///    (`solved_value`, [`Self::r_solved_value`]) and r slot 54 of the geometry of `g` (`radius(true)`).
+    ///    `transform_stack(identicals, T)`, then `solve_equivalences_matching(g, RADII, make_radii_equal, 8, null,
+    ///    null)`, then `mark_single_bond_used(r, null)` (bit 0 of the integer +48 of the r node). The result is 1.
+    /// 3. Other r node types give 1 with no change.
+    ///
+    /// Measured with `gdb` in the CAD model 13921: the circles with the mark 2 (a fixed centre) and a rigid RADIUS
+    /// take the step 2.
+    ///
+    /// # Panics
+    ///
+    /// For a MAJOR_RADIUS (10), a MINOR_RADIUS (11), and the type 27 (the slots 57 and 58 of an ellipse, and the
+    /// pattern value, task K.3).
+    fn ctf_analyse_rigid_rnode(&mut self, g: Id<GNode>, r: Id<RNode>, identicals: &[Id<GNode>]) -> i32 {
+        let mark = self.g_nodes[g].number;
+        let fixed = mark & 1 != 0
+            || match self.geometry(g).kind.0 {
+                0 | 12 => mark & 2 != 0,
+                1 | 10 => mark == 68,
+                2 => mark == 10,
+                3 => mark == 54,
+                4..=9 => mark == 1,
+                16 => mark == 132,
+                17 => mark == 130,
+                27 => mark & 0x80 != 0,
+                _ => false,
+            };
+        if fixed {
+            return if self.r_node_satisfied(r) { 2 } else { 5 };
+        }
+        let kind = self.r_nodes[r].kind.0;
+        assert!(
+            !matches!(kind, 10 | 11 | 27),
+            "analyse_rigid_rnode (0x4dd290) of the r node type {kind} comes with task K.3"
+        );
+        if kind != 3 {
+            return 1;
+        }
+        let value = self.r_solved_value(r);
+        let view = self.bond_globals().view;
+        let radius = self.bond_geometry(g).radius(&view);
+        let mut t = Transform2d::IDENTITY;
+        t.offset_1 = value - radius;
+        self.ctf_transform_stack(identicals, &t);
+        self.ctf_matching_one(g, bond_type::RADII, Make::RadiiEqual, comp::RADIUS, None);
+        self.r_nodes[r].number |= 1;
+        1
     }
 
     /// `DCM2_g_node::store_all_active_radii(stack)` (0x5ed4d0) on `g`: a `DCM2_flagged_nodes` and
