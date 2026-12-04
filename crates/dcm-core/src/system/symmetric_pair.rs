@@ -271,8 +271,10 @@ impl<F: Application> System<F> {
     ///    `pair_count_bonds`. A d node counts one time.
     /// 4. The type 40 d node with one row and the centre component (slot 304) on a line: the counts of the bonds,
     ///    of the rows, and of the angles decrease by 1 (the qword at 0xb89a28 is two dwords −1).
-    /// 5. `coupled_constraints` is `false` (no internal equal dimension and no variable).
-    ///    `pair_coupled_angles` of the stack (`DCM2_resolving_util::coupled_angles`, 0x923c00).
+    /// 5. `coupled_constraints` of the util (0x9237e0, `coupled_constraints_of`) gives 0 if it is `true`. Then
+    ///    `pair_coupled_angles` of the stack (`DCM2_resolving_util::coupled_angles`, 0x923c00). Measured with `gdb` in
+    ///    the CAD model of the seed 838 (size 30): a point with a variable DISTANCE whose variable is in an equation
+    ///    gives 0.
     /// 6. More than one angle: the code 9 for a line with one row more than the angles, else 0.
     /// 7. More than one `EQUAL_RADIUS`, a bond with more than one row, or more rows than the freedoms (+136) give 0.
     /// 8. A circle (the types 2 and 12) adds the active radius bonds (+176) of the two ends and their fixed-radius
@@ -311,7 +313,8 @@ impl<F: Application> System<F> {
         }
         // `load_bonds` (0x922cf0) pushes the bonds from the top of the stack: the util stack has the opposite sequence.
         let util: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
-        if self.pair_coupled_angles(&util, d40) {
+        // `DCM2_resolving_util::coupled_constraints` (0x9237e0) of the util reads its bond array from the top.
+        if self.coupled_constraints_of(util.iter().rev().copied()) || self.pair_coupled_angles(&util, d40) {
             return 0;
         }
         if counts.angles > 1 {

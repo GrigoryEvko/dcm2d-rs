@@ -607,7 +607,11 @@ impl<F: Application> System<F> {
     /// the head, also a passive bond, but not the arriving bond. `d_hit` ([`Self::set_data_d_hit`]) decides if the
     /// walk goes to the partner. The vtable of the data (0xd8be70) gives 0 for slot 12 (`renormalised_bond_hit`), slot
     /// 13 (the position-only partner), and slot 14 (the computing object +304). Thus the walk does not go to the set.
-    /// `r_hit` (0x269af0) gives no next node, and a node of the slice has no split child and no set list.
+    /// `r_hit` (0x269af0) gives no next node, and a node of the slice has no set list. After the bonds, the walk goes
+    /// to each positioned split child (`child(i)` from the index 0), and to the split parent of a positioned child:
+    /// slots 10 and 11 of the data are `parent_hit` (0x26c520), which gives slot 254 (`positioned`) of the node.
+    /// Measured with `gdb` in the first drag of the CAD model of the seed 32276: the walk from a point goes to the
+    /// split children of the two points of a two-point marker after their parents.
     ///
     /// The flag of the data goes away at the end of `all_connected(g, data, null, true, true)` (0x60cc00). The walk of
     /// the port keeps its flags in `walk`.
@@ -639,6 +643,17 @@ impl<F: Application> System<F> {
                 "a bond of a node to itself (all_con_hn, 0x5df770) is not in the slice"
             );
             self.set_data_next(walk, partner, Some(pair));
+        }
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for c in children {
+            if self.split_nodes.positioned.contains(&c) {
+                self.set_data_next(walk, c, None);
+            }
+        }
+        if let Some(parent) = self.split_parent(g)
+            && self.split_nodes.positioned.contains(&g)
+        {
+            self.set_data_next(walk, parent, None);
         }
     }
 

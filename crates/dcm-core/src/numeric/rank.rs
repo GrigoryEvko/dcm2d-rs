@@ -651,6 +651,10 @@ impl<F: Application> System<F> {
     /// For an internal equal distance (+288), `dm_derivatives` gets `internal_equal_distance` and the result of
     /// `DCM2_g_node::concentric(g1, g2)` (0x48d0f0). A TANGENT (+236 is 7) whose data has a specified alignment (the
     /// bit 0x40 of +120) gets `fa_derivative` (0x4c0100) in place of `dm_derivatives`.
+    ///
+    /// The data of `dm_derivatives`, `fa_derivative`, and the alignment test is the data of slot 170 of the d node
+    /// (the decompiled line 58): for a renormalised d node, the data of the active member of its ring
+    /// ([`Self::dimension_data_owner`]).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         // Slot 170 of the d node (vtable +1360) before the loop: the reads of a renormalised d node.
@@ -659,12 +663,14 @@ impl<F: Application> System<F> {
             return;
         }
         let d = &self.d_nodes[d_id];
+        // The data of slot 170: the data of the active member of the ring of a renormalised d node.
+        let data = &self.d_nodes[self.dimension_data_owner(d_id)].data;
         let [g1, g2] = self.d_ends(d_id);
         let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
         let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
         let ng1 = self.numeric_geometry(r1);
         let ng2 = self.numeric_geometry(r2);
-        let fixed_alignment = d.kind == ConstraintKind::TANGENT && d.data.flags & flags::ALIGNMENT_SPECIFIED != 0;
+        let fixed_alignment = d.kind == ConstraintKind::TANGENT && data.flags & flags::ALIGNMENT_SPECIFIED != 0;
         // 0x709ebd: the decompiled lines 96 thru 103 call `dm_derivatives_special` for each component.
         let special = self.use_hp_for_deriv_and_residual(s, d_id);
         // The decompiled lines 107 and 108: `an_internal_equal_distance` of the d node and
@@ -690,8 +696,8 @@ impl<F: Application> System<F> {
                 continue;
             };
             let derivative_row = DerivativeRow {
-                kind: d.data.kind,
-                data_root: d.data.roots[1],
+                kind: data.kind,
+                data_root: data.roots[1],
                 circle_root: CircleRoot(d.circle_roots[1]),
                 component: i32::try_from(k).unwrap_or(i32::MAX),
                 shared_line_angle_freedoms: self.shared_line_angle_freedoms(s, d_id),
@@ -699,12 +705,12 @@ impl<F: Application> System<F> {
                 internal_equal_distance: internal,
             };
             let [mut d1, mut d2] = if fixed_alignment {
-                self.fa_derivative([&ng1, &ng2], [g1, g2], &d.data)
+                self.fa_derivative([&ng1, &ng2], [g1, g2], data)
             } else if special {
-                self.dm_derivatives_special([r1, r2], [&ng1, &ng2], &d.data, d.circle_roots[1])
+                self.dm_derivatives_special([r1, r2], [&ng1, &ng2], data, d.circle_roots[1])
             } else {
                 let shared = derivative_row.shared_line_angle_freedoms;
-                self.dm_derivatives_reads(d.data.kind, [g1, g2], shared, ctx.g2_byte_104);
+                self.dm_derivatives_reads(data.kind, [g1, g2], shared, ctx.g2_byte_104);
                 let curve = |first| self.curve_end(d_id, [r1, r2], first);
                 dm_derivatives_with_curve(&ng1, &ng2, &derivative_row, &ctx, None, curve)
             };
