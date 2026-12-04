@@ -277,7 +277,9 @@ mod symmetry;
 
 use std::collections::HashSet;
 
+use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, FixedState, GNode, VNode};
+use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -330,6 +332,9 @@ pub(crate) struct Ctf {
     /// three lists on the stack of `prune_overconstrained`, all empty. Interpretation, not measured: two of them are
     /// "d_fixed_eq" and "d_fixed_ne". The third list is not identified, and the port does not reset it.
     pub d_lists: [Id<NodeList<DNode>>; 4],
+    /// The set of the analysis of one set (+56, the constructor 0x4ef750), or `None` for the analysis of the unknown
+    /// list (the constructor 0x4ef610)
+    pub set: Option<Id<GNode>>,
 }
 
 /// The switch of step 2 (`prune_redundant_constraints`, the module `analysis`). With `false`, the solve skips step 2,
@@ -358,7 +363,7 @@ impl<F: Application> System<F> {
         } else {
             HashSet::new()
         };
-        self.ctf_fixed_occ_walk(p, &fixed_sets);
+        self.ctf_fixed_occ_walk(p, between, &fixed_sets);
     }
 
     /// The analysis of [`Self::prune_constrained_to_fixed`] with a fixed g node: the constructor, step 2, and the
@@ -373,8 +378,24 @@ impl<F: Application> System<F> {
                 0x4d_3965,
             );
         }
+        let ctf = self.ctf_fields(p, between, None);
+        self.ctf_construct(&ctf);
+        if STEP_2 {
+            self.ctf_prune_redundant_constraints(&ctf, &HashSet::new());
+        }
+        let fixed_sets = nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown)
+            .into_iter()
+            .filter(|&g| self.geometry(g).type_bit & 0x400_0380 != 0 && self.ctf_all_components_fixed(g))
+            .collect();
+        self.ctf_destruct(&ctf);
+        fixed_sets
+    }
+
+    /// The fields of an analysis of the unknown list of `p` ([`Ctf`]), with the set `set` of the analysis of one set.
+    /// O(1).
+    fn ctf_fields(&self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2], set: Option<Id<GNode>>) -> Ctf {
         let partition = &self.partitions[p];
-        let ctf = Ctf {
+        Ctf {
             p,
             unknown: partition.unknown,
             d_lists: [
@@ -383,17 +404,105 @@ impl<F: Application> System<F> {
                 between[0],
                 between[1],
             ],
-        };
-        self.ctf_construct(&ctf);
-        if STEP_2 {
-            self.ctf_prune_redundant_constraints(&ctf);
+            set,
         }
-        let fixed_sets = nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown)
-            .into_iter()
-            .filter(|&g| self.geometry(g).type_bit & 0x400_0380 != 0 && self.ctf_all_components_fixed(g))
-            .collect();
+    }
+
+    /// The analysis of one set in `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled lines 866 thru 872): the
+    /// constructor `DCM2_constrained_to_fixed(set, unknown_list)` (0x4ef750), `prune_redundant_constraints(F)` with
+    /// the flag F of the pre-resolved nodes (`pre_resolved`), and the destructor. O(n² · b).
+    ///
+    /// The analysis looks at the members of the set as fixed: thus it finds the constraints of the other nodes that
+    /// the set already gives. The fields +0, +8, and +32 of the set object (slot 224 of the set and the fields +56 and
+    /// +64 of the set node) are the global data, the manager globals, and the system of the partition `p`, as in the
+    /// analysis of the unknown list.
+    pub(super) fn ctf_set_analysis(
+        &mut self,
+        p: Id<Partition>,
+        between: [Id<NodeList<DNode>>; 2],
+        set: Id<GNode>,
+        pre_resolved: &HashSet<Id<GNode>>,
+    ) {
+        if self.globals.use_best_code {
+            not_ported(
+                "the flagged nodes of use_best_code in DCM2_constrained_to_fixed of one set",
+                0x4d_3965,
+            );
+        }
+        let ctf = self.ctf_fields(p, between, Some(set));
+        self.ctf_construct_set(&ctf, set);
+        if STEP_2 {
+            self.ctf_prune_redundant_constraints(&ctf, pre_resolved);
+        }
         self.ctf_destruct(&ctf);
-        fixed_sets
+    }
+
+    /// The constructor `DCM2_constrained_to_fixed(set, unknown_list)` (0x4ef750) after its fields. O(n · b).
+    ///
+    /// The byte +24 is 0: step 2 does not run the concentric set pruner. The constructor writes 0 into the integers of
+    /// the d lists as the constructor of the unknown list does ([`Self::ctf_reset_d_lists`]). Then:
+    ///
+    /// 1. An anisotropically scalable set (slot 117, the types 8 and 9) gets `jiggle_scalable_set(set, 0.5, true,
+    ///    true)`, and a scalable set (the type 7) `jiggle_scalable_set(set, 0.5, false, true)`
+    ///    ([`Self::ctf_jiggle_scalable_set`]). A rigid set does not move.
+    /// 2. Each member, from the head of the member list, gets the integer +48 1 (all the components).
+    /// 3. `solve_equivalences(member_list, true)`.
+    fn ctf_construct_set(&mut self, ctf: &Ctf, set: Id<GNode>) {
+        self.ctf_reset_d_lists(ctf);
+        match self.app_set_data(set).kind {
+            SetKind::UniScalable | SetKind::BiScalable => self.ctf_jiggle_scalable_set(set, 0.5, true, true),
+            SetKind::Scalable => self.ctf_jiggle_scalable_set(set, 0.5, false, true),
+            SetKind::Rigid => {}
+        }
+        for m in self.set_members(set) {
+            self.g_nodes[m].number = comp::ALL;
+        }
+        let list = self.set_members_list(set);
+        self.ctf_solve_equivalences(list, true);
+    }
+
+    /// `DCM2_constrained_to_fixed::jiggle_scalable_set(set, a, no_rotate, no_translate)` (0x4d7830): a small
+    /// transform of the set and its members. O(m) for m members.
+    ///
+    /// 1. The centre is `DCM2_set_g_node::average_value(false)` (0x960bd0) of the set. `transforming_set` (0x4d50b0)
+    ///    acts only with "use best code" or t nodes, and the analysis has neither.
+    /// 2. A perturbation generator (0xb2a090) with the translation byte `!no_translate`, the rotation byte
+    ///    `!no_rotate`, and the scale mode 2, or 1 for the type 7 (0 for the other types).
+    /// 3. The type 8: `make_uni_aniso_transform(centre, a, direction)` with the direction of slot 77 (`(true, true)`).
+    ///    The type 9: `make_bi_aniso_transform` with the direction of slot 78. The other types: `make_transform1(centre,
+    ///    a)`.
+    /// 4. Slot 236 of the set (`DCM2_set_g_node::transform_geometry(T, false)`, 0x963590): each member, then the set.
+    ///
+    /// # Panics
+    ///
+    /// For "use best code" and for t nodes (`transforming_set` with the flagged nodes +1176).
+    fn ctf_jiggle_scalable_set(&mut self, set: Id<GNode>, a: f64, no_rotate: bool, no_translate: bool) {
+        let p = self.partition_of(set);
+        if self.globals.use_best_code || self.use_t_nodes(p) {
+            not_ported(
+                "transforming_set with use best code or t nodes in jiggle_scalable_set",
+                0x4d_50b0,
+            );
+        }
+        let centre = self.set_average_value(set);
+        let kind = self.geometry(set).kind;
+        let t = match kind {
+            GeometryKind::UNI_SCALABLE_SET | GeometryKind::BI_SCALABLE_SET => {
+                let direction = self.aniso_set_direction_turned(set);
+                let generator = PerturbationGenerator::with_flags(&self.globals, !no_translate, !no_rotate, 2);
+                if kind == GeometryKind::UNI_SCALABLE_SET {
+                    generator.make_uni_aniso_transform(centre, a, direction)
+                } else {
+                    generator.make_bi_aniso_transform(centre, a, direction)
+                }
+            }
+            _ => {
+                let scale_mode = i32::from(kind == GeometryKind::SCALABLE_SET);
+                PerturbationGenerator::with_flags(&self.globals, !no_translate, !no_rotate, scale_mode)
+                    .make_transform1(centre, a)
+            }
+        };
+        self.transform_geometry(set, &t);
     }
 
     /// The constructor `DCM2_constrained_to_fixed(unknown_list, system, a4)` (0x4ef610) after its fields. O(n · b).
@@ -488,7 +597,9 @@ impl<F: Application> System<F> {
     /// `reset_geometries` walks the unknown list from the head. The integer +48 of each g node and of each r node of
     /// its radius bonds becomes 0. A free node (+140 is not 0) goes back to its position:
     /// `DCM2_g_node::reset_transform` (0x5917c0). After a set node (the type bits 0x4000380), its members get the same
-    /// steps: a free member of a free set goes back to its position. Then the d nodes of the dimension list, from the
+    /// steps: a free member of a free set goes back to its position. In the analysis of one set ([`Ctf::set`]), each
+    /// node goes back, also a fixed one, and so does each member of a set that is not the set of the analysis (the
+    /// tests at 0x4d39c0 and 0x4d3a7c). Then the d nodes of the dimension list, from the
     /// head: each node with an integer +48 that is not 0
     /// calls slot 17 of its dimension data (`reset_help_points(false, false)`, 0x37fe20) on its two ends, and its
     /// integer becomes 0.
@@ -501,13 +612,15 @@ impl<F: Application> System<F> {
                     self.r_nodes[r].number = 0;
                 }
             }
-            if self.g_nodes[g].fixed != FixedState::FIXED {
+            if self.g_nodes[g].fixed != FixedState::FIXED || ctf.set.is_some() {
                 self.reset_transform(g, false);
             }
             if self.geometry(g).type_bit & 0x400_0380 != 0 {
                 // The members of a set (0x4d3a32): the same integers, and slot 27 of the geometry
-                // (`reset_transform(false)`) of a free member of a free set.
+                // (`reset_transform(false)`) of a free member of a free set. In the analysis of one set, each member
+                // of a set other than the set of the analysis also goes back.
                 let set_free = self.g_nodes[g].fixed != FixedState::FIXED;
+                let other_set = ctf.set.is_some_and(|s| s != g);
                 for m in self.set_members(g) {
                     self.g_nodes[m].number = 0;
                     if let Some(list) = self.g_nodes[m].radius_bonds {
@@ -516,7 +629,7 @@ impl<F: Application> System<F> {
                             self.r_nodes[r].number = 0;
                         }
                     }
-                    if set_free && self.g_nodes[m].fixed != FixedState::FIXED {
+                    if (set_free && self.g_nodes[m].fixed != FixedState::FIXED) || other_set {
                         self.reset_transform(m, false);
                     }
                 }
@@ -596,6 +709,7 @@ mod tests {
                 partition.dimensions,
                 partition.dimensions,
             ],
+            set: None,
         };
         (s, ctf, [a, b], d)
     }
@@ -655,5 +769,49 @@ mod tests {
             !s.app.take_log().iter().any(|e| e.starts_with("dimension_point")),
             "a COINCIDENT of two points has no help point"
         );
+    }
+
+    /// The free points 1 and 2 in an internal rigid set of the main partition, the free point 3 and the fixed point 4
+    /// outside it, with option 10510 at 0 (no type classes). The result is the system, the analysis of the set, the
+    /// set, and the four points.
+    fn rigid_set_and_two_points() -> (System<TestApp>, Ctf, Id<GNode>, [Id<GNode>; 4]) {
+        let mut app = TestApp::default();
+        for (a, x) in [(1, 0.0), (2, 1.0), (3, 2.0), (4, 3.0)] {
+            app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let _ = s.globals.options.set_key(10_510, 0, || false);
+        let points = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let unknown = s.partitions[s.main].unknown;
+        let set = s.new_internal_set(unknown);
+        s.add_to_set(points[0], set);
+        s.add_to_set(points[1], set);
+        s.fix(points[3]);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let partition = &s.partitions[s.main];
+        let lists = [partition.dimensions, partition.dimensions];
+        let ctf = s.ctf_fields(s.main, lists, Some(set));
+        (s, ctf, set, points)
+    }
+
+    #[test]
+    fn the_analysis_of_a_set_stacks_the_other_nodes_also_a_fixed_one() {
+        let (s, ctf, set, [.., c, d]) = rigid_set_and_two_points();
+        let stack = s.ctf_stack_nodes_to_analyse(&ctf);
+        assert!(!stack.contains(&set), "the set of the analysis is not on the stack");
+        assert!(stack.contains(&c) && stack.contains(&d));
+        // The analysis of the unknown list stacks only the free nodes, and the set with them.
+        let plain = s.ctf_stack_nodes_to_analyse(&Ctf { set: None, ..ctf });
+        assert!(plain.contains(&c) && plain.contains(&set) && !plain.contains(&d));
+    }
+
+    #[test]
+    fn the_constructor_of_a_set_fixes_its_members_and_the_destructor_resets_them() {
+        let (mut s, ctf, set, [a, b, ..]) = rigid_set_and_two_points();
+        s.ctf_construct_set(&ctf, set);
+        assert_eq!((s.g_nodes[a].number, s.g_nodes[b].number), (comp::ALL, comp::ALL));
+        assert!(s.ctf_all_components_fixed(a));
+        s.ctf_destruct(&ctf);
+        assert_eq!((s.g_nodes[a].number, s.g_nodes[b].number), (0, 0));
     }
 }

@@ -45,6 +45,8 @@ const TRANSLATION_Y: f64 = 1.876_543_21;
 const ANGLE: f64 = 1.192_837_465;
 /// The factor of the scale (the double at 0xba9ae0).
 const SCALE: f64 = 0.423_795_33;
+/// The factor of the scale across the direction of `make_bi_aniso_transform` (the double at 0xba9af0).
+const SCALE_ACROSS: f64 = 0.715_666_31;
 /// The factor of the offset 1 of `make_transform4` (the double at 0xb9f268).
 const OFFSET_1: f64 = 1.928_374_65;
 /// The factor of the offset 2 of `make_transform4` (the double at 0xba9ae8).
@@ -186,6 +188,18 @@ impl PerturbationGenerator {
         }
     }
 
+    /// `DCM2_perturbation_generator(translate, rotate, scale_type, mg, g2)` (0xb2a090): the mode 0, the scale mode
+    /// `scale_type`, the size 1.0, and the bytes +18 and +19 clear.
+    #[must_use]
+    pub fn with_flags(globals: &Globals, translate: bool, rotate: bool, scale_mode: i32) -> Self {
+        Self {
+            translate,
+            rotate,
+            scale_mode,
+            ..Self::new(globals, 1.0, rotate)
+        }
+    }
+
     /// `DCM2_perturbation_generator(mg, g2, size)` (0xb2a030): the qword 257 at +16 sets the translation and the
     /// rotation bytes.
     #[must_use]
@@ -235,14 +249,11 @@ impl PerturbationGenerator {
     }
 
     /// `make_transform1(centre, a)` (0xb2a430): the identity, then a rotation by `angle·size` around `centre`
-    /// (`then_rotate` with L, A, and E), then the translation `vec·size`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For the scale mode 1 (`then_scale`, task B.5).
+    /// (`then_rotate` with L, A, and E), then the translation `vec·size`. With the scale mode 1, the transform then
+    /// scales by `1 + scale` around the origin (`then_scale(const double &)`, 0xb186d0). O(1).
     #[must_use]
     pub fn make_transform1(&self, centre: Vec2, a: f64) -> Transform2d {
-        let (v, angle, _) = self.jiggle_components(a);
+        let (v, angle, scale) = self.jiggle_components(a);
         let mut t = Transform2d::IDENTITY;
         if self.rotate {
             let (sin, cos) = maths::sincos(angle * self.size);
@@ -251,8 +262,45 @@ impl PerturbationGenerator {
         if self.translate {
             t.then_translate(v * self.size);
         }
-        assert!(self.scale_mode != 1, "the scale of a jiggle comes with task B.5");
+        if self.scale_mode == 1 {
+            t.then_scale_factor(scale + 1.0);
+        }
         t
+    }
+
+    /// The terms of `make_uni_aniso_transform` (0xb2a8a0) and `make_bi_aniso_transform` (0xb2a9d0) for the factor
+    /// `a`, with s = a + 1: the translation `vec·size` ([`Self::jiggle_components`] with the mode 0, as the original
+    /// computes it in place), the angle `(((L/(K·L))·s)·1.192837465)·size`, and q = `(L/((L·K)·2π))·s`, with K =
+    /// 21959.04834. The bytes +16 and +17 have no effect on these two makers. O(1).
+    #[must_use]
+    pub fn aniso_terms(&self, a: f64) -> (Vec2, f64, f64) {
+        let s = a + 1.0;
+        let l = self.linear;
+        let md = self.minimum_distance();
+        let v = Vec2::new((md * s) * TRANSLATION_X, ((3.0 - s) * md) * TRANSLATION_Y);
+        let q = (l / ((l * SPREAD) * TWO_PI)) * s;
+        let angle = (((l / (SPREAD * l)) * s) * ANGLE) * self.size;
+        (v * self.size, angle, q)
+    }
+
+    /// `make_uni_aniso_transform(centre, a, direction)` (0xb2a8a0): the transform of
+    /// [`Transform2d::anisotropic_about`] around `centre` with the scale `q·0.42379533 + 1` along `direction` and 1.0
+    /// across it ([`Self::aniso_terms`]). O(1).
+    #[must_use]
+    pub fn make_uni_aniso_transform(&self, centre: Vec2, a: f64, direction: Vec2) -> Transform2d {
+        let (t, angle, q) = self.aniso_terms(a);
+        let lambda = (q * SCALE) + 1.0;
+        Transform2d::anisotropic_about(centre, direction, lambda, 1.0, angle, t)
+    }
+
+    /// `make_bi_aniso_transform(centre, a, direction)` (0xb2a9d0): as [`Self::make_uni_aniso_transform`], with the
+    /// scale `0.42379533·q + 1` along `direction` and `q·0.71566631 + 1` across it. O(1).
+    #[must_use]
+    pub fn make_bi_aniso_transform(&self, centre: Vec2, a: f64, direction: Vec2) -> Transform2d {
+        let (t, angle, q) = self.aniso_terms(a);
+        let lambda1 = (SCALE * q) + 1.0;
+        let lambda2 = (q * SCALE_ACROSS) + 1.0;
+        Transform2d::anisotropic_about(centre, direction, lambda1, lambda2, angle, t)
     }
 
     /// `make_transform3(geometry, a)` (0xb2ab30): [`Self::make_transform1`] around the origin. The geometry argument
@@ -1177,6 +1225,64 @@ mod tests {
     #[should_panic(expected = "task B.3")]
     fn a_mode_more_than_0_needs_the_boxes() {
         let _ = PerturbationGenerator { mode: 2, ..generator() }.jiggle_components(0.1);
+    }
+
+    #[test]
+    fn the_factor_across_the_direction_has_the_bits_of_the_original() {
+        assert_eq!(SCALE_ACROSS.to_bits(), 0x3fe6_e6bd_0889_9164);
+    }
+
+    #[test]
+    fn the_aniso_transforms_move_the_centre_by_the_translation() {
+        let g = PerturbationGenerator::with_flags(&Globals::new(1.0e-8, 1000.0), false, false, 2);
+        let g = PerturbationGenerator {
+            linear_accuracy: 1.110_223_024_625_156_5e-12,
+            ..g
+        };
+        let centre = Vec2::new(3.0, -2.0);
+        let e = Vec2::new(0.6, 0.8);
+        let (t, angle, q) = g.aniso_terms(0.5);
+        let uni = g.make_uni_aniso_transform(centre, 0.5, e);
+        let bi = g.make_bi_aniso_transform(centre, 0.5, e);
+        assert_eq!(
+            uni.scale,
+            crate::model::transform::Scale::Orth {
+                lambda1: (q * SCALE) + 1.0,
+                lambda2: 1.0,
+                e
+            }
+        );
+        assert_eq!(
+            bi.scale,
+            crate::model::transform::Scale::Orth {
+                lambda1: (SCALE * q) + 1.0,
+                lambda2: (q * SCALE_ACROSS) + 1.0,
+                e
+            }
+        );
+        assert_eq!((uni.s, uni.c), maths::sincos(angle));
+        for tr in [uni, bi] {
+            let moved = tr.apply(centre) - centre;
+            assert!((moved - t).length() < 1.0e-15, "{moved:?} {t:?}");
+        }
+    }
+
+    #[test]
+    fn the_scale_mode_1_scales_the_rotation_around_the_origin() {
+        let g = PerturbationGenerator::with_flags(&Globals::new(1.0e-8, 1000.0), false, true, 1);
+        let g = PerturbationGenerator {
+            linear_accuracy: 1.110_223_024_625_156_5e-12,
+            ..g
+        };
+        let centre = Vec2::new(3.0, -2.0);
+        let (_, angle, scale) = g.jiggle_components(0.5);
+        let mut expected = Transform2d::IDENTITY;
+        let (sin, cos) = maths::sincos(angle);
+        expected.then_rotate_composed(centre, sin, cos, g.linear, g.angular, g.epsilon);
+        expected.tx *= scale + 1.0;
+        expected.ty *= scale + 1.0;
+        expected.scale = crate::model::transform::Scale::Iso(scale + 1.0);
+        assert_eq!(g.make_transform1(centre, 0.5), expected);
     }
 
     #[test]
