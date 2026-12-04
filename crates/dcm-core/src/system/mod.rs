@@ -53,6 +53,7 @@ pub mod ellipse;
 pub mod enquiries;
 pub mod equal_derivative;
 pub mod equal_distance;
+mod equal_distance_case_5;
 mod equal_distance_cases;
 mod equal_distance_consistencies;
 pub mod equal_distance_help;
