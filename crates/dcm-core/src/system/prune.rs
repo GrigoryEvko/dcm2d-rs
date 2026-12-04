@@ -124,6 +124,18 @@ impl RuleFlags {
         self.equivalents = true;
         self.late_rules = false;
     }
+
+    /// The writes of the flags before the jump to the start of the rules (0x6447d0) after
+    /// `DCM2_imply_equal_radii_from_rigid_radii` (line 635) gives `true`. O(1).
+    ///
+    /// The call site (0x644bcc) writes the result into `[rbp−0x1AD0]`, and the site 0x646956 writes it into
+    /// `[rbp−0x1AE4]`. The byte `[rbp−0x1AC0]`, the register r14, and `[rbp−0x1AE8]` keep their values. The rule
+    /// comes before the line 909, thus [`Self::late_rules`] is false.
+    pub(crate) fn start_again_after_equal_radii(&mut self) {
+        self.simple_constraints = true;
+        self.equivalents = true;
+        self.late_rules = false;
+    }
 }
 
 /// The stop of one pass of the rules of `prune_overconstrained` (0x644410) before the end of the loop.
@@ -136,6 +148,9 @@ pub(crate) enum PassStop {
     /// `DCM2_prune_identical_equal_distances` (line 684) gave `true`: the rules start again at 0x6447d0, after
     /// [`RuleFlags::start_again_after_equal_distances`]
     AgainAfterEqualDistances,
+    /// `DCM2_imply_equal_radii_from_rigid_radii` (line 635) gave `true`: the rules start again at 0x6447d0, after
+    /// [`RuleFlags::start_again_after_equal_radii`]
+    AgainAfterEqualRadii,
 }
 
 /// The result of a part of one pass of the rules.
@@ -304,6 +319,7 @@ impl<F: Application> System<F> {
                 Err(PassStop::Abort) => return false,
                 Err(PassStop::Again) => flags.start_again(),
                 Err(PassStop::AgainAfterEqualDistances) => flags.start_again_after_equal_distances(),
+                Err(PassStop::AgainAfterEqualRadii) => flags.start_again_after_equal_radii(),
             }
         };
         // The reset of the line 1562, the test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the
@@ -339,7 +355,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(4) {
             return false;
         }
-        self.guard_circle_tangents_null_list(p);
+        self.circle_tangents_null_list(p);
         self.mark_miscellaneous_unresolvable(p);
         if self.abort_tests(1) {
             return false;
@@ -566,7 +582,10 @@ impl<F: Application> System<F> {
             self.add_equivalents(fixed_eq);
             self.add_equivalents_to_sets(fixed_eq);
         }
-        self.guard_imply_equal_radii_from_rigid_radii(p);
+        // `DCM2_imply_equal_radii_from_rigid_radii` (line 635): the result `true` starts the rules again.
+        if self.imply_equal_radii_from_rigid_radii(p) {
+            return Err(PassStop::AgainAfterEqualRadii);
+        }
         flags.equivalents = false;
         let counts = self.prune_equivalent(p, self.partitions[p].autocon_prune);
         // `DCM2_process_offset_angle_constraints` (line 660). With `true`, the original does not write the class counts
@@ -709,7 +728,7 @@ impl<F: Application> System<F> {
         // The test of the line 1289, `DCM2_imply_redundant_tangents_to_profile` and
         // `DCM2_constraints_implied_by_equal_radii` (line 1295, the case 3 and the guard of the case 2), the tests of the lines 1302 and 1311,
         // `DCM2_constraints_implied_by_offsets` (line 1314), the tests of the lines 1322 and 1328,
-        // `DCM2_prune_offset_equal_distances` (line 1331), the tests of the lines 1337 and 1342, the guard of
+        // `DCM2_prune_offset_equal_distances` (line 1331), the tests of the lines 1337 and 1342,
         // `DCM2_constraints_implied_by_zero_radius_circles` (line 1348), and the 6 tests of the lines 1353 to 1419.
         self.aborts(1)?;
         again(self.constraints_implied_by_equal_radii(p))?;
@@ -718,7 +737,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         again(self.prune_offset_equal_distances(p, true))?;
         self.aborts(2)?;
-        self.guard_constraints_implied_by_zero_radius_circles(p);
+        again(self.constraints_implied_by_zero_radius_circles(p))?;
         self.aborts(6)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The

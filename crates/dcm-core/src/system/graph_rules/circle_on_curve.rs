@@ -67,16 +67,21 @@ impl<F: Application> System<F> {
     /// 2. `prune_circle_case_0`, `_1`, and `_2` (with the counts +12, +44, and +80), then
     ///    `DCM2_prune_circle_case2a::process` (0xa41e18), and a walk that sets and clears the flags of the circles.
     /// 3. `DCM2_prune_implied_circle_on_curve(unknown_list, null)` (0xa41f55, [`Self::prune_implied_circle_on_curve`]).
-    /// 4. The other cases of the circles (`prune_circle_cases`, `prune_circle_case_6` to `_29`,
+    /// 4. With an EQUAL_RADIUS count (+56) or an EQUAL_DISTANCE count (+60) more than 0, the line walk with
+    ///    `prune_circle_case_9` (the module `circle_case_9`, [`Self::circle_case_9_walk`]). The caller reads the
+    ///    counts after `prune_circle_case_8` of each circle, which runs first with an EQUAL_RADIUS count more than 0.
+    /// 5. The other cases of the circles (`prune_circle_cases`, `prune_circle_case_6` to `_29`,
     ///    `DCM2_prune_circle_case29::process`, and `DCM2_imply_prune_circle_tan_from_rigid_dist`), with the inline
     ///    case of `LABEL_106` in the walk of the circles (the module `circle_star_tangents`,
     ///    [`Self::circle_walk_cases`]). The circle stack of the walks comes before the step 3.
-    /// 5. With an ellipse count more than 0, the ellipse cases (the module `ellipse_cases`,
+    /// 6. With an ellipse count more than 0, the ellipse cases (the module `ellipse_cases`,
     ///    [`Self::prune_ellipse_cases`]).
     ///
-    /// Not ported: the cases of the steps 2 and 4 other than the inline case of `LABEL_106`. The weight table of the
-    /// module `prune_rules` gives no hit of the graph functions in them in the recorded scenarios, thus they stay
-    /// skipped (the rule body policy of task B.5).
+    /// Not ported: the cases of the steps 2 and 5 other than the inline case of `LABEL_106`, the walk of the TANGENT
+    /// bonds of the circles before step 4 (decompiled lines 547 to 705), and `prune_circle_case_8`. The weight table
+    /// of the module `prune_rules` gives no hit of the graph functions in them in the recorded scenarios, thus they
+    /// stay skipped (the rule body policy of task B.5). Measured with `gdb` in the COMSOL model 14899:
+    /// `prune_circle_case_8` runs and does not prune.
     ///
     /// # Panics
     ///
@@ -88,6 +93,10 @@ impl<F: Application> System<F> {
         }
         let circles = self.circle_case_stack(p);
         let mut result = self.prune_implied_circle_on_curve(p, false);
+        let counts = self.partitions[p].global_data;
+        if counts.equal_radii > 0 || counts.equal_distances > 0 {
+            result |= self.circle_case_9_walk(p);
+        }
         result |= self.circle_walk_cases(p, &circles);
         if data.ellipses > 0 {
             return self.prune_ellipse_cases(p, result);
