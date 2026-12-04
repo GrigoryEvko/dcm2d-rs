@@ -101,8 +101,10 @@ impl<F: Application> System<F> {
     ///    next member. Let S be `true` if m is not globally free and the set is free (+140 is 2).
     /// 3. Each active bond of m, from the head, with no bit 1 of +296: the type 66 gives 0 if m is its dependee. Else a
     ///    set that is not free gives 0. A non-rigid bond (`non_rigid_bond`) gives 0 with no t nodes (the manager
-    ///    globals byte +19 is 0), and with no S it counts as non-rigid. Else a bond whose two graph nodes are the same
-    ///    gives 0, an angle (slot 204, `angle(false)`) counts as an angle, and each other bond needs
+    ///    globals byte +19 is 0), and with no S it counts as non-rigid. Else an unresolvable renormalised bond (a
+    ///    directed d node in the set, the renormalised d nodes of a two-point split) gives 0 if the byte +528 of its
+    ///    marker is clear, else it counts as renormalised. Else a bond whose two graph nodes are the same gives 0, an
+    ///    angle (slot 204, `angle(false)`) counts as an angle, and each other bond needs
     ///    `splittable_geometry(m, false)` (else 0), and adds its rows (slot 64, `n_constraints`) to the rows. S becomes
     ///    the result of `splittable_geometry`.
     /// 4. Internal constraints of m (slot 200) give 0. With S, m becomes a part: a new part, or the part that is
@@ -113,8 +115,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an unresolvable renormalised bond (a directed d node in the set), for two splitting equivalent parts, for
-    /// a third part with rows, and where [`Self::rigid_set_code`] panics: task C.1gm.
+    /// For two splitting equivalent parts, for a third part with rows, and where [`Self::rigid_set_code`] panics: task
+    /// C.1gm.
     pub(crate) fn rigid_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         let set_free = self.g_nodes[set].fixed == FixedState::FREE;
         let p = self.partition_of(set);
@@ -157,7 +159,12 @@ impl<F: Application> System<F> {
                     }
                 }
                 if self.unresolvable_renormalised_bond(d) {
-                    not_ported("an unresolvable renormalised bond");
+                    // The byte +528 of the marker (+328) of the renormalised d node: the angle flag of the split.
+                    if !self.renormalised_marker_angles(d) {
+                        return 0;
+                    }
+                    c.renormalised += 1;
+                    continue;
                 }
                 let [h1, h2] = self.d_nodes[d].bonds;
                 let graph = |s: &Self, h| {
@@ -587,9 +594,30 @@ impl<F: Application> System<F> {
         let set = self.my_set(self.bonds[h1].g_node);
         set.is_some() && set == self.my_set(self.bonds[h2].g_node)
     }
+
+    /// The byte +528 of the marker (+328) of the renormalised d node `d`: the constructor of the marker writes its
+    /// `bool` argument, which is also the dword +532 (the kind of the marker, 2 for the line set object). O(log n).
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node with no marker.
+    fn renormalised_marker_angles(&self, d: Id<DNode>) -> bool {
+        let marker = self
+            .split_nodes
+            .renormalised
+            .get(&d)
+            .and_then(|r| r.marker)
+            .expect("a renormalised d node of a split has its marker (+328)");
+        let kind = self
+            .split_nodes
+            .markers
+            .get(&marker)
+            .map_or_else(|| self.split_nodes.one_point_markers[&marker].kind, |m| m.kind);
+        kind != 0
+    }
 }
 
 /// `DCM2_d_node::angle(a1)` (slot 204, 0x3fe120): the types 1, 4, 5, and 63, and with `a1` also 49 and 73. O(1).
-pub(super) const fn d_angle(kind: i32, a1: bool) -> bool {
+const fn d_angle(kind: i32, a1: bool) -> bool {
     (a1 && matches!(kind, 49 | 73)) || matches!(kind, 1 | 4 | 5 | 63)
 }

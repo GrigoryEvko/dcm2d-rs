@@ -296,6 +296,72 @@ impl<F: Application> System<F> {
         }
         rf.kind == rigid_type::FULL
     }
+
+    /// `DCM2_g_node::unfix_set_translate(last, U)` (0x434bc0) of a set with the drag type 1. The result is 0, 1, or 2.
+    /// O(b) in the bonds of the partner and of the translation-only line.
+    ///
+    /// C is the COINCIDENT of the partner ([`Self::drag_partner_bond`], also a resolved one), and B is the
+    /// translation-only line bond (the walk of `trans_only_line_bond(true)`, inline in the original).
+    ///
+    /// 1. A resolved C gives 0. Else C goes (slot 21), and the graph node of its first bond (the set of the internal
+    ///    point) goes to the head of `U`. With `last`, [`Self::add_minimum_constraint`] with the g node of the first
+    ///    bond of C, and the result is 1. Without `last`, the step 3.
+    /// 2. With no C, the DISTANCE of the partner. No DISTANCE: B that is not null and not resolved goes, the graph node
+    ///    of its first bond and then the translation-only line go to the head of `U`, and the result is 2. Else 0. A
+    ///    resolved DISTANCE gives 0. Else the DISTANCE goes, the graph node of its first bond goes to the head of `U`,
+    ///    and the step 3 follows. The replace of the partner in the depth root seeds (+2640) and
+    ///    `suspend_graph_depths` have no state in the port.
+    /// 3. The partner goes to the head of `U`, and `g` has no partner (`set_partner(null)`). The result is 1 with B,
+    ///    else 2.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 8590: the first drag gives `last` and a COINCIDENT that is
+    /// not resolved, thus the minimum DISTANCE.
+    ///
+    /// # Panics
+    ///
+    /// If `g` has no partner at the step 3, and where [`Self::add_minimum_constraint`] panics.
+    pub fn unfix_set_translate(&mut self, g: Id<GNode>, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
+        let coincident = self.drag_partner_bond(g, ConstraintKind::COINCIDENT);
+        let line_bond = self.trans_only_line_bond(g, true);
+        let release = |s: &mut Self, d: Id<super::nodes::DNode>| {
+            let first = s.bonds[s.d_nodes[d].bonds[0]].g_node;
+            let graph = s.graph_node(first);
+            s.erase_between_fixed(d);
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, graph, Some(unknown), None);
+            first
+        };
+        if let Some(d) = coincident {
+            if self.d_resolved(d) {
+                return 0;
+            }
+            let first = release(self, d);
+            if last {
+                self.add_minimum_constraint(g, first);
+                return 1;
+            }
+        } else if let Some(d) = self.drag_partner_bond(g, ConstraintKind::DISTANCE) {
+            if self.d_resolved(d) {
+                return 0;
+            }
+            release(self, d);
+        } else {
+            let Some(b) = line_bond.filter(|&b| !self.d_resolved(b)) else {
+                return 0;
+            };
+            release(self, b);
+            let line = self
+                .drag_trans_only_line(g)
+                .expect("a translation-only line bond has its line");
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(unknown), None);
+            return 2;
+        }
+        let partner = self
+            .drag_partner(g)
+            .expect("unfix_set_translate (0x434bc0) needs the drag partner of the set");
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+        self.set_partner(g, None);
+        if line_bond.is_some() { 1 } else { 2 }
+    }
 }
 
 #[cfg(test)]

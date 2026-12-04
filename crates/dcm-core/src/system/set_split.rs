@@ -31,13 +31,13 @@ use dcm_frustum::app::Application;
 
 use super::midpoint::PathWalk;
 use super::nodes::{Bond, DNode, FixedState, GNode};
-use super::set_resolvable::d_angle;
 use super::split_off::TwoPointMarker;
 use super::split_one_point::OnePointMarker;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_all, move_to_list, nodes_of};
+use crate::model::status::NodeStatus;
 
 /// The bit 1 of the d node flag word +296: a d node between two fixed geometries.
 const D_BETWEEN_FIXED: u32 = 2;
@@ -288,7 +288,7 @@ impl<F: Application> System<F> {
                 internal = Some(d);
                 continue;
             }
-            if angles && d_angle(self.d_nodes[d].kind.0, false) {
+            if angles && self.slot_204_angle(d) {
                 continue;
             }
             if internal.is_some() {
@@ -490,7 +490,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             self.d_nodes[d].flags & D_BETWEEN_FIXED == 0
                 && !self.non_rigid_bond(d)
-                && !(angles && d_angle(self.d_nodes[d].kind.0, false))
+                && !(angles && self.slot_204_angle(d))
         })
     }
 
@@ -670,17 +670,44 @@ impl<F: Application> System<F> {
         );
         self.move_to_unknown_list(p, set, unknown);
         self.release_split_lists(lists);
-        let test = if self.within_set(r1) { r2 } else { r1 };
-        if self.globals.options.flag(SOLVE_ALL_OVER_RIGID)
-            && self.d_nodes[test].kind.0 != DIRECTED_DISTANCE
-            && self.geometry(set).kind.0 == RIGID_SET
-        {
-            not_ported(
-                "find_rigid_path (0x9657a0) and DCM2_constraint_implied with the option 10170 in split_off_two_point",
-                0x96_5a60,
-            );
+        if self.globals.options.flag(SOLVE_ALL_OVER_RIGID) && self.geometry(set).kind.0 == RIGID_SET {
+            self.two_point_implied_tail(r1, r2);
         }
         true
+    }
+
+    /// The tail of `split_off_two_point` (0x965a60, decompiled lines 556 thru 600) with the option 10170
+    /// (`solve_over_rigid_sets_not_as_pre_v48`) for a rigid set. O(n² · b) for the search of
+    /// [`Self::constraint_implied`].
+    ///
+    /// D is R2 if R1 is inside the set (slot 263, `within_set`), else R1. D of the type `DIRECTED_DISTANCE` gives no
+    /// change. Let A and B be the g nodes of the two bonds of D. If A and B are concentric geometries
+    /// (`a_concentric_geometry`) and `find_rigid_path(A, B)` gives `true`, or if [`Self::constraint_implied`] of D
+    /// gives `true`, R1 and R2 get the status 14 (slot 58, `prune`), and the constraints of the partition (+2452) lose
+    /// the rows of R1.
+    ///
+    /// # Panics
+    ///
+    /// For `find_rigid_path` (two concentric geometries), and where [`Self::constraint_implied`] panics.
+    fn two_point_implied_tail(&mut self, r1: Id<DNode>, r2: Id<DNode>) {
+        let d = if self.within_set(r1) { r2 } else { r1 };
+        if self.d_nodes[d].kind.0 == DIRECTED_DISTANCE {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let concentric = |s: &Self, g: Id<GNode>| super::effectively_fixed::a_concentric_geometry(s.geometry(g).kind);
+        if concentric(self, a) && concentric(self, b) {
+            not_ported("find_rigid_path in split_off_two_point", 0x96_57a0);
+        }
+        if !self.constraint_implied(d) {
+            return;
+        }
+        self.prune_d_node(r1, NodeStatus::Pruned);
+        self.prune_d_node(r2, NodeStatus::Pruned);
+        let p = self.partition_of(a);
+        let rows = self.d_nodes[r1].rows;
+        self.partitions[p].balance_counts[1] -= rows;
     }
 
     /// The second walk of the members of `split_off_two_point` (decompiled lines 274 thru 352) with no second part.

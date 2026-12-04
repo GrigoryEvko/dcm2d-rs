@@ -2823,12 +2823,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_renormalise_d_node::move_dependent(U)` (slot 63, 0x3fe920) of the renormalised d node `d`: if exactly one
-    /// member of the ring (with `d`) has the byte +320, slot 177 (`move_now_resolvable_to_unknown_list`) of the g
-    /// node of its first bond (+120) and then of its pair bond (+64), each if its status is not 11. O(r + b) in the
-    /// ring and the bonds of the two g nodes.
+    /// member of the ring (with `d`) has the byte +320, slot 177 (`move_now_resolvable_to_unknown_list`) of the graph
+    /// node (`DCM2_h_node::graph_node`: the set of a member) of its first bond (+120) and then of its pair bond (+64),
+    /// each if its status is not 11. O(r + b) in the ring and the bonds of the two g nodes.
     ///
     /// Measured with `gdb` in the step 538 of `x2_comsol_polygon`: at the abort count 2694, the move of the renormalised
-    /// d node with the creation number 69 puts the points 26 and 29 into the unknown list.
+    /// d node with the creation number 69 puts the points 26 and 29 into the unknown list. In the `wide` model of the
+    /// seed 16158 (a split of a rigid set), the ends of the renormalised d node of the children are members, and the
+    /// set goes to the unknown list: its next resolvable test gives 4.
     pub fn renormalised_move_dependent(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
         let [x] = self.active_ring_members(d, d)[..] else {
             return;
@@ -2836,7 +2838,7 @@ impl<F: Application> System<F> {
         let h1 = self.d_nodes[x].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
         for h in [h1, h2] {
-            let end = self.bonds[h].g_node;
+            let end = self.graph_node(self.bonds[h].g_node);
             if self.g_status(end) != super::resolve::RESOLVED {
                 self.move_now_resolvable_to_unknown_list(p, end, unknown);
             }

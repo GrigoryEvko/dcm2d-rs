@@ -26,6 +26,7 @@ pub mod conic_compute;
 pub mod conic_process;
 mod constrained_to_excited;
 pub mod constrained_to_fixed;
+mod constraint_implied;
 pub mod copy;
 pub mod curves;
 pub mod decomposition;
