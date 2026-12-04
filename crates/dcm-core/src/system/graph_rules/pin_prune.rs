@@ -784,7 +784,8 @@ impl<F: Application> System<F> {
         let mut index = 0;
         while let Some((own, star_bond)) = self.rc_other_ladder_side_ss(a1, &s2, &mut index) {
             let side2 = self.star_partner(star_bond);
-            self.rc_symmetric_rung(rc, a1, a2, a1, side2, [own, Some(star_bond)]);
+            let axis = self.star_axis(self.bonds[star_bond].d_node);
+            self.rc_symmetric_rung(rc, [a1, a2], [a1, side2], [own, Some(star_bond)], axis);
         }
         for &h in &s1 {
             let axis = self.star_axis(self.bonds[h].d_node);
@@ -792,13 +793,14 @@ impl<F: Application> System<F> {
             let Some((side2, out)) = self.rc_other_ladder_side(rc, a2, axis, &s2) else {
                 continue;
             };
-            self.rc_symmetric_rung(rc, a1, a2, side1, side2, [Some(h), out]);
+            self.rc_symmetric_rung(rc, [a1, a2], [side1, side2], [Some(h), out], axis);
         }
     }
 
     /// One rung of [`Self::rc_prune_symmetric`] (LABEL_8, 0x8e66b0 thru 0x8e6a20): the sides `side1` and `side2`
-    /// (+407 and +408) and the two bonds of the rung (v66 and v67), whose d nodes are v6 and v7. O(L) for the next
-    /// levels.
+    /// (+407 and +408) and the two bonds of the rung (v66 and v67), whose d nodes are v6 and v7. `axis` (v65) is the
+    /// axis (slot 287) of the star bond that gives the rung: the bond of `other_ladder_side_ss`, else the bond of the
+    /// first side. O(L) for the next levels.
     ///
     /// 1. A rung whose sides have one positive class, or whose pair of classes is visited, does nothing.
     /// 2. With the byte +3289 and an internal equal distance as the ladder d node: two circles (the types 2 and 12)
@@ -818,11 +820,10 @@ impl<F: Application> System<F> {
     fn rc_symmetric_rung(
         &mut self,
         rc: &mut Repeating,
-        a1: Id<GNode>,
-        a2: Id<GNode>,
-        side1: Id<GNode>,
-        side2: Id<GNode>,
+        [a1, a2]: [Id<GNode>; 2],
+        [side1, side2]: [Id<GNode>; 2],
         bonds: [Option<Id<Bond>>; 2],
+        axis: Id<GNode>,
     ) {
         let rung = bonds.map(|x| x.map(|h| self.bonds[h].d_node));
         let (c1, c2) = (self.g_nodes[side1].identity_class, self.g_nodes[side2].identity_class);
@@ -847,7 +848,7 @@ impl<F: Application> System<F> {
         if let Some(h) = self.constrained_by_type(side1, rc.kind, side2, rc.class) {
             let repeat = self.bonds[h].d_node;
             if self.d_nodes[repeat].flags & D_SKIP_PRUNE == 0 && !rc.hits.contains(&repeat) {
-                self.rc_prune_symmetric_repeat(rc, h, bonds, [a1, a2], [side1, side2]);
+                self.rc_prune_symmetric_repeat(rc, h, bonds, [a1, a2], [side1, side2], axis);
             }
             rc.hits.insert(repeat);
         }
@@ -906,9 +907,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths of the three tests with t nodes, with the help point class 3, with two different help point
-    /// classes and a help point combination (`same_symmetric_hp`), for a TANGENT repeat, for the bit 0x20 of R
-    /// (`prune_symmetric_pnode`): task B.4. As [`Self::prune_d_node`] for a repeat with a helper object (+288).
+    /// For the paths of the three tests with t nodes, with the help point class 3, for a TANGENT repeat, for the bit
+    /// 0x20 of R (`prune_symmetric_pnode`): task B.4. As [`Self::symmetric_help_points`], and as
+    /// [`Self::prune_d_node`] for a repeat with a helper object (+288).
     fn rc_prune_symmetric_repeat(
         &mut self,
         rc: &Repeating,
@@ -916,10 +917,11 @@ impl<F: Application> System<F> {
         bonds: [Option<Id<Bond>>; 2],
         ends: [Id<GNode>; 2],
         sides: [Id<GNode>; 2],
+        axis: Id<GNode>,
     ) {
         let repeat = self.bonds[h].d_node;
         let ladder = self.d_nodes[rc.d].bonds[0];
-        if !self.symmetric_help_points(rc.p, ladder, h) {
+        if !self.symmetric_help_points(rc.p, ladder, h, axis) {
             return;
         }
         assert!(
@@ -972,29 +974,28 @@ impl<F: Application> System<F> {
             .push(RepeatingSymmetricLoop { members });
     }
 
-    /// `DCM2_ladder_base::symmetric_help_points(a1, a2, a3)` (0xa9df20) of the ladder bond `a1` and the repeat bond
+    /// `DCM2_ladder_base::symmetric_help_points(a1, a2, axis)` (0xa9df20) of the ladder bond `a1` and the repeat bond
     /// `a2` in `p`. O(1).
     ///
     /// With c1 and c2 the help point classes (+280, compared as unsigned values) of the d nodes of the two bonds:
     ///
-    /// 1. c1 ≠ c2: `true` if `help_point_combination` (0x40af20) of the second d node is 0, else `same_symmetric_hp`
-    ///    (0xa9dc20).
+    /// 1. c1 ≠ c2: `true` if `help_point_combination` (0x40af20) of the second d node is 0, else
+    ///    [`Self::same_symmetric_hp`] of the two d nodes and `axis`.
     /// 2. Else `true` for c1 0 or 1, and `false` for c1 other than 3.
     /// 3. c1 = 3 with `use_t_nodes`: the compares of the type classes of the t nodes. Without: `false` unless bit 5
     ///    (0x20) of +296 of the first d node is set, then bit 5 of the second d node.
     ///
     /// # Panics
     ///
-    /// For `same_symmetric_hp` and for the t nodes of the class 3: task B.4.
-    pub(super) fn symmetric_help_points(&self, p: Id<Partition>, a1: Id<Bond>, a2: Id<Bond>) -> bool {
+    /// For the t nodes of the class 3 (task B.4), and as [`Self::same_symmetric_hp`].
+    pub(super) fn symmetric_help_points(&self, p: Id<Partition>, a1: Id<Bond>, a2: Id<Bond>, axis: Id<GNode>) -> bool {
         let (d1, d2) = (self.bonds[a1].d_node, self.bonds[a2].d_node);
         let unsigned = |d: Id<DNode>| u32::from_ne_bytes(self.d_nodes[d].help_point_class.to_ne_bytes());
         let c1 = unsigned(d1);
         if c1 != unsigned(d2) {
-            assert!(
-                self.help_point_combination(d2) == 0,
-                "DCM2_ladder_base::same_symmetric_hp (0xa9dc20) comes with task B.4"
-            );
+            if self.help_point_combination(d2) != 0 {
+                return self.same_symmetric_hp(d1, d2, axis);
+            }
             return true;
         }
         if c1 <= 1 {
@@ -1008,6 +1009,70 @@ impl<F: Application> System<F> {
             "the t nodes of DCM2_ladder_base::symmetric_help_points (0xa9df20) come with task B.4"
         );
         self.d_nodes[d1].flags & D_FIXED_PARAMETER != 0 && self.d_nodes[d2].flags & D_FIXED_PARAMETER != 0
+    }
+
+    /// The circle end of the d node `d` and the g node of its other end (`same_symmetric_hp`, 0xa9dc20): the node of
+    /// the first bond (+120) if it is a circle (the types 2 and 12), else the node of the second bond if it is a
+    /// circle. `None` if no end is a circle, or if the other end is not a point or a line (the type, compared as an
+    /// unsigned value, is more than 1). O(1).
+    fn circle_and_simple_end(&self, d: Id<DNode>) -> Option<(Id<GNode>, Id<GNode>)> {
+        let [b0, b1] = self.d_nodes[d].bonds;
+        let (g0, g1) = (self.bonds[b0].g_node, self.bonds[b1].g_node);
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let (c, other) = if circle(g0) {
+            (g0, g1)
+        } else if circle(g1) {
+            (g1, g0)
+        } else {
+            return None;
+        };
+        let kind = u32::from_ne_bytes(self.geometry(other).kind.0.to_ne_bytes());
+        (kind <= 1).then_some((c, other))
+    }
+
+    /// `DCM2_ladder_base::same_symmetric_hp(d1, d2, axis)` (0xa9dc20): `true` if the help point of `d2` on its circle
+    /// is on the same side as the image of the help point of `d1` about `axis`. O(1).
+    ///
+    /// 1. `d1` and `d2` must each join a circle (c1, c2) and a point or a line ([`Self::circle_and_simple_end`]), and
+    ///    each must have a help point on its circle (slot 16 of the dimension data, `enquire_help_point`). Else the
+    ///    result is `false`.
+    /// 2. p is the help point of `d2` on c2 (slot 3 with `true`). q is `vector(true)` of a new help point on c2
+    ///    whose value is `build_symmetric_hp(c1, c2, axis, d1)` (0xa9d690, [`Self::build_symmetric_hp`]).
+    /// 3. With c the centre of c2 (slot 53, `circle_centre(true)`, which is the value of slot 169 for a circle with
+    ///    the manager globals byte +146 clear), n is the perpendicular (`operator!`: (y, −x)) of the unit vector of
+    ///    p − c. If the other end of `d2` is a line, n is its direction (slot 52 with `true, true`).
+    /// 4. a = (p − c) × n and b = (q − c) × n (`operator*`, the cross product). With L the linear resolution
+    ///    (manager globals +88), the result is `true` if a and b are the two more than L, or the two less than L.
+    fn same_symmetric_hp(&self, d1: Id<DNode>, d2: Id<DNode>, axis: Id<GNode>) -> bool {
+        let Some((c1, _)) = self.circle_and_simple_end(d1) else {
+            return false;
+        };
+        let Some((c2, other)) = self.circle_and_simple_end(d2) else {
+            return false;
+        };
+        let ends = |d: Id<DNode>| self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        if self.dimension_vector(d1, c1, ends(d1)).is_none() {
+            return false;
+        }
+        let Some(p) = self.dimension_vector(d2, c2, ends(d2)) else {
+            return false;
+        };
+        let state = self.globals.apply_state;
+        let mut hp = crate::model::help_vector::VectorEnd::new(self.geometry(c2).kind)
+            .expect("a circle has a help vector (DCM2_help_point)");
+        hp.set_value(state, self.build_symmetric_hp(c1, c2, axis, d1));
+        let q = hp.vector(state, true);
+        let view = self.bond_globals().view;
+        let centre = self.bond_geometry(c2).value(&view);
+        let u = (p - centre).normalised();
+        let mut n = d3u::geom::Vec2::new(u.y, -u.x);
+        if self.geometry(other).kind == GeometryKind::LINE {
+            n = self.bond_geometry(other).line_direction(&view, true, true);
+        }
+        let a = (p - centre).cross(n);
+        let b = (q - centre).cross(n);
+        let l = self.globals.resolutions.linear;
+        !((l <= a || l <= b) && (a <= l || b <= l))
     }
 
     /// `DCM2_repeating_constraint::other_ladder_side_ss(a1, &axis, &h1, &h2, s2, &index)` (0x8e2860): from `index`
