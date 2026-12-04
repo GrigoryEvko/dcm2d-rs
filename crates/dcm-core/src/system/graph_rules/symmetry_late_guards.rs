@@ -11,7 +11,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::nodes::{Bond, DNode, GNode};
-use crate::system::type_classes::GComp;
+use crate::system::type_classes::{FcState, GComp, TypeClass};
 use crate::system::{Partition, System};
 
 /// The internal type 40: a star d node of a symmetry star
@@ -243,20 +243,25 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// The guard of `DCM2_directions_across_axes(system, system)` (0xa99d60) in the imply mode (line 1200 of
-    /// 0xa7ca30). O(d·b).
+    /// `DCM2_directions_across_axes(system, system)` (0xa99d60) in the imply mode (line 1200 of 0xa7ca30). The result
+    /// is `true` if a call of `dir_across_axes` made a d node. O(d·b), plus the makes.
     ///
     /// For each type 41 d node of `list` with an active first bond, slot 303 (`active_angle_component`), and an
     /// angular end A (slot 282, `an_angular_geometry(true)`): `dir_across_axes(star, false, list)` and then `(star,
     /// true, list)` (0xa8f240). With the end E (gact, or goth with `true`), the other end O, and the axis X of the
     /// star: each active SYMMETRY bond of E with an active angle component, from the top, with the axis Y and the star
     /// partner P. If Y is perpendicular to X, or parallel to X and not in its class, and P is not parallel and not
-    /// perpendicular to O, `allowed_implication(P, O)` is true, and P is not a spline: the PARALLEL of P and O.
+    /// perpendicular to O, `allowed_implication(P, O)` is true, and P is not a spline:
+    /// `make_constraint(PARALLEL, O, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on P
+    /// ([`Self::make_dir_across_parallel`]). The walk continues after the make.
+    ///
+    /// Measured with `gdb` in the CAD seed 39645 (size 30): the original makes this PARALLEL.
     ///
     /// # Panics
     ///
-    /// At the make: the PARALLEL of `dir_across_axes` and its constraint loop come with task B.4.
-    pub(super) fn guard_directions_across_axes(&self, list: Id<NodeList<DNode>>) {
+    /// As [`Self::make_dir_across_parallel`].
+    pub(super) fn imply_directions_across_axes(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) -> bool {
+        let mut made = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if self.d_nodes[d].kind != ConstraintKind::AXIS_SYMMETRY
                 || self.bonds[self.d_nodes[d].bonds[0]].passive
@@ -280,72 +285,184 @@ impl<F: Application> System<F> {
                     if !self.perpendicular(y, axis) && (!self.g_parallel(y, axis) || self.late_class_in(y, &[axis])) {
                         continue;
                     }
-                    let p = self.star_partner(h);
-                    let acts = !self.g_parallel(p, other)
-                        && !self.perpendicular(p, other)
-                        && self.allowed_implication(p, other)
-                        && self.geometry(p).kind != GeometryKind::SPLINE;
-                    assert!(
-                        !acts,
-                        "the PARALLEL of dir_across_axes (0xa8f240) in DCM2_directions_across_axes (0xa99d60) comes \
-                         with task B.4"
-                    );
+                    let partner = self.star_partner(h);
+                    let acts = !self.g_parallel(partner, other)
+                        && !self.perpendicular(partner, other)
+                        && self.allowed_implication(partner, other)
+                        && self.geometry(partner).kind != GeometryKind::SPLINE;
+                    if acts {
+                        self.make_dir_across_parallel(p, partner, other, list);
+                        made = true;
+                    }
                 }
             }
         }
+        made
     }
 
-    /// The guard of the inline rule "imply_ellipse_self_symmetries" (lines 1229 to 1528 of 0xa7ca30). O(d·i).
-    ///
-    /// For each d node of the type 40 of `list` whose first bond has a point G with a type class: G must be gact of
-    /// the star. A point with no type class stops the walk of the rule (`goto LABEL_291`). Then each bond item of the
-    /// class of a COINCIDENT d node whose other item is in an ellipse class (the component 519) goes to the tests of
-    /// the internal freedoms and the alignments of the classes.
+    /// The make of `dir_across_axes` (0xa8f240): `make_constraint(PARALLEL, O, list, null, null, NOT_SPECIFIED,
+    /// false, true)` (0x5f12d0) on P. The d node goes to the head of `list` with its alignment (slot 258) and its type
+    /// classes (slot 210), then `update_parallel_class(O, class of P)`, as in the PARALLEL of `imply_identical_axes`.
+    /// O(n) in the nodes of the class walk.
     ///
     /// # Panics
     ///
-    /// At such an item: the type class tests (`internal_freedom`, `self_symmetric` of a class, slots 256 and 376),
-    /// the make of a PARALLEL or a PERPENDICULAR, and its constraint loop come with task B.4. The guard takes a class
-    /// with an ellipse member as the class of the component 519.
+    /// For a new d node that counts as alignment specified, and for a constraint loop of the kind 1: task B.4.
+    fn make_dir_across_parallel(
+        &mut self,
+        p: Id<Partition>,
+        partner: Id<GNode>,
+        other: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+    ) {
+        assert!(
+            !self.collect_constraint_loops(p, 1),
+            "the DCM2_constraint_loop of dir_across_axes (0xa8f240) comes with task B.4"
+        );
+        let new = self.make_unpruned_constraint(partner, other, ConstraintKind::PARALLEL, list);
+        self.set_alignment(new);
+        assert!(
+            !self.count_as_alignment_specified(new),
+            "process_new_constraint (0x85d640) of the PARALLEL of dir_across_axes comes with task B.4"
+        );
+        self.update_type_classes_of_new_d(p, new);
+        let class = self.g_nodes[partner].classes[0];
+        self.update_parallel_class(p, other, class);
+    }
+
+    /// The inline rule "imply_ellipse_self_symmetries" (lines 1229 to 1528 of 0xa7ca30) up to its make. O(d·i) for d
+    /// d nodes and i bond items of a class.
+    ///
+    /// For each d node of the type 40 of `list` (from the head) whose first bond has a point G, and that is active for
+    /// the rules ([`Self::active_for_rules`]):
+    ///
+    /// 1. The class of G (slot 334 with the component of G) must exist: a point with no class stops the walk of the
+    ///    rule (`goto LABEL_291`). The star (slot 280) must have a component (+552), and G must be gact of the star.
+    ///    B is the class of goth, and X the class of the axis (the node of the first bond of the star +544).
+    /// 2. For each bond item of the class of G (from the head) whose d node is a COINCIDENT that is active for the
+    ///    rules, E is the class at the other end of the item. E must have the component 519 (an ellipse).
+    /// 3. If slot 38 of E (`DCM2_pos_type_class::internal_fc_state`, 0xb31050) gives the state 3 for the dimension type
+    ///    10 and also for 11, with |v10 − v11| less than L, the item is skipped (the two radii are equal).
+    /// 4. The internal freedoms of E for 10 and 11 (`DCM2_type_class::internal_freedom`, 0xb35230: the internal
+    ///    freedom of the first member) must not be one internal freedom.
+    /// 5. E must not be self symmetric about X ([`Self::class_self_symmetric`]).
+    /// 6. Slot 32 of E (`DCM2_pos_type_class::coincident(B, false, null, &h)`, 0xb30240) must give a COINCIDENT item to
+    ///    B.
+    ///
+    /// Measured with `gdb` (breakpoints in 0xa7ca30): in the CAD seed 31749 the original reaches the test of the
+    /// component 519 28 times, 4 of them with an ellipse class, and in the seed 37833 33 times, 17 of them with an
+    /// ellipse class. Each of these items passes the steps 3 to 5, and step 6 gives no item.
+    ///
+    /// # Panics
+    ///
+    /// After step 6: slot 32 of the point class of E to X with the active items, slot 47 (0xa7f366), the make of a
+    /// PARALLEL or a PERPENDICULAR, and its constraint loop come with task B.4. Also if the class of goth or of the
+    /// axis does not exist, and for the panics of [`Self::class_self_symmetric`].
     pub(super) fn guard_ellipse_self_symmetries(&self, p: Id<Partition>, list: Id<NodeList<DNode>>) {
         let tt = self.active_tt(p);
+        let classes = &self.type_classes;
+        let class_of = |g: Id<GNode>| classes.type_class(g, GComp::of_kind(self.geometry(g).kind), tt);
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if self.d_nodes[d].kind != SYMMETRY_STAR_D {
                 continue;
             }
             let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-            if self.geometry(g).kind != GeometryKind::POINT {
+            if self.geometry(g).kind != GeometryKind::POINT || !self.active_for_rules(d) {
                 continue;
             }
-            let classes = &self.type_classes;
-            let Some(t) = classes.type_class(g, GComp::of_kind(GeometryKind::POINT), tt) else {
+            let Some(t) = class_of(g) else {
                 return;
             };
             let Some(star) = self.symmetry_star_of_d(d) else {
                 continue;
             };
-            if self.gact_node(star) != g {
+            let component = self.g_nodes[star].rigid_star.map_or(0, |r| r.component);
+            if component == 0 || self.gact_node(star) != g {
                 continue;
             }
-            let ellipse = classes.classes[t].items.iter().any(|&i| {
+            let b = class_of(self.goth_node(star)).expect("goth of a symmetry star has a type class");
+            let x = class_of(self.star_third_node(star)).expect("the axis of a symmetry star has a type class");
+            for &i in &classes.classes[t].items {
                 let Some(item) = classes.item(i) else {
-                    return false;
+                    continue;
                 };
-                let other = item.partner.and_then(|x| classes.item(x)).map(|x| x.class);
-                self.d_nodes[self.bonds[item.bond].d_node].kind == ConstraintKind::COINCIDENT
-                    && other.is_some_and(|c| {
-                        classes.classes[c]
-                            .members
-                            .iter()
-                            .any(|&n| self.geometry(n).kind == GeometryKind::ELLIPSE)
-                    })
-            });
-            assert!(
-                !ellipse,
-                "imply_ellipse_self_symmetries in DCM2_constraints_implied_by_symmetry (0xa7ca30, line 1229) comes \
-                 with task B.4"
-            );
+                let d2 = self.bonds[item.bond].d_node;
+                if self.d_nodes[d2].kind != ConstraintKind::COINCIDENT || !self.active_for_rules(d2) {
+                    continue;
+                }
+                let Some(e) = item.partner.and_then(|x| classes.item(x)).map(|x| x.class) else {
+                    continue;
+                };
+                if classes.classes[e].kind() != GComp::ELLIPSE {
+                    continue;
+                }
+                let first = classes.classes[e].members.first().copied();
+                let freedom = |dim: i32| first.and_then(|m| self.internal_freedom_of(m, dim, tt));
+                let fixed_value = |dim: i32| {
+                    freedom(dim)
+                        .map(|f| classes.freedoms[f].value)
+                        .filter(|v| v.state == FcState::Fixed)
+                        .map(|v| v.values[0])
+                };
+                if let (Some(v10), Some(v11)) = (fixed_value(10), fixed_value(11))
+                    && self.globals.resolutions.linear > (v10 - v11).abs()
+                {
+                    continue;
+                }
+                if freedom(10).is_some_and(|f| freedom(11) == Some(f)) {
+                    continue;
+                }
+                if self.class_self_symmetric(e, x) || self.coincident_bond(e, b, false).is_none() {
+                    continue;
+                }
+                panic!(
+                    "the slot 47 test and the make of imply_ellipse_self_symmetries in \
+                     DCM2_constraints_implied_by_symmetry (0xa7ca30, line 1229) come with task B.4"
+                );
+            }
         }
+    }
+
+    /// `true` if the d node `d` is active for the rules of `DCM2_constraints_implied_by_symmetry`: its two bonds are
+    /// active (+52 is 0), or slot 263 (`within_set`), bit 1 of +296, or `in_parallel_with_dependence(false)` is
+    /// `true`. O(1), plus slot 263.
+    fn active_for_rules(&self, d: Id<DNode>) -> bool {
+        let [b0, b1] = self.d_nodes[d].bonds;
+        (!self.bonds[b0].passive && !self.bonds[b1].passive)
+            || self.lc_within_set(d)
+            || self.d_nodes[d].flags & 2 != 0
+            || self.in_parallel_with_dependence(d)
+    }
+
+    /// `DCM2_type_class::self_symmetric(a1, null)` (0xb344e0) of an ellipse class `e` (the component 519) and the
+    /// class `a1` of an axis. O(b) in the items of the classes.
+    ///
+    /// D1 and D2 are the direction classes (`type_class(1)`) of `a1` and `e`. If D1 is D2, or D2 has an item of a
+    /// PERPENDICULAR to D1 (`constrained(D1, 5, false, false, true)`, 0xb34370), the result is slot 32 of the
+    /// position class of `e` (`type_class(512)`) to `a1` (`coincident(a1, false, null, null)`). Else `false`.
+    ///
+    /// # Panics
+    ///
+    /// If a class has no direction or position class, and for a COINCIDENT item of the direction class
+    /// (`offset_constrained`, 0xb34830).
+    fn class_self_symmetric(&self, e: Id<TypeClass>, a1: Id<TypeClass>) -> bool {
+        let direction = |c: Id<TypeClass>| {
+            self.sub_class_of(c, GComp::DIRECTION)
+                .expect("an ellipse class and a line class have a direction class")
+        };
+        let (d1, d2) = (direction(a1), direction(e));
+        let perpendicular = d1 == d2
+            || self
+                .constrained_by(d2, d1, ConstraintKind::PERPENDICULAR.0)
+                .unwrap_or_else(|text| panic!("DCM2_type_class::self_symmetric (0xb344e0): {text}"))
+                .is_some();
+        if !perpendicular {
+            return false;
+        }
+        let position = self
+            .sub_class_of(e, GComp::POSITION)
+            .expect("an ellipse class has a position class");
+        self.coincident_bond(position, a1, false).is_some()
     }
 
     /// The guard of `midpoints_imply_parallel(d, list)` (0xa4a4b0), which `midpoint_occs` (0xa6f8c0) calls for each
