@@ -365,13 +365,14 @@ impl<F: Application> System<F> {
     /// and 8002): the ladder of the COINCIDENT of the point in the class 14 and the line in the class 17 finds the
     /// COINCIDENT of the imply as its rung bond. `symmetric_help_points` gives 1, slot 304 of the star d node of the
     /// first side gives 1 (the second side has no star d node), `prune_symmetric_parameters` gives 1, and slot 324
-    /// gives null. The rung gets `prune(14)` with +296 0x40000.
+    /// gives null. The rung gets `prune(14)` with +296 0x40000. A rung d node with a helper object (+288, an internal
+    /// distance of an EQUAL_DISTANCE) gives the prune to slot 13 of its handler ([`Self::prune_d_node`]).
     ///
     /// # Panics
     ///
-    /// For a star rung d node (slot 324 is not null: `star_node` and `prune_whole`, task B.4), for a rung d node with a
-    /// helper object (+288), for the sides of the constraint loop (task K.5), and as [`Self::symmetric_help_points`]
-    /// and [`Self::prune_symmetric_parameters`].
+    /// For a star rung d node (slot 324 is not null: `star_node` and `prune_whole`, task B.4), for the sides of the
+    /// constraint loop (task K.5), and as [`Self::symmetric_help_points`], [`Self::prune_symmetric_parameters`], and
+    /// [`Self::prune_d_node`].
     fn ladder_prune_rung(
         &mut self,
         ladder: &Ladder,
@@ -398,12 +399,8 @@ impl<F: Application> System<F> {
                 "the prune of a star rung d node (slot 324 is not null, 0xa9f26d) in DCM2_symmetry_ladder::propagate_ladder \
                  comes with task B.4"
             );
-            assert!(
-                self.d_nodes[d].equal.is_none(),
-                "DCM2_d_node::prune (0x4145f0) of a rung d node with a helper object (+288) comes with task B.4"
-            );
             self.d_nodes[d].flags |= D_LADDER_PRUNED;
-            self.prune_without_t_nodes(d, NodeStatus::Pruned);
+            self.prune_d_node(d, NodeStatus::Pruned);
             if self.collect_constraint_loops(ladder.p, 0) {
                 assert!(
                     !self.collect_constraint_loops(ladder.p, 2),
