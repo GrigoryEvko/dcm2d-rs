@@ -1036,7 +1036,8 @@ impl<F: Application> System<F> {
     /// of its star. An end of a concentric geometry has the key 2·c (c the concentric class +152), and the
     /// concentric points (`concentric_point(0)`) replace the two nodes. An angular end (a line) has the key 2·c (c
     /// the parallel class +148), or 1 − 2·c with the bit 0x40000000 of c. A key 0 gives no entry. Two entries whose
-    /// keys have one half pair the two other ends ([`Self::equivalence_groups`]).
+    /// keys have one half pair the two other ends ([`Self::equivalence_groups`]). The entries are in the sequence of
+    /// the heap sort `D3U_sort3` (0xb72c40) of the keys, which is not stable ([`sort_equivalence_entries`]).
     ///
     /// # Panics
     ///
@@ -1051,8 +1052,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 self.flag_identicals_in_order(axis, &mut flagged);
-                let mut entries = self.equivalence_entries(axis, ellipses);
-                entries.sort_by_key(|entry| entry.key);
+                let entries = sort_equivalence_entries(self.equivalence_entries(axis, ellipses));
                 made |= self.equivalence_groups(d, &entries, ellipses, list);
             }
         }
@@ -1107,10 +1107,9 @@ impl<F: Application> System<F> {
     ///   they are not in one class, not concentric, `allowed_implication` passes, `causes_tc_contradiction` gives
     ///   `false` ([`Self::causes_identical_contradiction`] for two points), and `non_coi_fixed_points` gives `false`.
     ///   The IDENTICAL is `make_constraint(Fj, IDENTICAL, Fi, list, ...)` (0x5f12d0, [`Self::make_identical`]).
-    ///   Measured with `gdb` in the COMSOL model of the seed 12670: two makes of the IDENTICAL of the points cn 53 and
-    ///   cn 6, each with the loop "imply_extra_symmetries_case_1" (the two type 41 d nodes and the new d node). With
-    ///   the IDENTICAL and this loop, the port gives the status 10 to five geometries that the original gives 3:
-    ///   other loops of the rules after the make are not measured. Thus the make with constraint loops stops.
+    ///   Measured with `gdb` in the COMSOL model of the seed 12670: the make of the IDENTICAL of the points cn 53 and
+    ///   cn 6, with the loop "imply_extra_symmetries_case_1" of the type 41 d nodes of two different stars and the
+    ///   new d node. The over-defined statuses of the 47 loops of the partition then agree.
     /// - An angular leader makes the PARALLEL of Fj and Fi if Ej and Ei are parallel (the class +148), else the
     ///   PERPENDICULAR (`5 − parallel(Ej, Ei)`), if Fj and Fi are not parallel and not perpendicular:
     ///   `make_constraint(Fj, kind, Fi, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0,
@@ -1123,8 +1122,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the CONCENTRIC of a concentric leader (an end that is not a point): `causes_tc_contradiction` and the make
-    /// come with task B.4. Also for the IDENTICAL of a concentric leader with `collect_constraint_loops(0)` (task
-    /// B.4), for an alignment table that the port does not have, and for the panics of
+    /// come with task B.4. Also for an alignment table that the port does not have, and for the panics of
     /// [`Self::causes_identical_contradiction`] and [`Self::make_identical`].
     fn equivalence_groups(
         &mut self,
@@ -1166,12 +1164,15 @@ impl<F: Application> System<F> {
                     }
                     // `non_coi_fixed_points` (0x60a7f0) is `true` only for two fixed points, and `allowed_implication`
                     // is `false` for two fixed nodes.
-                    assert!(
-                        !self.collect_constraint_loops(p, 0),
-                        "the IDENTICAL of a concentric leader of imply_equivalences (0xa6ed80) with constraint loops \
-                         comes with task B.4: the over-defined statuses after it are not measured"
-                    );
-                    let _ = self.make_identical(p, fj, fi, list);
+                    let new = self.make_identical(p, fj, fi, list);
+                    if self.collect_constraint_loops(p, 0) {
+                        let mut members = Vec::new();
+                        if self.directed(other.end) && self.directed(leader.end) {
+                            members.extend(self.equivalence_path(other.end, leader.end, GComp::DIRECTION));
+                        }
+                        members.extend([d, other.d, new]);
+                        self.partitions[p].plan.symmetry_star_loops.push(members);
+                    }
                     made = true;
                     continue;
                 }
@@ -1300,6 +1301,21 @@ impl<F: Application> System<F> {
         }
         made
     }
+}
+
+/// The entries of `imply_equivalences` (0xa6ed80) in the sequence of `D3U_sort3(n, v74, v72)` (0xb72c40): the heap
+/// sort of the keys (v72) moves the indices (v74, 0 to n − 1 at the start) with them. The sort is not stable, thus two
+/// entries with the same key can change places. Measured with `gdb` in the COMSOL model of the seed 12670: the loop
+/// "imply_extra_symmetries_case_1" has the type 41 d nodes of two different stars. O(n log n).
+fn sort_equivalence_entries(entries: Vec<EquivalenceEntry>) -> Vec<EquivalenceEntry> {
+    let mut keys: Vec<i32> = entries.iter().map(|e| e.key).collect();
+    let n = i32::try_from(entries.len()).expect("the entries of one axis fit an int");
+    let mut indices: Vec<i32> = (0..n).collect();
+    d3u::sort::sort3_i32(&mut indices, &mut keys);
+    indices
+        .into_iter()
+        .map(|i| entries[usize::try_from(i).expect("an index of the sort is not negative")])
+        .collect()
 }
 
 /// One entry of `imply_equivalences` (0xa6ed80): the arrays v72, v76, v78, and v80 of the original.

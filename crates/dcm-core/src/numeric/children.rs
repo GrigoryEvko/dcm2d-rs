@@ -92,6 +92,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_subdiagram::use_gnode(g)` (0xab0460): `g` itself if it is unmovable (slot 94 with 0) or in a set
+    /// (`my_set`), else the node of the parent record (+60) of the record of `g` (g node +296), or `g` if the record
+    /// has no parent. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// If `g` has no record in the subdiagram: the original then reads the record of a different subdiagram at g node
+    /// +296.
+    #[must_use]
+    pub fn use_gnode(&self, s: &Subdiagram, g: Id<GNode>) -> Id<GNode> {
+        if self.unmovable(g) || self.my_set(g).is_some() {
+            return g;
+        }
+        let record =
+            s.g.iter()
+                .chain(&s.fixed)
+                .find(|r| r.node == g)
+                .expect("use_gnode (0xab0460) of a node with no record of the subdiagram is not in the slice");
+        match record.children {
+            0 => g,
+            p => s.record(index_record(p)).node,
+        }
+    }
+
     /// The steps 2 and 3 of `DCM2_subdiagram::remove_children()` (0xac7520) for the slice. O(m²) in the v records.
     ///
     /// The duplicate test of the d nodes: a d node `a` with no duplicate mark, of the type 2 or 4 or with the bit 0 of

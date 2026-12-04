@@ -1216,6 +1216,17 @@ impl<F: Application> System<F> {
         self.resolvable(g, true, false).0
     }
 
+    /// The entry test of `DCM2_g_node::mark_resolved` (0x908ee0, decompiled lines 18 to 24): `true` (the level 0 with
+    /// no slot 165) for the status 2, and for a member of a set (`my_set(false)`). O(1).
+    ///
+    /// The third case, `currently_regenerating` (0x795300) with no `all_fixed_shapes_resolved` (0x796550), needs an
+    /// active dependence bond (the types 15 and 24) on the node, whose slot 147 the port does not read (task N.3).
+    /// Measured with `gdb` in the COMSOL model 2231 (`re_evaluate` 13): a point with the status 2 of
+    /// `DCM2_equal_size::mark_unresolvable` gives the level 0 in `empty_unknown_list` with no call of slot 165.
+    fn mark_resolved_gives_0(&self, g: Id<GNode>) -> bool {
+        self.g_status(g) == STATUS_2 || self.my_set(g).is_some()
+    }
+
     /// `DCM2_g_node::mark_resolved(alt, want, prune)` (slot 178, 0x908ee0, notes section 104.2). The result is the
     /// level, and the stack of the bonds. O(n).
     ///
@@ -1256,7 +1267,7 @@ impl<F: Application> System<F> {
             "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
         );
         self.g_nodes[g].flags &= !S_INDEX_SET;
-        if self.g_status(g) == STATUS_2 {
+        if self.mark_resolved_gives_0(g) {
             return 0;
         }
         let (code, mut stack) = self.resolvable(g, want, true);
@@ -1314,7 +1325,7 @@ impl<F: Application> System<F> {
             "mark_resolved (slot 178) with an alt of a node that is not a plain g node comes with task B.5"
         );
         self.g_nodes[g].flags &= !S_INDEX_SET;
-        if self.g_status(g) == STATUS_2 {
+        if self.mark_resolved_gives_0(g) {
             return (0, g);
         }
         let (code, mut stack, alt) = self.resolvable_with(g, want, true, true);

@@ -129,12 +129,13 @@ impl<F: Application> System<F> {
     ///    members get it first, then the base function clears bit 0 of the geometry byte +372 (slot 41). The split sets
     ///    of `stack_all_split_sets` (0x604bf0) are only the set itself, which the loop skips.
     ///
-    /// The code 0 of a uni- or a bi-scalable set gives `false` with no change.
+    /// The code 0 of a uni- or a bi-scalable set gives `false` with no change. A rigid set (0x966aa0) with a code that
+    /// is not 4 gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21.
     ///
     /// # Panics
     ///
     /// For a scalable set after the equal parameter pruner (bit 1 of +488), for each other code that is not 4
-    /// (`split_off_set`, 0x966c80), and for a set with members.
+    /// (`split_off_set`, 0x966c80, and the split functions of the rigid set), and for a scalable set with members.
     pub(crate) fn set_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let _ = unknown;
         let kind = self.app_set_data(g).kind;
@@ -145,6 +146,21 @@ impl<F: Application> System<F> {
         let code = self.set_resolvable(g);
         if code == 0 && kind.anisotropic() {
             return false;
+        }
+        // `DCM2_set_g_node::resolve` (0x966aa0): with a code that is not 4, the manager globals byte +239
+        // (`DCM2_set_do_splitting`) clear gives 0, and a code that is not 16 thru 21 gives 0.
+        if kind == SetKind::Rigid && code != 4 && (!self.globals.decompose_before_numeric || !(16..=21).contains(&code))
+        {
+            return false;
+        }
+        if kind == SetKind::Rigid && code != 4 {
+            let split = match code {
+                16 | 17 => "split_off_one_point (0x962460)",
+                18 | 19 => "split_off_two_point (0x965a60)",
+                20 => "split_off_line_set (0x962dc0)",
+                _ => "unsplit_translation_only (0x95f120)",
+            };
+            panic!("{split} of DCM2_set_g_node::resolve (0x966aa0) with the code {code} comes with task C.1ev");
         }
         assert!(
             code == 4,

@@ -144,6 +144,7 @@ pub mod set_node;
 mod set_parallels;
 mod set_resolvable;
 mod set_solve;
+mod set_transform;
 mod set_utils;
 pub mod sets;
 pub mod singular;

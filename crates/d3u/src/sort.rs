@@ -75,13 +75,28 @@ pub fn sort2(indices: &mut [i32], keys: &[f64]) {
     sort3(indices, &mut copy);
 }
 
+/// `D3U_sort3(n, indices, keys)` with integer keys (0xb72c40, its body at 0xb72380): the heap sort of Numerical
+/// Recipes, which sorts `keys` and moves `indices` with them. The sort is not stable. O(n log n).
+///
+/// The steps are the steps of the sort of [`sort2`]: the right child needs right > left, and the item stops if
+/// item ≥ child.
+///
+/// # Panics
+///
+/// If `indices` and `keys` do not have the same length.
+pub fn sort3_i32(indices: &mut [i32], keys: &mut [i32]) {
+    assert_eq!(indices.len(), keys.len(), "D3U_sort3 sorts one key for each index");
+    sort3(indices, keys);
+}
+
 /// `D3U_sort3(n, indices, keys)` (0xb72270): the heap sort of `sort2`, which sorts `keys` and moves `indices` with
 /// them. O(n log n).
 ///
 /// The heap goes from the item n/2 − 1 down to 0, and then the top item goes to the last position of the heap. A
 /// child is the right child if `comisd` with `ja` gives right > left (0xb722e6, a NaN gives the left child). The item
-/// stops if `comisd` with `jbe` gives child ≤ item (0xb722f9, a NaN also stops).
-fn sort3(indices: &mut [i32], keys: &mut [f64]) {
+/// stops if `comisd` with `jbe` gives child ≤ item (0xb722f9, a NaN also stops): the item continues only if
+/// child > item. The integer keys of 0xb72380 have the same compares.
+fn sort3<K: Copy + PartialOrd>(indices: &mut [i32], keys: &mut [K]) {
     let n = keys.len();
     if n <= 1 {
         return;
@@ -120,7 +135,7 @@ fn sort3(indices: &mut [i32], keys: &mut [f64]) {
                 child = keys[j];
             }
             // `comisd child, key` with `jbe`: a NaN also stops the item.
-            if child <= key || child.is_nan() || key.is_nan() {
+            if child.partial_cmp(&key) != Some(core::cmp::Ordering::Greater) {
                 break;
             }
             keys[i] = child;
@@ -138,7 +153,21 @@ fn sort3(indices: &mut [i32], keys: &mut [f64]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{heapsort, sort2};
+    use super::{heapsort, sort2, sort3_i32};
+
+    #[test]
+    fn sort3_i32_sorts_the_keys_and_moves_the_indices_with_them() {
+        let mut keys = [6, 2, 6, 4, 2];
+        let mut indices = [0, 1, 2, 3, 4];
+        sort3_i32(&mut indices, &mut keys);
+        assert_eq!(keys, [2, 2, 4, 6, 6]);
+        // The heap sort is not stable: the equal keys 6 (indices 0 and 2) change places.
+        assert_eq!(indices, [1, 4, 3, 2, 0]);
+        let mut same = [1, 1, 1];
+        let mut three = [0, 1, 2];
+        sort3_i32(&mut three, &mut same);
+        assert_eq!(three, [1, 2, 0]);
+    }
 
     #[test]
     fn sort2_sorts_the_indices_by_the_keys_and_keeps_the_keys() {

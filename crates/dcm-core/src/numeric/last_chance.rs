@@ -39,7 +39,7 @@ pub use self::dependants::{LcCf, LcFlags, LcStacks};
 use self::drag::MD_CIRCLE;
 pub use self::process::LcRecords;
 use super::subdiagram::{NumericG, NumericV, Subdiagram, VRecord};
-use crate::construct::geometry::ViewContext;
+use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
@@ -1102,11 +1102,12 @@ impl<F: Application> System<F> {
     /// 1. The radius r of the candidate. With `main_compute` (0x634bc0: the apply state is 1 or 4), no bit 5 of +488,
     ///    and no `being_dragged_directly(false)`: the transform T of the geometry in the apply state 1, its inverse
     ///    (`set_inverse` with the tolerance of the manager globals +104), and the radius of a `DCM2_copy_geometry`
-    ///    with that inverse (`circle_radius(true)`, 0x5b8a20: slot 54 of the geometry in the apply state of the
-    ///    caller, then the offset 1 of the inverse if it is not 0.0). Else slot 54 (`circle_radius(true)`) of the
-    ///    geometry. Measured with `gdb` in the CAD model 2724 (apply state 4): the radius of the circle is
-    ///    0x3fe9999999999996, the offset 1 of the inverse is 4.440892098500626e-16, and the new r node gets
-    ///    0x3fe999999999999a (0.8).
+    ///    of the geometry after `apply_transform(inverse, false)` (0x5da760) in the apply state of the caller. Its
+    ///    `circle_radius(true)` (0x5b8a20) is the raw radius of the original (slot 54 with `false`) with the offset
+    ///    1 of the transform of the copy. Else slot 54 (`circle_radius(true)`) of the geometry. Measured with `gdb`
+    ///    in the CAD model 2724 (apply state 4): the new r node gets 0x3fe999999999999a (0.8). In the COMSOL model
+    ///    33853 (apply state 4) the value of the new r node is the raw radius 0x3fe4f49712e588a7, and the sum of the
+    ///    offset 1 of the inverse and the present radius gives `…88a0`.
     /// 2. A new `DCM2_dimension(3, 0.0, NON_RIGID)` with the value r, and a new `DCM2_r_node` of the type 3 (RADIUS)
     ///    with a null application pointer at the head of the system radius list (+152) of the partition of the
     ///    candidate ([`LastChance::radius`]).
@@ -1159,10 +1160,13 @@ impl<F: Application> System<F> {
                 state: ApplyState(1),
                 ..view
             });
-            // The copy reads the geometry in the apply state of the caller (`restore` runs before the copy).
-            let current = geometry.radius(&view);
-            let o1 = t.inverse(view.epsilon).offset_1;
-            if o1 != 0.0 { o1 + current } else { current }
+            // The copy has the slots of the geometry, and `apply_transform(inverse, false)` (0x5da760, then 0x5b1990)
+            // writes the inverse into the slot of the apply state of the caller (`restore` runs before the copy).
+            // Then `circle_radius(true)` of the copy is the raw radius of the original with the offset 1 of the
+            // transform of the copy.
+            let mut copy = BondGeometry { copy: true, ..geometry };
+            copy.apply_transform(&t.inverse(view.epsilon), &view);
+            copy.radius(&view)
         };
         let list = self.system_radius_list(self.partition_of(g));
         let r = self.insert_r_node(list, AppPtr::NULL, g, ConstraintKind::RADIUS, Some(radius));

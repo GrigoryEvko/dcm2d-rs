@@ -12,6 +12,7 @@ use super::subdiagram::Subdiagram;
 use crate::construct::geometry::BondGeometry;
 use crate::measure::dimension_points::HelpVector;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::ConstraintKind;
 use crate::model::transform::Transform2d;
@@ -110,6 +111,37 @@ pub struct StateCache {
     /// each spline member that is a regenerated parametric, in the reverse order of the records (`save_splines`,
     /// 0xaa0180). A cache keeps the curve only for an interpolation dependent.
     pub splines: Vec<RegenerationCache>,
+}
+
+/// The `DCM2_copy_geometry` of the cache for the geometry `geometry` of a node, with the five transform slots `slots`
+/// of the save. O(1).
+///
+/// `save_geometries` (0xa9fc60) calls `DCM2_copy_geometry::reset_original_from_copy(copy, g)` (0x5bc470), which
+/// writes `g` itself into the original (+392). The constructor (0x5bc4e0) and `reset_original` (0x5bc390) write slot
+/// 177 of `g` (`copy_base`) there. Thus the copy of a split child is a copy of a `DCM2_copy_geometry`, and its line
+/// direction (0x5bcd40) reads `line_direction(false, true)` of that copy: the cached direction after two calls of
+/// `D3U_normalise`, not one. The port writes the cached direction after one `D3U_normalise` into the value, and
+/// [`BondGeometry::line_direction`] of the copy adds the second call. A pattern is not restored through its copy.
+/// A geometry with no cache (`frustum`) keeps the answer of the application in the value, because the read log
+/// compares it with the next answer: there the port does one call (task K.3).
+///
+/// Measured with `gdb` in the COMSOL model 26703: the restore of a split child line before the second solve of a last
+/// chance gives the rotation c = `3feffffffd23fb0c`, s = `3f1b0e4c93d8fffe` in `DCM2_gm_make_identical` (0x5c6c10), and
+/// the copy with one call of `D3U_normalise` gives `…fb0d` and `…91000`.
+fn cache_copy(geometry: BondGeometry<'_>, slots: TransformSlots) -> BondGeometry<'_> {
+    let mut value = geometry.value;
+    if geometry.copy
+        && geometry.frustum.is_none()
+        && let GeometryValue::Line { direction, .. } = &mut value
+    {
+        *direction = direction.normalised();
+    }
+    BondGeometry {
+        slots,
+        copy: true,
+        value,
+        ..geometry
+    }
 }
 
 impl<F: Application> System<F> {
@@ -432,11 +464,7 @@ impl<F: Application> System<F> {
             // `Partition::step_count`.
             if detail == RESTORE_DETAIL_0 && !pattern {
                 let t = {
-                    let copy = BondGeometry {
-                        slots: *slots,
-                        copy: true,
-                        ..self.bond_geometry(*g)
-                    };
+                    let copy = cache_copy(self.bond_geometry(*g), *slots);
                     self.t_make_identical_to(*g, &copy)
                 };
                 self.gm_transform(*g, &t);
