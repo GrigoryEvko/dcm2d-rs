@@ -237,7 +237,7 @@ pub unsafe extern "C" fn DCM_reset_p(ds: *mut ffi::dimension_system, pn: *mut ff
 }
 
 /// `DCM_changed_g(ds, gn, longevity)` (0x39ac60): the manager (0x6937c0) does nothing for a null node. Refer to
-/// `System::changed_node`, which stops (task K.4).
+/// `System::changed_node` and `System::changed_g`.
 ///
 /// # Safety
 ///
@@ -254,7 +254,7 @@ pub unsafe extern "C" fn DCM_changed_g(
 }
 
 /// `DCM_changed_d(ds, dn, longevity)` (0x39ac70): the manager (0x693840) does nothing for a null node. Refer to
-/// `System::changed_node`, which stops (task K.4).
+/// `System::changed_node` and `System::changed_d`. An r node stops (`DCM_changed_r`, task K.4).
 ///
 /// # Safety
 ///
