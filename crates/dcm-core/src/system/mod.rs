@@ -75,6 +75,7 @@ pub mod external_equal;
 pub mod failure;
 pub mod g2;
 pub mod graph_rules;
+pub mod half_hotdogs;
 pub mod help_parameters;
 pub mod help_point;
 pub mod interface;
@@ -193,6 +194,7 @@ pub mod variable_output;
 pub mod variable_solve;
 pub mod variables;
 pub mod versions;
+pub mod zero_radii;
 pub mod zero_tangent_triangle;
 pub mod zero_triangles;
 
@@ -834,6 +836,11 @@ pub struct System<F> {
     /// clears it. `check_constraints_satisfied` (0x6389b0) does not test such a node. The port keeps the bit here,
     /// thus the v nodes have no field for it.
     pub no_satisfied_check: std::collections::HashSet<nodes::VNode>,
+    /// The satisfied cache of the d nodes (the bits 1 and 2 of the v node flag word +232): the result of the first
+    /// `satisfied_cached` (slot 126, 0x799550) of the d node. The v node constructor (0xb85ef0) writes 0, and only
+    /// `set_satisfied_and_exciting_caches` (slot 125) clears the valid bit 2 again. Refer to the function
+    /// `satisfied_cached` of the module [`zero_radii`].
+    pub satisfied_cache: std::collections::HashMap<Id<DNode>, bool>,
     /// The set g node of each member list (`DCM2_set_g_node_list`, slot 10 of the list): the owner of the list. A g
     /// node in such a list is a member of the set (`my_set`). Refer to [`set_node`].
     pub set_lists: std::collections::HashMap<Id<NodeList<GNode>>, Id<GNode>>,
@@ -927,6 +934,7 @@ impl<F: Application> System<F> {
             symmetric_midpoints: std::collections::HashMap::new(),
             second_jiggle_starts_set: false,
             no_satisfied_check: std::collections::HashSet::new(),
+            satisfied_cache: std::collections::HashMap::new(),
             set_lists: std::collections::HashMap::new(),
             master_statuses: solve_statuses::SolveStatuses::default(),
             signature: solve_statuses::AchievedSignature::default(),

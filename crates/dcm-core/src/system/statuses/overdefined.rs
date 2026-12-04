@@ -290,6 +290,7 @@ impl<F: Application> System<F> {
             .chain(&plan.symmetry_identical_loops)
             .chain(&plan.symmetry_star_loops)
             .chain(plan.repeating_symmetric_loops.iter().map(|r| &r.members))
+            .chain(&plan.half_hotdog_loops)
         {
             push(self, ds(members));
         }
@@ -334,6 +335,16 @@ impl<F: Application> System<F> {
         {
             let mut nodes = added(&record.steps);
             nodes.push(LoopMember::D(record.implied));
+            push(self, nodes);
+        }
+        for members in &plan.zero_radius_loops {
+            let nodes = members
+                .iter()
+                .map(|&v| match v {
+                    crate::system::nodes::VNode::D(d) => LoopMember::D(d),
+                    crate::system::nodes::VNode::R(r) => LoopMember::R(r),
+                })
+                .collect();
             push(self, nodes);
         }
         loops
