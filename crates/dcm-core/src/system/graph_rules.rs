@@ -14,6 +14,8 @@
 //!   `DCM2_prune_overconstrained_circle_and_ellipse_cases`, 0xa41d80, at line 1676).
 //! - `circle_star_tangents`: the inline circle case of `LABEL_106` of 0xa41d80 (decompiled lines 1014 to 1088): a
 //!   TANGENT of a circle to the star partner of a tangent line.
+//! - `allowed_merge`: `DCM2_g_node_util::allowed_merge` (0x60b9d0) with its helpers, the test of the IDENTICAL of two
+//!   points of the circle loop of `DCM2_strip_zero_diamonds`.
 //! - `circle_case_9`: the line walk of 0xa41d80 with `prune_circle_case_9` (0xa2c690): the TANGENT of a second
 //!   circle of the same radius to a line that is parallel to the line through the two centres.
 //! - `ellipse_cases`: the ellipse cases of `DCM2_prune_overconstrained_circle_and_ellipse_cases` (0xa41d80, decompiled
@@ -57,6 +59,7 @@
 //! - `pseudo_fixed_lines`: `DCM2_imply_constraints_to_pseudo_fixed_lines` (0x9e3900, decompiled line 918) with
 //!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
 
+mod allowed_merge;
 mod circle_case_9;
 mod circle_on_curve;
 mod circle_star_tangents;
