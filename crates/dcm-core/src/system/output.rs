@@ -202,6 +202,22 @@ impl<F: Application> System<F> {
             .slots
             .read(self.globals.apply_state, r.angular, r.relative);
         let tol_l = self.globals.linear_accuracy;
+        if kind == GeometryKind::RELATIVE_TRANSFORM {
+            // The type 26 of `DCM2_gm_apply_transform` (0x5c1e40): a transform of the offsets and the scale only with
+            // a code (+448, slot 184 `relative_transform_type`) that is not 1 sends nothing. Else the callback gets
+            // the relative transform of the geometry (`DCM2_geometry::relative_transform(true)`, 0x94a6a0), not the
+            // transform of the state. Measured in the API model of the seed 1691: the transform of the node after its
+            // instance marker is the translation (1, 2), not the change (0.5, 0.5) from its start.
+            let code = self.geometries[g.geometry]
+                .relative_transform
+                .map_or(0, |data| data.code);
+            if t.am_i_offset_and_scale_only(r.relative, tol_l) && code != 1 {
+                return;
+            }
+            let (matrix, ..) = self.relative_transform_of(node).output(r.relative, tol_l);
+            self.app.transform(self.geometries[g.geometry].app, &matrix);
+            return;
+        }
         if !t.am_i_offset_and_scale_only(r.relative, tol_l) {
             let (matrix, ..) = t.output(r.relative, tol_l);
             self.app.transform(self.geometries[g.geometry].app, &matrix);

@@ -1004,6 +1004,8 @@ impl<F: Application> System<F> {
             self.chain_variable_passify_transient_bonds(g);
         } else if self.split_nodes.markers.contains_key(&g) {
             self.two_point_marker_passify_transient_bonds(g);
+        } else if self.g_nodes[g].relative_transform.is_some() {
+            self.passify_transient_bonds(g);
         } else {
             self.g_passify_transient_bonds(g);
         }
@@ -1058,6 +1060,8 @@ impl<F: Application> System<F> {
             self.public_variable_activate_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {
             self.chain_variable_activate_transient_bonds(g);
+        } else if self.g_nodes[g].relative_transform.is_some() {
+            self.activate_transient_bonds(g);
         } else {
             self.g_activate_transient_bonds(g);
         }

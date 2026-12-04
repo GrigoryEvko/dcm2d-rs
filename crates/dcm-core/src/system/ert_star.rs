@@ -91,7 +91,7 @@ impl<F: Application> System<F> {
     /// apply-transforms state that is not 0, the transform of the geometry of `t` (`DCM2_geometry::transform`) goes
     /// onto R (`DCM2_transform_2d::apply(R, A, E, false)`, A and E the manager globals +96 and +104). Then
     /// `normalise_rotation` (0xb1a960) divides c and s by √(c·c + s·s).
-    fn relative_transform_of(&self, t: Id<GNode>) -> crate::model::transform::Transform2d {
+    pub(super) fn relative_transform_of(&self, t: Id<GNode>) -> crate::model::transform::Transform2d {
         let mut r = self
             .geometry(t)
             .relative_transform
@@ -110,7 +110,11 @@ impl<F: Application> System<F> {
 
     /// The copy of the geometry of `a` with the relative transform of `t`: `DCM2_copy_geometry(a)`,
     /// `copy_transforms_from` (the transforms of `a`), and `DCM2_copy_geometry::apply_transform(R, false)` (0x5da760).
-    fn relative_transform_copy(&self, t: Id<GNode>, a: Id<GNode>) -> crate::construct::geometry::BondGeometry<'_> {
+    pub(super) fn relative_transform_copy(
+        &self,
+        t: Id<GNode>,
+        a: Id<GNode>,
+    ) -> crate::construct::geometry::BondGeometry<'_> {
         let view = self.bond_globals().view;
         let r = self.relative_transform_of(t);
         let mut copy = crate::construct::geometry::BondGeometry {
@@ -635,15 +639,30 @@ mod tests {
         assert!(s.g_nodes.get(star).is_none());
     }
 
-    /// The clean-up before a second solve erases the star in the original (slot 37 of the d node and slot 21 of the
-    /// star). The port stops there with a name.
+    /// The clean-up before a second solve erases the star (slot 37 of the d node, 0x94bb70, and slot 21 of the star,
+    /// 0x94b950) and its star d nodes. The relative transform node loses its transient count, and the next activate
+    /// makes a new star.
     #[test]
-    #[should_panic(expected = "0x94bb70")]
-    fn the_clean_up_of_a_d_node_with_a_star_stops_with_a_name() {
-        let (mut s, _, _, d) = system();
+    fn the_clean_up_of_a_d_node_erases_its_star() {
+        let (mut s, _, node, d) = system();
         s.activate(d);
+        let star = s
+            .equal_relative_transform_d(d)
+            .and_then(|data| data.star)
+            .expect("a star");
+        if let Some(data) = s.g_nodes[node].relative_transform.as_deref_mut() {
+            data.transient_count = 2;
+        }
         let p = s.partition_of_d(d);
         s.clean_up_nodes(p);
+        assert_eq!(s.equal_relative_transform_d(d).and_then(|data| data.star), None);
+        assert!(!s.g_nodes.contains(star), "the star g node is erased");
+        assert_eq!(
+            s.g_nodes[node].relative_transform.as_deref().map(|r| r.transient_count),
+            Some(0)
+        );
+        s.activate(d);
+        assert!(s.equal_relative_transform_d(d).and_then(|data| data.star).is_some());
     }
 
     #[test]

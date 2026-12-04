@@ -443,7 +443,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_e_node::update_cache(full)` (slot 50, 0x45a910). O(t) in the terms.
     ///
-    /// 1. The cache status 2 of the partition.
+    /// 1. The cache status 2 of the partition of `e` (slot 28, `idim_sys`). Measured with `gdb` in the API model of
+    ///    the seed 1297: `DCM_add_e_value` gives the new partition of the e node the status 2, thus the next
+    ///    `DCM_underdefined_dof` sends the debug message of `update_cache_for_non_fully_updated`.
     /// 2. The update of the equation object (slot 2): `DCM2_linear_equation::update_cache` (0x45cdb0) asks
     ///    `equation_constant_value` if the flag bit 0 is clear, the flag bit 1 is set, and the type is 0 (or 3 with
     ///    `full`). A non-linear equation makes no callback (measured, notes section 47.5).
@@ -452,7 +454,8 @@ impl<F: Application> System<F> {
     ///    coefficient has an application pointer.
     /// 4. `set_rigid_flag(i_am_rigid())`: the port has no rigid equation (the type 3 stops in `add_e`).
     pub fn update_e_cache(&mut self, e: Id<ENode>, full: bool) {
-        self.update_cache_status(2);
+        let p = (self.e_nodes[e].links.list()).and_then(|list| self.e_owner.get(&list).copied());
+        self.update_partition_cache_status(p, 2);
         let equation = self.e_nodes[e].equation;
         let read = equation.flags & 1 == 0
             && equation.flags & 2 != 0
@@ -743,6 +746,44 @@ mod tests {
         let log = s.app.take_log();
         assert!(log.iter().all(|entry| entry.starts_with("equation_type")), "{log:?}");
         assert!(s.e_nodes[e].creation_number < s.e_nodes[f].creation_number);
+    }
+
+    /// `process_degenerate_e_nodes` (0x62d480) makes the fixed coefficients 0.0 and −0.0 passive. A fixed coefficient
+    /// that is not zero and a coefficient of the application stay active. Thus the variable with the zero term has one
+    /// active cf node.
+    #[test]
+    fn the_pre_process_makes_a_zero_fixed_coefficient_passive() {
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let v3 = s.add_free_variable(AppPtr::from_addr(3));
+        let e = s.add_e_value(1.0);
+        let f = s.add_e_value(2.0);
+        assert_eq!(s.add_v_to_e_value(-0.0, e, v2), 1);
+        assert_eq!(s.add_v_to_e_value(2.0, e, v3), 1);
+        assert_eq!(s.add_v_to_e_value(0.0, f, v3), 1);
+        assert_eq!(s.add_term(AppPtr::from_addr(5), f, v2), 1);
+        let p = s.partition_of_e(e);
+        assert_eq!(p, s.partition_of_e(f));
+        s.pre_process_constraints(p);
+        let passive = |s: &System<TestApp>, e: Id<ENode>| -> Vec<bool> {
+            s.e_nodes[e].terms.iter().map(|term| term.passive).collect()
+        };
+        // The newest term first: e has v3 (2.0) and v2 (−0.0), and f has v2 (the application) and v3 (0.0).
+        assert_eq!(passive(&s, e), [false, true]);
+        assert_eq!(passive(&s, f), [false, true]);
+        assert_eq!(s.active_cfs(v2).len(), 1);
+        assert_eq!(s.active_cfs(v3).len(), 1);
+    }
+
+    /// The refresh of an e node gives the cache status 2 to the partition of the e node (slot 28), not to the active
+    /// partition.
+    #[test]
+    fn the_refresh_of_an_e_node_marks_its_own_partition() {
+        let mut s = system();
+        let e = s.add_e_value(1.0);
+        let p = s.partition_of_e(e);
+        assert_ne!(p, s.g2_owner, "add_e makes a new partition");
+        assert_eq!(s.partitions[p].g2.map(|g2| g2.cache_status), Some(2));
     }
 
     #[test]

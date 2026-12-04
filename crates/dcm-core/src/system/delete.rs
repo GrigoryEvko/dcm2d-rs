@@ -150,7 +150,8 @@ impl<F: Application> System<F> {
     ///
     /// - `DCM2_d_node::erase` (0x414e70) erases the two bonds, and then slot 55 (`DCM2_d_node::erased_node`,
     ///   0x402950) sends `erased_node(1, d, ad)` through `DCM2_high_frustum_wrapper::erased_node` (0x61d6e0).
-    /// - `DCM2_r_node::erase` (0x9437e0) erases the radius bond, and then sends `erased_node(2, r, ar)` (0x61d940).
+    /// - `DCM2_r_node::erase` (0x9437e0) erases the variable of the r node (`erased_node(4, v, av)`) and the radius
+    ///   bond, and then sends `erased_node(2, r, ar)` (0x61d940).
     /// - `DCM2_g_node::erase` (0x5fb5b0) first erases the d nodes of its bonds and the r nodes of its radius bonds.
     ///   Here these lists are empty, because the d nodes and the r nodes go first. `DCM2_g_node::erased_node`
     ///   (0x5e5400) then sends `erased_node(0, g, ag)` (0x61d530) if the geometry uses the application frustum
@@ -203,6 +204,12 @@ impl<F: Application> System<F> {
         }
         if let Some(radii) = self.partitions[main].radii {
             while let Some(r) = self.r_lists[radii].head() {
+                // `DCM2_r_node::erase` (0x9437e0) erases the variable of the cf node +128 first, as the d node does.
+                // Measured in the API model of the seed 3922: `erased_node(4)` of the variable of `DCM_add_vr` comes
+                // immediately before the `erased_node(2)` of its r node.
+                if let Some(v) = self.r_nodes[r].variable.take() {
+                    self.erase_variable_g_node(v);
+                }
                 move_to_list(&mut self.r_nodes, &mut self.r_lists, r, None, None);
                 let node = self.r_nodes.remove(r).expect("an r node of the radius list");
                 self.app.erased_node(NodeType::RNode, r_handle(r), node.app);
@@ -386,6 +393,24 @@ mod tests {
                 "erased_node(0, 1)"
             ]
         );
+    }
+
+    /// The variable of `DCM_add_vr` goes immediately before its r node, as the variable of a d node goes before the d
+    /// node (the API model of the seed 3922).
+    #[test]
+    fn the_delete_erases_the_variable_of_an_r_node_before_the_r_node() {
+        let mut s = system();
+        let r = s.r_lists[s.partitions[s.main].radii.expect("a radius list")]
+            .head()
+            .expect("the radius 11");
+        s.add_vr(AppPtr::from_addr(12), r);
+        s.app.take_log();
+        let log = s.delete().take_log();
+        assert_eq!(
+            log[..3],
+            ["erased_node(1, 10)", "erased_node(4, 12)", "erased_node(2, 11)"]
+        );
+        assert_eq!(log.len(), 6, "{log:?}");
     }
 
     #[test]

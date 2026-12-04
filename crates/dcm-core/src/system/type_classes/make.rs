@@ -299,7 +299,7 @@ impl<F: Application> System<F> {
             match sub_class(kind, i) {
                 // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40. A size of the
                 // application gets the same type class data (`DCM2_equal_dist::verify_g_type_class_data`, 0x6158b0).
-                Some(comp) if self.is_variable_g(g) || self.is_external_equal_dist(g) => {
+                Some(comp) if self.is_variable_g(g) || self.is_external_equal_dist(g) || self.is_equal_dist(g) => {
                     self.make_new_scalar_type_class(p, g, comp, tt);
                 }
                 Some(comp) => self.make_new_type_class(p, g, comp, tt),
@@ -456,7 +456,8 @@ impl<F: Application> System<F> {
     /// If `g` is not a variable g node or a size.
     #[must_use]
     pub fn variable_scalar_type(&self, g: Id<GNode>) -> i32 {
-        if self.is_external_equal_dist(g) {
+        // `DCM2_equal_dist::scalar_type` (0x489d50) gives 0, as the size of the application.
+        if self.is_external_equal_dist(g) || self.is_equal_dist(g) {
             return 0;
         }
         let node = &self.g_nodes[g];
@@ -913,20 +914,20 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::create_new_type_classes()` (0xb39630) of a new equal size in
-    /// `DCM2_equal_distance_d_node::prepare_for_resolve` (0x4664b0): for the tt 0 and 1 with the status 1 or 2, the
-    /// original makes a `DCM2_scalar_type_class` (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40,
-    /// measured in `split_off_two_point` of `p4_relative_transform`). The port has the scalar class of a variable g
-    /// node ([`Self::make_new_scalar_type_class`]), but not the scalar type class data of an equal size: the tables
-    /// get the mark. In the pre-process, the tables have the status 0 or 3, thus no class occurs. O(1).
-    pub fn mark_scalar_type_classes(&mut self, p: Id<Partition>) {
+    /// `DCM2_g_node::create_new_type_classes()` (0xb39630) of the new equal size `size` in
+    /// `DCM2_equal_distance_d_node::prepare_for_resolve` (0x4664b0): slot 41 (`verify_g_type_class_data`), then
+    /// `DCM2_g_type_class_data::create_new_type_classes(tt)` (0xb392e0) for the tt 0 and 1. With the status 1 or 2 of
+    /// the tables, the type class data of a `DCM2_equal_dist` (`DCM2_equal_dist::verify_g_type_class_data`, 0x6158b0)
+    /// makes a `DCM2_scalar_type_class` (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40) with the
+    /// scalar type 0 (`DCM2_equal_dist::scalar_type`, 0x489d50), refer to [`Self::make_new_scalar_type_class`]. In the
+    /// pre-process, the tables have the status 0 or 3, thus no class occurs. O(k) for k sub classes.
+    ///
+    /// Measured with `gdb` in the API model of the seed 1691: `split_off_two_point` (0x6642a0) makes an EQUAL_DISTANCE
+    /// d node in a resolve, and its equal size gets one scalar class of the component 0x40000 in each of the two calls.
+    pub fn mark_scalar_type_classes(&mut self, p: Id<Partition>, size: Id<GNode>) {
         for tt in 0..2 {
             if self.type_classes.status(p, tt).classes_exist() {
-                self.mark_type_classes_unported(
-                    p,
-                    tt,
-                    "DCM2_scalar_type_class_data::make_new_type_class (0x614b40) of an equal size (task B.5, part t)",
-                );
+                let _ = self.create_new_type_classes_of_data(p, size, tt);
             }
         }
     }
@@ -1229,12 +1230,14 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::{FcState, GComp, TtStatus};
+    use super::super::{ClassFlavour, FcState, GComp, TtStatus};
     use super::sub_class;
     use crate::model::arena::Id;
     use crate::model::kinds::GeometryKind;
+    use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
     use crate::system::pre_resolve_general::prg::tests::{Model, scenario};
+    use crate::system::test_app::TestApp;
 
     /// The model of `p4_relative_transform` at the first prune: after the pre-resolve, with the classes of
     /// `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` with two empty lists.
@@ -1587,20 +1590,35 @@ pub(crate) mod tests {
         );
     }
 
+    /// A new equal size gets one scalar class of the scalar type 0 in each table with classes, and none after the
+    /// clean-up of the classes.
     #[test]
-    fn an_equal_size_with_the_classes_stops_at_once() {
+    fn a_new_equal_size_gets_a_scalar_class_in_each_table_with_classes() {
         let (mut s, ..) = with_classes();
         let main = s.main;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.mark_scalar_type_classes(main)));
-        let text = *stop.expect_err("a stop").downcast::<String>().expect("a text");
-        assert!(text.contains("0x614b40"), "{text}");
+        let scalar_classes = |s: &System<TestApp>, size: Id<GNode>| -> Vec<u8> {
+            let mut tts: Vec<u8> = (s.type_classes.type_nodes.iter())
+                .filter(|((g, _, _), _)| *g == size)
+                .map(|(&(_, tt, _), &class)| {
+                    assert!(matches!(s.type_classes.classes[class].flavour, ClassFlavour::Scalar(0)));
+                    tt
+                })
+                .collect();
+            tts.sort_unstable();
+            tts
+        };
+        let expected: Vec<u8> = (0..2)
+            .filter(|&tt| s.type_classes.status(main, tt).classes_exist())
+            .collect();
+        assert!(!expected.is_empty(), "the fixture has classes");
+        let size = s.new_equal_dist(main, 1);
+        s.mark_scalar_type_classes(main, size);
+        assert_eq!(scalar_classes(&s, size), expected);
+        assert_eq!(s.type_classes.tables_of(main, 0).unported, None);
         s.clean_up_type_classes(main);
-        s.mark_scalar_type_classes(main);
-        assert_eq!(
-            s.type_classes.tables_of(main, 0).unported,
-            None,
-            "no class after the clean-up"
-        );
+        let other = s.new_equal_dist(main, 2);
+        s.mark_scalar_type_classes(main, other);
+        assert!(scalar_classes(&s, other).is_empty(), "no class after the clean-up");
     }
 
     #[test]
