@@ -520,11 +520,17 @@ impl<F: Application> System<F> {
 
     /// One flip of the retries of `var_circ_compute` (0x561180): the flag `flag` of the dimension data (+120) of `d`
     /// changes (`xor`), then `DCM2_dynamic_root_update(d)` ([`Self::d_dynamic_root_update`]). The bond `b` holds a
-    /// pointer to that data in the original, thus its copy gets the data again. O(1), plus the update.
+    /// pointer to that data in the original, thus its copy gets the data again. Then the root of the bond (+44) becomes
+    /// `DCM2_d_node::circle_root(d, 1)` (0x405ba0, +244): the original writes it after each flip (the local v21 of the
+    /// decompiled text is the bond +44). O(1), plus the update.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 37607 (the second `DCM_re_evaluate(1)`, step 765): the flip of
+    /// the second circle root gives `DCM2_t_c_cp_1d` the result 2 with the new root.
     fn flip_and_update(&mut self, d: Id<DNode>, flag: u32, b: &mut BondData<'static>) {
         self.d_nodes[d].data.flags ^= flag;
         self.d_dynamic_root_update(d);
         b.dimension = Some(self.d_nodes[d].data);
+        b.root_argument = self.d_nodes[d].circle_roots[1];
     }
 
     /// `DCM2_circle_centre_radius(centre, b)` (0x2e43d0) for the bond `b` of `h`: move the circle of `h` to the
