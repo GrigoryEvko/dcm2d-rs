@@ -44,6 +44,13 @@ pub struct PlanState {
     pub level_1_items: Arena<Level1Item>,
     /// The hash table of the heap objects (+2832): the object of each node
     pub level_1_table: HashMap<Id<GNode>, Id<Level1Item>>,
+    /// The undesirable heap (+232): `initialise_nodes` (0x640540) makes it with `level_1_sort_criterion`, as the
+    /// level-1 heap
+    pub undesirable_heap: Heap<Level1Item>,
+    /// The heap objects of the undesirable heap
+    pub undesirable_items: Arena<Level1Item>,
+    /// The hash table of the heap objects of the undesirable heap (+2848)
+    pub undesirable_table: HashMap<Id<GNode>, Id<Level1Item>>,
     /// The dword +2656: `resolve_more` writes 1
     pub dword_2656: i32,
     /// The byte +2660: `resolve_geometries` writes 0
@@ -168,6 +175,15 @@ struct LevelLists {
     pending: Id<NodeList<GNode>>,
     /// `level_undesirable_list`
     undesirable: Id<NodeList<GNode>>,
+}
+
+/// One of the two heaps of the resolve stage. The two heaps use `level_1_sort_criterion` (0x62db50).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LevelHeap {
+    /// The level-1 heap (+224) and its hash table (+2832)
+    Level1,
+    /// The undesirable heap (+232) and its hash table (+2848)
+    Undesirable,
 }
 
 /// The node facts that the level-1 comparison reads.
@@ -722,8 +738,13 @@ impl<F: Application> System<F> {
                 true
             } else if self.resolve_best_level_1(p, lists.pending) {
                 true
-            } else if self.g_lists[lists.undesirable].head().is_some() {
-                panic!("best_level_undesirable comes with task K.5")
+            } else if self.g_lists[lists.undesirable].head().is_some()
+                && let Some(n) = self.best_level_undesirable(p, lists.undesirable)
+            {
+                // The decompiled lines 278 thru 296 of `resolve_more`: the node of the root goes to slot 174, or to
+                // `unresolved_list`. With no root in U, the loop goes on to the unresolved nodes.
+                self.resolve_or_drop(p, n);
+                true
             } else if self.g_lists[self.partitions[p].unresolved].head().is_some() {
                 // `resolve_more` does not read the abort output of the decomposition.
                 self.subdiagram_decomposition(p, global).0
@@ -792,7 +813,7 @@ impl<F: Application> System<F> {
     /// | 2 | `unresolved_list` in the mode 2, else P |
     /// | 3 | P |
     /// | 4 | I, but P in the mode 3 with a depth |
-    /// | 5 | the undesirable heap (task K.5) |
+    /// | 5 | U, with the undesirable heap ([`Self::add_to_level_undesirable`]) |
     /// | 6 | I |
     /// | other | `unresolved_list` |
     fn empty_unknown_list(&mut self, p: Id<Partition>, lists: LevelLists) -> bool {
@@ -815,7 +836,10 @@ impl<F: Application> System<F> {
                 2 | 3 => lists.pending,
                 4 if mode == 3 && depth => lists.pending,
                 4 | 6 => lists.immediate,
-                5 => panic!("add_to_level_undesirable comes with task K.5"),
+                5 => {
+                    self.add_to_level_undesirable(p, n, lists.undesirable);
+                    lists.undesirable
+                }
                 _ => unresolved,
             };
             move_to_list(&mut self.g_nodes, &mut self.g_lists, n, Some(target), None);
@@ -902,6 +926,33 @@ impl<F: Application> System<F> {
     ///
     /// In the modes 4 and 5: `effective_depth` comes with task K.5.
     pub fn add_to_level_1(&mut self, p: Id<Partition>, n: Id<GNode>) {
+        let (level_1, _) = self.plan_lists(p);
+        let depth = self.g_nodes[n].depth;
+        self.add_to_level_heap(p, n, LevelHeap::Level1, depth, level_1);
+    }
+
+    /// `DCM2_idimension_system::add_to_level_undesirable(n, heap, U)` (0x63ff80): as [`Self::add_to_level_1`] with
+    /// the undesirable heap (+232), its hash table (+2848), and the list `undesirable`. Outside the modes 4 and 5, the
+    /// depth of the heap object (+88) is −1, which the comparison reads only in the modes 4 and 5. O(log n).
+    ///
+    /// # Panics
+    ///
+    /// In the modes 4 and 5: `effective_depth` comes with task K.5.
+    pub fn add_to_level_undesirable(&mut self, p: Id<Partition>, n: Id<GNode>, undesirable: Id<NodeList<GNode>>) {
+        self.add_to_level_heap(p, n, LevelHeap::Undesirable, -1, undesirable);
+    }
+
+    /// The body of `add_to_level_1` (0x63f910) and `add_to_level_undesirable` (0x63ff80): make or update the heap
+    /// object of `n` with the depth `depth`, insert it into the heap `which`, and move `n` to the head of `list`.
+    /// O(log n).
+    fn add_to_level_heap(
+        &mut self,
+        p: Id<Partition>,
+        n: Id<GNode>,
+        which: LevelHeap,
+        depth: i32,
+        list: Id<NodeList<GNode>>,
+    ) {
         let mode = self.partitions[p].mode;
         assert!(!matches!(mode, 4 | 5), "effective_depth comes with task K.5");
         let midstar = self.level_1_midstar_counts(p, n);
@@ -917,15 +968,14 @@ impl<F: Application> System<F> {
             false,
             self.globals.resolutions.relative,
             self.bias_of(n),
-            node.depth,
+            depth,
             node.s_index,
             key,
             midstar,
         );
         let ctx = self.level_1_context(p);
-        let mut heap = std::mem::take(&mut self.partitions[p].plan.level_1_heap);
-        let mut items = std::mem::take(&mut self.partitions[p].plan.level_1_items);
-        let existing = self.partitions[p].plan.level_1_table.get(&n).copied();
+        let (mut heap, mut items) = self.take_level_heap(p, which);
+        let existing = self.level_table(p, which).get(&n).copied();
         let facts = Facts { system: self };
         let greater = |a: &Level1Item, b: &Level1Item| level_1_sort_criterion(&ctx, &facts, a, b);
         let item = match existing {
@@ -941,22 +991,30 @@ impl<F: Application> System<F> {
             None => items.insert(entry),
         };
         heap.insert(&mut items, item, greater);
-        let plan = &mut self.partitions[p].plan;
-        plan.level_1_table.insert(n, item);
-        plan.level_1_heap = heap;
-        plan.level_1_items = items;
-        let (level_1, _) = self.plan_lists(p);
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, n, Some(level_1), None);
+        self.put_level_heap(p, which, heap, items);
+        self.level_table_mut(p, which).insert(n, item);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, n, Some(list), None);
     }
 
     /// `DCM2_idimension_system::best_level_1()` (0x63fbe0): take the roots of the heap until a node is in the
     /// level-1 list (+64), and move that node to the head of the list. Each object leaves the hash table. O(k log n)
     /// for k stale objects.
     pub fn best_level_1(&mut self, p: Id<Partition>) -> Option<Id<GNode>> {
-        let ctx = self.level_1_context(p);
         let (level_1, _) = self.plan_lists(p);
-        let mut heap = std::mem::take(&mut self.partitions[p].plan.level_1_heap);
-        let mut items = std::mem::take(&mut self.partitions[p].plan.level_1_items);
+        self.best_level_heap(p, LevelHeap::Level1, level_1)
+    }
+
+    /// `DCM2_idimension_system::best_level_undesirable(U)` (0x63fdf0): as [`Self::best_level_1`] with the undesirable
+    /// heap (+232), its hash table (+2848), and the list `undesirable`. O(k log n) for k stale objects.
+    pub fn best_level_undesirable(&mut self, p: Id<Partition>, undesirable: Id<NodeList<GNode>>) -> Option<Id<GNode>> {
+        self.best_level_heap(p, LevelHeap::Undesirable, undesirable)
+    }
+
+    /// The body of `best_level_1` (0x63fbe0) and `best_level_undesirable` (0x63fdf0) for the heap `which` and its
+    /// list `list`. O(k log n) for k stale objects.
+    fn best_level_heap(&mut self, p: Id<Partition>, which: LevelHeap, list: Id<NodeList<GNode>>) -> Option<Id<GNode>> {
+        let ctx = self.level_1_context(p);
+        let (mut heap, mut items) = self.take_level_heap(p, which);
         let mut popped = Vec::new();
         let mut found = None;
         {
@@ -966,21 +1024,62 @@ impl<F: Application> System<F> {
                 let node = items[root].node;
                 items.remove(root);
                 popped.push(node);
-                if self.g_nodes[node].links.list() == Some(level_1) {
+                if self.g_nodes[node].links.list() == Some(list) {
                     found = Some(node);
                     break;
                 }
             }
         }
-        let plan = &mut self.partitions[p].plan;
-        plan.level_1_heap = heap;
-        plan.level_1_items = items;
+        self.put_level_heap(p, which, heap, items);
+        let table = self.level_table_mut(p, which);
         for node in popped {
-            plan.level_1_table.remove(&node);
+            table.remove(&node);
         }
         let node = found?;
         move_to_head(&mut self.g_nodes, &mut self.g_lists, node);
         Some(node)
+    }
+
+    /// Take the heap `which` and its objects out of the plan of `p`. O(1).
+    fn take_level_heap(&mut self, p: Id<Partition>, which: LevelHeap) -> (Heap<Level1Item>, Arena<Level1Item>) {
+        let plan = &mut self.partitions[p].plan;
+        match which {
+            LevelHeap::Level1 => (
+                std::mem::take(&mut plan.level_1_heap),
+                std::mem::take(&mut plan.level_1_items),
+            ),
+            LevelHeap::Undesirable => (
+                std::mem::take(&mut plan.undesirable_heap),
+                std::mem::take(&mut plan.undesirable_items),
+            ),
+        }
+    }
+
+    /// Put the heap `which` and its objects back into the plan of `p`. O(1).
+    fn put_level_heap(&mut self, p: Id<Partition>, which: LevelHeap, heap: Heap<Level1Item>, items: Arena<Level1Item>) {
+        let plan = &mut self.partitions[p].plan;
+        match which {
+            LevelHeap::Level1 => (plan.level_1_heap, plan.level_1_items) = (heap, items),
+            LevelHeap::Undesirable => (plan.undesirable_heap, plan.undesirable_items) = (heap, items),
+        }
+    }
+
+    /// The hash table of the heap `which` of `p`. O(1).
+    fn level_table(&self, p: Id<Partition>, which: LevelHeap) -> &HashMap<Id<GNode>, Id<Level1Item>> {
+        let plan = &self.partitions[p].plan;
+        match which {
+            LevelHeap::Level1 => &plan.level_1_table,
+            LevelHeap::Undesirable => &plan.undesirable_table,
+        }
+    }
+
+    /// The hash table of the heap `which` of `p`, for a change. O(1).
+    fn level_table_mut(&mut self, p: Id<Partition>, which: LevelHeap) -> &mut HashMap<Id<GNode>, Id<Level1Item>> {
+        let plan = &mut self.partitions[p].plan;
+        match which {
+            LevelHeap::Level1 => &mut plan.level_1_table,
+            LevelHeap::Undesirable => &mut plan.undesirable_table,
+        }
     }
 
     /// `DCM2_idimension_system::end_of_resolve()` (0x637e30). O(n).
@@ -1372,6 +1471,29 @@ mod tests {
         assert!(m.plan());
         assert_eq!(m.resolve_order(), first);
         assert_eq!(m.s.g_nodes[f].bond_counts.0, [0, 2]);
+    }
+
+    /// The undesirable heap has its own objects and hash table: a node in it goes to the list U, and
+    /// `best_level_undesirable` gives the root that is still in U. A root that left U is a stale object.
+    #[test]
+    fn the_undesirable_heap_gives_the_root_that_is_in_its_list() {
+        let mut m = star(false);
+        let main = m.s.main;
+        let (p1, p2) = (m.ids[&2], m.ids[&3]);
+        let u = m.s.g_lists.insert(NodeList::new());
+        m.s.add_to_level_undesirable(main, p1, u);
+        m.s.add_to_level_undesirable(main, p2, u);
+        let plan = &m.s.partitions[main].plan;
+        assert_eq!(plan.undesirable_table.len(), 2);
+        assert!(plan.level_1_table.is_empty());
+        assert_eq!(nodes_of(&m.s.g_nodes, &m.s.g_lists, u).len(), 2);
+        let first = m.s.best_level_undesirable(main, u).expect("a root in U");
+        assert_eq!(m.s.g_lists[u].head(), Some(first));
+        let other = if first == p1 { p2 } else { p1 };
+        let unknown = m.s.partitions[main].unknown;
+        move_to_list(&mut m.s.g_nodes, &mut m.s.g_lists, other, Some(unknown), None);
+        assert_eq!(m.s.best_level_undesirable(main, u), None);
+        assert!(m.s.partitions[main].plan.undesirable_table.is_empty());
     }
 
     #[test]

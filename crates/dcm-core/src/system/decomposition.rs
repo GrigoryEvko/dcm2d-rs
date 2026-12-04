@@ -214,8 +214,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::subdiagram_decomposition(a1, &abort, flag)` (0x649990, notes section 36.1). The
     /// result is the result of the function and the abort output (`*a2`). O(n²) in the nodes.
     ///
-    /// 1. `DCM2_heap::kill_remains` on the level-1 heap (+224) and its hash table (+2832). The port has no undesirable
-    ///    heap (+232): `add_to_level_undesirable` stops the port (task K.5).
+    /// 1. `DCM2_heap::kill_remains` on the level-1 heap (+224) and its hash table (+2832). The undesirable heap (+232)
+    ///    does not change.
     /// 2. The result is `false` if `unresolved_list` is empty or holds a node of the geometry type 22.
     /// 3. In the mode 2, or with the manager globals byte +239 clear: slot 257 on each set node, then the numeric step.
     /// 4. Else, in a mode that is not 0, 4, or 5: [`Self::scalable`]. A success gives `remove_depth` (0x35c000) and the

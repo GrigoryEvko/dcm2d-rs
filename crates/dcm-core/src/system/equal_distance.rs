@@ -16,6 +16,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::nodes::{DNode, GNode, Geometry};
+use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
@@ -606,16 +607,44 @@ impl<F: Application> System<F> {
     }
 
     /// The value of the DISTANCE d node between the type classes of `g1` and `g2` in `sensible_value` (0x483de0,
-    /// decompiled lines 82 thru 114), with each geometry its own type class: the d node of a bond of `g1` to `g2`
-    /// with its two bonds active, no equal size, and no variable. O(b·n) in the bonds of `g1` and the g nodes.
+    /// decompiled lines 82 thru 114). O(i) in the bond items of the class of `g1`.
     ///
-    /// # Panics
+    /// C1 and C2 are the type classes of `g1` and `g2` (`DCM2_g_node::type_class`, 0xb39120: the class of the
+    /// component of the geometry type). With no C1, the result is `None`. Else the walk reads each bond item of C1
+    /// (the list +104, from the head, also the passive items): the first item whose d node (bond +56) has the type 0
+    /// (DISTANCE), whose other item (+80) is in C2, whose two bonds are active (+52 is 0), with no equal size (slot
+    /// 77), and with no variable (+128) gives the value of its d node (`DCM2_dimension_data::value`).
     ///
-    /// For more than one such d node: the order of the bond list of a type class (+104) is not measured.
+    /// A system with no types table (a test fixture) has no class: then each geometry is its own class, thus the
+    /// walk reads the bond list of `g1` for a bond to `g2` ([`Self::distance_between_nodes`]).
     fn distance_between_classes(&self, g1: Id<GNode>, g2: Id<GNode>) -> Option<f64> {
-        let found: Vec<Id<DNode>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
+        let class = |g: Id<GNode>| self.node_class(g, GComp::of_kind(self.geometry(g).kind));
+        let Some(c1) = class(g1) else {
+            return self.distance_between_nodes(g1, g2);
+        };
+        let c2 = class(g2);
+        let found = self.type_classes.class(c1).items.iter().find_map(|&t| {
+            let item = self.type_classes.item(t)?;
+            let d = self.bonds[item.bond].d_node;
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let other = item.partner.and_then(|q| self.type_classes.item(q)).map(|q| q.class);
+            let candidate = self.d_nodes[d].kind == ConstraintKind::DISTANCE
+                && other.is_some()
+                && other == c2
+                && !self.bonds[h1].passive
+                && !self.bonds[h2].passive;
+            (candidate && self.equal_size_of_d(d).is_none() && !self.has_variable(d)).then_some(d)
+        })?;
+        Some(self.d_nodes[found].data.value())
+    }
+
+    /// The walk of [`Self::distance_between_classes`] with each geometry its own class: the first bond of `g1`, from
+    /// the head, to `g2` whose d node is a DISTANCE with its two bonds active, no equal size, and no variable. O(b) in
+    /// the bonds of `g1`.
+    fn distance_between_nodes(&self, g1: Id<GNode>, g2: Id<GNode>) -> Option<f64> {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds)
             .into_iter()
-            .filter(|&h| {
+            .find(|&h| {
                 let x = self.bonds[h].d_node;
                 let pair = self.bonds[h].pair;
                 self.d_nodes[x].kind == ConstraintKind::DISTANCE
@@ -625,14 +654,7 @@ impl<F: Application> System<F> {
                     && self.equal_size_of_d(x).is_none()
                     && !self.has_variable(x)
             })
-            .map(|h| self.bonds[h].d_node)
-            .collect();
-        assert!(
-            found.len() <= 1,
-            "two DISTANCE d nodes between two type classes in DCM2_equal_dist::sensible_value (0x483de0): the order \
-             of the bond list of a type class is not measured (task B.4)"
-        );
-        found.first().map(|&x| self.d_nodes[x].data.value())
+            .map(|h| self.d_nodes[self.bonds[h].d_node].data.value())
     }
 
     /// The two g nodes of the bonds of `d`. O(1).
@@ -1000,13 +1022,12 @@ impl<F: Application> System<F> {
     /// With the type classes (decompiled lines 78 thru 108), the walk looks in the bond list (+104) of the type class
     /// of g1 for a DISTANCE d node to the type class of g2, with its two bonds active (+52 is 0), no equal size (slot
     /// 77), and no variable (+128). If it finds one, its value (`DCM2_dimension_data::value`) is m, with 10 votes.
-    /// Else slot 93 measures m, with 1 vote. The port has no type classes: each geometry is its own class, thus the
-    /// bond list of the class is the bond list of g1. The vote of a new group is 10 only for a found value.
+    /// Else slot 93 measures m, with 1 vote. The vote of a new group is 10 only for a found value.
     ///
     /// # Panics
     ///
-    /// For the stops of [`Self::equal_dist_sensible_value`], for two line ends (slot 49 of the type class, task
-    /// B.4), and for more than one d node that agrees (the order of the bond list of a type class is not measured).
+    /// For the stops of [`Self::equal_dist_sensible_value`], and for two line ends (slot 49 of the type class, task
+    /// B.4).
     #[must_use]
     pub fn equal_dist_sensible_value_with(&self, g: Id<GNode>, type_classes: bool) -> f64 {
         let linear = self.globals.resolutions.linear;
