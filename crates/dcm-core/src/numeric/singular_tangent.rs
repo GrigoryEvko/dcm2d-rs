@@ -1019,20 +1019,26 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::implied_in_subdiagram(h)` (0xabaeb0), a thunk of `implied_in_subdiagram_case_1` (0xabab00):
     /// `true` if a fixed point on the circle and a fixed point at its centre imply the COINCIDENT `h` of a point and a
-    /// circle in the subdiagram. O(1) for the early tests.
+    /// circle in the subdiagram. O(b·v) in the bonds of the circle and the v records.
     ///
-    /// Without `use_type_classes` (the manager globals byte +16, option 1038100, or option 10510 more than 0), the
-    /// result is `false`. The d node of `h` must be a COINCIDENT (+236 is 6), and its two ends must be a circle (the
-    /// type 2 or 12) and a point (the type 0), in each sequence. Each other pair gives `false`. `gdb` measured the CAD
-    /// seed 7703: each of the 26 calls has a point and a line, and gives 0.
+    /// 1. Without `use_type_classes` (the manager globals byte +16, option 1038100, or option 10510 more than 0), the
+    ///    result is `false`. The d node of `h` must be a COINCIDENT (+236 is 6), and its two ends must be a circle
+    ///    C (the type 2 or 12) and a point P (the type 0), in each sequence. Each other pair gives `false`.
+    /// 2. F1 = [`Self::get_constrained_fixed_point`] of C with DISTANCE (2), and F2 the same with COINCIDENT (6). If
+    ///    one of the two is null, the result is `false`.
+    /// 3. `DCM2_type_class::common_sets` (0xb3b2c0) of the classes of F1 and P, the walk of the common sets for a set
+    ///    of a g record of the subdiagram, and the two measured distances follow.
+    ///
+    /// Measured with `gdb`: in the CAD seed 7703, each of the 26 calls has a point and a line, and gives 0. In the CAD
+    /// seeds 1124 (6 calls) and 13916 (15 calls), each call has a point and a circle, and step 2 gives no F1.
     ///
     /// # Panics
     ///
-    /// For a point and a circle: `get_constrained_fixed_point` (0xaba8e0), `DCM2_type_class::common_sets` (0xb3b2c0)
-    /// and the two measured distances come with task N.3 (part s).
+    /// For two constrained fixed points: step 3 (`common_sets`, `DCM2_type_class::gnode_in_set` with the local types
+    /// tables of a set, and `DCM2_geometry::measured_distance`) comes with task N.3 (part s). Also as
+    /// [`Self::get_constrained_fixed_point`].
     #[must_use]
     pub fn implied_in_subdiagram(&self, s: &Subdiagram, h: Id<Bond>) -> bool {
-        let _ = s;
         if !self.use_type_classes() {
             return false;
         }
@@ -1043,15 +1049,70 @@ impl<F: Application> System<F> {
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         let kinds = [h, pair].map(|b| self.geometry(self.bonds[b].g_node).kind.0);
         let circle = |k: i32| k == 2 || k == 12;
-        let point_and_circle = (circle(kinds[0]) && kinds[1] == 0) || (kinds[0] == 0 && circle(kinds[1]));
-        if !point_and_circle {
+        let c = if circle(kinds[0]) && kinds[1] == 0 {
+            self.bonds[h].g_node
+        } else if kinds[0] == 0 && circle(kinds[1]) {
+            self.bonds[pair].g_node
+        } else {
+            return false;
+        };
+        if self
+            .get_constrained_fixed_point(s, c, ConstraintKind::DISTANCE)
+            .is_none()
+            || self
+                .get_constrained_fixed_point(s, c, ConstraintKind::COINCIDENT)
+                .is_none()
+        {
             return false;
         }
         not_ported(
-            "implied_in_subdiagram_case_1 of a point and a circle (get_constrained_fixed_point, common_sets)",
+            "common_sets, gnode_in_set, and the measured distances of implied_in_subdiagram_case_1 with two \
+             constrained fixed points",
             0xab_ab00,
             "N.3 (part s)",
         )
+    }
+
+    /// `DCM2_subdiagram::get_constrained_fixed_point(g, type)` (0xaba8e0): a fixed point with a bond of the type
+    /// `kind` to `g` in the subdiagram, or `None`. O(b·v) in the bonds of `g` and the v records.
+    ///
+    /// `store_all_bonds(type, stack, null)` of `g` ([`Self::store_all_bonds_of_kind`]), read from the top. For each
+    /// bond whose other end P is a point (the type 0), and whose d node the subdiagram contains (the v records, also
+    /// an internal d node of an equal derivative of the d node, refer to `subdiagram_contains`):
+    ///
+    /// - P with the fixed state 0 (+140) is the result.
+    /// - Else the class of P for the component 512 (slot 334 with the active tt) must exist and have the state 3
+    ///   (fixed, `fc_state`), and its first member with the global fixed state 0
+    ///   (`DCM2_type_class::fixed_member(false, null, NOT_GEOMETRY)`, 0xb33e10) is the result. With no such member,
+    ///   the walk goes to the next bond.
+    ///
+    /// # Panics
+    ///
+    /// If the types tables of the active tt are not complete ([`crate::system::type_classes::TypeClasses::type_class`]).
+    #[must_use]
+    pub fn get_constrained_fixed_point(&self, s: &Subdiagram, g: Id<GNode>, kind: ConstraintKind) -> Option<Id<GNode>> {
+        use crate::system::type_classes::{FcState, GComp};
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(g, kind, None, &mut stack);
+        let tt = self.active_tt(self.partition_of(g));
+        stack.iter().rev().find_map(|&h| {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let point = self.bonds[pair].g_node;
+            if self.geometry(point).kind != GeometryKind::POINT
+                || !super::allow_fixed::subdiagram_contains(s, self, self.bonds[h].d_node)
+            {
+                return None;
+            }
+            if self.g_nodes[point].fixed.0 == 0 {
+                return Some(point);
+            }
+            let class = self.type_classes.type_class(point, GComp::POSITION, tt)?;
+            let class = self.type_classes.class(class);
+            if class.state != FcState::Fixed {
+                return None;
+            }
+            class.members.iter().copied().find(|&m| self.global_fixed_state(m) == 0)
+        })
     }
 
     /// `DCM2_subdiagram::find_identical(g)` (0xaac9d0): `g` if it has a record in the subdiagram (+296), else a
@@ -1641,6 +1702,24 @@ mod tests {
         assert_eq!(s.singular_tangent_row(&sub, h, &[]), None);
         // A flagged d node gives no search.
         assert_eq!(s.singular_tangent_row(&sub, h, &[d[0]]), None);
+    }
+
+    /// `get_constrained_fixed_point` takes the fixed point of a bond of the type only if the subdiagram has the d node
+    /// as a v record. A point that is not fixed needs a fixed class, and the system has no type classes.
+    #[test]
+    fn a_constrained_fixed_point_needs_the_v_record_and_a_fixed_point() {
+        let (mut s, [p, c, _], d) = point_on_circle(false, false);
+        let mut sub = Subdiagram::new(c, false);
+        s.g_nodes[p].fixed.0 = 0;
+        assert_eq!(s.get_constrained_fixed_point(&sub, c, ConstraintKind::COINCIDENT), None);
+        sub.v = vec![NumericV::new(VNode::D(d[0]))];
+        assert_eq!(
+            s.get_constrained_fixed_point(&sub, c, ConstraintKind::COINCIDENT),
+            Some(p)
+        );
+        assert_eq!(s.get_constrained_fixed_point(&sub, c, ConstraintKind::DISTANCE), None);
+        s.g_nodes[p].fixed.0 = 2;
+        assert_eq!(s.get_constrained_fixed_point(&sub, c, ConstraintKind::COINCIDENT), None);
     }
 
     /// An active TANGENT of the circle to a line, with no symmetry star at the point, goes to the next TANGENT. Thus

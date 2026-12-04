@@ -816,7 +816,7 @@ impl<F: Application> System<F> {
             made |= self.imply_extra_symmetries(p, list);
         }
         made |= self.imply_equivalences(system);
-        self.guard_directions_across_axes(system);
+        made |= self.imply_directions_across_axes(p, system);
         self.guard_ellipse_self_symmetries(p, system);
         for list in [dimensions, system] {
             made |= self.midpoint_occs(list, system);

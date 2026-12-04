@@ -28,10 +28,14 @@ use std::collections::HashSet;
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use crate::construct::geometry::BondGeometry;
+use crate::construct::three_ended::{t_l_ll_symmetry, t_l_pp_symmetry};
 use crate::model::arena::Id;
 use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::model::transform::Transform2d;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
@@ -380,14 +384,14 @@ impl<F: Application> System<F> {
             }
             self.ctf_set_flag_on_identicals(g, None, false, &mut flag);
             // The original reads the position and the direction of X here (a read of a geometry with no cache sends
-            // its callbacks), and only the direction selects the bisector of two lines.
+            // its callbacks). The axis of each star starts from a new line with these two values.
             let line = self.bond_geometry(g);
-            let _ = line.value(&view);
+            let position = line.value(&view);
             let current = line.line_direction(&view, true, true);
             let mut found: Option<AxisEntry> = None;
             let mut one_line = true;
             for &h in &stars {
-                let Some((axis, star, f1, f2)) = self.fixed_axis_line(h, current) else {
+                let Some((axis, star, f1, f2)) = self.fixed_axis_line(h, position, current) else {
                     continue;
                 };
                 match found {
@@ -425,20 +429,32 @@ impl<F: Application> System<F> {
     }
 
     /// The axis line of the star of the type 41 bond `h` if the two ends A and B of the star (slots 282 and 283)
-    /// have the fixed sets F1 and F2, else `None`. The result also has the star and the fixed sets. `direction` is the
-    /// direction of the collected line. O(n + b) in the identicals of the ends.
+    /// have the fixed sets F1 and F2, else `None`. The result also has the star and the fixed sets. `position` and
+    /// `direction` are the values of the collected line X (slots 51 and 52). O(n + b) in the identicals of the ends.
     ///
-    /// The original copies the collected line, maps A onto F1 and B onto F2 (`DCM2_t_make_identical`), and moves the
-    /// copy to the axis of `DCM2_t_l_ll_symmetry` (two lines) or `DCM2_t_l_pp_symmetry` (the other types). The port
-    /// takes that axis from the geometries of F1 and F2: the perpendicular bisector of the two positions, or for two
-    /// lines the bisector of the two directions that is nearer to the direction of the collected line (for two
-    /// parallel lines, the middle line).
+    /// The decompiled lines 1076 thru 1216 (the SYMMETRIC with no specified alignment):
+    ///
+    /// 1. L is a new line with the position and the direction of X.
+    /// 2. T1 = `DCM2_t_make_identical(A, F1, false)` and T2 = `DCM2_t_make_identical(B, F2, false)` from the identity.
+    ///    Then A moves by T1 and B by T2 (`DCM2_gm_transform`).
+    /// 3. The bond data of the star d node of the axis (slot 326 of the d node of `h`, with the first bond of the
+    ///    star +544 and no value) gets L as the geometry that moves (`load_geom(L, false)`). With F1 a line,
+    ///    `DCM2_t_l_ll_symmetry` gives T3, and with F1 of the types 0, 2, and 3, `DCM2_t_l_pp_symmetry`. T3 starts
+    ///    from the identity.
+    /// 4. A moves by the inverse of T1 and B by the inverse of T2 (`set_inverse` with E of the manager globals). Then
+    ///    L moves by T3, and L is the axis.
+    ///
+    /// Measured with `gdb` in the CAD seed 36905 (size 30), at the `DCM_re_evaluate` after the COINCIDENT of the
+    /// points 1 and 27: the two ends of the star are the same horizontal line, thus each line that is perpendicular to
+    /// them is an axis. The original makes the PARALLEL of the vertical axis and the fixed vertical line (the creation
+    /// numbers 19 and 3). A middle line of the two ends gives a horizontal axis and a PARALLEL to the fixed horizontal
+    /// line, and then the solve finds a different solution.
     ///
     /// # Panics
     ///
     /// For a SYMMETRIC of the star with a specified alignment (the dimension flag 0x40, the path of slot 184): task
-    /// B.4.
-    fn fixed_axis_line(&self, h: Id<Bond>, direction: Vec2) -> Option<AxisEntry> {
+    /// B.4. Also as [`super::super::System::gm_transform`].
+    fn fixed_axis_line(&mut self, h: Id<Bond>, position: Vec2, direction: Vec2) -> Option<AxisEntry> {
         let star = self
             .symmetry_star_of_d(self.bonds[h].d_node)
             .expect("a d node of the type 41 is a star d node of a symmetry star");
@@ -454,38 +470,45 @@ impl<F: Application> System<F> {
             "imply_identical_axes of DCM2_symmetry_implies_identical (0xa6bbd0) for a SYMMETRIC with a specified \
              alignment comes with task B.4"
         );
-        let view = self.bond_globals().view;
-        let angular = self.globals.resolutions.angular;
-        let (g1, g2) = (self.bond_geometry(f1), self.bond_geometry(f2));
-        let axis = if g1.kind == GeometryKind::LINE {
-            let (b1, d1) = (g1.value(&view), g1.line_direction(&view, true, true));
-            let (b2, d2) = (g2.value(&view), g2.line_direction(&view, true, true));
-            if angular > d1.cross(d2).abs() {
-                let foot = b2 + d2 * (b1 - b2).dot(d2);
-                AxisLine {
-                    base: (b1 + foot) * 0.5,
-                    direction: d1,
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let (a, b) = (self.gact_node(star), self.goth_node(star));
+        let t1 = self.t_make_identical_to(a, &self.bond_geometry(f1));
+        let t2 = self.t_make_identical_to(b, &self.bond_geometry(f2));
+        self.gm_transform(a, &t1);
+        self.gm_transform(b, &t2);
+        let mut line = BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: position,
+                direction,
+            },
+        );
+        let mut t3 = Transform2d::IDENTITY;
+        {
+            let axis_bond = self.d_nodes[self.bonds[h].d_node].bonds[0];
+            debug_assert_eq!(self.bonds[axis_bond].g_node, self.star_third_node(star));
+            let (mut data, _) = self.load_into_bond(axis_bond, false);
+            data.load_geom(line, false);
+            match self.geometry(f1).kind.0 {
+                1 => {
+                    let _ = t_l_ll_symmetry(&data, &mut t3);
                 }
-            } else {
-                let t = (b2 - b1).cross(d2) / d1.cross(d2);
-                let (sum, difference) = ((d1 + d2).normalised(), (d1 - d2).normalised());
-                let near = if sum.dot(direction).abs() >= difference.dot(direction).abs() {
-                    sum
-                } else {
-                    difference
-                };
-                AxisLine {
-                    base: b1 + d1 * t,
-                    direction: near,
+                ..=0 | 2 | 3 => {
+                    let _ = t_l_pp_symmetry(&data, &mut t3);
                 }
+                _ => {}
             }
-        } else {
-            let (p1, p2) = (g1.value(&view), g2.value(&view));
-            let v = p1 - p2;
-            AxisLine {
-                base: (p1 + p2) * 0.5,
-                direction: Vec2::new(v.y, -v.x).normalised(),
-            }
+        }
+        let (mut i1, mut i2) = (Transform2d::IDENTITY, Transform2d::IDENTITY);
+        i1.set_inverse(&t1, globals.epsilon);
+        i2.set_inverse(&t2, globals.epsilon);
+        self.gm_transform(a, &i1);
+        self.gm_transform(b, &i2);
+        line.apply_transform(&t3, &view);
+        let axis = AxisLine {
+            base: line.value(&view),
+            direction: line.line_direction(&view, true, true),
         };
         Some((axis, star, f1, f2))
     }
