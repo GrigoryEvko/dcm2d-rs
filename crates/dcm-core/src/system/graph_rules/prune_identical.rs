@@ -776,8 +776,26 @@ impl<F: Application> System<F> {
     /// The prune of `do_prune` (0xa3e740) at `LABEL_24`: slot 58 of `d` (`DCM2_d_node::prune`, 0x4145f0) with the
     /// status 15, then the bits 0x20, 0x40, and 0x80 of +296 become 0. O(1), plus the moves of the two bonds.
     fn prune_identical_parameter(&mut self, d: Id<DNode>) {
-        self.prune_without_t_nodes(d, NodeStatus::Redundant);
+        self.identity_prune(d);
         self.d_nodes[d].flags &= !(D_FIXED_PARAMETER | D_EQUAL_PARAMETER | D_RANK_THREE);
+    }
+
+    /// Slot 58 of `d` with the status 15 (`REDUNDANT`) in `do_prune` (0xa3e740). O(1), plus the moves of the bonds.
+    ///
+    /// A star d node of a symmetry star (the SYMMETRY of an outer bond) has `DCM2_star_d_node::prune` (0x9caf90):
+    /// slot 367 of its star, `DCM2_rigid_star_node::prune_whole` (0x931c50), prunes the three star d nodes
+    /// ([`Self::prune_symmetry_star_d_with`]). Each other d node has `DCM2_d_node::prune` (0x4145f0) with no t node
+    /// ([`Self::prune_without_t_nodes`]).
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 7677 (step 113): `imply_extra_symmetries_case_1` makes
+    /// three SYMMETRIC constraints of the lines cn 5 and cn 2 about the axis cn 70. The root cn 7 (an identical of cn
+    /// 5) then prunes two of the three stars, each with its three star d nodes.
+    fn identity_prune(&mut self, d: Id<DNode>) {
+        if self.symmetry_star_of_d(d).is_some() {
+            self.prune_symmetry_star_d_with(d, NodeStatus::Redundant);
+        } else {
+            self.prune_without_t_nodes(d, NodeStatus::Redundant);
+        }
     }
 
     /// `DCM2_id_pruner::do_prune()` (0xa3e740) of the bonds `h1` (+24) and `h2` (+32) of the pruner, in the partition
@@ -941,7 +959,7 @@ impl<F: Application> System<F> {
         if (2..=4).contains(&rank) {
             self.prune_identical_parameter(pruned);
         } else if self.d_nodes[pruned].flags & D_BETWEEN_FIXED == 0 {
-            self.prune_without_t_nodes(pruned, NodeStatus::Redundant);
+            self.identity_prune(pruned);
             self.d_nodes[pruned].flags |= D_ID_PRUNED;
         }
         result
@@ -1108,6 +1126,37 @@ mod tests {
         let pruned = d[..4].iter().filter(|&&x| passive(&s, x)).count();
         assert_eq!(pruned, 2);
         assert!(!passive(&s, d[4]));
+    }
+
+    #[test]
+    fn a_second_symmetric_star_of_the_same_ends_and_axis_is_pruned_whole() {
+        // The lines A (1) and B (2) with two SYMMETRIC constraints about the line X (3), as in CAD 7677.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, -1.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        for a in [10, 11] {
+            app.dimensions.insert(a, (DType::Symmetric, 0.0));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [a, b, x] = [1, 2, 3].map(|n| s.add_g(AppPtr::from_addr(n)).expect("a line"));
+        for (g, class) in [(a, 1), (b, 2), (x, 3)] {
+            s.g_nodes[g].identity_class = class;
+        }
+        let stars = [10, 11].map(|n| {
+            let d = s.add_d3(AppPtr::from_addr(n), a, b, x).expect("a SYMMETRIC");
+            s.prepare_symmetric_for_resolve(d, true);
+            s.d_nodes[d].star.expect("the star")
+        });
+        s.prune_identical(s.main, false);
+        let pruned = |s: &System<TestApp>, star| s.star_d_nodes(star).map(|d| passive(s, d));
+        let states = stars.map(|star| pruned(&s, star));
+        // One star keeps its three star d nodes, and the other loses all three (DCM2_star_d_node::prune).
+        assert!(states.contains(&[false; 3]), "{states:?}");
+        assert!(states.contains(&[true; 3]), "{states:?}");
+        let gone = stars[usize::from(states[0] == [false; 3])];
+        let rigid = s.g_nodes[gone].rigid_star.expect("a rigid star");
+        assert_eq!(rigid.component, 0, "prune_whole (0x931c50) clears the component");
     }
 
     #[test]

@@ -455,12 +455,12 @@ impl<F: Application> System<F> {
     /// its star (the node of the second bond, slot 279 then slot 130). The rigid stars (`DCM2_symmetry_star`,
     /// `DCM2_pattern_star`, `DCM2_patt2d_star`, and `DCM2_equal_relative_transform_star`) have
     /// `DCM2_rigid_star_node::prune_whole` (0x931c50), and `DCM2_midpt_star` has `DCM2_star_node::prune_whole`
-    /// (0x9cd370), read from the vtables of the file. The two prune the three star d nodes as
-    /// [`Self::prune_symmetry_star_d`] tells, and only a rigid star writes 0 into its components (+552). O(1).
+    /// (0x9cd370), read from the vtables of the file: [`Self::prune_star_whole`]. O(1).
     ///
     /// # Panics
     ///
-    /// If `d` is not a star d node, and as [`Self::prune_symmetry_star_d`].
+    /// If `d` is not a star d node, for a partition with t nodes, for a star d node with a helper object (+288)
+    /// (task B.4), and as [`Self::prune_star_whole`].
     pub(crate) fn prune_star_d_with(&mut self, d: Id<DNode>, status: NodeStatus) {
         let star = self
             .star_of_d(d)
@@ -470,24 +470,11 @@ impl<F: Application> System<F> {
             !self.use_t_nodes(p),
             "DCM2_star_node::prune_whole (0x9cd370) with t nodes comes with task B.4"
         );
-        let nodes = self.star_d_nodes(star);
-        let mut done = Vec::new();
-        for x in nodes {
-            assert!(
-                self.d_nodes[x].equal.is_none(),
-                "DCM2_d_node::prune (0x4145f0) of a star d node with a helper object (+288) comes with task B.4"
-            );
-            if !self.prune_without_t_nodes(x, status) {
-                for y in done {
-                    self.unprune_d_node(y);
-                }
-                return;
-            }
-            done.push(x);
-        }
-        if let Some(rigid) = self.g_nodes[star].rigid_star.as_mut() {
-            rigid.component = 0;
-        }
+        assert!(
+            self.star_d_nodes(star).iter().all(|&x| self.d_nodes[x].equal.is_none()),
+            "DCM2_d_node::prune (0x4145f0) of a star d node with a helper object (+288) comes with task B.4"
+        );
+        let _ = self.prune_star_whole(star, status);
     }
 
     /// `DCM2_g_node::an_angular_geometry(true)` (0x5913e0): `false` for a regenerated parametric

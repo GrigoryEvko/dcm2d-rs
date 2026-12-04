@@ -23,10 +23,11 @@
 //!     (`create_coi_to_side_midpoint`, 0xa4bdf0), `imply_equal_distance_symmetries` (0xa6b2d0),
 //!     `imply_sym_equal_radii_case_1` (0xa5f110), `equal_distance_coincident_points_` (0xa59750) two times,
 //!     `tan_due_to_sym` (0xa4cf10) two times, and `midpoint_occ_misc` (0xa53860). The case 1 of
-//!     `imply_extra_symmetries`, the case 4 of `midpoint_occs` (`midpoints_imply_parallel_case_4_from_vertex`,
-//!     0xa52a80), and `imply_equivalences` up to the make of a concentric leader are ports, and the others are
-//!     guards. `imply_equivalences` and the guard of the rectangles are in this module, and the other guards (also
-//!     the cases 2 to 4 of `imply_extra_symmetries`) are in the module `symmetry_late_guards`. Two rules have no guard:
+//!     `imply_extra_symmetries`, the cases 2 and 4 of `midpoint_occs` (`midpoints_imply_parallel_case_2`, 0xa47540,
+//!     and `midpoints_imply_parallel_case_4_from_vertex`, 0xa52a80), `imply_equivalences` up to the CONCENTRIC of a
+//!     concentric leader, and the rectangles (the module `symmetric_rectangles`) are ports, and the others are guards.
+//!     `imply_equivalences` is in this module, and the other guards (also the cases 2 to 4 of
+//!     `imply_extra_symmetries`) are in the module `symmetry_late_guards`. Two rules have no guard:
 //!     `prune_multiple_midpoint_bowties` of `midpoint_occs` (refer to `midpoint_occs`), and
 //!     `midpoint_circle_lines`. A guard of `midpoint_circle_lines` up to the decompiled line 271 (a point P and its
 //!     image on a line M with a TANGENT that meets the axis, a line through P, and a point on it whose star line
@@ -821,7 +822,7 @@ impl<F: Application> System<F> {
         for list in [dimensions, system] {
             made |= self.midpoint_occs(list, system);
         }
-        self.guard_symmetric_rectangles(p);
+        made |= self.symmetric_rectangles(p);
         self.guard_equal_distance_symmetries(system);
         self.guard_sym_equal_radii(p);
         for list in [dimensions, system] {
@@ -910,7 +911,13 @@ impl<F: Application> System<F> {
     /// `relative_alignment` of the two axes must not be 0. With Fi and Fj the partners and Ei and Ej the ends:
     ///
     /// - A concentric leader (not with `ellipses`) makes the IDENTICAL (two points) or the CONCENTRIC of Fj and Fi if
-    ///   they are not in one class, not concentric, and `allowed_implication` passes (refer to the panics).
+    ///   they are not in one class, not concentric, `allowed_implication` passes, `causes_tc_contradiction` gives
+    ///   `false` ([`Self::causes_identical_contradiction`] for two points), and `non_coi_fixed_points` gives `false`.
+    ///   The IDENTICAL is `make_constraint(Fj, IDENTICAL, Fi, list, ...)` (0x5f12d0, [`Self::make_identical`]).
+    ///   Measured with `gdb` in the COMSOL model of the seed 12670: two makes of the IDENTICAL of the points cn 53 and
+    ///   cn 6, each with the loop "imply_extra_symmetries_case_1" (the two type 41 d nodes and the new d node). With
+    ///   the IDENTICAL and this loop, the port gives the status 10 to five geometries that the original gives 3:
+    ///   other loops of the rules after the make are not measured. Thus the make with constraint loops stops.
     /// - An angular leader makes the PARALLEL of Fj and Fi if Ej and Ei are parallel (the class +148), else the
     ///   PERPENDICULAR (`5 − parallel(Ej, Ei)`), if Fj and Fi are not parallel and not perpendicular:
     ///   `make_constraint(Fj, kind, Fi, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0,
@@ -922,8 +929,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a make of a concentric leader: `causes_tc_contradiction`, `non_coi_fixed_points`, and the make come with
-    /// task B.4. Also for an alignment table that the port does not have.
+    /// For the CONCENTRIC of a concentric leader (an end that is not a point): `causes_tc_contradiction` and the make
+    /// come with task B.4. Also for the IDENTICAL of a concentric leader with `collect_constraint_loops(0)` (task
+    /// B.4), for an alignment table that the port does not have, and for the panics of
+    /// [`Self::causes_identical_contradiction`] and [`Self::make_identical`].
     fn equivalence_groups(
         &mut self,
         d: Id<DNode>,
@@ -949,12 +958,28 @@ impl<F: Application> System<F> {
                 }
                 let (fi, fj) = (leader.partner, other.partner);
                 if concentric {
-                    let acts =
-                        !self.ibs_one_class(fj, fi) && !self.concentric(fj, fi) && self.allowed_implication(fj, fi);
+                    if self.ibs_one_class(fj, fi) || self.concentric(fj, fi) || !self.allowed_implication(fj, fi) {
+                        continue;
+                    }
+                    let point = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::POINT;
                     assert!(
-                        !acts,
-                        "the make of a concentric leader of imply_equivalences (0xa6ed80) comes with task B.4"
+                        point(self, fj) && point(self, fi),
+                        "causes_tc_contradiction and the make of the CONCENTRIC of a concentric leader of \
+                         imply_equivalences (0xa6ed80) come with task B.4"
                     );
+                    let tt = self.active_tt(p);
+                    if self.causes_identical_contradiction(fj, fi, tt) {
+                        continue;
+                    }
+                    // `non_coi_fixed_points` (0x60a7f0) is `true` only for two fixed points, and `allowed_implication`
+                    // is `false` for two fixed nodes.
+                    assert!(
+                        !self.collect_constraint_loops(p, 0),
+                        "the IDENTICAL of a concentric leader of imply_equivalences (0xa6ed80) with constraint loops \
+                         comes with task B.4: the over-defined statuses after it are not measured"
+                    );
+                    let _ = self.make_identical(p, fj, fi, list);
+                    made = true;
                     continue;
                 }
                 if self.g_parallel(fj, fi) || self.perpendicular(fj, fi) {
@@ -1081,33 +1106,6 @@ impl<F: Application> System<F> {
             }
         }
         made
-    }
-
-    /// The guard of the rectangles of lines 1548 to 1684 of 0xa7ca30 (`DCM2_rectangle::collect_rectangles` and
-    /// `create_coi_to_side_midpoint`, 0xa4bdf0). O(n·b).
-    ///
-    /// A point of `unknown_list` with two or more active SYMMETRY bonds and more than two active COINCIDENT bonds to
-    /// lines goes to `collect_rectangles`.
-    ///
-    /// # Panics
-    ///
-    /// For such a point: task B.4.
-    fn guard_symmetric_rectangles(&self, p: Id<Partition>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if self.geometry(g).kind != GeometryKind::POINT || self.active_stack(g, ConstraintKind::SYMMETRY).len() <= 1
-            {
-                continue;
-            }
-            let lines = self
-                .active_stack(g, ConstraintKind::COINCIDENT)
-                .into_iter()
-                .filter(|&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE)
-                .count();
-            assert!(
-                lines <= 2,
-                "DCM2_rectangle::collect_rectangles and create_coi_to_side_midpoint (0xa4bdf0) come with task B.4"
-            );
-        }
     }
 }
 
