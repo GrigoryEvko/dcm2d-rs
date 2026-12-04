@@ -500,8 +500,7 @@ impl<F: Application> System<F> {
     pub(crate) fn variable_g_transforms_mut(&mut self, v: Id<GNode>) -> (&mut [f64; 5], bool) {
         let node = &mut self.g_nodes[v];
         if let Some(rho) = node.rho_variable.as_deref_mut() {
-            // The constructor of the scalar freedom (0x59a3b0) writes the byte +128 = 1.
-            return (&mut rho.transforms, true);
+            return (&mut rho.transforms, rho.undo_for_dynamic);
         }
         match (node.public_variable.as_deref_mut(), node.variable.as_deref_mut()) {
             (Some(public), _) => (&mut public.transforms, public.undo_for_dynamic),

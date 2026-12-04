@@ -44,6 +44,9 @@ pub struct RhoVariable {
     pub transforms: [f64; 5],
     /// The kind (+556): 3
     pub kind: i32,
+    /// The byte +128 of the scalar freedom: the constructor (0x59a3b0) writes 1, and slot 75 of the node
+    /// (`DCM2_variable_g_node::set_undo_for_dynamic`, 0xb7be10) writes its argument
+    pub undo_for_dynamic: bool,
 }
 
 impl<F: Application> System<F> {
@@ -249,6 +252,7 @@ impl<F: Application> System<F> {
             start: rho,
             transforms: [0.0; 5],
             kind: RHO_KIND,
+            undo_for_dynamic: true,
         }));
         self.set_variable_creation_number(v);
         self.set_g_status(v, UNRESOLVED);

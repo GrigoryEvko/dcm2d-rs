@@ -945,6 +945,35 @@ impl<F: Application> System<F> {
         self.split_nodes.positioned.remove(&g);
     }
 
+    /// `reset_positioned_splits` (slot 54) of a g node: [`Self::reset_positioned`] of the split nodes of a marker. The
+    /// base function (0x277190) of the other g nodes has no body. O(log n).
+    ///
+    /// - `DCM2_one_point_marker::reset_positioned_splits` (0x9b4af0): slot 53 of the child (+544).
+    /// - `DCM2_two_point_marker::reset_positioned_splits` (0x9b1a10): slot 53 of the node of the first bond of the split
+    ///   d node (slot 377, +544), then of the node of its other bond (+64). A node that is not split has no positioned
+    ///   byte, thus the slot does not change it.
+    ///
+    /// Without this step, a child keeps the positioned byte of an earlier compute. Then the walk of its marker in
+    /// `lc_compute_flagged` (0x671790) goes on into the parent (`parent_hit`, 0x26c520) and moves the nodes of the
+    /// parent with the noise of T.
+    pub fn reset_positioned_splits(&mut self, g: Id<GNode>) {
+        if let Some(marker) = self.split_nodes.one_point_markers.get(&g) {
+            let child = marker.child;
+            self.reset_positioned(child);
+            return;
+        }
+        let Some(marker) = self.split_nodes.markers.get(&g) else {
+            return;
+        };
+        let h1 = self.d_nodes[marker.split].bonds[0];
+        let h2 = self.bonds[h1]
+            .pair
+            .expect("a bond of the split d node has the other bond (+64)");
+        let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        self.reset_positioned(a);
+        self.reset_positioned(b);
+    }
+
     /// `DCM2_g_node::check_splitting_equivalents(a1, marker)` (0x9b2a50) of the child `g` and its parent `a1`. The
     /// result is `false` if a node of the splitting equivalence class of `g` is not equivalent to the node of the class
     /// of `a1` with the same original (slot 62). O(n²) in the size of the classes.
