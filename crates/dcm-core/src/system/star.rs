@@ -322,7 +322,8 @@ impl<F: Application> System<F> {
     pub fn midstar_satisfied(&self, d: Id<DNode>) -> bool {
         assert!(
             matches!(self.d_nodes[d].kind.0, 47 | 48),
-            "satisfied (0x40f150) of a star d node that is not of the types 47 and 48 comes with task B.4"
+            "satisfied (0x40f150) of a star d node that is not of the types 47 and 48 comes with task B.4 (the type {})",
+            self.d_nodes[d].kind.0
         );
         if self.is_a_minimum(d) {
             return true;
