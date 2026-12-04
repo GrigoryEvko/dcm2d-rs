@@ -1514,7 +1514,7 @@ impl<F: Application> System<F> {
         if node.kind == ConstraintKind::DISTANCE_SIZE_VALUE {
             // The case 0x27: slot 268 of the size of `use_gnode` (the size itself), then slot 377 (`size`). Slot 105
             // (`an_angle`) is `false`, thus no angle scale.
-            let measure = self.equal_scalar_size(self.radius_bond_owner(n));
+            let measure = self.equal_scalar_size(self.use_gnode(s, self.radius_bond_owner(n)));
             let residual = r_node_residual(node.kind, Some(measure), self.r_effective_value(n), false, 1.0);
             let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
             r[number] = residual;
@@ -1525,12 +1525,15 @@ impl<F: Application> System<F> {
             "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
             node.kind.0
         );
-        // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`.
+        // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`,
+        // or the parent of its record after `remove_children`. Measured with `gdb` in the COMSOL model 33853: the
+        // residual of the radius row of a collapsed circle is the radius of its parent.
         let owner = self.radius_bond_owner(n);
+        let used = self.use_gnode(s, owner);
         let record =
             s.g.iter()
                 .chain(&s.fixed)
-                .find(|x| x.node == owner)
+                .find(|x| x.node == used)
                 .expect("the geometry of a radius row has a record");
         let value = self.numeric_geometry(record).value;
         let circular = self.geometry(owner).kind.0 == 17;
