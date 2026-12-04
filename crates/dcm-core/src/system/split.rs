@@ -1028,6 +1028,13 @@ impl Split {
     /// `DCM2_split::split_at_articulation(v, w)` (0x9bdd40): the cut vertex `v` with its child `w`. A new component
     /// gets the edges of ESTACK in the subtree of `w`, then the tree arc from `v` to `w`. The root 1 with its child 2
     /// gets the type 2 and all edges. O(e) in the edges of the component.
+    ///
+    /// The split-off type (+1116) starts at 1, and the fourth edge makes it 2 ([`Self::add_edge`]). It becomes 0 if
+    /// the component has only the first edge, or if each edge that the loop takes from ESTACK goes from `w` to `v`.
+    /// The flag of the loop (r14) stays `true` until one edge does not go from `w` to `v`, and the loop tests each edge
+    /// while the flag is `true` (0x9bdf60 and 0x9be030). Measured with `gdb` in the CAD model of the seed 34221 (the
+    /// line set walk of the 14th `DCM2_split_reducible`): the second edge from the top goes from `w` to `v`, the third
+    /// does not, and the component of the root keeps the split-off type 2.
     pub fn split_at_articulation(&mut self, v: VertexId, w: VertexId) {
         let kind = if self.number(v) == 1 && self.number(w) == 2 {
             2
@@ -1061,7 +1068,7 @@ impl Split {
                 break;
             }
             self.edge_stack.pop();
-            single.get_or_insert(from == w && to == v);
+            single = Some(single.unwrap_or(true) && from == w && to == v);
             self.add_edge_to_component(c, e);
         }
         self.add_edge_to_component(c, first);

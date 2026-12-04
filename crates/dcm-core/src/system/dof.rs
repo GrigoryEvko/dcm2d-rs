@@ -16,6 +16,7 @@ pub mod cache;
 mod equivalence;
 mod known_point;
 mod matching;
+mod parameter_data;
 mod rotation;
 pub mod supports;
 

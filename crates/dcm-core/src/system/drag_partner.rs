@@ -476,16 +476,31 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn angle_to_fixed(&self, g: Id<GNode>) -> Option<Id<GNode>> {
         let mut flagged = Vec::new();
-        self.angle_to_fixed_fl(g, &mut flagged)
+        self.angle_to_fixed_fl(g, &mut flagged, false)
     }
 
-    /// The recursion of [`Self::angle_to_fixed`] (`angle_to_fixed_fl`, 0x5e1bf0, with a4 null and a5 false). The
+    /// `DCM2_g_node::angle_to_fixed(null, true)` (0x5e7c80): as [`Self::angle_to_fixed`], but each node of the walk
+    /// first goes to its split parent (slot 48, [`Self::split_parent`]) if the parent has no flag. A result of that
+    /// walk is the result, else the walk of the bonds of the node follows. O(n + b).
+    #[must_use]
+    pub fn angle_to_fixed_through_parents(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        let mut flagged = Vec::new();
+        self.angle_to_fixed_fl(g, &mut flagged, true)
+    }
+
+    /// The recursion of [`Self::angle_to_fixed`] (`angle_to_fixed_fl`, 0x5e1bf0, with a4 null and a5 `parents`). The
     /// vector holds the nodes with the flag. O(n) for each flag test.
-    fn angle_to_fixed_fl(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Option<Id<GNode>> {
+    fn angle_to_fixed_fl(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>, parents: bool) -> Option<Id<GNode>> {
         if self.g_nodes[g].fixed == FixedState::FIXED {
             return Some(g);
         }
         flagged.push(g);
+        if parents
+            && let Some(parent) = self.split_parent(g).filter(|p| !flagged.contains(p))
+            && let Some(fixed) = self.angle_to_fixed_fl(parent, flagged, true)
+        {
+            return Some(fixed);
+        }
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if self.bonds[h].passive {
                 return None;
@@ -499,7 +514,7 @@ impl<F: Application> System<F> {
             if flagged.contains(&other) {
                 continue;
             }
-            if let Some(fixed) = self.angle_to_fixed_fl(other, flagged) {
+            if let Some(fixed) = self.angle_to_fixed_fl(other, flagged, parents) {
                 return Some(fixed);
             }
         }
