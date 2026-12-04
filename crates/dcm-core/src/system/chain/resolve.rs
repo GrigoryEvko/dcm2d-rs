@@ -321,8 +321,47 @@ impl<F: Application> System<F> {
         let p2 = self.bond_geometry(a2).value(&view);
         let p1 = self.bond_geometry(a1).value(&view);
         let u = (p1 - p2).normalised();
-        let d = self.bond_geometry(line).line_direction(&view, true, true);
+        let d = self.slot_52_direction(line, true, true);
         i32::from(crate::branch::jbe(u.dot(d), 0.0)) + 1
+    }
+
+    /// Geometry slot 52 (`line_direction(transformed, normalise)`) of the geometry of `g`. O(1).
+    ///
+    /// A line uses `DCM2_line::line_direction` (0x5b9fc0, [`crate::construct::geometry::BondGeometry::line_direction`]).
+    /// Each other class with a cache has the base `DCM2_geometry::line_direction` (0x5b99e0): the result is the answer
+    /// of `DCM_line_direction` for the application pointer of the geometry (an internal geometry, slot 6, gives the
+    /// zero vector). With `transformed` and a state other than 0, the rotation of the present state turns it
+    /// (`apply_tr_rotation_to`), and with `normalise`, `D3U_normalise` follows.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 7691: `computed_end_on_line_root` of a chain end that is
+    /// coincident with a circle calls `DCM_line_direction` for the circle.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry of the program frustum (a geometry with no application pointer that is not internal).
+    pub(crate) fn slot_52_direction(&self, g: Id<GNode>, transformed: bool, normalise: bool) -> d3u::geom::Vec2 {
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        if geometry.kind == GeometryKind::LINE {
+            return geometry.line_direction(&view, transformed, normalise);
+        }
+        let own = self.geometry(g);
+        let raw = if own.internal {
+            d3u::geom::Vec2::ZERO
+        } else {
+            assert!(
+                !own.app.is_null(),
+                "DCM2_geometry::line_direction (0x5b99e0) of a geometry of the program frustum is not in the slice"
+            );
+            let [x, y] = self.app.line_direction(own.app);
+            d3u::geom::Vec2::new(x, y)
+        };
+        let d = if transformed && view.state.0 != 0 {
+            geometry.apply_rotation_to(raw, &view)
+        } else {
+            raw
+        };
+        if normalise { d.normalised() } else { d }
     }
 
     /// `DCM2_g_node::coincident_to(g, null, null)` (0x5f2150): `true` if an active COINCIDENT bond of `a`
