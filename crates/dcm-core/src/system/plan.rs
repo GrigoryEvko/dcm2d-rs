@@ -182,6 +182,10 @@ pub struct PlanState {
     /// `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600): the d nodes of the path from the circle to its
     /// centre, the COINCIDENT of the point, and the new IDENTICAL. `clean_up_nodes` (0x640850) empties the loop list.
     pub zero_radius_circle_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects ("circle_coincident_due_to_symmetry") of
+    /// `DCM2_constraints_implied_by_symmetry` (0xa7ca30): the star d node, the two COINCIDENT d nodes, the path of the
+    /// concentric point and the circle, and the new COINCIDENT. `clean_up_nodes` (0x640850) empties the loop list.
+    pub circle_symmetry_loops: Vec<Vec<Id<super::nodes::DNode>>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

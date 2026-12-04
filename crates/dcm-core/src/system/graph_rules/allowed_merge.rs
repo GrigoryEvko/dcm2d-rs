@@ -361,7 +361,7 @@ impl<F: Application> System<F> {
     /// its node and the identicals of the node, and pushes the node. Then the bonds of `store_all_active(node,
     /// CONCENTRIC)` are popped one at a time from the top: the other node of each bond gets the same step if it has
     /// no flag at the pop. O(n·b).
-    fn stack_concentric_active(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(super) fn stack_concentric_active(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut flag = HashSet::new();
         let mut out = Vec::new();
         self.stack_concentric_active_step(g, &mut flag, &mut out);

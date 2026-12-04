@@ -298,6 +298,7 @@ impl<F: Application> System<F> {
             .chain(&plan.half_hotdog_loops)
             .chain(&plan.circle_case_9_loops)
             .chain(&plan.zero_radius_circle_loops)
+            .chain(&plan.circle_symmetry_loops)
         {
             push(self, ds(members));
         }
