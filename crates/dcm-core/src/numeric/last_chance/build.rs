@@ -171,8 +171,9 @@ impl<F: Application> System<F> {
     ///    unless one of its two ends is on the stack of the sub-dependants. For a d node, slot 65
     ///    (`actual_d_node`, 0x287640) gives the node itself, and the slots 67 and 69 (0xb85430, `xor eax, eax`) give
     ///    null, for the three d node classes of the stacks (measured with `gdb`). The equal size test of the v nodes
-    ///    (slot 77, then slot 149 of the size) goes to the push for each equal size of the port, because slot 149 of
-    ///    `DCM2_equal_dist` is the base 0x277400. For an r node, slot 65 gives null and slot 67 (`actual_r_node`,
+    ///    (slot 77, then slot 149 of the size): a d node whose size is a size of the application stays off the new v
+    ///    stack also if that size is on the stack of the sub-dependants. Slot 149 of `DCM2_equal_dist` is the base
+    ///    0x277400, thus a d node of such a size goes to the push. For an r node, slot 65 gives null and slot 67 (`actual_r_node`,
     ///    0x93de10) gives the node itself (read from the vtables of the file), thus the r node goes onto the new v
     ///    stack unless the g node of its radius bond (+120) is on the stack of the sub-dependants. For an e node, the
     ///    slots 65 and 67 give null and slot 69 (`actual_e_node`) gives the node itself: the e node goes onto the new v
@@ -241,8 +242,14 @@ impl<F: Application> System<F> {
                 .iter()
                 .any(|&h| lc.sub_dependants.contains(&self.bonds[h].g_node))
         };
+        // A d node whose equal size (slot 77) is a size of the application (slot 149) also stays off the new stack if
+        // that size is on the stack of the sub-dependants (decompiled lines 703 thru 767).
+        let external_on_sub = |d: Id<DNode>| {
+            self.equal_size_of_d(d)
+                .is_some_and(|size| self.lc_external_equal_dist(size) && lc.sub_dependants.contains(&size))
+        };
         let v_on_sub = |v: VRecord| match v {
-            VRecord::V(VNode::D(d)) => on_sub(d),
+            VRecord::V(VNode::D(d)) => on_sub(d) || external_on_sub(d),
             VRecord::V(VNode::R(r)) => lc
                 .sub_dependants
                 .contains(&self.radius_bonds[self.r_nodes[r].bond].g_node),
@@ -318,11 +325,14 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 149 (`external_equal_dist`) of a g node: the base (0x277400) gives null, also for `DCM2_equal_dist`
-    /// (measured with `gdb` in the vtable). Only the partition `add_g` (0x650250) of the geometry type 11 makes a
-    /// `DCM2_external_equal_dist`, and the port stops at that add (task B.5). Thus the result is `false`. O(1).
-    const fn lc_external_equal_dist(&self, g: Id<GNode>) -> bool {
-        let _ = g;
-        false
+    /// (measured with `gdb` in the vtable). Only a `DCM2_external_equal_dist` (a size of the application, the
+    /// geometry type 11) gives itself ([`Self::is_external_equal_dist`]). O(1).
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 7535: the first `compute` (0x678490) of the last chance
+    /// has the size of the application in the g record 0, before the line and the three points, because `build`
+    /// keeps it in the sequence of the g stack.
+    fn lc_external_equal_dist(&self, g: Id<GNode>) -> bool {
+        self.is_external_equal_dist(g)
     }
 
     /// The query walk of `build` from `g` (decompiled lines 435 thru 448): `DCM2_g_node_util::all_connected(g,
