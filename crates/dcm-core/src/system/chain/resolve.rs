@@ -61,16 +61,22 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::being_dragged_directly(g, 0)` for the chain functions. O(1).
-    ///
-    /// # Panics
-    ///
-    /// If the node has drag data: the drag of a chain end comes with task K.6b.
     fn chain_end_dragged(&self, g: Id<GNode>) -> bool {
-        assert!(
-            self.g_nodes[g].drag.is_none(),
-            "the drag of a chain end (0x2d8ec0, 0x2d73c0) comes with task K.6b"
-        );
-        false
+        self.being_dragged_directly(g, false)
+    }
+
+    /// The static `freedoms_removed(end, neighbour)` (0x2d69c0): the sum of `n_constraints` (slot 64, the rows +248)
+    /// of the d nodes of the active bonds of `end` (`store_all_active`, from the top) whose other node is not
+    /// `neighbour`. O(b).
+    fn chain_freedoms_removed(&self, end: Id<GNode>, neighbour: Id<GNode>) -> i32 {
+        let mut bonds = Vec::new();
+        self.store_active_bonds(end, None, &mut bonds);
+        bonds
+            .into_iter()
+            .rev()
+            .filter(|&h| self.other_node(h) != neighbour)
+            .map(|h| self.d_rows(self.bonds[h].d_node))
+            .sum()
     }
 
     /// The test of an end in `resolvable` and `mark_resolved`: the global fixed state is 2, the end is not dragged,
@@ -87,8 +93,11 @@ impl<F: Application> System<F> {
     ///    (`push_identicals`, 0x5ef0b0) in a set (`my_set`) gives 0.
     /// 2. If one end is a free end (free, not dragged, with one active bond), the result is 4.
     /// 3. Else the result is 0 if a different bond of an end goes to a node that is resolvable (`has_resolvable`),
-    ///    or if an end has a chain of a larger depth that is not resolved (`unresolved_chain`). The drag tests
-    ///    follow, and they need a dragged end.
+    ///    or if an end has a chain of a larger depth that is not resolved (`unresolved_chain`).
+    /// 4. The drag tests, if not both ends are dragged directly: a first end with no drag partner that is dragged
+    ///    gives 4 if the last end is not fixed (+140) and `freedoms_removed` (0x2d69c0) of the last end (without
+    ///    the member before it) is 1 or less, else 0. Else a last end with no drag partner that is dragged gives 0 if
+    ///    the same count of the first end is more than 1 or the first end is fixed. Else 4.
     pub fn chain_resolvable(&mut self, chain: Id<GNode>) -> i32 {
         let members = self.chain_data(chain).members.clone();
         let n = members.len();
@@ -125,8 +134,24 @@ impl<F: Application> System<F> {
         if self.unresolved_chain(first, chain) || self.unresolved_chain(last, chain) {
             return 0;
         }
-        // `drag_partner` and `being_dragged_directly` of the two ends: with no drag, the tests give 4.
-        let _ = (self.chain_end_dragged(first), self.chain_end_dragged(last));
+        // `drag_partner` and `being_dragged_directly` of the two ends (decompiled lines 130 to 148).
+        let (p1, p2) = (self.drag_partner(first), self.drag_partner(last));
+        let (d1, d2) = (self.chain_end_dragged(first), self.chain_end_dragged(last));
+        if !(d1 && d2) {
+            if p1.is_none() && d1 {
+                return if self.chain_freedoms_removed(last, members[n - 2]) <= 1 {
+                    4 * i32::from(self.g_nodes[last].fixed.0 != 0)
+                } else {
+                    0
+                };
+            }
+            if p2.is_none()
+                && d2
+                && (self.chain_freedoms_removed(first, members[1]) > 1 || self.g_nodes[first].fixed.0 == 0)
+            {
+                return 0;
+            }
+        }
         4
     }
 

@@ -641,22 +641,53 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_subdiagram_pre_solve::pre_solve_case_2()` (0x86e8a0): one circle member (type 2 or 12), three v
+    /// `DCM2_subdiagram_pre_solve::pre_solve_case_2()` (0x86e8a0): one circle member C (type 2 or 12), three v
     /// records, and three fixed neighbours. Else the result is `false`. O(1).
     ///
-    /// # Panics
-    ///
-    /// For a subdiagram of that shape.
-    #[must_use]
-    pub fn pre_solve_case_2(&self, s: &Subdiagram) -> bool {
+    /// The walk of the fixed neighbours from index 0 keeps the first alias parametric A1 (`an_alias_parametric`), then
+    /// a second one A2. Each other neighbour must be the only point P (a second point, or a neighbour that is not a
+    /// point, gives `false`). The flag f of the last neighbour is `true` if it was A1, else `true` if A2 was not
+    /// known at its start. With P, A1, f `false`, and P dragged directly (`being_dragged_directly(false)`), the present
+    /// transform of P (`DCM2_geometry::transform`) moves C (geometry slot 38 with `false`), and the result is `true`.
+    /// Else `false`. Measured with `gdb` in `cad_37055_30`: the 14 calls give 0.
+    pub fn pre_solve_case_2(&mut self, s: &Subdiagram) -> bool {
         if s.g.len() != 1 || s.v.len() != 3 || s.fixed.len() != 3 {
             return false;
         }
-        assert!(
-            !matches!(self.geometry(s.g[0].node).kind.0, 2 | 12),
-            "pre_solve_case_2 (0x86e8a0) of a circle is not in the slice"
-        );
-        false
+        let circle = s.g[0].node;
+        if !matches!(self.geometry(circle).kind.0, 2 | 12) {
+            return false;
+        }
+        let (mut first, mut second, mut point) = (None, None, None);
+        let mut flag = false;
+        for f in &s.fixed {
+            let g = f.node;
+            flag = second.is_none();
+            if second.is_none() && self.an_alias_parametric(g) {
+                if first.is_some() {
+                    second = Some(g);
+                    flag = false;
+                } else {
+                    first = Some(g);
+                    flag = true;
+                }
+            } else {
+                if self.geometry(g).kind != GeometryKind::POINT || point.is_some() {
+                    return false;
+                }
+                point = Some(g);
+            }
+        }
+        let (Some(p), Some(_)) = (point, first) else {
+            return false;
+        };
+        if flag || !self.being_dragged_directly(p, false) {
+            return false;
+        }
+        let view = self.bond_globals().view;
+        let t = self.bond_geometry(p).transform(&view);
+        self.gm_transform(circle, &t);
+        true
     }
 
     /// `DCM2_subdiagram_pre_solve::pre_solve_case_3()` (0x86eab0): one circle member (type 2 or 12), three v
