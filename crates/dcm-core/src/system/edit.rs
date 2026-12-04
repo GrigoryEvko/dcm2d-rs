@@ -299,6 +299,13 @@ impl<F: Application> System<F> {
             Some(&set) => Some(self.partition_of(set)),
             None => self.owner.get(&list).copied(),
         });
+        self.update_partition_cache_status(p, s);
+    }
+
+    /// `DCM2_idimension_system::update_cache_status(s)` (0x63a870) on the partition `p`: the saved g2 globals of a
+    /// partition that is not active, else the active globals ([`Self::update_cache_status`]). `None` and an erased
+    /// partition also give the active globals. O(1).
+    pub(crate) fn update_partition_cache_status(&mut self, p: Option<Id<Partition>>, s: i32) {
         match p {
             Some(p) if p != self.g2_owner && self.partitions.get(p).is_some() => {
                 let resolutions = self.globals.resolutions;

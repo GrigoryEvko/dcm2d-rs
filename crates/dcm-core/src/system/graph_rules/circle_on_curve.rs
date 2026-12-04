@@ -30,6 +30,8 @@ use crate::system::{Partition, System};
 const D_BETWEEN_FIXED: u32 = 2;
 /// The internal type 42: a star d node of a pattern star.
 const PATTERN_STAR_D: i32 = 42;
+/// The type bits of a set (0x4000380): the types 7, 8, 9, and 10.
+const SET_TYPE_BITS: u32 = 0x0400_0380;
 
 /// `true` for the circle types 2 and 12.
 const fn is_circle(kind: GeometryKind) -> bool {
@@ -125,8 +127,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node of a set (the types 7, 8, 9, and 26) in a partition with a circle (global data +12): the walk of
-    /// its children (slot 26) is not ported (task B.5). The ported path acts only on a circle.
+    /// For a node with the set type bits (0x4000380: the types 7, 8, 9, and 10) and no member list of an application
+    /// set, in a partition with a circle (global data +12): the walk of its children (slot 26) is not ported (task
+    /// B.5). The ported path acts only on a circle. The members of an application set get the walk.
     pub(crate) fn prune_implied_circle_on_curve(&mut self, p: Id<Partition>, with_list: bool) -> bool {
         let q = &self.partitions[p];
         let list = with_list.then_some(q.system_dimensions);
@@ -141,11 +144,22 @@ impl<F: Application> System<F> {
             }
             result |= self.implied_circle_on_curve_of(p, g, list, &mut stacks);
             self.flag_active_identicals(g, &mut flagged);
-            assert!(
-                !circles || !matches!(self.geometry(g).kind.0, 7 | 8 | 9 | 26),
-                "the walk of the children of a set in DCM2_prune_implied_circle_on_curve (0x9f1920) comes with task \
-                 B.5"
-            );
+            // The test of the original is the type bits 0x4000380 (+28): the types 7, 8, 9 (the bit 26), and 10 (the
+            // bit 9). A relative transform (the type 26) has none of these bits. Each member of the list of slot 26
+            // (`glist`), from the head, gets 0x9f1720 with no flag test.
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                if self.g_nodes[g].app_set.is_some() {
+                    for m in self.set_members(g) {
+                        result |= self.implied_circle_on_curve_of(p, m, list, &mut stacks);
+                    }
+                } else {
+                    assert!(
+                        !circles,
+                        "the walk of the children of a set with no member list in DCM2_prune_implied_circle_on_curve \
+                         (0x9f1920) comes with task B.5"
+                    );
+                }
+            }
         }
         if list.is_none() {
             while let Some(d) = stacks.prune.pop() {

@@ -78,6 +78,7 @@
 
 mod diamonds;
 mod passes;
+pub mod split;
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -164,29 +165,29 @@ const fn row(slot: u16, name: &'static str, address: u32, ported: bool) -> Relat
 /// (0x94b8c0 gives 1 and changes nothing, refer to `System::g_node_compute`), and
 /// `initialise_relative_transform_node` (194).
 pub const RELATIVE_TRANSFORM_G_SLOTS: &[RelativeTransformSlot] = &[
-    row(37, "DCM2_relative_transform_node::clean_up", 0x94_b970, false),
+    row(37, "DCM2_relative_transform_node::clean_up", 0x94_b970, true),
     row(
         152,
         "DCM2_relative_transform_node::relative_transform_node",
         0x94_d3c0,
         true,
     ),
-    row(165, "DCM2_relative_transform_node::resolvable", 0x94_b990, false),
-    row(174, "DCM2_relative_transform_node::resolve", 0x94_bef0, false),
-    row(178, "DCM2_relative_transform_node::mark_resolved", 0x94_ba00, false),
+    row(165, "DCM2_relative_transform_node::resolvable", 0x94_b990, true),
+    row(174, "DCM2_relative_transform_node::resolve", 0x94_bef0, true),
+    row(178, "DCM2_relative_transform_node::mark_resolved", 0x94_ba00, true),
     row(185, "DCM2_relative_transform_node::compute", 0x94_b8c0, true),
     row(194, "DCM2_relative_transform_node::initialise", 0x94_b980, true),
     row(
         213,
         "DCM2_relative_transform_node::passify_transient_bonds",
         0x94_ba80,
-        false,
+        true,
     ),
     row(
         214,
         "DCM2_relative_transform_node::activate_transient_bonds",
         0x94_bac0,
-        false,
+        true,
     ),
     row(264, "DCM2_pin_hub::pin_hub", 0x7a_54f0, false),
     row(318, "DCM2_relative_transform_node::generate_foa_data", 0x53_49d0, false),
@@ -275,7 +276,7 @@ pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
 /// the field `System::equal_relative_transforms` (280, 284, 285, 295, and 296).
 pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
     row(21, "DCM2_equal_relative_transform::erase", 0x94_bb40, false),
-    row(37, "DCM2_equal_relative_transform::clean_up", 0x94_bb70, false),
+    row(37, "DCM2_equal_relative_transform::clean_up", 0x94_bb70, true),
     row(
         42,
         "DCM2_equal_relative_transform::compute_output_status",
@@ -701,12 +702,68 @@ mod tests {
         assert_eq!(s.equal_relative_transform_d(d).and_then(|data| data.star), star);
     }
 
+    /// A node with no active bond gives the code 4, the level 1, and the s value 2.0. Slot 178 writes the s index
+    /// and the resolvable type, and slot 165 writes the resolvable type.
     #[test]
-    #[should_panic(expected = "DCM2_relative_transform_node::mark_resolved (0x94ba00, slot 178")]
-    fn a_solve_with_a_relative_transform_stops_at_the_mark_resolved_of_the_node() {
+    fn a_relative_transform_node_with_no_bond_resolves_with_no_split() {
         let (mut s, _) = system();
-        let _ = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
-        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let data = s.instance_split_data(node);
+        assert_eq!((data.code, data.level, data.s_value), (4, 1, 2.0));
+        assert_eq!(s.relative_transform_mark_resolved(node), 1);
+        assert_eq!(s.g_nodes[node].resolvable_type, 4);
+        assert_eq!(s.g_nodes[node].s_index, 2.0);
+        assert_ne!(s.g_nodes[node].flags & crate::system::resolve::S_INDEX_SET, 0);
+        s.g_nodes[node].resolvable_type = 0;
+        assert_eq!(s.relative_transform_resolvable(node), 4);
+        assert_eq!(s.g_nodes[node].resolvable_type, 4);
+    }
+
+    /// One EQUAL_RELATIVE_TRANSFORM gives one star d node on the node (the type 65). Its gact node is a point, thus
+    /// the code is 28 (the one-point split) with the level 1. A fixed node with that active bond gives the code 0.
+    #[test]
+    fn one_unresolved_star_d_node_of_a_point_gives_the_one_point_split() {
+        let (mut s, g) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let d = s.add_d3(AppPtr::from_addr(20), g[0], g[1], node).expect("a d node");
+        s.activate(d);
+        assert_eq!(
+            s.g_nodes[node].bond_counts.0[0], 1,
+            "the bond of the star d node of the type 65"
+        );
+        let data = s.instance_split_data(node);
+        assert_eq!((data.code, data.level, data.s_value), (28, 1, 2.0));
+        s.g_nodes[node].fixed = crate::system::nodes::FixedState::FIXED;
+        assert_eq!(s.instance_split_data(node).code, 0);
+        assert_eq!(s.relative_transform_mark_resolved(node), 0);
+    }
+
+    /// The transients: `set_transients` writes the first bonds of the d nodes and the count, and slots 213 and 214
+    /// make them passive and active again.
+    #[test]
+    fn the_transient_bonds_go_passive_and_active_again() {
+        let (mut s, g) = system();
+        let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
+        let d = s.add_d3(AppPtr::from_addr(20), g[0], g[1], node).expect("a d node");
+        s.activate(d);
+        let h = s.bond_lists[s.g_nodes[node].bonds]
+            .head()
+            .expect("the bond of the star d node");
+        let star_d = s.bonds[h].d_node;
+        s.set_transients(node, Some(star_d), None);
+        let data = s.g_nodes[node]
+            .relative_transform
+            .as_deref()
+            .copied()
+            .expect("the data");
+        assert_eq!((data.transients, data.transient_count), ([Some(h), None], 1));
+        assert_ne!(s.d_nodes[star_d].flags & 0x2_0000, 0);
+        s.passify_transient_bonds(node);
+        assert!(s.bonds[h].passive);
+        assert_eq!(s.g_nodes[node].bond_counts.0[0], 0);
+        s.activate_transient_bonds(node);
+        assert!(!s.bonds[h].passive);
+        assert_eq!(s.g_nodes[node].bond_counts.0[0], 1);
     }
 
     #[test]
@@ -736,15 +793,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_relative_transform_node::resolvable (0x94b990, slot 165")]
+    #[should_panic(expected = "DCM2_pin_hub::pin_hub (0x7a54f0, slot 264")]
     fn the_guard_stops_at_a_slot_of_the_relative_transform_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
-        s.stop_at_relative_transform_slot(g[0], 165);
+        s.stop_at_relative_transform_slot(g[0], 264);
+        s.stop_at_relative_transform_slot(node, 37);
         s.stop_at_relative_transform_slot(node, 152);
+        s.stop_at_relative_transform_slot(node, 165);
         s.stop_at_relative_transform_slot(node, 185);
         s.stop_at_relative_transform_geometry_slot(node, 175);
-        s.stop_at_relative_transform_slot(node, 165);
+        s.stop_at_relative_transform_slot(node, 264);
     }
 
     #[test]
@@ -771,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_equal_relative_transform::clean_up (0x94bb70, slot 37")]
+    #[should_panic(expected = "DCM2_equal_relative_transform::erase (0x94bb40, slot 21")]
     fn the_guard_stops_at_a_slot_of_the_d_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
@@ -780,6 +839,7 @@ mod tests {
         s.stop_at_override(d, 89);
         s.stop_at_override(d, 42);
         s.stop_at_override(d, 37);
+        s.stop_at_override(d, 21);
     }
 
     #[test]

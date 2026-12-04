@@ -120,7 +120,7 @@ impl<F: Application> System<F> {
     /// 12. `process_pgm_loop_dimensions` (0x82b960): it walks the PGM loop d nodes of the list +2392. The slice has
     ///     none.
     /// 13. `mark_unresolvable_identities` (0x643d60): ported, refer to [`Self::mark_unresolvable_identities`].
-    /// 14. `process_degenerate_e_nodes` (0x62d480): it walks the e node list (+184). The slice has no e node.
+    /// 14. `process_degenerate_e_nodes` (0x62d480): refer to `process_degenerate_e_nodes` of this module.
     /// 15. `prune_identity` (0x632cd0): ported (`System::prune_identity` in `partition/identity.rs`). The result goes to +2508
     ///     (`PlanState::identity_count`), which the constructor of a split child reads.
     /// 16. `process_spline_g_nodes` (0x9a3d80): refer to the module `spline_process`. `process_conic_g_nodes`
@@ -158,6 +158,7 @@ impl<F: Application> System<F> {
         self.process_equal_derivative_constraints(p);
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
+        self.process_degenerate_e_nodes(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.process_spline_g_nodes(p);
         self.process_conic_g_nodes(p);
@@ -165,6 +166,37 @@ impl<F: Application> System<F> {
         self.mark_unresolvable_arc_length_dimensions(p);
         self.preprocess_pp_aligned(p);
         self.process_arc_length_dimensions(p);
+    }
+
+    /// `DCM2_idimension_system::process_degenerate_e_nodes()` (0x62d480) on the e node list (+184) of `p`. O(e + t) in
+    /// the e nodes and their terms.
+    ///
+    /// 1. For each e node from the head with a linear expression (slot 155: a linear equation or a linear inequality,
+    ///    not a non-linear equation): `DCM2_e_node::passify_zero_valued_rigid_coefficients` (0x45a610). Each cf node
+    ///    of the stack (+240, the newest first) whose coefficient has no application pointer (+32) and the value 0.0
+    ///    (`DCM2_cf_node::rigid_zero_coefficient`, 0x2d5720, with `==`, thus also −0.0) becomes passive
+    ///    (`DCM2_ap_node::passify`, which moves it to the tail of the cf list of its variable).
+    /// 2. For each e node with no active cf node: a linear expression with the rigid bit (+232 bit 0) gets the status
+    ///    15 or 2 from slot 107 (`satisfied`). The port has no rigid e node (refer to `equations.rs`), thus this step
+    ///    changes nothing.
+    ///
+    /// Measured with `gdb` in the API model of the seed 2704: `DCM_add_v_to_e_value(-0.0, e, v)` gives a term that
+    /// this step makes passive before the resolve. Thus the variable has one active cf node, and it resolves alone.
+    fn process_degenerate_e_nodes(&mut self, p: Id<Partition>) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+            if self.e_nodes[e].equation.kind == super::e_node::EType::NON_LINEAR {
+                continue;
+            }
+            for index in 0..self.e_nodes[e].terms.len() {
+                let term = &self.e_nodes[e].terms[index];
+                if term.app.is_null() && term.value == 0.0 {
+                    self.set_term_cf_passive(e, index, true);
+                }
+            }
+        }
     }
 
     /// `DCM2_idimension_system::process_midpoint_constraints()` (0x6e5560): each MIDPOINT d node of the dimension list

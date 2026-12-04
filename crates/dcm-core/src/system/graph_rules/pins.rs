@@ -375,17 +375,17 @@ impl<F: Application> System<F> {
     /// can make a pin stops with a named panic. O(h·b) for h hubs and b bonds.
     ///
     /// The function returns at once if the circle count (+12) plus the ellipse count (+16) is 0. For each hub of
-    /// [`Self::pin_hubs`], with a new flag: each bond of the full bond list of the hub with the type 42 (the types 64
-    /// and 65 stop in [`Self::pin_hub_of_d`]) gives the ends of its star (`star_orig_gact` and `star_orig_goth`, slots
-    /// 282 and 283). Each end that is a circle (the types 2 and 12) with no flag gets
-    /// [`Self::concentric_pin_process`].
+    /// [`Self::pin_hubs`], with a new flag: each bond of the full bond list of the hub with the type 42, 64, or 65
+    /// gives the ends of its star (`star_orig_gact` and `star_orig_goth`, slots 282 and 283). Each end that is a
+    /// circle (the types 2 and 12) with no flag gets [`Self::concentric_pin_process`].
     ///
     /// Measured with `gdb` at abort 4125 of `x2_comsol_pattern`: the hub of the Array gives the circle n9 and then the
     /// circle n59.
     ///
     /// # Panics
     ///
-    /// For a bond of the type 64 or 65 on a hub, and where [`Self::concentric_pin_process`] panics: task B.4.
+    /// For a circle at an end of a bond of the type 64 or 65 (the relative transform pins, task C.1jj), and where
+    /// [`Self::concentric_pin_process`] panics: task B.4.
     fn concentric_pins(&self, p: Id<Partition>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.circles + data.ellipses == 0 {
@@ -397,10 +397,17 @@ impl<F: Application> System<F> {
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[hub].bonds) {
                 let d = self.bonds[h].d_node;
                 let kind = self.d_nodes[d].kind;
-                assert!(
-                    kind != ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END && kind != TYPE_65,
-                    "the ends of a relative transform pin in DCM2_concentric_pins (0x847d10) come with task B.4"
-                );
+                if kind == ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END || kind == TYPE_65 {
+                    // The types 64 and 65 take the same ends (slots 282 and 283 of the star d node). Measured in
+                    // the API model of the seed 1101: the ends of the relative transform hub are points.
+                    let ends = [self.star_orig_gact(d), self.star_orig_goth(d)];
+                    assert!(
+                        ends.iter().all(|&end| !matches!(self.geometry(end).kind.0, 2 | 12)),
+                        "the concentric pin of a circle at an end of a relative transform pin in DCM2_concentric_pins \
+                         (0x847d10, process_int 0x8468a0) comes with task C.1jj"
+                    );
+                    continue;
+                }
                 let Some(star) = self.pattern_star_of_d(d).filter(|_| kind == PATTERN_STAR_D) else {
                     continue;
                 };

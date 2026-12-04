@@ -1103,6 +1103,11 @@ impl<F: Application> System<F> {
                 self.clean_up_external_equal_dist(g);
             }
             let node = &mut self.g_nodes[g];
+            // `DCM2_relative_transform_node::clean_up` (slot 37, 0x94b970): the transient count (+552) becomes 0
+            // before the base function.
+            if let Some(data) = node.relative_transform.as_deref_mut() {
+                data.transient_count = 0;
+            }
             node.chains.clear();
             node.computing_object = None;
             self.clean_up_p_nodes_of_g(g);
