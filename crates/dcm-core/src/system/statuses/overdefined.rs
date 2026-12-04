@@ -125,15 +125,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of an equal relative
-    /// transform star (task B.4).
+    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2.
     pub fn set_loop_statuses(&mut self, p: Id<Partition>) -> LoopAlgorithm {
         let algorithm = self.select_loop_algorithm(p);
         assert!(
             algorithm == LoopAlgorithm::Old,
             "{algorithm:?} of DCM2_constraint_loop_list::set_statuses (0x31bf10) comes with task K.2"
         );
-        self.stop_at_ert_star_loop(p);
         self.old_algorithm(p);
         algorithm
     }
@@ -223,7 +221,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a rigid star of a 2D pattern or an equal relative transform (task B.4).
+    /// For a rigid star of a 2D pattern (task B.4).
     fn constraint_loops(&self, p: Id<Partition>) -> Vec<Vec<LoopMember>> {
         let plan = &self.partitions[p].plan;
         let mut loops: Vec<Vec<LoopMember>> = Vec::new();
@@ -364,14 +362,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node of a 2D pattern star or of an equal relative transform star (task B.4).
+    /// For a d node of a 2D pattern star (task B.4).
     fn loop_member_d(&self, d: Id<DNode>) -> Id<DNode> {
         use crate::system::star::StarKind;
         let Some(star) = self.star_of_d(d) else {
             return d;
         };
         match self.g_nodes[star].star.as_ref().map(|s| s.kind) {
-            Some(StarKind::Symmetry | StarKind::Pattern) => self.star_d_nodes(star)[2],
+            Some(StarKind::Symmetry | StarKind::Pattern | StarKind::EqualRelativeTransform) => {
+                self.star_d_nodes(star)[2]
+            }
             Some(StarKind::Midpoint) | None => d,
             Some(kind) => {
                 panic!("DCM2_constraint_loop::add (0x3174e0) of a d node of a {kind:?} star comes with task B.4")

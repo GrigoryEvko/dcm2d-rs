@@ -335,7 +335,8 @@ impl<F: Application> System<F> {
     ///    (`DCM2_rigid_star_d_node::initialise(false, a1, false)`, 0x9ccbf0) of d1, d2, and d3: refer to
     ///    [`Self::initialise_ert_d_node`].
     /// 4. `collect_constraint_loops(0)` (0x316130). If it is true, the original makes a `DCM2_constraint_loop` with
-    ///    this and adds d3. The port keeps no constraint loop: refer to [`Self::ert_star_loop`].
+    ///    this and adds d3 (`add` of a rigid star d node gives the third star d node). The port keeps the members in
+    ///    [`super::plan::PlanState::symmetry_star_loops`], as for a PATTERNED d node.
     /// 5. The rows (+248) of d1, d2, and d3 become `DCM2_gm_rigid_body_freedoms` of the type of g1, or of g2 if that
     ///    is 0.
     /// 6. `DCM2_d_node::make_passive` (0x4077b0) of this, then slot 29 `set_status(REDUNDANT, 0)`.
@@ -359,6 +360,8 @@ impl<F: Application> System<F> {
         for x in ds {
             self.initialise_ert_d_node(x, a1);
         }
+        let p = self.partition_of_d(d);
+        let looped = self.collect_constraint_loops(p, 0);
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let mut rows = super::balance::rigid_body_freedoms(self.geometry(g1).kind.0);
@@ -374,6 +377,9 @@ impl<F: Application> System<F> {
             !matches!(self.geometry(g1).kind.0, 2 | 3 | 12),
             "the equal radius constraints of equal_relative_transform::prepare_for_resolve (0x94c230) come with task B.4"
         );
+        if looped {
+            self.partitions[p].plan.symmetry_star_loops.push(vec![d, ds[2]]);
+        }
     }
 
     /// The star of [`Self::prepare_equal_relative_transform_for_resolve`] and its three star d nodes. The result is the
@@ -546,19 +552,6 @@ impl<F: Application> System<F> {
         });
         star && self.collect_constraint_loops(p, 0)
     }
-
-    /// The stop of `DCM2_constraint_loop_list::set_statuses` (0x31bf10) at the loop of an equal relative transform
-    /// star ([`Self::ert_star_loop`]). O(d) in the d nodes.
-    ///
-    /// # Panics
-    ///
-    /// If the partition has the loop: `old_algorithm` (0x319750) on it comes with task B.4.
-    pub fn stop_at_ert_star_loop(&self, p: Id<Partition>) {
-        assert!(
-            !self.ert_star_loop(p),
-            "old_algorithm (0x319750) on the loop of an equal relative transform star comes with task B.4"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -670,9 +663,17 @@ mod tests {
         let (mut s, _, _, d) = system();
         let main = s.main;
         assert!(!s.ert_star_loop(main), "no star before the activate");
-        s.stop_at_ert_star_loop(main);
         s.activate(d);
-        assert_eq!(s.ert_star_loop(main), s.collect_constraint_loops(main, 0));
+        let looped = s.collect_constraint_loops(main, 0);
+        assert_eq!(s.ert_star_loop(main), looped);
+        // The loop holds the EQUAL_RELATIVE_TRANSFORM d node and the third star d node (the type 65).
+        let star = s
+            .equal_relative_transform_d(d)
+            .and_then(|data| data.star)
+            .expect("the activate makes the star");
+        let d3 = s.star_d_nodes(star)[2];
+        let loops = &s.partitions[main].plan.symmetry_star_loops;
+        assert_eq!(loops.contains(&vec![d, d3]), looped);
     }
 
     #[test]

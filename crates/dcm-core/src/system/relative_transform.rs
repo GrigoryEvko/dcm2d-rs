@@ -270,12 +270,12 @@ pub const RELATIVE_TRANSFORM_GEOMETRY_SLOTS: &[RelativeTransformSlot] = &[
 
 /// The slots of `DCM2_equal_relative_transform` (0xe13500) that differ from `DCM2_d_node` (0xdb7590), slots 2 to 332.
 ///
-/// The port functions of the ported rows: `equal_relative_transform_compute_output_status` (42),
+/// The port functions of the ported rows: the erase in `erase_all` (21), `equal_relative_transform_compute_output_status` (42),
 /// `activate_equal_relative_transform` (52),
 /// `prepare_equal_relative_transform_for_resolve` (89), the base flood fill, which adds the third geometry (174), and
 /// the field `System::equal_relative_transforms` (280, 284, 285, 295, and 296).
 pub const EQUAL_RELATIVE_TRANSFORM_D_SLOTS: &[RelativeTransformSlot] = &[
-    row(21, "DCM2_equal_relative_transform::erase", 0x94_bb40, false),
+    row(21, "DCM2_equal_relative_transform::erase", 0x94_bb40, true),
     row(37, "DCM2_equal_relative_transform::clean_up", 0x94_bb70, true),
     row(
         42,
@@ -830,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_equal_relative_transform::erase (0x94bb40, slot 21")]
+    #[should_panic(expected = "DCM2_equal_relative_transform::construct_and_store (0x53f0c0, slot 133")]
     fn the_guard_stops_at_a_slot_of_the_d_node_with_no_port() {
         let (mut s, g) = system();
         let node = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
@@ -840,6 +840,7 @@ mod tests {
         s.stop_at_override(d, 42);
         s.stop_at_override(d, 37);
         s.stop_at_override(d, 21);
+        s.stop_at_override(d, 133);
     }
 
     #[test]

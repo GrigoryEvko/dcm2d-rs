@@ -322,10 +322,14 @@ impl<F: Application> System<F> {
     ///
     /// If all the transforms are the identity (the decompiled label 20): with n control points that is not 0, the
     /// control points of the curve are compared with the control points of a reference curve
-    /// ([`Self::control_points_moved`]). The states 4, 5, 8, and 13 (the mask 0x2130) use "inter"
-    /// (+2104, its plain control points at +2488), because the g2 globals byte +136 is 0 in the port. The other states
-    /// use "previous" (+2816, its plain control points at +3200). A moved control point gives the callout, else no
-    /// callback occurs.
+    /// ([`Self::control_points_moved`]). The states 4, 5, 8, and 13 (the mask 0x2130) use "inter" (+2104, its plain
+    /// control points at +2488) if the g2 globals byte +136 ([`super::Globals::prepare_undone`]) is clear. The other
+    /// states, and these states with the byte set (LABEL_45), use "previous" (+2816, its plain control points at
+    /// +3200). A moved control point gives the callout, else no callback occurs.
+    ///
+    /// Measured with `gdb` in the API model of seed 3441: `DCM_old_re_evaluate_mode` takes the incremental prepare of
+    /// an evaluated partition, which sets the byte. The regenerate in the state 4 then compares the curve with
+    /// "previous", and the control point 0 moved by 0.058.
     ///
     /// `gdb` measured `b3_comsol_spline`: the control point 2 (abort count 246) and the control point 1 (abort count
     /// 692) have a transform that is not the identity. In `x2_comsol_spline` (abort count 597), the four transforms
@@ -365,7 +369,7 @@ impl<F: Application> System<F> {
         };
         let moved = transformed || conditions_transformed() || {
             let spline = self.spline(g);
-            let reference = if matches!(state.0, 4 | 5 | 8 | 13) {
+            let reference = if matches!(state.0, 4 | 5 | 8 | 13) && !self.globals.prepare_undone {
                 &spline.inter
             } else {
                 &spline.previous

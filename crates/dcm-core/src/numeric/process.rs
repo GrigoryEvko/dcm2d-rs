@@ -254,6 +254,23 @@ impl MatrixRow {
         }
     }
 
+    /// The identity of the numeric parameters of the row: the heap address of the box of the parametric row or of
+    /// the equal derivative row, or `None` for a row with no numeric parameter. O(1).
+    ///
+    /// The original keeps a pointer to each numeric parameter (`save_parameters`, 0xaa0690). A box does not move when
+    /// [`crate::numeric::subdiagram::Subdiagram::set_construction_order`] moves the rows, thus the address finds the
+    /// same parameters after a new order of the rows.
+    #[must_use]
+    pub fn parameters_key(&self) -> Option<usize> {
+        if let Some(p) = &self.parametric {
+            Some(std::ptr::from_ref::<ParametricRow>(&**p).addr())
+        } else {
+            self.equal_derivative
+                .as_ref()
+                .map(|e| std::ptr::from_ref::<EqualDerivativeRow>(&**e).addr())
+        }
+    }
+
     /// The numeric parameters of the row, refer to [`Self::numeric_parameters`]. O(1).
     pub fn numeric_parameters_mut(&mut self) -> &mut [SubdiagramParameter] {
         if let Some(p) = &mut self.parametric {

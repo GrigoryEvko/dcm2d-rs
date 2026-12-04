@@ -194,6 +194,15 @@ impl<F: Application> System<F> {
                 // `DCM2_equal_parameter_d_node::erase` (0x46a9b0): the p nodes and g3 and g4 lose the d node, then the
                 // base erase.
                 _ if self.p_nodes.equal_parameters.contains_key(&d) => self.erase_equal_parameter_links(d),
+                // `DCM2_equal_relative_transform::erase` (0x94bb40): a star (+320) loses its link to the d node (+560),
+                // +320 becomes null, then the base erase. The reset before erased the star (the clean-up 0x94bb70).
+                _ if self.equal_relative_transforms.contains_key(&d) => {
+                    let data = self.equal_relative_transforms.remove(&d);
+                    assert!(
+                        data.is_none_or(|data| data.star.is_none()),
+                        "the erase of an EQUAL_RELATIVE_TRANSFORM d node with its star (0x94bb40) comes with task B.4"
+                    );
+                }
                 _ => self.stop_at_override(d, 21),
             }
             self.erase_dimension_variable(d);
