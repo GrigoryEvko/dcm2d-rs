@@ -66,8 +66,9 @@ impl SetStacks {
 impl<F: Application> System<F> {
     /// `DCM2_constrained_to_fixed::analyse_set(set, solved, used)` (0x4f8540). O(m · b²) for m members with b bonds.
     ///
-    /// 1. A set with all its components fixed returns at once. With no set in the analysis (+56 and +64 are null) and
-    ///    a fixed member (slot 87, `contains_fixed`): `analyse_fixed_in_set` ([`Self::ctf_analyse_fixed_in_set`]).
+    /// 1. A set with all its components fixed returns at once. With no set in the analysis (+56 and +64 are null, thus
+    ///    `in_set_analysis` is `false`) and a fixed member (slot 87, `contains_fixed`): `analyse_fixed_in_set`
+    ///    ([`Self::ctf_analyse_fixed_in_set`]).
     /// 2. L0 is the count of the member lines with a component of 0x41 and of 5 ([`Self::ctf_set_fixed_lines`]).
     /// 3. Each free member (+140 is not 0), from the head of the member list: each of its active bonds, from the head,
     ///    whose d node is not a dimension (or is rigid, with the manager globals byte +235), has no bit 1 of +296, and
@@ -94,7 +95,13 @@ impl<F: Application> System<F> {
     /// (`between_rigid`), for the paths of [`Self::ctf_analyse_set_bond`] and
     /// [`Self::ctf_solve_set_simultaneous_case`] that the port does not have, and for a star node at the other end of
     /// a bond of a member: task K.3.
-    pub(super) fn ctf_analyse_set(&mut self, set: Id<GNode>, solved: &mut Vec<Id<GNode>>, used: &mut Vec<Id<DNode>>) {
+    pub(super) fn ctf_analyse_set(
+        &mut self,
+        set: Id<GNode>,
+        in_set_analysis: bool,
+        solved: &mut Vec<Id<GNode>>,
+        used: &mut Vec<Id<DNode>>,
+    ) {
         if self.ctf_all_components_fixed(set) {
             return;
         }
@@ -104,7 +111,7 @@ impl<F: Application> System<F> {
                 0x4f_8540,
             );
         }
-        if self.app_set_data(set).fixed_members > 0 {
+        if !in_set_analysis && self.app_set_data(set).fixed_members > 0 {
             self.ctf_analyse_fixed_in_set(set);
         }
         let lines0 = self.ctf_set_fixed_lines(set);
