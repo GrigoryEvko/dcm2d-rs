@@ -290,6 +290,7 @@ impl<F: Application> System<F> {
             .chain(&plan.symmetry_identical_loops)
             .chain(&plan.symmetry_star_loops)
             .chain(plan.repeating_symmetric_loops.iter().map(|r| &r.members))
+            .chain(&plan.half_hotdog_loops)
         {
             push(self, ds(members));
         }

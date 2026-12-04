@@ -89,7 +89,7 @@ fn st_prune_imply_er_case_3(a1: &BondData, a2: &BondData) -> bool {
 /// # Panics
 ///
 /// As [`touch_point`].
-fn st_implied_parallel_case_1(a1: &BondData, a2: &BondData) -> bool {
+pub(crate) fn st_implied_parallel_case_1(a1: &BondData, a2: &BondData) -> bool {
     let linear = a1.globals.linear;
     let c1 = a1.moving().value(a1.view());
     let c2 = a2.moving().value(a2.view());
@@ -496,7 +496,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an error of slot 36 (a case that the port does not have): task C.1gp.
-    fn parallel_contradiction(&mut self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn parallel_contradiction(&mut self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let (Ok(Some(x)), Ok(Some(y))) = (self.direction_class(a), self.direction_class(b)) else {
             return false;
         };
@@ -511,7 +511,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::causes_tc_contradiction(b, EQUAL_RADIUS)` (0x5e6ac0) of the circle `a`: with the two internal
     /// freedoms of the component 2 (the radius, the index 0), `!DCM2_internal_freedom::can_be_merged` (0x65ebc0).
     /// Without one of them, `false`. O(1).
-    fn equal_radius_contradiction(&self, a: Id<GNode>, b: Id<GNode>, tt: u8) -> bool {
+    pub(crate) fn equal_radius_contradiction(&self, a: Id<GNode>, b: Id<GNode>, tt: u8) -> bool {
         match (
             self.internal_freedom_of(a, RADIUS, tt),
             self.internal_freedom_of(b, RADIUS, tt),

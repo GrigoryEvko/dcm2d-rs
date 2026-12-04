@@ -166,6 +166,10 @@ pub struct PlanState {
     /// the loop list of the partition (+256): refer to [`super::zero_radii::ZeroRadiusLoop`]. `clean_up_nodes`
     /// (0x640850) empties the loop list.
     pub zero_radius_loops: Vec<super::zero_radii::ZeroRadiusLoop>,
+    /// The `DCM2_constraint_loop` objects ("imply_half_hotdogs") that `DCM2_imply_half_hotdogs` (0xa0e6c0) and its
+    /// `add_constraint_loop` (0x9fb1f0) put into the loop list of the partition (+256): the d nodes of the adds and
+    /// of the paths, each path read after the make. `clean_up_nodes` (0x640850) empties the loop list.
+    pub half_hotdog_loops: Vec<Vec<Id<super::nodes::DNode>>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

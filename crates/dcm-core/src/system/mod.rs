@@ -75,6 +75,7 @@ pub mod external_equal;
 pub mod failure;
 pub mod g2;
 pub mod graph_rules;
+pub mod half_hotdogs;
 pub mod help_parameters;
 pub mod help_point;
 pub mod interface;
