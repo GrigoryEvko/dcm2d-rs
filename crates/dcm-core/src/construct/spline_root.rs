@@ -1588,21 +1588,16 @@ pub fn spline_relaxed_hps(
 }
 
 /// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of a spline, a conic, or a
-/// parametric curve: P at `parameter(true)` (slot 61 with `true`, the side 2, and P only, [`curve_point`]). O(p²) in
-/// the degree.
+/// parametric curve: P at the parameter of `vector` ([`HelpParameter::vector_parameter`] with `true`: in the states 6
+/// and 9 the parameter of slot 0 is not subtracted) with slot 61 (`true`, the side 2, and P only, [`curve_point`]).
+/// O(p²) in the degree.
 ///
 /// # Panics
 ///
-/// For the states 6 and 9, where the parameter of `vector` does not subtract the parameter of slot 0 (task B.3), and
-/// for the panics of [`curve_point`].
+/// For the panics of [`curve_point`].
 #[must_use]
 pub fn help_parameter_point(curve: &BondGeometry, help: &HelpParameter, ctx: &ViewContext) -> Vec2 {
-    assert!(
-        !matches!(ctx.state.0, 6 | 9),
-        "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
-        ctx.state.0
-    );
-    curve_point(curve, ctx, help.parameter(ctx.state, true), PN_DEFAULT)
+    curve_point(curve, ctx, help.vector_parameter(ctx.state, true), PN_DEFAULT)
 }
 
 /// P at the parameter `t` of a parametric curve: slot 61 with `transformed`, the side `side`, and only the output P
