@@ -113,8 +113,11 @@ impl<F: Application> System<F> {
         node.classes[1] = concentric;
         node.identity_class = identity;
         node.depth = depth;
+        // `DCM2_g_node::set_s_index(data)` (0x901f30): the copy of the s index data of the parent, and the mask
+        // 0x20000000 of +488.
         node.s_index = s_index;
         node.s_index_case = case;
+        node.flags |= super::resolve::S_INDEX_SET;
         for m in self.set_members(g) {
             if !self.no_really_active(m) || self.unresolved_offsets(m) {
                 self.make_member_split_child(p, m, members);

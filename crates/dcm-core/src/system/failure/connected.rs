@@ -1769,11 +1769,18 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// The d nodes that `d_hit` of `DCM2_not_changed_data` and of `DCM2_reset_transforms_data` always accepts: the
-    /// types 72, 13, and 17, and the d nodes with bit 13 of the flag word +296. The equal size (+288) is null. O(1).
+    /// The d nodes that `d_hit` of `DCM2_not_changed_data` and of `DCM2_reset_transforms_data` always accepts: an
+    /// internal equal dimension (`an_internal_equal_dimension`, 0x40b6e0: the equal handler +288 is not null), the
+    /// types 72, 13, and 17, and the d nodes with bit 13 of the flag word +296. O(1).
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 27138: the walk of `not_changed` after the failure of a
+    /// compute goes from the line app#25 through the passive internal distance cn 119 of an `EQUAL_DISTANCE` to the
+    /// point app#29, which gets the status 10.
     fn always_hit(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
-        ALWAYS_HIT_TYPES.contains(&node.kind.0) || node.flags & ALWAYS_HIT_FLAG != 0
+        self.an_internal_equal_dimension(d)
+            || ALWAYS_HIT_TYPES.contains(&node.kind.0)
+            || node.flags & ALWAYS_HIT_FLAG != 0
     }
 
     /// `DCM2_g_node::set_not_changed(reset)` (slot 69, 0x5e6fa0). O(r) in the active radius bonds.
