@@ -60,7 +60,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Where [`Self::directed_node`] and [`Self::make_drag_line`] panic.
+    /// Where [`Self::make_drag_line`] panics.
     pub fn make_rotating_line(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> Id<DNode> {
         let node = self.directed_node(g, "make_rotating_line (0x4322c0)");
         self.make_drag_line(g, node, DragLine::Rotating, a1, a2)

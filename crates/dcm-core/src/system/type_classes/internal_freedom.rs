@@ -50,6 +50,9 @@ const MINOR_RADIUS: i32 = 11;
 const PATTERN_VALUE: i32 = 27;
 /// Bit 27 of the g node flag word +488 (bit 3 of the byte +491), which `unmovable_without_dragged` (0x5e66e0) reads
 const UNMOVABLE_BIT_491: u32 = 0x0800_0000;
+
+/// The internal status that `DCM2_r_node::prune` (0x942a40) writes
+const R_PRUNED: i32 = 11;
 /// `CSWTCH.638` (0xb87e40, read with `gdb` on the file): the count of the constrainable internal freedoms of each
 /// geometry type 2 thru 25 (`DCM2_g_node::n_constrainable_internal_freedoms`, 0x27eb50)
 const CONSTRAINABLE_COUNTS: [usize; 24] = [1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 2];
@@ -511,13 +514,29 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::unmovable_without_dragged()` (0x5e66e0, slot 95) of a node of a partition list. O(1).
+    /// Slot 95 of a g node (`unmovable_without_dragged()`). O(1), or O(m) for a set.
     ///
-    /// A fixed node (+140 = 0) with no bit 27 of +488 (bit 3 of the byte +491) gives `true` for the drag status 0, 4,
-    /// or 9 or more (0x5e679d: `ja` on the status, and on the status minus 5). Each other case goes to the slots 10 and
-    /// 7 of the list of the node, which give `false` and null for a partition list: the result is `false`.
+    /// - A set g node (`DCM2_set_g_node::unmovable_without_dragged`, 0x95d720, the same slot in each set class):
+    ///   [`Self::set_unmovable_without_dragged`].
+    /// - Each other node (`DCM2_g_node::unmovable_without_dragged`, 0x5e66e0): `true` if [`Self::fixed_not_dragged`].
+    ///   Else the slots 10 and 7 of the list of the node give its set (null for a partition list, thus `false`). A
+    ///   member of a set gives slot 95 of its set.
     #[must_use]
     pub fn unmovable_without_dragged(&self, g: Id<GNode>) -> bool {
+        if self.is_app_set(g) {
+            return self.set_unmovable_without_dragged(g);
+        }
+        if self.fixed_not_dragged(g) {
+            return true;
+        }
+        self.my_set(g)
+            .is_some_and(|set| set != g && self.unmovable_without_dragged(set))
+    }
+
+    /// `DCM2_g_node::fixed_not_dragged()` (0x5e3640): a fixed node (+140 = 0) with no bit 27 of +488 (bit 3 of the
+    /// byte +491) and the drag status 0, 4, or 9 or more (`ja` on the status, and on the status minus 5). O(1).
+    #[must_use]
+    pub fn fixed_not_dragged(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.fixed != FixedState::FIXED || node.flags & UNMOVABLE_BIT_491 != 0 {
             return false;
@@ -721,20 +740,22 @@ impl<F: Application> System<F> {
     ///    a first measured member the equivalence path between the two members gets its equal radius pruned. Then V
     ///    becomes M.
     /// 2. For another member, each of its first (active count) radius bonds with an r node of the type of the member,
-    ///    with no variable and with the rigid bit, gives the value of the r node (slot 95). The first value becomes V.
-    ///    Else the r node goes onto the stack if `|value − V|` is not more than T, and each member gets
-    ///    `force_contradicted` if it is.
+    ///    with no variable and with the rigid bit, gives the value of the r node (slot 95, `r_solved_value`).
+    ///    The first value becomes V, and the r node waits (v53). Else the r node goes onto the stack if `|value − V|`
+    ///    is not more than T, and each member gets `force_contradicted` if it is (the walk continues).
     ///
-    /// Then each r node of the stack gets `set_status(14)`, and with a value each circular pattern member gets
+    /// A measured member that agrees with V pushes the waiting r node onto the stack, if there is one, in place of
+    /// the prune of the equivalence path. Then each r node of the stack, from the top, gets slot 58 (`prune(14)`:
+    /// the passify of its radius bond and the status 11). With a waiting r node, `collect_constraint_loops(1)` makes
+    /// a constraint loop for each of them. With a value each circular pattern member gets
     /// `prune_circular_pattern_angles(V)`. Measured with `gdb` in the CAD seeds 2297, 3370, 23936, 25461, and 29307:
     /// each internal freedom with the state 3 has one member, a fixed circle or a fixed ellipse, and its prune changes
     /// nothing.
     ///
     /// # Panics
     ///
-    /// For a rigid r node (the value of slot 95 in this walk), for the stack of r nodes (`set_status(14)` of an r
-    /// node), and for a circular pattern member (`prune_circular_pattern_angles`): task B.5, part t. And for a
-    /// measured member with no measured value ([`Self::present_internal_freedom`]).
+    /// For the constraint loop of a waiting r node and for a circular pattern member (`prune_circular_pattern_angles`):
+    /// task B.5, part t. And for a measured member with no measured value ([`Self::present_internal_freedom`]).
     pub fn prune_internal_freedom(&mut self, f: Id<InternalFreedom>) {
         let freedom = &self.type_classes.freedoms[f];
         if freedom.value.state != FcState::Fixed {
@@ -748,15 +769,25 @@ impl<F: Application> System<F> {
         };
         let members = freedom.members.clone();
         let mut value: Option<f64> = None;
-        // The first measured member (v52).
+        // The first measured member (v52), the first rigid r node that waits for a second value (v53), and the stack of
+        // the redundant r nodes (a `Vec` with its top at the end).
         let mut first_member: Option<Id<GNode>> = None;
+        let mut first_r: Option<Id<RNode>> = None;
+        let mut redundant: Vec<Id<RNode>> = Vec::new();
         for member in &members {
             let g = member.g;
             if !self.unmovable(g) && self.my_set(g).is_none() {
-                assert!(
-                    !self.has_rigid_r_node(g, member.dim),
-                    "the value of a rigid r node in DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
-                );
+                for r in self.rigid_r_nodes_of(g, member.dim) {
+                    let v = self.r_solved_value(r);
+                    match value {
+                        None => {
+                            first_r = Some(r);
+                            value = Some(v);
+                        }
+                        Some(first) if jbe((v - first).abs(), tolerance) => redundant.push(r),
+                        Some(_) => self.contradict_members(f),
+                    }
+                }
                 continue;
             }
             let measured = self
@@ -770,6 +801,11 @@ impl<F: Application> System<F> {
             if !jbe((measured - first).abs(), tolerance) {
                 self.contradict_members(f);
                 break;
+            }
+            if let Some(r) = first_r.take() {
+                redundant.push(r);
+                value = Some(measured);
+                continue;
             }
             // `stack_equivalence_path(v52, g, DCM2_g_component(dim), stack, true, false, false)`: the first d node of
             // the type 12 (EQUAL_RADIUS) from the top of the stack gets slot 58 (`prune(14)`). The component of the
@@ -798,6 +834,19 @@ impl<F: Application> System<F> {
             }
             value = Some(measured);
         }
+        // LABEL_19: each r node of the stack, from the top, gets slot 58 (`prune(14)`, `DCM2_r_node::prune` 0x942a40).
+        while let Some(r) = redundant.pop() {
+            let bond = self.r_nodes[r].bond;
+            self.passify_radius_bond(bond);
+            self.set_r_status(r, R_PRUNED);
+            if let Some(first) = first_r {
+                let p = self.partition_of(self.r_nodes[first].g_node);
+                assert!(
+                    !self.collect_constraint_loops(p, 1),
+                    "the constraint loop of DCM2_internal_freedom::prune (0x65ed10) comes with task B.5, part t"
+                );
+            }
+        }
         if value.is_some() {
             assert!(
                 members
@@ -808,24 +857,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `true` if one of the first (active count) radius bonds of `g` from the head has an r node of the type `dim` with
-    /// the rigid bit (+232 bit 0). An r node of the port has no variable (+128). O(r) for r radius bonds.
-    fn has_rigid_r_node(&self, g: Id<GNode>, dim: i32) -> bool {
+    /// The r nodes of the first (active count) radius bonds of `g`, from the head, with the type `dim`, no variable
+    /// (+128), and the rigid bit (+232 bit 0). O(r) for r radius bonds.
+    fn rigid_r_nodes_of(&self, g: Id<GNode>, dim: i32) -> Vec<Id<RNode>> {
+        let mut out = Vec::new();
         let Some(list) = self.g_nodes[g].radius_bonds else {
-            return false;
+            return out;
         };
         let mut h = self.radius_bond_lists[list].head();
         let mut i = 0;
         while i < self.g_nodes[g].radius_bond_counts.0[0] {
             let Some(cur) = h else { break };
-            let r = &self.r_nodes[self.radius_bonds[cur].r_node];
-            if r.kind.0 == dim && r.rigid {
-                return true;
+            let rn = self.radius_bonds[cur].r_node;
+            let r = &self.r_nodes[rn];
+            if r.kind.0 == dim && r.variable.is_none() && r.rigid {
+                out.push(rn);
             }
             h = self.radius_bonds[cur].links.next();
             i += 1;
         }
-        false
+        out
     }
 
     /// `merge_dependent_classes()` (0x280d00): [`Self::merge_point_dependent_classes`] of each class of the table 1

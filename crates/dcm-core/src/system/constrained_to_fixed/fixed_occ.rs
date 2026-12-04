@@ -111,8 +111,11 @@ impl<F: Application> System<F> {
     /// The original runs this part also with no fixed g node (the global data +0 is 0).
     ///
     /// With a set count in the global data (+104 thru +116), the block of the sets ([`Self::fo_set_pre_resolve`] and
-    /// [`Self::fo_analyse_sets`]) comes first, and the walk skips the pre-resolved nodes (the flag v325, the test at
-    /// the decompiled line 894). `fixed_sets` holds the sets that have all their components fixed at the end of the
+    /// [`Self::fo_analyse_sets`]) comes first. The destructor at the decompiled line 881 clears the flag of the
+    /// pre-resolved nodes, and the walk tests only its own flag (line 894, the same stack variable v325 of a new
+    /// `DCM2_auto_reset_flag`). Thus the walk also visits the pre-resolved nodes: measured with `gdb` in the `wide`
+    /// model of the seed 16, the pre-resolved node (the flag write at 0x4fd56a) is the first node of the walk (the call
+    /// of `set_flag_on_identicals` at 0x4fc517). `fixed_sets` holds the sets that have all their components fixed at the end of the
     /// analysis (the flag v323). After `fixed_occ_case_7`, [`Self::fo_set_member_identicals`].
     ///
     /// # Panics
@@ -132,16 +135,13 @@ impl<F: Application> System<F> {
             return;
         }
         let sets = data.sets != 0 || data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets != 0;
-        let pre_resolved = if sets {
+        if sets {
             let pre_resolved = self.fo_set_pre_resolve(p);
             self.fo_analyse_sets(p, between, &pre_resolved, fixed_sets);
-            pre_resolved
-        } else {
-            HashSet::new()
-        };
+        }
         let mut walked = HashSet::new();
         for &g in &nodes {
-            if walked.contains(&g) || pre_resolved.contains(&g) {
+            if walked.contains(&g) {
                 continue;
             }
             self.ctf_set_flag_on_identicals(g, None, false, &mut walked);
