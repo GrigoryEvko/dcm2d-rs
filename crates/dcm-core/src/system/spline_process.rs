@@ -1154,9 +1154,11 @@ mod tests {
             assert_eq!(s.d_nodes[d].flags & 2, 2);
             assert!(s.bonds[s.d_nodes[d].bonds[0]].passive);
         }
-        // The clean up puts the members at the position of the set, in the sequence of the member list.
+        // The clean up puts each member, from the head of the member list, at the head of the list of the set. The
+        // loops of `clean_up_nodes` then reverse the sequence again.
         s.clean_up_set(set);
         assert!(!s.g_nodes.contains(set));
+        expected.reverse();
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown)[..5], expected[..]);
         assert_eq!(s.my_set(g), None);
     }

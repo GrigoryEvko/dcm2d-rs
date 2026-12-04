@@ -129,16 +129,18 @@ impl<F: Application> System<F> {
     ///    members get it first, then the base function clears bit 0 of the geometry byte +372 (slot 41). The split sets
     ///    of `stack_all_split_sets` (0x604bf0) are only the set itself, which the loop skips.
     ///
-    /// The code 0 of a uni- or a bi-scalable set gives `false` with no change. A rigid set (0x966aa0) with a code that
-    /// is not 4 gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21. The codes 16 and
-    /// 17 go to [`Self::set_split_off_one_point`], and 18 and 19 to [`Self::set_split_off_two_point`] (the angle flag
-    /// is set for 17 and 19).
+    /// A uni- or a bi-scalable set takes the code 23 as the code 4. A rigid or a scalable set with a code that is not 4
+    /// gives `false` if the manager globals byte +239 is clear or the code is not 16 thru 21 (`split_off_set`,
+    /// 0x966c80). A uni- or a bi-scalable set gives `false` for each other code that is not 16 thru 18. The codes 16
+    /// and 17 go to [`Self::set_split_off_one_point`], and 18 and 19 to [`Self::set_split_off_two_point`] (the angle
+    /// flag is set for 17 and 19). A set with members goes to [`Self::rigid_set_resolve`] or to
+    /// [`Self::scalable_set_resolve`].
     ///
     /// # Panics
     ///
     /// For a scalable set after the equal parameter pruner (bit 1 of +488), for the codes 20 (`split_off_line_set`,
-    /// 0x962dc0) and 21 (`unsplit_translation_only`, 0x95f120) of a rigid set, for each code of a scalable set that is
-    /// not 4 (`split_off_set`, 0x966c80), for a scalable set with members, and where the split functions panic.
+    /// 0x962dc0) and 21 (`unsplit_translation_only`, 0x95f120), and where the split functions and the resolve of a set
+    /// with members panic.
     pub(crate) fn set_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let _ = unknown;
         let kind = self.app_set_data(g).kind;
@@ -147,17 +149,17 @@ impl<F: Application> System<F> {
             "the equal parameter pruner of DCM2_scalable_set_g_node::resolve (0x73bee0) comes with task C.1ev"
         );
         let code = self.set_resolvable(g);
-        if code == 0 && kind.anisotropic() {
-            return false;
-        }
-        // `DCM2_set_g_node::resolve` (0x966aa0) and `split_off_set` (0x966c80, which the resolve of a scalable set,
-        // 0x73bee0, calls): with a code that is not 4, the manager globals byte +239 (`DCM2_set_do_splitting`) clear
-        // gives 0, and a code that is not 16 thru 21 gives 0.
-        let splits = matches!(kind, SetKind::Rigid | SetKind::Scalable);
-        if splits && code != 4 && (!self.globals.decompose_before_numeric || !(16..=21).contains(&code)) {
-            return false;
-        }
-        if splits && code != 4 {
+        // The complete resolve: the code 4, and also the code 23 of a uni- or a bi-scalable set (0x2751a0).
+        let complete = code == 4 || (kind.anisotropic() && code == 23);
+        if !complete {
+            // `DCM2_set_g_node::resolve` (0x966aa0) and the resolve of a scalable set (0x73bee0) give each code that
+            // is not 4 to `split_off_set` (0x966c80). The resolve of a uni- or a bi-scalable set (0x2751a0) gives
+            // only the codes 16 thru 18 to it, and 0 for each other code. `split_off_set` gives 0 if the manager
+            // globals byte +239 (`DCM2_set_do_splitting`) is clear, or for a code that is not 16 thru 21.
+            let limit = if kind.anisotropic() { 18 } else { 21 };
+            if !self.globals.decompose_before_numeric || !(16..=limit).contains(&code) {
+                return false;
+            }
             return match code {
                 16 | 17 => self.set_split_off_one_point(p, g, code == 17, unknown),
                 18 | 19 => self.set_split_off_two_point(p, g, code == 19, unknown),
@@ -171,17 +173,12 @@ impl<F: Application> System<F> {
                 ),
             };
         }
-        assert!(
-            code == 4,
-            "DCM2_set_g_node::split_off_set (0x966c80) with the code {code} comes with task C.1ev"
-        );
         if !self.set_members(g).is_empty() {
-            assert!(
-                kind == SetKind::Rigid,
-                "the resolve of a scalable set with members (DCM2_scalable_set_g_node::resolve 0x73bee0, \
-                 DCM2_ani_scalable_set_g_node::resolve 0x2751a0) comes with task C.1jd"
-            );
-            self.rigid_set_resolve(p, g, unknown);
+            if kind == SetKind::Rigid {
+                self.rigid_set_resolve(p, g, unknown);
+            } else {
+                self.scalable_set_resolve(p, g, unknown);
+            }
             return true;
         }
         self.g_nodes[g].root_number = 0;

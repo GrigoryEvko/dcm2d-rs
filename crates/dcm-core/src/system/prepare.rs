@@ -945,27 +945,49 @@ impl<F: Application> System<F> {
                 |nodes, lists, node, target| move_to_list(nodes, lists, node, target, None),
             );
         }
-        // The loop "gtemp" calls slot 255 of each node from the head of the unknown list: for a set g node,
-        // `restore_set_members` (0x95d290). The other g node classes have an empty slot 255 (0x5e8270).
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+        self.clean_up_g_lists(unknown);
+        self.set_lists_undo_for_dynamic(p);
+    }
+
+    /// The three loops of the g nodes at the end of `clean_up_nodes` (0x640850, the decompiled lines 97 thru 145),
+    /// with the two temporary lists "gtemp" and "gtemp2". O(n) in the nodes, plus their clean up.
+    ///
+    /// 1. "gtemp": while the unknown list is not empty, its head gets slot 255 (for a set g node
+    ///    `restore_set_members`, 0x95d290, else the empty 0x5e8270), and then goes to the head of "gtemp". Thus
+    ///    "gtemp" has the reverse sequence of the unknown list.
+    /// 2. "gtemp2": while "gtemp" is not empty, its tail goes to the head of "gtemp2", and a set g node (the geometry
+    ///    type bits 0x4000380) gets slot 37 ([`Self::clean_up_set`]). The clean up of a set puts each member, from
+    ///    the head of the member list, at the head of "gtemp2".
+    /// 3. While "gtemp2" is not empty, its head goes to the head of the unknown list, and a node that is not a set g
+    ///    node gets slot 37 ([`Self::clean_up_listed_g_node`]).
+    ///
+    /// Thus the unknown list keeps its sequence, and the members of an erased set take the position of the set, in
+    /// the sequence of the member list. `gdb` measured the wide model of the seed 4984: an internal set at the head of
+    /// the unknown list gives its members first, and the line 11 after them.
+    fn clean_up_g_lists(&mut self, unknown: Id<NodeList<GNode>>) {
+        let gtemp = self.g_lists.insert(NodeList::new());
+        while let Some(g) = self.g_lists[unknown].head() {
             if self.is_app_set(g) {
                 self.restore_members_of_set(g);
             }
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(gtemp), None);
         }
-        // The loop "gtemp2" of the original takes the nodes from the head of the unknown list (through "gtemp"), and
-        // calls slot 37 of each set g node there: refer to `clean_up_set`. The members of an internal set take the
-        // position of the set.
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if self.is_app_set(g) {
-                self.clean_up_set(g);
+        let gtemp2 = self.g_lists.insert(NodeList::new());
+        while let Some(head) = self.g_lists[gtemp].head() {
+            let tail = self.g_nodes[head].links.prev().unwrap_or(head);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, tail, Some(gtemp2), None);
+            if self.is_app_set(tail) {
+                self.clean_up_set(tail);
             }
         }
-        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown).into_iter().rev() {
+        while let Some(g) = self.g_lists[gtemp2].head() {
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
             if !self.is_app_set(g) {
                 self.clean_up_listed_g_node(g);
             }
         }
-        self.set_lists_undo_for_dynamic(p);
+        self.g_lists.remove(gtemp);
+        self.g_lists.remove(gtemp2);
     }
 
     /// Slot 37 of a node of the unknown list in step 5 of [`Self::clean_up_nodes`]. O(b) in the bonds of the node.

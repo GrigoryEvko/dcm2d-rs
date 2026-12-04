@@ -112,14 +112,6 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The renormalised d nodes: slot 251 (`unresolvable_renormalised_bond`) and slot 252
-    /// (`always_resolvable_renormalised_bond`, 0x4004b0) are `false` unless slot 82 (`renormalised`) is `true`.
-    fn stop_at_renormalised(&self, d: Id<DNode>, address: u32) {
-        if self.d_directed(d) {
-            not_ported("a renormalised d node (the slots 251 and 252)", address);
-        }
-    }
-
     /// Slot 204 (`angle(a1)`) of a d node: refer to [`Self::slot_204_angle`]. With `a1`, the base function
     /// (0x3fe120) also accepts the types 49 and 73.
     ///
@@ -186,7 +178,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a renormalised d node, for the deduced scaling centre, and for `angle(true)` of a star d node.
+    /// For the deduced scaling centre, and for `angle(true)` of a star d node.
+    ///
+    /// The renormalised d nodes: before the type 49, a d node of slot 251 (`unresolvable_renormalised_bond`) gives 0
+    /// if the byte +528 of its marker is clear, else it adds 1 to the count N of the renormalised bonds. A d node of
+    /// slot 252 (`always_resolvable_renormalised_bond`) gives 4. After the walk, N = 2 gives 21 for a free set with one
+    /// angle, one part, and one row, and each other N that is not 0 gives 0.
     pub(crate) fn scalable_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         const ADDRESS: u32 = 0x73_3250;
         let node = &self.g_nodes[set];
@@ -220,7 +217,17 @@ impl<F: Application> System<F> {
                 if (matches!(t, 66 | 15 | 24) && dependee) || !set_free {
                     return 0;
                 }
-                self.stop_at_renormalised(d, ADDRESS);
+                if self.unresolvable_renormalised_bond(d) {
+                    // The byte +528 of the marker (+328) of the renormalised d node (slot 161).
+                    if !self.renormalised_marker_angles(d) {
+                        return 0;
+                    }
+                    c.renormalised += 1;
+                    continue;
+                }
+                if self.always_resolvable_renormalised_bond(d) {
+                    return 4;
+                }
                 if t == 49 {
                     c.angles += 1;
                     c.last_angle = Some(d);
@@ -289,6 +296,12 @@ impl<F: Application> System<F> {
         if !set_free && c.parts.count != 0 {
             return 0;
         }
+        // The renormalised bonds of slot 251 (v90): two of them give 21 for a free set with one angle, one part, and
+        // one row. Each other count that is not 0 gives 0.
+        if c.renormalised != 0 {
+            let line_set = set_free && c.angles == 1 && c.parts.count == 1 && c.rows == 1 && c.renormalised == 2;
+            return if line_set { 21 } else { 0 };
+        }
         let mut split = c.parts.count;
         if c.angles > 0 && c.parts.count <= 2 {
             split = self.scalable_set_angle_walk(&members, &mut c);
@@ -339,10 +352,8 @@ impl<F: Application> System<F> {
     /// The tail of 0x733250 after the walks (`LABEL_144` and the labels after it). O(m) for the freedoms.
     ///
     /// The free freedoms (T, Q, K) are the translations, the rotations, and the scales of
-    /// `DCM2_non_rigid_set::fixed_freedoms(&free, &fixed, true)` ([`Self::non_rigid_set_freedoms`]). The member walk
-    /// of the original counts the renormalised bonds (slot 251): two give 21 for a free set with one angle, one part,
-    /// and one row, and each other count that is not 0 gives 0. The port stops at a renormalised d node, thus the
-    /// count is 0 here.
+    /// `DCM2_non_rigid_set::fixed_freedoms(&free, &fixed, true)` ([`Self::non_rigid_set_freedoms`]). The caller
+    /// returns before this function for a count of renormalised bonds (slot 251) that is not 0.
     ///
     /// - With a fixed shape: I more than T, or R + A more than Q + K, gives 0. Then the general test.
     /// - An angle with the bit 0 of +228 gives 0 (no such d node in the port).
@@ -448,8 +459,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a renormalised d node, for the deduced scaling centre, for the numeric test of the code 23, and for the
-    /// panics of the equal size walk.
+    /// For the deduced scaling centre, for the numeric test of the code 23, and for the panics of the equal size walk.
+    ///
+    /// A d node of slot 251 (`unresolvable_renormalised_bond`) gives 0. A d node of slot 252
+    /// (`always_resolvable_renormalised_bond`) ends the walk of the members, and the tail reads the counts.
     pub(crate) fn ani_scalable_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         const ADDRESS: u32 = 0x27_6190;
         let centre = self.scaling_centre_set(set, ADDRESS);
@@ -465,7 +478,7 @@ impl<F: Application> System<F> {
         };
         let mut c = ScalableCounts::default();
         let mut seen = HashSet::new();
-        for &m in &members {
+        'walk: for &m in &members {
             if self.unresolved_offsets(m) {
                 return 0;
             }
@@ -483,7 +496,13 @@ impl<F: Application> System<F> {
                 if (matches!(t, 15 | 24 | 66) && self.d_dependee(d) == Some(m)) || !set_free {
                     return 0;
                 }
-                self.stop_at_renormalised(d, ADDRESS);
+                if self.unresolvable_renormalised_bond(d) {
+                    return 0;
+                }
+                // Slot 252 ends the walk of the members (`LABEL_63`): the tail reads the counts as they are.
+                if self.always_resolvable_renormalised_bond(d) {
+                    break 'walk;
+                }
                 if self.within_set(d) {
                     if !self.valid_within_scalable_set(d) || !self.ani_scaling_bond(set, d) {
                         return 0;
