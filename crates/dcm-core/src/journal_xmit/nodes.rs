@@ -14,6 +14,7 @@
 //! dimensions. Each other part stops with a named panic (task B.7, part b).
 
 use d3u::geom::Vec2;
+use d3u::journal::{xmit_double_text, xmit_signed_double_text};
 use dcm_frustum::app::Application;
 use dcm_types::handles::AnyNode;
 use dcm_types::texts;
@@ -22,10 +23,12 @@ use super::Lines;
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::GeometryKind;
+use crate::model::view::ApplyState;
 use crate::system::System;
 use crate::system::delete::{d_handle, g_handle, r_handle};
+use crate::system::e_node::{ENode, EType};
 use crate::system::edit::status_slot;
-use crate::system::nodes::{DNode, FixedState, GNode, RNode};
+use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use crate::system::queries::Walked;
 
 /// The type bits of the nodes that are not geometries (0xA703800): the variables and the internal nodes.
@@ -97,6 +100,8 @@ enum Tagged {
     D(Id<DNode>),
     /// An r node
     R(Id<RNode>),
+    /// An e node
+    E(Id<ENode>),
 }
 
 /// The state of `DCM2_debug_xmit` that the node writers use: the output, the counters, and the tag list (+56).
@@ -113,11 +118,18 @@ pub(super) struct Writer<'w, 'o, F> {
     picking: i32,
     /// The tags of `set_tag`: each node has the first tag that it got
     tags: Vec<(Tagged, i32)>,
+    /// The row counter of the variables and the equations (+48): the second coordinate of their positions is
+    /// 128 − 6 · row. The initial value is 0
+    row: i32,
+    /// The variables of `set_lists` (+152, the count at +144) in the sequence of their creation numbers: the name of
+    /// a variable is `v` and its place from 1
+    variables: Vec<Id<GNode>>,
 }
 
 impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
-    /// Make the writer of `initialise` (0x337830): the counters +20, +24, and +28 start at 1.
-    pub(super) fn new(s: &'w mut System<F>, lines: &'w mut Lines<'o>) -> Self {
+    /// Make the writer of `initialise` (0x337830): the counters +20, +24, and +28 start at 1, and the row counter +48
+    /// at 0. `variables` is the array of the variables of `set_lists`.
+    pub(super) fn new(s: &'w mut System<F>, lines: &'w mut Lines<'o>, variables: Vec<Id<GNode>>) -> Self {
         Self {
             s,
             lines,
@@ -125,7 +137,25 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             tag: 1,
             picking: 1,
             tags: Vec::new(),
+            row: 0,
+            variables,
         }
+    }
+
+    /// Take the next row (+48).
+    fn next_row(&mut self) -> i32 {
+        let row = self.row;
+        self.row += 1;
+        row
+    }
+
+    /// The place from 1 of the variable `v` in the array of the variables (+152), or 0 (the loops of
+    /// `write_variable`, 0x342db8, and `get_expression`, 0x342060). O(n) in the variables.
+    fn variable_index(&self, v: Id<GNode>) -> i32 {
+        self.variables
+            .iter()
+            .position(|&known| known == v)
+            .map_or(0, |index| i32::try_from(index + 1).unwrap_or(i32::MAX))
     }
 
     /// Take the next tag (+24).
@@ -338,15 +368,33 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 not_ported("the members of a set of xmit_gnodes (0x348be0)");
             }
         }
-        nodes.to_vec()
+        // The variables (+152) with no dimension (+528) come after the plain nodes (the loop at LABEL_34). A
+        // variable of an interpolation condition (+536) has no form in the port.
+        let free = self
+            .variables
+            .iter()
+            .copied()
+            .filter(|&v| self.s.is_public_variable(v) && self.s.public_variable(v).dimension.is_none());
+        nodes.iter().copied().chain(free).collect()
     }
 
-    /// `xmit_gnodes(globals)` (0x348be0) for the g nodes of `set_lists` in the sequence of their creation numbers.
+    /// `xmit_gnodes(globals)` (0x348be0) for the g nodes of `set_lists` in the sequence of their creation numbers,
+    /// then the free variables.
     pub(super) fn g_nodes(&mut self, nodes: &[Id<GNode>]) {
         for g in self.g_order(nodes) {
+            if self.s.is_variable_g(g) {
+                // Slot 310 (`variable_g`) gives the node: `write_variable(v, position, row)`, its integer, and the
+                // separator.
+                let position = self.next_position();
+                let row = self.next_row();
+                self.write_variable(g, position, row);
+                self.lines.entry_int("FDEBUG_INT", self.s.g_nodes[g].number);
+                self.lines.separator();
+                continue;
+            }
             let geometry = self.s.geometry(g);
-            if geometry.type_bit & NOT_GEOMETRY != 0 || self.s.is_variable_g(g) {
-                not_ported("write_variable (0x342b10) of a variable of xmit_gnodes");
+            if geometry.type_bit & NOT_GEOMETRY != 0 {
+                not_ported("a node that is not a geometry and not a variable of xmit_gnodes (0x348be0)");
             }
             match geometry.kind.0 {
                 0 => self.point_node(g),
@@ -429,6 +477,51 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.separator();
     }
 
+    /// `write_variable(v, position, row)` (0x342b10) of a free variable: the `CLASS POINT` of its place in the picture,
+    /// and the `CLASS VARIABLE` with its labels, its status, its name, and its value.
+    ///
+    /// The place is (100, 128 − 6 · row). The value is `DCM2_variable_g_node::value` (0xb7d720), which reads
+    /// `DCM2_variable::value(true)` (0xb7baa0): with the manager globals byte +146 set, a variable of the application
+    /// asks `variable_start_value` (frustum slot 64), and an internal variable gives its value of the apply state 0.
+    fn write_variable(&mut self, v: Id<GNode>, position: i32, row: i32) {
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS POINT", tag);
+        self.lines.entry_vector("FVALUE", [100.0, 128.0 - f64::from(row) * 6.0]);
+        self.lines.separator();
+        self.set_tag(Tagged::G(v), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS VARIABLE", tag);
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 2);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        let app = self.s.geometry(v).app;
+        self.lines.entry_pointer("USER_LABEL", app.addr());
+        let (bias, weight) = self.resolving_bias(v);
+        if bias & !2 == 0 {
+            let value = if bias == 0 { 1 } else { 2 };
+            let text = text_or_stop(texts::DCM_transform_bias(value), "DCM_transform_bias", value);
+            self.lines.entry_text("TRANSFORM_BIAS", text);
+            self.lines.entry_double("TRANSFORM_BIAS_VALUE", weight);
+        }
+        let label = self.label(crate::system::delete::v_handle(v));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        if let Some(text) = self.text_label(Walked::V(v)) {
+            self.lines.entry_text("TEXT_LABEL", &text);
+        }
+        self.write_g_status(v);
+        let name = format!("v{}", self.variable_index(v));
+        self.lines.entry_text("FNAME", &name);
+        self.lines.entry_int("FPOINT TAG", self.tag - 2);
+        let value = if self.reads_application(v) {
+            self.s.app.variable_start_value(app)
+        } else {
+            self.s.public_variable(v).value_in(ApplyState(0))
+        };
+        self.lines.entry_double("FVALUE", value);
+    }
+
     /// `write_g_node_common(g)` (0x33dc40): the integer of the node, the number of its partition, and its handle.
     fn write_common(&mut self, g: Id<GNode>) {
         let number = self.s.g_nodes[g].number;
@@ -503,18 +596,29 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// `DCM2_g_node::resolving_bias(&weight)` (0x5f60d0) with the manager globals byte +146 set: the `DCM2_res_bias`
     /// and the weight. A free geometry of the application asks the frustum (slot 298, `g_transform_bias`), and the
     /// answer maps through `CSWTCH_2420` (0xb99e48: 0 to 1, 1 to 0, 2 to 2, else 1). A system node, a fixed node, or
-    /// an internal geometry reads its record (+520): 1 with no record.
+    /// an internal geometry reads its record (+520): 1 with no record. A type outside 0xF047F and 26 asks slot 310
+    /// (`variable_g`): a variable tests the internal flag of its own geometry, and slot 298 of a public variable asks
+    /// `v_transform_bias` (`enquire_transform_bias_data_from_frustum`, 0xb7f390). Each other type reads its record.
     fn resolving_bias(&self, g: Id<GNode>) -> (i32, f64) {
         let node = &self.s.g_nodes[g];
         let geometry = self.s.geometry(g);
+        let own = geometry.type_bit & 0x000F_047F != 0 || geometry.kind.0 == 26;
+        let variable = !own && self.s.is_variable_g(g);
         let asks = !self.s.system_node(g)
             && node.fixed != FixedState::FIXED
-            && (geometry.type_bit & 0x000F_047F != 0 || geometry.kind.0 == 26)
+            && (own || variable)
             && !self.s.geometry_internal(g);
         if !asks {
             return node.active_bias.map_or((1, 0.0), |(kind, weight)| (kind, weight));
         }
-        let (bias, weight) = self.s.app.g_transform_bias(geometry.app);
+        let (bias, weight) = if variable {
+            if !self.s.is_public_variable(g) {
+                not_ported("slot 298 of a variable that is not a public variable in resolving_bias (0x5f60d0)");
+            }
+            self.s.app.v_transform_bias(geometry.app)
+        } else {
+            self.s.app.g_transform_bias(geometry.app)
+        };
         let mapped = match bias.0 {
             0 => 1,
             1 => 0,
@@ -738,19 +842,33 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             if kind > 31 {
                 not_ported(&format!("the r node of the type {kind} of xmit_rnodes (0x33ef30)"));
             }
-            if node.variable.is_some() {
-                not_ported("the expression of an r node with a variable (write_expression, 0x33bbc0)");
-            }
             self.radius_node(r);
         }
     }
 
-    /// The r node of `xmit_rnodes` with a type up to 31: the point of its centre, the dimension blocks, and the
-    /// `CLASS DIMENSION`.
+    /// `write_expression(v)` (0x33bbc0): for a node with a variable (`variable_g`), the `CLASS EXPRESSION` with the
+    /// name of the variable. The result is the tag of the class, or 0 with no variable.
+    fn write_expression(&mut self, variable: Option<Id<GNode>>) -> i32 {
+        let Some(v) = variable else {
+            return 0;
+        };
+        let name = format!("v{}", self.variable_index(v));
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS EXPRESSION", tag);
+        self.lines.entry_text("EXPRESSION", &name);
+        self.lines.separator();
+        tag
+    }
+
+    /// The r node of `xmit_rnodes` with a type up to 31: the expression of its variable, the point of its centre,
+    /// the dimension blocks, and the `CLASS DIMENSION`. A variable adds the lines `FEXPRESSION TAG` and
+    /// `FVAR_DEBUG_INT` (the integer of the variable), and the node has no `FRIGID` line.
     fn radius_node(&mut self, r: Id<RNode>) {
         let node = &self.s.r_nodes[r];
         let (number, g, data, app, kind) = (node.number, node.g_node, node.data, node.app, node.kind.0);
+        let variable = node.variable;
         let hr_number = self.s.radius_bonds[node.bond].number;
+        let expression = self.write_expression(variable);
         let tag = self.next_tag();
         self.lines.entry_int("CLASS POINT", tag);
         let bits = self.s.geometry(g).type_bit;
@@ -799,6 +917,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 self.lines.entry_double("DISTANCE", value);
             }
         }
+        if expression != 0 {
+            self.lines.entry_int("FEXPRESSION TAG", expression);
+        }
         self.lines.entry_pointer("USER_LABEL", app.addr());
         let label = self.label(r_handle(r));
         self.lines.entry_pointer("DCM_LABEL", label);
@@ -807,18 +928,184 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
         self.lines.entry_int("FDEBUG_INT", number);
         self.lines.entry_int("FDEBUG_HR_INT", hr_number);
+        if let Some(v) = variable {
+            self.lines.entry_int("FVAR_DEBUG_INT", self.s.g_nodes[v].number);
+        }
         let partition = self.partition_number(self.s.partition_of_r(r));
         self.lines.entry_int("FPARTITION", partition);
-        let rigid = if data.has_app {
-            self.s.app.dimension_rigid(app).0
-        } else {
-            data.rigidity
-        };
-        if rigid == 1 {
-            self.lines.entry_text("FRIGID", "DCM_DIMENSION_RIGID");
+        if variable.is_none() {
+            let rigid = if data.has_app {
+                self.s.app.dimension_rigid(app).0
+            } else {
+                data.rigidity
+            };
+            if rigid == 1 {
+                self.lines.entry_text("FRIGID", "DCM_DIMENSION_RIGID");
+            }
         }
         self.lines.separator();
     }
+}
+
+/// The equation writers of `xmit_enodes` (0x3449d0).
+impl<F: Application> Writer<'_, '_, F> {
+    /// `xmit_enodes(globals)` (0x3449d0) for the e nodes of `set_lists` in the sequence of their creation numbers: a
+    /// linear equation (e node slot 154, `linear_equation`, which a `DCM2_linear_equation` gives, 0x45d870) takes the next
+    /// position and the next row for [`Self::write_linear_equation`]. Then the integer of the node, the number of
+    /// its partition, its handle, and the separator.
+    ///
+    /// # Panics
+    ///
+    /// For a non-linear equation (`write_non_linear_equation`, 0x343760) and for an inequality
+    /// (`write_inequality`, 0x3445d0, and `write_linear_inequality`, 0x342780): these writers have no port (task
+    /// B.7, part b).
+    pub(super) fn e_nodes(&mut self, nodes: &[Id<ENode>]) {
+        for &e in nodes {
+            match self.s.e_nodes[e].equation.kind {
+                EType::LINEAR | EType::RIGID_LINEAR => {
+                    let position = self.next_position();
+                    let row = self.next_row();
+                    self.write_linear_equation(e, position, row);
+                }
+                EType::NON_LINEAR => not_ported("write_non_linear_equation (0x343760) of xmit_enodes"),
+                kind => not_ported(&format!(
+                    "the inequality of the e type {} of xmit_enodes (0x3449d0)",
+                    kind.0
+                )),
+            }
+            let number = self.s.e_nodes[e].number;
+            let partition = self.partition_number(self.s.partition_of_e(e));
+            let handle = self.handle(crate::system::delete::e_handle(e));
+            self.lines.entry_int("FDEBUG_INT", number);
+            self.lines.entry_int("FPARTITION", partition);
+            self.lines.entry_int("NODE_HANDLE", handle);
+            self.lines.separator();
+        }
+    }
+
+    /// `write_linear_equation(e, position, row)` (0x3423d0): the `CLASS EQUATION` with its status, its place
+    /// (100, 128 − 6 · row), its labels, the list `TERMS` and the expression of [`Self::expression`], and the given
+    /// flags of the constant, of the pointer, and of each coefficient.
+    fn write_linear_equation(&mut self, e: Id<ENode>, position: i32, row: i32) {
+        self.set_tag(Tagged::E(e), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS EQUATION", tag);
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 2);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        let node = &self.s.e_nodes[e];
+        let (equation, status, internal) = (node.equation, node.status, node.s_status[status_slot(0)]);
+        // Slot 158 (`explicitly_rigid_linear_equation`): the type 3 of the `DCM2_linear_equation` (0x45d880).
+        self.lines
+            .entry_int("RIGID_LINEAR_EQN", i32::from(equation.kind == EType::RIGID_LINEAR));
+        self.write_v_status(status, internal);
+        self.lines.entry_vector("FPOSITION", [100.0, f64::from(128 - 6 * row)]);
+        self.lines.entry_pointer("USER_LABEL", equation.app.addr());
+        let label = self.label(crate::system::delete::e_handle(e));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        if let Some(text) = self.text_label(Walked::E(e)) {
+            self.lines.entry_text("TEXT_LABEL", &text);
+        }
+        self.lines.list_head("TERMS");
+        let expression = self.expression(e);
+        self.lines.list_end();
+        self.lines.entry_double("FCONST", expression.constant);
+        self.lines.entry_text("FSTRING", &format!("{}=0", expression.text));
+        self.lines
+            .entry_int("FGIVEN_CONSTANT", i32::from(equation.flags & 1 != 0));
+        self.lines
+            .entry_int("FGIVEN_POINTER", i32::from(equation.flags & 2 != 0));
+        self.lines.entry_text("FGIVEN_COEFF", &expression.given);
+    }
+
+    /// `get_expression(e, text, &constant, given)` (0x342060): for each term of the stack (+240) from the index 0 whose
+    /// variable (slot 309) is not a system node (slot 55), the coefficient c, the list items c and the tag of the
+    /// variable, and the term of the text: `vk`, `-vk`, or `c*vk` (`%.16g`), with `+` before a term that is not the
+    /// first and does not start with `-`. `k` is the place of the variable in the array of the variables. The given
+    /// text adds `1 ` for a coefficient with no application pointer (`number_given`, 0x2d6310), else `0 `. A test of c
+    /// against ±1 uses the angular resolution (manager globals +96).
+    ///
+    /// The constant k is the value of the equation (slot 20, `DCM2_linear_equation::value`, 0x45c860), times 180/π
+    /// for an angle equation (slot 153). The text adds k with `%+.16g` unless the constant is given (+20 bit 0) and
+    /// |k| is not more than the angular resolution.
+    ///
+    /// The manager globals byte +146 is set: a coefficient with an application pointer asks
+    /// `equation_coefficient_value` (`DCM2_equation_coefficient::value`, 0x45d470) and adds its offset, and a constant
+    /// that is not given asks `equation_constant_value` and adds the offset of the equation. O(t·n) in the terms and
+    /// the variables.
+    fn expression(&mut self, e: Id<ENode>) -> Expression {
+        let node = &self.s.e_nodes[e];
+        let (equation, terms) = (node.equation, node.terms.clone());
+        let angular = self.s.globals.resolutions.angular;
+        let mut text = String::new();
+        let mut given = String::new();
+        for (k, term) in terms.iter().enumerate() {
+            let v = term.variable;
+            if self.s.system_node(v) {
+                continue;
+            }
+            if !self.s.is_variable_g(v) {
+                not_ported("a term of a g node of a linear equation in get_expression (0x342060)");
+            }
+            let c = if term.app.is_null() {
+                term.value
+            } else {
+                let v_app = self.s.geometry(v).app;
+                self.s.app.equation_coefficient_value(equation.app, v_app, term.app) + term.offset
+            };
+            given.push_str(if term.app.is_null() { "1 " } else { "0 " });
+            let index = self.variable_index(v);
+            let part = if angular > (c - 1.0).abs() {
+                format!("v{index}")
+            } else if angular > (c + 1.0).abs() {
+                format!("-v{index}")
+            } else {
+                format!("{}*v{index}", xmit_double_text(c))
+            };
+            if k != 0 && !part.starts_with('-') {
+                text.push('+');
+            }
+            text.push_str(&part);
+            self.lines.list_double(c);
+            let tag = self.variable_tag(v);
+            self.lines.list_int(tag);
+        }
+        let mut constant = if equation.flags & 1 == 0 && !equation.app.is_null() {
+            self.s.app.equation_constant_value(equation.app) + equation.offset
+        } else {
+            equation.constant + equation.offset
+        };
+        if self.s.angle_equation(e) {
+            constant *= 57.295_779_513_082_32;
+        }
+        if equation.flags & 1 == 0 || constant.abs() > angular {
+            text.push_str(&xmit_signed_double_text(constant));
+        }
+        Expression { text, constant, given }
+    }
+
+    /// The tag of the variable `v` in the list `TERMS` (`get_expression`, 0x342060): the integer (+48) of the node of
+    /// a dimension variable (`original_variable_v`, then slot 74 of the node), which its writer set to its class
+    /// tag. Else the tag of the part parent of the original of `v` (slots 62 and 316), or 0.
+    fn variable_tag(&self, v: Id<GNode>) -> i32 {
+        match self.s.public_variable(v).dimension {
+            Some(VNode::D(d)) => self.s.d_nodes[d].number,
+            Some(VNode::R(r)) => self.s.r_nodes[r].number,
+            None => self.g_tag(v),
+        }
+    }
+}
+
+/// The result of `get_expression` (0x342060).
+struct Expression {
+    /// The text of the terms and of the constant
+    text: String,
+    /// The constant k
+    constant: f64,
+    /// The given flag of each coefficient: `1 ` or `0 `
+    given: String,
 }
 
 /// The text of the under-defined bits of `write_entry("STATUS", g, G_UNDER_DEFINED)` (0x339cc0, decompiled lines
