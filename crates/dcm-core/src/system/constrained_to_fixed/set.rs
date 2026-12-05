@@ -66,9 +66,11 @@ impl SetStacks {
 impl<F: Application> System<F> {
     /// `DCM2_constrained_to_fixed::analyse_set(set, solved, used)` (0x4f8540). O(m · b²) for m members with b bonds.
     ///
-    /// 1. A set with all its components fixed returns at once. With no set in the analysis (+56 and +64 are null, thus
+    /// 1. A set with all its components fixed, and a scalable set (the types 7 thru 9) with the manager globals byte
+    ///    +19 ("use best code"), returns at once. With no set in the analysis (+56 and +64 are null, thus
     ///    `in_set_analysis` is `false`) and a fixed member (slot 87, `contains_fixed`): `analyse_fixed_in_set`
-    ///    ([`Self::ctf_analyse_fixed_in_set`]).
+    ///    ([`Self::ctf_analyse_fixed_in_set`]) for a rigid set, and `analyse_fixed_in_non_rigid_set` (0x4d5ce0) for a
+    ///    scalable set (slot 111).
     /// 2. L0 is the count of the member lines with a component of 0x41 and of 5 ([`Self::ctf_set_fixed_lines`]).
     /// 3. Each free member (+140 is not 0), from the head of the member list: each of its active bonds, from the head,
     ///    whose d node is not a dimension (or is rigid, with the manager globals byte +235), has no bit 1 of +296, and
@@ -77,7 +79,8 @@ impl<F: Application> System<F> {
     ///    the bond onto the bond stack S if the member does not have all its components fixed.
     /// 4. The bonds of S, in their push sequence, go to `analyse_set_bond` again: 2, 3, 4, and 5 act as in step 3, 6
     ///    pushes the bond onto S again, and 1 does nothing.
-    /// 5. `solve_set_simultaneous_case(set, used, S)`. The result −1 stops.
+    /// 5. `solve_set_simultaneous_case(set, used, S)` for a rigid set, and `solve_scalable_set_simultaneous_case(set,
+    ///    used, S)` ([`Self::ctf_solve_scalable_set_simultaneous_case`]) for a scalable set. The result −1 stops.
     /// 6. Each d node of the prune stack, from the top, that is not passive: `prune_with_t_nodes(3, PRUNED)` (the byte
     ///    +2272 of the analysis is 1). Each d node of the angle stack: slot 268 (`prune_angle_component`). Each d node of
     ///    the centre stack: slot 267 (`prune_centre_component`).
@@ -91,10 +94,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a scalable set (`analyse_fixed_in_non_rigid_set` and `solve_scalable_set_simultaneous_case`), with t nodes
-    /// (`between_rigid`), for the paths of [`Self::ctf_analyse_set_bond`] and
-    /// [`Self::ctf_solve_set_simultaneous_case`] that the port does not have, and for a star node at the other end of
-    /// a bond of a member: task K.3.
+    /// For a scalable set with a fixed member (`analyse_fixed_in_non_rigid_set`), with t nodes (`between_rigid`), for
+    /// the paths of [`Self::ctf_analyse_set_bond`], [`Self::ctf_solve_set_simultaneous_case`], and
+    /// [`Self::ctf_solve_scalable_set_simultaneous_case`] that the port does not have, and for a star node at the
+    /// other end of a bond of a member: task K.3.
     pub(super) fn ctf_analyse_set(
         &mut self,
         set: Id<GNode>,
@@ -102,17 +105,19 @@ impl<F: Application> System<F> {
         solved: &mut Vec<Id<GNode>>,
         used: &mut Vec<Id<DNode>>,
     ) {
-        if self.ctf_all_components_fixed(set) {
+        let kind = self.app_set_data(set).kind;
+        if (self.globals.use_best_code && kind != SetKind::Rigid) || self.ctf_all_components_fixed(set) {
             return;
         }
-        if self.app_set_data(set).kind != SetKind::Rigid {
-            not_ported(
-                "analyse_fixed_in_non_rigid_set and solve_scalable_set_simultaneous_case of a scalable set",
-                0x4f_8540,
-            );
-        }
         if !in_set_analysis && self.app_set_data(set).fixed_members > 0 {
-            self.ctf_analyse_fixed_in_set(set);
+            if kind == SetKind::Rigid {
+                self.ctf_analyse_fixed_in_set(set);
+            } else {
+                not_ported(
+                    "analyse_fixed_in_non_rigid_set of a scalable set with a fixed member",
+                    0x4d_5ce0,
+                );
+            }
         }
         let lines0 = self.ctf_set_fixed_lines(set);
         let p = self.partition_of(set);
@@ -162,7 +167,12 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if self.ctf_solve_set_simultaneous_case(set, used, &mut stacks) == super::node::SIMULTANEOUS_STOP {
+        let result = if kind == SetKind::Rigid {
+            self.ctf_solve_set_simultaneous_case(set, used, &mut stacks)
+        } else {
+            self.ctf_solve_scalable_set_simultaneous_case(set, in_set_analysis, &stacks)
+        };
+        if result == super::node::SIMULTANEOUS_STOP {
             return;
         }
         while let Some(d) = stacks.prune.pop() {
@@ -532,6 +542,37 @@ impl<F: Application> System<F> {
             return 0;
         }
         not_ported("solve_set_simultaneous_case with bonds", 0x4f_0720)
+    }
+
+    /// `DCM2_constrained_to_fixed::solve_scalable_set_simultaneous_case(set, used, stacks)` (0x4f7d00) of a scalable
+    /// set (the types 7 thru 9). O(1) for the paths of the port.
+    ///
+    /// The result is 0 with no bond on the simultaneous stack (the count +1040), in a set analysis (+56 is not null),
+    /// and with one bond for a set with no component of 0x45. Else the function calls `solve_angle_fixed` (0x4e4c00),
+    /// `sort_set_bonds_in_importance` (0x4d2860), `jiggle_scalable_set`, and `compute_scalable_set` (0x4d7780) for
+    /// each bond of the stack.
+    ///
+    /// # Panics
+    ///
+    /// With two or more bonds on the stack, or one bond and a component of 0x45: task K.3.
+    fn ctf_solve_scalable_set_simultaneous_case(
+        &mut self,
+        set: Id<GNode>,
+        in_set_analysis: bool,
+        stacks: &SetStacks,
+    ) -> i32 {
+        let count = stacks.simultaneous.len();
+        if count == 0 || in_set_analysis {
+            return 0;
+        }
+        let number = self.g_nodes[set].number;
+        if number & 0x45 == 0 && count == 1 {
+            return 0;
+        }
+        not_ported(
+            "solve_angle_fixed (0x4e4c00) and compute_scalable_set of solve_scalable_set_simultaneous_case",
+            0x4f_7d00,
+        )
     }
 }
 

@@ -111,20 +111,23 @@ impl<F: Application> System<F> {
 
     /// `process_splines(a1, a2, D)` (0x9a1a30): [`Self::process_spline`] on each spline of the list `a1`, from the
     /// head, with the list `a2` and the d node list `d`. A node with a set type bit (0x4000380) walks its member list
-    /// (slot 26). O(s n) for s splines with n control points.
+    /// (slot 26, `glist`) with the same `a2` and `d`: a set walks its members, from the head. O(s n) for s splines
+    /// with n control points.
     ///
     /// # Panics
     ///
-    /// For a set node: the port has no member list (task B.5).
+    /// For a relative transform node: the port keeps no member list of it (task B.5).
     fn process_splines(&mut self, a1: Id<NodeList<GNode>>, a2: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, a1) {
             let geometry = self.geometry(g);
             if geometry.kind == GeometryKind::SPLINE {
                 self.process_spline(g, a2, d);
+            } else if self.is_app_set(g) {
+                self.process_splines(self.set_members_list(g), a2, d);
             } else {
                 assert!(
                     geometry.type_bit & SET_TYPE_BITS == 0,
-                    "the members of a set in process_splines (0x9a1a30) come with task B.5"
+                    "the members of a relative transform node in process_splines (0x9a1a30) come with task B.5"
                 );
             }
         }
