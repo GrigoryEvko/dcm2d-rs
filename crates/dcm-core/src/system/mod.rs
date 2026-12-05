@@ -69,6 +69,7 @@ pub mod equal_para;
 mod equal_para_compute;
 mod equal_para_prune;
 mod equal_para_walk;
+mod equal_radius_classes;
 pub mod equal_size;
 pub mod equations;
 pub mod erase;

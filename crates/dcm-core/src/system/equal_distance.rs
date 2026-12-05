@@ -15,7 +15,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{DNode, GNode, Geometry};
+use super::nodes::{DNode, FixedState, GNode, Geometry};
 use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::measure::residual::dm_measured_value;
@@ -1831,9 +1831,21 @@ impl<F: Application> System<F> {
     /// the active hes nodes) is more than 0, else 0. The result (the rigid freedoms) is always 0. O(1).
     ///
     /// `DCM2_equal_der::fixed_freedoms` (0x47fad0) of the vector of an equal derivative gives 2 in place of 1.
+    ///
+    /// A size of the application has its own slot 88 (`DCM2_external_equal_dist::fixed_freedoms`, 0x4bd960), which
+    /// reads the fixed state (+140) and not the hes list. A fixed size (0) gives (0, 1), unless `a2` is `false` and a
+    /// lock fixes the size (`fixing_by_lock(true)`). A frozen size (1) gives (0, 1). Each other size gives (1, 0).
     #[must_use]
-    pub fn equal_size_fixed_freedoms(&self, g: Id<GNode>) -> (i32, i32) {
+    pub fn equal_size_fixed_freedoms(&self, g: Id<GNode>, a2: bool) -> (i32, i32) {
         let es = self.equal_size(g);
+        if es.kind == EqualSizeKind::External {
+            let fixed = match self.g_nodes[g].fixed {
+                FixedState::FIXED => a2 || !self.fixing_by_lock(g),
+                FixedState::FROZEN => true,
+                _ => false,
+            };
+            return if fixed { (0, 1) } else { (1, 0) };
+        }
         let per = if es.kind.derivative_vector() { 2 } else { 1 };
         (per * i32::from(es.active > 0), 0)
     }
@@ -2154,7 +2166,7 @@ pub(crate) mod tests {
         let main = s.main;
         s.process_equal_distance_constraints(main);
         let size = s.equal_size_of_d(d).unwrap();
-        assert_eq!(s.equal_size_fixed_freedoms(size), (1, 0));
+        assert_eq!(s.equal_size_fixed_freedoms(size, true), (1, 0));
         s.equal_sizes_at_prune_start(main);
         // The value of the distance 10 (4.0) and the measure of the pair (3, 4), measured in the original.
         let es = s.equal_size(size);

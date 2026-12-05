@@ -1976,7 +1976,7 @@ impl<F: Application> System<F> {
         let kind = self.geometry(g).kind;
         let active = self.active_bonds(g);
         // The first loop: the first bond of each sub class goes into its slot.
-        let mut slots: [Option<Id<Bond>>; 2] = [None; 2];
+        let mut slots: [Option<Id<Bond>>; 4] = [None; 4];
         let mut second = false;
         for &h in &active {
             let Some(c) = self.bf_equivalence(h) else {
@@ -2073,8 +2073,9 @@ impl<F: Application> System<F> {
 }
 
 /// `DCM2_g_node::index_of_equiv_sub_class(c)` (0xb367c0) of a geometry of the type `kind`: a point has the sub class
-/// 0 (the component 512), a line the sub classes 0 (1) and 1 (1024), and a circle (the types 2 and 12) the sub
-/// classes 0 (512) and 1 (2). `n_equiv_sub_classes` (0xb36bb0) gives 1 for a point and 2 for a line or a circle. O(1).
+/// 0 (the component 512), a line the sub classes 0 (1) and 1 (1024), a circle (the types 2 and 12) the sub classes 0
+/// (512) and 1 (2), and an ellipse (3) the sub classes 0 (1), 1 (512), 2 (2), and 3 (4). `n_equiv_sub_classes`
+/// (0xb36bb0) gives 1 for a point, 2 for a line or a circle, and 4 for an ellipse. O(1).
 ///
 /// # Panics
 ///
@@ -2082,8 +2083,10 @@ impl<F: Application> System<F> {
 /// caller indexes the array with it): task K.3.
 fn equiv_sub_class(kind: GeometryKind, c: GComp) -> usize {
     match (kind.0, c.0) {
-        (0, 512) | (1, 1) | (2 | 12, 512) => 0,
-        (1, 1024) | (2 | 12, 2) => 1,
+        (0, 512) | (1 | 3, 1) | (2 | 12, 512) => 0,
+        (1, 1024) | (2 | 12, 2) | (3, 512) => 1,
+        (3, 2) => 2,
+        (3, 4) => 3,
         _ => panic!(
             "index_of_equiv_sub_class (0xb367c0) of the type {} and the equivalence {} in rearrange_bf_equivalences \
              (0x903e20) comes with task K.3",
@@ -2613,11 +2616,17 @@ mod tests {
         assert_eq!(s.d_nodes.len(), count);
     }
 
-    /// An ellipse has no sub class in the port (`index_of_equiv_sub_class`, task K.3).
+    /// An ellipse has the four sub classes 1, 512, 2, and 4 (`index_of_equiv_sub_class`, 0xb367c0). A spline has no
+    /// sub class in the port (task K.3).
     #[test]
-    #[should_panic(expected = "index_of_equiv_sub_class (0xb367c0) of the type 3")]
-    fn an_ellipse_sub_class_stops() {
-        let _ = equiv_sub_class(GeometryKind::ELLIPSE, GComp(512));
+    fn an_ellipse_has_four_sub_classes() {
+        let classes: Vec<_> = [1, 512, 2, 4]
+            .into_iter()
+            .map(|c| equiv_sub_class(GeometryKind::ELLIPSE, GComp(c)))
+            .collect();
+        assert_eq!(classes, [0, 1, 2, 3]);
+        let stop = std::panic::catch_unwind(|| equiv_sub_class(GeometryKind(5), GComp(1)));
+        assert!(stop.is_err());
     }
 
     /// A DISTANCE has no equivalence (0x903f5a): the loops ignore it, thus the sub class has one bond and the

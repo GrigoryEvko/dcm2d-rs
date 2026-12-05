@@ -624,20 +624,36 @@ impl<F: Application> System<F> {
     }
 
     /// Return the nodes of the g lists of the partition `p` ([`Self::partition_g_lists`]), in sequence. O(n) in the
-    /// g nodes.
+    /// g nodes and the members of the sets.
+    ///
+    /// `list_g_nodes_in_list` (0x277b00) reads each list from its head (`collect_g_list`, 0x277980), and then each
+    /// set of that list (the type bits 0x4000380), from the head of the list: the member list of the set (+536,
+    /// slot 26 of slot 228 `set_gnode`), and then the dormant list of the set (+544) if it has one. The port has no
+    /// dormant list of a set (`DCM2_g_node::make_dormant` of a member stops). A member that is a set adds no members.
     ///
     /// # Panics
     ///
-    /// For a set of the application (the type bits 0x4000380): `list_g_nodes_in_list` (0x277b00) then walks the
-    /// lists of the set, which the port does not have (task X.1, part r).
+    /// For a node with the type bits of a set that is not a set of the application (slot 228 is not ported for it).
     fn listed_g_nodes(&self, p: Id<super::Partition>) -> Vec<Id<GNode>> {
         // The dormant list (+96) is the last list of the walk.
         let dormant = self.partitions[p].dormant;
-        let nodes: Vec<_> = (self.partition_g_lists(p).into_iter().chain(dormant))
-            .flat_map(|list| crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list))
-            .collect();
-        if nodes.iter().any(|&g| self.geometry(g).type_bit & 0x0400_0380 != 0) {
-            not_ported("the lists of a set in list_g_nodes_in_list", 0x27_7b00, WALKS);
+        let mut nodes = Vec::new();
+        for list in self.partition_g_lists(p).into_iter().chain(dormant) {
+            let listed = crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list);
+            nodes.extend(listed.iter().copied());
+            for &g in &listed {
+                if self.geometry(g).type_bit & 0x0400_0380 == 0 {
+                    continue;
+                }
+                if !self.is_app_set(g) {
+                    not_ported(
+                        "slot 228 of a set that is not a set g node in list_g_nodes_in_list",
+                        0x27_7b00,
+                        WALKS,
+                    );
+                }
+                nodes.extend(self.set_members(g));
+            }
         }
         nodes
     }

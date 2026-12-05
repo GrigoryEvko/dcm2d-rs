@@ -701,7 +701,7 @@ impl<F: Application> System<F> {
             // its own slot 88.
             let node = &self.g_nodes[g];
             let (freedoms, rigid) = if equal {
-                self.equal_size_fixed_freedoms(g)
+                (self.equal_size_fixed_freedoms(g, true).0, 0)
             } else if rho && node.fixed == FixedState::FIXED {
                 // `DCM2_rho_variable_g_node::fixed_freedoms` (slot 88, 0x92cca0): a fixed rho has no freedom. A free
                 // rho takes the function of a variable g node.
