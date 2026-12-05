@@ -6,7 +6,6 @@
 
 use dcm_frustum::app::Application;
 
-use super::children::Record;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -51,10 +50,7 @@ impl<F: Application> System<F> {
         if !line(g1) || !line(g2) {
             return true;
         }
-        let record = |g| match self.use_numericg(s, g) {
-            Record::Member(i) => &s.g[i],
-            Record::Fixed(j) => &s.fixed[j],
-        };
+        let record = |g| s.record(self.use_numericg(s, g));
         let (r1, r2) = (record(g1), record(g2));
         let set = |r: &NumericG| self.geometry(r.node).type_bit & SET_TYPE_BITS != 0;
         if !self.d_nodes[d].rigid && !set(r1) && !set(r2) {

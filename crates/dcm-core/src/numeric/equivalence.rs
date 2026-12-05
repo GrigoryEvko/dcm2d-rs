@@ -252,6 +252,7 @@ impl Subdiagram {
         match r {
             Record::Member(i) => &self.g[i],
             Record::Fixed(j) => &self.fixed[j],
+            Record::SetMember(k) => &self.set_members[k],
         }
     }
 
@@ -264,6 +265,7 @@ impl Subdiagram {
         match r {
             Record::Member(i) => &mut self.g[i],
             Record::Fixed(j) => &mut self.fixed[j],
+            Record::SetMember(k) => &mut self.set_members[k],
         }
     }
 
@@ -848,10 +850,11 @@ impl<F: Application> System<F> {
             }
             return (false, 0.0);
         }
-        assert!(
-            bits & SET_TYPE_BITS == 0,
-            "remove_set_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
-        );
+        if bits & SET_TYPE_BITS != 0 {
+            // The set test comes after the reset of the query, and before the test of `measure`.
+            self.remove_set_equivalence_with(s, a, start);
+            return (false, 0.0);
+        }
         let mut query = (false, 0.0);
         for i in start..s.g.len() {
             let member = s.g[i].node;
@@ -872,6 +875,113 @@ impl<F: Application> System<F> {
             self.equal_radius_step(s, a, i);
         }
         query
+    }
+
+    /// `DCM2_subdiagram::remove_set_equivalence_with(record, start)` (0xac0780) of the set record `a`. O(k · n · m · b)
+    /// for k members of the set, n members of the subdiagram, m members of their sets, and b bonds of the walks.
+    ///
+    /// For each angular member x of the set `a` (`an_angular_geometry(false)`, the member list from the head), each
+    /// member `i` of the subdiagram from `start` gets a component c: 2 for the types of the mask 0x4080788, 1 for the
+    /// mask 0x10002, and for the mask 0x340070 2 if it has no active dependees (`g_has_active_dependees`), else −1.
+    /// Each other type gets −1. [`comp_owned`] maps −1 to the component 0. The member must own the component c.
+    ///
+    /// 1. A member that is a geometry: with an angular geometry (`an_angular_geometry(true)`) and no active
+    ///    dependees, if x and the member have one parallel class and `equivalence_path_between(x, member, 3)` finds a
+    ///    path, `make_geometries_parallel(member, x)` and the record +96 gets `a`. Else the same with the
+    ///    perpendicular classes, `make_geometries_perpendicular(member, x)`, and +104.
+    /// 2. A member that is a set: the first member y of its set (from the head) with a bond (the count +16 of its
+    ///    list +168) and an angular geometry, for which the parallel or the perpendicular step of 1 with y in place of
+    ///    the member finds a path, gives T = `transform_for_make_parallel(y, x)` (or `_perpendicular`). The set gets
+    ///    slot 236 (`transform_geometry(T, false)`).
+    ///
+    /// After a step, the component c of the member gets the owner of the component of `a` (2 for the types of the
+    /// mask 0x4080788, 1 for the mask 0x10002, `angle_component` for 0x340070, else −1), and the next member comes.
+    fn remove_set_equivalence_with(&mut self, s: &mut Subdiagram, a: Record, start: usize) {
+        let a_node = s.record(a).node;
+        let a_angle = self.equivalence_angle_component(s, a_node);
+        for x in self.set_members(a_node) {
+            if !self.an_angular_geometry(x) {
+                continue;
+            }
+            for i in start..s.g.len() {
+                let member = s.g[i].node;
+                let kind = self.geometry(member).kind.0;
+                let bit = |mask: u64| u32::try_from(kind).is_ok_and(|k| k <= 26 && (mask >> k) & 1 != 0);
+                let c = if bit(0x408_0788) {
+                    2
+                } else if bit(0x34_0070) {
+                    if self.g_has_active_dependees(s, member) {
+                        usize::MAX
+                    } else {
+                        2
+                    }
+                } else if bit(0x1_0002) {
+                    1
+                } else {
+                    usize::MAX
+                };
+                if self.geometry(member).type_bit & SET_TYPE_BITS != 0 {
+                    self.set_record_angle_step(s, a, i, x, c, a_angle);
+                } else if self.an_angular_geometry(member)
+                    && !self.a_regenerated_parametric(member, false)
+                    && !self.g_has_active_dependees(s, member)
+                    && comp_owned(&s.g[i], c)
+                {
+                    if self.same_parallel_class(x, member)
+                        && self.equivalence_path_between(s, x, member, DIRECTION_BOND)
+                    {
+                        self.make_geometries_parallel(s, member, x);
+                        s.g[i].parallel_to = s.record(a).index;
+                    } else if self.perpendicular_classes(member, x)
+                        && self.equivalence_path_between(s, x, member, DIRECTION_BOND)
+                    {
+                        self.make_geometries_perpendicular(s, member, x);
+                        s.g[i].perpendicular_to = s.record(a).index;
+                    } else {
+                        continue;
+                    }
+                    let owner = comp_owner(s.record(a), a_angle);
+                    set_comp_owner(s, Record::Member(i), c, owner);
+                }
+            }
+        }
+    }
+
+    /// The step of `remove_set_equivalence_with` (0xac0780, LABEL_25) for the member `i` that is a set: the member x
+    /// of the set record `a`, the component `c` of the member, and the component `a_angle` of `a`. O(m · b).
+    fn set_record_angle_step(
+        &mut self,
+        s: &mut Subdiagram,
+        a: Record,
+        i: usize,
+        x: Id<GNode>,
+        c: usize,
+        a_angle: usize,
+    ) {
+        if !comp_owned(&s.g[i], c) {
+            return;
+        }
+        let set = s.g[i].node;
+        for y in self.set_members(set) {
+            if self.g_nodes[y].bond_counts.0[0] == 0 || !self.an_angular_geometry(y) {
+                continue;
+            }
+            let t = if self.same_parallel_class(x, y) && self.equivalence_path_between(s, x, y, DIRECTION_BOND) {
+                let t = self.transform_for_make_parallel(s, y, x);
+                s.g[i].parallel_to = s.record(a).index;
+                t
+            } else if self.perpendicular_classes(x, y) && self.equivalence_path_between(s, x, y, DIRECTION_BOND) {
+                let t = self.transform_for_make_perpendicular(s, y, x);
+                s.g[i].perpendicular_to = s.record(a).index;
+                t
+            } else {
+                continue;
+            };
+            let owner = comp_owner(s.record(a), a_angle);
+            set_comp_owner(s, Record::Member(i), c, owner);
+            self.transform_geometry(set, &t);
+            return;
+        }
     }
 
     /// The geometry of a record for the geometry functions of `remove_equivalence_with` (0xac0da0, decompiled lines
