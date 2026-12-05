@@ -26,6 +26,8 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 
+mod parametric;
+
 /// The start roots of the point and the ellipse when the quartic is not solved (`xmmword_B989C0`): 0 and 10¹⁶, thus
 /// the parameters 0 and almost π.
 const POINT_ELLIPSE_ROOTS: [f64; 2] = [0.0, 1.0e16];
@@ -64,7 +66,10 @@ impl GeneratedHelp {
     pub fn vector(&self, g: &BondGeometry, ctx: &ViewContext) -> Vec2 {
         match self {
             Self::Vector(h) => h.vector(ctx.state, true),
-            Self::Parameter(h) => help_parameter_point(g, h, ctx),
+            Self::Parameter(h) if matches!(g.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) => {
+                help_parameter_point(g, h, ctx)
+            }
+            Self::Parameter(h) => crate::construct::spline_root::help_parameter_point(g, h, ctx),
         }
     }
 
@@ -88,15 +93,22 @@ pub struct HelpEnd {
     pub point: [f64; 2],
     /// The parameter of a help parameter (slot 4, `parameter(true)`), or `None` for a help vector
     pub parameter: Option<f64>,
+    /// The geometry of the end is a type of the mask 0x8100C (a circle, an ellipse, the type 12, or an offset
+    /// ellipse), whose help point goes to the frustum calls. The curves of the mask 0x340070 give only the parameter.
+    pub point_output: bool,
 }
 
+/// The types whose help point goes to the frustum calls in `set_output_vars_1` (0x37f6e0): the types 2, 3, 12, and 19.
+const OUTPUT_VECTOR_TYPES: u32 = 0x8_100C;
+
 impl HelpEnd {
-    /// The end of a help vector at `v`. O(1).
+    /// The end of a help vector at `v` on a circle. O(1).
     #[must_use]
     pub const fn vector(v: Vec2) -> Self {
         Self {
             point: [v.x, v.y],
             parameter: None,
+            point_output: true,
         }
     }
 
@@ -111,17 +123,19 @@ impl HelpEnd {
         Self {
             point: [v.x, v.y],
             parameter: help.parameter(ctx),
+            point_output: u32::try_from(g.kind.0).is_ok_and(|t| t < 32 && OUTPUT_VECTOR_TYPES >> t & 1 != 0),
         }
     }
 
     /// The help points and the values of the frustum calls of a help point dimension (`set_output_vars_1` and
     /// `set_output_vars_2`, 0x37f6e0 and 0x37f7d0): a circle and an ellipse (the mask 0x8100C) give the vector (slot 3
-    /// with `true`), and an ellipse also its parameter as the value (its offset base has the type 3). An end with no
-    /// help point gives null and 0.0. O(1).
+    /// with `true`), and an ellipse also its parameter as the value (its offset base has the type 3). A spline, a
+    /// conic, and a parametric curve (the mask 0x340070) give null and the parameter (slot 4 with `true`). An end with
+    /// no help point gives null and 0.0. O(1).
     #[must_use]
     pub fn outputs(help: [Option<Self>; 2]) -> ([Option<[f64; 2]>; 2], [f64; 2]) {
         (
-            help.map(|h| h.map(|h| h.point)),
+            help.map(|h| h.and_then(|h| h.point_output.then_some(h.point))),
             help.map(|h| h.and_then(|h| h.parameter).unwrap_or(0.0)),
         )
     }
@@ -147,9 +161,10 @@ const fn switch_type(kind: GeometryKind) -> i32 {
 ///   The four pairs are (Q, R), (2cA − Q, R), (Q, 2cB − R), and (2cA − Q, 2cB − R).
 /// - A point and an ellipse, a line and an ellipse, and a circle and an ellipse: refer to the functions
 ///   `point_ellipse`, `line_ellipse`, and `circle_ellipse` of this module.
-/// - A point, a line, or a circle with a parametric curve (the types 4 thru 6 and 18 thru 21), and a curve (the types
-///   3 thru 6 and 18 thru 21) with a geometry of a type that is not 16, 17, 25, or 26, take the parametric paths
-///   (`generate_g_pa_periodic`, `generate_g_pa_non_periodic`, and the walk of the two parameter ranges).
+/// - A point, a line, or a circle with a parametric curve (the types 4 thru 6 and 18 thru 21): the curve with limits
+///   (slot 66) takes `generate_g_pa_non_periodic` with its limits, else `generate_g_pa_periodic` (refer to the module
+///   `parametric`). A curve (the types 3 thru 6 and 18 thru 21) with a geometry of a type that is not 16, 17, 25, or
+///   26 takes the walk of the two parameter ranges. The paths give a maximum of n pairs.
 /// - Each other pair gives no dimension: for example two points, a point and a line, and a pattern (16 and 17) with
 ///   each type.
 ///
@@ -158,31 +173,50 @@ const fn switch_type(kind: GeometryKind) -> i32 {
 ///
 /// # Panics
 ///
-/// For `alternative` (the argument `true` of the callers of the auto-dimension and of `create_candidate_normal`), for
-/// the parametric paths (task C.1fe), and for the panics of the near point and of the projections.
+/// For `alternative` (the argument `true` of `create_candidate_normal`) outside the parametric paths, for the parts
+/// of the parametric paths that the port does not have (task C.1fe), and for the panics of the near point and of the
+/// projections.
 #[must_use]
 pub fn gm_generate_dimensions(
     g1: &BondGeometry<'_>,
     g2: &BondGeometry<'_>,
+    n: usize,
     alternative: bool,
     globals: &BondGlobals,
 ) -> Vec<(GeneratedHelp, GeneratedHelp)> {
-    if alternative {
-        not_ported("the argument true");
-    }
     let (t1, t2) = (switch_type(g1.kind), switch_type(g2.kind));
     let swapped = t2 < t1;
     let (ta, tb) = if swapped { (t2, t1) } else { (t1, t2) };
-    let curve = |t: i32| matches!(t, 3..=6 | 18..=21);
-    let generic = match ta {
-        0..=2 => matches!(tb, 4..=6 | 18..=21),
-        t if curve(t) => !matches!(tb, 16 | 17 | 25 | 26),
-        _ => false,
-    };
-    if generic {
-        not_ported(&format!("the pair of the types {} and {}", g1.kind, g2.kind));
-    }
     let (a, b) = if swapped { (g2, g1) } else { (g1, g2) };
+    let curve = |t: i32| matches!(t, 3..=6 | 18..=21);
+    if matches!(ta, 0..=2) && matches!(tb, 4..=6 | 18..=21) {
+        let c = parametric::Curve { g: b, globals };
+        let limits = c.limits();
+        let pairs = if limits.limited {
+            parametric::generate_g_pa_non_periodic(a, &c, n, limits.lo, limits.hi, alternative)
+        } else {
+            parametric::generate_g_pa_periodic(a, &c, n, alternative)
+        };
+        let pairs = pairs
+            .into_iter()
+            .map(|(hv, hp)| (GeneratedHelp::Vector(hv), GeneratedHelp::Parameter(hp)))
+            .collect();
+        return order(pairs, swapped);
+    }
+    if curve(ta) {
+        if matches!(tb, 16 | 17 | 25 | 26) {
+            return Vec::new();
+        }
+        let (ca, cb) = (parametric::Curve { g: a, globals }, parametric::Curve { g: b, globals });
+        let pairs = parametric::generate_pa_pa(&ca, &cb, n, alternative)
+            .into_iter()
+            .map(|(h1, h2)| (GeneratedHelp::Parameter(h1), GeneratedHelp::Parameter(h2)))
+            .collect();
+        return order(pairs, swapped);
+    }
+    if alternative {
+        not_ported("the argument true");
+    }
     let view = &globals.view;
     let twice = |c: Vec2| Vec2::new(2.0 * c.x, 2.0 * c.y);
     let pairs: Vec<(Vec2, Vec2)> = match (switch_type(a.kind), b.kind.0) {

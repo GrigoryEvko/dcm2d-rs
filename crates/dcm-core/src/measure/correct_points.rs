@@ -500,7 +500,94 @@ pub fn dm_distance_with_globals(
     if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {
         return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, globals);
     }
+    if is_curve_end(g1.kind) || is_curve_end(g2.kind) {
+        return curve_dm_distance(g1, g2, data, correct, target, globals);
+    }
     dm_distance(g1, g2, data, root, correct, target, &globals.view, tol)
+}
+
+/// Return `true` for an end that takes the curve path of [`dm_distance_with_globals`]: a spline, a conic, or a
+/// parametric curve of the application, each with a help parameter at its end. O(1).
+fn is_curve_end(kind: GeometryKind) -> bool {
+    matches!(
+        kind,
+        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
+    )
+}
+
+/// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, null, null, null, false)` (0x395570) for a curve with a
+/// help parameter (a spline, a conic, or a parametric curve) and a point or a line. The result is the flag and m. O(k)
+/// in the iterations of the turning point.
+///
+/// The data has a help point, thus the root 0 does not go to `DCM2_m_1d`.
+///
+/// 1. With `correct`: a result other than 0 of `DCM2_correct_dimension_points` gives `true` and m = target.
+/// 2. `DCM2_get_dimension_points` (for COINCIDENT and TANGENT), or `DCM2_get_improved_dimension_points` (the other
+///    types, the same function for two ends with no radius) gives the help points h1 and h2 and a result r. With
+///    w = |`h2.vector(true)` − `h1.vector(true)`|: r = 3 gives w, r = 2 and r = 1 give −w (the label 37 with no
+///    circle), and r = 0 gives `false` and 0.0.
+///
+/// The port of the dimension points is in [`crate::construct::spline_root`]: a curve and a point, a point and a
+/// curve, and a spline and a line.
+///
+/// # Panics
+///
+/// For the help points of the data (the flag 0x40 of +122), for the other pairs of types (task B.3), and for the panics
+/// of the dimension points.
+fn curve_dm_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    correct: bool,
+    target: f64,
+    globals: &BondGlobals,
+) -> (bool, f64) {
+    use crate::construct::spline_root as sr;
+    assert!(
+        data.flags & DATA_HELP_POINTS == 0,
+        "the help points of the data in DCM2_dm_distance (0x395570) of a curve come with task B.3"
+    );
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let (curve_point, point_curve, curve_line) = (
+        is_curve_end(g1.kind) && g2.kind == GeometryKind::POINT,
+        g1.kind == GeometryKind::POINT && is_curve_end(g2.kind),
+        is_curve_end(g1.kind) && g2.kind == GeometryKind::LINE,
+    );
+    if !(curve_point || point_curve || curve_line) {
+        panic!(
+            "DCM2_dm_distance (0x395570) of a help parameter of the types {} and {} comes with task B.3",
+            g1.kind.0, g2.kind.0
+        );
+    }
+    if correct {
+        let (result, _) = if curve_point {
+            sr::spline_point_correct_dimension_points(g1, g2, data, target, globals)
+        } else if point_curve {
+            sr::point_spline_correct_dimension_points(g1, g2, data, target, globals)
+        } else {
+            sr::spline_line_correct_dimension_points(g1, g2, data, target, globals)
+        };
+        if result != 0 {
+            return (true, target);
+        }
+    }
+    let (result, w1, w2) = if curve_point {
+        let (r, h1, h2) = sr::spline_point_dimension_points(g1, g2, data, globals);
+        (r, sr::help_parameter_point(g1, &h1, ctx), h2.vector(state, true))
+    } else if point_curve {
+        let (r, p, h2) = sr::point_spline_dimension_points(g1, g2, data, globals);
+        (r, p, sr::help_parameter_point(g2, &h2, ctx))
+    } else {
+        let (r, h1, h2) = sr::spline_line_dimension_points(g1, g2, data, globals);
+        (r, sr::help_parameter_point(g1, &h1, ctx), h2.vector(state, true))
+    };
+    let w = (w2 - w1).length();
+    match result {
+        3 => (true, w),
+        1 | 2 => (true, -w),
+        _ => (false, 0.0),
+    }
 }
 
 /// [`dm_distance`] with the last two arguments of the original: `DCM2_dm_distance(&m, g1, g2, data, root, correct,

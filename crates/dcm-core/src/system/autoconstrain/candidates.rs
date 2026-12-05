@@ -234,7 +234,7 @@ impl<F: Application + Automatic> System<F> {
         let view = globals.view;
         let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
         let (ka, kb) = (ga.kind.0, gb.kind.0);
-        let pairs = crate::measure::generate_dimensions::gm_generate_dimensions(&ga, &gb, false, &globals);
+        let pairs = crate::measure::generate_dimensions::gm_generate_dimensions(&ga, &gb, 20, false, &globals);
         if self.globals.options.get(AUTOCON_HELP_POINTS) != 1 && pairs.len() > 1 {
             not_ported("the nearest pair of create_candidate_coin_or_tan", 0x29_f270);
         }
@@ -261,8 +261,9 @@ impl<F: Application + Automatic> System<F> {
     /// `existing_constraint` gives `false` (task C.1fl). O(n) plus the check.
     ///
     /// `check_d`: `pre_check_d_node(&T, D, last command 9, g1, g2)`, then `DCM2_dm_allowed(T, G1, G2)` (`false` gives
-    /// 1), then `DCM2_idimension_system::check(D, T, g1, g2, null, null)` (0x2dcf90). A spline gets
-    /// `set_from_previous` after the check (task C.1fl).
+    /// 1), then `DCM2_idimension_system::check(D, T, g1, g2, null, null)` (0x2dcf90). After the check, the original of
+    /// each spline (g1 first) gets `DCM2_spline::set_from_previous` (0x5dd310): the curve "previous" goes back into the
+    /// curve of the spline.
     pub(super) fn check_constraint(&mut self, p: Id<Partition>, dimension: i32, g1: Id<GNode>, g2: Id<GNode>) -> bool {
         self.check_constraint_with(p, dimension, [None, None], g1, g2)
     }
@@ -280,8 +281,14 @@ impl<F: Application + Automatic> System<F> {
             not_ported("existing_constraint of check_constraint", 0x29_a5c0);
         }
         let result = self.autocon_check_d(p, dimension, help, g1, g2);
-        if self.geometry(g1).kind == GeometryKind::SPLINE || self.geometry(g2).kind == GeometryKind::SPLINE {
-            not_ported("DCM2_spline::set_from_previous of check_constraint", 0x29_a5c0);
+        for g in [g1, g2] {
+            if self.geometry(g).kind == GeometryKind::SPLINE {
+                // Slot 62 of the g node (the original), then slot 51 of its node data (the spline):
+                // `DCM2_spline::set_from_previous` (0x5dd310) copies the curve "previous" (+2816) into +520.
+                let original = self.split_original(g);
+                let spline = self.spline_mut(original);
+                spline.curve = spline.previous.clone();
+            }
         }
         result != super::super::check::NOT_POSSIBLE
     }
