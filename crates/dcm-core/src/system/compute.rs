@@ -733,8 +733,11 @@ impl<F: Application> System<F> {
     /// (0x414b30) calls it after it clears the root lock. O(1).
     ///
     /// 1. A type 25 thru 81 with a bit in `ROOT_NUMBER_SKIPPED_TYPES` gives no change. A coincident (type 6) gives
-    ///    no change if slot 267 of the two g nodes is true. That slot is `equal_size` (0x277500), which gives 0 for a
-    ///    plain g node. Thus a coincident of the slice continues.
+    ///    no change if slot 267 (`equal_size`) of the two g nodes is not null. The slot gives null for a plain g node
+    ///    (0x277500), and the g node itself for an equal size and for a size of the application
+    ///    (`DCM2_equal_size::equal_size`, read with `gdb` in the vtables of `DCM2_equal_dist` and
+    ///    `DCM2_external_equal_dist`). Measured with `gdb` in the `wide` model of the seed 16675: the IDENTICAL of
+    ///    `DCM2_equal_dist::make_equal` between an equal size and a size of the application calls no root function.
     /// 2. `DCM2_temp_view_model_mode` with the mode 0 and the reference 0 sets the state 11, because the manager
     ///    globals byte +28 is 0. Its destructor sets the old state again.
     /// 3. `DCM2_g_g_root(h1, false, null)` ([`Self::g_g_root`]) on the first bond (d node +120). The root function
@@ -784,8 +787,16 @@ impl<F: Application> System<F> {
             return;
         }
         let kind = self.d_nodes[d].kind.0;
-        let skipped =
-            u32::try_from(kind - 25).is_ok_and(|bit| bit <= 56 && ROOT_NUMBER_SKIPPED_TYPES & (1 << bit) != 0);
+        let skipped = if kind == ConstraintKind::COINCIDENT.0 {
+            // Slot 267 (`equal_size`) of the two g nodes: `DCM2_equal_size::equal_size` for an equal size and for a
+            // size of the application (`DCM2_external_equal_dist`), else null (0x277500).
+            self.d_nodes[d]
+                .bonds
+                .iter()
+                .all(|&h| self.g_nodes[self.bonds[h].g_node].equal_size.is_some())
+        } else {
+            u32::try_from(kind - 25).is_ok_and(|bit| bit <= 56 && ROOT_NUMBER_SKIPPED_TYPES & (1 << bit) != 0)
+        };
         if skipped {
             return;
         }

@@ -18,7 +18,8 @@ impl<F: Application> System<F> {
     ///
     /// `has_zero_transform`: the transform of the scalar freedom ([`super::variables::PublicVariable::transform_in`])
     /// is zero if its absolute value is not more than the tolerance. The tolerance is the relative tolerance (manager
-    /// globals +104), or the linear accuracy (g2 globals +88) for the variable of a d node that is not an angle. A
+    /// globals +104), or the linear accuracy (g2 globals +88) for the variable of a d node or an r node that is not an
+    /// angle (slot 105 of the node). A
     /// transform that is not zero sends `variable_new_value` (`DCM2_variable::output_value`) with the value of the
     /// state, unless option 1038200 is on. The manager globals byte +32 is 0.
     ///
@@ -33,9 +34,13 @@ impl<F: Application> System<F> {
         }
         let state = self.globals.apply_state;
         let data = self.public_variable(v);
+        // `variable_v` and its slot 105 (`an_angle`): an angle gives the relative tolerance, each other d node and r
+        // node the linear accuracy. The kind 1 of the variable stands in for the slot of a d node. Measured in the api seed 3392: the variable of a RADIUS has the transform 8e-15
+        // after a solve, which is less than the linear accuracy, and the original sends no `variable_new_value`.
         let angle = data.kind == 1;
         let tolerance = match data.dimension {
             Some(VNode::D(_)) if !angle => self.globals.linear_accuracy,
+            Some(VNode::R(r)) if !self.r_an_angle(r) => self.globals.linear_accuracy,
             _ => self.globals.resolutions.relative,
         };
         let value = data.value_in(state);

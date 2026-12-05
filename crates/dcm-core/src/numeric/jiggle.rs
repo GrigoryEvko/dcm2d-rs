@@ -342,14 +342,14 @@ impl<F: Application> System<F> {
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
-            for c in 0..self.subdiagram_n_freedoms(s, r.node).min(r.fixed.len()) {
-                if r.fixed[c] != 0 {
+            for c in 0..self.subdiagram_n_freedoms(s, r.node) {
+                if r.fixed_type(c) != 0 {
                     continue;
                 }
                 let Some(minimum) = self.variable_has_minimum(r, c) else {
                     continue;
                 };
-                let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+                let column = usize::try_from(r.comp(c)).expect("a free component has a column");
                 v[column] = jiggle_away_from_minimum(v[column], minimum);
             }
         }

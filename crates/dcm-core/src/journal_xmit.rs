@@ -20,6 +20,7 @@ use dcm_frustum::app::Application;
 use crate::manager::Resolutions;
 use crate::model::arena::Id;
 use crate::system::System;
+use crate::system::e_node::ENode;
 use crate::system::nodes::{DNode, GNode, RNode};
 use crate::system::queries::{PartKind, Walked};
 
@@ -409,6 +410,8 @@ pub fn debug_xmit_ostream<F: Application>(
     let mut g_nodes: Vec<Id<GNode>> = Vec::new();
     let mut d_nodes: Vec<Id<DNode>> = Vec::new();
     let mut r_nodes: Vec<Id<RNode>> = Vec::new();
+    let mut e_nodes: Vec<Id<ENode>> = Vec::new();
+    let mut variables: Vec<Id<GNode>> = Vec::new();
     for &p in &s.partition_list.clone() {
         for (node, _) in s.partition_entries(p, PartKind::G) {
             if let Walked::G(g) = node {
@@ -425,29 +428,34 @@ pub fn debug_xmit_ostream<F: Application>(
                 r_nodes.push(r);
             }
         }
-        assert!(
-            s.partition_entries(p, PartKind::E).is_empty(),
-            "DCM2_debug_xmit::xmit_enodes (0x3449d0) of the equations has no port (task B.7, part b)"
-        );
-        assert!(
-            s.partition_entries(p, PartKind::V).is_empty(),
-            "DCM2_debug_xmit::write_variable (0x342b10) of the variables has no port (task B.7, part b)"
-        );
+        for (node, _) in s.partition_entries(p, PartKind::E) {
+            if let Walked::E(e) = node {
+                e_nodes.push(e);
+            }
+        }
+        for (node, _) in s.partition_entries(p, PartKind::V) {
+            if let Walked::V(v) | Walked::G(v) = node {
+                variables.push(v);
+            }
+        }
     }
     g_nodes.sort_by_key(|&g| s.geometry(g).creation_number);
     d_nodes.sort_by_key(|&d| s.d_nodes[d].creation_number);
     r_nodes.sort_by_key(|&r| s.r_nodes[r].creation_number);
+    e_nodes.sort_by_key(|&e| s.e_nodes[e].creation_number);
+    variables.sort_by_key(|&v| s.geometry(v).creation_number);
     let mut ints = ListInts::default();
     for p in s.partition_list.clone() {
         s.list_ints(p, &mut ints, false);
         s.box_reads(p);
     }
     {
-        let mut writer = nodes::Writer::new(s, &mut lines);
+        let mut writer = nodes::Writer::new(s, &mut lines, variables);
         writer.display_list();
         writer.g_nodes(&g_nodes);
         writer.d_nodes(&d_nodes);
         writer.r_nodes(&r_nodes);
+        writer.e_nodes(&e_nodes);
     }
     for p in s.partition_list.clone() {
         s.list_ints(p, &mut ints, true);

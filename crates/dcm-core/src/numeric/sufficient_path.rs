@@ -73,7 +73,10 @@ impl<F: Application> System<F> {
     /// gives `a7` false. O(n · b) in the records and the bonds of the walk.
     ///
     /// `from` gets the flag (slot 144, `set_flag`). If `from` has a record (+296), each bond of its list (+168) whose
-    /// d node has the bit `bond_type` in its property bits (+284) is a candidate:
+    /// d node has the bit `bond_type` in its property bits (+284) is a candidate. A set member at an end of a v record
+    /// has the record of `init_numerics` with the index 0 ([`Subdiagram::set_members`]), thus it counts as a fixed
+    /// neighbour. Measured with `gdb` in the `wide` model of the seed 911: the walk from the internal line of a dragged
+    /// bi-scalable set finds the PARALLEL to the fixed translation-only line.
     ///
     /// 1. For a member `from` (+64 > 0), a passive bond (+52) needs an active pair, the bit 0 of the flags (+296) or
     ///    the type 2 (+236) of the d node, and a member at the other end. For a fixed neighbour `from`, the other end
@@ -108,9 +111,9 @@ impl<F: Application> System<F> {
         flagged: &mut Vec<Id<GNode>>,
     ) -> bool {
         flagged.push(from);
-        let from_record = s.record_of(from);
+        let from_record = Self::numeric_record(s, from);
         if let Some(from_record) = from_record {
-            let from_member = s.record(from_record).index > 0;
+            let from_member = from_record.index > 0;
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[from].bonds) {
                 let d = self.bonds[h].d_node;
                 if (self.d_nodes[d].properties >> bond_type) & 1 == 0 {
@@ -118,10 +121,10 @@ impl<F: Application> System<F> {
                 }
                 let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
                 let other = self.bonds[pair].g_node;
-                let other_record = s.record_of(other);
+                let other_record = Self::numeric_record(s, other);
                 if from_member {
                     let node = &self.d_nodes[d];
-                    let other_member = other_record.is_some_and(|r| s.record(r).index > 0);
+                    let other_member = other_record.is_some_and(|r| r.index > 0);
                     if self.bonds[h].passive
                         && (self.bonds[pair].passive || (node.flags & 1 == 0 && node.kind.0 != 2) || !other_member)
                     {
@@ -153,7 +156,7 @@ impl<F: Application> System<F> {
                 {
                     continue;
                 }
-                let set = other_record.is_some_and(|r| self.geometry(s.record(r).node).type_bit & SET_TYPE_BITS != 0);
+                let set = other_record.is_some_and(|r| self.geometry(r.node).type_bit & SET_TYPE_BITS != 0);
                 if (bond_type & !4) <= 2 && set {
                     continue;
                 }
@@ -167,8 +170,7 @@ impl<F: Application> System<F> {
         }
         // LABEL_20 with the byte +362: a child walks to its parent, and a record with no parent walks to its children
         // (the members from the index +64 with +60 equal to that index).
-        if let Some(record) = from_record.filter(|_| s.children_collapsed) {
-            let own = s.record(record);
+        if let Some(own) = from_record.filter(|_| s.children_collapsed) {
             let next: Vec<Id<GNode>> = if own.children != 0 {
                 vec![s.record(index_record(own.children)).node]
             } else {
@@ -223,7 +225,7 @@ impl<F: Application> System<F> {
                 .map(|x| self.radius_bond_owner(x.r))
                 .collect();
             for other in owners {
-                if other == from || s.record_of(other).is_none() {
+                if other == from || Self::numeric_record(s, other).is_none() {
                     continue;
                 }
                 if other == to || (!flagged.contains(&other) && self.path_walk(s, other, to, RADIUS_BOND, flagged)) {

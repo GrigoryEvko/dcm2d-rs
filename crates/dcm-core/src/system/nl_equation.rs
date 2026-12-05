@@ -51,10 +51,27 @@ impl<'a, F> SolveValues<'a, F> {
 
 impl<F: Application> VariableValues for SolveValues<'_, F> {
     /// The handle of a node is its slot plus 1 (`super::delete::v_handle`). O(1).
+    ///
+    /// The application reads the value with the API call `DCM_value`, thus the read is `dimension_system::value`
+    /// (0x3a4fb0): it takes one journal line number, and an open journal gets its two lines `DCM_value ( %v )` and
+    /// `DCM_value ( %v ) : value` in the lines of the callback. Measured with `gdb` in the api seed 16: each read of
+    /// the residual callback of the oracle takes one number (`dimension_system::value` calls `next_line`).
     fn value(&self, v: handles::VNode) -> Option<f64> {
-        let slot = usize::try_from(v.index()).ok()?.checked_sub(1)?;
-        let g = self.system.g_nodes.id_at(slot)?;
-        self.system.is_public_variable(g).then(|| self.system.variable_value(g))
+        let s = self.system;
+        let pointer = s.app.journal_node_pointer(dcm_types::handles::AnyNode::V(v));
+        let mut call = s.app.journaller().call("DCM_value", s.app.journal_system());
+        call.line(|l| {
+            l.pointer(pointer);
+        });
+        let value = usize::try_from(v.index())
+            .ok()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|slot| s.g_nodes.id_at(slot))
+            .and_then(|g| s.is_public_variable(g).then(|| s.variable_value(g)));
+        call.line(|l| {
+            l.pointer(pointer).returning().double(value.unwrap_or(0.0));
+        });
+        value
     }
 }
 

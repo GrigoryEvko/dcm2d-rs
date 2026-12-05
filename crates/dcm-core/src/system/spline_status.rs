@@ -107,12 +107,15 @@ impl<F: Application> System<F> {
     /// The original tests slot 55 (`system(false)`) of the node before the base function, and the base function tests
     /// slot 316 (`part_parent`). Thus the caller calls this function also for a part child.
     pub(crate) fn spline_output_status(&mut self, g: Id<GNode>, sel: bool) {
+        // The frustum method (0x54de00) calls nothing, and takes no journal line number, with option 1038200
+        // (`FVTK_FRUSTUM_MODE`) or the manager globals byte +32 (0 in the port).
+        let frustum_mode = self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE);
         let geometry = self.geometry_mut(g);
         let ag = geometry.app;
         let Some(spline) = geometry.spline.as_deref_mut() else {
             return;
         };
-        if spline.conditions.iter_mut().any(|c| c.status_changed(sel)) {
+        if spline.conditions.iter_mut().any(|c| c.status_changed(sel)) && !frustum_mode {
             self.app.spline_status(ag);
         }
     }

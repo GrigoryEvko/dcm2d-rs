@@ -1764,11 +1764,11 @@ impl<F: Application> System<F> {
                 continue;
             }
             // Slot 294 (`t_parametric`, 0x2776a0) gives 0 for each node of the port: only a t node overrides it.
-            for c in 0..self.subdiagram_n_freedoms(s, r.node).min(r.fixed.len()) {
-                if r.fixed[c] != 0 {
+            for c in 0..self.subdiagram_n_freedoms(s, r.node) {
+                if r.fixed_type(c) != 0 {
                     continue;
                 }
-                let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+                let column = usize::try_from(r.comp(c)).expect("a free component has a column");
                 let step = delta[column];
                 // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step, the maximum only for a
                 // positive step.
@@ -1926,8 +1926,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             let node = s.g[i].node;
-            for c in 0..self.subdiagram_n_freedoms(s, node).min(s.g[i].fixed.len()) {
-                if s.g[i].fixed[c] != 0 {
+            for c in 0..self.subdiagram_n_freedoms(s, node) {
+                if s.g[i].fixed_type(c) != 0 {
                     continue;
                 }
                 let minimum = self.variable_has_minimum(&s.g[i], c);
@@ -1949,7 +1949,10 @@ impl<F: Application> System<F> {
                         inverted = true;
                         continue;
                     }
-                    s.g[i].fixed[c] = 4;
+                    // `set_fixed` (0x74d4b0) writes nothing for a component outside the record (the count +48).
+                    if let Some(fixed) = s.g[i].fixed.get_mut(c) {
+                        *fixed = 4;
+                    }
                     let owner = match s.g[i].radius_to {
                         0 => node,
                         index => s.record(super::children::index_record(index)).node,
