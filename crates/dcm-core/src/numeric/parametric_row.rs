@@ -461,7 +461,7 @@ impl<F: Application> System<F> {
         SubdiagramParameter {
             bond: h,
             g,
-            record: self.use_numericg(s, g),
+            record: self.numeric_geom_record(s, g),
             end,
             alias,
             temporary_t: false,
@@ -712,9 +712,10 @@ impl<F: Application> System<F> {
         if p.numeric.fixed == PARAMETER_FIXED {
             return;
         }
-        let g = s.record(p.record).node;
+        let record = s.record(p.record);
+        let g = record.node;
         let limits = self.help_parameter_limits(g, "correct_jiggle_sign (0xad0340)");
-        let scale = s.record(p.record).parameter_scale;
+        let scale = record.parameter_scale;
         let t = p.numeric.value;
         let x = v[c] / scale;
         let u = t + x;
@@ -772,14 +773,15 @@ impl<F: Application> System<F> {
         if !p.alias {
             return;
         }
-        let g = s.record(p.record).node;
+        let record = s.record(p.record);
+        let g = record.node;
         let limits = self.help_parameter_limits(g, "update_variables (0xace960)");
         let mut t = p.numeric.value;
         if !p.numeric.fixed_or_fixed_during_solve()
             && !p.numeric.locked
             && let Ok(c) = usize::try_from(p.numeric.column)
         {
-            t += v[c] / s.record(p.record).parameter_scale;
+            t += v[c] / record.parameter_scale;
             p.numeric.value = t;
         }
         if limits.limited {
@@ -942,11 +944,12 @@ impl<F: Application> System<F> {
             if p.numeric.column < 0 || p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
                 return super::parameter_bounds::NO_LIMIT;
             }
-            let g = s.record(p.record).node;
+            let record = s.record(p.record);
+            let g = record.node;
             let limits = self.help_parameter_limits(g, "check_step (0xad0180)");
             self.peg_step(s, &p, limits, delta);
             let c = usize::try_from(p.numeric.column).expect("a column");
-            let x = delta[c] / s.record(p.record).parameter_scale;
+            let x = delta[c] / record.parameter_scale;
             let t = p.numeric.value;
             let bounds = self.help_parameter_bounds(g);
             let factor = super::parameter_bounds::step_factor(t, x, bounds, relative);
@@ -1064,7 +1067,9 @@ impl<F: Application> System<F> {
             if p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
                 continue;
             }
-            let limits = self.help_parameter_limits(s.record(p.record).node, "post_iteration_check (0xacf8f0)");
+            let record = s.record(p.record);
+            let (g, scale) = (record.node, record.parameter_scale);
+            let limits = self.help_parameter_limits(g, "post_iteration_check (0xacf8f0)");
             if !limits.limited {
                 if !p.numeric.unmapped {
                     row_numeric(s, index, i).value =
@@ -1072,7 +1077,7 @@ impl<F: Application> System<F> {
                 }
                 continue;
             }
-            let e = self.globals.linear_accuracy / s.record(p.record).parameter_scale;
+            let e = self.globals.linear_accuracy / scale;
             let t = p.numeric.value;
             let step = || {
                 let c = usize::try_from(p.numeric.column).expect("a help parameter with a step has a column");

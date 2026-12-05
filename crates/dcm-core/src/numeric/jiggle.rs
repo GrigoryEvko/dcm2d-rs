@@ -332,13 +332,13 @@ impl<F: Application> System<F> {
                 continue;
             }
             // `variable_has_maximum` gives `false` outside the types 11, 13, and 27, and `variable_has_minimum` gives
-            // `false` for the default of its switch, which holds the types 0, 1, 5, 15, and 16. A circle has a minimum for
+            // `false` for the default of its switch, which holds the types 0, 1, 5, 10, 15, and 16. A circle has a minimum for
             // its radius. A variable g node (type 13): slot 311 (`a_rho_variable`) is the base, and `use_t_nodes` is
             // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
             // (`t_value_g_node`, 0x270bf0) gives null. A size (type 11) has the same cases and the same slot 287. The
             // vector of an equal derivative (type 14) goes to the default of the two functions, which gives `false`.
             assert!(
-                matches!(kind.0, 0..=3 | 5 | 7..=9 | 11 | 13..=16),
+                matches!(kind.0, 0..=3 | 5 | 7..=11 | 13..=16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );

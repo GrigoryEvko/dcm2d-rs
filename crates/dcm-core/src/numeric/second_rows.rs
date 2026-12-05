@@ -783,7 +783,7 @@ impl<F: Application> System<F> {
         let records = p.parameters.map(|q| s.record(q.record));
         for r in records {
             assert!(
-                !(7..=10).contains(&self.geometry(r.node).kind.0),
+                !(7..=10).contains(&self.geometry(r.node).kind.0) && self.numerical_set_record(s, r).is_none(),
                 "convert_to_set_2nd_derivatives (0x704ce0) of DCM2_parametric_row::write_2nd_derivatives (0x706f30) \
                  comes with task N.3"
             );
