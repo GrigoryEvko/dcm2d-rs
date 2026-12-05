@@ -137,6 +137,9 @@ pub(super) struct Writer<'w, 'o, F> {
     /// The argument `n` of the debug transmit file (+32): the count of the intervals of the sample points of a
     /// parametric curve
     samples: i32,
+    /// The array of the g nodes of `set_lists` (+88, the count at +80) in the sequence of their creation numbers: the
+    /// names of the geometries of a non-linear equation count in it
+    g_array: Vec<Id<GNode>>,
 }
 
 impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
@@ -161,6 +164,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             variables,
             model_box,
             samples,
+            g_array: Vec::new(),
         }
     }
 
@@ -421,6 +425,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// `xmit_gnodes(globals)` (0x348be0) for the g nodes of `set_lists` in the sequence of their creation numbers,
     /// then the free variables.
     pub(super) fn g_nodes(&mut self, nodes: &[Id<GNode>]) {
+        self.g_array = nodes.to_vec();
         for g in self.g_order(nodes) {
             if self.s.is_variable_g(g) {
                 // Slot 310 (`variable_g`) gives the node: `write_variable(v, position, row)`, its integer, and the
@@ -2053,14 +2058,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 impl<F: Application> Writer<'_, '_, F> {
     /// `xmit_enodes(globals)` (0x3449d0) for the e nodes of `set_lists` in the sequence of their creation numbers: a
     /// linear equation (e node slot 154, `linear_equation`, which a `DCM2_linear_equation` gives, 0x45d870) takes the next
-    /// position and the next row for [`Self::write_linear_equation`]. Then the integer of the node, the number of
-    /// its partition, its handle, and the separator.
+    /// position and the next row for [`Self::write_linear_equation`], and a non-linear equation takes the next row
+    /// for [`Self::write_non_linear_equation`], which takes its positions itself. Then the integer of the node, the
+    /// number of its partition, its handle, and the separator.
     ///
     /// # Panics
     ///
-    /// For a non-linear equation (`write_non_linear_equation`, 0x343760) and for an inequality
-    /// (`write_inequality`, 0x3445d0, and `write_linear_inequality`, 0x342780): these writers have no port (task
-    /// B.7, part b).
+    /// For an inequality (`write_inequality`, 0x3445d0, and `write_linear_inequality`, 0x342780): these writers have
+    /// no port (task B.7, part b).
     pub(super) fn e_nodes(&mut self, nodes: &[Id<ENode>]) {
         for &e in nodes {
             match self.s.e_nodes[e].equation.kind {
@@ -2069,7 +2074,10 @@ impl<F: Application> Writer<'_, '_, F> {
                     let row = self.next_row();
                     self.write_linear_equation(e, position, row);
                 }
-                EType::NON_LINEAR => not_ported("write_non_linear_equation (0x343760) of xmit_enodes"),
+                EType::NON_LINEAR => {
+                    let row = self.next_row();
+                    self.write_non_linear_equation(e, row);
+                }
                 kind => not_ported(&format!(
                     "the inequality of the e type {} of xmit_enodes (0x3449d0)",
                     kind.0
@@ -2186,6 +2194,141 @@ impl<F: Application> Writer<'_, '_, F> {
             text.push_str(&xmit_signed_double_text(constant));
         }
         Expression { text, constant, given }
+    }
+
+    /// The number of a geometry in the names of a non-linear equation (`write_non_linear_equation` and
+    /// `get_nl_equation`): the count of the variables (+144) plus the place from 1 of `g` among the g nodes of the
+    /// array of `set_lists` (+88) with the geometry type of `g`, or 0 if `g` is not in the array. O(n) in the array.
+    fn geometry_number(&self, g: Id<GNode>) -> i32 {
+        let kind = self.s.geometry(g).kind;
+        let mut rank = 0;
+        for &other in &self.g_array {
+            if self.s.geometry(other).kind == kind {
+                rank += 1;
+                if other == g {
+                    let variables = i32::try_from(self.variables.len()).unwrap_or(i32::MAX);
+                    return variables + rank;
+                }
+            }
+        }
+        0
+    }
+
+    /// `write_non_linear_equation(e, &position, row)` (0x343760): a `CLASS TEXT` for each geometry of the terms (the
+    /// stack +240 from the index 0, each g node once, the original of each term with no system node and no variable),
+    /// then the `CLASS NL_EQUATION` with its status, its place (100, 128 − 6·row), its labels, and the text of
+    /// `get_nl_equation` (0x342f90). O(t·n) in the terms and the g nodes.
+    ///
+    /// The value of a `CLASS TEXT` is the letter of the geometry type (`p`, `l`, `c`, `e`, `f`, `b`, or `u`) and its
+    /// number ([`Self::geometry_number`]), and `FMY_BGEOMETRY TAG` is the tag of the part parent of its original.
+    ///
+    /// # Panics
+    ///
+    /// For the p node terms (+248) and the g nodes of the type 27 (the p node of slot 279, task B.7, part b).
+    fn write_non_linear_equation(&mut self, e: Id<ENode>, row: i32) {
+        if self.s.p_nodes.e_terms.get(&e).is_some_and(|terms| !terms.is_empty()) {
+            not_ported("the p node terms of write_non_linear_equation (0x343760)");
+        }
+        let terms = self.s.e_nodes[e].terms.clone();
+        let mut written: Vec<Id<GNode>> = Vec::new();
+        for term in &terms {
+            let g = self.s.split_original(term.variable);
+            if self.s.system_node(g) {
+                continue;
+            }
+            let geometry = self.s.geometry(g);
+            if geometry.type_bit & NOT_GEOMETRY != 0 || self.s.is_variable_g(g) || written.contains(&g) {
+                continue;
+            }
+            written.push(g);
+            let number = self.geometry_number(g);
+            let letter = match geometry.kind.0 {
+                0 => "p",
+                1 => "l",
+                2 => "c",
+                3 => "e",
+                4 => "f",
+                6 => "b",
+                27 => not_ported("the type 27 of write_non_linear_equation (0x343760)"),
+                _ => "u",
+            };
+            let tag = self.next_tag();
+            self.lines.entry_int("CLASS TEXT", tag);
+            let position = self.next_position();
+            self.lines.entry_int("POSITION", position);
+            self.lines.entry_int("VISIBLE", 2);
+            self.lines.entry_int("FVIS", 1);
+            let picking = self.next_picking();
+            self.lines.entry_int("PICKING_TAG", picking);
+            self.lines.entry_text("VALUE", &format!("{letter}{number}"));
+            self.lines
+                .entry_int("FMY_BGEOMETRY TAG", self.g_tag(self.s.split_original(g)));
+            self.lines.separator();
+        }
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS NL_EQUATION", tag);
+        let position = self.next_position();
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 2);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        let node = &self.s.e_nodes[e];
+        let (app, status, internal) = (node.equation.app, node.status, node.s_status[status_slot(0)]);
+        self.write_v_status(status, internal);
+        self.lines.entry_vector("FPOSITION", [100.0, f64::from(128 - 6 * row)]);
+        self.lines.entry_pointer("USER_LABEL", app.addr());
+        let label = self.label(crate::system::delete::e_handle(e));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        if let Some(text) = self.text_label(Walked::E(e)) {
+            self.lines.entry_text("TEXT_LABEL", &text);
+        }
+        let text = self.nl_equation_text(&terms);
+        self.lines.entry_text("FSTRING", &text);
+    }
+
+    /// `get_nl_equation(e, text)` (0x342f90): `f(`, the names of the terms with `,` between them, and `)=0`. A
+    /// variable gives `vk` (its place k in the array of the variables, or 0), and a component c of a geometry gives
+    /// the name of the component (`p%d.x`, `l%d.a`, `c%d.r`, `e%d.m`, `f%d.y`, `b%d.v%d`, `u%d.v%d`, and the others),
+    /// or an empty name for a component with no name. O(t·n) in the terms and the g nodes.
+    fn nl_equation_text(&self, terms: &[crate::system::e_node::Term]) -> String {
+        let mut text = String::from("f(");
+        let mut first = true;
+        for term in terms {
+            let g = self.s.split_original(term.variable);
+            if self.s.system_node(g) {
+                continue;
+            }
+            let name = if self.s.is_variable_g(g) {
+                format!("v{}", self.variable_index(g))
+            } else {
+                let n = self.geometry_number(g);
+                let c = term.component.unwrap_or(0);
+                let parts: (&str, &[&str]) = match self.s.geometry(g).kind.0 {
+                    0 => ("p", &["x", "y"]),
+                    1 => ("l", &["p", "a"]),
+                    2 => ("c", &["x", "y", "r"]),
+                    3 => ("e", &["x", "y", "a", "m", "n"]),
+                    4 => ("f", &["x", "y", "a"]),
+                    6 => ("b", &[]),
+                    27 => not_ported("the type 27 of get_nl_equation (0x342f90)"),
+                    _ => ("u", &[]),
+                };
+                match parts {
+                    ("b" | "u", _) => format!("{}{n}.v{c}", parts.0),
+                    (letter, names) => names
+                        .get(c)
+                        .map_or_else(String::new, |part| format!("{letter}{n}.{part}")),
+                }
+            };
+            if !first {
+                text.push(',');
+            }
+            text.push_str(&name);
+            first = false;
+        }
+        text.push_str(")=0");
+        text
     }
 
     /// The tag of the variable `v` in the list `TERMS` (`get_expression`, 0x342060): the integer (+48) of the node of

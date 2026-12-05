@@ -671,9 +671,19 @@ const CURVE_MODELS: [&str; 3] = [
     "n":0,"flush":1}]}"#,
 ];
 
-/// Two small models for the EQUAL_DISTANCE and ARC_LENGTH lines of `write_constraint` (task C.1kd): an equal distance
-/// between two pairs of points with a distance, and an arc length on a fixed circle between two points.
-const CONSTRAINT_MODELS: [&str; 2] = [
+/// Three small models for the EQUAL_DISTANCE and ARC_LENGTH lines of `write_constraint` and for the non-linear
+/// equations (task C.1kd): an equal distance between two pairs of points with a distance, an arc length on a fixed
+/// circle between two points, and a non-linear equation of a circle and a variable.
+const CONSTRAINT_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_non_linear","description":"A non-linear equation of a circle and a variable.","callbacks":[
+    "variable_start_value","variable_new_value","equation_type","equation_constant_value","equation_coefficient_value",
+    "equation_residual","equation_derivative_value"],"geometry":[{"id":1,"circle":{"center":[0.0,0.0],"radius":1.0}},
+    {"id":3,"point":[2.0,0.0]},{"id":14,"point":[5.0,0.0]}],"dimensions":[{"id":15,"type":"DCM_DISTANCE","value":3.0,
+    "geometry":[3,14]}],"variables":[{"id":2,"value":0.5}],"equations":[{"id":4,"type":"DCM_NON_LINEAR_EQUATION",
+    "constant":3.0,"terms":[{"id":5,"node":1,"coefficient":0.0},{"id":6,"node":2,"coefficient":-2.0}]}],"steps":[{"op":
+    "add","id":1},{"op":"add","id":3},{"op":"add","id":14},{"op":"add","id":15},{"op":"fix","id":3},{"op":"add","id":2},
+    {"op":"add","id":4},{"op":"add","id":5},{"op":"add","id":6},{"op":"re_evaluate"},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
     r#"{"name":"xmit_equal_distance","description":"An equal distance between two pairs of points.","callbacks":[],
     "geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,0.5]},{"id":3,"point":[3.0,0.0]},{"id":4,"point":
     [3.5,2.0]}],"dimensions":[{"id":11,"type":"DCM_EQUAL_DISTANCE","geometry":[1,2,3,4]},{"id":12,"type":
@@ -690,7 +700,8 @@ const CONSTRAINT_MODELS: [&str; 2] = [
 
 /// The port writes the debug transmit files of [`CONSTRAINT_MODELS`] as the original: the `CLASS
 /// EQUAL_DIST_CONSTRAINT` with the tags of g3 and g4 and the four half spaces, and the `CLASS ARC_LENGTH_DIMENSION`
-/// with the tag of the circle and the winding angle (`write_constraint`, 0x33bde0).
+/// with the tag of the circle and the winding angle (`write_constraint`, 0x33bde0), and the `CLASS TEXT` and
+/// `CLASS NL_EQUATION` blocks (`write_non_linear_equation`, 0x343760).
 #[test]
 fn the_equal_distance_and_arc_length_writers_agree_with_the_original() {
     compare_transmit_models(&CONSTRAINT_MODELS);

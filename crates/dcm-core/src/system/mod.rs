@@ -1040,6 +1040,15 @@ impl<F> System<F> {
         g
     }
 
+    /// Put a new geometry into the arena, and make a temporary g node that holds it with no handle: the port holds a
+    /// `DCM2_copy_geometry` of the original (a geometry with no s node, thus no `DCM2_io_handled`) in such a node. The
+    /// caller erases the node before it returns. O(1) amortized.
+    pub(crate) fn insert_temporary_g_node(&mut self, geometry: Geometry, bonds: Id<NodeList<Bond>>) -> Id<GNode> {
+        let kind = geometry.kind;
+        let id = self.geometries.insert(geometry);
+        self.g_nodes.insert(GNode::new(id, kind, bonds))
+    }
+
     /// Give the new s node `node` the next handle: `DCM2_io_handled::DCM2_io_handled` (0x663950) in the constructor of
     /// `DCM2_s_node` (0x9d6c40). Each constructor of a g, d, r, e, or p node calls it. O(1).
     pub(crate) fn take_handle(&mut self, node: dcm_types::handles::AnyNode) {
