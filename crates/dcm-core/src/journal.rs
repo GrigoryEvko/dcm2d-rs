@@ -81,9 +81,18 @@ const MATHS_FRU_ON: u32 = 32;
 /// The bit `DCM_JOU_OPT_FLUSH_OFF`.
 const FLUSH_OFF: u32 = 64;
 
-/// The keys of the options in the order of the option table that `fake_state` walks (measured in a journal: 10440,
-/// 10180, 10200, 10040, 17703). The order of the other keys is not known.
-const OPTION_ORDER: [i32; 5] = [10440, 10180, 10200, 10040, 17703];
+/// The keys of the options in the order of the option table that `fake_state` walks with `D3U_option_table_iter`
+/// (0x32f820, 0x32f7a0): the buckets from 0, and the chain of each bucket. The table (manager globals +120, then +8)
+/// has 163 buckets and 80 entries. Measured with `gdb` at `fake_state` (0x39b8a0) in a journal scenario; the order
+/// agrees with the measured journal lines 10440, 10180, 10200, 10040, and 17703.
+const OPTION_ORDER: [i32; 80] = [
+    10270, 10110, 10600, 10275, 10440, 10280, 10120, 10610, 1_000_510, 10290, 17301, 17302, 10130, 17303, 1_000_520,
+    10300, 17801, 10140, 17802, 17803, 1_000_530, 10310, 10150, 10320, 1_038_200, 10160, 1_000_550, 10000, 17501,
+    10330, 1_038_700, 10170, 1_000_560, 10010, 10500, 1_000_400, 10340, 10180, 1_000_570, 1_000_571, 10020, 10510,
+    10350, 10190, 1_000_580, 17201, 10030, 1_038_400, 10200, 1_000_100, 1_000_590, 17701, 10040, 17702, 17703, 10370,
+    10210, 10050, 10380, 1_038_100, 10060, 10390, 17401, 17402, 10230, 17403, 10070, 1_038_600, 10400, 1_000_300,
+    10240, 10080, 10410, 10250, 10090, 10420, 1_038_300, 10260, 10100, 10430,
+];
 
 /// The backdoors `DCM2_*` with a port of their lines that are not in [`crate::system::backdoors::SystemInt`] and
 /// [`crate::system::backdoors::SystemOnly`] (refer to [`backdoor`]).
@@ -237,6 +246,20 @@ pub fn api_line<F>(s: &System<F>, name: &str) {
         !journaller.is_open(),
         "the journal lines of the API call {name} (dimension_system) have no port (task B.7, part a)"
     );
+}
+
+/// Run `work` as the API call `name` whose lines a caller writes: the first line with the tokens of `first`, the
+/// work, and the second line with the tokens of `second`. It is for a layer above the core, which has the
+/// pointers of the nodes and the arguments of the C function. The call takes its line number at the start, thus the
+/// caller must not call [`api_guard`] for it.
+pub fn api_call<F, R>(
+    s: &mut System<F>,
+    name: &'static str,
+    first: impl FnOnce(&mut Line<'_>),
+    work: impl FnOnce(&mut System<F>) -> R,
+    second: impl FnOnce(&mut Line<'_>, &R),
+) -> R {
+    api(s, name, first, work, second)
 }
 
 /// Run `work` as the API call `name`: the first line with the tokens of `first`, the work, and the second line with the

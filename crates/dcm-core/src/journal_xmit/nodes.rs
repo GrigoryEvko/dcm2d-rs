@@ -225,12 +225,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// The geometry of `g` for a read with no query, with its view.
-    ///
-    /// # Panics
-    ///
-    /// For a geometry with no cache: with the byte +146 clear, its reads ask the application between the two comments
-    /// of the section (task B.7, part b).
+    /// The geometry of `g` for a read with no query, with its view. A geometry with no cache (a part child) asks the
+    /// application at each read: its readers record the reads in the read log of the thread, and
+    /// [`System::xmit_into_journal`] sends them between the two comments of the section.
     fn present(
         &self,
         g: Id<GNode>,
@@ -238,11 +235,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         crate::construct::geometry::BondGeometry<'_>,
         crate::construct::geometry::ViewContext,
     ) {
-        let geometry = self.s.bond_geometry(g);
-        if geometry.frustum.is_some() {
-            not_ported("a value read of a geometry with no cache in a transmit section of the journal");
-        }
-        (geometry, self.view(g))
+        (self.s.bond_geometry(g), self.view(g))
     }
 
     /// Take the next row (+48).
@@ -1649,17 +1642,22 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         // The help objects read the g2 globals of the partition of the d node. The port has only the active g2
         // globals, those of the main partition here (refer to `d_nodes`).
         let partition = self.s.partition_of(g);
-        let own = self.s.partitions[partition]
-            .g2
-            .as_ref()
-            .map_or(ApplyState(0), |g2| g2.apply_state);
-        if partition != self.s.main && own != self.s.globals.apply_state {
-            not_ported(
-                "the help point of a d node of a partition with an other state than the main partition (xmit_dnodes, \
-                 0x33dda0)",
-            );
-        }
-        let state = self.s.globals.apply_state;
+        let state = if self.asks() {
+            let own = self.s.partitions[partition]
+                .g2
+                .as_ref()
+                .map_or(ApplyState(0), |g2| g2.apply_state);
+            if partition != self.s.main && own != self.s.globals.apply_state {
+                not_ported(
+                    "the help point of a d node of a partition with an other state than the main partition \
+                     (xmit_dnodes, 0x33dda0)",
+                );
+            }
+            self.s.globals.apply_state
+        } else {
+            // With no query, each partition keeps its own state (the main partition has the state of `d_nodes`).
+            self.s.partition_g2(partition).apply_state
+        };
         let (vector, parameter) = match (vectors, parameters) {
             (Some(end), _) => (end.help.vector(state, true), None),
             (None, Some(end)) => (
@@ -1721,7 +1719,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///
     /// For the other types (task B.7, part b).
     fn help_parameter_point(&self, g: Id<GNode>, help: &crate::model::help_parameter::HelpParameter) -> Vec2 {
-        let view = self.s.bond_globals().view;
+        let view = if self.asks() {
+            self.s.bond_globals().view
+        } else {
+            self.view(g)
+        };
         match self.s.geometry(g).kind {
             GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
                 let geometry = self.s.bond_geometry(g);

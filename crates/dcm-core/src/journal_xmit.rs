@@ -356,6 +356,9 @@ impl<F: Application> System<F> {
         if !journaller.is_open() {
             return;
         }
+        // The reads of the geometries with no cache before the section come before its first comment, and the reads
+        // of the writer come between the two comments.
+        self.send_frustum_reads();
         journaller.with_file(|file| file.write_comment("DCM2: Start of journal xmt frustum calls"));
         let value = kind as i32;
         let (options, n) = journaller.options();
@@ -368,6 +371,7 @@ impl<F: Application> System<F> {
         };
         let mut text = Vec::new();
         debug_xmit_ostream(self, &mut text, n, Source::Present, options & JOU_FLUSH_OFF == 0);
+        self.send_frustum_reads();
         journaller.with_file(|file| {
             file.write_comment("DCM2: End of journal xmt frustum calls");
             file.write_xmit(value, &text);

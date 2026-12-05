@@ -309,6 +309,247 @@ impl Args<'_> {
     }
 }
 
+/// The two journal lines of a call step whose lines have a port: the tokens of the first line, and the tokens of the
+/// second line from the output of the work. The writers hold the pointers of the nodes, which the hook reads before
+/// the work.
+struct Lines<'a> {
+    /// The tokens of the first line (the arguments)
+    first: Box<dyn Fn(&mut JournalLine<'_>) + 'a>,
+    /// The tokens of the second line (the arguments with the outputs, and the result)
+    second: Box<SecondLine<'a>>,
+}
+
+/// One journal line of the call step.
+type JournalLine<'l> = d3u::journal::Line<'l>;
+
+/// The writer of the second journal line of a call step.
+type SecondLine<'a> = dyn Fn(&mut JournalLine<'_>, &Output) + 'a;
+
+/// The journal pointer of a node of the port: `Control::journal_node_pointer` of its handle.
+fn node_pointer(s: &System<PortApp>, node: Walked) -> usize {
+    use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+    let handle = match node {
+        Walked::G(g) => g_handle(g),
+        Walked::V(v) => v_handle(v),
+        Walked::D(d) => d_handle(d),
+        Walked::R(r) => r_handle(r),
+        Walked::E(e) => e_handle(e),
+    };
+    super::journal_pointer(s, handle).addr()
+}
+
+/// The journal pointer of an optional g node: 0 (`NULL`) for no node.
+fn g_pointer(s: &System<PortApp>, g: Option<Id<GNode>>) -> usize {
+    g.map_or(0, |g| node_pointer(s, Walked::G(g)))
+}
+
+/// Write an enum value with the text of its C enum.
+fn enum_token(l: &mut d3u::journal::Line<'_>, text: fn(i32) -> Option<&'static str>, value: i32) {
+    l.enumeration(text(value), value);
+}
+
+/// Write a list of g nodes as `operator<<` of `g_node **` writes it: `NULL` for an empty list, else `[`, the pointer
+/// of each node, and `]`.
+fn list_token(l: &mut d3u::journal::Line<'_>, pointers: &[usize]) {
+    if pointers.is_empty() {
+        l.pointer(0);
+        return;
+    }
+    l.token("[");
+    for &pointer in pointers {
+        l.pointer(pointer);
+    }
+    l.token("]");
+}
+
+/// The result value of an output as an `i32`, or 0.
+fn result_int(output: &Output) -> i32 {
+    match output.1 {
+        Some(Value::Int(value)) => i32::try_from(value).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The hook between the two journal lines of a call step: the lines of the methods of `dimension_system` with a port
+/// in the runner, measured in the journals of the original (the API profile). `None` for a function whose lines have
+/// no port: the call then takes its line number with `journal::api_guard`, which stops if the journal is open.
+///
+/// - `DCM_changed_g`, `_d`, `_r`, and `_e`: `( %node LONGEVITY )` in the two lines.
+/// - `DCM_pattern_value`: `( %g )`, then `( %g ) : value`.
+/// - `DCM_check_type`: `( TYPE %g1 %g2 %g3 %g4 )`, then `: DCM_check_result`, with `NULL` for no node.
+/// - `DCM_check_dimension`: `( %ad %g1 %g2 %g3 %g4 )`, then `: DCM_check_result`.
+/// - `DCM_add_autodimension_mask`: `( G_TYPE G_TYPE D_TYPE OPTION n list1 list2 vector line )` in the two lines.
+/// - `DCM_autodimension`: `( )`, then `: DCM_autodim_status`. `DCM_autodimension2` adds the version and the block
+///   option.
+/// - `DCM_autoconstrain`: `( L A mask list1 n1 ... list6 n6 )`, then `: DCM_autocon_result`.
+///
+/// # Errors
+///
+/// For an argument that the binding of the function does not accept.
+fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) -> Result<Option<Lines<'a>>, String> {
+    use dcm_types::texts;
+    Ok(Some(match name {
+        "DCM_changed_g" | "DCM_changed_d" | "DCM_changed_r" | "DCM_changed_e" => {
+            let node = node_pointer(s, typed.walked(0)?);
+            let longevity = typed.enumeration(1, "DCM_changed_longevity")?;
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                l.pointer(node);
+                enum_token(l, texts::DCM_changed_longevity, longevity);
+            };
+            Lines {
+                first: Box::new(write),
+                second: Box::new(move |l, _| write(l)),
+            }
+        }
+        "DCM_pattern_value" => {
+            let g = node_pointer(s, Walked::G(typed.node(0)?));
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g);
+                }),
+                second: Box::new(move |l, output| {
+                    l.pointer(g).returning();
+                    if let Some(Value::F64(value)) = output.1 {
+                        l.double(f64::from_bits(value.0));
+                    }
+                }),
+            }
+        }
+        "DCM_check_type" | "DCM_check_dimension" => {
+            let check = name == "DCM_check_type";
+            let head = if check {
+                usize::try_from(typed.enumeration(0, "DCM_d_type")?).unwrap_or(0)
+            } else {
+                typed.app(0)?.addr()
+            };
+            let g1 = node_pointer(s, Walked::G(typed.node(1)?));
+            let rest = [
+                g_pointer(s, typed.optional_node(2)?),
+                g_pointer(s, typed.optional_node(3)?),
+                g_pointer(s, typed.optional_node(4)?),
+            ];
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                if check {
+                    enum_token(l, texts::DCM_d_type, i32::try_from(head).unwrap_or(0));
+                } else {
+                    l.pointer(head);
+                }
+                l.pointer(g1);
+                for pointer in rest {
+                    l.pointer(pointer);
+                }
+            };
+            Lines {
+                first: Box::new(write),
+                second: Box::new(move |l, output| {
+                    write(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_check_result, result_int(output));
+                }),
+            }
+        }
+        "DCM_add_autodimension_mask" => {
+            let enums = [
+                (
+                    texts::DCM_autodim_g_type as fn(i32) -> Option<&'static str>,
+                    typed.enumeration(0, "DCM_autodim_g_type")?,
+                ),
+                (texts::DCM_autodim_g_type, typed.enumeration(1, "DCM_autodim_g_type")?),
+                (texts::DCM_autodim_d_type, typed.enumeration(2, "DCM_autodim_d_type")?),
+                (
+                    texts::DCM_autodim_mask_option,
+                    typed.enumeration(3, "DCM_autodim_mask_option")?,
+                ),
+            ];
+            let pointers = |index: usize| -> Result<Vec<usize>, String> {
+                Ok(typed
+                    .nodes(index)?
+                    .iter()
+                    .map(|&g| node_pointer(s, Walked::G(g)))
+                    .collect())
+            };
+            let (list1, list2) = (pointers(4)?, pointers(5)?);
+            let n = i32::try_from(list1.len()).map_err(|_| "the list is too long for a C int".to_owned())?;
+            let vector = typed.doubles(6)?.to_vec();
+            let line = g_pointer(s, typed.optional_node(7)?);
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                for (text, value) in enums {
+                    enum_token(l, text, value);
+                }
+                l.int(n);
+                list_token(l, &list1);
+                list_token(l, &list2);
+                if vector.is_empty() {
+                    l.pointer(0);
+                } else {
+                    l.vector(&vector);
+                }
+                l.pointer(line);
+            };
+            let write = std::rc::Rc::new(write);
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, _| again(l)),
+            }
+        }
+        "DCM_autodimension" | "DCM_autodimension2" => {
+            let options = if name == "DCM_autodimension2" {
+                typed.enumerations(0, "DCM_autodim_version")?
+            } else {
+                Vec::new()
+            };
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                if let [version, block, ..] = options[..] {
+                    enum_token(l, texts::DCM_autodim_version, version);
+                    enum_token(l, texts::DCM_autodim_block_singular, block);
+                }
+            };
+            let write = std::rc::Rc::new(write);
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_autodim_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_autoconstrain" => {
+            let (linear, angular, mask) = (typed.double(0)?, typed.double(1)?, typed.int(2)?);
+            let mut lists: Vec<Vec<usize>> = Vec::with_capacity(6);
+            for i in 0..6 {
+                lists.push(
+                    typed
+                        .nodes(3 + i)?
+                        .iter()
+                        .map(|&g| node_pointer(s, Walked::G(g)))
+                        .collect(),
+                );
+            }
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                l.double(linear).double(angular).int(mask);
+                for list in &lists {
+                    list_token(l, list);
+                    l.int(i32::try_from(list.len()).unwrap_or(i32::MAX));
+                }
+            };
+            let write = std::rc::Rc::new(write);
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_autocon_result, result_int(output));
+                }),
+            }
+        }
+        _ => return Ok(None),
+    }))
+}
+
 /// Return the cause of a stop before a call of `function`: a stub of `dcm-capi`, or a function with no binding in
 /// [`BOUND`]. `None` for a function with a binding. O(n) in the names.
 pub(super) fn stop_before(function: &str) -> Option<String> {
@@ -419,9 +660,27 @@ impl PortPlay {
                 })
                 .collect(),
         };
-        self.call(function, prepared.inputs.clone());
+        let lines = journal_lines(spec.name, &typed, &self.system)?;
+        if lines.is_some() {
+            self.system.app.push(crate::log::Entry::Call {
+                name: function.to_owned(),
+                args: prepared.inputs.clone(),
+            });
+        } else {
+            self.call(function, prepared.inputs.clone());
+        }
         let work = Self::binding(&typed)?;
-        let (out, result) = self.guarded(work)??;
+        let (out, result) = match lines {
+            // The hook between the two journal lines: the first line, the work, and the second line with the outputs.
+            Some(lines) => self.guarded(move |s| {
+                journal::api_call(s, spec.name, &*lines.first, work, |l, done| {
+                    if let Ok(output) = done {
+                        (lines.second)(l, output);
+                    }
+                })
+            })??,
+            None => self.guarded(work)??,
+        };
         self.finish_with(function, out, result);
         Ok(())
     }
