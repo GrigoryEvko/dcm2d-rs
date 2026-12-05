@@ -451,7 +451,13 @@ impl PortPlay {
                 } else {
                     SolvingMode::StandardSolve
                 };
-                Box::new(move |s| Ok((Vec::new(), evaluation(s.evaluate_nodes(nodes, mode)))))
+                let n = i32::try_from(nodes.len()).map_err(|_| "the list is too long for a C int".to_owned())?;
+                Box::new(move |s| {
+                    let code = journal::evaluate(s, n, array_address(nodes.len()), mode as i32, |s| {
+                        ffi::DCM_evaluation_type::from(s.evaluate_nodes(nodes, mode)).0
+                    });
+                    Ok((Vec::new(), Some(Value::Int(code.into()))))
+                })
             }
             "DCM_evaluate_partitions" => {
                 let (partitions, nodes, mode) = (typed.nodes(0)?, typed.nodes(1)?, typed.mode(2)?);

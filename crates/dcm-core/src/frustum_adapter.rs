@@ -633,24 +633,40 @@ impl<F: Application> AppFrustum<F> {
 
 /// The callbacks of [`Ellipses`].
 impl<F: Application> AppFrustum<F> {
+    /// Measured in the journals of the API profile: `DCM_ellipse_center ( %out %g )`, then
+    /// `DCM_ellipse_center ( &( x y ) %g )`, as `DCM_point_point`.
     pub(crate) fn ellipse_center(&self, g: AppPtr) -> [f64; 2] {
-        self.unported("DCM_ellipse_center");
-        self.app.ellipse_center(g)
+        self.vector_out("DCM_ellipse_center", g, || self.app.ellipse_center(g))
     }
 
+    /// Measured in the journals of the API profile: the lines of [`Self::ellipse_center`].
     pub(crate) fn ellipse_direction(&self, g: AppPtr) -> [f64; 2] {
-        self.unported("DCM_ellipse_direction");
-        self.app.ellipse_direction(g)
+        self.vector_out("DCM_ellipse_direction", g, || self.app.ellipse_direction(g))
     }
 
+    /// Measured in the journals of the API profile: `DCM_ellipse_major_radius ( %g )`, then
+    /// `DCM_ellipse_major_radius ( %g ) : r`, as `DCM_circle_radius`.
     pub(crate) fn ellipse_major_radius(&self, g: AppPtr) -> f64 {
-        self.unported("DCM_ellipse_major_radius");
-        self.app.ellipse_major_radius(g)
+        self.one_pointer(
+            "DCM_ellipse_major_radius",
+            g,
+            || self.app.ellipse_major_radius(g),
+            |l, &r| {
+                l.double(r);
+            },
+        )
     }
 
+    /// Measured in the journals of the API profile: the lines of [`Self::ellipse_major_radius`].
     pub(crate) fn ellipse_minor_radius(&self, g: AppPtr) -> f64 {
-        self.unported("DCM_ellipse_minor_radius");
-        self.app.ellipse_minor_radius(g)
+        self.one_pointer(
+            "DCM_ellipse_minor_radius",
+            g,
+            || self.app.ellipse_minor_radius(g),
+            |l, &r| {
+                l.double(r);
+            },
+        )
     }
 
     pub(crate) fn set_major_radius(&self, g: AppPtr, radius: f64) {
@@ -1011,9 +1027,35 @@ impl<F: Application> AppFrustum<F> {
         self.app.pattern_2d_multipliers(d, g1, g2)
     }
 
+    /// Measured in the journals of the API profile for the default function (no application function):
+    /// `DCM_pattern_start_value ( %p %out )`, the comment of the default, then
+    /// `DCM_pattern_start_value ( %p %out ) : DCM_PATTERN_START_VALUE_DEFAULT`. The default does not write the output,
+    /// thus the second line has its pointer.
+    ///
+    /// # Panics
+    ///
+    /// For a function of the application in an open journal: the line of the value is not measured (task B.7,
+    /// part a).
     pub(crate) fn pattern_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64) {
-        self.unported("DCM_pattern_start_value");
-        self.app.pattern_start_value(pattern)
+        let mut call = self.frustum("DCM_pattern_start_value");
+        assert!(
+            self.app.registered_function("pattern_start_value") == 0 || !call.writes(),
+            "the journal lines of the callback DCM_pattern_start_value of a function of the application have no port \
+             (task B.7, part a)"
+        );
+        let out = [0.0_f64; 1];
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(pattern.addr()).pointer(out.as_ptr().addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "pattern_start_value");
+        let answer = self.app.pattern_start_value(pattern);
+        call.line(|l| {
+            write(l);
+            l.returning()
+                .enumeration(texts::DCM_pattern_start_value_return(answer.0.0), answer.0.0);
+        });
+        answer
     }
 
     pub(crate) fn pattern_2d_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64, f64) {
@@ -1021,9 +1063,15 @@ impl<F: Application> AppFrustum<F> {
         self.app.pattern_2d_start_value(pattern)
     }
 
+    /// Measured in the journals of the API profile: two equal lines `DCM_pattern_value_update ( %p value )`.
     pub(crate) fn pattern_value_update(&self, pattern: AppPtr, value: f64) {
-        self.unported("DCM_pattern_value_update");
-        self.app.pattern_value_update(pattern, value);
+        self.same_lines(
+            "DCM_pattern_value_update",
+            |l| {
+                l.pointer(pattern.addr()).double(value);
+            },
+            || self.app.pattern_value_update(pattern, value),
+        );
     }
 
     pub(crate) fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
