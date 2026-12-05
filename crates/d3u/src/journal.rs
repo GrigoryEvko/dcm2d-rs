@@ -147,10 +147,66 @@ impl LineWrapper {
     }
 }
 
+/// The names of the transmit sections of a journal (`D3U_xmit_in_jou`) in the order of their values, with the index
+/// of the counter of each name and `true` if the section increments that counter first: `D3U_journal_file::write_xmit`
+/// (0xb6bb60). A start section increments its counter, and its end section writes the same number.
+const XMIT_SECTIONS: [(&str, usize, bool); 30] = [
+    ("start_eval", 0, true),
+    ("end_eval", 0, false),
+    ("start_re_eval", 1, true),
+    ("end_re_eval", 1, false),
+    ("start_move_eval", 2, true),
+    ("end_move_eval", 2, false),
+    ("start_dyn_eval", 3, true),
+    ("end_dyn_eval", 3, false),
+    ("start_journal", 4, true),
+    ("start_auto_con", 5, true),
+    ("end_auto_con", 5, false),
+    ("start_auto_dim", 6, true),
+    ("end_auto_dim", 6, false),
+    ("start_pgm_create_offset", 7, true),
+    ("end_pgm_create_offset", 7, false),
+    ("start_pgm_edge_approx", 8, true),
+    ("end_pgm_edge_approx", 8, false),
+    ("start_pgm_loop_from_subloop", 9, true),
+    ("end_pgm_loop_from_subloop", 9, false),
+    ("start_pgm_create_enclosing_loop", 10, true),
+    ("end_pgm_create_enclosing_loop", 10, false),
+    ("start_configure", 11, true),
+    ("end_configure", 11, false),
+    ("end_configure_transforms_on", 11, false),
+    ("start_configure_update", 12, true),
+    ("end_configure_update", 12, false),
+    ("CCI_underdefined_start", 13, true),
+    ("CCI_underdefined_end", 13, false),
+    ("CCI_solvable_start", 14, true),
+    ("CCI_solvable_end", 14, false),
+];
+
+/// The counters of the transmit sections (`eval_num`, `re_eval_num`, and the others): the static variables of
+/// `D3U_journal_file::write_xmit` (0xb6bb60). They are global to the process, thus they continue across the systems
+/// and across the journal files of the process. The null journal file does not change them.
+static XMIT_NUMBERS: Mutex<[i32; 15]> = Mutex::new([0; 15]);
+
+/// Return the name and the number of the transmit section `kind` (`D3U_xmit_in_jou`), and increment the counter of a
+/// start section first. A value with no name gives an empty name and the number 0 (the `default` case).
+fn xmit_section_number(kind: i32) -> (&'static str, i32) {
+    let Some(&(name, counter, start)) = usize::try_from(kind).ok().and_then(|k| XMIT_SECTIONS.get(k)) else {
+        return ("", 0);
+    };
+    let mut numbers = XMIT_NUMBERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if start {
+        numbers[counter] = numbers[counter].wrapping_add(1);
+    }
+    (name, numbers[counter])
+}
+
 /// One open journal file: `D3U_journal_file` (0xb6c160).
 pub struct JournalFile {
     /// The file, or a sink for the null journal file of an empty name (`D3U_null_journal_file`, 0xd9c350)
     out: Box<dyn Write + Send>,
+    /// The null journal file: its writers write nothing, and its transmit sections do not change the counters
+    null: bool,
     /// The line wrapper (jfile +24)
     wrapper: LineWrapper,
     /// The depth of nested calls (jfile +8)
@@ -174,23 +230,55 @@ impl JournalFile {
     pub fn new(out: Box<dyn Write + Send>, flush: bool) -> Self {
         Self {
             out,
+            null: false,
             wrapper: LineWrapper::new(flush),
             depth: 0,
             space: false,
         }
     }
 
-    /// Write raw text through the wrapper and end the line: `D3U_journaller::write_string`. A write error stops the
-    /// journal text, as a failed `fwrite` of the original does, and the library continues.
-    pub fn write_string(&mut self, text: &str) {
-        let _ = self.wrapper.write(&mut *self.out, text.as_bytes());
+    /// Make the null journal file of an empty name (`D3U_null_journal_file`, 0xd9c350): it writes nothing.
+    #[must_use]
+    pub fn null() -> Self {
+        Self {
+            null: true,
+            ..Self::new(Box::new(io::sink()), false)
+        }
+    }
+
+    /// Write a transmit section: `D3U_journal_file::write_xmit(kind, text)` (0xb6bb60). The line
+    /// `\n#XMIT START name_n\n` goes through the wrapper, then the wrapper writes its bytes. The text goes directly
+    /// to the file (the `fwrite` of each block of 120 bytes, with no wrapper). Then `#XMIT END\n\n` goes through the
+    /// wrapper, and the wrapper writes its bytes. The null journal file (`D3U_null_journal_file::write_xmit`, 0xb6b2c0)
+    /// writes nothing and does not change the counters. O(n) in the bytes of the text.
+    pub fn write_xmit(&mut self, kind: i32, text: &[u8]) {
+        if self.null {
+            return;
+        }
+        let (name, number) = xmit_section_number(kind);
+        self.raw(format!("\n#XMIT START {name}_{number}\n").as_bytes());
+        let _ = self.wrapper.end_line(&mut *self.out);
+        let _ = self.out.write_all(text);
+        self.raw(b"#XMIT END\n\n");
         let _ = self.wrapper.end_line(&mut *self.out);
     }
 
-    /// Write a comment line with the indent of the depth: `D3U_journal_file::write_comment` (0xb6ba30).
+    /// Write raw text directly to the file, with no wrapper: `D3U_journaller::write_string` (0xb6b1a0) is one `fwrite`
+    /// of the text, then a flush if the flush flag is set. Thus a text of more than one line is not broken. A write
+    /// error stops the journal text, as a failed `fwrite` of the original does, and the library continues.
+    pub fn write_string(&mut self, text: &str) {
+        let _ = self.out.write_all(text.as_bytes());
+        if self.wrapper.flush {
+            let _ = self.out.flush();
+        }
+    }
+
+    /// Write a comment line with the indent of the depth: `D3U_journal_file::write_comment` (0xb6ba30). The indent,
+    /// `# `, the text, and the line end go through the wrapper, then the wrapper writes its bytes.
     pub fn write_comment(&mut self, text: &str) {
         let line = format!("{}# {text}\n", indent(self.depth));
-        self.write_string(&line);
+        self.raw(line.as_bytes());
+        let _ = self.wrapper.end_line(&mut *self.out);
     }
 
     /// Write one byte sequence through the wrapper.

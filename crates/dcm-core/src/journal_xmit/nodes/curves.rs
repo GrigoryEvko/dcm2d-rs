@@ -511,6 +511,9 @@ impl<F: Application> Writer<'_, '_, F> {
     /// base (slot 304, both `false` in the port) gives [`Self::write_parametric`], then `write_g_node_common`, the tag
     /// of the `CLASS DEBUG_PARAMETRIC` for the node, and the separator.
     pub(super) fn parametric_node(&mut self, g: Id<GNode>) {
+        if !self.asks() {
+            not_ported("write_parametric (0x345070) of a parametric curve in a transmit section of the journal");
+        }
         self.write_parametric(g);
         self.write_common(g);
         self.set_tag(Tagged::G(g), self.tag - 1);

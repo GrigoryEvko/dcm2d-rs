@@ -1064,10 +1064,10 @@ impl<F: Application> AppFrustum<F> {
         (m1, m2)
     }
 
-    /// Measured in the journals of the API profile for the default function (no application function):
-    /// `DCM_pattern_start_value ( %p %out )`, the comment of the default, then
-    /// `DCM_pattern_start_value ( %p %out ) : DCM_PATTERN_START_VALUE_DEFAULT`. The default does not write the output,
-    /// thus the second line has its pointer.
+    /// `DCM2_application_frustum::pattern_start_value(out, p)` (0x549990): `DCM_pattern_start_value ( %out %p )`,
+    /// the comment of the default, then `DCM_pattern_start_value ( %out %p ) : DCM_PATTERN_START_VALUE_DEFAULT`. The
+    /// output pointer comes first (the first argument of the callback). The default gives 0 and does not write the
+    /// output, thus the second line has its pointer.
     ///
     /// # Panics
     ///
@@ -1082,13 +1082,17 @@ impl<F: Application> AppFrustum<F> {
         );
         let out = [0.0_f64; 1];
         let write = |l: &mut d3u::journal::Line<'_>| {
-            l.pointer(pattern.addr()).pointer(out.as_ptr().addr());
+            l.pointer(out.as_ptr().addr()).pointer(pattern.addr());
         };
         call.line(write);
         self.default_comment(&call, "pattern_start_value");
         let answer = self.app.pattern_start_value(pattern);
         call.line(|l| {
-            write(l);
+            if answer.0.0 == 0 {
+                write(l);
+            } else {
+                l.contents_double(answer.1).pointer(pattern.addr());
+            }
             l.returning()
                 .enumeration(texts::DCM_pattern_start_value_return(answer.0.0), answer.0.0);
         });

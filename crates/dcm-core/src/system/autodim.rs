@@ -524,6 +524,9 @@ impl<F: Application + Automatic> System<F> {
         self.owner.insert(list, p);
         run.list = Some(list);
         run.current = None;
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartAutoDim);
+        }
         self.partitions[p].bias_propagated = false;
         self.splines_and_conics_previous_eq_current(p);
         if !self.autodim_re_evaluate(p) {
@@ -611,14 +614,17 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// `DCM2_idimension_system::autodim_completed()` (0x2a4260): the heap goes. If the last command (+2800) is not 0 and
-    /// no current auto-dimension v node (+2944) stays, `e_status` 1 and the last command 1. The journal of the
-    /// transmit sections has no port. O(1).
+    /// no current auto-dimension v node (+2944) stays, `e_status` 1 and the last command 1. Then the transmit section
+    /// `end_auto_dim` of the journal. O(1), plus the section.
     fn autodim_completed(&mut self, run: &mut AutodimRun) {
         run.heap = None;
         let partition = &mut self.partitions[run.p];
         if partition.last_command != 0 && run.current.is_none() {
             partition.e_status = 1;
             partition.last_command = 1;
+        }
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndAutoDim);
         }
     }
 }

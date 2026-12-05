@@ -180,6 +180,9 @@ impl<F: Application + Automatic> System<F> {
         }
         let cache = self.autocon_status_cache(p);
         self.refresh_partition_with(p, true, 3, 15);
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartAutoCon);
+        }
         self.partitions[p].bias_propagated = false;
         self.autocon_previous_eq_current(p);
         let mask = if request.lists[0].is_empty() {
@@ -207,6 +210,9 @@ impl<F: Application + Automatic> System<F> {
             if self.user_abort(false) {
                 break;
             }
+        }
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndAutoCon);
         }
         self.partitions[p].jiggler.new_jiggle_number(10);
         let unknown = self.partitions[p].unknown;

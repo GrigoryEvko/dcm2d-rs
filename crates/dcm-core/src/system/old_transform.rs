@@ -174,6 +174,12 @@ impl<F: Application> System<F> {
         }
         let output = self.stack_partitions();
         self.update_cache(&output, ManagerCall::OLD_TRANSFORM, FULL_MASK);
+        // The transmit sections `start_dyn_eval` and `end_dyn_eval` of the journal, with the test of `old_re_evaluate`
+        // (0x69c090, 0x69c5d0, 0x69cb20).
+        let sections = self.re_evaluate_xmits(false);
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartDynEval);
+        }
         // The rigid e nodes and the inequalities of the solve have no port (task B.2), as in `evaluate`.
         self.stop_at_equation_solve();
         let (mut reused, mut counted, mut failed) = (0, 0, false);
@@ -205,6 +211,9 @@ impl<F: Application> System<F> {
                 reused += usize::from(incremental);
             }
             failed |= result == DraggingResult::Failed;
+        }
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndDynEval);
         }
         self.output_data(&output);
         let outcome = if failed {

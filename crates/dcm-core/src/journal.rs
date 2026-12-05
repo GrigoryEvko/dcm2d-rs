@@ -442,18 +442,15 @@ const MACHINE_LINES: &str = "#\n# Platform: the Rust port dcm-rs\n#\n";
 ///
 /// # Panics
 ///
-/// For `DCM_JOU_OPT_XMIT_START` with a model with nodes, for an option with no known place in the option table, and
-/// for `DCM_JOU_OPT_MATHS_FRU_ON`: these parts have no port (task B.7).
+/// For an option with no known place in the option table and for `DCM_JOU_OPT_MATHS_FRU_ON`: these parts have no
+/// port (task B.7). With `DCM_JOU_OPT_XMIT_START` and a model with nodes, where the transmit section `start_journal`
+/// panics ([`System::xmit_into_journal`]).
 fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool) {
     let text = String::from_utf8_lossy(name).into_owned();
     let journaller = s.app.journaller().clone();
     assert!(
         options & MATHS_FRU_ON == 0,
         "the journal of the maths frustum has no port (task B.7, part a)"
-    );
-    assert!(
-        options & XMIT == 0,
-        "the transmit sections of the journal (DCM_JOU_OPT_XMIT, xmit_into_journal 0x699790) have no port (task B.7, part b)"
     );
     if let Some(call) = journaller.guessed() {
         panic!(
@@ -466,8 +463,8 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
         "fake_state (0x39b8a0): the entry DCM_set_behaviour_version of a behaviour version that is not the build version \
          has no port (task B.7, part a)"
     );
-    let out: Box<dyn std::io::Write + Send> = if name.is_empty() {
-        Box::new(std::io::sink())
+    let file = if name.is_empty() {
+        JournalFile::null()
     } else {
         let append = journaller.opened_before(&text);
         let file = OpenOptions::new()
@@ -477,11 +474,11 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
             .truncate(!append)
             .open(&text);
         match file {
-            Ok(file) => Box::new(file),
+            Ok(file) => JournalFile::new(Box::new(file), options & FLUSH_OFF == 0),
             Err(_) => return,
         }
     };
-    journaller.open(&text, JournalFile::new(out, options & FLUSH_OFF == 0));
+    journaller.open(&text, file);
     journaller.set_frustum(options & FRU_OFF == 0);
     journaller.with_file(|file| {
         file.write_string("# DCM journal file. Copyright 2025 Siemens.\n");
@@ -511,17 +508,23 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
     api(s, "DCM_dimension_system", write, |_| (), |l, ()| write(l));
     let counts = node_counts(s);
     if counts.iter().any(|&count| count > 0) {
+        // Each line is one `D3U_journaller::write_string`: the wrapper writes its bytes at the end of each line.
         let [g, d, r, e] = counts;
-        let text = format!(
-            "# The initial state of this DCM is non-empty.\n# Number of geometry nodes: {g}\n# Number of dimension \
-             nodes: {d}\n# Number of radius nodes: {r}\n# Number of equation nodes: {e}\n"
-        );
-        journaller.with_file(|file| file.write_string(&text));
-        assert!(
-            !start_section,
-            "jou_init (0x39b620): the transmit section of DCM_JOU_OPT_XMIT_START (xmit_into_journal 0x699790) has no \
-             port (task B.7, part b)"
-        );
+        let lines = [
+            "# The initial state of this DCM is non-empty.\n".to_owned(),
+            format!("# Number of geometry nodes: {g}\n"),
+            format!("# Number of dimension nodes: {d}\n"),
+            format!("# Number of radius nodes: {r}\n"),
+            format!("# Number of equation nodes: {e}\n"),
+        ];
+        journaller.with_file(|file| {
+            for line in &lines {
+                file.write_string(line);
+            }
+        });
+        if start_section {
+            s.xmit_into_journal(crate::journal_xmit::XmitSection::StartJournal);
+        }
     }
     fake_state(s);
 }
@@ -1188,16 +1191,6 @@ mod tests {
         // Each stop comes before the file opens, thus the test makes no file.
         let name = c"/nonexistent-directory/a.jou";
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
-        let text = panic_text(|| {
-            let _ = journal_by_name(&mut s, Some(name), 3, 0);
-        })
-        .expect("a stop for XMIT");
-        assert!(text.contains("transmit sections"), "{text}");
-        let text = panic_text(|| {
-            let _ = journal_by_name(&mut s, Some(name), 5, 0);
-        })
-        .expect("a stop for XMIT_INC");
-        assert!(text.contains("transmit sections"), "{text}");
         let text = panic_text(|| {
             let _ = journal_by_name(&mut s, Some(name), 33, 0);
         })

@@ -167,6 +167,9 @@ impl<F: Application> System<F> {
         self.mande_setup(nodes);
         let stack = self.stack_partitions();
         self.update_cache(&stack, MOVE_CALL, FULL_MASK);
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartMoveEval);
+        }
         let byte_56 = self.depths_from_driving;
         if !moves.is_empty() {
             self.depths_from_driving = false;
@@ -189,6 +192,9 @@ impl<F: Application> System<F> {
                 (MAndEOutcome::Solved, MAndEOutcome::SolvedExactly) => MAndEOutcome::Solved,
                 (_, other) => other,
             };
+        }
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndMoveEval);
         }
         let stack = self.stack_partitions();
         self.output_data(&stack);

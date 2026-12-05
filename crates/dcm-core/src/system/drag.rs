@@ -259,6 +259,12 @@ impl<F: Application> System<F> {
             }
         }
         self.update_cache(stack, ManagerCall::DYNAMIC_EVALUATE, FULL_MASK);
+        // The transmit sections `start_dyn_eval` and `end_dyn_eval` of the journal: the test of `re_evaluate` with no
+        // mode change (0x69d330).
+        let sections = self.re_evaluate_xmits(false);
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartDynEval);
+        }
         let (mut reused, mut counted, mut failed) = (0, 0, false);
         for (&p, drags) in stack.iter().zip(split) {
             self.use_g2(p);
@@ -275,6 +281,9 @@ impl<F: Application> System<F> {
                 }
             }
             failed |= result == DraggingResult::Failed;
+        }
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndDynEval);
         }
         self.output_data(stack);
         let outcome = if failed {
