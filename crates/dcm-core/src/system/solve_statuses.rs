@@ -771,6 +771,16 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The journal line number of `DCM2_internal_maths_frustum::solve_general_linear` (0x55b6a0): each call takes one
+    /// number with `D3U_journaller::next_line` at its start (in each of its two branches, the dense solve of a matrix
+    /// with a side up to 127 and the sparse solve). It writes lines only with `DCM_JOU_OPT_MATHS_FRU_ON` and an external
+    /// solution, and the open of the port stops for that option (task B.7, part a). Measured with `gdb` in the api
+    /// session of the seed 377: the pre-solve of a drag (`DCM2_subdiagram::solve_constraints`, 0x765850) takes the
+    /// number. O(1).
+    pub fn solve_general_linear_line(&self) {
+        let _ = self.app.journaller().next_line();
+    }
+
     /// `DCM2_idim_sys_manager::update_partition_solve_sigs()` (0x68c3d0): only with the manager globals byte +243
     /// (`DCM2_partition_solve_sigs`). `partition()` calls it at its early end and at its end. O(n) in the nodes.
     ///

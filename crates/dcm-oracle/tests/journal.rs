@@ -378,20 +378,24 @@ fn read_record(scenario: &Scenario, k: usize) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
-/// The scenarios whose transmit files have no full port: the start of the scenario name, and a part of the named panic
-/// of the stop of the port. The port must stop with this cause, and each file before the stop must agree with its
-/// record. When the port does all steps of a scenario, remove its row.
-const OPEN: [(&str, &str); 2] = [
-    ("j5_xmit_points", "debug_xmit_ostream (0x694160): the partition count"),
+/// The scenarios whose transmit files have no full port: the scenario name (with the suffix of its variant), and a part
+/// of the named panic of the stop of the port. The port must stop with this cause, and each file before the stop must
+/// agree with its record. When the port does all steps of a scenario, remove its row.
+///
+/// The variant of `j6_xmit_lines_circles` with the query callbacks does all steps: its application registers
+/// `tangent_alignment`, thus the callback is in the log and makes no guess of the journal line numbers.
+const OPEN: [(&str, &str); 3] = [
+    ("j5_xmit_points", "the dimension of xmit_dnodes (0x33dda0)"),
+    ("j5_xmit_points_with_queries", "the dimension of xmit_dnodes (0x33dda0)"),
     (
         "j6_xmit_lines_circles",
-        "debug_xmit_ostream (0x694160): the partition count",
+        "the call DCM_tangent_alignment took a line number before the debug transmit file",
     ),
 ];
 
 /// Return the row of [`OPEN`] of a scenario, if it has one.
 fn open_row(scenario: &Scenario) -> Option<&'static (&'static str, &'static str)> {
-    OPEN.iter().find(|(name, _)| scenario.name.starts_with(name))
+    OPEN.iter().find(|(name, _)| scenario.name == *name)
 }
 
 /// The port (the core path, `PortRunner`) does all steps of each journal scenario, and the normal form of each of its

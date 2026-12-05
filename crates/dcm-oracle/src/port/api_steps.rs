@@ -291,6 +291,8 @@ impl PortPlay {
     pub(super) fn maths_frustum(&mut self, empty: bool) -> StepOutcome {
         let int = |value: bool| Value::Int(value.into());
         let args = vec![int(!empty), int(false), int(false), int(false)];
+        // Each of the two methods of `dimension_system` (0x3b18f0, 0x3b1cc0) takes one journal line number.
+        dcm_core::journal::api_line(&self.system, "DCM_register_maths_frustum_functions");
         self.plain_call(
             "DCM_register_maths_frustum_functions",
             args,
@@ -298,6 +300,7 @@ impl PortPlay {
             Some(int(empty)),
         );
         let fields = vec![int(false); 4];
+        dcm_core::journal::api_line(&self.system, "DCM_enquire_maths_frustum_functions");
         self.plain_call("DCM_enquire_maths_frustum_functions", Vec::new(), fields, None);
         Ok(())
     }

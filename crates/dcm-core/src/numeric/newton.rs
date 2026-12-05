@@ -423,6 +423,7 @@ impl<F: Application> System<F> {
                 *jmn.get_mut(row, column).expect("in J_mn") = nr.j.get(row, column).expect("in J");
             }
         }
+        self.solve_general_linear_line();
         let outcome = maths_frustum_solve_general_linear(&jmn, &nr.r[..m], &mut nr.delta, None, None);
         self.note_maths_frustum(s, outcome.used_lapack);
         outcome.solved
@@ -637,6 +638,9 @@ impl<F: Application> System<F> {
             return false;
         }
         let res = self.globals.resolutions;
+        // `DCM2_solve_degenerate_linear` (0x681e60) calls `form_nr_svd`, which takes a journal line number, under the
+        // test of `DCM2_matrix_rank`.
+        self.maths_frustum_svd_line(&nr.j);
         let outcome = solve_degenerate_linear(&nr.j, &nr.r, &mut nr.delta, res.angular, res.relative, None, None);
         self.note_maths_frustum(s, outcome.used_lapack);
         outcome.solved
