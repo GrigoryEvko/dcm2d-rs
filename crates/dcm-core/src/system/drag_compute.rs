@@ -1101,25 +1101,94 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
     /// drags.
     ///
-    /// The first drag with [`Self::drag_failed`] gives `DCM_DRAG_FAILED`.
+    /// The first drag with [`Self::drag_failed`] gives `DCM_DRAG_FAILED`. With `DCM_DRAG_SPECIFIC` (1), each drag
+    /// must also reach its target, from the first drag:
+    ///
+    /// - The types 0, 1, 8, and 9: [`Self::drag_transform_satisfied`] with the transform of the drag arrays (+2576).
+    ///   The type 8 then also gets the radius test of the type 2, also after a failed transform test.
+    /// - The type 2: |v − r| ≤ L, with v the value of the drag arrays (+2584), r slot 54 (`circle_radius(true)`), and
+    ///   L the linear resolution (manager globals +88). The compare is `comisd` with `jbe` (0x4386a3), thus a NaN
+    ///   passes.
+    /// - The other types do not test.
+    ///
+    /// A drag that fails gives `DCM_DRAG_FAILED`. O(n) in the drags, plus the tests.
     ///
     /// # Panics
     ///
-    /// For `DCM_DRAG_SPECIFIC` (`drag_transform_satisfied`, task K.5), and where [`Self::drag_failed`] panics.
+    /// For `DCM_DRAG_SPECIFIC` with the types 3 thru 6 (the ellipse radii, the offset distance, and the scale: task
+    /// K.5), and where [`Self::drag_failed`] and [`Self::drag_transform_satisfied`] panic.
     #[must_use]
     pub fn dragged_geometry_result(&self, p: Id<Partition>, option: i32) -> DraggingResult {
+        const SPECIFIC: i32 = 1;
         let arrays = &self.partitions[p].drag_arrays;
-        for (&g, &kind) in arrays.nodes.iter().zip(&arrays.types) {
+        let linear = self.globals.resolutions.linear;
+        let radius_differs = |g: Id<GNode>, value: f64| {
+            let r = self.bond_geometry(g).radius(&self.bond_globals().view);
+            !jbe((value - r).abs(), linear)
+        };
+        for (i, (&g, &kind)) in arrays.nodes.iter().zip(&arrays.types).enumerate() {
             if self.drag_failed(g, kind) {
                 return DraggingResult::Failed;
             }
-            assert!(
-                option == 0,
-                "drag_transform_satisfied of DCM_DRAG_SPECIFIC in dragged_geometry_result (0x438550) comes with task \
-                 K.5"
-            );
+            if option != SPECIFIC {
+                continue;
+            }
+            let failed = match kind {
+                0 | 1 | 8 | 9 => {
+                    let transform_failed = !self.drag_transform_satisfied(g, &arrays.transforms[i]);
+                    let radius_failed = kind == 8 && radius_differs(g, arrays.values[i]);
+                    transform_failed || radius_failed
+                }
+                2 => radius_differs(g, arrays.values[i]),
+                3..=6 => panic!(
+                    "the test of DCM_DRAG_SPECIFIC of the drag type {kind} in dragged_geometry_result (0x438550) comes \
+                     with task K.5"
+                ),
+                _ => false,
+            };
+            if failed {
+                return DraggingResult::Failed;
+            }
         }
         DraggingResult::Succeeded
+    }
+
+    /// `drag_transform_satisfied(g, T, option)` (0x438000): `true` if the node is at the target transform T of its
+    /// drag. A, E, and L are the angular resolution, the relative tolerance, and the linear resolution of the manager
+    /// globals (+96, +104, +88). O(1).
+    ///
+    /// 1. I is the inverse of T (`set_inverse(T, E)`), and S is `transform_from_start` (0x5b4a80): the slot of the
+    ///    state of the geometry, with no composition. Then `S.apply(I, A, E, false)` gives S ∘ T⁻¹ in I.
+    /// 2. I is the identity to A and L (`am_i_identity(L, A, E, l, false)`: the tolerances A and L): `true`.
+    /// 3. Else a copy of the geometry (`DCM2_copy_geometry`, with the transforms of the geometry) gets S⁻¹, then T
+    ///    (`apply_transform(…, false)`). The result is `DCM2_geometry::identical(G, copy, L, A, false)`.
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric (`a_regenerated_parametric(false)`): the walk of `stack_all_dependees` and
+    /// `set_transform_for_drag` of a copy come with task T.4.
+    #[must_use]
+    pub fn drag_transform_satisfied(&self, g: Id<GNode>, t: &Transform2d) -> bool {
+        let r = self.globals.resolutions;
+        let mut inverse = Transform2d::IDENTITY;
+        inverse.set_inverse(t, r.relative);
+        let start = self.geometry(g).slots.slots[self.globals.apply_state.slot()];
+        start.compose_onto(&mut inverse, r.angular, r.relative, false);
+        assert!(
+            !self.a_regenerated_parametric(g, false),
+            "the dependees of a regenerated parametric in drag_transform_satisfied (0x438000) come with task T.4"
+        );
+        if inverse.am_i_identity(r.angular, r.linear) {
+            return true;
+        }
+        let mut back = Transform2d::IDENTITY;
+        back.set_inverse(&start, r.relative);
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let mut copy = crate::construct::geometry::BondGeometry { copy: true, ..geometry };
+        copy.apply_transform(&back, &view);
+        copy.apply_transform(t, &view);
+        super::failure::rig::identical(&geometry, &copy, r.linear, r.angular, &view)
     }
 
     /// `DCM2_g_node::drag_failed(type)` (0x431580). O(n·b) in the nodes of the walk, as [`Self::drag_radius`].
