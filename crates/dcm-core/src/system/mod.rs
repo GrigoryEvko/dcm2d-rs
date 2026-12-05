@@ -69,6 +69,7 @@ pub mod equal_para;
 mod equal_para_compute;
 mod equal_para_prune;
 mod equal_para_walk;
+mod equal_radius_classes;
 pub mod equal_size;
 pub mod equations;
 pub mod erase;
@@ -827,6 +828,8 @@ pub struct System<F> {
     /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
     /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
     pub labels: std::collections::HashMap<queries::Walked, Vec<u8>>,
+    /// The text label of each p node that has one (`D3U_text_label` at p node +200), as in [`Self::labels`].
+    pub p_labels: std::collections::HashMap<Id<p_node::PNode>, Vec<u8>>,
     /// The p nodes, their lists, and their links to the other nodes (task B.2, part p). Refer to [`p_node`].
     pub p_nodes: p_node::PNodes,
     /// The type classes of all partitions (`DCM2_types_tables` of each global data, notes section 124). Refer to
@@ -957,6 +960,7 @@ impl<F: Application> System<F> {
             equal_relative_transforms: std::collections::HashMap::new(),
             arc_lengths: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
+            p_labels: std::collections::HashMap::new(),
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),
             dos_status: enquiries::DOS_UNKNOWN,
@@ -1040,12 +1044,29 @@ impl<F> System<F> {
         g
     }
 
+    /// Put a new geometry into the arena, and make a temporary g node that holds it with no handle: the port holds a
+    /// `DCM2_copy_geometry` of the original (a geometry with no s node, thus no `DCM2_io_handled`) in such a node. The
+    /// caller erases the node before it returns. O(1) amortized.
+    pub(crate) fn insert_temporary_g_node(&mut self, geometry: Geometry, bonds: Id<NodeList<Bond>>) -> Id<GNode> {
+        let kind = geometry.kind;
+        let id = self.geometries.insert(geometry);
+        self.g_nodes.insert(GNode::new(id, kind, bonds))
+    }
+
     /// Give the new s node `node` the next handle: `DCM2_io_handled::DCM2_io_handled` (0x663950) in the constructor of
     /// `DCM2_s_node` (0x9d6c40). Each constructor of a g, d, r, e, or p node calls it. O(1).
     pub(crate) fn take_handle(&mut self, node: dcm_types::handles::AnyNode) {
         let handle = self.globals.handle_counter;
         self.globals.handle_counter = handle.wrapping_add(1);
         self.node_handles.insert(node, handle);
+    }
+
+    /// Take the handle of an object that is a `DCM2_io_handled` but not an s node: the equal handlers of
+    /// `DCM2_d_node::make_equal` (0x405250, the constructors 0x46f000, 0x46f120, and 0x470130) and the interpolation
+    /// conditions (`DCM2_ic_node`, 0x61fe70). No writer reads their handles, but the next s node gets a later handle.
+    /// O(1).
+    pub(crate) fn skip_handle(&mut self) {
+        self.globals.handle_counter = self.globals.handle_counter.wrapping_add(1);
     }
 }
 

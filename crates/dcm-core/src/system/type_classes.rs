@@ -286,6 +286,10 @@ pub struct TypeClass {
     /// solved copy of `DCM2_constrained_to_excited::define_from` (0x4ad2c0). `None` for a copy of the geometry of
     /// [`Self::constrained_geometry`].
     pub(crate) solved: Option<equivalent::GeoView>,
+    /// The first value (+72) of the `DCM2_constrained_value` of a scalar class in the states 3 and 4: the value of
+    /// the variable at `DCM2_scalar_type_class::set_fixed_excitation` (0xb3d6c0) or `set_frozen_excitation`
+    /// (0xb3d7b0), or the copy of a merge. The values +80 and +88 are the same value. `None` for the other classes.
+    pub scalar_value: Option<f64>,
     /// The perpendicular class of a dir class (+120)
     pub perpendicular: Option<Id<TypeClass>>,
 }

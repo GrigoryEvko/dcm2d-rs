@@ -473,6 +473,8 @@ impl<F: Application> System<F> {
             data.help_points[0] = true;
         }
         crate::system::equal_distance::make_internal(data);
+        // The `DCM2_equal_derivative_handler` (0x470130) takes a handle.
+        self.skip_handle();
         self.d_nodes[x].equal = Some(EqualLink::Derivative {
             size,
             origin,

@@ -351,6 +351,7 @@ impl<F: Application> System<F> {
             state: FcState::Free,
             constrained_geometry: None,
             solved: None,
+            scalar_value: None,
             perpendicular: None,
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
@@ -379,7 +380,7 @@ impl<F: Application> System<F> {
     /// not run.
     ///
     /// A fixed or frozen variable (`effective_fixed_state` 0 or 1) calls `DCM2_scalar_type_class::set_fixed_excitation`
-    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0), which the port does not have: the tables get the mark.
+    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0), refer to [`Self::set_scalar_excitation`].
     pub fn make_new_scalar_type_class(&mut self, p: Id<Partition>, g: Id<GNode>, comp: GComp, tt: u8) {
         let index = comp.index().expect("each sub class has a types table");
         let scalar_type = self.variable_scalar_type(g);
@@ -398,18 +399,49 @@ impl<F: Application> System<F> {
             state: FcState::Free,
             constrained_geometry: None,
             solved: None,
+            scalar_value: None,
             perpendicular: None,
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
         self.type_classes.type_nodes.insert((g, tt, index), class);
-        if matches!(self.effective_fixed_state(g), 0 | 1) {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a \
-                 fixed variable (task B.5, part t)",
-            );
+        match self.effective_fixed_state(g) {
+            0 => self.set_scalar_excitation(class, g, FcState::Fixed),
+            1 => self.set_scalar_excitation(class, g, FcState::Frozen),
+            _ => {}
         }
+    }
+
+    /// `DCM2_scalar_type_class::set_fixed_excitation(g)` (0xb3d6c0) for `state` 3, and `set_frozen_excitation(g)`
+    /// (0xb3d7b0) for `state` 4. O(1).
+    ///
+    /// The two functions make a `DCM2_constrained_value` (0x303b50) of the value (slot 336, `scalar_value`) and the
+    /// scalar type (slot 335) of `g` with the state 3. The frozen function then sets the state 4
+    /// (`DCM2_constrained_freedom::set_fcs_from(1)`). `DCM2_constrained_freedom::merge` (0x305220) merges it into the
+    /// constrained value of the class (`DCM2_constrained_value::merge`, 0x304250): the class has the state 0 here,
+    /// thus the class copies the value. Slot 336 of a variable g node is `DCM2_variable_g_node::scalar_value`
+    /// (0x287c90), thus `value()` (0xb7d720) in the present apply state. Slot 336 of a size is
+    /// `DCM2_equal_dist::scalar_value` (0x489d40), thus slot 377 of the size ([`Self::equal_scalar_size`]).
+    ///
+    /// # Panics
+    ///
+    /// For a class with a state that is not 0 (only a merge gives a class with more members), and for the panics of
+    /// [`Self::equal_scalar_size`].
+    pub fn set_scalar_excitation(&mut self, class: Id<TypeClass>, g: Id<GNode>, state: FcState) {
+        let value = if self.is_variable_g(g) {
+            self.variable_g_value_in(g, self.globals.apply_state)
+        } else {
+            self.equal_scalar_size(g)
+        };
+        let c = &mut self.type_classes.classes[class];
+        assert!(
+            c.state == FcState::Free,
+            "DCM2_constrained_value::merge (0x304250) of a scalar class with the state {:?} in set_fixed_excitation \
+             (0xb3d6c0) is not measured",
+            c.state
+        );
+        c.state = state;
+        c.constrained_geometry = Some(g);
+        c.scalar_value = Some(value);
     }
 
     /// The constructor of `DCM2_type_node(globals, class, g)` (0xb32440) for the node `g` of a split child that joins
@@ -1662,7 +1694,7 @@ pub(crate) mod tests {
     }
 
     /// A free variable gets a scalar class of the scalar type 3 in the table of the index 17, with no mark. A fixed
-    /// variable stops the port, because its excitation (0xb3d6c0) is not ported.
+    /// variable gets the state 3 and its value (0xb3d6c0).
     #[test]
     fn a_variable_gets_a_scalar_class() {
         use crate::system::System;
@@ -1688,16 +1720,52 @@ pub(crate) mod tests {
         let q = s.partition_of(w);
         s.set_types_status(q, TtStatus::MODIFY);
         s.g_nodes[w].fixed = crate::system::nodes::FixedState::FIXED;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.create_new_type_classes_of_node(q, w, 0);
-        }));
-        let text = *stop.expect_err("a stop").downcast::<String>().expect("a text");
-        assert!(text.contains("0xb3d6c0"), "{text}");
+        s.create_new_type_classes_of_node(q, w, 0);
+        // `DCM2_scalar_type_class::set_fixed_excitation` (0xb3d6c0): the state 3 with the value of the variable.
+        let tc = &s.type_classes;
+        assert_eq!(tc.tables_of(q, 0).unported, None);
+        let c = tc.class(tc.type_class(w, GComp::SCALAR, 0).expect("the scalar class"));
+        assert_eq!((c.state, c.scalar_value), (FcState::Fixed, Some(4.0)));
+        // `DCM2_scalar_type_class::satisfied(true)` (0xb31680) gives `true` with no read.
+        let class = tc.type_class(w, GComp::SCALAR, 0).expect("the scalar class");
+        assert_eq!(s.satisfied(class), Ok(true));
+    }
+
+    /// Two fixed scalar classes of the scalar type 3 merge if their values differ by less than the linear
+    /// resolution (`DCM2_constrained_value::can_be_merged`, 0x303e80, and `merge`, 0x304250). Else the include gives
+    /// the state 5.
+    #[test]
+    fn two_fixed_scalar_classes_compare_their_values() {
+        use crate::system::System;
+        use crate::system::nodes::FixedState;
+        use crate::system::test_app::TestApp;
+        use dcm_types::AppPtr;
+
+        let app = TestApp::default();
+        app.variables
+            .borrow_mut()
+            .extend([(2, 1.0), (3, 1.0 + 1.0e-12), (4, 2.0)]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let v: Vec<_> = (2..=4).map(|a| s.add_free_variable(AppPtr::from_addr(a))).collect();
+        let classes: Vec<_> = v
+            .iter()
+            .map(|&x| {
+                let p = s.partition_of(x);
+                s.set_types_status(p, TtStatus::MODIFY);
+                s.g_nodes[x].fixed = FixedState::FIXED;
+                s.create_new_type_classes_of_node(p, x, 0);
+                s.type_classes.type_class(x, GComp::SCALAR, 0).expect("a scalar class")
+            })
+            .collect();
+        assert_eq!(s.copies_identical(classes[0], classes[1]), Ok(true));
+        assert_eq!(s.copies_identical(classes[0], classes[2]), Ok(false));
+        assert_eq!(s.merge_constrained_geometry(classes[0], classes[2]), Ok(()));
+        assert_eq!(s.type_classes.class(classes[0]).state, FcState::Contradicted);
     }
 
     /// The case of `x2_comsol_fillet`: two variables of two DISTANCE d nodes in one partition get the scalar type 0
-    /// and the numbers 1 and 2 of the table 0x40000. The merge and the satisfied test of a scalar class stop with
-    /// their names.
+    /// and the numbers 1 and 2 of the table 0x40000. The two classes can merge, and the satisfied test of a
+    /// scalar class gives `true`.
     #[test]
     fn two_dimension_variables_get_the_numbers_1_and_2() {
         use crate::system::System;
@@ -1746,6 +1814,6 @@ pub(crate) mod tests {
         let [a, b] = v.map(|x| tc.type_class(x, GComp::SCALAR, 0).expect("a scalar class"));
         // `DCM2_scalar_type_class::can_be_merged` (0xb33100): the same scalar type 0, free freedoms, and no fixed class.
         assert_eq!(s.can_be_merged(a, b), Ok(true));
-        assert!(s.satisfied(a).is_err_and(|e| e.contains("0xb31680")));
+        assert_eq!(s.satisfied(a), Ok(true));
     }
 }

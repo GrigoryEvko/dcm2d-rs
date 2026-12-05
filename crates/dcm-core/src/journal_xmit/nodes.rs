@@ -10,8 +10,9 @@
 //! (`DCM2_dimension_data::value`, 0x384310), the alignments, and the rigidities also ask the application. The writers
 //! of the port make the same calls in the same sequence, thus the log and the journal line numbers agree.
 //!
-//! The port has the point, the line, and the circle, the constraints with no help point and no p node, and the radius
-//! dimensions. Each other part stops with a named panic (task B.7, part b).
+//! The port has the point, the line, the circle, the ellipse, the patterns, the splines and the conics (the module
+//! `curves`), the constraints with no p node, and the radius dimensions. Each other part stops with a named panic
+//! (task B.7, part b).
 
 use d3u::geom::Vec2;
 use d3u::journal::{xmit_double_text, xmit_signed_double_text};
@@ -21,6 +22,8 @@ use dcm_types::texts;
 
 use super::Lines;
 use crate::model::arena::Id;
+
+mod curves;
 use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
@@ -36,6 +39,9 @@ use crate::system::queries::Walked;
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
 /// The type bits of the four set types (0x4000380).
 const SET_TYPES: u32 = 0x0400_0380;
+/// The type bits of the curves that `xmit_dnodes` and `xmit_help_point` test (0xD0070): the types 4, 5, 6, 16, 18,
+/// and 19.
+const CURVE_TYPES: u32 = 0x000D_0070;
 /// The type bits of the geometries with a position (0xF847F): slot 169 (`value`) gives it.
 const WITH_POSITION: u32 = 0x000F_847F;
 /// The key of option 10060 (`DCM_OP_VERSION_NUMBER`): the status writers read its typed value.
@@ -128,16 +134,24 @@ pub(super) struct Writer<'w, 'o, F> {
     /// The box of the model of `debug_xmit_ostream` (the box at g2 globals +16 during the writers): the `DISTANCE`
     /// line of a dimension reads its maximum side
     model_box: Box2,
+    /// The argument `n` of the debug transmit file (+32): the count of the intervals of the sample points of a
+    /// parametric curve
+    samples: i32,
+    /// The array of the g nodes of `set_lists` (+88, the count at +80) in the sequence of their creation numbers: the
+    /// names of the geometries of a non-linear equation count in it
+    g_array: Vec<Id<GNode>>,
 }
 
 impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// Make the writer of `initialise` (0x337830): the counters +20, +24, and +28 start at 1, and the row counter +48
-    /// at 0. `variables` is the array of the variables of `set_lists`, and `model_box` the box of the model.
+    /// at 0. `variables` is the array of the variables of `set_lists`, `model_box` the box of the model, and `samples`
+    /// the argument `n` of the debug transmit file.
     pub(super) fn new(
         s: &'w mut System<F>,
         lines: &'w mut Lines<'o>,
         variables: Vec<Id<GNode>>,
         model_box: Box2,
+        samples: i32,
     ) -> Self {
         Self {
             s,
@@ -149,6 +163,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             row: 0,
             variables,
             model_box,
+            samples,
+            g_array: Vec::new(),
         }
     }
 
@@ -409,6 +425,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// `xmit_gnodes(globals)` (0x348be0) for the g nodes of `set_lists` in the sequence of their creation numbers,
     /// then the free variables.
     pub(super) fn g_nodes(&mut self, nodes: &[Id<GNode>]) {
+        self.g_array = nodes.to_vec();
         for g in self.g_order(nodes) {
             if self.s.is_variable_g(g) {
                 // Slot 310 (`variable_g`) gives the node: `write_variable(v, position, row)`, its integer, and the
@@ -429,14 +446,29 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 0 => self.point_node(g),
                 1 => self.line_node(g),
                 2 | 12 => self.circle_node(g),
+                // `write_offsets_and_copies` gets the tags of the two blocks of the curve: the last two tags for the
+                // ellipse and the parametric, and the results of `write_spline` and `write_conic`.
                 3 => {
                     self.ellipse_node(g);
-                    self.offsets_and_copies(g);
+                    self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
                 }
                 16 => self.linear_pattern_node(g),
                 17 => self.circular_pattern_node(g),
                 25 => self.pattern_2d_node(g),
-                5 | 6 => not_ported("the splines and the conics of xmit_gnodes (0x348be0)"),
+                4 => {
+                    self.parametric_node(g);
+                    self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
+                }
+                5 => {
+                    let tags = self.spline_node(g);
+                    self.offsets_and_copies(g, tags);
+                }
+                6 => {
+                    let tags = self.conic_node(g);
+                    self.offsets_and_copies(g, tags);
+                }
+                // The offset curves have no case: `write_parametric_offset` of their parent writes them.
+                18..=21 => {}
                 7..=10 => not_ported("the sets of xmit_gnodes (0x348be0)"),
                 kind => not_ported(&format!(
                     "the g node of the geometry type {kind} of xmit_gnodes (0x348be0)"
@@ -575,22 +607,110 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// `write_offsets_and_copies(g, ...)` (0x345d90) of a curve (the types 3 thru 6) that is not a copy parametric:
-    /// `write_parametric_offset` of `g` and of each split child (`DCM2_g_node::child`), then `write_copy_parametrics`
-    /// if the node has copies. A node with no offset (+192) and no copy writes nothing. The port has no copy node.
+    /// `write_offsets_and_copies(g, &geometry_tag, &node_tag)` (0x345d90) of a curve (the types 3 thru 6) that is not
+    /// a copy parametric: `write_parametric_offset(node, 0.0, geometry_tag, node_tag, 0, ellipse)` of `g` and of each
+    /// split child (`DCM2_g_node::child`), then `write_copy_parametrics` if the node has copies (the port has no copy
+    /// node). `tags` are the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no
+    /// offset (+192) writes nothing.
+    fn offsets_and_copies(&mut self, g: Id<GNode>, tags: (i32, i32)) {
+        let ellipse = self.s.geometry(g).kind == GeometryKind::ELLIPSE;
+        let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for node in std::iter::once(g).chain(children) {
+            self.parametric_offsets(node, 0.0, tags, 0, ellipse);
+        }
+    }
+
+    /// `write_parametric_offset(g, parent_distance, parent_tag, parent_node_tag, depth, ellipse, &position)`
+    /// (0x345340): for each offset node of `g` (the list +192), the separator, the `CLASS OFFSET_G_ELL` (an offset of
+    /// an ellipse at the depth 0) or `CLASS OFFSET_G_PARA` block with `FROM ELLIPSE`, `FIS_PERIODIC` (slot 66 of the
+    /// geometry of `g`), the extensions (none in the port), the parent tag, the distance |d − parent distance| and the
+    /// side (`DCM2_get_offset_side`), the separator, the `CLASS OFFSET_P_ELL` or `CLASS OFFSET_P_PARA` block of the
+    /// node, its copies (none in the port), then the offsets of the offset node at the depth + 1. O(n) in the offset
+    /// tree.
+    ///
+    /// d is slot 129 of the offset geometry (`offset_distance(true)`, 0x5d7940) with the manager globals byte +146
+    /// set: [`Self::frustum_offset_distance`].
     ///
     /// # Panics
     ///
-    /// For a node or a split child with an offset: `write_parametric_offset` (0x345340) has no port (task B.7,
-    /// part b).
-    fn offsets_and_copies(&self, g: Id<GNode>) {
-        let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
-        if std::iter::once(g)
-            .chain(children)
-            .any(|node| !self.s.g_nodes[node].offsets.is_empty())
-        {
-            not_ported("the offsets of a curve (write_parametric_offset, 0x345340)");
+    /// For an offset of a curve that is not an ellipse or an offset of an ellipse (the port makes no other offset).
+    fn parametric_offsets(&mut self, g: Id<GNode>, parent_distance: f64, tags: (i32, i32), depth: i32, ellipse: bool) {
+        let offsets = self.s.g_nodes[g].offsets.clone();
+        if offsets.is_empty() {
+            return;
         }
+        let periodic = match self.s.geometry(g).kind {
+            GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => true,
+            kind => not_ported(&format!(
+                "write_parametric_offset (0x345340) of an offset of the geometry type {}",
+                kind.0
+            )),
+        };
+        for offset in offsets {
+            self.lines.separator();
+            let geometry_tag = self.tag;
+            let d = self.frustum_offset_distance(self.s.g_nodes[offset].geometry);
+            let kind = self.s.geometry(offset).kind;
+            let tol = self.s.globals.resolutions.linear;
+            let side = crate::system::offset::offset_side(kind, tol, d - parent_distance);
+            let ellipse_class = depth == 0 && kind == GeometryKind::OFFSET_ELLIPSE;
+            let tag = self.next_tag();
+            self.lines.entry_int(
+                if ellipse_class {
+                    "CLASS OFFSET_G_ELL"
+                } else {
+                    "CLASS OFFSET_G_PARA"
+                },
+                tag,
+            );
+            self.lines.entry_int("FROM ELLIPSE", i32::from(ellipse));
+            self.lines.entry_int("FIS_PERIODIC", i32::from(periodic));
+            self.lines.entry_int("OFFPARENT TAG", tags.0);
+            self.lines.entry_double("OFFSET", (d - parent_distance).abs());
+            self.lines.entry_int("SIDE", side);
+            self.set_tag(Tagged::G(offset), self.tag);
+            self.lines.separator();
+            let node_tag = self.next_tag();
+            self.lines.entry_int(
+                if ellipse_class {
+                    "CLASS OFFSET_P_ELL"
+                } else {
+                    "CLASS OFFSET_P_PARA"
+                },
+                node_tag,
+            );
+            let position = self.next_position();
+            self.write_bgeom(offset, position);
+            self.lines.entry_int("FPARAMETRIC TAG", self.tag - 2);
+            self.lines.entry_int("OFFPARENT TAG", tags.1);
+            self.write_common(offset);
+            self.lines.separator();
+            self.parametric_offsets(offset, d, (geometry_tag, node_tag), depth + 1, ellipse);
+        }
+    }
+
+    /// Slot 129 (`offset_distance(true)`, 0x5d7940) of the offset geometry `id` with the manager globals byte +146
+    /// set, in the state 0: d = the answer of `offset_distance(offset, parent)`, negated if the answer of
+    /// `offset_orientation(offset, parent)` is 0 or 2, plus slot 129 of the parent (0.0 for a curve that is not an
+    /// offset). O(k) in the depth of the offset tree.
+    ///
+    /// # Panics
+    ///
+    /// For an internal offset geometry (task B.7, part b).
+    fn frustum_offset_distance(&self, id: Id<crate::system::nodes::Geometry>) -> f64 {
+        let geometry = &self.s.geometries[id];
+        let Some(offset) = geometry.offset.as_ref() else {
+            return 0.0;
+        };
+        if geometry.internal {
+            not_ported("the offset distance of an internal offset geometry in write_parametric_offset (0x345340)");
+        }
+        let (app, parent) = (geometry.app, offset.parent);
+        let parent_app = self.s.geometries[parent].app;
+        let d = self.s.app.offset_distance(app, parent_app);
+        let side = self.s.app.offset_orientation(app, parent_app).0;
+        let d = if side & !2 == 0 { -d } else { d };
+        self.frustum_offset_distance(parent) + d
     }
 
     /// The pattern data of the geometry of a linear or a circular pattern node.
@@ -879,38 +999,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             {
                 not_ported("the p nodes of a d node of xmit_dnodes (0x33dda0)");
             }
-            for (k, &help) in node.data.help_points.iter().enumerate() {
-                if help && node.data.vectors[k].is_none() {
-                    not_ported("the help parameter of a d node (xmit_help_point, 0x33a550)");
-                }
-            }
-            for g in [g1, g2] {
-                if self.s.geometry(g).type_bit & 0x000D_0070 != 0 {
-                    not_ported(&format!(
-                        "the ends of a d node of the geometry type {} (xmit_dnodes, 0x33dda0)",
-                        self.s.geometry(g).kind.0
-                    ));
-                }
-            }
             let number = node.number;
             let dimension = crate::numeric::cache::a_dimension(node.kind);
             // The two ends (decompiled lines 297 thru 494): the end 1 (g1, the dimension end +32) and the end 2 (g2,
-            // the end +40). An end with a help point gives its help vector and writes it (`xmit_help_point`). Else a
-            // dimension gives the near point on the geometry of the end.
+            // the end +40). Refer to `end_vector`.
             let mut tags = HelpPointTags::default();
-            if dimension {
-                self.near_point_checks(g1, g2);
-            }
-            let first = match self.help_end(d, 0, &mut tags) {
-                Some(vector) => vector,
-                None if dimension => self.near_point(g2, g1).0,
-                None => Vec2::ZERO,
-            };
-            let second = match self.help_end(d, 1, &mut tags) {
-                Some(vector) => vector,
-                None if dimension => self.near_point(g1, g2).0,
-                None => Vec2::ZERO,
-            };
+            let first = self.end_vector(d, 0, [g1, g2], dimension, &mut tags);
+            let second = self.end_vector(d, 1, [g2, g1], dimension, &mut tags);
             let mut expression = 0;
             if dimension {
                 // The expression of the variable, and the `CLASS POINT` at the middle of the two points.
@@ -925,26 +1020,162 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// The end `k` (0 for the end +32 of g1, 1 for the end +40 of g2) of the d node `d` with a help point: the
-    /// vector of its help vector (`DCM2_dimension_data::dimension_vector`, 0x3847b0, slot 3 of the help vector with
-    /// `true`), then `xmit_help_point(data, g, ...)` (0x33a550) with no p node. `None` for an end with no help point.
+    /// The vector of the end `k` of the d node `d` in `xmit_dnodes` (0x33dda0): `ends` is the g node of the end (g1
+    /// for the end 0, the dimension end +32, and g2 for the end 1, the end +40) and the g node of the other end. The
+    /// cases in the sequence of the original:
     ///
-    /// `xmit_help_point` writes the `CLASS POINT` of the vector and the `CLASS HELP_POINT_DATA` with `IS PNODE 0`,
-    /// `TMP FIXED 0`, the tag of the point, and the next picking tag. The tags of the two classes go into `tags`.
+    /// 1. An angle (`effective_type` 1) whose g node of the end is a curve (the type bits 0xD0070): slot 169 of its
+    ///    geometry (`value(true)`).
+    /// 2. An end with a help point: [`Self::help_end`].
+    /// 3. A curve at the other end: slot 169 of the geometry of the end if it is also a curve, else slot 169 of the
+    ///    other geometry, projected onto the geometry of the end (`DCM2_gm_projected_point`).
+    /// 4. An ellipse at the other end with an offset node at the end, and an offset node at the other end: these
+    ///    stop (task B.7, part b).
+    /// 5. A dimension: the near point on the geometry of the end ([`Self::near_point`] of the other geometry and the
+    ///    geometry of the end). Each other d node gives (0, 0) with no read.
     ///
     /// # Panics
     ///
-    /// For a state of the g2 globals that is not 0 (the help vector of a transform slot).
-    fn help_end(&mut self, d: Id<DNode>, k: usize, tags: &mut HelpPointTags) -> Option<Vec2> {
+    /// For the stops of the cases 4 and 5 and of the functions that they call.
+    fn end_vector(
+        &mut self,
+        d: Id<DNode>,
+        k: usize,
+        [end, other]: [Id<GNode>; 2],
+        dimension: bool,
+        tags: &mut HelpPointTags,
+    ) -> Vec2 {
+        let curve = |g: Id<GNode>| self.s.geometry(g).type_bit & CURVE_TYPES != 0;
+        let (end_curve, other_curve) = (curve(end), curve(other));
+        let kind = crate::measure::residual::effective_type(self.s.d_nodes[d].data.kind);
+        if kind == crate::model::kinds::ConstraintKind::ANGLE && end_curve {
+            return self.curve_value(end);
+        }
+        if let Some(vector) = self.help_end(d, k, end, tags) {
+            return vector;
+        }
+        if other_curve {
+            if end_curve {
+                return self.curve_value(end);
+            }
+            let p = self.curve_value(other);
+            return self.projected_point(p, end);
+        }
+        // `offset_node` (node data slot 12) and `an_alias_parametric` of each end.
+        let offset_alias = |g: Id<GNode>| self.s.g_nodes[g].offset_parent.is_some() && self.s.an_alias_parametric(g);
+        if self.s.geometry(other).kind == GeometryKind::ELLIPSE && offset_alias(end) {
+            return self.curve_value(end);
+        }
+        if offset_alias(other) {
+            if self.s.an_alias_parametric(end) {
+                return self.curve_value(end);
+            }
+            let p = self.curve_value(other);
+            return self.projected_point(p, end);
+        }
+        if dimension {
+            self.near_point_checks(end, other);
+            return self.near_point(other, end).0;
+        }
+        Vec2::ZERO
+    }
+
+    /// Slot 169 (`value(true)`) of the geometry of `g` in `xmit_dnodes`: the position of a point, a line, a circle, or
+    /// an ellipse with the reads of the writer ([`Self::position_of`]), the start of a spline (`DCM2_spline::value`,
+    /// 0x5dd270), or the point at 0.5 of a conic (`DCM2_conic::value`, 0x306080). The curves have no frustum read.
+    ///
+    /// # Panics
+    ///
+    /// For the other types: a parametric curve asks the application (task B.7, part b).
+    fn curve_value(&self, g: Id<GNode>) -> Vec2 {
+        match self.s.geometry(g).kind {
+            GeometryKind::SPLINE | GeometryKind::CONIC => {
+                let view = self.s.bond_globals().view;
+                self.s.bond_geometry(g).value(&view)
+            }
+            GeometryKind::OFFSET_ELLIPSE => {
+                // `DCM2_orig_offset_curve::value` (0x5d7a80): slot 169 of the base curve (+392), the centre of an
+                // ellipse (`ellipse_centre(true)`, which asks the application).
+                let base = &self.s.geometries[self.s.offset_geometry(g).base];
+                match base.kind {
+                    GeometryKind::ELLIPSE if !base.internal && base.app != dcm_types::AppPtr::NULL => {
+                        let [x, y] = self.s.app.ellipse_center(base.app);
+                        Vec2::new(x, y)
+                    }
+                    _ => not_ported("slot 169 of an offset of an internal ellipse in xmit_dnodes (0x33dda0)"),
+                }
+            }
+            GeometryKind::PARAMETRIC if self.reads_application(g) => {
+                // `DCM2_parametric::value(true)` (0x76d280): slot 66 (`parametric_limits(&a, &b)`) asks
+                // `parametric_limits`, then P of slot 61 at b (P only, the side 2).
+                let Some([_, b]) = self.s.app.parametric_limits(self.s.geometry(g).app) else {
+                    not_ported("slot 169 of a periodic parametric curve in xmit_dnodes (0x33dda0)");
+                };
+                let view = self.s.bond_globals().view;
+                self.s
+                    .bond_geometry(g)
+                    .parametric_app_evaluator(
+                        &view,
+                        b,
+                        true,
+                        crate::construct::spline_root::PN_DEFAULT,
+                        crate::construct::parametric::POINT_ONLY,
+                    )
+                    .point
+            }
+            GeometryKind::POINT
+            | GeometryKind::LINE
+            | GeometryKind::CIRCLE
+            | GeometryKind::FIXED_RADIUS_CIRCLE
+            | GeometryKind::ELLIPSE => self.position_of(g),
+            kind => not_ported(&format!(
+                "slot 169 of the geometry type {} in xmit_dnodes (0x33dda0)",
+                kind.0
+            )),
+        }
+    }
+
+    /// The end `k` (0 for the end +32 of g1, 1 for the end +40 of g2) of the d node `d` with a help point on the g
+    /// node `g`: the vector of the help point (`DCM2_dimension_data::dimension_vector`, 0x3847b0, slot 3 of the help
+    /// object with `true`), then `xmit_help_point(data, g, ...)` (0x33a550) with no p node and no t node. `None` for
+    /// an end with no help point.
+    ///
+    /// The vector of a help vector is its vector. The vector of a help parameter is the point of the curve at the
+    /// parameter (`DCM2_help_parameter::vector`, 0x61c2d0). `xmit_help_point` writes the `CLASS POINT` of the vector
+    /// and the `CLASS HELP_POINT_DATA` with `IS PNODE 0`, `TMP FIXED 0`, the tag of the point, and the next picking
+    /// tag. The tags of the two classes go into `tags`. A curve (the type bits 0xD0070) adds the parameter
+    /// (`DCM2_dim_end::parameter_value`, 0x389830) and the tag of its geometry block (`FPARAMETRIC TAG`).
+    ///
+    /// # Panics
+    ///
+    /// For a state of the g2 globals that is not 0 (a transform slot), for a help parameter on a geometry that is not
+    /// a spline or a conic, and for an alias parametric that is not a curve (the types 20 and 21: `enquire_help_point`
+    /// and slot 10 of the help object).
+    fn help_end(&mut self, d: Id<DNode>, k: usize, g: Id<GNode>, tags: &mut HelpPointTags) -> Option<Vec2> {
         let data = &self.s.d_nodes[d].data;
         if !data.help_points[k] {
             return None;
         }
-        let end = data.vectors[k]?;
-        if self.s.globals.apply_state.0 != 0 {
-            not_ported("the help vector of a d node in a state that is not 0 (xmit_dnodes, 0x33dda0)");
+        let (vectors, parameters) = (data.vectors[k], data.parameters[k]);
+        if vectors.is_none() && parameters.is_none() {
+            return None;
         }
-        let vector = end.help.vector(self.s.globals.apply_state, true);
+        if self.s.globals.apply_state.0 != 0 {
+            not_ported("the help point of a d node in a state that is not 0 (xmit_dnodes, 0x33dda0)");
+        }
+        let state = self.s.globals.apply_state;
+        let (vector, parameter) = match (vectors, parameters) {
+            (Some(end), _) => (end.help.vector(state, true), None),
+            (None, Some(end)) => (
+                self.help_parameter_point(g, &end.help),
+                Some(end.help.parameter(state, true)),
+            ),
+            (None, None) => return None,
+        };
+        // `enquire_help_point` and slot 10 of the help object (`am_i_a_parameter`) of an alias parametric (`alias()`
+        // is 3: the ellipses and the types 18 thru 21).
+        let curve =
+            self.s.geometry(g).type_bit & CURVE_TYPES != 0 || (self.s.an_alias_parametric(g) && parameter.is_some());
         let point = self.next_tag();
         tags.points[k] = point;
         self.lines.entry_int("CLASS POINT", point);
@@ -958,19 +1189,117 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_int("FPOINT TAG", point);
         let picking = self.next_picking();
         self.lines.entry_int("PICKING_TAG", picking);
+        if curve {
+            let parameter = parameter
+                .unwrap_or_else(|| not_ported("the parameter of a help vector on a curve (xmit_help_point, 0x33a550)"));
+            self.lines.entry_double("FPARAMETER", parameter);
+            self.lines.entry_int("FPARAMETRIC TAG", self.parametric_tag(g));
+        }
         self.lines.separator();
         Some(vector)
     }
 
-    /// The checks of the near points of a dimension of `xmit_dnodes` (0x33dda0) between `g1` and `g2`: for each end,
-    /// the cases of a curve (the type bits 0xD0070), of an ellipse with an offset node, and of an offset node with an
-    /// alias parametric come before the near point. The near point on g1 is then
-    /// `DCM2_gm_near_point(&v87, &v80, geometry 2, geometry 1)`, and the near point on g2 the same with the
-    /// geometries in the opposite sequence.
+    /// `DCM2_help_parameter::vector(true)` (slot 3, 0x61c2d0) of the help parameter `help` on `g` with the reads of
+    /// the writer: the point of the curve at the parameter of `vector` (slot 61, the side 2).
+    ///
+    /// - A spline or a conic: their evaluators read no frustum ([`crate::construct::spline_root::help_parameter_point`]).
+    /// - An ellipse (`DCM2_ellipse::parametric_evaluator`, 0x443870): with the manager globals byte +146 set, a
+    ///   geometry of the application asks `ellipse_direction` (then `D3U_normalise`), `ellipse_major_radius`,
+    ///   `ellipse_minor_radius`, and `ellipse_center`, in this sequence. With d, a, b, and c of these answers,
+    ///   A = a·d (or (0, 0) if a < ε) and B = (−b)·(d.y, −d.x) (or (0, 0) if b < ε), and P = (c + A·cos t) + B·sin t.
     ///
     /// # Panics
     ///
-    /// For a curve, an offset node, and an ellipse (task B.7, part b), and for a geometry that is not a geometry.
+    /// For the other types (task B.7, part b).
+    fn help_parameter_point(&self, g: Id<GNode>, help: &crate::model::help_parameter::HelpParameter) -> Vec2 {
+        let view = self.s.bond_globals().view;
+        match self.s.geometry(g).kind {
+            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
+                let geometry = self.s.bond_geometry(g);
+                crate::construct::spline_root::help_parameter_point(&geometry, help, &view)
+            }
+            GeometryKind::ELLIPSE if self.reads_application(g) => {
+                let t = help.vector_parameter(view.state, true);
+                self.frustum_ellipse_evaluator(self.s.geometry(g).app, t, view.epsilon)
+                    .point
+            }
+            GeometryKind::OFFSET_ELLIPSE if self.reads_application(g) => {
+                // `DCM2_offset_curve::parametric_evaluator` (0x5d8b60): the distance (slot 129), then the evaluator
+                // of the base ellipse, then `build_offset_data`.
+                let t = help.vector_parameter(view.state, true);
+                let d = self.frustum_offset_distance(self.s.g_nodes[g].geometry);
+                let base = &self.s.geometries[self.s.offset_geometry(g).base];
+                if base.kind != GeometryKind::ELLIPSE || base.internal || base.app == dcm_types::AppPtr::NULL {
+                    not_ported("the help parameter of an offset of an internal ellipse (xmit_help_point, 0x33a550)");
+                }
+                let curve = self.frustum_ellipse_evaluator(base.app, t, view.epsilon);
+                crate::construct::offset::build_offset_data(curve, None, d, view.epsilon).point
+            }
+            GeometryKind::ELLIPSE => {
+                let geometry = self.s.bond_geometry(g);
+                crate::construct::ellipse::help_parameter_point(&geometry, help, &view)
+            }
+            kind => not_ported(&format!(
+                "the help parameter of a d node on the geometry type {} (xmit_help_point, 0x33a550)",
+                kind.0
+            )),
+        }
+    }
+
+    /// `DCM2_ellipse::parametric_evaluator` (0x443870) of the ellipse of the application `app` at t, with the manager
+    /// globals byte +146 set: the answers of `ellipse_direction` (then `D3U_normalise`), `ellipse_major_radius`,
+    /// `ellipse_minor_radius`, and `ellipse_center`, in this sequence. With d, a, b, and c of these answers, A = a·d
+    /// (or (0, 0) if a < ε) and B = (−b)·(d.y, −d.x) (or (0, 0) if b < ε): P = (c + A·cos t) + B·sin t,
+    /// P′ = (−A)·sin t + B·cos t, and P″ = (−A)·cos t − B·sin t. O(1).
+    fn frustum_ellipse_evaluator(
+        &self,
+        app: dcm_types::AppPtr,
+        t: f64,
+        epsilon: f64,
+    ) -> crate::construct::spline_root::CurveDerivatives {
+        let (s, c) = d3u::maths::sincos(t);
+        let [x, y] = self.s.app.ellipse_direction(app);
+        let d = Vec2::new(x, y).normalised();
+        let a = self.s.app.ellipse_major_radius(app);
+        let major = if a < epsilon { Vec2::ZERO } else { d * a };
+        let b = self.s.app.ellipse_minor_radius(app);
+        let [x, y] = self.s.app.ellipse_center(app);
+        let minor = if b < epsilon {
+            Vec2::ZERO
+        } else {
+            Vec2::new(d.y, -d.x) * -b
+        };
+        let centre = Vec2::new(x, y);
+        crate::construct::spline_root::CurveDerivatives {
+            point: (centre + major * c) + minor * s,
+            first: (-major) * s + minor * c,
+            second: (-major) * c - minor * s,
+        }
+    }
+
+    /// The `FPARAMETRIC TAG` of `xmit_help_point` (0x33a550) for a help point on `g` with no t d node and no p node:
+    /// the tag of the part parent of the original (slot 62) of `g` minus 1, or −1 with no tag, minus the number of
+    /// the interpolation conditions of `g` (the list `ic_list` of the node data, each with the byte +218 clear).
+    /// Thus a spline gives the tag of its `CLASS SPLINE_GEOMETRY`. O(t + m) in the tags and the conditions.
+    fn parametric_tag(&self, g: Id<GNode>) -> i32 {
+        let tag = self.g_tag(self.s.split_original(g));
+        let tag = if tag == 0 { -1 } else { tag - 1 };
+        let conditions = if self.s.geometry(g).kind == GeometryKind::SPLINE {
+            self.s.spline(g).conditions.len()
+        } else {
+            0
+        };
+        tag - i32::try_from(conditions).unwrap_or(i32::MAX)
+    }
+
+    /// The checks of the near point of a dimension of `xmit_dnodes` (0x33dda0) between the two g nodes of an end: the
+    /// near point on the end is `DCM2_gm_near_point(&v87, &v80, other geometry, geometry of the end)`, which the port
+    /// has for the points, the lines, and the circles.
+    ///
+    /// # Panics
+    ///
+    /// For a curve at the end (the other end is not a curve: `end_vector` takes that case first), an offset node, and
+    /// an ellipse (task B.7, part b), and for a geometry that is not a geometry.
     fn near_point_checks(&self, g1: Id<GNode>, g2: Id<GNode>) {
         for g in [g1, g2] {
             let geometry = self.s.geometry(g);
@@ -1315,14 +1644,24 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let (data, app, kind, bonds) = (node.data, node.app, node.kind.0, node.bonds);
         // The third geometry of a PATTERNED d node (the pattern node) has no line of its own here. A SYMMETRIC and a
         // MIDPOINT d node write their third geometry as `FMID_G TAG`. The star of these three types has no line.
-        let three = matches!(kind, 9 | 14 | 16);
+        // An EQUAL_DISTANCE (13) keeps g3 and g4, the internal dimension data of g3 and g4, and after slot 89 its
+        // equal size. An ARC_LENGTH (31) keeps its circle at +312.
+        let three = matches!(kind, 9 | 14 | 16) || (kind == 31 && node.extra[0].is_some());
+        let equal_distance = kind == 13
+            && matches!(
+                node.equal,
+                None | Some(crate::system::equal_distance::EqualLink::Owner { .. })
+            )
+            && node.extra.iter().all(Option::is_some)
+            && node.internal.is_some();
         let plain = node.equal_derivative.is_none()
             && node.normal.is_none()
-            && (node.star.is_none() || three)
-            && node.equal.is_none()
-            && (node.extra == [None, None] || (three && node.extra[1].is_none()))
-            && node.internal.is_none()
-            && !matches!(kind, 13 | 26 | 30 | 31 | 38)
+            && (node.star.is_none() || matches!(kind, 9 | 14 | 16))
+            && (node.equal.is_none() || equal_distance)
+            && (node.extra == [None, None] || (three && node.extra[1].is_none()) || equal_distance)
+            && (node.internal.is_none() || equal_distance)
+            && (kind != 13 || equal_distance)
+            && !matches!(kind, 26 | 30 | 38)
             && (kind == 16) == self.s.patterned_d(d).is_some();
         if !plain {
             let parts = [
@@ -1359,8 +1698,12 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 "CLASS SYMMETRY_CONSTRAINT"
             } else if kind == 14 {
                 "CLASS CENTERED_CONSTRAINT"
+            } else if kind == 13 {
+                "CLASS EQUAL_DIST_CONSTRAINT"
             } else if kind == 16 {
                 "CLASS PATTERN_CONSTRAINT"
+            } else if kind == 31 {
+                "CLASS ARC_LENGTH_DIMENSION"
             } else if dimension {
                 "CLASS DIMENSION"
             } else if g2_not_geometry {
@@ -1395,6 +1738,12 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let tag = third.map_or(0, |g| self.g_tag(g));
             self.lines.entry_int("FMID_G TAG", tag);
         }
+        if kind == 13 {
+            self.equal_distance_lines(d);
+        }
+        if kind == 31 {
+            self.arc_length_lines(d);
+        }
         if let Some(patterned) = self.s.patterned_d(d).copied() {
             // Slot 290 (`pattern_node`) gives the pattern node, and slot 23 of the data
             // (`DCM2_patterned_dimension_data::pattern_multiplier()`, 0x380370) the multiplier: with the manager
@@ -1418,9 +1767,81 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             self.lines.entry_text("TEXT_LABEL", &text);
         }
         let variable = self.s.dimension_variables.contains_key(&d);
-        if kind <= 1 && !variable {
+        // An ARC_LENGTH with option 10340 (`FALLOW_RIGID_ARC_LENGTH`) and a CURVE_LENGTH with option 10330
+        // (`FALLOW_RIGID_CURVE_LENGTH`) also give the line.
+        let options = &self.s.globals.options;
+        let rigid_kind =
+            kind <= 1 || (kind == 31 && options.get(10340) != 0) || (kind == 25 && options.get(10330) != 0);
+        if rigid_kind && !variable {
             self.write_rigid(&data, app, self.s.d_nodes[d].rigid);
         }
+    }
+
+    /// The lines of an EQUAL_DISTANCE (13) in `write_constraint` (0x33bde0): the tags of g3 (slot 176,
+    /// `eq_dist_gn3`, +312) and g4 (slot 177, `eq_dist_gn4`, +320), then the four half spaces of
+    /// `DCM2_equal_dimension_d_node::get_half_space_for_xmt(out, 4)` (0x465760).
+    ///
+    /// The half spaces 1 and 2 are the cached half spaces (+92, +96) of the dimension data, and the half spaces 3
+    /// and 4 the cached half spaces of the internal dimension data of g3 and g4 (+328). With the manager globals byte
+    /// +146 set, `DCM2_frustum_wrapper::dimension_half_space` (0x560f50) of each data with an application pointer
+    /// asks `equal_distance_half_space` (the type 13) with the geometries of g1 and g2, then of g3 and g4.
+    fn equal_distance_lines(&mut self, d: Id<DNode>) {
+        let node = &self.s.d_nodes[d];
+        let [Some(g3), Some(g4)] = node.extra else {
+            not_ported("an EQUAL_DISTANCE d node with no g3 or g4 in write_constraint (0x33bde0)");
+        };
+        let (data, app, bonds) = (node.data, node.app, node.bonds);
+        let internal = node
+            .internal
+            .as_deref()
+            .copied()
+            .unwrap_or_else(|| not_ported("an EQUAL_DISTANCE d node with no internal dimension data"));
+        self.lines.entry_int("FEND3 TAG", self.g_tag(g3));
+        self.lines.entry_int("FEND4 TAG", self.g_tag(g4));
+        let g1 = self.s.initial_g_node(bonds[0]);
+        let g2 = self.s.initial_g_node(bonds[1]);
+        let mut half_spaces = [
+            data.half_spaces[0],
+            data.half_spaces[1],
+            internal.half_spaces[0],
+            internal.half_spaces[1],
+        ];
+        for (pair, (source, [a, b])) in [(&data, [g1, g2]), (&internal, [g3, g4])].into_iter().enumerate() {
+            if !source.has_app {
+                continue;
+            }
+            if source.flags & flags::VALUE_ARGUMENT != 0 {
+                not_ported("the half spaces of an EQUAL_DISTANCE of the PGM in write_constraint (0x33bde0)");
+            }
+            let (ga, gb) = (self.s.geometry(a).app, self.s.geometry(b).app);
+            let (first, second) = self.s.app.equal_distance_half_space(app, ga, gb, (true, true));
+            half_spaces[2 * pair] = first.0;
+            half_spaces[2 * pair + 1] = second.0;
+        }
+        for (k, value) in half_spaces.into_iter().enumerate() {
+            let text = text_or_stop(texts::DCM_half_space(value), "DCM_half_space", value);
+            self.lines.entry_text(&format!("FHS_{}", k + 1), text);
+        }
+    }
+
+    /// The lines of an ARC_LENGTH (31) in `write_constraint` (0x33bde0): the tag of the circle (slot 178,
+    /// `arc_length_cir_gn`, +312), and the winding angle (slot 179, `DCM2_arc_length_d_node::winding_angle`,
+    /// 0x283df0). With the manager globals byte +146 set, the winding angle asks `winding_angle_start_value` with the
+    /// angle +344: an answer of 0 keeps the angle.
+    fn arc_length_lines(&mut self, d: Id<DNode>) {
+        let circle = self.s.d_nodes[d].extra[0]
+            .unwrap_or_else(|| not_ported("an ARC_LENGTH d node with no circle in write_constraint (0x33bde0)"));
+        self.lines.entry_int("FEND_ARC TAG", self.g_tag(circle));
+        let angle = self
+            .s
+            .arc_lengths
+            .get(&d)
+            .map_or(crate::system::arc_length::DEFAULT_WINDING_ANGLE, |data| {
+                data.winding_angle
+            });
+        let (code, value) = self.s.app.winding_angle_start_value(self.s.d_nodes[d].app);
+        self.lines
+            .entry_double("FWINDING_ANGLE", if code != 0 { value } else { angle });
     }
 
     /// The `FRIGID` line of a dimension with no variable: `DCM2_dimension_data::dimension_rigid` (0x385f60) asks the
@@ -1668,14 +2089,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 impl<F: Application> Writer<'_, '_, F> {
     /// `xmit_enodes(globals)` (0x3449d0) for the e nodes of `set_lists` in the sequence of their creation numbers: a
     /// linear equation (e node slot 154, `linear_equation`, which a `DCM2_linear_equation` gives, 0x45d870) takes the next
-    /// position and the next row for [`Self::write_linear_equation`]. Then the integer of the node, the number of
-    /// its partition, its handle, and the separator.
+    /// position and the next row for [`Self::write_linear_equation`], and a non-linear equation takes the next row
+    /// for [`Self::write_non_linear_equation`], which takes its positions itself. Then the integer of the node, the
+    /// number of its partition, its handle, and the separator.
     ///
     /// # Panics
     ///
-    /// For a non-linear equation (`write_non_linear_equation`, 0x343760) and for an inequality
-    /// (`write_inequality`, 0x3445d0, and `write_linear_inequality`, 0x342780): these writers have no port (task
-    /// B.7, part b).
+    /// For an inequality (`write_inequality`, 0x3445d0, and `write_linear_inequality`, 0x342780): these writers have
+    /// no port (task B.7, part b).
     pub(super) fn e_nodes(&mut self, nodes: &[Id<ENode>]) {
         for &e in nodes {
             match self.s.e_nodes[e].equation.kind {
@@ -1684,7 +2105,10 @@ impl<F: Application> Writer<'_, '_, F> {
                     let row = self.next_row();
                     self.write_linear_equation(e, position, row);
                 }
-                EType::NON_LINEAR => not_ported("write_non_linear_equation (0x343760) of xmit_enodes"),
+                EType::NON_LINEAR => {
+                    let row = self.next_row();
+                    self.write_non_linear_equation(e, row);
+                }
                 kind => not_ported(&format!(
                     "the inequality of the e type {} of xmit_enodes (0x3449d0)",
                     kind.0
@@ -1803,6 +2227,141 @@ impl<F: Application> Writer<'_, '_, F> {
         Expression { text, constant, given }
     }
 
+    /// The number of a geometry in the names of a non-linear equation (`write_non_linear_equation` and
+    /// `get_nl_equation`): the count of the variables (+144) plus the place from 1 of `g` among the g nodes of the
+    /// array of `set_lists` (+88) with the geometry type of `g`, or 0 if `g` is not in the array. O(n) in the array.
+    fn geometry_number(&self, g: Id<GNode>) -> i32 {
+        let kind = self.s.geometry(g).kind;
+        let mut rank = 0;
+        for &other in &self.g_array {
+            if self.s.geometry(other).kind == kind {
+                rank += 1;
+                if other == g {
+                    let variables = i32::try_from(self.variables.len()).unwrap_or(i32::MAX);
+                    return variables + rank;
+                }
+            }
+        }
+        0
+    }
+
+    /// `write_non_linear_equation(e, &position, row)` (0x343760): a `CLASS TEXT` for each geometry of the terms (the
+    /// stack +240 from the index 0, each g node once, the original of each term with no system node and no variable),
+    /// then the `CLASS NL_EQUATION` with its status, its place (100, 128 − 6·row), its labels, and the text of
+    /// `get_nl_equation` (0x342f90). O(t·n) in the terms and the g nodes.
+    ///
+    /// The value of a `CLASS TEXT` is the letter of the geometry type (`p`, `l`, `c`, `e`, `f`, `b`, or `u`) and its
+    /// number ([`Self::geometry_number`]), and `FMY_BGEOMETRY TAG` is the tag of the part parent of its original.
+    ///
+    /// # Panics
+    ///
+    /// For the p node terms (+248) and the g nodes of the type 27 (the p node of slot 279, task B.7, part b).
+    fn write_non_linear_equation(&mut self, e: Id<ENode>, row: i32) {
+        if self.s.p_nodes.e_terms.get(&e).is_some_and(|terms| !terms.is_empty()) {
+            not_ported("the p node terms of write_non_linear_equation (0x343760)");
+        }
+        let terms = self.s.e_nodes[e].terms.clone();
+        let mut written: Vec<Id<GNode>> = Vec::new();
+        for term in &terms {
+            let g = self.s.split_original(term.variable);
+            if self.s.system_node(g) {
+                continue;
+            }
+            let geometry = self.s.geometry(g);
+            if geometry.type_bit & NOT_GEOMETRY != 0 || self.s.is_variable_g(g) || written.contains(&g) {
+                continue;
+            }
+            written.push(g);
+            let number = self.geometry_number(g);
+            let letter = match geometry.kind.0 {
+                0 => "p",
+                1 => "l",
+                2 => "c",
+                3 => "e",
+                4 => "f",
+                6 => "b",
+                27 => not_ported("the type 27 of write_non_linear_equation (0x343760)"),
+                _ => "u",
+            };
+            let tag = self.next_tag();
+            self.lines.entry_int("CLASS TEXT", tag);
+            let position = self.next_position();
+            self.lines.entry_int("POSITION", position);
+            self.lines.entry_int("VISIBLE", 2);
+            self.lines.entry_int("FVIS", 1);
+            let picking = self.next_picking();
+            self.lines.entry_int("PICKING_TAG", picking);
+            self.lines.entry_text("VALUE", &format!("{letter}{number}"));
+            self.lines
+                .entry_int("FMY_BGEOMETRY TAG", self.g_tag(self.s.split_original(g)));
+            self.lines.separator();
+        }
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS NL_EQUATION", tag);
+        let position = self.next_position();
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 2);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        let node = &self.s.e_nodes[e];
+        let (app, status, internal) = (node.equation.app, node.status, node.s_status[status_slot(0)]);
+        self.write_v_status(status, internal);
+        self.lines.entry_vector("FPOSITION", [100.0, f64::from(128 - 6 * row)]);
+        self.lines.entry_pointer("USER_LABEL", app.addr());
+        let label = self.label(crate::system::delete::e_handle(e));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        if let Some(text) = self.text_label(Walked::E(e)) {
+            self.lines.entry_text("TEXT_LABEL", &text);
+        }
+        let text = self.nl_equation_text(&terms);
+        self.lines.entry_text("FSTRING", &text);
+    }
+
+    /// `get_nl_equation(e, text)` (0x342f90): `f(`, the names of the terms with `,` between them, and `)=0`. A
+    /// variable gives `vk` (its place k in the array of the variables, or 0), and a component c of a geometry gives
+    /// the name of the component (`p%d.x`, `l%d.a`, `c%d.r`, `e%d.m`, `f%d.y`, `b%d.v%d`, `u%d.v%d`, and the others),
+    /// or an empty name for a component with no name. O(t·n) in the terms and the g nodes.
+    fn nl_equation_text(&self, terms: &[crate::system::e_node::Term]) -> String {
+        let mut text = String::from("f(");
+        let mut first = true;
+        for term in terms {
+            let g = self.s.split_original(term.variable);
+            if self.s.system_node(g) {
+                continue;
+            }
+            let name = if self.s.is_variable_g(g) {
+                format!("v{}", self.variable_index(g))
+            } else {
+                let n = self.geometry_number(g);
+                let c = term.component.unwrap_or(0);
+                let parts: (&str, &[&str]) = match self.s.geometry(g).kind.0 {
+                    0 => ("p", &["x", "y"]),
+                    1 => ("l", &["p", "a"]),
+                    2 => ("c", &["x", "y", "r"]),
+                    3 => ("e", &["x", "y", "a", "m", "n"]),
+                    4 => ("f", &["x", "y", "a"]),
+                    6 => ("b", &[]),
+                    27 => not_ported("the type 27 of get_nl_equation (0x342f90)"),
+                    _ => ("u", &[]),
+                };
+                match parts {
+                    ("b" | "u", _) => format!("{}{n}.v{c}", parts.0),
+                    (letter, names) => names
+                        .get(c)
+                        .map_or_else(String::new, |part| format!("{letter}{n}.{part}")),
+                }
+            };
+            if !first {
+                text.push(',');
+            }
+            text.push_str(&name);
+            first = false;
+        }
+        text.push_str(")=0");
+        text
+    }
+
     /// The tag of the variable `v` in the list `TERMS` (`get_expression`, 0x342060): the integer (+48) of the node of
     /// a dimension variable (`original_variable_v`, then slot 74 of the node), which its writer set to its class
     /// tag. Else the tag of the part parent of the original of `v` (slots 62 and 316), or 0.
@@ -1835,6 +2394,25 @@ struct Expression {
     given: String,
 }
 
+/// `DCM2_enum_to_string(DCM_underdefined_g_status)` of the library: the name of one bit. The library has names for
+/// the bits 0x10000 and 0x40000 thru 0x400000, which the header gives no text in `texts`.
+///
+/// # Panics
+///
+/// For a bit with no name: the original then calls `strlen` with a null pointer.
+fn underdefined_name(bit: i32) -> &'static str {
+    match bit {
+        0x1_0000 => "DCM_G_SUPPORTS_RIGID_POSITION_UNDERDEFINED",
+        0x4_0000 => "DCM_G_SUPPORTS_SCALABLE_ANGLE_UNDERDEFINED",
+        0x8_0000 => "DCM_G_SUPPORTS_SCALABLE_POSITION_UNDERDEFINED",
+        0x10_0000 => "DCM_SCALE2_UNDERDEFINED",
+        0x20_0000 => "DCM_G_SUPPORTS_SCALABLE_SCALE2_UNDERDEFINED",
+        0x40_0000 => "DCM_VALUE_UNDERDEFINED",
+        _ => texts::DCM_underdefined_g_status(bit)
+            .unwrap_or_else(|| not_ported(&format!("the under-defined bit {bit:#x} with no name"))),
+    }
+}
+
 /// The text of the under-defined bits of `write_entry("STATUS", g, G_UNDER_DEFINED)` (0x339cc0, decompiled lines
 /// 103 thru 128): the names of the set bits 0 thru 22 with `|` between them. A name that makes the count of the
 /// characters more than 79 starts a new line `\n `. The value −1 gives an empty text. O(23).
@@ -1855,7 +2433,7 @@ pub fn underdefined_text(bits: i32) -> String {
             count += 1;
             text.push('|');
         }
-        let name = texts::DCM_underdefined_g_status(bit).unwrap_or("");
+        let name = underdefined_name(bit);
         count += name.len();
         if count > 0x4F {
             count = 1;

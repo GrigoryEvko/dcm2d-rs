@@ -10,6 +10,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::equivalent::full_component;
+use super::internal_freedom::ConstrainedValue;
 use super::{ClassFlavour, FcState, GComp, TcItem, TypeClass};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -192,15 +193,16 @@ impl<F: Application> System<F> {
         let merged = a.merge(b);
         let copy = matches!(a, FcState::Free | FcState::PartiallyDefined | FcState::Contradicted)
             && matches!(merged, FcState::Defined | FcState::Fixed | FcState::Frozen);
-        let (geometry, solved) = {
+        let (geometry, solved, value) = {
             let c = &self.type_classes.classes[a1];
-            (c.constrained_geometry, c.solved)
+            (c.constrained_geometry, c.solved, c.scalar_value)
         };
         let c = &mut self.type_classes.classes[this];
         c.state = merged;
         if copy {
             c.constrained_geometry = geometry;
             c.solved = solved;
+            c.scalar_value = value;
         }
         Ok(())
     }
@@ -284,6 +286,9 @@ impl<F: Application> System<F> {
     /// For the reasons of [`Self::copy_direction`] and [`Self::copy_position`].
     pub(crate) fn copies_identical(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
+        if let (Some(u), Some(v)) = (classes[this].scalar_value, classes[a1].scalar_value) {
+            return Ok(self.scalar_values_identical(this, u, v));
+        }
         let kind = classes[this].kind();
         if classes[a1].kind() != kind {
             return Ok(false);
@@ -307,6 +312,23 @@ impl<F: Application> System<F> {
                     .map_err(|_| IDENTICAL_GEOMETRIES_MARK.to_owned())
             }
         }
+    }
+
+    /// The compare of the states (3, 3) of the constrained values of two scalar classes with the first values `u` of
+    /// `this` and `v` of `a1`: `DCM2_constrained_value::can_be_merged` (0x303e80) and `merge` (0x304250). O(1).
+    ///
+    /// The result is `T > |u − v|` (`comisd` with `jbe`, thus a NaN differs). T is the tolerance (+56) of `this`: the
+    /// angular resolution (manager globals +96) for the scalar type 1, else the linear resolution (+88). The byte
+    /// +104 is 0, because slot 279 (`DCM2_g_node::t_node`, 0x2775d0) of a variable g node gives null. Thus no
+    /// `DCM2_map_into_range` occurs. The bytes +96 are 0 in the two values.
+    pub(crate) fn scalar_values_identical(&self, this: Id<TypeClass>, u: f64, v: f64) -> bool {
+        let scalar = match self.type_classes.classes[this].flavour {
+            ClassFlavour::Scalar(scalar) => scalar,
+            ClassFlavour::Dir | ClassFlavour::Pos => 0,
+        };
+        let r = &self.globals.resolutions;
+        let fixed = |x: f64| ConstrainedValue::fixed(x, scalar, -1, r.linear, r.angular);
+        fixed(u).can_be_merged(&fixed(v))
     }
 
     /// The g node of the constrained geometry of a fixed class, in the apply state 1 of the copy of the
@@ -895,12 +917,15 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For an unmovable member with the last command 4 or 7 of its partition (`DCM2_temp_move_transforms::apply_to`,
-    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line or an ellipse, for a scalar class
-    /// (`DCM2_scalar_type_class::satisfied`, 0xb31680, not ported), and for the errors of [`Self::pos_satisfied`].
+    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line or an ellipse, and for the errors
+    /// of [`Self::pos_satisfied`].
+    ///
+    /// `DCM2_scalar_type_class::satisfied(a1)` (0xb31680) gives `true` for `a1` `true` before it reads a member. Only
+    /// `a1` `false` compares the values (slot 336) of the members with the value of the head member.
     pub(crate) fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
         let c = &self.type_classes.classes[class];
         if let ClassFlavour::Scalar(_) = c.flavour {
-            return Err("DCM2_scalar_type_class::satisfied (0xb31680) (task B.5, part t)".to_owned());
+            return Ok(true);
         }
         if c.flavour != ClassFlavour::Dir {
             return self.pos_satisfied(class);

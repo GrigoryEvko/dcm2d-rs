@@ -250,10 +250,15 @@ impl<F: Application> System<F> {
     /// goes to the temporary list, not to "g_fixed". With t nodes, a node with the drag status 7 or 8 also goes to the
     /// temporary list.
     ///
+    /// A fixed node goes to "g_fixed" if slot 267 (`equal_size`) gives a node, or if it is a geometry (no type bit of
+    /// 0xA703800) that is not a relative transform (the type 26). `gdb` measured slot 267 in the `api` session of the
+    /// seed 688 (a rigid conic): each g node, also the fixed rho variable (the type 13), has the base
+    /// `DCM2_g_node::equal_size() const` (0x277500), which gives null. No g node class has a different slot 267. Thus
+    /// a fixed node that is not a geometry goes to the temporary list.
+    ///
     /// # Panics
     ///
-    /// For a fixed node that is not a geometry (slot 267 is not read), and for the panics of
-    /// [`Self::add_identicals_of_list`].
+    /// For the panics of [`Self::add_identicals_of_list`].
     pub(super) fn add_identicals(&mut self, b: BetweenFixed) {
         self.erase_d_list(b.list);
         let unknown = self.partitions[b.system].unknown;
@@ -287,11 +292,9 @@ impl<F: Application> System<F> {
                 sets
             } else if t_nodes && matches!(drag, 7 | 8) {
                 temp
-            } else if is_fixed {
-                assert!(
-                    !(bits & NOT_GEOMETRY_TYPES != 0 || self.geometries[geometry].kind.0 == 26),
-                    "a fixed node that is not a geometry needs slot 267 of add_identicals (0x259530): not ported"
-                );
+            } else if is_fixed && bits & NOT_GEOMETRY_TYPES == 0 && self.geometries[geometry].kind.0 != 26 {
+                // Slot 267 (`DCM2_g_node::equal_size() const`, 0x277500) gives null for each g node class, thus a
+                // fixed node that is not a geometry, or a relative transform (26), goes to the temporary list.
                 fixed
             } else {
                 temp

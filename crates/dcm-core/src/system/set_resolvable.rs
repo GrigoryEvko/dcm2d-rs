@@ -625,14 +625,15 @@ impl<F: Application> System<F> {
     /// 5. `reshape_parametrics(incremental)` (0x960570): each member that is a regenerated parametric
     ///    (`a_regenerated_parametric(false)`) gets `regenerate_during_compute(true, false)`, and with the incremental
     ///    argument (the byte +2 of the arguments) the set and the member get `mark_incremental`.
-    /// 6. Slot 76 (`unacceptable_geometry_solution`, 0x95cf70) of the set walks the members: the base function
-    ///    (0x5e8160) gives `false` for a member with no conic node data. Then slot 186 (`restore_graph`, 0x95d000):
-    ///    the set and each member with the status 11 get the status 13. The result is `true`.
+    /// 6. Slot 76 (`unacceptable_geometry_solution`, 0x95cf70) of the set walks the members
+    ///    ([`Self::unacceptable_geometry_solution`]): a member that gives `true` makes the result `false`. Else slot
+    ///    186 (`restore_graph`, 0x95d000): the set and each member with the status 11 get the status 13. The result is
+    ///    `true`.
     ///
     /// # Panics
     ///
-    /// For the transforms of `compute_set` (a single bond of the type 40, a midpoint, or an angle), and for a conic
-    /// member (its `degenerate_conic` test): task C.1gm.
+    /// For the transforms of `compute_set` (a single bond of the type 40, a midpoint, or an angle): task C.1gm. For
+    /// the panics of [`Self::unacceptable_geometry_solution`].
     pub(crate) fn rigid_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         if self.g_nodes[set].root_number == -1 {
             self.set_node_status(set, UNDER_DEF);
@@ -669,11 +670,9 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        assert!(
-            members.iter().all(|&m| self.geometry(m).kind.0 != 6),
-            "degenerate_conic of a conic member in DCM2_set_g_node::unacceptable_geometry_solution (0x95cf70) comes \
-             with task C.1gm"
-        );
+        if members.iter().any(|&m| self.unacceptable_geometry_solution(m)) {
+            return false;
+        }
         self.set_node_restore_graph(set);
         true
     }

@@ -69,17 +69,6 @@ impl<F: Application> System<F> {
     /// If the partition has no unresolvable list, and for the panics of
     /// [`Self::set_od_statuses_from_row_dependence`].
     pub fn new_part_od_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
-        // Measured with `gdb` in the `api` session of the seed 4601: after a partly over-defined subdiagram with the
-        // row of the variable of the terms of a p node, the original resolves the partition again (a new split with a
-        // new internal variable), and the port does not.
-        assert!(
-            !subdiagram.rows.iter().any(|row| row
-                .parameter
-                .as_deref()
-                .is_some_and(|r| r.kind == super::parameter_row::ParameterRowKind::Var)),
-            "DCM2_part_od_sub_g_node (0x3605f0) of a subdiagram with a DCM2_var_parameter_row: the resolve after it \
-             comes with task B.2 (part p, the p nodes on curves)"
-        );
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::<Bond>::new());
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching);
