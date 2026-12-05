@@ -753,12 +753,14 @@ impl<F: Application> System<F> {
     /// byte +359 (the drag mode 2 of a last chance), each row of the list +304 from the head, and each of its
     /// components k with a row number i of 0 or more: an n × n matrix M becomes zero, slot 288 of the row writes its
     /// second derivatives of the component k into M with the same limits ([`Self::write_row_2nd_derivatives`]), and
-    /// then H = H − M·λ_i (each entry: `H(a, b) − M(a, b)·λ_i`).
+    /// then H = H − M·λ_i (each entry: `H(a, b) − M(a, b)·λ_i`). The equation rows are in the same list: a linear
+    /// equation writes nothing into M, and a non-linear equation writes its finite differences
+    /// (`nl_write_2nd_derivatives`).
     ///
     /// # Panics
     ///
     /// Where [`Self::write_row_2nd_derivatives`] panics.
-    pub fn second_derivatives(&self, s: &Subdiagram, h: &mut Matrix, limits: &mut [f64], lambda: &[f64]) {
+    pub fn second_derivatives(&mut self, s: &Subdiagram, h: &mut Matrix, limits: &mut [f64], lambda: &[f64]) {
         h.as_column_major_mut().fill(0.0);
         if let Some(row) = s.min_rows.last() {
             self.write_minimum_2nd_derivatives(s, row, h, limits);
@@ -769,10 +771,26 @@ impl<F: Application> System<F> {
         let n = usize::try_from(s.n).expect("n is not negative");
         let mut m = Matrix::zeros(n, n);
         for at in s.rows_from_head() {
-            // Slot 288 of an equation row is the base `DCM2_equation_row::write_2nd_derivatives` (0x703930), which
-            // does nothing.
-            let super::solve::RowAt::Matrix(index) = at else {
-                continue;
+            let index = match at {
+                super::solve::RowAt::Matrix(index) => index,
+                super::solve::RowAt::Equation(index) => {
+                    // Slot 288 of the row of a linear equation is the base `DCM2_equation_row::write_2nd_derivatives`
+                    // (0x703930), which does nothing. The row of a non-linear equation is
+                    // `DCM2_nl_equation_row::write_2nd_derivatives` (0x703a90).
+                    let Ok(number) = usize::try_from(s.nl_rows[index]) else {
+                        continue;
+                    };
+                    m.as_column_major_mut().fill(0.0);
+                    let e = s.equations[index];
+                    if self.e_nodes[e].equation.kind == crate::system::e_node::EType::NON_LINEAR {
+                        self.nl_write_2nd_derivatives(s, e, &mut m);
+                    }
+                    let l = lambda[number];
+                    for (hv, mv) in h.as_column_major_mut().iter_mut().zip(m.as_column_major_mut().iter()) {
+                        *hv -= mv * l;
+                    }
+                    continue;
+                }
             };
             let row = &s.rows[index];
             for (k, &number) in row.numbers.iter().enumerate() {

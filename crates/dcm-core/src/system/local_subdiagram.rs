@@ -982,6 +982,225 @@ impl<F: Application> System<F> {
         let (ok, r) = self.e_residual(e);
         (plus_ok && ok).then(|| (r_plus - r) / h)
     }
+
+    /// The cf node of the term `t` of the non-linear equation `e` in the subdiagram `s`, with its column and its
+    /// factor, as `DCM2_nl_equation_row::write_2nd_derivatives` (0x703a90) selects them. `None` for a term that gives
+    /// no second derivative. O(n) in the records.
+    ///
+    /// A variable with active dependees, or with no member record (`DCM2_subdiagram::index`, 0xab0500, the record
+    /// +64, must be more than 0), gives `None`. A variable g node (slot 310) gives the column of its component 0 and
+    /// the factor `1.0 / L` (the angle scale +40 of its numeric geometry), if the component 0 is free. A g node term
+    /// gives the column of its component c (+80) and the factor 1.0, if the component c is free.
+    ///
+    /// # Panics
+    ///
+    /// For the angle component of a g node term (the factor `1.0 / L`, task N.3).
+    fn nl_second_term(&self, s: &Subdiagram, e: Id<ENode>, t: usize) -> Option<(CfTerm, usize, f64)> {
+        let term = self.e_nodes[e].terms[t];
+        let g = term.variable;
+        if self.active_dependees(g) {
+            return None;
+        }
+        let r = s.g.iter().find(|r| r.node == g && r.index > 0)?;
+        let Some(c) = term.component else {
+            if !self.is_variable_g(g) || crate::numeric::scaling::fixed_type(r, 0) != 0 {
+                return None;
+            }
+            let column = usize::try_from(r.columns[0]).expect("a free component has a column");
+            return Some((CfTerm::Variable(g), column, 1.0 / r.angle_scale));
+        };
+        if r.columns.len() <= c || r.fixed[c] != 0 {
+            return None;
+        }
+        let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+        assert!(
+            usize::try_from(self.subdiagram_angle_component(s, r.node)).ok() != Some(c),
+            "the angle component of DCM2_nl_equation_row::write_2nd_derivatives (0x703a90) comes with task N.3"
+        );
+        Some((CfTerm::Geometry(g, c), column, 1.0))
+    }
+
+    /// `DCM2_nl_equation_row::write_2nd_derivatives(M, limits, k, &flag)` (slot 288, 0x703a90) of the non-linear
+    /// equation `e`: the second derivatives of the residual for each pair of terms. O(t²) in the terms, with four
+    /// residual callbacks or less for each pair.
+    ///
+    /// For each term i (from the index 0 of the stack +240) that gives a column cᵢ and a factor fᵢ
+    /// ([`Self::nl_second_term`]), and each term j from i, with cⱼ and fⱼ: if `second_derivative` of the cf node i
+    /// with the cf node j ([`Self::cf_second_derivative`]) succeeds with d, then `M[cⱼ][cᵢ]` and `M[cᵢ][cⱼ]` become
+    /// `(fⱼ·fᵢ)·d`. The p node terms (+256) are not in the port.
+    ///
+    /// The finite differences move each variable by +h and −h. A step of a variable is `set_value(value + h)`, thus
+    /// the transform of the variable keeps the rounding of the steps (measured with `gdb` in the `wide` model 10260:
+    /// the transform of slot 0 of the variable of the arc length becomes 2.2e-16).
+    pub(crate) fn nl_write_2nd_derivatives(&mut self, s: &Subdiagram, e: Id<ENode>, m: &mut Matrix) {
+        let n = self.e_nodes[e].terms.len();
+        for i in 0..n {
+            let Some((a, column_i, factor_i)) = self.nl_second_term(s, e, i) else {
+                continue;
+            };
+            for j in i..n {
+                let Some((b, column_j, factor_j)) = self.nl_second_term(s, e, j) else {
+                    continue;
+                };
+                if let Some(d) = self.cf_second_derivative(e, a, b, i == j) {
+                    let v = (factor_j * factor_i) * d;
+                    *m.get_mut(column_j, column_i).expect("in M") = v;
+                    *m.get_mut(column_i, column_j).expect("in M") = v;
+                }
+            }
+        }
+    }
+
+    /// `DCM2_cf_node::step_in_variable(a)` (slot 33) of the term `t`. O(1).
+    ///
+    /// A g node term is `DCM2_gcf_node::step_in_variable` ([`Self::gcf_step_in_variable`]). A variable term is the
+    /// base 0x2d4090, which does not read a: s = √L (manager globals +88) for a variable with a v node that is not an
+    /// angle (slot 105), else s = √A (+96). The result is `maxsd(s, |x|·s)` with the value x of the variable.
+    fn cf_step_in_variable(&self, t: CfTerm, a: f64) -> f64 {
+        match t {
+            CfTerm::Geometry(g, c) => self.gcf_step_in_variable(g, c, a),
+            CfTerm::Variable(v) => {
+                let res = self.globals.resolutions;
+                let distance = match self.public_variable(v).dimension {
+                    Some(VNode::D(d)) => !crate::measure::residual::d_node_angle(self.d_nodes[d].kind, false),
+                    Some(VNode::R(r)) => {
+                        let circular = self.geometry(self.radius_bond_owner(r)).kind.0 == 17;
+                        !crate::measure::residual::r_node_an_angle(self.r_nodes[r].kind, circular)
+                    }
+                    None => false,
+                };
+                let x = self.public_variable(v).value_in(self.globals.apply_state);
+                // `ucomisd 0, t` and `ja` to the `sqrt` of the library for t < 0: the two give the same bits.
+                let s = maths::sqrt(if distance { res.linear } else { res.angular });
+                let product = x.abs() * s;
+                // `maxsd xmm2, xmm0`: the second operand for a NaN or for two equal values.
+                if s > product { s } else { product }
+            }
+        }
+    }
+
+    /// `DCM2_cf_node::take_step_in_variable(h)` (slot 34) of the term `t`. O(1).
+    ///
+    /// A g node term is `DCM2_gcf_node::take_step_in_variable` ([`Self::gcf_take_step`]). A variable term is the base
+    /// 0x2d3f70: `set_value(value + h)` (slot 369) with the value of the present state, and the result `true`.
+    fn cf_take_step(&mut self, t: CfTerm, h: f64) -> bool {
+        match t {
+            CfTerm::Geometry(g, c) => self.gcf_take_step(g, c, h),
+            CfTerm::Variable(v) => {
+                let value = self.public_variable(v).value_in(self.globals.apply_state);
+                self.public_variable_set_value(v, value + h);
+                true
+            }
+        }
+    }
+
+    /// `DCM2_cf_node::derivative_value(&d)` (slot 30) of the term `t` of `e`: [`Self::gcf_derivative_value`] for a
+    /// g node term, and [`Self::cf_derivative_value`] for a variable term. O(1) and the callbacks.
+    fn cf_derivative(&mut self, e: Id<ENode>, t: CfTerm) -> Option<f64> {
+        match t {
+            CfTerm::Geometry(g, c) => self.gcf_derivative_value(e, g, c),
+            CfTerm::Variable(v) => self.cf_derivative_value(e, v),
+        }
+    }
+
+    /// `DCM2_cf_node::second_derivative(B, &d)` (slot 31, 0x2d39a0) of the cf node `a` of `e` with the cf node `b`.
+    /// `same` is `true` if `b` is `a`. The result is d, or `None` if the original gives 0. O(1) and four residual
+    /// callbacks or less.
+    ///
+    /// h is `step_in_variable(E)` of A (E at manager globals +104) times 10.0.
+    ///
+    /// With a different B: the steps (+h, +h) of (A, B) give r₊₊, then (−2h on A) r₋₊, (−2h on B) r₋₋, and (+2h on
+    /// A) r₊₋. Then A gets −h and B gets +h, and d = `(((r₊₊ − r₋₊) − r₊₋) + r₋₋) / ((4.0·h)·h)`. A failed residual
+    /// moves A and B back to the start and gives `None`.
+    ///
+    /// With B = A, the derivatives (slot 30) d₊ at +h and d₋ at −h, then the step +h back: d = 0.0 if
+    /// `|d₊ − d₋| < L` (`comisd` with `jb`, L at the linear resolution, as in [`Self::gcf_derivative_value`]), else
+    /// `−(d₊ − d₋) / (−2h)`. A failed step or derivative uses the derivative d₀ at the start: `(d₀ − d₋)/h` or
+    /// `(d₊ − d₀)/h`.
+    fn cf_second_derivative(&mut self, e: Id<ENode>, a: CfTerm, b: CfTerm, same: bool) -> Option<f64> {
+        let relative = self.globals.resolutions.relative;
+        if !same {
+            let h = self.cf_step_in_variable(a, relative) * 10.0;
+            let t = h * -2.0;
+            let _ = self.cf_take_step(a, h);
+            let _ = self.cf_take_step(b, h);
+            let (ok, r_pp) = self.e_residual(e);
+            if !ok {
+                // 0x2d3a59: A and B take −2h, A takes +2h, then A takes −h and B takes +h.
+                let _ = self.cf_take_step(a, t);
+                let _ = self.cf_take_step(b, t);
+                let _ = self.cf_take_step(a, -t);
+                let _ = self.cf_take_step(a, -h);
+                let _ = self.cf_take_step(b, h);
+                return None;
+            }
+            let _ = self.cf_take_step(a, t);
+            let (ok, r_mp) = self.e_residual(e);
+            if !ok {
+                // 0x2d3de0: B takes −2h, then the path of 0x2d3aa6.
+                let _ = self.cf_take_step(b, t);
+                let _ = self.cf_take_step(a, -t);
+                let _ = self.cf_take_step(a, -h);
+                let _ = self.cf_take_step(b, h);
+                return None;
+            }
+            let _ = self.cf_take_step(b, t);
+            let (ok, r_mm) = self.e_residual(e);
+            if !ok {
+                // 0x2d3dd0: the path of 0x2d3aa6 with −2h.
+                let _ = self.cf_take_step(a, -t);
+                let _ = self.cf_take_step(a, -h);
+                let _ = self.cf_take_step(b, h);
+                return None;
+            }
+            let _ = self.cf_take_step(a, -t);
+            let (ok, r_pm) = self.e_residual(e);
+            let _ = self.cf_take_step(a, -h);
+            let _ = self.cf_take_step(b, h);
+            return ok.then(|| (((r_pp - r_mp) - r_pm) + r_mm) / ((4.0 * h) * h));
+        }
+        let h = self.cf_step_in_variable(b, relative) * 10.0;
+        let t = h * -2.0;
+        if !self.cf_take_step(b, h) {
+            // 0x2d3d60: the step −2h, the derivative d₋, the step +h, and the derivative d₀.
+            let minus = self.cf_take_step(b, t).then(|| self.cf_derivative(e, b)).flatten();
+            let Some(d_minus) = minus else {
+                let _ = self.cf_take_step(b, h);
+                return None;
+            };
+            let _ = self.cf_take_step(a, h);
+            return self.cf_derivative(e, a).map(|d0| (d0 - d_minus) / h);
+        }
+        let plus = self.cf_derivative(e, b);
+        let minus = self.cf_take_step(b, t).then(|| self.cf_derivative(e, b)).flatten();
+        let Some(d_minus) = minus else {
+            // 0x2d3e49: the step +h back, then (d₊ − d₀)/h.
+            let _ = self.cf_take_step(a, h);
+            let d_plus = plus?;
+            return self.cf_derivative(e, a).map(|d0| (d_plus - d0) / h);
+        };
+        let _ = self.cf_take_step(b, h);
+        let Some(d_plus) = plus else {
+            // 0x2d3e11: (d₀ − d₋)/h.
+            return self.cf_derivative(e, a).map(|d0| (d0 - d_minus) / h);
+        };
+        let difference = d_plus - d_minus;
+        // `comisd |d₊ − d₋|, L` with `jb` (0x2d3d2d): the result stays 0.0.
+        if crate::branch::jb(difference.abs(), self.globals.resolutions.linear) {
+            return Some(0.0);
+        }
+        Some(-difference / t)
+    }
+}
+
+/// A cf node of a non-linear equation in [`System::nl_write_2nd_derivatives`]: the term of a variable g node (the
+/// base `DCM2_cf_node`), or the component of a g node (`DCM2_gcf_node`).
+#[derive(Clone, Copy, Debug)]
+enum CfTerm {
+    /// A variable g node
+    Variable(Id<GNode>),
+    /// A g node and its component
+    Geometry(Id<GNode>, usize),
 }
 
 #[cfg(test)]
@@ -1209,5 +1428,25 @@ mod tests {
         assert!((s.gcf_variable_value(c, 0) - before).abs() < 1.0e-12);
         // A radius step to less than the linear resolution fails.
         assert!(!s.gcf_take_step(c, 2, -2.0));
+    }
+
+    /// The mixed second derivative of two circle components of a residual that does not read the circle is 0.0. It
+    /// asks for four residuals, and the steps of the two components cancel.
+    #[test]
+    fn the_mixed_second_derivative_of_a_constant_residual_is_zero_and_the_steps_cancel() {
+        let (mut s, c, _, e) = circle_term();
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        let (x, y) = (s.gcf_variable_value(c, 0), s.gcf_variable_value(c, 1));
+        let d = s.cf_second_derivative(e, CfTerm::Geometry(c, 0), CfTerm::Geometry(c, 1), false);
+        assert_eq!(d, Some(0.0));
+        let residuals = s
+            .app
+            .take_log()
+            .iter()
+            .filter(|l| l.starts_with("equation_residual"))
+            .count();
+        assert_eq!(residuals, 4);
+        assert!((s.gcf_variable_value(c, 0) - x).abs() < 1.0e-12);
+        assert!((s.gcf_variable_value(c, 1) - y).abs() < 1.0e-12);
     }
 }
