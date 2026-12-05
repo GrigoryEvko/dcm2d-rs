@@ -631,10 +631,11 @@ fn the_pattern_dimension_and_ellipse_writers_agree_with_the_original() {
     compare_transmit_models(&NODE_MODELS);
 }
 
-/// Two small models for the curve writers of the debug transmit file (task C.1kd): an interpolating spline through
-/// three points with two distances and a Bezier spline of four control g nodes, and a flexible Bezier conic of
-/// three control vectors with a distance between two points.
-const CURVE_MODELS: [&str; 2] = [
+/// Three small models for the curve writers of the debug transmit file (task C.1kd): an interpolating spline through
+/// three points with two distances and a Bezier spline of four control g nodes; a flexible Bezier conic of three
+/// control vectors with a distance between two points; and a point on an interpolating spline and a point on an
+/// ellipse with help parameters.
+const CURVE_MODELS: [&str; 3] = [
     r#"{"name":"xmit_splines","description":"An interpolating spline and a spline of control g nodes.","callbacks":[],
     "geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,1.5]},{"id":3,"point":[3.0,0.5]},{"id":4,"spline":
     {"rigidity":"DCM_BS_RIGIDITY_FLEXIBLE","dependence":"DCM_BS_DEPENDENCE_INTERP","parameterisation":
@@ -653,12 +654,29 @@ const CURVE_MODELS: [&str; 2] = [
     "DCM_CONIC_RIGIDITY_FLEXIBLE","rho":0.5,"control_points":[[0.0,0.0],[1.0,1.0],[2.0,0.0]]}}],"dimensions":[{"id":3,
     "type":"DCM_DISTANCE","value":10.0,"geometry":[1,2]}],"steps":[{"op":"add","id":1},{"op":"fix","id":1},{"op":"add",
     "id":2},{"op":"add","id":3},{"op":"add","id":10},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_help_parameters","description":"A point on a spline and a point on an ellipse.","callbacks":[
+    "dimension_parameter","dimension_parameter_update","ellipse_dimension_parameter","ellipse_center",
+    "ellipse_direction","ellipse_major_radius","ellipse_minor_radius"],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,
+    "point":[1.0,1.5]},{"id":3,"point":[3.0,0.5]},{"id":4,"spline":{"rigidity":"DCM_BS_RIGIDITY_FLEXIBLE",
+    "dependence":"DCM_BS_DEPENDENCE_INTERP","parameterisation":"DCM_BS_PARAMETERISATION_CHORD_LENGTH","degree":2,
+    "interpolation":[{"node":1,"vector":[0.0,0.0],"parameter":0.0,"type":"DCM_BS_ITYPE_G_COI","duration":
+    "DCM_BS_IDURATION_ALWAYS"},{"node":2,"vector":[0.0,0.0],"parameter":0.5,"type":"DCM_BS_ITYPE_G_COI","duration":
+    "DCM_BS_IDURATION_ALWAYS"},{"node":3,"vector":[0.0,0.0],"parameter":1.0,"type":"DCM_BS_ITYPE_G_COI","duration":
+    "DCM_BS_IDURATION_ALWAYS"}]}},{"id":5,"point":[2.0,1.2]},{"id":7,"ellipse":{"center":[6.0,0.0],"direction":[1.0,
+    0.0],"major_radius":2.0,"minor_radius":1.0}},{"id":8,"point":[8.2,0.3]}],"dimensions":[{"id":10,"type":
+    "DCM_COINCIDENT","geometry":[5,4],"help_parameters":{"4":0.6}},{"id":11,"type":"DCM_COINCIDENT","geometry":[8,7],
+    "help_parameters":{"7":0.1}},{"id":12,"type":"DCM_DISTANCE","value":2.0,"geometry":[1,3]}],"steps":[{"op":"add",
+    "id":1},{"op":"add","id":2},{"op":"add","id":3},{"op":"add","id":4},{"op":"add","id":5},{"op":"add","id":7},{"op":
+    "add","id":8},{"op":"add","id":10},{"op":"add","id":11},{"op":"add","id":12},{"op":"evaluate"},{"op":"debug_xmit",
+    "n":0,"flush":1}]}"#,
 ];
 
 /// The port writes the debug transmit files of [`CURVE_MODELS`] as the original: the `CLASS SPLINE_GEOMETRY` with the
 /// interpolation lists and the condition classes, the `CLASS BOUNDED_SPLINE` with the control vertices
-/// (`write_spline`, 0x345f00), and the `CLASS CONIC_GEOMETRY` and `CLASS CONIC` (`write_conic`, 0x347f80). The
-/// handles after the interpolating spline also agree: each `DCM2_ic_node` takes a handle.
+/// (`write_spline`, 0x345f00), the `CLASS CONIC_GEOMETRY` and `CLASS CONIC` (`write_conic`, 0x347f80), and the help
+/// parameters on a spline and on an ellipse (`xmit_help_point`, 0x33a550, with `FPARAMETER` and `FPARAMETRIC TAG`,
+/// and the frustum reads of the ellipse). The handles after the interpolating spline also agree: each
+/// `DCM2_ic_node` takes a handle.
 #[test]
 fn the_spline_and_conic_writers_agree_with_the_original() {
     compare_transmit_models(&CURVE_MODELS);

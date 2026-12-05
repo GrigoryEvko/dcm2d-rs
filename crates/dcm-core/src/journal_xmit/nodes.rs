@@ -39,6 +39,9 @@ use crate::system::queries::Walked;
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
 /// The type bits of the four set types (0x4000380).
 const SET_TYPES: u32 = 0x0400_0380;
+/// The type bits of the curves that `xmit_dnodes` and `xmit_help_point` test (0xD0070): the types 4, 5, 6, 16, 18,
+/// and 19.
+const CURVE_TYPES: u32 = 0x000D_0070;
 /// The type bits of the geometries with a position (0xF847F): slot 169 (`value`) gives it.
 const WITH_POSITION: u32 = 0x000F_847F;
 /// The key of option 10060 (`DCM_OP_VERSION_NUMBER`): the status writers read its typed value.
@@ -889,38 +892,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             {
                 not_ported("the p nodes of a d node of xmit_dnodes (0x33dda0)");
             }
-            for (k, &help) in node.data.help_points.iter().enumerate() {
-                if help && node.data.vectors[k].is_none() {
-                    not_ported("the help parameter of a d node (xmit_help_point, 0x33a550)");
-                }
-            }
-            for g in [g1, g2] {
-                if self.s.geometry(g).type_bit & 0x000D_0070 != 0 {
-                    not_ported(&format!(
-                        "the ends of a d node of the geometry type {} (xmit_dnodes, 0x33dda0)",
-                        self.s.geometry(g).kind.0
-                    ));
-                }
-            }
             let number = node.number;
             let dimension = crate::numeric::cache::a_dimension(node.kind);
             // The two ends (decompiled lines 297 thru 494): the end 1 (g1, the dimension end +32) and the end 2 (g2,
-            // the end +40). An end with a help point gives its help vector and writes it (`xmit_help_point`). Else a
-            // dimension gives the near point on the geometry of the end.
+            // the end +40). Refer to `end_vector`.
             let mut tags = HelpPointTags::default();
-            if dimension {
-                self.near_point_checks(g1, g2);
-            }
-            let first = match self.help_end(d, 0, &mut tags) {
-                Some(vector) => vector,
-                None if dimension => self.near_point(g2, g1).0,
-                None => Vec2::ZERO,
-            };
-            let second = match self.help_end(d, 1, &mut tags) {
-                Some(vector) => vector,
-                None if dimension => self.near_point(g1, g2).0,
-                None => Vec2::ZERO,
-            };
+            let first = self.end_vector(d, 0, [g1, g2], dimension, &mut tags);
+            let second = self.end_vector(d, 1, [g2, g1], dimension, &mut tags);
             let mut expression = 0;
             if dimension {
                 // The expression of the variable, and the `CLASS POINT` at the middle of the two points.
@@ -935,26 +913,124 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// The end `k` (0 for the end +32 of g1, 1 for the end +40 of g2) of the d node `d` with a help point: the
-    /// vector of its help vector (`DCM2_dimension_data::dimension_vector`, 0x3847b0, slot 3 of the help vector with
-    /// `true`), then `xmit_help_point(data, g, ...)` (0x33a550) with no p node. `None` for an end with no help point.
+    /// The vector of the end `k` of the d node `d` in `xmit_dnodes` (0x33dda0): `ends` is the g node of the end (g1
+    /// for the end 0, the dimension end +32, and g2 for the end 1, the end +40) and the g node of the other end. The
+    /// cases in the sequence of the original:
     ///
-    /// `xmit_help_point` writes the `CLASS POINT` of the vector and the `CLASS HELP_POINT_DATA` with `IS PNODE 0`,
-    /// `TMP FIXED 0`, the tag of the point, and the next picking tag. The tags of the two classes go into `tags`.
+    /// 1. An angle (`effective_type` 1) whose g node of the end is a curve (the type bits 0xD0070): slot 169 of its
+    ///    geometry (`value(true)`).
+    /// 2. An end with a help point: [`Self::help_end`].
+    /// 3. A curve at the other end: slot 169 of the geometry of the end if it is also a curve, else slot 169 of the
+    ///    other geometry, projected onto the geometry of the end (`DCM2_gm_projected_point`).
+    /// 4. An ellipse at the other end with an offset node at the end, and an offset node at the other end: these
+    ///    stop (task B.7, part b).
+    /// 5. A dimension: the near point on the geometry of the end ([`Self::near_point`] of the other geometry and the
+    ///    geometry of the end). Each other d node gives (0, 0) with no read.
     ///
     /// # Panics
     ///
-    /// For a state of the g2 globals that is not 0 (the help vector of a transform slot).
-    fn help_end(&mut self, d: Id<DNode>, k: usize, tags: &mut HelpPointTags) -> Option<Vec2> {
+    /// For the stops of the cases 4 and 5 and of the functions that they call.
+    fn end_vector(
+        &mut self,
+        d: Id<DNode>,
+        k: usize,
+        [end, other]: [Id<GNode>; 2],
+        dimension: bool,
+        tags: &mut HelpPointTags,
+    ) -> Vec2 {
+        let curve = |g: Id<GNode>| self.s.geometry(g).type_bit & CURVE_TYPES != 0;
+        let (end_curve, other_curve) = (curve(end), curve(other));
+        let kind = crate::measure::residual::effective_type(self.s.d_nodes[d].data.kind);
+        if kind == crate::model::kinds::ConstraintKind::ANGLE && end_curve {
+            return self.curve_value(end);
+        }
+        if let Some(vector) = self.help_end(d, k, end, tags) {
+            return vector;
+        }
+        if other_curve {
+            if end_curve {
+                return self.curve_value(end);
+            }
+            let p = self.curve_value(other);
+            return self.projected_point(p, end);
+        }
+        let offset = |g: Id<GNode>| self.s.g_nodes[g].offset_parent.is_some();
+        if offset(other) || (offset(end) && self.s.geometry(other).kind == GeometryKind::ELLIPSE) {
+            not_ported("the vector of an end of a d node with an offset node (xmit_dnodes, 0x33dda0)");
+        }
+        if dimension {
+            self.near_point_checks(end, other);
+            return self.near_point(other, end).0;
+        }
+        Vec2::ZERO
+    }
+
+    /// Slot 169 (`value(true)`) of the geometry of `g` in `xmit_dnodes`: the position of a point, a line, a circle, or
+    /// an ellipse with the reads of the writer ([`Self::position_of`]), the start of a spline (`DCM2_spline::value`,
+    /// 0x5dd270), or the point at 0.5 of a conic (`DCM2_conic::value`, 0x306080). The curves have no frustum read.
+    ///
+    /// # Panics
+    ///
+    /// For the other types: a parametric curve asks the application (task B.7, part b).
+    fn curve_value(&self, g: Id<GNode>) -> Vec2 {
+        match self.s.geometry(g).kind {
+            GeometryKind::SPLINE | GeometryKind::CONIC => {
+                let view = self.s.bond_globals().view;
+                self.s.bond_geometry(g).value(&view)
+            }
+            GeometryKind::POINT
+            | GeometryKind::LINE
+            | GeometryKind::CIRCLE
+            | GeometryKind::FIXED_RADIUS_CIRCLE
+            | GeometryKind::ELLIPSE => self.position_of(g),
+            kind => not_ported(&format!(
+                "slot 169 of the geometry type {} in xmit_dnodes (0x33dda0)",
+                kind.0
+            )),
+        }
+    }
+
+    /// The end `k` (0 for the end +32 of g1, 1 for the end +40 of g2) of the d node `d` with a help point on the g
+    /// node `g`: the vector of the help point (`DCM2_dimension_data::dimension_vector`, 0x3847b0, slot 3 of the help
+    /// object with `true`), then `xmit_help_point(data, g, ...)` (0x33a550) with no p node and no t node. `None` for
+    /// an end with no help point.
+    ///
+    /// The vector of a help vector is its vector. The vector of a help parameter is the point of the curve at the
+    /// parameter (`DCM2_help_parameter::vector`, 0x61c2d0). `xmit_help_point` writes the `CLASS POINT` of the vector
+    /// and the `CLASS HELP_POINT_DATA` with `IS PNODE 0`, `TMP FIXED 0`, the tag of the point, and the next picking
+    /// tag. The tags of the two classes go into `tags`. A curve (the type bits 0xD0070) adds the parameter
+    /// (`DCM2_dim_end::parameter_value`, 0x389830) and the tag of its geometry block (`FPARAMETRIC TAG`).
+    ///
+    /// # Panics
+    ///
+    /// For a state of the g2 globals that is not 0 (a transform slot), for a help parameter on a geometry that is not
+    /// a spline or a conic, and for an alias parametric that is not a curve (the types 20 and 21: `enquire_help_point`
+    /// and slot 10 of the help object).
+    fn help_end(&mut self, d: Id<DNode>, k: usize, g: Id<GNode>, tags: &mut HelpPointTags) -> Option<Vec2> {
         let data = &self.s.d_nodes[d].data;
         if !data.help_points[k] {
             return None;
         }
-        let end = data.vectors[k]?;
-        if self.s.globals.apply_state.0 != 0 {
-            not_ported("the help vector of a d node in a state that is not 0 (xmit_dnodes, 0x33dda0)");
+        let (vectors, parameters) = (data.vectors[k], data.parameters[k]);
+        if vectors.is_none() && parameters.is_none() {
+            return None;
         }
-        let vector = end.help.vector(self.s.globals.apply_state, true);
+        if self.s.globals.apply_state.0 != 0 {
+            not_ported("the help point of a d node in a state that is not 0 (xmit_dnodes, 0x33dda0)");
+        }
+        let state = self.s.globals.apply_state;
+        let (vector, parameter) = match (vectors, parameters) {
+            (Some(end), _) => (end.help.vector(state, true), None),
+            (None, Some(end)) => (
+                self.help_parameter_point(g, &end.help),
+                Some(end.help.parameter(state, true)),
+            ),
+            (None, None) => return None,
+        };
+        // `enquire_help_point` and slot 10 of the help object (`am_i_a_parameter`) of an alias parametric (`alias()`
+        // is 3: the ellipses and the types 18 thru 21).
+        let curve =
+            self.s.geometry(g).type_bit & CURVE_TYPES != 0 || (self.s.an_alias_parametric(g) && parameter.is_some());
         let point = self.next_tag();
         tags.points[k] = point;
         self.lines.entry_int("CLASS POINT", point);
@@ -968,19 +1044,86 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_int("FPOINT TAG", point);
         let picking = self.next_picking();
         self.lines.entry_int("PICKING_TAG", picking);
+        if curve {
+            let parameter = parameter
+                .unwrap_or_else(|| not_ported("the parameter of a help vector on a curve (xmit_help_point, 0x33a550)"));
+            self.lines.entry_double("FPARAMETER", parameter);
+            self.lines.entry_int("FPARAMETRIC TAG", self.parametric_tag(g));
+        }
         self.lines.separator();
         Some(vector)
     }
 
-    /// The checks of the near points of a dimension of `xmit_dnodes` (0x33dda0) between `g1` and `g2`: for each end,
-    /// the cases of a curve (the type bits 0xD0070), of an ellipse with an offset node, and of an offset node with an
-    /// alias parametric come before the near point. The near point on g1 is then
-    /// `DCM2_gm_near_point(&v87, &v80, geometry 2, geometry 1)`, and the near point on g2 the same with the
-    /// geometries in the opposite sequence.
+    /// `DCM2_help_parameter::vector(true)` (slot 3, 0x61c2d0) of the help parameter `help` on `g` with the reads of
+    /// the writer: the point of the curve at the parameter of `vector` (slot 61, the side 2).
+    ///
+    /// - A spline or a conic: their evaluators read no frustum ([`crate::construct::spline_root::help_parameter_point`]).
+    /// - An ellipse (`DCM2_ellipse::parametric_evaluator`, 0x443870): with the manager globals byte +146 set, a
+    ///   geometry of the application asks `ellipse_direction` (then `D3U_normalise`), `ellipse_major_radius`,
+    ///   `ellipse_minor_radius`, and `ellipse_center`, in this sequence. With d, a, b, and c of these answers,
+    ///   A = a·d (or (0, 0) if a < ε) and B = (−b)·(d.y, −d.x) (or (0, 0) if b < ε), and P = (c + A·cos t) + B·sin t.
     ///
     /// # Panics
     ///
-    /// For a curve, an offset node, and an ellipse (task B.7, part b), and for a geometry that is not a geometry.
+    /// For the other types (task B.7, part b).
+    fn help_parameter_point(&self, g: Id<GNode>, help: &crate::model::help_parameter::HelpParameter) -> Vec2 {
+        let view = self.s.bond_globals().view;
+        match self.s.geometry(g).kind {
+            GeometryKind::SPLINE | GeometryKind::CONIC => {
+                let geometry = self.s.bond_geometry(g);
+                crate::construct::spline_root::help_parameter_point(&geometry, help, &view)
+            }
+            GeometryKind::ELLIPSE if self.reads_application(g) => {
+                let t = help.vector_parameter(view.state, true);
+                let (s, c) = d3u::maths::sincos(t);
+                let app = self.s.geometry(g).app;
+                let [x, y] = self.s.app.ellipse_direction(app);
+                let d = Vec2::new(x, y).normalised();
+                let a = self.s.app.ellipse_major_radius(app);
+                let major = if a < view.epsilon { Vec2::ZERO } else { d * a };
+                let b = self.s.app.ellipse_minor_radius(app);
+                let [x, y] = self.s.app.ellipse_center(app);
+                let minor = if b < view.epsilon {
+                    Vec2::ZERO
+                } else {
+                    Vec2::new(d.y, -d.x) * -b
+                };
+                (Vec2::new(x, y) + major * c) + minor * s
+            }
+            GeometryKind::ELLIPSE => {
+                let geometry = self.s.bond_geometry(g);
+                crate::construct::ellipse::help_parameter_point(&geometry, help, &view)
+            }
+            kind => not_ported(&format!(
+                "the help parameter of a d node on the geometry type {} (xmit_help_point, 0x33a550)",
+                kind.0
+            )),
+        }
+    }
+
+    /// The `FPARAMETRIC TAG` of `xmit_help_point` (0x33a550) for a help point on `g` with no t d node and no p node:
+    /// the tag of the part parent of the original (slot 62) of `g` minus 1, or −1 with no tag, minus the number of
+    /// the interpolation conditions of `g` (the list `ic_list` of the node data, each with the byte +218 clear).
+    /// Thus a spline gives the tag of its `CLASS SPLINE_GEOMETRY`. O(t + m) in the tags and the conditions.
+    fn parametric_tag(&self, g: Id<GNode>) -> i32 {
+        let tag = self.g_tag(self.s.split_original(g));
+        let tag = if tag == 0 { -1 } else { tag - 1 };
+        let conditions = if self.s.geometry(g).kind == GeometryKind::SPLINE {
+            self.s.spline(g).conditions.len()
+        } else {
+            0
+        };
+        tag - i32::try_from(conditions).unwrap_or(i32::MAX)
+    }
+
+    /// The checks of the near point of a dimension of `xmit_dnodes` (0x33dda0) between the two g nodes of an end: the
+    /// near point on the end is `DCM2_gm_near_point(&v87, &v80, other geometry, geometry of the end)`, which the port
+    /// has for the points, the lines, and the circles.
+    ///
+    /// # Panics
+    ///
+    /// For a curve at the end (the other end is not a curve: `end_vector` takes that case first), an offset node, and
+    /// an ellipse (task B.7, part b), and for a geometry that is not a geometry.
     fn near_point_checks(&self, g1: Id<GNode>, g2: Id<GNode>) {
         for g in [g1, g2] {
             let geometry = self.s.geometry(g);
