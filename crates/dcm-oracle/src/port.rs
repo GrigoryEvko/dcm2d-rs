@@ -3031,13 +3031,22 @@ impl PortPlay {
         Ok(())
     }
 
-    /// `DCM_help_parameters(ds, d, values)`, as the C runner records it. The port stops in the core (task B.3).
+    /// `DCM_help_parameters(ds, d, values)`, as the C runner records it: the two values as an out value. The C runner
+    /// starts the buffer with NaN values. An end with no help object makes the original copy an unset stack value,
+    /// which the port cannot give: the port keeps the NaN.
     fn help_parameters(&mut self, dimension: u32) -> StepOutcome {
+        const NAME: &str = "DCM_help_parameters";
         let Some(d) = self.help_dimension(dimension) else {
             return Ok(());
         };
-        self.call("DCM_help_parameters", vec![self.dimension_number(d)]);
-        self.guarded(|system| system.help_parameters(d))?
+        self.call(NAME, vec![self.dimension_number(d)]);
+        let (result, values) = self.guarded(|system| system.help_parameters(d))?;
+        self.system.app.push(Entry::Return {
+            name: NAME.to_owned(),
+            out: vec![Value::doubles(&values.map(|v| v.unwrap_or(f64::NAN)))],
+            result: Some(Value::Int(result.into())),
+        });
+        Ok(())
     }
 
     /// `DCM_spline_evaluator(ds, g, t, n, side, values)`, as the C runner records it: the return gives the buffer of
