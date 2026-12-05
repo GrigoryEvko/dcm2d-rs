@@ -7,12 +7,16 @@
 //! the turns change no geometry after the rule, but the reads of the directions of the lines with no cache go to the
 //! application.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, FixedState, GNode};
+use super::effectively_fixed::a_concentric_geometry;
+use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::rigid_freedoms::rigid_type;
 use super::{Partition, System};
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
@@ -33,6 +37,10 @@ const BI_SCALABLE_SET: i32 = 9;
 const SOLVE_ALL_OVER_RIGID: i32 = 10170;
 /// Bit 1 of the flag word +296 of a d node: a d node that the rules skip
 const D_SKIP: u32 = 2;
+/// The d node type of a star d node of a symmetry star (SYMMETRY, 40)
+const SYMMETRY: i32 = 40;
+/// The d node type of a star d node of an axis symmetry star (AXIS_SYMMETRY, 41)
+const AXIS_SYMMETRY: i32 = 41;
 
 /// The state of `DCM2_set_parallels_pruner` (0x4e0dc0).
 #[derive(Default)]
@@ -263,8 +271,11 @@ impl<F: Application> System<F> {
             let kind = self.d_nodes[d].kind;
             let parallel = kind == ConstraintKind::PARALLEL;
             if !parallel && kind != ConstraintKind::PERPENDICULAR {
-                if matches!(kind.0, 40 | 41) && self.active_angle_component(d) && !pruner.d_nodes.contains(&d) {
-                    not_ported("prune_loops of a star d node with an active angle component", 0x4e_9d60);
+                if matches!(kind.0, SYMMETRY | AXIS_SYMMETRY)
+                    && self.active_angle_component(d)
+                    && !pruner.d_nodes.contains(&d)
+                {
+                    self.prune_star_loop(p, pruner, g, set, h, d);
                 }
                 continue;
             }
@@ -307,6 +318,91 @@ impl<F: Application> System<F> {
             if self.d_node_satisfied(d) && self.prune_d_node(d, NodeStatus::Pruned) {
                 pruner.count += 1;
             }
+        }
+    }
+
+    /// The branch of a star d node `d` with an active angle component (slot 303) of `prune_loops` (0x4e9d60, decompiled
+    /// lines 146 thru 284), for the bond `h` of `g`. `set` is the set of the start of `prune_loops` (null for a node
+    /// with no set). O(n · b) for the walk.
+    ///
+    /// - A SYMMETRY (40): `g` is a concentric geometry (`a_concentric_geometry`), and `g`, its star partner (slot
+    ///   277), and `set` are in one set. The target is the axis (slot 287), and the reference is the axis.
+    /// - An AXIS_SYMMETRY (41): the gact node of the star (slot 279) is a concentric geometry, and the gact and the
+    ///   goth node have one set. The target is that set, and the reference is `g`.
+    ///
+    /// Then, if the target has no g flag and is not in `set` (the set itself for an AXIS_SYMMETRY): L is the line
+    /// through the middle of the positions (slot 169) of the two ends (`g` and its partner, or gact and goth) with the
+    /// direction `!D3U_normalise(p1 − p2)`, T = `DCM2_t_make_parallel(L, reference, T)` from the identity, the target
+    /// gets slot 237 (`transform_geometry(T, true)`, [`Self::rigidly_transform_geometry`]), the three star d nodes
+    /// (+528, +536, +544) get the d flag, and `prune_loops(target)`. Else, with no bit 1 of +296, a target that is not
+    /// frozen, and slot 107 (`satisfied`) of `d`: slot 268 (`prune_angle_component`) of `d`, and each prune counts.
+    ///
+    /// # Panics
+    ///
+    /// For "use best code" and t nodes in `transforming` (0x4e0fb0).
+    fn prune_star_loop(
+        &mut self,
+        p: Id<Partition>,
+        pruner: &mut Pruner,
+        g: Id<GNode>,
+        set: Option<Id<GNode>>,
+        h: Id<Bond>,
+        d: Id<DNode>,
+    ) {
+        let concentric = |s: &Self, x: Id<GNode>| a_concentric_geometry(s.geometry(x).kind);
+        let star = self
+            .star_of_d(d)
+            .expect("a SYMMETRY or AXIS_SYMMETRY d node is a star d node (slot 279)");
+        let (target, ends, reference) = if self.d_nodes[d].kind.0 == SYMMETRY {
+            if !concentric(self, g) || self.my_set(g).is_none() || self.my_set(g) != set {
+                return;
+            }
+            let partner = self.star_partner(h);
+            if self.my_set(partner) != set {
+                return;
+            }
+            let axis = self.star_third_node(star);
+            let moves = !pruner.nodes.contains(&axis) && self.my_set(axis) != set;
+            (axis, moves.then_some([g, partner]), axis)
+        } else {
+            let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+            if !concentric(self, gact) {
+                return;
+            }
+            let Some(own) = self.my_set(gact).filter(|&s| self.my_set(goth) == Some(s)) else {
+                return;
+            };
+            let moves = !pruner.nodes.contains(&own) && set != Some(own);
+            (own, moves.then_some([gact, goth]), g)
+        };
+        if let Some([e1, e2]) = ends {
+            let view = self.bond_globals().view;
+            let (p1, p2) = (self.bond_geometry(e1).value(&view), self.bond_geometry(e2).value(&view));
+            let u = (p1 - p2).normalised();
+            let line = BondGeometry::new(
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: (p1 + p2) * 0.5,
+                    direction: Vec2::new(u.y, -u.x),
+                },
+            );
+            let mut t = Transform2d::IDENTITY;
+            self.t_make_parallel_geometries(&line, &self.bond_geometry(reference), ParallelMode::Nearest, &mut t);
+            if self.globals.use_best_code || self.use_t_nodes(p) {
+                not_ported("DCM2_set_parallels_pruner::transforming", 0x4e_0fb0);
+            }
+            self.rigidly_transform_geometry(target, &t);
+            for x in self.star_d_nodes(star) {
+                pruner.push_d(x);
+            }
+            self.prune_loops(p, pruner, target);
+            return;
+        }
+        if self.d_nodes[d].flags & D_SKIP != 0 || self.g_nodes[target].fixed == FixedState::FROZEN {
+            return;
+        }
+        if self.d_node_satisfied(d) && self.prune_rigid_star_angle_component(star) {
+            pruner.count += 1;
         }
     }
 
