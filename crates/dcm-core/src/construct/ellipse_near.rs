@@ -406,6 +406,148 @@ fn ellipse_ellipse_tp(
     (true, t1, super::ellipse::ellipse_parameter(e2, p1 - c2, globals))
 }
 
+/// The data of the normal turning points of two ellipses: `DCM2_ell_ell_ntp_data` (constructor 0x442d60, vtable
+/// 0xd8f1b8), the interface of the 2-D Newton solve of [`ellipse_ellipse_ntp`]. u is the parameter of `e1`, v the
+/// parameter of `e2`. The solution has perpendicular tangents and P1 − P2 on the normal of `e2`.
+///
+/// The constructor, the limit handlers, `NR2_solved` (0x44a240), `NR2_solved_low` (0x44a280), `u_geom`, and `v_geom`
+/// are the same as those of [`EllEllTurnPtData`], thus the data keeps one. Only `NR2_data` is different.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EllEllNtpData<'a>(pub EllEllTurnPtData<'a>);
+
+impl Nr2Interface for EllEllNtpData<'_> {
+    /// `DCM2_ell_ell_ntp_data::NR2_data(derivs, u, v)` (0x43d370). O(1).
+    ///
+    /// The points P1 and P2 and the unit tangents are those of `DCM2_ell_ell_turn_pt_data::NR2_data`. With
+    /// w = P1 − P2: r1 = u1·u2, r2 = w·u2, ∂r1/∂u = u1′·u2, ∂r1/∂v = u1·u2′, ∂r2/∂u = T1·u2, and ∂r2/∂v = w·u2′ − |T2|
+    /// (the scalar products `D3U_vec2::operator%` in place of the cross products of the turning points). The result is
+    /// `true`.
+    fn data(&mut self, derivs: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+        let d = &self.0;
+        let ctx = d.globals.view;
+        let (s2, c2) = d3u::maths::sincos(v);
+        let (s1, c1) = d3u::maths::sincos(u);
+        let (a1, b1) = d.vectors_1;
+        let (a2, b2) = d.vectors_2;
+        let p1 = (d.e1.ellipse_centre(&ctx, true) + a1 * c1) + b1 * s1;
+        let p2 = (d.e2.ellipse_centre(&ctx, true) + a2 * c2) + b2 * s2;
+        let (u1, du1, t1, _) = d.unit_tangent(d.vectors_1, d.k1, s1, c1);
+        let (u2, du2, _, r2) = d.unit_tangent(d.vectors_2, d.k2, s2, c2);
+        let w = p1 - p2;
+        derivs.r1 = u1.dot(u2);
+        derivs.r2 = w.dot(u2);
+        derivs.r1_u = du1.dot(u2);
+        derivs.r1_v = u1.dot(du2);
+        derivs.r2_u = t1.dot(u2);
+        derivs.r2_v = w.dot(du2) - r2;
+        true
+    }
+
+    /// `NR2_solved(r1, r2)` (0x44a240): ε₁₀ > |r1| and Lg > |r2|.
+    fn solved(&self, r1: f64, r2: f64) -> bool {
+        self.0.solved(r1, r2)
+    }
+
+    /// `NR2_solved_low(r1, r2)` (0x44a280): A > |r1| and L > |r2|.
+    fn solved_low(&self, r1: f64, r2: f64) -> bool {
+        self.0.solved_low(r1, r2)
+    }
+
+    /// Slot 1 (0x43c340): the `DCM2_ellipse_limits` at +104.
+    fn bounds_u(&self) -> Option<Nr1Limits> {
+        self.0.bounds_u()
+    }
+
+    /// Slot 2 (0x43c350): the `DCM2_ellipse_limits` at +232.
+    fn bounds_v(&self) -> Option<Nr1Limits> {
+        self.0.bounds_v()
+    }
+
+    /// `u_geom` (0x44a2c0): `e1`.
+    fn u_geometry(&self) -> Option<Nr1Geometry> {
+        self.0.u_geometry()
+    }
+
+    /// `v_geom` (0x44a2d0): `e2`.
+    fn v_geometry(&self) -> Option<Nr1Geometry> {
+        self.0.v_geometry()
+    }
+}
+
+/// `ellipse_ellipse_ntp(e1, e2, t1, t2, &o1, &o2)` (0x4475e0, static): the 2-D Newton solve of [`EllEllNtpData`] from
+/// (t1, t2) (`DCM2_newtraph_2D::run_solver` with the manager and g2 globals of `e1`). A failed solve gives o1 = t1 and
+/// o2 = t2. The result is the success and (o1, o2). O(k) in the iterations of the solve, a maximum of 40.
+///
+/// # Panics
+///
+/// For the panics of [`Newton2d::run_solver`].
+#[must_use]
+pub fn ellipse_ellipse_ntp(
+    e1: &BondGeometry,
+    e2: &BondGeometry,
+    t1: f64,
+    t2: f64,
+    globals: &BondGlobals,
+) -> (bool, f64, f64) {
+    let mut si = EllEllNtpData(EllEllTurnPtData::new(*e1, *e2, globals));
+    let mut solver = Newton2d::default();
+    match solver.run_solver(&mut si, [t1, t2], globals.angular, globals.epsilon) {
+        Some([o1, o2]) => (true, o1, o2),
+        None => (false, t1, t2),
+    }
+}
+
+/// The circle case (the types 2 and 12) of `DCM2_ellipse_normal_tp(e, he, c, hc, he′, hc′)` (0x4485a0) for an ellipse
+/// `e` with no extension. The result is the parameter of `he′` (before `new_parameter`, slot 8) and the vector of
+/// `hc′` (slot 7). O(k) in the iterations of the solve.
+///
+/// 1. t₀ = `he.parameter(true)` (slot 4). The circle becomes a temporary ellipse E with no application: the centre c
+///    (slot 53 with `true`), the direction (1, 0), and the two radii r (slot 54 with `true`), with the globals of `e`.
+///    E has no extension, thus the search of 101 samples does not run.
+/// 2. w = `hc.vector(true)` − c. If Lg (g2 globals +88) is more than |w|, x = 0. Else, with (A, B) of
+///    `DCM2_ellipse_vectors` of E, x = `atan2(A × w, (−B) × w)`, plus 2π if x is less than 0.
+/// 3. [`ellipse_ellipse_ntp`] of E and `e` from (x, t₀) gives (o1, o2). `he′` gets o2, and `hc′` gets the point of E
+///    at o1 (`DCM2_ellipse_point`). The result of the original is the result of the solve, which the callers in
+///    `relaxed_hps` (0x6fbcb0) do not read.
+///
+/// # Panics
+///
+/// For the panics of [`ellipse_ellipse_ntp`].
+#[must_use]
+pub fn ellipse_circle_normal_tp(
+    ellipse: &BondGeometry,
+    he: &HelpParameter,
+    circle: &BondGeometry,
+    hc: &HelpVector,
+    globals: &BondGlobals,
+) -> (f64, Vec2) {
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::GeometryKind;
+    let ctx = &globals.view;
+    let t0 = he.parameter(ctx.state, true);
+    let c = circle.value(ctx);
+    let r = circle.radius(ctx);
+    let temporary = BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        GeometryValue::Ellipse {
+            centre: c,
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: r,
+            minor_radius: r,
+        },
+    );
+    let w = hc.vector(ctx.state, true) - c;
+    let x = if globals.accuracy > w.length() {
+        0.0
+    } else {
+        let (a, b) = temporary.ellipse_vectors(ctx);
+        let x = d3u::maths::atan2(a.cross(w), (-b).cross(w));
+        if x < 0.0 { x + core::f64::consts::TAU } else { x }
+    };
+    let (_, o1, o2) = ellipse_ellipse_ntp(&temporary, ellipse, x, t0, globals);
+    (o2, super::ellipse::ellipse_point(&temporary, o1, ctx))
+}
+
 /// The case 3 of `DCM2_ellipse_near_point(e1, e2, h1, h2, null)` (0x446980): the near points of two ellipses with no
 /// extension. The result is 1, or 0 if `ellipse_ellipse_tp` fails. O(k) in the iterations of the solve.
 ///
@@ -570,5 +712,61 @@ mod tests {
         assert!(close(d.r2_u, (pu.r2 - mu.r2) / (2.0 * h)));
         // The original gives w·u2′ − |T2|: the exact derivative of w·u2 is w·u2′ − T2·u2, the same value.
         assert!(close(d.r2_v, (pv.r2 - mv.r2) / (2.0 * h)));
+    }
+
+    /// The derivatives of the normal turning point data agree with the central differences of the residuals, and the
+    /// solve gives perpendicular tangents with the gap vector on the normal of the second ellipse.
+    #[test]
+    fn the_normal_turning_points_of_two_ellipses_have_perpendicular_tangents() {
+        let g = globals();
+        let e1 = ellipse(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), 3.0, 1.0);
+        let e2 = ellipse(Vec2::new(1.0, 4.0), Vec2::new(0.6, 0.8), 2.0, 0.5);
+        let mut si = EllEllNtpData(EllEllTurnPtData::new(e1, e2, &g));
+        let at = |si: &mut EllEllNtpData, u: f64, v: f64| {
+            let mut d = Nr2Derivs::default();
+            assert!(si.data(&mut d, u, v));
+            d
+        };
+        let (u, v, h) = (0.7, 2.1, 1.0e-6);
+        let d = at(&mut si, u, v);
+        let (pu, mu) = (at(&mut si, u + h, v), at(&mut si, u - h, v));
+        let (pv, mv) = (at(&mut si, u, v + h), at(&mut si, u, v - h));
+        let close = |x: f64, y: f64| (x - y).abs() < 1.0e-6;
+        assert!(close(d.r1_u, (pu.r1 - mu.r1) / (2.0 * h)));
+        assert!(close(d.r1_v, (pv.r1 - mv.r1) / (2.0 * h)));
+        assert!(close(d.r2_u, (pu.r2 - mu.r2) / (2.0 * h)));
+        assert!(close(d.r2_v, (pv.r2 - mv.r2) / (2.0 * h)));
+        let (ok, o1, o2) = ellipse_ellipse_ntp(&e1, &e2, 1.2, 4.0, &g);
+        assert!(ok);
+        let d = at(&mut si, o1, o2);
+        assert!(si.solved_low(d.r1, d.r2), "{d:?}");
+    }
+
+    /// The circle case of `DCM2_ellipse_normal_tp`: the point of the circle is on the circle, the radius of the circle
+    /// there is on the tangent of the ellipse, and the gap vector is on the normal of the ellipse.
+    #[test]
+    fn the_normal_turning_point_of_a_circle_and_an_ellipse() {
+        let g = globals();
+        let e = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(0.0, 0.0),
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 3.0,
+                minor_radius: 1.0,
+            },
+        );
+        let centre = Vec2::new(2.0, 3.0);
+        let c = BondGeometry::new(GeometryKind::CIRCLE, GeometryValue::Circle { centre, radius: 0.5 });
+        let mut he = HelpParameter::new(false);
+        he.new_parameter(1.0, ParametricLimits::ELLIPSE, g.epsilon);
+        let mut hc = HelpVector::new(GeometryKind::CIRCLE).expect("a circle has a help vector");
+        hc.new_vector(Vec2::new(2.5, 3.0));
+        let (t, q) = ellipse_circle_normal_tp(&e, &he, &c, &hc, &g);
+        assert!(((q - centre).length() - 0.5).abs() < 1.0e-9, "{q:?}");
+        let tangent = e.ellipse_evaluator(&g.view, t, true).first.normalised();
+        let p = e.ellipse_evaluator(&g.view, t, true).point;
+        assert!((q - centre).normalised().cross(tangent).abs() < 1.0e-6, "{t} {q:?}");
+        assert!((q - p).dot(tangent).abs() < 1.0e-6, "{t} {q:?} {p:?}");
     }
 }

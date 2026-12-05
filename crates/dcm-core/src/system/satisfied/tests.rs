@@ -257,6 +257,31 @@ fn a_radius_compares_the_value_with_the_radius() {
 }
 
 #[test]
+fn a_curve_length_compares_the_value_with_the_last_measure_of_the_walk() {
+    let mut app = TestApp::default();
+    app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
+    app.dimensions.insert(10, (DType::MajorRadius, 2.0));
+    app.dimensions.insert(11, (DType::CurveLength, 2.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let c = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
+    let radius = s.add_r(AppPtr::from_addr(10), c).expect("a major radius");
+    let length = s.add_r(AppPtr::from_addr(11), c).expect("a curve length");
+    s.globals.apply_state = ApplyState(4);
+    let mut residue = super::CURVE_LENGTH_MEASURE;
+    assert!(
+        !s.r_node_satisfied_with_residue(length, &mut residue),
+        "2.0 against the start value 0.0"
+    );
+    assert!(s.r_node_satisfied_with_residue(radius, &mut residue));
+    assert_eq!(residue, 2.0, "the radius writes its measure");
+    assert!(
+        s.r_node_satisfied_with_residue(length, &mut residue),
+        "2.0 against the residue 2.0"
+    );
+    assert!(!s.r_node_satisfied(length), "a single call starts with 0.0");
+}
+
+#[test]
 fn a_midpoint_compares_the_distances_to_the_third_point() {
     for (third, expected) in [([2.0, 0.5], true), ([2.5, 0.5], false)] {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
