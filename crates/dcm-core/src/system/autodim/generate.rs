@@ -6,8 +6,8 @@
 //! temporary d node (`DCM2_idimension_system::check`), asks the application for its weight (`autodim_weight`), and
 //! puts it into the heap of the partition (+2896) as a `DCM2_heap_dimension` (0x2a6290) if the weight is not negative.
 //!
-//! The walk of the geometries (`DCM2_autodim_mask::get_next_g`, 0x2aaf10) goes into the member list of each set. The
-//! port has no walk of the members yet: a set with members stops the process with a named panic.
+//! The walk of the geometries (`DCM2_autodim_mask::get_next_g`, 0x2aaf10) goes into the member list of each set
+//! (`System::autodim_walk`).
 
 use dcm_frustum::app::Application;
 use dcm_frustum::automatic::Automatic;
@@ -120,12 +120,18 @@ impl<F: Application + Automatic> System<F> {
         !self.user_abort(false)
     }
 
-    /// The g nodes of the walk of `DCM2_autodim_mask::get_next_g` (0x2aaf10) on `list`, from the head. A set with no
-    /// member is not in the walk. O(n) in the nodes.
+    /// The g nodes of the walk of `DCM2_autodim_mask::get_next_g` (0x2aaf10) on `list`, from the head. O(n + m) in
+    /// the nodes and the members.
+    ///
+    /// A node with no set type bit (0x4000380) is in the walk. A set (slot 26, `glist`) gives the members of its
+    /// member list from the head, and not the set itself: a set with no member gives nothing. After the last member
+    /// (the next node is the head of the member list), the walk continues at the node after the set (`my_set`, then
+    /// +16). The walk stops at the head of `list` again.
     ///
     /// # Panics
     ///
-    /// For a set with members: the walk of the member list has no port.
+    /// For a member that is a set, and for a relative transform node: the walk of the original compares the node
+    /// after a nested set with the head of `list` only, and the port keeps no member list of a relative transform node.
     fn autodim_walk(&self, list: Id<NodeList<GNode>>) -> Vec<Id<GNode>> {
         let mut walk = Vec::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -133,16 +139,22 @@ impl<F: Application + Automatic> System<F> {
                 walk.push(g);
                 continue;
             }
-            if self.g_nodes[g]
-                .app_set
-                .as_deref()
-                .is_some_and(|data| !self.g_lists[data.members].is_empty())
-            {
+            let Some(data) = self.g_nodes[g].app_set.as_deref() else {
                 not_ported(
-                    "the walk of the members of a set in DCM2_autodim_mask::get_next_g",
+                    "the walk of the members of a relative transform node in DCM2_autodim_mask::get_next_g",
                     0x2a_af10,
                     "part f",
                 );
+            };
+            for m in nodes_of(&self.g_nodes, &self.g_lists, data.members) {
+                if self.geometry(m).type_bit & SET_TYPE_BITS != 0 {
+                    not_ported(
+                        "the walk of a set in a set in DCM2_autodim_mask::get_next_g",
+                        0x2a_af10,
+                        "part f",
+                    );
+                }
+                walk.push(m);
             }
         }
         walk
@@ -427,22 +439,38 @@ impl<F: Application + Automatic> System<F> {
 
     /// `DCM2_idimension_system::create_candidate_dimensions(type, g1, g2)` (0x2a51d0). O(1) plus the candidates.
     ///
-    /// The two nodes must have a geometry type of the candidates ([`CANDIDATE_TYPE_BITS`]) and must not be members of
-    /// one set. Then the type 1 gives [`Self::create_candidate_angle`] of (g1, g2), and of (g2, g1) if option 10230
-    /// is 1. The type 0 gives [`Self::create_candidate_distances`].
+    /// A set g1 (the type bits 0x4000380) gives the function again for each member m of its member list, from the
+    /// head, with (m, g2), if m or g2 has the internal status 13. Then a set g2 gives the same with (g1, m), if m or g2
+    /// has the status 13. The two nodes must have a geometry type of the candidates ([`CANDIDATE_TYPE_BITS`]) and must
+    /// not be members of one set. Then the type 1 gives [`Self::create_candidate_angle`] of (g1, g2), and of (g2, g1)
+    /// if option 10230 is 1. The type 0 gives [`Self::create_candidate_distances`].
     ///
     /// # Panics
     ///
-    /// For a set: the candidates of the members of a set have no port.
+    /// For a relative transform node: the port keeps no member list of it.
     fn create_candidate_dimensions(&mut self, run: &mut AutodimRun, kind: i32, g1: Id<GNode>, g2: Id<GNode>) {
-        for g in [g1, g2] {
+        for (index, g) in [g1, g2].into_iter().enumerate() {
             let bits = self.geometry(g).type_bit;
             if bits & SET_TYPE_BITS != 0 {
-                not_ported(
-                    "the candidates of the members of a set in create_candidate_dimensions",
-                    0x2a_51d0,
-                    "part f",
-                );
+                // The members of the set (slot 26), from the head: a member with the internal status 13, or each
+                // member if g2 has the status 13, takes the place of the set (0x2a5255 and 0x2a5359).
+                let Some(members) = self.g_nodes[g].app_set.as_deref().map(|data| data.members) else {
+                    not_ported(
+                        "the members of a relative transform node in create_candidate_dimensions",
+                        0x2a_51d0,
+                        "part f",
+                    );
+                };
+                for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
+                    if self.s_status(m) == S_UNDERDEFINED || self.s_status(g2) == S_UNDERDEFINED {
+                        if index == 0 {
+                            self.create_candidate_dimensions(run, kind, m, g2);
+                        } else {
+                            self.create_candidate_dimensions(run, kind, g1, m);
+                        }
+                    }
+                }
+                return;
             }
             if bits & CANDIDATE_TYPE_BITS == 0 {
                 return;

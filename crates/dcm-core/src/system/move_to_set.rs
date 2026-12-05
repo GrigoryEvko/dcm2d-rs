@@ -201,4 +201,23 @@ mod tests {
         let unknown = s.partitions[s.main].unknown;
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown)[0], point);
     }
+
+    /// `DCM_get_g_of_g` of a set (`DCM2_set_g_node::get_g`, 0x288da0) gives the application members in their
+    /// sequence, with no d node walk, and the count of all the members.
+    #[test]
+    fn the_g_nodes_of_a_set_are_its_application_members() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Set(GType::Set));
+        let p1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let p2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let set = s.add_g(AppPtr::from_addr(3)).expect("a set");
+        assert_eq!(s.move_to_set(p2, Some(set)), 1);
+        assert_eq!(s.move_to_set(p1, Some(set)), 1);
+        let walk = s.get_g_of_g(set, 1);
+        assert_eq!(walk.count, 2);
+        assert_eq!(walk.written.len(), 1, "the original writes the first n entries");
+        assert_eq!(walk.written[0].2, AppPtr::from_addr(2));
+    }
 }

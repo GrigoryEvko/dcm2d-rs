@@ -359,32 +359,18 @@ impl<F: Application> System<F> {
     ///
     /// The state 0 changes nothing. Each other state sets the slot S(state) ([`ApplyState::slot`], the same map) to the
     /// identity (`set_identity`, which keeps the kind of the scale). The state 4 also sets the rigid concatenation
-    /// (+336) and its copy (+344) to the identity, if they exist.
-    ///
-    /// # Panics
-    ///
-    /// For the types 8 and 9 (`set_directed_identity`, task B.5).
+    /// (+336) and its copy (+344) to the identity, if they exist. For the types 8 and 9, each transform becomes the
+    /// directed identity of the scale direction ([`Self::zero_one_transform`]).
     pub(crate) fn zero_transform(&mut self, g: Id<GNode>) {
         let state = self.globals.apply_state;
         if state.0 == 0 {
             return;
         }
-        let kind = self.geometry(g).kind;
-        if matches!(kind.0, 8 | 9) {
-            panic!(
-                "the directed identity of a scalable set in DCM2_geometry::zero_transform (0x5b5620) comes with task \
-                 B.5"
-            );
-        }
-        let slots = &mut self.geometry_mut(g).slots;
-        slots.slots[state.slot()].set_identity();
+        let slot = state.slot();
+        self.zero_one_transform(g, |slots| Some(&mut slots.slots[slot]));
         if state.0 == 4 {
-            if let Some(r) = slots.rigid.as_mut() {
-                r.set_identity();
-            }
-            if let Some(c) = slots.rigid_copy.as_mut() {
-                c.set_identity();
-            }
+            self.zero_one_transform(g, |slots| slots.rigid.as_mut());
+            self.zero_one_transform(g, |slots| slots.rigid_copy.as_mut());
         }
     }
 
