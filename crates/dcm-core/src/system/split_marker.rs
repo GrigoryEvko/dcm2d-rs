@@ -296,7 +296,8 @@ impl<F: Application> System<F> {
         let id = self.g_nodes[child].geometry;
         let copy = super::nodes::Geometry::copy_of(&self.geometries[id], id);
         let bonds = self.bond_lists.insert(crate::model::list::NodeList::new());
-        let c = self.insert_g_node(copy, bonds);
+        // The copy geometry has no s node, thus it takes no handle.
+        let c = self.insert_temporary_g_node(copy, bonds);
         let before = t.apply_with_tolerance(self.bond_geometry(c).line_base_point(&view), relative);
         self.reset_transform(c, false);
         if super::edit::status_slot(self.globals.apply_state.0) != 0 {

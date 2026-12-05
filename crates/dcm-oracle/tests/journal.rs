@@ -631,6 +631,134 @@ fn the_pattern_dimension_and_ellipse_writers_agree_with_the_original() {
     compare_transmit_models(&NODE_MODELS);
 }
 
+/// Three small models for the curve writers of the debug transmit file (task C.1kd): an interpolating spline through
+/// three points with two distances and a Bezier spline of four control g nodes; a flexible Bezier conic of three
+/// control vectors with a distance between two points; and a point on an interpolating spline and a point on an
+/// ellipse with help parameters.
+const CURVE_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_splines","description":"An interpolating spline and a spline of control g nodes.","callbacks":[],
+    "geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,1.5]},{"id":3,"point":[3.0,0.5]},{"id":4,"spline":
+    {"rigidity":"DCM_BS_RIGIDITY_FLEXIBLE","dependence":"DCM_BS_DEPENDENCE_INTERP","parameterisation":
+    "DCM_BS_PARAMETERISATION_CHORD_LENGTH","degree":2,"interpolation":[{"node":1,"vector":[0.0,0.0],"parameter":0.0,
+    "type":"DCM_BS_ITYPE_G_COI","duration":"DCM_BS_IDURATION_ALWAYS"},{"node":2,"vector":[0.0,0.0],"parameter":0.5,
+    "type":"DCM_BS_ITYPE_G_COI","duration":"DCM_BS_IDURATION_ALWAYS"},{"node":3,"vector":[0.0,0.0],"parameter":1.0,
+    "type":"DCM_BS_ITYPE_G_COI","duration":"DCM_BS_IDURATION_ALWAYS"}]}},{"id":11,"point":[0.0,-2.0]},{"id":12,
+    "point":[1.0,-1.0]},{"id":13,"point":[2.0,-1.0]},{"id":14,"point":[3.0,-2.0]},{"id":15,"spline":{"rigidity":
+    "DCM_BS_RIGIDITY_FLEXIBLE","degree":3,"knots":[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],"control_nodes":[11,12,13,14]}}],
+    "dimensions":[{"id":20,"type":"DCM_DISTANCE","value":2.0,"geometry":[1,3]},{"id":21,"type":"DCM_DISTANCE",
+    "value":3.0,"geometry":[11,14]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":3},{"op":"add",
+    "id":4},{"op":"add","id":11},{"op":"add","id":12},{"op":"add","id":13},{"op":"add","id":14},{"op":"add","id":15},
+    {"op":"add","id":20},{"op":"add","id":21},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_conic","description":"A Bezier conic and two points.","callbacks":["conic_update",
+    "conic_changed"],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[3.0,4.0]},{"id":10,"conic":{"rigidity":
+    "DCM_CONIC_RIGIDITY_FLEXIBLE","rho":0.5,"control_points":[[0.0,0.0],[1.0,1.0],[2.0,0.0]]}}],"dimensions":[{"id":3,
+    "type":"DCM_DISTANCE","value":10.0,"geometry":[1,2]}],"steps":[{"op":"add","id":1},{"op":"fix","id":1},{"op":"add",
+    "id":2},{"op":"add","id":3},{"op":"add","id":10},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_help_parameters","description":"A point on a spline and a point on an ellipse.","callbacks":[
+    "dimension_parameter","dimension_parameter_update","ellipse_dimension_parameter","ellipse_center",
+    "ellipse_direction","ellipse_major_radius","ellipse_minor_radius"],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,
+    "point":[1.0,1.5]},{"id":3,"point":[3.0,0.5]},{"id":4,"spline":{"rigidity":"DCM_BS_RIGIDITY_FLEXIBLE",
+    "dependence":"DCM_BS_DEPENDENCE_INTERP","parameterisation":"DCM_BS_PARAMETERISATION_CHORD_LENGTH","degree":2,
+    "interpolation":[{"node":1,"vector":[0.0,0.0],"parameter":0.0,"type":"DCM_BS_ITYPE_G_COI","duration":
+    "DCM_BS_IDURATION_ALWAYS"},{"node":2,"vector":[0.0,0.0],"parameter":0.5,"type":"DCM_BS_ITYPE_G_COI","duration":
+    "DCM_BS_IDURATION_ALWAYS"},{"node":3,"vector":[0.0,0.0],"parameter":1.0,"type":"DCM_BS_ITYPE_G_COI","duration":
+    "DCM_BS_IDURATION_ALWAYS"}]}},{"id":5,"point":[2.0,1.2]},{"id":7,"ellipse":{"center":[6.0,0.0],"direction":[1.0,
+    0.0],"major_radius":2.0,"minor_radius":1.0}},{"id":8,"point":[8.2,0.3]}],"dimensions":[{"id":10,"type":
+    "DCM_COINCIDENT","geometry":[5,4],"help_parameters":{"4":0.6}},{"id":11,"type":"DCM_COINCIDENT","geometry":[8,7],
+    "help_parameters":{"7":0.1}},{"id":12,"type":"DCM_DISTANCE","value":2.0,"geometry":[1,3]}],"steps":[{"op":"add",
+    "id":1},{"op":"add","id":2},{"op":"add","id":3},{"op":"add","id":4},{"op":"add","id":5},{"op":"add","id":7},{"op":
+    "add","id":8},{"op":"add","id":10},{"op":"add","id":11},{"op":"add","id":12},{"op":"evaluate"},{"op":"debug_xmit",
+    "n":0,"flush":1}]}"#,
+];
+
+/// Three small models for the EQUAL_DISTANCE and ARC_LENGTH lines of `write_constraint` and for the non-linear
+/// equations (task C.1kd): an equal distance between two pairs of points with a distance, an arc length on a fixed
+/// circle between two points, and a non-linear equation of a circle and a variable.
+const CONSTRAINT_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_non_linear","description":"A non-linear equation of a circle and a variable.","callbacks":[
+    "variable_start_value","variable_new_value","equation_type","equation_constant_value","equation_coefficient_value",
+    "equation_residual","equation_derivative_value"],"geometry":[{"id":1,"circle":{"center":[0.0,0.0],"radius":1.0}},
+    {"id":3,"point":[2.0,0.0]},{"id":14,"point":[5.0,0.0]}],"dimensions":[{"id":15,"type":"DCM_DISTANCE","value":3.0,
+    "geometry":[3,14]}],"variables":[{"id":2,"value":0.5}],"equations":[{"id":4,"type":"DCM_NON_LINEAR_EQUATION",
+    "constant":3.0,"terms":[{"id":5,"node":1,"coefficient":0.0},{"id":6,"node":2,"coefficient":-2.0}]}],"steps":[{"op":
+    "add","id":1},{"op":"add","id":3},{"op":"add","id":14},{"op":"add","id":15},{"op":"fix","id":3},{"op":"add","id":2},
+    {"op":"add","id":4},{"op":"add","id":5},{"op":"add","id":6},{"op":"re_evaluate"},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
+    r#"{"name":"xmit_equal_distance","description":"An equal distance between two pairs of points.","callbacks":[],
+    "geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,0.5]},{"id":3,"point":[3.0,0.0]},{"id":4,"point":
+    [3.5,2.0]}],"dimensions":[{"id":11,"type":"DCM_EQUAL_DISTANCE","geometry":[1,2,3,4]},{"id":12,"type":
+    "DCM_DISTANCE","value":1.5,"geometry":[1,2]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":3},
+    {"op":"add","id":4},{"op":"add","id":11},{"op":"add","id":12},{"op":"evaluate"},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
+    r#"{"name":"xmit_arc_length","description":"An arc length on a circle between two points.","callbacks":[
+    "winding_angle_start_value","winding_angle_new_value"],"geometry":[{"id":1,"circle":{"center":[0.0,0.0],"radius":
+    1.0}},{"id":2,"point":[1.0,0.0]},{"id":3,"point":[0.0,1.0]}],"dimensions":[{"id":10,"type":"DCM_COINCIDENT",
+    "geometry":[2,1]},{"id":11,"type":"DCM_COINCIDENT","geometry":[3,1]},{"id":12,"type":"DCM_ARC_LENGTH","value":1.0,
+    "geometry":[2,3,1]}],"steps":[{"op":"add_all"},{"op":"fix","id":1},{"op":"fix","id":2},{"op":"re_evaluate"},{"op":
+    "debug_xmit","n":0,"flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`CONSTRAINT_MODELS`] as the original: the `CLASS
+/// EQUAL_DIST_CONSTRAINT` with the tags of g3 and g4 and the four half spaces, and the `CLASS ARC_LENGTH_DIMENSION`
+/// with the tag of the circle and the winding angle (`write_constraint`, 0x33bde0), and the `CLASS TEXT` and
+/// `CLASS NL_EQUATION` blocks (`write_non_linear_equation`, 0x343760).
+#[test]
+fn the_equal_distance_and_arc_length_writers_agree_with_the_original() {
+    compare_transmit_models(&CONSTRAINT_MODELS);
+}
+
+/// Three small models for the parametric and offset writers (task C.1kd): a fixed parametric parabola with two points
+/// at distances (one with a help parameter) and three sample intervals, an offset of a fixed ellipse, and a point on
+/// an offset of a fixed ellipse with a help parameter.
+const PARAMETRIC_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_offset_help","description":"A point on an offset of a fixed ellipse.","callbacks":[
+    "ellipse_center","ellipse_direction","ellipse_major_radius","ellipse_minor_radius","offset_orientation",
+    "offset_distance","update_offset_data","dimension_parameter","dimension_parameter_update",
+    "ellipse_dimension_parameter"],"geometry":[{"id":1,"ellipse":{"center":[0.0,0.0],"direction":[1.0,0.0],
+    "major_radius":3.0,"minor_radius":2.0}},{"id":2,"offset":{"parent":1,"distance":0.5,"side":"DCM_OFFSET_INSIDE"}},
+    {"id":3,"point":[2.0,0.3]},{"id":4,"point":[0.0,0.0]}],"dimensions":[{"id":10,"type":"DCM_COINCIDENT","geometry":
+    [3,2],"help_parameters":{"2":0.0}},{"id":11,"type":"DCM_DISTANCE","value":2.0,"geometry":[4,3]}],"steps":[{"op":
+    "add","id":3},{"op":"add","id":4},{"op":"add","id":1},{"op":"fix","id":1},{"op":"fix","id":4},{"op":"add","id":2},
+    {"op":"add","id":10},{"op":"add","id":11},{"op":"re_evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_parametric_help","description":"A parametric curve and two points.","callbacks":[
+    "parametric_limits","parametric_period","parametric_direction","parametric_evaluator","parametric_n_discons",
+    "parametric_discon_data","p_node_discon_side","parametric_extension_data","parametric_extension_parameters",
+    "parametric_extension_evaluator","parametric_regenerate","parametric_undo_regenerate","dimension_parameter",
+    "dimension_parameter_update"],"geometry":[{"id":1,"parametric":{"origin":[0.0,0.0],"x":[0.0,1.0],"y":[0.0,0.0,
+    0.5],"limits":[-2.0,2.0]}},{"id":2,"point":[1.0,2.0]},{"id":3,"point":[-1.0,2.0]}],"dimensions":[{"id":10,"type":
+    "DCM_DISTANCE","value":1.0,"geometry":[2,1],"help_parameters":{"1":1.2}},{"id":11,"type":"DCM_DISTANCE","value":
+    0.5,"geometry":[3,1]}],"steps":[{"op":"add","id":2},{"op":"add","id":1},{"op":"fix","id":1},{"op":"add","id":3},
+    {"op":"add","id":10},{"op":"add","id":11},{"op":"re_evaluate"},{"op":"debug_xmit","n":3,"flush":1}]}"#,
+    r#"{"name":"xmit_offset_ellipse","description":"An offset of a fixed ellipse and two points.","callbacks":[
+    "ellipse_center","ellipse_direction","ellipse_major_radius","ellipse_minor_radius","offset_orientation",
+    "offset_distance","update_offset_data","dimension_parameter","dimension_parameter_update"],"geometry":[{"id":1,
+    "ellipse":{"center":[0.0,0.0],"direction":[1.0,0.0],"major_radius":3.0,"minor_radius":2.0}},{"id":2,"offset":{
+    "parent":1,"distance":0.5,"side":"DCM_OFFSET_INSIDE"}},{"id":3,"point":[2.0,0.3]},{"id":4,"point":[0.0,0.0]}],
+    "dimensions":[{"id":11,"type":"DCM_DISTANCE","value":2.0,"geometry":[4,3]}],"steps":[{"op":"add","id":3},{"op":
+    "add","id":4},{"op":"add","id":1},{"op":"fix","id":1},{"op":"fix","id":4},{"op":"add","id":2},{"op":"add","id":11},
+    {"op":"re_evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`PARAMETRIC_MODELS`] as the original: the `CLASS DEBUG_PAR_GEOM` with
+/// the limits, the direction, the help parameters, and the sample points, the `CLASS DEBUG_PARAMETRIC`
+/// (`write_parametric`, 0x345070), the frustum reads of a parametric end of a d node, and the `CLASS OFFSET_G_ELL` and
+/// `CLASS OFFSET_P_ELL` blocks (`write_parametric_offset`, 0x345340).
+#[test]
+fn the_parametric_and_offset_writers_agree_with_the_original() {
+    compare_transmit_models(&PARAMETRIC_MODELS);
+}
+
+/// The port writes the debug transmit files of [`CURVE_MODELS`] as the original: the `CLASS SPLINE_GEOMETRY` with the
+/// interpolation lists and the condition classes, the `CLASS BOUNDED_SPLINE` with the control vertices
+/// (`write_spline`, 0x345f00), the `CLASS CONIC_GEOMETRY` and `CLASS CONIC` (`write_conic`, 0x347f80), and the help
+/// parameters on a spline and on an ellipse (`xmit_help_point`, 0x33a550, with `FPARAMETER` and `FPARAMETRIC TAG`,
+/// and the frustum reads of the ellipse). The handles after the interpolating spline also agree: each
+/// `DCM2_ic_node` takes a handle.
+#[test]
+fn the_spline_and_conic_writers_agree_with_the_original() {
+    compare_transmit_models(&CURVE_MODELS);
+}
+
 /// The port writes the debug transmit files of [`EQUATION_MODELS`] as the original: the `CLASS VARIABLE` blocks
 /// (`write_variable`, 0x342b10), the `CLASS EXPRESSION` of a radius variable (`write_expression`, 0x33bbc0), and the
 /// `CLASS EQUATION` with its terms (`write_linear_equation`, 0x3423d0, and `get_expression`, 0x342060). The log

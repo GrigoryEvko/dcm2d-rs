@@ -360,7 +360,6 @@ pub fn debug_xmit_ostream<F: Application>(
     _end_configure: bool,
     _not_configure_view: bool,
 ) -> bool {
-    let _ = n;
     assert!(
         query,
         "debug_xmit_ostream (0x694160) with no query (set_lists byte +172) has no port (task B.7, part b)"
@@ -420,7 +419,7 @@ pub fn debug_xmit_ostream<F: Application>(
         s.box_model(p, &mut model_box);
     }
     {
-        let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box);
+        let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box, n);
         writer.display_list();
         writer.g_nodes(&g_nodes);
         writer.d_nodes(&d_nodes);
