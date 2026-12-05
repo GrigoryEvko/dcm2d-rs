@@ -539,6 +539,18 @@ impl BondGeometry<'_> {
             GeometryKind::SPLINE => self.spline_direction(ctx, true, true),
             // `DCM2_copy_parametric::direction` (0x5d20e0) is its slot 65 with `(true, true)`.
             GeometryKind::PARAMETRIC if self.copy_parametric.is_some() => self.copy_direction(ctx, true, true),
+            // `DCM2_parametric::direction` (0x76d2e0) is slot 65, `DCM2_parametric::parametric_direction(true, true)`
+            // (0x771b40), with the manager globals byte +146 at 0: the direction +392, turned by the rotation of a
+            // state that is not 0 (`apply_tr_rotation_to`), then `D3U_normalise`.
+            GeometryKind::PARAMETRIC if self.parametric.is_some() => {
+                let d = self.parametric_curve().curve.direction;
+                let d = if ctx.state.0 != 0 {
+                    self.apply_rotation_to(d, ctx)
+                } else {
+                    d
+                };
+                d.normalised()
+            }
             // `DCM2_conic::parametric_direction(true, true)` (0x305880): the axis direction of the active cache, turned
             // by the rotation of a state that is not 0 (`apply_tr_rotation_to`), then `D3U_vec2::normalised`.
             GeometryKind::CONIC => {

@@ -556,7 +556,7 @@ impl<F: Application + Automatic> System<F> {
         let globals = self.bond_globals();
         let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-        crate::measure::generate_dimensions::gm_generate_dimensions(&b1, &b2, false, &globals)
+        crate::measure::generate_dimensions::gm_generate_dimensions(&b1, &b2, 20, false, &globals)
             .into_iter()
             .map(|(h1, h2)| [HelpEnd::of(&h1, &b1, &view), HelpEnd::of(&h2, &b2, &view)])
             .collect()
