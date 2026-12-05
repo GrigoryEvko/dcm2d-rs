@@ -134,16 +134,21 @@ pub(super) struct Writer<'w, 'o, F> {
     /// The box of the model of `debug_xmit_ostream` (the box at g2 globals +16 during the writers): the `DISTANCE`
     /// line of a dimension reads its maximum side
     model_box: Box2,
+    /// The argument `n` of the debug transmit file (+32): the count of the intervals of the sample points of a
+    /// parametric curve
+    samples: i32,
 }
 
 impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// Make the writer of `initialise` (0x337830): the counters +20, +24, and +28 start at 1, and the row counter +48
-    /// at 0. `variables` is the array of the variables of `set_lists`, and `model_box` the box of the model.
+    /// at 0. `variables` is the array of the variables of `set_lists`, `model_box` the box of the model, and `samples`
+    /// the argument `n` of the debug transmit file.
     pub(super) fn new(
         s: &'w mut System<F>,
         lines: &'w mut Lines<'o>,
         variables: Vec<Id<GNode>>,
         model_box: Box2,
+        samples: i32,
     ) -> Self {
         Self {
             s,
@@ -155,6 +160,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             row: 0,
             variables,
             model_box,
+            samples,
         }
     }
 
@@ -435,21 +441,29 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 0 => self.point_node(g),
                 1 => self.line_node(g),
                 2 | 12 => self.circle_node(g),
+                // `write_offsets_and_copies` gets the tags of the two blocks of the curve: the last two tags for the
+                // ellipse and the parametric, and the results of `write_spline` and `write_conic`.
                 3 => {
                     self.ellipse_node(g);
-                    self.offsets_and_copies(g);
+                    self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
                 }
                 16 => self.linear_pattern_node(g),
                 17 => self.circular_pattern_node(g),
                 25 => self.pattern_2d_node(g),
+                4 => {
+                    self.parametric_node(g);
+                    self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
+                }
                 5 => {
-                    self.spline_node(g);
-                    self.offsets_and_copies(g);
+                    let tags = self.spline_node(g);
+                    self.offsets_and_copies(g, tags);
                 }
                 6 => {
-                    self.conic_node(g);
-                    self.offsets_and_copies(g);
+                    let tags = self.conic_node(g);
+                    self.offsets_and_copies(g, tags);
                 }
+                // The offset curves have no case: `write_parametric_offset` of their parent writes them.
+                18..=21 => {}
                 7..=10 => not_ported("the sets of xmit_gnodes (0x348be0)"),
                 kind => not_ported(&format!(
                     "the g node of the geometry type {kind} of xmit_gnodes (0x348be0)"
@@ -588,22 +602,110 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// `write_offsets_and_copies(g, ...)` (0x345d90) of a curve (the types 3 thru 6) that is not a copy parametric:
-    /// `write_parametric_offset` of `g` and of each split child (`DCM2_g_node::child`), then `write_copy_parametrics`
-    /// if the node has copies. A node with no offset (+192) and no copy writes nothing. The port has no copy node.
+    /// `write_offsets_and_copies(g, &geometry_tag, &node_tag)` (0x345d90) of a curve (the types 3 thru 6) that is not
+    /// a copy parametric: `write_parametric_offset(node, 0.0, geometry_tag, node_tag, 0, ellipse)` of `g` and of each
+    /// split child (`DCM2_g_node::child`), then `write_copy_parametrics` if the node has copies (the port has no copy
+    /// node). `tags` are the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no
+    /// offset (+192) writes nothing.
+    fn offsets_and_copies(&mut self, g: Id<GNode>, tags: (i32, i32)) {
+        let ellipse = self.s.geometry(g).kind == GeometryKind::ELLIPSE;
+        let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for node in std::iter::once(g).chain(children) {
+            self.parametric_offsets(node, 0.0, tags, 0, ellipse);
+        }
+    }
+
+    /// `write_parametric_offset(g, parent_distance, parent_tag, parent_node_tag, depth, ellipse, &position)`
+    /// (0x345340): for each offset node of `g` (the list +192), the separator, the `CLASS OFFSET_G_ELL` (an offset of
+    /// an ellipse at the depth 0) or `CLASS OFFSET_G_PARA` block with `FROM ELLIPSE`, `FIS_PERIODIC` (slot 66 of the
+    /// geometry of `g`), the extensions (none in the port), the parent tag, the distance |d − parent distance| and the
+    /// side (`DCM2_get_offset_side`), the separator, the `CLASS OFFSET_P_ELL` or `CLASS OFFSET_P_PARA` block of the
+    /// node, its copies (none in the port), then the offsets of the offset node at the depth + 1. O(n) in the offset
+    /// tree.
+    ///
+    /// d is slot 129 of the offset geometry (`offset_distance(true)`, 0x5d7940) with the manager globals byte +146
+    /// set: [`Self::frustum_offset_distance`].
     ///
     /// # Panics
     ///
-    /// For a node or a split child with an offset: `write_parametric_offset` (0x345340) has no port (task B.7,
-    /// part b).
-    fn offsets_and_copies(&self, g: Id<GNode>) {
-        let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
-        if std::iter::once(g)
-            .chain(children)
-            .any(|node| !self.s.g_nodes[node].offsets.is_empty())
-        {
-            not_ported("the offsets of a curve (write_parametric_offset, 0x345340)");
+    /// For an offset of a curve that is not an ellipse or an offset of an ellipse (the port makes no other offset).
+    fn parametric_offsets(&mut self, g: Id<GNode>, parent_distance: f64, tags: (i32, i32), depth: i32, ellipse: bool) {
+        let offsets = self.s.g_nodes[g].offsets.clone();
+        if offsets.is_empty() {
+            return;
         }
+        let periodic = match self.s.geometry(g).kind {
+            GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => true,
+            kind => not_ported(&format!(
+                "write_parametric_offset (0x345340) of an offset of the geometry type {}",
+                kind.0
+            )),
+        };
+        for offset in offsets {
+            self.lines.separator();
+            let geometry_tag = self.tag;
+            let d = self.frustum_offset_distance(self.s.g_nodes[offset].geometry);
+            let kind = self.s.geometry(offset).kind;
+            let tol = self.s.globals.resolutions.linear;
+            let side = crate::system::offset::offset_side(kind, tol, d - parent_distance);
+            let ellipse_class = depth == 0 && kind == GeometryKind::OFFSET_ELLIPSE;
+            let tag = self.next_tag();
+            self.lines.entry_int(
+                if ellipse_class {
+                    "CLASS OFFSET_G_ELL"
+                } else {
+                    "CLASS OFFSET_G_PARA"
+                },
+                tag,
+            );
+            self.lines.entry_int("FROM ELLIPSE", i32::from(ellipse));
+            self.lines.entry_int("FIS_PERIODIC", i32::from(periodic));
+            self.lines.entry_int("OFFPARENT TAG", tags.0);
+            self.lines.entry_double("OFFSET", (d - parent_distance).abs());
+            self.lines.entry_int("SIDE", side);
+            self.set_tag(Tagged::G(offset), self.tag);
+            self.lines.separator();
+            let node_tag = self.next_tag();
+            self.lines.entry_int(
+                if ellipse_class {
+                    "CLASS OFFSET_P_ELL"
+                } else {
+                    "CLASS OFFSET_P_PARA"
+                },
+                node_tag,
+            );
+            let position = self.next_position();
+            self.write_bgeom(offset, position);
+            self.lines.entry_int("FPARAMETRIC TAG", self.tag - 2);
+            self.lines.entry_int("OFFPARENT TAG", tags.1);
+            self.write_common(offset);
+            self.lines.separator();
+            self.parametric_offsets(offset, d, (geometry_tag, node_tag), depth + 1, ellipse);
+        }
+    }
+
+    /// Slot 129 (`offset_distance(true)`, 0x5d7940) of the offset geometry `id` with the manager globals byte +146
+    /// set, in the state 0: d = the answer of `offset_distance(offset, parent)`, negated if the answer of
+    /// `offset_orientation(offset, parent)` is 0 or 2, plus slot 129 of the parent (0.0 for a curve that is not an
+    /// offset). O(k) in the depth of the offset tree.
+    ///
+    /// # Panics
+    ///
+    /// For an internal offset geometry (task B.7, part b).
+    fn frustum_offset_distance(&self, id: Id<crate::system::nodes::Geometry>) -> f64 {
+        let geometry = &self.s.geometries[id];
+        let Some(offset) = geometry.offset.as_ref() else {
+            return 0.0;
+        };
+        if geometry.internal {
+            not_ported("the offset distance of an internal offset geometry in write_parametric_offset (0x345340)");
+        }
+        let (app, parent) = (geometry.app, offset.parent);
+        let parent_app = self.s.geometries[parent].app;
+        let d = self.s.app.offset_distance(app, parent_app);
+        let side = self.s.app.offset_orientation(app, parent_app).0;
+        let d = if side & !2 == 0 { -d } else { d };
+        self.frustum_offset_distance(parent) + d
     }
 
     /// The pattern data of the geometry of a linear or a circular pattern node.
@@ -954,9 +1056,17 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let p = self.curve_value(other);
             return self.projected_point(p, end);
         }
-        let offset = |g: Id<GNode>| self.s.g_nodes[g].offset_parent.is_some();
-        if offset(other) || (offset(end) && self.s.geometry(other).kind == GeometryKind::ELLIPSE) {
-            not_ported("the vector of an end of a d node with an offset node (xmit_dnodes, 0x33dda0)");
+        // `offset_node` (node data slot 12) and `an_alias_parametric` of each end.
+        let offset_alias = |g: Id<GNode>| self.s.g_nodes[g].offset_parent.is_some() && self.s.an_alias_parametric(g);
+        if self.s.geometry(other).kind == GeometryKind::ELLIPSE && offset_alias(end) {
+            return self.curve_value(end);
+        }
+        if offset_alias(other) {
+            if self.s.an_alias_parametric(end) {
+                return self.curve_value(end);
+            }
+            let p = self.curve_value(other);
+            return self.projected_point(p, end);
         }
         if dimension {
             self.near_point_checks(end, other);
@@ -977,6 +1087,36 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             GeometryKind::SPLINE | GeometryKind::CONIC => {
                 let view = self.s.bond_globals().view;
                 self.s.bond_geometry(g).value(&view)
+            }
+            GeometryKind::OFFSET_ELLIPSE => {
+                // `DCM2_orig_offset_curve::value` (0x5d7a80): slot 169 of the base curve (+392), the centre of an
+                // ellipse (`ellipse_centre(true)`, which asks the application).
+                let base = &self.s.geometries[self.s.offset_geometry(g).base];
+                match base.kind {
+                    GeometryKind::ELLIPSE if !base.internal && base.app != dcm_types::AppPtr::NULL => {
+                        let [x, y] = self.s.app.ellipse_center(base.app);
+                        Vec2::new(x, y)
+                    }
+                    _ => not_ported("slot 169 of an offset of an internal ellipse in xmit_dnodes (0x33dda0)"),
+                }
+            }
+            GeometryKind::PARAMETRIC if self.reads_application(g) => {
+                // `DCM2_parametric::value(true)` (0x76d280): slot 66 (`parametric_limits(&a, &b)`) asks
+                // `parametric_limits`, then P of slot 61 at b (P only, the side 2).
+                let Some([_, b]) = self.s.app.parametric_limits(self.s.geometry(g).app) else {
+                    not_ported("slot 169 of a periodic parametric curve in xmit_dnodes (0x33dda0)");
+                };
+                let view = self.s.bond_globals().view;
+                self.s
+                    .bond_geometry(g)
+                    .parametric_app_evaluator(
+                        &view,
+                        b,
+                        true,
+                        crate::construct::spline_root::PN_DEFAULT,
+                        crate::construct::parametric::POINT_ONLY,
+                    )
+                    .point
             }
             GeometryKind::POINT
             | GeometryKind::LINE
@@ -1069,7 +1209,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn help_parameter_point(&self, g: Id<GNode>, help: &crate::model::help_parameter::HelpParameter) -> Vec2 {
         let view = self.s.bond_globals().view;
         match self.s.geometry(g).kind {
-            GeometryKind::SPLINE | GeometryKind::CONIC => {
+            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
                 let geometry = self.s.bond_geometry(g);
                 crate::construct::spline_root::help_parameter_point(&geometry, help, &view)
             }
@@ -2080,6 +2220,25 @@ struct Expression {
     given: String,
 }
 
+/// `DCM2_enum_to_string(DCM_underdefined_g_status)` of the library: the name of one bit. The library has names for
+/// the bits 0x10000 and 0x40000 thru 0x400000, which the header gives no text in `texts`.
+///
+/// # Panics
+///
+/// For a bit with no name: the original then calls `strlen` with a null pointer.
+fn underdefined_name(bit: i32) -> &'static str {
+    match bit {
+        0x1_0000 => "DCM_G_SUPPORTS_RIGID_POSITION_UNDERDEFINED",
+        0x4_0000 => "DCM_G_SUPPORTS_SCALABLE_ANGLE_UNDERDEFINED",
+        0x8_0000 => "DCM_G_SUPPORTS_SCALABLE_POSITION_UNDERDEFINED",
+        0x10_0000 => "DCM_SCALE2_UNDERDEFINED",
+        0x20_0000 => "DCM_G_SUPPORTS_SCALABLE_SCALE2_UNDERDEFINED",
+        0x40_0000 => "DCM_VALUE_UNDERDEFINED",
+        _ => texts::DCM_underdefined_g_status(bit)
+            .unwrap_or_else(|| not_ported(&format!("the under-defined bit {bit:#x} with no name"))),
+    }
+}
+
 /// The text of the under-defined bits of `write_entry("STATUS", g, G_UNDER_DEFINED)` (0x339cc0, decompiled lines
 /// 103 thru 128): the names of the set bits 0 thru 22 with `|` between them. A name that makes the count of the
 /// characters more than 79 starts a new line `\n `. The value −1 gives an empty text. O(23).
@@ -2100,7 +2259,7 @@ pub fn underdefined_text(bits: i32) -> String {
             count += 1;
             text.push('|');
         }
-        let name = texts::DCM_underdefined_g_status(bit).unwrap_or("");
+        let name = underdefined_name(bit);
         count += name.len();
         if count > 0x4F {
             count = 1;

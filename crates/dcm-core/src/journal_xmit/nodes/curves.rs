@@ -1,7 +1,9 @@
-//! The spline and conic writers of `DCM2_debug_xmit`: `write_spline` (0x345f00) and `write_conic` (0x347f80).
+//! The curve writers of `DCM2_debug_xmit`: `write_spline` (0x345f00), `write_conic` (0x347f80), and
+//! `write_parametric` (0x345070).
 //!
-//! The two writers read the node data and the geometry directly, with no frustum read for the curve itself. The
-//! control points that are g nodes, and the scaling centre, ask the application.
+//! The spline and the conic writers read the node data and the geometry directly, with no frustum read for the curve
+//! itself. The control points that are g nodes, and the scaling centre, ask the application. The parametric writer
+//! asks the application for the limits, the direction, and the sample points.
 
 use dcm_frustum::app::Application;
 use dcm_types::texts;
@@ -500,6 +502,180 @@ impl<F: Application> Writer<'_, '_, F> {
         self.write_curve_common(g);
         self.scaling_centre(g);
         (geometry_tag, node_tag)
+    }
+}
+
+/// The parametric writer of `xmit_gnodes` (0x348be0, case 4).
+impl<F: Application> Writer<'_, '_, F> {
+    /// The case 4 of `xmit_gnodes`: a parametric curve that is not a PGM loop (geometry slot 33) and not a rigid copy
+    /// base (slot 304, both `false` in the port) gives [`Self::write_parametric`], then `write_g_node_common`, the tag
+    /// of the `CLASS DEBUG_PARAMETRIC` for the node, and the separator.
+    pub(super) fn parametric_node(&mut self, g: Id<GNode>) {
+        self.write_parametric(g);
+        self.write_common(g);
+        self.set_tag(Tagged::G(g), self.tag - 1);
+        self.lines.separator();
+    }
+
+    /// `write_parametric(samples, g, &position)` (0x345070) of a parametric curve of the application, with the
+    /// manager globals byte +146 set:
+    ///
+    /// 1. `CLASS DEBUG_PAR_GEOM`, `DP_VERSION 2`, and `FIS_PERIODIC`: slot 66 (`parametric_limits(&a, &b)`,
+    ///    0x770920) asks `parametric_limits`. The curve is periodic if the answer is `false`.
+    /// 2. The extensions (`write_extensions`: a curve of the port has none, thus no line).
+    /// 3. `MAX PARAMETER` a, `MIN PARAMETER` b, and `FPERIOD` a − b. A periodic curve gives a = the period (slot 71,
+    ///    `parametric_period`, 0x770400: the answer of `parametric_period`, or 1.0 if the relative resolution is more
+    ///    than it) and b = 0.
+    /// 4. `DIRECTION`: slot 65 (`parametric_direction(true, true)`, 0x771b40) asks `parametric_direction` and gives
+    ///    the answer after `D3U_normalise` (the state 0 has no rotation).
+    /// 5. `write_para_dcons` (0x340110): `NO OF DISCONS` and their data.
+    /// 6. `generate_sample_points(g, samples, a, b)` (0x340380): `NO OF HELP PARAMS` and their samples, then
+    ///    `NO OF POINTS` (samples + 1) and the samples at b + i·(a − b)/samples for i from 0 to samples − 1, and at a.
+    /// 7. The separator, and the `CLASS DEBUG_PARAMETRIC` with `write_bgeom`, the tag of the geometry block, and
+    ///    `write_g_node_common`.
+    ///
+    /// # Panics
+    ///
+    /// For discontinuities, for help parameters on the curve (`DCM2_dim_end::help_parameter` asks the frustum), and
+    /// for a negative count of samples (task B.7, part b).
+    fn write_parametric(&mut self, g: Id<GNode>) {
+        let app = self.s.geometry(g).app;
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS DEBUG_PAR_GEOM", tag);
+        let limits = self.s.app.parametric_limits(app);
+        self.lines.entry_int("DP_VERSION", 2);
+        self.lines.entry_int("FIS_PERIODIC", i32::from(limits.is_none()));
+        let (max, min) = match limits {
+            Some([a, b]) => (a, b),
+            None => {
+                let period = self.s.app.parametric_period(app);
+                let period = if self.s.globals.resolutions.relative > period {
+                    1.0
+                } else {
+                    period
+                };
+                (period, 0.0)
+            }
+        };
+        let period = if limits.is_some() { max - min } else { max };
+        self.lines.entry_double("MAX PARAMETER", max);
+        self.lines.entry_double("MIN PARAMETER", min);
+        self.lines.entry_double("FPERIOD", period);
+        let [x, y] = self.s.app.parametric_direction(app);
+        let direction = d3u::geom::Vec2::new(x, y).normalised();
+        self.lines.entry_vector("DIRECTION", [direction.x, direction.y]);
+        let discons = self
+            .s
+            .geometry(g)
+            .parametric
+            .as_deref()
+            .map_or(0, |curve| curve.discontinuities.internal.len());
+        self.lines
+            .entry_int("NO OF DISCONS", i32::try_from(discons).unwrap_or(i32::MAX));
+        if discons != 0 {
+            not_ported("the DISCON DATA of a parametric curve (write_para_dcons, 0x340110)");
+        }
+        self.sample_points(g, max, min);
+        self.lines.separator();
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS DEBUG_PARAMETRIC", tag);
+        let position = self.next_position();
+        self.write_bgeom(g, position);
+        self.lines.entry_int("FPARAMETRIC TAG", self.tag - 2);
+        self.write_common(g);
+    }
+
+    /// `generate_sample_points(g, samples, a, b)` (0x340380): the help parameters of the bonds of `g` whose d node has
+    /// the effective type 0, then the samples. Each sample (`write_sample`, 0x340010) is the parameter, then P, P′,
+    /// and P″ of slot 61 with `true` and the side 2, in a list that starts at the column 80. O(n) in the samples.
+    fn sample_points(&mut self, g: Id<GNode>, max: f64, min: f64) {
+        let bonds = crate::model::list::nodes_of(&self.s.bonds, &self.s.bond_lists, self.s.g_nodes[g].bonds);
+        let mut help = Vec::new();
+        for h in bonds {
+            let d = self.s.bonds[h].d_node;
+            if crate::measure::residual::effective_type(self.s.d_nodes[d].data.kind).0 != 0 {
+                continue;
+            }
+            help.push(self.end_help_parameter(g, h));
+        }
+        // `DCM2_help_pt_heap` (0xdace40): `a_greater_than_b` is `a > b`, thus the removal gives the parameters in an
+        // increasing sequence.
+        help.sort_by(f64::total_cmp);
+        self.lines
+            .entry_int("NO OF HELP PARAMS", i32::try_from(help.len()).unwrap_or(i32::MAX));
+        if !help.is_empty() {
+            self.lines.list_head("HELP PARAM DATA");
+            for t in help {
+                self.write_sample(g, t);
+            }
+        }
+        let n = self.samples;
+        if n < 0 {
+            not_ported("a negative count of samples in generate_sample_points (0x340380)");
+        }
+        let count = usize::try_from(n).unwrap_or(0);
+        let step = (max - min) / f64::from(n);
+        let mut parameters: Vec<f64> = (0..n).map(|i| f64::from(i) * step + min).collect();
+        parameters.push(max);
+        debug_assert_eq!(parameters.len(), count + 1);
+        self.lines.entry_int("NO OF POINTS", n + 1);
+        self.lines.list_head("SAMPLE POINTS");
+        for t in parameters {
+            self.write_sample(g, t);
+        }
+    }
+
+    /// `write_sample(geometry, t)` (0x340010): P, P′, and P″ of slot 61 with `true` and the side 2 at t, after slot
+    /// 227 (`snapped_parameter`, no effect), then a list that starts at the column 80: t, the three vectors, and the
+    /// end of the list.
+    fn write_sample(&mut self, g: Id<GNode>, t: f64) {
+        let view = self.s.bond_globals().view;
+        let values = self.s.bond_geometry(g).parametric_app_evaluator(
+            &view,
+            t,
+            true,
+            crate::construct::spline_root::PN_DEFAULT,
+            crate::construct::parametric::ALL_THREE,
+        );
+        self.lines.column = 80;
+        self.lines.list_double(t);
+        for v in [values.point, values.first, values.second] {
+            self.lines.list_vector([v.x, v.y]);
+        }
+        self.lines.list_end();
+    }
+
+    /// `DCM2_dim_end::help_parameter(&t)` (0x389xxx) of the end of the bond `h` on the parametric curve `g`, with t =
+    /// −1.0 first: an end with no help object keeps −1.0. Else `frustum_dimension_parameter` (0x386340) with the
+    /// manager globals byte +146 set: a dimension with an internal source (+136) gives `parameter(true)` of the help
+    /// object (slot 4), and else the curve requires a parameter (slot 84), thus the answer of `dimension_parameter`
+    /// (the frustum wrapper of the d node and the curve). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a help vector at the end, an EQUAL_DISTANCE (`equal_distance_dimension_parameter`), and a dimension with no
+    /// application pointer (task B.7, part b).
+    fn end_help_parameter(&self, g: Id<GNode>, h: Id<crate::system::nodes::Bond>) -> f64 {
+        let d = self.s.bonds[h].d_node;
+        let node = &self.s.d_nodes[d];
+        let k = usize::from(node.bonds[0] != h);
+        let data = &node.data;
+        if !data.help_points[k] || (data.parameters[k].is_none() && data.vectors[k].is_none()) {
+            return -1.0;
+        }
+        let Some(end) = data.parameters[k] else {
+            not_ported("the help vector of an end on a parametric curve (generate_sample_points, 0x340380)");
+        };
+        if data.internal_source.is_some() {
+            return end.help.parameter(self.s.globals.apply_state, true);
+        }
+        if data.kind.0 == 13 {
+            not_ported("equal_distance_dimension_parameter of a parametric curve (generate_sample_points, 0x340380)");
+        }
+        if !data.has_app {
+            not_ported("dimension_parameter of a d node with no application pointer (generate_sample_points)");
+        }
+        self.s.app.dimension_parameter(node.app, self.s.geometry(g).app)
     }
 }
 
