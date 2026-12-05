@@ -323,8 +323,9 @@ impl<F: Application> System<F> {
     }
 
     /// The passive dword (+52) of the cf node `cf` of `g` becomes `passive`: `DCM2_ap_node::activate` (0x61d9f0) or
-    /// `DCM2_ap_node::passify` (0x61da80). The port keeps the state in the term of the e node, or in the byte of the
-    /// cf node of the d node of a public variable. O(t) in the terms of the e node.
+    /// `DCM2_ap_node::passify` (0x61da80). The port keeps the state in the term of the e node (the term of the cf node
+    /// of a geometry, else the first term of `g`), or in the byte of the cf node of the d node of a public variable.
+    /// O(t) in the terms of the e node.
     ///
     /// # Panics
     ///
@@ -333,11 +334,15 @@ impl<F: Application> System<F> {
     fn lc_set_cf_passive(&mut self, g: Id<GNode>, cf: LcCf, passive: bool) {
         match cf.owner {
             Cf::Equation(e) => {
-                let index = self.e_nodes[e]
-                    .terms
-                    .iter()
-                    .position(|t| t.variable == g)
-                    .expect("the g node of a cf node of an e node is a term of the e node");
+                // Each term of a geometry has its own cf node (measured with `gdb` in `api_266_30`: the last chance
+                // activates the term of the radius of a circle, and its finite difference steps the component 2).
+                let index = cf.term.unwrap_or_else(|| {
+                    self.e_nodes[e]
+                        .terms
+                        .iter()
+                        .position(|t| t.variable == g)
+                        .expect("the g node of a cf node of an e node is a term of the e node")
+                });
                 self.set_term_cf_passive(e, index, passive);
             }
             Cf::Dimension(_) => {
@@ -478,5 +483,45 @@ impl<F: Application> System<F> {
             return self.an_angular_geometry(first) && rigid.component == 2;
         }
         matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+
+    use crate::system::System;
+    use crate::system::e_node::Term;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A circle with one term for each of its three components in one e node: the activation of each cf node of the
+    /// cf list makes its own term active.
+    #[test]
+    fn the_activation_of_a_cf_node_of_a_geometry_acts_on_its_own_term() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        s.app.variables.borrow_mut().insert(2, 1.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let e = s.add_e_value(1.0);
+        assert_eq!(s.add_v_to_e_value(1.0, e, v), 1);
+        let first = s.e_nodes[e].terms[0];
+        let terms = (0..3).map(|k| Term {
+            variable: c,
+            component: Some(k),
+            passive: true,
+            ..first
+        });
+        s.e_nodes[e].terms = terms.collect();
+        let cfs = s.lc_cf_list(c);
+        let indices: Vec<Option<usize>> = cfs.iter().map(|cf| cf.term).collect();
+        assert_eq!(indices, [Some(0), Some(1), Some(2)]);
+        s.lc_set_cf_passive(c, cfs[2], false);
+        let passive: Vec<bool> = s.e_nodes[e].terms.iter().map(|t| t.passive).collect();
+        assert_eq!(passive, [true, true, false]);
+        for cf in cfs {
+            s.lc_set_cf_passive(c, cf, false);
+        }
+        assert!(s.e_nodes[e].terms.iter().all(|t| !t.passive));
     }
 }

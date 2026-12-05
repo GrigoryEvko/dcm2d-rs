@@ -201,6 +201,10 @@ pub struct LcCf {
     pub owner: Cf,
     /// The dword +52 is 1: the cf node is passive
     pub passive: bool,
+    /// The index of the term in the e node, for the cf node (`DCM2_gcf_node`) of a g node term. A geometry has one cf
+    /// node for each component that a term of an equation reads. `None` for a cf node of a variable, which has one
+    /// term in each e node.
+    pub term: Option<usize>,
 }
 
 /// The state of one walk: the `DCM2_last_chance_data` object of `add_dependants` (0x6701f0, decompiled lines 99 thru
@@ -591,15 +595,20 @@ impl<F: Application> System<F> {
                 .e_nodes
                 .iter()
                 .flat_map(|(e, node)| {
-                    node.terms.iter().filter(|t| t.variable == v).map(move |t| {
-                        (
-                            node.creation_number,
-                            LcCf {
-                                owner: Cf::Equation(e),
-                                passive: t.passive,
-                            },
-                        )
-                    })
+                    node.terms
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| t.variable == v)
+                        .map(move |(i, t)| {
+                            (
+                                node.creation_number,
+                                LcCf {
+                                    owner: Cf::Equation(e),
+                                    passive: t.passive,
+                                    term: Some(i),
+                                },
+                            )
+                        })
                 })
                 .collect();
             terms.sort_by_key(|&(number, _)| std::cmp::Reverse(number));
@@ -612,13 +621,18 @@ impl<F: Application> System<F> {
                 .map(|chain| LcCf {
                     owner: Cf::Dimension(chain.d_node),
                     passive: false,
+                    term: None,
                 })
                 .into_iter()
                 .collect();
         }
         self.public_cf_list(v)
             .into_iter()
-            .map(|(owner, passive)| LcCf { owner, passive })
+            .map(|(owner, passive)| LcCf {
+                owner,
+                passive,
+                term: None,
+            })
             .collect()
     }
 
