@@ -161,7 +161,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_non_rigid_set::fixed_centre` (0x7344b0): the position (slot 169, `value(true)`) of the first fixed member
     /// (+140 is 0), from the head of the member list. O(m).
-    fn set_fixed_centre(&self, set: Id<GNode>) -> Option<Vec2> {
+    pub(super) fn set_fixed_centre(&self, set: Id<GNode>) -> Option<Vec2> {
         let view = self.bond_globals().view;
         self.set_members(set)
             .into_iter()
@@ -171,7 +171,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_non_rigid_set::fixed_axis` (0x734390): the direction (slot 52 with `(true, true)`) of the first fixed line
     /// member (+140 is 0), from the head of the member list. O(m).
-    fn set_fixed_axis(&self, set: Id<GNode>) -> Option<Vec2> {
+    pub(super) fn set_fixed_axis(&self, set: Id<GNode>) -> Option<Vec2> {
         let view = self.bond_globals().view;
         self.set_members(set)
             .into_iter()
@@ -207,7 +207,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::convert_from_scale`].
-    fn set_scale_transform_on_geometry(&mut self, g: Id<GNode>, s: &Transform2d) {
+    pub(super) fn set_scale_transform_on_geometry(&mut self, g: Id<GNode>, s: &Transform2d) {
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }

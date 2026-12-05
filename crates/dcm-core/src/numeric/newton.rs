@@ -499,6 +499,7 @@ impl<F: Application> System<F> {
             for d in &mut nr.delta {
                 *d *= factor;
             }
+            self.process_scalable_set_steps(s, &mut nr.delta);
             trial += 1;
         }
         let m = f64::from(s.m);
@@ -720,7 +721,8 @@ impl<F: Application> System<F> {
     /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
     /// worst t status 1. The probe `the_numeric_compute_steps_agree` measures 0 at +360 after `resolve_more`. A point and
     /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 7 to 9 call slot 77
-    /// (`set_t_statuses(1)`): a set with no member gets the worst t status 1. The types 11 and 13 call slot
+    /// (`set_t_statuses(1)`): each member that is not fixed, then the set, gets the worst t
+    /// status 1. The types 11 and 13 call slot
     /// 272 (`equal_para`), and with a result `synch_help_points` of the equal parameter. Slot 272 of an equal size
     /// (`DCM2_equal_dist`, vtable 0xdc6670) is the base function (0x277550), thus an equal size goes to the next member
     /// with no change. Slot 272 of a `DCM2_variable_g_node` is also the base function (`DCM2_g_node::equal_para`, read
@@ -729,8 +731,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member of the types 7 to 9 with members, and for a member of the types 11, 13, or 27 that is not an
-    /// equal size or a variable g node.
+    /// For a member of the types 11, 13, or 27 that is not an equal size or a variable g node.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
         let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
         for row in s.rows.iter().rev() {
@@ -762,18 +763,59 @@ impl<F: Application> System<F> {
         assert!(
             s.g.iter().all(|r| {
                 let kind = self.geometry(r.node).kind.0;
-                !matches!(kind, 7..=9 | 11 | 13 | 27)
-                    || (matches!(kind, 7..=9) && self.set_members(r.node).is_empty())
+                !matches!(kind, 11 | 13 | 27)
                     || (matches!(kind, 11 | 13)
                         && (self.g_nodes[r.node].equal_size.is_some() || self.is_variable_g(r.node)))
             }),
-            "compute_succeeded (0x75e170) of the types 7 to 9 with members, 11, 13, or 27 is not in the slice"
+            "compute_succeeded (0x75e170) of the types 11, 13, or 27 is not in the slice"
         );
         // Slot 77 of a scalable set (`DCM2_set_g_node::set_t_statuses(1)`, 0x732050): the members that are not fixed,
         // then the set itself, get the worst t status 1.
         for r in &s.g {
             if matches!(self.geometry(r.node).kind.0, 7..=9) {
-                self.set_worst_t_status(r.node, crate::model::status::TStatus::Resolution);
+                self.set_t_statuses(r.node, crate::model::status::TStatus::Resolution);
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::process_scalable_sets(δ)` (0x75cd10): the scale steps of the anisotropically scalable sets
+    /// after a change of the step δ in `take_step_that_improves_solution`. O(n).
+    ///
+    /// The function acts only if the global data of the seed (g node +56) counts a uni- or a bi-scalable set (+108
+    /// and +112). For each member of the types 8 and 9 (slot 117, `any_kind_of_anisotropically_scalable_set`), the
+    /// record (`use_numericg`) gives the column j of the component 3. A negative j skips the member. With S the scale
+    /// of the record (+80) and x = δj / S: if |1 − (x + x)| ≥ E (the relative resolution, +104), δj becomes
+    /// `((1 − x) / (1 − (x + x)) − 1)·S`. A bi-scalable set does the same with the column of the component 4.
+    ///
+    /// # Panics
+    ///
+    /// For a bi-scalable set with a fixed component 4: the original then reads the vector at a negative index.
+    pub fn process_scalable_set_steps(&self, s: &Subdiagram, delta: &mut [f64]) {
+        let data = &self.partitions[self.partition_of(s.seed)].global_data;
+        if data.uni_scalable_sets + data.bi_scalable_sets == 0 {
+            return;
+        }
+        let relative = self.globals.resolutions.relative;
+        let correct = |d: &mut f64, scale: f64| {
+            let x = *d / scale;
+            if (1.0 - (x + x)).abs() >= relative {
+                *d = ((1.0 - x) / (1.0 - (x + x)) - 1.0) * scale;
+            }
+        };
+        for r in &s.g {
+            let kind = self.geometry(r.node).kind.0;
+            if !matches!(kind, 8 | 9) {
+                continue;
+            }
+            let record = s.record(self.use_numericg(s, r.node));
+            let Some(Ok(first)) = record.columns.get(3).map(|&c| usize::try_from(c)) else {
+                continue;
+            };
+            correct(&mut delta[first], record.scale_scale);
+            if kind == 9 {
+                let second = usize::try_from(record.columns[4])
+                    .expect("process_scalable_sets (0x75cd10) of a fixed second scale reads a negative index");
+                correct(&mut delta[second], record.scale_scale);
             }
         }
     }

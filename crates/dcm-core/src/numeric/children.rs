@@ -72,7 +72,8 @@ pub fn index_record(index: i32) -> Record {
 
 impl<F: Application> System<F> {
     /// `DCM2_subdiagram::use_numericg(g)` (0xab0670) in the slice: the record of `g` (g node +296), or the record of
-    /// its parent (+60) if it has one. The record of a node in a set (`my_set`) is not in the slice. O(n) in the
+    /// its parent (+60) if it has one. The record of a set member at an end ([`Subdiagram::set_members`]) has the
+    /// index 0, thus a member in a set (`my_set`) gives the record of its set (the set g node +296). O(n) in the
     /// records.
     ///
     /// # Panics
@@ -83,8 +84,17 @@ impl<F: Application> System<F> {
     pub fn use_numericg(&self, s: &Subdiagram, g: Id<GNode>) -> Record {
         let member = s.g.iter().position(|r| r.node == g).map(Record::Member);
         let fixed = || s.fixed.iter().position(|r| r.node == g).map(Record::Fixed);
+        let set = || {
+            s.set_members
+                .iter()
+                .any(|r| r.node == g)
+                .then(|| self.my_set(g))
+                .flatten()
+                .and_then(|set| s.record_of(set))
+        };
         let record = member
             .or_else(fixed)
+            .or_else(set)
             .expect("use_numericg (0xab0670) of a node with no record of the subdiagram is not in the slice");
         match s.record(record).children {
             0 => record,

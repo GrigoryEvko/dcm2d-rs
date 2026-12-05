@@ -484,7 +484,7 @@ impl<F: Application> System<F> {
                 0x4d_50b0,
             );
         }
-        let centre = self.set_average_value(set);
+        let centre = self.set_average_value(set, true);
         let kind = self.geometry(set).kind;
         let t = match kind {
             GeometryKind::UNI_SCALABLE_SET | GeometryKind::BI_SCALABLE_SET => {

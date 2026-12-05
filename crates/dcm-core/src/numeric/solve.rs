@@ -16,7 +16,7 @@ use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 use super::dependence_row::ChildRow;
 use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
-use super::subdiagram::Subdiagram;
+use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::construct::ellipse::dm_get_parameter;
 use crate::construct::geometry::BondGeometry;
@@ -711,7 +711,8 @@ impl<F: Application> System<F> {
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
     /// the cost of the jiggles.
     ///
-    /// The collection jiggles ([`Self::jiggle`]) the drag partner of each member ([`Self::jiggle_drag_partner`]), then
+    /// The collection jiggles ([`Self::jiggle`]) the drag partner of each member ([`Self::jiggle_drag_partner`]), and
+    /// for a set the drag partners of its members first. Then it jiggles
     /// each frozen fixed neighbour (+140 = 1) that is a geometry, and the ends of each renormalised d node (slot 656, slot 82)
     /// in a rigid set. Its destructor (0x760b50, [`Self::reset_jiggled_collection`]) resets these nodes. The port has
     /// no renormalised d node (slot 82 of a `DCM2_directed_d_node` is also `false`). Slot 26 of a member that is not a set gives no list of set members. The jiggle of a frozen
@@ -719,14 +720,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member, and for the panics of [`Self::jiggle`].
+    /// For the panics of [`Self::jiggle`].
     pub fn jiggled_collection(&mut self, s: &Subdiagram) -> JiggledCollection {
         let mut collection = JiggledCollection::new();
         for r in &s.g {
-            assert!(
-                self.geometry(r.node).type_bit & 0x0400_0380 == 0,
-                "the set members of DCM2_jiggled_collection (0x760f30) are not in the slice"
-            );
+            // Slot 26 of a set gives its member list: each member, from the head, comes before the set.
+            if self.geometry(r.node).type_bit & 0x0400_0380 != 0 {
+                for m in self.set_members(r.node) {
+                    self.jiggle_drag_partner(s, &mut collection, m);
+                }
+            }
             self.jiggle_drag_partner(s, &mut collection, r.node);
         }
         for r in &s.fixed {
@@ -1234,12 +1237,7 @@ impl<F: Application> System<F> {
             return;
         }
         let [g1, g2] = self.d_ends(d_id);
-        let record = |g| {
-            s.g.iter()
-                .chain(&s.fixed)
-                .find(|x| x.node == g)
-                .expect("each end of a row has a record")
-        };
+        let record = |g| Self::numeric_record(s, g).expect("each end of a row has a record");
         let v1 = self.numeric_geometry(record(g1)).value;
         let v2 = self.numeric_geometry(record(g2)).value;
         let res = &self.globals.resolutions;
@@ -1575,6 +1573,11 @@ impl<F: Application> System<F> {
     /// A minimum (+356) also selects the resolutions, but only with a row in the list +344 of the dependence rows
     /// (`make_dependence_row`, the type 15 of `d_node_row`). Slot 384 of a dependence row (0x6cf6e0) gives `true`,
     /// and its row number is −1, thus the walk does not read it.
+    ///
+    /// The row of a linear equation (`DCM2_equation_row`) uses [`Self::equation_row_solved`]. The row of a
+    /// non-linear equation (`DCM2_nl_equation_row`) has the slot 384 of `DCM2_parameter_row` (0x6cf4d0): `tol1 >
+    /// |r|` (`comisd` with `seta`), with no accuracy factor. Measured with `gdb` in the `wide` model 18317: the
+    /// residual 5.77e-15 of a non-linear row with a_lin 4.3e-15 is not solved, and the loop does one more step.
     #[must_use]
     pub fn check_convergence(&self, s: &Subdiagram, r: &[f64], strict: bool) -> bool {
         let res = &self.globals.resolutions;
@@ -1630,9 +1633,17 @@ impl<F: Application> System<F> {
         // The equation rows are in the same list. The test has no side effect, thus the order does not change the
         // result.
         for (index, &e) in s.equations.iter().enumerate() {
-            if let Ok(row) = usize::try_from(s.nl_rows[index])
-                && !self.equation_row_solved(e, r[row], tol1, tol2)
-            {
+            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
+                continue;
+            };
+            // `process_for_compute` (0xac8e20) makes a `DCM2_nl_equation_row` (vtable 0xde9a98) for a non-linear
+            // equation (slot 1248). Its slot 384 is 0x6cf4d0: `tol1 > |r|`, with no accuracy factor.
+            let solved = if self.e_nodes[e].equation.kind == crate::system::e_node::EType::NON_LINEAR {
+                tol1 > r[row].abs()
+            } else {
+                self.equation_row_solved(e, r[row], tol1, tol2)
+            };
+            if !solved {
                 return false;
             }
         }
@@ -1761,8 +1772,8 @@ impl<F: Application> System<F> {
                 // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step, the maximum only for a
                 // positive step.
                 if step < 0.0 {
-                    if let Some((value, minimum)) = self.variable_has_minimum(r.node, c) {
-                        let restriction = self.variable_restriction(value, step, minimum, r.node, flag);
+                    if let Some((value, minimum)) = self.variable_has_minimum(r, c) {
+                        let restriction = self.variable_restriction(value, step, minimum, r, flag);
                         scale = minsd(restriction, scale);
                     }
                 } else if step > 0.0 {
@@ -1791,20 +1802,42 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_subdiagram::variable_restriction(value, δ, minimum, bounded, g, flag)` (0x75dc60) with `bounded` set
-    /// (the flag of `variable_has_minimum`, which a circle radius sets). The result is the largest factor of a
-    /// negative step δ. O(1).
+    /// `DCM2_subdiagram::variable_restriction(value, δ, minimum, bounded, g, flag)` (0x75dc60) for the record `r` of
+    /// the node g. The result is the largest factor of a negative step δ. O(1).
     ///
-    /// `v = value + δ`. Without `flag`, a circle (the types 2 and 12) that can have a zero radius (slot 472,
-    /// [`Self::allow_zero_radius`], asked only in this case) with the linear accuracy a (g2 globals +88) more than
-    /// `|v|` (`comisd` with `ja` at 0x75dd78, thus a NaN goes on) gives `(a − value) / δ` (LABEL_8). Else the
-    /// result is 1.0 unless `(L + L) · 1.01 > v` (`ja` at 0x75dca6, thus a NaN gives 1.0). Then, if `1.01 · 10L ≤
+    /// `bounded` is the flag of `variable_has_minimum`, which only a circle radius and an ellipse radius set (the
+    /// types 2 and 3).
+    ///
+    /// With `bounded`: `v = value + δ`. Without `flag`, a circle (the types 2 and 12) that can have a zero radius
+    /// (slot 472, [`Self::allow_zero_radius`], asked only in this case) with the linear accuracy a (g2 globals +88)
+    /// more than `|v|` (`comisd` with `ja` at 0x75dd78, thus a NaN goes on) gives `(a − value) / δ` (LABEL_8). Else
+    /// the result is 1.0 unless `(L + L) · 1.01 > v` (`ja` at 0x75dca6, thus a NaN gives 1.0). Then, if `1.01 · 10L ≤
     /// value` (`jbe` at 0x75dd98, also for a NaN), the result is `((10L − value) · 0.8) / δ`. Else it is `(L + L −
-    /// value) / δ`. The `minimum` goes only into the path without `bounded`, which a circle and an ellipse do not
-    /// take.
+    /// value) / δ`.
+    ///
+    /// Without `bounded`: a node that is not a scalable set of the type 7 and not an anisotropically scalable set
+    /// (slot 117, the types 8 and 9) gives `(minimum − value) / δ` (LABEL_8). Else s is the angle scale of the
+    /// record (+40) for the type 7, and the scale of the record (+80) for the types 8 and 9. t is 1000·minimum if
+    /// `1.01 · 1000 · minimum < value` (`cmpltsd` and `blendvpd`, thus a NaN gives the minimum), else the minimum. The
+    /// result is `(t / value − 1) · s / δ` if `t > (δ / s + 1) · value`, else 1.0.
     #[must_use]
-    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, g: Id<GNode>, flag: bool) -> f64 {
-        let _ = minimum;
+    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, r: &NumericG, flag: bool) -> f64 {
+        let g = r.node;
+        let kind = self.geometry(g).kind.0;
+        if !matches!(kind, 2 | 3) {
+            let scale = match kind {
+                7 => r.angle_scale,
+                8 | 9 => r.scale_scale,
+                _ => return (minimum - value) / delta,
+            };
+            let thousand = 1000.0 * minimum;
+            let t = if 1.01 * thousand < value { thousand } else { minimum };
+            return if t > (delta / scale + 1.0) * value {
+                (t / value - 1.0) * scale / delta
+            } else {
+                1.0
+            };
+        }
         let l = self.globals.resolutions.linear;
         let twice = l + l;
         let v = value + delta;
@@ -1896,8 +1929,14 @@ impl<F: Application> System<F> {
                 if s.g[i].fixed[c] != 0 {
                     continue;
                 }
-                let minimum = self.variable_has_minimum(node, c);
+                let minimum = self.variable_has_minimum(&s.g[i], c);
                 let maximum = self.variable_has_maximum(node, c);
+                // A scale minimum of a set (the types 7 thru 9) has no `bounded` flag. The original then tests a
+                // node that is not a set of the type 7 and not an anisotropically scalable set (slot 117), thus a set
+                // changes nothing.
+                if matches!(self.geometry(node).kind.0, 7..=9) {
+                    continue;
+                }
                 if let Some((value, _)) = minimum {
                     // `comisd (L + L)·1.1, value` with `jbe` (0x75d957): a NaN does not fix the component.
                     if branch::jbe(bound, value) {

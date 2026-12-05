@@ -249,8 +249,9 @@ impl<F: Application> System<F> {
             let (processed, flag) = self.process_for_compute(p, s, f[0] == 0, f[1] == 0, f[6] == 0);
             if !processed {
                 status.result = 0;
-                // `tidy_up` (0x75bd90).
+                // `tidy_up` (0x75bd90), with `reset_flags` (0xabb690): the member records go.
                 self.delete_rows(s);
+                s.set_members.clear();
                 self.tidy_up_fixed_hp(s);
                 break;
             }
@@ -285,8 +286,10 @@ impl<F: Application> System<F> {
                 // The same pass again (`--v22`).
                 pass = pass.wrapping_sub(1);
             }
-            // LABEL_44: `tidy_up` (0x75bd90) and `tidy_up_after_fixed_hp_pass` (0x75a4c0).
+            // LABEL_44: `tidy_up` (0x75bd90) and `tidy_up_after_fixed_hp_pass` (0x75a4c0). `reset_flags` (0xabb690) in
+            // `tidy_up` deletes the member records.
             self.delete_rows(s);
+            s.set_members.clear();
             self.tidy_up_fixed_hp(s);
             self.tidy_up_after_fixed_hp_pass(s);
             let solved = matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT);
@@ -394,14 +397,17 @@ impl<F: Application> System<F> {
         if !regenerated {
             result = 0;
         }
-        // Slot 76 of a set (`DCM2_set_g_node::unacceptable_geometry_solution`, 0x95cf70) walks the members, thus a set
-        // with no member gives `false`.
+        // Slot 76 of a set (`DCM2_set_g_node::unacceptable_geometry_solution`, 0x95cf70) walks the members, and slot 76
+        // of a member (0x5e8160) gives `false` with no conic node data (slot 69 of the node data). Thus a set with no
+        // conic member gives `false`.
         for &g in &members {
             let geometry = self.geometry(g);
+            let conic_member = geometry.type_bit & 0x0400_0380 != 0
+                && self.set_members(g).iter().any(|&m| self.geometry(m).kind.0 == 6);
             assert!(
-                geometry.kind.0 != 6 && (geometry.type_bit & 0x0400_0380 == 0 || self.set_members(g).is_empty()),
-                "unacceptable_geometry_solution (slot 76, 0x5e8160) of a conic or a set with members in compute \
-                 (0x762f50) comes with task B.3"
+                geometry.kind.0 != 6 && !conic_member,
+                "unacceptable_geometry_solution (slot 76, 0x5e8160) of a conic or a set with a conic member in \
+                 compute (0x762f50) comes with task B.3"
             );
         }
         self.tidy_up_after_fixed_hp_pass(s);

@@ -11,7 +11,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{GNode, VNode};
+use super::nodes::{FixedState, GNode, VNode};
 use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
@@ -23,6 +23,9 @@ use crate::resolve::s_index::SIndexCase;
 
 /// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
 const SCALING_CENTRE_OPTION: i32 = 10210;
+/// The scaling centre code 1 (+688): the application gave no centre, thus `deduce_scaling_centre` (0x734a70) can
+/// select a member as the centre (+680).
+const DEDUCED_CENTRE_CODE: i32 = 1;
 /// The option 10350: `scale_disallowed` of a uni-scalable set lets a negative scale through.
 const NEGATIVE_UNI_SCALE_OPTION: i32 = 10350;
 /// The option 10370 (`FBI_NEGATIVE_SCALING1`): `scale_disallowed` of a bi-scalable set lets a negative first scale
@@ -296,6 +299,22 @@ impl<F: Application> System<F> {
     /// For the code 1 (`DCM2_geometry::set_transform`, 0x5b5ce0, task C.1fg), and for the panics of
     /// [`Self::collect_scalable_set_members`] and of the numeric compute.
     pub(super) fn compute_ani_scalable_set_numerically(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+        let members = self.set_members(g);
+        // `DCM2_ani_scalable_set_g_node::compute_set` (0x275d00): with the option 10210 and a centre g node (+672,
+        // else +680) that is not fixed, not frozen, and not dragged directly, the original fixes the centre for the
+        // compute.
+        if self.globals.options.flag(SCALING_CENTRE_OPTION)
+            && self.app_set_data(g).scaling_centre == DEDUCED_CENTRE_CODE
+            && let Some(centre) = self.deduced_scaling_centre(g)
+        {
+            assert!(
+                matches!(self.g_nodes[centre].fixed, FixedState::FIXED | FixedState::FROZEN)
+                    || self.being_dragged_directly(centre, false),
+                "the fixed centre of DCM2_ani_scalable_set_g_node::compute_set (DCM2_fixed_set::initialise 0xacbad0, \
+                 0x275d00) with the deduced scaling centre (+680, deduce_scaling_centre 0x734a70) comes with task \
+                 C.1jn"
+            );
+        }
         let mut s = Subdiagram::new(g, true);
         s.scalable_set = true;
         self.collect_scalable_set_members(&mut s);
@@ -320,7 +339,184 @@ impl<F: Application> System<F> {
              (compute_ani_scalable_set_numerically, 0x275b50, DCM2_geometry::set_transform 0x5b5ce0) comes with task \
              C.1fg"
         );
+        // The code 2: `get_transform` of the set, then `set_transforms_on_geometry(T, false)` (0x275a90): each member
+        // that is not fixed (+140) and is not a regenerated parametric gets `set_scale_transform_on_geometry`, then
+        // slot 226 (`regenerate_parametrics`).
+        let view = self.bond_globals().view;
+        let t = self.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+        for m in members {
+            if self.g_nodes[m].fixed != FixedState::FIXED && !self.a_regenerated_parametric(m, false) {
+                self.set_scale_transform_on_geometry(m, &t);
+            }
+        }
+        self.set_regenerate_parametrics(g);
         true
+    }
+
+    /// The centre that `DCM2_non_rigid_set::deduce_scaling_centre()` (0x734a70) writes into +680 of the set `set`
+    /// with the scaling centre code 1 (+688). The result is `None` if the function writes nothing. O(m · b) in the
+    /// members and their bonds.
+    ///
+    /// Only the points (the type 0) of the member list count, from the head. With L the linear resolution:
+    ///
+    /// 1. A point is "held" if it is fixed or frozen (+140 ≤ 1), dragged directly, or `fixed_frozen_dragged`
+    ///    (0x731b00: a COINCIDENT of its bond list to a point that is fixed, frozen, or dragged directly). The points
+    ///    with the most active bonds are counted, and the last one is kept. `bias` (0x731bc0) gives the bias of a
+    ///    point (refer to [`Self::scaling_centre_bias`]): the first bias, or a bias not more than the best one and within
+    ///    L of it, counts, and the last such point is kept.
+    /// 2. One held point gives that point. Else, with no held point, one biased point gives that point. Else, with
+    ///    neither, one point with the most bonds gives that point. Else one point gives that point.
+    /// 3. Else the points, from the last one, get a score: 1 if held, 2 if the bias is within L of the last bias, and
+    ///    4 with an active bond. The points whose score has the bit of the first class that exists (held 1, biased 2,
+    ///    most bonds 4) stay. With no class, all the points stay.
+    /// 4. From the last point that stays, the point with the smallest x of the position (slot 50 with `true`) wins.
+    ///    Within L of x, the larger y wins.
+    ///
+    /// # Panics
+    ///
+    /// For a system set (slot 55): the search of a spline member and its centre data comes with task C.1jn.
+    fn deduced_scaling_centre(&self, set: Id<GNode>) -> Option<Id<GNode>> {
+        assert!(
+            !self.geometry_internal(set),
+            "the spline centre of deduce_scaling_centre (0x734a70) of a system set comes with task C.1jn"
+        );
+        let linear = self.globals.resolutions.linear;
+        let points: Vec<Id<GNode>> = self
+            .set_members(set)
+            .into_iter()
+            .filter(|&m| self.geometry(m).kind.0 == 0)
+            .collect();
+        let held = |m: Id<GNode>| {
+            matches!(self.g_nodes[m].fixed, FixedState::FIXED | FixedState::FROZEN)
+                || self.being_dragged_directly(m, false)
+                || self.fixed_frozen_dragged(m)
+        };
+        let (mut most, mut most_count, mut most_node) = (0_usize, 0, None);
+        let (mut held_count, mut held_node) = (0, None);
+        let (mut bias_count, mut best_bias, mut bias_node) = (0, 0.0, None);
+        let mut last_bias = 0.0;
+        for &m in &points {
+            let n = self.active_bonds(m).len();
+            if most < n {
+                (most, most_count, most_node) = (n, 1, Some(m));
+            } else if most > 0 && most == n {
+                most_count += 1;
+                most_node = Some(m);
+            }
+            if held(m) {
+                held_count += 1;
+                held_node = Some(m);
+            }
+            if let Some(b) = self.scaling_centre_bias(m) {
+                last_bias = b;
+                if bias_count != 0 && b <= best_bias {
+                    if linear > (b - best_bias).abs() {
+                        bias_count += 1;
+                        bias_node = Some(m);
+                    }
+                } else {
+                    (bias_count, best_bias, bias_node) = (1, b, Some(m));
+                }
+            }
+        }
+        if held_count == 1 {
+            return held_node;
+        }
+        if held_count == 0 && bias_count == 1 {
+            return bias_node;
+        }
+        if held_count == 0 && bias_count == 0 && most_count == 1 {
+            return most_node;
+        }
+        if points.len() == 1 {
+            return points.first().copied();
+        }
+        let mask = if held_count != 0 {
+            1
+        } else if bias_count != 0 {
+            2
+        } else if most_count != 0 {
+            4
+        } else {
+            0
+        };
+        let stay: Vec<Id<GNode>> = points
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&m| {
+                if mask == 0 {
+                    return true;
+                }
+                let mut score = i32::from(held(m));
+                if self
+                    .scaling_centre_bias(m)
+                    .is_some_and(|b| linear > (b - last_bias).abs())
+                {
+                    score += 2;
+                }
+                if !self.active_bonds(m).is_empty() {
+                    score += 4;
+                }
+                score & mask != 0
+            })
+            .collect();
+        let view = self.bond_globals().view;
+        let position = |m: Id<GNode>| self.bond_geometry(m).value(&view);
+        let mut winner = *stay.first()?;
+        for &m in &stay[1..] {
+            let (p, q) = (position(winner), position(m));
+            if p.x <= q.x + linear {
+                if linear >= (p.x - q.x).abs() && q.y > p.y {
+                    winner = m;
+                }
+            } else {
+                winner = m;
+            }
+        }
+        Some(winner)
+    }
+
+    /// `fixed_frozen_dragged(g)` (0x731b00): a bond of the list of `g` (+168, all its bonds) whose partner is a
+    /// point, whose d node is a COINCIDENT that is not a dimension, and whose partner is fixed, frozen, or dragged
+    /// directly. O(b).
+    fn fixed_frozen_dragged(&self, g: Id<GNode>) -> bool {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| {
+                let partner = self.other_node(h);
+                let d = &self.d_nodes[self.bonds[h].d_node];
+                self.geometry(partner).kind.0 == 0
+                    && !crate::numeric::cache::a_dimension(d.kind)
+                    && d.kind.0 == 6
+                    && (matches!(self.g_nodes[partner].fixed, FixedState::FIXED | FixedState::FROZEN)
+                        || self.being_dragged_directly(partner, false))
+            })
+    }
+
+    /// `bias(g, &w)` (0x731bc0): the weight of the resolving bias of the kind 2 of `g` (`resolving_bias`), or the
+    /// largest weight of the kind 2 of the points that are COINCIDENT to `g` (each bond of the list +168, with a d node
+    /// that is not a dimension). The first weight comes first. `None` if no node has the kind 2. O(b).
+    fn scaling_centre_bias(&self, g: Id<GNode>) -> Option<f64> {
+        let weight = |n: Id<GNode>| match self.g_nodes[n].active_bias {
+            Some((2, w)) => Some(w),
+            _ => None,
+        };
+        let mut best = weight(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let partner = self.other_node(h);
+            let d = &self.d_nodes[self.bonds[h].d_node];
+            if self.geometry(partner).kind.0 != 0 || crate::numeric::cache::a_dimension(d.kind) || d.kind.0 != 6 {
+                continue;
+            }
+            if let Some(w) = weight(partner) {
+                best = Some(match best {
+                    Some(b) if crate::branch::jbe(w, b) => b,
+                    _ => w,
+                });
+            }
+        }
+        best
     }
 
     /// `DCM2_scalable_set_subdiagram::collect_members` (slot 12, 0x955e80). O(m · b) in the members and their bonds.
@@ -340,7 +536,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a partner that is a pattern star (the type 15, `add_star_node`).
-    fn collect_scalable_set_members(&self, s: &mut Subdiagram) {
+    pub(super) fn collect_scalable_set_members(&self, s: &mut Subdiagram) {
         let g = s.seed;
         let mut v: Vec<VNode> = self.g_nodes[g].radius_bonds.map_or_else(Vec::new, |list| {
             nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
