@@ -147,6 +147,17 @@ pub struct ConicRef<'a> {
     pub accuracy: f64,
     /// The axis direction (+80) of the active cache, which `DCM2_conic::parametric_direction` (0x305880) reads
     pub axis_direction: Vec2,
+    /// The `DCM_conic_type` of "app-con" (+616, slot 151 `conic_type`)
+    pub kind: i32,
+}
+
+impl ConicRef<'_> {
+    /// `DCM2_conic::bezier_conic` (slot 152, 0x307b60): `DCM2_con_2d::bezier_conic` of "app-con", that is the type
+    /// (+616) not more than 2 in an unsigned compare. O(1).
+    #[must_use]
+    pub fn bezier(&self) -> bool {
+        u32::try_from(self.kind).is_ok_and(|k| k <= 2)
+    }
 }
 
 impl PartialEq for ConicRef<'_> {

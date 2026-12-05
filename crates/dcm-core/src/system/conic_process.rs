@@ -577,28 +577,28 @@ impl<F: Application> System<F> {
     /// `g` with the argument `a3`. The result is `true`. O(n) in the control points.
     ///
     /// 1. `should_be_regenerated` (slot 18, inline): a rigid conic, a fixed conic (+140 is 0), a conic with fixed
-    ///    offsets, and a conic with split children (`relative_has_dependees`) change nothing.
+    ///    offsets, and a conic with a regenerated parametric in the split family of its original
+    ///    (`relative_has_dependees`, 0x308170, [`Self::relative_has_dependees`]) change nothing.
     /// 2. The rho variable (node data +40) gives its value (`DCM2_variable::value(true)`) to slot 155
     ///    (`set_bezier_rho`).
     /// 3. Each control g node that is not null gives its position (slot 169, `value(true)`: the cached point with the
     ///    transform of the apply state) to slot 160 (`conic_update_control_point`).
-    /// 4. Slot 161 ([`Self::update_conic_geometry`]). A conic that is not its own original (slot 62) also gets slot
-    ///    45: the port has no split conic.
+    /// 4. Slot 161 ([`Self::update_conic_geometry`]). A conic that is not its own original (slot 62, a split child)
+    ///    also gets slot 45 (`update_cache(false, true, true, 0)`, [`Self::update_g_cache`]).
     /// 5. With `a3`: `gather_offset_tree(stack, true, false)` gives `g` only (no offset), and each fixed p node (+248
     ///    is 0) of the p node list of `g`, from the head, gets [`Self::update_locked_hp`].
     ///
     /// # Panics
     ///
-    /// For a conic with split children (`relative_has_dependees`, task C.1et).
+    /// For the stops of the called functions.
     pub(crate) fn conic_apply_shape_change(&mut self, g: Id<GNode>, a3: bool) -> bool {
         if self.conic(g).rigidity == RIGID || self.g_nodes[g].fixed == FixedState::FIXED {
             return true;
         }
-        assert!(
-            !self.split_nodes.parent.values().any(|&parent| parent == g) && !self.split_nodes.parent.contains_key(&g),
-            "relative_has_dependees in DCM2_conic_g_node_data::apply_shape_change (0x3094a0) of a split conic comes \
-             with task C.1et"
-        );
+        // `relative_has_dependees` of a conic (0x308170) is the same code as the function of a spline (0x988c30).
+        if self.relative_has_dependees(g) {
+            return true;
+        }
         if let Some(v) = self.conic(g).rho_variable {
             let value = self.rho_value(v);
             let relative = self.globals.resolutions.relative;
@@ -611,6 +611,10 @@ impl<F: Application> System<F> {
             self.conic_mut(g).active_mut().curve.set_control_point(i, p);
         }
         self.update_conic_geometry(g);
+        if self.split_original(g) != g {
+            // Slot 45 of a conic that is not its own original: `update_cache(false, true, true, 0)`.
+            self.update_g_cache(g, true, 0);
+        }
         if a3 && let Some(&list) = self.p_nodes.by_g.get(&g) {
             for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
                 if self.p_nodes.nodes[p].fixed == FixedState::FIXED {

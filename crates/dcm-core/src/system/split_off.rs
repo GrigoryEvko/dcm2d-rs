@@ -1021,7 +1021,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The class of the child. A spline (type 5) and a conic (type 6) get the node data of their class
     ///    (`DCM2_spline_g_node_data`, `DCM2_conic_g_node_data`). The spline child gets the copy of the spline data
-    ///    of [`Self::split_spline_data`] (0x98bef0) and the split child data of a parent that is not a set
+    ///    of [`Self::split_spline_data`] (0x98bef0), and the conic child the copy of the conic data of
+    ///    [`Self::split_conic_data`] (0x30a2c0). Each gets the split child data of a parent that is not a set
     ///    ([`Self::make_split_child_of_copy`]). Measured with `gdb` in the CAD model of the seed 6870: the resolve
     ///    of the parent moves the child back to the unknown list ([`Self::move_supports`]), the child resolves with
     ///    the code 24, and its compute regenerates it with the help data of its original. A node whose slot 304 (`rigid_copy_base`) is not null
@@ -1040,7 +1041,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a conic and a parent in a resolved set (task B.5), and where [`Self::make_set_split_child`] and
+    /// For a parent in a resolved set (task B.5), and where [`Self::make_set_split_child`] and
     /// [`Self::split_radius_freedom`] panic.
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
         assert!(
@@ -1049,21 +1050,18 @@ impl<F: Application> System<F> {
              DCM2_copy_g_node child, 0x31d8e0) comes with task C.1kj"
         );
         let kind = self.geometry(g).kind;
-        match kind.0 {
-            5 => {
-                if self.g_nodes[g].set.is_some() {
-                    not_ported("DCM2_split_child_data of a parent in a set", 0x9a_e470);
-                }
-                let id = self.g_nodes[g].geometry;
-                let mut copy = Geometry::copy_of(&self.geometries[id], id);
-                copy.spline = Some(self.split_spline_data(g));
-                return self.make_split_child_of_copy(p, g, g_new, copy);
+        if matches!(kind.0, 5 | 6) {
+            if self.g_nodes[g].set.is_some() {
+                not_ported("DCM2_split_child_data of a parent in a set", 0x9a_e470);
             }
-            6 => not_ported(
-                "make_split_child of a conic (DCM2_conic_g_node_data, 0x9c07c3)",
-                0x9c_06d0,
-            ),
-            _ => {}
+            let id = self.g_nodes[g].geometry;
+            let mut copy = Geometry::copy_of(&self.geometries[id], id);
+            if kind.0 == 5 {
+                copy.spline = Some(self.split_spline_data(g));
+            } else {
+                copy.conic = Some(self.split_conic_data(g));
+            }
+            return self.make_split_child_of_copy(p, g, g_new, copy);
         }
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
             // The type 10 (and 7 thru 9) is not 2, 3, or 12: no radius step follows.

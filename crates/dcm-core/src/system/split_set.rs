@@ -228,6 +228,23 @@ impl<F: Application> System<F> {
         data
     }
 
+    /// The node data of the split child of the conic `g`: the copy constructor `DCM2_conic_g_node_data(child, data)`
+    /// (0x30a2c0) with the node data of `g` (node data slot 69). O(n) in the control points.
+    ///
+    /// 1. The child gets the mask (+32), the rigidity (+36), the rho variable (+40), the scaling centre (+56), and the
+    ///    code of the scaling centre (+64) of `g`.
+    /// 2. The control points (+48): `n_control_points` and `control_point(i)` of the data of `g` are the functions of
+    ///    the class, thus the child gets a copy of the array of the control g nodes of `g`.
+    /// 3. The shape changer (+72) and the byte +80 of the update callout start at 0.
+    ///
+    /// The conic caches are the fields of the conic geometry of `g`. The copy geometry of the child reads them from
+    /// its original, thus the child gets a copy of them, as the spline child of [`Self::split_spline_data`] does.
+    pub(super) fn split_conic_data(&self, g: Id<GNode>) -> Box<super::conic::ConicGeometry> {
+        let mut data = Box::new(self.conic(g).clone());
+        data.in_update = false;
+        data
+    }
+
     /// `DCM2_geometry_base::set_type(FIXED_RADIUS_CIRCLE)` and `DCM2_g_node::set_degrees_of_freedom` (0x591230) of `g`.
     /// O(1).
     fn make_fixed_radius_circle(&mut self, g: Id<GNode>) {
