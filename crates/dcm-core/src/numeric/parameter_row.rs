@@ -61,6 +61,9 @@ pub const FIXED_PARAMETER_ROW_TYPE: i32 = 24;
 /// The type of a `DCM2_equal_parameter_row`: slot 52 (`type`, 0x6cef50) gives 26.
 pub const EQUAL_PARAMETER_ROW_TYPE: i32 = 26;
 
+/// The type of a `DCM2_var_parameter_row`: slot 52 (`type`, 0x6cef60) gives 29.
+pub const VAR_PARAMETER_ROW_TYPE: i32 = 29;
+
 /// The class of a parameter row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ParameterRowKind {
@@ -68,6 +71,9 @@ pub enum ParameterRowKind {
     Fixed,
     /// A `DCM2_equal_parameter_row` (vtable 0xdeda80)
     Equal,
+    /// A `DCM2_var_parameter_row` (vtable 0xdedd40, constructor 0x6dfcc0): the row of the `DCM2_var_para_d_node` of
+    /// the variable of the terms of a p node
+    Var,
 }
 
 /// A `DCM2_parameter_row`: the fields after the `DCM2_dimension_row` (+72 is the d node).
@@ -127,7 +133,7 @@ impl<F: Application> System<F> {
         let g1 = self.d_ends(d)[0];
         let p_node = self.g_parameter_node(g1, d);
         let equal = match kind {
-            ParameterRowKind::Fixed => None,
+            ParameterRowKind::Fixed | ParameterRowKind::Var => None,
             ParameterRowKind::Equal => {
                 let equal = self
                     .equal_size_of_d(d)
@@ -281,7 +287,7 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 304 (`write_residual(r)`) of a parameter row: `DCM2_parameter_row::write_residual` (0x71c9c0) of a fixed
-    /// row, `DCM2_equal_parameter_row::write_residual` (0x71cd70) of an equal row. O(m + h) in the rows and the hes
+    /// row and of a var row, `DCM2_equal_parameter_row::write_residual` (0x71cd70) of an equal row. O(m + h) in the rows and the hes
     /// nodes.
     ///
     /// With t the value of the numeric parameter (+88), the residual of the first row number is (t′ − v′)·S:
@@ -305,7 +311,7 @@ impl<F: Application> System<F> {
         let p = row.parameter.as_deref().expect("a parameter row");
         let t = self.parameter_row_numeric(s, p).value;
         let (curve, scale_node, target) = match p.kind {
-            ParameterRowKind::Fixed => {
+            ParameterRowKind::Fixed | ParameterRowKind::Var => {
                 let q = p
                     .p_node
                     .expect("DCM2_parameter_row::write_residual (0x71c9c0) of a row with no p node (+80)");
@@ -370,11 +376,14 @@ impl<F: Application> System<F> {
     /// - An equal row (0x70f470): with c of 0 or more and a parameter that is not fixed (the status 1 or 2), J\[row\]\[c\]
     ///   increases by 1.0. If the equal parameter has a record (+296), J\[row\]\[c0\] decreases by 1.0, with c0 the
     ///   column of the component 0 of the record (`comp(0)`).
+    /// - A var row (0x70f510): with c of 0 or more and a parameter that is not fixed (the status +52 is not 1),
+    ///   J\[row\]\[c\] becomes 1.0. If the variable (+144) of the p node has a record (+296), J\[row\]\[c0\] decreases by
+    ///   1.0, with c0 the column of the component 0 of that record.
     ///
     /// # Panics
     ///
-    /// For a row with no active row number, before `get_parameters`, and for an equal parameter whose component 0 has
-    /// no column (the original writes at a negative index).
+    /// For a row with no active row number, before `get_parameters`, and for an equal parameter or a variable whose
+    /// component 0 has no column (the original writes at a negative index).
     pub fn parameter_write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix) {
         let p = row.parameter.as_deref().expect("a parameter row");
         let number = usize::try_from(row.numbers[0]).expect("the parameter row has an active row number");
@@ -384,6 +393,24 @@ impl<F: Application> System<F> {
             ParameterRowKind::Fixed => {
                 if let Some(c) = column {
                     *j.get_mut(number, c).expect("the row and the column are in J") = 1.0;
+                }
+            }
+            ParameterRowKind::Var => {
+                if let Some(c) = column
+                    && n.fixed != super::parametric_row::PARAMETER_FIXED
+                {
+                    *j.get_mut(number, c).expect("the row and the column are in J") = 1.0;
+                }
+                let variable = p
+                    .p_node
+                    .and_then(|q| self.p_nodes.nodes[q].variable)
+                    .and_then(|v| Self::numeric_record(s, v));
+                if let Some(record) = variable {
+                    let c = usize::try_from(record.columns[0]).expect(
+                        "the component 0 of the variable of a var parameter row has a column (the original writes at \
+                         a negative index)",
+                    );
+                    *j.get_mut(number, c).expect("the row and the column are in J") -= 1.0;
                 }
             }
             ParameterRowKind::Equal => {
@@ -420,11 +447,11 @@ impl<F: Application> System<F> {
     ///
     /// - A fixed row (0x6d5f30): `false` with `a1` and the bit 0 of +296 or the type 2 of the d node, and `false` if
     ///   one end of the d node has the global fixed state 1. Else slot 632 ([`Self::solve_constraints_row`]).
-    /// - An equal row (0x6cfce0): `false`.
+    /// - An equal row and a var row (0x6cfce0): `false`.
     #[must_use]
     pub fn parameter_possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
         let p = row.parameter.as_deref().expect("a parameter row");
-        if p.kind == ParameterRowKind::Equal {
+        if matches!(p.kind, ParameterRowKind::Equal | ParameterRowKind::Var) {
             return false;
         }
         let node = &self.d_nodes[p.d];

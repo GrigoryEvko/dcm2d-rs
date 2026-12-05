@@ -866,6 +866,19 @@ impl<F: Application> System<F> {
         self.reset_with(p, false, false, true, false);
     }
 
+    /// `DCM_reset_p(ds, p)` (0x39ad00): `DCM2_idim_sys_manager::reset(p)` (0x693740), which calls
+    /// `DCM2_idimension_system::reset(false, false, true, false)` (0x641bd0) of slot 28 of the p node (`idim_sys`,
+    /// 0x852e60): the partition of the g node of its p node list ([`Self::partition_of_p`]). O(n) in the nodes of the
+    /// partition.
+    ///
+    /// # Panics
+    ///
+    /// If `p` is stale. The original reads the node with no check.
+    pub fn reset_p(&mut self, p: Id<PNode>) {
+        let partition = self.partition_of_p(p);
+        self.reset_with(partition, false, false, true, false);
+    }
+
     /// `DCM2_idim_sys_manager::changed(node, longevity)` (0x6937c0 thru 0x693a00): the change mark of the node, the
     /// changed status of its partition, and the changed status of the manager (+2240, +2200). A g node also marks
     /// each part child. Refer to [`Self::changed_g`], [`Self::changed_d`], [`Self::changed_r`], and
