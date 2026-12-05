@@ -238,13 +238,23 @@ impl<F: Application> System<F> {
     /// With no first constraint, T stays the identity. Else a copy of the first geometry gets the transform of the
     /// constraint in the slot of the state (`reset_transform_to_start`, then `set_transform_for_drag`). A second
     /// constraint gives a second copy, unless neither of the two is a point (the class alias 0). Then
-    /// `DCM2_gm_align(T, first, copy, second, copy2, rotate)`.
+    /// `DCM2_gm_align(T, first, copy, second, copy2, rotate)`. A first geometry that is a set (the types 7 to 10) goes
+    /// to [`Self::gm_align_sets`] with its slots and the slots of the copy.
     fn body_align(&self, bf: &BodyFreedom, rotate: bool) -> Transform2d {
         let Some((first, t1)) = bf.first else {
             return Transform2d::IDENTITY;
         };
         let view = self.bond_globals().view;
         let k = view.state.slot();
+        // A set (the types 7 to 10) has no cached value: `DCM2_gm_align` (0x5c7260) gives it to `any_sets` (0xb20930),
+        // which reads only the transforms of the geometry and of its copy, and not the second pair.
+        let first_type = self.geometry(first).kind;
+        if matches!(first_type.0, 7..=10) {
+            let slots = self.geometry(first).slots;
+            let mut copy = slots;
+            copy.slots[k] = t1;
+            return self.gm_align_sets(first_type, &slots, &copy, rotate);
+        }
         let copy_with = |g: Id<GNode>, t: Transform2d| {
             let mut copy = self.bond_geometry(g);
             copy.copy = true;
