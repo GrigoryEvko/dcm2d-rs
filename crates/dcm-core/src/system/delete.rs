@@ -249,7 +249,10 @@ impl<F: Application> System<F> {
     ///    pattern node of the node erases the pattern node. Thus the `erased_node` of the pattern node comes before
     ///    the `erased_node` of its reference, although the reference can be first in the unknown list.
     /// 3. The d nodes and the r nodes of the node went before (the dimension list and the radius list are first in
-    ///    `erase_all`). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
+    ///    `erase_all`). Each offset of the offset list (+192), from the head, gets slot 21: thus the `erased_node` of
+    ///    an offset curve comes immediately before the `erased_node` of its parent, at the position of the parent in
+    ///    the unknown list (measured in the API model of the seed 371). An offset first leaves the list of its parent
+    ///    (slot 67 of its node data, [`Self::offset_on_erase_g_node`]). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
     ///    that is not internal. Then the geometry (+208) goes, and the node leaves its list (`DCM2_node::erase`).
     pub(crate) fn erase_all_g_node(&mut self, g: Id<GNode>) {
         // `DCM2_copy_g_node::erase` (slot 21, 0x31dba0): the copy leaves the list +200 of its original first.
@@ -262,9 +265,14 @@ impl<F: Application> System<F> {
         self.erase_pattern_2d_links(g);
         self.spline_on_erase_g_node(g);
         self.conic_on_erase_g_node(g);
+        self.offset_on_erase_g_node(g);
         while let Some(&i) = self.g_nodes[g].app_g_nodes.first() {
             self.g_nodes[g].app_g_nodes.remove(0);
             self.on_erase_g(i, g);
+        }
+        // The offset list (+192), after the bonds: slot 21 of each offset, from the head (the newest offset).
+        while let Some(o) = self.newest_offset(g) {
+            self.erase_all_g_node(o);
         }
         // `DCM2_set_g_node::erase` (0x961d90) of a set: `remove_members_from_set` (0x72db10, `remove_set` of each
         // member), then `DCM2_node_list::move_to_list` (0x730b20) puts the members into the list of the set, where
