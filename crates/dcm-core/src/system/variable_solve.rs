@@ -139,7 +139,9 @@ impl<F: Application> System<F> {
     /// variable has one active cf node or none, else 0. O(t).
     ///
     /// The status 2 gives 0. `resolvable_within_spline_set` needs a bond, which a public variable does not have. A
-    /// bond gives 0. The manager globals byte +252 (option 10420, the collapse of the inequalities) is 0. A fixed
+    /// bond gives 0. With the manager globals byte +252 and option 10420, the original counts the active cf nodes with
+    /// `n_active_coefficients_collapsing_inequalities` (0xb7c610), which gives the same count with no inequality e
+    /// node (refer to [`crate::system::backdoors::BackdoorGlobals::first_changed`]). A fixed
     /// variable (+140 = 0) with an active cf node gives 0.
     ///
     /// # Panics

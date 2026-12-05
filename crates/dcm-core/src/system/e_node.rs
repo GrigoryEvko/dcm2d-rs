@@ -33,6 +33,29 @@ impl EType {
     pub const RIGID_LINEAR_INEQUALITY: Self = Self(4);
 }
 
+/// The class of an e node. `add_e` (0x62cc90) and `add_e(double, void *)` (0x62ce20) select it from the type of the
+/// callback `equation_type` and from option 10420 (`BLOCK_OLD_INEQUALITIES`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum EClass {
+    /// `DCM2_e_node` (0x128 bytes, vtable 0xdbea40). Its `inequality()` (slot 160, 0x4581f0) gives 0, also for an
+    /// equation object of an inequality type.
+    Equation,
+    /// `DCM2_inequality_e_node` (0x138 bytes, vtable 0xde5620): the type `DCM_INEQUALITY` with option 10420 off. Its
+    /// `inequality()` (0x65af20) gives 1.
+    Inequality,
+    /// `DCM2_linear_inequality_e_node` (0x138 bytes, vtable 0xde5b48): the type `DCM_RIGID_LINEAR_INEQUALITY` with
+    /// option 10420 on. Its `inequality()` (0x65bdb0) gives 1.
+    LinearInequality,
+}
+
+impl EClass {
+    /// `DCM2_e_node::inequality()` (slot 160 of the vtable, +1280): 1 for the two inequality classes. O(1).
+    #[must_use]
+    pub const fn inequality(self) -> bool {
+        matches!(self, Self::Inequality | Self::LinearInequality)
+    }
+}
+
 /// The equation object of an e node (+264): `DCM2_linear_equation` (0x30 bytes) or `DCM2_non_linear_equation` (0x30
 /// bytes). Each field gives its offset in the equation object.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,6 +104,8 @@ pub struct Term {
 pub struct ENode {
     /// The list fields (+8, +16, +24): the list is the e node list of the partition (+184)
     pub links: Links<ENode>,
+    /// The class of the node (its vtable)
+    pub class: EClass,
     /// The equation object (+264)
     pub equation: Equation,
     /// The stack of the v node terms and of the g node terms (+240), the newest term first
@@ -268,11 +293,12 @@ impl<F: Application> System<F> {
     }
 
     /// The constructor of `DCM2_e_node` (0x459360, 0x459530, 0x459690, and 0x459760) with the equation object
-    /// `equation` at the head of the e node list `list`. O(1).
+    /// `equation` at the head of the e node list `list`. The class is [`EClass::Equation`]. O(1).
     pub(crate) fn insert_e_node_into(&mut self, list: Id<NodeList<ENode>>, equation: Equation) -> Id<ENode> {
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let e = self.e_nodes.insert(ENode {
             links: Links::default(),
+            class: EClass::Equation,
             equation,
             terms: Vec::new(),
             creation_number: self.globals.node_counter,
