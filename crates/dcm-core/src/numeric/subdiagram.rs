@@ -170,6 +170,31 @@ impl NumericG {
             inverted: false,
         }
     }
+
+    /// `DCM2_numeric_g::fixed_type(c)` (0x74d3d0): the fixed type of the component `c`, or 0 (free) for a component
+    /// outside the record (the count +48). O(1).
+    #[must_use]
+    pub fn fixed_type(&self, c: usize) -> i32 {
+        self.fixed.get(c).copied().unwrap_or(0)
+    }
+
+    /// `DCM2_numeric_g::comp(c)` (0x74d390): the column of the component `c`. A component outside the record (the
+    /// count +48) gets the column of the component 0, because the original gives the start of the array. O(1).
+    ///
+    /// The loops of `check_step` (0x75deb0), the bound tests of `post_iteration_check` (0x75d8a0), and
+    /// `jiggle_and_restart` (0x761b90) go to `n_freedoms` of the node, which can be more than the count of the record.
+    /// Measured with `gdb` in the api seed 3829: `check_step` asks `variable_has_minimum` for such a component.
+    ///
+    /// # Panics
+    ///
+    /// For a record with no components: the original reads the null array.
+    #[must_use]
+    pub fn comp(&self, c: usize) -> i32 {
+        match self.columns.get(c).or_else(|| self.columns.first()) {
+            Some(&column) => column,
+            None => panic!("DCM2_numeric_g::comp (0x74d390) of a record with no components reads a null array"),
+        }
+    }
 }
 
 /// A record of the v array (+72) of a subdiagram, in [`Subdiagram::v_array`]

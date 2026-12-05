@@ -382,15 +382,11 @@ fn read_record(scenario: &Scenario, k: usize) -> String {
 /// of the named panic of the stop of the port. The port must stop with this cause, and each file before the stop must
 /// agree with its record. When the port does all steps of a scenario, remove its row.
 ///
-/// The variant of `j6_xmit_lines_circles` with the query callbacks does all steps: its application registers
-/// `tangent_alignment`, thus the callback is in the log and makes no guess of the journal line numbers.
-const OPEN: [(&str, &str); 3] = [
+/// The two variants of `j6_xmit_lines_circles` do all steps: the default of `tangent_alignment` takes its line number
+/// with no guess (task C.1jx).
+const OPEN: [(&str, &str); 2] = [
     ("j5_xmit_points", "the dimension of xmit_dnodes (0x33dda0)"),
     ("j5_xmit_points_with_queries", "the dimension of xmit_dnodes (0x33dda0)"),
-    (
-        "j6_xmit_lines_circles",
-        "the call DCM_tangent_alignment took a line number before the debug transmit file",
-    ),
 ];
 
 /// Return the row of [`OPEN`] of a scenario, if it has one.
@@ -576,6 +572,67 @@ fn the_journals_of_the_original_agree_with_the_records() {
                 "the journal {k} of {}",
                 scenario.name
             );
+        }
+    }
+}
+
+/// Two small models for the variable and equation writers of the debug transmit file (task C.1jx): free variables
+/// with a linear equation, and the variable of a radius in a linear equation with a free variable.
+const EQUATION_MODELS: [&str; 2] = [
+    r#"{"name":"xmit_free_variables","description":"Free variables in a linear equation.","callbacks":["variable_start_value","variable_new_value",
+    "equation_type","equation_constant_value","equation_coefficient_value"],"geometry":[{"id":1,"point":[0.5,0.25]},
+    {"id":2,"point":[1.5,-0.75]}],"dimensions":[],"variables":[{"id":7,"value":0.3},{"id":10,"value":-1.25}],
+    "equations":[{"id":8,"type":"DCM_LINEAR_EQUATION","constant":-0.71,"terms":[{"id":9,"node":7,"coefficient":1.0},
+    {"id":11,"node":10,"coefficient":2.5}]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":7},
+    {"op":"add","id":10},{"op":"add","id":8},{"op":"add","id":9},{"op":"add","id":11},{"op":"evaluate"},
+    {"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_radius_variable","description":"A radius variable in a linear equation.","callbacks":["variable_start_value",
+    "variable_new_value","equation_type","equation_constant_value","equation_coefficient_value"],"geometry":[{"id":1,
+    "circle":{"center":[0.5,0.25],"radius":1.25}}],"dimensions":[{"id":6,"type":"DCM_RADIUS","value":1.25,
+    "geometry":[1]}],"variables":[{"id":7,"dimension":6,"value":1.25},{"id":10,"value":-0.5}],"equations":[{"id":8,
+    "type":"DCM_LINEAR_EQUATION","constant":-2.0,"terms":[{"id":9,"node":7,"coefficient":1.0},{"id":11,"node":10,
+    "coefficient":-1.0}]}],"steps":[{"op":"add","id":1},{"op":"add","id":6},{"op":"add","id":7},{"op":"add","id":10},
+    {"op":"add","id":8},{"op":"add","id":9},{"op":"add","id":11},{"op":"evaluate"},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`EQUATION_MODELS`] as the original: the `CLASS VARIABLE` blocks
+/// (`write_variable`, 0x342b10), the `CLASS EXPRESSION` of a radius variable (`write_expression`, 0x33bbc0), and the
+/// `CLASS EQUATION` with its terms (`write_linear_equation`, 0x3423d0, and `get_expression`, 0x342060). The log
+/// also agrees, thus the callbacks of the writer come in the sequence of the original.
+#[test]
+fn the_variable_and_equation_writers_agree_with_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for text in EQUATION_MODELS {
+        let scenario = Scenario::from_json(text).expect("read the model");
+        let (log, original) = Runner::original(&oracle)
+            .run_journals(&scenario)
+            .expect("run the model on the original");
+        let run = PortRunner.run(&scenario).expect("run the model on the port");
+        assert!(
+            run.stop.is_none(),
+            "{}: the port stopped: {:?}",
+            scenario.name,
+            run.stop
+        );
+        assert_eq!(original.len(), 1, "{}: one transmit file", scenario.name);
+        assert_eq!(
+            run.journals.len(),
+            1,
+            "{}: one transmit file of the port",
+            scenario.name
+        );
+        assert_eq!(
+            normal_form(&run.journals[0]),
+            normal_form(&original[0]),
+            "the transmit file of {}",
+            scenario.name
+        );
+        let log = dcm_oracle::port::without_registration(&log);
+        if let Some(difference) = dcm_oracle::first_difference(&log, &run.log) {
+            panic!("the logs of {} differ: {difference:?}", scenario.name);
         }
     }
 }

@@ -414,10 +414,20 @@ impl<F: Application> System<F> {
     /// they have a record. Else the callback `g_transform_bias` (through slot 298 and the wrapper 0x55dfb0)
     /// decides: the answer 1 gives {0, w} and the answer 2 gives {2, w}, with a new record if necessary. Other
     /// answers give {1, w} only to an existing record.
+    ///
+    /// `should_update_resolving_bias` (0x5f5e30) is false for a system node (slot 55). For a geometry with a type bit
+    /// of 0xF047F or the type 26, it is the inverse of the internal flag of the geometry. For the other types (for
+    /// example a set), it asks `variable_g` (slot 310): only a variable node can get an update, with the internal flag
+    /// of its geometry. Thus a set gets no callback. Measured with `gdb` in the api seed 3196: the cache update of a
+    /// scalable set and its three points calls `g_transform_bias` for the three points only.
     pub(crate) fn update_resolving_bias(&mut self, node: Id<GNode>) {
+        /// The type bits of `should_update_resolving_bias` that test the geometry itself.
+        const OWN_TYPE_BITS: u32 = 0x000F_047F;
         let g = &self.g_nodes[node];
-        // `should_update_resolving_bias` for an application geometry of the slice: not fixed and not internal.
-        if g.fixed == FixedState::FIXED || self.geometries[g.geometry].internal {
+        let geometry = &self.geometries[g.geometry];
+        let own = geometry.type_bit & OWN_TYPE_BITS != 0 || geometry.kind.0 == 26;
+        let should_update = !self.system_node(node) && (own || self.is_variable_g(node)) && !geometry.internal;
+        if g.fixed == FixedState::FIXED || !should_update {
             if let Some(record) = &mut self.g_nodes[node].bias {
                 *record = (1, 0.0);
             }

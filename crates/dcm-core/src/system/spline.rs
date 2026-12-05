@@ -876,7 +876,9 @@ impl<F: Application> System<F> {
                      with task B.3"
                 );
                 update |= super::spline_interp::interp_conditions_update(&self.spline(g).conditions);
-                if self.spline(g).curve.rational {
+                // Slot 139 (`spline_rational`, 0x5daf40) reads the flag of the data, not the weights of the curve:
+                // measured with `gdb` in the api seed 1954, a spline with five weights of 1 gets the mask 0x800.
+                if self.spline(g).rational {
                     update |= 0x800;
                 }
             }
