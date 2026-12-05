@@ -115,9 +115,10 @@ impl<F: Application> System<F> {
         if let Some(e) = &row.equal_derivative {
             return self.equal_derivative_omit_from_solve_constraints(e, level);
         }
-        // `DCM2_parameter_row::omit_from_solve_constraints` (0x6cfc60).
-        if row.parameter.is_some() {
-            return level != 0;
+        // `DCM2_parameter_row::omit_from_solve_constraints` (0x6cfc60). A var row has its own slot (0x6cfc50), which
+        // gives 1.
+        if let Some(p) = row.parameter.as_deref() {
+            return p.kind == super::parameter_row::ParameterRowKind::Var || level != 0;
         }
         if !self.solve_constraints_row(row) {
             return true;

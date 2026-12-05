@@ -275,7 +275,9 @@ impl<F: Application> System<F> {
             );
         }
         let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-        let curve = self.bond_geometry(self.bonds[h].g_node);
+        // The curve is +208 of the g node of the p node list (+8, its +16), not of the g node of the bond: a bond on a
+        // copy of the curve keeps the geometry of the original here.
+        let curve = self.bond_geometry(self.parametric(p));
         let other = self.bond_geometry(self.bonds[pair].g_node);
         let first = self.d_nodes[d].bonds[0] == h;
         let globals = self.bond_globals();
@@ -303,6 +305,36 @@ impl<F: Application> System<F> {
         self.g_nodes[v].public_variable.as_deref().is_some_and(
             |data| matches!(data.dimension, Some(super::nodes::VNode::D(d)) if self.p_nodes.var_para.contains_key(&d)),
         )
+    }
+
+    /// `DCM2_d_node::pseudo_fixed()` (slot 104, 0x404c60) of the `DCM2_var_para_d_node` `d`, which has its variable
+    /// (the cf node +128 is not null). O(1).
+    ///
+    /// With no directed d node (+272), the result is `true` if the g nodes of the two bonds are fixed (+140 is 0).
+    /// Else slot 262 (`internal_to_set`, the base function) decides: the result is `false` unless the two bonds have
+    /// the same graph node, a set (the type bits 0x4000380), and the d node is internal to that set. Then the result
+    /// is `true` if the type of the graph node is 10.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a directed d node: the walk of the chain +272 comes with task B.4 (part p).
+    #[must_use]
+    pub fn var_para_pseudo_fixed(&self, d: Id<super::nodes::DNode>) -> bool {
+        const SET_TYPE_BITS: u32 = 0x0400_0380;
+        assert!(
+            self.directed_d_node_of(d).is_none(),
+            "the chain +272 of DCM2_d_node::pseudo_fixed (0x404c60) comes with task B.4 (part p)"
+        );
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if self.g_nodes[g1].fixed == FixedState::FIXED && self.g_nodes[g2].fixed == FixedState::FIXED {
+            return true;
+        }
+        let graph = self.graph_node(g1);
+        if self.geometry(graph).type_bit & SET_TYPE_BITS == 0 || graph != self.graph_node(g2) {
+            return false;
+        }
+        self.internal_to_set(d) && self.geometry(graph).kind.0 == 10
     }
 
     /// Slot 182 (`var_para_pnode`) of the d node `d`: the p node of a `DCM2_var_para_d_node` (0xb7fe30), else null

@@ -413,6 +413,8 @@ impl<F: Application> System<F> {
 
     /// Slot 632 of a row, `solve_constraints_row`: `true` if the row stays in a solve without the dimensions. O(1).
     ///
+    /// - A `DCM2_var_parameter_row` (0x6cf240): false. Measured with `gdb` in the `api` session of the seed 4601:
+    ///   `remove_dimensions` (0x75f870) omits the row, and the Newton loop then solves the other rows.
     /// - A dimension row (0x6d3330): true for a d node that is not a dimension (`a_dimension`). Then a d node with a
     ///   variable (+128) gives true if [`Self::rigid_equation_variable`] of the variable is true, else the tests
     ///   continue. Then an internal equal dimension (+288,
@@ -429,6 +431,14 @@ impl<F: Application> System<F> {
         // Slot 632 of a singular tangent row, of a pattern row, and of a scale row (0x6cf2e0) gives 1.
         if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() {
             return true;
+        }
+        // Slot 632 of a `DCM2_var_parameter_row` is 0x6cf240, which gives 0.
+        if row
+            .parameter
+            .as_deref()
+            .is_some_and(|p| p.kind == super::parameter_row::ParameterRowKind::Var)
+        {
+            return false;
         }
         match row.d {
             VNode::R(n) => self.rigid_renormalised_radius(n) || self.r_nodes[n].rigid,

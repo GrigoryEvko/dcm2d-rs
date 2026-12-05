@@ -2354,18 +2354,21 @@ impl<F: Application> System<F> {
                 state.equal_derivative = Some(d);
                 Some(2)
             }
-            // Case 0x2E: slot 78 (`var_para_d_node`) is the base function, thus `interp_parameter_bond` decides first.
+            // Case 0x2E: a d node that is not a `DCM2_var_para_d_node` (slot 78) asks `interp_parameter_bond` first.
             // Then an internal equal parameter value gets a `DCM2_equal_parameter_row(first, d, list)` (0x6e1480),
-            // and each other d node a `DCM2_fixed_parameter_row(first, d, list)` (0x6dfdb0), because the byte +368 is
-            // clear. Each row has one row. Refer to `numeric/parameter_row.rs`.
+            // a `DCM2_var_para_d_node` a `DCM2_var_parameter_row(first, d, list)` (0x6dfcc0), and each other d node
+            // a `DCM2_fixed_parameter_row(first, d, list)` (0x6dfdb0), because the byte +368 is clear. Each row has
+            // one row. Refer to `numeric/parameter_row.rs`.
             46 => {
-                self.stop_at_var_para(d, "d_node_row (case 0x2E)", 0xab_1720);
+                let var_para = self.var_para_pnode(d).is_some();
                 assert!(
-                    !self.interp_parameter_bond(d),
+                    var_para || !self.interp_parameter_bond(d),
                     "the DCM2_interp_parameter_row (0x6e0180) of d_node_row (0xab1720) comes with task N.3 (part p)"
                 );
                 let kind = if node.equal.is_some() {
                     ParameterRowKind::Equal
+                } else if var_para {
+                    ParameterRowKind::Var
                 } else {
                     ParameterRowKind::Fixed
                 };

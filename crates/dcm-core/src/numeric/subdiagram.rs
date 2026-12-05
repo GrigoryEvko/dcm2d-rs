@@ -1092,20 +1092,25 @@ impl<F: Application> System<F> {
     ///   active radius bond (the active count +16 of the list +176), from the head, onto the flagged nodes at +1096.
     ///   The result is `true`.
     ///
-    /// A variable g node (slot 310) of a d node (`variable_v`, slot 3) whose slot 78 (`var_para_d_node`) gives `true`
-    /// would go onto the stack of the fixed neighbours. The port stops for the variable of a `DCM2_var_para_d_node`
-    /// (task B.2, part p). For each other variable, slot 78 is the base function, and a variable that is not unmovable
-    /// is a member.
+    /// A variable g node (slot 310) of a d node (`variable_v`) with `pseudo_fixed` (slot 104,
+    /// [`Self::var_para_pseudo_fixed`]), slot 3 (`a_d_node`), and slot 78 (`var_para_d_node`) of its actual d node
+    /// goes onto the stack of the fixed neighbours first, and the result is `true`. Slot 78 is `true` only for a
+    /// `DCM2_var_para_d_node`. Each other variable that is not unmovable is a member.
     fn member_g_hit(&self, walk: &mut MemberWalk, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
         if status == STATUS_11 || status == STATUS_NONE {
             return true;
         }
-        assert!(
-            !self.is_var_para_variable(g),
-            "the variable of a DCM2_var_para_d_node in g_hit of the subdiagram walk comes with task B.2 (part p, the p \
-             nodes on curves)"
-        );
+        let pseudo_fixed_variable = self.is_var_para_variable(g)
+            && matches!(
+                self.public_variable(g).dimension,
+                Some(VNode::D(d)) if self.var_para_pseudo_fixed(d)
+            );
+        if pseudo_fixed_variable {
+            // The stack of the fixed neighbours gets the node, and the result is slot 78 (`true`).
+            walk.fixed.push(g);
+            return true;
+        }
         if self.unmovable(g) {
             walk.fixed.push(g);
             return self.globals.all_numerical;

@@ -3734,9 +3734,10 @@ impl PortPlay {
         };
         let name = format!("DCM_reset_{}", kind_letter(object));
         self.call(&name, vec![self.system.app.number(object)]);
-        self.guarded(|system| match port_walked(object) {
-            Some(node) => system.reset_node(node),
-            None => panic!("DCM_reset_p (0x39ad00) of a p node comes with task B.2"),
+        self.guarded(|system| match (port_walked(object), object) {
+            (Some(node), _) => system.reset_node(node),
+            (None, PortPointer::P(p)) => system.reset_p(p),
+            (None, _) => panic!("DCM_reset_{} of this kind of node has no port", kind_letter(object)),
         })?;
         self.finish_return(&name, None);
         Ok(())
