@@ -477,6 +477,12 @@ impl<F: Application> System<F> {
             // computes of a compute in steps: refer to `regenerate_during_compute` and
             // `Partition::step_count`.
             if detail == RESTORE_DETAIL_0 && !pattern {
+                // A set (the types 7 to 10) has no cached value: `DCM2_t_make_identical` reads only the transforms.
+                if matches!(self.geometry(*g).kind.0, 7..=10) {
+                    let t = self.t_make_identical_set(*g, slots);
+                    self.gm_transform(*g, &t);
+                    continue;
+                }
                 let t = {
                     let copy = cache_copy(self.bond_geometry(*g), *slots);
                     self.t_make_identical_to(*g, &copy)

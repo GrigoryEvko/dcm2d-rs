@@ -43,6 +43,7 @@ use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
+use crate::model::view::TransformSlots;
 
 /// The internal status `UNDER_DEF` (13) that slot 186 of a marker writes over the status 11.
 const UNDER_DEF: i32 = 13;
@@ -374,8 +375,10 @@ impl<F: Application> System<F> {
     ) -> (Transform2d, bool) {
         // The sets (the types 7 to 10) have no cached value: `any_sets` reads only their transforms. The result of
         // `DCM2_gm_align` is 1 for a set, whatever `any_sets` gives.
-        if matches!(self.geometry(a).kind.0, 7..=10) {
-            return (self.gm_align_sets(a, pa, rotate), true);
+        let kind = self.geometry(a).kind;
+        if matches!(kind.0, 7..=10) {
+            let slots = |g: Id<GNode>| self.geometry(g).slots;
+            return (self.gm_align_sets(kind, &slots(a), &slots(pa), rotate), true);
         }
         let (ga, gpa) = (self.bond_geometry(a), self.bond_geometry(pa));
         let pair = other.map(|(b, pb)| (self.bond_geometry(b), self.bond_geometry(pb)));
@@ -399,10 +402,19 @@ impl<F: Application> System<F> {
     /// member list (`DCM2_set_g_node::all_connected`, refer to [`Self::point_walk`]). The order of the lists after
     /// the next reset (the wide model 5349) comes from `restore_set_members` (refer to
     /// [`Self::restore_members_of_set`]).
-    fn gm_align_sets(&self, a: Id<GNode>, pa: Id<GNode>, rotate: bool) -> Transform2d {
+    ///
+    /// `kind` is the type of `a`, and `a` and `pa` are the transform slots of the two geometries: the copy of a body
+    /// freedom (`DCM2_body_freedom::align`, 0x53fb70) has no node.
+    pub(crate) fn gm_align_sets(
+        &self,
+        kind: GeometryKind,
+        a: &TransformSlots,
+        pa: &TransformSlots,
+        rotate: bool,
+    ) -> Transform2d {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
-        let read = |g: Id<GNode>| self.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+        let read = |slots: &TransformSlots| slots.read(view.state, view.angular, view.epsilon);
         let rotation = |t: &Transform2d| {
             if r.relative > t.s.abs() && r.relative > t.c.abs() {
                 0.0
@@ -411,7 +423,7 @@ impl<F: Application> System<F> {
             }
         };
         let (ta, tp) = (read(a), read(pa));
-        let offset = self.geometry(a).kind.0 == 7;
+        let offset = kind.0 == 7;
         let angle = rotation(&tp) - rotation(&ta);
         let change = tp.offset_1 - ta.offset_1;
         let mut t = Transform2d::IDENTITY;
@@ -422,7 +434,7 @@ impl<F: Application> System<F> {
         if offset {
             crate::construct::circle_centre::then_offset_1(&mut t, change);
         }
-        let mut copy = self.geometry(a).slots;
+        let mut copy = *a;
         copy.apply(view.state, &t, false, view.angular, view.epsilon, view.renorm);
         let moved = copy.read(view.state, view.angular, view.epsilon);
         t.then_translate(tp.translation() - moved.translation());
