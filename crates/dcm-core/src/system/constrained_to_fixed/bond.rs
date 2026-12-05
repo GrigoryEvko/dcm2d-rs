@@ -208,10 +208,10 @@ impl<F: Application> System<F> {
             1 => {
                 let globals = self.bond_globals();
                 let line = || Some(self.bond_geometry(g));
-                let b = BondData::new(line(), Some(self.bond_geometry(o)), None, true, 0.0, None, globals);
+                let mut b = BondData::new(line(), Some(self.bond_geometry(o)), None, true, 0.0, None, globals);
                 let a = BondData::new(line(), line(), None, true, 0.0, None, globals);
                 let mut t = Transform2d::IDENTITY;
-                if t_1d_1a(&b, &a, &mut t, None) == TStatus::Failed {
+                if t_1d_1a(&mut b, &a, &mut t, None) == TStatus::Failed {
                     return BondResult::Inconsistent;
                 }
                 self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d))
