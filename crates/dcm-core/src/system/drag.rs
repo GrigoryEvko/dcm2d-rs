@@ -426,14 +426,17 @@ impl<F: Application> System<F> {
             self.partitions[p].last_command = 0;
         }
         self.set_solving_mode(p, mode);
-        Some(self.drag(p, drags, option, undo_previous))
+        Some(self.drag(p, drags, option, false, undo_previous))
     }
 
-    /// `DCM2_idimension_system::drag(n, nodes, matrices, values, transformations, option, &result, false,
-    /// undo_previous, true)` (0x438850, notes section 72). The result is `true` if the partition used its plan again,
+    /// `DCM2_idimension_system::drag(n, nodes, matrices, values, transformations, option, &result, a8,
+    /// undo_previous, a10)` (0x438850, notes section 72). The result is `true` if the partition used its plan again,
     /// and the dragging result. O(n²) in the nodes, as the plan, plus the computes.
     ///
-    /// 1. The byte +2436 (compute the statuses) becomes 0, and the byte +2592 becomes the argument a8 (`false`). Then
+    /// `dynamic_evaluate` gives `(false, e_status != 2, true)`, and `old_transform_and_evaluate` (0x438fa0) gives
+    /// `(a8, false, false)`. The argument a10 acts only with the manager qword +2240 (step 6), which is 0 in the port.
+    ///
+    /// 1. The byte +2436 (compute the statuses) becomes 0, and the byte +2592 becomes the argument a8. Then
     ///    the validation: slot 270 (`equal_dist`) of a g node of the slice is the base function, which the original
     ///    does not call. A pattern reference node (the types 16 and 17) or a relative transform node (the type 26)
     ///    sends a debug message and gives `DCM_DRAG_FAILED`. The slice has none of these types. The result starts
@@ -475,11 +478,12 @@ impl<F: Application> System<F> {
         p: Id<Partition>,
         drags: &[Drag],
         option: i32,
+        a8: bool,
         undo_previous: bool,
     ) -> (bool, DraggingResult) {
         const FAILED: (bool, DraggingResult) = (false, DraggingResult::Failed);
         self.partitions[p].compute_statuses = false;
-        self.partitions[p].drag_a8 = false;
+        self.partitions[p].drag_a8 = a8;
         for drag in drags {
             let kind = self.geometry(drag.node).kind.0;
             assert!(
@@ -727,7 +731,7 @@ mod tests {
     fn the_drag_of_a_partition_with_no_drag_succeeds() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
-        assert_eq!(s.drag(p, &[], 0, true), (false, DraggingResult::Succeeded));
+        assert_eq!(s.drag(p, &[], 0, false, true), (false, DraggingResult::Succeeded));
         assert_eq!((s.partitions[p].last_command, s.partitions[p].e_status), (5, 1));
     }
 
@@ -735,10 +739,10 @@ mod tests {
     fn the_second_drag_with_no_reset_uses_the_plan_again() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
-        assert_eq!(s.drag(p, &[], 0, true), (false, DraggingResult::Succeeded));
+        assert_eq!(s.drag(p, &[], 0, false, true), (false, DraggingResult::Succeeded));
         assert_eq!(s.partitions[p].e_status, 1);
         // The partition is not reset: `prepare_drag` keeps the plan, and the result is `true`.
-        assert_eq!(s.drag(p, &[], 0, true), (true, DraggingResult::Succeeded));
+        assert_eq!(s.drag(p, &[], 0, false, true), (true, DraggingResult::Succeeded));
         assert_eq!((s.partitions[p].last_command, s.partitions[p].e_status), (5, 1));
         // `set_fully_incremental` gives each node of the three lists the bit 3 of +488.
         let q = &s.partitions[p];

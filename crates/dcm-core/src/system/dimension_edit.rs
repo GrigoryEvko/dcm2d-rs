@@ -15,7 +15,7 @@ use crate::measure::allowed::{GeometryFacts, allowed_two, n_constraints};
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, DirectedRecord, flags};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::move_to_list;
+use crate::model::list::{NodeList, move_to_list};
 
 /// The internal status `UNRESOLVED`.
 const UNRESOLVED: i32 = 1;
@@ -204,6 +204,20 @@ impl<F: Application> System<F> {
         g2: Id<GNode>,
         kind: ConstraintKind,
     ) -> Id<DNode> {
+        let list = self.partitions[p].dimensions;
+        self.new_d_node_in(list, ad, g1, g2, kind)
+    }
+
+    /// [`Self::new_d_node`] at the head of the list `list`: `DCM2_idimension_system::check` (0x2dcf90) gives the
+    /// system dimension list (+144) and the application pointer of `DCM_check_dimension`.
+    pub(super) fn new_d_node_in(
+        &mut self,
+        list: Id<NodeList<DNode>>,
+        ad: AppPtr,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> Id<DNode> {
         // `make_dimension_data` (0x405700): two nodes of one offset tree (`shares_offset_tree`, 0x76a180) get a
         // dimension data with no help point and the flag 0x01000000 (+120), with no callback.
         let shared = !matches!(kind.0, 16 | 26 | 78) && self.shares_offset_tree(g1, g2);
@@ -263,7 +277,6 @@ impl<F: Application> System<F> {
             equal_derivative: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
-        let list = self.partitions[p].dimensions;
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
         d
     }

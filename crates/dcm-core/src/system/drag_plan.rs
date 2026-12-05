@@ -37,6 +37,12 @@ const ORDER_DRAG: i32 = 10160;
 pub const DRAG_GENERAL: i32 = 0;
 /// The drag type 1 (`DCM_DT_TRANSLATION`): COMSOL gives it for a point (`DragTranslation`, notes section 6.7).
 pub const DRAG_TRANSLATION: i32 = 1;
+/// The internal drag type 8 of `old_transform_and_evaluate` (0x439160): a circle with a transform and a radius value
+/// more than the linear resolution. `dragging_radius` (0x42f270) is true for it.
+pub const DRAG_OLD_RADIUS: i32 = 8;
+/// The internal drag type 9 of `old_transform_and_evaluate` (0x439160): each other geometry. `apply_drag` (0x433fe0)
+/// gives it the path of the type 0.
+pub const DRAG_OLD_GENERAL: i32 = 9;
 
 /// The drag status 3: `apply_drag` constrained the node.
 pub const DRAG_APPLIED: i32 = 3;
@@ -301,7 +307,10 @@ impl<F: Application> System<F> {
             let g = drag.node;
             let kind = drag.transformation;
             assert!(
-                matches!(kind, DRAG_GENERAL | DRAG_TRANSLATION | DRAG_RADIUS),
+                matches!(
+                    kind,
+                    DRAG_GENERAL | DRAG_TRANSLATION | DRAG_RADIUS | DRAG_OLD_RADIUS | DRAG_OLD_GENERAL
+                ),
                 "the drag type {kind} in prepare_drag (0x436530) comes with task K.5"
             );
             // A general drag of a set that can move (slot 94, `unmovable(null)`) with one fixed member (`n_fixed`,
@@ -327,7 +336,13 @@ impl<F: Application> System<F> {
                 self.g_nodes[g].flags |= G_DRAG_IDENTITY;
             }
             if self.partitions[p].e_status == 0 {
-                self.init_drag(g, kind);
+                // The drag data of a member of a set keeps the type 8 only for a set of the geometry type 7, else it
+                // gets the type 0. The drag arrays keep the type 8.
+                let data_kind = match self.my_set(g) {
+                    Some(set) if kind == DRAG_OLD_RADIUS && self.geometry(set).kind.0 != 7 => DRAG_GENERAL,
+                    _ => kind,
+                };
+                self.init_drag(g, data_kind);
             }
             arrays.nodes.push(g);
             arrays.types.push(kind);
@@ -530,16 +545,18 @@ impl<F: Application> System<F> {
     /// A node with a type bit of 0xA703800 does not change. A node with no flag gets the drag status 4 and does not
     /// change if it cannot move (slot 94, `unmovable`), or if the spline count of the global data (+28) is not 0, its
     /// set has fixed members (`n_fixed`, +568), and a member of the set (from the head of the member list) is a fixed
-    /// spline (the type 5 with +140 equal to 0). Else the status 3 and the switch on the drag type: for the types 0
-    /// and 1 with no angular freedom (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. For
-    /// the type 1 with angular freedoms, [`Self::set_drag_translate`]. For the type 2, [`Self::set_drag_radius`] and
-    /// the bit 0x800000 of +488. The temporary view mode 0 of the original changes the view only with the manager
-    /// globals byte +19, which the mode 0 does not set.
+    /// spline (the type 5 with +140 equal to 0). Else the status 3 and the switch on the drag type: for the types 0,
+    /// 9, and 1 with no angular freedom (slot 83), [`Self::set_drag_position`]. For the types 0 and 9 with angular
+    /// freedoms, [`Self::set_drag_rotate`]. For the type 1 with angular freedoms, [`Self::set_drag_translate`]. For
+    /// the types 2 thru 4, [`Self::set_drag_radius`] and the bit 0x800000 of +488. For the type 8,
+    /// [`Self::set_drag_position`] and the same bit. The other types do nothing more. The temporary view mode 0 of the
+    /// original changes the view only with the manager globals byte +19, which the mode 0 does not set.
     ///
     /// # Panics
     ///
-    /// For a drag type other than 0, 1, and 2. Also where [`Self::set_drag_position`], [`Self::set_drag_rotate`],
-    /// [`Self::set_drag_translate`], and [`Self::set_drag_radius`] panic.
+    /// For the drag types 5 (`set_drag_offset_distance`) and 6 (`set_drag_scale`). Also where
+    /// [`Self::set_drag_position`], [`Self::set_drag_rotate`], [`Self::set_drag_translate`], and
+    /// [`Self::set_drag_radius`] panic.
     pub fn apply_drag_flagged(&mut self, g: Id<GNode>, kind: i32, flagged: bool) {
         if self.geometry(g).is_not_geometry() {
             return;
@@ -551,14 +568,20 @@ impl<F: Application> System<F> {
         self.set_drag_status(g, DRAG_APPLIED);
         let angular = angular_freedoms(self.geometry(g).kind.0) > 0;
         match kind {
-            DRAG_GENERAL | DRAG_TRANSLATION if !angular => self.set_drag_position(g, kind),
-            DRAG_GENERAL => self.set_drag_rotate(g),
+            DRAG_GENERAL | DRAG_OLD_GENERAL | DRAG_TRANSLATION if !angular => self.set_drag_position(g, kind),
+            DRAG_GENERAL | DRAG_OLD_GENERAL => self.set_drag_rotate(g),
             DRAG_TRANSLATION => self.set_drag_translate(g),
-            DRAG_RADIUS => {
+            DRAG_RADIUS..=4 => {
                 self.set_drag_radius(g, kind);
                 self.g_nodes[g].flags |= G_DRAG_VALUE;
             }
-            _ => panic!("the drag type {kind} in apply_drag (0x433fe0) comes with task K.5"),
+            DRAG_OLD_RADIUS => {
+                self.set_drag_position(g, kind);
+                self.g_nodes[g].flags |= G_DRAG_VALUE;
+            }
+            5 | 6 => panic!("the drag type {kind} in apply_drag (0x433fe0) comes with task K.5"),
+            // The default of the switch.
+            _ => {}
         }
     }
 
@@ -588,12 +611,12 @@ impl<F: Application> System<F> {
     /// - A circle with a drag type other than 8 gets a point partner: `make_drag_partner(POINT, true)`. Then
     ///   `DCM2_depth_root_seed_list::replace(node, partner)` (0x35c130) on the seed list +2640. The port does not keep
     ///   that list (refer to [`Self::set_minimum_move_depths`]), thus the replace has no effect.
+    /// - A circle with the drag type 8 becomes fixed (`set_fixed_state(0, 1)`).
     /// - The other geometry types do not change.
     ///
     /// # Panics
     ///
-    /// For a point with a set or with the byte +245 (`add_minimum_constraint`), and for the drag type 8 of a circle
-    /// (task K.5).
+    /// For a point with a set or with the byte +245 (`add_minimum_constraint`).
     pub fn set_drag_position(&mut self, g: Id<GNode>, kind: i32) {
         match self.geometry(g).kind.0 {
             0 => {
@@ -603,11 +626,8 @@ impl<F: Application> System<F> {
                 );
                 self.set_fixed_state(g, FixedState::FIXED, 1);
             }
+            2 if kind == DRAG_OLD_RADIUS => self.set_fixed_state(g, FixedState::FIXED, 1),
             2 => {
-                assert!(
-                    kind != 8,
-                    "set_drag_position (0x433db0) of a circle with the drag type 8 comes with task K.5"
-                );
                 self.make_drag_partner(g, GeometryKind::POINT, true);
             }
             _ => {}
@@ -654,8 +674,8 @@ impl<F: Application> System<F> {
     /// 1, or 2.
     ///
     /// A node with the drag status 4 gives 0. Else the switch on the geometry type: a point gets
-    /// `unfix_point_position`. A line with the drag type 1 gets [`Self::unfix_line_translate`], and with a drag type
-    /// other than 1 and 9 `unfix_line_rotate`. A circle (the
+    /// `unfix_point_position`. A line with the drag type 1 gets [`Self::unfix_line_translate`], with the drag type 9
+    /// [`Self::unfix_line_unspecified`], and with another drag type `unfix_line_rotate`. A circle (the
     /// types 2 and 12) with the drag type 2 gets [`Self::unfix_radius_freedom`], and with a drag type other than 2 and
     /// 8 [`Self::unfix_circle_position`] with `last`. An ellipse (the type 3) with the drag type 1 gets
     /// [`Self::unfix_ellipse_translate`], and with the drag type 0 or 9 [`Self::unfix_ellipse_rotate`]. A set (the
@@ -674,7 +694,8 @@ impl<F: Application> System<F> {
         let result = match (self.geometry(g).kind.0, kind) {
             (0, _) => self.unfix_point_position(g, last, unknown),
             (1, DRAG_TRANSLATION) => self.unfix_line_translate(g, unknown),
-            (1, k) if k != 9 => self.unfix_line_rotate(g, unknown),
+            (1, DRAG_OLD_GENERAL) => self.unfix_line_unspecified(g, unknown),
+            (1, _) => self.unfix_line_rotate(g, unknown),
             (2 | 12, DRAG_RADIUS) => self.unfix_radius_freedom(g, kind, last, unknown),
             (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
             (3, DRAG_TRANSLATION) => self.unfix_ellipse_translate(g, last, unknown),
