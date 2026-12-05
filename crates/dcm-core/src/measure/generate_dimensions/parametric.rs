@@ -21,7 +21,7 @@ use crate::construct::ellipse::{
 use crate::construct::geometry::BondGeometry;
 use crate::construct::parametric::{POINT_AND_TANGENT, POINT_ONLY, Wanted};
 use crate::construct::spline_root::{
-    CurveDerivatives, PN_DEFAULT, parametric_projected_line, parametric_projected_point,
+    CurveDerivatives, PN_DEFAULT, parametric_line_normal_tp, parametric_projected_line, parametric_projected_point,
 };
 use crate::measure::dimension_points::HelpVector;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
@@ -384,10 +384,14 @@ fn add_pair(
 /// The turning point of the path: `DCM2_gm_turning_point(a, hv, curve, hp, hv, hp, null)` (0x5cf0e0), or with
 /// `alternative` `DCM2_gm_normal_tp` (0x5d0780). O(k) in the iterations of the solve.
 ///
+/// `DCM2_gm_normal_tp` of a point is `point_turning_point`, thus the turning point. A line goes to the curve first:
+/// `DCM2_parametric_normal_tp(curve, hp, line, hv, hp, hv)` (0x783620, also for the type 19), whose line case is
+/// [`parametric_line_normal_tp`] (a failed solve gives 0 and changes nothing).
+///
 /// # Panics
 ///
-/// For `alternative` with a line or a circle (`DCM2_parametric_normal_tp`, 0x783620), and for the panics of
-/// [`curve_turning_point`].
+/// For `alternative` with a circle (the case 2 of `DCM2_parametric_normal_tp`, with `ellipse_normal_tp`), and for the
+/// panics of [`curve_turning_point`] and of the normal.
 fn path_turning_point(
     a: &BondGeometry,
     hv: &mut HelpVector,
@@ -395,13 +399,23 @@ fn path_turning_point(
     hp: &mut HelpParameter,
     alternative: bool,
 ) -> bool {
-    if alternative && a.kind != GeometryKind::POINT {
+    if !alternative || a.kind == GeometryKind::POINT {
+        return curve_turning_point(c, hp, a, hv);
+    }
+    if a.kind != GeometryKind::LINE {
         not_ported(&format!(
-            "DCM2_gm_normal_tp of the geometry type {} and a curve",
-            a.kind.0
+            "DCM2_parametric_normal_tp (0x783620) of the geometry type {} and the type {}",
+            c.g.kind.0, a.kind.0
         ));
     }
-    curve_turning_point(c, hp, a, hv)
+    match parametric_line_normal_tp(c.g, hp, a, c.limits(), c.globals, *hp) {
+        Some((h, v)) => {
+            *hp = h;
+            hv.new_vector(v);
+            true
+        }
+        None => false,
+    }
 }
 
 /// `DCM2_gm_turning_point` (0x5cf0e0) of a curve and a point, a line, or a circle `other`, with the help parameter

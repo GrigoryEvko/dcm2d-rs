@@ -168,11 +168,55 @@ impl<F: Application + Automatic> System<F> {
                 self.create_candidate_coin_or_tan(run, g1, g2, t, linear);
                 None
             }
-            18 => not_ported("create_candidate_normal", 0x29_b1e0),
+            18 => {
+                self.create_candidate_normal(run, g1, g2, tolerances);
+                None
+            }
             _ => None,
         };
         if let Some(d) = dimension {
             self.check_and_add_constraint(run, d, g1, g2);
+        }
+    }
+
+    /// `DCM2_idimension_system::create_candidate_normal(a, b, L, A)` (0x29b1e0). O(k) checks for k pairs.
+    ///
+    /// 1. The manager globals +88 and +96 get L and A of the candidates, then `DCM2_gm_generate_dimensions(G1, G2, h1,
+    ///    h2, 20, true)` (0x5aca50) gives the pairs of help points of the normal, then +88 and +96 get their values
+    ///    again.
+    /// 2. With option 10090 (`FAUTOCON_HELP_POINTS`) at 1, or one pair or less: each pair with L > |h1 − h2| (the
+    ///    vectors of slot 3 with `true`, `comisd` with `ja`) gives a NORMAL `DCM2_help_point_dimension` (the type 18).
+    ///    The help point of a geometry type more than 1 goes into it, and the dimension goes to
+    ///    `check_and_add_constraint(a, b)`.
+    ///
+    /// # Panics
+    ///
+    /// For the nearest pair of option 10090 off with two pairs or more (the slot 84 of each geometry, task C.1km), and
+    /// for the pairs of `DCM2_gm_generate_dimensions` that the port does not have.
+    fn create_candidate_normal(&mut self, run: &mut AutoconRun, a: Id<GNode>, b: Id<GNode>, tolerances: [f64; 2]) {
+        let [linear, angular] = tolerances;
+        let mut globals = self.bond_globals();
+        let view = globals.view;
+        globals.linear = linear;
+        globals.angular = angular;
+        globals.view.angular = angular;
+        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let (ka, kb) = (ga.kind.0, gb.kind.0);
+        let pairs = crate::measure::generate_dimensions::gm_generate_dimensions(&ga, &gb, 20, true, &globals);
+        if self.globals.options.get(AUTOCON_HELP_POINTS) != 1 && pairs.len() > 1 {
+            not_ported("the nearest pair of create_candidate_normal", 0x29_b1e0);
+        }
+        let ends: Vec<[HelpEnd; 2]> = pairs
+            .iter()
+            .map(|(h1, h2)| [HelpEnd::of(h1, &ga, &view), HelpEnd::of(h2, &gb, &view)])
+            .collect();
+        for [e1, e2] in ends {
+            let point = |e: HelpEnd| d3u::geom::Vec2::new(e.point[0], e.point[1]);
+            if crate::branch::jbe(linear, (point(e1) - point(e2)).length()) {
+                continue;
+            }
+            let help = [(ka > 1).then_some(e1), (kb > 1).then_some(e2)];
+            self.check_and_add_with_help(run, 18, help, a, b);
         }
     }
 

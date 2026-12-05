@@ -214,9 +214,6 @@ pub fn gm_generate_dimensions(
             .collect();
         return order(pairs, swapped);
     }
-    if alternative {
-        not_ported("the argument true");
-    }
     let view = &globals.view;
     let twice = |c: Vec2| Vec2::new(2.0 * c.x, 2.0 * c.y);
     let pairs: Vec<(Vec2, Vec2)> = match (switch_type(a.kind), b.kind.0) {
@@ -226,10 +223,14 @@ pub fn gm_generate_dimensions(
             let other = twice(b.value(view)) - q;
             vec![(p, q), (p, other)]
         }
+        (1, 2 | 12) if alternative => line_circle_normal(a, b, view),
         (1, 2 | 12) => {
             let (r, q, _) = gm_near_point_with_globals(a, b, globals.linear, globals);
             let other = twice(b.value(view)) - r;
             vec![(q, r), (q, other)]
+        }
+        (2, 2 | 12) if alternative => {
+            not_ported("generate_c_c (0x5abf30) with the argument true (generate_pa_pa of two ellipses)")
         }
         (2, 2 | 12) => {
             let (r, q, _) = gm_near_point_with_globals(a, b, globals.linear, globals);
@@ -238,7 +239,10 @@ pub fn gm_generate_dimensions(
             vec![(q, r), (q2, r), (q, r2), (q2, r2)]
         }
         (0, 3) => return order(point_ellipse(a, b, globals), swapped),
-        (1, 3) => return order(line_ellipse(a, b, globals), swapped),
+        (1, 3) => return order(line_ellipse(a, b, alternative, globals), swapped),
+        (2, 3) if alternative => {
+            not_ported("generate_c_e (0x5ac410) with the argument true (generate_pa_pa of two ellipses)")
+        }
         (2, 3) => return order(circle_ellipse(a, b, globals), swapped),
         _ => Vec::new(),
     };
@@ -347,22 +351,40 @@ fn point_ellipse(
         .collect()
 }
 
-/// The case of a line L and an ellipse E of `DCM2_gm_generate_dimensions` (0x5aca50, the switch case 1 with 3, the
-/// argument `false`). O(1).
+/// The case of a line and a circle of `DCM2_gm_generate_dimensions` (0x5aca50, the switch case 1 with 2 and 12) with
+/// the argument `true` (the normal of `create_candidate_normal`). O(1).
 ///
-/// With (A, B) of `DCM2_ellipse_vectors` and d the direction of L (slot 52 with `(true, true)`): s = (d.y, −d.x) and
-/// t = `atan2(B·s, A·s)`. The two pairs are at t and at t + π: the help parameter of E at the parameter, and the help
-/// vector of L at the projection of the point of E (slot 3 with `true`) onto L (`DCM2_gm_projected_point`). The
-/// function calls no turning point.
+/// With d the direction of the line (slot 52 with `(true, true)`), c the centre (slot 53), and r the radius (slot 54):
+/// the points of the circle c + r·d and c − r·d, and on the line their projections (`DCM2_ln_projected_point`). The
+/// pairs are (line, circle).
+fn line_circle_normal(line: &BondGeometry, circle: &BondGeometry, view: &ViewContext) -> Vec<(Vec2, Vec2)> {
+    let d = line.line_direction(view, true, true);
+    let c = circle.value(view);
+    let r = circle.radius(view);
+    let (near, far) = (c + d * r, c - d * r);
+    let project = |p: Vec2| crate::system::compute::ln_projected_point(p, line, view);
+    vec![(project(near), near), (project(far), far)]
+}
+
+/// The case of a line L and an ellipse E of `DCM2_gm_generate_dimensions` (0x5aca50, the switch case 1 with 3). O(1).
+///
+/// With (A, B) of `DCM2_ellipse_vectors` and d the direction of L (slot 52 with `(true, true)`): s = (d.y, −d.x), and
+/// with `alternative` (the normal) s becomes (s.y, −s.x). Then t = `atan2(B·s, A·s)`. The two pairs are at t and at
+/// t + π: the help parameter of E at the parameter, and the help vector of L at the projection of the point of E (slot
+/// 3 with `true`) onto L (`DCM2_gm_projected_point`). The function calls no turning point.
 fn line_ellipse(
     line: &BondGeometry,
     ellipse: &BondGeometry,
+    alternative: bool,
     globals: &BondGlobals,
 ) -> Vec<(GeneratedHelp, GeneratedHelp)> {
     let ctx = &globals.view;
     let (major, minor) = ellipse.ellipse_vectors(ctx);
     let d = line.line_direction(ctx, true, true);
-    let s = Vec2::new(d.y, -d.x);
+    let mut s = Vec2::new(d.y, -d.x);
+    if alternative {
+        s = Vec2::new(s.y, -s.x);
+    }
     let mut t = d3u::maths::atan2(minor.dot(s), major.dot(s));
     let mut pairs = Vec::with_capacity(2);
     for _ in 0..2 {
