@@ -72,6 +72,8 @@ pub struct TestApp {
     /// The code of `relative_transform_transform` for each relative transform pointer. A pointer with no code gets 0
     /// (specified).
     pub relative_transform_codes: HashMap<usize, i32>,
+    /// The matrix of `copy_transform` for each copy pointer. A pointer with no matrix gets the identity.
+    pub copy_transforms: HashMap<usize, [[f64; 3]; 3]>,
     /// The help point of each (dimension pointer, geometry pointer): the answer of `dimension_point`. A pair with no
     /// point gives `DCM_FALSE`. `dimension_point_update` changes it.
     pub dimension_points: RefCell<HashMap<(usize, usize), [f64; 2]>>,
@@ -338,6 +340,11 @@ impl GeometryProperty for TestApp {
         let matrix = self.relative_transforms.get(&r.addr()).copied().unwrap_or(identity);
         self.record(format!("relative_transform_transform({}) = {code}", r.addr()));
         (ffi::DCM_relative_transform_transform_return(code), matrix)
+    }
+    fn copy_transform(&self, copy: AppPtr, original: AppPtr) -> [[f64; 3]; 3] {
+        self.record(format!("copy_transform({}, {})", copy.addr(), original.addr()));
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        self.copy_transforms.get(&copy.addr()).copied().unwrap_or(identity)
     }
     fn size_start_value(&self, g: AppPtr) -> f64 {
         self.record(format!("size_start_value({})", g.addr()));

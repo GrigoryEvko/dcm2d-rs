@@ -111,8 +111,9 @@ impl<F: Application> System<F> {
     ///    status other than 12 and 13 does not change. A regenerated node (slot 126) does not change.
     /// 2. The status 12: `wd_to_ud_case_1`, then `wd_to_ud_case_2`, then `wd_to_ud_case_4`, until one gives `true`.
     /// 3. The status 13 and `well_defined_by_identicals`: [`Self::make_well_defined_and_supports`].
-    /// 4. Else T = `local_total_constraints` and F = the freedoms (+136). Slot 304 (`a_copy_g_node`) of a plain node
-    ///    gives `false`, and the port has no copy node. If F ≤ T and `really_well_defined`: the same as step 3.
+    /// 4. Else T = `local_total_constraints` and F = the freedoms (+136). For a copy node (slot 304, `a_copy_g_node`),
+    ///    F is the freedoms of `offset_and_copy_base` (slot 308) if that base is an ellipse. If F ≤ T and
+    ///    `really_well_defined`: the same as step 3.
     /// 5. Else the circle branch ([`Self::circle_well_defined_by_point`]).
     fn verify_solved_status(&mut self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>) {
         let geometry = self.geometry(g);
@@ -137,7 +138,15 @@ impl<F: Application> System<F> {
             return;
         }
         let total = self.local_total_constraints(g);
-        let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
+        let mut freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
+        // Slot 304 (`a_copy_g_node`) of a copy: the freedoms of `offset_and_copy_base` (slot 308, the offset root of the
+        // original) if that base is an ellipse.
+        if let Some(original) = self.g_nodes[g].copy_of {
+            let base = self.offset_root(original);
+            if self.geometry(base).kind == crate::model::kinds::GeometryKind::ELLIPSE {
+                freedoms = i32::try_from(self.g_nodes[base].freedoms).unwrap_or(i32::MAX);
+            }
+        }
         if freedoms <= total && self.really_well_defined(g) {
             self.make_well_defined_and_supports(g, flagged);
             return;

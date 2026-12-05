@@ -252,6 +252,10 @@ impl<F: Application> System<F> {
     ///    `erase_all`). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
     ///    that is not internal. Then the geometry (+208) goes, and the node leaves its list (`DCM2_node::erase`).
     pub(crate) fn erase_all_g_node(&mut self, g: Id<GNode>) {
+        // `DCM2_copy_g_node::erase` (slot 21, 0x31dba0): the copy leaves the list +200 of its original first.
+        if let Some(original) = self.g_nodes[g].copy_of {
+            super::erase::remove_first(&mut self.g_nodes[original].copies, &g);
+        }
         if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
             super::erase::remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
         }
@@ -335,6 +339,11 @@ impl<F: Application> System<F> {
         // `DCM2_conic_g_node_data::on_erase` (0x30ebb0): a control point of a conic erases the conic.
         if self.geometry(i).conic.is_some() && self.conic_has_control_point(i, g) {
             self.clear_conic_arrays(i, Some(g));
+            self.erase_all_g_node(i);
+            return;
+        }
+        // `DCM2_copy_g_node::on_erase` (0x31dc20): a copy of `g` (slot 302 gives `g`) gets slot 21.
+        if self.g_nodes[i].copy_of == Some(g) {
             self.erase_all_g_node(i);
         }
     }

@@ -626,6 +626,7 @@ impl<F: Application> System<F> {
             offset: None,
             conic: None,
             parametric: None,
+            copy_parametric: None,
             identity: None,
         };
         let [h1, h2] = stack;

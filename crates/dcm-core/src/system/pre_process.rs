@@ -134,8 +134,7 @@ impl<F: Application> System<F> {
     /// 21. `mark_unresolvable_arc_length_dimensions` (0x284d10): it acts only on the arc length d nodes (slot 218,
     ///     `arc_length_d_node`). Refer to `System::mark_unresolvable_arc_length_dimensions` (module `arc_length`).
     /// 22. `process_offset_dependees` (0x632840): it acts only on the type 15 (OFFSET).
-    /// 23. `process_copy_g_nodes` (0x632ad0): slot 304 (`a_copy_g_node`) is false and slot 26 (`glist`) is null for
-    ///     a node of the slice.
+    /// 23. `process_copy_g_nodes` (0x632ad0): refer to `System::process_copy_g_nodes` (module `copy`).
     /// 24. `preprocess_pp_aligned` (0x85b970): refer to [`Self::preprocess_pp_aligned`].
     /// 25. `process_arc_length_dimensions` (0x2871b0): it acts only on the type 31. Refer to
     ///     `System::process_arc_length_dimensions` (module `arc_length`).
@@ -166,6 +165,7 @@ impl<F: Application> System<F> {
         self.process_non_rigid_sets(p);
         self.mark_unresolvable_equal_distances(p);
         self.mark_unresolvable_arc_length_dimensions(p);
+        self.process_copy_g_nodes(p);
         self.preprocess_pp_aligned(p);
         self.process_arc_length_dimensions(p);
     }

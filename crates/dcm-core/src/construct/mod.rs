@@ -18,6 +18,7 @@
 //! - [`line_curve`]: the root of a line with a parametric partner (`DCM2_r_l_pa`)
 //! - [`line_intersection`]: the intersection of a line and a parametric curve (`DCM2_gm_intersection_point`)
 //! - [`parametric`]: the evaluator of a parametric curve of the application, through its evaluation cache
+//! - [`copy_parametric`]: the reads of the copy of a curve, through its original and the copy transform
 //! - [`pattern_star`]: the constructions of the bonds of a pattern star, also with an angle (`DCM2_t_1gp_1a`)
 //! - [`direction_point`]: the parameter of a curve with a given tangent direction (`DCM2_parametric_direction_point`)
 //! - [`derivative_points`]: the two parameters of two curves with equal curvatures (`DCM2_parametric_curvature_points`)
@@ -26,6 +27,7 @@
 pub mod bond;
 pub mod circle_centre;
 pub mod circle_three;
+pub mod copy_parametric;
 pub mod derivative_points;
 pub mod direction_point;
 pub mod dispatch;

@@ -278,6 +278,7 @@ impl<F: Application> System<F> {
                     callbacks: &self.app,
                     accuracy: self.globals.linear_accuracy,
                 }),
+            copy_parametric: self.copy_ref(g),
             identity,
         }
     }
@@ -312,6 +313,7 @@ impl<F: Application> System<F> {
             }),
             conic: None,
             parametric: None,
+            copy_parametric: None,
             identity: None,
         }
     }
