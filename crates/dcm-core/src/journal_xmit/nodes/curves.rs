@@ -645,7 +645,10 @@ impl<F: Application> Writer<'_, '_, F> {
     /// 227 (`snapped_parameter`, no effect), then a list that starts at the column 80: t, the three vectors, and the
     /// end of the list.
     fn write_sample(&mut self, g: Id<GNode>, t: f64) {
-        let view = self.s.bond_globals().view;
+        let view = crate::construct::geometry::ViewContext {
+            state: self.view(g).state,
+            ..self.s.bond_globals().view
+        };
         let values = self.s.bond_geometry(g).parametric_app_evaluator(
             &view,
             t,
@@ -683,7 +686,7 @@ impl<F: Application> Writer<'_, '_, F> {
             not_ported("the help vector of an end on a parametric curve (generate_sample_points, 0x340380)");
         };
         if data.internal_source.is_some() {
-            return end.help.parameter(self.s.globals.apply_state, true);
+            return end.help.parameter(self.view(g).state, true);
         }
         if data.kind.0 == 13 {
             not_ported("equal_distance_dimension_parameter of a parametric curve (generate_sample_points, 0x340380)");

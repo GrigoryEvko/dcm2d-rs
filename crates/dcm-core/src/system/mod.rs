@@ -596,7 +596,7 @@ pub struct AlignmentCounts {
 
 impl Partition {
     /// Make an empty partition: the constructor 0x63ed40, with the four g lists and the d list.
-    fn new(g_lists: &mut Arena<NodeList<GNode>>, d_lists: &mut Arena<NodeList<DNode>>) -> Self {
+    pub(crate) fn new(g_lists: &mut Arena<NodeList<GNode>>, d_lists: &mut Arena<NodeList<DNode>>) -> Self {
         Self {
             unknown: g_lists.insert(NodeList::new()),
             resolved: g_lists.insert(NodeList::new()),
