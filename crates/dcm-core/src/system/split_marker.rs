@@ -699,8 +699,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node in a set with no variable, an internal equal dimension, and a curve length on one node (task
-    /// B.5).
+    /// For an internal equal dimension and a curve length on one node (task B.5). A d node internal to a set gives no
+    /// `d_hit` ([`Self::all_con_hn_skips`]).
     fn point_walk(
         &mut self,
         data: &PointData,
@@ -737,10 +737,11 @@ impl<F: Application> System<F> {
                 continue;
             }
             let d = self.bonds[h].d_node;
-            // The original tests slot 262 (`internal_to_set`) only for a d node with no cf node (+128).
+            // The original tests slot 262 (`internal_to_set`) only for a d node with no cf node (+128): the walk goes
+            // to the other members through the set (`my_set`, below).
             let variable = self.v_variable_g(VNode::D(d)).is_some();
-            if !variable && self.internal_to_set(d) {
-                not_ported("all_con_hn of a d node in a set", 0x5d_f770);
+            if self.all_con_hn_skips(g, d, variable) {
+                continue;
             }
             if !self.point_d_hit(data, h) {
                 continue;

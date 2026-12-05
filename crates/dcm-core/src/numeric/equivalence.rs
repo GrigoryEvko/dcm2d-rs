@@ -645,7 +645,9 @@ impl<F: Application> System<F> {
     /// 5. Two ellipses: `equal_major_radius(a, b)` with the component 3 owned and `between_fixed_path_ok(b, a, 5)`,
     ///    then `equal_minor_radius(a, b)` with the component 4 and the bond type 6. Each gives the component the owner
     ///    of `a`.
-    /// 6. A set `b` with an angular `a` and the angle component of `b` owned walks the member list of the set.
+    /// 6. A set `b` with an angular `a` and the angle component of `b` owned walks the member list of the set (slot
+    ///    26, LABEL_24): the first member with active bonds that is angular and parallel or perpendicular to `a` gives
+    ///    the angle component of `b` the owner of the angle component of `a` (the wide model 15823).
     ///
     /// The offset data (slot 96) of each node of the slice is the base, which gives `false`.
     ///
@@ -654,8 +656,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the walk of step 6 (the port keeps no member list of a set here), and an equal size of one identity class
-    /// at `j` (`equal_equal_scalar`).
+    /// For an equal size of one identity class at `j` (`equal_equal_scalar`).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
@@ -737,12 +738,20 @@ impl<F: Application> System<F> {
                 }
             }
             // LABEL_24: a set `b` walks its member list (slot 26).
+            // The first member N with active bonds (the count +16 of the list +168) that is angular and parallel or
+            // perpendicular to `a` gives the angle component of `b` the owner of the angle component of `a`.
             if self.geometry(b).type_bit & SET_TYPE_BITS != 0 && self.an_angular_geometry(a) {
                 let c = usize::try_from(self.subdiagram_angle_component(s, b)).unwrap_or(usize::MAX);
-                assert!(
-                    !comp_owned(&s.fixed[k], c),
-                    "the member list (slot 26) of a set in remove_fixed_equivalence_with (0xabf460) is not in the port"
-                );
+                let moves = comp_owned(&s.fixed[k], c)
+                    && self.set_members(b).into_iter().any(|n| {
+                        self.g_nodes[n].bond_counts.0[0] != 0
+                            && self.an_angular_geometry(n)
+                            && (self.same_parallel_class(n, a) || self.perpendicular_classes(n, a))
+                    });
+                if moves {
+                    let owner = comp_owner(&s.fixed[j], usize::try_from(a_angle).unwrap_or(usize::MAX));
+                    set_comp_owner(s, Record::Fixed(k), c, owner);
+                }
             }
         }
     }
