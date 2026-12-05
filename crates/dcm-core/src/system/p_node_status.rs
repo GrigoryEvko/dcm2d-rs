@@ -317,23 +317,27 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::enquire_computed_help_parameter(g, &t)` (slot 198, 0x400930) of `d` in the apply state `state`:
     /// the parameter of the help point of the end of `g` (`DCM2_dim_end::parameter_value`, 0x389830: slot 4 of the help
-    /// object with `true`). The end is the first end if `g` is the g node of the first bond, else the second end if
-    /// `g` is the g node of the second bond. O(1).
+    /// object with `true`). The end is the first end if `g` is the g node of the first bond or the reference +256, else
+    /// the second end if `g` is the g node of the second bond or the reference +264 ([`Self::reference_ends`]). O(1).
+    ///
+    /// A bond on a copy of a geometry has the original at its reference, and [`Self::parametric`] gives that original
+    /// for a p node. The CAD session of the seed 18219 asks the end of such a reference.
     ///
     /// # Panics
     ///
-    /// For a `g` that is not the g node of a bond: the original then compares `g` with the g nodes +256 and +264 of the
-    /// d node, which the port does not have. Also for an end with no help parameter.
+    /// For a `g` that is not at an end: the original then gives 0 with no value, which no caller reads. Also for an
+    /// end with no help parameter.
     fn computed_help_parameter(&self, d: Id<DNode>, g: Id<GNode>, state: ApplyState) -> f64 {
         let node = &self.d_nodes[d];
         let [h1, h2] = node.bonds;
-        let i = if g == self.bonds[h1].g_node {
+        let [r1, r2] = self.reference_ends(d);
+        let i = if g == self.bonds[h1].g_node || g == r1 {
             0
-        } else if g == self.bonds[h2].g_node {
+        } else if g == self.bonds[h2].g_node || g == r2 {
             1
         } else {
             not_ported(
-                "enquire_computed_help_parameter of a g node that is not on a bond (the d node +256 and +264)",
+                "enquire_computed_help_parameter of a g node that is not at an end of the d node",
                 0x40_0930,
             )
         };

@@ -219,8 +219,7 @@ pub unsafe extern "C" fn DCM_reset_e(ds: *mut ffi::dimension_system, en: *mut ff
 }
 
 /// `DCM_reset_p(ds, pn)` (0x39ad00): the manager (0x693740) reads the node with no check. A pointer that is not a live
-/// p node stops the process. The reset of a live p node has no port: the system fails with a named panic (task B.2,
-/// part p).
+/// p node stops the process. Refer to `System::reset_p`.
 ///
 /// # Safety
 ///
@@ -230,7 +229,7 @@ pub unsafe extern "C" fn DCM_reset_p(ds: *mut ffi::dimension_system, pn: *mut ff
     const NAME: &str = "DCM_reset_p";
     let work = |system: &mut System<CApp>| {
         let p = p_node(system, NAME, pn);
-        panic!("the reset of the p node {p:?} (0x693740) comes with task B.2 (part p)");
+        system.reset_p(p);
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, (), work) }

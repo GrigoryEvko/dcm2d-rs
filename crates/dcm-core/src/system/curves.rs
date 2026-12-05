@@ -42,14 +42,36 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM_help_parameters(ds, d, values)` (0x39ab10): the two help parameters of `d`,
-    /// `DCM2_d_node::enquire_help_parameters` (0x4076f0).
+    /// `DCM_help_parameters(ds, d, values)` (0x39ab10): the result and the two help parameters of `d`. O(1).
     ///
-    /// # Panics
+    /// `dimension_system::help_parameters` (0x3a5500) calls `DCM2_d_node::enquire_help_parameters` (0x4076f0) through
+    /// the manager (0x692b90). That function takes the dimension data of the node (slot 40, also for an r node) and
+    /// writes `dimension_parameter(true)` (0x384810), then `dimension_parameter(false)`. Each one is slot 15 of the data
+    /// (`DCM2_dimension_data::help_parameter`, 0x37fdf0) on the dim end +32 (true, the end 0 of the port) or +40
+    /// (false, the end 1). The result is slot 6 of the data (`single_geometry`), which is 0 for `DCM2_dimension_data`
+    /// (0x3124f0). The port makes no `DCM2_single_geometry_dimension_data`, thus the result is always 0.
     ///
-    /// Always: the port has no help parameters yet (task B.3).
-    pub fn help_parameters(&mut self, d: HelpDimension) -> ! {
-        let _ = d;
-        not_ported("DCM_help_parameters", 0x39_ab10)
+    /// A dim end with a help object gives `DCM2_dim_end::help_parameter` (0x389800), thus
+    /// `frustum_dimension_parameter` (0x386340). The manager globals byte +146 is set only while the journal or the
+    /// transmit file is written, thus the value is slot 4 of the help object (`parameter(true)`) with no callback: the
+    /// parameter of a help parameter (0x61b340), and 0.0 for a help vector (0x619b50). A missing dim end or a dim end
+    /// with no help object writes no value into the local of `dimension_parameter`, and the original then copies an
+    /// unset stack value. That value is `None` here. The PGM conversion
+    /// (`DCM2_internal_to_external_parameter_conversion`, 0x6992e0) does not change the values: the method writes the
+    /// values that it read before the conversion back.
+    #[must_use]
+    pub fn help_parameters(&self, d: HelpDimension) -> (i32, [Option<f64>; 2]) {
+        let v = match d {
+            HelpDimension::D(d) => super::nodes::VNode::D(d),
+            HelpDimension::R(r) => super::nodes::VNode::R(r),
+        };
+        let data = self.data(v);
+        let state = self.globals.apply_state;
+        let value = |i: usize| match (&data.parameters[i], &data.vectors[i]) {
+            (Some(end), _) => Some(end.help.parameter(state, true)),
+            (None, Some(_)) => Some(0.0),
+            (None, None) => None,
+        };
+        (0, [value(0), value(1)])
     }
 }

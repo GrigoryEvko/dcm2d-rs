@@ -562,9 +562,13 @@ pub unsafe extern "C" fn DCM_help_parameter(
 /// `DCM_help_parameters(ds, dn, values)` (0x39ab10): the two help parameters of `dn`. Refer to
 /// `System::help_parameters` of the core.
 ///
+/// The original always writes the two values. For an end with no help object it writes an unset stack value: the port
+/// writes 0.0 there.
+///
 /// # Safety
 ///
-/// `ds` must be a live system of this library. `dn` must be a live node of the system.
+/// `ds` must be a live system of this library. `dn` must be a live node of the system. `values` must have room for
+/// two values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_help_parameters(
     ds: *mut ffi::dimension_system,
@@ -572,10 +576,13 @@ pub unsafe extern "C" fn DCM_help_parameters(
     values: *mut f64,
 ) -> c_int {
     const NAME: &str = "DCM_help_parameters";
-    let _ = values;
     let work = |system: &mut System<CApp>| -> c_int {
         let d = help_dimension(system, NAME, dn);
-        system.help_parameters(d)
+        let (result, parameters) = system.help_parameters(d);
+        let parameters = parameters.map(|v| v.unwrap_or(0.0));
+        // SAFETY: the caller gives room for two values at `values`.
+        unsafe { core::ptr::copy_nonoverlapping(parameters.as_ptr(), values, 2) };
+        result
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, 0, work) }

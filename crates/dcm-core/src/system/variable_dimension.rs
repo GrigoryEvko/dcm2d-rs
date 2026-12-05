@@ -188,15 +188,25 @@ impl<F: Application> System<F> {
     /// 2. If the d node has a cf node (+128), slot 309 (`variable_g`, 0x287b90) gives its variable. A distance
     ///    variable ([`Self::dimension_distance_variable`]) with the start sign 1 gives −m.
     ///
+    /// The type 46 first takes the p node P of the d node (`DCM2_g_node::parameter_node(d)`, 0x854dc0, of the g node
+    /// of the first bond). A P that is not fixed (+248 is not 0) also goes to `DCM2_v_node::required_value`.
+    ///
     /// # Panics
     ///
-    /// For the type 46: the p node branch of `required_value` comes with task K.6c. Also for the panics of
+    /// For the type 46 with a fixed P or with no P: the walk of the p nodes +152 and the callback `dimension_parameter`
+    /// of the end of the last p node come with task K.6c. Also for the panics of
     /// [`Self::d_measured_value_in_present_state`].
     pub fn d_required_value(&mut self, d: Id<DNode>) -> Option<f64> {
-        assert!(
-            self.d_nodes[d].kind.0 != TYPE_46,
-            "the p node branch of DCM2_d_node::required_value (0x415130) for the type 46 comes with task K.6c"
-        );
+        if self.d_nodes[d].kind.0 == TYPE_46 {
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            let free = self
+                .g_parameter_node(first, d)
+                .is_some_and(|p| self.p_nodes.nodes[p].fixed != super::nodes::FixedState::FIXED);
+            assert!(
+                free,
+                "the fixed p node branch of DCM2_d_node::required_value (0x415130) for the type 46 comes with task K.6c"
+            );
+        }
         let (measured, m) = self.d_measured_value_in_present_state(d);
         if !measured {
             return None;
