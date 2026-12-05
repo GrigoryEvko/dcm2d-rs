@@ -47,7 +47,7 @@ use super::nodes::GNode;
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::construct::bond::{BondGlobals, POSITION_TYPE_BITS};
-use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::construct::geometry::BondGeometry;
 use crate::construct::pattern_star::{ParallelRoot, make_parallel};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -178,20 +178,24 @@ fn new_point(position: Vec2) -> BondGeometry<'static> {
 ///
 /// Two geometries of the same type give `DCM2_geometry::identical(g1, g2, L, A, false)`. Else the geometry of the
 /// smaller type must be a point (else `false`): L is more than its distance to the other geometry
-/// (`DCM2_gm_distance_to_point` for a line, a circle, and the type 12, `comisd` with `ja`). The other types give the
-/// distance 999.
+/// (`DCM2_gm_distance_to_point` for a line, a circle, and the type 12, `comisd` with `ja`). An ellipse gives
+/// `DCM2_ellipse_coincident_to_point(p, E, L)` (0x445eb0,
+/// [`super::partition::measures::ellipse_coincident_to_point`]). The other types give the
+/// distance 999. `globals` are the globals of the geometries, for the projection onto an ellipse.
 ///
 /// # Panics
 ///
-/// For an ellipse or an offset ellipse (the types 3 and 19) at a point.
+/// For an offset ellipse (the type 19) at a point (`DCM2_offset_ellipse_distance_to_point`), and for the panics of the
+/// projection onto an ellipse.
 #[must_use]
 pub fn geometries_coincident(
     g1: &BondGeometry,
     g2: &BondGeometry,
     linear: f64,
     angular: f64,
-    ctx: &ViewContext,
+    globals: &BondGlobals,
 ) -> bool {
+    let ctx = &globals.view;
     if g1.kind == g2.kind {
         return rig::identical(g1, g2, linear, angular, ctx);
     }
@@ -202,9 +206,10 @@ pub fn geometries_coincident(
     let p = point.value(ctx);
     let distance = match other.kind.0 {
         1 | 2 | 12 => crate::measure::geometries::gm_distance_to_point(p, other, ctx),
-        3 | 19 => panic!(
-            "DCM2_geometries_coincident (0x5c4ab0) of an ellipse and a point in DCM2_effectively_fixed comes with task \
-             B.5"
+        3 => return super::partition::measures::ellipse_coincident_to_point(p, other, linear, globals),
+        19 => panic!(
+            "DCM2_geometries_coincident (0x5c4ab0) of an offset ellipse and a point (DCM2_offset_ellipse_distance_to_point) \
+             in DCM2_effectively_fixed comes with task B.5"
         ),
         _ => 999.0,
     };
@@ -359,7 +364,7 @@ pub fn update_freedom(
     }
     if a2 {
         if info.position {
-            if !geometries_coincident(info.geometry(), a1, g.linear, g.angular, &g.view) {
+            if !geometries_coincident(info.geometry(), a1, g.linear, g.angular, g) {
                 info.inconsistent = true;
                 return true;
             }
@@ -692,6 +697,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::construct::geometry::ViewContext;
     use crate::model::arena::Arena;
     use crate::model::view::ApplyState;
 
@@ -837,9 +843,30 @@ mod tests {
         let g = globals();
         let point = new_point(Vec2::new(3.0, 0.0));
         let line = new_line(Vec2::ZERO, Vec2::new(2.0, 0.0));
-        assert!(geometries_coincident(&point, &line, g.linear, g.angular, &g.view));
-        assert!(geometries_coincident(&line, &point, g.linear, g.angular, &g.view));
+        assert!(geometries_coincident(&point, &line, g.linear, g.angular, &g));
+        assert!(geometries_coincident(&line, &point, g.linear, g.angular, &g));
         let off = new_point(Vec2::new(3.0, 1.0));
-        assert!(!geometries_coincident(&off, &line, g.linear, g.angular, &g.view));
+        assert!(!geometries_coincident(&off, &line, g.linear, g.angular, &g));
+    }
+
+    /// `DCM2_geometries_coincident` of a point and an ellipse goes to `DCM2_ellipse_coincident_to_point`: a point on
+    /// the ellipse coincides, a point off it does not, in the two orders.
+    #[test]
+    fn a_point_is_coincident_with_an_ellipse_through_it() {
+        let g = globals();
+        let ellipse = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(1.0, 2.0),
+                direction: Vec2::new(0.0, 1.0),
+                major_radius: 3.0,
+                minor_radius: 1.0,
+            },
+        );
+        let on = new_point(Vec2::new(1.0, 5.0));
+        assert!(geometries_coincident(&on, &ellipse, g.linear, g.angular, &g));
+        assert!(geometries_coincident(&ellipse, &on, g.linear, g.angular, &g));
+        let off = new_point(Vec2::new(1.5, 5.0));
+        assert!(!geometries_coincident(&off, &ellipse, g.linear, g.angular, &g));
     }
 }

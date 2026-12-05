@@ -654,11 +654,17 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_spline_changed", write, || self.app.spline_changed(g));
     }
 
-    /// `DCM2_application_frustum::spline_update(g, mask)` (0x545960). The journal lines write the mask with
-    /// `spline_mask`, which has no port.
+    /// `DCM2_application_frustum::spline_update(g, mask)` (0x545960): the two lines `( %g [ BITS ] )`. The mask goes
+    /// through `spline_mask` (0x669770), which writes the names of the set bits 0 thru 24 (`DCM_bs_data_mask`) with
+    /// `|` between them.
     pub(crate) fn spline_update(&self, g: AppPtr, mask: u32) {
-        self.unported("DCM_spline_update");
-        self.app.spline_update(g, mask);
+        /// The bits that `spline_mask` reads: 0 thru 24.
+        const SPLINE_MASK_BITS: u32 = 0x1FF_FFFF;
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(g.addr())
+                .bits(mask & SPLINE_MASK_BITS, texts::DCM_bs_data_mask);
+        };
+        self.same_lines("DCM_spline_update", write, || self.app.spline_update(g, mask));
     }
 }
 
@@ -713,9 +719,20 @@ impl<F: Application> AppFrustum<F> {
 
 /// The callbacks of [`HelpParameters`].
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::dimension_parameter` (0x545cc0): `( %d %g )`, then `( %d %g ) : t`.
     pub(crate) fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64 {
-        self.unported("DCM_dimension_parameter");
-        self.app.dimension_parameter(d, g)
+        let mut call = self.frustum("DCM_dimension_parameter");
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(d.addr()).pointer(g.addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "dimension_parameter");
+        let t = self.app.dimension_parameter(d, g);
+        call.line(|l| {
+            write(l);
+            l.returning().double(t);
+        });
+        t
     }
 
     pub(crate) fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
@@ -763,9 +780,10 @@ impl<F: Application> AppFrustum<F> {
         self.app.parametric_period(g)
     }
 
+    /// `DCM2_application_frustum::parametric_direction` (0x5442c0): `( %out %g )`, then `( &( x y ) %g )`, as
+    /// `DCM_point_point`.
     pub(crate) fn parametric_direction(&self, g: AppPtr) -> [f64; 2] {
-        self.unported("DCM_parametric_direction");
-        self.app.parametric_direction(g)
+        self.vector_out("DCM_parametric_direction", g, || self.app.parametric_direction(g))
     }
 
     pub(crate) fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
@@ -825,14 +843,37 @@ impl<F: Application> AppFrustum<F> {
         self.app.parametric_undo_regenerate(g)
     }
 
+    /// `DCM2_application_frustum::offset_orientation` (the journal lines `( %offset %parent )`, then
+    /// `: DCM_offset_side`).
     pub(crate) fn offset_orientation(&self, offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side {
-        self.unported("DCM_offset_orientation");
-        self.app.offset_orientation(offset, parent)
+        let mut call = self.frustum("DCM_offset_orientation");
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(offset.addr()).pointer(parent.addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "offset_orientation");
+        let side = self.app.offset_orientation(offset, parent);
+        call.line(|l| {
+            write(l);
+            l.returning().enumeration(texts::DCM_offset_side(side.0), side.0);
+        });
+        side
     }
 
+    /// `DCM2_application_frustum::offset_distance` (the journal lines `( %offset %parent )`, then `: distance`).
     pub(crate) fn offset_distance(&self, offset: AppPtr, parent: AppPtr) -> f64 {
-        self.unported("DCM_offset_distance");
-        self.app.offset_distance(offset, parent)
+        let mut call = self.frustum("DCM_offset_distance");
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(offset.addr()).pointer(parent.addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "offset_distance");
+        let distance = self.app.offset_distance(offset, parent);
+        call.line(|l| {
+            write(l);
+            l.returning().double(distance);
+        });
+        distance
     }
 
     pub(crate) fn update_offset_data(
@@ -997,9 +1038,16 @@ impl<F: Application> AppFrustum<F> {
 
 /// The callbacks of [`Equations`].
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::variable_start_value` (0x546490): `( %v )`, then `( %v ) : value`.
     pub(crate) fn variable_start_value(&self, v: AppPtr) -> f64 {
-        self.unported("DCM_variable_start_value");
-        self.app.variable_start_value(v)
+        self.one_pointer(
+            "DCM_variable_start_value",
+            v,
+            || self.app.variable_start_value(v),
+            |l, &value| {
+                l.double(value);
+            },
+        )
     }
 
     /// Measured in a COMSOL journal: `DCM_variable_dist_start_sign ( %v )`, the comment of the default, then
@@ -1240,9 +1288,22 @@ impl<F: Application> AppFrustum<F> {
         answer
     }
 
+    /// `DCM2_application_frustum::scale_direction` (0x5421c0): the journal lines `( %out %set )`, then `( &( x y ) %set
+    /// ) : DCM_scaling_direction_return` with the vector that the application wrote (the default writes zeros).
     pub(crate) fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {
-        self.unported("DCM_scale_direction");
-        self.app.scale_direction(set)
+        let mut call = self.frustum("DCM_scale_direction");
+        let out = [0.0_f64; 2];
+        call.line(|l| {
+            l.pointer(out.as_ptr().addr()).pointer(set.addr());
+        });
+        self.default_comment(&call, "scale_direction");
+        let answer = self.app.scale_direction(set);
+        call.line(|l| {
+            let (kind, vector) = answer;
+            l.vector(&vector).pointer(set.addr()).returning();
+            l.enumeration(texts::DCM_scaling_direction_return(kind.0), kind.0);
+        });
+        answer
     }
 
     pub(crate) fn size_start_value(&self, g: AppPtr) -> f64 {
@@ -1261,9 +1322,20 @@ impl<F: Application> AppFrustum<F> {
     ///
     /// # Panics
     ///
-    /// If the journal is open: the lines of the two calls have no port (task B.7, part a).
+    /// If the journal is open and the application answers: the lines of `DCM_update_conic` have no port (task B.7, part
+    /// a).
     pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
-        self.unported("DCM_conic_update");
+        /// The bits that `conic_mask` (0x66a6f0) reads: 0 thru 10.
+        const CONIC_MASK_BITS: u32 = 0x7FF;
+        // `DCM2_application_frustum::conic_update` (0x545b10): the two lines `( %g [ BITS ] )`, with the names of
+        // `DCM_conic_data_mask`. The call of `DCM_update_conic` of the application comes between them.
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(g.addr())
+                .bits(mask & CONIC_MASK_BITS, texts::DCM_conic_data_mask);
+        };
+        let mut callback = self.frustum("DCM_conic_update");
+        callback.line(write);
+        self.default_comment(&callback, "conic_update");
         let answer = self.app.conic_update(g, mask);
         if answer.is_some() {
             let call = self.journal.call("DCM_update_conic", self.journal_system());
@@ -1272,6 +1344,7 @@ impl<F: Application> AppFrustum<F> {
                 "the journal lines of DCM_update_conic in the callback DCM_conic_update have no port (task B.7, part a)"
             );
         }
+        callback.line(write);
         answer
     }
 

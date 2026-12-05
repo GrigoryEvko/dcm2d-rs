@@ -21,9 +21,9 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::Partition;
 use dcm_oracle::frustum::observe_callbacks;
 use dcm_oracle::lists::{PartitionSteps, original_partitions};
-use dcm_oracle::port::PortRunner;
+use dcm_oracle::port::{PortRunner, without_registration};
 use dcm_oracle::scenario::Step as ScenarioStep;
-use dcm_oracle::{Oracle, Runner, Scenario, acquire};
+use dcm_oracle::{Oracle, Runner, Scenario, acquire, first_difference};
 
 /// The name of the abort callback.
 const ABORT_DCM: &str = "abort_dcm";
@@ -186,4 +186,34 @@ fn the_abort_tests_of_each_step_of_the_first_solve() {
         }
     }
     assert!(different.is_empty(), "the abort tests are different in {different:?}");
+}
+
+/// A weighted standard drag (`DCM_WEIGHTED_STANDARD_SOLVE`, the partition mode 3) of one point of a chain of two
+/// distances, with the abort tests on. In the mode 3, `set_depths` (0x63a110) does an abort test before the depth of
+/// each listed node (api seed 3949).
+const WEIGHTED_DRAG: &str = r#"{"name":"abort_weighted_drag","description":"A weighted standard drag of a point.",
+"callbacks":["abort_dcm"],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,0.0]},{"id":3,"point":[1.0,1.0]}],
+"dimensions":[{"id":10,"type":"DCM_DISTANCE","value":1.0,"geometry":[1,2]},{"id":11,"type":"DCM_DISTANCE","value":1.0,
+"geometry":[2,3]}],"steps":[{"op":"set_option","option":"DCM_OP_ABORT_ON"},{"op":"add_all"},{"op":"fix","id":1},
+{"op":"evaluate"},{"op":"call","function":"DCM_old_transform_and_evaluate3","args":[{"nodes":[3]},{"matrices":[[[1.0,
+0.0,0.1],[0.0,1.0,0.2],[0.0,0.0,1.0]]]},{"doubles":[0.0]},{"enums":["DCM_DT_TRANSLATION"]},{"enum":
+"DCM_DRAG_POSSIBLE"},{"enum":"DCM_WEIGHTED_STANDARD_SOLVE"}]}]}"#;
+
+/// The port gives the callbacks of the original, with each abort test, in the drag of [`WEIGHTED_DRAG`].
+#[test]
+fn the_weighted_drag_gives_the_abort_tests_of_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let scenario = Scenario::from_json(WEIGHTED_DRAG).expect("read the scenario");
+    let original = without_registration(
+        &Runner::original(&oracle)
+            .run(&scenario)
+            .expect("run the scenario on the original"),
+    );
+    let port = PortRunner.run(&scenario).expect("run the scenario on the port");
+    assert!(port.stop.is_none(), "the port stopped: {:?}", port.stop);
+    if let Some(difference) = first_difference(&original, &port.log) {
+        panic!("the drag is different from the original\n{difference}");
+    }
 }

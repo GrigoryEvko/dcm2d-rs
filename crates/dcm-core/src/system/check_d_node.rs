@@ -540,6 +540,20 @@ impl<F: Application> System<F> {
         self.zero_transform(original);
     }
 
+    /// The step of `check_d_node` (0x2db8a0) after each measure in a jiggled state (the states 6, 7, and 9): the state
+    /// 0 (`set_apply_transforms`), then [`Self::regenerate_for_check`] of the ends. Thus a regenerated spline or conic
+    /// gets its "computed" copy of the state 0 again, and the shape of the solve of the check does not stay after the
+    /// check. O(n) in the control points.
+    ///
+    /// `gdb` measured the API model of the seed 3766: four `DCM2_conic::set_from_computed` (0x306be0) in one check of
+    /// a PARALLEL of a line and a conic (the states 6, 0, 7, and 0). After the check, the axis direction of the conic
+    /// is (0, −1) again.
+    fn reset_after_check_measure(&mut self, p: Id<Partition>, g1: Id<GNode>, g2: Id<GNode>) {
+        self.set_apply_transforms(p, ApplyState(0));
+        self.regenerate_for_check(Some(g1));
+        self.regenerate_for_check(Some(g2));
+    }
+
     /// `DCM2_idimension_system::check_d_node(d)` (0x2db8a0) in the partition `p`, for the d node of a check on two
     /// geometries. The result is a `DCM_check_result` value. O(1) plus the measures.
     ///
@@ -568,7 +582,10 @@ impl<F: Application> System<F> {
     ///    active bond of two (the counter +16 of the list +168 is 1 and the list has two nodes), no active cf, and
     ///    a line at the other end of its first bond.
     ///
-    /// The byte +139 of the g2 globals (set around the regenerate steps) has no reader in the port.
+    /// Each measure in the states 6, 7, and 9 comes after [`Self::regenerate_for_check`] of the ends, and each return to
+    /// the state 0 after such a measure (also after a measure that fails) comes before a regenerate of the ends again
+    /// ([`Self::reset_after_check_measure`]). The byte +139 of the g2 globals (set around the regenerate steps) has no
+    /// reader in the port.
     ///
     /// # Panics
     ///
@@ -622,10 +639,10 @@ impl<F: Application> System<F> {
         self.regenerate_for_check(Some(v4));
         self.regenerate_for_check(Some(v5));
         let Some(v70) = self.check_measure(d) else {
-            self.set_apply_transforms(p, ApplyState(0));
+            self.reset_after_check_measure(p, v4, v5);
             return super::check::UNKNOWN;
         };
-        self.set_apply_transforms(p, ApplyState(0));
+        self.reset_after_check_measure(p, v4, v5);
         // The last command 9 with option 10110 off: m3 in the state 7 (0x2dc710), then the state 0. `false` gives 1 in
         // the state 0.
         let v71 = if last_9 && !self.globals.options.flag(super::autoconstrain::AUTOCON_V49) {
@@ -633,10 +650,10 @@ impl<F: Application> System<F> {
             self.regenerate_for_check(Some(v4));
             self.regenerate_for_check(Some(v5));
             let Some(m) = self.check_measure(d) else {
-                self.set_apply_transforms(p, ApplyState(0));
+                self.reset_after_check_measure(p, v4, v5);
                 return super::check::UNKNOWN;
             };
-            self.set_apply_transforms(p, ApplyState(0));
+            self.reset_after_check_measure(p, v4, v5);
             Some(m)
         } else {
             None
@@ -662,7 +679,7 @@ impl<F: Application> System<F> {
             let Some(v71) = self.check_measure(d) else {
                 return super::check::UNKNOWN;
             };
-            self.set_apply_transforms(p, ApplyState(0));
+            self.reset_after_check_measure(p, v4, v5);
             if differs(v69, v71) {
                 // The angular types give v50 (0x2dc6e9), and the other types 0 without v50 or 1 with v50
                 // (0x2dc875 and 0x2dcf81).

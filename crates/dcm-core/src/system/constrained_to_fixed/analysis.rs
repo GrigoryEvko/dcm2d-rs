@@ -536,10 +536,10 @@ impl<F: Application> System<F> {
                         continue;
                     }
                     let coincident = self.bonds[c].d_node;
-                    let view = self.bond_globals().view;
+                    let globals = self.bond_globals();
                     let r = self.globals.resolutions;
                     let (l, p) = (self.bond_geometry(line), self.bond_geometry(point));
-                    if geometries_coincident(&l, &p, r.linear, r.angular, &view) {
+                    if geometries_coincident(&l, &p, r.linear, r.angular, &globals) {
                         count += 1;
                         self.ctf_prune_pl(&mut pruner, [tangent, coincident], [point, line], count);
                     }
@@ -574,7 +574,8 @@ impl<F: Application> System<F> {
         [point, line]: [Id<GNode>; 2],
         count: i32,
     ) {
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let r = self.globals.resolutions;
         let p = self.bond_geometry(point).value(&view);
         let u = self.bond_geometry(line).line_direction(&view, true, true).normalised();
@@ -594,7 +595,7 @@ impl<F: Application> System<F> {
                     pruner.state = PlState::Point(x);
                     pruner.flagged.insert(tangent);
                     pruner.flagged.insert(coincident);
-                } else if geometries_coincident(&kept, &new, r.linear, r.angular, &view)
+                } else if geometries_coincident(&kept, &new, r.linear, r.angular, &globals)
                     && !pruner.flagged.contains(&coincident)
                 {
                     self.ctf_prune_14(coincident);
@@ -602,7 +603,7 @@ impl<F: Application> System<F> {
             }
             PlState::Point(x) => {
                 let kept = BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: x });
-                if geometries_coincident(&kept, &new, r.linear, r.angular, &view) {
+                if geometries_coincident(&kept, &new, r.linear, r.angular, &globals) {
                     self.ctf_prune_14(coincident);
                     if count > 1 && !pruner.flagged.contains(&tangent) {
                         self.ctf_prune_14(tangent);

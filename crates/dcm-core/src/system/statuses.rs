@@ -1576,16 +1576,23 @@ impl<F: Application> System<F> {
         let _ = p;
     }
 
-    /// `angle_underconstrained_line(line)` (0x62e570): a free line with no parent, no active constraint function, and
-    /// no set, whose active bonds are none, or one COINCIDENT bond to a point. O(b) in the bonds of the line.
+    /// `angle_underconstrained_line(line)` (0x62e570): a line with no split parent (slot 48), no active constraint
+    /// function, the global fixed state 2 (free), and no set, whose active bonds (`store_all_active`) are none, or one
+    /// COINCIDENT bond to a point. O(b) in the bonds of the line.
+    ///
+    /// Only the active bonds count: measured with `gdb` in the api seed 3603 (`DCM_autodimension2`), the lines 11 and
+    /// 15 have an angle and two coincidences, and after the solve each gets the bit 0x10000 at +488.
     fn angle_underconstrained_line(&self, g: Id<GNode>) -> bool {
-        let node = &self.g_nodes[g];
-        if node.fixed.0 != 2 {
+        if self.split_parent(g).is_some()
+            || self.n_active_cf(g) != 0
+            || self.global_fixed_state(g) != 2
+            || self.my_set(g).is_some()
+        {
             return false;
         }
-        let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);
-        let Some(&first) = bonds.first() else { return true };
-        let h = &self.bonds[first];
+        let bonds = self.active_bonds(g);
+        let Some(&top) = bonds.last() else { return true };
+        let h = &self.bonds[top];
         let partner_is_point = h
             .pair
             .is_some_and(|pair| self.geometry(self.bonds[pair].g_node).kind.0 == 0);
@@ -2351,5 +2358,48 @@ mod tests {
         s.g_nodes[set].s_status[k] = 1;
         s.set_set_status(set);
         assert!(points.iter().all(|&p| s.g_nodes[p].status == G_OVER_DEFINED));
+    }
+
+    /// `angle_underconstrained_line` (0x62e570) reads only the active bonds of the line. A free line with an angle and
+    /// two coincidences gets the bit 0x10000 when no bond is active, or when the only active bond is a coincidence
+    /// with a point (the lines 11 and 15 of the api seed 3603).
+    #[test]
+    fn only_the_active_bonds_decide_the_angle_underdefined_line() {
+        use dcm_types::enums::DType;
+        let shapes = [
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 1.0], [0.6, -1.3])),
+            (3, Shape::Point([0.0, 1.0])),
+            (4, Shape::Point([0.6, -0.3])),
+        ];
+        let (mut s, g) = solved(&shapes);
+        s.app.dimensions.extend([
+            (10, (DType::Angle, 1.0)),
+            (11, (DType::Coincident, 0.0)),
+            (12, (DType::Coincident, 0.0)),
+        ]);
+        let angle = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("an angle");
+        let c1 = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a coincidence");
+        s.add_d(AppPtr::from_addr(12), g[1], g[3]).expect("a coincidence");
+        let main = s.main;
+        let line = g[1];
+        let bond_of = |s: &System<TestApp>, d: Id<crate::system::DNode>| {
+            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[line].bonds)
+                .into_iter()
+                .find(|&h| s.bonds[h].d_node == d)
+                .expect("a bond of the line")
+        };
+        s.mark_angle_underdefined(main);
+        assert_eq!(s.g_nodes[line].flags & 0x1_0000, 0, "three active bonds");
+        for d in [angle, c1] {
+            let h = bond_of(&s, d);
+            s.passify_bond(h);
+        }
+        s.mark_angle_underdefined(main);
+        assert_ne!(
+            s.g_nodes[line].flags & 0x1_0000,
+            0,
+            "one active coincidence with a point"
+        );
     }
 }

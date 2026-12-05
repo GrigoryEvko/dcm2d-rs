@@ -18,10 +18,12 @@ use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::{
     ellipse_circle_turning_point, ellipse_line_turning_point, ellipse_point_turning_point,
 };
+use crate::construct::ellipse_near::{ellipse_ellipse_ntp, ellipse_ellipse_tp, parametric_ellipse_normal_tp};
 use crate::construct::geometry::BondGeometry;
 use crate::construct::parametric::{POINT_AND_TANGENT, POINT_ONLY, Wanted};
 use crate::construct::spline_root::{
-    CurveDerivatives, PN_DEFAULT, parametric_line_normal_tp, parametric_projected_line, parametric_projected_point,
+    CurveDerivatives, PN_DEFAULT, has_linear_section, parametric_line_normal_tp, parametric_projected_line,
+    parametric_projected_point,
 };
 use crate::measure::dimension_points::HelpVector;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
@@ -390,8 +392,8 @@ fn add_pair(
 ///
 /// # Panics
 ///
-/// For `alternative` with a circle (the case 2 of `DCM2_parametric_normal_tp`, with `ellipse_normal_tp`), and for the
-/// panics of [`curve_turning_point`] and of the normal.
+/// For `alternative` with a circle and an offset curve (the types 18 thru 21), and for the panics of
+/// [`curve_turning_point`] and of the normals ([`curve_circle_normal_tp`] for a circle and the types 4 thru 6).
 fn path_turning_point(
     a: &BondGeometry,
     hv: &mut HelpVector,
@@ -401,6 +403,9 @@ fn path_turning_point(
 ) -> bool {
     if !alternative || a.kind == GeometryKind::POINT {
         return curve_turning_point(c, hp, a, hv);
+    }
+    if matches!(a.kind.0, 2 | 12) && matches!(c.g.kind.0, 4..=6) {
+        return curve_circle_normal_tp(c, hp, a, hv);
     }
     if a.kind != GeometryKind::LINE {
         not_ported(&format!(
@@ -416,6 +421,61 @@ fn path_turning_point(
         }
         None => false,
     }
+}
+
+/// The circle case of `DCM2_parametric_normal_tp(curve, hp, circle, hv, hp, hv, null)` (0x783620) for a spline, a
+/// conic, or a parametric curve: `DCM2_gm_normal_tp` of a circle (`circle_normal_tp`, 0x5cf9d0) goes to the curve
+/// first with the same help points. O(k) in the iterations of the solves.
+///
+/// With t₀ = `hp.parameter(true)`, the centre c (slot 53 with `true`), and the radius r (slot 54 with `true`):
+///
+/// 1. If Lg ≤ r (the g2 globals +88 of the curve, `comisd` with `jb` to step 2): E is the temporary ellipse of the
+///    circle (`DCM2_ellipse(null, c, (1, 0), r, r)`), and its parameter t_E of `hv.vector(true)` − c
+///    (`DCM2_ellipse_parameter`). [`parametric_ellipse_normal_tp`] of the curve and E from (t₀, t_E) gives (o₁, o₂):
+///    `hp` gets `new_parameter(o₁)`, and `hv` the point of E at o₂ (`DCM2_ellipse_point`), also after a failed solve.
+/// 2. Else `hv` gets c, and [`parametric_projected_point`] of c from t₀ gives t: `hp` gets `new_parameter(t)`.
+/// 3. A failed solve gives `false`. Else the label 20: if L ≤ |`hp.vector(true)` − `hv.vector(true)`| (`comisd` with
+///    `jbe`) and `has_linear_section(curve, hp, hv.vector(true))` gives t₂, `hp` gets `set_value(t₂)` (slot 30). A
+///    circle has no linear section. The result is `true`.
+///
+/// # Panics
+///
+/// For a locked `hp` (+28 or +32 is 1: `DCM2_ellipse_projected_line` of the normal of the curve), and for the panics of
+/// the solves and of the evaluators.
+fn curve_circle_normal_tp(c: &Curve, hp: &mut HelpParameter, circle: &BondGeometry, hv: &mut HelpVector) -> bool {
+    let globals = c.globals;
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let t0 = c.parameter(hp);
+    let centre = circle.value(ctx);
+    let r = circle.radius(ctx);
+    let ok = if jbe(globals.accuracy, r) {
+        let ellipse = super::circle_as_ellipse(circle, ctx);
+        let w = hv.vector(state, true) - centre;
+        let te = crate::construct::ellipse::ellipse_parameter(&ellipse, w, globals);
+        if hp.locked() {
+            not_ported("the circle case of DCM2_parametric_normal_tp (0x783620) with a locked help parameter");
+        }
+        let (ok, o1, o2) = parametric_ellipse_normal_tp(c.g, &ellipse, t0, te, globals);
+        c.new_parameter(hp, o1);
+        hv.new_vector(crate::construct::ellipse::ellipse_point(&ellipse, o2, ctx));
+        ok
+    } else {
+        hv.new_vector(centre);
+        let (ok, _, t) = parametric_projected_point(hv.vector(state, true), t0, c.g, globals);
+        c.new_parameter(hp, t);
+        ok
+    };
+    if !ok {
+        return false;
+    }
+    let q = hv.vector(state, true);
+    if jbe(globals.linear, (c.help_point(hp) - q).length().abs())
+        && let Some(t2) = has_linear_section(c.g, hp, q, globals)
+    {
+        hp.set_value(state, t2);
+    }
+    true
 }
 
 /// `DCM2_gm_turning_point` (0x5cf0e0) of a curve and a point, a line, or a circle `other`, with the help parameter
@@ -698,8 +758,12 @@ fn walk_range(c: &Curve) -> (f64, f64, f64, bool) {
 ///
 /// # Panics
 ///
-/// For `alternative`, for the turning point of two curves (`DCM2_parametric_turning_point`, 0x781600, and
-/// `DCM2_ellipse_turning_point`, 0x446fb0), and for the panics of the steps and the evaluators.
+/// For the turning point or the normal of two curves that are not two ellipses (`DCM2_parametric_turning_point`,
+/// 0x781600, and `DCM2_parametric_normal_tp`, 0x783620), and for the panics of the steps and the evaluators.
+///
+/// The `constprop` form `generate_pa_pa(G1, G2, h1, h2)` (0x5aafd0) of `generate_c_c` and `generate_c_e` is this walk
+/// with n = 4 and `DCM2_gm_normal_tp`: its outer step (the four trial factors of the curvature) is
+/// [`parametric_step_point`] of `c1`, and its other steps are the steps here.
 pub(super) fn generate_pa_pa(
     c1: &Curve,
     c2: &Curve,
@@ -800,19 +864,36 @@ pub(super) fn generate_pa_pa(
 }
 
 /// The turning point of two curves: `DCM2_gm_turning_point(c1, h1, c2, h2, h1, h2, null)` (0x5cf0e0), or with
-/// `alternative` `DCM2_gm_normal_tp` (0x5d0780).
+/// `alternative` `DCM2_gm_normal_tp` (0x5d0780). O(k) in the iterations of the solve, a maximum of 40.
+///
+/// Two ellipses with no extension (the slots 108 and 109 are false for the ellipse of the port): the case 3 of
+/// `DCM2_ellipse_turning_point` (0x446fb0) with `ellipse_ellipse_tp`, or the case 3 of `DCM2_ellipse_normal_tp`
+/// (0x4485a0) with `ellipse_ellipse_ntp`, from (t₁, t₂) = the parameters of h1 and h2 (slot 4 with `true`). The
+/// solution (o₁, o₂) goes into h1 and h2 (slot 8, `new_parameter`), also after a failed solve (then o₁ = t₁ and o₂ =
+/// t₂). The result is the success of the solve.
 ///
 /// # Panics
 ///
-/// Always: `DCM2_ellipse_turning_point` (0x446fb0) and `DCM2_parametric_turning_point` (0x781600) of two curves, and
-/// `DCM2_gm_normal_tp` of two curves, are not in the port.
+/// For the other pairs of curves: `DCM2_parametric_turning_point` (0x781600) and `DCM2_parametric_normal_tp` (0x783620)
+/// of two curves are not in the port.
 fn curves_turning_point(
     c1: &Curve,
-    _h1: &mut HelpParameter,
+    h1: &mut HelpParameter,
     c2: &Curve,
-    _h2: &mut HelpParameter,
+    h2: &mut HelpParameter,
     alternative: bool,
 ) -> bool {
+    if c1.g.kind == GeometryKind::ELLIPSE && c2.g.kind == GeometryKind::ELLIPSE {
+        let (t1, t2) = (c1.parameter(h1), c2.parameter(h2));
+        let (ok, o1, o2) = if alternative {
+            ellipse_ellipse_ntp(c1.g, c2.g, t1, t2, c1.globals)
+        } else {
+            ellipse_ellipse_tp(c1.g, c2.g, t1, t2, c1.globals)
+        };
+        c1.new_parameter(h1, o1);
+        c2.new_parameter(h2, o2);
+        return ok;
+    }
     let function = if alternative {
         "DCM2_gm_normal_tp"
     } else {
