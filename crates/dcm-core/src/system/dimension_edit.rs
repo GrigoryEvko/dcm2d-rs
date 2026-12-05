@@ -701,13 +701,19 @@ impl<F: Application> System<F> {
             }
             if let VNode::D(d) = v {
                 self.read_half_spaces(d, ad);
-                if f & flags::READ_NORM_ALIGNMENT != 0 {
+                if f & flags::READ_NORM_ALIGNMENT != 0 && ad.is_null() {
+                    // `update_cached_norm_alignment` (0x385e90) with no application pointer: slot 26 of the internal
+                    // dimension (+136), `DCM2_dimension::norm_alignment` (0x388de0, which no class of the library
+                    // replaces), gives 3. With no internal dimension, the alignment does not change.
+                    if self.d_nodes[d].data.internal_source.is_some() {
+                        self.d_nodes[d].data.alignments[3] = 3;
+                    }
+                } else if f & flags::READ_NORM_ALIGNMENT != 0 {
                     // `DCM2_frustum_wrapper::normal_alignment` (0x55d440) with the application pointers of the
                     // geometries of the two ends. It does not filter the answer.
                     assert!(
-                        !ad.is_null() && f & flags::VALUE_ARGUMENT == 0,
-                        "the normal alignment with no application pointer (slot 26 of the internal dimension) or from \
-                         the PGM frustum (0x55d440) comes with task B.4"
+                        f & flags::VALUE_ARGUMENT == 0,
+                        "the normal alignment from the PGM frustum (0x55d440) comes with task B.4"
                     );
                     let [h1, h2] = self.d_nodes[d].bonds;
                     let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
