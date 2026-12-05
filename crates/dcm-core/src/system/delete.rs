@@ -29,7 +29,7 @@ use dcm_types::handles::{self, AnyNode};
 use super::System;
 use super::nodes::{DNode, GNode, RNode};
 use crate::model::arena::Id;
-use crate::model::list::move_to_list;
+use crate::model::list::{move_to_list, nodes_of};
 
 /// Return the arena index of a node: its slot plus 1. The public handles of [`dcm_types::handles`] hold this index.
 /// The generation of the id does not go into the handle. O(1).
@@ -261,6 +261,20 @@ impl<F: Application> System<F> {
         while let Some(&i) = self.g_nodes[g].app_g_nodes.first() {
             self.g_nodes[g].app_g_nodes.remove(0);
             self.on_erase_g(i, g);
+        }
+        // `DCM2_set_g_node::erase` (0x961d90) of a set: `remove_members_from_set` (0x72db10, `remove_set` of each
+        // member), then `DCM2_node_list::move_to_list` (0x730b20) puts the members into the list of the set, where
+        // `erase_all` erases them after the set. The member list goes with the set.
+        if self.geometry(g).type_bit & 0x0400_0380 != 0
+            && let Some(members) = self.g_nodes[g].app_set.as_deref().map(|d| d.members)
+        {
+            let list = self.g_nodes[g].links.list_field();
+            for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
+                self.g_nodes[m].original_set = None;
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, m, list, None);
+            }
+            self.set_lists.remove(&members);
+            self.g_lists.remove(members);
         }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("a g node of the unknown list");
