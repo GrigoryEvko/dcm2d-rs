@@ -254,7 +254,7 @@ pub unsafe extern "C" fn DCM_changed_g(
 }
 
 /// `DCM_changed_d(ds, dn, longevity)` (0x39ac70): the manager (0x693840) does nothing for a null node. Refer to
-/// `System::changed_node` and `System::changed_d`. An r node stops (`DCM_changed_r`, task K.4).
+/// `System::changed_node` and `System::changed_d`. An r node goes to `System::changed_r`.
 ///
 /// # Safety
 ///
@@ -270,8 +270,8 @@ pub unsafe extern "C" fn DCM_changed_d(
     unsafe { node_call(ds, "DCM_changed_d", dn.cast(), &[is_d, is_r], true, run) }
 }
 
-/// `DCM_changed_r(ds, rn, longevity)` (0x39ac80): the manager (0x693920). Refer to `System::changed_node`, which stops
-/// (task K.4).
+/// `DCM_changed_r(ds, rn, longevity)` (0x39ac80): the manager (0x693920). Refer to `System::changed_node` and
+/// `System::changed_r`.
 ///
 /// # Safety
 ///
@@ -287,8 +287,8 @@ pub unsafe extern "C" fn DCM_changed_r(
     unsafe { node_call(ds, "DCM_changed_r", rn.cast(), &[is_r], true, run) }
 }
 
-/// `DCM_changed_e(ds, en, longevity)` (0x39ac90): the manager (0x693a00). Refer to `System::changed_node`, which stops
-/// (task K.4).
+/// `DCM_changed_e(ds, en, longevity)` (0x39ac90): the manager (0x693a00). Refer to `System::changed_node` and
+/// `System::changed_e_node`.
 ///
 /// # Safety
 ///

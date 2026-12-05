@@ -210,6 +210,39 @@ impl<F: Application> System<F> {
         }
         let p = self.partition_of_d(d);
         self.partition_changed_d(p, d, longevity);
+        self.note_manager_change(longevity);
+    }
+
+    /// `DCM2_idim_sys_manager::changed(r, longevity)` (0x693920) of `DCM_changed_r`. The code is the code of
+    /// [`Self::changed_d`] (0x693840) with the r node functions. O(1).
+    ///
+    /// 1. Slot 111 (`DCM2_v_node::changed_has_no_effect`, 0xb85b40) gives `true`: nothing changes. The dimension data
+    ///    of an r node (slot 40) is `DCM2_v_node::dimension_data` (0xb85480), which gives +112.
+    /// 2. [`Self::partition_changed_r`] in the partition of `r` (slot 224).
+    /// 3. The manager status (+2240, [`System::manager_changed`]) with the rules of [`Self::changed_d`].
+    pub fn changed_r(&mut self, r: Id<RNode>, longevity: i32) {
+        let p = self.partition_of_r(r);
+        if self.data_change_has_no_effect(p, &self.r_nodes[r].data) {
+            return;
+        }
+        self.partition_changed_r(p, r, longevity);
+        self.note_manager_change(longevity);
+    }
+
+    /// `DCM2_idim_sys_manager::changed(e, longevity)` (0x693a00) of `DCM_changed_e`: `DCM2_idimension_system::changed(e,
+    /// longevity)` (0x65a7e0) in the partition of `e` (slot 224). Slot 111 is not read, and the
+    /// manager status does not change. O(1).
+    pub fn changed_e_node(&mut self, e: Id<super::e_node::ENode>, longevity: i32) {
+        let p = self.partition_of_walked(super::queries::Walked::E(e));
+        self.changed_e(p, e, longevity);
+    }
+
+    /// The end of `DCM2_idim_sys_manager::changed(d, longevity)` (0x693840) and of `changed(r, longevity)` (0x693920):
+    /// the manager status (+2240, [`System::manager_changed`]) gets the rules of `update_changed_status` (0x68bde0).
+    /// 0 becomes 1 for "until `evaluate`" and 2 for "until `re_evaluate`", 1 with "until `re_evaluate`" and 2 with
+    /// "until `evaluate`" become 3, and the status 4 returns with no other step. Each other path makes the counter
+    /// object (+2200) if there is none. O(1).
+    fn note_manager_change(&mut self, longevity: i32) {
         let status = &mut self.manager_changed[0];
         match *status {
             1 if longevity == CHANGED_UNTIL_RE_EVALUATE => *status = 3,
@@ -228,8 +261,12 @@ impl<F: Application> System<F> {
     /// O(1).
     #[must_use]
     pub fn changed_has_no_effect(&self, d: Id<DNode>) -> bool {
-        let p = self.partition_of_d(d);
-        let data = &self.d_nodes[d].data;
+        self.data_change_has_no_effect(self.partition_of_d(d), &self.d_nodes[d].data)
+    }
+
+    /// The body of `DCM2_v_node::changed_has_no_effect()` (slot 111, 0xb85b40) for the dimension data `data` of a v
+    /// node in the partition `p`. Refer to [`Self::changed_has_no_effect`]. O(1).
+    fn data_change_has_no_effect(&self, p: Id<Partition>, data: &crate::model::dimension::DimensionData) -> bool {
         if self.partitions[p].e_status != 1 || data.flags & 1 == 0 {
             return false;
         }
@@ -250,11 +287,8 @@ impl<F: Application> System<F> {
     /// `propagate_changed` writes the mark, then `DCM2_dimension_data::status(+216, D_UNKNOWN, version)` (0x3846d0):
     /// with an application pointer (+24) and a status that is not `D_UNKNOWN` (0), the callback `d_status(status,
     /// D_UNKNOWN)` with the conversions of the version. Then the status (+216) and the two previous statuses (+220,
-    /// +224) get `D_UNKNOWN`.
-    ///
-    /// # Panics
-    ///
-    /// For a d node with a variable (+128): `DCM2_variable_g_node::propagate_changed` (0xb7f0e0) comes with task K.4.
+    /// +224) get `D_UNKNOWN`. Last, a d node with a variable (+128) gives
+    /// [`Self::variable_propagate_changed`] of the variable.
     pub fn partition_changed_d(&mut self, p: Id<Partition>, d: Id<DNode>, longevity: i32) {
         if self.partitions[p].last_command == 8 {
             return;
@@ -263,29 +297,105 @@ impl<F: Application> System<F> {
         if old != NO_CHANGE && longevity == old {
             return;
         }
-        assert!(
-            self.v_variable_g(super::nodes::VNode::D(d)).is_none(),
-            "DCM2_variable_g_node::propagate_changed (0xb7f0e0) of the variable of a d node in DCM_changed_d comes with \
-             task K.4"
-        );
         let node = &mut self.d_nodes[d];
         node.changed = longevity;
         let (status, app) = (node.status, node.app);
-        if status != 0 && !app.is_null() {
-            let version = self.globals.options.get(crate::options::keys::VERSION_NUMBER);
-            let convert = |v: i32| {
-                let v = super::output::convert_not_changed(
-                    version,
-                    crate::model::status::convert_not_consistent(version, v),
-                );
-                dcm_types::enums::DNodeStatus::try_from(dcm_types::ffi::d_node_status(v))
-                    .expect("the status maps give the values 0 to 11 only")
-            };
-            self.app.d_status(convert(status), convert(0), app);
-        }
+        self.unknown_status_callback(status, app);
         let node = &mut self.d_nodes[d];
         (node.status, node.previous_status) = (0, [0, 0]);
+        if let Some(v) = self.v_variable_g(super::nodes::VNode::D(d)) {
+            self.variable_propagate_changed(v, longevity);
+        }
         self.note_partition_change(p, longevity, old);
+    }
+
+    /// `DCM2_variable_g_node::propagate_changed(longevity)` (0xb7f0e0) of the public variable `v`, from slot 110 of
+    /// its d node or r node. O(e) in the e nodes of the variable.
+    ///
+    /// 1. The mark (+316) gets `longevity`. The previous status +504 gets the status (+496), and the status becomes 0.
+    /// 2. Slot 208 (`DCM2_g_node::output_status(0)`, 0x277460) calls `DCM2_g_node_data::output_status(0)` (0x5de910):
+    ///    the callback `v_status(previous, 0)` if the two differ. Then +504 becomes 0.
+    /// 3. Slot 27 of the scalar freedom (+208): `DCM2_scalar_freedom::reset_transform(false)` (0x599a60).
+    /// 4. Slot 369: `DCM2_variable_g_node::set_value(value(true), false, false)` (0xb7d820) with the value of the
+    ///    present state.
+    /// 5. Each cf node of the list +344 (from the head) that is an e node term (slot 4): slot 110 of its e node
+    ///    (`DCM2_e_node::propagate_changed`, 0x458620) with `longevity`. The e nodes of the port are in [`super::variables::
+    ///    PublicVariable::equations`], newest first, as the constructors of the cf nodes put them at the head.
+    ///
+    /// The slots were read with `gdb` in the API model of seed 249.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a public variable.
+    pub fn variable_propagate_changed(&mut self, v: Id<GNode>, longevity: i32) {
+        let node = &mut self.g_nodes[v];
+        node.changed = longevity;
+        node.previous_status[1] = node.status;
+        node.status = 0;
+        self.output_g_status(v, false);
+        self.g_nodes[v].previous_status[1] = 0;
+        let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
+        let epsilon = self.globals.resolutions.relative;
+        let variable = self.public_variable_mut(v);
+        let undo_for_dynamic = variable.undo_for_dynamic;
+        crate::model::scalar_freedom::reset_transform(
+            &mut variable.transforms,
+            state,
+            false,
+            undo_for_dynamic,
+            undone,
+            epsilon,
+        );
+        let value = variable.value_in(state);
+        self.public_variable_set_value_with(v, value, false);
+        for e in self.public_variable(v).equations.clone() {
+            self.propagate_changed_e(e, longevity);
+        }
+    }
+
+    /// `DCM2_idimension_system::changed(r, longevity)` (0x65a6c0). The code is the code of
+    /// [`Self::partition_changed_d`] (0x65a5a0) with slot 110 of the r node. O(1).
+    ///
+    /// `DCM2_r_node::propagate_changed(longevity, version)` (0x93e510) writes the mark (+144), then
+    /// `DCM2_dimension_data::status(+216, D_UNKNOWN, version)` (0x3846d0) of the dimension data of slot 40 (+112):
+    /// the callback `d_status(status, D_UNKNOWN)` for an application pointer (+24) and a status that is not
+    /// `D_UNKNOWN`. Then the status (+216) and the two previous statuses (+220, +224) get `D_UNKNOWN`. Last, an r node
+    /// with a variable (+128) gives [`Self::variable_propagate_changed`] of the variable.
+    pub fn partition_changed_r(&mut self, p: Id<Partition>, r: Id<RNode>, longevity: i32) {
+        if self.partitions[p].last_command == 8 {
+            return;
+        }
+        let old = self.r_nodes[r].changed;
+        if old != NO_CHANGE && longevity == old {
+            return;
+        }
+        let node = &mut self.r_nodes[r];
+        node.changed = longevity;
+        let (status, app) = (node.status, node.app);
+        self.unknown_status_callback(status, app);
+        let node = &mut self.r_nodes[r];
+        (node.status, node.previous_status) = (0, [0, 0]);
+        if let Some(v) = self.v_variable_g(super::nodes::VNode::R(r)) {
+            self.variable_propagate_changed(v, longevity);
+        }
+        self.note_partition_change(p, longevity, old);
+    }
+
+    /// `DCM2_dimension_data::status(status, D_UNKNOWN, version)` (0x3846d0) of a d node or an r node: with an
+    /// application pointer and a status that is not `D_UNKNOWN` (0), the callback `d_status(status, D_UNKNOWN)` with
+    /// the conversions of the version (option 10060). O(1).
+    fn unknown_status_callback(&mut self, status: i32, app: dcm_types::AppPtr) {
+        if status == 0 || app.is_null() {
+            return;
+        }
+        let version = self.globals.options.get(crate::options::keys::VERSION_NUMBER);
+        let convert = |v: i32| {
+            let v =
+                super::output::convert_not_changed(version, crate::model::status::convert_not_consistent(version, v));
+            dcm_types::enums::DNodeStatus::try_from(dcm_types::ffi::d_node_status(v))
+                .expect("the status maps give the values 0 to 11 only")
+        };
+        self.app.d_status(convert(status), convert(0), app);
     }
 
     /// `DCM2_idimension_system::reset_incremental_things(a)` (0x65a470). O(n) in the nodes.

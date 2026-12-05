@@ -303,7 +303,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::output_status(sel)` (0x5de910) of a node that is not internal and not a part child: the
     /// callback of the status, the callbacks of the p node list, and the callback of the under-defined status. O(n) in
     /// the p nodes of the node.
-    fn output_g_status(&self, node: Id<GNode>, sel: bool) {
+    pub(crate) fn output_g_status(&self, node: Id<GNode>, sel: bool) {
         let g = &self.g_nodes[node];
         let k = if sel { 0 } else { 1 };
         let (old, old_under) = (g.previous_status[k], g.previous_underdefined[k]);
