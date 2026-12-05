@@ -25,10 +25,6 @@ const SET_TYPE_BITS: u32 = 0x400_0380;
 /// The type bits of the geometries that `appropriate_g_type` (0x4d1f40) rejects for each bond type (`0xA703800`)
 const NOT_EQUIVALENT_TYPE_BITS: u32 = 0xA70_3800;
 
-/// The type bits of the geometries (`0xF047F`), as in the test of `prune_redundant_constraints` (0x4fa190) before
-/// `analyse_node`
-const GEOMETRY_TYPE_BITS: u32 = 0xF_047F;
-
 /// The type bits of the geometries with a position (`0xF847F`): the centre of the rotation of `make_perpendicular`
 const POSITION_TYPE_BITS: u32 = 0xF_847F;
 
@@ -80,23 +76,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the path that comes with task K.3: `solve_parameter_values` of a fixed node that is not a point, a line, or
-    /// a circle.
+    /// For the path that comes with task K.3: `solve_parameter_values` of a fixed t node.
     pub(super) fn ctf_solve_equivalences(&mut self, list: Id<NodeList<GNode>>, a2: bool) {
         for (kind, make, component) in EQUIVALENCES {
             self.ctf_matching_list(list, kind, make, component, a2);
         }
-        // `solve_parameter_values(list)`: a fixed node with slot 279 (`star_node`) or slot 287 (`t_value_g_node`)
-        // gets the values of its parameters. The base slots of the geometries (the type bits 0xF047F) give null:
-        // measured for points, lines, and circles in the generated models, for an ellipse in
-        // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450). A set g node
-        // has the base slots 279 (`DCM2_g_node::t_node`) and 287 (`t_value_g_node`), which give null.
+        // `solve_parameter_values(list)`: a fixed node with slot 279 (`t_node`) or slot 287 (`t_value_g_node`)
+        // gets the values of its parameters. Only `DCM2_t_node` and `DCM2_t_value_g_node` have their own slots, and the
+        // base slots (`DCM2_g_node::t_node`, 0x2775c0, and `t_value_g_node`, 0x270bf0) give null: measured for points,
+        // lines, and circles in the generated models, for an ellipse in `b3_point_ellipse_distance`, for the fixed nodes
+        // of `e2_p_node_term` (no call at 0x4ef450), and for the fixed rho variable of a rigid conic in the `api`
+        // session of the seed 688. The port makes no `DCM2_t_value_g_node`, thus only a t node gets the stop.
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let geometry = self.geometry(g);
-            if self.g_nodes[g].fixed == FixedState::FIXED
-                && !self.is_app_set(g)
-                && (geometry.type_bit & GEOMETRY_TYPE_BITS == 0 || geometry.kind == GeometryKind::T_NODE)
-            {
+            if self.g_nodes[g].fixed == FixedState::FIXED && geometry.kind == GeometryKind::T_NODE {
                 not_ported(
                     "solve_parameter_values of a fixed node that is not a geometry",
                     0x4e_f48c,

@@ -379,7 +379,11 @@ impl<F: Application> System<F> {
     /// not run.
     ///
     /// A fixed or frozen variable (`effective_fixed_state` 0 or 1) calls `DCM2_scalar_type_class::set_fixed_excitation`
-    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0), which the port does not have: the tables get the mark.
+    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0). The two functions make a `DCM2_constrained_value` (0x303b50)
+    /// of the value (slot 336) and the scalar type (slot 335) of the node with the state 3 (and the state 4 after
+    /// `set_fcs_from(1)` for the frozen node), and merge it into the freedom of the class (+112). The port has the
+    /// state but not the readers of a fixed scalar class: with the state, 11 `wide` models (for example the seed 1039)
+    /// gave a different `DCM_constraint_balance`. Thus the tables get the mark.
     pub fn make_new_scalar_type_class(&mut self, p: Id<Partition>, g: Id<GNode>, comp: GComp, tt: u8) {
         let index = comp.index().expect("each sub class has a types table");
         let scalar_type = self.variable_scalar_type(g);
@@ -407,7 +411,8 @@ impl<F: Application> System<F> {
                 p,
                 tt,
                 "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a \
-                 fixed variable (task B.5, part t)",
+                 fixed variable: the readers of a fixed scalar class (fixed_solution_is_identical_to, 0xb3d600, and \
+                 satisfied, 0xb31680) come with task B.5, part t",
             );
         }
     }

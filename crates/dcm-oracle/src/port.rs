@@ -3723,9 +3723,10 @@ impl PortPlay {
             .as_ref()
             .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
         self.call(&name, vec![self.system.app.number(object), argument]);
-        self.guarded(|system| match port_walked(object) {
-            Some(node) => system.set_label(node, text.as_deref()),
-            None => panic!("DCM_set_p_label (0x39a9c0) of a p node comes with task B.2"),
+        self.guarded(|system| match (port_walked(object), object) {
+            (Some(node), _) => system.set_label(node, text.as_deref()),
+            (None, PortPointer::P(p)) => system.set_p_label(p, text.as_deref()),
+            (None, other) => unreachable!("a step set_label gives a node, not {other:?}"),
         })?;
         self.finish_return(&name, None);
         Ok(())

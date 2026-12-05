@@ -33,8 +33,6 @@ const RESOLVED: i32 = 11;
 const UNDER_DEF: i32 = 13;
 /// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
 const SCALING_CENTRE_OPTION: i32 = 10210;
-/// The geometry type of a conic member, whose slot 76 (`degenerate_conic`) has no port here.
-const CONIC: i32 = 6;
 /// The type bits of a set g node (`DCM2_set_g_node` and its subclasses).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 
@@ -240,16 +238,17 @@ impl<F: Application> System<F> {
     /// 4. `compute_set`: a scalable set (0x7378a0) and a uni- or a bi-scalable set (0x275d00) go to
     ///    `compute_set_with_centre` without the scaling centre option 10210 or without a centre geometry. Refer to
     ///    [`Self::scalable_compute_set_with_centre`].
-    /// 5. A result `false` gives `false`. Then slot 76 (`unacceptable_geometry_solution`, 0x95cf70, the members) of a
-    ///    scalable set, or slot 378 (`scale_disallowed`) of a uni- or a bi-scalable set: `true` gives `false`.
+    /// 5. A result `false` gives `false`. Then slot 76 (`unacceptable_geometry_solution`, 0x95cf70, the members,
+    ///    [`Self::unacceptable_geometry_solution`]) of a scalable set, or slot 378 (`scale_disallowed`) of a uni- or
+    ///    a bi-scalable set: `true` gives `false`.
     /// 6. The status 13, slot 77 (`set_t_statuses(1)`, 0x732050: each member that is not fixed, then the set, gets
     ///    the worse t status), and slot 186 (`restore_graph`, [`Self::set_node_restore_graph`]). The result is
     ///    `true`.
     ///
     /// # Panics
     ///
-    /// For a regenerated parametric member that is not fixed, for the option 10210 with a centre geometry, for a
-    /// conic member of a scalable set, and for the panics of [`Self::scalable_compute_set_with_centre`].
+    /// For a regenerated parametric member that is not fixed, for the option 10210 with a centre geometry, and for the
+    /// panics of [`Self::scalable_compute_set_with_centre`] and [`Self::unacceptable_geometry_solution`].
     pub(crate) fn scalable_set_compute(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         let kind = self.app_set_data(set).kind;
         if args.incremental {
@@ -286,12 +285,7 @@ impl<F: Application> System<F> {
             return false;
         }
         let unacceptable = match kind {
-            SetKind::Scalable => {
-                if members.iter().any(|&m| self.geometry(m).kind.0 == CONIC) {
-                    not_ported("degenerate_conic of a conic member (slot 76, 0x95cf70)", 0x73_7a20);
-                }
-                false
-            }
+            SetKind::Scalable => members.iter().any(|&m| self.unacceptable_geometry_solution(m)),
             SetKind::UniScalable => self.uni_scale_disallowed(set),
             SetKind::BiScalable => self.bi_scale_disallowed(set),
             SetKind::Rigid => unreachable!("a rigid set has its own compute"),

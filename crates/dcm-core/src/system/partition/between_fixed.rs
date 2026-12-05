@@ -589,9 +589,14 @@ impl<F: Application> System<F> {
     /// The geometry types of a list of fixed geometries for which the port has the between-fixed constraints. One
     /// fixed geometry gives no pair, thus the callers test only a list of two or more. O(n).
     ///
+    /// A fixed variable (the type 13, for example the rho variable of a rigid conic) goes into no group of
+    /// `add_coincidents` (0x262540), and `add_tangents` (0x261000) skips it: `DCM2_tangent_geometry_type` and
+    /// `DCM2_can_be_tangent` give `false` for it, and the flag FA is only for the types 1 thru 3 and 12.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, or a parametric curve (task K.3).
+    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a parametric curve, or a variable
+    /// (task K.3).
     fn assert_between_fixed_kinds(&self, list: &[Id<GNode>]) {
         for &g in list {
             let kind = self.geometry(g).kind;
@@ -604,6 +609,7 @@ impl<F: Application> System<F> {
                         | GeometryKind::ELLIPSE
                         | GeometryKind::SPLINE
                         | GeometryKind::PARAMETRIC
+                        | GeometryKind::NUMBER
                 ),
                 "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
                 kind.0

@@ -250,8 +250,10 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 159 of a g node (`get_e`): `DCM2_variable_g_node::get_e` (0x28b420) for a public variable, else
-    /// `DCM2_g_node::get_e` (0x289060). A variable gives the e node of each cf node of its cf list (+344), the newest
-    /// first, with no test of a flag. A g node gives the e nodes of its g node terms. If it has none, the original
+    /// `DCM2_g_node::get_e` (0x289060). A variable gives the e node of each cf node of its cf list (+344), from the
+    /// head ([`Self::public_cf_list`]: the active cf nodes, the last move first, then the passive cf nodes), with no
+    /// test of the passive flag. In the `api` session of the seed 896, the original gives the e node of a term that
+    /// `DCM_add_v_to_e_value` added last after an older e node. A g node gives the e nodes of its g node terms. If it has none, the original
     /// walks the split children of the split parent data (+112, its +16) until one of them gives an entry. A node with
     /// no split child has no such data. O(e·t) in the e nodes and their terms.
     ///
@@ -260,9 +262,14 @@ impl<F: Application> System<F> {
     /// For a node with split children and no g node term: the port does not have the walk of the children (task X.1,
     /// part r).
     fn slot_159(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
-        if let Some(variable) = &self.g_nodes[g].public_variable {
-            return (variable.equations.iter())
-                .map(|&e| (Walked::E(e), self.e_nodes[e].app()))
+        if self.g_nodes[g].public_variable.is_some() {
+            // The walk keeps the sequence of the cf list (slot 4 of the v node of each cf node selects the e nodes):
+            // a passify moves a cf node to the tail, and an activate moves it to the head.
+            return (self.public_cf_list(g).into_iter())
+                .filter_map(|(cf, _)| match cf {
+                    super::variable_solve::Cf::Equation(e) => Some((Walked::E(e), self.e_nodes[e].app())),
+                    _ => None,
+                })
                 .collect();
         }
         let entries = self.g_term_equations(g);
@@ -831,6 +838,22 @@ impl<F: Application> System<F> {
         };
     }
 
+    /// `DCM_set_p_label(ds, p, text)` (0x39a9c0): `DCM2_idim_sys_manager::set_label(DCM2_p_node *)` (0x6925e0) does
+    /// nothing for a null p node, else `DCM2_idimension_system::set_label` (0x631470) of the partition of the p node
+    /// (slot 28) calls `DCM2_p_node::set_text_label` (0x854540): `D3U_text_label::set_text_label` (0x330550) of the
+    /// label +200. Refer to [`text_label`]. A label sends no callback. O(k) in the bytes of the text.
+    ///
+    /// # Panics
+    ///
+    /// If `p` is stale.
+    pub fn set_p_label(&mut self, p: Id<PNode>, text: Option<&CStr>) {
+        let _ = &self.p_nodes.nodes[p];
+        match text_label(text) {
+            Some(label) => self.p_labels.insert(p, label),
+            None => self.p_labels.remove(&p),
+        };
+    }
+
     /// Return the text label of a node, or `None` for a node with no label. O(1).
     #[must_use]
     pub fn label(&self, node: Walked) -> Option<&[u8]> {
@@ -1191,5 +1214,17 @@ mod tests {
     fn the_walk_from_a_d_node_with_a_p_node_stops() {
         let (s, _, d, _) = system_with_p_node();
         let _ = s.get_p_of_d(d);
+    }
+
+    #[test]
+    fn a_p_label_goes_to_its_p_node_and_an_empty_text_removes_it() {
+        let (mut s, _, _, p) = system_with_p_node();
+        let _ = s.app.take_log();
+        s.set_p_label(p, Some(c"end a"));
+        assert_eq!(s.p_labels.get(&p).map(Vec::as_slice), Some(&b"end a"[..]));
+        assert!(s.labels.is_empty(), "the p label is not a label of a different node");
+        s.set_p_label(p, Some(c""));
+        assert!(s.p_labels.is_empty());
+        assert!(s.app.take_log().is_empty(), "a label sends no callback");
     }
 }

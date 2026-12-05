@@ -1154,6 +1154,12 @@ impl<F: Application> System<F> {
     /// value (measured in `cb_variables` with a `gdb` break on `DCM2_dimension_data::set_value`, 0x3849a0). The port
     /// has no write of a variable into an r node (refer to [`Self::public_variable_set_value`]), thus a variable of an
     /// r node writes nothing.
+    ///
+    /// The variable of the terms of a p node has a PARAMETER_VALUE (46) d node: its slot 117 writes the value into the
+    /// help parameter of the end of the bond of the free p node, not into the dimension data
+    /// ([`Self::var_para_set_dimension_value`]). `gdb` measured the write in the `api` session of the seed 4601 with a
+    /// watchpoint on the help parameter of the COINCIDENT 15: the solved value of the variable goes to slot 0 of the
+    /// help parameter, and `dimension_parameter_update` then sends it.
     pub(crate) fn restore_variable_dimensions(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         for list in [partition.unknown, partition.resolved, partition.unresolved] {
@@ -1163,7 +1169,11 @@ impl<F: Application> System<F> {
                 };
                 if let Some(VNode::D(d)) = public.dimension {
                     let value = self.variable_g_value_in(g, self.globals.apply_state);
-                    self.d_nodes[d].data.set_value(value);
+                    if self.var_para_pnode(d).is_some() {
+                        self.var_para_set_dimension_value(d, value);
+                    } else {
+                        self.d_nodes[d].data.set_value(value);
+                    }
                 }
             }
         }
