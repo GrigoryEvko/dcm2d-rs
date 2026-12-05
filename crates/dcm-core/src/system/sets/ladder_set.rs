@@ -336,7 +336,8 @@ impl<F: Application> System<F> {
     ///    (`ladder_set_clear_undo_for_dynamic`).
     /// 5. For each support: slot 29 `set_status(11, 0)` of its d node, its pair bond (h +64) becomes passive, and slot
     ///    61 (`free_subgraph`). Then for each support: slot 63 (`move_dependent`) of its d node, and slot 177 of its
-    ///    own node and of its partner, for a node that is not in U.
+    ///    own node and of the graph node of its partner (`DCM2_h_node::graph_node` of the pair bond, 0x61db60: the set
+    ///    of a set member), for a node that is not in U.
     /// 6. For each support object: slot 177 of the node of the first bond of the third star d node of its star, of
     ///    gact, and of goth, for a node that is not in U. gact and goth get the set as their computing object (+304).
     /// 7. Slot 29 `set_status(11, 0)` of the set.
@@ -368,7 +369,9 @@ impl<F: Application> System<F> {
         let not_in_unknown = |s: &Self, g: Id<GNode>| s.g_nodes[g].links.list() != Some(unknown);
         for &h in &data.supports {
             self.d_move_dependent(p, self.bonds[h].d_node, unknown);
-            for g in [self.bonds[h].g_node, self.other_node(h)] {
+            // The original reads the owner of the bond list of h (h +8, its +24) and `DCM2_h_node::graph_node` of the
+            // pair bond: the set of a partner that is a set member.
+            for g in [self.bonds[h].g_node, self.graph_node(self.other_node(h))] {
                 if not_in_unknown(self, g) {
                     self.move_now_resolvable_to_unknown_list(p, g, unknown);
                 }

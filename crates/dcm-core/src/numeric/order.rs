@@ -47,8 +47,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member (task N.3), for a concentric offset ellipse (`DCM2_offset_ellipse_distance_to_point`, task
-    /// B.3), and for a call before `estimate_size`. The angular loop is [`Self::re_order_angular`].
+    /// For a concentric offset ellipse (`DCM2_offset_ellipse_distance_to_point`, task B.3), and for a call before
+    /// `estimate_size`. The angular loop is [`Self::re_order_angular`].
     pub fn re_order_nodes(&self, s: &mut Subdiagram) {
         let fixed = s.fixed.len();
         if fixed == 0 && s.g.len() > 1 {
@@ -76,10 +76,13 @@ impl<F: Application> System<F> {
     /// Thus the first of two equal distances stays. If the index is more than 0, the node pointers of the record 0 and
     /// the record of the index change places.
     ///
+    /// A set (the type bits 0x4000380) that is not a concentric geometry gives each concentric member of the set
+    /// (slot 26, from the head) to the same test, and the index becomes the record of the set (0xaa9508 thru
+    /// 0xaa977b). O(m) in the members of the sets.
+    ///
     /// # Panics
     ///
-    /// For a set member (the loop on the members of the set, 0xaa9730), for a concentric offset ellipse (the panic of
-    /// [`gm_distance_to_point_in`]), and if the subdiagram has no size.
+    /// For a concentric offset ellipse (the panic of [`gm_distance_to_point_in`]), and if the subdiagram has no size.
     fn re_order_concentric(&self, s: &mut Subdiagram) {
         let centre = s
             .size
@@ -90,18 +93,23 @@ impl<F: Application> System<F> {
         let mut index: Option<usize> = None;
         for (i, r) in s.g.iter().enumerate() {
             let geometry = self.geometry(r.node);
-            if !a_concentric_type(geometry.kind.0) {
-                assert!(
-                    geometry.type_bit & SET_TYPE_BITS == 0,
-                    "the members of a set in re_order_nodes (0xaa94b0) come with task N.3"
-                );
-                continue;
+            let candidates = if a_concentric_type(geometry.kind.0) {
+                vec![r.node]
+            } else if geometry.type_bit & SET_TYPE_BITS != 0 {
+                self.set_members(r.node)
+                    .into_iter()
+                    .filter(|&m| a_concentric_type(self.geometry(m).kind.0))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for g in candidates {
+                let d = gm_distance_to_point_in(centre, &self.bond_geometry(g), &globals);
+                if best > d {
+                    index = Some(i);
+                }
+                best = minsd(d, best);
             }
-            let d = gm_distance_to_point_in(centre, &self.bond_geometry(r.node), &globals);
-            if best > d {
-                index = Some(i);
-            }
-            best = minsd(d, best);
         }
         if let Some(i) = index.filter(|&i| i > 0) {
             swap_nodes(s, 0, i);

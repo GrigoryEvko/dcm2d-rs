@@ -554,7 +554,7 @@ impl<F: Application> System<F> {
 
     /// [`Self::variable_g_set_value`] with the argument a3 of `set_value(value, a2, a3)`: refer to
     /// [`Self::public_variable_set_value_with`]. O(1).
-    fn variable_g_set_value_with(&mut self, v: Id<GNode>, value: f64, a3: bool) {
+    pub(crate) fn variable_g_set_value_with(&mut self, v: Id<GNode>, value: f64, a3: bool) {
         if self.g_nodes[v].rho_variable.is_some() {
             self.rho_variable_set_value(v, value);
         } else if self.is_public_variable(v) {
