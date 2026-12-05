@@ -116,6 +116,10 @@ impl LcVisitor for QueryWalk<'_> {
     fn computing_object_hit<F: Application>(&mut self, _s: &System<F>, _g: Id<GNode>) -> bool {
         true
     }
+    /// Slot 9 (`set_hit`) is 0x66d3d0, the function of `g_hit` (the vtable 0xde73a0 at +72)
+    fn set_hit<F: Application>(&mut self, s: &System<F>, set: Id<GNode>) -> bool {
+        self.g_hit(s, set)
+    }
     /// `DCM2_lc_dep_data::renormalised_bond_hit` (0x66d3a0): the node of the first bond (+120, then +8 and +24) of
     /// the partner (slot 162) of the renormalised d node (+56) of the bond
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
