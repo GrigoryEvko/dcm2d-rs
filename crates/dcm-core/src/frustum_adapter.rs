@@ -77,8 +77,10 @@ pub const PORTED: [&str; 28] = [
 /// `autodim_dir_weight` agree in the same way. `get_scaling_centre` (0x550940) also calls `next_line` one time before
 /// its default (`default_scaling_centre_origin`, or `default_scaling_centre_default` with option 10210): the eight
 /// sessions of the api profile whose first guess was this default in the spline and conic writers of the debug
-/// transmit file (task C.1kd) give the line numbers of the original.
-const COUNTED_DEFAULTS: [&str; 10] = [
+/// transmit file (task C.1kd) give the line numbers of the original. `equal_distance_half_space` (0x549520) with an
+/// application pointer of the d node does the same: the seven sessions whose first guess was this default in the
+/// EQUAL_DISTANCE lines of `write_constraint` (task C.1kd) agree in the same way.
+const COUNTED_DEFAULTS: [&str; 11] = [
     "spline_update",
     "autodim_dir_weight",
     "pattern_start_value",
@@ -89,6 +91,7 @@ const COUNTED_DEFAULTS: [&str; 10] = [
     "autodim_weight",
     "autocon_weight",
     "scaling_centre",
+    "equal_distance_half_space",
 ];
 
 /// Return `true` if the library has a default function for the field `field`. O(n) in the 122 fields.

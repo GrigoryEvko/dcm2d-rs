@@ -671,6 +671,31 @@ const CURVE_MODELS: [&str; 3] = [
     "n":0,"flush":1}]}"#,
 ];
 
+/// Two small models for the EQUAL_DISTANCE and ARC_LENGTH lines of `write_constraint` (task C.1kd): an equal distance
+/// between two pairs of points with a distance, and an arc length on a fixed circle between two points.
+const CONSTRAINT_MODELS: [&str; 2] = [
+    r#"{"name":"xmit_equal_distance","description":"An equal distance between two pairs of points.","callbacks":[],
+    "geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,0.5]},{"id":3,"point":[3.0,0.0]},{"id":4,"point":
+    [3.5,2.0]}],"dimensions":[{"id":11,"type":"DCM_EQUAL_DISTANCE","geometry":[1,2,3,4]},{"id":12,"type":
+    "DCM_DISTANCE","value":1.5,"geometry":[1,2]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":3},
+    {"op":"add","id":4},{"op":"add","id":11},{"op":"add","id":12},{"op":"evaluate"},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
+    r#"{"name":"xmit_arc_length","description":"An arc length on a circle between two points.","callbacks":[
+    "winding_angle_start_value","winding_angle_new_value"],"geometry":[{"id":1,"circle":{"center":[0.0,0.0],"radius":
+    1.0}},{"id":2,"point":[1.0,0.0]},{"id":3,"point":[0.0,1.0]}],"dimensions":[{"id":10,"type":"DCM_COINCIDENT",
+    "geometry":[2,1]},{"id":11,"type":"DCM_COINCIDENT","geometry":[3,1]},{"id":12,"type":"DCM_ARC_LENGTH","value":1.0,
+    "geometry":[2,3,1]}],"steps":[{"op":"add_all"},{"op":"fix","id":1},{"op":"fix","id":2},{"op":"re_evaluate"},{"op":
+    "debug_xmit","n":0,"flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`CONSTRAINT_MODELS`] as the original: the `CLASS
+/// EQUAL_DIST_CONSTRAINT` with the tags of g3 and g4 and the four half spaces, and the `CLASS ARC_LENGTH_DIMENSION`
+/// with the tag of the circle and the winding angle (`write_constraint`, 0x33bde0).
+#[test]
+fn the_equal_distance_and_arc_length_writers_agree_with_the_original() {
+    compare_transmit_models(&CONSTRAINT_MODELS);
+}
+
 /// The port writes the debug transmit files of [`CURVE_MODELS`] as the original: the `CLASS SPLINE_GEOMETRY` with the
 /// interpolation lists and the condition classes, the `CLASS BOUNDED_SPLINE` with the control vertices
 /// (`write_spline`, 0x345f00), the `CLASS CONIC_GEOMETRY` and `CLASS CONIC` (`write_conic`, 0x347f80), and the help

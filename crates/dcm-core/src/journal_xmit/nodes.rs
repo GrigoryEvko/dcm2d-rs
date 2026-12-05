@@ -1468,14 +1468,24 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let (data, app, kind, bonds) = (node.data, node.app, node.kind.0, node.bonds);
         // The third geometry of a PATTERNED d node (the pattern node) has no line of its own here. A SYMMETRIC and a
         // MIDPOINT d node write their third geometry as `FMID_G TAG`. The star of these three types has no line.
-        let three = matches!(kind, 9 | 14 | 16);
+        // An EQUAL_DISTANCE (13) keeps g3 and g4, the internal dimension data of g3 and g4, and after slot 89 its
+        // equal size. An ARC_LENGTH (31) keeps its circle at +312.
+        let three = matches!(kind, 9 | 14 | 16) || (kind == 31 && node.extra[0].is_some());
+        let equal_distance = kind == 13
+            && matches!(
+                node.equal,
+                None | Some(crate::system::equal_distance::EqualLink::Owner { .. })
+            )
+            && node.extra.iter().all(Option::is_some)
+            && node.internal.is_some();
         let plain = node.equal_derivative.is_none()
             && node.normal.is_none()
-            && (node.star.is_none() || three)
-            && node.equal.is_none()
-            && (node.extra == [None, None] || (three && node.extra[1].is_none()))
-            && node.internal.is_none()
-            && !matches!(kind, 13 | 26 | 30 | 31 | 38)
+            && (node.star.is_none() || matches!(kind, 9 | 14 | 16))
+            && (node.equal.is_none() || equal_distance)
+            && (node.extra == [None, None] || (three && node.extra[1].is_none()) || equal_distance)
+            && (node.internal.is_none() || equal_distance)
+            && (kind != 13 || equal_distance)
+            && !matches!(kind, 26 | 30 | 38)
             && (kind == 16) == self.s.patterned_d(d).is_some();
         if !plain {
             let parts = [
@@ -1512,8 +1522,12 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 "CLASS SYMMETRY_CONSTRAINT"
             } else if kind == 14 {
                 "CLASS CENTERED_CONSTRAINT"
+            } else if kind == 13 {
+                "CLASS EQUAL_DIST_CONSTRAINT"
             } else if kind == 16 {
                 "CLASS PATTERN_CONSTRAINT"
+            } else if kind == 31 {
+                "CLASS ARC_LENGTH_DIMENSION"
             } else if dimension {
                 "CLASS DIMENSION"
             } else if g2_not_geometry {
@@ -1548,6 +1562,12 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let tag = third.map_or(0, |g| self.g_tag(g));
             self.lines.entry_int("FMID_G TAG", tag);
         }
+        if kind == 13 {
+            self.equal_distance_lines(d);
+        }
+        if kind == 31 {
+            self.arc_length_lines(d);
+        }
         if let Some(patterned) = self.s.patterned_d(d).copied() {
             // Slot 290 (`pattern_node`) gives the pattern node, and slot 23 of the data
             // (`DCM2_patterned_dimension_data::pattern_multiplier()`, 0x380370) the multiplier: with the manager
@@ -1571,9 +1591,81 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             self.lines.entry_text("TEXT_LABEL", &text);
         }
         let variable = self.s.dimension_variables.contains_key(&d);
-        if kind <= 1 && !variable {
+        // An ARC_LENGTH with option 10340 (`FALLOW_RIGID_ARC_LENGTH`) and a CURVE_LENGTH with option 10330
+        // (`FALLOW_RIGID_CURVE_LENGTH`) also give the line.
+        let options = &self.s.globals.options;
+        let rigid_kind =
+            kind <= 1 || (kind == 31 && options.get(10340) != 0) || (kind == 25 && options.get(10330) != 0);
+        if rigid_kind && !variable {
             self.write_rigid(&data, app, self.s.d_nodes[d].rigid);
         }
+    }
+
+    /// The lines of an EQUAL_DISTANCE (13) in `write_constraint` (0x33bde0): the tags of g3 (slot 176,
+    /// `eq_dist_gn3`, +312) and g4 (slot 177, `eq_dist_gn4`, +320), then the four half spaces of
+    /// `DCM2_equal_dimension_d_node::get_half_space_for_xmt(out, 4)` (0x465760).
+    ///
+    /// The half spaces 1 and 2 are the cached half spaces (+92, +96) of the dimension data, and the half spaces 3
+    /// and 4 the cached half spaces of the internal dimension data of g3 and g4 (+328). With the manager globals byte
+    /// +146 set, `DCM2_frustum_wrapper::dimension_half_space` (0x560f50) of each data with an application pointer
+    /// asks `equal_distance_half_space` (the type 13) with the geometries of g1 and g2, then of g3 and g4.
+    fn equal_distance_lines(&mut self, d: Id<DNode>) {
+        let node = &self.s.d_nodes[d];
+        let [Some(g3), Some(g4)] = node.extra else {
+            not_ported("an EQUAL_DISTANCE d node with no g3 or g4 in write_constraint (0x33bde0)");
+        };
+        let (data, app, bonds) = (node.data, node.app, node.bonds);
+        let internal = node
+            .internal
+            .as_deref()
+            .copied()
+            .unwrap_or_else(|| not_ported("an EQUAL_DISTANCE d node with no internal dimension data"));
+        self.lines.entry_int("FEND3 TAG", self.g_tag(g3));
+        self.lines.entry_int("FEND4 TAG", self.g_tag(g4));
+        let g1 = self.s.initial_g_node(bonds[0]);
+        let g2 = self.s.initial_g_node(bonds[1]);
+        let mut half_spaces = [
+            data.half_spaces[0],
+            data.half_spaces[1],
+            internal.half_spaces[0],
+            internal.half_spaces[1],
+        ];
+        for (pair, (source, [a, b])) in [(&data, [g1, g2]), (&internal, [g3, g4])].into_iter().enumerate() {
+            if !source.has_app {
+                continue;
+            }
+            if source.flags & flags::VALUE_ARGUMENT != 0 {
+                not_ported("the half spaces of an EQUAL_DISTANCE of the PGM in write_constraint (0x33bde0)");
+            }
+            let (ga, gb) = (self.s.geometry(a).app, self.s.geometry(b).app);
+            let (first, second) = self.s.app.equal_distance_half_space(app, ga, gb, (true, true));
+            half_spaces[2 * pair] = first.0;
+            half_spaces[2 * pair + 1] = second.0;
+        }
+        for (k, value) in half_spaces.into_iter().enumerate() {
+            let text = text_or_stop(texts::DCM_half_space(value), "DCM_half_space", value);
+            self.lines.entry_text(&format!("FHS_{}", k + 1), text);
+        }
+    }
+
+    /// The lines of an ARC_LENGTH (31) in `write_constraint` (0x33bde0): the tag of the circle (slot 178,
+    /// `arc_length_cir_gn`, +312), and the winding angle (slot 179, `DCM2_arc_length_d_node::winding_angle`,
+    /// 0x283df0). With the manager globals byte +146 set, the winding angle asks `winding_angle_start_value` with the
+    /// angle +344: an answer of 0 keeps the angle.
+    fn arc_length_lines(&mut self, d: Id<DNode>) {
+        let circle = self.s.d_nodes[d].extra[0]
+            .unwrap_or_else(|| not_ported("an ARC_LENGTH d node with no circle in write_constraint (0x33bde0)"));
+        self.lines.entry_int("FEND_ARC TAG", self.g_tag(circle));
+        let angle = self
+            .s
+            .arc_lengths
+            .get(&d)
+            .map_or(crate::system::arc_length::DEFAULT_WINDING_ANGLE, |data| {
+                data.winding_angle
+            });
+        let (code, value) = self.s.app.winding_angle_start_value(self.s.d_nodes[d].app);
+        self.lines
+            .entry_double("FWINDING_ANGLE", if code != 0 { value } else { angle });
     }
 
     /// The `FRIGID` line of a dimension with no variable: `DCM2_dimension_data::dimension_rigid` (0x385f60) asks the
