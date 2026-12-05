@@ -2668,8 +2668,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node in a set (slot 262), a d node with a variable, and a curve length with its two ends on one node
-    /// (task B.5).
+    /// For a d node with a variable, and a curve length with its two ends on one node (task B.5). A d node internal
+    /// to a set gives no `d_hit` ([`Self::all_con_hn_skips`]).
     fn find_perpendicular_walk(
         &self,
         g: Id<GNode>,
@@ -2691,13 +2691,11 @@ impl<F: Application> System<F> {
                 continue;
             }
             let d = self.bonds[h].d_node;
-            if self.internal_to_set(d) {
-                not_ported(
-                    "all_con_hn of a d node in a set (DCM2_find_perpendicular_data)",
-                    0x5d_f770,
-                );
+            let variable = self.v_variable_g(super::nodes::VNode::D(d)).is_some();
+            if self.all_con_hn_skips(g, d, variable) {
+                continue;
             }
-            if self.v_variable_g(super::nodes::VNode::D(d)).is_some() {
+            if variable {
                 not_ported(
                     "all_con_hn of a d node with a variable (DCM2_find_perpendicular_data)",
                     0x5d_f770,

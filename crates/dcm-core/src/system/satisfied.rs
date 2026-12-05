@@ -50,8 +50,9 @@ const PP_ALIGNMENT: u32 = 0x40;
 /// seeds 13507, 15080, 16549, and 2989 (`model_satisfied` thru `check_rl`): the slot holds a pointer (0x7ffff53f3ca5
 /// or a heap address such as 0x55555612caa0), a subnormal `double` of less than 7e-310. Then L > |t − m| has the
 /// result of L > |t|, except for a t within 7e-310 of ±L. Thus the port uses 0.0 when no r node before wrote the local.
-/// In the walk of `check_rl` (0x6f9420), the local keeps the measure of the last measured r node: refer to
-/// [`System::r_node_satisfied_with_residue`].
+/// In the walk of `check_rl` (0x6f9420), the local keeps the measure of the last measured r node (refer to
+/// [`System::r_node_satisfied_with_residue`]), except after a call of `my_set` in slot 146 of the r node: its return
+/// address 0x5f3ca5 of the library is the pointer above (refer to `System::check_model`).
 pub const CURVE_LENGTH_MEASURE: f64 = 0.0;
 
 /// The measure of slot 107 that the port has for a node.

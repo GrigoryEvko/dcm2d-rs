@@ -42,8 +42,6 @@ const ZD_DEFAULT: i32 = 0;
 const ZD_LINES: i32 = 1;
 /// The d node type 42: a bond of an angular pattern star, which `recurse_angular_pattern_bonds` reads
 const PATTERN_BOND: ConstraintKind = ConstraintKind(42);
-/// The d node type 46 (`PARAMETER_VALUE`): `all_con_hn` reads the parameter node of such a d node inside a set
-const PARAMETER_VALUE: i32 = 46;
 /// The bond type 3 of `DCM2_g_node::store_active_along` (bit 3 of the d node +284) in the star loop of the angle path
 const ALONG_BOND_TYPE: u32 = 3;
 /// The fixed state 1 (+140): `angle_to_effectively_fixed_fl` takes it as a fixed direction
@@ -240,15 +238,14 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::all_con_hn(search, arriving)` (0x5df770) of the find path walk: each bond of the list +168
     /// from the head, except the arriving bond. O(b) in the bonds, plus the walk below each neighbour.
     ///
-    /// A d node inside a set (slot 262, `internal_to_set`) with no variable and no equal handler is skipped. `d_hit`
+    /// A bond of [`Self::all_con_hn_skips`] (a d node inside a set, slot 262) is skipped. `d_hit`
     /// ([`Self::find_path_d_hit`]) decides if the walk goes to the node of the other bond, with the other bond as the
-    /// arriving bond. A d node with a variable gets `v_hit` (slot 7), which gives 0. `in_scalable_set` is `false` in
-    /// the port.
+    /// arriving bond. A d node with a variable gets `v_hit` (slot 7), which gives 0.
     ///
     /// # Panics
     ///
-    /// For a d node of the type 46 inside a set, a bond of a node to itself (`d_hit` pushes it with no pop), and an
-    /// internal equal dimension (the walk goes to its equal size with the hes node as the arriving node).
+    /// For a bond of a node to itself (`d_hit` pushes it with no pop), and an internal equal dimension (the walk goes
+    /// to its equal size with the hes node as the arriving node).
     fn find_path_bonds(&self, w: &mut FindPath<'_>, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == arriving {
@@ -257,13 +254,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let variable = self.dimension_has_variable(d);
             let equal = self.an_internal_equal_dimension(d);
-            if !variable && !equal && self.internal_to_set(d) {
-                if self.d_nodes[d].kind.0 == PARAMETER_VALUE {
-                    not_ported(
-                        "all_con_hn of a d node of the type 46 in a set in the walk of get_angle_path",
-                        0x5d_f770,
-                    );
-                }
+            if self.all_con_hn_skips(g, d, variable) {
                 continue;
             }
             if !self.find_path_d_hit(w, h) {

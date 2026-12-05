@@ -100,6 +100,10 @@ impl LcVisitor for GetDepWalk<'_> {
     fn computing_object_hit<F: Application>(&mut self, _s: &System<F>, _g: Id<GNode>) -> bool {
         true
     }
+    /// `DCM2_lc_dep_data::set_hit` (0x67d330, slot 9 of the vtable 0xde72d0): 1
+    fn set_hit<F: Application>(&mut self, _s: &System<F>, _set: Id<GNode>) -> bool {
+        true
+    }
     /// `DCM2_lc_dep_data::renormalised_bond_hit` (0x66d3a0): the node of the first bond (+120, then +8 and +24) of
     /// the partner (slot 162) of the renormalised d node (+56) of the bond
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {

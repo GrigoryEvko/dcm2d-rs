@@ -50,8 +50,6 @@ const STATUS_12: i32 = 12;
 const STAR: i32 = 15;
 /// The constraint type 25 (`CURVE_LENGTH`): `all_con_hn` reads the solve object of such a d node on one node
 const CURVE_LENGTH: i32 = 25;
-/// The constraint type 46: `all_con_hn` reads the parameter node of such a d node inside a set
-const TYPE_46: i32 = 46;
 /// Bit 14 (the bit 0x40 of the byte +489) of the g node flag word +488: `d_hit` does not follow a bond of such a node
 pub(super) const NO_LC_BOND: u32 = 0x4000;
 /// Bit 21 (the bit 0x20 of the byte +490) of the g node flag word +488: `g_hit` reads it in the drag mode 2
@@ -177,6 +175,8 @@ pub(super) trait LcVisitor {
     fn parent_hit<F: Application>(&mut self, s: &System<F>, parent: Id<GNode>) -> bool;
     /// Slot 14 (`computing_object_hit`) of the walked node `g`
     fn computing_object_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool;
+    /// Slot 9 (`set_hit`) of the set `set` of the walked node (`my_set`): `true` if the walk goes on to the set
+    fn set_hit<F: Application>(&mut self, s: &System<F>, set: Id<GNode>) -> bool;
     /// Slot 12 (`renormalised_bond_hit`) of the bond `h` of a renormalised d node: the next node, or `None`
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>>;
     /// Slot 15 (`renormalised_radius_hit`) of the renormalise r node `r`: `true` if the walk goes to the circle of
@@ -260,6 +260,9 @@ impl LcVisitor for LcWalk<'_> {
     }
     fn g_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool {
         s.lc_g_hit(self, g)
+    }
+    fn set_hit<F: Application>(&mut self, s: &System<F>, set: Id<GNode>) -> bool {
+        s.lc_set_hit(self, set)
     }
     fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool {
         s.lc_d_hit(self, h)
@@ -387,6 +390,8 @@ impl<F: Application> System<F> {
     pub(super) fn lc_next<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if self.g_nodes[g].set.is_some() {
             self.lc_set_walk(w, g);
+        } else if self.is_app_set(g) {
+            self.lc_app_set_walk(w, g);
         } else if self.g_nodes[g].equal_size.is_some() {
             self.lc_equal_size_walk(w, g, None);
         } else {
@@ -406,7 +411,9 @@ impl<F: Application> System<F> {
     /// 4. The position-only partner (slot 59): slot 13 of the two visitors of the last chance is 0x269b00, which
     ///    gives 0, thus the walk does not go there.
     /// 5. The computing object (+304) if `computing_object_hit` accepts.
-    /// 6. `my_set` is null in the port.
+    /// 6. The set of a member (`my_set(false)`) if `set_hit` (slot 9) accepts. Measured with `gdb` in the wide model
+    ///    15823 (the last chance subdiagram at the call 277 of `d_node_row`): the walk goes from the point 13 to its set
+    ///    of the type 10, and from there to the other members of the set.
     /// 7. `all_con_hr` ([`Self::lc_hr`]): the radius bonds.
     /// 8. Each bond of the list +168, from the head, whose d node is renormalised (slot 82): the node that
     ///    `renormalised_bond_hit` gives.
@@ -437,6 +444,11 @@ impl<F: Application> System<F> {
             && w.computing_object_hit(self, g)
         {
             self.lc_next(w, object, None);
+        }
+        if let Some(set) = self.my_set(g)
+            && w.set_hit(self, set)
+        {
+            self.lc_next(w, set, None);
         }
         self.lc_hr(w, g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
@@ -747,17 +759,16 @@ impl<F: Application> System<F> {
     /// The loop has no test of `abort`: after a find of the query walk, the original continues to call `d_hit` for
     /// the remaining bonds (measured with `gdb` in `x2_comsol_polygon`, step 633), and only the next node stops.
     ///
-    /// A d node inside a set (slot 262, `internal_to_set`) with no variable and no equal handler is skipped. `d_hit`
-    /// decides if the walk goes to the node of the other bond. Then an internal equal dimension takes the walk to its
-    /// equal size (slot 77), with its hes node (slot 76) as the arriving node. `in_scalable_set` is `false` in the port
-    /// (refer to `system/spline_resolve.rs`).
+    /// A bond of [`Self::all_con_hn_skips`] (a d node inside a set, slot 262) is skipped. `d_hit` decides if the walk
+    /// goes to the node of the other bond. Then an internal equal dimension takes the walk to its equal size (slot
+    /// 77), with its hes node (slot 76) as the arriving node.
     ///
     /// A d node with a variable (the cf node +128) asks `variable_v_hit` (slot 7) after the visit of the other node.
     /// With `true`, the variable g node is the next node, with no arriving bond.
     ///
     /// # Panics
     ///
-    /// For a d node of the type 46 inside a set and a bond of a node to itself (task N.6, part b).
+    /// For a bond of a node to itself (task N.6, part b).
     fn lc_hn<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == arriving {
@@ -765,15 +776,8 @@ impl<F: Application> System<F> {
             }
             let d = self.bonds[h].d_node;
             let variable = self.v_variable_g(VNode::D(d)).is_some();
-            if !variable && !self.an_internal_equal_dimension(d) && self.internal_to_set(d) {
-                if self.d_nodes[d].kind.0 != TYPE_46 {
-                    continue;
-                }
-                not_ported(
-                    "all_con_hn of a d node of the type 46 in a set (parameter_node)",
-                    0x5d_f770,
-                    "N.6 (part b)",
-                );
+            if self.all_con_hn_skips(g, d, variable) {
+                continue;
             }
             if !w.d_hit(self, h) {
                 continue;
@@ -819,6 +823,35 @@ impl<F: Application> System<F> {
         }
         for h in self.set_data(set).supports.clone() {
             self.lc_next(w, self.bonds[h].g_node, None);
+        }
+    }
+
+    /// `DCM2_set_g_node::all_connected(search, arriving)` (0x269640) with a visitor of the last chance: the set of the
+    /// application `set`. O(m) in the members, plus the walk below each one.
+    ///
+    /// 1. `DCM2_g_node::second_visit` (0x269380): slot 21 (`abort`) that gives `true`, or a set with the flag of the
+    ///    walk, stops. Else the set gets the flag, and a `g_hit` that gives `false` stops.
+    /// 2. `set_members_hit` (slot 19) is 0x269ae0, which gives 1, in the three visitors of the last chance (read from
+    ///    the vtables 0xde7130, 0xde72d0, and 0xde73a0). Thus each member, from the head of the member list, gets
+    ///    `next` with no arriving bond.
+    /// 3. Each split child that `child_hit` accepts, and the split parent if `parent_hit` accepts.
+    fn lc_app_set_walk<V: LcVisitor>(&self, w: &mut V, set: Id<GNode>) {
+        if w.abort() || !w.walked().insert(set) || !w.g_hit(self, set) {
+            return;
+        }
+        for m in self.set_members(set) {
+            self.lc_next(w, m, None);
+        }
+        let children = self.split_nodes.children.get(&set).cloned().unwrap_or_default();
+        for c in children {
+            if w.child_hit(self, c) {
+                self.lc_next(w, c, None);
+            }
+        }
+        if let Some(parent) = self.split_parent(set)
+            && w.parent_hit(self, parent)
+        {
+            self.lc_next(w, parent, None);
         }
     }
 
@@ -911,6 +944,24 @@ impl<F: Application> System<F> {
             w.dragged.push(g);
         }
         w.flags.b_g.insert(g);
+        true
+    }
+
+    /// `DCM2_last_chance_data::set_hit(set)` (0x674110): the set of a walked member. The result is `true`. O(1).
+    ///
+    /// A set with the flag A gives `true` at once. Else the set goes onto the fixed stack if `fixed_lc_support`
+    /// gives `true` (with the byte +148, an artificially fixed set that is not the root; the byte +149 does not
+    /// change), and else onto the g stack. Then it gets the flag A.
+    fn lc_set_hit(&self, w: &mut LcWalk<'_>, set: Id<GNode>) -> bool {
+        if w.flags.a_g.contains(&set) {
+            return true;
+        }
+        if self.fixed_lc_support(set, w.root, w.first).0 {
+            w.stacks.fixed.push(set);
+        } else {
+            w.stacks.g.push(set);
+        }
+        w.flags.a_g.insert(set);
         true
     }
 

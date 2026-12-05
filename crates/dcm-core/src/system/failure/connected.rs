@@ -71,6 +71,8 @@ const RESOLVABLE_SET_BOND: u32 = 1;
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The constraint type 25 (`CURVE_LENGTH`): a d node of this type with its two ends on one g node has a solve object.
 const CURVE_LENGTH: i32 = 25;
+/// The constraint type 46 (`PARAMETER_VALUE`): `internal_to_set` (0x404ad0) also asks the d nodes of its p nodes.
+const PARAMETER_VALUE: i32 = 46;
 
 /// A node on the stack of `large_all_connected`: a `DCM2_s_node` of the slice.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -1349,17 +1351,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_data::all_con_hn(search, caller)` (0x5df770): the bonds of `g`. O(b).
     ///
-    /// The loop goes through all the bonds of the list (+168), also the passive bonds, and skips the caller bond.
-    /// `in_scalable_set` gives `false`. For a d node with no variable (+128) and no equal handler (+288), slot 262
-    /// (`internal_to_set`, 0x404ad0) is the first test, and it gives `false` for a d node of the slice. Then `d_hit`
-    /// makes the decision. With `true`, the partner goes into `next` with the other bond of the d node as its caller
-    /// bond. A d node with its two ends on `g` gives no partner. Then the variable, or else the equal size of an
-    /// internal equal dimension, goes into `next`.
+    /// The loop goes through all the bonds of the list (+168), also the passive bonds, and skips the caller bond and
+    /// the bonds of [`Self::all_con_hn_skips`]. Then `d_hit` makes the decision. With `true`, the partner goes into
+    /// `next` with the other bond of the d node as its caller bond. A d node with its two ends on `g` gives no
+    /// partner. Then the variable, or else the equal size of an internal equal dimension, goes into `next`.
     ///
     /// # Panics
     ///
-    /// For a d node with its two ends on one set (task B.5). For a d node of the type 25 with its two ends on `g`
-    /// (task B.3): the original reads its solve object.
+    /// For a d node of the type 25 with its two ends on `g` (task B.3): the original reads its solve object.
     fn all_con_hn(&mut self, g: Id<GNode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
         let caller = Caller::bond(caller);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
@@ -1368,10 +1367,9 @@ impl<F: Application> System<F> {
             }
             let d = self.bonds[h].d_node;
             let variable = self.v_variable_g(VNode::D(d));
-            assert!(
-                variable.is_some() || self.an_internal_equal_dimension(d) || !self.internal_to_set(d),
-                "DCM2_d_node::internal_to_set (0x404ad0) of a d node in a set comes with task B.5"
-            );
+            if self.all_con_hn_skips(g, d, variable.is_some()) {
+                continue;
+            }
             if !self.walk_d_hit(h, walk) {
                 continue;
             }
@@ -1401,12 +1399,87 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::internal_to_set()` (slot 262, 0x404ad0) without the recursion of the type 46: the two bonds of
-    /// `d` are on one node with a type bit of 0x4000380 (a set). O(1).
+    /// `DCM2_d_node::internal_to_set()` (slot 262, 0x404ad0): the graph nodes (`DCM2_h_node::graph_node`, the set of a
+    /// member, else the node) of the two bonds of `d` are one node with a type bit of 0x4000380 (a set). O(1), and O(p)
+    /// in the p nodes for the type 46.
+    ///
+    /// A PARAMETER_VALUE (46) then goes to `internal_to_set.part.0` (0x404970): the p node (`parameter_node(h)`) of
+    /// each of the two bonds that has one gives the d node of its bond (+112), and slot 262 of that d node must also
+    /// give `true`. A CURVE_LENGTH d node (the type 25) has its own slot 262 ([`Self::curve_length_internal_to_set`]).
+    ///
+    /// Measured with `gdb` in the wide model 15823 (the last chance subdiagram at the call 277 of `d_node_row`): the
+    /// DEPENDENCE, PARAMETER_VALUE, and COINCIDENT d nodes of the point 13 to the members of a set of the type 10 give
+    /// no `d_hit` in `all_con_hn` (0x5df770).
     pub(crate) fn internal_to_set(&self, d: Id<DNode>) -> bool {
+        if self.d_nodes[d].kind.0 == CURVE_LENGTH {
+            return self.curve_length_internal_to_set(d);
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
-        let g = self.bonds[h1].g_node;
-        self.geometry(g).type_bit & SET_TYPE_BITS != 0 && g == self.bonds[h2].g_node
+        let graph = self.graph_node(self.bonds[h1].g_node);
+        if self.geometry(graph).type_bit & SET_TYPE_BITS == 0 || graph != self.graph_node(self.bonds[h2].g_node) {
+            return false;
+        }
+        if self.d_nodes[d].kind.0 != PARAMETER_VALUE {
+            return true;
+        }
+        let parameter_d = |h: Id<Bond>| {
+            self.parameter_node_of_bond(self.bonds[h].g_node, h)
+                .map(|p| self.bonds[self.p_nodes.nodes[p].bond].d_node)
+        };
+        let first = parameter_d(h1).is_none_or(|x| self.internal_to_set(x));
+        let second = parameter_d(h2).is_none_or(|x| self.internal_to_set(x));
+        first && second
+    }
+
+    /// `DCM2_g_node::in_scalable_set()` (0x5f3d60): `g` is a member of a set (`my_set(false)`) whose type is not 10.
+    /// O(1).
+    #[must_use]
+    pub(crate) fn in_scalable_set(&self, g: Id<GNode>) -> bool {
+        self.my_set(g).is_some_and(|set| self.geometry(set).kind.0 != 10)
+    }
+
+    /// The first test of each bond of `DCM2_g_node_data::all_con_hn` (0x5df770) on the node `g`: `true` if the walk
+    /// skips the bond of the d node `d` with no `d_hit`. The walk skips a d node internal to a set ([`Self::internal_to_set`])
+    /// that has no variable (`variable`, the cf node +128) and is not an internal equal dimension, if `g` is not in a
+    /// scalable set ([`Self::in_scalable_set`]). A PARAMETER_VALUE (46) is not skipped if
+    /// [`Self::internal_parameter_value_walks`] gives `true`. O(p) in the p nodes.
+    #[must_use]
+    pub(crate) fn all_con_hn_skips(&self, g: Id<GNode>, d: Id<DNode>, variable: bool) -> bool {
+        !self.in_scalable_set(g)
+            && !variable
+            && !self.an_internal_equal_dimension(d)
+            && self.internal_to_set(d)
+            && (self.d_nodes[d].kind.0 != PARAMETER_VALUE || !self.internal_parameter_value_walks(d))
+    }
+
+    /// The test of a PARAMETER_VALUE (46) `d` internal to a set in `DCM2_g_node_data::all_con_hn` (0x5df770): the walk
+    /// asks `d_hit` only if the d node of the bond (+112) of the p node `parameter_node(g1, d)` (0x854dc0, g1 the node of
+    /// the first bond) is an internal equal dimension. O(p) in the p nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `d` has no p node: the original reads the bond of a null p node.
+    pub(crate) fn internal_parameter_value_walks(&self, d: Id<DNode>) -> bool {
+        let h = self.d_nodes[d].bonds[0];
+        let p = self
+            .parameter_node_of_bond(self.bonds[h].g_node, h)
+            .expect("a PARAMETER_VALUE internal to a set in all_con_hn (0x5df770) has its p node");
+        self.an_internal_equal_dimension(self.bonds[self.p_nodes.nodes[p].bond].d_node)
+    }
+
+    /// `DCM2_curve_length_d_node::internal_to_set()` (slot 262, 0x2f4a60) with `within_set` (0x2f3ae0): the two p
+    /// nodes of the first bond h (`parameter_node(h)` and `parameter_node(pair of h)`, each of the g node of h) are
+    /// fixed (+248 is 0), and the graph node of h is a set. O(p) in the p nodes.
+    fn curve_length_internal_to_set(&self, d: Id<DNode>) -> bool {
+        let h = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        let g = self.bonds[h].g_node;
+        let fixed = |b: Id<Bond>| {
+            self.parameter_node_of_bond(g, b)
+                .map(|p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+        };
+        let first = fixed(h) == Some(true);
+        fixed(pair) == Some(true) && self.geometry(self.graph_node(g)).type_bit & SET_TYPE_BITS != 0 && first
     }
 
     /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600): the radius bonds of `g`. O(r).
@@ -2350,6 +2423,32 @@ mod tests {
             s.g_nodes[g].s_status = [13; 3];
         }
         (s, set, [p4, p5])
+    }
+
+    /// `internal_to_set` (0x404ad0) compares the graph nodes of the two bonds: a d node between two members of one set
+    /// is internal to the set, and `all_con_hn` skips it for a member of a set of the type 10.
+    #[test]
+    fn a_d_node_between_two_members_of_a_set_is_internal_to_the_set() {
+        let (mut s, set, [p4, p5]) = set_model();
+        s.app.dimensions.insert(30, (DType::Distance, 1.0));
+        let inner = s.add_d(AppPtr::from_addr(30), p4, p5).expect("a d node");
+        assert!(s.internal_to_set(inner));
+        assert_eq!(s.in_scalable_set(p4), s.geometry(set).kind.0 != 10);
+        assert_eq!(s.all_con_hn_skips(p4, inner, false), !s.in_scalable_set(p4));
+        assert!(
+            !s.all_con_hn_skips(p4, inner, true),
+            "a d node with a variable is not skipped"
+        );
+        let d12 = s
+            .d_nodes
+            .iter()
+            .find(|(_, n)| n.app == AppPtr::from_addr(12))
+            .map(|(id, _)| id)
+            .expect("the d node 12");
+        assert!(
+            !s.internal_to_set(d12),
+            "a d node to a node out of the set is not internal"
+        );
     }
 
     #[test]
