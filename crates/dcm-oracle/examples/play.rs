@@ -1,13 +1,15 @@
 //! Play a scenario file on the original library, and write the log.
 //!
-//! Usage: `cargo run -p dcm-oracle --example play -- SCENARIO.json [--json] [--queries] [--files] [--port | --cpp]`
+//! Usage: `cargo run -p dcm-oracle --example play -- SCENARIO.json [--json] [--queries] [--register=NAMES] [--files]
+//! [--port | --cpp]`
 //!
 //! With `--files`, the program first writes the text of each journal file and transmit file of the run (not with
 //! `--cpp`).
 //!
 //! Without `--json`, the program writes one line for each entry. With `--json`, it writes the log as
 //! JSON, which [`dcm_oracle::Log::from_json`] reads. With `--queries`, the program also registers the query
-//! callbacks of [`dcm_oracle::frustum::QUERY_CALLBACKS`]. With `--port`, the program plays the scenario on the port
+//! callbacks of [`dcm_oracle::frustum::QUERY_CALLBACKS`]. With `--register=NAME,NAME`, the program also registers the
+//! named callbacks, thus the log shows the calls of a default (for example `abort_dcm`). With `--port`, the program plays the scenario on the port
 //! ([`dcm_oracle::port::PortRunner`]) and not on the original. Thus the two logs of a scenario can be compared line
 //! for line. With `--cpp`, the program plays the scenario on the original through the C++ methods of
 //! `dimension_system` ([`dcm_oracle::DcmApi::load_cpp`] and [`dcm_oracle::Runner::cpp_calls`]). The environment
@@ -49,11 +51,21 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let files = arguments.iter().any(|argument| argument == "--files");
+    let registered: Vec<&str> = arguments
+        .iter()
+        .filter_map(|argument| argument.strip_prefix("--register="))
+        .flat_map(|names| names.split(','))
+        .collect();
     let result = Scenario::read(&path).and_then(|scenario| {
         let scenario = if queries {
             scenario.with_callbacks("_with_queries", &QUERY_CALLBACKS)
         } else {
             scenario
+        };
+        let scenario = if registered.is_empty() {
+            scenario
+        } else {
+            scenario.with_callbacks("", &registered)
         };
         if port {
             let run = PortRunner.run(&scenario)?;

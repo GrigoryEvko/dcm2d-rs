@@ -71,8 +71,8 @@ pub const PORTED: [&str; 28] = [
 /// nothing with option 1038200 (the caller tests it). Measured in the api profile (task C.1jx): of the 635 sessions
 /// whose first guess was one of these defaults, 632 give the line number of the original in the header of each debug
 /// transmit file and in the first line of each journal file that the port writes before its stop. The three others
-/// (the seeds 2112, 2479, and 3829) differ in the counts of the defaults `circle_allow_zero_radius` and `abort_dcm`,
-/// which make no guess, because the Newton steps of the port differ in the signs of steps near 0. After the fix of
+/// (the seeds 2112, 2479, and 3829) had more calls of the default `abort_dcm`, which makes no guess: the port tested
+/// for an abort after each task of the parallel path of `Task_distributor::execute_all` (task C.1kh). After the fix of
 /// the rational flag of the spline update mask, the 60 sessions whose first guess was `spline_update` (0x545960) or
 /// `autodim_dir_weight` agree in the same way. `get_scaling_centre` (0x550940) also calls `next_line` one time before
 /// its default (`default_scaling_centre_origin`, or `default_scaling_centre_default` with option 10210): the eight

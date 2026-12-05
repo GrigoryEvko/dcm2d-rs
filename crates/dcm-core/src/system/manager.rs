@@ -337,12 +337,13 @@ impl<F: Application> System<F> {
         if !nodes.is_empty() {
             self.depths_from_driving = false;
         }
-        // `Task_distributor<Evaluator>::execute_all` (0x6a10d0): one task for each partition, then the abort test
-        // without a reset. An abort after the last task also stops the output.
-        self.distribute_tasks(stack.len());
+        // `Task_distributor<Evaluator>::execute_all` (0x6a10d0): one task for each partition. In series, the abort
+        // test without a reset follows each task, and an abort after the last task also stops the output. The
+        // parallel path (`execute_in_parallel`, 0x6a0c40) has no abort test.
+        let parallel = self.distribute_tasks(stack.len());
         for (&p, list) in stack.iter().zip(&lists) {
             self.evaluate_partition_listed(p, mode, list);
-            if self.user_abort(false) {
+            if !parallel && self.user_abort(false) {
                 self.depths_from_driving = byte_56;
                 return EvaluationType::EvalAborted;
             }
@@ -538,12 +539,13 @@ impl<F: Application> System<F> {
         }
         // The solve of the non-linear equations starts here (task B.2).
         self.stop_at_equation_solve();
-        // `Task_distributor<Re_evaluator>::execute_all`: the same loop as `evaluate`.
-        self.distribute_tasks(stack.len());
+        // `Task_distributor<Re_evaluator>::execute_all` (0x6a1660): the same loop as `evaluate`. The parallel path
+        // (`execute_in_parallel`, 0x6a11d0) has no abort test.
+        let parallel = self.distribute_tasks(stack.len());
         let mut incremental = Vec::with_capacity(stack.len());
         for (&p, list) in stack.iter().zip(&lists) {
             incremental.push(self.re_evaluate_partition_listed(p, list, flag, mode));
-            if self.user_abort(false) {
+            if !parallel && self.user_abort(false) {
                 self.depths_from_driving = byte_56;
                 return EvaluationType::EvalAborted;
             }
@@ -917,20 +919,26 @@ impl<F: Application> System<F> {
     /// `singlethread_run_multiple_tasks` at 0x5410e0), the library runs the tasks itself in index order (measured in
     /// `cb_tasks_not_implemented` and `cb_tasks_unregistered`).
     ///
+    /// The result is `true` for the parallel path (`execute_in_parallel`, 0x6a11d0 and 0x6a0c40). That path runs the
+    /// tasks with no abort test between them: the distributor byte +24 (1 in `evaluate_internal` and
+    /// `re_evaluate_internal`) only reads the task statuses 3 and 5 at the end, and a task that the library runs
+    /// gets the status 2 (`Idim_sys_task::execute`, 0x796d60). Measured in api 2479: three partitions with option
+    /// 10400 = 1 give no `abort_dcm` between the tasks.
+    ///
     /// # Panics
     ///
     /// For an other value of the option, because the size rule of `run_in_parallel` needs the sizes of the
     /// partitions. For the results 0 and 1, and when the application runs a task: the port has no
     /// `DCM_run_single_task` (task B.8).
-    fn distribute_tasks(&self, count: usize) {
+    fn distribute_tasks(&self, count: usize) -> bool {
         let mode = self.globals.options.get(keys::MULTITHREAD_PARTS_MODE);
         match mode {
-            0 => return,
+            0 => return false,
             1 => {}
             _ => panic!("the size rule of the parallel mode {mode} of option 10400 comes with task B.8"),
         }
         match self.app.run_multiple_tasks(self.ds_app, &PartitionTasks(count)) {
-            FOutcome::NotImplemented | FOutcome::NotRegistered => {}
+            FOutcome::NotImplemented | FOutcome::NotRegistered => true,
             outcome => panic!(
                 "run_multiple_tasks gave {outcome:?} with no run of a task: the parallel solve of the partitions comes \
                  with task B.8"
@@ -965,9 +973,9 @@ mod tests {
     fn the_parallel_mode_asks_the_application_and_then_runs_in_series() {
         let mut s = system();
         // The test application has the default `run_multiple_tasks`, which gives `DCM_F_OUTCOME_NOT_REGISTERED`.
-        s.distribute_tasks(3);
+        assert!(!s.distribute_tasks(3));
         s.globals.options.set_key(keys::MULTITHREAD_PARTS_MODE, 1, || false);
-        s.distribute_tasks(3);
+        assert!(s.distribute_tasks(3));
         s.globals.options.set_key(keys::MULTITHREAD_PARTS_MODE, 2, || false);
         let size_rule = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.distribute_tasks(3)));
         assert!(size_rule.is_err());
