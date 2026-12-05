@@ -90,6 +90,14 @@ impl HelpVector {
         if in_mask(kind, HELP_PARAMETER_TYPES) {
             not_ported("the help parameter of DCM2_new_help_point", 0x61_c610, "B.3");
         }
+        Self::new_vector_help(kind)
+    }
+
+    /// The help vector of `DCM2_new_help_point(g, false)` (0x61c610) for a type of the mask 0x2031007, else `None`:
+    /// a type of the mask 0x3C0078 gets a help parameter
+    /// ([`crate::model::help_parameter::HelpParameter::new`]), and the other types get no help point. O(1).
+    #[must_use]
+    pub fn new_vector_help(kind: GeometryKind) -> Option<Self> {
         in_mask(kind, HELP_VECTOR_TYPES).then(Self::default)
     }
 

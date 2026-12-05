@@ -1499,6 +1499,11 @@ pub struct SplineRelaxedHps {
 /// `spline_first` (end 0 if `true`) and a point, a line, or a circle at the other end. O(k) in the iterations of the
 /// projection.
 ///
+/// A parametric curve of the application (the type 4) and a conic (5) take the same path: the help points of the
+/// mask 0x3C0078 are help parameters, and `DCM2_gm_turning_point` sends the three types to
+/// `DCM2_parametric_turning_point`. Only the evaluations of the curve differ ([`help_parameter_point`] and
+/// [`curve_tangent`]).
+///
 /// 1. `DCM2_dim_end::dm_help_point` (0x38c340) of end 0, then of end 1. The end of the spline gets `new_parameter` of
 ///    the parameter of its help object, and the result 1. The other end gets its help vector, or `value(true)` with
 ///    the result 0.
@@ -1511,7 +1516,7 @@ pub struct SplineRelaxedHps {
 ///    - A line: [`parametric_line_turning_point`]. A failure writes no help point.
 ///    - A circle with the centre c and the radius r (slots 53 and 54): [`parametric_projected_point`] of c gives P and
 ///      t, and hs′ gets `new_parameter(t)`. With v = c − P, if L > |v|, v becomes (P′.y, −P′.x) with P′ the first
-///      derivative at t (slot 61 with `true` and the side 2). With u = `D3U_normalise(v)`, q1 = c + r·u and q2 =
+///      derivative at t (slot 61 with `true`, the side 2, and P′ only, [`curve_tangent`]). With u = `D3U_normalise(v)`, q1 = c + r·u and q2 =
 ///      2·c − q1. ho′ gets q2 if |q1 − w| > |q2 − w|, else q1, with w = `vector(true)` of ho. A failure writes no help
 ///      point.
 ///
@@ -1605,7 +1610,7 @@ pub fn spline_relaxed_hps(
                 hs_out.new_parameter(t, limits, globals.epsilon);
                 let mut v = c - p;
                 if globals.linear > v.length() {
-                    let d = spline.spline_evaluator(ctx, t, true, PN_DEFAULT).first;
+                    let d = curve_tangent(spline, ctx, t);
                     v = Vec2::new(d.y, -d.x);
                 }
                 let u = v.normalised();
@@ -1722,6 +1727,24 @@ pub fn curve_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i32) -
             .point;
     }
     parametric_point(curve, ctx, t, side).0
+}
+
+/// P′ at the parameter `t` of a parametric curve: slot 61 with `transformed`, the side 2, and only the output P′ (the
+/// pointers of P and P″ are null). `DCM2_parametric_turning_point` (0x781de0, the circle case) and `direction_at_hp`
+/// (0x6f6ef0) make this call. A parametric curve of the application asks its evaluator only for P′. The other types
+/// give P′ of [`parametric_point`]. O(p²) in the degree of a spline.
+///
+/// # Panics
+///
+/// For the panics of [`parametric_point`].
+#[must_use]
+pub fn curve_tangent(curve: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
+    if curve.kind == GeometryKind::PARAMETRIC {
+        return curve
+            .parametric_app_evaluator(ctx, t, true, PN_DEFAULT, [false, true, false])
+            .first;
+    }
+    parametric_point(curve, ctx, t, PN_DEFAULT).1
 }
 
 /// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a spline g1 with a help parameter at end 0

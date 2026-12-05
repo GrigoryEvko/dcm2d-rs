@@ -1651,6 +1651,33 @@ pub fn ellipse_parameter(g: &BondGeometry, v: Vec2, globals: &BondGlobals) -> f6
     if 0.0 > t { t + core::f64::consts::TAU } else { t }
 }
 
+/// The base parameter (+120) that `DCM2_help_parameter::new_vector(q)` (slot 7, 0x61a140) writes for a help parameter
+/// of the geometry `g`, or `None` for a type that the function does not change. There is no map into the period.
+/// O(k) in the iterations of the projection of an offset ellipse.
+///
+/// - An ellipse (the type 3): [`ellipse_parameter`] of q − c, with c the centre (slot 55 with `true`).
+/// - An offset ellipse (the type 19): with B the base ellipse (slot 114), p is `DCM2_ellipse_projected_point(q, B)`
+///   ([`ellipse_projected_point_of`], the flag has no reader), and the result is [`ellipse_parameter`] of B and p − c,
+///   with c the centre of B.
+/// - Each other type: no change.
+///
+/// # Panics
+///
+/// For the panics of [`ellipse_projected_point_of`].
+#[must_use]
+pub fn help_parameter_of_vector(g: &BondGeometry, q: Vec2, globals: &BondGlobals) -> Option<f64> {
+    let ctx = &globals.view;
+    match g.kind {
+        GeometryKind::ELLIPSE => Some(ellipse_parameter(g, q - g.ellipse_centre(ctx, true), globals)),
+        GeometryKind::OFFSET_ELLIPSE => {
+            let base = g.offset_base();
+            let (p, _) = ellipse_projected_point_of(q, &base, globals);
+            Some(ellipse_parameter(&base, p - base.ellipse_centre(ctx, true), globals))
+        }
+        _ => None,
+    }
+}
+
 /// `DCM2_ellipse_point(g, t)` (0x43fde0) of an ellipse with no extension: (centre + A·c) + B·s, with (s, c) =
 /// `sincos(t)` first, then (A, B) of [`BondGeometry::ellipse_vectors`] and the centre of slot 55 with `true`. O(1).
 #[must_use]
@@ -2023,6 +2050,27 @@ mod tests {
             assert_eq!((bits(projected), failed), (q, false));
             assert_eq!(offset_ellipse_distance_to_point(p, &offset, &g).to_bits(), d);
         }
+    }
+
+    /// `DCM2_help_parameter::new_vector` (0x61a140) of the help point of `deduce_constraint` in the API seed 1699,
+    /// measured with `gdb`: the ellipse with the cached centre, direction, and radii (+536 thru +576), the vector q,
+    /// and the base parameter (+120) after the call.
+    #[test]
+    fn the_help_parameter_of_a_vector_agrees_with_the_original() {
+        let f = f64::from_bits;
+        let e = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(f(0xbfe0_cc3a_d913_9b14), f(0x3fd9_c26c_259f_05fd)),
+                direction: Vec2::new(f(0xbfef_b608_68dc_bde3), f(0xbfc1_2976_368b_85be)),
+                major_radius: f(0x3fe6_147a_e147_ae15),
+                minor_radius: f(0x3fd0_0000_0000_0000),
+            },
+        );
+        let q = Vec2::new(f(0xbf9c_c28f_5dcd_910f), f(0x3fd2_64cc_1d58_12a8));
+        let t = help_parameter_of_vector(&e, q, &globals()).map(f64::to_bits);
+        assert_eq!(t, Some(0x4002_abea_88d1_b51a));
+        assert_eq!(help_parameter_of_vector(&point(1.0, 2.0), q, &globals()), None);
     }
 
     /// The bisection brackets a sign change of the residual and halves the bracket until Lg > |r|. The Newton solve
