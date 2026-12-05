@@ -202,29 +202,34 @@ impl TransformSlots {
 
     /// Reset the slots before a compute pass: `DCM2_geometry::reset_for_compute` (slot 29, 0x5b4eb0). O(1).
     ///
-    /// v is the slot S(state). `held` is bit 0 of the geometry byte +372. The manager globals byte +24 and the g2
-    /// byte +136 are 0 in the slice, thus the function has no parameter for them. "Inverse" of R is `inverse(E)`,
-    /// slot 1 gets `set_inverse(slot, E)` ([`Transform2d::set_inverse`]), and "A ∘ B" is `A.apply(B, A, E, false)`.
-    /// "The identity" is `set_trf_to_identity` with the rotation of the slot 4 (the states 2, 7, 10, and 11) or of
-    /// slot 1 (the states 4, 5, and 8), which gives a directed identity to the types 8 and 9 (`direction`). The steps,
-    /// from the disassembly:
+    /// v is the slot S(state). `held` is bit 0 of the geometry byte +372, and `undone` is the g2 globals byte +136
+    /// ([`crate::system::g2::G2Globals::prepare_undone`]). The manager globals byte +24 is 0 in the slice, thus the
+    /// function has no parameter for it. "Inverse" of R is `inverse(E)`, slot 1 gets `set_inverse(slot, E)`
+    /// ([`Transform2d::set_inverse`]), and "A ∘ B" is `A.apply(B, A, E, false)`. "The identity" is
+    /// `set_trf_to_identity` with the rotation of the slot 4 (the states 2, 7, 10, and 11) or of slot 1 (the states 4,
+    /// 5, and 8), which gives a directed identity to the types 8 and 9 (`direction`). The steps, from the disassembly:
     ///
     /// - 0, 3, and the states that are more than 13 (an unsigned compare): no change.
-    /// - 1: slot 1 becomes a copy of slot 0, and slot 0 becomes the identity (with the direction not turned).
+    /// - 1: slot 1 becomes a copy of slot 0 (the inverse with `undone`), and slot 0 becomes the identity (with the
+    ///   direction not turned).
     /// - 2, 7, 10, and 11: slot v becomes the identity.
     /// - 6, 9, 12, and 13: slot v becomes a copy of slot 0.
-    /// - 5 and 8: slot v becomes a copy of slot 0, and slot 1 the inverse of slot v. Then, with `held`, slot v becomes
-    ///   the identity. Else, with a rigid concatenation R (+336), slot v becomes `inverse(R) ∘ slot v`. These states
-    ///   do not change +336 or +344.
-    /// - 4: slot 1 becomes the inverse of slot 0. Then, with `held`, slot 0 becomes the identity. Else, with no R,
-    ///   the function stops, and with R, slot 0 becomes `inverse(R) ∘ slot 0`. Last, with R: +344 becomes a copy of
-    ///   R (a new identity at the first use), and R becomes the identity (with the direction not turned).
+    /// - 5 and 8: slot v becomes a copy of slot 0, and slot 1 the inverse of slot v. Then, with `held` or `undone`,
+    ///   slot v becomes the identity. Else, with a rigid concatenation R (+336), slot v becomes `inverse(R) ∘ slot v`.
+    ///   These states do not change +336 or +344.
+    /// - 4: slot 1 becomes the inverse of slot 0. Then, with `held` or `undone`, slot 0 becomes the identity. Else,
+    ///   with no R, the function stops, and with R, slot 0 becomes `inverse(R) ∘ slot 0`. Last, with R: +344 becomes a
+    ///   copy of R (a new identity at the first use), and R becomes the identity (with the direction not turned).
     ///
-    /// With `held`, the original also clears bit 2 of the geometry dword +376, which the port does not keep.
+    /// Measured with `gdb` in the api model 647: the `DCM_old_re_evaluate_sr` (`re_evaluate_compute` with
+    /// `DCM_UNDO_TO_INITIAL`) of a solved bi-scalable set resets slot 0 of its members in the state 4 with the byte
+    /// +136 set. With `held` or `undone`, the original also clears bit 2 of the geometry dword +376, which the port
+    /// does not keep.
     pub fn reset_for_compute(
         &mut self,
         state: ApplyState,
         held: bool,
+        undone: bool,
         angular: f64,
         epsilon: f64,
         direction: DirectionSource<'_>,
@@ -233,9 +238,12 @@ impl TransformSlots {
         let rotation = |t: &Transform2d| (t.c, t.s);
         match state.0 {
             1 => {
-                // The g2 byte +136 is 0: a copy, not the inverse.
                 let slot_0 = self.slots[0];
-                self.slots[1].copy_from(&slot_0);
+                if undone {
+                    self.slots[1].set_inverse(&slot_0, epsilon);
+                } else {
+                    self.slots[1].copy_from(&slot_0);
+                }
                 set_identity_or_directed(&mut self.slots[0], direction);
             }
             2 | 7 | 10 | 11 => {
@@ -251,7 +259,7 @@ impl TransformSlots {
                 self.slots[v].copy_from(&slot_0);
                 let slot_v = self.slots[v];
                 self.slots[1].set_inverse(&slot_v, epsilon);
-                if held {
+                if held || undone {
                     let reference = rotation(&self.slots[1]);
                     set_trf_to_identity(&mut self.slots[v], reference, direction);
                 } else if let Some(r) = self.rigid {
@@ -262,7 +270,7 @@ impl TransformSlots {
             4 => {
                 let slot_0 = self.slots[0];
                 self.slots[1].set_inverse(&slot_0, epsilon);
-                if held {
+                if held || undone {
                     let reference = rotation(&self.slots[1]);
                     set_trf_to_identity(&mut self.slots[0], reference, direction);
                 } else if let Some(r) = self.rigid {
@@ -398,7 +406,7 @@ mod tests {
         };
         let reset = |state: i32| {
             let mut s = base;
-            s.reset_for_compute(ApplyState(state), false, a, e, &mut plain);
+            s.reset_for_compute(ApplyState(state), false, false, a, e, &mut plain);
             s
         };
         for state in [0, 3, 14, -1] {
@@ -427,6 +435,29 @@ mod tests {
     }
 
     #[test]
+    fn the_g2_byte_136_resets_the_slot_and_inverts_slot_1_of_the_state_1() {
+        let (a, e) = (1.0e-11, 2.2e-15);
+        let base = TransformSlots {
+            slots: [translation(1.0, 2.0); 5],
+            ..TransformSlots::default()
+        };
+        // The state 4 with no rigid concatenation: the slot 0 becomes the identity, not left as it is.
+        let mut s = base;
+        s.reset_for_compute(ApplyState(4), false, true, a, e, &mut plain);
+        assert_eq!(s.slots[0], Transform2d::IDENTITY);
+        assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0));
+        // The states 5 and 8: the slot v becomes the identity.
+        let mut t = base;
+        t.reset_for_compute(ApplyState(5), false, true, a, e, &mut plain);
+        assert_eq!(t.slots[2], Transform2d::IDENTITY);
+        // The state 1: slot 1 gets the inverse of slot 0, not a copy.
+        let mut u = base;
+        u.reset_for_compute(ApplyState(1), false, true, a, e, &mut plain);
+        assert_eq!(u.slots[1].translation(), Vec2::new(-1.0, -2.0));
+        assert_eq!(u.slots[0], Transform2d::IDENTITY);
+    }
+
+    #[test]
     fn the_reset_of_the_state_4_moves_the_rigid_concatenation_to_its_copy() {
         let (a, e) = (1.0e-11, 2.2e-15);
         let mut s = TransformSlots {
@@ -434,7 +465,7 @@ mod tests {
             rigid: Some(translation(1.0, 0.0)),
             rigid_copy: None,
         };
-        s.reset_for_compute(ApplyState(4), false, a, e, &mut plain);
+        s.reset_for_compute(ApplyState(4), false, false, a, e, &mut plain);
         assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0));
         assert_eq!(s.slots[0].translation(), Vec2::new(0.0, 2.0));
         assert_eq!(s.rigid_copy, Some(translation(1.0, 0.0)));
@@ -445,7 +476,7 @@ mod tests {
             rigid: Some(translation(1.0, 0.0)),
             rigid_copy: None,
         };
-        t.reset_for_compute(ApplyState(5), false, a, e, &mut plain);
+        t.reset_for_compute(ApplyState(5), false, false, a, e, &mut plain);
         assert_eq!(t.slots[2].translation(), Vec2::new(0.0, 2.0));
         assert_eq!(t.slots[1].translation(), Vec2::new(-1.0, -2.0));
         assert_eq!((t.rigid, t.rigid_copy), (Some(translation(1.0, 0.0)), None));
@@ -455,7 +486,7 @@ mod tests {
             rigid: Some(translation(1.0, 0.0)),
             rigid_copy: None,
         };
-        h.reset_for_compute(ApplyState(4), true, a, e, &mut plain);
+        h.reset_for_compute(ApplyState(4), true, false, a, e, &mut plain);
         assert_eq!(h.slots[0], Transform2d::IDENTITY);
         assert_eq!(h.rigid_copy, Some(translation(1.0, 0.0)));
     }
@@ -470,7 +501,7 @@ mod tests {
             calls.set(calls.get() + 1);
             Some(Vec2::new(1.0, 0.0))
         };
-        s.reset_for_compute(ApplyState(2), false, 1.0e-11, 2.2e-15, &mut direction);
+        s.reset_for_compute(ApplyState(2), false, false, 1.0e-11, 2.2e-15, &mut direction);
         assert_eq!(calls.get(), 1);
         // e = ((s·dy) + (c·dx), (c·dy) + ((−s)·dx)) with (c, s) = (0, 1) of slot 4.
         assert_eq!(
@@ -482,7 +513,7 @@ mod tests {
             }
         );
         // The state 6 copies slot 0 and does not ask for the direction.
-        s.reset_for_compute(ApplyState(6), false, 1.0e-11, 2.2e-15, &mut direction);
+        s.reset_for_compute(ApplyState(6), false, false, 1.0e-11, 2.2e-15, &mut direction);
         assert_eq!(calls.get(), 1);
     }
 
@@ -491,7 +522,7 @@ mod tests {
         let mut s = TransformSlots::default();
         s.slots[0] = translation(1.0, 2.0);
         s.slots[1].scale = crate::model::transform::Scale::Iso(3.0);
-        s.reset_for_compute(ApplyState(4), false, 1.0e-11, 2.2e-15, &mut plain);
+        s.reset_for_compute(ApplyState(4), false, false, 1.0e-11, 2.2e-15, &mut plain);
         assert_eq!(s.slots[1].scale, crate::model::transform::Scale::Iso(1.0));
         assert_eq!(s.slots[1].translation(), Vec2::new(-1.0, -2.0));
     }

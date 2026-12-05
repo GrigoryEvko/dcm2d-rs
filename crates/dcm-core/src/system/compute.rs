@@ -2390,6 +2390,19 @@ impl<F: Application> System<F> {
         let k = state.slot();
         let r = self.globals.resolutions;
         let undone = self.globals.prepare_undone;
+        // Measured with `gdb` in the api model 390: after this reset of an ellipse with the byte +136 in the state 4,
+        // which changes a slot 0 that is not the identity, the numeric node of the ellipse (`DCM2_numerical_g_node::
+        // compute`, 0x35ed80) starts with a different first residual, although the reset values and the computed
+        // geometries before it agree in bits. The cause is not found.
+        assert!(
+            !(undone
+                && matches!(state.0, 4 | 5 | 8)
+                && self.geometry(g).kind == GeometryKind::ELLIPSE
+                && self.geometry(g).slots.slots[0] != crate::model::transform::Transform2d::IDENTITY),
+            "the numeric compute of an ellipse after the reset of its transform with the g2 byte +136 in the state {} \
+             (DCM2_geometry::reset_for_compute, 0x5b4eb0) comes with task C.1jr",
+            state.0
+        );
         let node = &mut self.g_nodes[g];
         if let Some(size) = node.equal_size.as_deref_mut() {
             // Slot 243 of an equal size (`DCM2_equal_scalar::reset_geometry_for_compute`, 0x4800a0): slot 29 of its
@@ -2407,7 +2420,7 @@ impl<F: Application> System<F> {
         let anisotropic = matches!(geometry.kind.0, 8 | 9);
         let mut slots = geometry.slots;
         let mut direction = || anisotropic.then(|| self.aniso_set_direction(g, true));
-        slots.reset_for_compute(state, held, r.angular, r.relative, &mut direction);
+        slots.reset_for_compute(state, held, undone, r.angular, r.relative, &mut direction);
         self.geometries[id].slots = slots;
     }
 

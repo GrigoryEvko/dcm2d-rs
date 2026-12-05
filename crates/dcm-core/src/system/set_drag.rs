@@ -129,7 +129,7 @@ impl<F: Application> System<F> {
 
     /// A new internal `DCM2_point` at `position` with no application pointer, at the head of `list`, with the next
     /// creation number: the point constructor and the g node constructor with a6 = 1. O(1).
-    fn new_internal_point_at(&mut self, position: Vec2, list: Id<NodeList<GNode>>) -> Id<GNode> {
+    pub(super) fn new_internal_point_at(&mut self, position: Vec2, list: Id<NodeList<GNode>>) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::POINT, AppPtr::NULL, true);
         geometry.internal = true;
         geometry.cached = Some(GeometryValue::Point { position });
