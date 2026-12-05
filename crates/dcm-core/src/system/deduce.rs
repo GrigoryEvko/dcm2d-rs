@@ -42,11 +42,15 @@ use super::nodes::GNode;
 use super::partition::measures::geometries_tangent;
 use super::{Partition, System};
 use crate::branch;
+use crate::construct::bond::BondGlobals;
+use crate::construct::ellipse::help_parameter_of_vector;
+use crate::construct::geometry::BondGeometry;
 use crate::measure::allowed::{allowed_four, allowed_three};
 use crate::measure::dimension_points::{HelpVector, gm_near_point_with_globals};
 use crate::measure::generate_dimensions::{GeneratedHelp, gm_generate_dimensions};
 use crate::model::arena::Id;
 use crate::model::heap::{Heap, HeapItem};
+use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use tables::{constrainable_pair, possible};
@@ -1199,11 +1203,11 @@ impl<F: Application + Automatic> System<F> {
                 if k1 == GeometryKind::POINT {
                     if near_kind(k2) {
                         let (_, q, _) = gm_near_point_with_globals(&b2, &b1, globals.linear, &globals);
-                        helps[0].1 = Some(new_help(k2, q));
+                        helps[0].1 = Some(new_help(&b2, q, &globals));
                     }
                 } else if k2 == GeometryKind::POINT && near_kind(k1) {
                     let (_, q, _) = gm_near_point_with_globals(&b2, &b1, globals.linear, &globals);
-                    helps[0].0 = Some(new_help(k1, q));
+                    helps[0].0 = Some(new_help(&b1, q, &globals));
                 }
                 true
             }
@@ -1226,9 +1230,9 @@ impl<F: Application + Automatic> System<F> {
                 }
                 let (_, q, _) = gm_near_point_with_globals(&b2, &b1, globals.linear, &globals);
                 if line_first {
-                    helps[0].1 = Some(new_help(k2, q));
+                    helps[0].1 = Some(new_help(&b2, q, &globals));
                 } else {
-                    helps[0].0 = Some(new_help(k1, q));
+                    helps[0].0 = Some(new_help(&b1, q, &globals));
                 }
                 true
             }
@@ -1296,56 +1300,62 @@ impl<F: Application + Automatic> System<F> {
     /// `DCM2_deduce::output_deduced_constraints(type, g1, g2, helps1, helps2, n)` (0x34c970): one frustum call
     /// `deduced_constraint` for each found constraint. O(n).
     ///
-    /// For COINCIDENT, TANGENT, and NORMAL, the help points give the arguments: a parameter of a curve of the mask
-    /// 0x340070, or the vector of a help point of the mask 0x8000C (the types 2, 3, and 19), of the first and of the
-    /// second geometry. The values and the help point pointers stay from one constraint to the next. The call gives
-    /// the part parents of g1 and g2, a null third node, the application pointers, the two help points, and the two
-    /// parameters.
+    /// For COINCIDENT, TANGENT, and NORMAL, the help points give the arguments: the parameter (slot 4,
+    /// `parameter(true)`) of a help point of the mask 0x340070 (the types 4, 5, 6, 18, 20, and 21), or the vector
+    /// (slot 3, `vector(true)`) of a help point of the mask 0x8000C (the types 2, 3, and 19), of the first and of the
+    /// second geometry. A type more than 21 gives no argument. The two parameters (v36 and v37), the vector of the
+    /// first help point (si128), and the two vector pointers (p_si128 and v38) keep their values from one constraint
+    /// to the next. The call gives the part parents of g1 and g2, a null third node, the application pointers, the
+    /// two vectors, and the two parameters.
     ///
-    /// # Panics
+    /// For each pair, the sequence of the reads is the sequence of the original (the labels 20, 21, 31, and 33):
     ///
-    /// For a help parameter (task B.3).
+    /// 1. A first geometry of the parameter mask: v36 is the parameter of the first help point. Then the second
+    ///    geometry gives its argument.
+    /// 2. A first geometry of the vector mask with a help point: si128 is its vector, and p_si128 points to it. Then a
+    ///    second geometry of one of the two masks gives its argument, and other types give nothing.
+    /// 3. Each other first geometry (also a vector type with no help point): the second geometry gives its argument.
+    ///
+    /// The second geometry: a parameter type writes v37. A vector type with a help point writes v65, and v38 points
+    /// to it. O(n) in the pairs, plus the evaluations of the curves.
     fn deduce_output_constraints(&mut self, d_type: i32, g1: Id<GNode>, g2: Id<GNode>, helps: &HelpPairs) {
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
         let with_help = d_type == NORMAL || d_type == COINCIDENT || d_type == TANGENT;
         let mask = |t: i32, bits: u32| (0..=21).contains(&t) && bits >> t & 1 != 0;
-        let view = self.bond_globals().view;
-        let vectors: Vec<(Option<Vec2>, Option<Vec2>)> = {
-            let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-            helps
-                .iter()
-                .map(|(h1, h2)| (h1.map(|h| h.vector(&b1, &view)), h2.map(|h| h.vector(&b2, &view))))
-                .collect()
-        };
         let parameter_types = |t: i32| mask(t, HELP_PARAMETER_TYPES);
         let vector_types = |t: i32| mask(t, HELP_VECTOR_TYPES);
-        // v36, v37, si128 with p_si128, and v65 with v38: they keep their values across the loop.
+        let mut values = [0.0, 0.0];
         let (mut first, mut second): (Option<Vec2>, Option<Vec2>) = (None, None);
-        let mut si = Vec2::ZERO;
-        for &(h1, h2) in &vectors {
+        for &(h1, h2) in helps {
             if with_help {
-                let mut second_check = true;
-                if parameter_types(t1) {
-                    not_ported("the help parameter of output_deduced_constraints", 0x34_c970, "B.3");
+                let view = self.bond_globals().view;
+                let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+                let parameter = |h: Option<GeneratedHelp>| {
+                    h.and_then(|h| h.parameter(&view))
+                        .expect("a curve of the mask 0x340070 has a help parameter in output_deduced_constraints")
+                };
+                let read_second = if parameter_types(t1) {
+                    values[0] = parameter(h1);
+                    true
                 } else if vector_types(t1)
                     && let Some(h) = h1
                 {
-                    si = h;
-                    first = Some(si);
-                    second_check = vector_types(t2) || parameter_types(t2);
-                }
-                if second_check && (0..=21).contains(&t2) {
+                    first = Some(h.vector(&b1, &view));
+                    parameter_types(t2) || vector_types(t2)
+                } else {
+                    true
+                };
+                if read_second {
                     if parameter_types(t2) {
-                        not_ported("the help parameter of output_deduced_constraints", 0x34_c970, "B.3");
-                    }
-                    if vector_types(t2)
+                        values[1] = parameter(h2);
+                    } else if vector_types(t2)
                         && let Some(h) = h2
                     {
-                        second = Some(h);
+                        second = Some(h.vector(&b2, &view));
                     }
                 }
             }
-            let point1 = first.map(|_| [si.x, si.y]);
+            let point1 = first.map(|v| [v.x, v.y]);
             let point2 = second.map(|v| [v.x, v.y]);
             let (n1, n2) = (self.part_parent(g1), self.part_parent(g2));
             let apps = [self.geometry(g1).app, self.geometry(g2).app, AppPtr::NULL];
@@ -1355,7 +1365,7 @@ impl<F: Application + Automatic> System<F> {
                 [Some(public(n1)), Some(public(n2)), None],
                 apps,
                 [point1, point2],
-                [0.0, 0.0],
+                values,
             );
         }
     }
@@ -1601,16 +1611,35 @@ impl<F: Application + Automatic> System<F> {
     }
 }
 
-/// `DCM2_new_help_point(G, false)` (0x61c610) with the vector `q` (slot 7, `new_vector`). O(1).
+/// `DCM2_new_help_point(G, false)` (0x61c610) with the vector `q` (slot 7, `new_vector`). O(1) for a circle, O(k) in
+/// the iterations of the projection for an offset ellipse.
+///
+/// A circle gets a help vector with the base `q`. An ellipse (the type 3) and an offset ellipse (the type 19) get a
+/// help parameter (the mask 0x3C0078), and `DCM2_help_parameter::new_vector` (0x61a140,
+/// [`help_parameter_of_vector`]) writes its base parameter.
 ///
 /// # Panics
 ///
-/// For a curve with a help parameter (task B.3).
-fn new_help(kind: GeometryKind, q: Vec2) -> GeneratedHelp {
-    let mut help = HelpVector::new(kind)
-        .unwrap_or_else(|| not_ported("a geometry with no help point in deduce_constraint", 0x61_c610, "B.3"));
-    help.new_vector(q);
-    GeneratedHelp::Vector(help)
+/// For a type with no help point (the original gives a null pointer), and for the panics of
+/// [`help_parameter_of_vector`].
+fn new_help(g: &BondGeometry, q: Vec2, globals: &BondGlobals) -> GeneratedHelp {
+    if let Some(mut help) = HelpVector::new_vector_help(g.kind) {
+        help.new_vector(q);
+        return GeneratedHelp::Vector(help);
+    }
+    let mut help = HelpParameter::new(false);
+    match help_parameter_of_vector(g, q, globals) {
+        Some(t) => help.base = t,
+        None => not_ported(
+            &format!(
+                "the help parameter of the geometry type {} in deduce_constraint",
+                g.kind.0
+            ),
+            0x61_a140,
+            "B.3",
+        ),
+    }
+    GeneratedHelp::Parameter(help)
 }
 
 #[cfg(test)]

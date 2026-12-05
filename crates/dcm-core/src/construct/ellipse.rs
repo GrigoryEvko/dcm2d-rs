@@ -922,9 +922,10 @@ pub fn dm_get_parameter(
     dm_relax_parameter(data, first, curve, other, globals)
 }
 
-/// The root of a point with a parametric partner: `DCM2_r_p_pa(b)` (0x7892f0) for an ellipse or a spline partner. The
-/// result is 0. O(k) in the iterations of the projection. A spline uses the functions of
-/// [`super::spline_root`] for the parameter and the evaluator.
+/// The root of a point with a parametric partner: `DCM2_r_p_pa(b)` (0x7892f0) for an ellipse, an offset ellipse, a
+/// parametric curve, a spline, or a conic partner. The result is 0. O(k) in the iterations of the projection. A
+/// parametric curve, a spline, and a conic use the functions of [`super::spline_root`] for the parameter and the
+/// evaluator: the original reads each partner through its slots, and a conic has no discontinuity.
 ///
 /// 1. The side of the partner (`pn_discon_side_f`): 2 with no dimension data or with the bit 0x10 of the mask of the
 ///    end of the partner clear. Else `mask & 0x20 == 0`.
@@ -939,7 +940,7 @@ pub fn dm_get_parameter(
 ///
 /// # Panics
 ///
-/// For a partner that is not an ellipse or a spline (task G.7), for a bond with no dimension data (the current
+/// For a partner of another type (task G.7), for a bond with no dimension data (the current
 /// parameter of no dimension end), and for the panics of [`dm_get_parameter`] and of the evaluator.
 pub fn r_p_pa(b: &mut BondData) -> i32 {
     let globals = b.globals;
@@ -948,7 +949,11 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+            GeometryKind::ELLIPSE
+                | GeometryKind::PARAMETRIC
+                | GeometryKind::SPLINE
+                | GeometryKind::CONIC
+                | GeometryKind::OFFSET_ELLIPSE
         ),
         "DCM2_r_p_pa (0x7892f0) of the partner type {} comes with task G.7",
         curve.kind.0
@@ -1296,21 +1301,32 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
 /// ellipse. A spline takes the same steps: its `dm_get_parameter` ([`super::spline_root::dm_get_parameter`]) leaves
 /// the `nr_info` with no discontinuity, and slot 61 is the spline evaluator. `gdb` measured the CAD seed 22634: the two
 /// calls of `DCM2_rigid_set_g_compute` move a spline (the type 5) to a point, and no `DCM2_discontinuity_checker` is
-/// made.
+/// made. A parametric curve of the application (the type 4) with no discontinuity takes the same steps: slot 61 asks
+/// the application for P, P′, and P″ (`DCM2_curve_data`).
 ///
 /// # Panics
 ///
-/// For a geometry that moves that is not an ellipse or a spline (task G.7), for a bond with no dimension data (task
-/// B.3), and for
-/// the panics of [`dm_get_parameter`] and [`current_parameter_f`].
+/// For a geometry that moves that is not an ellipse, a spline, or a parametric curve (task G.7), for a parametric
+/// curve with discontinuities or a copy of a parametric curve (the `DCM2_discontinuity_checker` path, task G.7), for a
+/// bond with no dimension data (task B.3), and for the panics of [`dm_get_parameter`] and [`current_parameter_f`].
 pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
     let ctx = globals.view;
     let curve = *b.moving();
     assert!(
-        matches!(curve.kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+        ),
         "DCM2_t_pa_p (0x789930) of the geometry type {} comes with task G.7",
         curve.kind.0
+    );
+    assert!(
+        curve.kind != GeometryKind::PARAMETRIC
+            || (curve.copy_parametric.is_none()
+                && curve.parametric.is_some_and(|r| r.curve.discontinuities.count() == 0)),
+        "the DCM2_discontinuity_checker of DCM2_t_pa_p (0x789930) of a copy or of a parametric curve with \
+         discontinuities comes with task G.7"
     );
     let q = b.gm_value_f();
     let data = b
@@ -1649,6 +1665,33 @@ pub fn ellipse_parameter(g: &BondGeometry, v: Vec2, globals: &BondGlobals) -> f6
     let y = major.cross(v);
     let t = d3u::maths::atan2(y, x);
     if 0.0 > t { t + core::f64::consts::TAU } else { t }
+}
+
+/// The base parameter (+120) that `DCM2_help_parameter::new_vector(q)` (slot 7, 0x61a140) writes for a help parameter
+/// of the geometry `g`, or `None` for a type that the function does not change. There is no map into the period.
+/// O(k) in the iterations of the projection of an offset ellipse.
+///
+/// - An ellipse (the type 3): [`ellipse_parameter`] of q − c, with c the centre (slot 55 with `true`).
+/// - An offset ellipse (the type 19): with B the base ellipse (slot 114), p is `DCM2_ellipse_projected_point(q, B)`
+///   ([`ellipse_projected_point_of`], the flag has no reader), and the result is [`ellipse_parameter`] of B and p − c,
+///   with c the centre of B.
+/// - Each other type: no change.
+///
+/// # Panics
+///
+/// For the panics of [`ellipse_projected_point_of`].
+#[must_use]
+pub fn help_parameter_of_vector(g: &BondGeometry, q: Vec2, globals: &BondGlobals) -> Option<f64> {
+    let ctx = &globals.view;
+    match g.kind {
+        GeometryKind::ELLIPSE => Some(ellipse_parameter(g, q - g.ellipse_centre(ctx, true), globals)),
+        GeometryKind::OFFSET_ELLIPSE => {
+            let base = g.offset_base();
+            let (p, _) = ellipse_projected_point_of(q, &base, globals);
+            Some(ellipse_parameter(&base, p - base.ellipse_centre(ctx, true), globals))
+        }
+        _ => None,
+    }
 }
 
 /// `DCM2_ellipse_point(g, t)` (0x43fde0) of an ellipse with no extension: (centre + A·c) + B·s, with (s, c) =
@@ -2023,6 +2066,27 @@ mod tests {
             assert_eq!((bits(projected), failed), (q, false));
             assert_eq!(offset_ellipse_distance_to_point(p, &offset, &g).to_bits(), d);
         }
+    }
+
+    /// `DCM2_help_parameter::new_vector` (0x61a140) of the help point of `deduce_constraint` in the API seed 1699,
+    /// measured with `gdb`: the ellipse with the cached centre, direction, and radii (+536 thru +576), the vector q,
+    /// and the base parameter (+120) after the call.
+    #[test]
+    fn the_help_parameter_of_a_vector_agrees_with_the_original() {
+        let f = f64::from_bits;
+        let e = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(f(0xbfe0_cc3a_d913_9b14), f(0x3fd9_c26c_259f_05fd)),
+                direction: Vec2::new(f(0xbfef_b608_68dc_bde3), f(0xbfc1_2976_368b_85be)),
+                major_radius: f(0x3fe6_147a_e147_ae15),
+                minor_radius: f(0x3fd0_0000_0000_0000),
+            },
+        );
+        let q = Vec2::new(f(0xbf9c_c28f_5dcd_910f), f(0x3fd2_64cc_1d58_12a8));
+        let t = help_parameter_of_vector(&e, q, &globals()).map(f64::to_bits);
+        assert_eq!(t, Some(0x4002_abea_88d1_b51a));
+        assert_eq!(help_parameter_of_vector(&point(1.0, 2.0), q, &globals()), None);
     }
 
     /// The bisection brackets a sign change of the residual and halves the bracket until Lg > |r|. The Newton solve

@@ -481,8 +481,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of `get_possibly_resolvable_set` (the type 66), for a member with an active cf (`n_active_cf`, task
-    /// K.5), for a split marker partner (slot 112, `a_midstar_node`), for the panics of `two_equal_d_plus_one_set_resolvable` (two supports with an
+    /// For the panics of `get_possibly_resolvable_set` (the type 66), for a split marker partner (slot 112, `a_midstar_node`), for the panics of `two_equal_d_plus_one_set_resolvable` (two supports with an
     /// internal equal distance and three support rows in a set of the kind 0), and for the panics of
     /// [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
@@ -526,15 +525,19 @@ impl<F: Application> System<F> {
         // v61: the sum of v89 of each member, the active bonds with a variable or an internal equal dimension.
         let mut variable_bonds = 0;
         for &m in &walk.members {
-            // A fixed or frozen member, and for the kind 0 a member with an unresolved offset (`unresolved_offsets`,
-            // 0x76a510), end the test with no set (`LABEL_86`).
-            if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) || (kind == 0 && self.unresolved_offsets(m))
+            // A fixed or frozen member, a member with an active cf node (`n_active_cf`, 0x60e660: a g node term of an
+            // equation), and for the kind 0 a member with an unresolved offset (`unresolved_offsets`, 0x76a510), end the
+            // test with no set (`LABEL_86`). Measured with `gdb` in the API seed 2454 (the drag of
+            // `DCM_old_transform_and_evaluate_mode`): the point cn 129 and the circle cn 40 with a g node term give no
+            // set, thus `resolvable_within_set` gives 0 and the point is not resolved before the circle.
+            if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1)
+                || self.n_active_cf(m) > 0
+                || (kind == 0 && self.unresolved_offsets(m))
             {
                 variable = None;
                 head = None;
                 break;
             }
-            // `n_active_cf` (+344) is null in the port.
             let mut circle_variable = self.a_variable_circle(m);
             let mut own_rows = 0;
             let mut own_radial_rows = 0;
