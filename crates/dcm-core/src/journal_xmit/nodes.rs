@@ -705,19 +705,38 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             // byte +146. An internal geometry (slot 6) gives (1, 0), else the application answers
             // (`DCM_scale_direction`). A state that is not 0 turns the direction with the rotation of the state
             // (`apply_tr_rotation_to`); the query is in the state 0. Then `D3U_vec2::normalise`.
-            let direction = if self.s.geometry_internal(g) {
-                Vec2::new(1.0, 0.0)
+            //
+            // A set geometry with a cached direction (`DCM2_uni_scalable_set` 0x273e70 and `DCM2_bi_scalable_set`
+            // 0x272fb0) gives the cache (+392) with no callback when the manager globals byte +146 is clear (no
+            // query): the logs of the original have no `scale_direction` in the transmit of `DCM_journal_by_name`
+            // (api seeds 2337, 3562, and 4267), but have one in the query of `DCM_debug_xmit`.
+            let cached = self.s.g_nodes[g].app_set.as_deref().and_then(|d| d.direction);
+            let direction = if let Some(cached) = cached.filter(|_| !self.asks() && !self.s.geometry_internal(g)) {
+                let view = self.view(g);
+                if view.state.0 == 0 {
+                    cached
+                } else {
+                    let t = self.s.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+                    Vec2::new(
+                        (t.s * cached.y) + (t.c * cached.x),
+                        (t.c * cached.y) + ((-t.s) * cached.x),
+                    )
+                }
             } else {
-                let (_, raw) = self.s.app.scale_direction(self.s.geometry(g).app);
-                Vec2::new(raw[0], raw[1])
+                let direction = if self.s.geometry_internal(g) {
+                    Vec2::new(1.0, 0.0)
+                } else {
+                    let (_, raw) = self.s.app.scale_direction(self.s.geometry(g).app);
+                    Vec2::new(raw[0], raw[1])
+                };
+                let view = self.view(g);
+                let direction = if self.asks() || view.state.0 == 0 {
+                    direction
+                } else {
+                    self.s.bond_geometry(g).apply_rotation_to(direction, &view)
+                };
+                direction.normalised()
             };
-            let view = self.view(g);
-            let direction = if self.asks() || view.state.0 == 0 {
-                direction
-            } else {
-                self.s.bond_geometry(g).apply_rotation_to(direction, &view)
-            };
-            let direction = direction.normalised();
             self.lines.entry_vector("SCALE_DIRECTION", [direction.x, direction.y]);
         }
         self.lines.separator();

@@ -698,8 +698,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::set_depths(n, list)` (0x63a110, notes sections 103.5 and 119.4). O(n).
     ///
-    /// The mode 3 writes `n − i` into the depth of the node i of the list. The modes 1 and 2 write no depth. The mode
-    /// 0 gives the depths of `set_depth` ([`Self::set_minimum_move_depths`]).
+    /// The mode 3 writes `n − i` into the depth of the node i of the list, each after an abort test (an abort ends the
+    /// walk, and the result stays `true`). The modes 1 and 2 write no depth. The mode 0 gives the depths of
+    /// `set_depth` ([`Self::set_minimum_move_depths`]).
     ///
     /// # Panics
     ///
@@ -708,6 +709,9 @@ impl<F: Application> System<F> {
         match self.partitions[p].mode {
             3 => {
                 for (depth, &g) in (1..=i32::try_from(list.len()).unwrap_or(i32::MAX)).rev().zip(list) {
+                    if self.user_abort(false) {
+                        break;
+                    }
                     self.g_nodes[g].depth = depth;
                 }
                 true

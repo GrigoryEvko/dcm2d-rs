@@ -3833,6 +3833,8 @@ impl PortPlay {
     /// The step `measured_value`: `DCM_measured_value`, or `DCM_enquire_winding_angle` if `winding` is true, of the
     /// port, as the C runner records it.
     fn measured_value(&mut self, id: Option<u32>, winding: bool) -> StepOutcome {
+        /// `DCM_MEASURED_STATUS_MEASURED`
+        const MEASURED: i32 = 2;
         let name = if winding {
             "DCM_enquire_winding_angle"
         } else {
@@ -3850,13 +3852,49 @@ impl PortPlay {
             },
         };
         let argument = object.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
-        self.call(name, vec![argument]);
-        let (result, written) = match object {
-            // A null node: `DCM_MEASURED_STATUS_CANNOT_MEASURE`, or 0 for a winding angle.
-            None => (i32::from(!winding), None),
-            Some(d) if winding => self.guarded(|system| system.enquire_winding_angle(d))?,
-            Some(d) => self.guarded(|system| system.measured_value(d))?,
-        };
+        self.system.app.push(Entry::Call {
+            name: name.to_owned(),
+            args: vec![argument],
+        });
+        // The journal lines (0x3b7300 and 0x3b76c0): `( %d %out )`, then `( %d &value ) : status` for a measured value
+        // or a winding angle, or `( %d %out ) : status` for a measured value with another status. The C runner
+        // fills the output with `OUT_SENTINEL` before the call, thus a winding angle that the call does not write
+        // shows that value (`&-7`), as in the journals of the original.
+        let d_pointer = object.map_or(0, |d| {
+            journal_pointer(&self.system, dcm_core::system::delete::d_handle(d)).addr()
+        });
+        let out = [f64::from(OUT_SENTINEL)];
+        let out_pointer = out.as_ptr().addr();
+        let (result, written) = self.guarded(|system| {
+            journal::api_call(
+                system,
+                name,
+                |l| {
+                    l.pointer(d_pointer).pointer(out_pointer);
+                },
+                |system| match object {
+                    // A null node: `DCM_MEASURED_STATUS_CANNOT_MEASURE`, or 0 for a winding angle.
+                    None => (i32::from(!winding), None),
+                    Some(d) if winding => system.enquire_winding_angle(d),
+                    Some(d) => system.measured_value(d),
+                },
+                |l, &(result, written): &(i32, Option<f64>)| {
+                    l.pointer(d_pointer);
+                    let value = written.unwrap_or(out[0]);
+                    if winding {
+                        l.contents_double(value).returning().boolean(result);
+                    } else {
+                        if result == MEASURED {
+                            l.contents_double(value);
+                        } else {
+                            l.pointer(out_pointer);
+                        }
+                        l.returning();
+                        l.enumeration(dcm_types::texts::DCM_measured_status(result), result);
+                    }
+                },
+            )
+        })?;
         let value = written.unwrap_or_else(|| f64::from(OUT_SENTINEL));
         self.finish_with(name, vec![Value::F64(value.into())], Some(Value::Int(result.into())));
         Ok(())
@@ -3867,8 +3905,28 @@ impl PortPlay {
         let values = [Value::F64(linear.into()), Value::F64(size.into())];
         let Some(id) = id else {
             const NAME: &str = "DCM_model_satisfied";
-            self.call(NAME, [vec![Value::Int(all.into())], values.to_vec()].concat());
-            let result = self.guarded(|system| system.model_satisfied(all, linear, size))?;
+            self.system.app.push(Entry::Call {
+                name: NAME.to_owned(),
+                args: [vec![Value::Int(all.into())], values.to_vec()].concat(),
+            });
+            // The journal lines of `dimension_system::model_satisfied` (0x3b7880): `( all L size )`, then
+            // `: DCM_satisfied_status`.
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                l.int(i32::from(all)).double(linear).double(size);
+            };
+            let result = self.guarded(|system| {
+                journal::api_call(
+                    system,
+                    NAME,
+                    write,
+                    |system| system.model_satisfied(all, linear, size),
+                    |l, &result| {
+                        write(l);
+                        l.returning();
+                        l.enumeration(dcm_types::texts::DCM_satisfied_status(result), result);
+                    },
+                )
+            })?;
             self.finish_return(NAME, Some(Value::Int(result.into())));
             return Ok(());
         };
@@ -3883,12 +3941,39 @@ impl PortPlay {
             return Ok(());
         }
         let name = format!("DCM_{}_satisfied", kind_letter(object));
-        self.call(&name, [vec![self.system.app.number(object)], values.to_vec()].concat());
-        let result = self.guarded(|system| match object {
-            PortPointer::D(d) => system.d_satisfied(d, linear, size),
-            PortPointer::R(r) => system.r_satisfied(r, linear, size),
-            PortPointer::E(e) => system.e_satisfied(e, linear, size),
+        self.system.app.push(Entry::Call {
+            name: name.clone(),
+            args: [vec![self.system.app.number(object)], values.to_vec()].concat(),
+        });
+        // The journal lines of `dimension_system::satisfied` (0x3b7a70, 0x3b7c60, and 0x3b7e50) have the entry
+        // `DCM_satisfied_<kind>`: `( %node L size )`, then `: DCM_satisfied_status`.
+        let (entry, handle) = match object {
+            PortPointer::D(d) => ("DCM_satisfied_d", dcm_core::system::delete::d_handle(d)),
+            PortPointer::R(r) => ("DCM_satisfied_r", dcm_core::system::delete::r_handle(r)),
+            PortPointer::E(e) => ("DCM_satisfied_e", dcm_core::system::delete::e_handle(e)),
             other => unreachable!("the test before the call accepts only these kinds, not {other:?}"),
+        };
+        let node = journal_pointer(&self.system, handle).addr();
+        let write = move |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(node).double(linear).double(size);
+        };
+        let result = self.guarded(|system| {
+            journal::api_call(
+                system,
+                entry,
+                write,
+                |system| match object {
+                    PortPointer::D(d) => system.d_satisfied(d, linear, size),
+                    PortPointer::R(r) => system.r_satisfied(r, linear, size),
+                    PortPointer::E(e) => system.e_satisfied(e, linear, size),
+                    other => unreachable!("the test before the call accepts only these kinds, not {other:?}"),
+                },
+                |l, &result| {
+                    write(l);
+                    l.returning();
+                    l.enumeration(dcm_types::texts::DCM_satisfied_status(result), result);
+                },
+            )
         })?;
         self.finish_return(&name, Some(Value::Int(result.into())));
         Ok(())
