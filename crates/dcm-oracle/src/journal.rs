@@ -16,6 +16,9 @@
 //! After the second line of `DCM_erased_node`, the address of the erased node gets a new index at its next
 //! occurrence, because the allocator can give it to a new node. Thus two normal forms are equal only if the map from
 //! the addresses of one journal to the addresses of the other is one to one for each node life.
+//!
+//! A debug transmit file has its own normal form ([`transmit_normal_form`]), and [`first_file_difference`] compares the
+//! files of two runs in these forms.
 
 use std::collections::HashMap;
 
@@ -202,9 +205,126 @@ pub fn normal_form(text: &str) -> String {
     out
 }
 
+/// The first line of a debug transmit file (`write_header`, 0x3376c0).
+const TRANSMIT_HEAD: &str = "# DCM debug transmit file.";
+
+/// Return the normal form of a debug transmit file: each pointer `%0x...` that is not an application pointer of the
+/// scenario becomes `%P<k>`, with `k` the index of its first occurrence. The labels `DCM_LABEL` of the nodes are heap
+/// addresses, thus they change between runs and between two libraries. Each other byte stays. O(n) in the bytes, plus
+/// a hash map operation for each pointer.
+#[must_use]
+pub fn transmit_normal_form(text: &str) -> String {
+    let mut pointers = Pointers::default();
+    let mut out = String::with_capacity(text.len());
+    for (i, part) in text.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        match address(part) {
+            Some(value) if app_id(std::ptr::without_provenance(value as usize)).is_none() => {
+                out.push_str(&pointers.name(value));
+            }
+            _ => out.push_str(part),
+        }
+    }
+    out
+}
+
+/// Return the normal form of a file of a run: [`transmit_normal_form`] for a debug transmit file (its first line is
+/// the header of `write_header`), and [`normal_form`] for a journal file. An empty file stays empty.
+#[must_use]
+pub fn file_normal_form(text: &str) -> String {
+    if text.starts_with(TRANSMIT_HEAD) {
+        transmit_normal_form(text)
+    } else {
+        normal_form(text)
+    }
+}
+
+/// The first difference of the files of two runs (refer to [`first_file_difference`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileDifference {
+    /// The index of the file in the sequence of the files of the run
+    pub file: usize,
+    /// The line of the first difference in the normal form, from 1. 0 for a different number of files
+    pub line: usize,
+    /// The kind of the file of the original: `journal` or `transmit`
+    pub kind: &'static str,
+    /// The line of the original in the normal form, or `(no line)`
+    pub expected: String,
+    /// The line of the port in the normal form, or `(no line)`
+    pub actual: String,
+}
+
+/// Return the first difference between the files `original` of a run of the original and the files `port` of a run of
+/// the port, in the normal form of [`file_normal_form`], or `None` if they agree byte for byte in that form. O(n) in
+/// the bytes.
+#[must_use]
+pub fn first_file_difference(original: &[String], port: &[String]) -> Option<FileDifference> {
+    let kind = |text: &str| {
+        if text.starts_with(TRANSMIT_HEAD) {
+            "transmit"
+        } else {
+            "journal"
+        }
+    };
+    for (file, (expected, actual)) in original.iter().zip(port).enumerate() {
+        let (expected_form, actual_form) = (file_normal_form(expected), file_normal_form(actual));
+        if expected_form == actual_form {
+            continue;
+        }
+        let mut theirs = expected_form.split('\n');
+        let mut ours = actual_form.split('\n');
+        let mut line = 1;
+        loop {
+            match (theirs.next(), ours.next()) {
+                (Some(a), Some(b)) if a == b => line += 1,
+                (a, b) => {
+                    return Some(FileDifference {
+                        file,
+                        line,
+                        kind: kind(expected),
+                        expected: a.unwrap_or("(no line)").to_owned(),
+                        actual: b.unwrap_or("(no line)").to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    (original.len() != port.len()).then(|| FileDifference {
+        file: original.len().min(port.len()),
+        line: 0,
+        kind: "journal",
+        expected: format!("{} files", original.len()),
+        actual: format!("{} files", port.len()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_transmit_form_masks_the_node_addresses_and_keeps_the_application_pointers() {
+        let one = "# DCM debug transmit file. Copyright 2025 Siemens. \nUSER_LABEL  %0xdc00010 \n\
+            DCM_LABEL  %0x55d0b589cba0 \nDCM_LABEL  %0x55d0b589d700 \nDCM_LABEL  %(nil) \n";
+        let two = "# DCM debug transmit file. Copyright 2025 Siemens. \nUSER_LABEL  %0xdc00010 \n\
+            DCM_LABEL  %0x7000 \nDCM_LABEL  %0x7100 \nDCM_LABEL  %(nil) \n";
+        assert_eq!(file_normal_form(one), file_normal_form(two));
+        assert!(file_normal_form(one).contains("USER_LABEL  %0xdc00010 \nDCM_LABEL  %P0 \nDCM_LABEL  %P1 "));
+        let same = two.replace("%0x7100", "%0x7000");
+        let difference = first_file_difference(&[one.to_owned()], &[same]).expect("a difference");
+        assert_eq!((difference.file, difference.line, difference.kind), (0, 4, "transmit"));
+        assert_eq!(difference.expected, "DCM_LABEL  %P1 ");
+        assert_eq!(difference.actual, "DCM_LABEL  %P0 ");
+    }
+
+    #[test]
+    fn a_missing_file_is_a_difference() {
+        let difference = first_file_difference(&["a\n".to_owned()], &[]).expect("a difference");
+        assert_eq!((difference.file, difference.line), (0, 0));
+        assert_eq!(first_file_difference(&[], &[]), None);
+    }
 
     #[test]
     fn a_wrapped_line_joins_its_next_line() {

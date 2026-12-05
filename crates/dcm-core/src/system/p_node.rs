@@ -500,6 +500,7 @@ impl<F: Application> System<F> {
             variable: None,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
+        self.take_handle(super::delete::p_handle(p));
         self.p_nodes.by_bond.insert(h, p);
         let d = self.bonds[h].d_node;
         self.d_nodes[d].flags |= D_HAS_P_NODE;

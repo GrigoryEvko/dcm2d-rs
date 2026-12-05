@@ -187,6 +187,12 @@ impl<F: Application> AppFrustum<F> {
 
     /// Take the line number of a callback with no port of its lines, and stop if the call writes lines.
     ///
+    /// Each frustum function of `DCM2_application_frustum` takes one line number (one `D3U_journal`, for example
+    /// `circle_allow_inversion`, 0x542560). A function that the application registered is in the log, thus the
+    /// comparison of the log checks the count of its calls. A function with no registration runs its default, which
+    /// is not in the log: the call keeps a guess (refer to `Journaller::guess`), because the count of the default
+    /// calls of the port is not checked.
+    ///
     /// # Panics
     ///
     /// If the journal is open with the frustum lines on.
@@ -196,7 +202,10 @@ impl<F: Application> AppFrustum<F> {
             !call.writes(),
             "the journal lines of the callback {name} (frus_app.cpp) have no port (task B.7, part a)"
         );
-        self.journal.guess(name);
+        let field = name.strip_prefix("DCM_").unwrap_or(name);
+        if self.app.registered_function(field) == 0 {
+            self.journal.guess(name);
+        }
     }
 
     /// Write the two lines of a callback with one application pointer and a result, around `run`.
