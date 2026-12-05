@@ -158,6 +158,11 @@ impl<F: Application> System<F> {
     /// slot of the state, with no composition (measured in the wide model of the seed 12549, size 30: a size gives
     /// the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0]).
     ///
+    /// Before a solve, the original also reads the inversion bits (+376) of a size of the application, whose
+    /// "geometry" (g node +208) is a `DCM2_scalar_freedom`. That object is smaller than 376 bytes, thus the read gives
+    /// the heap data after it (measured with `gdb` in the `wide` seed 7804: the byte `d` of a string, thus the result
+    /// 288). The port cannot know that data, and gives the bits of a geometry with no inversion.
+    ///
     /// # Panics
     ///
     /// For a geometry of the type 26 (task T.4).
