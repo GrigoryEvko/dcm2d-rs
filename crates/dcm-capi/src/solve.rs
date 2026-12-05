@@ -26,9 +26,12 @@ const ABORTED: ffi::DCM_evaluation_type = ffi::DCM_evaluation_type(EvaluationTyp
 /// `ds` must be a live system of this library.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_evaluate(ds: *mut ffi::dimension_system) -> ffi::DCM_evaluation_type {
-    let work = |system: &mut System<CApp>| system.evaluate(SolvingMode::StandardSolve).into();
+    let work =
+        |system: &mut System<CApp>| ffi::DCM_evaluation_type::from(system.evaluate(SolvingMode::StandardSolve)).0;
+    let mode = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
+    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::evaluate(s, 0, 0, mode, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_evaluate", ABORTED, work) }
+    unsafe { with_system(ds, "DCM_evaluate", ABORTED, journalled) }
 }
 
 /// `DCM_re_evaluate(ds, n)` (0x39ac10): `dimension_system::re_evaluate(0, null, n, DCM_STANDARD_SOLVE)` (0x3a9dc0)

@@ -21,8 +21,11 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 33] = [
+pub const PORTED_API: [&str; 36] = [
     "DCM_add_offset_g",
+    "DCM_evaluate",
+    "DCM_evaluate_mode",
+    "DCM_evaluate_sr",
     "DCM_dynamic_evaluateg",
     "DCM_re_evaluate_mode",
     "DCM_re_evaluate_sr",
@@ -58,7 +61,10 @@ pub const PORTED_API: [&str; 33] = [
 ];
 
 /// The C++ methods of `dcm-cpp` with their own path, whose lines have a port.
-const PORTED_METHODS: [&str; 1] = ["dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)"];
+const PORTED_METHODS: [&str; 2] = [
+    "dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)",
+    "dimension_system::evaluate(int, g_node **, DCM_solving_mode)",
+];
 
 /// The bit `DCM_JOU_OPT_ON`.
 const ON: u32 = 1;
@@ -1002,6 +1008,30 @@ pub fn re_evaluate<F>(
     })
 }
 
+/// `dimension_system::evaluate(int, g_node **, DCM_solving_mode)` (0x3a9350), the method of `DCM_evaluate`,
+/// `DCM_evaluate_mode`, and `DCM_evaluate_sr`: the entry `DCM_evaluate` with the count, the pointer of the node array,
+/// and the solving mode. The work gives the `DCM_evaluation_type` value. Measured in a journal of the original:
+/// `DCM_evaluate ( 0 NULL DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL`.
+///
+/// # Panics
+///
+/// For a list of g nodes: the array writer of the nodes has no port (task B.7).
+pub fn evaluate<F>(s: &mut System<F>, n: i32, gns: usize, mode: i32, work: impl FnOnce(&mut System<F>) -> i32) -> i32 {
+    assert!(
+        n == 0 || !s.app.journaller().is_open(),
+        "the journal of evaluate with a node list has no port (task B.7)"
+    );
+    let write = |l: &mut Line<'_>| {
+        l.int(n).pointer(gns);
+        enumeration(l, texts::DCM_solving_mode, mode);
+    };
+    api(s, "DCM_evaluate", write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, texts::DCM_evaluation_type, result);
+    })
+}
+
 /// The arguments of `dimension_system::dynamic_evaluate` for its journal lines.
 #[derive(Clone, Copy, Debug)]
 pub struct DragArguments<'a> {
@@ -1177,7 +1207,7 @@ mod tests {
         // An API call with no port of its lines takes one number with no guess. A frustum default with no port of its
         // lines (refer to `AppFrustum::unported`) makes a guess, and the open stops.
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
-        api_guard(&s, "DCM_evaluate");
+        api_guard(&s, "DCM_autoconstrain2");
         assert_eq!(s.app.journaller().last_line(), 0, "the call takes one number");
         assert_eq!(s.app.journaller().guessed(), None);
         s.app.journaller().guess("DCM_spline_status");
@@ -1503,7 +1533,7 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
         });
         assert_eq!(g.addr(), 0x20);
         api_guard(&s, "DCM_status_g");
-        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_guard(&s, "DCM_evaluate")));
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_guard(&s, "DCM_autoconstrain2")));
         assert!(text.is_err(), "an API call with no port of its lines stops");
         delete(s, |s| drop(s.delete()));
         let text = std::fs::read_to_string(&path).expect("read the journal");
