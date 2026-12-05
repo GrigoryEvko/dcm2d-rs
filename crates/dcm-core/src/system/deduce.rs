@@ -1270,7 +1270,7 @@ impl<F: Application + Automatic> System<F> {
         let globals = self.bond_globals();
         let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-        gm_generate_dimensions(&b1, &b2, false, &globals)
+        gm_generate_dimensions(&b1, &b2, 30, false, &globals)
             .into_iter()
             .filter(|(h1, h2)| {
                 let (v2, v1) = (h2.vector(&b2, &view), h1.vector(&b1, &view));
