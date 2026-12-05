@@ -144,6 +144,7 @@ mod scalable_prune;
 mod scalable_set_resolvable;
 mod scalable_set_resolve;
 mod set_drag;
+mod set_fixed_centre;
 pub mod set_node;
 mod set_parallels;
 mod set_resolvable;

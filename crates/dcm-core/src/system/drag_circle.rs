@@ -23,12 +23,12 @@
 //!
 //! The next `reset` erases the CONCENTRIC of the concentric point, the concentric point, and the partner.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
-use dcm_types::AppPtr;
 
 use super::System;
 use super::drag_plan::DragData;
-use super::nodes::{DNode, GNode, Geometry};
+use super::nodes::{DNode, GNode};
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
 use crate::model::geometry::GeometryValue;
@@ -147,13 +147,18 @@ impl<F: Application> System<F> {
     pub fn new_internal_point(&mut self, g: Id<GNode>, depth: i32, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
         let view = self.bond_globals().view;
         let position = self.bond_geometry(g).value(&view);
-        let mut geometry = Geometry::new(GeometryKind::POINT, AppPtr::NULL, true);
-        geometry.internal = true;
-        geometry.cached = Some(GeometryValue::Point { position });
-        let bonds = self.bond_lists.insert(NodeList::new());
-        let point = self.insert_g_node(geometry, bonds);
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, point, Some(unknown), None);
-        self.set_creation_number(point);
+        let point = self.new_initialised_point(position, unknown);
+        self.g_nodes[point].depth = depth;
+        self.g_nodes[point].concentric_circle = Some(g);
+        point
+    }
+
+    /// The internal point at `position` that the g node constructor (0x5e4ee0, a6 = 1) puts at the head of `unknown`
+    /// ([`Self::new_internal_point_at`]), then `DCM2_g_node::initialise` (0x5fa9b0) with `create_new_type_classes`
+    /// (0xb39630) if the classes can change. The steps of [`Self::new_internal_point`] and of
+    /// `DCM2_fixed_set::initialise` (0xacbad0). O(1).
+    pub(crate) fn new_initialised_point(&mut self, position: Vec2, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
+        let point = self.new_internal_point_at(position, unknown);
         let p = self.owner[&unknown];
         self.initialise_g_node(p, point);
         // `DCM2_g_node::initialise` (0x5fa9b0) calls `create_new_type_classes` (0xb39630) if the classes can change.
@@ -161,8 +166,6 @@ impl<F: Application> System<F> {
             self.create_new_type_classes_of_node(p, point, 0);
             self.create_new_type_classes_of_node(p, point, 1);
         }
-        self.g_nodes[point].depth = depth;
-        self.g_nodes[point].concentric_circle = Some(g);
         point
     }
 
@@ -325,6 +328,7 @@ mod tests {
     use super::*;
     use crate::system::nodes::FixedState;
     use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
     /// A part of the model of `c8_circle_tangent_lines`: the fixed line 1 through (0, 0) with the direction (1, 0),

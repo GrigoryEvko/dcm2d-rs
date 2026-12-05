@@ -22,10 +22,10 @@ use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::resolve::s_index::SIndexCase;
 
 /// The option 10210: `compute_set` of a scalable set fixes its scaling centre geometry for the compute.
-const SCALING_CENTRE_OPTION: i32 = 10210;
+pub(super) const SCALING_CENTRE_OPTION: i32 = 10210;
 /// The scaling centre code 1 (+688): the application gave no centre, thus `deduce_scaling_centre` (0x734a70) can
 /// select a member as the centre (+680).
-const DEDUCED_CENTRE_CODE: i32 = 1;
+pub(super) const DEDUCED_CENTRE_CODE: i32 = 1;
 /// The option 10350: `scale_disallowed` of a uni-scalable set lets a negative scale through.
 const NEGATIVE_UNI_SCALE_OPTION: i32 = 10350;
 /// The option 10370 (`FBI_NEGATIVE_SCALING1`): `scale_disallowed` of a bi-scalable set lets a negative first scale
@@ -264,7 +264,7 @@ impl<F: Application> System<F> {
                 }
             }
             SetKind::BiScalable => {
-                if !self.compute_ani_scalable_set_numerically(g, args) || self.bi_scale_disallowed(g) {
+                if !self.ani_scalable_compute_set(g, args) || self.bi_scale_disallowed(g) {
                     return false;
                 }
             }
@@ -275,21 +275,22 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_ani_scalable_set_g_node::compute_ani_scalable_set_numerically(normal, propagate, false)` (0x275b50) of a
-    /// bi-scalable set with no member: slot 376 (`DCM2_bi_scalable_set_g_node::compute_set_with_centre`, 0x2b9170)
-    /// of `compute_set` (0x275d00) without the scaling centre geometry. O(n + m) and the cost of the numeric solve.
+    /// `DCM2_ani_scalable_set_g_node::compute_ani_scalable_set_numerically(normal, propagate, centre_fixed)` (0x275b50):
+    /// slot 376 of a bi-scalable set (`DCM2_bi_scalable_set_g_node::compute_set_with_centre`, 0x2b9170) and of a
+    /// uni-scalable set with bonds on the set. `compute_set` (0x275d00, [`Self::ani_scalable_compute_set`]) gives
+    /// `centre_fixed`. O(n + m) and the cost of the numeric solve.
     ///
-    /// 1. A `DCM2_scalable_set_subdiagram(g, false)` (0x955180): a subdiagram with the flag 1 (+176), and the bytes
-    ///    +3672 (the scaling centre is fixed) and +3673 (too many constraints) 0.
+    /// 1. A `DCM2_scalable_set_subdiagram(g, centre_fixed)` (0x955180): a subdiagram with the flag 1 (+176), the byte
+    ///    +3672 (the scaling centre is fixed) `centre_fixed`, and the byte +3673 (too many constraints) 0.
     /// 2. `DCM2_scalable_set_subdiagram::compute_set` (0x955660): slot 12 (`collect_members`, 0x955e80), then
     ///    `process_members`, `estimate_size`, `set_minimized`, and `DCM2_subdiagram::compute(normal, propagate, true,
-    ///    true)`. The compute results 2 and 3 give the code 2, the result 1 gives 1, and the result 0 gives 1, because
-    ///    +3673 is 0.
+    ///    true)`. The compute results 2 and 3 give the code 2, the result 1 gives 1, and the result 0 gives 1 without
+    ///    +3673, else 0.
     /// 3. The code 2: `get_transform` of the set, then `set_transforms_on_geometry` (0x275a90). That function walks
-    ///    the members, then calls slot 226 (`regenerate_parametrics`, 0x95ccd0), which also walks the members. Thus a
-    ///    set with no member does not change, and the result is `true`.
+    ///    the members, then calls slot 226 (`regenerate_parametrics`, 0x95ccd0), which also walks the members. The
+    ///    result is `true`.
     /// 4. The code 1: the set gets the identity transform (`set_transform_on_geometry(I, false)`, 0x591720), and the
-    ///    result is `false`.
+    ///    result is `false`. The code 0 changes nothing, and the result is `false`.
     ///
     /// Measured with `gdb` in the wide models 17773, 16998, 9143, 13845, and others: each compute of a fixed set with
     /// no member and no radius bond gives n = 0, m = 0, and the result 3.
@@ -298,25 +299,16 @@ impl<F: Application> System<F> {
     ///
     /// For the code 1 (`DCM2_geometry::set_transform`, 0x5b5ce0, task C.1fg), and for the panics of
     /// [`Self::collect_scalable_set_members`] and of the numeric compute.
-    pub(super) fn compute_ani_scalable_set_numerically(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+    pub(super) fn compute_ani_scalable_set_numerically(
+        &mut self,
+        g: Id<GNode>,
+        args: &ComputeArgs,
+        centre_fixed: bool,
+    ) -> bool {
         let members = self.set_members(g);
-        // `DCM2_ani_scalable_set_g_node::compute_set` (0x275d00): with the option 10210 and a centre g node (+672,
-        // else +680) that is not fixed, not frozen, and not dragged directly, the original fixes the centre for the
-        // compute.
-        if self.globals.options.flag(SCALING_CENTRE_OPTION)
-            && self.app_set_data(g).scaling_centre == DEDUCED_CENTRE_CODE
-            && let Some(centre) = self.deduced_scaling_centre(g)
-        {
-            assert!(
-                matches!(self.g_nodes[centre].fixed, FixedState::FIXED | FixedState::FROZEN)
-                    || self.being_dragged_directly(centre, false),
-                "the fixed centre of DCM2_ani_scalable_set_g_node::compute_set (DCM2_fixed_set::initialise 0xacbad0, \
-                 0x275d00) with the deduced scaling centre (+680, deduce_scaling_centre 0x734a70) comes with task \
-                 C.1jn"
-            );
-        }
         let mut s = Subdiagram::new(g, true);
         s.scalable_set = true;
+        s.scaling_centre_fixed = centre_fixed;
         self.collect_scalable_set_members(&mut s);
         s.flag_357 = self.process_members(&mut s);
         self.estimate_size(&mut s);
@@ -333,8 +325,18 @@ impl<F: Application> System<F> {
             true,
             None,
         );
+        // `DCM2_scalable_set_subdiagram::compute_set` (0x955660): the results 2 and 3 give the code 2, 1 gives 1, and
+        // 0 gives 1 without +3673 and 0 with it. The code 0 changes no transform.
+        let code = match result {
+            2 | 3 => 2,
+            0 if s.too_many_constraints => 0,
+            _ => 1,
+        };
+        if code == 0 {
+            return false;
+        }
         assert!(
-            matches!(result, 2 | 3),
+            code == 2,
             "the identity transform of a bi-scalable set after the compute result {result} \
              (compute_ani_scalable_set_numerically, 0x275b50, DCM2_geometry::set_transform 0x5b5ce0) comes with task \
              C.1fg"
@@ -375,7 +377,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a system set (slot 55): the search of a spline member and its centre data comes with task C.1jn.
-    fn deduced_scaling_centre(&self, set: Id<GNode>) -> Option<Id<GNode>> {
+    pub(super) fn deduced_scaling_centre(&self, set: Id<GNode>) -> Option<Id<GNode>> {
         assert!(
             !self.geometry_internal(set),
             "the spline centre of deduce_scaling_centre (0x734a70) of a system set comes with task C.1jn"

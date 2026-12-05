@@ -182,7 +182,7 @@ impl<F: Application> System<F> {
     /// `(true, true)`). The result is `true`, but if |E × D| is more than the angular resolution, the result is
     /// |E · D| ≤ the angular resolution (E and D are perpendicular). A NaN gives `false` in the two compares. A spline
     /// `g` (the type 5) gives `false`.
-    fn direction_fixed_relative_to_set(&self, set: Id<GNode>, g: Id<GNode>) -> bool {
+    pub(crate) fn direction_fixed_relative_to_set(&self, set: Id<GNode>, g: Id<GNode>) -> bool {
         if !self.is_app_set(set) || !self.app_set_data(set).kind.anisotropic() {
             return true;
         }

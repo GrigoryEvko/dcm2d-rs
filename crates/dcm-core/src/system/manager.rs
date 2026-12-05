@@ -419,7 +419,10 @@ impl<F: Application> System<F> {
     ///
     /// After the refresh, the listed nodes of a partition on the stack, and the listed nodes with part children, go
     /// to [`Self::listed_by_partition`] (0x69f97b thru 0x69f9c9). With at least one such node, the manager byte +56 is
-    /// 0 during the solves.
+    /// 0 during the solves. The filter reads a flag that only the stack walk with no partition list puts on the
+    /// partitions (`set_flag` at 0x69f6f4): `get_active_partitions` (0x6892f0) uses a flag of its own. Thus with a
+    /// partition list, only the listed nodes with part children stay (measured with `gdb` in `api_4544_30` and
+    /// api 3843: `set_depths` gets n = 0).
     fn re_evaluate_internal(
         &mut self,
         partitions: Option<&[Id<GNode>]>,
@@ -468,6 +471,7 @@ impl<F: Application> System<F> {
         // not change since a solve with the same arguments stays out of the stack, and counts as incremental. A
         // partition list gives its own stack with no skip.
         let mut skipped = 0;
+        let listed_partitions = partitions.is_some_and(|listed| !listed.is_empty());
         let stack = match partitions {
             Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
             _ => {
@@ -484,18 +488,39 @@ impl<F: Application> System<F> {
             }
         };
         self.unlock_partition_statuses(&stack);
-        let result = self.re_evaluate_stack(&stack, skipped, nodes, flag, mode);
+        let kept = self.re_evaluate_kept_nodes(nodes, &stack, listed_partitions);
+        let result = self.re_evaluate_stack(&stack, skipped, &kept, flag, mode);
         self.lock_partition_statuses(&stack);
         result
     }
 
+    /// The listed node filter of `re_evaluate_internal` (0x69f97b thru 0x69f9c9): a node stays if its partition has the
+    /// flag of the stack walk, or if it has part children. Only the walk with no partition list puts that flag on the
+    /// partitions of `stack`. With a partition list (`listed_partitions`), `get_active_partitions` (0x6892f0) uses a
+    /// flag of its own, thus only the nodes with part children stay. O(n·k) in the nodes and the stack.
+    #[must_use]
+    pub fn re_evaluate_kept_nodes(
+        &self,
+        nodes: &[Id<GNode>],
+        stack: &[Id<Partition>],
+        listed_partitions: bool,
+    ) -> Vec<Id<GNode>> {
+        let flagged: &[Id<Partition>] = if listed_partitions { &[] } else { stack };
+        nodes
+            .iter()
+            .copied()
+            .filter(|&g| flagged.contains(&self.partition_of(g)) || !self.g_nodes[g].part_children.is_empty())
+            .collect()
+    }
+
     /// The steps of [`Self::re_evaluate_internal`] on the stack: the last commands, the refresh, the solves, and the
-    /// output. `skipped` is the count of the partitions that stay out of the stack.
+    /// output. `skipped` is the count of the partitions that stay out of the stack. `kept` holds the listed nodes that
+    /// the filter of [`Self::re_evaluate_internal`] keeps.
     fn re_evaluate_stack(
         &mut self,
         stack: &[Id<Partition>],
         skipped: usize,
-        nodes: &[Id<GNode>],
+        kept: &[Id<GNode>],
         flag: bool,
         mode: SolvingMode,
     ) -> EvaluationType {
@@ -506,12 +531,7 @@ impl<F: Application> System<F> {
         }
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(stack, ManagerCall::RE_EVALUATE, FULL_MASK);
-        let kept: Vec<Id<GNode>> = nodes
-            .iter()
-            .copied()
-            .filter(|&g| stack.contains(&self.partition_of(g)) || !self.g_nodes[g].part_children.is_empty())
-            .collect();
-        let lists = self.listed_by_partition(stack, &kept);
+        let lists = self.listed_by_partition(stack, kept);
         let byte_56 = self.depths_from_driving;
         if !kept.is_empty() {
             self.depths_from_driving = false;
@@ -1024,6 +1044,20 @@ mod tests {
             assert_eq!(s.next_re_evaluate_type(main, SolvingMode::StandardSolve), reuse);
         }
         assert!(!s.next_re_evaluate_type(main, SolvingMode::MinimumMoveSolve));
+    }
+
+    #[test]
+    fn a_partition_list_keeps_only_the_listed_nodes_with_part_children() {
+        let mut s = system();
+        let (g1, g2) = (s.add_g(AppPtr::NULL), s.add_g(AppPtr::NULL));
+        let (g1, g2) = (g1.expect("a node"), g2.expect("a node"));
+        s.partition();
+        let stack = [s.partition_of(g1), s.partition_of(g2)];
+        assert_eq!(s.re_evaluate_kept_nodes(&[g1, g2], &stack, false), [g1, g2]);
+        assert_eq!(s.re_evaluate_kept_nodes(&[g1, g2], &stack[..1], false), [g1]);
+        assert!(s.re_evaluate_kept_nodes(&[g1, g2], &stack, true).is_empty());
+        s.g_nodes[g2].part_children.push(g1);
+        assert_eq!(s.re_evaluate_kept_nodes(&[g1, g2], &stack, true), [g2]);
     }
 
     #[test]

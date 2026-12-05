@@ -193,10 +193,17 @@ impl HelpParameter {
     /// - The states 0, 6, 9, 12, and 13: no other change.
     /// - All other states: slot k becomes 0.0.
     ///
-    /// The g2 globals byte +136 is 0 in the port, as for the geometry. With it, the state 1 negates slot 1, and the
-    /// states 4, 5, and 8 write 0.0 into slot k.
-    pub fn reset_for_compute(&mut self, state: ApplyState) {
-        reset_slots_for_compute(&mut self.slots, &mut self.reset_state, self.undo_for_dynamic, state);
+    /// `undone` is the g2 globals byte +136 (the decompiled LABEL_35 and the test before LABEL_25), as for the
+    /// geometry. With it, the state 1
+    /// negates slot 1, and the states 4, 5, and 8 write 0.0 into slot k.
+    pub fn reset_for_compute(&mut self, state: ApplyState, undone: bool) {
+        reset_slots_for_compute(
+            &mut self.slots,
+            &mut self.reset_state,
+            self.undo_for_dynamic,
+            undone,
+            state,
+        );
     }
 
     /// `reset_transform(a1)` (slot 24, 0x61a9d0) in the apply-transforms state `state`: in the states 4, 5, 8, and 13
@@ -288,12 +295,18 @@ pub const fn undo_end_mask_last_step(mask: u32) -> u32 {
 
 /// The slot reset of `reset_for_compute` of a help point, for a help parameter (slot 23, 0x61bcf0) and for a help
 /// vector (slot 23, 0x61bf80). `reset_state` is the reset state (+72 of a help parameter, +160 of a help vector), and
-/// `undo` is the byte +24. Refer to [`HelpParameter::reset_for_compute`] for the table of the states. O(1).
+/// `undo` is the byte +24, and `undone` the g2 globals byte +136. Refer to [`HelpParameter::reset_for_compute`] for
+/// the table of the states. O(1).
 ///
 /// The two originals have the same labels and the same branches. A help vector negates slot 1 with `xorpd`
 /// (`operator-(D3U_vec2 const&)`, 0xb5f220), as a help parameter does.
-pub(crate) fn reset_slots_for_compute<T>(slots: &mut [T; 5], reset_state: &mut i32, undo: bool, state: ApplyState)
-where
+pub(crate) fn reset_slots_for_compute<T>(
+    slots: &mut [T; 5],
+    reset_state: &mut i32,
+    undo: bool,
+    undone: bool,
+    state: ApplyState,
+) where
     T: Copy + Default + core::ops::Neg<Output = T>,
 {
     let s = state.0;
@@ -321,12 +334,12 @@ where
     };
     match s {
         1 => {
-            slots[1] = slots[k];
+            slots[1] = if undone { -slots[k] } else { slots[k] };
             slots[k] = T::default();
         }
         4 | 5 | 8 => {
             slots[1] = -slots[k];
-            if undo {
+            if undo || undone {
                 slots[k] = T::default();
             }
         }
@@ -477,7 +490,7 @@ mod tests {
         assert!(end.help.undo_for_dynamic);
         let before = end.help;
         for state in [0, 1, 4, 5, 8, 11] {
-            end.help.reset_for_compute(ApplyState(state));
+            end.help.reset_for_compute(ApplyState(state), false);
             assert_eq!(end.help, before, "+72 = 3 returns in the state {state}");
         }
         end.mask = 1;
@@ -515,7 +528,7 @@ mod tests {
     fn the_resets_of_b3_point_ellipse_distance_give_the_bits_of_the_original() {
         // Measured with gdb at 0x61bcf0 and at its returns, in the two re_evaluate steps.
         let mut h = solved(0x3FF3_3333_3333_3333, 0, 0, 0xBFA4_DDEB_ACF9_8560);
-        h.reset_for_compute(ApplyState(4));
+        h.reset_for_compute(ApplyState(4), false);
         assert_eq!(bits(&h), (0, 0x8000_0000_0000_0000, 0xBFA4_DDEB_ACF9_8560, 0));
         let mut h = solved(
             0x3FF2_8EAD_A516_302B,
@@ -523,7 +536,7 @@ mod tests {
             0x8000_0000_0000_0000,
             0xBFA4_DDEB_ACF9_8560,
         );
-        h.reset_for_compute(ApplyState(5));
+        h.reset_for_compute(ApplyState(5), false);
         assert_eq!(
             bits(&h),
             (0xBFA4_90B1_C3A0_6100, 0x3FA4_90B1_C3A0_6100, 0xBFA4_90B1_C3A0_6100, 1)
@@ -534,7 +547,7 @@ mod tests {
             0x3FA4_90B1_C3A0_6100,
             0xBFA4_DD5A_06D9_68E0,
         );
-        h.reset_for_compute(ApplyState(4));
+        h.reset_for_compute(ApplyState(4), false);
         assert_eq!(
             bits(&h),
             (0xBFA4_90B1_C3A0_6100, 0x3FA4_90B1_C3A0_6100, 0xBFA4_DD5A_06D9_68E0, 0)
@@ -546,13 +559,32 @@ mod tests {
         for (state, k, r) in [(4, 0, 0), (5, 2, 1), (8, 3, 4)] {
             let mut h = solved(0, 1.0_f64.to_bits(), 0, 0);
             h.undo_for_dynamic = true;
-            h.reset_for_compute(ApplyState(state));
+            h.reset_for_compute(ApplyState(state), false);
             assert_eq!(
                 (h.slots[1], h.slots[k], h.reset_state),
                 (-1.0, 0.0, r),
                 "the state {state}"
             );
         }
+    }
+
+    #[test]
+    fn the_g2_byte_136_writes_zero_and_negates_slot_1_of_the_state_1() {
+        for (state, k, r) in [(4, 0, 0), (5, 2, 1), (8, 3, 4)] {
+            let mut h = solved(0, 1.0_f64.to_bits(), 0, 0);
+            h.undo_for_dynamic = false;
+            h.reset_for_compute(ApplyState(state), true);
+            assert_eq!(
+                (h.slots[1], h.slots[k], h.reset_state),
+                (-1.0, 0.0, r),
+                "the state {state}"
+            );
+        }
+        let mut h = HelpParameter::new(false);
+        h.slots = [1.0, 2.0, 3.0, 4.0, 5.0];
+        h.reset_state = 2;
+        h.reset_for_compute(ApplyState(1), true);
+        assert_eq!((h.slots[0], h.slots[1]), (0.0, -1.0));
     }
 
     #[test]
@@ -566,44 +598,44 @@ mod tests {
         };
         // The state 1 moves slot 0 into slot 1.
         let mut h = start();
-        h.reset_for_compute(ApplyState(1));
+        h.reset_for_compute(ApplyState(1), false);
         assert_eq!((h.slots, h.reset_state), ([0.0, 1.0, 3.0, 4.0, 5.0], 0));
         // The state 2 copies slot 0 into slot 2, then writes 0.0 into slot 2.
         let mut h = start();
-        h.reset_for_compute(ApplyState(2));
+        h.reset_for_compute(ApplyState(2), false);
         assert_eq!((h.slots, h.reset_state), ([1.0, 2.0, 0.0, 4.0, 5.0], 1));
         // The states 6, 9, 12, and 13 only copy.
         for (state, k, r) in [(6, 2, 1), (9, 3, 4), (12, 2, 1), (13, 2, 1)] {
             let mut h = start();
-            h.reset_for_compute(ApplyState(state));
+            h.reset_for_compute(ApplyState(state), false);
             assert_eq!((h.slots[k], h.reset_state), (1.0, r), "the state {state}");
         }
         // The states 3, 7, 10, and 11 write 0.0 into the slot of the state.
         for (state, k, r) in [(3, 1, 0), (7, 3, 4), (10, 3, 0), (11, 4, 0), (-1, 0, 0), (14, 0, 0)] {
             let mut h = start();
-            h.reset_for_compute(ApplyState(state));
+            h.reset_for_compute(ApplyState(state), false);
             assert_eq!((h.slots[k], h.reset_state), (0.0, r), "the state {state}");
         }
         // The state 0 only writes +72.
         let mut h = start();
-        h.reset_for_compute(ApplyState(0));
+        h.reset_for_compute(ApplyState(0), false);
         assert_eq!((h.slots, h.reset_state), ([1.0, 2.0, 3.0, 4.0, 5.0], 0));
         // The early returns.
         for (reset_state, state) in [(4, 7), (4, 9), (1, 5), (1, 13), (0, 0), (0, 4), (0, 11)] {
             let mut h = start();
             h.reset_state = reset_state;
             let before = h;
-            h.reset_for_compute(ApplyState(state));
+            h.reset_for_compute(ApplyState(state), false);
             assert_eq!(h, before, "+72 = {reset_state} in the state {state}");
         }
         // +72 = 0 acts in a state of slot 2 and in the states 7 to 9, and +72 = 4 acts in the other states.
         let mut h = start();
         h.reset_state = 0;
-        h.reset_for_compute(ApplyState(8));
+        h.reset_for_compute(ApplyState(8), false);
         assert_eq!((h.slots[1], h.slots[3], h.reset_state), (-1.0, 1.0, 4));
         let mut h = start();
         h.reset_state = 4;
-        h.reset_for_compute(ApplyState(5));
+        h.reset_for_compute(ApplyState(5), false);
         assert_eq!((h.slots[1], h.slots[2], h.reset_state), (-1.0, 1.0, 1));
     }
 }

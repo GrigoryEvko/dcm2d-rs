@@ -206,3 +206,32 @@ fn a_dragged_coincident_point_with_a_concentric_point_gives_the_test_of_div() {
     assert!(!s.dragged_coincident_with_concentric(circle, e2, e2));
     assert!(!s.dragged_coincident_with_concentric(centre, e1, e2));
 }
+
+/// The point 1 with five DISTANCE d nodes to the points 2 thru 6 has more than four support bonds, thus the root
+/// −1. The allowed roots 0 keep the old root and give `false`, 2 keep it and give `true`, and 1 write −1 and give
+/// `true`.
+#[test]
+fn the_allowed_roots_1_write_also_a_negative_root() {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+    for a in 2..=6 {
+        app.shapes.insert(
+            a,
+            Shape::Point([f64::from(u8::try_from(a).expect("a small number")), 1.0]),
+        );
+        app.dimensions.insert(a + 10, (DType::Distance, 2.0));
+    }
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let g = s.add_g(AppPtr::from_addr(1)).expect("a point");
+    for a in 2..=6 {
+        let other = s.add_g(AppPtr::from_addr(a)).expect("a point");
+        s.add_d(AppPtr::from_addr(a + 10), g, other).expect("a distance");
+    }
+    s.g_nodes[g].root_number = 3;
+    assert!(!s.calculate_roots(g, 0));
+    assert_eq!(s.g_nodes[g].root_number, 3);
+    assert!(s.calculate_roots(g, 2));
+    assert_eq!(s.g_nodes[g].root_number, 3);
+    assert!(s.calculate_roots(g, 1));
+    assert_eq!(s.g_nodes[g].root_number, -1);
+}

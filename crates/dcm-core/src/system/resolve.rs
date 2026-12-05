@@ -2559,12 +2559,13 @@ impl<F: Application> System<F> {
     /// - 0: a negative root gives `false`, and the node keeps its root. Else the root goes to the node.
     /// - 2: a root with the bit 0x200 gives `true`, and the node keeps its root. A negative root has that bit. Else
     ///   the root goes to the node, and the result is `true`.
+    /// - Each other value (1 from `unfix_line_unspecified`, 0x433930): the root goes to the node, also a negative
+    ///   root, and the result is `true`.
     ///
     /// # Panics
     ///
     /// For 4 support bonds: `DCM2_5g_root` comes with tasks G.6 and G.7. For 3 support bonds: where
-    /// [`Self::g_g_g_g_root_keep`] panics. For an
-    /// `allowed` value other than 0 and 2: no caller of the slice gives it.
+    /// [`Self::g_g_g_g_root_keep`] panics.
     pub fn calculate_roots(&mut self, g: Id<GNode>, allowed: i32) -> bool {
         self.calculate_roots_keep(g, allowed, None)
     }
@@ -2606,16 +2607,13 @@ impl<F: Application> System<F> {
         let keep_old = match allowed {
             0 => root < 0,
             2 => root & AMBIGUOUS_ROOT != 0,
-            other => not_in_slice(
-                &format!("DCM2_roots::calculate with the allowed roots {other}"),
-                0x94_8440,
-                "G.7",
-            ),
+            _ => false,
         };
-        if !keep_old {
-            self.g_nodes[g].root_number = root;
+        if keep_old {
+            return allowed == 2;
         }
-        allowed == 2 || root >= 0
+        self.g_nodes[g].root_number = root;
+        true
     }
 
     /// `DCM2_g_node::set_s_index(case)` (0x901f10): `set_case_and_value` on the s index data, then the mask

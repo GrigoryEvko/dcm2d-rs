@@ -488,10 +488,16 @@ pub struct Subdiagram {
     /// subdiagram.
     pub last_chance_drag_mode: i32,
     /// `true` for a `DCM2_scalable_set_subdiagram` (vtable 0xe161f8, constructor 0x955180): its slot 16
-    /// (`should_use_homotopy`, 0x9569f0) gives 0. Its slot 8 (`scaling_centre_fixed`, 0x9569d0) gives the byte +3672,
-    /// which is 0 in the port, because the compute of a set with a scaling centre geometry is a named stop. Thus its
-    /// slot 2 (`set_too_many_constraints`, 0x9569e0) does not occur, and the byte +3673 stays 0.
+    /// (`should_use_homotopy`, 0x9569f0) gives 0. Its slot 8 (`scaling_centre_fixed`, 0x9569d0) gives
+    /// [`Self::scaling_centre_fixed`], and its slot 2 (`set_too_many_constraints`, 0x9569e0) sets
+    /// [`Self::too_many_constraints`].
     pub scalable_set: bool,
+    /// The byte +3672 of a `DCM2_scalable_set_subdiagram`: the constructor argument `a2`. `compute_set`
+    /// (`DCM2_ani_scalable_set_g_node`, 0x275d00) gives `true` for the compute with the fixed scaling centre.
+    pub scaling_centre_fixed: bool,
+    /// The byte +3673 of a `DCM2_scalable_set_subdiagram`: 0 from the constructor, 1 after slot 2
+    /// (`set_too_many_constraints`, 0x9569e0) in `abort_overconstrained_set_with_centre` (0x75c230).
+    pub too_many_constraints: bool,
     /// The fixed help points (the count +112 and the array +120): `attempt_fixed_hp_pass` (0xacb220) makes them, and
     /// `tidy_up_after_fixed_hp_pass` (0x75a4c0) erases them. Refer to the module `fixed_hp`.
     pub fixed_hps: Vec<super::fixed_hp::FixedHp>,
@@ -600,6 +606,8 @@ impl Subdiagram {
             singular_list: Vec::new(),
             last_chance_drag_mode: 0,
             scalable_set: false,
+            scaling_centre_fixed: false,
+            too_many_constraints: false,
             fixed_hps: Vec::new(),
             fixed_hp_pass: false,
             set_members: Vec::new(),
