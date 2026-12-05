@@ -1192,7 +1192,7 @@ impl<F: Application + Automatic> System<F> {
                     return self.deduce_generated(d_type, g1, g2, &helps, output);
                 }
                 let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-                if !super::effectively_fixed::geometries_coincident(&b1, &b2, linear, angular, &view) {
+                if !super::effectively_fixed::geometries_coincident(&b1, &b2, linear, angular, &self.bond_globals()) {
                     return 0;
                 }
                 let near_kind = |k: GeometryKind| matches!(k.0, 2 | 3 | 19);

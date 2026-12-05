@@ -1062,14 +1062,14 @@ impl<F: Application> System<F> {
         let (Some(f1), Some(f2)) = (self.fixed_set_node(point, None), self.fixed_set_node(circle, None)) else {
             return false;
         };
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
         let r = self.globals.resolutions;
         geometries_coincident(
             &self.bond_geometry(f1),
             &self.bond_geometry(f2),
             r.linear,
             r.angular,
-            &view,
+            &globals,
         )
     }
 

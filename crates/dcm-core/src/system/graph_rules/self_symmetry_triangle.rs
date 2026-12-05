@@ -229,8 +229,8 @@ impl<F: Application> System<F> {
         let geometry = |g: Id<GNode>| self.bond_geometry(g);
         let on_axis = self.geometry(a).kind == GeometryKind::POINT
             && self.geometry(axis).kind == GeometryKind::LINE
-            && geometries_coincident(&geometry(a), &geometry(axis), linear, angular, &view)
-            && geometries_coincident(&geometry(o), &geometry(axis), linear, angular, &view)
+            && geometries_coincident(&geometry(a), &geometry(axis), linear, angular, &globals)
+            && geometries_coincident(&geometry(o), &geometry(axis), linear, angular, &globals)
             && !geometries_perpendicular(&geometry(p), &geometry(axis), angular, &view);
         if on_axis || self.causes_perpendicular_contradiction(p, axis) {
             return None;
