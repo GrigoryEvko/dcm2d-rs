@@ -218,6 +218,29 @@ impl<F: Application> System<F> {
             self.app.transform(self.geometries[g.geometry].app, &matrix);
             return;
         }
+        // A scalable or a uni-scalable set (the types 7 and 8) gets `scale_transform(λ1)`, and a bi-scalable set (the
+        // type 9) `bi_scale_transform(λ1, λ2)`, if the scale of T is not the identity to 10ε (slot 17 of the scale,
+        // with a scale of the kind 0 as the identity). λ1 and λ2 are `scale_transform1` and `scale_transform2`
+        // (0x5b45f0) of the geometry (`DCM2_frustum_wrapper::scale_transform`, 0x55e200, and `bi_scale_transform`,
+        // 0x55e130).
+        let scaled = t.scale.kind() != 0 && !t.scale.is_identity(r.relative);
+        let slots = &self.geometries[g.geometry].slots;
+        let app = self.geometries[g.geometry].app;
+        match kind.0 {
+            7 | 8 if scaled => {
+                self.app
+                    .scale_transform(slots.scale_transform1(self.globals.apply_state, r.angular), app);
+            }
+            9 if scaled => {
+                let state = self.globals.apply_state;
+                let (lambda1, lambda2) = (
+                    slots.scale_transform1(state, r.angular),
+                    slots.scale_transform2(state, r.angular),
+                );
+                self.app.bi_scale_transform(lambda1, lambda2, app);
+            }
+            _ => {}
+        }
         if !t.am_i_offset_and_scale_only(r.relative, tol_l) {
             let (matrix, ..) = t.output(r.relative, tol_l);
             self.app.transform(self.geometries[g.geometry].app, &matrix);

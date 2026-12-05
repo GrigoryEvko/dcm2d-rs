@@ -334,33 +334,50 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a value of the application: task B.4. No node of the port has a member list (slot 26).
+    /// For a value of the application: task B.4.
     pub(crate) fn output_all_pattern_values(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
-            for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
-                let geometry = self.geometry(g);
-                if geometry.is_not_geometry() || self.geometry_internal(g) || geometry.app.is_null() {
-                    continue;
-                }
-                let Some(data) = geometry.pattern else {
-                    self.output_pattern_2d_value(g);
-                    continue;
-                };
-                assert!(
-                    !data.app_supplies,
-                    "output_pattern_values (0x729db0) with a value of the application comes with task B.4"
-                );
-                let sense = if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
-                    data.int_424
-                } else {
-                    1
-                };
-                let app = geometry.app;
-                self.app.pattern_value_update(app, f64::from(sense) * data.value);
+            self.output_pattern_values(list);
+        }
+    }
+
+    /// `DCM2_g_node_list::output_pattern_values()` (0x729db0) on one list, from its head: refer to
+    /// [`Self::output_all_pattern_values`]. After a node that gives its value (or that is not a pattern), the member
+    /// list of a set (slot 26) gets the same function. O(n) in the nodes and the members of their sets.
+    fn output_pattern_values(&mut self, list: crate::model::arena::Id<crate::model::list::NodeList<GNode>>) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let geometry = self.geometry(g);
+            if geometry.is_not_geometry() || self.geometry_internal(g) || geometry.app.is_null() {
+                continue;
+            }
+            self.output_pattern_value(g);
+            if let Some(members) = self.g_nodes[g].app_set.as_deref().map(|d| d.members) {
+                self.output_pattern_values(members);
             }
         }
+    }
+
+    /// The callback of one node of [`Self::output_pattern_values`]: a pattern node (the types 16 and 17), or a 2D
+    /// pattern node ([`Self::output_pattern_2d_value`]). O(1).
+    fn output_pattern_value(&mut self, g: Id<GNode>) {
+        let geometry = self.geometry(g);
+        let Some(data) = geometry.pattern else {
+            self.output_pattern_2d_value(g);
+            return;
+        };
+        assert!(
+            !data.app_supplies,
+            "output_pattern_values (0x729db0) with a value of the application comes with task B.4"
+        );
+        let sense = if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+            data.int_424
+        } else {
+            1
+        };
+        let app = geometry.app;
+        self.app.pattern_value_update(app, f64::from(sense) * data.value);
     }
 
     /// `DCM2_pattern_node::jiggle(jiggler, size, rotate)` (slot 244, 0x79f570): the value before the jiggle, then

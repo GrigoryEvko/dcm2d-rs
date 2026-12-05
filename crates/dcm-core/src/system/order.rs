@@ -225,7 +225,7 @@ impl<F: Application> System<F> {
         // Manager globals byte +246 is 0: each set of the unknown list gets `average_value(false)` (0x960bd0) first.
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
-                self.set_average_value(g);
+                self.set_average_value(g, true);
             }
         }
         self.sort_g_list_in_order_dcm(unknown, r, cn_only);

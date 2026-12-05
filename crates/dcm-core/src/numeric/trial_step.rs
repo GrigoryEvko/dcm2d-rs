@@ -45,11 +45,12 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_subdiagram::apply_inverse_step(δ)` (0x761960): [`Self::modify_geometries`] with −δ. The step data has
-    /// the type 0, and it goes only to slot 2000 of a node. O(n + m).
+    /// `DCM2_subdiagram::apply_inverse_step(δ)` (0x761960): [`Self::modify_geometries_with`] with −δ. The step data has
+    /// the type 0, and it goes only to slot 2000 of a node: the scale component of a scalable set gets the inverse of
+    /// its scale step. O(n + m).
     pub fn apply_inverse_step(&mut self, s: &mut Subdiagram, delta: &[f64]) {
         let inverse: Vec<f64> = delta.iter().map(|&d| -d).collect();
-        self.modify_geometries(s, &inverse);
+        self.modify_geometries_with(s, &inverse, true);
     }
 }
 

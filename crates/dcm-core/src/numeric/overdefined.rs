@@ -74,7 +74,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. Each member gets `set_g_node_status` (0xaa3540): slot 29 (`DCM2_g_node::set_status`, 0x930f20), which
     ///    does not write the statuses 4, 5, 14, and 15. Then slot 96 (`set_member_statuses`), which has no body for
-    ///    a member that is not a set. Then slot 29 of the r node of each active radius bond (+176).
+    ///    a member that is not a set, and gives slot 29 to each member of a set (0x95c830). Then slot 29 of the r node
+    ///    of each active radius bond (+176).
     /// 2. The second walk of the same radius bonds (0xaaa568 thru 0xaaa57f): an r node that slot 120 allows and whose
     ///    slot 82 (`renormalised`) is true gets slot 29 with `min(status, 11)`. Slot 82 gives 0 for a plain r node
     ///    (0x93dd40) and 1 for a `DCM2_renormalise_r_node` (0x93dec0). Thus the status 13 of a last chance gives 11
@@ -88,10 +89,6 @@ impl<F: Application> System<F> {
     /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status. For a
     /// last-chance subdiagram, the slot is `DCM2_last_chance_subdiag::allowed_to_overwrite_status` (0x66d400): a
     /// member or a v node with the status 1 or 2 keeps its status (`status − 1 > 1`, unsigned).
-    ///
-    /// # Panics
-    ///
-    /// For a member that is a set.
     pub fn subdiagram_set_status(&mut self, s: &Subdiagram, status: i32) {
         self.subdiagram_write_statuses(s, status, true);
     }
@@ -109,11 +106,14 @@ impl<F: Application> System<F> {
             if !allowed(self.s_status(g)) {
                 continue;
             }
-            assert!(
-                !SET_TYPES.contains(&self.geometry(g).kind.0),
-                "set_member_statuses (slot 96) of a set in DCM2_subdiagram::set_status (0xaaa2d0) is not in the slice"
-            );
             self.set_node_status(g, status);
+            // Slot 96 of a set (`DCM2_set_g_node::set_member_statuses(status, true)`, 0x95c830): slot 29 of each
+            // member, from the head of the member list.
+            if SET_TYPES.contains(&self.geometry(g).kind.0) {
+                for m in self.set_members(g) {
+                    self.set_node_status(m, status);
+                }
+            }
             let radii = self.active_radius_nodes(g);
             for &n in &radii {
                 self.set_v_node_status(VNode::R(n), status);

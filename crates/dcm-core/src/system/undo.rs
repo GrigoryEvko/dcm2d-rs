@@ -463,8 +463,9 @@ impl<F: Application> System<F> {
         let q = &self.partitions[p];
         let (unknown, resolved, unresolved, dimensions, radii) =
             (q.unknown, q.resolved, q.unresolved, q.dimensions, q.radii);
+        // `DCM2_g_node_list::toggle_to_inter_status` (0x72a860) also walks the member list of a set, after the set.
         for list in [unresolved, resolved, unknown] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 self.g_toggle_status(g, 1);
             }
         }

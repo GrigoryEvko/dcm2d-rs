@@ -459,7 +459,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the deduced scaling centre, for the numeric test of the code 23, and for the panics of the equal size walk.
+    /// For the deduced scaling centre, and for the panics of the equal size walk and of the numeric test of the code
+    /// 23 (`scalable_set_numeric_test`).
     ///
     /// A d node of slot 251 (`unresolvable_renormalised_bond`) gives 0. A d node of slot 252
     /// (`always_resolvable_renormalised_bond`) ends the walk of the members, and the tail reads the counts.
@@ -640,7 +641,7 @@ impl<F: Application> System<F> {
     ///    `splittable_with(false, true)`, and 17 for one real part that `is_splittable_geometry(true)`.
     /// 4. S = 0 gives 4. T less than I, or I + R + N + A more than T + Q + K, gives 0.
     /// 5. Else the numeric test of a `DCM2_scalable_set_subdiagram`: a named stop.
-    fn ani_set_code(&self, set: Id<GNode>, c: &ScalableCounts, split: i32, centre: bool) -> i32 {
+    fn ani_set_code(&mut self, set: Id<GNode>, c: &ScalableCounts, split: i32, centre: bool) -> i32 {
         let fixed = self.analyse_fixed_dofs(set, true);
         let sym = self.analyse_symmetries(set);
         let sym_total = sym.scales + sym.translations + sym.rotations;
@@ -688,10 +689,31 @@ impl<F: Application> System<F> {
         if sym.translations < c.internal || c.internal + c.rows + c.renormalised + c.angles > sym_total {
             return 0;
         }
-        not_ported(
-            "the numeric test of a DCM2_scalable_set_subdiagram (DCM2_subdiagram::resolvable, 0xaca400)",
-            0x27_6190,
-        )
+        self.scalable_set_numeric_test(set)
+    }
+
+    /// The numeric test of the end of `DCM2_ani_scalable_set_g_node::resolvable` (0x276190): a
+    /// `DCM2_scalable_set_subdiagram(set, false)` (0x955180, the flag +176 set) and `DCM2_subdiagram::resolvable(&e,
+    /// build_for_single_subdiagram(), true)` (0xaca400). The collect of slot 12 (`collect_members`, 0x955e80) and
+    /// `process_members` come first in the port, then [`Self::subdiagram_resolvable`] with `collect` false. The
+    /// result 1 gives the code 23 for the estimate e = 0.0, with `set_s_index_by_value(0.0)` of the set, and else the
+    /// code 4. Each other result gives the code 0. O(n + m) and the cost of the rank test.
+    fn scalable_set_numeric_test(&mut self, set: Id<GNode>) -> i32 {
+        let mut s = crate::numeric::subdiagram::Subdiagram::new(set, true);
+        s.scalable_set = true;
+        self.collect_scalable_set_members(&mut s);
+        let _ = self.process_members(&mut s);
+        let mut params = crate::numeric::params::SubResolvabilityParameters::single();
+        let mut estimate = 0.0;
+        if self.subdiagram_resolvable(&mut s, &mut params, false, Some(&mut estimate)) != 1 {
+            return 0;
+        }
+        if estimate == 0.0 {
+            self.set_s_index_by_value(set, estimate);
+            23
+        } else {
+            4
+        }
     }
 
     /// `DCM2_d_node::invalid_within_scalable_set()` (slot 266, 0x402fc0) with the base slot 265: `false` for a d node

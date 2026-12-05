@@ -189,18 +189,52 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::update_limits(limits, value)` (0xaacd70): each limit becomes `value`. O(n).
     ///
-    /// Then each member with slot 936 (`any_kind_of_anisotropically_scalable_set`) other than the base function
-    /// gets the limits of its scale components. A point and a line have the base function.
+    /// Then each member for which slot 117 (`any_kind_of_anisotropically_scalable_set`) gives `true` (the types 8 and
+    /// 9) gets the limits of its scale components. λ1 and λ2 are the absolute values of `scale_transform1` and
+    /// `scale_transform2` (0x5b45f0) of the set geometry, with the angular resolution for the zero test.
     ///
-    /// # Panics
-    ///
-    /// For a member that is a set (the types 7 to 10), which can have the slot.
+    /// - A uni-scalable set, or a bi-scalable set with a fixed component 4: a free component 3 with the column j ≥ 0
+    ///   gets `value / λ1` unless λ1 ≥ 1.0.
+    /// - A bi-scalable set with a free component 4: a free component 3 with the column j ≥ 0 gets `value / λ1` if λ1
+    ///   < 1.0. Then the component 4 with the column j ≥ 0 gets `value / λ2` unless λ2 ≥ 1.0.
     pub fn update_limits(&self, s: &Subdiagram, limits: &mut [f64], value: f64) {
         limits.fill(value);
-        assert!(
-            s.g.iter().all(|r| !(7..=10).contains(&self.geometry(r.node).kind.0)),
-            "update_limits (0xaacd70) of a scalable set is not in the slice"
-        );
+        let state = self.globals.apply_state;
+        let angular = self.globals.resolutions.angular;
+        for r in &s.g {
+            let kind = self.geometry(r.node).kind.0;
+            if !matches!(kind, 8 | 9) || r.fixed.len() < 4 {
+                continue;
+            }
+            let slots = &self.geometry(r.node).slots;
+            let lambda1 = || slots.scale_transform1(state, angular).abs();
+            let lambda2 = || slots.scale_transform2(state, angular).abs();
+            let column = |c: usize| usize::try_from(r.columns[c]).ok();
+            if kind != 9 || r.fixed[4] != 0 {
+                if r.fixed[3] != 0 {
+                    continue;
+                }
+                let Some(j) = column(3) else { continue };
+                let lambda = lambda1();
+                if crate::branch::jb(lambda, 1.0) {
+                    limits[j] = value / lambda;
+                }
+                continue;
+            }
+            if r.fixed[3] == 0
+                && let Some(j) = column(3)
+            {
+                let lambda = lambda1();
+                if lambda < 1.0 {
+                    limits[j] = value / lambda;
+                }
+            }
+            let Some(j) = column(4) else { continue };
+            let lambda = lambda2();
+            if crate::branch::jb(lambda, 1.0) {
+                limits[j] = value / lambda;
+            }
+        }
     }
 
     /// `DCM2_subdiagram::derivatives(J, limits)` (0xabd360): write the Jacobian and the step limits. O(m) rows, and
@@ -407,9 +441,10 @@ impl<F: Application> System<F> {
     }
 
     /// The record of a g node in a subdiagram: `numeric_geom` (0xab3640) and `use_numericg` (0xab0670) read the
-    /// record at +296 of the g node. A record with children (+60) is not in the slice. O(n).
+    /// record at +296 of the g node, which is the record of a set member at an end for a member
+    /// ([`Subdiagram::set_members`]). A record with children (+60) is not in the slice. O(n).
     pub(super) fn numeric_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
-        s.g.iter().chain(&s.fixed).find(|r| r.node == g)
+        s.g.iter().chain(&s.fixed).chain(&s.set_members).find(|r| r.node == g)
     }
 
     /// The numeric geometry of a record (+136): the values of the geometry in the present view, and the fields of
@@ -897,6 +932,11 @@ impl<F: Application> System<F> {
     /// limit j becomes the step limit of c. The node has no offset base (slot 96), thus the derivative of c is at
     /// the index c. The angle component (`DCM2_subdiagram::angle_component` of the subdiagram `s` of the matrix) is
     /// read only for a record with the byte +52, as in the original.
+    ///
+    /// The record of a set member (`in_numerical_set`, [`Self::numerical_set_record`]) first changes its derivatives
+    /// into the derivatives of its set (`convert_to_set_derivatives`, [`Self::convert_to_set_derivatives`]). Then the
+    /// record of the set (`use_numericg` of the member) gives the components and the columns. Each row calls the
+    /// conversion of an end immediately before the write of that end.
     pub(super) fn write_derivative_terms(
         &self,
         s: &Subdiagram,
@@ -906,6 +946,14 @@ impl<F: Application> System<F> {
         j: &mut Matrix,
         limits: &mut [f64],
     ) {
+        let converted;
+        let (r, derivatives) = match self.numerical_set_record(s, r) {
+            Some(set) => {
+                converted = self.convert_to_set_derivatives(r, set, derivatives);
+                (set, &converted)
+            }
+            None => (r, derivatives),
+        };
         let angle = if r.angle_reversed {
             self.subdiagram_angle_component(s, r.node)
         } else {
