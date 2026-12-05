@@ -132,6 +132,35 @@ impl BondGeometry<'_> {
         }
     }
 
+    /// Slot 130 of an offset of an ellipse: `DCM2_offset_curve::offset_vector(t, transformed)` (0x5d6de0), the vector
+    /// from the base curve to the offset curve at the parameter t. O(1).
+    ///
+    /// P′ is the first derivative of the base curve (+392, slot 61 with `transformed` and the side 2), and w = |P′|.
+    /// If E ≤ w (the manager globals +104, `comisd` with `jbe`: a NaN also takes this branch), u = P′/w
+    /// (`operator/=`). Else u = (0, 0). The result is d·(u.y, −u.x), with d = `offset_distance(transformed)` (slot
+    /// 129).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an offset of an ellipse.
+    #[must_use]
+    pub fn offset_vector(&self, ctx: &ViewContext, t: f64, transformed: bool) -> Vec2 {
+        let base = self.offset_base();
+        assert!(
+            base.kind == GeometryKind::ELLIPSE,
+            "the offset vector of an offset of the geometry type {} (0x5d6de0) has no port (task C.1ew)",
+            base.kind.0
+        );
+        let first = base.ellipse_evaluator(ctx, t, transformed).first;
+        let w = first.length();
+        let u = if crate::branch::jbe(ctx.epsilon, w) {
+            Vec2::new(first.x / w, first.y / w)
+        } else {
+            Vec2::ZERO
+        };
+        scaled(self.offset_distance(ctx, transformed), Vec2::new(u.y, -u.x))
+    }
+
     /// Slot 61 of an offset curve with no extension: `DCM2_offset_curve::parametric_evaluator(t, &Q, &Q′, &Q″, null,
     /// transformed, side, false)` (0x5d8b60). O(1).
     ///

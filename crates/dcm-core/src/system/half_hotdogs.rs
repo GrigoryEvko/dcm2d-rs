@@ -593,10 +593,11 @@ impl<F: Application> System<F> {
         let p = data.p;
         let tt = self.active_tt(p);
         let l = self.bond_partner_g(data.h);
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let first = self.type_classes.class(data.circle).members[0];
         let c = self.bond_geometry(first).value(&view);
-        let (projected, _) = gm_projected_point(c, &self.bond_geometry(l), &view);
+        let (projected, _) = gm_projected_point(c, &self.bond_geometry(l), &globals);
         let u = (projected - c).normalised();
         let gg = self.bond_geometry(g);
         let help: Vec2 = gg.value(&view) + u * gg.radius(&view);

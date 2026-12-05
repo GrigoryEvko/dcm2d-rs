@@ -1056,18 +1056,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::set_second_jiggle_factor_start(start, &out)` (0x2dd450): the dword +2808 becomes
-    /// `start`, and the result (`out`) is `start + n − 1` for the n nodes of the resolved list (+72), or `start` for
-    /// an empty list. O(n).
+    /// `start`, and the result (`out`) is `start + n` for the n nodes of the resolved list (+72), thus `start` for an
+    /// empty list. O(n).
+    ///
+    /// Measured with `gdb` in the API seed 2020: the four partitions of the check of
+    /// `DCM_enquire_transform_from_initial` get the starts 1, 5, 8, and 59 with resolved lists of 3, 2, and 50 nodes.
     pub fn set_second_jiggle_factor_start(&mut self, p: Id<Partition>, start: i32) -> i32 {
         let resolved = self.partitions[p].resolved;
         self.partitions[p].second_jiggle_start = start;
         let n = nodes_of(&self.g_nodes, &self.g_lists, resolved).len();
-        if n == 0 {
-            start
-        } else {
-            // The original counts with an `int` (0x2dd470 thru 0x2dd47f).
-            start.wrapping_add(i32::try_from(n - 1).unwrap_or(i32::MAX))
-        }
+        // The original counts with an `int` (0x2dd465 thru 0x2dd47f): the counter starts at `start + 1`, and each
+        // node writes the counter to the result before the increment. Thus the last node writes `start + n`.
+        start.wrapping_add(i32::try_from(n).unwrap_or(i32::MAX))
     }
 
     /// `DCM2_idim_sys_manager::set_second_jiggle_factor_starts()` (0x68a950, inline in `check`, 0x690a0f thru

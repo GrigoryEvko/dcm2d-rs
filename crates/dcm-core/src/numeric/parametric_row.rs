@@ -809,6 +809,83 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_parametric_row::relax_variables()` (slot 45, 0x6cf2f0) of the parametric row `index` of `s`: slot 8 of
+    /// the first help parameter (+80), `DCM2_subdiagram_parameter::relax_variables()` (0xace690). O(k) in the
+    /// iterations of the relax.
+    ///
+    /// The second help parameter (+88) is the partner (+16) of the first. If one of the two numeric parameters is
+    /// fixed (+52 is 1) or locked (+24), slot 1 ([`Self::parameter_relax_parameter`]) of the first help parameter
+    /// runs, and if it gives `false`, slot 1 of the second. Measured with `gdb` in the API seed 441: the
+    /// autodimension DISTANCE between an ellipse and a point gets the relaxed help parameter 0x3ff3d483d1afa2b6 of
+    /// the ellipse after the pre-solve, before `matrix_rank` of `resolvable` (0xaca400).
+    ///
+    /// # Panics
+    ///
+    /// With no fixed and no locked parameter: `DCM2_dm_relax_parameters` (0x393080) of the two ends (task N.3). Also
+    /// for the panics of [`Self::parameter_relax_parameter`].
+    pub fn parametric_relax_variables(&mut self, s: &mut Subdiagram, index: usize) {
+        let parameters = s.rows[index]
+            .parametric
+            .as_deref()
+            .expect("a parametric row")
+            .parameters;
+        let held = |p: &SubdiagramParameter| p.numeric.fixed == PARAMETER_FIXED || p.numeric.locked;
+        assert!(
+            parameters.iter().any(held),
+            "DCM2_dm_relax_parameters (0x393080) of DCM2_subdiagram_parameter::relax_variables (0xace690) comes with \
+             task N.3"
+        );
+        if !self.parameter_relax_parameter(s, index, 0) {
+            let _ = self.parameter_relax_parameter(s, index, 1);
+        }
+    }
+
+    /// `DCM2_subdiagram_parameter::relax_parameter()` (slot 1, 0xace780) of the help parameter `k` (0 or 1) of the
+    /// parametric row `index` of `s`. The result is the success of the relax. O(k) in the iterations of the relax.
+    ///
+    /// 1. A numeric parameter that is fixed (+52 is 1) or locked (+24) gives `false`.
+    /// 2. `DCM2_dim_end::dm_relax_parameter(&t, g, other, null)` (0x392270): `DCM2_dm_relax_parameter` (0x391ac0,
+    ///    [`dm_relax_parameter`](crate::construct::ellipse::dm_relax_parameter)) of the end of the bond (+32), with g
+    ///    the geometry of the record (slot 0, `**(+24)`) and `other` the geometry of the record of the partner (+16).
+    /// 3. With success: `set_value(t)` of the numeric parameter, and `DCM2_dm_set_help_parameter(g, data, t, null)`
+    ///    (0x38c9b0) with the dimension data of the d node (+56): the end with a help point of g gets t.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `DCM2_dm_relax_parameter`.
+    pub fn parameter_relax_parameter(&mut self, s: &mut Subdiagram, index: usize, k: usize) -> bool {
+        let parameters = s.rows[index]
+            .parametric
+            .as_deref()
+            .expect("a parametric row")
+            .parameters;
+        let p = parameters[k];
+        if p.numeric.fixed == PARAMETER_FIXED || p.numeric.locked {
+            return false;
+        }
+        let g = s.record(p.record).node;
+        let other = s.record(parameters[1 - k].record).node;
+        let d = self.bonds[p.bond].d_node;
+        let globals = self.bond_globals();
+        let (ok, t) = crate::construct::ellipse::dm_relax_parameter(
+            &self.d_nodes[d].data,
+            p.end == 0,
+            &self.bond_geometry(g),
+            &self.bond_geometry(other),
+            &globals,
+        );
+        if !ok {
+            return false;
+        }
+        row_numeric(s, index, k).value = t;
+        let kind = self.g_kind(g);
+        let data = &self.d_nodes[d].data;
+        if crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[p.end] {
+            self.dim_end_set_help_parameter(d, p.end, t);
+        }
+        true
+    }
+
     /// `DCM2_parametric_row::variables_at_compute_success()` (slot 49, 0x6cf810): slot 10 of the first, then of the
     /// second help parameter, `DCM2_subdiagram_parameter::variables_at_compute_success()` (0xace840). O(1).
     ///

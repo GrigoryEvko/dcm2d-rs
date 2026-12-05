@@ -16,7 +16,7 @@ use super::equivalences::Make;
 use super::node::BondResult;
 use super::{bond_type, not_ported};
 use crate::branch;
-use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::construct::geometry::BondGeometry;
 use crate::construct::three_ended::{axis_angle_sym_pp, reflect_dir, t_make_angle_symmetric};
 use crate::measure::derivative::normalise;
 use crate::measure::dimension_points::gm_projected_point;
@@ -765,7 +765,8 @@ impl<F: Application> System<F> {
     /// p` with p the position of `a`. Each other type gives the identity. O(1).
     pub(crate) fn ctf_t_make_centre_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> Transform2d {
         let mut t = Transform2d::IDENTITY;
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let kind = u32::try_from(self.geometry(a).kind.0).unwrap_or(u32::MAX);
         if kind != 1 && kind >= 4 && kind != 12 {
             return t;
@@ -773,7 +774,7 @@ impl<F: Application> System<F> {
         let ga = self.bond_geometry(a);
         let reflected = gm_reflect(self.bond_geometry(b).value(&view), &self.bond_geometry(axis), &view);
         let p = if kind == 1 {
-            gm_projected_point(reflected, &ga, &view).0
+            gm_projected_point(reflected, &ga, &globals).0
         } else {
             ga.value(&view)
         };
@@ -850,7 +851,7 @@ impl<F: Application> System<F> {
         let (gx, ga, gb) = (self.bond_geometry(axis), self.bond_geometry(a), self.bond_geometry(b));
         match u32::try_from(self.geometry(a).kind.0).unwrap_or(u32::MAX) {
             1 => axis_centre_sym_ll(&gx, &ga, &gb, &mut t, &globals),
-            0 | 2 | 3 => axis_centre_sym_pp(&gx, &ga, &gb, &mut t, &globals.view),
+            0 | 2 | 3 => axis_centre_sym_pp(&gx, &ga, &gb, &mut t, &globals),
             _ => {}
         }
         t
@@ -960,7 +961,7 @@ fn axis_centre_sym_ll(
         let s = (q - p).cross(w) / k;
         p + Vec2::new(s * u.x, s * u.y)
     };
-    let projected = gm_projected_point(m, axis, &view).0;
+    let projected = gm_projected_point(m, axis, g).0;
     t.then_translate(m - projected);
 }
 
@@ -972,11 +973,12 @@ fn axis_centre_sym_pp(
     a: &BondGeometry,
     b: &BondGeometry,
     t: &mut Transform2d,
-    view: &ViewContext,
+    g: &crate::construct::bond::BondGlobals,
 ) {
+    let view = &g.view;
     let (p, q) = (a.value(view), b.value(view));
     let m = (p + q) * 0.5;
-    let projected = gm_projected_point(m, axis, view).0;
+    let projected = gm_projected_point(m, axis, g).0;
     t.then_translate(m - projected);
 }
 

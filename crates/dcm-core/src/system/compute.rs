@@ -268,6 +268,7 @@ impl<F: Application> System<F> {
                     curve: &conic.active().curve,
                     accuracy: self.globals.linear_accuracy,
                     axis_direction: conic.active().axis_direction,
+                    kind: conic.kind(),
                 }),
             parametric: geometry
                 .parametric

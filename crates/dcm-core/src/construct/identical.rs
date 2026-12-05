@@ -199,6 +199,47 @@ fn splines_identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular:
     })
 }
 
+/// The case of two conics of `DCM2_geometry::identical(g1, g2, L, A, both)` (0x5c39bd thru 0x5c3ad8): `true` if the two
+/// conics have the same control points in the view. O(n) in the control points.
+///
+/// 1. The byte "bezier" (slot 152, [`super::geometry::ConicRef::bezier`]) of g1 and of g2 must be the same.
+/// 2. For a Bezier conic: |ρ1 − ρ2| must not be more than A, with ρ the rho of the active cache (slot 156). The
+///    compare is `comisd` with `ja`: a NaN does not give `false`.
+/// 3. The number of control points (slot 158) of g1 and of g2 must be the same.
+/// 4. For each control point i (the count of g1 read again at each step): |p1 − p2| must not be more than L, with p
+///    the control point i with the transform of the state (slot 159 with `true`), g2 first.
+///
+/// # Panics
+///
+/// If a geometry of the type 6 has no conic curve.
+fn conics_identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular: f64, ctx: &ViewContext) -> bool {
+    const NO_CURVE: &str = "the geometry of a conic borrows its curve (BondGeometry::conic)";
+    let (c1, c2) = (g1.conic.expect(NO_CURVE), g2.conic.expect(NO_CURVE));
+    if c1.bezier() != c2.bezier() {
+        return false;
+    }
+    if c1.bezier() && !branch::jbe((c1.curve.rho - c2.curve.rho).abs(), angular) {
+        return false;
+    }
+    let n = c1.curve.points.len();
+    if n != c2.curve.points.len() {
+        return false;
+    }
+    let point = |g: &BondGeometry, c: &super::geometry::ConicRef, i: usize| {
+        let p = c.curve.conic_control_point(i);
+        if ctx.state.0 == 0 {
+            p
+        } else {
+            g.apply_transform_to(p, ctx)
+        }
+    };
+    (0..n).all(|i| {
+        let p2 = point(g2, &c2, i);
+        let p1 = point(g1, &c1, i);
+        branch::jbe((p1 - p2).length(), linear)
+    })
+}
+
 /// `DCM2_geometry::identical(g1, g2, L, A, both)` (0x5c35e0): `true` if g1 and g2 are the same geometry in the view.
 /// O(1).
 ///
@@ -217,12 +258,13 @@ fn splines_identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular:
 ///      `geometries_parallel(g1, g2, L, A)` (0x5c00e0) of the major directions.
 ///    - A spline (5): `DCM2_splines_identical` (0x5c1400): the directions, the attributes of the curves, and the
 ///      control points.
+///    - A conic (6, 0x5c39bd): `conics_identical`, the byte "bezier", the rho, and the control points.
 ///    - The types 11, 13, 14, 24, and 27: `true`.
 ///    - The types 15, 22, 23, and each type that is not in the range 0 thru 27: `false`.
 ///
 /// # Panics
 ///
-/// For the other types: the curves (4, 6, and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
+/// For the other types: the curves (4 and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
 /// patterns and the relative transform (16, 17, 25, and 26, task B.4). Also if a value does not agree with its type.
 #[must_use]
 pub fn identical(
@@ -247,7 +289,7 @@ pub fn identical(
                 && geometries_parallel(g1, g2, angular, ctx);
         }
         11 | 13 | 14 | 24 | 27 => return true,
-        6 => ("the conic (0x5c39bd, slots 152, 156, 158, and 159)", "B.3"),
+        6 => return conics_identical(g1, g2, linear, angular, ctx),
         4 => (
             "the parametric case (0x5c3699, DCM2_geometry::parametrics_identical)",
             "B.3",

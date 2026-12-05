@@ -1485,7 +1485,7 @@ mod tests {
             let t = s.geometry(sub.g[0].node).slots.slots[k];
             assert_eq!([t.offset_1, t.tx, t.ty].map(f64::to_bits), executed, "{anti_coi}");
             assert_eq!(s.data(r11).value.to_bits(), 0x3ff0_0839_9305_23fc);
-            s.relax_dimensions(&sub);
+            s.relax_dimensions(&mut sub);
             let r = s.subdiagram_matrix_rank(&sub, sub.numerically_singular, 1);
             assert_eq!(
                 (r.rank, r.count, r.estimate.to_bits()),

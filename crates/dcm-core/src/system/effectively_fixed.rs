@@ -180,13 +180,13 @@ fn new_point(position: Vec2) -> BondGeometry<'static> {
 /// smaller type must be a point (else `false`): L is more than its distance to the other geometry
 /// (`DCM2_gm_distance_to_point` for a line, a circle, and the type 12, `comisd` with `ja`). An ellipse gives
 /// `DCM2_ellipse_coincident_to_point(p, E, L)` (0x445eb0,
-/// [`super::partition::measures::ellipse_coincident_to_point`]). The other types give the
-/// distance 999. `globals` are the globals of the geometries, for the projection onto an ellipse.
+/// [`super::partition::measures::ellipse_coincident_to_point`]). An offset ellipse (the type 19) gives the distance
+/// `DCM2_offset_ellipse_distance_to_point` (0x5dab00). The other types give the distance 999. `globals` are the
+/// globals of the geometries, for the projection onto an ellipse.
 ///
 /// # Panics
 ///
-/// For an offset ellipse (the type 19) at a point (`DCM2_offset_ellipse_distance_to_point`), and for the panics of the
-/// projection onto an ellipse.
+/// For the panics of the projection onto an ellipse.
 #[must_use]
 pub fn geometries_coincident(
     g1: &BondGeometry,
@@ -207,10 +207,7 @@ pub fn geometries_coincident(
     let distance = match other.kind.0 {
         1 | 2 | 12 => crate::measure::geometries::gm_distance_to_point(p, other, ctx),
         3 => return super::partition::measures::ellipse_coincident_to_point(p, other, linear, globals),
-        19 => panic!(
-            "DCM2_geometries_coincident (0x5c4ab0) of an offset ellipse and a point (DCM2_offset_ellipse_distance_to_point) \
-             in DCM2_effectively_fixed comes with task B.5"
-        ),
+        19 => crate::construct::ellipse::offset_ellipse_distance_to_point(p, other, globals),
         _ => 999.0,
     };
     linear > distance
