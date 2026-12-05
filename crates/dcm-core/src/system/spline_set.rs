@@ -161,6 +161,7 @@ impl<F: Application> System<F> {
             fixed_member: None,
             scaling_centre: 1,
             scaling_centre_geometry: AppPtr::NULL,
+            deduced_centre: None,
             direction: None,
             app_members: Vec::new(),
         }));
@@ -340,6 +341,9 @@ impl<F: Application> System<F> {
     /// `DCM2_set_g_node::clean_up()` (slot 37, 0x9649c0) of the set `set` in the unknown list, in the loop "gtemp2"
     /// of `clean_up_nodes` (0x640850). O(m) in the members, plus their clean up.
     ///
+    /// For a uni-scalable, a bi-scalable, or a scalable set, `DCM2_non_rigid_set::clean_up` (0x73ac70) comes first:
+    /// the deduced centre (+680) becomes `None` and the scaling centre code (+688) becomes 1.
+    ///
     /// 1. The types tables of the set have no state in the port.
     /// 2. A member whose slot 13 of its node data (the offset base) is a different node and whose slot 55
     ///    (`system(false)`) is `true` goes into a temporary list, which deletes it.
@@ -358,6 +362,13 @@ impl<F: Application> System<F> {
     ///
     /// For a member of step 2: task C.1gm.
     pub(crate) fn clean_up_set(&mut self, set: Id<GNode>) {
+        // `DCM2_non_rigid_set::clean_up` (0x73ac70) clears the deduced centre (+680) and writes the code 1 (+688)
+        // before the base function.
+        let data = self.app_set_data_mut(set);
+        if data.kind != SetKind::Rigid {
+            data.deduced_centre = None;
+            data.scaling_centre = 1;
+        }
         let members = self.set_members(set);
         for &m in &members {
             assert!(
