@@ -436,8 +436,8 @@ const MACHINE_LINES: &str = "#\n# Platform: the Rust port dcm-rs\n#\n";
 ///
 /// # Panics
 ///
-/// For a model with nodes, for an option with no known place in the option table, and for `DCM_JOU_OPT_MATHS_FRU_ON`:
-/// these parts have no port (task B.7).
+/// For `DCM_JOU_OPT_XMIT_START` with a model with nodes, for an option with no known place in the option table, and
+/// for `DCM_JOU_OPT_MATHS_FRU_ON`: these parts have no port (task B.7).
 fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool) {
     let text = String::from_utf8_lossy(name).into_owned();
     let journaller = s.app.journaller().clone();
@@ -503,17 +503,59 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
             .pointer(app);
     };
     api(s, "DCM_dimension_system", write, |_| (), |l, ()| write(l));
-    // `jou_init` (0x39b620, decompiled lines 40 thru 61) writes five comment lines with the counts of the nodes of
-    // the lists of each partition for a model with nodes. A port of these lines was measured in the api profile
-    // (task C.1jw): the count of the e nodes of the original includes an e node that the port does not make (seed
-    // 3120), and the line numbers of the port are less than those of the original in a long session (seed 468: 2382
-    // against 2674). These two models went from a stop to a difference, thus the path stays a stop.
-    assert!(
-        s.g_nodes.is_empty() && s.d_nodes.is_empty() && s.r_nodes.is_empty() && s.e_nodes.is_empty(),
-        "jou_init (0x39b620): the journal of a model with nodes has no port (task B.7, part a)"
-    );
-    let _ = start_section;
+    let counts = node_counts(s);
+    if counts.iter().any(|&count| count > 0) {
+        let [g, d, r, e] = counts;
+        let text = format!(
+            "# The initial state of this DCM is non-empty.\n# Number of geometry nodes: {g}\n# Number of dimension \
+             nodes: {d}\n# Number of radius nodes: {r}\n# Number of equation nodes: {e}\n"
+        );
+        journaller.with_file(|file| file.write_string(&text));
+        assert!(
+            !start_section,
+            "jou_init (0x39b620): the transmit section of DCM_JOU_OPT_XMIT_START (xmit_into_journal 0x699790) has no \
+             port (task B.7, part b)"
+        );
+    }
     fake_state(s);
+}
+
+/// The counts of `jou_init` (0x39b620) over the partitions of the manager: `g_node_count` (0x68b570, the g lists +56,
+/// +64, +72, and +80), `d_node_count` (0x68b5e0, the lists +104 and +144), `r_node_count` (0x68b640, the lists +160
+/// and +152), and `e_node_count` (0x68b6a0, the lists +184 and +200). The dormant list (+96) and the unresolvable list
+/// (+88) are not in the count. O(n) in the nodes.
+fn node_counts<F>(s: &System<F>) -> [usize; 4] {
+    use crate::model::list::nodes_of;
+    let mut counts = [0; 4];
+    for &p in &s.partition_list {
+        let partition = &s.partitions[p];
+        let g_lists = [
+            Some(partition.unknown),
+            partition.plan.level_1_list,
+            Some(partition.resolved),
+        ]
+        .into_iter()
+        .chain([Some(partition.unresolved)])
+        .flatten();
+        counts[0] += g_lists
+            .map(|list| nodes_of(&s.g_nodes, &s.g_lists, list).len())
+            .sum::<usize>();
+        counts[1] += [partition.dimensions, partition.system_dimensions]
+            .into_iter()
+            .map(|list| nodes_of(&s.d_nodes, &s.d_lists, list).len())
+            .sum::<usize>();
+        counts[2] += [partition.radii, partition.system_radii]
+            .into_iter()
+            .flatten()
+            .map(|list| nodes_of(&s.r_nodes, &s.r_lists, list).len())
+            .sum::<usize>();
+        counts[3] += [partition.equations, partition.system_equations]
+            .into_iter()
+            .flatten()
+            .map(|list| nodes_of(&s.e_nodes, &s.e_lists, list).len())
+            .sum::<usize>();
+    }
+    counts
 }
 
 /// Write the simulated state: the frustum table, the maths table, and each option with a value that is not its
@@ -609,7 +651,7 @@ fn already_opened(journaller: &Journaller, name: &[u8]) -> bool {
 ///
 /// # Panics
 ///
-/// For the option `DCM_JOU_OPT_MATHS_FRU_ON` and for a model with nodes (refer to the open).
+/// For the option `DCM_JOU_OPT_MATHS_FRU_ON` (refer to the open).
 pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, options: u32, n: i32) -> bool {
     let mut options = if options & XMIT_INC != 0 {
         options | XMIT
@@ -695,7 +737,7 @@ fn options_and_n(l: &mut Line<'_>, value: u32, n: i32) {
 ///
 /// # Panics
 ///
-/// For a model with nodes (refer to the open).
+/// For the parts of the open with no port (refer to the open).
 pub fn journal<F: Application>(s: &mut System<F>, name: &CStr) -> bool {
     let bytes = name.to_bytes();
     let opens = !s.app.journaller().is_open();
