@@ -60,8 +60,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 42 with a pattern node at the first end or with a circular pattern node, and for the type 64: no
-    /// scenario reaches these paths (task B.4).
+    /// For the type 42 with a pattern node at the first end or with a circular pattern node: no scenario reaches these
+    /// paths (task B.4).
     #[must_use]
     pub fn ladder_bond(&self, d: Id<DNode>) -> bool {
         match self.d_nodes[d].kind.0 {
@@ -76,7 +76,9 @@ impl<F: Application> System<F> {
                 }
                 true
             }
-            64 => not_ported("ladder_bond of the type 64", 0x91_7390, "B.4"),
+            // `DCM2_idimension_system::a_localised_solving_mode` (0x635b20) of the partition of `d` (slot 28): the
+            // mode +2432 is 4 or 5.
+            64 => matches!(self.partitions[self.partition_of_d(d)].mode, 4 | 5),
             _ => false,
         }
     }
@@ -123,8 +125,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a bond of the type 64 in `local`: the original skips the test of step 1 for it, and [`Self::ladder_bond`]
-    /// of the type 64 comes with task B.4.
+    /// For a bond of the type 64 in `local`: the original skips the test of step 1 for it, and the rest of the test
+    /// for such a bond comes with task B.4.
     fn parallel_implied_by_ladder(&self, d: Id<DNode>, local: &[Id<Bond>]) -> bool {
         let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);

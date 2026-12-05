@@ -100,8 +100,9 @@ pub struct StateCache {
     /// (`save_variable_values`, 0xaa08b0)
     pub variable_values: Vec<(Id<GNode>, f64)>,
     /// The numeric parameters (+24 is the count, +32 the array of 24-byte records): for each row from the head of the
-    /// list +304 and each numeric parameter i of the row (slots 27 and 28), the index of the row in
-    /// [`Subdiagram::rows`], i, and the value (`save_parameters`, 0xaa0690)
+    /// list +304 and each numeric parameter i of the row (slots 27 and 28), the identity of the parameters of the row
+    /// ([`super::process::MatrixRow::parameters_key`]), i, and the value (`save_parameters`, 0xaa0690). The original
+    /// keeps a pointer to each parameter, thus a new order of the rows does not change the restore.
     pub parameters: Vec<(usize, usize, f64)>,
     /// The copies of the supports (+92 is the count, +96 the array of `DCM2_copy_geometry`): with the byte +88, the
     /// fixed neighbours and their five transform slots in the reverse order of the records (`save_supports`,
@@ -193,9 +194,12 @@ impl<F: Application> System<F> {
         let dimension_values = self.save_dimension_values(s);
         let variable_values = self.save_variable_values(s);
         let mut parameters = Vec::new();
-        for (index, row) in s.rows.iter().enumerate().rev() {
+        for row in s.rows.iter().rev() {
+            let Some(key) = row.parameters_key() else {
+                continue;
+            };
             for (i, parameter) in row.numeric_parameters().iter().enumerate() {
-                parameters.push((index, i, parameter.numeric.value));
+                parameters.push((key, i, parameter.numeric.value));
             }
         }
         let support_geometries = if supports {
@@ -424,8 +428,13 @@ impl<F: Application> System<F> {
         for spline in &cache.splines {
             let _ = self.restore_regeneration_cache(spline);
         }
-        for &(index, i, value) in &cache.parameters {
-            let parameter = &mut s.rows[index].numeric_parameters_mut()[i].numeric;
+        for &(key, i, value) in &cache.parameters {
+            let row = s
+                .rows
+                .iter_mut()
+                .find(|r| r.parameters_key() == Some(key))
+                .expect("the row of a saved numeric parameter stays in the subdiagram until the restore");
+            let parameter = &mut row.numeric_parameters_mut()[i].numeric;
             parameter.value = value;
             assert!(
                 !parameter.locked,

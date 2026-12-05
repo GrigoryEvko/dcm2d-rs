@@ -1102,6 +1102,19 @@ mod tests {
         assert_eq!(kept, [d[0], d[1], d[3]].map(VNode::D));
     }
 
+    /// An e record makes `always_solve` (0xab83a0) true: slot 4 (`an_e_node`) of the record gives `true` at once.
+    /// Without the e record, the records of the circle give `false`.
+    #[test]
+    fn an_e_record_always_solves() {
+        let (s, c, _, e) = circle_term();
+        let mut sub = new_local_subdiagram(c);
+        s.collect_local_members(&mut sub);
+        assert_eq!(sub.equations, [e]);
+        assert!(s.always_solve(&sub));
+        sub.equations.clear();
+        assert!(!s.always_solve(&sub));
+    }
+
     /// The solve of `e2_equation_g_node` without the distance: the rank test gives 12 residual callbacks before the
     /// first derivative callback, its row has the measured n, m, and s, and the Newton solve gives v = 1.5.
     #[test]
