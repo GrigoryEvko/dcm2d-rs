@@ -1439,11 +1439,11 @@ impl<F: Application> System<F> {
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
             let (circle, partner) = (self.bond_geometry(c), self.bond_geometry(self.bonds[pair].g_node));
             let centre = circle.value(view);
-            let (q1, failed) = gm_projected_point(centre, &partner, view);
+            let (q1, failed) = gm_projected_point(centre, &partner, &globals);
             if failed {
                 continue;
             }
-            let (q2, failed) = gm_projected_point(q1, &circle, view);
+            let (q2, failed) = gm_projected_point(q1, &circle, &globals);
             if failed {
                 continue;
             }

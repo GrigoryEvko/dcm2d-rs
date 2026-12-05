@@ -480,7 +480,7 @@ pub(crate) fn ellipse_line_turning_point(
     let t = ellipse_projected_line(b, d, t0, ellipse, globals);
     new_parameter(he_out, t, globals);
     let p = help_parameter_point(ellipse, he_out, ctx);
-    hl_out.new_vector(crate::measure::dimension_points::gm_projected_point(p, line, ctx).0);
+    hl_out.new_vector(crate::measure::dimension_points::gm_projected_point(p, line, globals).0);
     true
 }
 
@@ -580,7 +580,7 @@ pub fn ellipse_line_normal_tp(
     let p = help_parameter_point(ellipse, &out, ctx);
     (
         out,
-        crate::measure::dimension_points::gm_projected_point(p, line, ctx).0,
+        crate::measure::dimension_points::gm_projected_point(p, line, globals).0,
     )
 }
 
@@ -608,8 +608,8 @@ pub fn ellipse_line_normal_np(
     let opposite = x + core::f64::consts::PI;
     let p1 = ellipse.ellipse_evaluator(ctx, x, true).point;
     let p2 = ellipse.ellipse_evaluator(ctx, opposite, true).point;
-    let q1 = crate::measure::dimension_points::gm_projected_point(p1, line, ctx).0;
-    let q2 = crate::measure::dimension_points::gm_projected_point(p2, line, ctx).0;
+    let q1 = crate::measure::dimension_points::gm_projected_point(p1, line, globals).0;
+    let q2 = crate::measure::dimension_points::gm_projected_point(p2, line, globals).0;
     let near = (p1 - q1).length();
     let mut help = HelpParameter::new(false);
     if crate::branch::jbe((p2 - q2).length() + globals.epsilon, near) {
@@ -1460,7 +1460,8 @@ fn ellipse_label_42(
     // (`DCM2_gm_projected_point`). The turning point does not read these help vectors, but a line with no cache logs
     // the reads.
     let _ = other.value(ctx);
-    let _ = crate::measure::dimension_points::gm_projected_point(help_parameter_point(ellipse, &he, ctx), other, ctx);
+    let _ =
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(ellipse, &he, ctx), other, globals);
     let mut he_out = HelpParameter::new(false);
     let mut ho_out = HelpVector::default();
     // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
@@ -1686,6 +1687,43 @@ pub fn ellipse_projected_point_of(p: Vec2, g: &BondGeometry, globals: &BondGloba
     let t0 = ellipse_parameter(g, p - g.ellipse_centre(ctx, true), globals);
     let (t, failed) = ellipse_projected_point(p, t0, g, false, globals);
     (ellipse_point(g, t, ctx), failed)
+}
+
+/// `DCM2_offset_ellipse_projected_point(p, g, &failed)` (0x5da830) of an offset ellipse with no extension (slots 108
+/// and 109 of the offset and of its base give null): the point of the offset ellipse nearest to p. The result is the
+/// point and the flag `failed`. `DCM2_gm_projected_point` (0x5c4bb0) calls it for the type 19. O(k) in the
+/// iterations of the projection.
+///
+/// With B the base ellipse (slot 114):
+///
+/// 1. q and the flag are [`ellipse_projected_point_of`] of p onto B.
+/// 2. t is [`ellipse_parameter`] of q − c, with c the centre of B (slot 55 with `true`).
+/// 3. The result is q + `offset_vector(t, true)` (slot 130, [`BondGeometry::offset_vector`]).
+///
+/// # Panics
+///
+/// If the base curve is not an ellipse, and for the panics of [`ellipse_projected_point`].
+#[must_use]
+pub fn offset_ellipse_projected_point(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> (Vec2, bool) {
+    let ctx = &globals.view;
+    let base = g.offset_base();
+    let (q, failed) = ellipse_projected_point_of(p, &base, globals);
+    let t = ellipse_parameter(&base, q - base.ellipse_centre(ctx, true), globals);
+    (q + g.offset_vector(ctx, t, true), failed)
+}
+
+/// `DCM2_offset_ellipse_distance_to_point(p, g)` (0x5dab00): |p − q|, with q of [`offset_ellipse_projected_point`].
+/// A failed projection gives 1.0. O(k) in the iterations of the projection.
+///
+/// # Panics
+///
+/// For the panics of [`offset_ellipse_projected_point`].
+#[must_use]
+pub fn offset_ellipse_distance_to_point(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> f64 {
+    match offset_ellipse_projected_point(p, g, globals) {
+        (_, true) => 1.0,
+        (q, false) => (p - q).length(),
+    }
 }
 
 /// `ellipse_projected_point(p, g, &status)` (0x446140) of an ellipse with no extension (slots 108 and 109 give null),
@@ -1935,6 +1973,56 @@ mod tests {
                 minor_radius: 1.5,
             },
         )
+    }
+
+    /// `DCM2_offset_ellipse_distance_to_point` (0x5dab00) and its projection (0x5da830), measured with `gdb` in the
+    /// API seed 21 (the first three calls, from `DCM2_geometries_coincident`): the offset of the ellipse with the
+    /// centre (188, −1), the direction (1, 0), and the radii 3 and 2, at the distance 0x3fd055e6feacae42 (slot 129).
+    #[test]
+    fn the_offset_ellipse_projection_agrees_with_the_original() {
+        let g = globals();
+        let offset = BondGeometry {
+            offset: Some(crate::construct::offset::OffsetCurve {
+                base_kind: GeometryKind::ELLIPSE,
+                base_slots: crate::model::view::TransformSlots::default(),
+                distance: f64::from_bits(0x3fd0_55e6_feac_ae42),
+                parent_is_base: true,
+                best_code: false,
+            }),
+            ..BondGeometry::new(
+                GeometryKind::OFFSET_ELLIPSE,
+                GeometryValue::Ellipse {
+                    centre: Vec2::new(188.0, -1.0),
+                    direction: Vec2::new(1.0, 0.0),
+                    major_radius: 3.0,
+                    minor_radius: 2.0,
+                },
+            )
+        };
+        let v = |x: u64, y: u64| Vec2::new(f64::from_bits(x), f64::from_bits(y));
+        let bits = |q: Vec2| (q.x.to_bits(), q.y.to_bits());
+        let cases = [
+            (
+                v(0x405e_6000_0000_0000, 0x4025_0000_0000_0000),
+                (0x4067_189f_29cd_dbf6, 0xbfe7_0f2d_a5da_6598),
+                0x4050_106d_a83d_3211,
+            ),
+            (
+                v(0x4067_8000_0000_0000, 0xbff0_0000_0000_0000),
+                (0x4067_e82a_f37f_5657, 0xbff0_0000_0000_0000),
+                0x400a_0abc_dfd5_95c0,
+            ),
+            (
+                v(0x4067_e7d7_0229_5e77, 0xbfea_3b2a_8bec_879a),
+                (0x4067_e7d7_0229_5e77, 0xbfea_3b2a_8bec_84ff),
+                0x3d34_d800_0000_0000,
+            ),
+        ];
+        for (p, q, d) in cases {
+            let (projected, failed) = offset_ellipse_projected_point(p, &offset, &g);
+            assert_eq!((bits(projected), failed), (q, false));
+            assert_eq!(offset_ellipse_distance_to_point(p, &offset, &g).to_bits(), d);
+        }
     }
 
     /// The bisection brackets a sign change of the residual and halves the bracket until Lg > |r|. The Newton solve

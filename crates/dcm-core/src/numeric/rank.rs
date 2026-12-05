@@ -146,13 +146,27 @@ impl RowDependence {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_subdiagram::relax_dimensions()` (0x75f6a0). O(m).
+    /// `DCM2_subdiagram::relax_dimensions()` (0x75f6a0). O(m), plus the relax of each parametric row.
     ///
-    /// For each row of the list +304 with a d node (slot 656, `my_dnode`) for which `solve_constraints_row` (slot
-    /// 632, 0x6d3330) is false, the function calls slot 360. For a `DCM2_dimension_row`, slot 360 is 0x6cf2e0
-    /// (`mov eax, 1` and `ret`), and the two tests read the d node only. Thus the function changes nothing.
-    pub fn relax_dimensions(&self, s: &Subdiagram) {
-        let _ = s;
+    /// For each row of the list +304, from the head, with a d node (slot 82, `my_dnode`) for which
+    /// `solve_constraints_row` (slot 79, [`Self::solve_constraints_row`]) is false, the function calls slot 45. For a
+    /// `DCM2_dimension_row`, slot 45 is 0x6cf2e0 (`mov eax, 1` and `ret`). Only the `DCM2_parametric_row` has its own
+    /// slot 45: `relax_variables` (0x6cf2f0, [`Self::parametric_relax_variables`]). The rows of the other classes
+    /// with a d node get the base function, thus they do not change.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::parametric_relax_variables`].
+    pub fn relax_dimensions(&mut self, s: &mut Subdiagram) {
+        for at in s.rows_from_head() {
+            let super::solve::RowAt::Matrix(i) = at else {
+                continue;
+            };
+            let row = &s.rows[i];
+            if row.parametric.is_some() && matches!(row.d, VNode::D(_)) && !self.solve_constraints_row(row) {
+                self.parametric_relax_variables(s, i);
+            }
+        }
     }
 
     /// The step limit of `DCM2_subdiagram::derivatives` (0xabd360): `minsd(2·S′, L/A)`. O(n) in the fixed
@@ -1196,7 +1210,7 @@ mod tests {
     /// distance between the two points has only the two point columns.
     #[test]
     fn the_jacobian_of_the_free_angle_lines() {
-        let (mut s, sub) = jiggled();
+        let (mut s, mut sub) = jiggled();
         let mut j = Matrix::zeros(4, 4);
         let mut limits = vec![0.0; 4];
         s.subdiagram_derivatives(&sub, &mut j, &mut limits);
@@ -1205,7 +1219,7 @@ mod tests {
         assert!(pattern.contains(&vec![3]), "{pattern:?}");
         assert!(pattern.contains(&vec![0, 1]), "{pattern:?}");
         assert!(limits.iter().all(|&l| l > 0.0 && l <= 2.0), "{limits:?}");
-        s.relax_dimensions(&sub);
+        s.relax_dimensions(&mut sub);
         let rank = s.subdiagram_matrix_rank(&sub, false, 1);
         assert_eq!((rank.rank, rank.count), (4, 0));
         assert!(rank.estimate > 0.0 && rank.estimate < 1.0);

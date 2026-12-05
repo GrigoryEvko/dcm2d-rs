@@ -220,7 +220,7 @@ pub fn gm_generate_dimensions(
     let pairs: Vec<(Vec2, Vec2)> = match (switch_type(a.kind), b.kind.0) {
         (0, 2 | 12) => {
             let p = a.value(view);
-            let (q, _) = gm_projected_point(p, b, view);
+            let (q, _) = gm_projected_point(p, b, globals);
             let other = twice(b.value(view)) - q;
             vec![(p, q), (p, other)]
         }
@@ -386,7 +386,7 @@ fn line_ellipse(
     let mut pairs = Vec::with_capacity(2);
     for _ in 0..2 {
         let he = new_ellipse_help(t, globals);
-        let (q, _) = gm_projected_point(help_parameter_point(ellipse, &he, ctx), line, ctx);
+        let (q, _) = gm_projected_point(help_parameter_point(ellipse, &he, ctx), line, globals);
         pairs.push((vector_help(line.kind, q), GeneratedHelp::Parameter(he)));
         t += PI;
     }
@@ -526,7 +526,7 @@ fn circle_ellipse(
         let theta = d3u::maths::atan(x);
         let t = theta + theta;
         let point = help_parameter_point(ellipse, &new_ellipse_help(t, globals), ctx);
-        let (p, _) = gm_projected_point(point, circle, ctx);
+        let (p, _) = gm_projected_point(point, circle, globals);
         turn(p, t);
         turn(cc * 2.0 - p, t);
     }
