@@ -1773,15 +1773,17 @@ impl Control for PortApp {
                 ))
             },
         );
-        let indices: Vec<usize> = match order {
-            TaskOrder::Forward => (0..count).collect(),
-            TaskOrder::Reverse => (0..count).rev().collect(),
+        // The C callback gets the count as an `int`.
+        let n = i32::try_from(count).unwrap_or(i32::MAX);
+        let indices: Vec<i32> = match order {
+            TaskOrder::Forward => (0..n).collect(),
+            TaskOrder::Reverse => (0..n).rev().collect(),
             TaskOrder::NotImplemented => Vec::new(),
         };
         for index in indices {
             self.push(Entry::Call {
                 name: "DCM_run_single_task".to_owned(),
-                args: vec![Value::Int(i64::try_from(index).unwrap_or(i64::MAX))],
+                args: vec![Value::Int(index.into())],
             });
             let result = tasks.run(index);
             self.push(Entry::Return {
@@ -2386,7 +2388,7 @@ impl PortPlay {
             ),
             Step::EnquireCurve { geometry, conic: true } => self.enquire_curve_conic(*geometry),
             Step::EnquireCurve { geometry, conic: false } => self.enquire_curve_spline(*geometry),
-            Step::OtherSystem { .. } => Self::other_system(),
+            Step::OtherSystem { form } => self.other_system(*form),
             Step::Thread => self.thread(),
             Step::EnquireFrustum => self.enquire_frustum(),
             Step::MathsFrustum { empty } => self.maths_frustum(*empty),

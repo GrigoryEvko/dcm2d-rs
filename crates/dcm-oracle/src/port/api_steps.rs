@@ -2,30 +2,27 @@
 //! entries of the C runner (`runner/api_steps.rs`).
 //!
 //! The functions of `DCM_autoconstrain2` and `DCM_enquire_conic` are stubs of `dcm-capi`, thus the run stops before
-//! them. The second system of the step `other_system` has no binding in the port runner, thus the run stops there too.
-//! The other steps have the work of `dcm-capi`: `enquire_curve` of a spline calls the core of `DCM_enquire_spline`, the
+//! them. The step `other_system` makes a second `System` of the core with its own application. The other steps have the work of `dcm-capi`: `enquire_curve` of a spline calls the core of `DCM_enquire_spline`, the
 //! thread functions have no body, the maths frustum keeps a table with no LAPACK function only, the frustum enquiry
 //! gives the registered table, and the journal functions call `dcm_core::journal`.
 
 use std::ffi::CString;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use dcm_core::journal;
+use dcm_core::manager::Resolutions;
+use dcm_core::system::System;
 use dcm_core::system::autoconstrain::AutoconRequest;
 use dcm_core::system::spline_enquiry::SplineEnquiry;
 use dcm_types::ffi;
 
-use super::{PortPlay, PortPointer, StepOutcome};
+use super::{PortApp, PortPlay, PortPointer, StepOutcome, app_ptr, panic_text};
 use crate::loader::Error;
 use crate::log::{Entry, Value};
+use crate::model::Model;
 use crate::runner::{CONIC_ARRAYS, CONIC_SCALARS, MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS};
 use crate::scenario::EnumValue;
-
-/// The step names of this module and the C function of each step whose binding the port runner does not have.
-const UNBOUND: [(&str, &str); 1] = [(
-    "other_system",
-    "DCM_dimension_system, DCM_dimension_system2, and DCM_dimension_system4",
-)];
 
 impl PortPlay {
     /// Add a call entry and a return entry with no journal line: a function of the original that does not call a
@@ -247,12 +244,56 @@ impl PortPlay {
         Ok(())
     }
 
-    /// The step `other_system`: the port runner has no second system, thus a stop before the call.
-    pub(super) fn other_system() -> StepOutcome {
-        let (step, functions) = UNBOUND[0];
-        Err(format!(
-            "the port runner has no binding of the step {step} ({functions}). Add one to port/api_steps.rs"
-        ))
+    /// The step `other_system`: a second system of the form `form` (0, 2, or 4), `DCM_is_evaluated` of it, and its
+    /// delete, with the entries of the C runner.
+    ///
+    /// The C constructors (0x39a4d0, 0x39a550, 0x39a5f0) make a manager with its own journaller (0x5a6ba0), which is
+    /// not open. Thus no call of the step writes a journal line of the first system. The second system has no
+    /// registered callback and no node: its application records nothing, `DCM_is_evaluated` gives 2
+    /// (`DCM_EVALUATED_NONE`), and the delete makes no `erased_node` callback. The constructor writes the global
+    /// application pointer, which each API call of the first system sets again (`DCM2_app_ptr_handler`, 0x697fe0).
+    ///
+    /// The core keeps the writes of the Newton solvers in a log of the thread until a system reads its statuses, and
+    /// `System::new` discards that log. The original writes them into the first system at once, thus the first
+    /// system takes its writes before the constructor of the second.
+    pub(super) fn other_system(&mut self, form: i32) -> StepOutcome {
+        let (linear, size) = (Resolutions::DEFAULT_LINEAR, Resolutions::DEFAULT_SIZE);
+        let (name, args) = match form {
+            0 => ("DCM_dimension_system", Vec::new()),
+            2 => (
+                "DCM_dimension_system2",
+                vec![Value::F64(linear.into()), Value::F64(size.into())],
+            ),
+            _ => (
+                "DCM_dimension_system4",
+                vec![
+                    Value::F64(linear.into()),
+                    Value::F64(size.into()),
+                    Value::App(0),
+                    Value::Null,
+                ],
+            ),
+        };
+        self.plain_call(name, args, Vec::new(), Some(Value::Int(1)));
+        self.system.flush_solve_statuses();
+        let mut other = System::new(PortApp::new(Model::default(), &[]), linear, size);
+        if form == 4 {
+            other.ds_app = app_ptr(0);
+        }
+        let outcome = catch_unwind(AssertUnwindSafe(move || {
+            let evaluated = other.is_evaluated();
+            drop(journal::delete(other, System::delete));
+            evaluated
+        }));
+        let evaluated = outcome.map_err(|payload| format!("the port panicked: {}", panic_text(payload.as_ref())))?;
+        self.plain_call(
+            "DCM_is_evaluated",
+            Vec::new(),
+            Vec::new(),
+            Some(Value::Int(evaluated.into())),
+        );
+        self.plain_call("DCM_delete_dimension_system", Vec::new(), Vec::new(), None);
+        Ok(())
     }
 
     /// The step `thread`: `DCM_register_thread` and `DCM_unregister_thread` have no body (dcm-capi, 0x3306f0 and

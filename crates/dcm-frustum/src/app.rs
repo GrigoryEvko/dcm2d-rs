@@ -790,12 +790,18 @@ pub trait StatusOutput {
 /// The C form is the `void *` argument of `DCM_run_multiple_tasks`. The application runs each
 /// task with `DCM_run_single_task(tasks, index)` (`dimension_system::run_single_task`,
 /// 0x3abc20). `DCM2_task_manager::call_frustum` (0xaeb470) makes the call.
+///
+/// The application calls [`TaskSet::run`] during its callback `run_multiple_tasks`, while
+/// the library waits for the tasks. Each task changes the system, thus the task set of the
+/// core runs one task at a time, on the thread of the solve.
 pub trait TaskSet: Sync {
     /// Return the number of tasks.
     fn count(&self) -> usize;
 
-    /// Run the task with this index, from 0 to `count() - 1`.
-    fn run(&self, index: usize) -> TaskOutcome;
+    /// Run the task with this index, from 0 to `count() - 1`. The index is the C `int` of
+    /// `DCM_run_single_task`: an index out of that range gives
+    /// `DCM_TASK_OUTCOME_INVALID` (`DCM2_idim_sys_manager::run_single_task`, 0x693c90).
+    fn run(&self, index: i32) -> TaskOutcome;
 }
 
 /// Abort tests, erase notices, tasks, and debug messages: group
@@ -1140,7 +1146,7 @@ mod tests {
             fn count(&self) -> usize {
                 0
             }
-            fn run(&self, _: usize) -> TaskOutcome {
+            fn run(&self, _: i32) -> TaskOutcome {
                 TaskOutcome::Ok
             }
         }
