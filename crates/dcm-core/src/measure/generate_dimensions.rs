@@ -26,6 +26,8 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 
+mod parametric;
+
 /// The start roots of the point and the ellipse when the quartic is not solved (`xmmword_B989C0`): 0 and 10¹⁶, thus
 /// the parameters 0 and almost π.
 const POINT_ELLIPSE_ROOTS: [f64; 2] = [0.0, 1.0e16];
@@ -64,7 +66,10 @@ impl GeneratedHelp {
     pub fn vector(&self, g: &BondGeometry, ctx: &ViewContext) -> Vec2 {
         match self {
             Self::Vector(h) => h.vector(ctx.state, true),
-            Self::Parameter(h) => help_parameter_point(g, h, ctx),
+            Self::Parameter(h) if matches!(g.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) => {
+                help_parameter_point(g, h, ctx)
+            }
+            Self::Parameter(h) => crate::construct::spline_root::help_parameter_point(g, h, ctx),
         }
     }
 
@@ -88,15 +93,22 @@ pub struct HelpEnd {
     pub point: [f64; 2],
     /// The parameter of a help parameter (slot 4, `parameter(true)`), or `None` for a help vector
     pub parameter: Option<f64>,
+    /// The geometry of the end is a type of the mask 0x8100C (a circle, an ellipse, the type 12, or an offset
+    /// ellipse), whose help point goes to the frustum calls. The curves of the mask 0x340070 give only the parameter.
+    pub point_output: bool,
 }
 
+/// The types whose help point goes to the frustum calls in `set_output_vars_1` (0x37f6e0): the types 2, 3, 12, and 19.
+const OUTPUT_VECTOR_TYPES: u32 = 0x8_100C;
+
 impl HelpEnd {
-    /// The end of a help vector at `v`. O(1).
+    /// The end of a help vector at `v` on a circle. O(1).
     #[must_use]
     pub const fn vector(v: Vec2) -> Self {
         Self {
             point: [v.x, v.y],
             parameter: None,
+            point_output: true,
         }
     }
 
@@ -111,17 +123,19 @@ impl HelpEnd {
         Self {
             point: [v.x, v.y],
             parameter: help.parameter(ctx),
+            point_output: u32::try_from(g.kind.0).is_ok_and(|t| t < 32 && OUTPUT_VECTOR_TYPES >> t & 1 != 0),
         }
     }
 
     /// The help points and the values of the frustum calls of a help point dimension (`set_output_vars_1` and
     /// `set_output_vars_2`, 0x37f6e0 and 0x37f7d0): a circle and an ellipse (the mask 0x8100C) give the vector (slot 3
-    /// with `true`), and an ellipse also its parameter as the value (its offset base has the type 3). An end with no
-    /// help point gives null and 0.0. O(1).
+    /// with `true`), and an ellipse also its parameter as the value (its offset base has the type 3). A spline, a
+    /// conic, and a parametric curve (the mask 0x340070) give null and the parameter (slot 4 with `true`). An end with
+    /// no help point gives null and 0.0. O(1).
     #[must_use]
     pub fn outputs(help: [Option<Self>; 2]) -> ([Option<[f64; 2]>; 2], [f64; 2]) {
         (
-            help.map(|h| h.map(|h| h.point)),
+            help.map(|h| h.and_then(|h| h.point_output.then_some(h.point))),
             help.map(|h| h.and_then(|h| h.parameter).unwrap_or(0.0)),
         )
     }
@@ -147,9 +161,10 @@ const fn switch_type(kind: GeometryKind) -> i32 {
 ///   The four pairs are (Q, R), (2cA − Q, R), (Q, 2cB − R), and (2cA − Q, 2cB − R).
 /// - A point and an ellipse, a line and an ellipse, and a circle and an ellipse: refer to the functions
 ///   `point_ellipse`, `line_ellipse`, and `circle_ellipse` of this module.
-/// - A point, a line, or a circle with a parametric curve (the types 4 thru 6 and 18 thru 21), and a curve (the types
-///   3 thru 6 and 18 thru 21) with a geometry of a type that is not 16, 17, 25, or 26, take the parametric paths
-///   (`generate_g_pa_periodic`, `generate_g_pa_non_periodic`, and the walk of the two parameter ranges).
+/// - A point, a line, or a circle with a parametric curve (the types 4 thru 6 and 18 thru 21): the curve with limits
+///   (slot 66) takes `generate_g_pa_non_periodic` with its limits, else `generate_g_pa_periodic` (refer to the module
+///   `parametric`). A curve (the types 3 thru 6 and 18 thru 21) with a geometry of a type that is not 16, 17, 25, or
+///   26 takes the walk of the two parameter ranges. The paths give a maximum of n pairs.
 /// - Each other pair gives no dimension: for example two points, a point and a line, and a pattern (16 and 17) with
 ///   each type.
 ///
@@ -158,31 +173,47 @@ const fn switch_type(kind: GeometryKind) -> i32 {
 ///
 /// # Panics
 ///
-/// For `alternative` (the argument `true` of the callers of the auto-dimension and of `create_candidate_normal`), for
-/// the parametric paths (task C.1fe), and for the panics of the near point and of the projections.
+/// For `alternative` (the argument `true` of `create_candidate_normal`) outside the parametric paths, for the parts
+/// of the parametric paths that the port does not have (task C.1fe), and for the panics of the near point and of the
+/// projections.
 #[must_use]
 pub fn gm_generate_dimensions(
     g1: &BondGeometry<'_>,
     g2: &BondGeometry<'_>,
+    n: usize,
     alternative: bool,
     globals: &BondGlobals,
 ) -> Vec<(GeneratedHelp, GeneratedHelp)> {
-    if alternative {
-        not_ported("the argument true");
-    }
     let (t1, t2) = (switch_type(g1.kind), switch_type(g2.kind));
     let swapped = t2 < t1;
     let (ta, tb) = if swapped { (t2, t1) } else { (t1, t2) };
-    let curve = |t: i32| matches!(t, 3..=6 | 18..=21);
-    let generic = match ta {
-        0..=2 => matches!(tb, 4..=6 | 18..=21),
-        t if curve(t) => !matches!(tb, 16 | 17 | 25 | 26),
-        _ => false,
-    };
-    if generic {
-        not_ported(&format!("the pair of the types {} and {}", g1.kind, g2.kind));
-    }
     let (a, b) = if swapped { (g2, g1) } else { (g1, g2) };
+    let curve = |t: i32| matches!(t, 3..=6 | 18..=21);
+    if matches!(ta, 0..=2) && matches!(tb, 4..=6 | 18..=21) {
+        let c = parametric::Curve { g: b, globals };
+        let limits = c.limits();
+        let pairs = if limits.limited {
+            parametric::generate_g_pa_non_periodic(a, &c, n, limits.lo, limits.hi, alternative)
+        } else {
+            parametric::generate_g_pa_periodic(a, &c, n, alternative)
+        };
+        let pairs = pairs
+            .into_iter()
+            .map(|(hv, hp)| (GeneratedHelp::Vector(hv), GeneratedHelp::Parameter(hp)))
+            .collect();
+        return order(pairs, swapped);
+    }
+    if curve(ta) {
+        if matches!(tb, 16 | 17 | 25 | 26) {
+            return Vec::new();
+        }
+        let (ca, cb) = (parametric::Curve { g: a, globals }, parametric::Curve { g: b, globals });
+        let pairs = parametric::generate_pa_pa(&ca, &cb, n, alternative)
+            .into_iter()
+            .map(|(h1, h2)| (GeneratedHelp::Parameter(h1), GeneratedHelp::Parameter(h2)))
+            .collect();
+        return order(pairs, swapped);
+    }
     let view = &globals.view;
     let twice = |c: Vec2| Vec2::new(2.0 * c.x, 2.0 * c.y);
     let pairs: Vec<(Vec2, Vec2)> = match (switch_type(a.kind), b.kind.0) {
@@ -192,10 +223,14 @@ pub fn gm_generate_dimensions(
             let other = twice(b.value(view)) - q;
             vec![(p, q), (p, other)]
         }
+        (1, 2 | 12) if alternative => line_circle_normal(a, b, view),
         (1, 2 | 12) => {
             let (r, q, _) = gm_near_point_with_globals(a, b, globals.linear, globals);
             let other = twice(b.value(view)) - r;
             vec![(q, r), (q, other)]
+        }
+        (2, 2 | 12) if alternative => {
+            not_ported("generate_c_c (0x5abf30) with the argument true (generate_pa_pa of two ellipses)")
         }
         (2, 2 | 12) => {
             let (r, q, _) = gm_near_point_with_globals(a, b, globals.linear, globals);
@@ -204,7 +239,10 @@ pub fn gm_generate_dimensions(
             vec![(q, r), (q2, r), (q, r2), (q2, r2)]
         }
         (0, 3) => return order(point_ellipse(a, b, globals), swapped),
-        (1, 3) => return order(line_ellipse(a, b, globals), swapped),
+        (1, 3) => return order(line_ellipse(a, b, alternative, globals), swapped),
+        (2, 3) if alternative => {
+            not_ported("generate_c_e (0x5ac410) with the argument true (generate_pa_pa of two ellipses)")
+        }
         (2, 3) => return order(circle_ellipse(a, b, globals), swapped),
         _ => Vec::new(),
     };
@@ -313,22 +351,40 @@ fn point_ellipse(
         .collect()
 }
 
-/// The case of a line L and an ellipse E of `DCM2_gm_generate_dimensions` (0x5aca50, the switch case 1 with 3, the
-/// argument `false`). O(1).
+/// The case of a line and a circle of `DCM2_gm_generate_dimensions` (0x5aca50, the switch case 1 with 2 and 12) with
+/// the argument `true` (the normal of `create_candidate_normal`). O(1).
 ///
-/// With (A, B) of `DCM2_ellipse_vectors` and d the direction of L (slot 52 with `(true, true)`): s = (d.y, −d.x) and
-/// t = `atan2(B·s, A·s)`. The two pairs are at t and at t + π: the help parameter of E at the parameter, and the help
-/// vector of L at the projection of the point of E (slot 3 with `true`) onto L (`DCM2_gm_projected_point`). The
-/// function calls no turning point.
+/// With d the direction of the line (slot 52 with `(true, true)`), c the centre (slot 53), and r the radius (slot 54):
+/// the points of the circle c + r·d and c − r·d, and on the line their projections (`DCM2_ln_projected_point`). The
+/// pairs are (line, circle).
+fn line_circle_normal(line: &BondGeometry, circle: &BondGeometry, view: &ViewContext) -> Vec<(Vec2, Vec2)> {
+    let d = line.line_direction(view, true, true);
+    let c = circle.value(view);
+    let r = circle.radius(view);
+    let (near, far) = (c + d * r, c - d * r);
+    let project = |p: Vec2| crate::system::compute::ln_projected_point(p, line, view);
+    vec![(project(near), near), (project(far), far)]
+}
+
+/// The case of a line L and an ellipse E of `DCM2_gm_generate_dimensions` (0x5aca50, the switch case 1 with 3). O(1).
+///
+/// With (A, B) of `DCM2_ellipse_vectors` and d the direction of L (slot 52 with `(true, true)`): s = (d.y, −d.x), and
+/// with `alternative` (the normal) s becomes (s.y, −s.x). Then t = `atan2(B·s, A·s)`. The two pairs are at t and at
+/// t + π: the help parameter of E at the parameter, and the help vector of L at the projection of the point of E (slot
+/// 3 with `true`) onto L (`DCM2_gm_projected_point`). The function calls no turning point.
 fn line_ellipse(
     line: &BondGeometry,
     ellipse: &BondGeometry,
+    alternative: bool,
     globals: &BondGlobals,
 ) -> Vec<(GeneratedHelp, GeneratedHelp)> {
     let ctx = &globals.view;
     let (major, minor) = ellipse.ellipse_vectors(ctx);
     let d = line.line_direction(ctx, true, true);
-    let s = Vec2::new(d.y, -d.x);
+    let mut s = Vec2::new(d.y, -d.x);
+    if alternative {
+        s = Vec2::new(s.y, -s.x);
+    }
     let mut t = d3u::maths::atan2(minor.dot(s), major.dot(s));
     let mut pairs = Vec::with_capacity(2);
     for _ in 0..2 {

@@ -111,7 +111,7 @@ fn lines_identical(
 /// control point i of the curve if w > 0, else (0, 0). In a state other than 0, the transform of the geometry follows
 /// (`apply_transform_to`). A `DCM2_copy_geometry` (0x5dd620) reads the curve of its original and applies its own
 /// transform. O(1).
-fn spline_control_point(g: &BondGeometry, i: usize, ctx: &ViewContext) -> Vec2 {
+pub(crate) fn spline_control_point(g: &BondGeometry, i: usize, ctx: &ViewContext) -> Vec2 {
     let spline = g
         .spline
         .expect("the geometry of a spline borrows its curve (BondGeometry::spline)");

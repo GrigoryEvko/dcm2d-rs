@@ -134,22 +134,13 @@ impl<F: Application> System<F> {
     /// The COINCIDENT of the axis X and the centre point of the circle or ellipse `a` (decompiled lines 108 to 139
     /// and 232 to 301). The result is `true` if the COINCIDENT is made. O(b) in the bonds of the centre point.
     ///
-    /// `DCM2_g_node::a_concentric_point(a, list, false, null)` (0x5ffdc0) gives the concentric point Q of `a`
-    /// (`concentric_point(false)`). If Q is symmetric to itself about X (slot 261 with `false`, that is Q is on X), or
-    /// if `allowed_implication(X, Q)` is `false`, there is no make. Else `make_constraint(Q, COINCIDENT, list, null,
-    /// true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0) on X: refer to [`Self::make_prune_coincident`].
-    ///
-    /// # Panics
-    ///
-    /// For `a` with no concentric point: the new internal point and its CONCENTRIC of `a_concentric_point` come with
-    /// task B.5.
+    /// `DCM2_g_node::a_concentric_point(a, list, false, null)` (0x5ffdc0, [`Self::a_concentric_point`]) gives the
+    /// concentric point Q of `a`, or a new point with its CONCENTRIC. If Q is symmetric to itself about X (slot 261
+    /// with `false`, that is Q is on X), or if `allowed_implication(X, Q)` is `false`, there is no make. Else
+    /// `make_constraint(Q, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0) on X: refer
+    /// to [`Self::make_prune_coincident`].
     fn centre_on_axis(&mut self, p: Id<Partition>, a: Id<GNode>, axis: Id<GNode>, list: Id<NodeList<DNode>>) -> bool {
-        let Some(centre) = self.concentric_point(a, false) else {
-            panic!(
-                "the new concentric point of a_concentric_point (0x5ffdc0) in DCM2_equivalent_and_symmetric (0xa62220) \
-                 comes with task B.5"
-            )
-        };
+        let centre = self.a_concentric_point(a, list);
         if self.self_symmetric_with(centre, axis, false) || !self.allowed_implication(axis, centre) {
             return false;
         }
