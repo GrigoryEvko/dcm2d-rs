@@ -1137,14 +1137,46 @@ pub fn dm_set_help_parameter(
     t: f64,
     state: crate::model::view::ApplyState,
 ) {
+    dm_set_help_parameter_with_info(data, first, kind, t, state, None);
+}
+
+/// The status of a help object after `DCM2_dim_end::set_help_parameter(t, nr)` (0x3898a0) with the `nr_info` of a
+/// 1-D solve. `info` is +8 of the `nr_info`, the status of the solver. The `nr_info` of a solve has +4 = 1 (refer to
+/// [`NrSolveInfo`](super::spline_root::NrSolveInfo)). The statuses 3 thru 5 give 1, the statuses 15, 17, and 18 give
+/// 0, and the other statuses keep 2. O(1).
+#[must_use]
+pub const fn help_status_after_solve(info: i32) -> i32 {
+    match info {
+        3..=5 => 1,
+        15 | 17 | 18 => 0,
+        _ => 2,
+    }
+}
+
+/// `DCM2_dm_set_help_parameter(g, data, t, nr)` (0x38c9b0) with the `nr_info` `info` of a 1-D solve, or a null
+/// `nr_info` for `None`. As [`dm_set_help_parameter`], then a help object that changes gets the status
+/// [`help_status_after_solve`] of the status of the solve. O(1).
+///
+/// # Panics
+///
+/// As [`dm_set_help_parameter`].
+pub fn dm_set_help_parameter_with_info(
+    data: &mut DimensionData,
+    first: bool,
+    kind: GeometryKind,
+    t: f64,
+    state: crate::model::view::ApplyState,
+    info: Option<super::spline_root::NrSolveInfo>,
+) {
     if !help_point_available_at(data, first, kind) {
         return;
     }
+    let status = info.map_or(2, |i| help_status_after_solve(i.status));
     let i = end_index(first);
     if let Some(end) = data.vectors[i].as_mut() {
         if !end.locked() {
             end.mask |= 1;
-            end.status = 2;
+            end.status = status;
         }
         return;
     }
@@ -1160,7 +1192,7 @@ pub fn dm_set_help_parameter(
     }
     end.help.set_value(state, t);
     end.mask |= 1;
-    end.status = 2;
+    end.status = status;
 }
 
 /// The construction of a point with a parametric partner: `DCM2_t_p_pa(b, T)` (0x78cc00) for an ellipse partner with

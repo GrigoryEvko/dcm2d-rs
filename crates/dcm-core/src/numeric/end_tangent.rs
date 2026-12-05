@@ -305,10 +305,11 @@ impl<F: Application> System<F> {
     ///    `true`.
     /// 4. Each other type gives `false`.
     ///
+    /// A line `other` gives [`Self::end_tangent_line`].
+    ///
     /// # Panics
     ///
-    /// For a line `other`: `DCM2_gm_turning_point`, `DCM2_nr_info::hit_minimum` and `hit_maximum`, and
-    /// `DCM2_parametric_turning_bounds` (0x780820) come with task N.3 (part s).
+    /// For the panics of the evaluators and of [`Self::end_tangent_line`].
     fn end_tangent(&self, a: Id<GNode>, other: Id<GNode>, t: f64, limit: f64) -> bool {
         if self.parameter_values_equal(a, t, limit) {
             return true;
@@ -316,11 +317,7 @@ impl<F: Application> System<F> {
         let ctx = self.bond_globals().view;
         let curve = self.bond_geometry(a);
         match self.geometry(other).kind.0 {
-            1 => not_ported(
-                "DCM2_gm_turning_point and DCM2_parametric_turning_bounds of end_tangent (0x4576e0) with a line",
-                0x45_76e0,
-                "N.3 (part s)",
-            ),
+            1 => self.end_tangent_line(&curve, other, t, limit),
             2 | 12 => {
                 let at_t = curve_point(&curve, &ctx, t, PN_DEFAULT);
                 let at_limit = curve_point(&curve, &ctx, limit, PN_DEFAULT);
@@ -344,5 +341,86 @@ impl<F: Application> System<F> {
             }
             _ => false,
         }
+    }
+
+    /// The line case of `end_tangent(curve, line, t, limit)` (0x4576e0) for the curve `curve` (an ellipse or a
+    /// spline) and the line `line`. O(k) in the iterations of the solves.
+    ///
+    /// 1. A new help parameter h of the curve gets `new_parameter(t)`, and a new `nr_info` has the solving mode 0.
+    /// 2. `DCM2_gm_turning_point(curve, h, line)` gives the turning help parameter h′. A spline solves the tangent
+    ///    point in the direction of the line ([`parametric_line_turning_point`]), which copies the `nr_info` of its
+    ///    solve. An ellipse with no extension has a turning point of its own, which does not write the `nr_info`.
+    /// 3. A failed turning point: h′ = `new_parameter(lo)` of the limits (slot 69, which is slot 66 for these curves)
+    ///    if `DCM2_nr_info::hit_minimum` (0x74c4a0), or `new_parameter(hi)` if `hit_maximum` (0x74c620). Else the
+    ///    result is `false`.
+    /// 4. The turning bounds (lo, hi) of h′ with the line ([`parametric_turning_bounds`]). With a success and the
+    ///    parametric accuracy a: the result is `true` unless lo − a > `limit` (`comisd` with `ja`) or `limit` > a + hi
+    ///    (`cmovbe`, thus a NaN gives `true`).
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse or a spline, and for the panics of the turning point and the turning bounds.
+    ///
+    /// [`parametric_line_turning_point`]: crate::construct::spline_root::parametric_line_turning_point
+    fn end_tangent_line(
+        &self,
+        curve: &crate::construct::geometry::BondGeometry,
+        other: Id<GNode>,
+        t: f64,
+        limit: f64,
+    ) -> bool {
+        use crate::construct::turning_bounds::{parametric_accuracy, parametric_turning_bounds};
+        use crate::model::help_parameter::{HelpParameter, ParametricLimits};
+        use crate::numeric::fixed_hp::NrInfo;
+        let globals = self.bond_globals();
+        let line = self.bond_geometry(other);
+        let limits = match curve.kind {
+            GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+            GeometryKind::SPLINE => curve.spline_limits(),
+            kind => not_ported(
+                &format!(
+                    "the turning point of end_tangent of the geometry type {} and a line",
+                    kind.0
+                ),
+                0x45_76e0,
+                "B.3",
+            ),
+        };
+        let mut h = HelpParameter::new(false);
+        h.new_parameter(t, limits, globals.epsilon);
+        let (turning, info) = if curve.kind == GeometryKind::ELLIPSE {
+            let mut out = HelpParameter::new(false);
+            let mut hl = crate::measure::dimension_points::HelpVector::default();
+            let ok =
+                crate::construct::ellipse::ellipse_line_turning_point(curve, &h, &line, &mut out, &mut hl, &globals);
+            (ok.then_some(out), None)
+        } else {
+            let (out, info) =
+                crate::construct::spline_root::line_turning_point_with_info(curve, &h, &line, &globals, 0);
+            (out.map(|(o, _)| o), Some(NrInfo::of_solve(info)))
+        };
+        let accuracy = parametric_accuracy(curve, &globals);
+        let turning = match turning {
+            Some(out) => out,
+            None => {
+                let info = info.unwrap_or(NrInfo {
+                    kind: 0,
+                    status: 0,
+                    result: 0.0,
+                });
+                let at = if info.hit_minimum(limits, accuracy) {
+                    limits.lo
+                } else if info.hit_maximum(limits, accuracy) {
+                    limits.hi
+                } else {
+                    return false;
+                };
+                let mut out = HelpParameter::new(false);
+                out.new_parameter(at, limits, globals.epsilon);
+                out
+            }
+        };
+        let (ok, lo, hi) = parametric_turning_bounds(curve, &turning, &line, None, &globals);
+        ok && branch::jbe(lo - accuracy, limit) && branch::jbe(limit, accuracy + hi)
     }
 }

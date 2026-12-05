@@ -21,6 +21,7 @@
 //! - [`pattern_star`]: the constructions of the bonds of a pattern star, also with an angle (`DCM2_t_1gp_1a`)
 //! - [`direction_point`]: the parameter of a curve with a given tangent direction (`DCM2_parametric_direction_point`)
 //! - [`derivative_points`]: the two parameters of two curves with equal curvatures (`DCM2_parametric_curvature_points`)
+//! - [`turning_bounds`]: the turning bounds of a help parameter on a curve (`DCM2_parametric_turning_bounds`)
 
 pub mod bond;
 pub mod circle_centre;
@@ -50,3 +51,4 @@ pub mod s_index;
 pub mod spline_root;
 pub mod symmetry_star;
 pub mod three_ended;
+pub mod turning_bounds;

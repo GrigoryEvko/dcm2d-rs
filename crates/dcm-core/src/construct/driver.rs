@@ -314,11 +314,18 @@ impl GeometrySolver<'_> {
     fn ellipse_compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
         use super::line_curve::t_pa_l_a;
         use super::points_lines::t_p_p_dd;
+        let k = self.bonds[1].classify_type() + 13 * self.bonds[0].classify_type();
+        if k == 1 || k == 13 {
+            let (b0, b1) = self.bonds.split_at_mut(1);
+            let (d, a) = if k == 1 {
+                (&mut b0[0], &b1[0])
+            } else {
+                (&mut b1[0], &b0[0])
+            };
+            return super::points_lines::two_bonds::t_1d_1a(d, a, t, None);
+        }
         let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
-        let k = b1.classify_type() + 13 * b0.classify_type();
         match k {
-            1 => super::points_lines::two_bonds::t_1d_1a(b0, b1, t, None),
-            13 => super::points_lines::two_bonds::t_1d_1a(b1, b0, t, None),
             17 => {
                 t_pa_l_a(b0, t);
                 t_p_p_dd(b1, t)
