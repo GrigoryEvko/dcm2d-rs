@@ -990,9 +990,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node of the type 25 (the curve length, task B.3), and for `push_parameter_bonds` of a d node with a
-    /// p node on a bond (task N.3).
+    /// For the rho variable of a conic (its cf list, task C.1et), for a d node of the type 25 (the curve length, task
+    /// B.3), and for `push_parameter_bonds` of a d node with a p node on a bond (task N.3).
     fn member_cf_list(&self, walk: &mut MemberWalk, g: Id<GNode>) {
+        assert!(
+            self.g_nodes[g].rho_variable.is_none(),
+            "the cf list (+344) of a DCM2_rho_variable_g_node of a conic in DCM2_g_node_data::all_connected (0x5df9b0) \
+             comes with task C.1et"
+        );
         let cfs = match self.g_nodes[g].variable.as_ref() {
             Some(chain) if !self.is_public_variable(g) => vec![Cf::Dimension(chain.d_node)],
             _ => self.active_cfs(g),
