@@ -998,8 +998,8 @@ impl<F: Application> System<F> {
     /// 2. Slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`, 0x415ac0) gives m. If it is false, the d node does not
     ///    count.
     /// 3. Slot 147 (`between_rigid(true)`, 0x4008d0): with no variable (+128), it is true if slot 94 (`unmovable`)
-    ///    of the two ends is true, or if the two ends have the same set (`my_set`, null for a node of a partition
-    ///    list). If it is true, m becomes the rigid result, and the walk continues.
+    ///    of the two ends is true, or if the two ends have the same rigid set (`my_set(true)`, the type 10)
+    ///    ([`Self::d_between_rigid`]). If it is true, m becomes the rigid result, and the walk continues.
     /// 4. |m| goes into the sum and the count. If |m| is nearer than L (manager globals +88) to the value of a group,
     ///    the first such group gets 1 more vote. Else |m| makes a new group with 1 vote.
     ///
@@ -1007,21 +1007,28 @@ impl<F: Application> System<F> {
     /// a group got a vote, the result is the value of the first group with the most votes (more than 1). Else it is
     /// the mean of the |m|.
     ///
-    /// The port measures m with [`dm_measured_value`] of the two ends in the present view. The original measures in
-    /// the state of `DCM2_temp_view_model_mode(0, true)` (the state 11), and [`Self::initialise_equal_dist_value`]
-    /// sets that state for the call. Measured with `gdb` in the generated CAD model 860: in a drag, the two calls of
-    /// `prune_overconstrained` give `set_start_size(1.4)` (0x3ff6666666666667), the distances of the state 11. The
-    /// distances of the dragged state give 0x3ff66666801f621e. The original measures
-    /// through `measure_undirected_distance` (0x40a310) and `DCM2_dm_distance` (0x395570), whose last bits the port
-    /// does not have (`DCM2_m_1d`).
+    /// The port measures m with [`dm_measured_value`] of the two ends. The original makes a
+    /// `DCM2_temp_view_model_mode(0, true)` (0xb848b0) at the start, thus the measures read the state 11, and the
+    /// destructor (0xb849a0) puts the old state back at the end. This function and
+    /// [`Self::initialise_equal_dist_value`] set that state for the walk. Measured with `gdb` in the generated CAD
+    /// model 860: in a drag, the two calls of `prune_overconstrained` give `set_start_size(1.4)`
+    /// (0x3ff6666666666667), the distances of the state 11. The distances of the dragged state give
+    /// 0x3ff66666801f621e. Measured with `gdb` in `wide_3453_30` (the evaluate 10, `solve_external_equal_dists`): the
+    /// measures of the internal distances of a size of the application are its start value 0x3fedc3001b5a6f21, not
+    /// the moved distance. The original measures through `measure_undirected_distance` (0x40a310) and
+    /// `DCM2_dm_distance` (0x395570), whose last bits the port does not have (`DCM2_m_1d`).
     ///
     /// # Panics
     ///
     /// For a d node that is not a DISTANCE of two points or of a point and a line with no help point (task B.4), and
     /// for an end in a set.
     #[must_use]
-    pub fn equal_dist_sensible_value(&self, g: Id<GNode>) -> f64 {
-        self.equal_dist_sensible_value_with(g, false)
+    pub fn equal_dist_sensible_value(&mut self, g: Id<GNode>) -> f64 {
+        let state = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), state, false, 0);
+        let v = self.equal_dist_sensible_value_with(g, false);
+        self.globals.apply_state = state;
+        v
     }
 
     /// `DCM2_equal_dist::sensible_value()` (0x483de0) with the type classes of `prune_overconstrained`, or without
@@ -1078,7 +1085,8 @@ impl<F: Application> System<F> {
                 };
                 (m, 1)
             };
-            if self.unmovable(g1) && self.unmovable(g2) {
+            // Slot 147 (`between_rigid(true)`, 0x4008d0) of the d node.
+            if self.d_between_rigid(d, true) {
                 rigid = Some(m);
             }
             let v = m.abs();
