@@ -358,11 +358,11 @@ fn ellipses_normal_relaxed_hps(
 /// - A line: the direction (slot 52 with `true` and `true`).
 /// - Each other type: `D3U_vec2::normalised` of the first derivative of the curve (slot 61 with `transformed`, the
 ///   side 2, and no other output) at `hp.parameter(true)` (slot 4). The port has this branch for an ellipse
-///   ([`BondGeometry::ellipse_evaluator`]).
+///   ([`BondGeometry::ellipse_evaluator`]) and a spline ([`BondGeometry::spline_evaluator`]).
 ///
 /// # Panics
 ///
-/// For the derivative of a curve that is not an ellipse, or of a copy of an ellipse (task B.3).
+/// For the derivative of a curve that is not an ellipse or a spline, or of a copy of an ellipse (task B.3).
 fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
     match g.kind {
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
@@ -376,6 +376,14 @@ fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
             };
             let t = h.parameter(view.state, true);
             g.ellipse_evaluator(view, t, true).first.normalised()
+        }
+        GeometryKind::SPLINE => {
+            let Help::Parameter(h) = hp else {
+                unreachable!("the help point of a spline is a help parameter")
+            };
+            let t = h.parameter(view.state, true);
+            let side = crate::construct::spline_root::PN_DEFAULT;
+            g.spline_evaluator(view, t, true, side).first.normalised()
         }
         _ => panic!(
             "the derivative of the geometry type {} in direction_at_hp (0x6f6ef0) comes with task B.3",

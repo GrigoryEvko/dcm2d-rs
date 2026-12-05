@@ -49,8 +49,10 @@ const PP_ALIGNMENT: u32 = 0x40;
 /// solved value t with the old contents of the local m (`[rsp+8]`). Measured with `gdb` in the wide models of the
 /// seeds 13507, 15080, 16549, and 2989 (`model_satisfied` thru `check_rl`): the slot holds a pointer (0x7ffff53f3ca5
 /// or a heap address such as 0x55555612caa0), a subnormal `double` of less than 7e-310. Then L > |t − m| has the
-/// result of L > |t|, except for a t within 7e-310 of ±L. Thus the port uses 0.0.
-const CURVE_LENGTH_MEASURE: f64 = 0.0;
+/// result of L > |t|, except for a t within 7e-310 of ±L. Thus the port uses 0.0 when no r node before wrote the local.
+/// In the walk of `check_rl` (0x6f9420), the local keeps the measure of the last measured r node: refer to
+/// [`System::r_node_satisfied_with_residue`].
+pub const CURVE_LENGTH_MEASURE: f64 = 0.0;
 
 /// The measure of slot 107 that the port has for a node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1024,6 +1026,20 @@ impl<F: Application> System<F> {
     /// [`Self::r_satisfied_measure`].
     #[must_use]
     pub fn r_node_satisfied(&self, r: Id<RNode>) -> bool {
+        let mut residue = CURVE_LENGTH_MEASURE;
+        self.r_node_satisfied_with_residue(r, &mut residue)
+    }
+
+    /// [`Self::r_node_satisfied`] with `residue`, the contents of the local m (`[rsp+8]`) that the last call of slot
+    /// 107 at the same depth of the stack left. O(1).
+    ///
+    /// A measured r node of a type other than CURVE_LENGTH writes m into `residue`. A CURVE_LENGTH r node does not write
+    /// m (refer to [`CURVE_LENGTH_MEASURE`]), thus it compares t with `residue`. `check_rl` (0x6f9420) calls slot 107
+    /// for each r node of its list in one loop. Measured with `gdb` at 0x93fdbe in the `model_satisfied` of the wide
+    /// model of the seed 11470: after the MAJOR_RADIUS 1.35, the three CURVE_LENGTH r nodes compare their values with
+    /// m = 1.35. Before the first measured r node, the slot holds a pointer (a subnormal `double`), thus the walk
+    /// starts with 0.0.
+    pub fn r_node_satisfied_with_residue(&self, r: Id<RNode>, residue: &mut f64) -> bool {
         if self.r_nodes[r].lock.is_some() {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
@@ -1063,12 +1079,13 @@ impl<F: Application> System<F> {
             10 => self.ellipse_major_radius(g, true),
             11 => self.ellipse_minor_radius(g, true),
             // CURVE_LENGTH: refer to `CURVE_LENGTH_MEASURE`.
-            25 => CURVE_LENGTH_MEASURE,
+            25 => *residue,
             _ => {
                 let view = self.bond_globals().view;
                 self.quiet_geometry(g).radius(&view)
             }
         };
+        *residue = m;
         self.globals.resolutions.linear > (self.r_solved_value(r) - m).abs()
     }
 }

@@ -497,10 +497,12 @@ impl<F: Application> System<F> {
             let radii = self.partitions[p]
                 .radii
                 .map(|l| nodes_of(&self.r_nodes, &self.r_lists, l));
+            // The local m of slot 107 keeps the measure of the last measured r node of the walk.
+            let mut residue = super::satisfied::CURVE_LENGTH_MEASURE;
             for r in radii.unwrap_or_default() {
                 let status = if !all && self.r_application_between_rigid(r) {
                     SS_NOT_CHECKED
-                } else if self.r_node_satisfied(r) {
+                } else if self.r_node_satisfied_with_residue(r, &mut residue) {
                     SS_SATISFIED
                 } else {
                     SS_NOT_SATISFIED
