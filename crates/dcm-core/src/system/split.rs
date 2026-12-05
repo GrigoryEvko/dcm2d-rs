@@ -1503,8 +1503,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500, task B.5), and for a d node with its two
-    /// ends in one set (slot 251, task B.5).
+    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500, task B.5).
     pub fn split_propagate_down(&self, h: Id<Bond>, a2: bool) -> bool {
         let d = self.bonds[h].d_node;
         if !self.split_walkable(d, "propagate_down (0x9b4da0)") {
@@ -1542,8 +1541,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500), and for a renormalised d node with its
-    /// two ends in one set (slot 251), with the name `function` (task B.5).
+    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500), with the name `function` (task B.5).
     fn split_walkable(&self, d: Id<DNode>, function: &str) -> bool {
         let kind = self.d_nodes[d].kind.0;
         let [b1, b2] = self.d_nodes[d].bonds;
@@ -1555,15 +1553,12 @@ impl<F: Application> System<F> {
         if matches!(kind, 12 | 25 | 66) || (Self::shaping_constraint(kind) && same_geometry) {
             return false;
         }
-        // `DCM2_d_node::unresolvable_renormalised_bond` (0x4005a0): only a renormalised d node (slot 82) with its two
-        // ends in one set asks slot 369 of the set.
-        let set = self.my_set(self.bonds[b1].g_node);
-        assert!(
-            !self.split_nodes.renormalised.contains_key(&d)
-                || set.is_none()
-                || set != self.my_set(self.bonds[b2].g_node),
-            "unresolvable_renormalised_bond (slot 251) of a renormalised d node in one set comes with task B.5"
-        );
+        // Slot 251 is `DCM2_d_node::unresolvable_renormalised_bond` (0x4005a0) in the vtables of `DCM2_d_node` and of
+        // `DCM2_renormalise_d_node` (read in the relocations of the library): only a renormalised d node (slot 82)
+        // with its two ends in one set asks slot 369 of the set.
+        if self.unresolvable_renormalised_bond(d) {
+            return false;
+        }
         self.d_nodes[d].flags & 2 == 0 || self.splitting_equivalence(d)
     }
 

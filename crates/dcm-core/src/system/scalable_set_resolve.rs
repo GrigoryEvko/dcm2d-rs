@@ -17,7 +17,7 @@
 use dcm_frustum::app::Application;
 
 use super::compute::NOT_GEOMETRY_BITS;
-use super::nodes::{Bond, GNode};
+use super::nodes::{Bond, DNode, GNode, RNode};
 use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -327,58 +327,162 @@ impl<F: Application> System<F> {
         if kind == SetKind::BiScalable {
             return self.compute_ani_scalable_set_numerically(set, args, centre_fixed);
         }
-        let mut count = self.scalable_bonds_on_set(set);
-        if self.has_active_radius_bond(set) {
-            count += 1;
+        let found = self.find_bonds_on_set(set);
+        let mut count = found.count;
+        // The active radius bonds of the set (+176, +52 is 0) count each, and the last one gives its r node.
+        let mut radius = None;
+        if let Some(list) = self.g_nodes[set].radius_bonds {
+            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                if !self.radius_bonds[h].passive {
+                    count += 1;
+                    radius = Some(self.radius_bonds[h].r_node);
+                }
+            }
         }
         if count == 0 {
             return true;
         }
         if kind == SetKind::UniScalable {
-            // 0x73a090: N more than 1, or no renormalised bond (`find_bonds_on_set` gives it only with a scalable
-            // renormalised bond, which [`Self::scalable_bonds_on_set`] stops at), goes to the numeric compute. The
-            // centre (+672, else +680) and the direction of the set that the function reads first are not used on
-            // that path.
-            return self.compute_ani_scalable_set_numerically(set, args, centre_fixed);
+            // 0x73a090: N more than 1, or no renormalised bond, goes to the numeric compute. The centre (+672, else
+            // +680) and the direction of the set that the function reads first are used only on the path of the
+            // renormalised bond.
+            if count != 1 || found.renormalised.is_none() {
+                return self.compute_ani_scalable_set_numerically(set, args, centre_fixed);
+            }
+            not_ported(
+                "the transform of a uni-scalable set from its renormalised bond (scaling_from_*_split, 0x73a020)",
+                0x73_a090,
+            );
+        }
+        let transform = transform_from_bonds(&found, count, radius.is_some(), |h| {
+            self.d_nodes[self.bonds[h].d_node].flags & 0x20 != 0
+        });
+        // The scale starts at 1.0, or at the value of the last radius r node of the set (slot 40, then
+        // `DCM2_dimension_data::value`).
+        let scale = radius.map_or(1.0, |r| self.r_nodes[r].data.value());
+        if found.internal.is_some() {
+            not_ported(
+                "find_scaling_from_internal_bond of compute_set_with_centre (0x736440)",
+                0x73_72e0,
+            );
+        }
+        if found.renormalised.is_some() {
+            not_ported(
+                "find_scaling_from_renormalised_bond of compute_set_with_centre (0x736610)",
+                0x73_72e0,
+            );
+        }
+        // `min_scaling` (0x967240) is 100 times the angular resolution, with `comisd` and `ja` (0x737451).
+        if self.globals.resolutions.angular * 100.0 > scale.abs() {
+            self.g_nodes[set].flags |= SCALE_TOO_SMALL;
+            return false;
+        }
+        if !transform {
+            not_ported(
+                "compute_scalable_set_numerically of compute_set_with_centre (0x737180)",
+                0x73_72e0,
+            );
         }
         not_ported(
-            "the transform of compute_set_with_centre from the bonds on the set (0x7372e0)",
+            "the transform of compute_set_with_centre from the angle, the minimum distance, and the position bonds \
+             (0x736750, 0x736990, 0x736bb0)",
             0x73_72e0,
         );
     }
 
-    /// The count of `find_bonds_on_set` of a scalable set (0x735a90) or of a uni-scalable set (0x7382c0). O(m · b).
+    /// `find_bonds_on_set` of a scalable set (`DCM2_scalable_set_g_node::find_bonds_on_set`, 0x735a90) or of a
+    /// uni-scalable set (`DCM2_uni_scalable_set_g_node::find_bonds_on_set`, 0x7382c0). O(m · b).
     ///
-    /// Each member, from the head, with a really active bond (a scalable set: `no_really_active_d_or_r`, a
-    /// uni-scalable set: `no_really_active`) counts each d node of its active bonds one time, if it has no bit 1 of
-    /// +296 and is not on a curve length. The member of a scalable set then counts the r node of each of its active
-    /// radius bonds one time.
+    /// Each member, from the head:
     ///
-    /// # Panics
-    ///
-    /// For a member with a scalable renormalised bond (`DCM2_g_node::scalable_renormalised_bond`, 0x8fcd80).
-    fn scalable_bonds_on_set(&self, set: Id<GNode>) -> i32 {
+    /// 1. A scalable renormalised bond R ([`Self::scalable_renormalised_bond`]) whose two bonds are active (+52 is 0)
+    ///    counts R one time, and no other bond of the member. R is the renormalised bond of the result if the
+    ///    distance partner of R (0x408260) has the set `set`.
+    /// 2. Else a member with a really active bond (a scalable set: `no_really_active_d_or_r`, a uni-scalable set:
+    ///    `no_really_active`) counts each d node D of its active bonds one time, if D has no bit 1 of +296 and is not
+    ///    on a curve length. The last D of each class is kept:
+    ///    - A scalable set: an angle (the type 49, or slot 204 `angle(true)`) is the angle bond, a D within the set
+    ///      (slot 263) is the internal node, a position bond (a COINCIDENT with bit 0x20 and a point partner with a
+    ///      fixed p node, or a COINCIDENT or a type 78 with bit 0 or the bit 0x20 and a point partner, the first one)
+    ///      is the position bond, and a minimum d node of a point and a point partner is the minimum bond.
+    ///    - A uni-scalable set: a D within the set is the internal node, an angle (slot 204 `angle(true)`) is the
+    ///      angle bond, and a COINCIDENT with a point partner is the position bond if its p node is fixed (bit 0x20),
+    ///      or else if the partner is fixed (+140 is 0) and the member is a point.
+    /// 3. The member of a scalable set then counts the r node of each of its active radius bonds one time, and the
+    ///    last one is the internal node.
+    fn find_bonds_on_set(&self, set: Id<GNode>) -> BondsOnSet {
         let scalable = self.app_set_data(set).kind == SetKind::Scalable;
         let mut seen_d = std::collections::HashSet::new();
         let mut seen_r = std::collections::HashSet::new();
-        let mut count = 0;
+        let mut found = BondsOnSet::default();
+        let point = |g: Id<GNode>| self.geometry(g).kind.0 == 0;
         for m in self.set_members(set) {
-            if self.scalable_renormalised_bond(set, m) {
-                not_ported("find_bonds_on_set of a scalable renormalised bond", 0x73_5a90);
+            if let Some(r) = self.scalable_renormalised_bond(set, m)
+                && self.d_nodes[r].bonds.iter().all(|&h| !self.bonds[h].passive)
+            {
+                if seen_d.insert(r) {
+                    found.count += 1;
+                    let [a, b] = self.d_nodes[r].bonds.map(|h| self.bonds[h].g_node);
+                    let partner = if b == m {
+                        Some(a)
+                    } else if a == m {
+                        Some(b)
+                    } else {
+                        None
+                    };
+                    if partner.and_then(|g| self.my_set(g)) == Some(set) {
+                        found.renormalised = Some(r);
+                    }
+                }
+                continue;
             }
             let active = if scalable {
                 !self.no_really_active(m) || self.has_active_radius_bond(m)
             } else {
                 !self.no_really_active(m)
             };
-            if active {
-                for h in self.active_bonds(m) {
-                    let d = self.bonds[h].d_node;
-                    if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 || self.on_curve_length(d) {
-                        continue;
+            if !active {
+                continue;
+            }
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 || self.on_curve_length(d) || !seen_d.insert(d) {
+                    continue;
+                }
+                found.count += 1;
+                let node = &self.d_nodes[d];
+                let (kind, flags) = (node.kind.0, node.flags);
+                let partner = self.other_node(h);
+                let fixed_p_node = || {
+                    self.parameter_node_of_bond(m, h)
+                        .is_some_and(|p| self.p_nodes.nodes[p].fixed.0 == 0)
+                };
+                if scalable {
+                    if kind == 49 || self.d_angle_true(d) {
+                        found.angle = Some(h);
+                    } else if self.within_set(d) {
+                        found.internal = Some(InternalNode::D(d));
+                    } else if kind == 6 && flags & 0x20 != 0 && point(partner) {
+                        if fixed_p_node() {
+                            found.position = Some(h);
+                        }
+                    } else if (flags & 1 != 0 || kind == 78) && point(partner) && found.position.is_none() {
+                        found.position = Some(h);
+                    } else if self.is_a_minimum(d) && point(m) && point(partner) {
+                        found.minimum = Some(h);
                     }
-                    if seen_d.insert(d) {
-                        count += 1;
+                } else if self.within_set(d) {
+                    found.internal = Some(InternalNode::D(d));
+                } else if self.d_angle_true(d) {
+                    found.angle = Some(h);
+                } else if kind == 6 && point(partner) {
+                    let position = if flags & 0x20 != 0 {
+                        fixed_p_node()
+                    } else {
+                        self.g_nodes[partner].fixed.0 == 0 && point(m)
+                    };
+                    if position {
+                        found.position = Some(h);
                     }
                 }
             }
@@ -388,26 +492,230 @@ impl<F: Application> System<F> {
                     .into_iter()
                     .take(n)
                 {
-                    if seen_r.insert(self.radius_bonds[h].r_node) {
-                        count += 1;
+                    let r = self.radius_bonds[h].r_node;
+                    if seen_r.insert(r) {
+                        found.count += 1;
+                        found.internal = Some(InternalNode::R(r));
                     }
                 }
             }
         }
-        count
+        found
     }
 
-    /// `true` if `DCM2_g_node::scalable_renormalised_bond()` (0x8fcd80) of the member `m` of the non-rigid set `set`
-    /// gives a d node: a bond of `m`, from the head, whose partner is in `set`, whose d node is directed (slot 82),
-    /// and whose type is 0 or 43, or 1 for a uni- or a bi-scalable set. O(b).
-    fn scalable_renormalised_bond(&self, set: Id<GNode>, m: Id<GNode>) -> bool {
+    /// `DCM2_d_node::angle(true)` (slot 204): the base function (0x3fe120) also accepts the types 49 and 73. A rigid
+    /// star d node (0x9cb970) ignores the argument. O(1).
+    fn d_angle_true(&self, d: Id<DNode>) -> bool {
+        if self.rigid_star_data_of_d(d).is_some() {
+            return self.slot_204_angle(d);
+        }
+        matches!(self.d_nodes[d].kind.0, 49 | 73) || self.slot_204_angle(d)
+    }
+
+    /// `DCM2_g_node::scalable_renormalised_bond()` (0x8fcd80) of the member `m` of the non-rigid set `set`. O(b).
+    ///
+    /// A set of the type 10 gives `None`. Else the first bond of `m`, from the head, whose partner has the set `set`,
+    /// whose d node is renormalised (slot 82, [`Self::d_directed`]), and whose type is 0, 43, or 1 (the type 1 only
+    /// for a uni- or a bi-scalable set) gives slot 161 (`renormalise_d_node`) of its d node: the d node itself, because
+    /// slot 82 is `true` only for a `DCM2_renormalise_d_node` (0x3fe250 in its vtable, 0x3fe260 with the result null
+    /// in the vtable of `DCM2_d_node`).
+    fn scalable_renormalised_bond(&self, set: Id<GNode>, m: Id<GNode>) -> Option<Id<DNode>> {
+        if self.geometry(set).kind.0 == 10 {
+            return None;
+        }
         let ani = self.app_set_data(set).kind.anisotropic();
         let list = self.g_nodes[m].bonds;
-        nodes_of(&self.bonds, &self.bond_lists, list).into_iter().any(|h| {
+        nodes_of(&self.bonds, &self.bond_lists, list).into_iter().find_map(|h| {
             let d = self.bonds[h].d_node;
             let partner = self.other_node(h);
             let t = self.d_nodes[d].kind.0;
-            self.my_set(partner) == Some(set) && self.d_directed(d) && (t == 0 || t == 43 || (ani && t == 1))
+            (self.my_set(partner) == Some(set) && self.d_directed(d) && (t == 0 || t == 43 || (ani && t == 1)))
+                .then_some(d)
         })
+    }
+}
+
+/// The decision of `DCM2_scalable_set_g_node::compute_set_with_centre` (0x7372e0) between the transform from the bonds
+/// on the set (`true`) and the numeric compute (`false`). `count` is the count of the bonds on the set and of the active
+/// radius bonds of the set, and `radius` tells if the set has an active radius bond. `coincident_with_p_node` gives bit
+/// 0x20 of +296 of the d node of a bond. O(1).
+///
+/// With a renormalised bond: one bond, or two bonds with an angle or a position bond, or three bonds (the third
+/// case). Without a renormalised bond, one bond gives `true` if it is internal, an angle, a radius, or a position bond.
+/// Two bonds give `true` for an internal and an angle bond, or for an angle bond and a radius, else they need a
+/// position bond and an angle bond or a radius. The third case, for three bonds or more: an angle bond, three bonds,
+/// and a position bond with bit 0x20 or with a radius or a minimum distance bond.
+fn transform_from_bonds(
+    found: &BondsOnSet,
+    count: i32,
+    radius: bool,
+    coincident_with_p_node: impl Fn(Id<Bond>) -> bool,
+) -> bool {
+    let (angle, position) = (found.angle.is_some(), found.position.is_some());
+    // LABEL_50 (0x7372e0): a position bond, and a radius (v14) or an angle bond.
+    let label_50 = |v14: bool| position && (v14 || angle);
+    // LABEL_10: an angle bond and three bonds, then a position bond with bit 0x20, a radius (v14), or a minimum
+    // distance bond.
+    let label_10 = |v14: bool| {
+        angle
+            && count == 3
+            && found
+                .position
+                .is_some_and(|h| coincident_with_p_node(h) || v14 || found.minimum.is_some())
+    };
+    if found.renormalised.is_some() {
+        return match count {
+            1 => true,
+            2 => angle || position,
+            _ => label_10(true),
+        };
+    }
+    if count == 1 {
+        return found.internal.is_some() || angle || radius || position;
+    }
+    if count != 2 {
+        return label_10(radius);
+    }
+    match (found.internal.is_some(), angle) {
+        (true, true) => true,
+        (false, true) if radius => true,
+        _ => label_50(radius),
+    }
+}
+
+/// Bit 20 of the flag word +488 of a scalable set: `compute_set_with_centre` (0x7372e0) found a scale that is less
+/// than `min_scaling`, or no scale from the renormalised bond.
+const SCALE_TOO_SMALL: u32 = 0x10_0000;
+
+/// The node of the internal bond of `find_bonds_on_set`: a d node within the set, or the r node of a radius bond.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InternalNode {
+    /// A d node within the set (slot 263)
+    D(Id<DNode>),
+    /// The r node of an active radius bond of a member
+    R(Id<RNode>),
+}
+
+/// The outputs of `find_bonds_on_set` (0x735a90, 0x7382c0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BondsOnSet {
+    /// The result: the count of the d nodes and the r nodes on the set
+    count: i32,
+    /// The renormalised bond whose distance partner is in the set (the first output)
+    renormalised: Option<Id<DNode>>,
+    /// The internal node (the second output)
+    internal: Option<InternalNode>,
+    /// The angle bond (the third output)
+    angle: Option<Id<Bond>>,
+    /// The position bond (the fourth output)
+    position: Option<Id<Bond>>,
+    /// The minimum distance bond (the fifth output, only for a scalable set)
+    minimum: Option<Id<Bond>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BondsOnSet, InternalNode, transform_from_bonds};
+    use crate::model::arena::Arena;
+    use crate::system::nodes::{Bond, DNode};
+
+    /// A bond id for the fixture. The decision reads only the presence of the bonds.
+    fn bond() -> crate::model::arena::Id<Bond> {
+        Arena::<Bond>::new().next_id()
+    }
+
+    /// Return the decision with no bit 0x20 on the position bond.
+    fn decide(found: &BondsOnSet, radius: bool) -> bool {
+        transform_from_bonds(found, found.count, radius, |_| false)
+    }
+
+    #[test]
+    fn one_bond_gives_the_transform_for_each_class_but_an_unknown_bond() {
+        let unknown = BondsOnSet {
+            count: 1,
+            ..BondsOnSet::default()
+        };
+        assert!(!decide(&unknown, false));
+        assert!(decide(&unknown, true));
+        for found in [
+            BondsOnSet {
+                angle: Some(bond()),
+                ..unknown
+            },
+            BondsOnSet {
+                position: Some(bond()),
+                ..unknown
+            },
+            BondsOnSet {
+                internal: Some(InternalNode::D(Arena::<DNode>::new().next_id())),
+                ..unknown
+            },
+        ] {
+            assert!(decide(&found, false));
+        }
+    }
+
+    #[test]
+    fn two_bonds_need_an_angle_with_a_position_an_internal_node_or_a_radius() {
+        let angle = BondsOnSet {
+            count: 2,
+            angle: Some(bond()),
+            ..BondsOnSet::default()
+        };
+        assert!(!decide(&angle, false));
+        assert!(decide(&angle, true));
+        assert!(decide(
+            &BondsOnSet {
+                position: Some(bond()),
+                ..angle
+            },
+            false
+        ));
+        let position = BondsOnSet {
+            angle: None,
+            position: Some(bond()),
+            ..angle
+        };
+        assert!(!decide(&position, false));
+        assert!(decide(&position, true));
+    }
+
+    #[test]
+    fn three_bonds_need_an_angle_and_a_position_bond_with_a_scale_source() {
+        let found = BondsOnSet {
+            count: 3,
+            angle: Some(bond()),
+            position: Some(bond()),
+            ..BondsOnSet::default()
+        };
+        assert!(!decide(&found, false));
+        assert!(transform_from_bonds(&found, 3, false, |_| true));
+        assert!(decide(&found, true));
+        assert!(decide(
+            &BondsOnSet {
+                minimum: Some(bond()),
+                ..found
+            },
+            false
+        ));
+        assert!(!decide(&BondsOnSet { count: 4, ..found }, true));
+    }
+
+    #[test]
+    fn a_renormalised_bond_with_two_bonds_needs_an_angle_or_a_position_bond() {
+        let found = BondsOnSet {
+            count: 2,
+            renormalised: Some(Arena::<DNode>::new().next_id()),
+            ..BondsOnSet::default()
+        };
+        assert!(!decide(&found, true));
+        assert!(decide(&BondsOnSet { count: 1, ..found }, false));
+        assert!(decide(
+            &BondsOnSet {
+                position: Some(bond()),
+                ..found
+            },
+            false
+        ));
     }
 }
