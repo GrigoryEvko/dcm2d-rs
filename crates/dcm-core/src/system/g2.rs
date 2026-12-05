@@ -93,6 +93,33 @@ impl G2Globals {
     }
 }
 
+impl<F> System<F> {
+    /// The g2 globals of the partition `p` with no change of the active partition: the values of [`System::globals`]
+    /// for the active partition, else the saved values, or the values of a new partition ([`G2Globals::new`]). O(1).
+    #[must_use]
+    pub fn partition_g2(&self, p: Id<Partition>) -> G2Globals {
+        if p == self.g2_owner {
+            G2Globals::save(&self.globals)
+        } else {
+            self.partitions[p]
+                .g2
+                .unwrap_or_else(|| G2Globals::new(&self.globals.resolutions))
+        }
+    }
+
+    /// Write the apply-transforms state (g2 globals +0) of the partition `p` with no change of the active partition
+    /// (`DCM2_g2_globals::set_apply_transforms`, 0x5a6570, on the g2 globals of `p`). O(1).
+    pub fn set_partition_apply_state(&mut self, p: Id<Partition>, state: ApplyState) {
+        if p == self.g2_owner {
+            self.globals.apply_state = state;
+        } else {
+            let mut g2 = self.partition_g2(p);
+            g2.apply_state = state;
+            self.partitions[p].g2 = Some(g2);
+        }
+    }
+}
+
 impl<F: Application> System<F> {
     /// Make the g2 globals of the partition `p` the active values in [`System::globals`]. O(1).
     ///

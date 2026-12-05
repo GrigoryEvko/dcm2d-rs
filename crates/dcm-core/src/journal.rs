@@ -81,9 +81,18 @@ const MATHS_FRU_ON: u32 = 32;
 /// The bit `DCM_JOU_OPT_FLUSH_OFF`.
 const FLUSH_OFF: u32 = 64;
 
-/// The keys of the options in the order of the option table that `fake_state` walks (measured in a journal: 10440,
-/// 10180, 10200, 10040, 17703). The order of the other keys is not known.
-const OPTION_ORDER: [i32; 5] = [10440, 10180, 10200, 10040, 17703];
+/// The keys of the options in the order of the option table that `fake_state` walks with `D3U_option_table_iter`
+/// (0x32f820, 0x32f7a0): the buckets from 0, and the chain of each bucket. The table (manager globals +120, then +8)
+/// has 163 buckets and 80 entries. Measured with `gdb` at `fake_state` (0x39b8a0) in a journal scenario; the order
+/// agrees with the measured journal lines 10440, 10180, 10200, 10040, and 17703.
+const OPTION_ORDER: [i32; 80] = [
+    10270, 10110, 10600, 10275, 10440, 10280, 10120, 10610, 1_000_510, 10290, 17301, 17302, 10130, 17303, 1_000_520,
+    10300, 17801, 10140, 17802, 17803, 1_000_530, 10310, 10150, 10320, 1_038_200, 10160, 1_000_550, 10000, 17501,
+    10330, 1_038_700, 10170, 1_000_560, 10010, 10500, 1_000_400, 10340, 10180, 1_000_570, 1_000_571, 10020, 10510,
+    10350, 10190, 1_000_580, 17201, 10030, 1_038_400, 10200, 1_000_100, 1_000_590, 17701, 10040, 17702, 17703, 10370,
+    10210, 10050, 10380, 1_038_100, 10060, 10390, 17401, 17402, 10230, 17403, 10070, 1_038_600, 10400, 1_000_300,
+    10240, 10080, 10410, 10250, 10090, 10420, 1_038_300, 10260, 10100, 10430,
+];
 
 /// The backdoors `DCM2_*` with a port of their lines that are not in [`crate::system::backdoors::SystemInt`] and
 /// [`crate::system::backdoors::SystemOnly`] (refer to [`backdoor`]).
@@ -237,6 +246,20 @@ pub fn api_line<F>(s: &System<F>, name: &str) {
         !journaller.is_open(),
         "the journal lines of the API call {name} (dimension_system) have no port (task B.7, part a)"
     );
+}
+
+/// Run `work` as the API call `name` whose lines a caller writes: the first line with the tokens of `first`, the
+/// work, and the second line with the tokens of `second`. It is for a layer above the core, which has the
+/// pointers of the nodes and the arguments of the C function. The call takes its line number at the start, thus the
+/// caller must not call [`api_guard`] for it.
+pub fn api_call<F, R>(
+    s: &mut System<F>,
+    name: &'static str,
+    first: impl FnOnce(&mut Line<'_>),
+    work: impl FnOnce(&mut System<F>) -> R,
+    second: impl FnOnce(&mut Line<'_>, &R),
+) -> R {
+    api(s, name, first, work, second)
 }
 
 /// Run `work` as the API call `name`: the first line with the tokens of `first`, the work, and the second line with the
@@ -442,18 +465,15 @@ const MACHINE_LINES: &str = "#\n# Platform: the Rust port dcm-rs\n#\n";
 ///
 /// # Panics
 ///
-/// For `DCM_JOU_OPT_XMIT_START` with a model with nodes, for an option with no known place in the option table, and
-/// for `DCM_JOU_OPT_MATHS_FRU_ON`: these parts have no port (task B.7).
+/// For an option with no known place in the option table and for `DCM_JOU_OPT_MATHS_FRU_ON`: these parts have no
+/// port (task B.7). With `DCM_JOU_OPT_XMIT_START` and a model with nodes, where the transmit section `start_journal`
+/// panics ([`System::xmit_into_journal`]).
 fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool) {
     let text = String::from_utf8_lossy(name).into_owned();
     let journaller = s.app.journaller().clone();
     assert!(
         options & MATHS_FRU_ON == 0,
         "the journal of the maths frustum has no port (task B.7, part a)"
-    );
-    assert!(
-        options & XMIT == 0,
-        "the transmit sections of the journal (DCM_JOU_OPT_XMIT, xmit_into_journal 0x699790) have no port (task B.7, part b)"
     );
     if let Some(call) = journaller.guessed() {
         panic!(
@@ -466,8 +486,8 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
         "fake_state (0x39b8a0): the entry DCM_set_behaviour_version of a behaviour version that is not the build version \
          has no port (task B.7, part a)"
     );
-    let out: Box<dyn std::io::Write + Send> = if name.is_empty() {
-        Box::new(std::io::sink())
+    let file = if name.is_empty() {
+        JournalFile::null()
     } else {
         let append = journaller.opened_before(&text);
         let file = OpenOptions::new()
@@ -477,11 +497,11 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
             .truncate(!append)
             .open(&text);
         match file {
-            Ok(file) => Box::new(file),
+            Ok(file) => JournalFile::new(Box::new(file), options & FLUSH_OFF == 0),
             Err(_) => return,
         }
     };
-    journaller.open(&text, JournalFile::new(out, options & FLUSH_OFF == 0));
+    journaller.open(&text, file);
     journaller.set_frustum(options & FRU_OFF == 0);
     journaller.with_file(|file| {
         file.write_string("# DCM journal file. Copyright 2025 Siemens.\n");
@@ -511,17 +531,23 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
     api(s, "DCM_dimension_system", write, |_| (), |l, ()| write(l));
     let counts = node_counts(s);
     if counts.iter().any(|&count| count > 0) {
+        // Each line is one `D3U_journaller::write_string`: the wrapper writes its bytes at the end of each line.
         let [g, d, r, e] = counts;
-        let text = format!(
-            "# The initial state of this DCM is non-empty.\n# Number of geometry nodes: {g}\n# Number of dimension \
-             nodes: {d}\n# Number of radius nodes: {r}\n# Number of equation nodes: {e}\n"
-        );
-        journaller.with_file(|file| file.write_string(&text));
-        assert!(
-            !start_section,
-            "jou_init (0x39b620): the transmit section of DCM_JOU_OPT_XMIT_START (xmit_into_journal 0x699790) has no \
-             port (task B.7, part b)"
-        );
+        let lines = [
+            "# The initial state of this DCM is non-empty.\n".to_owned(),
+            format!("# Number of geometry nodes: {g}\n"),
+            format!("# Number of dimension nodes: {d}\n"),
+            format!("# Number of radius nodes: {r}\n"),
+            format!("# Number of equation nodes: {e}\n"),
+        ];
+        journaller.with_file(|file| {
+            for line in &lines {
+                file.write_string(line);
+            }
+        });
+        if start_section {
+            s.xmit_into_journal(crate::journal_xmit::XmitSection::StartJournal);
+        }
     }
     fake_state(s);
 }
@@ -1188,16 +1214,6 @@ mod tests {
         // Each stop comes before the file opens, thus the test makes no file.
         let name = c"/nonexistent-directory/a.jou";
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
-        let text = panic_text(|| {
-            let _ = journal_by_name(&mut s, Some(name), 3, 0);
-        })
-        .expect("a stop for XMIT");
-        assert!(text.contains("transmit sections"), "{text}");
-        let text = panic_text(|| {
-            let _ = journal_by_name(&mut s, Some(name), 5, 0);
-        })
-        .expect("a stop for XMIT_INC");
-        assert!(text.contains("transmit sections"), "{text}");
         let text = panic_text(|| {
             let _ = journal_by_name(&mut s, Some(name), 33, 0);
         })

@@ -430,9 +430,25 @@ impl<F: Application> AppFrustum<F> {
         self.app.equal_distance_dimension_parameter(d, g1, g2)
     }
 
+    /// `DCM2_application_frustum::ellipse_dimension_parameter(d, g, out)`: `DCM_ellipse_dimension_parameter ( %d %g
+    /// %out )`, the comment of the default, then `DCM_ellipse_dimension_parameter ( %d %g &value ) : TYPE`. The
+    /// library writes 0.0 into the output before the call, and the second line always gives its contents.
     pub(crate) fn ellipse_dimension_parameter(&self, d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64) {
-        self.unported("DCM_ellipse_dimension_parameter");
-        self.app.ellipse_dimension_parameter(d, g)
+        let mut call = self.frustum("DCM_ellipse_dimension_parameter");
+        let out = [0.0_f64; 1];
+        call.line(|l| {
+            l.pointer(d.addr()).pointer(g.addr()).pointer(out.as_ptr().addr());
+        });
+        self.default_comment(&call, "ellipse_dimension_parameter");
+        let answer = self.app.ellipse_dimension_parameter(d, g);
+        call.line(|l| {
+            l.pointer(d.addr())
+                .pointer(g.addr())
+                .contents_double(answer.1)
+                .returning()
+                .enumeration(texts::DCM_ellipse_parameter(answer.0.0), answer.0.0);
+        });
+        answer
     }
 }
 
@@ -467,9 +483,17 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// `DCM2_application_frustum::tangent_alignment` (0x5481b0): `DCM_tangent_alignment ( %d )`, the comment of the
+    /// default, then `DCM_tangent_alignment ( %d ) : ALIGNMENT` (the text of `DCM2_enum_to_string`, 0x667390).
     pub(crate) fn tangent_alignment(&self, d: AppPtr) -> ffi::DCM_tan_alignment {
-        self.unported("DCM_tangent_alignment");
-        self.app.tangent_alignment(d)
+        self.one_pointer(
+            "DCM_tangent_alignment",
+            d,
+            || self.app.tangent_alignment(d),
+            |l, r| {
+                l.enumeration(texts::DCM_tan_alignment(r.0), r.0);
+            },
+        )
     }
 
     pub(crate) fn normal_alignment(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> ffi::DCM_norm_alignment {
@@ -1001,14 +1025,34 @@ impl<F: Application> AppFrustum<F> {
         self.app.equation_type(e)
     }
 
+    /// Measured in the journals of the API profile: `DCM_equation_constant_value ( %e )`, then
+    /// `DCM_equation_constant_value ( %e ) : -1`.
     pub(crate) fn equation_constant_value(&self, e: AppPtr) -> f64 {
-        self.unported("DCM_equation_constant_value");
-        self.app.equation_constant_value(e)
+        self.one_pointer(
+            "DCM_equation_constant_value",
+            e,
+            || self.app.equation_constant_value(e),
+            |l, &value| {
+                l.double(value);
+            },
+        )
     }
 
+    /// Measured in the journals of the API profile: `DCM_equation_coefficient_value ( %e %v %c )`, then
+    /// `DCM_equation_coefficient_value ( %e %v %c ) : 1`.
     pub(crate) fn equation_coefficient_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> f64 {
-        self.unported("DCM_equation_coefficient_value");
-        self.app.equation_coefficient_value(e, v, c)
+        let mut call = self.frustum("DCM_equation_coefficient_value");
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(e.addr()).pointer(v.addr()).pointer(c.addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "equation_coefficient_value");
+        let value = self.app.equation_coefficient_value(e, v, c);
+        call.line(|l| {
+            write(l);
+            l.returning().double(value);
+        });
+        value
     }
 
     pub(crate) fn equation_residual(&self, e: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64) {
@@ -1064,10 +1108,10 @@ impl<F: Application> AppFrustum<F> {
         (m1, m2)
     }
 
-    /// Measured in the journals of the API profile for the default function (no application function):
-    /// `DCM_pattern_start_value ( %p %out )`, the comment of the default, then
-    /// `DCM_pattern_start_value ( %p %out ) : DCM_PATTERN_START_VALUE_DEFAULT`. The default does not write the output,
-    /// thus the second line has its pointer.
+    /// `DCM2_application_frustum::pattern_start_value(out, p)` (0x549990): `DCM_pattern_start_value ( %out %p )`,
+    /// the comment of the default, then `DCM_pattern_start_value ( %out %p ) : DCM_PATTERN_START_VALUE_DEFAULT`. The
+    /// output pointer comes first (the first argument of the callback). The default gives 0 and does not write the
+    /// output, thus the second line has its pointer.
     ///
     /// # Panics
     ///
@@ -1082,13 +1126,17 @@ impl<F: Application> AppFrustum<F> {
         );
         let out = [0.0_f64; 1];
         let write = |l: &mut d3u::journal::Line<'_>| {
-            l.pointer(pattern.addr()).pointer(out.as_ptr().addr());
+            l.pointer(out.as_ptr().addr()).pointer(pattern.addr());
         };
         call.line(write);
         self.default_comment(&call, "pattern_start_value");
         let answer = self.app.pattern_start_value(pattern);
         call.line(|l| {
-            write(l);
+            if answer.0.0 == 0 {
+                write(l);
+            } else {
+                l.contents_double(answer.1).pointer(pattern.addr());
+            }
             l.returning()
                 .enumeration(texts::DCM_pattern_start_value_return(answer.0.0), answer.0.0);
         });
@@ -1153,9 +1201,43 @@ impl<F: Application> AppFrustum<F> {
         self.app.resolve_zero_diamond(g1, g2, g3, g4, diamond)
     }
 
+    /// `DCM2_application_frustum::get_scaling_centre(set, out)` (0x550940): `DCM_scaling_centre ( %set %out )`, then
+    /// for the answers 0 and 1 `DCM_scaling_centre ( %set %out ) : DCM_SCALING_CENTRE_ORIGIN` (or `_DEFAULT`). With
+    /// no function of the application, the library uses a default of its own (the origin, or the default with option
+    /// 10210), which writes no comment. Another answer writes no second line.
+    ///
+    /// # Panics
+    ///
+    /// For the answer 2 (`DCM_SCALING_CENTRE_SPECIFIED`) in an open journal: the line of the contents of the output
+    /// pointer is not measured (task B.7, part a).
     pub(crate) fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
-        self.unported("DCM_scaling_centre");
-        self.app.scaling_centre(set)
+        let mut call = self.frustum("DCM_scaling_centre");
+        let out = [0_usize; 1];
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(set.addr()).pointer(out.as_ptr().addr());
+        };
+        call.line(write);
+        let answer = self.app.scaling_centre(set);
+        let text = match answer.0.0 {
+            0 => Some("DCM_SCALING_CENTRE_ORIGIN"),
+            1 => Some("DCM_SCALING_CENTRE_DEFAULT"),
+            2 => {
+                assert!(
+                    !call.writes(),
+                    "the journal line of DCM_scaling_centre with a specified centre (the contents of the output \
+                     pointer) is not measured (task B.7, part a)"
+                );
+                None
+            }
+            _ => None,
+        };
+        if let Some(text) = text {
+            call.line(|l| {
+                write(l);
+                l.returning().token(text);
+            });
+        }
+        answer
     }
 
     pub(crate) fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {

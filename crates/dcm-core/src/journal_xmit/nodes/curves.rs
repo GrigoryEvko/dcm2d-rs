@@ -134,6 +134,19 @@ impl<F: Application> Writer<'_, '_, F> {
     ///
     /// For the code 2 with a geometry: the g node of the application pointer has no port (task B.7, part b).
     fn scaling_centre(&mut self, g: Id<GNode>) {
+        if !self.asks() {
+            // With the byte +146 clear, the cached centre of the node data (+56) and its code (+64): no question. The
+            // spline of the port keeps no centre (its cache stops in `update_scaling_centre_cache`), and a conic keeps
+            // its centre g node.
+            let cached = self.s.geometry(g).kind == GeometryKind::CONIC && {
+                let conic = self.s.conic(g);
+                conic.scaling_code == CENTRE_GEOMETRY && conic.scaling_centre.is_some()
+            };
+            if cached {
+                not_ported("the FSCALING_CENTRE TAG of a curve with a cached scaling centre geometry");
+            }
+            return;
+        }
         if self.s.system_node(g) {
             return;
         }
@@ -511,6 +524,9 @@ impl<F: Application> Writer<'_, '_, F> {
     /// base (slot 304, both `false` in the port) gives [`Self::write_parametric`], then `write_g_node_common`, the tag
     /// of the `CLASS DEBUG_PARAMETRIC` for the node, and the separator.
     pub(super) fn parametric_node(&mut self, g: Id<GNode>) {
+        if !self.asks() {
+            not_ported("write_parametric (0x345070) of a parametric curve in a transmit section of the journal");
+        }
         self.write_parametric(g);
         self.write_common(g);
         self.set_tag(Tagged::G(g), self.tag - 1);

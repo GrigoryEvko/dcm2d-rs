@@ -330,6 +330,9 @@ impl<F: Application> System<F> {
     fn evaluate_stack(&mut self, stack: &[Id<Partition>], nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(stack, ManagerCall::EVALUATE, FULL_MASK);
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartEval);
+        }
         // The solve of the inequalities has no port (task B.2).
         self.stop_at_equation_solve();
         let lists = self.listed_by_partition(stack, nodes);
@@ -347,6 +350,10 @@ impl<F: Application> System<F> {
                 self.depths_from_driving = byte_56;
                 return EvaluationType::EvalAborted;
             }
+        }
+        // The original tests the journal options again: the sections can change during the solves.
+        if self.journalling_xmits() {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndEval);
         }
         self.output_data(stack);
         self.depths_from_driving = byte_56;
@@ -457,10 +464,16 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return self.last_result;
         }
-        // The checker. `mode_changed` goes only to the journal marker of task B.7.
+        // The checker. A checker with other arguments and another solving mode gives `mode_changed` (v97), which only
+        // the test of the transmit section of the journal reads.
+        let mut mode_changed = false;
         let checker = match self.re_evaluate_checker.take() {
             Some(c) if c.verify_state(nodes, flag, mode) => c,
-            _ => ReEvaluateChecker::new(nodes, flag, mode),
+            Some(c) => {
+                mode_changed = c.mode != mode;
+                ReEvaluateChecker::new(nodes, flag, mode)
+            }
+            None => ReEvaluateChecker::new(nodes, flag, mode),
         };
         let count = checker.count + 1;
         self.re_evaluate_checker = Some(ReEvaluateChecker { count, ..checker });
@@ -490,7 +503,7 @@ impl<F: Application> System<F> {
         };
         self.unlock_partition_statuses(&stack);
         let kept = self.re_evaluate_kept_nodes(nodes, &stack, listed_partitions);
-        let result = self.re_evaluate_stack(&stack, skipped, &kept, flag, mode);
+        let result = self.re_evaluate_stack(&stack, skipped, &kept, flag, mode, mode_changed);
         self.lock_partition_statuses(&stack);
         result
     }
@@ -514,9 +527,10 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// The steps of [`Self::re_evaluate_internal`] on the stack: the last commands, the refresh, the solves, and the
-    /// output. `skipped` is the count of the partitions that stay out of the stack. `kept` holds the listed nodes that
-    /// the filter of [`Self::re_evaluate_internal`] keeps.
+    /// The steps of [`Self::re_evaluate_internal`] on the stack: the last commands, the refresh, the transmit section
+    /// `start_re_eval` of the journal ([`Self::re_evaluate_xmits`] with `mode_changed`), the solves, the section
+    /// `end_re_eval` after a start section, and the output. `skipped` is the count of the partitions that stay out of
+    /// the stack. `kept` holds the listed nodes that the filter of [`Self::re_evaluate_internal`] keeps.
     fn re_evaluate_stack(
         &mut self,
         stack: &[Id<Partition>],
@@ -524,6 +538,7 @@ impl<F: Application> System<F> {
         kept: &[Id<GNode>],
         flag: bool,
         mode: SolvingMode,
+        mode_changed: bool,
     ) -> EvaluationType {
         for &p in stack {
             if !self.next_re_evaluate_type(p, mode) {
@@ -532,6 +547,10 @@ impl<F: Application> System<F> {
         }
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(stack, ManagerCall::RE_EVALUATE, FULL_MASK);
+        let sections = self.re_evaluate_xmits(mode_changed);
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartReEval);
+        }
         let lists = self.listed_by_partition(stack, kept);
         let byte_56 = self.depths_from_driving;
         if !kept.is_empty() {
@@ -561,6 +580,9 @@ impl<F: Application> System<F> {
             .collect();
         let total = skipped + counted.len();
         let reused = skipped + counted.iter().filter(|&&b| b).count();
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndReEval);
+        }
         self.output_data(stack);
         self.last_result = match reused {
             0 => EvaluationType::FullEval,
@@ -715,6 +737,11 @@ impl<F: Application> System<F> {
         }
         let output = self.stack_partitions();
         self.update_cache(&output, ManagerCall::OLD_RE_EVALUATE, FULL_MASK);
+        // The test of the transmit section has no mode change in `old_re_evaluate` (0x69ede0).
+        let sections = self.re_evaluate_xmits(false);
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::StartReEval);
+        }
         let lists = self.listed_by_partition(order, nodes);
         let byte_56 = self.depths_from_driving;
         if !nodes.is_empty() {
@@ -735,6 +762,9 @@ impl<F: Application> System<F> {
             }
         }
         self.depths_from_driving = byte_56;
+        if sections {
+            self.xmit_into_journal(crate::journal_xmit::XmitSection::EndReEval);
+        }
         self.output_data(&output);
         let all = reused != 0 && counted <= reused;
         self.last_result = match reused {

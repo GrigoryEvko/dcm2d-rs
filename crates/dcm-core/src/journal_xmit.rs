@@ -219,6 +219,25 @@ pub fn write_header(lines: &mut Lines<'_>, resolutions: &Resolutions, command: i
     }
 }
 
+/// The source of the values that the writer reads: the argument `query` of `debug_xmit_ostream` (0x694160), which
+/// `set_lists` (0x34a010) keeps in the byte +172 of the writer.
+///
+/// The node writers copy the byte into the manager globals byte +146 during their walks. Each value reader of the
+/// library tests that byte: with the byte set, a geometry or a dimension of the application asks the frustum, and
+/// with the byte clear, it reads its own data (the cache of a geometry, the cached fields of a dimension). The
+/// writers also give the apply-transforms state of the walks: `xmit_gnodes` (0x348be0), `xmit_rnodes` (0x33ef30),
+/// and `xmit_enodes` (0x3449d0) make a `DCM2_apply_transforms` with the state 0 for a query, and with the present
+/// state of the g2 globals for no query.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// The query of `DCM_debug_xmit`: the frustum for the values of the application, and the state 0. The port reads
+    /// the internal values of each partition in the state 0.
+    Query,
+    /// No query, for the transmit sections of the journal (`xmit_into_journal`, 0x699790): the data of the library,
+    /// in the present state of the g2 globals of the partition of each node.
+    Present,
+}
+
 /// `DCM2_idim_sys_manager::debug_xmit(name, n, query, flush, not_configure_view)` (0x699be0): open the file `name`
 /// for output, and write the model with [`debug_xmit_ostream`].
 ///
@@ -229,15 +248,160 @@ pub fn write_header(lines: &mut Lines<'_>, resolutions: &Resolutions, command: i
 ///
 /// Refer to [`debug_xmit_ostream`].
 pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, query: bool, flush: bool) -> bool {
+    let source = if query { Source::Query } else { Source::Present };
     match std::fs::File::create(Path::new(OsStr::from_bytes(name.to_bytes()))) {
         Ok(file) => {
             let mut out = BufWriter::new(file);
-            let written = debug_xmit_ostream(s, &mut out, n, query, flush, false, true);
+            let written = debug_xmit_ostream(s, &mut out, n, source, flush);
             // The original closes the `filebuf` and ignores its result.
             let _ = out.flush();
             written
         }
-        Err(_) => debug_xmit_ostream(s, &mut std::io::sink(), n, query, flush, false, true),
+        Err(_) => debug_xmit_ostream(s, &mut std::io::sink(), n, source, flush),
+    }
+}
+
+/// A transmit section of the journal: the values of `D3U_xmit_in_jou` that the port writes. The value is the
+/// argument of `D3U_journal_file::write_xmit` (0xb6bb60), which gives the name of the section.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(i32)]
+pub enum XmitSection {
+    /// `start_eval`: `evaluate_internal` (0x69e5a0) after the refresh
+    StartEval = 0,
+    /// `end_eval`: `evaluate_internal` after the solves, before the output
+    EndEval = 1,
+    /// `start_re_eval`: `re_evaluate_internal` (0x69f3e0) and `old_re_evaluate` (0x69ede0) after the refresh
+    StartReEval = 2,
+    /// `end_re_eval`: the two re-evaluate functions after the solves, before the output
+    EndReEval = 3,
+    /// `start_move_eval`: `move_and_evaluate` (0x69df50) after the refresh
+    StartMoveEval = 4,
+    /// `end_move_eval`: `move_and_evaluate` after the solves
+    EndMoveEval = 5,
+    /// `start_dyn_eval`: `dynamic_evaluate_internal` (0x69d330) and `old_transform_and_evaluate`
+    StartDynEval = 6,
+    /// `end_dyn_eval`: the end of the dynamic evaluate functions
+    EndDynEval = 7,
+    /// `start_journal`: `jou_init` (0x39b620) with `DCM_JOU_OPT_XMIT_START` and a model with nodes
+    StartJournal = 8,
+    /// `start_auto_con`: `DCM2_idimension_system::autoconstrain` (0x2a22d0) after the refresh
+    StartAutoCon = 9,
+    /// `end_auto_con`: the end of `autoconstrain`
+    EndAutoCon = 10,
+    /// `start_auto_dim`: `initialise_autodimensioning` (0x2a60c0)
+    StartAutoDim = 11,
+    /// `end_auto_dim`: `autodim_completed` (0x2a4260)
+    EndAutoDim = 12,
+}
+
+/// The bit `DCM_JOU_OPT_XMIT` of the journal options (manager +2208).
+const JOU_XMIT: u32 = 2;
+/// The bits `DCM_JOU_OPT_ON` and `DCM_JOU_OPT_XMIT`.
+const JOU_ON_XMIT: u32 = 3;
+/// The bit `DCM_JOU_OPT_XMIT_INC`.
+const JOU_XMIT_INC: u32 = 4;
+/// The bit `DCM_JOU_OPT_FLUSH_OFF`.
+const JOU_FLUSH_OFF: u32 = 64;
+/// The sections whose `DCM2_temp_view_model_mode_all_partitions` sets a state: the bit set 0x28000AA of
+/// `xmit_into_journal` (0x699790), the end sections 1, 3, 5, 7, 23, and 25.
+const VIEW_SECTIONS: u32 = 0x0280_00AA;
+
+impl<F: Application> System<F> {
+    /// `DCM2_idim_sys_manager::is_journalling_xmits()` (0x698830): the bit `DCM_JOU_OPT_XMIT` of the journal options.
+    /// `evaluate_internal`, `move_and_evaluate`, and the auto-constrain and auto-dimension functions test it before
+    /// [`Self::xmit_into_journal`].
+    #[must_use]
+    pub fn journalling_xmits(&self) -> bool {
+        self.app.journaller().options().0 & JOU_XMIT != 0
+    }
+
+    /// The test of the start section of `re_evaluate_internal` (0x69f3e0) and of `old_re_evaluate` (0x69ede0): the
+    /// journal options have `DCM_JOU_OPT_ON` and `DCM_JOU_OPT_XMIT`, and `DCM_JOU_OPT_XMIT_INC` or a partition whose
+    /// `e_status` (+2788) is not 1 (the walk from the tail of the partition list). With no such partition,
+    /// `re_evaluate_internal` also writes the section if `mode_changed` (the solving mode of the re-evaluate checker
+    /// changed). The end section comes only after a start section. O(n) in the partitions.
+    #[must_use]
+    pub fn re_evaluate_xmits(&self, mode_changed: bool) -> bool {
+        let options = self.app.journaller().options().0;
+        if options & JOU_ON_XMIT != JOU_ON_XMIT {
+            return false;
+        }
+        options & JOU_XMIT_INC != 0
+            || self.partition_list.iter().any(|&p| self.partitions[p].e_status != 1)
+            || mode_changed
+    }
+
+    /// `DCM2_idim_sys_manager::xmit_into_journal(kind)` (0x699790): write the model into the open journal file as the
+    /// transmit section `kind`. With no open file (`DCM2_manager_globals::jfile`), the function does nothing.
+    ///
+    /// 1. The comment `DCM2: Start of journal xmt frustum calls`. The manager int +2504 counts the sections (no
+    ///    reader in the library).
+    /// 2. `DCM2_temp_view_model_mode_all_partitions(manager, mode, flag)` (0x699460): the mode is 1 for the sections
+    ///    23 and 25, else 8, and the flag is set for the end sections (the bit set 0x28000AA). With the flag, each
+    ///    partition gets the state of `DCM2_temp_view_model_mode` (0xb848b0, refer to
+    ///    [`crate::model::view::view_state`]): the mode 8 gives the state 4 to a partition with the cache status 3.
+    /// 3. [`debug_xmit_ostream`] into a string stream with the count of the journal options (manager +2212), no query,
+    ///    and the flush of `DCM_JOU_OPT_FLUSH_OFF`.
+    /// 4. The comment `DCM2: End of journal xmt frustum calls`, then `D3U_journal_file::write_xmit` with the text
+    ///    ([`d3u::journal::JournalFile::write_xmit`]).
+    /// 5. The destructor of step 2 gives each partition its state again, in the opposite order.
+    ///
+    /// The frustum calls of the writer, if any, come between the two comments.
+    ///
+    /// # Panics
+    ///
+    /// Where [`debug_xmit_ostream`] panics.
+    pub fn xmit_into_journal(&mut self, kind: XmitSection) {
+        let journaller = self.app.journaller().clone();
+        if !journaller.is_open() {
+            return;
+        }
+        // The reads of the geometries with no cache before the section come before its first comment, and the reads
+        // of the writer come between the two comments.
+        self.send_frustum_reads();
+        journaller.with_file(|file| file.write_comment("DCM2: Start of journal xmt frustum calls"));
+        let value = kind as i32;
+        let (options, n) = journaller.options();
+        let flag = VIEW_SECTIONS >> value & 1 != 0;
+        let mode = if matches!(value, 23 | 25) { 1 } else { 8 };
+        let saved = if flag {
+            self.temp_view_model_mode_all_partitions(crate::model::view::ViewModelMode(mode))
+        } else {
+            Vec::new()
+        };
+        let mut text = Vec::new();
+        debug_xmit_ostream(self, &mut text, n, Source::Present, options & JOU_FLUSH_OFF == 0);
+        self.send_frustum_reads();
+        journaller.with_file(|file| {
+            file.write_comment("DCM2: End of journal xmt frustum calls");
+            file.write_xmit(value, &text);
+        });
+        for (p, state) in saved.into_iter().rev() {
+            self.set_partition_apply_state(p, state);
+        }
+    }
+
+    /// The states of `DCM2_temp_view_model_mode_all_partitions(manager, mode, true)` (0x699460): the main partition
+    /// (manager +16) and each partition of the partition list get the state of `DCM2_temp_view_model_mode` (0xb848b0)
+    /// with the mode `mode`. The result holds the old state of each partition, in the order of the changes. The
+    /// manager globals byte +28 is 0 in the port. O(n) in the partitions.
+    fn temp_view_model_mode_all_partitions(
+        &mut self,
+        mode: crate::model::view::ViewModelMode,
+    ) -> Vec<(Id<crate::system::Partition>, crate::model::view::ApplyState)> {
+        let mut partitions = vec![self.main];
+        partitions.extend(self.partition_list.iter().copied());
+        let mut saved = Vec::with_capacity(partitions.len());
+        for p in partitions {
+            if self.partitions.get(p).is_none() {
+                continue;
+            }
+            let g2 = self.partition_g2(p);
+            let state = crate::model::view::view_state(mode, g2.apply_state, false, g2.cache_status);
+            saved.push((p, g2.apply_state));
+            self.set_partition_apply_state(p, state);
+        }
+        saved
     }
 }
 
@@ -365,9 +529,13 @@ impl<F: Application> System<F> {
     }
 }
 
-/// `DCM2_idim_sys_manager::debug_xmit_ostream(out, n, query, flush, end_configure, not_configure_view)` (0x694160):
-/// write the model to `out`. The result is the result of the PGM list of the preferences (`xmit_pgm_list(0x400)`,
-/// 0x348aa0), which is 1 with no PGM interface.
+/// `DCM2_idim_sys_manager::debug_xmit_ostream(out, n, query, pgm, flush, end_configure, not_configure_view)`
+/// (0x694160): write the model to `out` with the values of `source`. The result is the result of the PGM list of the
+/// preferences (`xmit_pgm_list(0x400)`, 0x348aa0), which is 1 with no PGM interface.
+///
+/// The port has no PGM interface, thus the argument `pgm` has no effect. `end_configure` (the writer byte +175) is
+/// set only for the section `end_configure` of the PGM, and `not_configure_view` (+176) is clear only for the
+/// sections 23 and 25 of the PGM: the callers of the port give 0 and 1, thus the port has no argument for them.
 ///
 /// 1. The header ([`write_header`]) with the last line number of the journaller (the line of the API call
 ///    `DCM_debug_xmit` is in it) and the node count of the partition list (manager +24).
@@ -389,15 +557,9 @@ pub fn debug_xmit_ostream<F: Application>(
     s: &mut System<F>,
     out: &mut dyn Write,
     n: i32,
-    query: bool,
+    source: Source,
     flush: bool,
-    _end_configure: bool,
-    _not_configure_view: bool,
 ) -> bool {
-    assert!(
-        query,
-        "debug_xmit_ostream (0x694160) with no query (set_lists byte +172) has no port (task B.7, part b)"
-    );
     let journaller = s.app.journaller().clone();
     if let Some(call) = journaller.guessed() {
         panic!(
@@ -448,12 +610,19 @@ pub fn debug_xmit_ostream<F: Application>(
     variables.sort_by_key(|&v| s.geometry(v).creation_number);
     let mut ints = ListInts::default();
     let mut model_box = crate::system::prepare::Box2::UNSET;
+    // Each geometry reads its value in the state of the g2 globals of its partition (geometry +8). The active g2
+    // globals of the port go back to their partition after the walk.
+    let owner = s.g2_owner;
     for p in s.partition_list.clone() {
         s.list_ints(p, &mut ints, false);
+        s.use_g2(p);
         s.box_model(p, &mut model_box);
     }
+    if s.partitions.get(owner).is_some() {
+        s.use_g2(owner);
+    }
     {
-        let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box, n);
+        let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box, n, source);
         writer.display_list();
         writer.g_nodes(&g_nodes);
         writer.d_nodes(&d_nodes);

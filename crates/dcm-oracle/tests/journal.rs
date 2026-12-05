@@ -820,6 +820,94 @@ fn the_relative_transform_pattern_2d_and_p_node_writers_agree_with_the_original(
     compare_transmit_models(&TRANSFORM_MODELS);
 }
 
+/// A small model for the copy writer of task C.1kk: a Bezier spline of four fixed control g nodes and its copy with
+/// a translation.
+const COPY_MODELS: [&str; 1] = [
+    r#"{"name":"xmit_copy_spline","description":"A spline of four fixed control g nodes and its copy.","callbacks":[
+    "copy_transform","update_copy_transform"],"geometry":[{"id":11,"point":[0.0,-2.0]},{"id":12,"point":[1.0,-1.0]},
+    {"id":13,"point":[2.0,-1.0]},{"id":14,"point":[3.0,-2.0]},{"id":15,"spline":{"rigidity":
+    "DCM_BS_RIGIDITY_FLEXIBLE","degree":3,"knots":[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],"control_nodes":[11,12,13,14]}}],
+    "patterns":[{"id":20,"type":"copy","geometry":[15],"matrix":[[1,0,2],[0,1,0.5],[0,0,1]]}],"steps":[{"op":"add",
+    "id":11},{"op":"add","id":12},{"op":"add","id":13},{"op":"add","id":14},{"op":"fix","id":11},{"op":"fix","id":12},
+    {"op":"fix","id":13},{"op":"fix","id":14},{"op":"add","id":15},{"op":"add","id":20},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
+];
+
+/// The port writes the debug transmit file of [`COPY_MODELS`] as the original: the separator of the copy node in
+/// `xmit_gnodes` (0x348be0), and the `CLASS COPY_PARAMETRIC_GEOMETRY` and `CLASS COPY_PARAMETRIC` blocks of
+/// `write_copy_parametric` (0x3457b0) after the blocks of the spline.
+#[test]
+fn the_copy_writer_agrees_with_the_original() {
+    compare_transmit_models(&COPY_MODELS);
+}
+
+/// Small models for the transmit sections of the journal (task C.1kk): `DCM_JOU_OPT_XMIT` with
+/// `DCM_JOU_OPT_XMIT_INC` around an evaluate and a re-evaluate of points, a line, and a circle; and
+/// `DCM_JOU_OPT_XMIT_START` on a solved model with a pattern and an ellipse.
+const JOURNAL_XMIT_MODELS: [&str; 2] = [
+    r#"{"name":"jou_xmit_basic","description":"Points, a line, and a circle in a journal with transmit sections.",
+    "callbacks":[],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[3.0,1.0]},{"id":3,"line":{"point":[0.0,2.0],
+    "direction":[1.0,0.2]}},{"id":4,"circle":{"center":[5.0,5.0],"radius":1.5}}],"dimensions":[{"id":10,"type":
+    "DCM_DISTANCE","value":4.0,"geometry":[1,2]},{"id":11,"type":"DCM_DISTANCE","value":1.0,"geometry":[2,3]},{"id":12,
+    "type":"DCM_DISTANCE","value":0.5,"geometry":[3,4]},{"id":13,"type":"DCM_RADIUS","value":2.0,"geometry":[4]}],
+    "steps":[{"op":"add","id":1},{"op":"fix","id":1},{"op":"add","id":2},{"op":"add","id":3},{"op":"add","id":4},{"op":
+    "add","id":10},{"op":"journal","options":7},{"op":"add","id":11},{"op":"add","id":12},{"op":"add","id":13},{"op":
+    "evaluate"},{"op":"re_evaluate"},{"op":"journal","options":0}]}"#,
+    r#"{"name":"jou_xmit_start","description":"A pattern and an ellipse in a journal with a start section.",
+    "callbacks":["ellipse_center","ellipse_direction","ellipse_major_radius","ellipse_minor_radius",
+    "pattern_multiplier","pattern_value_update"],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,0.5]},
+    {"id":3,"line":{"point":[0.0,0.0],"direction":[1.0,0.0]}},{"id":5,"ellipse":{"center":[6.0,0.0],"direction":[1.0,
+    0.0],"major_radius":2.0,"minor_radius":1.0}}],"patterns":[{"id":4,"type":"pattern","geometry":[3]}],"dimensions":[
+    {"id":10,"type":"DCM_PATTERNED","value":0.0,"geometry":[1,2,4],"multipliers":[1]},{"id":11,"type":
+    "DCM_PATTERN_VALUE","value":1.5,"geometry":[4]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add",
+    "id":3},{"op":"fix","id":1},{"op":"fix","id":3},{"op":"add","id":4},{"op":"add","id":5},{"op":"add","id":10},{"op":
+    "add","id":11},{"op":"re_evaluate"},{"op":"journal","options":9},{"op":"journal","options":0}]}"#,
+];
+
+/// The port writes the journals of [`JOURNAL_XMIT_MODELS`] as the original: the comments and the sections
+/// `#XMIT START name_n` thru `#XMIT END` of `xmit_into_journal` (0x699790) and `D3U_journal_file::write_xmit`
+/// (0xb6bb60), with the writer of the debug transmit file with no query (the values of the library in the present
+/// state of each partition).
+#[test]
+fn the_transmit_sections_of_the_journal_agree_with_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for text in JOURNAL_XMIT_MODELS {
+        let scenario = Scenario::from_json(text).expect("read the model");
+        let (log, original) = Runner::original(&oracle)
+            .run_journals(&scenario)
+            .expect("run the model on the original");
+        let run = PortRunner.run(&scenario).expect("run the model on the port");
+        assert!(
+            run.stop.is_none(),
+            "{}: the port stopped: {:?}",
+            scenario.name,
+            run.stop
+        );
+        assert_eq!(
+            original.len(),
+            run.journals.len(),
+            "{}: the journal files",
+            scenario.name
+        );
+        assert!(
+            original[0].contains("#XMIT START"),
+            "{}: the journal has a section",
+            scenario.name
+        );
+        for (k, (port, original)) in run.journals.iter().zip(&original).enumerate() {
+            if let Some(first) = difference(&normal_form(original), &normal_form(port)) {
+                panic!("the journal {k} of {}: {first}", scenario.name);
+            }
+        }
+        let log = dcm_oracle::port::without_registration(&log);
+        if let Some(difference) = dcm_oracle::first_difference(&log, &run.log) {
+            panic!("the logs of {} differ: {difference:?}", scenario.name);
+        }
+    }
+}
+
 /// Play each model of `models` on the original and on the port, and compare the normal forms of the one transmit
 /// file and the logs. O(n) in the models.
 fn compare_transmit_models(models: &[&str]) {

@@ -2,13 +2,20 @@
 //! nodes (`xmit_gnodes`, 0x348be0), the d nodes (`xmit_dnodes`, 0x33dda0), the r nodes (`xmit_rnodes`, 0x33ef30), and
 //! the e nodes (`xmit_enodes`, 0x3449d0).
 //!
-//! The writers read the values of the application geometries in the apply state 0 with the manager globals byte
-//! +146 set (the "query" argument of `set_lists`, 0x34a010). Thus each value read of a geometry of the application
-//! calls the frustum: `DCM2_point::point_value` (0x5b7620), `DCM2_line::line_base_point` (0x5b76c0),
-//! `DCM2_line::line_direction` (0x5b9fc0), `DCM2_circle::circle_centre` (0x5b7750), and `DCM2_circle::circle_radius`
-//! (0x5b8b40) call `DCM2_geometry::*` of the base class, which asks the application. The values of the dimensions
-//! (`DCM2_dimension_data::value`, 0x384310), the alignments, and the rigidities also ask the application. The writers
-//! of the port make the same calls in the same sequence, thus the log and the journal line numbers agree.
+//! For `DCM_debug_xmit` ([`Source::Query`]), the writers read the values of the application geometries in the apply
+//! state 0 with the manager globals byte +146 set (the "query" argument of `set_lists`, 0x34a010). Thus each value
+//! read of a geometry of the application calls the frustum: `DCM2_point::point_value` (0x5b7620),
+//! `DCM2_line::line_base_point` (0x5b76c0), `DCM2_line::line_direction` (0x5b9fc0), `DCM2_circle::circle_centre`
+//! (0x5b7750), and `DCM2_circle::circle_radius` (0x5b8b40) call `DCM2_geometry::*` of the base class, which asks the
+//! application. The values of the dimensions (`DCM2_dimension_data::value`, 0x384310), the alignments, and the
+//! rigidities also ask the application. The writers of the port make the same calls in the same sequence, thus the
+//! log and the journal line numbers agree.
+//!
+//! For the transmit sections of the journal ([`Source::Present`]), the byte +146 is clear: each reader takes the data
+//! of the library (the cache of a geometry with the transform of the present state of its partition, and the cached
+//! fields of a dimension, of an equation, and of a variable). Only the readers that do not test the byte ask the
+//! application: the scaling centre (`get_scaling_centre`, 0x560ed0) and the scale direction
+//! (`external_aniso_scal_set_dir`, 0x5bb850).
 //!
 //! The port has the point, the line, the circle, the ellipse, the patterns, the splines and the conics (the module
 //! `curves`), the constraints with no p node, and the radius dimensions. Each other part stops with a named panic
@@ -20,7 +27,7 @@ use dcm_frustum::app::Application;
 use dcm_types::handles::AnyNode;
 use dcm_types::texts;
 
-use super::Lines;
+use super::{Lines, Source};
 use crate::model::arena::Id;
 
 mod curves;
@@ -153,18 +160,21 @@ pub(super) struct Writer<'w, 'o, F> {
     /// The array of the g nodes of `set_lists` (+88, the count at +80) in the sequence of their creation numbers: the
     /// names of the geometries of a non-linear equation count in it
     g_array: Vec<Id<GNode>>,
+    /// The source of the values (the byte +172)
+    source: Source,
 }
 
 impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// Make the writer of `initialise` (0x337830): the counters +20, +24, and +28 start at 1, and the row counter +48
-    /// at 0. `variables` is the array of the variables of `set_lists`, `model_box` the box of the model, and `samples`
-    /// the argument `n` of the debug transmit file.
+    /// at 0. `variables` is the array of the variables of `set_lists`, `model_box` the box of the model, `samples` the
+    /// argument `n` of the debug transmit file, and `source` the source of the values (the query argument).
     pub(super) fn new(
         s: &'w mut System<F>,
         lines: &'w mut Lines<'o>,
         variables: Vec<Id<GNode>>,
         model_box: Box2,
         samples: i32,
+        source: Source,
     ) -> Self {
         Self {
             s,
@@ -178,7 +188,54 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             model_box,
             samples,
             g_array: Vec::new(),
+            source,
         }
+    }
+
+    /// `true` if the manager globals byte +146 is set during the walks: the query of `DCM_debug_xmit`. Then each
+    /// value of the application comes from the frustum.
+    fn asks(&self) -> bool {
+        self.source == Source::Query
+    }
+
+    /// The apply-transforms state of the reads of a node of the partition `p`: the state 0 for the query (the port
+    /// keeps the state 0 for each partition), else the state of the g2 globals of `p` (the dword +0 that the reads of
+    /// the geometry, `DCM2_geometry::transform` 0x5b4480, and of the statuses, `DCM2_s_node::status` 0x9d6f90, take
+    /// through the pointer of the node). O(1).
+    fn state_of(&self, p: Id<crate::system::Partition>) -> ApplyState {
+        match self.source {
+            Source::Query => ApplyState(0),
+            Source::Present => self.s.partition_g2(p).apply_state,
+        }
+    }
+
+    /// The slot of the internal statuses of a node of the partition `p` (`DCM2_s_node::status`, 0x9d6f90).
+    fn status_slot_of(&self, p: Id<crate::system::Partition>) -> usize {
+        status_slot(self.state_of(p).0)
+    }
+
+    /// The view of the reads of the geometry of `g` with no query: the state of the partition of `g`.
+    fn view(&self, g: Id<GNode>) -> crate::construct::geometry::ViewContext {
+        let r = &self.s.globals.resolutions;
+        crate::construct::geometry::ViewContext {
+            state: self.state_of(self.s.partition_of(g)),
+            angular: r.angular,
+            epsilon: r.relative,
+            renorm: false,
+        }
+    }
+
+    /// The geometry of `g` for a read with no query, with its view. A geometry with no cache (a part child) asks the
+    /// application at each read: its readers record the reads in the read log of the thread, and
+    /// [`System::xmit_into_journal`] sends them between the two comments of the section.
+    fn present(
+        &self,
+        g: Id<GNode>,
+    ) -> (
+        crate::construct::geometry::BondGeometry<'_>,
+        crate::construct::geometry::ViewContext,
+    ) {
+        (self.s.bond_geometry(g), self.view(g))
     }
 
     /// Take the next row (+48).
@@ -303,10 +360,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// `true` if a value read of the geometry of `g` asks the application: the frustum bits (+32 & 7) of a geometry of
     /// the application, with the manager globals byte +146 set.
     fn reads_application(&self, g: Id<GNode>) -> bool {
-        !self.s.geometry_internal(g) && self.s.geometry(g).app != dcm_types::AppPtr::NULL
+        self.asks() && !self.s.geometry_internal(g) && self.s.geometry(g).app != dcm_types::AppPtr::NULL
     }
 
-    /// The value of a geometry with no frustum: the cached value in the apply state 0, with no transform.
+    /// The value of a geometry with no frustum for the query: the cached value in the apply state 0, with no
+    /// transform.
     fn cached(&self, g: Id<GNode>) -> crate::model::geometry::GeometryValue {
         self.s
             .cached_value(g)
@@ -318,6 +376,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if self.reads_application(g) {
             let [x, y] = self.s.app.point_point(self.s.geometry(g).app);
             return Vec2::new(x, y);
+        }
+        if !self.asks() {
+            let (geometry, view) = self.present(g);
+            return geometry.value(&view);
         }
         match self.cached(g) {
             crate::model::geometry::GeometryValue::Point { position } => position,
@@ -331,6 +393,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let [x, y] = self.s.app.line_point(self.s.geometry(g).app);
             return Vec2::new(x, y);
         }
+        if !self.asks() {
+            let (geometry, view) = self.present(g);
+            return geometry.line_base_point(&view);
+        }
         match self.cached(g) {
             crate::model::geometry::GeometryValue::Line { point, .. } => point,
             _ => not_ported("the base point of a geometry that is not a line"),
@@ -342,6 +408,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if self.reads_application(g) {
             let [x, y] = self.s.app.line_direction(self.s.geometry(g).app);
             return Vec2::new(x, y).normalised();
+        }
+        if !self.asks() {
+            let (geometry, view) = self.present(g);
+            return geometry.line_direction(&view, true, true);
         }
         match self.cached(g) {
             crate::model::geometry::GeometryValue::Line { direction, .. } => direction.normalised(),
@@ -355,6 +425,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let [x, y] = self.s.app.circle_center(self.s.geometry(g).app);
             return Vec2::new(x, y);
         }
+        if !self.asks() {
+            let (geometry, view) = self.present(g);
+            return geometry.value(&view);
+        }
         match self.cached(g) {
             crate::model::geometry::GeometryValue::Circle { centre, .. } => centre,
             _ => not_ported("the centre of a geometry that is not a circle"),
@@ -365,6 +439,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn radius(&self, g: Id<GNode>) -> f64 {
         if self.reads_application(g) {
             return self.s.app.circle_radius(self.s.geometry(g).app);
+        }
+        if !self.asks() {
+            let (geometry, view) = self.present(g);
+            return geometry.radius(&view);
         }
         match self.cached(g) {
             crate::model::geometry::GeometryValue::Circle { radius, .. } => radius,
@@ -468,11 +546,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 16 => self.linear_pattern_node(g),
                 17 => self.circular_pattern_node(g),
                 25 => self.pattern_2d_node(g),
-                // A copy node (slot 304) writes only an entry here: `write_copy_parametrics` (0x345d40) of its original
-                // writes its blocks.
-                4 if self.s.g_nodes[g].copy_of.is_some() => {
-                    not_ported("the copy of a curve (write_copy_parametric, 0x3457b0) of xmit_gnodes (0x348be0)")
-                }
+                // A copy node (slot 304) writes only the separator here (`write_entry` constprop 0x337060, the jump
+                // at 0x349bb8 to LABEL_59), and its geometry is a copy parametric, thus no offsets and no copies:
+                // `write_copy_parametrics` (0x345d40) of its original writes its blocks.
+                4 if self.s.g_nodes[g].copy_of.is_some() => self.lines.separator(),
                 4 => {
                     self.parametric_node(g);
                     self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
@@ -509,6 +586,12 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///    `FTRANSFORM TYPE` of the code of the geometry (slot 184, `relative_transform_type`, 0x94a180), the integer,
     ///    the partition, the handle, and the separator.
     fn relative_transform_node(&mut self, g: Id<GNode>) {
+        if !self.asks() && self.view(g).state.0 != 0 {
+            not_ported(
+                "the relative transform (0x94a6a0) in a state that is not 0 (the transform of the state applies) in a \
+                 transmit section of the journal",
+            );
+        }
         let geometry = self.s.geometry(g);
         let data = geometry
             .relative_transform
@@ -618,14 +701,21 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_vector("DIR", [0.0, 1.0]);
         if matches!(kind, 8 | 9) {
             // Slot 77 (`uni_scalable_set_direction(true, true)`) or slot 78 (`bi_scalable_set_direction1(true,
-            // true)`) of the geometry with the manager globals byte +146 set: `external_aniso_scal_set_dir(true,
-            // true)` (0x5bb850). An internal geometry (slot 6) gives (1, 0), else the application answers
-            // (`DCM_scale_direction`). The writer is in the state 0, thus no rotation, then `D3U_vec2::normalise`.
+            // true)`) of the geometry: `external_aniso_scal_set_dir(true, true)` (0x5bb850), which does not test the
+            // byte +146. An internal geometry (slot 6) gives (1, 0), else the application answers
+            // (`DCM_scale_direction`). A state that is not 0 turns the direction with the rotation of the state
+            // (`apply_tr_rotation_to`); the query is in the state 0. Then `D3U_vec2::normalise`.
             let direction = if self.s.geometry_internal(g) {
                 Vec2::new(1.0, 0.0)
             } else {
                 let (_, raw) = self.s.app.scale_direction(self.s.geometry(g).app);
                 Vec2::new(raw[0], raw[1])
+            };
+            let view = self.view(g);
+            let direction = if self.asks() || view.state.0 == 0 {
+                direction
+            } else {
+                self.s.bond_geometry(g).apply_rotation_to(direction, &view)
             };
             let direction = direction.normalised();
             self.lines.entry_vector("SCALE_DIRECTION", [direction.x, direction.y]);
@@ -683,6 +773,17 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// For the code 2 with a geometry: the tag of the g node of the application pointer (`FSCALING_CENTRE TAG`) has
     /// no port (task B.7, part b).
     fn set_scaling_centre(&mut self, g: Id<GNode>) {
+        if !self.asks() {
+            // With the byte +146 clear, `centre_gnode` (+672) and the cached code (+688): no question.
+            let cached = self.s.g_nodes[g]
+                .app_set
+                .as_deref()
+                .is_some_and(|set| set.scaling_centre == 2 && !set.scaling_centre_geometry.is_null());
+            if cached {
+                not_ported("the FSCALING_CENTRE TAG of a scalable set with a cached scaling centre geometry");
+            }
+            return;
+        }
         let (code, centre) = if self.s.system_node(g) {
             (0, dcm_types::AppPtr::NULL)
         } else {
@@ -745,13 +846,30 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_vector("FDIRECTION", [1.0, 0.0]);
         let radius = self.radius(g);
         self.lines.entry_double("FRADIUS", radius);
-        // `DCM2_frustum_wrapper::circle_allow_zero_radius` (0x55d2a0): the geometry has no PGM pointer, thus the
-        // frustum slot 136 with the application pointer.
-        let zero = self.s.app.circle_allow_zero_radius(self.app_of(g)).0;
+        // With the byte +172: `DCM2_frustum_wrapper::circle_allow_zero_radius` (0x55d2a0). The geometry has no PGM
+        // pointer, thus the frustum slot 136 with the application pointer. With no query:
+        // `DCM_ALLOW_ZERO_RADIUS_DEFAULT` (2).
+        let zero = if self.asks() {
+            self.s.app.circle_allow_zero_radius(self.app_of(g)).0
+        } else {
+            2
+        };
         let text = text_or_stop(texts::DCM_allow_zero_radius(zero), "DCM_allow_zero_radius", zero);
         self.lines.entry_text("ALLOW_ZERO_RADIUS", text);
-        // `DCM2_frustum_wrapper::circle_allow_inversion` (0x55d780), because `set_lists` set the byte +172.
-        let inversion = self.s.app.circle_allow_inversion(self.app_of(g)).0;
+        // With the byte +172: `DCM2_frustum_wrapper::circle_allow_inversion` (0x55d780). With no query: the cached
+        // answer if the geometry has one (`have_cached_allow_circle_inversion`, 0x5bb9b0: bit 1 of +372;
+        // `cached_allow_circle_inversion`, 0x5bb9c0: 0 with bit 2, else 1 plus bit 3), else
+        // `DCM_ALLOW_CIRCLE_INVERSION_DEFAULT` (3).
+        let inversion = if self.asks() {
+            self.s.app.circle_allow_inversion(self.app_of(g)).0
+        } else {
+            let flags = self.s.geometry(g).flags_372;
+            match (flags & 2 != 0, flags & 4 != 0) {
+                (false, _) => 3,
+                (true, true) => 0,
+                (true, false) => i32::from(flags & 8 != 0) + 1,
+            }
+        };
         let text = text_or_stop(
             texts::DCM_allow_circle_inversion(inversion),
             "DCM_allow_circle_inversion",
@@ -790,6 +908,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let major = self.s.app.ellipse_major_radius(app);
             let minor = self.s.app.ellipse_minor_radius(app);
             (direction, major, minor)
+        } else if !self.asks() {
+            let (geometry, view) = self.present(g);
+            (
+                geometry.ellipse_direction(&view, true, true),
+                geometry.ellipse_major_radius(&view, true),
+                geometry.ellipse_minor_radius(&view, true),
+            )
         } else {
             match self.cached(g) {
                 crate::model::geometry::GeometryValue::Ellipse {
@@ -823,6 +948,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let [x, y] = self.s.app.ellipse_center(self.s.geometry(g).app);
             return Vec2::new(x, y);
         }
+        if !self.asks() {
+            let (geometry, view) = self.present(g);
+            return geometry.ellipse_centre(&view, true);
+        }
         match self.cached(g) {
             crate::model::geometry::GeometryValue::Ellipse { centre, .. } => centre,
             _ => not_ported("the centre of an ellipse with no cached ellipse"),
@@ -831,18 +960,74 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 
     /// `write_offsets_and_copies(g, &geometry_tag, &node_tag)` (0x345d90) of a curve (the types 3 thru 6) that is not
     /// a copy parametric: `write_parametric_offset(node, 0.0, geometry_tag, node_tag, 0, ellipse)` of `g` and of each
-    /// split child (`DCM2_g_node::child`), then `write_copy_parametrics` if the node has copies (the port has no copy
-    /// node). `tags` are the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no
-    /// offset (+192) writes nothing.
+    /// split child (`DCM2_g_node::child`), then `write_copy_parametrics` (0x345d40) if the node has copies. `tags` are
+    /// the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no offset (+192)
+    /// and no copy writes nothing.
+    ///
+    /// `write_copy_parametrics` (the part 0x345c50) walks the g nodes of `DCM2_g_node::get_g` (0x287e10) of the node and
+    /// gives each copy node (slot 304) whose original (slot 303) is the node to [`Self::copy_parametric`].
+    ///
+    /// # Panics
+    ///
+    /// For more than one copy: the order of the walk of `get_g` (slot 156) is not measured (task B.7, part b).
     fn offsets_and_copies(&mut self, g: Id<GNode>, tags: (i32, i32)) {
-        if !self.s.g_nodes[g].copies.is_empty() {
-            not_ported("write_copy_parametrics (0x345d40) of the copies of a curve");
-        }
         let ellipse = self.s.geometry(g).kind == GeometryKind::ELLIPSE;
         let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for node in std::iter::once(g).chain(children) {
             self.parametric_offsets(node, 0.0, tags, 0, ellipse);
         }
+        let copies = self.s.g_nodes[g].copies.clone();
+        if copies.len() > 1 {
+            not_ported("the order of more copies of a curve in write_copy_parametrics (0x345d40, get_g 0x287e10)");
+        }
+        for copy in copies {
+            self.copy_parametric(copy, tags);
+        }
+    }
+
+    /// `write_copy_parametric(copy, parent_tag, parent_node_tag, &position)` (0x3457b0):
+    ///
+    /// 1. `CLASS COPY_PARAMETRIC_GEOMETRY` with the next tag, and `FPARENT TAG` the tag of the geometry block of the
+    ///    original.
+    /// 2. `FTRANSFORM`: slot 125 of the copy (`copy_transform(T, true)`), then `DCM2_transform_2d::output(m, L, A, E,
+    ///    Lg)` with Lg the linear accuracy of the g2 globals of the copy (+88), and the list of m00, m01, m02, m12, and
+    ///    1.0. Then the separator.
+    /// 3. The copy node gets the next tag in the tag list (if it has none), then `CLASS COPY_PARAMETRIC` with that tag,
+    ///    `write_bgeom` with the next position, `FPARAMETRIC TAG` (the tag of step 1), `FPARENT TAG` (the tag of the
+    ///    node block of the original), the integer, the partition, the handle, and the separator.
+    /// 4. `write_parametric_offset(copy, 0.0, tag − 2, tag − 1, 0, false)`.
+    fn copy_parametric(&mut self, copy: Id<GNode>, (parent_tag, parent_node_tag): (i32, i32)) {
+        let geometry_tag = self.next_tag();
+        self.lines.entry_int("CLASS COPY_PARAMETRIC_GEOMETRY", geometry_tag);
+        self.lines.entry_int("FPARENT TAG", parent_tag);
+        let partition = self.s.partition_of(copy);
+        let view = if self.asks() {
+            crate::construct::geometry::ViewContext {
+                state: ApplyState(0),
+                ..self.view(copy)
+            }
+        } else {
+            self.view(copy)
+        };
+        let (_, transform) = self.s.bond_geometry(copy).copy_transform(&view, true);
+        let accuracy = self.s.partition_g2(partition).linear_accuracy;
+        let (m, ..) = transform.output(self.s.globals.resolutions.relative, accuracy);
+        self.lines.list_head("FTRANSFORM");
+        for value in [m[0][0], m[0][1], m[0][2], m[1][2], 1.0] {
+            self.lines.list_double(value);
+        }
+        self.lines.list_end();
+        self.lines.separator();
+        self.set_tag(Tagged::G(copy), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS COPY_PARAMETRIC", tag);
+        let position = self.next_position();
+        self.write_bgeom(copy, position);
+        self.lines.entry_int("FPARAMETRIC TAG", geometry_tag);
+        self.lines.entry_int("FPARENT TAG", parent_node_tag);
+        self.write_common(copy);
+        self.lines.separator();
+        self.parametric_offsets(copy, 0.0, (self.tag - 2, self.tag - 1), 0, false);
     }
 
     /// `write_parametric_offset(g, parent_distance, parent_tag, parent_node_tag, depth, ellipse, &position)`
@@ -874,7 +1059,18 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         for offset in offsets {
             self.lines.separator();
             let geometry_tag = self.tag;
-            let d = self.frustum_offset_distance(self.s.g_nodes[offset].geometry);
+            let d = if self.asks() {
+                self.frustum_offset_distance(self.s.g_nodes[offset].geometry)
+            } else {
+                // With the byte +146 clear, slot 129 is the distance +416, plus the offset 1 of a state that is not 0.
+                let view = self.view(offset);
+                let distance = self.s.offset_geometry(offset).distance;
+                if view.state.0 == 0 {
+                    distance
+                } else {
+                    self.s.bond_geometry(offset).apply_offset_1_to(distance, &view)
+                }
+            };
             let kind = self.s.geometry(offset).kind;
             let tol = self.s.globals.resolutions.linear;
             let side = crate::system::offset::offset_side(kind, tol, d - parent_distance);
@@ -982,10 +1178,18 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let position = self.position_of(reference);
         self.lines.entry_vector("FPOSITION", [position.x, position.y]);
         let data = self.pattern_data(g);
-        self.lines.entry_double("FVALUE", data.value);
+        let (value, direction) = if self.asks() {
+            (data.value, data.axis.normalised())
+        } else {
+            let (geometry, view) = self.present(g);
+            (
+                geometry.pattern_value(&view),
+                geometry.pattern_direction(&view, true, true),
+            )
+        };
+        self.lines.entry_double("FVALUE", value);
         self.lines
             .entry_int("FUSER_SUPPLIED_VALUE", i32::from(data.app_supplies));
-        let direction = data.axis.normalised();
         self.lines.entry_vector("FDIRECTION", [direction.x, direction.y]);
         self.lines.separator();
         self.pattern_node_block(g, reference);
@@ -998,11 +1202,17 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let tag = self.next_tag();
         self.lines.entry_int("CLASS CIRCULAR_PATTERN", tag);
         let data = self.pattern_data(g);
-        self.lines.entry_vector("FPOSITION", [data.axis.x, data.axis.y]);
-        self.lines.entry_double("FVALUE", data.value);
+        let (centre, value) = if self.asks() {
+            (data.axis, data.value)
+        } else {
+            let (geometry, view) = self.present(g);
+            (geometry.value(&view), geometry.pattern_value(&view))
+        };
+        self.lines.entry_vector("FPOSITION", [centre.x, centre.y]);
+        self.lines.entry_double("FVALUE", value);
         self.lines
             .entry_int("FUSER_SUPPLIED_VALUE", i32::from(data.app_supplies));
-        self.lines.entry_vector("FCENTRE", [data.axis.x, data.axis.y]);
+        self.lines.entry_vector("FCENTRE", [centre.x, centre.y]);
         self.lines.separator();
         let reference = self.pattern_reference_of(g);
         self.pattern_node_block(g, reference);
@@ -1020,8 +1230,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             .geometry(g)
             .pattern_2d
             .unwrap_or_else(|| not_ported("a 2D pattern node with no 2D pattern geometry"));
-        self.lines.entry_double("FVAL1", data.values[0]);
-        self.lines.entry_double("FVAL2", data.values[1]);
+        let values = if self.asks() {
+            data.values
+        } else {
+            let (geometry, view) = self.present(g);
+            geometry.patt2d_values(&view, true)
+        };
+        self.lines.entry_double("FVAL1", values[0]);
+        self.lines.entry_double("FVAL2", values[1]);
         self.lines
             .entry_int("FUSER_SUPPLIED_VALUE", i32::from(data.app_supplies));
         let references = self.s.g_nodes[g]
@@ -1051,6 +1267,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn direction_of(&self, g: Id<GNode>) -> Vec2 {
         match self.s.geometry(g).kind {
             GeometryKind::LINE => self.line_direction(g),
+            GeometryKind::LINEAR_PATTERN if !self.asks() => {
+                let (geometry, view) = self.present(g);
+                geometry.pattern_direction(&view, true, true)
+            }
             GeometryKind::LINEAR_PATTERN => self.pattern_data(g).axis.normalised(),
             kind => not_ported(&format!("the direction (slot 172) of the geometry type {}", kind.0)),
         }
@@ -1093,10 +1313,16 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let name = format!("v{}", self.variable_index(v));
         self.lines.entry_text("FNAME", &name);
         self.lines.entry_int("FPOINT TAG", self.tag - 2);
+        // With the byte +146 clear, `DCM2_scalar_freedom::value(true)` in the state of the partition.
         let value = if self.reads_application(v) {
             self.s.app.variable_start_value(app)
         } else {
-            self.s.public_variable(v).value_in(ApplyState(0))
+            let state = if self.asks() {
+                ApplyState(0)
+            } else {
+                self.state_of(self.s.partition_of(v))
+            };
+            self.s.public_variable(v).value_in(state)
         };
         self.lines.entry_double("FVALUE", value);
     }
@@ -1124,8 +1350,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// `write_entry("STATUS", g, status)` (0x339cc0): the public status and the internal status of the apply state 0.
     /// The public status `G_UNDER_DEFINED` adds the line of its bits.
     fn write_g_status(&mut self, g: Id<GNode>) {
+        let slot = if self.asks() {
+            status_slot(0)
+        } else {
+            self.status_slot_of(self.s.partition_of(g))
+        };
         let node = &self.s.g_nodes[g];
-        let (status, internal, underdefined) = (node.status, node.s_status[status_slot(0)], node.underdefined);
+        let (status, internal, underdefined) = (node.status, node.s_status[slot], node.underdefined);
         let internal_text = text_or_stop(node_status_text(internal), "DCM2_node_status", internal);
         if self.status_version() != 0 || !(6..=8).contains(&status) {
             let public = text_or_stop(g_status_text(status), "g_node_status", status);
@@ -1146,8 +1377,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// state 0 with the short text. The statuses 6 to 8 with option 10060 at 0 give `STATUS G_NOT_CONSISTENT (` and
     /// the internal status, then ` )` and a line end with no space. This overload writes no under-defined bits.
     fn write_p_status(&mut self, p: Id<PNode>) {
+        let slot = if self.asks() {
+            status_slot(0)
+        } else {
+            self.status_slot_of(self.s.partition_of_p(p))
+        };
         let node = &self.s.p_nodes.nodes[p];
-        let (status, internal) = (node.status, node.s_status[status_slot(0)]);
+        let (status, internal) = (node.status, node.s_status[slot]);
         let internal_text = text_or_stop(node_status_text(internal), "DCM2_node_status", internal);
         if !(6..=8).contains(&status) || self.status_version() != 0 {
             let public = text_or_stop(texts::g_node_status(status), "g_node_status", status);
@@ -1201,7 +1437,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let geometry = self.s.geometry(g);
         let own = geometry.type_bit & 0x000F_047F != 0 || geometry.kind.0 == 26;
         let variable = !own && self.s.is_variable_g(g);
-        let asks = !self.s.system_node(g)
+        let asks = self.asks()
+            && !self.s.system_node(g)
             && node.fixed != FixedState::FIXED
             && (own || variable)
             && !self.s.geometry_internal(g);
@@ -1391,9 +1628,17 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn curve_value(&self, g: Id<GNode>) -> Vec2 {
         match self.s.geometry(g).kind {
             GeometryKind::SPLINE | GeometryKind::CONIC => {
-                let view = self.s.bond_globals().view;
+                let view = if self.asks() {
+                    self.s.bond_globals().view
+                } else {
+                    self.view(g)
+                };
                 self.s.bond_geometry(g).value(&view)
             }
+            GeometryKind::OFFSET_ELLIPSE | GeometryKind::PARAMETRIC if !self.asks() => not_ported(&format!(
+                "slot 169 of the geometry type {} in a transmit section of the journal (xmit_dnodes, 0x33dda0)",
+                self.s.geometry(g).kind.0
+            )),
             GeometryKind::OFFSET_ELLIPSE => {
                 // `DCM2_orig_offset_curve::value` (0x5d7a80): slot 169 of the base curve (+392), the centre of an
                 // ellipse (`ellipse_centre(true)`, which asks the application).
@@ -1471,17 +1716,22 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         // The help objects read the g2 globals of the partition of the d node. The port has only the active g2
         // globals, those of the main partition here (refer to `d_nodes`).
         let partition = self.s.partition_of(g);
-        let own = self.s.partitions[partition]
-            .g2
-            .as_ref()
-            .map_or(ApplyState(0), |g2| g2.apply_state);
-        if partition != self.s.main && own != self.s.globals.apply_state {
-            not_ported(
-                "the help point of a d node of a partition with an other state than the main partition (xmit_dnodes, \
-                 0x33dda0)",
-            );
-        }
-        let state = self.s.globals.apply_state;
+        let state = if self.asks() {
+            let own = self.s.partitions[partition]
+                .g2
+                .as_ref()
+                .map_or(ApplyState(0), |g2| g2.apply_state);
+            if partition != self.s.main && own != self.s.globals.apply_state {
+                not_ported(
+                    "the help point of a d node of a partition with an other state than the main partition \
+                     (xmit_dnodes, 0x33dda0)",
+                );
+            }
+            self.s.globals.apply_state
+        } else {
+            // With no query, each partition keeps its own state (the main partition has the state of `d_nodes`).
+            self.s.partition_g2(partition).apply_state
+        };
         let (vector, parameter) = match (vectors, parameters) {
             (Some(end), _) => (end.help.vector(state, true), None),
             (None, Some(end)) => (
@@ -1543,7 +1793,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///
     /// For the other types (task B.7, part b).
     fn help_parameter_point(&self, g: Id<GNode>, help: &crate::model::help_parameter::HelpParameter) -> Vec2 {
-        let view = self.s.bond_globals().view;
+        let view = if self.asks() {
+            self.s.bond_globals().view
+        } else {
+            self.view(g)
+        };
         match self.s.geometry(g).kind {
             GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
                 let geometry = self.s.bond_geometry(g);
@@ -1868,21 +2122,35 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         // asks the frustum (`directed_distance`) if its flag word has the bit 2, and a dimension with no application
         // pointer reads its directed record. The type 0 and the type 1 give no line, thus the record does not change
         // (`reset_dir_dist_data` comes only with a line).
+        // With the byte +146 clear, each dimension reads its directed record (+64): the type of the record and its
+        // direction, or the type 0 with no record.
         if kind == 0 || kind == 38 {
-            if data.has_app && data.flags & flags::CURVE_DISTANCE != 0 {
-                let answer = self.s.app.directed_distance(self.s.d_nodes[d].app);
-                match answer.kind.0 {
-                    0 => {}
-                    1 => {
-                        self.lines.entry_vector("FDIRECTION", answer.direction);
-                        self.lines.entry_int("FDIRECTED", 1);
-                    }
-                    other => not_ported(&format!(
-                        "the directed distance of the type {other} of write_dimension (0x33d2c0)"
-                    )),
+            let answer = if self.asks() && data.has_app {
+                if data.flags & flags::CURVE_DISTANCE != 0 {
+                    let answer = self.s.app.directed_distance(self.s.d_nodes[d].app);
+                    (answer.kind.0, answer.direction)
+                } else {
+                    (0, [0.0, 0.0])
                 }
-            } else if !data.has_app && data.directed.is_some() {
-                not_ported("the directed record of a dimension with no application pointer in write_dimension");
+            } else if self.asks() {
+                if data.directed.is_some() {
+                    not_ported("the directed record of a dimension with no application pointer in write_dimension");
+                }
+                (0, [0.0, 0.0])
+            } else {
+                data.directed.map_or((0, [0.0, 0.0]), |record| {
+                    (record.kind, [record.direction.x, record.direction.y])
+                })
+            };
+            match answer.0 {
+                0 => {}
+                1 => {
+                    self.lines.entry_vector("FDIRECTION", answer.1);
+                    self.lines.entry_int("FDIRECTED", 1);
+                }
+                other => not_ported(&format!(
+                    "the directed distance of the type {other} of write_dimension (0x33d2c0)"
+                )),
             }
         }
         if data.kind.0 == 1 {
@@ -1900,7 +2168,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         // two geometries of its bonds. Each other type gives 0 and 0. Then `half_space_set` (0x40e730) reads the
         // cached half spaces.
         let half_spaces = if matches!(kind, 0 | 13 | 38 | 43) {
-            if data.has_app {
+            if self.asks() && data.has_app {
                 let app = self.s.d_nodes[d].app;
                 let (g1_app, g2_app) = (self.s.geometry(g1).app, self.s.geometry(g2).app);
                 let (first, second) = self.s.app.dimension_half_space(app, g1_app, g2_app, (true, true));
@@ -1943,7 +2211,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if !data.has_value() {
             return 0.0;
         }
-        if data.has_app {
+        if self.asks() && data.has_app {
             if data.flags & flags::VALUE_ARGUMENT != 0 {
                 not_ported("the value of a dimension of the PGM (DCM2_frustum_wrapper::dimension_value, 0x55e390)");
             }
@@ -2113,7 +2381,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             // globals byte +146 set, slot 27 of an internal dimension (+136), else frustum slot 35
             // (`pattern_multiplier`) with the pointers of the d node and of its two geometries (+32, +40).
             self.lines.entry_int("FPATTERN_NODE TAG", self.g_tag(patterned.pattern));
+            // With the byte +146 clear, the cached multiplier of the dimension data (+144).
             let multiplier = match patterned.internal_multiplier {
+                _ if !self.asks() => patterned.multiplier,
                 Some(multiplier) => multiplier,
                 None => {
                     let g1_app = self.s.geometry(g1).app;
@@ -2159,6 +2429,17 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             .unwrap_or_else(|| not_ported("a PATTERNED_2D d node with no 2D pattern data"))
             .pattern;
         self.lines.entry_int("FPATT2D_G_NODE TAG", self.g_tag(pattern));
+        if !self.asks() {
+            // With the byte +146 clear, the cached multipliers of the dimension data (+144, +148).
+            let [m1, m2] = self
+                .s
+                .patterned_2d_d(d)
+                .unwrap_or_else(|| not_ported("a PATTERNED_2D d node with no 2D pattern data"))
+                .multipliers;
+            self.lines.entry_int("FMULT1", m1);
+            self.lines.entry_int("FMULT2", m2);
+            return;
+        }
         let node = &self.s.d_nodes[d];
         if !node.data.has_app {
             not_ported("the multipliers of the internal dimension of a PATTERNED_2D d node (slot 28 of +136)");
@@ -2200,7 +2481,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             internal.half_spaces[1],
         ];
         for (pair, (source, [a, b])) in [(&data, [g1, g2]), (&internal, [g3, g4])].into_iter().enumerate() {
-            if !source.has_app {
+            if !self.asks() || !source.has_app {
                 continue;
             }
             if source.flags & flags::VALUE_ARGUMENT != 0 {
@@ -2232,15 +2513,20 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             .map_or(crate::system::arc_length::DEFAULT_WINDING_ANGLE, |data| {
                 data.winding_angle
             });
-        let (code, value) = self.s.app.winding_angle_start_value(self.s.d_nodes[d].app);
-        self.lines
-            .entry_double("FWINDING_ANGLE", if code != 0 { value } else { angle });
+        // With the byte +146 clear, the angle +344.
+        let angle = if self.asks() {
+            let (code, value) = self.s.app.winding_angle_start_value(self.s.d_nodes[d].app);
+            if code != 0 { value } else { angle }
+        } else {
+            angle
+        };
+        self.lines.entry_double("FWINDING_ANGLE", angle);
     }
 
     /// The `FRIGID` line of a dimension with no variable: `DCM2_dimension_data::dimension_rigid` (0x385f60) asks the
     /// application for a node with an application pointer. A value of the PGM with the rigid bit also gives the line.
     fn write_rigid(&mut self, data: &DimensionData, app: dcm_types::AppPtr, rigid_bit: bool) {
-        let rigid = if data.has_app {
+        let rigid = if self.asks() && data.has_app {
             self.s.app.dimension_rigid(app).0
         } else {
             data.rigidity
@@ -2256,7 +2542,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn write_alignment(&mut self, d: Id<DNode>, data: &DimensionData, app: dcm_types::AppPtr) {
         let kind = self.s.d_nodes[d].kind.0;
         if kind == 7 {
-            let value = if data.has_app {
+            // `DCM2_dimension_data::tan_alignment` (0x385e60): the cached alignment (+80) with the byte +146 clear.
+            let value = if self.asks() && data.has_app {
                 self.s.app.tangent_alignment(app).0
             } else {
                 data.alignments[2]
@@ -2277,7 +2564,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
         if self.s.imply_aligned_parallel(d) || matches!(kind, 4 | 5 | 9) {
             // `DCM2_dimension_data::pp_alignment` (0x385d50): the frustum with no internal source (+136).
-            let value = if data.has_app && data.internal_source.is_none() {
+            let value = if self.asks() && data.has_app && data.internal_source.is_none() {
                 self.s.app.dimension_alignment(app).0
             } else {
                 data.alignments[0]
@@ -2289,8 +2576,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 
     /// `write_entry("STATUS", v, status)` (0x33a0b0): the public status and the internal status of a d node.
     fn write_d_status(&mut self, d: Id<DNode>) {
+        let slot = if self.asks() {
+            status_slot(0)
+        } else {
+            self.status_slot_of(self.s.partition_of_d(d))
+        };
         let node = &self.s.d_nodes[d];
-        let (status, internal) = (node.status, node.s_status[status_slot(0)]);
+        let (status, internal) = (node.status, node.s_status[slot]);
         self.write_v_status(status, internal);
     }
 
@@ -2324,9 +2616,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// the geometry of its g node, +240) or a `CLASS CONSTRAINT`, with its status, its handle, the tag of the end
     /// (`FEND_1 TAG`, or `FEND_SET TAG` after the partition for a set), its labels, and its integers.
     fn r_constraint_node(&mut self, r: Id<RNode>) {
+        let slot = if self.asks() {
+            status_slot(0)
+        } else {
+            self.status_slot_of(self.s.partition_of_r(r))
+        };
         let node = &self.s.r_nodes[r];
         let (number, g, data, app, kind) = (node.number, node.g_node, node.data, node.app, node.kind.0);
-        let (status, internal) = (node.status, node.s_status[status_slot(0)]);
+        let (status, internal) = (node.status, node.s_status[slot]);
         let hr_number = self.s.radius_bonds[node.bond].number;
         let tag = self.next_tag();
         self.lines.entry_int("CLASS DCM_IDIMENSION", tag);
@@ -2465,7 +2762,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let partition = self.partition_number(self.s.partition_of_r(r));
         self.lines.entry_int("FPARTITION", partition);
         if variable.is_none() {
-            let rigid = if data.has_app {
+            let rigid = if self.asks() && data.has_app {
                 self.s.app.dimension_rigid(app).0
             } else {
                 data.rigidity
@@ -2529,8 +2826,9 @@ impl<F: Application> Writer<'_, '_, F> {
         self.lines.entry_int("FVIS", 1);
         let picking = self.next_picking();
         self.lines.entry_int("PICKING_TAG", picking);
+        let slot = self.e_status_slot(e);
         let node = &self.s.e_nodes[e];
-        let (equation, status, internal) = (node.equation, node.status, node.s_status[status_slot(0)]);
+        let (equation, status, internal) = (node.equation, node.status, node.s_status[slot]);
         // Slot 158 (`explicitly_rigid_linear_equation`): the type 3 of the `DCM2_linear_equation` (0x45d880).
         self.lines
             .entry_int("RIGID_LINEAR_EQN", i32::from(equation.kind == EType::RIGID_LINEAR));
@@ -2583,7 +2881,9 @@ impl<F: Application> Writer<'_, '_, F> {
             if !self.s.is_variable_g(v) {
                 not_ported("a term of a g node of a linear equation in get_expression (0x342060)");
             }
-            let c = if term.app.is_null() {
+            // With the byte +146 clear, `DCM2_equation_coefficient::value` (0x45d470) gives the value +16 with no
+            // offset.
+            let c = if term.app.is_null() || !self.asks() {
                 term.value
             } else {
                 let v_app = self.s.geometry(v).app;
@@ -2606,7 +2906,8 @@ impl<F: Application> Writer<'_, '_, F> {
             let tag = self.variable_tag(v);
             self.lines.list_int(tag);
         }
-        let mut constant = if equation.flags & 1 == 0 && !equation.app.is_null() {
+        // With the byte +146 clear, `DCM2_linear_equation::value` (0x45c860) gives the constant +40 plus the offset +24.
+        let mut constant = if self.asks() && equation.flags & 1 == 0 && !equation.app.is_null() {
             self.s.app.equation_constant_value(equation.app) + equation.offset
         } else {
             equation.constant + equation.offset
@@ -2618,6 +2919,15 @@ impl<F: Application> Writer<'_, '_, F> {
             text.push_str(&xmit_signed_double_text(constant));
         }
         Expression { text, constant, given }
+    }
+
+    /// The slot of the internal statuses of the e node `e`: refer to [`Self::status_slot_of`].
+    fn e_status_slot(&self, e: Id<ENode>) -> usize {
+        if self.asks() {
+            status_slot(0)
+        } else {
+            self.status_slot_of(self.s.partition_of_e(e))
+        }
     }
 
     /// The number of a geometry in the names of a non-linear equation (`write_non_linear_equation` and
@@ -2697,8 +3007,9 @@ impl<F: Application> Writer<'_, '_, F> {
         self.lines.entry_int("FVIS", 1);
         let picking = self.next_picking();
         self.lines.entry_int("PICKING_TAG", picking);
+        let slot = self.e_status_slot(e);
         let node = &self.s.e_nodes[e];
-        let (app, status, internal) = (node.equation.app, node.status, node.s_status[status_slot(0)]);
+        let (app, status, internal) = (node.equation.app, node.status, node.s_status[slot]);
         self.write_v_status(status, internal);
         self.lines.entry_vector("FPOSITION", [100.0, f64::from(128 - 6 * row)]);
         self.lines.entry_pointer("USER_LABEL", app.addr());
