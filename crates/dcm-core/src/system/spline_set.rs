@@ -214,7 +214,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::fixed_offsets()` (0x76a880): `true` if an offset node of `g`, or an offset of an offset in any
     /// depth, is fixed or frozen. O(n) in the offsets.
-    fn fixed_offsets_of(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn fixed_offsets_of(&self, g: Id<GNode>) -> bool {
         self.g_nodes[g]
             .offsets
             .iter()

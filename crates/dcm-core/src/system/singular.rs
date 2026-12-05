@@ -253,38 +253,53 @@ impl<F: Application> System<F> {
     ///   curve "previous" (+2816) into the curve (+520) with `DCM2_spl_2d::operator=`. The limits do not change.
     /// - A conic that is its own original: `DCM2_conic::set_from_previous` (0x306b60), `DCM2_con_2d::operator=` of
     ///   the cache "previous" (+1080) into the cache "app-con" (+544) ([`super::conic::Con2d::assign_from`]).
-    /// - Each other node: the same walk on its member list (slot 26), if it has one.
+    /// - Each other node: the same walk on its member list (slot 26), if it has one ([`Self::list_set_from_previous`]).
     ///
     /// # Panics
     ///
-    /// For a node with a member list (task B.5).
+    /// For the panics of [`Self::list_set_from_previous`].
     pub(crate) fn splines_and_conics_set_from_previous(&mut self, p: Id<Partition>) {
-        const SET_TYPE_BITS: u32 = 0x0400_0380;
         if !self.splines_or_conics(p) {
             return;
         }
         let q = &self.partitions[p];
         for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
-                let geometry = self.geometry(g);
-                let (kind, type_bit) = (geometry.kind, geometry.type_bit);
-                let own = self.split_original(g) == g;
-                match kind {
-                    GeometryKind::SPLINE if own => {
-                        let spline = self.spline_mut(g);
-                        spline.curve = spline.previous.clone();
-                    }
-                    GeometryKind::CONIC if own => {
-                        // `DCM2_con_2d::operator=` of "previous" (+1080) into "app-con" (+544).
-                        let conic = self.conic_mut(g);
-                        let previous = conic.copies[super::conic::PREVIOUS].clone();
-                        conic.app.assign_from(&previous);
-                    }
-                    _ => assert!(
-                        type_bit & SET_TYPE_BITS == 0,
-                        "splines_and_conics_set_from_previous (0x72cb40) of the members of a set comes with task B.5"
-                    ),
+            self.list_set_from_previous(list);
+        }
+    }
+
+    /// `DCM2_g_node_list::splines_and_conics_set_from_previous()` (0x72cb40) of the list `list`, from the head. A node
+    /// with a member list (slot 26) gets the same walk on that list. O(n) in the nodes and the members.
+    ///
+    /// # Panics
+    ///
+    /// For a node with the set type bits and no member list in the port (a relative transform node, task B.5).
+    fn list_set_from_previous(&mut self, list: Id<crate::model::list::NodeList<super::nodes::GNode>>) {
+        const SET_TYPE_BITS: u32 = 0x0400_0380;
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let geometry = self.geometry(g);
+            let (kind, type_bit) = (geometry.kind, geometry.type_bit);
+            let own = self.split_original(g) == g;
+            match kind {
+                GeometryKind::SPLINE if own => {
+                    let spline = self.spline_mut(g);
+                    spline.curve = spline.previous.clone();
                 }
+                GeometryKind::CONIC if own => {
+                    // `DCM2_con_2d::operator=` of "previous" (+1080) into "app-con" (+544).
+                    let conic = self.conic_mut(g);
+                    let previous = conic.copies[super::conic::PREVIOUS].clone();
+                    conic.app.assign_from(&previous);
+                }
+                _ if self.is_app_set(g) => {
+                    let members = self.set_members_list(g);
+                    self.list_set_from_previous(members);
+                }
+                _ => assert!(
+                    type_bit & SET_TYPE_BITS == 0,
+                    "splines_and_conics_set_from_previous (0x72cb40) of the members of a node with no member list \
+                     comes with task B.5"
+                ),
             }
         }
     }

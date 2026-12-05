@@ -827,6 +827,8 @@ pub struct System<F> {
     /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
     /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
     pub labels: std::collections::HashMap<queries::Walked, Vec<u8>>,
+    /// The text label of each p node that has one (`D3U_text_label` at p node +200), as in [`Self::labels`].
+    pub p_labels: std::collections::HashMap<Id<p_node::PNode>, Vec<u8>>,
     /// The p nodes, their lists, and their links to the other nodes (task B.2, part p). Refer to [`p_node`].
     pub p_nodes: p_node::PNodes,
     /// The type classes of all partitions (`DCM2_types_tables` of each global data, notes section 124). Refer to
@@ -957,6 +959,7 @@ impl<F: Application> System<F> {
             equal_relative_transforms: std::collections::HashMap::new(),
             arc_lengths: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
+            p_labels: std::collections::HashMap::new(),
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),
             dos_status: enquiries::DOS_UNKNOWN,

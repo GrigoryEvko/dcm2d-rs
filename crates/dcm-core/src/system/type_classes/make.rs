@@ -379,7 +379,11 @@ impl<F: Application> System<F> {
     /// not run.
     ///
     /// A fixed or frozen variable (`effective_fixed_state` 0 or 1) calls `DCM2_scalar_type_class::set_fixed_excitation`
-    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0), which the port does not have: the tables get the mark.
+    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0). The two functions make a `DCM2_constrained_value` (0x303b50)
+    /// of the value (slot 336) and the scalar type (slot 335) of the node with the state 3 (and the state 4 after
+    /// `set_fcs_from(1)` for the frozen node), and merge it into the freedom of the class (+112). The class gets the
+    /// state as a geometry class does ([`Self::set_excitation`]): the port keeps the node, and a reader of the value
+    /// reads the node again.
     pub fn make_new_scalar_type_class(&mut self, p: Id<Partition>, g: Id<GNode>, comp: GComp, tt: u8) {
         let index = comp.index().expect("each sub class has a types table");
         let scalar_type = self.variable_scalar_type(g);
@@ -402,13 +406,10 @@ impl<F: Application> System<F> {
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
         self.type_classes.type_nodes.insert((g, tt, index), class);
-        if matches!(self.effective_fixed_state(g), 0 | 1) {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a \
-                 fixed variable (task B.5, part t)",
-            );
+        match self.effective_fixed_state(g) {
+            0 => self.set_excitation(class, g, FcState::Fixed),
+            1 => self.set_excitation(class, g, FcState::Frozen),
+            _ => {}
         }
     }
 
@@ -1688,11 +1689,12 @@ pub(crate) mod tests {
         let q = s.partition_of(w);
         s.set_types_status(q, TtStatus::MODIFY);
         s.g_nodes[w].fixed = crate::system::nodes::FixedState::FIXED;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.create_new_type_classes_of_node(q, w, 0);
-        }));
-        let text = *stop.expect_err("a stop").downcast::<String>().expect("a text");
-        assert!(text.contains("0xb3d6c0"), "{text}");
+        s.create_new_type_classes_of_node(q, w, 0);
+        // `DCM2_scalar_type_class::set_fixed_excitation` (0xb3d6c0) merges a constrained value with the state 3.
+        let tc = &s.type_classes;
+        assert_eq!(tc.tables_of(q, 0).unported, None);
+        let class = tc.class(tc.type_class(w, GComp::SCALAR, 0).expect("the scalar class"));
+        assert_eq!((class.state, class.constrained_geometry), (FcState::Fixed, Some(w)));
     }
 
     /// The case of `x2_comsol_fillet`: two variables of two DISTANCE d nodes in one partition get the scalar type 0
