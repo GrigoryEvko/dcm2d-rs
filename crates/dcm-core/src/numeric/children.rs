@@ -457,9 +457,15 @@ impl<F: Application> System<F> {
     fn collapse_transform(&self, child: Id<GNode>, parent: Id<GNode>, centre_only: bool) -> Transform2d {
         let globals = self.bond_globals();
         let view = globals.view;
+        let kind = self.geometry(child).kind.0;
+        assert!(
+            matches!(kind, 0..=6 | 12),
+            "DCM2_t_make_identical (0xb21190) of a child record of the type {kind} in remove_children (0xac7520) comes \
+             with task N.6 (part b)"
+        );
         let (a, b) = (self.bond_geometry(child), self.bond_geometry(parent));
         let mut t = Transform2d::IDENTITY;
-        match a.kind.0 {
+        match kind {
             0 | 1 | 12 => make_identical_root(&a, &b, 1, &mut t, &globals),
             2 => {
                 let p = a.value(&view);

@@ -1477,32 +1477,51 @@ impl<F: Application> System<F> {
         self.geometry(g).kind.0 != RESOLVED_SET
     }
 
-    /// `DCM2_lc_util::lc_fixed(g)` (0x675290 and its part 0x66e280): unmovable (slot 94), or the part. O(1).
+    /// `DCM2_lc_util::lc_fixed(g)` (0x675290): unmovable (slot 94), or [`Self::lc_fixed_part`]. O(m) in the members
+    /// of the sets of `g`.
+    #[must_use]
+    pub(crate) fn lc_fixed(&self, g: Id<GNode>) -> bool {
+        self.unmovable(g) || self.lc_fixed_part(g)
+    }
+
+    /// The part of `DCM2_lc_util::lc_fixed` (0x66e280) of `g`. O(m) in the members of the sets of `g`.
     ///
-    /// The part: slot 26 (`glist`, 0x5f0fd0) of a plain node gives null, `my_set` gives null in the port, and slot 310
-    /// (`variable_g`, 0x60e5f0) of a plain node gives null. Thus the part gives `false` for a plain node. A resolved
-    /// set and an equal size have the same base slots 26 and 310 (measured with `gdb` in the vtables), thus the part
-    /// also gives `false` for them.
+    /// 1. Slot 26 (`glist`): the member list of a set g node, from the head. A spline member (the type 5) that is
+    ///    frozen (+140 is 1) gives `true`. The base slot 26 (0x5f0fd0) of each other node gives null.
+    /// 2. The set of a member (`my_set`): slot 94 (unmovable) of the set, or the part of the set, gives `true`.
+    /// 3. Slot 310 (`variable_g`): for a variable g node (`DCM2_variable_g_node::variable_g`, 0x287ba0) the node
+    ///    itself, and the result is bit 14 of +488 ([`dependants::NO_LC_BOND`]). The base (0x60e5f0) gives null, and
+    ///    the result `false`.
     ///
-    /// For a variable g node, slot 310 (`DCM2_variable_g_node::variable_g`, 0x287ba0) gives the node itself, thus
-    /// the part gives bit 14 of +488 ([`dependants::NO_LC_BOND`]). Its slot 26 is the base, and `my_set` is null.
-    /// The other classes of the port have the base slots 26 and 310 (refer to [`Self::lc_ok`]).
+    /// A resolved set and an equal size have the base slots 26 and 310 (measured with `gdb` in the vtables), and no
+    /// set, thus the part gives `false` for them.
     ///
     /// # Panics
     ///
-    /// For a node in a set (`my_set`): the loop of the part through the set comes with task N.6 (part b).
-    #[must_use]
-    pub(crate) fn lc_fixed(&self, g: Id<GNode>) -> bool {
-        if self.unmovable(g) {
-            return true;
-        }
+    /// For a relative transform node: the port keeps no member list of it (task B.5).
+    fn lc_fixed_part(&self, g: Id<GNode>) -> bool {
         if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
             return false;
         }
-        assert!(
-            self.my_set(g).is_none(),
-            "lc_fixed (0x66e280) of a node in a set comes with task N.6 (part b)"
-        );
+        if self.is_app_set(g) {
+            let frozen_spline = |m: Id<GNode>| {
+                self.geometry(m).kind == crate::model::kinds::GeometryKind::SPLINE
+                    && self.g_nodes[m].fixed == crate::system::nodes::FixedState::FROZEN
+            };
+            if self.set_members(g).into_iter().any(frozen_spline) {
+                return true;
+            }
+        } else {
+            assert!(
+                self.geometry(g).type_bit & 0x0400_0380 == 0,
+                "slot 26 of a relative transform node in lc_fixed (0x66e280) comes with task B.5"
+            );
+        }
+        if let Some(set) = self.my_set(g)
+            && (self.unmovable(set) || self.lc_fixed_part(set))
+        {
+            return true;
+        }
         self.is_variable_g(g) && self.g_nodes[g].flags & dependants::NO_LC_BOND != 0
     }
 

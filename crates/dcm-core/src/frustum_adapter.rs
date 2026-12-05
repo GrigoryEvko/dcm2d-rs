@@ -32,8 +32,10 @@ mod automatic;
 pub const DEFAULT_COMMENT: &str = "No function registered - using default.";
 
 /// The callbacks whose journal lines have a port, by the field name.
-pub const PORTED: [&str; 28] = [
+pub const PORTED: [&str; 30] = [
     "dimension_point",
+    "pattern_multiplier",
+    "pattern_2d_multipliers",
     "abort_dcm",
     "circle_allow_inversion",
     "circle_allow_zero_radius",
@@ -71,8 +73,8 @@ pub const PORTED: [&str; 28] = [
 /// nothing with option 1038200 (the caller tests it). Measured in the api profile (task C.1jx): of the 635 sessions
 /// whose first guess was one of these defaults, 632 give the line number of the original in the header of each debug
 /// transmit file and in the first line of each journal file that the port writes before its stop. The three others
-/// (the seeds 2112, 2479, and 3829) differ in the counts of the defaults `circle_allow_zero_radius` and `abort_dcm`,
-/// which make no guess, because the Newton steps of the port differ in the signs of steps near 0. After the fix of
+/// (the seeds 2112, 2479, and 3829) had more calls of the default `abort_dcm`, which makes no guess: the port tested
+/// for an abort after each task of the parallel path of `Task_distributor::execute_all` (task C.1kh). After the fix of
 /// the rational flag of the spline update mask, the 60 sessions whose first guess was `spline_update` (0x545960) or
 /// `autodim_dir_weight` agree in the same way. `get_scaling_centre` (0x550940) also calls `next_line` one time before
 /// its default (`default_scaling_centre_origin`, or `default_scaling_centre_default` with option 10210): the eight
@@ -499,11 +501,9 @@ impl<F: Application> AppFrustum<F> {
             if want.0 { out.as_ptr().addr() } else { 0 },
             if want.1 { out[1..].as_ptr().addr() } else { 0 },
         ];
-        assert!(
-            (want.0 && want.1) || !call.writes(),
-            "DCM2_application_frustum::dimension_half_space: the journal lines of an output with no pointer are not \
-             measured (task B.7, part a)"
-        );
+        // `DCM2_application_frustum::dimension_half_space` (0x549230) writes each output with
+        // `operator<<(D3U_journal &, void const *)`, a null output also, and in the second line a null output again as
+        // a pointer (0x5494a5, 0x5494b8).
         call.line(|l| {
             l.pointer(d.addr())
                 .pointer(g1.addr())
@@ -1024,14 +1024,44 @@ impl<F: Application> AppFrustum<F> {
 
 /// The callbacks of [`Patterns`].
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::pattern_multiplier` (0x543970) has no default: `DCM_pattern_multiplier ( %p %p %p )`,
+    /// then the same pointers, `) :`, and the `int` result. Measured in the journals of the API profile.
     pub(crate) fn pattern_multiplier(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32 {
-        self.unported("DCM_pattern_multiplier");
-        self.app.pattern_multiplier(d, g1, g2)
+        let mut call = self.frustum("DCM_pattern_multiplier");
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
+        };
+        call.line(write);
+        let value = self.app.pattern_multiplier(d, g1, g2);
+        call.line(|l| {
+            write(l);
+            l.returning().int(value);
+        });
+        value
     }
 
+    /// `DCM2_application_frustum::pattern_2d_multipliers` (0x543b30) has no default:
+    /// `DCM_pattern_2d_multipliers ( %p %p %p %p %p )` with the two output pointers, then the three pointers and the
+    /// contents of the two outputs (`contents(D3U_journal &, int const *)`, 0xb6e6e0: `&%d`).
     pub(crate) fn pattern_2d_multipliers(&self, d: AppPtr, g1: AppPtr, g2: AppPtr) -> (i32, i32) {
-        self.unported("DCM_pattern_2d_multipliers");
-        self.app.pattern_2d_multipliers(d, g1, g2)
+        let mut call = self.frustum("DCM_pattern_2d_multipliers");
+        let out = [0_i32; 2];
+        call.line(|l| {
+            l.pointer(d.addr())
+                .pointer(g1.addr())
+                .pointer(g2.addr())
+                .pointer(out.as_ptr().addr())
+                .pointer(out[1..].as_ptr().addr());
+        });
+        let (m1, m2) = self.app.pattern_2d_multipliers(d, g1, g2);
+        call.line(|l| {
+            l.pointer(d.addr())
+                .pointer(g1.addr())
+                .pointer(g2.addr())
+                .contents(&m1.to_string())
+                .contents(&m2.to_string());
+        });
+        (m1, m2)
     }
 
     /// Measured in the journals of the API profile for the default function (no application function):

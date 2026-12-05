@@ -25,9 +25,6 @@ pub const D_NUMERICALLY_RESOLVED: u32 = 0x8000;
 /// The key of option 10000 (`FCACHEING`).
 const CACHEING: i32 = 10000;
 
-/// The type bits that are not a geometry (0xA703800).
-const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
-
 /// The status 13 (`UNDER_DEF`) that `restore_graph` (0x35e180) writes.
 const UNDER_DEF: i32 = 13;
 
@@ -44,11 +41,12 @@ impl<F: Application> System<F> {
     /// 2. Each member gets the node as its computing object (+304).
     /// 3. The node gets the status 11. The decompiled text gives `NOT_CONSISTENT_PENDING|NOT_RESOLVABLE`, that is
     ///    9 | 2 = 11 (`RESOLVED`).
-    /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, 0x5ee770) of each member and `set_undo_for_dynamic(false)`
-    ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo flag (+24) of the help objects
-    ///    (`System::set_v_undo_for_dynamic`), and the slice has no split set. For a geometry with none of the type bits 0xA703800, the g
-    ///    node function also calls slot 41 of the geometry with `false`: `DCM2_copy_geometry::set_undo_for_dynamic`
-    ///    (0x5b0440) clears the bit 0 of the flag word +372.
+    /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, `System::set_g_undo_for_dynamic_with`) of each member
+    ///    and `set_undo_for_dynamic(false)` (slot 114, 0x416690) of each v node. The v node function changes only the
+    ///    undo flag (+24) of the help objects (`System::set_v_undo_for_dynamic`). A set member also clears the flags of
+    ///    its members and of its split sets (0x964820). For a geometry with none of the type bits 0xA703800, the g node
+    ///    function calls slot 41 of the geometry with `false`: `DCM2_copy_geometry::set_undo_for_dynamic` (0x5b0440)
+    ///    clears the bit 0 of the flag word +372.
     /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
     ///    counter.
     ///
@@ -86,20 +84,7 @@ impl<F: Application> System<F> {
         }
         self.set_g_status(node, RESOLVED);
         for r in &subdiagram.g {
-            // Slot 75 of a variable g node is 0xb7be10: with the same arguments (0, 0, 1) as in
-            // `public_variable_resolve`, it clears the byte +128 of the scalar freedom.
-            assert!(
-                self.g_nodes[r.node].variable.is_none(),
-                "set_undo_for_dynamic (0xb7be10) of the variable g node of a chain in DCM2_numerical_g_node \
-                 (0x360200) comes with task N.3"
-            );
-            if let Some(variable) = self.g_nodes[r.node].public_variable.as_deref_mut() {
-                variable.undo_for_dynamic = false;
-            }
-            let geometry = self.geometry_mut(r.node);
-            if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
-                geometry.flags_372 &= !1;
-            }
+            self.set_g_undo_for_dynamic_with(r.node, false, true);
         }
         for r in &subdiagram.v {
             self.set_v_undo_for_dynamic(r.node, false);
