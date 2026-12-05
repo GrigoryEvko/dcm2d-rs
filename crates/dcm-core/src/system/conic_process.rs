@@ -12,11 +12,13 @@
 //! - A COINCIDENT with a fixed help parameter at each end of a Bezier conic (`add_implied_control_point_cois`,
 //!   0x310310): the control point 0 at the parameter 0, and the last control point at 1.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::conic::{FIXED_RHO_BEZIER, FIXED_SHAPE_BEZIER, PARABOLA, RIGID, SCALABLE};
-use super::nodes::{DNode, FixedState, GNode, Geometry};
+use super::nodes::{Bond, DNode, FixedState, GNode, Geometry, UNMOVABLE_IF_FIXED};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -24,9 +26,28 @@ use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
+use crate::model::view::ApplyState;
 
 /// The type bits of a set geometry (0x4000380): `process_conics` walks the members of such a node (slot 26).
 const SET_TYPE_BITS: u32 = 0x400_0380;
+/// The bit 5 of the flag word +488: `process_rigid_stack` gives a control point with it a `DCM2_clone_g_node`.
+const G_FLAG_CLONE: u32 = 0x20;
+/// The bit 0 of d node +296: a d node that the bond walk of `process_rigid_stack` does not stack.
+const D_BIT_0: u32 = 1;
+/// The bits 0x20 and 0x40 of d node +296 (a fixed parameter, an equal parameter).
+const D_PARAMETER_BITS: u32 = 0x60;
+/// The bit 0x20 of d node +296 (a fixed parameter).
+const D_FIXED_PARAMETER: u32 = 0x20;
+/// The bit 1 of d node +296, which the static `prune` (0x307cc0) writes.
+const D_PRUNED: u32 = 2;
+/// The types of `DCM2_between_fixed_type` (0x540dc0): the bits of 0x3000000010F4 for the types 0 to 45.
+const BETWEEN_FIXED_TYPES: u64 = 0x3000_0000_10F4;
+/// The status 14 (`PRUNED`) of the static `prune`.
+const PRUNED: i32 = 14;
+/// The status 4 (`BETWEEN_FIXED`) of the static `prune`.
+const BETWEEN_FIXED: i32 = 4;
+/// The key of option 10390 (`FAIL_DEGENERATE_CONICS`)
+const FAIL_DEGENERATE_CONICS: i32 = 10390;
 /// The status `UNRESOLVED` of `DCM2_g_node::set_status` in `process_conic`.
 const UNRESOLVED: i32 = 1;
 /// The kind (+556) of a rho variable: the constructor 0xb7da80 writes 3.
@@ -104,40 +125,281 @@ impl<F: Application> System<F> {
     /// The original reads the head of the list again after each conic. `process_conic` puts the new nodes at the head
     /// of `a2`, thus the walk of the snapshot of `a1` gives the same nodes.
     ///
+    /// A node with the set type bits (0x4000380) gets the same walk on its member list (slot 26), with the same `a2`
+    /// and `d`.
+    ///
     /// # Panics
     ///
-    /// For a set node: its member list (slot 26) comes with task B.5.
+    /// For a node with the set type bits and no member list in the port (a relative transform node, task B.5).
     fn process_conics(&mut self, a1: Id<NodeList<GNode>>, a2: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, a1) {
             let geometry = self.geometry(g);
             if geometry.kind == GeometryKind::CONIC {
                 self.process_conic(g, a2, d);
-            } else {
+            } else if geometry.type_bit & SET_TYPE_BITS != 0 {
                 assert!(
-                    geometry.type_bit & SET_TYPE_BITS == 0,
-                    "the members of a set in process_conics (0x3109f0) come with task B.5"
+                    self.is_app_set(g),
+                    "the members of a node with no member list in process_conics (0x3109f0) come with task B.5"
                 );
+                let members = self.set_members_list(g);
+                self.process_conics(members, a2, d);
             }
         }
     }
 
-    /// `process_rigid(list, D)` (0x311e20): each conic of `list` in a set (the types 10 and 7) goes into a stack of its
-    /// set, and each conic with no set that is rigid, fixed (+140 is 0), or with fixed offsets goes into the rigid
-    /// stack. Then `process_rigid_stack` (0x310a90) on each stack. O(c) in the conics.
+    /// `process_rigid(list, D)` (0x311e20) with the system dimension list `d`. O(c) in the conics, plus the stacks.
     ///
-    /// # Panics
+    /// The walk of `list` from the head puts each conic on one of two stacks:
     ///
-    /// For a conic in a stack: `process_rigid_stack` comes with task C.1et.
-    fn process_rigid_conics(&self, list: Id<NodeList<GNode>>) {
+    /// - A conic in a set (`my_set(false)`): the rigid stack for a set of the type 10, the scalable stack for the type
+    ///   7. A set of a different type gets no stack.
+    /// - A conic with no set: the rigid stack if it is rigid (slot 24 of the node data), fixed (+140 is 0), with fixed
+    ///   offsets (`DCM2_g_node::fixed_offsets`, 0x76a880), or with the bit 3 of +492. Else the scalable stack if it is
+    ///   scalable (slot 26).
+    ///
+    /// Then `process_rigid_stack` (0x310a90) of the rigid stack with `false`, and of the scalable stack with `true`
+    /// ([`Self::process_rigid_stack`]). The original gives the system dimension list to `process_rigid_stack`, which
+    /// uses it only for the constraint of a `DCM2_clone_g_node` (a stop of the port).
+    fn process_rigid_conics(&mut self, list: Id<NodeList<GNode>>) {
+        let (mut rigid, mut scalable) = (Vec::new(), Vec::new());
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.geometry(g).kind != GeometryKind::CONIC {
                 continue;
             }
-            let rigid = self.conic(g).rigidity == RIGID || self.g_nodes[g].fixed == FixedState::FIXED;
+            if let Some(set) = self.my_set(g) {
+                match self.geometry(set).kind.0 {
+                    10 => rigid.push(g),
+                    7 => scalable.push(g),
+                    _ => {}
+                }
+                continue;
+            }
+            let rigidity = self.conic(g).rigidity;
+            if rigidity == RIGID
+                || self.g_nodes[g].fixed == FixedState::FIXED
+                || self.fixed_offsets_of(g)
+                || self.g_nodes[g].flags_492 & UNMOVABLE_IF_FIXED != 0
+            {
+                rigid.push(g);
+            } else if rigidity == SCALABLE {
+                scalable.push(g);
+            }
+        }
+        self.process_rigid_stack(&rigid, list, false);
+        self.process_rigid_stack(&scalable, list, true);
+    }
+
+    /// The static `process_rigid_stack(stack, list, D, scalable)` (0x310a90). The conics come from the top of the
+    /// stack (`stack` holds them from the bottom). `list` is the g list of the new sets, and `d` the system dimension
+    /// list. O(s (b + n)) for s conics with b bonds and n control points.
+    ///
+    /// For each conic g:
+    ///
+    /// 1. The set S is the set of g (`my_set`), and the flag `own` is `true`. Else a new internal set of the type 10
+    ///    ([`Self::new_internal_set`]) adds 1 to the count of the sets of the global data (+116), and `own` is
+    ///    `false`. Then slot 194 of S (`initialise`) and `add_to_set(g, S)`.
+    /// 2. A frozen g (+140 is 1) with no bit 3 of +492 freezes S (`DCM2_g_node::set_fixed_state(S, 1, 5)`).
+    /// 3. Each control point (slot 33 of the node data, `control_point(i)`) that is in no set and has no bit 5 of the
+    ///    flag word +488 goes into S, and `own` becomes `false`. A control point in S with `own` changes nothing.
+    /// 4. If `own` is `true`, the conic is complete. Else `update_contains_fixed` and slot 92 of S
+    ///    ([`Self::set_initialise_after_constraints`]), the bond walk ([`Self::prune_conic_set_bonds`]), and the
+    ///    internal equal derivatives ([`Self::conic_equal_derivatives_in_set`]).
+    /// 5. If the status of g (`DCM2_s_node::status`) is 2, slot 29 of S (`set_status(2, false)`) gives S the same
+    ///    status. The manager globals +352 (a geometry positions cache, slot 320 of S) is null in the port.
+    ///
+    /// # Panics
+    ///
+    /// For a scalable conic with no set (`DCM2_scalable_set_g_node`, 0x2b8 bytes), for a control point in a different
+    /// set or with the bit 5 of +488 (a `DCM2_clone_g_node` and `replace_control_point`), and for a conic with fixed
+    /// offsets (`gather_offset_tree`, 0x76aa90): task C.1et.
+    fn process_rigid_stack(&mut self, stack: &[Id<GNode>], list: Id<NodeList<GNode>>, scalable: bool) {
+        for &g in stack.iter().rev() {
+            let (set, mut own) = match self.my_set(g) {
+                Some(set) => (set, true),
+                None => {
+                    assert!(
+                        !scalable,
+                        "the DCM2_scalable_set_g_node of a scalable conic in process_rigid_stack (0x310a90) comes with \
+                         task C.1et"
+                    );
+                    let p = self.partition_of(g);
+                    let set = self.new_internal_set(list);
+                    self.partitions[p].global_data.sets += 1;
+                    self.initialise_g_node(p, set);
+                    self.add_to_set(g, set);
+                    (set, false)
+                }
+            };
+            if self.g_nodes[g].fixed == FixedState::FROZEN && self.g_nodes[g].flags_492 & UNMOVABLE_IF_FIXED == 0 {
+                self.set_fixed_state(set, FixedState::FROZEN, 5);
+            }
+            let mut unchanged = true;
+            for i in 0..self.conic(g).n_points() {
+                let Some(cp) = self.conic(g).control_nodes.get(i).copied().flatten() else {
+                    continue;
+                };
+                let other = self.my_set(cp);
+                if other.is_none() && self.g_nodes[cp].flags & G_FLAG_CLONE == 0 {
+                    unchanged = false;
+                    self.add_to_set(cp, set);
+                    continue;
+                }
+                assert!(
+                    own && other == Some(set),
+                    "the DCM2_clone_g_node of a control point in a different set in process_rigid_stack (0x310a90) \
+                     comes with task C.1et"
+                );
+            }
+            own &= unchanged;
+            if own {
+                continue;
+            }
             assert!(
-                !rigid,
-                "process_rigid_stack (0x310a90) of a rigid or fixed conic in process_rigid (0x311e20) comes with task \
-                 C.1et"
+                !self.fixed_offsets_of(g),
+                "gather_offset_tree (0x76aa90) of a conic with fixed offsets in process_rigid_stack (0x310a90) comes \
+                 with task C.1et"
+            );
+            self.set_initialise_after_constraints(set);
+            self.prune_conic_set_bonds(g);
+            self.conic_equal_derivatives_in_set(g);
+            if self.s_status(g) == 2 {
+                self.set_g_status(set, 2);
+            }
+        }
+    }
+
+    /// The bond walk of `process_rigid_stack` (0x310a90) for the conic `g`. O(b + n) in the bonds and the control
+    /// points.
+    ///
+    /// The bonds of g (+168) whose d node has no bit 0 of +296 and does not have the type 71 go on a stack from the
+    /// head, and the walk takes them from the top. The walk runs in the apply state 0 (`DCM2_apply_transforms`).
+    /// Before the first bond, a `DCM2_auto_reset_flag` marks each control point (slot 33). For a bond to a marked node,
+    /// its d node D with no dimension type (`DCM2_v_node::a_dimension`), a status that is not 14, and no bit 0x20 or
+    /// 0x40 of +296 goes:
+    ///
+    /// - A PARAMETER_VALUE (46) has a p node (`DCM2_g_node::parameter_node` of its first end): the d node of the bond
+    ///   of the p node (+112) is C, the COINCIDENT of the fixed parameter.
+    /// - With no t nodes: [`Self::prune_conic_in_set`] of D, and then of C.
+    ///
+    /// # Panics
+    ///
+    /// With t nodes (slot 129 of D and the bit 1 of +296): task C.1et.
+    fn prune_conic_set_bonds(&mut self, g: Id<GNode>) {
+        let bonds: Vec<Id<Bond>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .filter(|&h| {
+                let node = &self.d_nodes[self.bonds[h].d_node];
+                node.flags & D_BIT_0 == 0 && node.kind.0 != 71
+            })
+            .collect();
+        let saved = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(0);
+        let flagged: HashSet<Id<GNode>> = self.conic(g).control_nodes.iter().copied().flatten().collect();
+        let p = self.partition_of(g);
+        for &h in bonds.iter().rev() {
+            if !flagged.contains(&self.other_node(h)) {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            if crate::numeric::cache::a_dimension(node.kind) || self.d_status(d) == PRUNED {
+                continue;
+            }
+            assert!(
+                !self.use_t_nodes(p),
+                "the t nodes of process_rigid_stack (0x310a90) come with task C.1et"
+            );
+            if self.d_nodes[d].flags & D_PARAMETER_BITS != 0 {
+                continue;
+            }
+            let coincident = (self.d_nodes[d].kind == ConstraintKind::PARAMETER_VALUE)
+                .then(|| self.parameter_node_of_value(d))
+                .flatten()
+                .map(|pn| self.bonds[self.p_nodes.nodes[pn].bond].d_node);
+            self.prune_conic_in_set(d);
+            if let Some(c) = coincident {
+                self.prune_conic_in_set(c);
+            }
+        }
+        self.globals.apply_state = saved;
+    }
+
+    /// The static `prune(D)` (0x307cc0) of the conic file. O(1).
+    ///
+    /// Slot 276 (`constraint_solvability_state(1, 1, false)`) gives the state s. The bond members 1 make the computer
+    /// hold only the two ends ([`Self::computer_solvability_state`] with `all_members` `false`), and the graph is 1.
+    ///
+    /// - 2: the status 4 (slot 29). A d node of a between-fixed type (`DCM2_between_fixed_type`, 0x540dc0) that is
+    ///   satisfied (slot 107 with 0, 0, 0) stays active. Else it becomes passive (`make_passive`).
+    /// - 1: the status 4, and the d node becomes passive.
+    /// - 4: no change.
+    /// - 0, 3, and each other state: the status 14, and the d node becomes passive.
+    ///
+    /// Each state that is not 4 sets the bit 1 of +296.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node and an EQUAL_PARAMETER d node: their slot 276 with the bond members 1 comes with task C.1et.
+    fn prune_conic_in_set(&mut self, d: Id<DNode>) {
+        let state = if self.var_para_pnode(d).is_some() {
+            4
+        } else {
+            assert!(
+                self.star_of_d(d).is_none() && !self.p_nodes.equal_parameters.contains_key(&d),
+                "slot 276 of a star or an EQUAL_PARAMETER d node in the prune (0x307cc0) of process_rigid_stack comes \
+                 with task C.1et"
+            );
+            let handler = matches!(
+                self.d_nodes[d].equal,
+                Some(super::equal_distance::EqualLink::Parameter { .. })
+            );
+            if handler {
+                4
+            } else {
+                self.computer_solvability_state(d, None, &[], 1, false)
+            }
+        };
+        match state {
+            4 => return,
+            2 => {
+                self.set_d_status(d, BETWEEN_FIXED);
+                let kind = self.d_nodes[d].kind.0;
+                let between = u32::try_from(kind).is_ok_and(|t| t <= 45 && (BETWEEN_FIXED_TYPES >> t) & 1 != 0);
+                if !(between && self.d_node_satisfied(d)) {
+                    self.make_passive(d);
+                }
+            }
+            1 => {
+                self.set_d_status(d, BETWEEN_FIXED);
+                self.make_passive(d);
+            }
+            _ => {
+                self.set_d_status(d, PRUNED);
+                self.make_passive(d);
+            }
+        }
+        self.d_nodes[d].flags |= D_PRUNED;
+    }
+
+    /// The internal equal derivatives of `process_rigid_stack` (0x310a90) of the conic `g`: each bond of g whose d
+    /// node is an internal equal derivative goes on a stack. A d node with an active first bond (+52 is not 1) and the
+    /// bit 0x20 of +296 compares the derivatives of the two ends. O(b) in the bonds.
+    ///
+    /// # Panics
+    ///
+    /// For such a d node: the compare of the derivatives (`equal_derivative_handler::other` and slot 61 of the conic)
+    /// comes with task C.1et.
+    fn conic_equal_derivatives_in_set(&self, g: Id<GNode>) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            if !self.an_internal_equal_derivative(d) {
+                continue;
+            }
+            let first = self.d_nodes[d].bonds[0];
+            assert!(
+                self.bonds[first].passive || self.d_nodes[d].flags & D_FIXED_PARAMETER == 0,
+                "the compare of the derivatives of an internal equal derivative with a fixed parameter in \
+                 process_rigid_stack (0x310a90) comes with task C.1et"
             );
         }
     }
@@ -359,21 +621,60 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_conic_g_node_data::update_rigid()` (0x30ee30) of the conic `g`: a system node, and a conic in no set
-    /// (`my_set(false)`), change nothing. A conic in a rigid set (the type 10) moves each control point that the set
-    /// moved into the curve. O(1) in the port.
+    /// `DCM2_conic_g_node_data::update_rigid()` (0x30ee30) of the conic `g`. O(n) in the control points.
     ///
-    /// # Panics
-    ///
-    /// For a conic in a set (task B.5).
-    pub(crate) fn conic_update_rigid(&self, g: Id<GNode>) {
+    /// A system node (slot 55, `system(true)`), a conic in no set (`my_set(false)`), and a conic in a set of a type
+    /// that is not 10 change nothing. The manager globals byte +33 (the PGM path) is 0 in the port. For each control
+    /// point i with a g node (slot 33): c is the control point i of the curve (slot 159, `conic_control_point(i,
+    /// false)`), and v the position of the g node (slot 50, `point_value(false)`: the cached point with no transform).
+    /// If |v − c| is more than the linear resolution, the control point i of the curve becomes v (slot 160,
+    /// `conic_update_control_point`). The function does not call slot 161 (`update_conic_geometry`).
+    pub(crate) fn conic_update_rigid(&mut self, g: Id<GNode>) {
         if self.system_node(g) {
             return;
         }
+        let Some(set) = self.my_set(g) else {
+            return;
+        };
+        if self.geometry(set).kind.0 != 10 {
+            return;
+        }
+        let linear = self.globals.resolutions.linear;
+        for i in 0..self.conic(g).n_points() {
+            let Some(cp) = self.conic(g).control_nodes.get(i).copied().flatten() else {
+                continue;
+            };
+            let c = self.conic(g).active().curve.conic_control_point(i);
+            let v = match self.cached_value(cp) {
+                Some(GeometryValue::Point { position }) => position,
+                other => panic!("the control g node of a conic has the cache {other:?}, not a point"),
+            };
+            if (v - c).length() > linear {
+                self.conic_mut(g).active_mut().curve.set_control_point(i, v);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::unacceptable_geometry_solution()` (slot 76, 0x5e8160) of the member `g` of a set. O(1).
+    ///
+    /// A node with no conic node data (slot 69 of the node data gives null) gives `false`. A conic gives
+    /// `DCM2_conic_g_node_data::degenerate_conic(option 10390)` (0x30a610): slot 166 of the conic,
+    /// `DCM2_con_2d::degenerate` (0x2ffbe0), which gives `false` for the value 0 of option 10390
+    /// (`FAIL_DEGENERATE_CONICS`, the default).
+    ///
+    /// # Panics
+    ///
+    /// For a conic with a value of option 10390 that is not 0: the test of `DCM2_qc_bezier::degenerate_type` comes with
+    /// task C.1et.
+    pub(crate) fn unacceptable_geometry_solution(&self, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind != GeometryKind::CONIC {
+            return false;
+        }
         assert!(
-            self.my_set(g).is_none(),
-            "DCM2_conic_g_node_data::update_rigid (0x30ee30) of a conic in a set comes with task B.5"
+            self.globals.options.get(FAIL_DEGENERATE_CONICS) == 0,
+            "DCM2_con_2d::degenerate (0x2ffbe0) of a conic with option 10390 comes with task C.1et"
         );
+        false
     }
 
     /// `DCM2_rho_variable_g_node::set_value(value, a2, a3)` (slot 369, 0x92cc30): the value clamped to the limits of
