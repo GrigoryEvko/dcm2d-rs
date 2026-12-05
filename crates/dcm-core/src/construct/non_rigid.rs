@@ -603,8 +603,8 @@ fn t_c_ll(a1: &BondData, a2: &BondData, t: &mut Transform2d) -> TStatus {
             }
         }
     } else {
-        let (q1, _) = gm_projected_point(c, a1.fixed(), &view);
-        let (q2, _) = gm_projected_point(c, a2.fixed(), &view);
+        let (q1, _) = gm_projected_point(c, a1.fixed(), &globals);
+        let (q2, _) = gm_projected_point(c, a2.fixed(), &globals);
         let k1 = q1 + perpendicular(u1) * s1;
         let k2 = q2 + perpendicular(u2) * s2;
         radius = 0.5 * (k1 - k2).length();

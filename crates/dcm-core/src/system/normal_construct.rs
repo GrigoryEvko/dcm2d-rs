@@ -137,7 +137,7 @@ impl<F: Application> System<F> {
         let view = &globals.view;
         let (gl, gc) = (self.bond_geometry(line), self.bond_geometry(circle));
         let base = gl.value(view);
-        let (projected, failed) = gm_projected_point(hc, &gl, view);
+        let (projected, failed) = gm_projected_point(hc, &gl, &globals);
         let hl = if failed { base } else { projected };
         let turning = TurningGlobals {
             view,

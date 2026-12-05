@@ -86,7 +86,7 @@ pub fn ellipse_circle_near_point(
         }
     }
     he.new_parameter(best, ParametricLimits::ELLIPSE, globals.epsilon);
-    let (p, _) = gm_projected_point(help_parameter_point(ellipse, he, ctx), circle, ctx);
+    let (p, _) = gm_projected_point(help_parameter_point(ellipse, he, ctx), circle, globals);
     hc.new_vector(p);
     1
 }
@@ -151,7 +151,7 @@ fn ellipse_line_near_point(
     let base = g.line_base_point(ctx);
     let t = super::ellipse::ellipse_parameter_line(base, d, ellipse, ctx);
     he.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
-    gm_projected_point(help_parameter_point(ellipse, he, ctx), g, ctx).0
+    gm_projected_point(help_parameter_point(ellipse, he, ctx), g, globals).0
 }
 
 /// The case 3 of `DCM2_gm_near_point(&q, g, ellipse, &failed)` (0x5ccef0): the near point on an ellipse with no

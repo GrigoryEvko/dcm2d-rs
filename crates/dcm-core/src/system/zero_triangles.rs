@@ -930,7 +930,7 @@ impl<F: Application> System<F> {
                 v = t.apply_with_tolerance(v, view.epsilon);
             }
         }
-        let (projected, failed) = gm_projected_point(v, &geometry, view);
+        let (projected, failed) = gm_projected_point(v, &geometry, &globals);
         if !failed {
             v = projected;
         }

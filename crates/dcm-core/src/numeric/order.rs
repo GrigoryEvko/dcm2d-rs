@@ -47,8 +47,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a concentric offset ellipse (`DCM2_offset_ellipse_distance_to_point`, task B.3), and for a call before
-    /// `estimate_size`. The angular loop is [`Self::re_order_angular`].
+    /// For the panics of the projection onto an ellipse, and for a call before `estimate_size`. The angular loop is
+    /// [`Self::re_order_angular`].
     pub fn re_order_nodes(&self, s: &mut Subdiagram) {
         let fixed = s.fixed.len();
         if fixed == 0 && s.g.len() > 1 {
@@ -82,7 +82,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a concentric offset ellipse (the panic of [`gm_distance_to_point_in`]), and if the subdiagram has no size.
+    /// For the panics of [`gm_distance_to_point_in`], and if the subdiagram has no size.
     fn re_order_concentric(&self, s: &mut Subdiagram) {
         let centre = s
             .size

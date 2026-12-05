@@ -244,10 +244,10 @@ pub fn std_ll_pp(b1: &BondData, b2: &BondData, b3: &BondData, b4: &BondData, axi
         return false;
     }
     let (l1, l2) = (b1.moving(), b2.moving());
-    let view = b1.view();
     let (f1, f2, f3, f4) = (b1.gm_value_f(), b2.gm_value_f(), b3.gm_value_f(), b4.gm_value_f());
     let (w1, w2) = (f1 - f3, f2 - f4);
-    let side = |p: Vec2, line: &BondGeometry, w: Vec2| (gm_projected_point(p, line, view).0 - p).normalised().cross(w);
+    let side =
+        |p: Vec2, line: &BondGeometry, w: Vec2| (gm_projected_point(p, line, &b1.globals).0 - p).normalised().cross(w);
     if first != 0 {
         let s1 = side(f1, l1, w1);
         if side(f2, l2, w2) * s1 > linear * linear {

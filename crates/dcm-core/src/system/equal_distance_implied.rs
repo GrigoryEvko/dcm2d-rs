@@ -269,11 +269,11 @@ impl<F: Application> System<F> {
     /// `point_value(true)`) onto L, `(P′ − A′)·(Q′ − A′)` is more than the linear resolution (`comisd` with
     /// `setnbe`, thus a NaN gives `false`). O(1).
     fn ed_points_same_side(&self, a: Id<GNode>, p: Id<GNode>, q: Id<GNode>, l: Id<GNode>) -> bool {
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
         let line = self.bond_geometry(l);
         let project = |g: Id<GNode>| {
-            let position = self.bond_geometry(g).value(&view);
-            crate::measure::dimension_points::gm_projected_point(position, &line, &view).0
+            let position = self.bond_geometry(g).value(&globals.view);
+            crate::measure::dimension_points::gm_projected_point(position, &line, &globals).0
         };
         let (pa, pp, pq) = (project(a), project(p), project(q));
         (pp - pa).dot(pq - pa) > self.globals.resolutions.linear

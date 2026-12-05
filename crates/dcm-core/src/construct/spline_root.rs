@@ -1567,7 +1567,7 @@ pub fn spline_relaxed_hps(
     }
     if data.vectors[io].is_none() {
         let p = help_parameter_point(spline, &hs, ctx);
-        ho.new_vector(crate::measure::dimension_points::gm_projected_point(p, other, ctx).0);
+        ho.new_vector(crate::measure::dimension_points::gm_projected_point(p, other, globals).0);
     }
     let mut hs_out = HelpParameter::new(false);
     let mut ho_out = HelpVector::default();
@@ -1783,7 +1783,7 @@ pub fn spline_point_dimension_points(
     let mut h1 = HelpParameter::new(end.help.unmapped);
     h1.new_parameter(t, spline.spline_limits(), globals.epsilon);
     let w1 = help_parameter_point(spline, &h1, ctx);
-    let (q, failed) = crate::measure::dimension_points::gm_projected_point(w1, point, ctx);
+    let (q, failed) = crate::measure::dimension_points::gm_projected_point(w1, point, globals);
     assert!(
         !failed,
         "a failed projection onto a point in DCM2_get_dimension_points (0x38dea0) comes with task B.3"
@@ -1840,7 +1840,7 @@ pub fn spline_point_turning_points(
     let mut w2 = HelpVector::default();
     w2.new_vector(point.value(ctx));
     let (q, _) =
-        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), point, ctx);
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), point, globals);
     w2.new_vector(q);
     let mut h2 = HelpVector::default();
     h2.new_vector(point.value(ctx));
@@ -2005,7 +2005,7 @@ pub fn spline_line_dimension_points(
         let mut h1 = HelpParameter::new(end.help.unmapped);
         h1.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
         let (q, _) =
-            crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &h1, ctx), line, ctx);
+            crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &h1, ctx), line, globals);
         let mut h2 = HelpVector::default();
         h2.new_vector(q);
         return (3, h1, h2);
@@ -2013,7 +2013,7 @@ pub fn spline_line_dimension_points(
     let mut w1 = HelpParameter::new(end.help.unmapped);
     let _ = spline_end_help_point(data, true, &mut w1, limits, globals);
     let (q, _) =
-        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), line, ctx);
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), line, globals);
     let mut w2 = HelpVector::default();
     w2.new_vector(q);
     match parametric_line_turning_point(spline, &w1, line, globals, 0) {
@@ -2165,7 +2165,7 @@ fn point_spline_turning_points(
     let mut w1 = HelpVector::default();
     w1.new_vector(point.value(ctx));
     let (q, _) =
-        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w2, ctx), point, ctx);
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w2, ctx), point, globals);
     w1.new_vector(q);
     let mut h1 = HelpVector::default();
     h1.new_vector(point.value(ctx));

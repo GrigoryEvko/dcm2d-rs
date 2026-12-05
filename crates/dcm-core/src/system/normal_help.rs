@@ -187,7 +187,7 @@ impl<F: Application> System<F> {
         }
         let rotation = relax && self.normal_rotation(d);
         if has_help {
-            let (projected, failed) = gm_projected_point(help_parameter_point(&gc, &hc, ctx), &gl, ctx);
+            let (projected, failed) = gm_projected_point(help_parameter_point(&gc, &hc, ctx), &gl, &globals);
             if !failed {
                 hl = projected;
             }

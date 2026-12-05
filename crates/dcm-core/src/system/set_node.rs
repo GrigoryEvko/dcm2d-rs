@@ -783,12 +783,12 @@ impl<F: Application> System<F> {
         let members = self.set_members(set);
         let mut sum = Vec2::ZERO;
         if !members.is_empty() {
-            let view = self.bond_globals().view;
+            let globals = self.bond_globals();
             for &m in &members {
                 let geometry = self.bond_geometry(m);
-                let mut value = geometry.value(&view);
+                let mut value = geometry.value(&globals.view);
                 if project_lines && geometry.kind == GeometryKind::LINE {
-                    value = gm_projected_point(Vec2::ZERO, &geometry, &view).0;
+                    value = gm_projected_point(Vec2::ZERO, &geometry, &globals).0;
                 }
                 sum = sum + value;
             }

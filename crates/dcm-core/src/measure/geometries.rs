@@ -52,10 +52,12 @@ pub fn gm_distance_to_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> f6
 /// read. `gdb` measured the first call from `re_order_nodes` (0xaa9572) in the CAD seeds 19801, 14418, and 7939: the
 /// bits 0x3ff4a73250106215, 0x3fca5334e5db2106, and 0x3fe4e4ffc5212595, the same as the port.
 ///
+/// An offset ellipse (19) gives `DCM2_offset_ellipse_distance_to_point(p, g)` (0x5dab00,
+/// [`ellipse::offset_ellipse_distance_to_point`]).
+///
 /// # Panics
 ///
-/// For an offset ellipse (19): `DCM2_offset_ellipse_distance_to_point` (0x5dab00) comes with task B.3. Also for the
-/// panics of [`ellipse::ellipse_projected_point`].
+/// For the panics of [`ellipse::ellipse_projected_point`].
 #[must_use]
 pub fn gm_distance_to_point_in(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> f64 {
     match g.kind {
@@ -63,9 +65,7 @@ pub fn gm_distance_to_point_in(p: Vec2, g: &BondGeometry, globals: &BondGlobals)
             let (q, _) = ellipse::ellipse_projected_point_of(p, g, globals);
             (q - p).length()
         }
-        GeometryKind(19) => {
-            panic!("DCM2_offset_ellipse_distance_to_point (0x5dab00) comes with task B.3")
-        }
+        GeometryKind::OFFSET_ELLIPSE => ellipse::offset_ellipse_distance_to_point(p, g, globals),
         _ => gm_distance_to_point(p, g, &globals.view),
     }
 }
