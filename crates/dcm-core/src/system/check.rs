@@ -7,8 +7,9 @@
 //! The port has the steps before the test of the dimension: the deletes of the two checkers, the part replacement, the
 //! two fast answers, and the refresh of each partition. For two geometries, the port has
 //! `DCM2_idim_sys_manager::pre_check_d_node` (0x68acf0), `DCM2_dm_allowed`, the computed test, the jiggle of a
-//! stale partition, the temporary d node (refer to [`super::check_d_node`]), and the second jiggle. The test stops by
-//! name: `check_r` (0x2dd6c0) for one geometry, and the paths of three and four geometries.
+//! stale partition, the temporary d node (refer to [`super::check_d_node`]), and the second jiggle. For one geometry,
+//! the port has `check_r` (0x2dd760) with its temporary r node. The test stops by name for the paths of three and four
+//! geometries.
 //!
 //! The results of the check are the integer values of `DCM_check_result`: 0 `DCM_CHECK_POSSIBLE`, 1
 //! `DCM_CHECK_UNKNOWN`, 2 `DCM_CHECK_NOT_POSSIBLE`, and 3 `DCM_CHECK_NOT_EVALUATED`.
@@ -116,10 +117,12 @@ impl<F: Application> System<F> {
     /// gives the type, and the null dimension selects the path of `a3` in `pre_check_d_node`. Refer to the private
     /// function `check_dimension`. O(n) nodes of the refresh.
     ///
+    /// The temporary d node or r node of the check gets the application pointer, and the callbacks of the d node
+    /// constructor and of its `update_cache(true)` read it.
+    ///
     /// # Panics
     ///
-    /// For the temporary d node of the check (`DCM2_idimension_system::check`, 0x2dcf90), which gets the application
-    /// pointer and reads its callbacks (task C.1ek), and for the panics of the check.
+    /// For the panics of the check.
     pub fn check_application_dimension(&mut self, ad: AppPtr, g: [Option<Id<GNode>>; 4]) -> CheckResult {
         self.check_dimension(CheckDimension::App(ad), g)
     }
@@ -133,12 +136,12 @@ impl<F: Application> System<F> {
     ///    refresh.
     /// 4. The partition of each g node that is not null, in the sequence g1 thru g4, gets the refresh
     ///    `update_cache(true, 1, 0, 15, null)` (0x63acd0) if its cache status is not 1.
-    /// 5. The test of the dimension: [`Self::check_two`] for two geometries.
+    /// 5. The test of the dimension: [`Self::check_r`] for one geometry, and [`Self::check_two`] for two geometries.
     ///
     /// # Panics
     ///
-    /// For one geometry (`check_r`, 0x2dd6c0) and for three or four geometries (task T.4), and for the panics of the
-    /// refresh and of [`Self::check_two`].
+    /// For three or four geometries (task T.4), and for the panics of the refresh, of [`Self::check_r`], and of
+    /// [`Self::check_two`].
     fn check_dimension(&mut self, dimension: CheckDimension, g: [Option<Id<GNode>>; 4]) -> CheckResult {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -162,7 +165,7 @@ impl<F: Application> System<F> {
             }
         }
         let result = match g {
-            [_, None, _, _] => panic!("check_r (0x2dd6c0) of DCM_check_type with one geometry comes with task T.4"),
+            [Some(g1), None, _, _] => check_result(self.check_r(g1, dimension)),
             [_, _, Some(_), _] => {
                 panic!("the check of three or four geometries (0x690530) of DCM_check_type comes with task T.4")
             }
@@ -174,6 +177,42 @@ impl<F: Application> System<F> {
         // `DCM2_dm_distance`). These reads are callbacks of this call, thus they go before the return.
         self.send_frustum_reads();
         result
+    }
+
+    /// `DCM2_idimension_system::check_r(ad, dimension, g)` (0x2dd760) in the partition P of `g`: the check of a
+    /// dimension on one geometry. The result is a `DCM_check_result` value. O(1) plus the jiggle of the check.
+    ///
+    /// 1. If `e_status` of P is not 1, or the internal status of `g` is 11 or less, the result is 3.
+    /// 2. The internal status 12, or a fixed `g` (+140 is 0), gives 2.
+    /// 3. The type: the callback `dimension_type` again for an application pointer, else the type of the dimension.
+    ///    The type 37, a type that `DCM2_dm_allowed(type, G, null)` refuses, and the lock types 32 thru 34 give
+    ///    `e_status`, thus 1.
+    /// 4. Else the temporary r node of [`Self::idim_check_r`]: the application pointer of `DCM_check_dimension` with
+    ///    no dimension, or the dimension of the value 0.0 with no application pointer.
+    fn check_r(&mut self, g: Id<GNode>, dimension: CheckDimension) -> i32 {
+        let p = self.partition_of(g);
+        let e_status = self.partitions[p].e_status;
+        if e_status != 1 || self.s_status(g) <= 11 {
+            return NOT_EVALUATED;
+        }
+        if self.s_status(g) == STATUS_12 || self.g_nodes[g].fixed == FixedState::FIXED {
+            return NOT_POSSIBLE;
+        }
+        let (kind, ad, value) = match dimension {
+            CheckDimension::App(ad) => (ConstraintKind(self.app.dimension_type(ad) as i32), ad, None),
+            CheckDimension::Plain(kind) => (kind, AppPtr::NULL, Some(0.0)),
+            // The type of a `DCM2_directed_dimension` (+8) is DISTANCE.
+            CheckDimension::Directed(_) => (ConstraintKind::DISTANCE, AppPtr::NULL, Some(0.0)),
+        };
+        let facts = super::dimension_edit::Facts {
+            geometry: self.geometry(g),
+            node: g,
+        };
+        let allowed = crate::measure::allowed::allowed_one(kind, &facts);
+        if kind.0 == 37 || !allowed || (32..=34).contains(&kind.0) {
+            return e_status;
+        }
+        self.idim_check_r_with(p, kind, g, ad, value)
     }
 
     /// The tail of `DCM2_idim_sys_manager::check` (0x690530, the decompiled lines 604 thru 717) for the two g nodes
@@ -863,6 +902,33 @@ mod tests {
         s.set_second_jiggle_factor_starts();
         assert!(s.second_jiggle_starts_set);
         assert_eq!(s.partitions[main].second_jiggle_start, 1);
+    }
+
+    #[test]
+    fn check_r_gives_its_fast_answers_for_one_geometry() {
+        let (mut s, g) = system(&[(1, Shape::Circle([0.0, 0.0], 1.0)), (2, Shape::Point([1.0, 0.0]))]);
+        let radius = CheckDimension::Plain(ConstraintKind::RADIUS);
+        let slot = super::super::edit::status_slot(s.globals.apply_state.0);
+        let p = s.partition_of(g[0]);
+        s.g_nodes[g[0]].s_status[slot] = 11;
+        // A partition with no solve (`e_status` 0) gives `DCM_CHECK_NOT_EVALUATED`.
+        s.partitions[p].e_status = 0;
+        assert_eq!(s.check_r(g[0], radius), NOT_EVALUATED);
+        s.partitions[p].e_status = 1;
+        // The internal status 11 or less gives the same result.
+        assert_eq!(s.check_r(g[0], radius), NOT_EVALUATED);
+        s.g_nodes[g[0]].s_status[slot] = 13;
+        s.g_nodes[g[0]].fixed = FixedState::FIXED;
+        assert_eq!(s.check_r(g[0], radius), NOT_POSSIBLE);
+        s.g_nodes[g[0]].fixed = FixedState::FREE;
+        s.g_nodes[g[0]].s_status[slot] = 12;
+        assert_eq!(s.check_r(g[0], radius), NOT_POSSIBLE);
+        // A type that `DCM2_dm_allowed` refuses gives `e_status`, thus `DCM_CHECK_UNKNOWN`.
+        let q = s.partition_of(g[1]);
+        s.partitions[q].e_status = 1;
+        s.g_nodes[g[1]].s_status[slot] = 13;
+        s.g_nodes[g[1]].fixed = FixedState::FREE;
+        assert_eq!(s.check_r(g[1], radius), UNKNOWN);
     }
 
     #[test]
