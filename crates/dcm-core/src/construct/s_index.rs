@@ -274,7 +274,8 @@ fn point_index(a1: &BondData, a2: &BondData) -> SIndex {
 ///
 /// With p1 and p2 the aliases of the two partners:
 ///
-/// 1. Two point partners (p1 = p2 = 0): [`line_to_two_points`].
+/// 1. Two point partners (p1 = p2 = 0), or a parametric partner (the alias 3) of a DISTANCE or a TANGENT bond in
+///    the place of a point partner: [`line_to_two_points`].
 /// 2. p1 = 1 (a line partner): the case 0 with −1.0 if `a1` has the effective type 0 and `a2` is not an angle.
 /// 3. p2 = 1, and p1 = 1 or a point partner of `a1` that is not the only point partner: the case 0 with −1.0 if
 ///    `a2` has the effective type 0 and `a1` is not an angle. Else the case 4 with 2.0 for p1 = 1.
@@ -283,17 +284,14 @@ fn point_index(a1: &BondData, a2: &BondData) -> SIndex {
 ///
 /// # Panics
 ///
-/// For a parametric partner (the alias 3, task B.3).
+/// For the panics of [`partner_point`].
 fn line_index(a1: &BondData, a2: &BondData) -> SIndex {
     let (p1, p2) = (a1.gm_alias_f().0, a2.gm_alias_f().0);
-    if p1 == 3 || p2 == 3 {
-        not_ported(
-            "the parametric partners of a line in DCM2_singular_index (DCM2_dim_end::dm_get_parameter)",
-            0x96_d5d0,
-            "B.3",
-        );
-    }
-    if p1 == 0 && p2 == 0 {
+    // The byte v10 of the original: a point partner, or a parametric partner of a DISTANCE or a TANGENT bond (the
+    // type +92 is 0 or 7). A parametric partner of `a2` with such a bond also goes to the two points.
+    let distance_or_tangent = |b: &BondData| matches!(b.kind.0, 0 | TANGENT);
+    let first = p1 == 0 || (p1 == 3 && distance_or_tangent(a1));
+    if first && (p2 == 0 || (p2 == 3 && distance_or_tangent(a2))) {
         return line_to_two_points(a1, a2);
     }
     let distance = |b: &BondData| b.effective_type() == ConstraintKind::DISTANCE;
@@ -326,7 +324,29 @@ fn line_index(a1: &BondData, a2: &BondData) -> SIndex {
     if p1 == 10 || p2 == 10 { ZERO_VALUE } else { LARGE }
 }
 
-/// A line with two point partners in `DCM2_singular_index` (`LABEL_83` and `LABEL_72`, 0x96dcc8 and 0x96dbd8).
+/// The point of the partner of the bond `b` in the line path of `DCM2_singular_index` (0x96d5d0, `LABEL_71`,
+/// `LABEL_83`, and `LABEL_72`): `gm_value_f` of a point partner. A parametric partner (the alias 3) gives its point
+/// at t (slot 61 with `true` and the side 2), with t of `DCM2_dim_end::dm_get_parameter(&t, partner, line, null)`
+/// (0x392ea0) on the end of the partner (`other_dim_end` of +24). O(k) in the iterations of the relax.
+///
+/// # Panics
+///
+/// For a parametric partner of a bond with no dimension data (a null dimension end), and for the panics of
+/// `dm_get_parameter` and of the evaluator.
+fn partner_point(b: &BondData) -> Vec2 {
+    if b.gm_alias_f().0 != 3 {
+        return b.gm_value_f();
+    }
+    let data = b
+        .dimension
+        .expect("DCM2_singular_index (0x96d5d0) of a parametric partner with no dimension data reads a null end");
+    let globals = b.globals;
+    let (_, t) = dm_get_parameter(&data, !b.order, b.fixed(), b.moving(), &globals);
+    super::spline_root::parametric_point(b.fixed(), &globals.view, t, PN_DEFAULT).0
+}
+
+/// A line with two point or parametric partners in `DCM2_singular_index` (`LABEL_83` and `LABEL_72`, 0x96dcc8 and
+/// 0x96dbd8). The points of the partners come from [`partner_point`].
 ///
 /// With d the direction of the line and w the vector from the partner of `a2` to the partner of `a1`:
 ///
@@ -344,7 +364,7 @@ fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
     // base point (measured with `gdb` in `cad_11625_30`: `DCM2_bond_data::gm_value`, then `gm_direction`).
     let _ = a1.gm_value();
     let d = a1.gm_direction();
-    let w = a1.gm_value_f() - a2.gm_value_f();
+    let w = partner_point(a1) - partner_point(a2);
     let length = w.length();
     let (k1, k2) = (a1.kind.0, a2.kind.0);
     if !branch::jbe(linear, length) {
