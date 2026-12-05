@@ -344,12 +344,35 @@ impl<F: Application> System<F> {
         tree
     }
 
+    /// The offset nodes and the copy nodes of the tree of `node`, in the sequence of the pops of
+    /// `gather_offset_tree(stack, true, true)` (0x76aa90): the walk pushes the subtree of each offset of the list +192
+    /// from its head, then the subtree of each copy of the list +200 from its head, then the node. The node pops first
+    /// and is not in the result. Thus the copies of a node come before its offsets, each list in the sequence of its
+    /// adds. O(n) in the tree.
+    #[must_use]
+    pub fn offset_and_copy_tree(&self, node: Id<GNode>) -> Vec<Id<GNode>> {
+        fn push<F: Application>(s: &System<F>, n: Id<GNode>, out: &mut Vec<Id<GNode>>) {
+            for &o in s.g_nodes[n].offsets.iter().rev() {
+                push(s, o, out);
+            }
+            for &c in s.g_nodes[n].copies.iter().rev() {
+                push(s, c, out);
+            }
+            out.push(n);
+        }
+        let mut pushes = Vec::new();
+        push(self, node, &mut pushes);
+        pushes.pop();
+        pushes.reverse();
+        pushes
+    }
+
     /// `DCM2_g_node::update_cache_for_tree(all, true, true, opts)` (0x5e3fd0), the end of `update_cache` (0x5e41e0) for a
-    /// node with offsets: slot 175 (`update_cached_value(all)`) of the geometry of each offset of [`Self::offset_tree`].
-    /// With `all` and the bit 2 of `opts`, each offset also gets the update of its resolving bias. The cache optimiser
-    /// does not see these reads. O(n) in the tree.
+    /// node with offsets or copies: slot 175 (`update_cached_value(all)`) of the geometry of each node of
+    /// [`Self::offset_and_copy_tree`]. With `all` and the bit 2 of `opts`, each node also gets the update of its
+    /// resolving bias. The cache optimiser does not see these reads. O(n) in the tree.
     pub(crate) fn update_offset_tree_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
-        for g in self.offset_tree(node) {
+        for g in self.offset_and_copy_tree(node) {
             self.read_geometry(g, all);
             if all && opts & 2 == 2 {
                 self.update_resolving_bias(g);

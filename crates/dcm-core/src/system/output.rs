@@ -112,6 +112,13 @@ impl<F: Application> System<F> {
     fn output_all_transforms(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
+        // `DCM2_g_node_list::output_copy_transforms` (0x729780) on the three lists: slot 305 of each node, which only a
+        // copy node changes.
+        for list in lists {
+            for node in self.g_list_tree(list) {
+                self.output_copy_transform(node);
+            }
+        }
         for list in lists {
             for node in self.g_list_tree(list) {
                 if self.is_public_variable(node) {

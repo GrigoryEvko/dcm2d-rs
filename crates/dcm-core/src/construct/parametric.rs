@@ -165,6 +165,10 @@ impl BondGeometry<'_> {
         side: i32,
         wanted: Wanted,
     ) -> CurveDerivatives {
+        if self.copy_parametric.is_some() {
+            // Slot 61 of a `DCM2_copy_parametric` is its own function (0x5d2c50).
+            return self.copy_evaluator(ctx, t, transformed, side, wanted);
+        }
         let r = self.parametric_curve();
         let curve = r.curve;
         assert!(

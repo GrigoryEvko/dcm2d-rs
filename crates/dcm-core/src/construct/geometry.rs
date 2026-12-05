@@ -124,6 +124,9 @@ pub struct BondGeometry<'a> {
     /// The parametric curve of the application, borrowed from the system with the application, or `None`. Refer to
     /// [`super::parametric::ParametricRef`].
     pub parametric: Option<super::parametric::ParametricRef<'a>>,
+    /// The copy of a curve (`DCM2_copy_parametric`), with the system that gives its original, or `None`. A copy also
+    /// has [`Self::parametric`] for its `DCM2_parametric` part. Refer to [`super::copy_parametric`].
+    pub copy_parametric: Option<super::copy_parametric::CopyRef<'a>>,
     /// The identity of the geometry of the system (the slot of the geometry in the arena of the system), or `None`
     /// for a geometry that a construction or a test makes. The original compares the pointers of two geometries
     /// (for example the partners +8 of two bonds in `DCM2_r_pp_papa`, 0x78bbc0): two bond geometries of one system
@@ -167,6 +170,7 @@ impl BondGeometry<'_> {
             offset: None,
             conic: None,
             parametric: None,
+            copy_parametric: None,
             identity: None,
         }
     }
@@ -193,6 +197,10 @@ impl BondGeometry<'_> {
             self.parametric.is_none(),
             "{function} ({address:#x}) of a parametric curve comes with task CB.P"
         );
+        assert!(
+            self.copy_parametric.is_none(),
+            "{function} ({address:#x}) of the copy of a curve comes with task C.1kj"
+        );
         BondGeometry {
             kind: self.kind,
             value: self.value,
@@ -203,6 +211,7 @@ impl BondGeometry<'_> {
             offset: self.offset,
             conic: None,
             parametric: None,
+            copy_parametric: None,
             identity: self.identity,
         }
     }
@@ -353,6 +362,10 @@ impl BondGeometry<'_> {
     /// task B.3), or if the cached value does not agree with the type.
     #[must_use]
     pub fn value(&self, ctx: &ViewContext) -> Vec2 {
+        if self.copy_parametric.is_some() {
+            // `DCM2_copy_parametric::value(true)` (0x5d2600).
+            return self.copy_value(ctx, true);
+        }
         if self.parametric.is_some() {
             // `DCM2_parametric::value(transformed)` (0x76d280): slot 66 gives the limits (hi, lo), then P of slot 61 at
             // lo (P only, `transformed`, the side `DCM_PN_DEFAULT`). The evaluator applies the transform itself.
@@ -524,6 +537,8 @@ impl BondGeometry<'_> {
             GeometryKind::ELLIPSE => self.ellipse_direction(ctx, true, true),
             // `DCM2_parametric::direction` (0x76d2e0) is slot 65 with `(true, true)`.
             GeometryKind::SPLINE => self.spline_direction(ctx, true, true),
+            // `DCM2_copy_parametric::direction` (0x5d20e0) is its slot 65 with `(true, true)`.
+            GeometryKind::PARAMETRIC if self.copy_parametric.is_some() => self.copy_direction(ctx, true, true),
             // `DCM2_conic::parametric_direction(true, true)` (0x305880): the axis direction of the active cache, turned
             // by the rotation of a state that is not 0 (`apply_tr_rotation_to`), then `D3U_vec2::normalised`.
             GeometryKind::CONIC => {

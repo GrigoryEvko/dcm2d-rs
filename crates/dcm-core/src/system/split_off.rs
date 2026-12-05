@@ -1043,6 +1043,11 @@ impl<F: Application> System<F> {
     /// For a conic and a parent in a resolved set (task B.5), and where [`Self::make_set_split_child`] and
     /// [`Self::split_radius_freedom`] panic.
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
+        assert!(
+            self.g_nodes[g].copy_of.is_none(),
+            "make_split_child of a copy node (slot 306, DCM2_copy_g_node::rigid_copy_base, 0x31d4d0, and its \
+             DCM2_copy_g_node child, 0x31d8e0) comes with task C.1kj"
+        );
         let kind = self.geometry(g).kind;
         match kind.0 {
             5 => {

@@ -84,10 +84,11 @@ impl<F: Application> System<F> {
     /// If a spline is in the application g list of `g`: `DCM2_spline_g_node_data::on_erase` (0x98cd00) of the spline
     /// erases the spline in the erase of its control point or condition point (task B.3).
     pub(crate) fn stop_at_spline_on_erase(&self, g: Id<GNode>) {
+        // A copy links its original, which is not a control point or a condition point of the copy.
         let spline = self.g_nodes[g]
             .app_g_nodes
             .iter()
-            .any(|&a| self.geometry(a).spline.is_some());
+            .any(|&a| self.geometry(a).spline.is_some() && self.g_nodes[g].copy_of != Some(a));
         assert!(
             !spline,
             "DCM2_spline_g_node_data::on_erase (0x98cd00) of the spline of an erased control point or condition point \

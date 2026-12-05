@@ -92,6 +92,9 @@ pub struct GlobalData {
     pub splines: i32,
     /// The count of the parametric curves (+20): `count_geometry` for the type 4
     pub parametrics: i32,
+    /// The count of the copy nodes (+24): `DCM2_copy_g_node::initialise` (0x31db00) and `activate` (0x31db10) add 1
+    /// before the base function
+    pub copies: i32,
     /// The count of the conics (+32): `count_geometry` for the type 6
     pub conics: i32,
     /// The count of the offset curves (+36): `count_geometry` for the types 18 to 21
@@ -488,6 +491,12 @@ impl<F: Application> System<F> {
             // Slot 194 of a size is its own function (0x4bf440).
             self.initialise_external_equal_dist(p, g);
             return;
+        }
+        if self.g_nodes[g].copy_of.is_some() {
+            // `DCM2_copy_g_node::initialise` (0x31db00) counts the copy (+24) before the base function. Slot 200 of the
+            // copy geometry in the base function (`DCM2_parametric::update_bounds`) keeps the handler of
+            // `copy_update_bounds` of the last cache update, with no callback.
+            self.partitions[p].global_data.copies += 1;
         }
         self.initialise_base_g_node(p, g);
     }

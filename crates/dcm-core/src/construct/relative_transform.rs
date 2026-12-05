@@ -104,6 +104,7 @@ mod tests {
             offset: None,
             conic: None,
             parametric: None,
+            copy_parametric: None,
             identity: None,
         }
     }
