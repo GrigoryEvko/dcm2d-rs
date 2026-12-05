@@ -241,16 +241,22 @@ impl<F: Application> System<F> {
     /// 2. Slot 276 with the bond members 2 and the graph 1 (0x6309ac). The bond members 2 add no t nodes, and the
     ///    port has none, thus the state is [`Self::constraint_solvability_state`] with the graph 1.
     /// 3. A state that is not 0 or 1: slot 276 with the graph 2 (0x6309d2). A state that is not 1 gives no change.
+    /// 4. The state 1 (decompiled lines 284 thru 297): a d node that is not a dimension (`DCM2_v_node::a_dimension`)
+    ///    and that slot 107 (`satisfied(1, 0, 0)`, a second call) gives as satisfied gets the status 11 (`RESOLVED`,
+    ///    which the decompiler shows as `NOT_CONSISTENT_PENDING|NOT_RESOLVABLE`): the result is the status, and the
+    ///    caller goes to `LABEL_19`. Else, with no star node (slot 279 is null in the port), no third g node (slot
+    ///    174, `DCM2_d_node::midpoint`, 0x3fe260: only `DCM2_midpoint_d_node` gives a node), two different ends, and a
+    ///    d node that is not a dimension, the walk goes to `LABEL_58` ([`Self::set_lock_end_statuses`]). Each other d
+    ///    node does not change.
     ///
     /// Measured in `x2_comsol_model3`: the two states are 4 for the PARALLEL of the lock direction, thus no change.
     ///
     /// # Panics
     ///
-    /// For the first state 0 or 1 (`prune_without_t_nodes`, 0x415f00) and for the second state 1 (the statuses 11 and
-    /// the new PARALLEL of `DCM2_geometries_parallel`): task L.3.
-    fn satisfied_free_end_state(&mut self, d: Id<DNode>) {
+    /// For the first state 0 or 1 (`prune_without_t_nodes`, 0x415f00): task L.3.
+    fn satisfied_free_end_state(&mut self, d: Id<DNode>) -> Option<NodeStatus> {
         if !self.d_node_satisfied_option(d, 1) {
-            return;
+            return None;
         }
         match self.constraint_solvability_state(d, 1) {
             0 | 1 => not_in_slice(
@@ -258,12 +264,19 @@ impl<F: Application> System<F> {
                 0x63_05b0,
                 "L.3",
             ),
-            _ if self.constraint_solvability_state(d, 2) != 1 => {}
-            _ => not_in_slice(
-                "the state 1 of the graph 2 of a satisfied d node with a free end in passify_unusable_dimensions",
-                0x63_05b0,
-                "L.3",
-            ),
+            _ if self.constraint_solvability_state(d, 2) != 1 => None,
+            _ => {
+                let dimension = crate::numeric::cache::a_dimension(self.d_nodes[d].kind);
+                if !dimension && self.d_node_satisfied_option(d, 1) {
+                    return Some(NodeStatus::Resolved);
+                }
+                let [h1, h2] = self.d_nodes[d].bonds;
+                let midpoint = self.d_nodes[d].kind == ConstraintKind::MIDPOINT;
+                if !midpoint && self.bonds[h1].g_node != self.bonds[h2].g_node && !dimension {
+                    self.set_lock_end_statuses(d);
+                }
+                None
+            }
         }
     }
 
@@ -456,10 +469,10 @@ impl<F: Application> System<F> {
                     self.passify_pattern_2d_link(d);
                     continue;
                 }
-                4 => {
-                    self.satisfied_free_end_state(d);
-                    continue;
-                }
+                4 => match self.satisfied_free_end_state(d) {
+                    Some(status) => status,
+                    None => continue,
+                },
                 _ => NodeStatus::BetweenFixed,
             };
             if self.d_nodes[d].kind.0 == EQUAL_RADIUS && graph != 0 {
