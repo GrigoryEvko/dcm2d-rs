@@ -791,6 +791,19 @@ mod tests {
         assert!(!s.distance_has_type_46_partner(d));
     }
 
+    /// The e records of a subdiagram add the required values of the terms of their linear equations to the largest
+    /// dimension value (+256 of `process_for_compute`, the loop at 0xac98fe): v2 = 2·v3 = 10 for the equation 4,
+    /// v3 = v2/2 = 0.5, and v3 = 3 for the equation 7.
+    #[test]
+    fn the_largest_dimension_value_counts_the_required_values_of_the_equations() {
+        let (s, [v2, _], [e4, e7]) = linear_two_variables();
+        let mut sub = crate::numeric::subdiagram::Subdiagram::new(v2, false);
+        sub.equations = vec![e7];
+        assert_eq!(s.largest_dimension_value(&sub), 3.0);
+        sub.equations = vec![e4, e7];
+        assert_eq!(s.largest_dimension_value(&sub), 10.0);
+    }
+
     fn system() -> System<TestApp> {
         let mut app = TestApp::default();
         app.variables.borrow_mut().extend([(2, 1.0), (3, 5.0)]);
