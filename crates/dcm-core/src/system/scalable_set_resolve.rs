@@ -277,7 +277,12 @@ impl<F: Application> System<F> {
                 0x73_78a0,
             );
         }
-        if !self.scalable_compute_set_with_centre(set, args) {
+        let computed = if kind.anisotropic() {
+            self.ani_scalable_compute_set(set, args)
+        } else {
+            self.scalable_compute_set_with_centre(set, args, false)
+        };
+        if !computed {
             return false;
         }
         let unacceptable = match kind {
@@ -300,33 +305,46 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `compute_set_with_centre` without the scaling centre: slot 376 of a uni- or a bi-scalable set, or
+    /// `compute_set_with_centre`: slot 376 of a uni- or a bi-scalable set with the argument `centre_fixed`, or
     /// `DCM2_scalable_set_g_node::compute_set_with_centre(args, false)` (0x7372e0). O(m · b).
     ///
     /// The count N is the result of `find_bonds_on_set` ([`Self::scalable_bonds_on_set`]) plus the active radius
     /// bonds of the set (+176, +52 is 0). A scalable set (0x7372e0) or a uni-scalable set (0x73a090) with N = 0 gives
-    /// `true` and no transform. A bi-scalable set (0x2b9170) goes to the numeric compute.
+    /// `true` and no transform. A bi-scalable set (0x2b9170), and a uni-scalable set with N more than 0 and no
+    /// renormalised bond, go to the numeric compute ([`Self::compute_ani_scalable_set_numerically`]).
     ///
     /// # Panics
     ///
-    /// For a scalable or a uni-scalable set with N more than 0 (the transform from the bonds on the set), and for the
-    /// panics of the numeric compute of a bi-scalable set.
-    fn scalable_compute_set_with_centre(&mut self, set: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+    /// For a scalable set with N more than 0 (the transform from the bonds on the set), for a scalable renormalised
+    /// bond of a member, and for the panics of the numeric compute.
+    pub(super) fn scalable_compute_set_with_centre(
+        &mut self,
+        set: Id<GNode>,
+        args: &crate::compute::ComputeArgs,
+        centre_fixed: bool,
+    ) -> bool {
         let kind = self.app_set_data(set).kind;
         if kind == SetKind::BiScalable {
-            return self.compute_ani_scalable_set_numerically(set, args);
+            return self.compute_ani_scalable_set_numerically(set, args, centre_fixed);
         }
         let mut count = self.scalable_bonds_on_set(set);
         if self.has_active_radius_bond(set) {
             count += 1;
         }
-        if count != 0 {
-            not_ported(
-                "the transform of compute_set_with_centre from the bonds on the set (0x7372e0, 0x73a090)",
-                0x73_72e0,
-            );
+        if count == 0 {
+            return true;
         }
-        true
+        if kind == SetKind::UniScalable {
+            // 0x73a090: N more than 1, or no renormalised bond (`find_bonds_on_set` gives it only with a scalable
+            // renormalised bond, which [`Self::scalable_bonds_on_set`] stops at), goes to the numeric compute. The
+            // centre (+672, else +680) and the direction of the set that the function reads first are not used on
+            // that path.
+            return self.compute_ani_scalable_set_numerically(set, args, centre_fixed);
+        }
+        not_ported(
+            "the transform of compute_set_with_centre from the bonds on the set (0x7372e0)",
+            0x73_72e0,
+        );
     }
 
     /// The count of `find_bonds_on_set` of a scalable set (0x735a90) or of a uni-scalable set (0x7382c0). O(m · b).

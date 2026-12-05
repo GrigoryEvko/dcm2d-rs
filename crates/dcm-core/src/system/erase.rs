@@ -211,7 +211,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If a d node with three or four geometries has the node (its list +432 of hx nodes, or a bond): task B.4.
-    fn erase_g_node(&mut self, g: Id<GNode>) {
+    pub(crate) fn erase_g_node(&mut self, g: Id<GNode>) {
         // Slot 67 of the node data, the first call of `DCM2_g_node::erase`: `on_erase_g_node` of a spline.
         self.spline_on_erase_g_node(g);
         self.conic_on_erase_g_node(g);
