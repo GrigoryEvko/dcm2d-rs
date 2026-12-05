@@ -662,6 +662,58 @@ impl<F: Application> System<F> {
         1
     }
 
+    /// `DCM2_g_node::unfix_line_unspecified(last, U)` (0x433930): the release of a line with the drag type 9 of
+    /// `old_transform_and_evaluate`. The result is 0, 1, or 2. O(b) in the bonds of the line and of its partner.
+    ///
+    /// A fixed line (+140 is 0) becomes free (`set_fixed_state(2, 0)`). With the internal status 11 the result is 0.
+    /// Else the line goes to the head of `U`, [`Self::make_drag_partner`] makes a line partner, and the result is 1.
+    /// The function does not call `angle_to_fixed`.
+    ///
+    /// A line that is not fixed:
+    ///
+    /// 1. A COINCIDENT of a point partner that is not resolved: the d node goes (slot 21). The g node of its first
+    ///    bond goes to the head of `U`, then the partner. The line has no partner (`set_partner(null)`), and the
+    ///    result is 2.
+    /// 2. Else a PARALLEL of the partner that is not resolved goes in the same way, and the partner becomes a point
+    ///    (`convert_line_to_point`, 0x42f5a0). Else the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the step 2: `convert_line_to_point` (0x42f5a0) of the partner comes with task T.4. Also where
+    /// [`Self::make_drag_partner`] panics.
+    pub fn unfix_line_unspecified(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            self.set_fixed_state(g, FixedState::FREE, 0);
+            if self.s_status(g) == 11 {
+                return 0;
+            }
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+            self.make_drag_partner(g, GeometryKind::LINE, true);
+            return 1;
+        }
+        let coincident = self.drag_partner_bond(g, ConstraintKind::COINCIDENT);
+        if let Some(d) = coincident {
+            let partner = self
+                .drag_partner(g)
+                .expect("the drag partner of a line with a partner bond");
+            if self.geometry(partner).kind == GeometryKind::POINT && !self.d_resolved(d) {
+                let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                self.erase_between_fixed(d);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, first, Some(unknown), None);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+                self.set_partner(g, None);
+                return 2;
+            }
+        }
+        let parallel = self.drag_partner_bond(g, ConstraintKind::PARALLEL);
+        if parallel.is_none_or(|d| self.d_resolved(d)) {
+            return 0;
+        }
+        panic!(
+            "convert_line_to_point (0x42f5a0) of the partner in unfix_line_unspecified (0x433930) comes with task T.4"
+        )
+    }
+
     /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220): the partner moves to the node in the present
     /// view, which has the target transform in the slot of the state. The result is `true` if the node has a partner.
     /// O(1).
