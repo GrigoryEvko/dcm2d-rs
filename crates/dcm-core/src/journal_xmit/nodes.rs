@@ -546,11 +546,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 16 => self.linear_pattern_node(g),
                 17 => self.circular_pattern_node(g),
                 25 => self.pattern_2d_node(g),
-                // A copy node (slot 304) writes only an entry here: `write_copy_parametrics` (0x345d40) of its original
-                // writes its blocks.
-                4 if self.s.g_nodes[g].copy_of.is_some() => {
-                    not_ported("the copy of a curve (write_copy_parametric, 0x3457b0) of xmit_gnodes (0x348be0)")
-                }
+                // A copy node (slot 304) writes only the separator here (`write_entry` constprop 0x337060, the jump
+                // at 0x349bb8 to LABEL_59), and its geometry is a copy parametric, thus no offsets and no copies:
+                // `write_copy_parametrics` (0x345d40) of its original writes its blocks.
+                4 if self.s.g_nodes[g].copy_of.is_some() => self.lines.separator(),
                 4 => {
                     self.parametric_node(g);
                     self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
@@ -961,18 +960,74 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 
     /// `write_offsets_and_copies(g, &geometry_tag, &node_tag)` (0x345d90) of a curve (the types 3 thru 6) that is not
     /// a copy parametric: `write_parametric_offset(node, 0.0, geometry_tag, node_tag, 0, ellipse)` of `g` and of each
-    /// split child (`DCM2_g_node::child`), then `write_copy_parametrics` if the node has copies (the port has no copy
-    /// node). `tags` are the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no
-    /// offset (+192) writes nothing.
+    /// split child (`DCM2_g_node::child`), then `write_copy_parametrics` (0x345d40) if the node has copies. `tags` are
+    /// the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no offset (+192)
+    /// and no copy writes nothing.
+    ///
+    /// `write_copy_parametrics` (the part 0x345c50) walks the g nodes of `DCM2_g_node::get_g` (0x287e10) of the node and
+    /// gives each copy node (slot 304) whose original (slot 303) is the node to [`Self::copy_parametric`].
+    ///
+    /// # Panics
+    ///
+    /// For more than one copy: the order of the walk of `get_g` (slot 156) is not measured (task B.7, part b).
     fn offsets_and_copies(&mut self, g: Id<GNode>, tags: (i32, i32)) {
-        if !self.s.g_nodes[g].copies.is_empty() {
-            not_ported("write_copy_parametrics (0x345d40) of the copies of a curve");
-        }
         let ellipse = self.s.geometry(g).kind == GeometryKind::ELLIPSE;
         let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for node in std::iter::once(g).chain(children) {
             self.parametric_offsets(node, 0.0, tags, 0, ellipse);
         }
+        let copies = self.s.g_nodes[g].copies.clone();
+        if copies.len() > 1 {
+            not_ported("the order of more copies of a curve in write_copy_parametrics (0x345d40, get_g 0x287e10)");
+        }
+        for copy in copies {
+            self.copy_parametric(copy, tags);
+        }
+    }
+
+    /// `write_copy_parametric(copy, parent_tag, parent_node_tag, &position)` (0x3457b0):
+    ///
+    /// 1. `CLASS COPY_PARAMETRIC_GEOMETRY` with the next tag, and `FPARENT TAG` the tag of the geometry block of the
+    ///    original.
+    /// 2. `FTRANSFORM`: slot 125 of the copy (`copy_transform(T, true)`), then `DCM2_transform_2d::output(m, L, A, E,
+    ///    Lg)` with Lg the linear accuracy of the g2 globals of the copy (+88), and the list of m00, m01, m02, m12, and
+    ///    1.0. Then the separator.
+    /// 3. The copy node gets the next tag in the tag list (if it has none), then `CLASS COPY_PARAMETRIC` with that tag,
+    ///    `write_bgeom` with the next position, `FPARAMETRIC TAG` (the tag of step 1), `FPARENT TAG` (the tag of the
+    ///    node block of the original), the integer, the partition, the handle, and the separator.
+    /// 4. `write_parametric_offset(copy, 0.0, tag − 2, tag − 1, 0, false)`.
+    fn copy_parametric(&mut self, copy: Id<GNode>, (parent_tag, parent_node_tag): (i32, i32)) {
+        let geometry_tag = self.next_tag();
+        self.lines.entry_int("CLASS COPY_PARAMETRIC_GEOMETRY", geometry_tag);
+        self.lines.entry_int("FPARENT TAG", parent_tag);
+        let partition = self.s.partition_of(copy);
+        let view = if self.asks() {
+            crate::construct::geometry::ViewContext {
+                state: ApplyState(0),
+                ..self.view(copy)
+            }
+        } else {
+            self.view(copy)
+        };
+        let (_, transform) = self.s.bond_geometry(copy).copy_transform(&view, true);
+        let accuracy = self.s.partition_g2(partition).linear_accuracy;
+        let (m, ..) = transform.output(self.s.globals.resolutions.relative, accuracy);
+        self.lines.list_head("FTRANSFORM");
+        for value in [m[0][0], m[0][1], m[0][2], m[1][2], 1.0] {
+            self.lines.list_double(value);
+        }
+        self.lines.list_end();
+        self.lines.separator();
+        self.set_tag(Tagged::G(copy), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS COPY_PARAMETRIC", tag);
+        let position = self.next_position();
+        self.write_bgeom(copy, position);
+        self.lines.entry_int("FPARAMETRIC TAG", geometry_tag);
+        self.lines.entry_int("FPARENT TAG", parent_node_tag);
+        self.write_common(copy);
+        self.lines.separator();
+        self.parametric_offsets(copy, 0.0, (self.tag - 2, self.tag - 1), 0, false);
     }
 
     /// `write_parametric_offset(g, parent_distance, parent_tag, parent_node_tag, depth, ellipse, &position)`

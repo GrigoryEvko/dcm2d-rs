@@ -820,6 +820,27 @@ fn the_relative_transform_pattern_2d_and_p_node_writers_agree_with_the_original(
     compare_transmit_models(&TRANSFORM_MODELS);
 }
 
+/// A small model for the copy writer of task C.1kk: a Bezier spline of four fixed control g nodes and its copy with
+/// a translation.
+const COPY_MODELS: [&str; 1] = [
+    r#"{"name":"xmit_copy_spline","description":"A spline of four fixed control g nodes and its copy.","callbacks":[
+    "copy_transform","update_copy_transform"],"geometry":[{"id":11,"point":[0.0,-2.0]},{"id":12,"point":[1.0,-1.0]},
+    {"id":13,"point":[2.0,-1.0]},{"id":14,"point":[3.0,-2.0]},{"id":15,"spline":{"rigidity":
+    "DCM_BS_RIGIDITY_FLEXIBLE","degree":3,"knots":[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],"control_nodes":[11,12,13,14]}}],
+    "patterns":[{"id":20,"type":"copy","geometry":[15],"matrix":[[1,0,2],[0,1,0.5],[0,0,1]]}],"steps":[{"op":"add",
+    "id":11},{"op":"add","id":12},{"op":"add","id":13},{"op":"add","id":14},{"op":"fix","id":11},{"op":"fix","id":12},
+    {"op":"fix","id":13},{"op":"fix","id":14},{"op":"add","id":15},{"op":"add","id":20},{"op":"debug_xmit","n":0,
+    "flush":1}]}"#,
+];
+
+/// The port writes the debug transmit file of [`COPY_MODELS`] as the original: the separator of the copy node in
+/// `xmit_gnodes` (0x348be0), and the `CLASS COPY_PARAMETRIC_GEOMETRY` and `CLASS COPY_PARAMETRIC` blocks of
+/// `write_copy_parametric` (0x3457b0) after the blocks of the spline.
+#[test]
+fn the_copy_writer_agrees_with_the_original() {
+    compare_transmit_models(&COPY_MODELS);
+}
+
 /// Small models for the transmit sections of the journal (task C.1kk): `DCM_JOU_OPT_XMIT` with
 /// `DCM_JOU_OPT_XMIT_INC` around an evaluate and a re-evaluate of points, a line, and a circle; and
 /// `DCM_JOU_OPT_XMIT_START` on a solved model with a pattern and an ellipse.
