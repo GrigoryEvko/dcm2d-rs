@@ -1064,9 +1064,24 @@ impl<F: Application> AppFrustum<F> {
         self.app.equal_value_dimension_type(d)
     }
 
+    /// An answer of the application is its call of `DCM_update_conic` in the callback: the API method
+    /// `dimension_system::update_conic` takes one journal line number after the number of the callback. Measured with
+    /// `gdb` in the api seed 4847: `next_line` from `update_conic` follows each `conic_update` with an answer.
+    ///
+    /// # Panics
+    ///
+    /// If the journal is open: the lines of the two calls have no port (task B.7, part a).
     pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
         self.unported("DCM_conic_update");
-        self.app.conic_update(g, mask)
+        let answer = self.app.conic_update(g, mask);
+        if answer.is_some() {
+            let call = self.journal.call("DCM_update_conic", self.journal_system());
+            assert!(
+                !call.writes(),
+                "the journal lines of DCM_update_conic in the callback DCM_conic_update have no port (task B.7, part a)"
+            );
+        }
+        answer
     }
 
     /// The result of the answer of `conic_update`: not a callback of the original, thus no journal line.
