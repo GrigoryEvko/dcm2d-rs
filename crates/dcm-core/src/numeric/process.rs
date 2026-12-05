@@ -1189,6 +1189,20 @@ impl<F: Application> System<F> {
         // slot 83 gives `an_angle` (slot 105) of its d node.
         let equal_size = self.g_nodes[r.node].equal_size.is_some();
         let chain_variable = self.g_nodes[r.node].variable.as_deref().map(|v| v.d_node);
+        if let Some(p) = self.terms_variable_p_node(r.node, flagged) {
+            // The variable of the terms of a p node (`make_terms_variable`): slot 310 (`variable_g`) is not null, and
+            // `find_associated_p_node` (0xaad550) finds the p node. `set_parameter_scale` of its parametric g node
+            // writes +48. Slot 83 (`angular_freedoms`, 0xb7c2b0) asks `an_angle` of the d node of the cf node +528, if
+            // the variable has one. Slot 311 (`a_rho_variable`) is the base function. Then LABEL_9.
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = if chain_variable.is_some_and(|d| self.d_an_angle(d)) {
+                angle_scale
+            } else {
+                1.0
+            };
+            r.parameter_scale = self.curve_parameter_scale(self.parametric(p), flagged, scales.size);
+            return;
+        }
         let angle_variable = kind == 13
             && !equal_size
             && match chain_variable {
@@ -1315,14 +1329,35 @@ impl<F: Application> System<F> {
         size: f64,
     ) -> Option<f64> {
         let curve = self.equal_para_parametric(s, g)?;
-        Some(match self.geometry(curve).kind {
+        Some(self.curve_parameter_scale(curve, flagged, size))
+    }
+
+    /// `DCM2_subdiagram::set_parameter_scale(curve, record, flag)` (0xaad050) of an ellipse or a spline, with the size
+    /// S (+240): [`Self::ellipse_parameter_scale`] or [`Self::spline_parameter_scale`]. O(k) in the knots of a spline.
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse or a spline (task B.3), and for the panics of
+    /// [`Self::spline_parameter_scale`].
+    fn curve_parameter_scale(&self, curve: Id<GNode>, flagged: &[Id<DNode>], size: f64) -> f64 {
+        match self.geometry(curve).kind {
             GeometryKind::ELLIPSE => self.ellipse_parameter_scale(size),
             GeometryKind::SPLINE => self.spline_parameter_scale(curve, flagged, size),
             kind => panic!(
-                "set_parameter_scale (0xaad050) of the curve of an equal parameter of the type {} comes with task B.3",
+                "set_parameter_scale (0xaad050) of a curve of the type {} comes with task B.3",
                 kind.0
             ),
-        })
+        }
+    }
+
+    /// `DCM2_subdiagram::find_associated_p_node(v)` (0xaad550) of the variable `v`: the p node of the first d node of
+    /// the v records (`flagged`, in their sequence) that is a `DCM2_var_para_d_node` (slot 78) and whose p node has
+    /// the variable `v` at +144. `None` for each other variable. O(n) in the v records.
+    fn terms_variable_p_node(&self, v: Id<GNode>, flagged: &[Id<DNode>]) -> Option<Id<crate::system::p_node::PNode>> {
+        flagged
+            .iter()
+            .filter_map(|&d| self.var_para_pnode(d))
+            .find(|&p| self.p_nodes.nodes[p].variable == Some(v))
     }
 
     /// `DCM2_subdiagram::n_freedoms(g)` (0xab7560): the freedoms of the node (+136). O(b) in the bonds of a node of

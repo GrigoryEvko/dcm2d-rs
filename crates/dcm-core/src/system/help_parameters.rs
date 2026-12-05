@@ -920,6 +920,21 @@ mod tests {
     }
 
     #[test]
+    fn help_parameters_give_the_value_of_each_help_object_and_the_result_0() {
+        use crate::system::curves::HelpDimension;
+        let (mut s, p, e) = system();
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::COINCIDENT);
+        s.initialise_dimension_ends(VNode::D(d), false);
+        s.app.take_log();
+        // The point end has no help object: the original copies an unset stack value.
+        assert_eq!(s.help_parameters(HelpDimension::D(d)), (0, [None, Some(0.5)]));
+        // A help vector gives 0.0 (0x619b50), and no callback occurs.
+        s.d_nodes[d].data.vectors[0] = VectorEnd::new(GeometryKind::POINT);
+        assert_eq!(s.help_parameters(HelpDimension::D(d)), (0, [Some(0.0), Some(0.5)]));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
     #[should_panic(
         expected = "DCM2_dimension_data::initialise (0x384ae0) of a help parameter or a help vector in DCM2_v_node"
     )]
