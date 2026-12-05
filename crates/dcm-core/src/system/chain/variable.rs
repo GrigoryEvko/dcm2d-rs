@@ -41,9 +41,6 @@ const TYPE_38: i32 = 38;
 const TYPE_46: i32 = 46;
 /// The bit of the flag word of the dimension data (+120) that `DCM2_d_node::make_readout` (0x413620) sets.
 const READOUT: u32 = 0x0040_0000;
-/// The result of `default_variable_dist_start_sign` (0x5412f0). The application interface of the port has no
-/// `variable_dist_start_sign`, thus the frustum of the library calls the default.
-const DEFAULT_START_SIGN: i32 = 2;
 
 /// Stop at the entry of a callee of `DCM2_d_node::measured_value` (slot 92, 0x409f90) that the port does not have.
 fn not_ported_measure(function: &str, address: u32) -> ! {
@@ -145,7 +142,9 @@ impl<F: Application> System<F> {
     ///    ([`Self::d_measured_value`]). A failure gives m = 0.0, and steps 3 and 4 then write 0.0 with no start sign.
     /// 3. `distance_variable` (0xb7c3e0) is true for a d node of the type 0. With no half space and no dd alignment
     ///    (`half_space_set`, 0x40e730, and `dd_alignment`, 0x40e8d0), `initialise_start_sign` (0xb7b960) runs.
-    ///    The default of the frustum gives 2, thus the start sign is 1 if the value of the variable is less than 0.0.
+    ///    It asks `variable_dist_start_sign` with the null application pointer of the variable. The answer 2 (the
+    ///    default) gives the start sign 1 if the value of the variable is less than 0.0. `gdb` measured 8 calls from
+    ///    `DCM2_chain_g_node::resolve` in the api session of the seed 582.
     /// 4. `DCM2_variable::initialise_value` (0xb7b850): the bytes +131 and +132 are 0, thus `set_start_value` writes
     ///    m, or −m with the start sign 1, into the variable.
     /// 5. The dimension data of the d node gets m with no sign change (`DCM2_dimension_data::set_value`).
@@ -158,11 +157,14 @@ impl<F: Application> System<F> {
         let data = &self.d_nodes[d].data;
         let mut start = measured;
         if ok && !data.allowed_to_be_negative() {
+            // `initialise_start_sign` asks the frustum with the application pointer of the variable (+40), which is
+            // null for the variable of a chain. The call takes a journal line.
+            let answer = self.app.variable_dist_start_sign(self.geometry(v).app).0;
             let variable = self.g_nodes[v]
                 .variable
                 .as_mut()
                 .expect("a variable g node has variable data");
-            variable.start_sign = start_sign(DEFAULT_START_SIGN, variable.value);
+            variable.start_sign = start_sign(answer, variable.value);
             if variable.start_sign == 1 {
                 start = -start;
             }
