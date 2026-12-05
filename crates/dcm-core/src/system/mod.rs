@@ -1047,6 +1047,14 @@ impl<F> System<F> {
         self.globals.handle_counter = handle.wrapping_add(1);
         self.node_handles.insert(node, handle);
     }
+
+    /// Take the handle of an object that is a `DCM2_io_handled` but not an s node: the equal handlers of
+    /// `DCM2_d_node::make_equal` (0x405250, the constructors 0x46f000, 0x46f120, and 0x470130) and the interpolation
+    /// conditions (`DCM2_ic_node`, 0x61fe70). No writer reads their handles, but the next s node gets a later handle.
+    /// O(1).
+    pub(crate) fn skip_handle(&mut self) {
+        self.globals.handle_counter = self.globals.handle_counter.wrapping_add(1);
+    }
 }
 
 /// Return the cached value that the geometry `id` reads. A `DCM2_copy_geometry` has no cache: its value readers

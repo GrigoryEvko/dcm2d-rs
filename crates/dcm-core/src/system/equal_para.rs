@@ -211,6 +211,8 @@ impl<F: Application> System<F> {
         let other = self.bonds[pair].g_node;
         let x = self.construct_plain_d_node(curve, other, PARAMETER_VALUE, list);
         crate::system::equal_distance::make_internal(&mut self.d_nodes[x].data);
+        // `make_equal` (0x405250): the `DCM2_equal_dimension_handler` (0x46f000) of the type 46 takes a handle.
+        self.skip_handle();
         self.d_nodes[x].equal = Some(EqualLink::Parameter {
             size,
             origin,

@@ -10,8 +10,9 @@
 //! (`DCM2_dimension_data::value`, 0x384310), the alignments, and the rigidities also ask the application. The writers
 //! of the port make the same calls in the same sequence, thus the log and the journal line numbers agree.
 //!
-//! The port has the point, the line, and the circle, the constraints with no help point and no p node, and the radius
-//! dimensions. Each other part stops with a named panic (task B.7, part b).
+//! The port has the point, the line, the circle, the ellipse, the patterns, the splines and the conics (the module
+//! `curves`), the constraints with no p node, and the radius dimensions. Each other part stops with a named panic
+//! (task B.7, part b).
 
 use d3u::geom::Vec2;
 use d3u::journal::{xmit_double_text, xmit_signed_double_text};
@@ -21,6 +22,8 @@ use dcm_types::texts;
 
 use super::Lines;
 use crate::model::arena::Id;
+
+mod curves;
 use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
@@ -436,7 +439,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 16 => self.linear_pattern_node(g),
                 17 => self.circular_pattern_node(g),
                 25 => self.pattern_2d_node(g),
-                5 | 6 => not_ported("the splines and the conics of xmit_gnodes (0x348be0)"),
+                5 => {
+                    self.spline_node(g);
+                    self.offsets_and_copies(g);
+                }
+                6 => {
+                    self.conic_node(g);
+                    self.offsets_and_copies(g);
+                }
                 7..=10 => not_ported("the sets of xmit_gnodes (0x348be0)"),
                 kind => not_ported(&format!(
                     "the g node of the geometry type {kind} of xmit_gnodes (0x348be0)"

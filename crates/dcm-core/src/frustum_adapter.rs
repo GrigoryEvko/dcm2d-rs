@@ -74,8 +74,11 @@ pub const PORTED: [&str; 28] = [
 /// (the seeds 2112, 2479, and 3829) differ in the counts of the defaults `circle_allow_zero_radius` and `abort_dcm`,
 /// which make no guess, because the Newton steps of the port differ in the signs of steps near 0. After the fix of
 /// the rational flag of the spline update mask, the 60 sessions whose first guess was `spline_update` (0x545960) or
-/// `autodim_dir_weight` agree in the same way.
-const COUNTED_DEFAULTS: [&str; 9] = [
+/// `autodim_dir_weight` agree in the same way. `get_scaling_centre` (0x550940) also calls `next_line` one time before
+/// its default (`default_scaling_centre_origin`, or `default_scaling_centre_default` with option 10210): the eight
+/// sessions of the api profile whose first guess was this default in the spline and conic writers of the debug
+/// transmit file (task C.1kd) give the line numbers of the original.
+const COUNTED_DEFAULTS: [&str; 10] = [
     "spline_update",
     "autodim_dir_weight",
     "pattern_start_value",
@@ -85,6 +88,7 @@ const COUNTED_DEFAULTS: [&str; 9] = [
     "resolve_zero_diamond",
     "autodim_weight",
     "autocon_weight",
+    "scaling_centre",
 ];
 
 /// Return `true` if the library has a default function for the field `field`. O(n) in the 122 fields.

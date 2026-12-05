@@ -631,6 +631,39 @@ fn the_pattern_dimension_and_ellipse_writers_agree_with_the_original() {
     compare_transmit_models(&NODE_MODELS);
 }
 
+/// Two small models for the curve writers of the debug transmit file (task C.1kd): an interpolating spline through
+/// three points with two distances and a Bezier spline of four control g nodes, and a flexible Bezier conic of
+/// three control vectors with a distance between two points.
+const CURVE_MODELS: [&str; 2] = [
+    r#"{"name":"xmit_splines","description":"An interpolating spline and a spline of control g nodes.","callbacks":[],
+    "geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[1.0,1.5]},{"id":3,"point":[3.0,0.5]},{"id":4,"spline":
+    {"rigidity":"DCM_BS_RIGIDITY_FLEXIBLE","dependence":"DCM_BS_DEPENDENCE_INTERP","parameterisation":
+    "DCM_BS_PARAMETERISATION_CHORD_LENGTH","degree":2,"interpolation":[{"node":1,"vector":[0.0,0.0],"parameter":0.0,
+    "type":"DCM_BS_ITYPE_G_COI","duration":"DCM_BS_IDURATION_ALWAYS"},{"node":2,"vector":[0.0,0.0],"parameter":0.5,
+    "type":"DCM_BS_ITYPE_G_COI","duration":"DCM_BS_IDURATION_ALWAYS"},{"node":3,"vector":[0.0,0.0],"parameter":1.0,
+    "type":"DCM_BS_ITYPE_G_COI","duration":"DCM_BS_IDURATION_ALWAYS"}]}},{"id":11,"point":[0.0,-2.0]},{"id":12,
+    "point":[1.0,-1.0]},{"id":13,"point":[2.0,-1.0]},{"id":14,"point":[3.0,-2.0]},{"id":15,"spline":{"rigidity":
+    "DCM_BS_RIGIDITY_FLEXIBLE","degree":3,"knots":[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],"control_nodes":[11,12,13,14]}}],
+    "dimensions":[{"id":20,"type":"DCM_DISTANCE","value":2.0,"geometry":[1,3]},{"id":21,"type":"DCM_DISTANCE",
+    "value":3.0,"geometry":[11,14]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":3},{"op":"add",
+    "id":4},{"op":"add","id":11},{"op":"add","id":12},{"op":"add","id":13},{"op":"add","id":14},{"op":"add","id":15},
+    {"op":"add","id":20},{"op":"add","id":21},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_conic","description":"A Bezier conic and two points.","callbacks":["conic_update",
+    "conic_changed"],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[3.0,4.0]},{"id":10,"conic":{"rigidity":
+    "DCM_CONIC_RIGIDITY_FLEXIBLE","rho":0.5,"control_points":[[0.0,0.0],[1.0,1.0],[2.0,0.0]]}}],"dimensions":[{"id":3,
+    "type":"DCM_DISTANCE","value":10.0,"geometry":[1,2]}],"steps":[{"op":"add","id":1},{"op":"fix","id":1},{"op":"add",
+    "id":2},{"op":"add","id":3},{"op":"add","id":10},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`CURVE_MODELS`] as the original: the `CLASS SPLINE_GEOMETRY` with the
+/// interpolation lists and the condition classes, the `CLASS BOUNDED_SPLINE` with the control vertices
+/// (`write_spline`, 0x345f00), and the `CLASS CONIC_GEOMETRY` and `CLASS CONIC` (`write_conic`, 0x347f80). The
+/// handles after the interpolating spline also agree: each `DCM2_ic_node` takes a handle.
+#[test]
+fn the_spline_and_conic_writers_agree_with_the_original() {
+    compare_transmit_models(&CURVE_MODELS);
+}
+
 /// The port writes the debug transmit files of [`EQUATION_MODELS`] as the original: the `CLASS VARIABLE` blocks
 /// (`write_variable`, 0x342b10), the `CLASS EXPRESSION` of a radius variable (`write_expression`, 0x33bbc0), and the
 /// `CLASS EQUATION` with its terms (`write_linear_equation`, 0x3423d0, and `get_expression`, 0x342060). The log
