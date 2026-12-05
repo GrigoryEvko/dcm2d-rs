@@ -255,6 +255,11 @@ struct ListInts {
     e: i32,
 }
 
+/// The integer k + 1 of the node at the index k of a list that starts from 0 (`set_ints_as_order(0)`, 0x730b00). O(1).
+fn list_int(k: usize) -> i32 {
+    i32::try_from(k).map_or(i32::MAX, |k| k.wrapping_add(1))
+}
+
 /// `DCM2_node_list::set_ints_as_order(start)` (0x730b00) on the nodes `nodes`: the nodes get `start + 1`, `start + 2`,
 /// and so on. The result is the last value. O(n).
 fn number_in_order(nodes: &[usize], start: i32, mut write: impl FnMut(usize, i32)) -> i32 {
@@ -276,6 +281,22 @@ impl<F: Application> System<F> {
         let partition = &self.partitions[p];
         for list in [partition.unknown, partition.resolved, partition.unresolved] {
             self.box_g_list(list, b);
+        }
+    }
+
+    /// The bond list (+168) and the radius bond list (+176) of `g` get the integers from 0
+    /// (`DCM2_node_list::set_ints_as_order(0)`, 0x730b00), or 0 with `reset` (`reset_int`). O(b) in the bonds.
+    fn bond_list_ints(&mut self, g: Id<crate::system::nodes::GNode>, reset: bool) {
+        use crate::model::list::nodes_of;
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        for (k, &h) in bonds.iter().enumerate() {
+            self.bonds[h].number = if reset { 0 } else { list_int(k) };
+        }
+        if let Some(list) = self.g_nodes[g].radius_bonds {
+            let bonds = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
+            for (k, &h) in bonds.iter().enumerate() {
+                self.radius_bonds[h].number = if reset { 0 } else { list_int(k) };
+            }
         }
     }
 
@@ -308,19 +329,23 @@ impl<F: Application> System<F> {
             let indices: Vec<usize> = (0..nodes.len()).collect();
             ints.g = ordered(ints.g, &indices, &mut |i, v| self.g_nodes[nodes[i]].number = v);
             for &g in &nodes {
-                if self.geometry(g).type_bit & 0x0400_0380 != 0 {
-                    panic!(
-                        "DCM2_idimension_system::set_all_list_ints (0x2b2430): the member lists of a set have no port \
-                         (task B.7, part b)"
-                    );
+                self.bond_list_ints(g, reset);
+                if self.geometry(g).type_bit & 0x0400_0380 == 0 {
+                    continue;
                 }
-                let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-                let indices: Vec<usize> = (0..bonds.len()).collect();
-                ordered(0, &indices, &mut |i, v| self.bonds[bonds[i]].number = v);
-                if let Some(list) = self.g_nodes[g].radius_bonds {
-                    let bonds = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
-                    let indices: Vec<usize> = (0..bonds.len()).collect();
-                    ordered(0, &indices, &mut |i, v| self.radius_bonds[bonds[i]].number = v);
+                // A set (the type bits 0x4000380): its member list (slot 26) gets the integers from 0, but
+                // `reset_all_list_ints` (0x2b2110) does not reset them. Then the bond lists of each member.
+                let list = self.g_nodes[g].app_set.as_ref().map_or_else(
+                    || panic!("set_all_list_ints (0x2b2430): slot 26 of a set g node with no member list"),
+                    |set| set.members,
+                );
+                let members = nodes_of(&self.g_nodes, &self.g_lists, list);
+                if !reset {
+                    let indices: Vec<usize> = (0..members.len()).collect();
+                    number_in_order(&indices, 0, |i, v| self.g_nodes[members[i]].number = v);
+                }
+                for &m in &members {
+                    self.bond_list_ints(m, reset);
                 }
             }
         }

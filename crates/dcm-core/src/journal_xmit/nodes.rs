@@ -483,7 +483,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 // The offset curves have no case: `write_parametric_offset` of their parent writes them.
                 18..=21 => {}
                 26 => self.relative_transform_node(g),
-                7..=10 => not_ported("the sets of xmit_gnodes (0x348be0)"),
+                7..=10 => self.set_node(g),
                 kind => not_ported(&format!(
                     "the g node of the geometry type {kind} of xmit_gnodes (0x348be0)"
                 )),
@@ -555,6 +555,143 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_text("FTRANSFORM TYPE", text);
         self.write_common(g);
         self.lines.separator();
+    }
+
+    /// The rigid set of `xmit_gnodes` (case 10): the tag of the node is the tag of its `CLASS SET` (`set_tag` with
+    /// the tag + 1), then `write_set(g, position)` (0x3407c0), the integer, the partition, the handle, and the
+    /// separator. O(m) in the members.
+    ///
+    /// `write_set`:
+    ///
+    /// 1. `CLASS SET_GEOM`, `POS` (`set_location`, 0x336f80: the mean of the positions, slot 169, of the members whose
+    ///    geometry is not internal (slot 6), divided only for at least one), `DIR 0 1`, and the separator.
+    /// 2. `CLASS SET`, the position, `VISIBLE 2`, `FVIS 1`, the picking tag, the status, `FIXED` (a fixed node that
+    ///    is not fixed by a lock), `FROZEN 1` for a frozen node, `FSET_GEOM TAG`, the user label of its geometry, the
+    ///    `DCM_LABEL`, and the text label.
+    /// 3. The list `MEMBER TAGS`: for each member m of the member list (slot 26), its part parent; if that node is
+    ///    not a system node (slot 55), is a geometry (not the type bits 0xA703800), and its original set
+    ///    (`my_original_set`, 0x5e3d20) is null or this set, the tag of its part parent, or 0.
+    ///
+    /// A scalable set (case 7, `write_scalable_set`, 0x340c20) writes `CLASS SCALABLE_SET_GEOM` and `CLASS
+    /// SCALABLE_SET`, no `FROZEN`, and after `FSET_GEOM TAG` the scaling centre: with the manager globals byte +146
+    /// set, `DCM2_non_rigid_set::get_centre` (0x732d00) asks the application (`get_scaling_centre`, 0x560ed0) and
+    /// keeps the answer (+688, +672). Its member list has no test of the original set. A uni- or a bi-scalable set
+    /// (the cases 8 and 9, `write_uni_scalable_set` 0x3410f0 and `write_bi_scalable_set` 0x341600) has the class
+    /// names `UNI_SCALABLE_SET` and `BI_SCALABLE_SET`, and adds `SCALE_DIRECTION` after `DIR`.
+    ///
+    /// # Panics
+    ///
+    /// For a scaling centre geometry (the code 2): the g node of the application pointer has no port (task B.7,
+    /// part b).
+    fn set_node(&mut self, g: Id<GNode>) {
+        let kind = self.s.geometry(g).kind.0;
+        let scalable = kind != 10;
+        let (geometry_class, node_class) = match kind {
+            7 => ("CLASS SCALABLE_SET_GEOM", "CLASS SCALABLE_SET"),
+            8 => ("CLASS UNI_SCALABLE_SET_GEOM", "CLASS UNI_SCALABLE_SET"),
+            9 => ("CLASS BI_SCALABLE_SET_GEOM", "CLASS BI_SCALABLE_SET"),
+            _ => ("CLASS SET_GEOM", "CLASS SET"),
+        };
+        self.set_tag(Tagged::G(g), self.tag + 1);
+        let position = self.next_position();
+        let geometry_tag = self.next_tag();
+        self.lines.entry_int(geometry_class, geometry_tag);
+        let members = self.s.set_members(g);
+        let mut sum = Vec2::ZERO;
+        let mut count = 0_i32;
+        for &m in &members {
+            if !self.s.geometry_internal(m) {
+                count += 1;
+                sum = sum + self.curve_value(m);
+            }
+        }
+        if count > 0 {
+            let n = f64::from(count);
+            sum = Vec2::new(sum.x / n, sum.y / n);
+        }
+        self.lines.entry_vector("POS", [sum.x, sum.y]);
+        self.lines.entry_vector("DIR", [0.0, 1.0]);
+        if matches!(kind, 8 | 9) {
+            // Slot 77 (`uni_scalable_set_direction(true, true)`) or slot 78 (`bi_scalable_set_direction1(true,
+            // true)`) of the geometry with the manager globals byte +146 set: `external_aniso_scal_set_dir(true,
+            // true)` (0x5bb850). An internal geometry (slot 6) gives (1, 0), else the application answers
+            // (`DCM_scale_direction`). The writer is in the state 0, thus no rotation, then `D3U_vec2::normalise`.
+            let direction = if self.s.geometry_internal(g) {
+                Vec2::new(1.0, 0.0)
+            } else {
+                let (_, raw) = self.s.app.scale_direction(self.s.geometry(g).app);
+                Vec2::new(raw[0], raw[1])
+            };
+            let direction = direction.normalised();
+            self.lines.entry_vector("SCALE_DIRECTION", [direction.x, direction.y]);
+        }
+        self.lines.separator();
+        let tag = self.next_tag();
+        self.lines.entry_int(node_class, tag);
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 2);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        self.write_g_status(g);
+        let fixed_state = self.s.g_nodes[g].fixed;
+        let fixed = fixed_state == FixedState::FIXED && !self.s.fixing_by_lock(g);
+        self.lines.entry_int("FIXED", i32::from(fixed));
+        if !scalable && fixed_state == FixedState::FROZEN {
+            self.lines.entry_int("FROZEN", 1);
+        }
+        self.lines.entry_int("FSET_GEOM TAG", self.tag - 2);
+        if scalable {
+            self.set_scaling_centre(g);
+        }
+        let app = self.s.geometry(g).app;
+        self.lines.entry_pointer("USER_LABEL", app.addr());
+        let label = self.label(g_handle(g));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        if let Some(text) = self.text_label(Walked::G(g)) {
+            self.lines.entry_text("TEXT_LABEL", &text);
+        }
+        self.lines.list_head("MEMBER TAGS");
+        for &m in &members {
+            let parent = self.s.part_parent(m);
+            let geometry = self.s.geometry(parent);
+            if self.s.system_node(parent) || geometry.type_bit & NOT_GEOMETRY != 0 {
+                continue;
+            }
+            if !scalable && self.s.g_nodes[parent].original_set.is_some_and(|set| set != g) {
+                continue;
+            }
+            self.lines.list_int(self.g_tag(parent));
+        }
+        self.lines.list_end();
+        self.write_common(g);
+        self.lines.separator();
+    }
+
+    /// `DCM2_non_rigid_set::get_centre(&g)` of a scalable set in `write_scalable_set` (0x340c20) with the manager
+    /// globals byte +146 set: `DCM2_frustum_wrapper::get_scaling_centre` (0x560ed0) gives 0 with no callback for a
+    /// system node (slot 55), else it asks the application (`DCM_scaling_centre`). The code goes into +688, and the
+    /// geometry of the code 2 into +672 (else null).
+    ///
+    /// # Panics
+    ///
+    /// For the code 2 with a geometry: the tag of the g node of the application pointer (`FSCALING_CENTRE TAG`) has
+    /// no port (task B.7, part b).
+    fn set_scaling_centre(&mut self, g: Id<GNode>) {
+        let (code, centre) = if self.s.system_node(g) {
+            (0, dcm_types::AppPtr::NULL)
+        } else {
+            let (code, centre) = self.s.app.scaling_centre(self.s.geometry(g).app);
+            (code.0, centre)
+        };
+        let geometry = if code == 2 { centre } else { dcm_types::AppPtr::NULL };
+        if let Some(set) = self.s.g_nodes[g].app_set.as_deref_mut() {
+            set.scaling_centre = code;
+            set.scaling_centre_geometry = geometry;
+        }
+        if code == 2 && !geometry.is_null() {
+            not_ported("the FSCALING_CENTRE TAG of a scalable set with a scaling centre geometry");
+        }
     }
 
     /// The point of `xmit_gnodes` (case 0): `CLASS POINT`, its value, and the `CLASS VERTEX` of the node.
