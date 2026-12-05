@@ -28,13 +28,20 @@
 
 use d3u::geom::Vec2;
 
-use super::bond::BondData;
-use super::ellipse::{current_parameter_f, dm_get_parameter, dm_set_help_parameter, pn_discon_side_f};
-use super::spline_root::{PN_DEFAULT, parametric_point};
+use super::bond::{BondData, BondGlobals};
+use super::ellipse::{
+    current_parameter_f, dm_get_parameter, dm_set_help_parameter, dm_set_help_parameter_with_info, pn_discon_side_f,
+};
+use super::geometry::BondGeometry;
+use super::parametric_bounds::GenBounds;
+use super::points_lines::pp_lpa::{curve_geometry, curve_limits, curve_max_step};
+use super::spline_root::{NrSolveInfo, PN_DEFAULT, improve_curve_solution, parametric_derivatives, parametric_point};
+use crate::measure::parametric::CurveData;
 use crate::model::dimension::flags;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
+use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
 
 /// The root of a line that moves with a parametric partner: `DCM2_r_l_pa(b)` (0x78a6e0). The result is 0. O(k) in the
 /// iterations of the solve of the tangent point.
@@ -201,26 +208,125 @@ pub fn t_l_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
+/// `DCM2_l_pa_translate_data` (vtable 0xdfae48, a `DCM2_parasolve_NR1D`): the interface of the 1-D Newton solve of
+/// [`t_l_pa_translate`] for the parameter of the curve where the unit tangent T points along the direction w. The
+/// fields give their offsets. The byte +16, which only slot 5 (a discontinuity) writes, stays 0.
+///
+/// The slots 0, 1, 4, 6, 8 thru 12 are the base functions of `DCM2_parasolve_NR1D`, as in
+/// [`super::points_lines::pp_lpa::PpLpaData`]. Slot 7 is the base `NR1_zero_deriv_tolerance` (0x2e13e0), which writes
+/// nothing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LPaTranslateData<'a> {
+    /// The curve (+8)
+    pub curve: BondGeometry<'a>,
+    /// The direction w (+24): the direction of the line, negated if the alignment byte (+240) of the bond is clear
+    pub along: Vec2,
+    /// The globals of the curve: A (manager +96), ε₁₀ (manager +104), and Lg (g2 +88)
+    pub globals: BondGlobals,
+}
+
+impl LPaTranslateData<'_> {
+    /// `DCM2_l_pa_translate_data::get_data(&r, &d, c)` (0x785da0) with the unit tangent T and its derivative T′:
+    /// r = `atan2(w × T, w·T)` in [−π, π] (a value more than π decreases by 2π, then a value less than −π increases
+    /// by 2π, with `comisd` and `jbe`, thus a NaN does not change) and d = T × T′. The result is `true`. O(1).
+    fn residual(&self, tangent: Vec2, tangent_derivative: Vec2) -> (f64, f64) {
+        let x = self.along.dot(tangent);
+        let mut r = d3u::maths::atan2(self.along.cross(tangent), x);
+        if r > core::f64::consts::PI {
+            r -= core::f64::consts::TAU;
+        }
+        if -core::f64::consts::PI > r {
+            r += core::f64::consts::TAU;
+        }
+        (r, tangent.cross(tangent_derivative))
+    }
+}
+
+impl Nr1Interface for LPaTranslateData<'_> {
+    /// `DCM2_parasolve_NR1D::NR1_data(r, d, x)` (0x76e870) with the curve data at x and the side `DCM_PN_DEFAULT`,
+    /// then the residual of `get_data` (0x785da0) with T and T′ of [`parametric_derivatives`]. The result is `true`. O(p²) in the degree of
+    /// a spline.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
+        (*r, *d) = self.residual(e.tangent, e.tangent_derivative);
+        true
+    }
+
+    /// `DCM2_l_pa_translate_data::NR1_solved(r)` (0x7939c0): A > |r|.
+    fn solved(&self, r: f64) -> bool {
+        self.globals.angular > r.abs()
+    }
+
+    /// `DCM2_l_pa_translate_data::NR1_solved_low(r)` (0x7939e0): A > |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.globals.angular > r.abs()
+    }
+
+    fn max_step(&self) -> Option<f64> {
+        curve_max_step(&self.curve)
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        curve_limits(&self.curve)
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        Some(curve_geometry(&self.curve, &self.globals))
+    }
+
+    /// `DCM2_newtraph_1D::improve_solution()` (0x747980): [`improve_curve_solution`]. O(p²) in the degree.
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        let (curve, globals) = (self.curve, self.globals);
+        improve_curve_solution(self, &curve, &globals, solver);
+    }
+
+    /// The `DCM2_gen_bound_handler` of a parametric curve with discontinuities (slot 199 of the curve). O(1).
+    fn gen_bounds(&self) -> Option<GenBounds<'_>> {
+        GenBounds::of(&self.curve, &self.globals)
+    }
+
+    /// `get_data(&r, &d, c)` (0x785da0) with the tangents of the curve data. O(1).
+    fn curve_data_residual(&mut self, c: &CurveData) -> Option<(bool, f64, f64)> {
+        let (tangent, tangent_derivative) = c.tangents(self.globals.epsilon);
+        let (r, d) = self.residual(tangent, tangent_derivative);
+        Some((true, r, d))
+    }
+
+    /// `DCM2_l_pa_translate_data::NR1_solved_at_g1_dcon` (0x785630).
+    ///
+    /// # Panics
+    ///
+    /// Always: the discontinuity checker (`DCM2_discontinuity_checker::line_solved`) comes with task CB.P.
+    fn solved_at_g1_dcon(&mut self) -> Option<bool> {
+        panic!(
+            "DCM2_l_pa_translate_data::NR1_solved_at_g1_dcon (0x785630, DCM2_discontinuity_checker::line_solved) comes \
+             with task CB.P"
+        )
+    }
+}
+
 /// The construction of a line that moves only by a translation with a parametric partner: `DCM2_t_l_pa_translate(b,
-/// T)` (0x78d5c0), the case of `compute_from_one` with the byte +1657. The result is [`TStatus::Exact`], or
-/// [`TStatus::Failed`]. O(k) in the iterations of the solve.
+/// T)` (0x78d5c0), the case of `compute_from_one` with the byte +1657, and the last step of [`t_ll_lpa`]. The result
+/// is [`TStatus::Exact`], or [`TStatus::Failed`]. O(k) in the iterations of the solves.
 ///
 /// 1. v = +64, and v = −v if the root is not 1. p = `gm_value` and D = `gm_direction` of the line.
 /// 2. A new `nr_info` of the data with the solving mode 1. `DCM2_dm_relax_parameter` on the end of the partner
 ///    (`order` byte +40 ≠ 1) gives t. A failure gives the result 0.
 /// 3. P and P′ of the partner at t (slot 61 with `true` and `pn_discon_side_f`). If ε₁₀ > |P′|, the result is 0.
 ///    Else u = P′/|P′|.
-/// 4. With a specified alignment: w = D if the byte +240 is set, else −D. If −A > w·u, the solve of a
-///    `DCM2_l_pa_translate_data` (vtable 0xdfae48) moves t, and P and P′ come again from slot 61.
-/// 5. `then_translate(((P − p) × D + v)·(D.y, −D.x))`, then [`dm_set_help_parameter`] of the partner with t, and the
-///    result 2.
+/// 4. With a specified alignment: w = D if the byte +240 is set, else −D. If −A > w·u (`comisd` with `ja`, thus a NaN
+///    does not solve), the solve of a [`LPaTranslateData`] of w from the current parameter of the partner
+///    ([`current_parameter_f`]) with the option 10120 and the solving mode 0. The `nr_info` of the solver replaces the
+///    `nr_info` of step 2. A success gives t of the solve, and P comes again from slot 61.
+/// 5. `then_translate(((P − p) × D + v)·(D.y, −D.x))`, then `DCM2_dm_set_help_parameter` of the partner with t and the
+///    `nr_info` ([`dm_set_help_parameter_with_info`]), and the result 2.
 ///
 /// # Panics
 ///
 /// - For a bond with no dimension data.
 /// - A failed solve of the mode 1 in step 2 stops in `DCM2_newtraph_1D::run_solver` at `step_over_turning_pt` (task
 ///   B.2).
-/// - For the solve of `DCM2_l_pa_translate_data` in step 4 (the class is not in the port, task G.7).
+/// - For the panics of the solves and of the evaluator.
 pub fn t_l_pa_translate(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
     let ctx = globals.view;
@@ -231,15 +337,19 @@ pub fn t_l_pa_translate(b: &mut BondData, t: &mut Transform2d) -> TStatus {
         .dimension
         .expect("DCM2_t_l_pa_translate (0x78d5c0) of a bond with no dimension data reads a null dimension end");
     let curve = *b.fixed();
-    let (ok, parameter) = if curve.kind == GeometryKind::SPLINE {
-        super::spline_root::dm_relax_parameter_in_mode(&data, !b.order, &curve, b.moving(), &globals, 1)
+    let (ok, mut parameter, mut info) = if curve.kind == GeometryKind::SPLINE {
+        let (ok, t, info) =
+            super::spline_root::dm_relax_parameter_with_info(&data, !b.order, &curve, b.moving(), &globals, 1);
+        (ok, t, Some(info))
     } else {
-        super::ellipse::dm_relax_parameter(&data, !b.order, &curve, b.moving(), &globals)
+        let (ok, t) = super::ellipse::dm_relax_parameter(&data, !b.order, &curve, b.moving(), &globals);
+        (ok, t, None)
     };
     if !ok {
         return TStatus::Failed;
     }
-    let (point, first) = parametric_point(&curve, &ctx, parameter, pn_discon_side_f(b));
+    let side = pn_discon_side_f(b);
+    let (mut point, first) = parametric_point(&curve, &ctx, parameter, side);
     let len = first.length();
     if globals.epsilon > len {
         return TStatus::Failed;
@@ -247,18 +357,74 @@ pub fn t_l_pa_translate(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let u = Vec2::new(first.x / len, first.y / len);
     if b.alignment_specified() {
         let w = if b.alignment { direction } else { -direction };
-        assert!(
-            crate::branch::jbe(-globals.angular, w.dot(u)),
-            "the solve of DCM2_l_pa_translate_data (vtable 0xdfae48) in DCM2_t_l_pa_translate (0x78d5c0) comes with task \
-             G.7"
-        );
+        if !crate::branch::jbe(-globals.angular, w.dot(u)) {
+            let start = current_parameter_f(&data, !b.order, &ctx);
+            let mut si = LPaTranslateData {
+                curve,
+                along: w,
+                globals,
+            };
+            let mut solver = Newton1d::default();
+            let option = globals.minimize_help_parameter_change;
+            let (solved, value) = solver.run_solver(&mut si, start, option, 0, globals.angular, globals.epsilon);
+            info = Some(NrSolveInfo {
+                status: solver.status,
+                result: solver.result,
+            });
+            if solved {
+                parameter = value.unwrap_or(start);
+                point = parametric_point(&curve, &ctx, parameter, side).0;
+            }
+        }
     }
     let normal = Vec2::new(direction.y, -direction.x);
     t.then_translate(normal * ((point - p).cross(direction) + v));
     if let Some(d) = b.dimension.as_mut() {
-        dm_set_help_parameter(d, !b.order, curve.kind, parameter, ctx.state);
+        dm_set_help_parameter_with_info(d, !b.order, curve.kind, parameter, ctx.state, info);
     }
     TStatus::Exact
+}
+
+/// The construction of a line with an angle bond `a` and a distance bond `d` to a parametric partner:
+/// `DCM2_t_ll_lpa(A, D, 0, T)` (0x78da90), from `DCM2_t_1d_1a` (0xb25c70) when the line of D has no preferred centre
+/// and a curve partner (alias 3). The line turns about the point of the curve, then moves by a translation. The
+/// result is the result of [`t_l_pa_translate`]. O(k) in the iterations of the solves.
+///
+/// 1. `dm_get_parameter` on the end of the partner of D (`other_dim_end` of +24) with the line as the other geometry
+///    and a null `nr_info` gives t. The result is not read.
+/// 2. P of the partner at t (slot 61 with `true` and `pn_discon_side_f(D)`).
+/// 3. `DCM2_t_l_l_a(A, local, P)` writes a new identity transform. A copy of the line gets that transform, and T
+///    becomes `local ∘ T` (`DCM2_transform_2d::apply(T, A, ε₁₀, false)`).
+/// 4. A copy of D with the copy of the line (`load_geom` with `false`) gives [`t_l_pa_translate`]. The copy shares the
+///    dimension data of D, thus the help parameter of the partner goes back into D.
+///
+/// # Panics
+///
+/// For a bond D with no dimension data, and for the panics of `dm_get_parameter`, of the evaluator, and of
+/// [`t_l_pa_translate`].
+pub fn t_ll_lpa(a: &BondData, d: &mut BondData, t: &mut Transform2d) -> TStatus {
+    let globals = d.globals;
+    let ctx = globals.view;
+    let data = d
+        .dimension
+        .expect("DCM2_t_ll_lpa (0x78da90) of a bond with no dimension data reads a null dimension end (+24)");
+    let curve = *d.fixed();
+    let (_, parameter) = dm_get_parameter(&data, !d.order, &curve, d.moving(), &globals);
+    let (point, _) = parametric_point(&curve, &ctx, parameter, pn_discon_side_f(d));
+    let mut local = Transform2d::IDENTITY;
+    super::points_lines::t_l_l_a(a, &mut local, Some(point));
+    let view = *d.view();
+    let mut copy = BondGeometry {
+        copy: true,
+        ..*d.moving()
+    };
+    copy.apply_transform(&local, &view);
+    local.compose_onto(t, globals.angular, globals.epsilon, false);
+    let mut moved = *d;
+    moved.load_geom(copy, false);
+    let status = t_l_pa_translate(&mut moved, t);
+    d.dimension = moved.dimension;
+    status
 }
 
 /// The parameter of the end of the curve that moves, with the line as the other geometry. The side 2 gives
@@ -576,6 +742,106 @@ mod tests {
         assert_eq!(t_l_pa_translate(&mut b, &mut t), TStatus::Exact);
         let q = t.apply(Vec2::new(0.0, 1.0));
         assert!((q - Vec2::new(0.0, 1.5)).length() < 1.0e-9, "{q:?}");
+    }
+
+    /// The 1-D solve of `DCM2_l_pa_translate_data` finds the parameter where the unit tangent of the cubic points
+    /// along w. The solve of `DCM2_para_line_data` (T ∥ w) from the same start gives the same parameter.
+    #[test]
+    fn the_translate_data_solves_for_the_tangent_along_the_direction() {
+        let g = globals();
+        let w = Vec2::new(1.0, 1.0).normalised();
+        let mut si = LPaTranslateData {
+            curve: cubic(),
+            along: w,
+            globals: g,
+        };
+        let mut solver = Newton1d::default();
+        let (ok, value) = solver.run_solver(&mut si, 0.4, g.minimize_help_parameter_change, 0, g.angular, g.epsilon);
+        assert!(ok);
+        let t = value.expect("a solved value");
+        let (_, _, line) =
+            crate::construct::spline_root::parametric_projected_line(Vec2::ZERO, w, 0.4, &cubic(), &g, 0);
+        assert!((t - line).abs() < 1.0e-9, "{t} and {line}");
+        let e = parametric_derivatives(&cubic(), t, PN_DEFAULT, &g);
+        assert!(e.tangent.dot(w) > 0.0);
+        assert!(g.angular > w.cross(e.tangent).abs());
+    }
+
+    /// The residual is the signed angle from w to T, and the derivative is T × T′.
+    #[test]
+    fn the_residual_of_the_translate_data_is_the_angle_from_the_direction() {
+        let si = LPaTranslateData {
+            curve: cubic(),
+            along: Vec2::new(1.0, 0.0),
+            globals: globals(),
+        };
+        let (r, d) = si.residual(Vec2::new(0.0, 1.0), Vec2::new(-2.0, 0.0));
+        assert_eq!(r, core::f64::consts::FRAC_PI_2);
+        assert_eq!(d, 2.0);
+        // An opposite tangent gives ±π: `atan2` stays in [−π, π], thus the two corrections do not change it.
+        let (r, _) = si.residual(Vec2::new(-1.0, 0.0), Vec2::ZERO);
+        assert_eq!(r, core::f64::consts::PI);
+        let (r, _) = si.residual(Vec2::new(-1.0, -1.0e-300), Vec2::ZERO);
+        assert_eq!(r, -core::f64::consts::PI);
+    }
+
+    /// With a specified alignment and a clear alignment byte, w = −D = (−1, 0). The relaxed tangent at t = 0.5 is
+    /// (1, 0), thus w·u = −1 < −A and the translate data solves. The tangent of the cubic always has a positive x,
+    /// thus the solve fails, and t stays the relaxed parameter 0.5. The help parameter gets the status of the solve.
+    #[test]
+    fn a_specified_alignment_opposite_to_the_tangent_solves_the_translate_data() {
+        let mut b = tangent((0.0, 1.0), (1.0, 0.0), 0.4);
+        at_state_0(&mut b);
+        b.dimension.as_mut().expect("the data").flags |= flags::ALIGNMENT_SPECIFIED;
+        b.alignment = false;
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_l_pa_translate(&mut b, &mut t), TStatus::Exact);
+        let q = t.apply(Vec2::new(0.0, 1.0));
+        assert!((q - Vec2::new(0.0, 1.5)).length() < 1.0e-9, "{q:?}");
+        let end = b.dimension.expect("the data").parameters[1].expect("the end");
+        // In the state 0, `set_value` keeps the base and writes the change into slot 0.
+        assert!(
+            (end.help.base + end.help.slots[0] - 0.5).abs() < 1.0e-9,
+            "{:?}",
+            end.help
+        );
+        assert!(matches!(end.status, 0..=2));
+    }
+
+    /// The line through (0, 1) with the direction (1, 1), at the angle 0 to the line y = 0, and tangent to the cubic.
+    /// The line turns about the point of the cubic with a tangent along (1, 1), then moves to the tangent point
+    /// (2, 1.5) of the horizontal direction. D gets the help parameter 0.5 of the cubic.
+    #[test]
+    fn t_ll_lpa_turns_the_line_then_moves_it_onto_the_curve() {
+        // The copy of the line gets the turn only in a state that applies the transforms: not in the state 0.
+        let mut d = tangent((0.0, 1.0), (1.0, 1.0), 0.4);
+        d.set_root(1);
+        let g = d.globals;
+        let data = crate::construct::bond::tests::data(ConstraintKind::ANGLE, 0.0);
+        let a = BondData::new(
+            Some(line((0.0, 1.0), (1.0, 1.0))),
+            Some(line((0.0, 0.0), (1.0, 0.0))),
+            Some(data),
+            true,
+            0.0,
+            None,
+            g,
+        );
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_ll_lpa(&a, &mut d, &mut t), TStatus::Exact);
+        let q0 = t.apply(Vec2::new(0.0, 1.0));
+        let q1 = t.apply(Vec2::new(1.0, 2.0));
+        assert!((q1.y - q0.y).abs() < 1.0e-9, "{q0:?} {q1:?}");
+        assert!((q0.y - 1.5).abs() < 1.0e-9, "{q0:?}");
+        let end = d.dimension.expect("the data").parameters[1].expect("the end");
+        let solved = end.help.parameter(g.view.state, true);
+        assert!((solved - 0.5).abs() < 1.0e-9, "{solved}");
+    }
+
+    #[test]
+    fn the_status_of_the_solve_gives_the_status_of_the_help_parameter() {
+        let statuses: Vec<i32> = (0..20).map(super::super::ellipse::help_status_after_solve).collect();
+        assert_eq!(statuses, [2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 2, 0, 0, 2]);
     }
 
     #[test]
