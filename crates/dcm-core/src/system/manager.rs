@@ -3,9 +3,9 @@
 //! The manager makes a stack of the partitions, refreshes the caches of each partition, solves each partition, and
 //! then sends the output of each partition. The three walks use the same stack, thus the same order.
 
-use dcm_types::enums::{EvaluationType, FOutcome, SolvingMode, TaskOutcome, UndoMode};
+use dcm_types::enums::{EvaluationType, SolvingMode, UndoMode};
 
-use dcm_frustum::app::{Application, TaskSet};
+use dcm_frustum::app::Application;
 
 use super::nodes::GNode;
 use super::refresh::ManagerCall;
@@ -16,25 +16,6 @@ use crate::options::keys;
 
 /// The mask of `update_cache` in `evaluate_internal` and `re_evaluate_internal`: all four parts of the refresh.
 const FULL_MASK: u32 = 15;
-
-/// The tasks of one call of `run_multiple_tasks`: one task for each partition of the stack.
-///
-/// The port runs no task for the application: `DCM_run_single_task` (`dimension_system::run_single_task`, 0x3abc20)
-/// comes with task B.8. Thus [`TaskSet::run`] stops the solve.
-#[derive(Debug)]
-struct PartitionTasks(usize);
-
-impl TaskSet for PartitionTasks {
-    fn count(&self) -> usize {
-        self.0
-    }
-
-    fn run(&self, index: usize) -> TaskOutcome {
-        panic!(
-            "DCM_run_single_task (0x3abc20) for the task {index}: the parallel solve of the partitions comes with task B.8"
-        )
-    }
-}
 
 impl ManagerCall {
     /// `old_re_evaluate`: the call of `update_cache_if_required(1)` (0x69a9f0)
@@ -125,18 +106,10 @@ impl<F: Application> System<F> {
     /// partition, in stack order (notes section 97.1), with the g2 globals of the partition ([`Self::use_g2`]). O(n)
     /// nodes.
     ///
-    /// The refresh is serial also in the parallel mode 1 of option 10400 (`FMULTITHREAD_PARTS_MODE`): the original
-    /// calls no `run_multiple_tasks` for it in `evaluate` and `re_evaluate` (measured in `cb_tasks`).
-    ///
-    /// # Panics
-    ///
-    /// For an other value of the option than 0 and 1: the refresh of the size rule is not measured (task B.8).
+    /// The refresh is serial for each value of option 10400 (`FMULTITHREAD_PARTS_MODE`): the predicate of its
+    /// distributor (`Run_in_parallel_predicate::operator()`, 0x796da0, the slot 2 of the vtable at 0xd98478) gives
+    /// 0. Thus the original calls no `run_multiple_tasks` for it (measured in `cb_tasks`).
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
-        let mode = self.globals.options.get(keys::MULTITHREAD_PARTS_MODE);
-        assert!(
-            matches!(mode, 0 | 1),
-            "the refresh with the parallel mode {mode} of option 10400 comes with task B.8"
-        );
         self.send_frustum_reads();
         // `execute_in_serial` (0x796ea0) makes one `DCM2_flagged_nodes` for all the partitions, because the global
         // data of the first updater (0x796eb8) is not null. Its destructor clears the flags.
@@ -341,15 +314,14 @@ impl<F: Application> System<F> {
             self.depths_from_driving = false;
         }
         // `Task_distributor<Evaluator>::execute_all` (0x6a10d0): one task for each partition. In series, the abort
-        // test without a reset follows each task, and an abort after the last task also stops the output. The
-        // parallel path (`execute_in_parallel`, 0x6a0c40) has no abort test.
-        let parallel = self.distribute_tasks(stack.len());
-        for (&p, list) in stack.iter().zip(&lists) {
-            self.evaluate_partition_listed(p, mode, list);
-            if !parallel && self.user_abort(false) {
-                self.depths_from_driving = byte_56;
-                return EvaluationType::EvalAborted;
-            }
+        // test without a reset follows each task, and an abort after the last task also stops the output. Refer to
+        // the module `tasks` for the parallel path.
+        let done = self.execute_all(stack, |s, index| {
+            s.evaluate_partition_listed(stack[index], mode, &lists[index]);
+        });
+        if !done {
+            self.depths_from_driving = byte_56;
+            return EvaluationType::EvalAborted;
         }
         // The original tests the journal options again: the sections can change during the solves.
         if self.journalling_xmits() {
@@ -558,16 +530,15 @@ impl<F: Application> System<F> {
         }
         // The solve of the non-linear equations starts here (task B.2).
         self.stop_at_equation_solve();
-        // `Task_distributor<Re_evaluator>::execute_all` (0x6a1660): the same loop as `evaluate`. The parallel path
-        // (`execute_in_parallel`, 0x6a11d0) has no abort test.
-        let parallel = self.distribute_tasks(stack.len());
-        let mut incremental = Vec::with_capacity(stack.len());
-        for (&p, list) in stack.iter().zip(&lists) {
-            incremental.push(self.re_evaluate_partition_listed(p, list, flag, mode));
-            if !parallel && self.user_abort(false) {
-                self.depths_from_driving = byte_56;
-                return EvaluationType::EvalAborted;
-            }
+        // `Task_distributor<Re_evaluator>::execute_all` (0x6a1660): the same distributor as `evaluate`. The result of
+        // each `Re_evaluator` (+33) starts as 0, thus a task that the application does not run counts as not reused.
+        let mut incremental = vec![false; stack.len()];
+        let done = self.execute_all(stack, |s, index| {
+            incremental[index] = s.re_evaluate_partition_listed(stack[index], &lists[index], flag, mode);
+        });
+        if !done {
+            self.depths_from_driving = byte_56;
+            return EvaluationType::EvalAborted;
         }
         self.depths_from_driving = byte_56;
         // With the manager byte +32 (`partitioned`), the main partition of the stack does not count (0x69fbf9 thru
@@ -938,43 +909,6 @@ impl<F: Application> System<F> {
             self.reset_with(p, a1, false, true, a2);
         }
     }
-
-    /// The start of `Task_distributor::execute_all` (0x6a10d0) for `count` tasks: in the parallel mode, ask the
-    /// application to run the tasks. Then the caller runs the tasks in series, in index order.
-    ///
-    /// With option 10400 (`FMULTITHREAD_PARTS_MODE`) = 0, the run is serial with no callback. With 1, the run is
-    /// parallel: `DCM2_task_manager::call_frustum` (0xaeb470) calls `run_multiple_tasks` through the frustum
-    /// (0x54b850), with the application pointer of the system and the number of tasks. For the results 2
-    /// (`DCM_F_OUTCOME_NOT_IMPLEMENTED`) and 3 (`DCM_F_OUTCOME_NOT_REGISTERED`, the result of the default
-    /// `singlethread_run_multiple_tasks` at 0x5410e0), the library runs the tasks itself in index order (measured in
-    /// `cb_tasks_not_implemented` and `cb_tasks_unregistered`).
-    ///
-    /// The result is `true` for the parallel path (`execute_in_parallel`, 0x6a11d0 and 0x6a0c40). That path runs the
-    /// tasks with no abort test between them: the distributor byte +24 (1 in `evaluate_internal` and
-    /// `re_evaluate_internal`) only reads the task statuses 3 and 5 at the end, and a task that the library runs
-    /// gets the status 2 (`Idim_sys_task::execute`, 0x796d60). Measured in api 2479: three partitions with option
-    /// 10400 = 1 give no `abort_dcm` between the tasks.
-    ///
-    /// # Panics
-    ///
-    /// For an other value of the option, because the size rule of `run_in_parallel` needs the sizes of the
-    /// partitions. For the results 0 and 1, and when the application runs a task: the port has no
-    /// `DCM_run_single_task` (task B.8).
-    fn distribute_tasks(&self, count: usize) -> bool {
-        let mode = self.globals.options.get(keys::MULTITHREAD_PARTS_MODE);
-        match mode {
-            0 => return false,
-            1 => {}
-            _ => panic!("the size rule of the parallel mode {mode} of option 10400 comes with task B.8"),
-        }
-        match self.app.run_multiple_tasks(self.ds_app, &PartitionTasks(count)) {
-            FOutcome::NotImplemented | FOutcome::NotRegistered => true,
-            outcome => panic!(
-                "run_multiple_tasks gave {outcome:?} with no run of a task: the parallel solve of the partitions comes \
-                 with task B.8"
-            ),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -997,21 +931,6 @@ mod tests {
         s.globals.options.set_key(keys::CALL_ABORT, 1, || false);
         assert!(!s.user_abort(false));
         assert_eq!(s.app.take_log(), ["abort_dcm(77)"]);
-    }
-
-    #[test]
-    fn the_parallel_mode_asks_the_application_and_then_runs_in_series() {
-        let mut s = system();
-        // The test application has the default `run_multiple_tasks`, which gives `DCM_F_OUTCOME_NOT_REGISTERED`.
-        assert!(!s.distribute_tasks(3));
-        s.globals.options.set_key(keys::MULTITHREAD_PARTS_MODE, 1, || false);
-        assert!(s.distribute_tasks(3));
-        s.globals.options.set_key(keys::MULTITHREAD_PARTS_MODE, 2, || false);
-        let size_rule = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.distribute_tasks(3)));
-        assert!(size_rule.is_err());
-        let run = std::panic::catch_unwind(|| PartitionTasks(2).run(1));
-        assert!(run.is_err());
-        assert_eq!(PartitionTasks(2).count(), 2);
     }
 
     #[test]

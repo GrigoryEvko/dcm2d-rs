@@ -9,10 +9,10 @@ use std::collections::HashMap;
 
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
-    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput,
+    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet,
 };
 use dcm_frustum::app::{Offsets, Parametrics, ValueOutput};
-use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
+use dcm_types::enums::{DNodeStatus, DType, FOutcome, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
@@ -80,11 +80,15 @@ pub struct TestApp {
     /// The answer of `equal_distance_half_space` for each wanted half space, or `None` for the default 0
     /// (`DCM_HALF_SPACE_NOT_SPECIFIED`)
     pub half_space_answer: Option<i32>,
+    /// The tasks that `run_multiple_tasks` runs with `TaskSet::run`, in this order, and then the result
+    /// `DCM_F_OUTCOME_OK`. `None` gives the default of the library: no task and `DCM_F_OUTCOME_NOT_REGISTERED`, with no
+    /// record.
+    pub task_runs: Option<Vec<i32>>,
 }
 
 impl TestApp {
     /// Record one callback.
-    fn record(&self, entry: String) {
+    pub(crate) fn record(&self, entry: String) {
         self.log.borrow_mut().push(entry);
     }
 
@@ -399,6 +403,18 @@ impl Control for TestApp {
 
     fn erased_node(&self, kind: NodeType, _node: AnyNode, app: AppPtr) {
         self.record(format!("erased_node({}, {})", kind as i32, app.addr()));
+    }
+
+    fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
+        let Some(indexes) = &self.task_runs else {
+            return FOutcome::NotRegistered;
+        };
+        self.record(format!("run_multiple_tasks({}, {})", ds.addr(), tasks.count()));
+        for &index in indexes {
+            let outcome = tasks.run(index);
+            self.record(format!("task({index}) = {}", outcome as i32));
+        }
+        FOutcome::Ok
     }
 
     /// The test application registers `size_start_value` and `equal_value_dimension_type`, which have no default.

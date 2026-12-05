@@ -31,7 +31,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use dcm_core::frustum_adapter::AppFrustum;
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::AppPtr;
@@ -65,6 +64,10 @@ pub struct CSystem {
     busy: AtomicBool,
     /// `true` after a panic of the core in a call on this system
     failed: AtomicBool,
+    /// The address of the application of the system (`AppFrustum::app_ptr`): a reader can find the application
+    /// without a read of the system, which a call can hold as `&mut`. The address does not change after the
+    /// constructor.
+    app: *const CApp,
 }
 
 /// Clear the busy flag of a system at the end of a call, also when the call stops with a panic.
@@ -192,9 +195,9 @@ pub unsafe fn app_address(ds: *mut ffi::dimension_system) -> *const CApp {
     if c_system.is_null() {
         return core::ptr::null();
     }
-    // SAFETY: the inner pointer is the live `CSystem` of `construct_in`. `UnsafeCell::raw_get`, the place
-    // projection, and `app_of` make no reference to the system.
-    unsafe { AppFrustum::app_of(&raw const (*UnsafeCell::raw_get(&raw const (*c_system).system)).app) }
+    // SAFETY: the inner pointer is the live `CSystem` of `construct_in`. The read of the field `app` is not a read of
+    // the system in the `UnsafeCell`.
+    unsafe { (*c_system).app }
 }
 
 /// Make a system in the object `ds` with the application pointer `app` and the two resolution values: the C++
@@ -232,6 +235,7 @@ pub unsafe fn construct_in(
             system: UnsafeCell::new(System::new(CApp::default(), linear, size)),
             busy: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            app: core::ptr::null(),
         });
         let system = c_system.system.get_mut();
         let ds_app = AppPtr::from_raw(value);
@@ -239,6 +243,7 @@ pub unsafe fn construct_in(
         system.app.set_ds_app(ds_app);
         system.app.set_journal_system(ds.addr());
         system.app.handles().set_system(ds.expose_provenance());
+        c_system.app = system.app.app_ptr();
         Box::into_raw(c_system)
     });
     let Some(c_system) = made else { return false };

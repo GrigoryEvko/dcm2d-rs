@@ -1150,27 +1150,24 @@ impl Control for CApp {
     /// The core calls this method only in the parallel mode of option 10400. With no function, the default
     /// `singlethread_run_multiple_tasks` (0x5410e0) runs no task and gives `DCM_F_OUTCOME_NOT_REGISTERED`.
     ///
-    /// The method gives the registered function a [`CTasks`] as the task set. `DCM_run_single_task` runs no task
+    /// The method gives the registered function a [`CTasks`] as the task set, and `DCM_run_single_task` runs the tasks
     /// (refer to [`crate::tasks`]). `DCM2_task_manager::call_frustum` (0xaeb470) changes a result of 4 or more (an
     /// unsigned compare) to 2, `DCM_F_OUTCOME_NOT_IMPLEMENTED`.
     ///
     /// # Panics
     ///
-    /// After the call, if the application asked for a task: the port has no parallel solve (task B.8). The C function
-    /// of the system catches the panic.
+    /// After the call, if a task stopped with a panic: the method continues that panic, and the C function of the
+    /// system catches it.
     fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
         let Some(f) = self.table.run_multiple_tasks else {
             return FOutcome::NotRegistered;
         };
-        let set = CTasks::new(tasks);
+        let set = CTasks::new(tasks, ds);
         // SAFETY: the application registered `f` with the C signature of the field. `set` stays on this stack until
         // the call returns, thus `DCM_run_single_task` can read it during the call.
         let result = unsafe { f(ds.as_raw(), set.count(), set.as_ptr()) };
-        if let Some(index) = set.requested() {
-            panic!(
-                "DCM_run_single_task: the application asked for the task {index}, and the parallel solve of the \
-                 partitions comes with task B.8"
-            );
+        if let Some(payload) = set.take_panic() {
+            std::panic::resume_unwind(payload);
         }
         let value = if (0..4).contains(&result.0) { result.0 } else { 2 };
         FOutcome::try_from(ffi::DCM_f_outcome(value)).unwrap_or_else(|_| unknown_value("DCM_run_multiple_tasks", value))
@@ -1321,7 +1318,7 @@ mod tests {
         assert_eq!(app.parametric_limits(g), None);
     }
 
-    /// A set of two tasks that must not run.
+    /// A set of two tasks that each stop with a panic.
     struct TwoTasks;
 
     impl TaskSet for TwoTasks {
@@ -1329,8 +1326,8 @@ mod tests {
             2
         }
 
-        fn run(&self, _: usize) -> dcm_types::enums::TaskOutcome {
-            unreachable!("the adapter runs no task")
+        fn run(&self, index: i32) -> dcm_types::enums::TaskOutcome {
+            panic!("the task {index} stops")
         }
     }
 

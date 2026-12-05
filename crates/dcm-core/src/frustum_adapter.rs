@@ -12,6 +12,7 @@
 
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
+use core::ptr::NonNull;
 
 use d3u::journal::{Call, Journaller};
 use dcm_frustum::FIELDS;
@@ -103,11 +104,81 @@ fn has_default(field: &str) -> bool {
         .any(|known| known.name == field && known.default.is_some())
 }
 
+/// An application in its own allocation, owned through a raw pointer: a `Box` whose pointer stays valid for the
+/// copies of [`Owned::as_ptr`] after each mutable reference ends.
+///
+/// The system holds the adapter, thus a reference to an application inline in the adapter is a reference into the
+/// system. With its own allocation, the callback `run_multiple_tasks` can hold its reference to the application while
+/// a task of the parallel solve takes the system as `&mut` (refer to [`crate::system::tasks`]). A reader with no
+/// access to the system can keep the address (for example the readers of `DCM_value` in `dcm-capi`).
+struct Owned<F>(NonNull<F>);
+
+// SAFETY: `Owned` owns its application as a `Box` does, thus it can go to a different thread if the application can.
+unsafe impl<F: Send> Send for Owned<F> {}
+
+// SAFETY: a shared `Owned` gives only shared references to its application, as a `Box` does.
+unsafe impl<F: Sync> Sync for Owned<F> {}
+
+impl<F> Owned<F> {
+    /// Move `app` into a new allocation.
+    fn new(app: F) -> Self {
+        Self(NonNull::from(Box::leak(Box::new(app))))
+    }
+
+    /// Return the application, and free its allocation.
+    fn into_inner(self) -> F {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the pointer came from `Box::leak` in `new`, and `this` does not run `Drop`. Thus the allocation goes
+        // one time.
+        *unsafe { Box::from_raw(this.0.as_ptr()) }
+    }
+
+    /// Return the address of the application.
+    const fn as_ptr(&self) -> *const F {
+        self.0.as_ptr().cast_const()
+    }
+}
+
+impl<F> Drop for Owned<F> {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from `Box::leak` in `new`, and only `drop` and `into_inner` free it.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+impl<F> Deref for Owned<F> {
+    type Target = F;
+
+    fn deref(&self) -> &F {
+        // SAFETY: `Owned` holds a live application, and it is borrowed for the lifetime of the result.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<F> DerefMut for Owned<F> {
+    fn deref_mut(&mut self) -> &mut F {
+        // SAFETY: as `deref`, and the mutable borrow of `Owned` excludes all other references through it.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+impl<F: core::fmt::Debug> core::fmt::Debug for Owned<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl<F: Default> Default for Owned<F> {
+    fn default() -> Self {
+        Self::new(F::default())
+    }
+}
+
 /// The application of a system with the journal of its calls: `DCM2_application_frustum`.
 #[derive(Debug, Default)]
 pub struct AppFrustum<F> {
-    /// The application
-    app: F,
+    /// The application, in its own allocation
+    app: Owned<F>,
     /// The journaller of the system (manager globals +0)
     journal: Journaller,
     /// The address of the system object in the API lines (`D3U_journal` +16). 0 gives the address of the journaller
@@ -132,7 +203,7 @@ impl<F> AppFrustum<F> {
     /// Hold `app` with a new journaller.
     pub fn new(app: F) -> Self {
         Self {
-            app,
+            app: Owned::new(app),
             journal: Journaller::default(),
             system: 0,
         }
@@ -140,18 +211,15 @@ impl<F> AppFrustum<F> {
 
     /// Return the application.
     pub fn into_inner(self) -> F {
-        self.app
+        self.app.into_inner()
     }
 
-    /// Return the address of the application in the adapter at `this`. The function makes no reference to the
-    /// adapter, thus it is correct also during a call that holds a reference.
-    ///
-    /// # Safety
-    ///
-    /// `this` must point to a live adapter.
-    pub const unsafe fn app_of(this: *const Self) -> *const F {
-        // SAFETY: the caller guarantees a live adapter, and the place projection makes no reference.
-        unsafe { &raw const (*this).app }
+    /// Return the address of the application. The application is in its own allocation, thus the address stays the
+    /// same for the life of the adapter, also when the system moves. A shared reference made from it is correct while
+    /// no mutable reference to the application exists: only the registration of the callbacks makes one, through
+    /// [`DerefMut`]. O(1).
+    pub const fn app_ptr(&self) -> *const F {
+        self.app.as_ptr()
     }
 
     /// Return the journaller of the system.
@@ -1013,8 +1081,28 @@ impl<F: Application> AppFrustum<F> {
     }
 
     pub(crate) fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
-        self.unported("DCM_run_multiple_tasks");
-        self.app.run_multiple_tasks(ds, tasks)
+        // SAFETY: `self` is a live adapter.
+        unsafe { Self::run_multiple_tasks_at(self, ds, tasks) }
+    }
+
+    /// `run_multiple_tasks` of the adapter at `this` (method 0x54b850). The function holds a reference to the adapter
+    /// only for the journal guard before the callback. During the callback it holds only the reference of the
+    /// application, which is in its own allocation. Thus a task that the application runs can take the system that
+    /// holds the adapter as `&mut` (refer to [`crate::system::tasks`]).
+    ///
+    /// # Safety
+    ///
+    /// `this` must point to a live adapter. No mutable reference to the adapter or to its application can exist during
+    /// the call.
+    pub(crate) unsafe fn run_multiple_tasks_at(this: *const Self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
+        // SAFETY: the caller guarantees a live adapter with no mutable reference. The shared reference of the guard
+        // ends before the callback.
+        let app = unsafe {
+            (*this).unported("DCM_run_multiple_tasks");
+            (*this).app_ptr()
+        };
+        // SAFETY: the application lives as long as the adapter, and the caller guarantees no mutable reference to it.
+        unsafe { &*app }.run_multiple_tasks(ds, tasks)
     }
 
     pub(crate) fn integration_debug_message(&self, ds: AppPtr, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
