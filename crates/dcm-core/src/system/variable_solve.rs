@@ -505,7 +505,8 @@ impl<F: Application> System<F> {
     /// The d node of the variable of the terms of a p node is a PARAMETER_VALUE (46): its slot 117 does not write the
     /// dimension data. With a3 `true` it does nothing. With a3 `false` and a free p node, it writes the value into
     /// the help parameter of the end of the bond of the p node (`DCM2_dim_end::set_locked_help_parameter`, 0x389970).
-    /// Only `reset_geometry_for_compute` (0xb7e280) and `initialise_for_resolve` (0xb7e220) give a3 `true`. As for the
+    /// `reset_geometry_for_compute` (0xb7e280), `initialise_for_resolve` (0xb7e220), and `jiggle` (0xb7eb30) give a3
+    /// `true`. As for the
     /// other d nodes, the write occurs two times ([`Self::var_para_set_dimension_value`]).
     ///
     /// # Panics
@@ -646,8 +647,16 @@ impl<F: Application> System<F> {
     /// variable of a chain. The result is `true` if the value moved. O(1).
     ///
     /// A fixed variable (+140 = 0) does not move. Else the generator makes `make_transform1((0, 0), factor)`, the
-    /// jiggler counts one more, and the variable gets its value plus the x of the translation. The bounds of an
-    /// inequality variable are not in the port: the variable of a chain has no e node.
+    /// jiggler counts one more, and the variable gets its value plus the x of the translation with slot 369
+    /// `set_value(value, false, true)`: with a3 `true`, the variable of the terms of a p node does not lock the help
+    /// parameter of its end. The bounds of an inequality variable are not in the port: the variable of a chain has no
+    /// e node.
+    ///
+    /// Measured with `gdb` in the `api` session of the seed 3412: the jiggle of the resolved list in the
+    /// `autodim_evaluate` of `DCM_autodimension` does not write +32 of the help parameter of the COINCIDENT on the
+    /// ellipse, thus `jiggle_help_points` moves that help parameter and the jiggler counts one more. The jiggle of the
+    /// unresolved list then gives the scalable set the transform of the point 37, and the candidate (37, 101) is not
+    /// possible.
     ///
     /// Measured with `gdb` in `k6_chain_four`: the variable of the chain (+140 = 2) gets the numerator 2 of the
     /// jiggler, and the two points after it in the resolved list get 3 and 4. The jiggled value is
@@ -661,7 +670,7 @@ impl<F: Application> System<F> {
         let t = generator.make_transform1(d3u::geom::Vec2::new(0.0, 0.0), factor);
         jiggler.inc_jiggle_factor();
         let value = self.variable_g_value_in(v, self.globals.apply_state);
-        self.variable_g_set_value(v, value + t.tx);
+        self.variable_g_set_value_with(v, value + t.tx, true);
         true
     }
 

@@ -830,6 +830,27 @@ mod tests {
     }
 
     #[test]
+    fn the_jiggle_of_the_variable_of_a_p_node_does_not_lock_the_help_parameter() {
+        // `DCM2_variable_g_node::jiggle` (0xb7eb30) calls `set_value(value, false, true)`: with a3 `true` the
+        // PARAMETER_VALUE d node writes nothing into the help parameter (api 3412).
+        let (mut s, _, [p20, _]) = system();
+        s.app.equations.insert(30, (1, -0.25));
+        let e = s.add_e(AppPtr::from_addr(30)).expect("an equation");
+        assert_eq!(s.add_p_term(AppPtr::from_addr(31), e, p20), 1);
+        s.p_node_before_preprocess(p20);
+        let v = s.p_nodes.nodes[p20].variable.expect("the variable +144");
+        s.globals.apply_state = crate::model::view::ApplyState(2);
+        let x = s.variable_value(v);
+        let mut jiggler = crate::system::jiggle::Jiggler::new(10);
+        assert!(s.variable_g_jiggle(v, &mut jiggler, 1.0, true));
+        assert_eq!(jiggler.numerator, 2);
+        assert!(s.variable_value(v) != x);
+        let d10 = s.bonds[s.p_nodes.nodes[p20].bond].d_node;
+        let end = s.d_nodes[d10].data.parameters[1].expect("the end");
+        assert_eq!((end.help.dword_32, end.mask & 1), (0, 0));
+    }
+
+    #[test]
     fn the_internal_fix_moves_the_node_between_the_counters() {
         let (mut s, ellipse, [_, _]) = system();
         let d = s.bonds[s.p_nodes.nodes[s.p_nodes_of_g(ellipse)[0]].bond].d_node;
