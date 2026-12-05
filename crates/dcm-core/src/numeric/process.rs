@@ -950,10 +950,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of the type 10 (`process_fixed_sets`, 0xacbd60).
+    /// For a member of the type 10 whose fixed member (`fixed_gn`, +576) is a point or a line and is a fixed
+    /// neighbour: `process_fixed_sets` (0xacbd60) then makes a `DCM2_fixed_set` (0xacbad0). For each other set member
+    /// `process_fixed_sets` does nothing (measured with `gdb` in the wide model of the seed 10776: a rigid set member
+    /// with no fixed neighbour makes no fixed set).
     pub fn init_numerics(&self, s: &mut Subdiagram) {
         assert!(
-            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10
+                || self.app_set_data(r.node).fixed_member.is_none_or(|f| {
+                    !matches!(self.geometry(f).kind.0, 0 | 1) || !s.fixed.iter().any(|x| x.node == f)
+                })),
             "process_fixed_sets (0xacbd60) of a set member is not in the slice"
         );
         // The loop of the v records (0xacc330, decompiled line 404) writes each record into +136 of its v node.
@@ -1142,11 +1148,11 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 7..=9 | 11..=16),
+            matches!(kind, 0..=3 | 5 | 7..=16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
-        if kind == 7 {
-            // The case 7 (LABEL_8): the angle scale (+400 of the subdiagram) only.
+        if matches!(kind, 7 | 10) {
+            // The cases 7 and 10 (LABEL_8): the angle scale (+400 of the subdiagram) only.
             r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.angle_scale = angle_scale;
             return;
