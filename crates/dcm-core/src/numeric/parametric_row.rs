@@ -233,7 +233,8 @@ impl<F: Application> System<F> {
     ///   end. Then slot 66 (`parametric_limits`) of the alias ends must give limits. An ellipse has no limits. Refer
     ///   to [`Self::possible_end_tangent_row`].
     /// - `possible_fixed_sing_tang_row`: the byte +448 clear, a TANGENT without the bit 0x20, no fixed parameter of the
-    ///   two bonds, no t node, and an end of the types 4 to 6.
+    ///   two bonds, no t node, an end of the types 4 to 6, and an other end with a fixed set (refer to
+    ///   `fixed_sing_tang_gates`).
     /// - `possible_cp_parametric_row`: the byte +376 clear, a TANGENT without the bit 0x20, and a first end of the types
     ///   4 to 6.
     ///
@@ -264,7 +265,7 @@ impl<F: Application> System<F> {
         // With the byte +448, `possible_fixed_sing_tang_row` gives 0 at its gate, and `possible_cp_parametric_row`
         // follows.
         assert!(
-            s.fixed_hp_pass || node.flags & 0x20 != 0 || !(regenerated(g1) || regenerated(g2)),
+            !self.fixed_sing_tang_gates(s, d),
             "the body of possible_fixed_sing_tang_row (0xac3c30) comes with task N.3"
         );
         assert!(
@@ -272,6 +273,36 @@ impl<F: Application> System<F> {
             "the body of possible_cp_parametric_row (0xabe3c0) in the fixed help-point pass comes with task N.3"
         );
         false
+    }
+
+    /// The gates of `DCM2_subdiagram::possible_fixed_sing_tang_row(first, d, list, row)` (0xac3c30) for the TANGENT `d`:
+    /// `true` if the body of the function runs. O(1) plus the walk of the fixed set.
+    ///
+    /// 1. The byte +448 ([`Subdiagram::fixed_hp_pass`]) and the bit 0x20 of +296 give `false`.
+    /// 2. A fixed parameter of the first bond (+120) or of its pair (`DCM2_h_node::has_fixed_parameter`) gives
+    ///    `false`. The t nodes of the two bonds (+80) are null in the port.
+    /// 3. C is the end of the first bond if its type is 4, 5, or 6, else the end of the pair, which then must have one
+    ///    of these types. The other end O must be a circle (2 or 12), a line, or an ellipse, and it must have a fixed set
+    ///    (`fixed_set(null, null)`).
+    fn fixed_sing_tang_gates(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        if s.fixed_hp_pass || node.flags & 0x20 != 0 {
+            return false;
+        }
+        let [h1, h2] = node.bonds;
+        if self.has_fixed_parameter(h1) || self.has_fixed_parameter(h2) {
+            return false;
+        }
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let regenerated = |g: Id<GNode>| (4..=6).contains(&self.geometry(g).kind.0);
+        let other = if regenerated(g1) {
+            g2
+        } else if regenerated(g2) {
+            g1
+        } else {
+            return false;
+        };
+        matches!(self.geometry(other).kind.0, 1..=3 | 12) && self.fixed_set_node(other, None).is_some()
     }
 
     /// `DCM2_parametric_row::DCM2_parametric_row(first, d, list)` (0x6e02d0) without the row numbers: the fields of the
@@ -291,7 +322,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the steps.
     pub fn make_parametric_row(&self, s: &Subdiagram, d: Id<DNode>) -> ParametricRow {
-        let zero_curvature = self.zero_curvature_line_tangent(d);
+        let zero_curvature = self.zero_curvature_line_tangent(s, d);
         let [h1, h2] = self.d_nodes[d].bonds;
         let mut parameters = [
             self.make_subdiagram_parameter(s, h1, 0, zero_curvature),
@@ -302,7 +333,7 @@ impl<F: Application> System<F> {
             count += parameters.iter().filter(|p| p.allocate_parameter_row()).count();
         }
         self.initialise_parameters(s, d, &mut parameters);
-        self.process_fixed_end_tangent(d);
+        self.process_fixed_end_tangent(d, &parameters);
         ParametricRow {
             d,
             parameters,
@@ -321,26 +352,75 @@ impl<F: Application> System<F> {
     /// both help parameters allow a fix (`allow_fixed`), `valid_fixed_end_tangent(g1, g2)` (0x6de980) and then
     /// `valid_fixed_end_tangent(g2, g1)` decide. A valid end tangent sets +96 and decreases +64 by 1.
     ///
-    /// `valid_fixed_end_tangent(a1, a2)` gives 0 if a1 is not a curve of the types 4 to 6, after three tests with no
-    /// side effect (+140 of a1, `DCM2_g_node::fixed_set(a2)`, and `being_dragged_directly`). Thus with no end of the
-    /// types 4 to 6, the function changes nothing, whatever the fixed sets of the p nodes.
+    /// The decision is: with no fix of the first help parameter, `valid(g1, g2)`, then (if the second parameter does
+    /// not allow a fix) `valid(g2, g1)`. With a fix of the first parameter, only `valid(g2, g1)`.
+    /// `valid_fixed_end_tangent` gives `true` only after its body, which stops. Thus the byte +96 and the count +64 do
+    /// not change.
     ///
     /// # Panics
     ///
-    /// For a TANGENT with the bit 0x10 of +296 and an end of the types 4 to 6: the fixed sets of the p nodes and the
-    /// body of `valid_fixed_end_tangent` come with task N.3 (part p).
-    pub fn process_fixed_end_tangent(&self, d: Id<DNode>) {
+    /// For the panics of `valid_fixed_end_tangent`.
+    pub fn process_fixed_end_tangent(&self, d: Id<DNode>, parameters: &[SubdiagramParameter; 2]) {
         let node = &self.d_nodes[d];
         if node.kind != ConstraintKind::TANGENT || node.flags & 0x10 == 0 {
             return;
         }
+        let [h1, h2] = node.bonds;
+        let fixed = |h: Id<Bond>| self.p_nodes.by_bond.get(&h).and_then(|&p| self.fixed_set_with(p, true));
+        let (f1, f2) = (fixed(h1), fixed(h2));
+        if f1.is_none() && f2.is_none() {
+            return;
+        }
+        let (a1, a2) = (parameters[0].numeric.allow_fixed, parameters[1].numeric.allow_fixed);
+        if a1 && a2 {
+            return;
+        }
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let valid = if a1 {
+            self.valid_fixed_end_tangent(d, g2, g1)
+        } else {
+            self.valid_fixed_end_tangent(d, g1, g2) || (!a2 && self.valid_fixed_end_tangent(d, g2, g1))
+        };
         assert!(
-            self.d_ends(d)
-                .iter()
-                .all(|&g| !(4..=6).contains(&self.geometry(g).kind.0)),
-            "valid_fixed_end_tangent (0x6de980) of an end of the types 4 to 6 in process_fixed_end_tangent (0x6ded60) \
-             comes with task N.3 (part p)"
+            !valid,
+            "a valid fixed end tangent changes +96 and +64 of the parametric row"
         );
+    }
+
+    /// `DCM2_parametric_row::valid_fixed_end_tangent(a1, a2)` (0x6de980) of the row of the TANGENT `d`: `false` at its
+    /// gates. O(1) plus the walks of the fixed sets.
+    ///
+    /// 1. A fixed `a1` (+140 is 0) gives `false`.
+    /// 2. `a2` must have a fixed set F (`fixed_set(null, null)`) that is not dragged directly
+    ///    (`being_dragged_directly(false)`).
+    /// 3. `a1` must have the type 4, 5, or 6, and `a2` must be a line, a circle (2 or 12), or an ellipse.
+    /// 4. The p node of `a1` for `d` (`DCM2_g_node::parameter_node(d)`) must have a fixed set
+    ///    (`DCM2_p_node_util::fixed_set(p, true, false)`).
+    ///
+    /// # Panics
+    ///
+    /// After the gates: the walk of the COINCIDENT bonds of `a1` with the flags of the subdiagram comes with task N.3
+    /// (part p).
+    fn valid_fixed_end_tangent(&self, d: Id<DNode>, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        if self.g_nodes[a1].fixed == crate::system::nodes::FixedState::FIXED {
+            return false;
+        }
+        let Some(f) = self.fixed_set_node(a2, None) else {
+            return false;
+        };
+        if self.being_dragged_directly(f, false) {
+            return false;
+        }
+        if !(4..=6).contains(&self.geometry(a1).kind.0) || !matches!(self.geometry(a2).kind.0, 1..=3 | 12) {
+            return false;
+        }
+        let fixed = self.existing_p_node(a1, d).and_then(|p| self.fixed_set_with(p, true));
+        assert!(
+            fixed.is_none(),
+            "the body of valid_fixed_end_tangent (0x6de980) in process_fixed_end_tangent (0x6ded60) comes with task \
+             N.3 (part p)"
+        );
+        false
     }
 
     /// `DCM2_subdiagram_parameter(h, ng, zero_curvature, subdiagram)` (0xacf030) for the bond `h` of the end `end` of

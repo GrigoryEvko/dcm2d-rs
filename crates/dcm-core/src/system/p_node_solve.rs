@@ -564,10 +564,18 @@ impl<F: Application> System<F> {
     /// fixed node of [`Self::find_equal_p_nodes`], or `None`. O(b) in the bonds of the walk of `find_equal_para`.
     #[must_use]
     pub fn fixed_set(&self, p: Id<PNode>) -> Option<Id<PNode>> {
+        self.fixed_set_with(p, false)
+    }
+
+    /// `DCM2_p_node_util::fixed_set(p, active, false)` (0x856a90): as [`Self::fixed_set`], with `active` as the
+    /// second argument of `find_equal_p_nodes` (the bonds of `find_equal_para`: only the active bonds with `true`).
+    /// O(b) in the bonds of the walk.
+    #[must_use]
+    pub fn fixed_set_with(&self, p: Id<PNode>, active: bool) -> Option<Id<PNode>> {
         if self.p_nodes.nodes[p].fixed == FixedState::FIXED {
             return Some(p);
         }
-        self.find_equal_p_nodes(p)
+        self.find_equal_p_nodes_with(p, active)
             .into_iter()
             .find(|&q| self.p_nodes.nodes[q].fixed == FixedState::FIXED)
     }
@@ -583,10 +591,17 @@ impl<F: Application> System<F> {
     /// go onto a stack, the first bond first. The result is the stack from its top, thus in the opposite sequence.
     #[must_use]
     pub fn find_equal_p_nodes(&self, p: Id<PNode>) -> Vec<Id<PNode>> {
+        self.find_equal_p_nodes_with(p, false)
+    }
+
+    /// `DCM2_p_node::find_equal_p_nodes(stack, active, false)` (0x855c60): as [`Self::find_equal_p_nodes`], with
+    /// `find_equal_para(g1, g2, p, active)`. O(b) in the bonds of the walk.
+    #[must_use]
+    pub fn find_equal_p_nodes_with(&self, p: Id<PNode>, active: bool) -> Vec<Id<PNode>> {
         let d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let Some(class) = self.find_equal_para(g1, g2, p, false) else {
+        let Some(class) = self.find_equal_para(g1, g2, p, active) else {
             return Vec::new();
         };
         let own = self.bonds[self.p_nodes.nodes[p].bond].g_node;

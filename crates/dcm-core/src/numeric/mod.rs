@@ -77,6 +77,7 @@ pub mod components;
 pub mod compute;
 mod dependence_derivative;
 pub mod dependence_row;
+mod end_tangent;
 pub mod equal_curvature_row;
 pub mod equal_derivative_row;
 pub mod equal_vector_row;

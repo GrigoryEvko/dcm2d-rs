@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::satisfied::CURVE_LENGTH_MEASURE;
 use super::{Partition, System};
 use crate::construct::ellipse::{
     ellipse_near_projected_point, ellipse_parameter_line, ellipse_projected_point_of, help_parameter_point,
@@ -866,8 +867,10 @@ impl<F: Application> System<F> {
     ///    one end.
     /// 3. The f nodes lose the flag.
     /// 4. Each r node of the radius list (+160) from the head with no variable (+128): if it is not satisfied (slot
-    ///    107 with the option 1, [`Self::r_node_satisfied`]), the owner of its radius bond (+120) is a seed. The loop
-    ///    reads the head of the list again after each node.
+    ///    107 with the option 1), the owner of its radius bond (+120) is a seed. The loop reads the head of the list
+    ///    again after each node. Slot 107 of a CURVE_LENGTH r node compares its value with the local m that the last
+    ///    call of slot 107 in this loop left ([`Self::r_node_satisfied_with_residue`]). A seed between two calls can
+    ///    change m: refer to `seed_writes_residue`.
     /// 5. Each e node of the equation list (+184) from the head: if it is not satisfied ([`Self::e_node_satisfied`]),
     ///    the variable of each term of its stack (+240, from index 0) is a seed.
     ///
@@ -892,10 +895,14 @@ impl<F: Application> System<F> {
         }
         if let Some(list) = self.partitions[p].radii {
             let mut next = self.r_lists[list].head();
+            let mut residue = CURVE_LENGTH_MEASURE;
             while let Some(r) = next {
                 let variable = self.v_variable_g(super::nodes::VNode::R(r)).is_some();
-                if !variable && !self.r_node_satisfied(r) {
+                if !variable && !self.r_node_satisfied_with_residue(r, &mut residue) {
                     let owner = self.radius_bonds[self.r_nodes[r].bond].g_node;
+                    if self.seed_writes_residue(owner) {
+                        residue = CURVE_LENGTH_MEASURE;
+                    }
                     self.set_depth(owner, 1, Some(owner), None, 0);
                 }
                 next = self.r_nodes[r]
@@ -915,6 +922,31 @@ impl<F: Application> System<F> {
                 }
             }
         }
+    }
+
+    /// Return `true` if the seed `set_depth(1, g, null)` of the r node loop of
+    /// [`Self::set_depth_numbers_from_driving`] writes into the local m of slot 107 (caller rsp − 0x48). O(1).
+    ///
+    /// Slot 107 of an r node (`DCM2_r_node::satisfied`, 0x93fc50) has m at its `[rsp+8]`, and the seed call starts
+    /// from the same caller frame:
+    ///
+    /// - `DCM2_g_node::set_depth` (0x431690) writes the int 0x2738 (the option 10040 of its bond walk, 0x43179f) to its
+    ///   `[rsp+0x4C]`, the high half of m. It does so only if the node takes the depth (the depth is −1 or more than
+    ///   1) and its bond list (+168) is not empty. Then m is a subnormal `double`.
+    /// - `DCM2_set_g_node::set_depth` (0x95cbd0) has a frame of 8 bytes. Each call from it pushes its return address
+    ///   onto m. It calls only if the set is not fixed and takes the depth (here only with the depth −1, because the
+    ///   set is the origin). Then m is a code address, also a subnormal `double`.
+    ///
+    /// The port takes a subnormal m as 0.0 (refer to [`super::satisfied::CURVE_LENGTH_MEASURE`]). Measured with `gdb`
+    /// at 0x93fdbe in the `re_evaluate_mode` of the wide model of the seed 17077: in this loop, the MINOR_RADIUS 0.5 and
+    /// then the MAJOR_RADIUS 0.9 leave m = 0.9 for the CURVE_LENGTH 0.9 of a spline, which thus is satisfied.
+    fn seed_writes_residue(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        if node.app_set.is_some() {
+            return node.fixed != FixedState::FIXED && node.depth == -1;
+        }
+        let takes = node.depth == -1 || node.depth > 1;
+        takes && self.bond_lists[node.bonds].head().is_some()
     }
 
     /// The seeds of a d node that is not satisfied in [`Self::set_depth_numbers_from_driving`] (0x639300, LABEL_40).

@@ -2143,10 +2143,11 @@ impl<F: Application> System<F> {
     ///
     /// - A concentric (case 2) that is not `confocal_not_concentric` (0x408500, an end of the type 6) goes to
     ///   [`Self::allocate_equivalence_bond`].
-    /// - A tangent (case 7) with +376 clear and no set end: `angular_tangent_required` (0xaaad80) needs two
-    ///   regenerated parametric ends. Then [`Self::check_singular_tangent_row`] and `check_scalable_set_tangent_row`
-    ///   (0x97b860) give no row, and LABEL_4 makes a parametric row for an alias parametric end without the bit 4 of
-    ///   +296 ([`Self::parametric_or_special_row`]). Else `d_node_row`.
+    /// - A tangent (case 7) with +376 clear: two set records with two alias parametric ends make a set tangent row
+    ///   (not in the slice), and `angular_tangent_required` (0xaaad80) makes a `DCM2_angular_tangent_row`. Else
+    ///   [`Self::check_singular_tangent_row`], then `check_scalable_set_tangent_row` (0x97b860), and with no row
+    ///   LABEL_4 makes a parametric row for an alias parametric end without the bit 4 of +296
+    ///   ([`Self::parametric_or_special_row`]). Else `d_node_row`.
     /// - An equal radius (case 12) of two circles, and the types 44 and 45, give no row.
     /// - A PARALLEL (case 4) gets a row from [`Self::make_angle_constraint_row`].
     /// - A coincident (case 6) with the bit 0 or 2 of +296 goes to [`Self::allocate_equivalence_bond`].
@@ -2179,13 +2180,16 @@ impl<F: Application> System<F> {
                 self.allocate_equivalence_bond(s, d)
             }
             7 => {
-                if self.tangent_row_tests(s, d, state) {
+                // The byte +376 (`use_t_nodes`) is clear in the port, thus the set and angular tests run.
+                self.assert_no_set_tangent_row(s, d, "d_node_diag_row (0xac4b50)");
+                assert!(
+                    !self.angular_tangent_required(d),
+                    "the DCM2_angular_tangent_row of d_node_diag_row (0xac4b50) is not in the slice"
+                );
+                if self.check_singular_tangent_row(s, d, state) {
                     return Some(1);
                 }
-                assert!(
-                    !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
-                    "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
-                );
+                self.check_scalable_set_tangent_row(s, self.d_nodes[d].bonds[0]);
                 // LABEL_4: the effective type of a TANGENT is DISTANCE (slot 155 is 0). Without the bit 4 of +296, an
                 // alias parametric end gets `special_parametric_row` (0x458080) or a `DCM2_parametric_row`.
                 if self.d_nodes[d].flags & 4 == 0 && (self.an_alias_parametric(g1) || self.an_alias_parametric(g2)) {
@@ -2199,18 +2203,21 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The tests of a tangent in `d_node_diag_row` (0xac4b50) and `d_node_overdef_row` (0xac5090) before
-    /// `check_singular_tangent_row`: +376 is clear, the two ends are not sets, and `angular_tangent_required`
-    /// (0xaaad80) is false, because no end is a regenerated parametric (the types 4 to 6). Then
-    /// [`Self::check_singular_tangent_row`]. The result is `true` if a singular tangent row goes into `state`. O(1).
-    fn tangent_row_tests(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> bool {
-        let ends = self.d_ends(d);
+    /// The first test of a TANGENT in `d_node_diag_row` (0xac4b50), `d_node_overdef_row` (0xac5090), and
+    /// `d_node_compute_row` (0xac5630): the solve records (`use_numericg`, +128) of the two ends are sets (the type bits
+    /// 0x4000380), and the two ends are alias parametrics. Then the original makes the row of `special_parametric_row`
+    /// (0x458080) or a `DCM2_set_tangent_row` (0x80 bytes). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the test passes: the set tangent row is not in the slice. `caller` names the function in the panic.
+    fn assert_no_set_tangent_row(&self, s: &Subdiagram, d: Id<DNode>, caller: &str) {
+        let [g1, g2] = self.d_ends(d);
+        let set = |g: Id<GNode>| self.geometry(s.record(self.use_numericg(s, g)).node).type_bit & SET_TYPE_BITS != 0;
         assert!(
-            ends.iter()
-                .all(|&g| self.geometry(g).type_bit & SET_TYPE_BITS == 0 && !(4..=6).contains(&self.geometry(g).kind.0)),
-            "the set and parametric tangent rows (0xac4b50, 0xac5090) are not in the slice"
+            !(set(g1) && set(g2) && self.an_alias_parametric(g1) && self.an_alias_parametric(g2)),
+            "the DCM2_set_tangent_row of {caller} is not in the slice"
         );
-        self.check_singular_tangent_row(s, d, state)
     }
 
     /// `DCM2_subdiagram::check_singular_tangent_row(h, first, flag, flag)` (0x97a920) for a tangent with its first
@@ -2478,11 +2485,7 @@ impl<F: Application> System<F> {
                 }
             }
             7 => {
-                let set = |r: &NumericG| self.geometry(r.node).type_bit & SET_TYPE_BITS != 0;
-                assert!(
-                    !(set(r1) && set(r2) && self.an_alias_parametric(g1) && self.an_alias_parametric(g2)),
-                    "the DCM2_set_tangent_row of d_node_compute_row (0xac5630) is not in the slice"
-                );
+                self.assert_no_set_tangent_row(s, d, "d_node_compute_row (0xac5630)");
                 assert!(
                     !self.angular_tangent_required(d),
                     "the DCM2_angular_tangent_row of d_node_compute_row (0xac5630) is not in the slice"
@@ -2535,17 +2538,22 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::angular_tangent_required(d)` (0xaaad80): `true` if the two ends of the tangent are
     /// regenerated parametrics (`a_regenerated_parametric(false)`) whose coincident points at a parameter have one
-    /// identity class (+144, more than 0). O(b) in the bonds of the ends.
+    /// identity class (+144, more than 0). O(1).
+    ///
+    /// `coincident_point_at_parameter` (0xaa3d00) starts with the t node of the bond (the h node +80) and gives null
+    /// for a null t node. Only `DCM2_h_node::make_t_node` (0xafd100) writes +80, and the port makes no t node. Thus
+    /// the result is `false`.
     ///
     /// # Panics
     ///
-    /// For two regenerated parametric ends: `coincident_point_at_parameter` is not in the slice.
+    /// For two regenerated parametric ends in a partition with t nodes (`use_t_nodes`): the t nodes are not in the
+    /// slice.
     fn angular_tangent_required(&self, d: Id<DNode>) -> bool {
         let [g1, g2] = self.d_ends(d);
         let regenerated = self.a_regenerated_parametric(g1, false) && self.a_regenerated_parametric(g2, false);
         assert!(
-            !regenerated,
-            "coincident_point_at_parameter (angular_tangent_required, 0xaaad80) is not in the slice"
+            !regenerated || !self.use_t_nodes(self.partition_of(g1)),
+            "coincident_point_at_parameter with t nodes (angular_tangent_required, 0xaaad80) is not in the slice"
         );
         false
     }
@@ -2634,14 +2642,15 @@ impl<F: Application> System<F> {
     /// a parallel, a perpendicular, and the other types (LABEL_17), except the types 40, 41, and 71, which go directly to
     /// `d_node_row`. A coincident with a point end goes to
     /// [`Self::singular_tangent_check`] with the bond of the point (the first bond if the first end is a point).
-    /// `d_node_diag_row` (0xac4b50, decompiled lines 63 to 98) has the same steps. A tangent with no set end goes to
-    /// LABEL_28: [`Self::tangent_row_tests`], then
-    /// `d_node_row`. No end is an alias parametric.
+    /// `d_node_diag_row` (0xac4b50, decompiled lines 63 to 98) has the same steps. A tangent with two set records and
+    /// two alias parametric ends makes a set tangent row. Else LABEL_28: [`Self::check_singular_tangent_row`], then
+    /// LABEL_17: a parametric row for an alias parametric end without the bit 4 of +296
+    /// ([`Self::parametric_or_special_row`]), else `d_node_row`.
     ///
     /// # Panics
     ///
-    /// For the bits 1 and 4 of +296, for the panics of [`Self::check_zero_pp_dist_row`] and `d_node_row`, and for a
-    /// d node with one record at its two ends.
+    /// For the bits 1 and 4 of +296, for the set tangent row, for the panics of [`Self::check_zero_pp_dist_row`] and
+    /// `d_node_row`, and for a d node with one record at its two ends.
     fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
@@ -2654,7 +2663,9 @@ impl<F: Application> System<F> {
             && node.flags & 4 == 0
             && (self.an_alias_parametric(g1) || self.an_alias_parametric(g2));
         if kind.0 == 7 {
-            if self.tangent_row_tests(s, d, state) {
+            // The set test, then LABEL_28. This function has no angular tangent test.
+            self.assert_no_set_tangent_row(s, d, "d_node_overdef_row (0xac5090)");
+            if self.check_singular_tangent_row(s, d, state) {
                 return Some(1);
             }
             // LABEL_17 and LABEL_18: the effective type of a TANGENT is DISTANCE.
