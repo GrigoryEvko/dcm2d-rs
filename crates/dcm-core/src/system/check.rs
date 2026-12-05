@@ -899,6 +899,12 @@ mod tests {
         // The starts of the second jiggler: the resolved list is empty, thus the result is the start.
         assert_eq!(s.set_second_jiggle_factor_start(main, 5), 5);
         assert_eq!(s.partitions[main].second_jiggle_start, 5);
+        // With one node in the resolved list, the result is the start plus 1 (0x2dd465 thru 0x2dd47f).
+        let resolved = s.partitions[main].resolved;
+        let mut into_resolved = NodeMover::new(head, resolved);
+        s.mover_move(&mut into_resolved);
+        assert_eq!(s.set_second_jiggle_factor_start(main, 5), 6);
+        s.mover_move_back(&mut into_resolved);
         s.set_second_jiggle_factor_starts();
         assert!(s.second_jiggle_starts_set);
         assert_eq!(s.partitions[main].second_jiggle_start, 1);
