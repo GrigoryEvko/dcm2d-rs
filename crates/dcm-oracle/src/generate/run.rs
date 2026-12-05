@@ -4,7 +4,9 @@
 //! [`run_scenario`] plays a scenario on the original with [`Runner::original`], then on the port with [`PortRunner`],
 //! and gives an [`Outcome`]. The comparison has the rules of `tests/port.rs`: the registration call of the original is
 //! not in the comparison, the record is cut to the length of the log of a port that stopped, and an unfinished run of
-//! identical entries at the end of such a log does not count as agreement (refer to [`unfinished_run`]).
+//! identical entries at the end of such a log does not count as agreement (refer to [`unfinished_run`]). A run of the
+//! port that agrees in all entries must also give the journal files and the debug transmit files of the original, byte
+//! for byte in their normal forms (refer to [`with_files`]).
 //!
 //! The original can crash or hang. Thus the driver `examples/fuzz.rs` runs each model in a child process, and this
 //! module has no time limit. A [`Summary`] collects the outcomes, ranks the stops of the port by their normalised
@@ -333,12 +335,12 @@ pub fn run_seed_with(variant: Variant, seed: u64, size: usize, on_original: impl
 pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<Outcome, Error> {
     let start = Instant::now();
     let oracle = acquire()?.ok_or_else(|| Error::new("the original library is not available"))?;
-    let original = Runner::original(&oracle).run(scenario);
+    let original = Runner::original(&oracle).run_journals(scenario);
     drop(oracle);
     let original_millis = millis(start);
     on_original();
     match original {
-        Ok(log) => Ok(check_port(scenario, &log, original_millis)),
+        Ok((log, files)) => Ok(check_port(scenario, &log, Some(&files), original_millis)),
         Err(error) => Ok(Outcome::for_scenario(
             scenario,
             Class::OriginalFailed {
@@ -349,10 +351,11 @@ pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<O
 }
 
 /// Play a scenario on the port, and class the result against a log of the original that a different run recorded.
-/// `original_millis` is the time of the run of the original. The outcome has no seed. O(n) in the entries of the logs,
-/// plus the run.
+/// `files` gives the journal files and the debug transmit files of the run of the original, or `None` if the record
+/// has no files (refer to [`with_files`]). `original_millis` is the time of the run of the original. The outcome has
+/// no seed. O(n) in the entries of the logs and in the bytes of the files, plus the run.
 #[must_use]
-pub fn check_port(scenario: &Scenario, original: &Log, original_millis: u64) -> Outcome {
+pub fn check_port(scenario: &Scenario, original: &Log, files: Option<&[String]>, original_millis: u64) -> Outcome {
     let start = Instant::now();
     take_panic_location();
     let port = PortRunner.run(scenario);
@@ -365,7 +368,7 @@ pub fn check_port(scenario: &Scenario, original: &Log, original_millis: u64) -> 
         Ok(_) if step_error(original).is_some() => Class::GeneratorError {
             reason: step_error(original).unwrap_or_default(),
         },
-        Ok(port) => classify(original, &port, panic_at.as_deref()),
+        Ok(port) => with_files(classify(original, &port, panic_at.as_deref()), files, &port.journals),
     };
     let mut outcome = Outcome::for_scenario(scenario, class);
     outcome.millis = [original_millis, port_millis];
@@ -392,20 +395,40 @@ pub struct Case {
     pub scenario: Scenario,
     /// The log of the original
     pub log: Log,
+    /// The text of each journal file and each debug transmit file of the run of the original, in the sequence of the
+    /// steps that make them. `None` for a case of a record that did not keep the files: then the check does not
+    /// compare the files
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
 }
 
 impl Case {
-    /// Generate the scenario of a seed in a variant, and record the log of the original for it. O(n) in the entries
-    /// of the log, plus the run.
+    /// Generate the scenario of a seed in a variant, and record the log and the files of the original for it. O(n) in
+    /// the entries of the log, plus the run.
     ///
     /// # Errors
     ///
     /// If the original library is not available, or if the run of the original gives an error.
     pub fn record(variant: Variant, seed: u64, size: usize) -> Result<Self, Error> {
-        let scenario = variant.scenario(seed, size);
+        Self::record_scenario(variant, seed, size, variant.scenario(seed, size))
+    }
+
+    /// Record the log and the files of the original for the scenario of this case again. The case keeps its scenario,
+    /// thus a change of the generator after the first record has no effect. O(n) in the entries of the log, plus the
+    /// run.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::record`].
+    pub fn record_again(&self) -> Result<Self, Error> {
+        Self::record_scenario(self.variant, self.seed, self.size, self.scenario.clone())
+    }
+
+    /// Record the log and the files of the original for `scenario`.
+    fn record_scenario(variant: Variant, seed: u64, size: usize, scenario: Scenario) -> Result<Self, Error> {
         let start = Instant::now();
         let oracle = acquire()?.ok_or_else(|| Error::new("the original library is not available"))?;
-        let log = Runner::original(&oracle).run(&scenario)?;
+        let (log, files) = Runner::original(&oracle).run_journals(&scenario)?;
         Ok(Self {
             variant,
             seed,
@@ -413,6 +436,7 @@ impl Case {
             millis: millis(start),
             scenario,
             log,
+            files: Some(files),
         })
     }
 
@@ -433,7 +457,7 @@ impl Case {
     /// plus the run.
     #[must_use]
     pub fn check(&self) -> Outcome {
-        let checked = check_port(&self.scenario, &self.log, self.millis);
+        let checked = check_port(&self.scenario, &self.log, self.files.as_deref(), self.millis);
         let mut outcome = self.outcome(checked.class);
         outcome.millis = checked.millis;
         outcome.statuses = checked.statuses;
@@ -536,6 +560,55 @@ pub fn classify(original: &Log, port: &PortRun, panic_at: Option<&str>) -> Class
         step: stop.index,
         op: stop.op.to_owned(),
         agreed: port.log.entries.len() - tail,
+    }
+}
+
+/// Return the name of a line of a file in the normal form, for the key of a difference: the first word of a line of a
+/// transmit file, the entry name of a journal line, or the line of a comment. O(n) in the bytes of the line.
+fn file_line_name(kind: &str, line: &str) -> String {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let name = match (kind, words.as_slice()) {
+        (_, []) => "(empty line)",
+        (_, [first, ..]) if first.starts_with('#') => "#",
+        ("transmit", [first, ..]) => first,
+        (_, [_, _, arrow, name, ..]) if *arrow == "->" => name,
+        (_, [_, name, ..]) => name,
+        (_, [only]) => only,
+    };
+    name.to_owned()
+}
+
+/// Return the class of a run after the comparison of its files: `class` if it is not [`Class::Agree`] or if the
+/// record has no files, else a [`Class::Difference`] at the first line of the files of the port that is different
+/// from the files `files` of the original in the normal form of [`crate::journal::file_normal_form`]. The comparison
+/// is byte for byte in that form. The index of the difference is the number of entries of the log, because all
+/// entries agree. O(n) in the bytes of the files.
+#[must_use]
+pub fn with_files(class: Class, files: Option<&[String]>, port_files: &[String]) -> Class {
+    let (&Class::Agree { entries }, Some(files)) = (&class, files) else {
+        return class;
+    };
+    let Some(difference) = crate::journal::first_file_difference(files, port_files) else {
+        return class;
+    };
+    let key = if difference.line == 0 {
+        "the number of the files".to_owned()
+    } else {
+        format!(
+            "the {} file, line {}",
+            difference.kind,
+            file_line_name(difference.kind, &difference.expected)
+        )
+    };
+    Class::Difference {
+        index: entries,
+        key,
+        detail: format!(
+            "the line {} of the file {} ({}) is different",
+            difference.line, difference.file, difference.kind
+        ),
+        expected: difference.expected,
+        actual: difference.actual,
     }
 }
 
@@ -1016,6 +1089,50 @@ mod tests {
             classify(&original, &short, None),
             Class::Difference { index: 1, .. }
         ));
+    }
+
+    #[test]
+    fn an_agreement_must_also_give_the_files_of_the_original() {
+        let agree = Class::Agree { entries: 7 };
+        let header = "# DCM debug transmit file. Copyright 2025 Siemens. \n";
+        let original = [format!("{header}DCM_LABEL  %0x7000 \nFVALUE 0 0 \n")];
+        let same = [format!("{header}DCM_LABEL  %0x9000 \nFVALUE 0 0 \n")];
+        let other = [format!("{header}DCM_LABEL  %0x9000 \nFVALUE 0 1 \n")];
+        assert_eq!(with_files(agree.clone(), Some(&original), &same), agree);
+        assert_eq!(with_files(agree.clone(), None, &other), agree, "a record with no files");
+        let Class::Difference {
+            index, key, expected, ..
+        } = with_files(agree, Some(&original), &other)
+        else {
+            panic!("a difference")
+        };
+        assert_eq!((index, key.as_str()), (7, "the transmit file, line FVALUE"));
+        assert_eq!(expected, "FVALUE 0 0 ");
+        let journal = ["0 %0x10 -> DCM_add_g ( %0xdc00010 ) : %0x20 (0.1)\n".to_owned()];
+        let Class::Difference { key, .. } = with_files(Class::Agree { entries: 1 }, Some(&journal), &[]) else {
+            panic!("a difference")
+        };
+        assert_eq!(key, "the number of the files");
+        let stop = Class::PortStop {
+            cause: String::new(),
+            key: String::new(),
+            step: 0,
+            op: String::new(),
+            agreed: 0,
+        };
+        assert_eq!(
+            with_files(stop.clone(), Some(&journal), &[]),
+            stop,
+            "a stop stays a stop"
+        );
+        assert_eq!(
+            file_line_name("journal", "3 %P0 -> DCM_add_g ( %0xdc00010 )"),
+            "DCM_add_g"
+        );
+        assert_eq!(
+            file_line_name("journal", "    4 DCM_point_point ( %OUT )"),
+            "DCM_point_point"
+        );
     }
 
     #[test]

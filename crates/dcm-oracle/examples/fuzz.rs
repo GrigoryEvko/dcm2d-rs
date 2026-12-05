@@ -10,6 +10,7 @@
 //! fuzz --print SEED [--size N] [--profile P] [--host H]
 //! fuzz --print-exact SEED [--size N] [--profile P]
 //! fuzz --record [--seeds A..B] [--size N] [--profile P] [--hosts H,...] [--jobs J] [--out DIR] [--timeout SECONDS]
+//! fuzz --record --check CASES.jsonl [--jobs J] [--out DIR] [--timeout SECONDS]
 //! fuzz --check CASES.jsonl [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! fuzz --cpp [--seeds A..B] [--size N] [--profile P] [--jobs J] [--out DIR] [--timeout SECONDS]
 //! ```
@@ -19,12 +20,15 @@
 //! one line for each model with the first difference of the two logs, and prints the number of models that agree.
 //!
 //! `--record` plays each generated model on the original only, and writes `cases.jsonl` into the output directory: one
-//! [`Case`] on each line, with the scenario and the log of the original. The lines come in the sequence in which the
-//! children stop. A model on which the original fails gives no line.
+//! [`Case`] on each line, with the scenario, the log of the original, and the text of its journal files and debug
+//! transmit files. The lines come in the sequence in which the children stop. A model on which the original fails gives
+//! no line. With `--check CASES.jsonl` (or `-`), the record mode records the scenario of each case of the file again,
+//! thus a file of cases with no files gets them, and the scenarios do not change.
 //!
 //! `--check` plays the cases of a file (or of the standard input stream for `-`) on the port only, and classes each
 //! result against the recorded log, with the same rules and the same outputs as the differential mode. Thus a machine
-//! with no original library can measure the port.
+//! with no original library can measure the port. A case with recorded files also compares the files of the port with
+//! them. A case of an earlier record has no files, and the check of its files does not occur.
 //!
 //! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
 //!
@@ -287,6 +291,9 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
         Job::File(path) => {
             command.arg("--file").arg(path);
         }
+        Job::Case(_) if arguments.record => {
+            command.arg("--record-again-one");
+        }
         Job::Case(_) => {
             command.arg("--check-one");
         }
@@ -513,15 +520,46 @@ fn differential(
 }
 
 /// The parent process of the record mode: play each generated model on the original in a child process, and write each
-/// recorded case into `cases.jsonl` of the output directory. O(n) in the models, plus the runs.
+/// recorded case into `cases.jsonl` of the output directory. With `--check CASES`, the jobs are the cases of the file,
+/// and each child records the scenario of its case again (refer to `Case::record_again`). O(n) in the models, plus the
+/// runs.
 fn record(arguments: &Arguments) -> Result<(), String> {
+    let Some(cases) = &arguments.check else {
+        let jobs = seed_jobs(arguments);
+        let total = jobs.len();
+        return record_jobs(arguments, jobs, Some(total));
+    };
+    let reader = case_reader(cases)?;
+    let mut error = None;
+    let jobs = reader
+        .lines()
+        .map_while(|line| line.map_err(|e| error = Some(e)).ok())
+        .filter(|line| !line.trim().is_empty())
+        .map(Job::Case);
+    record_jobs(arguments, jobs, None)?;
+    match error {
+        Some(error) => Err(format!("cannot read the cases {}: {error}", cases.display())),
+        None => Ok(()),
+    }
+}
+
+/// Return a reader of the cases of a file, or of the standard input stream for `-`.
+fn case_reader(path: &Path) -> Result<Box<dyn BufRead>, String> {
+    if path == Path::new("-") {
+        return Ok(Box::new(std::io::stdin().lock()));
+    }
+    let file = File::open(path).map_err(|e| format!("cannot open the cases {}: {e}", path.display()))?;
+    Ok(Box::new(BufReader::new(file)))
+}
+
+/// Run the record jobs, and write each recorded case into `cases.jsonl` of the output directory. `total` is the number
+/// of jobs, or `None` if it is not known before the end. O(n) in the models, plus the runs.
+fn record_jobs(arguments: &Arguments, jobs: impl IntoIterator<Item = Job>, total: Option<usize>) -> Result<(), String> {
     std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
     let path = arguments.out.join("cases.jsonl");
     let file = File::create(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
     let mut writer = BufWriter::new(file);
-    let jobs = seed_jobs(arguments);
-    let total = jobs.len();
-    let every = (total / 20).max(100);
+    let every = total.map_or(500, |total| (total / 20).max(100));
     let start = Instant::now();
     let (mut recorded, mut failed, mut problem) = (0_usize, Vec::new(), None);
     run_jobs(jobs, arguments, |_, result| {
@@ -535,8 +573,9 @@ fn record(arguments: &Arguments) -> Result<(), String> {
             Err(outcome) => failed.push(*outcome),
         }
         let done = recorded + failed.len();
-        if done % every == 0 || done == total {
-            eprintln!("{done} of {total} models in {:.0} s", start.elapsed().as_secs_f64());
+        if done % every == 0 || Some(done) == total {
+            let of = total.map_or_else(String::new, |total| format!(" of {total}"));
+            eprintln!("{done}{of} models in {:.0} s", start.elapsed().as_secs_f64());
         }
     })
     .map_err(|error| format!("cannot run a child process: {error}"))?;
@@ -563,12 +602,7 @@ fn record(arguments: &Arguments) -> Result<(), String> {
 /// at a time, and play them with [`differential`]. The cases are not all in memory at the same time. O(n) in the
 /// cases, plus the runs.
 fn check(arguments: &Arguments, path: &Path) -> Result<(), String> {
-    let reader: Box<dyn BufRead> = if path == Path::new("-") {
-        Box::new(std::io::stdin().lock())
-    } else {
-        let file = File::open(path).map_err(|e| format!("cannot open the cases {}: {e}", path.display()))?;
-        Box::new(BufReader::new(file))
-    };
+    let reader = case_reader(path)?;
     let mut error = None;
     let jobs = reader
         .lines()
@@ -597,6 +631,21 @@ fn check_child() -> Result<(), String> {
     let _ = std::io::stdout().flush();
     let outcome = serde_json::to_string(&case.check()).map_err(|error| error.to_string())?;
     println!("{OUTCOME}{outcome}");
+    Ok(())
+}
+
+/// The child of the record mode with `--check`: read one case from the standard input stream, record its scenario on
+/// the original again, and write the new case.
+fn record_again_child() -> Result<(), String> {
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|error| format!("cannot read the case: {error}"))?;
+    let case: Case = serde_json::from_str(&text).map_err(|error| format!("the case is not correct JSON: {error}"))?;
+    drop(text);
+    let again = case.record_again().map_err(|error| error.to_string())?;
+    let line = serde_json::to_string(&again).map_err(|error| error.to_string())?;
+    println!("{RECORD}{line}");
     Ok(())
 }
 
@@ -880,6 +929,7 @@ fn main() -> ExitCode {
             }
         }
         Some("--check-one") => check_child(),
+        Some("--record-again-one") => record_again_child(),
         Some("--file") => match arguments.get(1) {
             Some(path) => child(Variant::default(), None, 0, Some(Path::new(path))),
             None => Err("give the path after --file".to_owned()),
