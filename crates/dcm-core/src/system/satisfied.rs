@@ -163,7 +163,7 @@ impl<F: Application> System<F> {
     /// [`Self::equal_relative_transform_satisfied`]), the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
     /// pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]), DIRECTED_DISTANCE (43,
     /// [`Self::directed_vector_satisfied`]), PARAMETER_VALUE (46), the star d nodes
-    /// of a midpoint star (47 and 48, [`Self::midstar_satisfied`]), and PATT2D_EQ_LINK (63).
+    /// of a midpoint star (47 and 48, [`Self::midstar_satisfied`]), PATT2D_EQ_LINK (63), and RESOLVING_DEPENDENCE (66).
     ///
     /// A PATTERNED (16) gives [`SatisfiedMeasure::NotMeasured`]: slot 107 measures it with its own case
     /// (`patterned_satisfied`, with `DCM2_geometries_patterned`), and the other readers of this function keep their
@@ -177,7 +177,7 @@ impl<F: Application> System<F> {
         let kind = self.d_nodes[d].kind.0;
         match kind {
             0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 30 | 40 | 41 | 42 | 43 | 46 | 47
-            | 48 | 63 => SatisfiedMeasure::Measured,
+            | 48 | 63 | 66 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -300,7 +300,9 @@ impl<F: Application> System<F> {
                 );
                 return self.arc_length_satisfied(d);
             }
-            15 | 24 | 63 => {
+            // A RESOLVING_DEPENDENCE (66) is in the mask 0x4E81 of the types 66 thru 80 (0x40f1ab), which goes to the
+            // result `true` with no measure.
+            15 | 24 | 63 | 66 => {
                 assert!(
                     node.equal.is_none(),
                     "satisfied (0x40f150) of the d node type {} with a handler at +288 comes with task S.3",
