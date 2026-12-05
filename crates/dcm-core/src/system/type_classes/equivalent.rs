@@ -33,9 +33,9 @@ use crate::system::nodes::GNode;
 
 /// The components whose `DCM2_geo_2d::identical` (0x569d50) has a compare that the port does not have: the pattern
 /// (9), the point on a curve (520), the offset ellipse (647), the parametric curves (2073, 4353, 4481, 8193, 8321,
-/// 16513), the spline (16385), the relative transform (0x8000), the transforms (196608, 196640), the sets (0x30040,
-/// 0x330000), and the scalar (0x40000).
-const UNPORTED_IDENTICAL: [u32; 16] = [
+/// 16513), the relative transform (0x8000), the transforms (196608, 196640), the sets (0x30040, 0x330000), and the
+/// scalar (0x40000).
+const UNPORTED_IDENTICAL: [u32; 15] = [
     9,
     520,
     647,
@@ -44,7 +44,6 @@ const UNPORTED_IDENTICAL: [u32; 16] = [
     4481,
     8193,
     8321,
-    16385,
     16513,
     0x8000,
     196_608,
@@ -87,8 +86,146 @@ pub(crate) const fn full_component(kind: GeometryKind) -> GComp {
     })
 }
 
+/// The `DCM2_spl_2d` (vtable 0xe171d8) of a spline: the constructor `DCM2_spl_2d(geometry, null)` (0x986970) and
+/// `DCM2_spl_2d::init(geometry, true)` (0x9856d0).
+///
+/// The init reads these slots of the geometry: slot 141 (the count n of the control points), for each i slot 142
+/// (`spline_control_point(i, false, true)`, in the present view) and slot 143 (`spline_weight(i, false)`), then
+/// slot 144 (`spline_knot(j, false)`) for the order + n knots, with the order of slot 140. Then
+/// `update_bs2_curve(order)` (0x9854e0) makes the curve with the homogeneous points (w x, w y, w), and the init
+/// reads slot 70 (+216 is its inverse, the periodic flag), slot 139 (+217, the rational flag), slot 178 (+688, the
+/// scale direction), and slot 43 (+704, the scalability).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Spl2d {
+    /// The control points (+384, the count at +392)
+    points: Vec<Vec2>,
+    /// The weights (+672)
+    weights: Vec<f64>,
+    /// The knots (+528, the count at +536)
+    knots: Vec<f64>,
+    /// The degree: the order of slot 140 minus 1
+    degree: usize,
+    /// The periodic flag (+216)
+    periodic: bool,
+    /// The rational flag (+217)
+    rational: bool,
+    /// The scalability (+704): 2 and 3 read the scale direction (+688)
+    scalability: i32,
+    /// L, the linear resolution of the manager globals (+208, then +88)
+    linear: f64,
+    /// E, the relative tolerance of the manager globals (+208, then +104)
+    relative: f64,
+}
+
+impl Spl2d {
+    /// The view of the spline `g` in the view `ctx`. O(n) in the control points.
+    fn from_geometry(g: &BondGeometry, ctx: &ViewContext) -> Self {
+        let spline = g.spline_curve();
+        let curve = spline.curve;
+        let n = curve.points.len();
+        let points = (0..n)
+            .map(|i| crate::construct::identical::spline_control_point(g, i, ctx))
+            .collect();
+        let weights = curve.points.iter().map(|p| p[2]).collect();
+        let knots = curve.knots[..curve.degree + 1 + n].to_vec();
+        Self {
+            points,
+            weights,
+            knots,
+            degree: curve.degree,
+            periodic: spline.periodic,
+            rational: curve.rational,
+            scalability: spline.scalability,
+            linear: spline.linear,
+            relative: ctx.epsilon,
+        }
+    }
+
+    /// Slot 17 (`DCM2_spl_2d::pos`, 0x983ff0): the first control point. O(1).
+    fn position(&self) -> Vec2 {
+        self.points[0]
+    }
+
+    /// Slot 19 (`DCM2_spl_2d::dir`, 0x9843a0): the direction of the spline, normalised by the `DCM2_dir_2d`
+    /// constructor. O(p²) in the degree.
+    ///
+    /// 1. The scalabilities 2 and 3 give the scale direction (+688).
+    /// 2. Else a periodic spline (+216) gives P1 − P0.
+    /// 3. Else the start S and the end E of the curve (`DCM2_bs2_curve::start` and `end`) give E − S if |E − S| is
+    ///    more than L (`comisd` with `jbe`, thus a NaN gives the next case), else P1 − S. Refer to
+    ///    [`spline_2d_direction`](crate::construct::spline_root::spline_2d_direction), which has the same steps.
+    ///
+    /// # Errors
+    ///
+    /// For the scalabilities 2 and 3 (the port does not keep the scale direction), and for a rational curve (the
+    /// evaluation with weights of `DCM2_bs2_curve`).
+    fn direction(&self) -> Result<Vec2, String> {
+        if matches!(self.scalability, 2 | 3) {
+            return Err(format!(
+                "the scale direction (+688) of the scalability {} in DCM2_spl_2d::dir (0x9843a0) (task B.5, part u)",
+                self.scalability
+            ));
+        }
+        if self.periodic {
+            return Ok((self.points[1] - self.points[0]).normalised());
+        }
+        let homogeneous = self
+            .points
+            .iter()
+            .zip(&self.weights)
+            .map(|(p, &w)| [p.x * w, p.y * w, w])
+            .collect();
+        let curve = crate::model::spline::BsCurve::new(self.degree, self.knots.clone(), homogeneous);
+        if curve.rational {
+            return Err(
+                "the start and the end of a rational curve in DCM2_spl_2d::dir (0x9843a0) (task B.5, part u)"
+                    .to_owned(),
+            );
+        }
+        let limits = crate::model::help_parameter::ParametricLimits {
+            limited: true,
+            hi: 1.0,
+            lo: 0.0,
+        };
+        let spline = crate::construct::spline_root::SplineRef {
+            linear: self.linear,
+            ..crate::construct::spline_root::SplineRef::new(&curve, limits)
+        };
+        let (d, _) = crate::construct::spline_root::spline_2d_direction(spline);
+        Ok(d.normalised())
+    }
+
+    /// `DCM2_spl_2d::identical(globals, other)` (0x9860a0): the same rational flag (+217) and periodic flag (+216),
+    /// the same counts of the control points and the knots, each control point not farther than L
+    /// (`DCM2_vec_2d::identical`: L > |p − q|), each knot not farther than A (the loop occurs two times), and each
+    /// weight not farther than E (the globals of this view, +104). A NaN difference gives `false`. The caller gives L
+    /// and A, which are the same values as the globals of the view. O(n) in the control points and the knots.
+    fn identical(&self, other: &Self, linear: f64, angular: f64) -> bool {
+        let relative = self.relative;
+        if other.rational != self.rational
+            || self.periodic != other.periodic
+            || self.points.len() != other.points.len()
+            || self.knots.len() != other.knots.len()
+        {
+            return false;
+        }
+        if !self
+            .points
+            .iter()
+            .zip(&other.points)
+            .all(|(&p, &q)| linear > (p - q).length())
+        {
+            return false;
+        }
+        let close = |a: &[f64], b: &[f64], tolerance: f64| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tolerance);
+        close(&self.knots, &other.knots, angular)
+            && close(&self.knots, &other.knots, angular)
+            && close(&self.weights, &other.weights, relative)
+    }
+}
+
 /// The value of a `DCM2_geo_2d` of `DCM2_geo_2d::make_from` (0x56b4c0).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Geo2d {
     /// `DCM2_dir_2d` (the component 1): the direction (+16) after `D3U_vec2::normalise` of the constructor
     Dir(Vec2),
@@ -121,10 +258,12 @@ pub(crate) enum Geo2d {
         /// The minor radius (+72)
         minor: f64,
     },
+    /// `DCM2_spl_2d` (16385)
+    Spl(Box<Spl2d>),
 }
 
 /// A `DCM2_geo_2d` with its component: the wrapper of `make_from` and the object at its +8.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct GeoView {
     /// The component (slot 4, `g_comp`)
     pub comp: GComp,
@@ -144,6 +283,7 @@ impl GeoView {
     ///   not normalise the direction again.
     /// - 4, 6, and 519: the slots 55 thru 58 of the ellipse (the centre, the direction with `(true, true)`, the major
     ///   radius, and the minor radius).
+    /// - 16385 of a spline: the `DCM2_spl_2d` of [`Spl2d`].
     ///
     /// # Errors
     ///
@@ -183,6 +323,7 @@ impl GeoView {
                     minor: g.ellipse_minor_radius(ctx, true),
                 }
             }
+            16385 if g.kind == GeometryKind::SPLINE => Geo2d::Spl(Box::new(Spl2d::from_geometry(g, ctx))),
             c => {
                 return Err(format!(
                     "DCM2_geo_2d::make_from (0x56b4c0) of the component {c} and the geometry type {} (task B.5, part u)",
@@ -208,25 +349,29 @@ impl GeoView {
     ///
     /// For a direction: `DCM2_geo_2d::pos` (0x563490) is not measured.
     fn position(&self) -> Result<Vec2, String> {
-        match self.geo {
-            Geo2d::Pos(p)
+        match &self.geo {
+            &(Geo2d::Pos(p)
             | Geo2d::Cir { centre: p, .. }
             | Geo2d::Ray { point: p, .. }
-            | Geo2d::Ell { centre: p, .. } => Ok(p),
+            | Geo2d::Ell { centre: p, .. }) => Ok(p),
+            Geo2d::Spl(s) => Ok(s.position()),
             Geo2d::Dir(_) => Err(self.unported("slot 17 (pos, 0x563490)")),
         }
     }
 
-    /// Slot 19 (`dir`) of the view: the direction of a direction (0x56e900), or the normalised direction of a ray
-    /// (0x56f840) or of an ellipse (0x56f760). O(1).
+    /// Slot 19 (`dir`) of the view: the direction of a direction (0x56e900), the normalised direction of a ray
+    /// (0x56f840) or of an ellipse (0x56f760), or the direction of a spline ([`Spl2d::direction`]). O(1), and O(p²)
+    /// in the degree for a spline.
     ///
     /// # Errors
     ///
-    /// For a position or a circle: `DCM2_geo_2d::dir` (0x563420) is not measured.
+    /// For a position or a circle: `DCM2_geo_2d::dir` (0x563420) is not measured. For the errors of
+    /// [`Spl2d::direction`].
     fn direction(&self) -> Result<Vec2, String> {
-        match self.geo {
-            Geo2d::Dir(d) => Ok(d),
+        match &self.geo {
+            &Geo2d::Dir(d) => Ok(d),
             Geo2d::Ray { direction, .. } | Geo2d::Ell { direction, .. } => Ok(direction.normalised()),
+            Geo2d::Spl(s) => s.direction(),
             Geo2d::Pos(_) | Geo2d::Cir { .. } => Err(self.unported("slot 19 (dir, 0x563420)")),
         }
     }
@@ -258,6 +403,9 @@ impl GeoView {
     /// - A circle (0x5637b0): `then_translate(q − c)`, then the offset 1 (+0) becomes `r(target) − r`.
     /// - A ray (0x564890): the turn around the base point b. Then with q and e the base point and the direction of the
     ///   ray of `target` (slot 32) and n = (e.y, −e.x): `then_translate((b − ((b − q) · n)·n) − b)`.
+    /// - A spline: the base `DCM2_geo_2d::transform_to_coincide` (0x563b10), because the `DCM2_spl_2d` has a
+    ///   direction and a position (slots 20 and 18 give `true`): the turn around the first control point p, then
+    ///   `then_translate(q − p)` with q the position of `target`.
     /// - An ellipse (0x563870): the turn around the centre c, `then_translate(q − c)`, then the offset 1 becomes the
     ///   difference of the major radii (slot 22) and the offset 2 the difference of the minor radii (slot 23).
     ///
@@ -266,6 +414,12 @@ impl GeoView {
     /// For a `target` that has no slot that the move reads (for example a ray onto a position).
     pub(crate) fn transform_to_coincide(&self, target: &Self, t: &mut Transform2d, root: i32) -> Result<bool, String> {
         match self.geo {
+            Geo2d::Spl(ref s) => {
+                let p = s.position();
+                Self::turn_to(target, s.direction()?, p, root, t)?;
+                let q = target.position()?;
+                t.then_translate(q - p);
+            }
             Geo2d::Pos(p) => {
                 let q = target.position()?;
                 t.then_translate(q - p);
@@ -326,6 +480,8 @@ impl GeoView {
     ///   minor(target)| ≤ L.
     /// - 1025 (`DCM2_ray_2d::identical`, 0x567460): `false` if |(q − b) × d| > L, with b and d the base point and the
     ///   direction of this ray and q the base point of `target`. Else A > |normalise(d) × normalise(e)|.
+    /// - 16385 (slot 50 of the two views, then `DCM2_spl_2d::identical`, 0x9860a0): [`Spl2d::identical`] with L and
+    ///   A.
     /// - Each other component of the switch (for example 4, 6, and 1024) gives `false`.
     ///
     /// Each "> L" or "> A" that gives `false` is `comisd` with `ja`: a NaN does not give `false` there. Each result
@@ -340,7 +496,10 @@ impl GeoView {
         }
         let above = |x: f64, limit: f64| !jbe(x, limit);
         let parallel = |a: Vec2, b: Vec2| angular > a.cross(b).abs();
-        let result = match (self.comp.0, self.geo, target.geo) {
+        if let (16385, Geo2d::Spl(s), Geo2d::Spl(o)) = (self.comp.0, &self.geo, &target.geo) {
+            return Ok(s.identical(o, linear, angular));
+        }
+        let result = match (self.comp.0, self.geo.clone(), target.geo.clone()) {
             (0, ..) => true,
             (1, Geo2d::Dir(d), Geo2d::Dir(e)) => parallel(d, e.normalised()),
             (512, Geo2d::Pos(p), Geo2d::Pos(q)) => linear > (p - q).length(),
@@ -380,7 +539,7 @@ impl GeoView {
             (1025, Geo2d::Ray { point, direction }, Geo2d::Ray { point: q, direction: e }) => {
                 !above((q - point).cross(direction).abs(), linear) && parallel(direction.normalised(), e.normalised())
             }
-            (c, ..) if UNPORTED_IDENTICAL.contains(&c) || matches!(c, 1 | 512 | 514 | 519 | 1025) => {
+            (c, ..) if UNPORTED_IDENTICAL.contains(&c) || matches!(c, 1 | 512 | 514 | 519 | 1025 | 16385) => {
                 return Err(format!(
                     "DCM2_geo_2d::identical (0x569d50) of the component {c} (task B.5, part u)"
                 ));
@@ -439,8 +598,8 @@ impl<F: Application> System<F> {
     /// [`GeoView::make_from`].
     pub(crate) fn class_copy(&self, class: Id<TypeClass>) -> Result<GeoView, String> {
         let c = &self.type_classes.classes[class];
-        if let Some(view) = c.solved {
-            return Ok(view);
+        if let Some(view) = &c.solved {
+            return Ok(view.clone());
         }
         let g = c.constrained_geometry.ok_or_else(|| {
             "a fixed class with no constrained geometry in DCM2_constrained_geometry (0x302ca0) (task B.5, part u)"
@@ -723,9 +882,83 @@ mod tests {
 
     #[test]
     fn the_components_with_no_port_stop() {
-        let s = view(GComp::SPLINE, Geo2d::Pos(Vec2::ZERO));
-        assert!(s.identical(&s, L, A).is_err_and(|e| e.contains("16385")));
+        let s = view(GComp(9), Geo2d::Pos(Vec2::ZERO));
+        assert!(s.identical(&s, L, A).is_err_and(|e| e.contains('9')));
         let four = view(GComp(4), Geo2d::Pos(Vec2::ZERO));
         assert_eq!(four.identical(&four, L, A), Ok(false));
+    }
+
+    /// A clamped spline of the degree 1 through the points `p`, with the weights 1.
+    fn spline(p: &[[f64; 2]]) -> GeoView {
+        let n = p.len();
+        let mut knots = vec![0.0];
+        knots.extend((0..n).map(|i| i as f64));
+        knots.push((n - 1) as f64);
+        view(
+            GComp::SPLINE,
+            Geo2d::Spl(Box::new(Spl2d {
+                points: p.iter().map(|&[x, y]| Vec2::new(x, y)).collect(),
+                weights: vec![1.0; n],
+                knots,
+                degree: 1,
+                periodic: false,
+                rational: false,
+                scalability: 0,
+                linear: L,
+                relative: 10.0 * f64::EPSILON,
+            })),
+        )
+    }
+
+    #[test]
+    fn a_spline_turns_around_its_first_control_point_and_moves_onto_the_target() {
+        let s = spline(&[[1.0, 1.0], [2.0, 2.0], [3.0, 1.0]]);
+        // The same shape, turned by 90 degrees around the origin.
+        let target = spline(&[[-1.0, 1.0], [-2.0, 2.0], [-1.0, 3.0]]);
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(s.transform_to_coincide(&target, &mut t, 1), Ok(true));
+        let Geo2d::Spl(ref spl) = s.geo else { unreachable!() };
+        let moved: Vec<Vec2> = spl.points.iter().map(|&p| t.apply(p)).collect();
+        let Geo2d::Spl(ref goal) = target.geo else {
+            unreachable!()
+        };
+        for (p, q) in moved.iter().zip(&goal.points) {
+            assert!((*p - *q).length() < 1e-12, "{p:?} {q:?}");
+        }
+        assert_eq!(s.identical(&target, L, A), Ok(false));
+        let mut copy = (**spl).clone();
+        copy.points = moved;
+        assert_eq!(
+            view(GComp::SPLINE, Geo2d::Spl(Box::new(copy))).identical(&target, 1e-9, A),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn a_spline_compares_the_flags_the_counts_the_knots_and_the_weights() {
+        let s = spline(&[[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]]);
+        assert_eq!(s.identical(&s, L, A), Ok(true));
+        let edit = |f: &dyn Fn(&mut Spl2d)| {
+            let Geo2d::Spl(ref spl) = s.geo else { unreachable!() };
+            let mut other = (**spl).clone();
+            f(&mut other);
+            s.identical(&view(GComp::SPLINE, Geo2d::Spl(Box::new(other))), L, A)
+        };
+        assert_eq!(edit(&|o| o.periodic = true), Ok(false));
+        assert_eq!(edit(&|o| o.rational = true), Ok(false));
+        assert_eq!(edit(&|o| o.knots[2] += 1.0e-6), Ok(false));
+        assert_eq!(edit(&|o| o.weights[1] = f64::NAN), Ok(false));
+        assert_eq!(edit(&|o| o.points[2].y += 1.0e-6), Ok(false));
+        // A periodic spline gives the direction P1 − P0.
+        let Geo2d::Spl(ref spl) = s.geo else { unreachable!() };
+        let mut periodic = (**spl).clone();
+        periodic.periodic = true;
+        assert_eq!(periodic.direction(), Ok(Vec2::new(1.0, 0.0)));
+        // An open spline gives the normalised E − S.
+        let d = spl.direction().expect("an open spline");
+        assert!((d - Vec2::new(2.0, 1.0).normalised()).length() < 1e-15, "{d:?}");
+        let mut scaled = (**spl).clone();
+        scaled.scalability = 2;
+        assert!(scaled.direction().is_err_and(|e| e.contains("+688")));
     }
 }

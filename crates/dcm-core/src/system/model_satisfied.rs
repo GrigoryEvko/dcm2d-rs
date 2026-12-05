@@ -19,7 +19,8 @@ use dcm_types::enums::SatisfiedStatus;
 use dcm_types::ffi;
 
 use super::no_cache::LineRead;
-use super::nodes::{DNode, GNode, RNode};
+use super::nodes::{DNode, FixedState, GNode, RNode};
+use super::p_node::{EqualParameterD, PNode};
 use super::patterns::lpattern_value;
 use super::queries::Walked;
 use super::{Partition, System};
@@ -161,18 +162,48 @@ impl<F: Application> System<F> {
         nodes
     }
 
+    /// The set walk of the slots 146 (`application_between_rigid`): `true` if, for some choice of a node or one of
+    /// its split children (`DCM2_g_node::child(k)` from the index 0) for each of `nodes`, the set (`my_set`) of the
+    /// choice of the first node is not null, is not a system set (slot 55), has the type 10 or `any_type`, and is the
+    /// set of each other choice. O(Πc) in the counts of the children.
+    #[must_use]
+    pub fn nodes_in_one_set(&self, nodes: &[Id<GNode>], any_type: bool) -> bool {
+        let choices = |g: Id<GNode>| {
+            let mut all = vec![g];
+            if let Some(children) = self.split_nodes.children.get(&g) {
+                all.extend(children.iter().copied());
+            }
+            all
+        };
+        let Some((&first, others)) = nodes.split_first() else {
+            return false;
+        };
+        choices(first).into_iter().any(|a| {
+            let Some(set) = self.my_set(a) else {
+                return false;
+            };
+            let usable = !self.system_node(set) && (any_type || self.geometry(set).kind.0 == 10);
+            usable
+                && others
+                    .iter()
+                    .all(|&g| choices(g).into_iter().any(|b| self.my_set(b) == Some(set)))
+        })
+    }
+
     /// `application_between_rigid()` (slot 146) of a d node: `true` if the application does not check the d node in
     /// a model check with `all` false. O(1).
     ///
     /// The base (0x6fa4c0) gives `false` for a d node with a variable (+128, `DCM2_v_node::variable_g`). The base,
     /// SYMMETRIC (0x6fa020, with the axis +312), and MIDPOINT (0x6f9ea0, with the midpoint +320) give `true` if no
-    /// node has the global fixed state 2 (free). Else they give `true` only if the nodes (or their children) are in
-    /// one rigid set (`my_set` of the type 10): the port has no set, thus the result is `false`. A PATTERNED d node
-    /// uses its own slot 146 (0x6fa1a0).
+    /// node has the global fixed state 2 (free). Else they give `true` only if the nodes (or their split children) are
+    /// in one set that is not a system set ([`Self::nodes_in_one_set`]): a rigid set (the type 10), or for the base
+    /// and a d node type that is not 0, a set of each type. A PATTERNED d node
+    /// uses its own slot 146 (0x6fa1a0), and so do an EQUAL_DISTANCE (0x6fa240) and an EQUAL_PARAMETER of
+    /// `DCM_add_dp` (0x6fa420).
     ///
     /// # Panics
     ///
-    /// For a different override of slot 146 (EQUAL_DISTANCE, EQUAL_PARAMETER): task S.3.
+    /// For a different override of slot 146: task S.3.
     #[must_use]
     pub fn d_application_between_rigid(&self, d: Id<DNode>) -> bool {
         if let Some(data) = self.patterned_d(d) {
@@ -181,6 +212,9 @@ impl<F: Application> System<F> {
         let kind = self.d_nodes[d].kind;
         if kind == ConstraintKind::EQUAL_DISTANCE {
             return self.equal_distance_application_between_rigid(d);
+        }
+        if let Some(equal) = self.p_nodes.equal_parameters.get(&d).copied() {
+            return self.equal_parameter_application_between_rigid(d, equal);
         }
         let three = matches!(kind, ConstraintKind::SYMMETRIC | ConstraintKind::MIDPOINT);
         if !three {
@@ -193,14 +227,14 @@ impl<F: Application> System<F> {
         if nodes.iter().all(|&g| self.global_fixed_state(g) != GLOBALLY_FREE) {
             return true;
         }
-        debug_assert!(nodes.iter().all(|&g| self.my_set(g).is_none()));
-        false
+        // The base accepts a set of each type for a d node type that is not 0 (a DISTANCE).
+        self.nodes_in_one_set(&nodes, !three && kind.0 != 0)
     }
 
     /// `DCM2_equal_distance_d_node::application_between_rigid()` (slot 146, 0x6fa240) of the EQUAL_DISTANCE `d`:
     /// `true` if g1, g2, g3 (+312), and g4 (+320) have no global fixed state 2 (free), in this sequence. Else the
-    /// result is `true` only if the four nodes (or their children) are in one rigid set of the type 10: the port has no
-    /// set, thus `false`. O(1).
+    /// result is `true` only if the four nodes (or their split children) are in one rigid set of the type 10
+    /// ([`Self::nodes_in_one_set`]). O(1).
     fn equal_distance_application_between_rigid(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
@@ -211,8 +245,24 @@ impl<F: Application> System<F> {
         if nodes.iter().all(|&g| self.global_fixed_state(g) != GLOBALLY_FREE) {
             return true;
         }
-        debug_assert!(nodes.iter().all(|&g| self.my_set(g).is_none()));
-        false
+        self.nodes_in_one_set(&nodes, false)
+    }
+
+    /// `DCM2_equal_parameter_d_node::application_between_rigid()` (slot 146, 0x6fa420) of the EQUAL_PARAMETER `d` of
+    /// `DCM_add_dp`: `true` if the two p nodes (+328, +336) are fixed (+248 is 0). Else `true` only if `my_set` of the
+    /// two ends, of g3 (+312), and of g4 (+320) is the same set, which is not null. The original does not test the
+    /// type of the set. O(d) in the depth of the sets.
+    fn equal_parameter_application_between_rigid(&self, d: Id<DNode>, equal: EqualParameterD) -> bool {
+        let fixed = |p: Id<PNode>| self.p_nodes.nodes[p].fixed == FixedState::FIXED;
+        if equal.p_nodes.into_iter().all(fixed) {
+            return true;
+        }
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let [g3, g4] = equal.geometries;
+        let Some(set) = self.my_set(g1) else {
+            return false;
+        };
+        [g2, g3, g4].into_iter().all(|g| self.my_set(g) == Some(set))
     }
 
     /// `DCM2_patterned_d_node::application_between_rigid()` (slot 146, 0x6fa1a0) of the PATTERNED d node `d` with the
@@ -234,9 +284,9 @@ impl<F: Application> System<F> {
     ///
     /// An r node with a variable (+128, `DCM_add_vr`) gives `false`. A fixed node (+140 is 0) with no lock fixing
     /// ([`Self::fixing_by_lock`], 0x5e5670, which the original asks only for a fixed node) gives `true`. Else the
-    /// result is `true` only if the node or a child is in a rigid set of the type 10: the port has no set, thus
-    /// `false`. The lock r node and the other r node classes use this slot of the base class (the vtables 0xe0fa80,
-    /// 0xe11670, 0xe110f8, and 0xe0fff8).
+    /// result is `true` only if the node or a split child is in a rigid set of the type 10 that is not a system set
+    /// ([`Self::nodes_in_one_set`]). The lock r node and the other r node classes use this slot of the base class
+    /// (the vtables 0xe0fa80, 0xe11670, 0xe110f8, and 0xe0fff8).
     #[must_use]
     pub fn r_application_between_rigid(&self, r: Id<RNode>) -> bool {
         if self.r_nodes[r].variable.is_some() {
@@ -244,10 +294,9 @@ impl<F: Application> System<F> {
         }
         // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the geometry node +240.
         let g = self.radius_bond_owner(r);
-        let fixed = self.g_nodes[g].fixed == super::nodes::FixedState::FIXED;
+        let fixed = self.g_nodes[g].fixed == FixedState::FIXED;
         let set_walk = !fixed || self.fixing_by_lock(g);
-        debug_assert!(!set_walk || self.my_set(g).is_none());
-        !set_walk
+        !set_walk || self.nodes_in_one_set(&[g], false)
     }
 
     /// `DCM2_d_node::model_satisfied()` (slot 259, 0x6fc570) of the base class: a `DCM_satisfied_status`. The caller
