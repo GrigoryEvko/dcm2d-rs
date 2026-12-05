@@ -21,22 +21,81 @@ use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 
 impl<F: Application> System<F> {
-    /// `DCM2_g_node::set_undo_for_dynamic(on, false, true)` (slot 75, 0x5ee770) of the g node `g`. O(1).
+    /// Slot 75 of the g node `g` with the arguments (`on`, false, true): refer to [`Self::set_g_undo_for_dynamic_with`].
+    /// O(n) in the members of a set and of its split sets.
+    pub(crate) fn set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
+        self.set_g_undo_for_dynamic_with(g, on, true);
+    }
+
+    /// Slot 75 of the g node `g`, `set_undo_for_dynamic(on, false, split_sets)`. The second argument is false for
+    /// each caller of the port, thus the d nodes of the bonds do not change. O(n) in the members of a set and of its
+    /// split sets.
     ///
-    /// A geometry with none of the type bits 0xA703800 gets slot 41 (`set_undo_for_dynamic(on)`, 0x5b0440): bit 0 of
-    /// +372 becomes `on`. With `on` false, the third argument also stacks the split sets of the node
-    /// (`DCM2_g_node_util::stack_all_split_sets`, 0x604bf0) and calls slot 75 with (false, false, true) on each. The
-    /// second argument is false, thus the d nodes of the bonds do not change.
+    /// - A variable g node (0xb7be10) changes only the flag of its scalar freedom.
+    /// - A set g node (`DCM2_set_g_node::set_undo_for_dynamic`, 0x964820) first calls slot 75 with (`on`, false,
+    ///   false) on each member of its member list (slot 26), from the head. Then the base function runs with (`on`,
+    ///   false, false). Last, with `on` false and `split_sets`, it stacks the split sets
+    ///   ([`Self::split_sets_of`]) and calls slot 75 with (false, false, false) on each stacked set other than `g`.
+    /// - The base function (`DCM2_g_node::set_undo_for_dynamic`, 0x5ee770): a geometry with none of the type bits
+    ///   0xA703800 gets slot 41 (`set_undo_for_dynamic(on)`, 0x5b0440), and bit 0 of +372 becomes `on`. With `on`
+    ///   false and `split_sets`, it stacks the split sets of `g` and calls slot 75 with (false, false, true) on each.
+    ///   The stack of a node that is not a set is empty.
     ///
-    /// `stack_all_split_sets` stacks nothing if slot 228 (`set_gnode`) of the original of the node (slot 62,
-    /// [`Self::split_original`]) gives null. Only the set g nodes (`DCM2_set_g_node` and its subclasses, 0x2777c0)
-    /// give a node. The base function (0x2834d0) gives null.
+    /// Measured with `gdb` in the `wide` model of the seed 12446: the constructor of the numerical g node
+    /// (0x360200) calls 0x964820 for a split copy of an internal rigid set, and 0x5b0440 clears bit 0 of the copy
+    /// geometry of its point member. The next re-evaluation thus resets that copy with the rigid concatenation.
     ///
     /// # Panics
     ///
-    /// With `on` false, for a node whose original is a set g node (the type bits 0x4000380): the port does not
-    /// stack the split sets (task G.7).
-    pub(crate) fn set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
+    /// For a node with a type bit of a set (0x4000380) and no member list: a relative transform node (task B.5).
+    pub(crate) fn set_g_undo_for_dynamic_with(&mut self, g: Id<GNode>, on: bool, split_sets: bool) {
+        if self.is_app_set(g) {
+            for member in self.set_members(g) {
+                self.set_g_undo_for_dynamic_with(member, on, false);
+            }
+            self.base_set_g_undo_for_dynamic(g, on);
+            if !on && split_sets {
+                for set in self.split_sets_of(g) {
+                    if set != g {
+                        self.set_g_undo_for_dynamic_with(set, false, false);
+                    }
+                }
+            }
+            return;
+        }
+        assert!(
+            self.geometry(g).type_bit & 0x0400_0380 == 0,
+            "slot 75 (set_undo_for_dynamic) of a relative transform node comes with task B.5"
+        );
+        self.base_set_g_undo_for_dynamic(g, on);
+        // The split sets of a node that is not a set: slot 228 of its original gives null, thus the stack is empty.
+    }
+
+    /// `DCM2_g_node_util::stack_all_split_sets(g)` (0x604bf0): slot 228 (`set_gnode`) of the original of `g` (slot
+    /// 62, [`Self::split_original`]), then slot 228 of each split child of that set (`DCM2_g_node::child(i)`,
+    /// 0x9b2eb0, from the index 0). Slot 228 of a set g node (0x2777c0) gives the node, and the base function
+    /// (0x2834d0) gives null. A null result stops the walk, and the sets that the walk found stay on the stack. The
+    /// stack gives its items from the top, that is, in the reverse sequence. O(c) in the split children.
+    fn split_sets_of(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let original = self.split_original(g);
+        let mut stack = Vec::new();
+        if !self.is_app_set(original) {
+            return stack;
+        }
+        stack.push(original);
+        for &child in self.split_nodes.children.get(&original).into_iter().flatten() {
+            if !self.is_app_set(child) {
+                break;
+            }
+            stack.push(child);
+        }
+        stack.reverse();
+        stack
+    }
+
+    /// The base slot 75 (`DCM2_g_node::set_undo_for_dynamic`, 0x5ee770) of `g` with no split set: refer to
+    /// [`Self::set_g_undo_for_dynamic_with`]. O(1).
+    fn base_set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
         // Slot 75 of a variable g node (a public variable, the variable of a chain, or a rho variable) is
         // `DCM2_variable_g_node::set_undo_for_dynamic` (0xb7be10): only the byte +128 of its scalar freedom
         // (`DCM2_scalar_freedom::set_undo_for_dynamic`, 0x59a8c0) becomes `on`. `reset_for_compute` (0x599f50) reads it
@@ -56,15 +115,6 @@ impl<F: Application> System<F> {
                 return;
             }
             (None, None) => {}
-        }
-        if !on {
-            let original = self.split_original(g);
-            let split = self.geometry(original).type_bit & 0x0400_0380 != 0;
-            assert!(
-                !split,
-                "DCM2_g_node_util::stack_all_split_sets (0x604bf0) in DCM2_g_node::set_undo_for_dynamic (0x5ee770) \
-                 comes with task G.7"
-            );
         }
         let geometry = self.geometry_mut(g);
         if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
@@ -182,10 +232,41 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "stack_all_split_sets (0x604bf0)")]
-    fn the_resolve_step_stops_for_a_set_original() {
-        let (mut s, p, _, _) = system();
-        s.geometry_mut(p).type_bit |= 0x80;
-        s.set_g_undo_for_dynamic(p, false);
+    fn a_split_set_clears_its_members_and_the_other_sets_of_its_split_family() {
+        use crate::model::list::move_to_list;
+        use crate::system::set_node::SetKind;
+        let (mut s, p, e, _) = system();
+        let main = s.main;
+        let original = s
+            .add_set_g_node(main, AppPtr::from_addr(20), SetKind::Rigid)
+            .expect("a rigid set");
+        let copy = s
+            .add_set_g_node(main, AppPtr::from_addr(21), SetKind::Rigid)
+            .expect("a rigid set");
+        for (member, set) in [(p, original), (e, copy)] {
+            let list = s.set_members_list(set);
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, member, Some(list), None);
+        }
+        s.split_nodes.children.insert(original, vec![copy]);
+        s.split_nodes.parent.insert(copy, original);
+        let held = |s: &System<TestApp>, g: Id<GNode>| s.geometry(g).flags_372 & 1;
+        // The set function walks the members of its own list only when the flag goes on.
+        s.set_g_undo_for_dynamic(copy, false);
+        s.set_g_undo_for_dynamic(copy, true);
+        assert_eq!(
+            [held(&s, copy), held(&s, e), held(&s, original), held(&s, p)],
+            [1, 1, 0, 0]
+        );
+        // With `on` false, the split family (the original set) also loses the flag.
+        s.set_g_undo_for_dynamic(copy, false);
+        assert_eq!(
+            [held(&s, copy), held(&s, e), held(&s, original), held(&s, p)],
+            [0, 0, 0, 0]
+        );
+        assert_eq!(
+            s.split_sets_of(copy),
+            vec![copy, original],
+            "the stack gives its items from the top"
+        );
     }
 }
