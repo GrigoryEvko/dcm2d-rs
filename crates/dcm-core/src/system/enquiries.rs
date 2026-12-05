@@ -127,15 +127,19 @@ impl<F: Application> System<F> {
     /// d node. The base (0x2876c0) gives null, thus the result is 0 and the original writes no value. Only the arc
     /// length d node (0x287c00) gives itself. O(1).
     ///
-    /// # Panics
-    ///
-    /// For an ARC_LENGTH (31) d node: `DCM2_arc_length_d_node::measured_angle` (0x284980).
+    /// For an arc length, the value is `D3U_closest_equivalent_angle` of the measured angle
+    /// (`DCM2_arc_length_d_node::measured_angle`, 0x284980, [`Self::arc_length_measured_angle`]) to slot 179
+    /// (`winding_angle`, 0x283df0: the double +344, with the manager globals byte +146 clear), with the angular
+    /// resolution of the manager globals of the partition (+96). The result is 1.
     #[must_use]
     pub fn enquire_winding_angle(&self, d: Id<DNode>) -> (i32, Option<f64>) {
-        if self.d_nodes[d].kind == ConstraintKind::ARC_LENGTH {
-            not_ported("DCM2_arc_length_d_node::measured_angle", 0x28_4980, ARC_LENGTH);
+        if self.d_nodes[d].kind != ConstraintKind::ARC_LENGTH {
+            return (0, None);
         }
-        (0, None)
+        let measured = self.arc_length_measured_angle(d);
+        let reference = self.arc_lengths[&d].winding_angle;
+        let angle = super::arc_length::closest_equivalent_angle(measured, reference, self.globals.resolutions.angular);
+        (1, Some(angle))
     }
 
     /// The test of the resolutions of a satisfied query: `initialise_accuracies(p)` (0x63bce0), then `false` if the
