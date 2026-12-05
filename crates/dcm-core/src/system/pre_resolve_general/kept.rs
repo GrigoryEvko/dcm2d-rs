@@ -278,12 +278,15 @@ mod tests {
         );
     }
 
+    /// Outside the level 3, the two points need one pattern node (`single_pattern_node_associated`, 0x85f340). The
+    /// points of the mirror have symmetry stars and no pattern star, thus the line is not pre-resolved.
     #[test]
-    #[should_panic(expected = "single_pattern_node_associated (0x85f340)")]
-    fn a_line_with_two_coincidents_to_points_stops_at_the_level_2() {
+    fn a_line_with_two_coincidents_to_points_with_no_pattern_node_is_not_pre_resolved_at_the_level_2() {
         let m = mirror();
-        let [_, _, l, ..] = m.g;
+        let [a, _, l, _, b, ..] = m.g;
+        assert_eq!(m.s.single_pattern_node_associated(a), None);
+        assert_eq!(m.s.single_pattern_node_associated(b), None);
         let kept = [bond_of(&m.s, m.coincident[0], l), bond_of(&m.s, m.coincident[2], l)];
-        let _ = m.s.prg_two_kept(l, kept, 2);
+        assert_eq!(m.s.prg_two_kept(l, kept, 2), None);
     }
 }
