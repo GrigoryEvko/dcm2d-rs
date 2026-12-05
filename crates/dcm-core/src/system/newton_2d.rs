@@ -15,7 +15,7 @@
 //! (`Newton2d::step_to_bound`), and `update_bounds` the `DCM2_nr2_bounds` action (vtable 0xd97400), whose
 //! functions for a `DCM2_function_bound` and a `DCM2_parametric_limit` are the empty base functions, and for a
 //! `DCM2_ellipse_limit` a map of the value into the period. A step with a small determinant
-//! (`generate_zero_curvature_step`) stops with a named panic. The counters of `DCM2_solve_statuses` (26 and 27) and
+//! (`generate_zero_curvature_step`) goes to a bound in the direction of `zero_derivative_dir`. The counters of `DCM2_solve_statuses` (26 and 27) and
 //! the worst counter 4 go to the log of the thread (`solve_statuses::record`), as in [`super::newton_1d`]. The field
 //! documentation gives the offset of each field in `DCM2_newtraph_2D`.
 
@@ -23,6 +23,7 @@ use d3u::geom::Vec2;
 
 use super::newton_1d::{BOUND, Nr1Geometry, Nr1Limits, bracket_limits};
 use super::solve_statuses::{Stat, Write, record};
+use crate::model::help_parameter::ParametricLimits;
 
 /// The length of the scaled step below which `generate_step` fails: the double 1e-20 at 0xb88cb0 (also the limit of
 /// `D3U_normalise`).
@@ -111,7 +112,48 @@ pub trait Nr2Interface {
     fn v_geometry(&self) -> Option<Nr1Geometry> {
         None
     }
+
+    /// Slot 61 of the geometry of the variable `i` (0 for u, 1 for v) at `t`, with the arguments (null, null, &P″,
+    /// null, 1, t, 2, 0) of `generate_zero_curvature_step` (0x74b1f0): P″, the second derivative (the third pointer,
+    /// as in `DCM2_parametric_derivatives`, 0x77c850), with the transform and the side `DCM_PN_DEFAULT`. Only an
+    /// interface with a geometry of the variable gets this call.
+    ///
+    /// # Panics
+    ///
+    /// The base function stops: the interface has no curve for the zero curvature step.
+    fn geometry_second_derivative(&self, i: usize, t: f64) -> Vec2 {
+        let _ = t;
+        panic!(
+            "slot 61 of the geometry of the variable {i} in generate_zero_curvature_step (0x74b1f0) of this interface comes with task B.3"
+        )
+    }
+
+    /// Slot 66 (`has_limits(&hi, &lo)`) of the geometry of the variable `i`, for `zero_derivative_dir` (0x746be0).
+    ///
+    /// # Panics
+    ///
+    /// The base function stops: the interface has no curve for the zero curvature step.
+    fn geometry_limits(&self, i: usize) -> ParametricLimits {
+        panic!(
+            "slot 66 of the geometry of the variable {i} in zero_derivative_dir (0x746be0) of this interface comes with task B.3"
+        )
+    }
+
+    /// Slot 199 (`bounds_handler`) of the geometry of the variable `i`, for `zero_derivative_dir` (0x746be0): `None`
+    /// for a geometry with no handler.
+    ///
+    /// # Panics
+    ///
+    /// The base function stops: the interface has no curve for the zero curvature step.
+    fn geometry_bounds_handler(&self, i: usize) -> Option<Nr1Limits> {
+        panic!(
+            "slot 199 of the geometry of the variable {i} in zero_derivative_dir (0x746be0) of this interface comes with task B.3"
+        )
+    }
 }
+
+/// The number of the walks of the bound handler in `zero_derivative_dir` (0x746be0): the counter 99 at `rsp+4Ch`.
+const ZERO_DIR_WALKS: i32 = 99;
 
 /// The state of one 2-D Newton solve: the fields of `DCM2_newtraph_2D` that the path of the port reads. Index 0 is u
 /// and index 1 is v.
@@ -232,7 +274,10 @@ impl Newton2d {
                 record(Write::Worst(Stat::WorstNr2Steps, iteration));
                 return Some(self.x);
             }
-            if !self.generate_step(si, relative) || !self.reduce_residual(si) || !self.update_bounds(si, relative) {
+            if !self.generate_step(si, angular, relative)
+                || !self.reduce_residual(si)
+                || !self.update_bounds(si, relative)
+            {
                 break;
             }
             iteration += 1;
@@ -259,7 +304,6 @@ impl Newton2d {
         if iteration == ITERATIONS && !(7..=14).contains(&self.status) {
             (self.status, self.failure) = (15, 0);
         }
-        let _ = angular;
         self.result = self.x;
         None
     }
@@ -351,7 +395,8 @@ impl Newton2d {
     ///
     /// With the derivatives at x, det = r2_v·r1_u − r2_u·r1_v and D = |det|:
     ///
-    /// 1. If ε₁₀ > D (`comisd` with `ja`, thus a NaN continues), `generate_zero_curvature_step`.
+    /// 1. If ε₁₀ > D (`comisd` with `ja`, thus a NaN continues), [`Self::generate_zero_curvature_step`]`(A, ε₁₀)`.
+    ///    Its success gives `true`, and its failure the status 17 and `false` (0x74b950).
     /// 2. s = −1.0 if 0 ≥ det (`cmpnltsd`, thus also for a NaN), else 1.0. du = ((r1_v·r2 − r2_v·r1)·s)/D and dv =
     ///    ((r1·r2_u − r2·r1_u)·s)/D.
     /// 3. `NR2_max_step_u(u)`: a maximum m with |du| > m gives du = −m if du < 0, else m. The same for dv with
@@ -372,14 +417,18 @@ impl Newton2d {
     ///
     /// # Panics
     ///
-    /// For a small determinant (`generate_zero_curvature_step`, 0x74b1f0, task B.3), and for the panics of
-    /// [`Self::step_to_bound`].
-    fn generate_step(&mut self, si: &impl Nr2Interface, relative: f64) -> bool {
+    /// For the panics of [`Self::generate_zero_curvature_step`] and of [`Self::step_to_bound`].
+    fn generate_step(&mut self, si: &mut impl Nr2Interface, angular: f64, relative: f64) -> bool {
         let d = self.derivs;
         let det = d.r2_v * d.r1_u - d.r2_u * d.r1_v;
         let size = det.abs();
         if relative > size {
-            panic!("DCM2_newtraph_2D::generate_zero_curvature_step (0x74b1f0) comes with task B.3");
+            // 0x74b950: a zero curvature step that fails gives the status 17.
+            if self.generate_zero_curvature_step(si, angular, relative) {
+                return true;
+            }
+            (self.status, self.failure) = (17, 0);
+            return false;
         }
         let sign = if 0.0 < det { 1.0 } else { -1.0 };
         let mut du = ((d.r1_v * d.r2 - d.r2_v * d.r1) * sign) / size;
@@ -451,6 +500,197 @@ impl Newton2d {
         let upper = self.active[target].expect("the action goes to an active bound");
         self.step_to_bound(target, upper, direction, relative);
         (6..=14).contains(&self.status)
+    }
+
+    /// `DCM2_newtraph_2D::generate_zero_curvature_step(A, ε)` (0x74b1f0): the step of a solve whose determinant is
+    /// less than ε. The step goes to a bound of u or of v, in the direction that `zero_derivative_dir`
+    /// ([`Self::zero_derivative_dir`]) finds. The result is `true` for a status 6 thru 14 after the bound action, and
+    /// `false` with the step (0, 0) if no direction is found. O(k) evaluations of the interface, a maximum of 4 × 99.
+    ///
+    /// 1. If the interface has a geometry of u (`u_geom`, slot 15) and A > |P″(u)| (slot 61 of the geometry,
+    ///    `D3U_vec2::length`; a NaN length does not pass), d_u = `zero_derivative_dir` of u. Else d_u = 0.
+    /// 2. With no geometry of v (`v_geom`, slot 16): the step becomes (0, 0), and d_u decides as in step 4.
+    /// 3. If A > |P″(v)| (a NaN length does not pass), d_v = `zero_derivative_dir` of v, and the step becomes (0, 0).
+    ///    A d_u that is not 0 decides as in step 4. Else d_v < 0 gives the step lower(v) − v with the lower bound of
+    ///    v as the active bound of v (+48), d_v > 0 the step upper(v) − v with the upper bound, and d_v = 0 gives
+    ///    `false`. Else the step becomes (0, 0), and d_u decides.
+    /// 4. d_u < 0 gives the step lower(u) − u with the lower bound of u as the active bound of u (+40), d_u > 0 the
+    ///    step upper(u) − u with the upper bound, and d_u = 0 gives `false`.
+    /// 5. The direction is `D3U_normalise` of the step. The action `DCM2_nr2_step` goes to the active bound of u, or
+    ///    to the active bound of v if u has none ([`Self::step_to_bound`]). An active bound of u from an earlier step
+    ///    thus also takes a step of v.
+    ///
+    /// # Panics
+    ///
+    /// For an interface with no curve operations ([`Nr2Interface::geometry_second_derivative`]), and for the panics of
+    /// [`Self::zero_derivative_dir`].
+    fn generate_zero_curvature_step(&mut self, si: &mut impl Nr2Interface, angular: f64, relative: f64) -> bool {
+        let x = self.x;
+        // `comisd A, |P″|` with `ja` (0x74b260): a NaN length is not small.
+        let u_small = si.u_geometry().is_some() && angular > si.geometry_second_derivative(0, x[0]).length();
+        let du = if u_small {
+            self.zero_derivative_dir(si, 0, relative)
+        } else {
+            0
+        };
+        let mut v_direction = None;
+        if si.v_geometry().is_some() && angular > si.geometry_second_derivative(1, x[1]).length() {
+            let dv = self.zero_derivative_dir(si, 1, relative);
+            v_direction = Some(dv);
+        }
+        self.step = [0.0; 2];
+        if du < 0 {
+            self.step[0] = self.lower[0] - x[0];
+            self.active[0] = Some(false);
+        } else if du > 0 {
+            self.step[0] = self.upper[0] - x[0];
+            self.active[0] = Some(true);
+        } else {
+            match v_direction {
+                Some(dv) if dv < 0 => {
+                    self.step[1] = self.lower[1] - x[1];
+                    self.active[1] = Some(false);
+                }
+                Some(dv) if dv > 0 => {
+                    self.step[1] = self.upper[1] - x[1];
+                    self.active[1] = Some(true);
+                }
+                _ => return false,
+            }
+        }
+        let direction = Vec2::new(self.step[0], self.step[1]).normalised();
+        let i = usize::from(self.active[0].is_none());
+        let upper = self.active[i].expect("the zero curvature step has an active bound");
+        self.step_to_bound(i, upper, direction, relative);
+        (6..=14).contains(&self.status)
+    }
+
+    /// `zero_derivative_dir(u, v, is_u, g, lower, upper, SI)` (0x746be0): the direction of the variable `i` (0 for u
+    /// with `is_u`, 1 for v) to a bound, for a step with a determinant less than ε. The result is −1 (to the lower
+    /// bound), 1 (to the upper bound), or 0 (no direction). O(k) evaluations of the interface, a maximum of 2 × 99.
+    ///
+    /// The geometry g is the geometry of the variable, and the bounds start as the bounds of the variable in the
+    /// solver (the bound objects +8 and +16, or +24 and +32). With a the parametric accuracy of g (slot 187) times
+    /// 10.0, a loop of a maximum of 99 times:
+    ///
+    /// 1. l and h are the values of the two bounds (slots 4 and 2 of a bound give its value). If l > h, the result is
+    ///    0.
+    /// 2. Two evaluations of the interface (slot 0): the variable at l − a and at h + a, and the other variable at its
+    ///    value in the solver. Slots 225 and 226 of a spline or an ellipse give their argument, thus the port does not
+    ///    call them. If slot 66 of g gives the limits [lo, hi], a value less than lo (more than hi, each `comisd` with
+    ///    `ja`) becomes lo (hi), and that evaluation is not valid. A geometry with no limits gives valid evaluations.
+    /// 3. The first evaluation not valid gives the result 1 if the second is valid, else 0. The second not valid gives
+    ///    −1.
+    /// 4. For each evaluation, det = r1_u·r2_v − r1_v·r2_u, s = 1.0 if 0 < det, else −1.0 (`cmpnltsd`, thus −1.0 for a
+    ///    NaN), and
+    ///    n = s·(r1_v·r2 − r2_v·r1) for u, or s·(r2_u·r1 − r1_u·r2) for v.
+    /// 5. If |det₁| > ε, the loop stops (step 7). Else if |det₂| > ε, the result is 1.
+    /// 6. Else slot 199 of g (`bounds_handler`) with no handler gives 0. With a handler, `BH_bracket_parameter` (slot
+    ///    7) of l − a gives the lower bound of the handler as the new lower bound if it succeeds, and of h + a the upper
+    ///    bound of the handler as the new upper bound. The 99th pass gives 0.
+    /// 7. |det₂| ≤ ε (also a NaN) gives −1. Else with q₁ = n₁/|det₁| and q₂ = n₂/|det₂|: q₁ < 0 and q₂ < 0 give −1, and q₁ > 0
+    ///    and q₂ > 0 give 1. Else, with the sums of the squares of the residuals m₁ and m₂: m₂ > m₁ gives −1, m₁ > m₂
+    ///    gives 1, and else 0.
+    ///
+    /// # Panics
+    ///
+    /// For a bound handler that is not the limits of a curve (task B.3), and for the panics of the curve operations of
+    /// the interface.
+    fn zero_derivative_dir(&self, si: &mut impl Nr2Interface, i: usize, relative: f64) -> i32 {
+        let geometry = if i == 0 { si.u_geometry() } else { si.v_geometry() };
+        let geometry = geometry.expect("zero_derivative_dir (0x746be0) has the geometry of the variable");
+        let a = geometry.accuracy * 10.0;
+        let limits = si.geometry_limits(i);
+        let handler = si.geometry_bounds_handler(i);
+        let (mut lower, mut upper) = (self.lower[i], self.upper[i]);
+        let mut walks = ZERO_DIR_WALKS;
+        let x = self.x;
+        let ([d1, d2], [n1, n2]) = loop {
+            let (l, h) = (lower, upper);
+            if l > h {
+                return 0;
+            }
+            let mut evaluate = |t: f64| {
+                let (t, valid) = if !limits.limited {
+                    (t, true)
+                } else if limits.lo > t {
+                    (limits.lo, false)
+                } else if t > limits.hi {
+                    (limits.hi, false)
+                } else {
+                    (t, true)
+                };
+                let mut d = Nr2Derivs::default();
+                let (u, v) = if i == 0 { (t, x[1]) } else { (x[0], t) };
+                si.data(&mut d, u, v);
+                (d, valid)
+            };
+            let (d1, valid1) = evaluate(l - a);
+            let (d2, valid2) = evaluate(h + a);
+            if !valid1 {
+                return i32::from(valid2);
+            }
+            if !valid2 {
+                return -1;
+            }
+            let numerator = |d: &Nr2Derivs| {
+                let det = d.r1_u * d.r2_v - d.r1_v * d.r2_u;
+                // `cmpnltsd` with `blendvpd` (0x746ecc): −1.0 also for a NaN.
+                let s = if 0.0 < det { 1.0 } else { -1.0 };
+                let n = if i == 0 {
+                    s * (d.r1_v * d.r2 - d.r2_v * d.r1)
+                } else {
+                    s * (d.r2_u * d.r1 - d.r1_u * d.r2)
+                };
+                (det.abs(), n)
+            };
+            let ((det1, n1), (det2, n2)) = (numerator(&d1), numerator(&d2));
+            if det1 > relative {
+                break ([(d1, det1), (d2, det2)], [n1, n2]);
+            }
+            if det2 > relative {
+                return 1;
+            }
+            let Some(handler) = handler else {
+                return 0;
+            };
+            let Nr1Limits::Curve { lo, hi } = handler else {
+                panic!(
+                    "BH_bracket_parameter of the bound handler {handler:?} in zero_derivative_dir (0x746be0) comes with task B.3"
+                )
+            };
+            let (lo, hi) = (f64::from_bits(lo), f64::from_bits(hi));
+            let accuracy = Self::parameter_accuracy(si, i, handler, relative);
+            // `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00): t ≤ hi + accuracy and lo − accuracy ≤ t, each
+            // `comisd` with `jbe` (a NaN passes).
+            let bracket = |t: f64| crate::branch::jbe(t, hi + accuracy) && crate::branch::jbe(lo - accuracy, t);
+            if bracket(l - a) {
+                lower = lo;
+            }
+            if bracket(h + a) {
+                upper = hi;
+            }
+            let last = walks == 1;
+            walks -= 1;
+            if last {
+                return 0;
+            }
+        };
+        let ((d1, det1), (d2, det2)) = (d1, d2);
+        // `comisd` with `jbe` (0x746f60): a NaN gives −1.
+        if crate::branch::jbe(det2, relative) {
+            return -1;
+        }
+        let (q1, q2) = (n1 / det1, n2 / det2);
+        if 0.0 > q1 && 0.0 > q2 {
+            return -1;
+        }
+        if q1 > 0.0 && q2 > 0.0 {
+            return 1;
+        }
+        let m1 = d1.r1 * d1.r1 + d1.r2 * d1.r2;
+        let m2 = d2.r1 * d2.r1 + d2.r2 * d2.r2;
+        if m2 <= m1 { i32::from(m1 > m2) } else { -1 }
     }
 
     /// `accept_action(DCM2_nr2_step(this, direction), A, ε)` (slot 9) of the active bound `upper` of the variable `i`,
@@ -699,7 +939,7 @@ mod tests {
         s.status = ITERATING;
         // The Newton step (2, 1) gets to the upper bound of u: the failure code 8, the step 1.5 of u, and the step
         // of v along the direction (2, 1)/|(2, 1)|.
-        assert!(s.generate_step(&si, 1e-15));
+        assert!(s.generate_step(&mut si, 1e-11, 1e-15));
         assert_eq!(s.status, 8);
         assert_eq!(s.active, [Some(true), None]);
         assert_eq!(s.bound_states[0], [0, 2]);
@@ -711,8 +951,65 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "generate_zero_curvature_step")]
-    fn a_zero_determinant_stops() {
+    fn a_zero_curvature_step_goes_to_the_bound_with_the_smaller_residual() {
+        /// r1 = u², r2 = v with u in [−1, 3] and a straight u curve (P″ = 0), with no limits and no bound handler.
+        struct Square;
+        impl Nr2Interface for Square {
+            fn data(&mut self, d: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+                *d = Nr2Derivs {
+                    r1: u * u,
+                    r2: v,
+                    r1_u: 2.0 * u,
+                    r1_v: 0.0,
+                    r2_u: 0.0,
+                    r2_v: 1.0,
+                };
+                true
+            }
+            fn solved(&self, _: f64, _: f64) -> bool {
+                false
+            }
+            fn solved_low(&self, _: f64, _: f64) -> bool {
+                false
+            }
+            fn bounds_u(&self) -> Option<Nr1Limits> {
+                Some(Nr1Limits::Bounds {
+                    lo: (-1.0f64).to_bits(),
+                    hi: 3.0f64.to_bits(),
+                })
+            }
+            fn u_geometry(&self) -> Option<Nr1Geometry> {
+                Some(Nr1Geometry {
+                    kind: crate::model::kinds::GeometryKind::ELLIPSE,
+                    accuracy: 1e-12,
+                })
+            }
+            fn geometry_second_derivative(&self, _: usize, _: f64) -> Vec2 {
+                Vec2::ZERO
+            }
+            fn geometry_limits(&self, _: usize) -> ParametricLimits {
+                ParametricLimits::ELLIPSE
+            }
+            fn geometry_bounds_handler(&self, _: usize) -> Option<Nr1Limits> {
+                None
+            }
+        }
+        let mut si = Square;
+        let mut s = Newton2d::default();
+        assert!(s.initialise(&si, 1e-15));
+        let mut derivs = s.derivs;
+        assert!(si.data(&mut derivs, 0.0, 0.0));
+        s.derivs = derivs;
+        s.status = ITERATING;
+        // At u = 0 the determinant 2u is 0. Near the two bounds of u the determinants are not 0, and the two
+        // quotients have different signs: the residual u⁴ at the lower bound is smaller, thus the direction is −1.
+        assert_eq!(s.zero_derivative_dir(&mut si, 0, 1e-15), -1);
+        assert!(s.generate_step(&mut si, 1e-11, 1e-15));
+        assert_eq!((s.status, s.active, s.step), (7, [Some(false), None], [-1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_zero_determinant_with_no_geometry_gives_no_step() {
         struct Flat;
         impl Nr2Interface for Flat {
             fn data(&mut self, d: &mut Nr2Derivs, _: f64, _: f64) -> bool {
@@ -730,6 +1027,10 @@ mod tests {
                 false
             }
         }
-        let _ = Newton2d::default().run_solver(&mut Flat, [0.0, 0.0], 1e-11, 1e-15);
+        let mut s = Newton2d::default();
+        assert_eq!(s.run_solver(&mut Flat, [0.0, 0.0], 1e-11, 1e-15), None);
+        // `generate_zero_curvature_step` with no `u_geom` and no `v_geom`: the step (0, 0) and no direction, thus
+        // `generate_step` gives the status 17.
+        assert_eq!((s.status, s.step, s.active), (17, [0.0; 2], [None; 2]));
     }
 }
