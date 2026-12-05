@@ -395,10 +395,26 @@ impl<F: Application + Automatic> System<F> {
     /// [`AutoDimension::help`]: super::generate::AutoDimension::help
     fn send_automatic_dimension(&self, candidate: &Candidate) {
         let dimension = candidate.dimension;
-        let nodes = [Some(candidate.g1), candidate.g2].map(|g| g.map(g_node_handle));
-        let apps =
-            [Some(candidate.g1), candidate.g2].map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
-        let (points, values) = crate::measure::generate_dimensions::HelpEnd::outputs(dimension.help);
+        let ends = [Some(candidate.g1), candidate.g2];
+        let nodes = ends.map(|g| g.map(g_node_handle));
+        let apps = ends.map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
+        // `set_output_vars_1` and `set_output_vars_2` (0x37f6e0, 0x37f7d0) call slot 3 of the help parameter
+        // (`vector(true)`, 0x61c2d0) at the output: the ellipse with the transform of the present state, after the
+        // evaluate of the candidate (measured with `gdb` in `api_452_30`: the state 1 moves the point by 16 ULP).
+        let view = self.bond_globals().view;
+        let mut help = dimension.help;
+        for (end, g) in help.iter_mut().zip(ends) {
+            if let (Some(end), Some(g)) = (end.as_mut(), g)
+                && let Some(t) = end.parameter
+            {
+                let mut source = crate::model::help_parameter::HelpParameter::new(false);
+                source.base = t;
+                let point = crate::measure::generate_dimensions::GeneratedHelp::Parameter(source)
+                    .vector(&self.bond_geometry(g), &view);
+                end.point = [point.x, point.y];
+            }
+        }
+        let (points, values) = crate::measure::generate_dimensions::HelpEnd::outputs(help);
         if let Some(vector) = dimension.direction {
             let kind = dcm_types::ffi::DCM_directed_type(1);
             let line = (None, dcm_types::AppPtr::NULL);

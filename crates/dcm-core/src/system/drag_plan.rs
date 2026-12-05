@@ -803,17 +803,22 @@ impl<F: Application> System<F> {
     /// 0)`. In the other modes, the depth manager gets `re_initialise` only if the partial resolve is permitted,
     /// which the port does not permit.
     ///
-    /// # Panics
-    ///
-    /// For the mode 3 (task K.5).
+    /// The mode 3 (the decompiled lines after the loop of the other modes) does not read the results of
+    /// `unfix_drag_freedom`: each drag, from the last to the first, gets slot 27 if its drag status is not 4, and then
+    /// `unfix_drag_freedom` with `last` = (i = 0). Then `resolve_more(true)`, also with no drag.
     pub fn unfix_and_resolve(&mut self, p: Id<Partition>) -> bool {
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         let mode = self.partitions[p].mode;
-        assert!(
-            mode != 3,
-            "unfix_and_resolve (0xb42550) in the mode 3 comes with task K.5"
-        );
+        if mode == 3 {
+            for (i, &(g, kind)) in pairs.iter().enumerate().rev() {
+                if self.drag_status(g) != DRAG_NOT_APPLIED {
+                    self.reset_transform(g, false);
+                }
+                let _ = self.unfix_drag_freedom(g, kind, i == 0, self.partitions[p].unknown);
+            }
+            return self.resolve_more(p, true);
+        }
         for (i, &(g, kind)) in pairs.iter().enumerate().rev() {
             loop {
                 if self.drag_status(g) != DRAG_NOT_APPLIED {
@@ -1032,6 +1037,22 @@ mod tests {
         assert_eq!(s.prepare_drag(p, &[], 5), Some(false));
         assert!(s.partitions[p].drag_arrays.nodes.is_empty());
         assert!(s.unfix_and_resolve(p));
+    }
+
+    #[test]
+    fn unfix_and_resolve_in_the_mode_3_releases_each_drag_and_resolves_once() {
+        let (mut s, [g1, g2]) = system();
+        let p = s.partition_of(g1);
+        assert_eq!(s.prepare_drag(p, &[drag(g1, 1.0), drag(g2, 0.0)], 5), Some(false));
+        for g in [g1, g2] {
+            s.apply_drag(g, DRAG_GENERAL);
+            assert_eq!(s.g_nodes[g].fixed, FixedState::FIXED);
+        }
+        s.partitions[p].mode = 3;
+        assert!(s.unfix_and_resolve(p));
+        for g in [g1, g2] {
+            assert_ne!(s.g_nodes[g].fixed, FixedState::FIXED);
+        }
     }
 
     #[test]

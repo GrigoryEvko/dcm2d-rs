@@ -319,8 +319,10 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_list::invert_transform()` (0x728b40) on one list, from the head: for each geometry with no type
     /// bit of 0xA703800, `DCM2_geometry::invert_transform` (0x5b1b00) writes the inverse of the slot of the state
-    /// (`inverse` with the relative tolerance of the manager globals +104) into that slot. No node of the slice has a
-    /// member list. O(n).
+    /// (`inverse` with the relative tolerance of the manager globals +104) into that slot. After each node, the
+    /// function walks the member list of the node (slot 26) in the same way ([`Self::g_list_tree`]): the members of a
+    /// set get their inverse after the set (api 65: the undo to the initial state of a bi-scalable set). O(n) in the
+    /// nodes and the members.
     ///
     /// Slot 211 of a variable g node is `DCM2_variable_g_node::invert_transform` (0xb7e1f0): slot 22 of its scalar
     /// freedom ([`crate::model::scalar_freedom::invert_transform`]), with no test of the type bits. The node data of a
@@ -329,7 +331,7 @@ impl<F: Application> System<F> {
     pub fn invert_transforms(&mut self, list: Id<NodeList<GNode>>) {
         let k = self.globals.apply_state.slot();
         let epsilon = self.globals.resolutions.relative;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             if self.is_variable_g(g) {
                 let state = self.globals.apply_state;
                 crate::model::scalar_freedom::invert_transform(self.variable_g_transforms_mut(g).0, state);
@@ -349,7 +351,9 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_list::invert_transform_last_step()` (0x728ed0) on one list, from the head: for each geometry with
-    /// no type bit of 0xA703800, `DCM2_geometry::invert_transform_last_step` (0x5b2340). O(n).
+    /// no type bit of 0xA703800, `DCM2_geometry::invert_transform_last_step` (0x5b2340). After each node, the function
+    /// walks the member list of the node (slot 26) in the same way ([`Self::g_list_tree`]). O(n) in the nodes and the
+    /// members.
     ///
     /// The two inverses come first: I0 = inverse(slot 0) and I1 = inverse(slot 1), with the relative tolerance. Then
     /// slot 0 = I1 and slot 1 = I0. If the rigid concatenation (+336) exists, it exchanges its value with its copy
@@ -361,7 +365,7 @@ impl<F: Application> System<F> {
     /// of [`Self::conic_invert_transform`].
     pub fn invert_transforms_last_step(&mut self, list: Id<NodeList<GNode>>) {
         let epsilon = self.globals.resolutions.relative;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             if self.is_variable_g(g) {
                 let state = self.globals.apply_state;
                 crate::model::scalar_freedom::invert_transform_last_step(self.variable_g_transforms_mut(g).0, state);

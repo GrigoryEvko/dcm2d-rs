@@ -48,6 +48,9 @@ const CONCENTRIC_TYPES: u32 = 0x2_100D;
 /// The bond type 1 of `equivalence_path_between`: a concentric bond.
 const CONCENTRIC_BOND: i32 = 1;
 
+/// The bond type 3 of `equivalence_path_between`: a parallel or a perpendicular bond.
+const DIRECTION_BOND: i32 = 3;
+
 /// The bond type 4 of `equivalence_path_between`: an equal radius.
 const RADIUS_BOND: i32 = 4;
 
@@ -980,7 +983,7 @@ impl<F: Application> System<F> {
     ///    Each asks `equivalence_path_between` with the bond type 5 or 6, and a path makes the radius of the member
     ///    the radius of `a` (`equivalence_ellipse_radii`).
     /// 3. LABEL_77: a member that is a set (the type bits 0x4000380), with an angular `a` and the angle component of
-    ///    the member owned, walks the member list of the set (slot 26).
+    ///    the member owned, walks the member list of the set (slot 26, [`Self::set_member_angle_step`]).
     ///
     /// `gdb` measured the CAD seed 12402: `equal_major_radius` of an ellipse `a` and a point member gives false, and
     /// so does `equal_minor_radius`. No member is a set. In the CAD seed 7881, the two calls of
@@ -988,9 +991,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the walk of step 3 (the port keeps no member list of a set), and for the panics of
-    /// [`Self::equivalence_path_between`], [`Self::make_radii_equal`], and the ellipse radii (a scale of a kind other
-    /// than 0).
+    /// For the panics of [`Self::equivalence_path_between`], [`Self::make_radii_equal`], the ellipse radii (a scale of
+    /// a kind other than 0), and the walk of step 3 ([`Self::set_member_angle_step`]).
     fn equal_radius_step(&mut self, s: &mut Subdiagram, a: Record, i: usize) {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
@@ -1029,10 +1031,59 @@ impl<F: Application> System<F> {
             return;
         }
         let angle = self.equivalence_angle_component(s, member);
-        assert!(
-            !comp_owned(&s.g[i], angle),
-            "the member list (slot 26) of a set in remove_equivalence_with (0xac0da0) is not in the port"
-        );
+        if !comp_owned(&s.g[i], angle) {
+            return;
+        }
+        self.set_member_angle_step(s, a, i, angle);
+    }
+
+    /// The walk of the member list (slot 26) of the set of the member `i` in `remove_equivalence_with` (0xac0da0,
+    /// decompiled lines 520 thru 619) for the angular record `a`, after the radius steps. `angle` is the angle
+    /// component of the set (v53). O(m · b) in the members and the bonds of the walks.
+    ///
+    /// For each member x of the set, from the head, with a bond (the count +16 of its list +168) and an angular
+    /// geometry:
+    ///
+    /// 1. If x and `a` have one parallel class (`DCM2_g_node::parallel`), the direction of x is fixed relative to the
+    ///    set ([`Self::direction_fixed_relative_to_set`]), and `equivalence_path_between(x, a, 3)` finds a path:
+    ///    T = `transform_for_make_parallel(x, a)`, and the record +96 gets `a`.
+    /// 2. Else, with the perpendicular classes (`DCM2_g_node::perpendicular`), the same test, and a path:
+    ///    T = `transform_for_make_perpendicular(x, a)`, and the record +104 gets `a`.
+    /// 3. Else the next member.
+    ///
+    /// After the step 1 or 2, the angle component of the set gets the owner of the angle component of `a`, slot 236
+    /// of the set (`transform_geometry(T, false)`, [`Self::transform_geometry`]) moves the set and its members, and
+    /// the walk ends (LABEL_91, then LABEL_32).
+    fn set_member_angle_step(&mut self, s: &mut Subdiagram, a: Record, i: usize, angle: usize) {
+        let (a_node, set) = (s.record(a).node, s.g[i].node);
+        let a_angle = self.equivalence_angle_component(s, a_node);
+        for x in self.set_members(set) {
+            if self.g_nodes[x].bond_counts.0[0] == 0 || !self.an_angular_geometry(x) {
+                continue;
+            }
+            let fixed = self.direction_fixed_relative_to_set(set, x);
+            let parallel = self.same_parallel_class(x, a_node)
+                && fixed
+                && self.equivalence_path_between(s, x, a_node, DIRECTION_BOND);
+            let t = if parallel {
+                let t = self.transform_for_make_parallel(s, x, a_node);
+                s.g[i].parallel_to = s.record(a).index;
+                t
+            } else if self.perpendicular_classes(x, a_node)
+                && fixed
+                && self.equivalence_path_between(s, x, a_node, DIRECTION_BOND)
+            {
+                let t = self.transform_for_make_perpendicular(s, x, a_node);
+                s.g[i].perpendicular_to = s.record(a).index;
+                t
+            } else {
+                continue;
+            };
+            let owner = comp_owner(s.record(a), a_angle);
+            set_comp_owner(s, Record::Member(i), angle, owner);
+            self.transform_geometry(set, &t);
+            return;
+        }
     }
 
     /// The path step of an equal major radius (`minor` false, decompiled lines 451 to 458) or of an equal minor radius

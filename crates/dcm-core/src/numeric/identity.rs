@@ -227,7 +227,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::subdiagram_relative_alignment`].
-    fn transform_for_make_parallel(&self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Transform2d {
+    pub(super) fn transform_for_make_parallel(&self, s: &mut Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Transform2d {
         let mut rotation = Transform2d::IDENTITY;
         let alignment = self.subdiagram_relative_alignment(a1, a2);
         let mode = if matches!(alignment, ALIGN | ANTI_ALIGN) {

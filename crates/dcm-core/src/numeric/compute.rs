@@ -101,7 +101,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::compute(normal, propagate, restore_first, limited)` (0x762f50): the result is 3, 2, 1, or 0.
     /// O(passes · (n + m) and the cost of the solves).
     ///
-    /// 1. `scaling_centre_fixed` (slot 8) is the base function, thus the byte +17 is 0. +364 becomes 0.
+    /// 1. `scaling_centre_fixed` (slot 8) gives the byte +17: 0 from the base function (0x67d200), and the byte
+    ///    +3672 of a scalable set subdiagram (0x9569d0, [`Subdiagram::scaling_centre_fixed`]). +364 becomes 0.
     /// 2. [`Self::store_transform_substitutions`], and `regenerate_scalable_parametrics` (0xab8e50) acts only for the
     ///    members of the types 7 to 9. The two state caches and the size cache (S_o) are made. A restore of the
     ///    caches occurs only after a failed pass.
@@ -154,7 +155,7 @@ impl<F: Application> System<F> {
             result: 0,
             residual: 0.0,
             done: false,
-            scaling_fixed: false,
+            scaling_fixed: s.scalable_set && s.scaling_centre_fixed,
             pattern: false,
             limited,
             fixed_hp: true,
@@ -255,10 +256,23 @@ impl<F: Application> System<F> {
                 self.tidy_up_fixed_hp(s);
                 break;
             }
-            // Decompiled lines 274 thru 278 and LABEL_38 and LABEL_99: `scaling_centre_fixed` gives 0, thus a
-            // limited-dof pass (f0 = 0) whose `limit_dofs` gives `false` solves with the configuration of the pass 2
-            // (after the pass 0) or of the pass 4 (after the pass 1), and the loop continues after that pass. The rows
-            // stay, and the translations (f6) stay those of the first pass.
+            // `abort_overconstrained_set_with_centre` (0x75c230, decompiled lines 274 and 393 thru 432): with the
+            // fixed scaling centre (+17), more rows than unknowns, no flag of `process_for_compute` (+22), no fixed
+            // help-point pass (+448), and the rows m equal to +156, slot 2 (`set_too_many_constraints`) sets +3673.
+            // The result is 0, the status is done, `tidy_up` (0x75bd90) runs, and the pass loop ends (LABEL_54).
+            if status.scaling_fixed && s.m > s.n && !flag && !s.fixed_hp_pass && s.m == s.m_156 {
+                s.too_many_constraints = true;
+                status.result = 0;
+                status.done = true;
+                self.delete_rows(s);
+                s.set_members.clear();
+                self.tidy_up_fixed_hp(s);
+                break;
+            }
+            // Decompiled lines 274 thru 278 and LABEL_38 and LABEL_99: a limited-dof pass (f0 = 0) whose
+            // `limit_dofs` gives `false` solves with the configuration of the pass 2 (after the pass 0) or of the pass
+            // 4 (after the pass 1), and the loop continues after that pass. The rows stay, and the translations (f6)
+            // stay those of the first pass.
             let translations = f[6] == 0;
             if f[0] == 0 && !flag {
                 pass = if pass == 0 { 2 } else { 4 };

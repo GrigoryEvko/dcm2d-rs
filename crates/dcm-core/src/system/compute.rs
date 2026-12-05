@@ -2407,7 +2407,7 @@ impl<F: Application> System<F> {
         let anisotropic = matches!(geometry.kind.0, 8 | 9);
         let mut slots = geometry.slots;
         let mut direction = || anisotropic.then(|| self.aniso_set_direction(g, true));
-        slots.reset_for_compute(state, held, r.angular, r.relative, &mut direction);
+        slots.reset_for_compute(state, held, undone, r.angular, r.relative, &mut direction);
         self.geometries[id].slots = slots;
     }
 

@@ -145,13 +145,17 @@ impl<F: Application> System<F> {
     ///
     /// Slot 22 of the manager (`configured`) is the base function, thus the test of the reset always runs. An isolated
     /// node (refer to [`Self::isolated`]) gets no reset: the partition keeps its solve state. The original then calls
-    /// slot 21 of each soft reference (+216) to the node (the port has none), removes the node from the state check
-    /// (`DCM2_state_check::remove`, 0x9cd490), and clears the byte +2428. A node that is not isolated gets `reset(1, 0,
-    /// 1, 0)`. Then slot 21 of the node ([`Self::erase_g_node`]), the changed flag of the deduce object (+2712, its
-    /// +64), and the changed status 4.
+    /// slot 21 (`erase`) of each soft reference (+216) that references the node (`DCM2_soft_reference::references`,
+    /// 0x9800a0: its moved node, or one of the two constraints of its body freedom), removes the node from the state
+    /// check (`DCM2_state_check::remove`, 0x9cd490), and clears the byte +2428. A node that is not isolated gets
+    /// `reset(1, 0, 1, 0)`. Then slot 21 of the node ([`Self::erase_g_node`]), the changed flag of the deduce object
+    /// (+2712, its +64), and the changed status 4.
     pub(crate) fn erase_g_in(&mut self, p: Id<Partition>, g: Id<GNode>) {
         if self.isolated(g) {
             let partition = &mut self.partitions[p];
+            partition
+                .soft_references
+                .retain(|sr| sr.node != g && !sr.freedom.references(g));
             if let Some((_, nodes)) = &mut partition.state_check {
                 nodes.retain(|&node| node != g);
             }
@@ -211,7 +215,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If a d node with three or four geometries has the node (its list +432 of hx nodes, or a bond): task B.4.
-    fn erase_g_node(&mut self, g: Id<GNode>) {
+    pub(crate) fn erase_g_node(&mut self, g: Id<GNode>) {
         // Slot 67 of the node data, the first call of `DCM2_g_node::erase`: `on_erase_g_node` of a spline.
         self.spline_on_erase_g_node(g);
         self.conic_on_erase_g_node(g);
@@ -659,6 +663,26 @@ mod tests {
     fn only_a_node_with_no_relation_is_isolated() {
         let (s, g) = system();
         assert_eq!(g.map(|g| s.isolated(g)), [false, false, false, true]);
+    }
+
+    #[test]
+    fn the_erase_of_an_isolated_node_erases_the_soft_references_to_it() {
+        use crate::system::soft_reference::{BodyFreedom, SoftReference};
+        let (mut s, g) = system();
+        let p = s.partition_of(g[3]);
+        let to = |node, first| SoftReference {
+            node,
+            freedom: BodyFreedom {
+                first,
+                ..BodyFreedom::default()
+            },
+            rotate: false,
+        };
+        let identity = crate::model::transform::Transform2d::IDENTITY;
+        let kept = to(g[0], Some((g[1], identity)));
+        s.partitions[p].soft_references = vec![to(g[3], None), kept, to(g[0], Some((g[3], identity)))];
+        s.erase_g(g[3]);
+        assert_eq!(s.partitions[p].soft_references, [kept]);
     }
 
     #[test]

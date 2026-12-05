@@ -556,7 +556,7 @@ impl<F: Application> System<F> {
     ///   partition (+2428, +2448, +2452, and +2456), which the resolve does not read (notes section 119.6).
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
     ///
-    /// With option 10180 (`FCHAIN_SOLVING`) on, [`Self::chain_finder_find`] runs after the second abort test. The
+    /// With [`Self::chain_solving`], [`Self::chain_finder_find`] runs after the second abort test. The
     /// function does three abort tests (0x64ec23, 0x64efdc, and 0x64f123): after `prune_overconstrained`, after the
     /// drag steps, and at the end (step 18).
     ///
@@ -611,11 +611,20 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
-        if self.globals.options.flag(keys::CHAIN_SOLVING) {
+        if self.chain_solving(p) {
             self.chain_finder_find(p);
         }
         // Step 18: the third abort test (0x64f123). The result is `true` if no abort occurs.
         !self.user_abort(false)
+    }
+
+    /// `DCM2_idimension_system::chain_solving()` (0x2d98d0): option 10180 (`FCHAIN_SOLVING`, the manager function
+    /// 0x68b980) is on, and the mode of the partition is not 2 (`DCM_RELAXATION_SOLVE`). Measured with `gdb` in
+    /// `api_2016_30`: the drag of `DCM_old_transform_and_evaluate3` in the mode 2 calls no function of the chain
+    /// finder. O(1).
+    #[must_use]
+    pub fn chain_solving(&self, p: Id<Partition>) -> bool {
+        self.globals.options.flag(keys::CHAIN_SOLVING) && self.partitions[p].mode != 2
     }
 
     /// `DCM2_idimension_system::pre_resolve()` (0x864d40, notes section 31.2, step 5). O(1) for the slice.
@@ -1284,6 +1293,21 @@ mod tests {
 
     /// One dimension of a model: the application id, the type, the value, and the two geometry ids.
     type Dim = (usize, DType, f64, usize, usize);
+
+    #[test]
+    fn the_chain_finder_needs_the_option_and_a_mode_other_than_2() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.globals.options.set_key(keys::CHAIN_SOLVING, 0, || false);
+        s.partitions[main].mode = 1;
+        assert!(!s.chain_solving(main));
+        s.globals.options.set_key(keys::CHAIN_SOLVING, 1, || false);
+        assert!(s.chain_solving(main));
+        s.partitions[main].mode = 2;
+        assert!(!s.chain_solving(main));
+        s.partitions[main].mode = 0;
+        assert!(s.chain_solving(main));
+    }
 
     /// A model of a scenario: the system and the g node of each application id.
     struct Model {

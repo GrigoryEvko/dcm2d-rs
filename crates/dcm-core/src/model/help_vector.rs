@@ -105,12 +105,13 @@ impl VectorEnd {
 
     /// `reset_for_compute()` (slot 23, 0x61bf80) in the apply-transforms state `state`: the same table as
     /// [`crate::model::help_parameter::HelpParameter::reset_for_compute`], with the vectors of the slots, +160 as the
-    /// reset state, and the byte +24. O(1).
-    pub fn reset_for_compute(&mut self, state: ApplyState) {
+    /// reset state, the byte +24, and the g2 globals byte +136 (`undone`). O(1).
+    pub fn reset_for_compute(&mut self, state: ApplyState, undone: bool) {
         reset_slots_for_compute(
             &mut self.help.slots,
             &mut self.reset_state,
             self.undo_for_dynamic,
+            undone,
             state,
         );
     }
@@ -209,7 +210,7 @@ mod tests {
     fn the_reset_follows_the_table_of_the_help_parameter() {
         // The state 1 moves slot 0 into slot 1.
         let mut end = solved();
-        end.reset_for_compute(ApplyState(1));
+        end.reset_for_compute(ApplyState(1), false);
         assert_eq!(
             (end.help.slots[0], end.help.slots[1], end.reset_state),
             (Vec2::ZERO, Vec2::new(1.0, -1.0), 0)
@@ -217,13 +218,13 @@ mod tests {
         // The state 4 negates slot 0 into slot 1 with xorpd: a zero becomes −0.0.
         let mut end = solved();
         end.help.slots[0] = Vec2::ZERO;
-        end.reset_for_compute(ApplyState(4));
+        end.reset_for_compute(ApplyState(4), false);
         assert_eq!(end.help.slots[1].x.to_bits(), 0x8000_0000_0000_0000);
         assert_eq!(end.reset_state, 0);
         // The state 5 copies slot 0 into slot 2, and the byte +24 writes zero into slot 2.
         let mut end = solved();
         end.undo_for_dynamic = true;
-        end.reset_for_compute(ApplyState(5));
+        end.reset_for_compute(ApplyState(5), false);
         assert_eq!(
             (end.help.slots[1], end.help.slots[2], end.reset_state),
             (Vec2::new(-1.0, 1.0), Vec2::ZERO, 1)
@@ -233,7 +234,7 @@ mod tests {
             let mut end = solved();
             end.reset_state = reset_state;
             let before = end;
-            end.reset_for_compute(ApplyState(state));
+            end.reset_for_compute(ApplyState(state), false);
             assert_eq!(end, before, "+160 = {reset_state} in the state {state}");
         }
     }

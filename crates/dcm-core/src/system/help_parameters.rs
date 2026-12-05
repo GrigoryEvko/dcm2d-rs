@@ -168,14 +168,14 @@ impl<F: Application> System<F> {
     /// For a help point bit with no help object (the dimension data of `new_dd_from_hps`, which keeps no end), and for
     /// the stops of [`Self::update_hp_cache`].
     pub(crate) fn reset_end_help_points(&mut self, v: VNode, i: usize, a1: bool, a2: bool) {
-        let state = self.globals.apply_state;
+        let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
         let data = self.data_mut(v);
         let mask = if let Some(end) = data.parameters[i].as_mut() {
             end.help.dword_32 = 0;
             if end.help.dword_28 == 1 {
                 return;
             }
-            end.help.reset_for_compute(state);
+            end.help.reset_for_compute(state, undone);
             end.mask &= !1;
             end.mask
         } else if let Some(end) = data.vectors[i].as_mut() {
@@ -183,7 +183,7 @@ impl<F: Application> System<F> {
             if end.dword_28 == 1 {
                 return;
             }
-            end.reset_for_compute(state);
+            end.reset_for_compute(state, undone);
             end.mask &= !1;
             end.mask
         } else {
