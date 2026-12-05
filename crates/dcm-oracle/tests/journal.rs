@@ -770,8 +770,16 @@ fn the_variable_and_equation_writers_agree_with_the_original() {
 
 /// Three small models for the writers of task C.1kh: two points with an EQUAL_RELATIVE_TRANSFORM each to one relative
 /// transform node, a PATTERNED_2D between a fixed point and a free point, and two points on a fixed ellipse with two
-/// p nodes and an EQUAL_PARAMETER of the p nodes.
-const TRANSFORM_MODELS: [&str; 3] = [
+/// p nodes and an EQUAL_PARAMETER of the p nodes, and a bi-scalable set of three points.
+const TRANSFORM_MODELS: [&str; 4] = [
+    r#"{"name":"xmit_bi_scalable_set","description":"A bi-scalable set of three points.","callbacks":["scaling_centre",
+    "scale_direction"],"geometry":[{"id":47,"point":[96.5,3.0]},{"id":48,"point":[99.5,3.0]},{"id":49,"point":[96.5,
+    5.0]},{"id":50,"set":{"type":"DCM_BI_SCALABLE_SET"}}],"dimensions":[{"id":51,"type":"DCM_DISTANCE","value":6.0,
+    "geometry":[47,48]},{"id":52,"type":"DCM_DISTANCE","value":3.0,"geometry":[47,49]}],"steps":[{"op":"add","id":47},
+    {"op":"add","id":48},{"op":"add","id":49},{"op":"add","id":50},{"op":"call","function":"DCM_move_to_set","args":[{
+    "node":47},{"node":50}]},{"op":"call","function":"DCM_move_to_set","args":[{"node":48},{"node":50}]},{"op":"call",
+    "function":"DCM_move_to_set","args":[{"node":49},{"node":50}]},{"op":"add","id":51},{"op":"add","id":52},{"op":
+    "re_evaluate","flag":1},{"op":"debug_xmit","n":0,"flush":1}]}"#,
     r#"{"name":"xmit_relative_transform","description":"Two pairs of points with a relative transform.","callbacks":[
     "relative_transform_transform"],"geometry":[{"id":15,"point":[99.0,21.0]},{"id":16,"point":[100.0,23.0]},{"id":17,
     "point":[102.0,21.0]},{"id":18,"point":[103.0,23.0]}],"patterns":[{"id":14,"type":"relative_transform","matrix":[
@@ -805,7 +813,8 @@ const TRANSFORM_MODELS: [&str; 3] = [
 /// RELATIVE_TRANSFORM_GEOMETRY` and `CLASS RELATIVE_TRANSFORM` (`write_relative_transform_node`, 0x341b10), the
 /// `CLASS EQUAL_RELATIVE_TRANSFORM` and `CLASS PATT2D_CONSTRAINT` blocks of `write_constraint` (0x33bde0), and the p
 /// nodes of the help points of `xmit_dnodes` (0x33dda0) with the `CLASS EQUAL_PARA_CONSTRAINT` after the other d
-/// nodes.
+/// nodes, and the `CLASS BI_SCALABLE_SET` with its scale direction and member tags (`write_bi_scalable_set`,
+/// 0x341600) after the member lists of `set_all_list_ints` (0x2b2430).
 #[test]
 fn the_relative_transform_pattern_2d_and_p_node_writers_agree_with_the_original() {
     compare_transmit_models(&TRANSFORM_MODELS);
