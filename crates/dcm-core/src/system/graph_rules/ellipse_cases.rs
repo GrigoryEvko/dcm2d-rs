@@ -144,23 +144,84 @@ impl<F: Application> System<F> {
     /// first part. O(b).
     ///
     /// 1. The first active COINCIDENT of `a` from the top ([`Self::coincident_d_node`]) gives `true` and its d node.
-    /// 2. Else the active PARAMETER_VALUE (46) bonds of `a` and of `g`: if one of the two stacks is empty, `false`.
+    /// 2. Else the stacks A and G of the active PARAMETER_VALUE (46) bonds of `a` and of `g`. If one of the two stacks
+    ///    is empty, the result is `false`. The second part gives no d node.
+    /// 3. Each bond h of A, in the sequence of the stack, whose d node is an internal equal parameter value
+    ///    (`an_internal_equal_parameter_value`, 0x40caa0): each bond k of G whose other node has the identity class
+    ///    of the other node of h, and whose d node is also an internal equal parameter value with the same size class
+    ///    (+544 of slot 77, `equal_size`), gives `true`.
+    /// 4. Each bond h of A with the other node C: the p node P of C and the d node of h (`parameter_node`, 0x854dc0)
+    ///    that is fixed (+248 is 0). Each bond k of G whose other node D has the identity class of C, with a fixed p
+    ///    node Q of D and the d node of k: slot 85 of the geometry of C (`parameter_values_equal`) with the values of
+    ///    P and Q (`DCM2_p_node::parameter_value`, 0x853440) gives `true` if it is `true`.
+    /// 5. Else `false`.
+    ///
+    /// O(b²) in the PARAMETER_VALUE bonds of the two nodes.
     ///
     /// # Panics
     ///
-    /// For two stacks of PARAMETER_VALUE bonds that are not empty: the internal equal parameter values
-    /// (`an_internal_equal_parameter_value`) and the parameter nodes come with task B.3.
+    /// For the panics of [`Self::p_node_parameter_value`] and [`Self::parameter_values_equal`].
     fn implied_coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> (bool, Option<Id<DNode>>) {
         if let Some(d) = self.coincident_d_node(a, g) {
             return (true, Some(d));
         }
-        if self.active_stack(a, PARAMETER_VALUE).is_empty() || self.active_stack(g, PARAMETER_VALUE).is_empty() {
+        let mut own = Vec::new();
+        self.store_active_bonds_of_kind(a, PARAMETER_VALUE, None, &mut own);
+        if own.is_empty() {
             return (false, None);
         }
-        panic!(
-            "the parameter values of DCM2_g_node::implied_coincident_to (0x5f28e0) in prune_ellipse_case_3 (0xa2ce90) \
-             come with task B.3"
-        )
+        let mut other = Vec::new();
+        self.store_active_bonds_of_kind(g, PARAMETER_VALUE, None, &mut other);
+        if other.is_empty() {
+            return (false, None);
+        }
+        let size_class = |d: Id<DNode>| self.internal_equal_parameter_class(d);
+        for &h in &own {
+            let Some(class) = size_class(self.bond_d(h)) else {
+                continue;
+            };
+            let curve = self.other_node(h);
+            let matched = other
+                .iter()
+                .any(|&k| self.same_identity(self.other_node(k), curve) && size_class(self.bond_d(k)) == Some(class));
+            if matched {
+                return (true, None);
+            }
+        }
+        let fixed_p = |g: Id<GNode>, h: Id<Bond>| {
+            self.g_parameter_node(g, self.bond_d(h))
+                .filter(|&p| self.p_nodes.nodes[p].fixed == crate::system::nodes::FixedState::FIXED)
+        };
+        for &h in &own {
+            let curve = self.other_node(h);
+            let Some(p) = fixed_p(curve, h) else { continue };
+            for &k in &other {
+                let partner = self.other_node(k);
+                if !self.same_identity(partner, curve) {
+                    continue;
+                }
+                let Some(q) = fixed_p(partner, k) else { continue };
+                let (v1, v2) = (self.p_node_parameter_value(p), self.p_node_parameter_value(q));
+                if self.parameter_values_equal(curve, v1, v2) {
+                    return (true, None);
+                }
+            }
+        }
+        (false, None)
+    }
+
+    /// The size class (+544 of slot 77, `equal_size`) of `d` if `d` is an internal equal parameter value
+    /// (`an_internal_equal_parameter_value`, 0x40caa0: the helper object +288 is not null and the type is 46), else
+    /// `None`. O(1).
+    fn internal_equal_parameter_class(&self, d: Id<DNode>) -> Option<i32> {
+        match self.d_nodes[d].equal {
+            Some(crate::system::equal_distance::EqualLink::Parameter { size, .. })
+                if self.d_nodes[d].kind == PARAMETER_VALUE =>
+            {
+                Some(self.equal_size(size).class)
+            }
+            _ => None,
+        }
     }
 
     /// Slot 58 (`DCM2_d_node::prune(14)`, 0x4145f0) of `d` in the ellipse cases: [`Self::prune_without_t_nodes`]

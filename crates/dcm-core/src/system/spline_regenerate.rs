@@ -455,7 +455,9 @@ impl<F: Application> System<F> {
         let index = computed_index(self.globals.apply_state);
         let q = &self.partitions[p];
         for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            // `DCM2_g_node_iter` (0x5f9970) walks the members of a set after the set, as in
+            // `restore_conic_and_spline_positions_list` (0x62e3f0).
+            for g in self.g_list_tree(list) {
                 match self.geometry(g).kind {
                     GeometryKind::SPLINE if self.split_original(g) == g => {
                         let copy = self.reload_curve(g);

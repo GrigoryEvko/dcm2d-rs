@@ -1171,16 +1171,34 @@ pub fn parametric_line_normal_tp(
     }
     let hl = ln_projected_point(help_parameter_point(curve, &out, ctx), line, ctx);
     let on_curve = help_parameter_point(curve, &out, ctx);
-    if jbe(globals.linear, (on_curve - hl).length().abs()) {
-        let (ok, p, t2) = parametric_projected_point(hl, out.parameter(state, true), curve, globals);
-        let section = ok
-            && !jbe(globals.linear, (hl - p).length().abs())
-            && super::points_lines::pp_lpa::zero_curvature_section(curve, out.parameter(state, true), t2, globals);
-        if section {
-            out.set_value(state, t2);
-        }
+    if jbe(globals.linear, (on_curve - hl).length().abs())
+        && let Some(t2) = has_linear_section(curve, &out, hl, globals)
+    {
+        out.set_value(state, t2);
     }
     Some((out, hl))
+}
+
+/// `has_linear_section(curve, hc, q, mg, &t)` (0x77df80, the part of `DCM2_parametric_normal_tp` after the test of the
+/// label 20): the parameter t₂ if the curve has a straight section from `hc.parameter(true)` to t₂, else `None`. O(k)
+/// in the iterations of the projection.
+///
+/// [`parametric_projected_point`] of `q` from `hc.parameter(true)` gives P and t₂. A failure gives `None`. L ≤ |q − P|
+/// (`comisd` with `jbe`, L of the manager globals +88) gives `None`. Else the result is t₂ if
+/// `DCM2_g_misc::zero_curvature_section(curve, hc.parameter(true), t₂)` (0x5d5b10) is `true`. The caller writes t₂ with
+/// slot 30 (`set_value`) of hc.
+///
+/// # Panics
+///
+/// For the panics of the projection and of `zero_curvature_section`.
+#[must_use]
+pub fn has_linear_section(curve: &BondGeometry, hc: &HelpParameter, q: Vec2, globals: &BondGlobals) -> Option<f64> {
+    let state = globals.view.state;
+    let (ok, p, t2) = parametric_projected_point(q, hc.parameter(state, true), curve, globals);
+    let section = ok
+        && !jbe(globals.linear, (q - p).length().abs())
+        && super::points_lines::pp_lpa::zero_curvature_section(curve, hc.parameter(state, true), t2, globals);
+    section.then_some(t2)
 }
 
 /// `BH_bracket_parameter` of the limits of a curve in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
@@ -1514,9 +1532,18 @@ pub fn spline_relaxed_hps(
         data.parameters[is].is_some(),
         "DCM2_help_parameter::new_vector in relaxed_hps (0x6fbcb0) of a spline end comes with task B.3"
     );
+    // `DCM2_gm_normal_tp` (0x5d0780) of a point first is `point_turning_point`, which goes to the turning point of the
+    // spline as `DCM2_gm_turning_point` does.
+    let normal =
+        data.kind == crate::model::kinds::ConstraintKind::NORMAL && (spline_first || other.kind != GeometryKind::POINT);
     assert!(
-        data.kind != crate::model::kinds::ConstraintKind::NORMAL,
+        !normal || matches!(other.kind.0, 0 | 1 | 2 | 12),
         "DCM2_parametric_normal_tp (0x783620) of relaxed_hps (0x6fbcb0) comes with task B.3"
+    );
+    assert!(
+        !(normal && matches!(other.kind.0, 2 | 12)) || globals.accuracy > other.radius(ctx),
+        "the circle case of DCM2_parametric_normal_tp (0x783620) of relaxed_hps (0x6fbcb0) with ellipse_normal_tp \
+         (0x782540) and DCM2_pa_ell_ntp_data comes with task B.3"
     );
     assert!(
         matches!(other.kind.0, 0 | 1 | 2 | 12),
@@ -1541,6 +1568,16 @@ pub fn spline_relaxed_hps(
     let mut hs_out = HelpParameter::new(false);
     let mut ho_out = HelpVector::default();
     let t0 = hs.parameter(state, true);
+    if normal {
+        let ok = spline_normal_tp(spline, &hs, other, limits, &mut hs_out, &mut ho_out, globals);
+        return SplineRelaxedHps {
+            spline: hs,
+            other: ho,
+            spline_out: hs_out,
+            other_out: ho_out,
+            ok,
+        };
+    }
     let ok = match other.kind {
         GeometryKind::POINT => {
             ho_out.new_vector(other.value(ctx));
@@ -1584,6 +1621,71 @@ pub fn spline_relaxed_hps(
         spline_out: hs_out,
         other_out: ho_out,
         ok,
+    }
+}
+
+/// `DCM2_parametric_normal_tp(spline, hs, other, ho, hs′, ho′, nr)` (0x783620) of `relaxed_hps` (0x6fbcb0) for a
+/// spline and a point, a line, or a circle with a radius less than Lg (g2 globals +88). The result is the result of
+/// the original (`false` for 0). O(k) in the iterations of the solves.
+///
+/// `DCM2_gm_normal_tp` (0x5d0780) comes here with the spline first in the two orders, except a point first: a line
+/// first goes to its case 1, which calls the function again with the line second, and a circle first goes to
+/// `circle_normal_tp` (0x5cf9d0), which calls it again with the spline first. With t₀ = `hs.parameter(true)`:
+///
+/// - A point (the case 0): ho′ gets the point (slot 50 with `true`).
+/// - A circle with a radius r with Lg > r (the case 2 or 12): ho′ gets the centre (slot 53 with `true`).
+/// - In these two cases (the label 16): [`parametric_projected_point`] of `ho′.vector(true)` from t₀ gives t, and hs′
+///   gets `new_parameter(t)` (slot 8). A failed projection gives the result 0, after the writes.
+/// - A line (the case 1): [`parametric_line_normal_tp`], which also does the test of the label 20.
+///
+/// The label 20 for a point and a circle: if L ≤ |hs′.vector(true) − ho′.vector(true)| (`comisd` with `jbe`), the
+/// spline (the type 5) gets [`has_linear_section`] of `ho′.vector(true)`, and a section gives hs′ `set_value(t₂)`
+/// (slot 30). The other end has no section. The result is 1.
+///
+/// # Panics
+///
+/// For the other types and for a circle with Lg ≤ r (the caller stops first), and for the panics of the solves.
+fn spline_normal_tp(
+    spline: &BondGeometry,
+    hs: &HelpParameter,
+    other: &BondGeometry,
+    limits: ParametricLimits,
+    hs_out: &mut HelpParameter,
+    ho_out: &mut HelpVector,
+    globals: &BondGlobals,
+) -> bool {
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let t0 = hs.parameter(state, true);
+    match other.kind {
+        GeometryKind::LINE => match parametric_line_normal_tp(spline, hs, other, limits, globals, *hs_out) {
+            Some((out, v)) => {
+                *hs_out = out;
+                ho_out.new_vector(v);
+                true
+            }
+            None => false,
+        },
+        GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            ho_out.new_vector(other.value(ctx));
+            let q = ho_out.vector(state, true);
+            let (ok, _, t) = parametric_projected_point(q, t0, spline, globals);
+            hs_out.new_parameter(t, limits, globals.epsilon);
+            if !ok {
+                return false;
+            }
+            let p = help_parameter_point(spline, hs_out, ctx);
+            if jbe(globals.linear, (p - q).length().abs())
+                && let Some(t2) = has_linear_section(spline, hs_out, q, globals)
+            {
+                hs_out.set_value(state, t2);
+            }
+            true
+        }
+        kind => panic!(
+            "DCM2_parametric_normal_tp (0x783620) of a spline and the geometry type {} is not in the port",
+            kind.0
+        ),
     }
 }
 
