@@ -122,7 +122,7 @@ impl Help {
     fn point(&self, g: &BondGeometry, view: &ViewContext) -> Vec2 {
         match self {
             Self::Vector(h) => h.vector(view.state, true),
-            Self::Parameter(h) if g.kind == GeometryKind::SPLINE => {
+            Self::Parameter(h) if is_parametric_curve(g.kind) => {
                 crate::construct::spline_root::help_parameter_point(g, h, view)
             }
             Self::Parameter(h) => help_parameter_point(g, h, view),
@@ -131,7 +131,11 @@ impl Help {
 }
 
 /// [`relaxed_hps`] for each pair of ends: the four help points h1 to h4, and the result (`false` for 0). O(1), plus
-/// the projections of an ellipse.
+/// the projections of a curve.
+///
+/// A parametric curve, a conic, or a spline at one end ([`is_parametric_curve`]) goes to
+/// [`crate::construct::spline_root::spline_relaxed_hps`]: `DCM2_gm_turning_point` sends each of the three types to
+/// `DCM2_parametric_turning_point` (0x781de0) with the curve first.
 ///
 /// # Panics
 ///
@@ -143,12 +147,12 @@ fn any_relaxed_hps(
     globals: &BondGlobals,
     linear: f64,
 ) -> ([Help; 4], bool) {
-    if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
-        let first = g1.kind == GeometryKind::SPLINE;
+    if is_parametric_curve(g1.kind) || is_parametric_curve(g2.kind) {
+        let first = is_parametric_curve(g1.kind);
         let (spline, other) = if first { (g1, g2) } else { (g2, g1) };
         assert!(
-            other.kind != GeometryKind::SPLINE,
-            "relaxed_hps (0x6fbcb0) of two splines comes with task B.3"
+            !is_parametric_curve(other.kind),
+            "relaxed_hps (0x6fbcb0) of two parametric curves comes with task B.3"
         );
         let r = crate::construct::spline_root::spline_relaxed_hps(data, first, spline, other, globals);
         let (hs, ho, hs_out, ho_out) = (
@@ -171,6 +175,15 @@ fn any_relaxed_hps(
     let (mut h3, mut h4) = (new_help_point(g1), new_help_point(g2));
     let ok = relaxed_hps(data, g1, g2, [&mut h1, &mut h2, &mut h3, &mut h4], globals, linear);
     ([h1, h2, h3, h4].map(Help::Vector), ok)
+}
+
+/// Return `true` for the curves that `DCM2_gm_turning_point` sends to `DCM2_parametric_turning_point` (0x781de0) with
+/// the curve first: a parametric curve of the application (the type 4), a conic (5), and a spline (6). O(1).
+fn is_parametric_curve(kind: GeometryKind) -> bool {
+    matches!(
+        kind,
+        GeometryKind::PARAMETRIC | GeometryKind::CONIC | GeometryKind::SPLINE
+    )
 }
 
 /// Return `true` for an ellipse (the type 3) and for an offset of an ellipse (the type 19). O(1).
@@ -358,11 +371,12 @@ fn ellipses_normal_relaxed_hps(
 /// - A line: the direction (slot 52 with `true` and `true`).
 /// - Each other type: `D3U_vec2::normalised` of the first derivative of the curve (slot 61 with `transformed`, the
 ///   side 2, and no other output) at `hp.parameter(true)` (slot 4). The port has this branch for an ellipse
-///   ([`BondGeometry::ellipse_evaluator`]) and a spline ([`BondGeometry::spline_evaluator`]).
+///   ([`BondGeometry::ellipse_evaluator`]), and for a parametric curve, a conic, and a spline
+///   ([`crate::construct::spline_root::curve_tangent`]).
 ///
 /// # Panics
 ///
-/// For the derivative of a curve that is not an ellipse or a spline, or of a copy of an ellipse (task B.3).
+/// For the derivative of an other curve, or of a copy of an ellipse (task B.3).
 fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
     match g.kind {
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
@@ -377,13 +391,12 @@ fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
             let t = h.parameter(view.state, true);
             g.ellipse_evaluator(view, t, true).first.normalised()
         }
-        GeometryKind::SPLINE => {
+        kind if is_parametric_curve(kind) => {
             let Help::Parameter(h) = hp else {
-                unreachable!("the help point of a spline is a help parameter")
+                unreachable!("the help point of a parametric curve is a help parameter")
             };
             let t = h.parameter(view.state, true);
-            let side = crate::construct::spline_root::PN_DEFAULT;
-            g.spline_evaluator(view, t, true, side).first.normalised()
+            crate::construct::spline_root::curve_tangent(g, view, t).normalised()
         }
         _ => panic!(
             "the derivative of the geometry type {} in direction_at_hp (0x6f6ef0) comes with task B.3",
@@ -435,7 +448,7 @@ impl<F: Application> System<F> {
         let linear = self.globals.resolutions.linear;
         let [n1, n2] = node.bonds.map(|h| self.bonds[h].g_node);
         let (g1, g2) = (self.bond_geometry(n1), self.bond_geometry(n2));
-        let curve = |g: &BondGeometry| g.kind == GeometryKind::SPLINE || is_ellipse_like(g.kind);
+        let curve = |g: &BondGeometry| is_parametric_curve(g.kind) || is_ellipse_like(g.kind);
         if curve(&g1) || curve(&g2) {
             self.assert_no_satisfied_reads(d);
         }
