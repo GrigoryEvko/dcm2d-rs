@@ -1573,6 +1573,11 @@ impl<F: Application> System<F> {
     /// A minimum (+356) also selects the resolutions, but only with a row in the list +344 of the dependence rows
     /// (`make_dependence_row`, the type 15 of `d_node_row`). Slot 384 of a dependence row (0x6cf6e0) gives `true`,
     /// and its row number is −1, thus the walk does not read it.
+    ///
+    /// The row of a linear equation (`DCM2_equation_row`) uses [`Self::equation_row_solved`]. The row of a
+    /// non-linear equation (`DCM2_nl_equation_row`) has the slot 384 of `DCM2_parameter_row` (0x6cf4d0): `tol1 >
+    /// |r|` (`comisd` with `seta`), with no accuracy factor. Measured with `gdb` in the `wide` model 18317: the
+    /// residual 5.77e-15 of a non-linear row with a_lin 4.3e-15 is not solved, and the loop does one more step.
     #[must_use]
     pub fn check_convergence(&self, s: &Subdiagram, r: &[f64], strict: bool) -> bool {
         let res = &self.globals.resolutions;
@@ -1628,9 +1633,17 @@ impl<F: Application> System<F> {
         // The equation rows are in the same list. The test has no side effect, thus the order does not change the
         // result.
         for (index, &e) in s.equations.iter().enumerate() {
-            if let Ok(row) = usize::try_from(s.nl_rows[index])
-                && !self.equation_row_solved(e, r[row], tol1, tol2)
-            {
+            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
+                continue;
+            };
+            // `process_for_compute` (0xac8e20) makes a `DCM2_nl_equation_row` (vtable 0xde9a98) for a non-linear
+            // equation (slot 1248). Its slot 384 is 0x6cf4d0: `tol1 > |r|`, with no accuracy factor.
+            let solved = if self.e_nodes[e].equation.kind == crate::system::e_node::EType::NON_LINEAR {
+                tol1 > r[row].abs()
+            } else {
+                self.equation_row_solved(e, r[row], tol1, tol2)
+            };
+            if !solved {
                 return false;
             }
         }
