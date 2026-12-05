@@ -419,7 +419,9 @@ impl<F: Application> System<F> {
     ///
     /// After the refresh, the listed nodes of a partition on the stack, and the listed nodes with part children, go
     /// to [`Self::listed_by_partition`] (0x69f97b thru 0x69f9c9). With at least one such node, the manager byte +56 is
-    /// 0 during the solves.
+    /// 0 during the solves. The test "on the stack" is the flag that the walk of the partition list (the stack with
+    /// no partition list) sets on each partition that it pushes. `get_active_partitions` (the stack of a partition
+    /// list) sets no flag, thus with a partition list only the listed nodes with part children stay.
     fn re_evaluate_internal(
         &mut self,
         partitions: Option<&[Id<GNode>]>,
@@ -468,6 +470,11 @@ impl<F: Application> System<F> {
         // not change since a solve with the same arguments stays out of the stack, and counts as incremental. A
         // partition list gives its own stack with no skip.
         let mut skipped = 0;
+        // The flag of the stack: only the walk of the partition list sets it (`set_flag` at 0x69f6f4). The stack of
+        // `get_active_partitions` (0x69f817) has no flag, thus the test at 0x69f91b thru 0x69f931 keeps only the
+        // listed nodes with part children (api 3843: the pattern of `DCM_re_evaluate_partitions(2, …, 1, pattern)`
+        // gives no depth in the original).
+        let flagged = !matches!(partitions, Some(listed) if !listed.is_empty());
         let stack = match partitions {
             Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
             _ => {
@@ -484,16 +491,18 @@ impl<F: Application> System<F> {
             }
         };
         self.unlock_partition_statuses(&stack);
-        let result = self.re_evaluate_stack(&stack, skipped, nodes, flag, mode);
+        let result = self.re_evaluate_stack(&stack, flagged, skipped, nodes, flag, mode);
         self.lock_partition_statuses(&stack);
         result
     }
 
     /// The steps of [`Self::re_evaluate_internal`] on the stack: the last commands, the refresh, the solves, and the
-    /// output. `skipped` is the count of the partitions that stay out of the stack.
+    /// output. `flagged` tells if the partitions of the stack have the flag of the walk (refer to
+    /// [`Self::re_evaluate_internal`]). `skipped` is the count of the partitions that stay out of the stack.
     fn re_evaluate_stack(
         &mut self,
         stack: &[Id<Partition>],
+        flagged: bool,
         skipped: usize,
         nodes: &[Id<GNode>],
         flag: bool,
@@ -509,7 +518,9 @@ impl<F: Application> System<F> {
         let kept: Vec<Id<GNode>> = nodes
             .iter()
             .copied()
-            .filter(|&g| stack.contains(&self.partition_of(g)) || !self.g_nodes[g].part_children.is_empty())
+            .filter(|&g| {
+                (flagged && stack.contains(&self.partition_of(g))) || !self.g_nodes[g].part_children.is_empty()
+            })
             .collect();
         let lists = self.listed_by_partition(stack, &kept);
         let byte_56 = self.depths_from_driving;
