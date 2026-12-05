@@ -215,7 +215,13 @@ impl<F: Application> System<F> {
                     let r = self.globals.resolutions;
                     if self.all_coincident_to(v, c)
                         || implied.flagged.contains(&c)
-                        || !geometries_coincident(&solved, &self.bond_geometry(c), r.linear, r.angular, &view)
+                        || !geometries_coincident(
+                            &solved,
+                            &self.bond_geometry(c),
+                            r.linear,
+                            r.angular,
+                            &self.bond_globals(),
+                        )
                     {
                         continue;
                     }

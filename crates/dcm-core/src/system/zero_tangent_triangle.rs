@@ -354,14 +354,14 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`geometries_coincident`].
     fn nodes_coincident(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
         let r = self.globals.resolutions;
         geometries_coincident(
             &self.bond_geometry(g1),
             &self.bond_geometry(g2),
             r.linear,
             r.angular,
-            &view,
+            &globals,
         )
     }
 

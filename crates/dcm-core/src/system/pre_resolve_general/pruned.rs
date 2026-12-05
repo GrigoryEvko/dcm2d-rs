@@ -387,7 +387,7 @@ impl<F: Application> System<F> {
             ConstraintKind::COINCIDENT => {
                 if let Some((f1, f2)) = fixed_sets() {
                     let (g1, g2) = (self.bond_geometry(f1), self.bond_geometry(f2));
-                    return geometries_coincident(&g1, &g2, r.linear, r.angular, &view).then_some(None);
+                    return geometries_coincident(&g1, &g2, r.linear, r.angular, &self.bond_globals()).then_some(None);
                 }
                 self.coincident_d_node(a1, a2).map(Some)
             }
