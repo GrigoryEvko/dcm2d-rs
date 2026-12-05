@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
             && matches!(merged, FcState::Defined | FcState::Fixed | FcState::Frozen);
         let (geometry, solved, value) = {
             let c = &self.type_classes.classes[a1];
-            (c.constrained_geometry, c.solved, c.scalar_value)
+            (c.constrained_geometry, c.solved.clone(), c.scalar_value)
         };
         let c = &mut self.type_classes.classes[this];
         c.state = merged;
@@ -278,8 +278,8 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// [`IDENTICAL_GEOMETRIES_MARK`] for a view or a compare that the port does not have (for example the spline of
-    /// 16385, or a part child). The make of the type classes marks the tables for it.
+    /// [`IDENTICAL_GEOMETRIES_MARK`] for a view or a compare that the port does not have (for example a rational
+    /// spline of 16385, or a part child). The make of the type classes marks the tables for it.
     ///
     /// # Panics
     ///
