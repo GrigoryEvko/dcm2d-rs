@@ -1597,8 +1597,8 @@ impl<F: Application> System<F> {
     /// geometry ([`PARAMETRIC_TYPES`]) increments the second count (a5), if the caller gives one, and goes to
     /// [`Self::box_parametric`]. Only `update_number_size` (0xabd160) gives the second count. A line adds nothing.
     ///
-    /// Slot 304 (`rigid_copy_base`, 0x31d7c0) of a plain `DCM2_g_node` gives null, and the port has no copy node. Thus
-    /// `box_copy_parametric` (0xaa8f00) does not run. The flagged d nodes of the callers are the d nodes of the v
+    /// Slot 304 (`a_copy_g_node`) of a plain `DCM2_g_node` gives 0 (0x31d7c0), thus `box_copy_parametric` (0xaa8f00)
+    /// runs only for a copy node, which stops by name (task C.1kj). The flagged d nodes of the callers are the d nodes of the v
     /// records (slot 65, `actual_d_node`, of each record with slot 3, `a_d_node`).
     ///
     /// A set (the type bits 0x4000380) first boxes each of its members (slot 26) with this function. The types of a set
@@ -1638,6 +1638,10 @@ impl<F: Application> System<F> {
             if let Some(count) = parametric {
                 *count += 1;
             }
+            assert!(
+                self.g_nodes[g].copy_of.is_none(),
+                "DCM2_subdiagram::box_copy_parametric (0xaa8f00) of a copy node comes with task C.1kj"
+            );
             self.box_parametric(s, g, bbox);
         } else if bit & BOXED_TYPES != 0 {
             *boxed += 1;
