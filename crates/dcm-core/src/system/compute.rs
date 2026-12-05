@@ -1425,15 +1425,19 @@ impl<F: Application> System<F> {
     /// The transform of a partner for the propagation onto a geometry: `DCM2_geometry::transform_for_propagation_onto`
     /// (0x5bca70), with `this` the geometry of `partner` and `a1` the geometry of `me`. The function writes `p`.
     ///
-    /// The manager globals byte +33 (the PGM path) and the g2 byte +136 are 0 in the slice. v is the slot S(state).
-    /// For the states 4, 5, 8, and 13 (0x2130), when bit 0 of the byte +372 of `me` is clear:
+    /// The manager globals byte +33 (the PGM path) is 0 in the slice. v is the slot S(state). For the states 4, 5, 8,
+    /// and 13 (0x2130), when bit 0 of the byte +372 of `me` is clear and the g2 globals byte +136
+    /// ([`super::Globals::prepare_undone`]) is clear:
     ///
     /// 1. `apply_rigid_transform(partner, me, partner +344, me +344)` (0x5bc7c0) gives `false` if `me` has no +344.
     ///    Then `p` becomes the identity. Else, it gives `true`, and `p` becomes a copy of +344 of `me`. Only the
     ///    ellipse test can give `false` in that case.
     /// 2. `p` becomes `slot 1 ∘ p`, then `slot v ∘ p`, with the slots of the partner.
     ///
-    /// In the other states, and with a set bit 0 of +372, `p` becomes a copy of slot v of the partner.
+    /// In the other states, with a set bit 0 of +372, and with the byte +136 set, `p` becomes a copy of slot v of the
+    /// partner. Measured with `gdb` in the api model 390: in the `DCM_old_re_evaluate_sr` after a solve, the point
+    /// #19 on the ellipse #8 gets the average of the slots 0 of its two partners, thus the rotation of the ellipse
+    /// over 2, and the read of the state 4 (slot 0 ∘ slot 1) of the point stays the identity.
     ///
     /// # Panics
     ///
@@ -1444,7 +1448,7 @@ impl<F: Application> System<F> {
         let pg = self.geometry(partner);
         let mg = self.geometry(me);
         let slot = pg.slots.slots[state.slot()];
-        if !state.composes_with_slot_1() || mg.flags_372 & 1 != 0 {
+        if !state.composes_with_slot_1() || mg.flags_372 & 1 != 0 || self.globals.prepare_undone {
             p.copy_from(&slot);
             return;
         }
