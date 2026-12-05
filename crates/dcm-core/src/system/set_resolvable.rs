@@ -53,6 +53,8 @@ struct Counts {
     rows: i32,
     /// v55: the angles
     angles: i32,
+    /// The set of the walk, for `line_set_resolvable`
+    set: Option<Id<GNode>>,
 }
 
 /// The counts after the walk of the angles (decompiled lines 302 thru 382), or the counts of the walk of the members
@@ -108,20 +110,22 @@ impl<F: Application> System<F> {
     ///    angle (slot 204, `angle(false)`) counts as an angle, and each other bond needs
     ///    `splittable_geometry(m, false)` (else 0), and adds its rows (slot 64, `n_constraints`) to the rows. S becomes
     ///    the result of `splittable_geometry`.
-    /// 4. Internal constraints of m (slot 200) give 0. With S, m becomes a part: a new part, or the part that is
-    ///    splitting equivalent to it.
+    /// 4. Internal constraints of m (slot 200) give 0. With S, m becomes a part ([`Self::add_set_part`]): a new part, or
+    ///    the part that is equivalent to it. A third part with rows stops the walk with its code.
     ///
     /// With at most two parts and an angle, the walk of the angles ([`Self::rigid_set_angle_walk`]) changes the counts.
     /// Then the counts select the code: refer to [`Self::rigid_set_code`]. The s index of the set gets the case 4.
     ///
     /// # Panics
     ///
-    /// For two splitting equivalent parts, for a third part with rows, and where [`Self::rigid_set_code`] panics: task
-    /// C.1gm.
+    /// Where [`Self::rigid_set_code`] panics: task C.1gm.
     pub(crate) fn rigid_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         let set_free = self.g_nodes[set].fixed == FixedState::FREE;
         let p = self.partition_of(set);
-        let mut c = Counts::default();
+        let mut c = Counts {
+            set: Some(set),
+            ..Counts::default()
+        };
         for m in self.set_members(set) {
             if self.unresolved_offsets(m) {
                 return 0;
@@ -191,7 +195,10 @@ impl<F: Application> System<F> {
             if !part {
                 continue;
             }
-            self.add_set_part(&mut c, m, free, set_free);
+            if let Some(code) = self.add_set_part(&mut c, m, free, set_free) {
+                self.set_s_index_case(set, SIndexCase::LARGE);
+                return code;
+            }
         }
         // `LABEL_17`: v13 of the decompiled function.
         let few_parts = if set_free {
@@ -281,22 +288,138 @@ impl<F: Application> System<F> {
         super::failure::rig::geometries_concentric(&ga, &gb, self.globals.linear_accuracy, &view)
     }
 
-    /// Step 4 of [`Self::rigid_set_resolvable`]: the member `m` becomes a part (`LABEL_112`). O(1).
+    /// Step 4 of [`Self::rigid_set_resolvable`]: the member `m` becomes a part (decompiled lines 227 thru 365). The
+    /// result is the code if the walk of the members stops here. O(1) and the equivalence tests.
     ///
-    /// # Panics
-    ///
-    /// For a part that is splitting equivalent to `m`, and for a third part with rows (`LABEL_57`): task C.1gm.
-    fn add_set_part(&self, c: &mut Counts, m: Id<GNode>, free: bool, _set_free: bool) {
-        if c.parts.iter().any(|&x| self.splitting_equivalent(m, x)) {
-            not_ported("a part that is splitting equivalent to a member");
+    /// 1. The parts from the first: a part that is splitting equivalent (`splitting_equivalent`) and geometrically
+    ///    equivalent ([`Self::set_part_geometrically_equivalent`]) to `m` takes `m`. Then a globally free part that
+    ///    `m` replaces, with `m` not globally free, adds 1 to the held count. A globally free `m` changes nothing.
+    /// 2. Else, with one part or none, `m` becomes a new part (`LABEL_112`), and the held count adds 1 if `m` is not
+    ///    globally free.
+    /// 3. Else (`LABEL_57`, two parts or more) the part count and the held count change as in step 2, but the array
+    ///    keeps its two parts. With rows (v59 more than 0), the walk stops: a set that is not free gives 0, and a free
+    ///    set gives the code of the counts at this point with no walk of the angles (`LABEL_60`, refer to
+    ///    [`Self::rigid_set_code`]).
+    fn add_set_part(&self, c: &mut Counts, m: Id<GNode>, free: bool, set_free: bool) -> Option<i32> {
+        let globally_free = |g: Id<GNode>| self.global_fixed_state(g) == 2;
+        for k in 0..c.parts.len() {
+            let part = c.parts[k];
+            if self.splitting_equivalent(m, part) && self.set_part_geometrically_equivalent(m, part) {
+                if !free {
+                    c.held += i32::from(globally_free(part));
+                    c.parts[k] = m;
+                }
+                return None;
+            }
         }
         c.part_count += 1;
         c.held += i32::from(!free);
         if c.parts.len() < 2 {
             c.parts.push(m);
-        } else if c.rows > 0 {
-            not_ported("a third part with rows");
+            return None;
         }
+        if c.rows <= 0 {
+            return None;
+        }
+        if !set_free {
+            return Some(0);
+        }
+        Some(self.rigid_set_code(c, &AngleWalk::none(c)))
+    }
+
+    /// `geometrically_equivalent(a, b)` (0x95c310, a static function of the set code) for two members of a set. O(1).
+    ///
+    /// The type t of `a` (more than 21 gives `false`) selects the test. The types of the mask 0x3C07F0 (4 thru 10 and
+    /// 18 thru 21) give `a == b`. The types 0, 2, and 12 give `DCM2_geometries_concentric(a, b, L, A)`, and the types 1
+    /// and 3 give `DCM2_geometry::identical(a, b, L, A, false)`, with L and A the g2 globals +88 and +96 (the linear
+    /// and the incremental accuracy). Each other type gives `false`.
+    fn set_part_geometrically_equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let Ok(t) = u32::try_from(self.geometry(a).kind.0) else {
+            return false;
+        };
+        if t > 21 {
+            return false;
+        }
+        let bit = 1u32 << t;
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.linear_accuracy, self.globals.incremental_accuracy);
+        if bit & 0x3C_07F0 != 0 {
+            a == b
+        } else if bit & 0x1005 != 0 {
+            super::failure::rig::geometries_concentric(&self.bond_geometry(a), &self.bond_geometry(b), linear, &view)
+        } else if bit & 0xA != 0 {
+            crate::construct::identical::identical(
+                &self.bond_geometry(a),
+                &self.bond_geometry(b),
+                linear,
+                angular,
+                false,
+                &view,
+            )
+        } else {
+            false
+        }
+    }
+
+    /// `DCM2_set_g_node::line_set_resolvable()` (0x95f370) of the rigid set `set`: 20 for a set of parallel lines and
+    /// one other geometry, else 0. O(m · b) in the members and their bonds.
+    ///
+    /// For each member m, from the head of the member list:
+    ///
+    /// 1. A fixed m (+140 is 0) that is not a line gives 0.
+    /// 2. An m with a really active bond (`no_really_active(true)` gives `false`: a bond that is not non-rigid and not
+    ///    between-fixed), or a fixed m, is tested. A line must be parallel (`DCM2_g_node::parallel`, 0x48d0b0) to the
+    ///    first such line. The first other geometry must not be directed (`DCM2_g_node::directed`, 0x591320), and each
+    ///    other geometry after it must be splitting equivalent and geometrically equivalent to it. Else 0.
+    ///
+    /// With no such other geometry, the result is 0. Else the offset base (slot 13 of the node data +120,
+    /// `offset_root`) of that geometry with a type of 4 thru 6 gives 0, and each other type gives 20.
+    fn line_set_resolvable(&self, set: Id<GNode>) -> i32 {
+        let mut line: Option<Id<GNode>> = None;
+        let mut other: Option<Id<GNode>> = None;
+        for m in self.set_members(set) {
+            let fixed = self.g_nodes[m].fixed.0 == 0;
+            let is_line = self.geometry(m).kind == GeometryKind::LINE;
+            if fixed && !is_line {
+                return 0;
+            }
+            if self.no_really_active_rigid(m) && !fixed {
+                continue;
+            }
+            if is_line {
+                match line {
+                    Some(l) if !self.g_parallel(l, m) => return 0,
+                    Some(_) => {}
+                    None => line = Some(m),
+                }
+            } else if let Some(o) = other {
+                if !(self.splitting_equivalent(o, m) && self.set_part_geometrically_equivalent(o, m)) {
+                    return 0;
+                }
+            } else {
+                if self.directed(m) {
+                    return 0;
+                }
+                other = Some(m);
+            }
+        }
+        let Some(o) = other else { return 0 };
+        let base = self.offset_root(o);
+        if (4..=6).contains(&self.geometry(base).kind.0) {
+            0
+        } else {
+            20
+        }
+    }
+
+    /// `DCM2_g_node::no_really_active(g, true)` (0x5e44b0): `true` if each active bond of `g` (the first c bonds from
+    /// the head, with c the active count) is a non-rigid bond (`non_rigid_bond`) or has a between-fixed d node (bit 1
+    /// of +296). O(b) in the active bonds.
+    fn no_really_active_rigid(&self, g: Id<GNode>) -> bool {
+        self.active_bonds(g).into_iter().all(|h| {
+            let d = self.bonds[h].d_node;
+            self.non_rigid_bond(d) || self.d_nodes[d].flags & D_BETWEEN_FIXED != 0
+        })
     }
 
     /// The code of [`Self::rigid_set_resolvable`] after the walk of the members, with no walk of the angles
@@ -343,19 +466,16 @@ impl<F: Application> System<F> {
     ///   Else a part count of 1 before the walk gives 17 if `is_splittable_geometry(a, true)`, and 2 gives 0. With
     ///   angles, `splittable_with(a, b, true, true)` gives 19.
     /// - Each other count: `LABEL_138`, which gives 0 if an angle of the walk is not on a line (the flag v65\[0\]),
-    ///   else `line_set_resolvable`.
+    ///   else [`Self::line_set_resolvable`].
     ///
     /// # Panics
     ///
-    /// For `line_set_resolvable`, `is_splittable_geometry`, and `splittable_with` with angles: task
-    /// C.1gm.
+    /// For `is_splittable_geometry` and `splittable_with` with angles: task C.1gm.
     fn rigid_set_tail(&self, c: &Counts, w: &AngleWalk, last: bool, held: bool, no_rows: bool) -> i32 {
         // `LABEL_138`: with the flag "line set" (v65[0]) clear, `LABEL_126` gives 0.
-        let line_set_resolvable = || {
-            if w.line_set {
-                not_ported("line_set_resolvable")
-            }
-            0
+        let line_set_resolvable = || match c.set {
+            Some(set) if w.line_set => self.line_set_resolvable(set),
+            _ => 0,
         };
         match (w.part_count, w.angles) {
             (0, 0) if last && c.non_rigid == 0 => 4,

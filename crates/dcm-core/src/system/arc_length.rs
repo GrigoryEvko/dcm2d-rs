@@ -304,6 +304,42 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The arc length d node whose winding angle g node (+368) is `g`, or `None`. O(a) in the arc length d nodes.
+    #[must_use]
+    pub fn arc_length_of_angle_variable(&self, g: Id<GNode>) -> Option<Id<DNode>> {
+        self.arc_lengths
+            .iter()
+            .find_map(|(&d, data)| (data.angle_variable == Some(g)).then_some(d))
+    }
+
+    /// The step of `DCM2_arc_length_angle_g_node::reset_geometry_for_compute()` (slot 243, 0x284660) after the base
+    /// slot of a variable g node (`variable_g_reset_for_compute`). A node that is not the winding angle g node of an
+    /// arc length does nothing. O(a) in the arc length d nodes.
+    ///
+    /// 1. w is slot 179 (`DCM2_arc_length_d_node::winding_angle`, 0x283df0) of the arc length d node (the angle node
+    ///    +568): the winding angle (+344). The slot asks `winding_angle_start_value` (frustum slot 97) only with the
+    ///    manager globals byte +146 set, which is clear in a compute.
+    /// 2. s is `DCM2_variable::value(false)` of the scalar freedom: the start value. v is the value in the present
+    ///    state (`DCM2_variable_g_node::value`, 0xb7d720).
+    /// 3. If |s − w| or |v − w| is more than π, slot 369 (`set_value(w, 0, 1)`) gives the node the value w.
+    ///
+    /// Measured with `gdb` in the `wide` model of the seed 16732 (the first `DCM_re_evaluate`, the jiggled compute in
+    /// the state 12): the start value 5.0181818181818185 and the value 6.9 after the change of the radius to 0.4, with
+    /// w = π, give `set_value(π)`. The jiggle then starts from π, and the numerical resolve takes the angle
+    /// 0.6168092607204136.
+    pub(crate) fn arc_length_angle_reset_for_compute(&mut self, g: Id<GNode>) {
+        const PI: f64 = std::f64::consts::PI;
+        let Some(d) = self.arc_length_of_angle_variable(g) else {
+            return;
+        };
+        let w = self.arc_lengths[&d].winding_angle;
+        let start = self.variable_g_value_in(g, crate::model::view::ApplyState(0));
+        let value = self.variable_g_value_in(g, self.globals.apply_state);
+        if (start - w).abs() > PI || (value - w).abs() > PI {
+            self.variable_g_set_value_with(g, w, true);
+        }
+    }
+
     /// `DCM2_arc_length_d_node::DCM2_arc_length_d_node(null, g1, g2, g3, list, ad, false)` (0x2847a0): the plain d
     /// node of the type 31 on the points g1 and g2, then the circle g3 (+312) and its hx node (+304). O(n) in the
     /// application d nodes of g3.
@@ -1185,5 +1221,37 @@ mod tests {
         assert_eq!(s.public_variable(radius).start.to_bits(), 2.0_f64.to_bits());
         assert!(data.radius_node.is_some(), "the circle has no r node with a variable");
         assert_eq!(s.d_nodes[data.angle_node.expect("the angle d node")].kind.0, 1);
+    }
+
+    /// The winding angle g node of the construction of [`system`] with the transform `solved` in slot 0 (the solve),
+    /// after `reset_geometry_for_compute` in the jiggled state 12. Return the start value and the value in the state 12.
+    fn angle_after_reset(solved: f64) -> (f64, f64) {
+        use crate::model::view::ApplyState;
+        let (mut s, g, d) = system(3.0);
+        for &x in &g {
+            s.fix(x);
+        }
+        let main = s.main;
+        assert!(s.process_arc_length_dimensions(main));
+        let angle = s.arc_lengths[&d].angle_variable.expect("the winding angle g node");
+        assert_eq!(s.arc_length_of_angle_variable(angle), Some(d));
+        let start = s.public_variable(angle).start;
+        s.public_variable_mut(angle).set_value_in(ApplyState(1), start + solved);
+        s.globals.apply_state = ApplyState(12);
+        s.reset_geometry_for_compute(angle);
+        (start, s.public_variable(angle).value_in(ApplyState(12)))
+    }
+
+    #[test]
+    fn a_winding_angle_more_than_pi_from_the_winding_angle_of_the_d_node_takes_that_angle() {
+        // The start 3π/2 plus 4.0 is more than π from the winding angle π of the d node.
+        let (_, value) = angle_after_reset(4.0);
+        assert_eq!(value.to_bits(), DEFAULT_WINDING_ANGLE.to_bits());
+    }
+
+    #[test]
+    fn a_winding_angle_near_the_winding_angle_of_the_d_node_keeps_its_value() {
+        let (start, value) = angle_after_reset(1.0);
+        assert_eq!(value.to_bits(), (start + 1.0).to_bits());
     }
 }
