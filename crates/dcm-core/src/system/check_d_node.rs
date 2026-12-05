@@ -155,10 +155,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. The d node constructor (0x405980) with the plain dimension, the list +144 of `p`, and no application
     ///    pointer. `DCM2_encode_help_points` gives 0 with no callback: the application pointer is null and slot 19 of
-    ///    the dimension (0x37f5c0) gives 0.
+    ///    the dimension (0x37f5c0) gives 0. `DCM_check_dimension` gives a null dimension and its application pointer:
+    ///    the constructor is that of `add_d` (the callbacks of `DCM2_encode_help_points`), in the list +144.
     /// 2. Slot 39 (`just_constructed`), slot 52 (`activate(true)`), and `make_passive`.
     /// 3. Without `changed`, slot 50 (`update_cache(true)`). The plain dimension answers each read: refer to
-    ///    `update_data_cache`.
+    ///    `update_data_cache`. An application d node reads its callbacks.
     /// 4. [`Self::check_d_node`].
     /// 5. The dimension data loses its dimension (+136 of the data is null), and slot 21 (`erase`) deletes the d node.
     ///
@@ -168,8 +169,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 18 (`DCM2_normal_d_node`, 0x73ea00), for the application pointer of `DCM_check_dimension` (the d
-    /// node gets it and reads its callbacks, task C.1ek), and for the panics of [`Self::check_d_node`].
+    /// For the type 18 (`DCM2_normal_d_node`, 0x73ea00), and for the panics of [`Self::check_d_node`].
     pub(crate) fn idim_check(
         &mut self,
         p: Id<Partition>,
@@ -211,15 +211,17 @@ impl<F: Application> System<F> {
             kind != ConstraintKind::NORMAL,
             "the DCM2_normal_d_node (0x73ea00) of DCM2_idimension_system::check (0x2dcf90) comes with task CC.2"
         );
-        assert!(
-            !matches!(dimension, super::check::CheckDimension::App(_)),
-            "the d node with the application pointer of DCM_check_dimension in DCM2_idimension_system::check \
-             (0x2dcf90) comes with task C.1ek"
-        );
         let list = self.partitions[p].system_dimensions;
-        let d = self.construct_plain_d_node(g1, g2, kind, list);
-        // The `DCM2_dimension` of `DCM2_idim_sys_manager::check` (0x691b50): the value 0.0 at +16.
-        self.d_nodes[d].data.internal_source = Some(value);
+        let d = if let super::check::CheckDimension::App(ad) = dimension {
+            // `DCM_check_dimension` gives a null dimension and the application pointer: the constructor makes the
+            // dimension data of an application d node, with the callbacks of `DCM2_encode_help_points`.
+            self.new_d_node_in(list, ad, g1, g2, kind)
+        } else {
+            let d = self.construct_plain_d_node(g1, g2, kind, list);
+            // The `DCM2_dimension` of `DCM2_idim_sys_manager::check` (0x691b50): the value 0.0 at +16.
+            self.d_nodes[d].data.internal_source = Some(value);
+            d
+        };
         if let super::check::CheckDimension::Directed(vector) = dimension {
             self.d_nodes[d].data.internal_direction = Some(vector);
         }
@@ -280,8 +282,23 @@ impl<F: Application> System<F> {
     /// 3. The dimension data loses its dimension (+136 is null), and slot 21 (`erase`) deletes the r node. A system r
     ///    node sends no `erased_node`.
     pub(crate) fn idim_check_r(&mut self, p: Id<Partition>, kind: ConstraintKind, g: Id<GNode>, value: f64) -> i32 {
+        self.idim_check_r_with(p, kind, g, dcm_types::AppPtr::NULL, Some(value))
+    }
+
+    /// The temporary r node of `check_r` (0x2dd760) and of [`Self::idim_check_r`]: the r node constructor with the
+    /// application pointer `ad` and the value of the dimension (`None` for a null dimension), then the steps 2 and 3
+    /// of [`Self::idim_check_r`]. The constructor reads no callback, and the erase of a system r node sends no
+    /// `erased_node`. O(1) plus the jiggle.
+    pub(crate) fn idim_check_r_with(
+        &mut self,
+        p: Id<Partition>,
+        kind: ConstraintKind,
+        g: Id<GNode>,
+        ad: dcm_types::AppPtr,
+        value: Option<f64>,
+    ) -> i32 {
         let list = self.system_radius_list(p);
-        let r = self.insert_r_node(list, dcm_types::AppPtr::NULL, g, kind, Some(value));
+        let r = self.insert_r_node(list, ad, g, kind, value);
         let bond = self.r_nodes[r].bond;
         self.passify_radius_bond(bond);
         let result = self.check_r_node(p, r);

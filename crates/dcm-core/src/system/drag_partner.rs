@@ -662,6 +662,130 @@ impl<F: Application> System<F> {
         1
     }
 
+    /// `DCM2_g_node::unfix_line_unspecified(last, U)` (0x433930): the release of a line with the drag type 9 of
+    /// `old_transform_and_evaluate`. The result is 0, 1, or 2. O(b) in the bonds of the line and of its partner.
+    ///
+    /// A fixed line (+140 is 0) becomes free (`set_fixed_state(2, 0)`). With the internal status 11 the result is 0.
+    /// Else the line goes to the head of `U`, [`Self::make_drag_partner`] makes a line partner, and the result is 1.
+    /// The function does not call `angle_to_fixed`.
+    ///
+    /// A line that is not fixed:
+    ///
+    /// 1. A COINCIDENT of a point partner that is not resolved: the d node goes (slot 21). The g node of its first
+    ///    bond goes to the head of `U`, then the partner. The line has no partner (`set_partner(null)`), and the
+    ///    result is 2.
+    /// 2. Else a PARALLEL of the partner that is not resolved goes in the same way, and the partner becomes a point
+    ///    (`convert_line_to_point`, 0x42f5a0). Else the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the step 2: `convert_line_to_point` (0x42f5a0) of the partner comes with task T.4. Also where
+    /// [`Self::make_drag_partner`] panics.
+    pub fn unfix_line_unspecified(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            self.set_fixed_state(g, FixedState::FREE, 0);
+            if self.s_status(g) == 11 {
+                return 0;
+            }
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+            self.make_drag_partner(g, GeometryKind::LINE, true);
+            return 1;
+        }
+        let coincident = self.drag_partner_bond(g, ConstraintKind::COINCIDENT);
+        if let Some(d) = coincident {
+            let partner = self
+                .drag_partner(g)
+                .expect("the drag partner of a line with a partner bond");
+            if self.geometry(partner).kind == GeometryKind::POINT && !self.d_resolved(d) {
+                let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                self.erase_between_fixed(d);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, first, Some(unknown), None);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+                self.set_partner(g, None);
+                return 2;
+            }
+        }
+        let Some(parallel) = self
+            .drag_partner_bond(g, ConstraintKind::PARALLEL)
+            .filter(|&d| !self.d_resolved(d))
+        else {
+            return 0;
+        };
+        let first = self.bonds[self.d_nodes[parallel].bonds[0]].g_node;
+        self.erase_between_fixed(parallel);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, first, Some(unknown), None);
+        let partner = self
+            .drag_partner(g)
+            .expect("the drag partner of a line with a partner bond");
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+        self.convert_line_to_point(partner);
+        if let Some(d) = coincident {
+            self.set_splittable_state(partner, 1);
+            self.d_set_identity(d);
+            return 1;
+        }
+        // `calculate_roots(this, null, 0, 1, 0)`, then the identity bit of a new COINCIDENT of the partner.
+        self.calculate_roots(g, 1);
+        if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT) {
+            self.d_set_identity(d);
+        }
+        2
+    }
+
+    /// `DCM2_g_node::convert_line_to_point()` (0x42f5a0): the line partner `g` of a drag becomes a point. O(b) in the
+    /// bonds of `g`.
+    ///
+    /// 1. The position is slot 51 (`line_base_point(false)`) plus slot 52 (`line_direction(false, true)`) of the line,
+    ///    with no transform of a state. The original reads slot 52 first.
+    /// 2. The line geometry goes, and a new internal `DCM2_point` at that position takes its place.
+    /// 3. The node gets the identity class +2508 + 1 (+144), the parallel class 0 (+148), and the concentric class
+    ///    +2512 + 1 (+152), and the geometry gets the next creation number.
+    /// 4. `DCM2_dimension_data::replace_ref` of the d node of each bond writes the new geometry into the end of the
+    ///    dimension data. The port reads the geometry of an end through the bond, thus the step changes nothing.
+    ///    `DCM2_geometry::store_in_cache` has no positions cache in the port.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a line.
+    pub fn convert_line_to_point(&mut self, g: Id<GNode>) {
+        let GeometryValue::Line { point, direction } = self.bond_geometry(g).value else {
+            panic!("convert_line_to_point (0x42f5a0) of a g node that is not a line");
+        };
+        let position = point + direction.normalised();
+        let mut geometry = Geometry::new(GeometryKind::POINT, AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Point { position });
+        *self.geometry_mut(g) = geometry;
+        let p = self.partition_of(g);
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        plan.class_counts.0 += 1;
+        let (identity, concentric) = (plan.identity_count, plan.class_counts.0);
+        let node = &mut self.g_nodes[g];
+        node.identity_class = identity;
+        node.classes[0] = 0;
+        node.classes[1] = concentric;
+        self.set_creation_number(g);
+    }
+
+    /// `DCM2_d_node::set_identity()` (0x4070c0) for a COINCIDENT (the type 6): bit 0 of the flag word +296 is 1 if
+    /// slot 270 (`equal_dist`) of the two ends is not null, or if the geometry types of the two ends are the same
+    /// (the type 12 counts as 2). Other types do not change. O(1).
+    pub fn d_set_identity(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let class = |g: Id<GNode>| {
+            let kind = self.geometry(self.graph_node(g)).kind.0;
+            if kind == 12 { 2 } else { kind }
+        };
+        let same = (self.is_equal_dist(g1) && self.is_equal_dist(g2)) || class(g1) == class(g2);
+        let node = &mut self.d_nodes[d];
+        node.flags = (node.flags & !1) | u32::from(same);
+    }
+
     /// `DCM2_g_node::set_drag_partner_transform(type, T)` (0x430220): the partner moves to the node in the present
     /// view, which has the target transform in the slot of the state. The result is `true` if the node has a partner.
     /// O(1).
@@ -1180,6 +1304,38 @@ mod tests {
         let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);
         assert_eq!(order[..2], [partner, line]);
         assert_eq!(s.unfix_line_rotate(line, unknown), 0);
+    }
+
+    /// The drag type 9 of `old_transform_and_evaluate`: the first call frees the line and makes a line partner with no
+    /// `angle_to_fixed`. The second call erases the PARALLEL of the partner, and the partner becomes a point.
+    #[test]
+    fn unfix_line_unspecified_converts_the_partner_to_a_point() {
+        let (mut s, [_, line, _]) = drag_line();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        s.g_nodes[line].fixed = FixedState::FIXED;
+        assert_eq!(s.unfix_line_unspecified(line, unknown), 1);
+        assert_eq!(s.g_nodes[line].fixed, FixedState::FREE);
+        assert!(s.pos_only_allowed(line));
+        let partner = s.drag_partner(line).expect("a partner");
+        let coincident = s
+            .drag_partner_bond(line, ConstraintKind::COINCIDENT)
+            .expect("the COINCIDENT of the partner");
+        let (identity, concentric) = (
+            s.partitions[main].plan.identity_count,
+            s.partitions[main].plan.class_counts.0,
+        );
+        assert_eq!(s.unfix_line_unspecified(line, unknown), 1);
+        assert_eq!(s.drag_partner_bond(line, ConstraintKind::PARALLEL), None);
+        assert_eq!(s.geometry(partner).kind, GeometryKind::POINT);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(partner).value(&view), d3u::geom::Vec2::new(1.0, 2.5));
+        assert_eq!(s.g_nodes[partner].identity_class, identity + 1);
+        assert_eq!(s.g_nodes[partner].classes[..2], [0, concentric + 1]);
+        assert_eq!(s.g_nodes[partner].drag.map(|d| d.splittable), Some(1));
+        // A line and a point are not identical.
+        assert_eq!(s.d_nodes[coincident].flags & 1, 0);
+        assert_eq!(s.g_lists[unknown].head(), Some(partner));
     }
 
     #[test]
