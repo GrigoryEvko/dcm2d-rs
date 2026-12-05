@@ -12,16 +12,17 @@ use super::super::nodes::{DNode, GNode};
 use super::{SS_HELP_POINTS_NOT_SATISFIED, SS_NOT_SATISFIED, SS_SATISFIED};
 use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::{
-    dim_end_help_point, ellipse_circle_turning_point, ellipse_point_turning_point, help_parameter_point,
-    help_point_available_at, parameter_end_help_point,
+    dim_end_help_point, ellipse_circle_turning_point, ellipse_line_normal_tp, ellipse_point_turning_point,
+    help_parameter_point, help_point_available_at, parameter_end_help_point,
 };
+use crate::construct::ellipse_near::{ellipse_circle_normal_tp, ellipse_ellipse_ntp};
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::dimension_points::{HelpVector, gm_near_point, gm_projected_point};
 use crate::measure::turning_point::{TurningGlobals, TurningPoints, gm_normal_tp, gm_turning_point};
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::dimension::flags::NOT_NEGATIVE;
-use crate::model::help_parameter::HelpParameter;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 
 /// Option 10270 (`FMS_CHECK_HP`, default 1): a help point that is farther than L from its turning point gives
@@ -203,17 +204,14 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
     let first = is_ellipse_like(g1.kind);
     let (e, g) = if first { (g1, g2) } else { (g2, g1) };
     let (ie, ig) = if first { (0, 1) } else { (1, 0) };
-    assert!(
-        !is_ellipse_like(g.kind),
-        "relaxed_hps (0x6fbcb0) of two ellipses comes with task B.3"
-    );
+    let normal = data.kind == ConstraintKind::NORMAL;
+    if is_ellipse_like(g.kind) {
+        assert!(normal, "relaxed_hps (0x6fbcb0) of two ellipses comes with task B.3");
+        return ellipses_normal_relaxed_hps(data, g1, g2, globals);
+    }
     assert!(
         data.parameters[ie].is_some(),
         "the help parameter of DCM2_help_point::new_vector in relaxed_hps (0x6fbcb0) comes with task B.3"
-    );
-    assert!(
-        data.kind != ConstraintKind::NORMAL,
-        "DCM2_ellipse_normal_tp (0x4485a0) of relaxed_hps (0x6fbcb0) comes with task B.3"
     );
     let mut he = HelpParameter::new(false);
     parameter_end_help_point(data, ie == 0, &mut he, globals);
@@ -228,16 +226,22 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
     } else {
         *e
     };
-    match g.kind {
-        GeometryKind::POINT => ellipse_point_turning_point(&curve, &he, g, &mut he_out, &mut hg_out, globals),
-        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
-            ellipse_circle_turning_point(&curve, &he, g, &hg, &mut he_out, &mut hg_out, globals)
-        }
-        kind => panic!(
-            "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",
-            kind.0
-        ),
-    };
+    // `DCM2_gm_normal_tp` (0x5d0780) of a point first is `point_turning_point`, which goes to the turning point of the
+    // ellipse as `DCM2_gm_turning_point` does.
+    if normal && (first || g.kind != GeometryKind::POINT) {
+        ellipse_normal_tp(e, &he, g, &hg, &mut he_out, &mut hg_out, globals);
+    } else {
+        match g.kind {
+            GeometryKind::POINT => ellipse_point_turning_point(&curve, &he, g, &mut he_out, &mut hg_out, globals),
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+                ellipse_circle_turning_point(&curve, &he, g, &hg, &mut he_out, &mut hg_out, globals)
+            }
+            kind => panic!(
+                "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",
+                kind.0
+            ),
+        };
+    }
     let (he, hg, he_out, hg_out) = (
         Help::Parameter(he),
         Help::Vector(hg),
@@ -251,15 +255,114 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
     }
 }
 
+/// The stop of `DCM2_parametric_normal_tp` (0x783620), which an offset of an ellipse or a parametric curve gives in
+/// `DCM2_gm_normal_tp` (0x5d0780).
+fn parametric_normal_tp_stop() -> ! {
+    panic!("DCM2_parametric_normal_tp (0x783620) of relaxed_hps (0x6fbcb0) comes with task B.3")
+}
+
+/// `DCM2_gm_normal_tp` (0x5d0780) of the ellipse `e` and the geometry `g` that is not an ellipse, in the two orders of
+/// `relaxed_hps` (0x6fbcb0), except a point first (refer to [`ellipse_relaxed_hps`]). `he′` and `hg′` are the new
+/// help points of the outputs. O(k) in the iterations of the solves.
+///
+/// A line first goes to the case 1, which calls the function again with the ellipse first (the type 3 of the second
+/// geometry). A circle first goes to `circle_normal_tp` (0x5cf9d0), which calls the function again with the ellipse
+/// first for a second geometry that is not a point, a line, or a circle. Thus each order comes to
+/// `DCM2_ellipse_normal_tp(e, he, g, hg, he′, hg′)` (0x4485a0). An ellipse of the port has no extension (slots 108 and
+/// 109), thus the start of the function does not go to `DCM2_parametric_normal_tp`. Then, with t₀ = `he.parameter(true)`:
+///
+/// - A point: the result 1, and the two outputs do not change.
+/// - A line: [`ellipse_line_normal_tp`].
+/// - A circle (the types 2 and 12): [`ellipse_circle_normal_tp`]. `he′` gets `new_parameter` (slot 8) and `hg′` gets
+///   `new_vector` (slot 7).
+/// - The other types go to `DCM2_gm_normal_tp(g, hg, e, he, hg′, he′)`: `DCM2_parametric_normal_tp` for the types 4 to
+///   6 and 18 to 21, else the result 0 with no change.
+///
+/// The callers do not read the result.
+///
+/// # Panics
+///
+/// For an offset of an ellipse and for a parametric curve (`DCM2_parametric_normal_tp`, task B.3), and for the panics
+/// of the solves.
+fn ellipse_normal_tp(
+    e: &BondGeometry,
+    he: &HelpParameter,
+    g: &BondGeometry,
+    hg: &HelpVector,
+    he_out: &mut HelpParameter,
+    hg_out: &mut HelpVector,
+    globals: &BondGlobals,
+) {
+    if e.kind == GeometryKind::OFFSET_ELLIPSE {
+        parametric_normal_tp_stop();
+    }
+    match g.kind {
+        GeometryKind::POINT => {}
+        GeometryKind::LINE => {
+            let (out, v) = ellipse_line_normal_tp(e, he, g, globals, *he_out);
+            *he_out = out;
+            hg_out.new_vector(v);
+        }
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            let (t, v) = ellipse_circle_normal_tp(e, he, g, hg, globals);
+            he_out.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+            hg_out.new_vector(v);
+        }
+        kind if matches!(kind.0, 4..=6 | 18..=21) => parametric_normal_tp_stop(),
+        _ => {}
+    }
+}
+
+/// [`relaxed_hps`] of a NORMAL with an ellipse (or an offset of an ellipse) at each end. Each end has a help parameter
+/// (`DCM2_dim_end::dm_help_point`, [`parameter_end_help_point`]), thus no projection runs. O(k) in the iterations of the
+/// solve.
+///
+/// `DCM2_gm_normal_tp(g1, h1, g2, h2, h3, h4, null)` (0x5d0780) goes to `DCM2_ellipse_normal_tp` (0x4485a0) for an
+/// ellipse g1, and its case 3 (an ellipse g2 with no extension) gives [`ellipse_ellipse_ntp`] of g1 and g2 from
+/// (`h1.parameter(true)`, `h2.parameter(true)`). h3 and h4 get `new_parameter` (slot 8) of o1 and o2.
+///
+/// # Panics
+///
+/// For an end with no help parameter (task B.3), for an offset of an ellipse at an end (`DCM2_parametric_normal_tp`,
+/// task B.3), and for the panics of the solve.
+fn ellipses_normal_relaxed_hps(
+    data: &DimensionData,
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    globals: &BondGlobals,
+) -> [Help; 4] {
+    assert!(
+        data.parameters.iter().all(Option::is_some),
+        "the help parameter of DCM2_help_point::new_vector in relaxed_hps (0x6fbcb0) comes with task B.3"
+    );
+    if g1.kind == GeometryKind::OFFSET_ELLIPSE || g2.kind == GeometryKind::OFFSET_ELLIPSE {
+        parametric_normal_tp_stop();
+    }
+    let state = globals.view.state;
+    let mut h1 = HelpParameter::new(false);
+    parameter_end_help_point(data, true, &mut h1, globals);
+    let mut h2 = HelpParameter::new(false);
+    parameter_end_help_point(data, false, &mut h2, globals);
+    let (t1, t2) = (h1.parameter(state, true), h2.parameter(state, true));
+    let (_, o1, o2) = ellipse_ellipse_ntp(g1, g2, t1, t2, globals);
+    let (mut h3, mut h4) = (HelpParameter::new(false), HelpParameter::new(false));
+    h3.new_parameter(o1, ParametricLimits::ELLIPSE, globals.epsilon);
+    h4.new_parameter(o2, ParametricLimits::ELLIPSE, globals.epsilon);
+    [h1, h2, h3, h4].map(Help::Parameter)
+}
+
 /// `direction_at_hp(hp, g)` (0x6f6ef0): the direction of the geometry `g` at the help point `hp`. O(1).
 ///
 /// - A circle (the types 2 and 12): `!normalised(c − hp.vector(true))` with c the centre (slot 53), that is (u.y,
 ///   −u.x) of the unit vector u (`D3U_vec2::normalised`, 0xb5f7f0, and `operator!`, 0xb5f1e0).
 /// - A line: the direction (slot 52 with `true` and `true`).
+/// - Each other type: `D3U_vec2::normalised` of the first derivative of the curve (slot 61 with `transformed`, the
+///   side 2, and no other output) at `hp.parameter(true)` (slot 4). The port has this branch for an ellipse
+///   ([`BondGeometry::ellipse_evaluator`]).
 ///
 /// # Panics
 ///
-/// For the other types: the derivative of the curve at the parameter of the help point (slot 61), task B.3.
+/// For the derivative of a curve that is not an ellipse, or of a copy of an ellipse (task B.3).
 fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
     match g.kind {
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
@@ -267,6 +370,13 @@ fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
             Vec2::new(u.y, -u.x)
         }
         GeometryKind::LINE => g.line_direction(view, true, true),
+        GeometryKind::ELLIPSE if !g.copy => {
+            let Help::Parameter(h) = hp else {
+                unreachable!("the help point of an ellipse is a help parameter")
+            };
+            let t = h.parameter(view.state, true);
+            g.ellipse_evaluator(view, t, true).first.normalised()
+        }
         _ => panic!(
             "the derivative of the geometry type {} in direction_at_hp (0x6f6ef0) comes with task B.3",
             g.kind.0
