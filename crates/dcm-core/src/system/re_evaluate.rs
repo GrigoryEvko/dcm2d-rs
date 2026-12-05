@@ -297,12 +297,14 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::position_soft_references(n, list, false)` (0x980980): the call of path B. The result
     /// is `true`. O(n) in the nodes.
     ///
-    /// If [`Self::is_array_same`] is false, the soft references (+216) go, and [`Self::process_soft_references`]
-    /// runs. The soft reference list of the slice is empty, thus no reference moves, and the dynamic root update of
-    /// the d lists does not run. The full path of `prepare` writes the array index −1 into each node, thus with no
-    /// listed node the arrays are the same.
+    /// If [`Self::is_array_same`] is false, the soft references (+216) go (slot 21, `DCM2_soft_reference::erase`, of
+    /// each from the head), and [`Self::process_soft_references`] runs. Then [`Self::position_soft_references`]. The
+    /// full path of `prepare` writes the array index −1 into each node, thus with no listed node the arrays are the
+    /// same. But after a move, the moved nodes keep their indices: a solve with no listed node then erases the soft
+    /// references of the move (measured with `gdb` in `api_3501_30`).
     pub fn position_soft_references_listed(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         if !self.is_array_same(p, list) {
+            self.partitions[p].soft_references.clear();
             self.process_soft_references(p, list);
         }
         self.position_soft_references(p)
@@ -497,9 +499,20 @@ mod tests {
         s.g_nodes[g1].array_index = 0;
         assert!(s.is_array_same(main, &[g1]));
         assert!(!s.is_array_same(main, &[]));
-        // `position_soft_references` with a different array writes the index −1 again.
+        // `position_soft_references` with a different array erases the soft references of the move and writes the
+        // index −1 again. With the same array, the soft references stay.
+        let sr = crate::system::soft_reference::SoftReference {
+            node: g2,
+            freedom: crate::system::soft_reference::BodyFreedom::default(),
+            rotate: true,
+        };
+        s.partitions[main].soft_references.push(sr);
         assert!(s.position_soft_references_listed(main, &[]));
         assert_eq!(s.g_nodes[g1].array_index, -1);
+        assert!(s.partitions[main].soft_references.is_empty());
+        s.partitions[main].soft_references.push(sr);
+        assert!(s.position_soft_references_listed(main, &[]));
+        assert_eq!(s.partitions[main].soft_references, [sr]);
     }
 
     #[test]
