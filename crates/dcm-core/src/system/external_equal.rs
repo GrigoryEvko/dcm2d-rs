@@ -489,6 +489,22 @@ mod tests {
         assert_eq!(s.app.take_log(), ["size_start_value(3)"]);
     }
 
+    /// `DCM2_external_equal_dist::fixed_freedoms` (0x4bd960) reads the fixed state of the size, not its hes list: a
+    /// free size has one freedom, and a frozen or a fixed size has none (measured in the `wide` seed 1039: the
+    /// `DCM_freeze` of a size decreases the freedoms of `DCM_constraint_balance` by one).
+    #[test]
+    fn a_frozen_size_has_no_freedom() {
+        use crate::system::nodes::FixedState;
+
+        let mut s = two_points_and_a_size();
+        let size = s.add_g(AppPtr::from_addr(3)).expect("a size");
+        assert_eq!(s.equal_size_fixed_freedoms(size, true), (1, 0));
+        s.g_nodes[size].fixed = FixedState::FROZEN;
+        assert_eq!(s.equal_size_fixed_freedoms(size, true), (0, 1));
+        s.g_nodes[size].fixed = FixedState::FIXED;
+        assert_eq!(s.equal_size_fixed_freedoms(size, false), (0, 1));
+    }
+
     #[test]
     fn an_equal_on_a_size_makes_its_internal_distance_in_the_pre_process() {
         let mut s = two_points_and_a_size();
