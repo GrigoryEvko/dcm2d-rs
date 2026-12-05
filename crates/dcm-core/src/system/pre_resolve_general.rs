@@ -244,8 +244,9 @@ impl<F: Application> System<F> {
     /// of [`Self::prg_pruned_bonds`].
     ///
     /// 1. A node with the status 2 or with no bond gives `None`.
-    /// 2. B is `true` if `store_all_active(42, 40, 64)` ([`Self::store_all_active_of_kinds`]) finds a bond. At the
-    ///    level 3, else B is `false`.
+    /// 2. B is `true` if `store_all_active(42, 40, 64)` ([`Self::store_all_active_of_kinds`]) finds a bond. Else, at
+    ///    a level that is not 3, B is `true` if the same search finds a bond on a node of `stack_concentric(g, true)`
+    ///    (0x60b630, from the top). Else B is `false`.
     /// 3. With no active bond, the result is `None`. Each active bond of a d node of [`Self::prg_prune_type`] with B
     ///    is pruned. A d node with a star (slot 279) with the flag A is also pruned, but
     ///    [`Self::prune_pre_resolve_case_2`] gives the flag A to no star in the port. The other bonds are kept.
@@ -258,7 +259,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At a level that is not 3 with no star bond (`stack_concentric`, 0x60b630), for an ellipse at the level 3 with
+    /// For an ellipse at the level 3 with
     /// one or three kept bonds, for a kept CONCENTRIC with a pattern node, and where [`Self::prg_circle_kept`],
     /// [`Self::prg_two_kept`], and [`Self::prg_pruned_bonds`] panic: task B.4.
     pub fn prg_candidate_data(&self, g: Id<GNode>, level: i32) -> Option<PrgCandidate> {
@@ -278,10 +279,16 @@ impl<F: Application> System<F> {
         }
         let mut stars = Vec::new();
         self.store_all_active_of_kinds(g, STAR_KINDS, None, &mut stars);
-        assert!(
-            !stars.is_empty() || level == 3,
-            "stack_concentric (0x60b630) in DCM2_pre_resolve_general (0x861a20) comes with task B.4"
-        );
+        // With no star bond outside the level 3 (0x8625d2): each node of `stack_concentric(g, true)` (0x60b630), from
+        // the top, adds its star bonds to the same stack, and the first node that makes the stack not empty gives B.
+        if stars.is_empty() && level != 3 {
+            for n in self.stack_concentric_active(g).into_iter().rev() {
+                self.store_all_active_of_kinds(n, STAR_KINDS, None, &mut stars);
+                if !stars.is_empty() {
+                    break;
+                }
+            }
+        }
         let b = !stars.is_empty();
         let active = self.active_bonds(g);
         if active.is_empty() {

@@ -112,7 +112,8 @@ impl<F: Application> System<F> {
     /// tests. Each other candidate needs two COINCIDENTs, with P and Q two points for a line, or two lines for a point.
     /// At the level 3, P and Q must have stars with a common third node
     /// ([`Self::common_pre_res_support_g_node`], decompiled line 1559). Then the result is (T, S), as for a circle
-    /// (`LABEL_345` and `LABEL_159`). At the other levels, `single_pattern_node_associated` (0x85f340) tests P and Q.
+    /// (`LABEL_345` and `LABEL_159`). At the other levels, P and Q must have the same pattern node, which is not null
+    /// (`single_pattern_node_associated`, 0x85f340). Then the result is (T, S).
     ///
     /// Measured with `gdb` in the CAD seed 2002: the line 18 has the COINCIDENTs to the points 16 (T) and 20 (S),
     /// which are on the symmetries of one axis. Slot 185 of T (0x8617c0) gives the next node 16, and slot 185 of S
@@ -120,8 +121,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a line with a PARALLEL or a pattern star (decompiled lines 1510 thru 1540), and at a level that is not 3
-    /// (`single_pattern_node_associated`): task B.4.
+    /// For a line with a PARALLEL or a pattern star (decompiled lines 1510 thru 1540): task B.4.
     #[must_use]
     pub fn prg_two_kept(&self, g: Id<GNode>, kept: [Id<Bond>; 2], level: i32) -> Option<KeptPair> {
         let [second, top] = kept;
@@ -148,11 +148,31 @@ impl<F: Application> System<F> {
         {
             return None;
         }
-        assert!(
-            level == 3,
-            "single_pattern_node_associated (0x85f340) in DCM2_pre_resolve_general comes with task B.4"
-        );
-        self.common_pre_res_support_g_node(p, q).then_some((t, Some(s)))
+        if level == 3 {
+            return self.common_pre_res_support_g_node(p, q).then_some((t, Some(s)));
+        }
+        // `LABEL_157`: the two nodes must have one pattern node, which is not null.
+        let pattern = self.single_pattern_node_associated(p);
+        (pattern.is_some() && pattern == self.single_pattern_node_associated(q)).then_some((t, Some(s)))
+    }
+
+    /// The static `single_pattern_node_associated(g)` (0x85f340): the pattern node (`DCM2_h_node::pattern_node`,
+    /// [`Self::bond_pattern_node`]) of the active pattern star bonds of `g` (`store_all_active(42)`, from the top), if
+    /// all the bonds after the first with a pattern node give the same node. Else, and with no bond, `None`. O(n + b)
+    /// in the identicals of `g`.
+    fn single_pattern_node_associated(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(g, PATTERN_STAR, None, &mut bonds);
+        let mut found = None;
+        for &h in bonds.iter().rev() {
+            let pattern = self.bond_pattern_node(h);
+            match found {
+                Some(node) if pattern != Some(node) => return None,
+                Some(_) => {}
+                None => found = pattern,
+            }
+        }
+        found
     }
 }
 
