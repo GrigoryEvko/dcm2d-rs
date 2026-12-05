@@ -1220,20 +1220,20 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             }
             GeometryKind::ELLIPSE if self.reads_application(g) => {
                 let t = help.vector_parameter(view.state, true);
-                let (s, c) = d3u::maths::sincos(t);
-                let app = self.s.geometry(g).app;
-                let [x, y] = self.s.app.ellipse_direction(app);
-                let d = Vec2::new(x, y).normalised();
-                let a = self.s.app.ellipse_major_radius(app);
-                let major = if a < view.epsilon { Vec2::ZERO } else { d * a };
-                let b = self.s.app.ellipse_minor_radius(app);
-                let [x, y] = self.s.app.ellipse_center(app);
-                let minor = if b < view.epsilon {
-                    Vec2::ZERO
-                } else {
-                    Vec2::new(d.y, -d.x) * -b
-                };
-                (Vec2::new(x, y) + major * c) + minor * s
+                self.frustum_ellipse_evaluator(self.s.geometry(g).app, t, view.epsilon)
+                    .point
+            }
+            GeometryKind::OFFSET_ELLIPSE if self.reads_application(g) => {
+                // `DCM2_offset_curve::parametric_evaluator` (0x5d8b60): the distance (slot 129), then the evaluator
+                // of the base ellipse, then `build_offset_data`.
+                let t = help.vector_parameter(view.state, true);
+                let d = self.frustum_offset_distance(self.s.g_nodes[g].geometry);
+                let base = &self.s.geometries[self.s.offset_geometry(g).base];
+                if base.kind != GeometryKind::ELLIPSE || base.internal || base.app == dcm_types::AppPtr::NULL {
+                    not_ported("the help parameter of an offset of an internal ellipse (xmit_help_point, 0x33a550)");
+                }
+                let curve = self.frustum_ellipse_evaluator(base.app, t, view.epsilon);
+                crate::construct::offset::build_offset_data(curve, None, d, view.epsilon).point
             }
             GeometryKind::ELLIPSE => {
                 let geometry = self.s.bond_geometry(g);
@@ -1243,6 +1243,37 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 "the help parameter of a d node on the geometry type {} (xmit_help_point, 0x33a550)",
                 kind.0
             )),
+        }
+    }
+
+    /// `DCM2_ellipse::parametric_evaluator` (0x443870) of the ellipse of the application `app` at t, with the manager
+    /// globals byte +146 set: the answers of `ellipse_direction` (then `D3U_normalise`), `ellipse_major_radius`,
+    /// `ellipse_minor_radius`, and `ellipse_center`, in this sequence. With d, a, b, and c of these answers, A = a·d
+    /// (or (0, 0) if a < ε) and B = (−b)·(d.y, −d.x) (or (0, 0) if b < ε): P = (c + A·cos t) + B·sin t,
+    /// P′ = (−A)·sin t + B·cos t, and P″ = (−A)·cos t − B·sin t. O(1).
+    fn frustum_ellipse_evaluator(
+        &self,
+        app: dcm_types::AppPtr,
+        t: f64,
+        epsilon: f64,
+    ) -> crate::construct::spline_root::CurveDerivatives {
+        let (s, c) = d3u::maths::sincos(t);
+        let [x, y] = self.s.app.ellipse_direction(app);
+        let d = Vec2::new(x, y).normalised();
+        let a = self.s.app.ellipse_major_radius(app);
+        let major = if a < epsilon { Vec2::ZERO } else { d * a };
+        let b = self.s.app.ellipse_minor_radius(app);
+        let [x, y] = self.s.app.ellipse_center(app);
+        let minor = if b < epsilon {
+            Vec2::ZERO
+        } else {
+            Vec2::new(d.y, -d.x) * -b
+        };
+        let centre = Vec2::new(x, y);
+        crate::construct::spline_root::CurveDerivatives {
+            point: (centre + major * c) + minor * s,
+            first: (-major) * s + minor * c,
+            second: (-major) * c - minor * s,
         }
     }
 

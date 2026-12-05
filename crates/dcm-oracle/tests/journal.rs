@@ -707,9 +707,19 @@ fn the_equal_distance_and_arc_length_writers_agree_with_the_original() {
     compare_transmit_models(&CONSTRAINT_MODELS);
 }
 
-/// Two small models for the parametric and offset writers (task C.1kd): a fixed parametric parabola with two points
-/// at distances (one with a help parameter) and three sample intervals, and an offset of a fixed ellipse.
-const PARAMETRIC_MODELS: [&str; 2] = [
+/// Three small models for the parametric and offset writers (task C.1kd): a fixed parametric parabola with two points
+/// at distances (one with a help parameter) and three sample intervals, an offset of a fixed ellipse, and a point on
+/// an offset of a fixed ellipse with a help parameter.
+const PARAMETRIC_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_offset_help","description":"A point on an offset of a fixed ellipse.","callbacks":[
+    "ellipse_center","ellipse_direction","ellipse_major_radius","ellipse_minor_radius","offset_orientation",
+    "offset_distance","update_offset_data","dimension_parameter","dimension_parameter_update",
+    "ellipse_dimension_parameter"],"geometry":[{"id":1,"ellipse":{"center":[0.0,0.0],"direction":[1.0,0.0],
+    "major_radius":3.0,"minor_radius":2.0}},{"id":2,"offset":{"parent":1,"distance":0.5,"side":"DCM_OFFSET_INSIDE"}},
+    {"id":3,"point":[2.0,0.3]},{"id":4,"point":[0.0,0.0]}],"dimensions":[{"id":10,"type":"DCM_COINCIDENT","geometry":
+    [3,2],"help_parameters":{"2":0.0}},{"id":11,"type":"DCM_DISTANCE","value":2.0,"geometry":[4,3]}],"steps":[{"op":
+    "add","id":3},{"op":"add","id":4},{"op":"add","id":1},{"op":"fix","id":1},{"op":"fix","id":4},{"op":"add","id":2},
+    {"op":"add","id":10},{"op":"add","id":11},{"op":"re_evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
     r#"{"name":"xmit_parametric_help","description":"A parametric curve and two points.","callbacks":[
     "parametric_limits","parametric_period","parametric_direction","parametric_evaluator","parametric_n_discons",
     "parametric_discon_data","p_node_discon_side","parametric_extension_data","parametric_extension_parameters",
