@@ -774,6 +774,17 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// For the code 2 with a geometry: the tag of the g node of the application pointer (`FSCALING_CENTRE TAG`) has
     /// no port (task B.7, part b).
     fn set_scaling_centre(&mut self, g: Id<GNode>) {
+        if !self.asks() {
+            // With the byte +146 clear, `centre_gnode` (+672) and the cached code (+688): no question.
+            let cached = self.s.g_nodes[g]
+                .app_set
+                .as_deref()
+                .is_some_and(|set| set.scaling_centre == 2 && !set.scaling_centre_geometry.is_null());
+            if cached {
+                not_ported("the FSCALING_CENTRE TAG of a scalable set with a cached scaling centre geometry");
+            }
+            return;
+        }
         let (code, centre) = if self.s.system_node(g) {
             (0, dcm_types::AppPtr::NULL)
         } else {

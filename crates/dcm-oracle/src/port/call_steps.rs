@@ -325,6 +325,16 @@ type JournalLine<'l> = d3u::journal::Line<'l>;
 /// The writer of the second journal line of a call step.
 type SecondLine<'a> = dyn Fn(&mut JournalLine<'_>, &Output) + 'a;
 
+/// The entry name of the journal lines of the C function `name`: the name of the C function, but
+/// `DCM_change_chirality_ex` calls the method of `DCM_change_chirality`, whose entry is `DCM_change_chirality`
+/// (measured in the journals of the API profile).
+fn journal_entry(name: &'static str) -> &'static str {
+    match name {
+        "DCM_change_chirality_ex" => "DCM_change_chirality",
+        _ => name,
+    }
+}
+
 /// The journal pointer of a node of the port: `Control::journal_node_pointer` of its handle.
 fn node_pointer(s: &System<PortApp>, node: Walked) -> usize {
     use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
@@ -382,6 +392,8 @@ fn result_int(output: &Output) -> i32 {
 /// - `DCM_autodimension`: `( )`, then `: DCM_autodim_status`. `DCM_autodimension2` adds the version and the block
 ///   option.
 /// - `DCM_autoconstrain`: `( L A mask list1 n1 ... list6 n6 )`, then `: DCM_autocon_result`.
+/// - `DCM_change_chirality` and `DCM_change_chirality_ex`: `( %d %g1 %g2 )` (`NULL` for the second g node of
+///   `DCM_change_chirality`), then `: DCM_chirality_status`.
 ///
 /// # Errors
 ///
@@ -513,6 +525,26 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     again(l);
                     l.returning();
                     enum_token(l, texts::DCM_autodim_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_change_chirality" | "DCM_change_chirality_ex" => {
+            let d = typed.optional_d_node(0)?.map_or(0, |d| node_pointer(s, Walked::D(d)));
+            let g1 = g_pointer(s, typed.optional_node(1)?);
+            let g2 = if name == "DCM_change_chirality" {
+                0
+            } else {
+                g_pointer(s, typed.optional_node(2)?)
+            };
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                l.pointer(d).pointer(g1).pointer(g2);
+            };
+            Lines {
+                first: Box::new(write),
+                second: Box::new(move |l, output| {
+                    write(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_chirality_status, result_int(output));
                 }),
             }
         }
@@ -673,7 +705,7 @@ impl PortPlay {
         let (out, result) = match lines {
             // The hook between the two journal lines: the first line, the work, and the second line with the outputs.
             Some(lines) => self.guarded(move |s| {
-                journal::api_call(s, spec.name, &*lines.first, work, |l, done| {
+                journal::api_call(s, journal_entry(spec.name), &*lines.first, work, |l, done| {
                     if let Ok(output) = done {
                         (lines.second)(l, output);
                     }
