@@ -173,9 +173,10 @@ const fn switch_type(kind: GeometryKind) -> i32 {
 ///
 /// # Panics
 ///
-/// For `alternative` (the argument `true` of `create_candidate_normal`) outside the parametric paths, for the parts
-/// of the parametric paths that the port does not have (task C.1fe), and for the panics of the near point and of the
-/// projections.
+/// For the parts of the parametric paths that the port does not have (task C.1fe), and for the panics of the near
+/// point, the projections, and the normals. With `alternative` (the argument `true` of `create_candidate_normal`), two
+/// circles and a circle with an ellipse take the walk of two temporary ellipses (`circles_normal` and
+/// `circle_ellipse_normal` of this module).
 #[must_use]
 pub fn gm_generate_dimensions(
     g1: &BondGeometry<'_>,
@@ -229,9 +230,7 @@ pub fn gm_generate_dimensions(
             let other = twice(b.value(view)) - r;
             vec![(q, r), (q, other)]
         }
-        (2, 2 | 12) if alternative => {
-            not_ported("generate_c_c (0x5abf30) with the argument true (generate_pa_pa of two ellipses)")
-        }
+        (2, 2 | 12) if alternative => return order(circles_normal(a, b, globals), swapped),
         (2, 2 | 12) => {
             let (r, q, _) = gm_near_point_with_globals(a, b, globals.linear, globals);
             let q2 = twice(a.value(view)) - q;
@@ -240,9 +239,7 @@ pub fn gm_generate_dimensions(
         }
         (0, 3) => return order(point_ellipse(a, b, globals), swapped),
         (1, 3) => return order(line_ellipse(a, b, alternative, globals), swapped),
-        (2, 3) if alternative => {
-            not_ported("generate_c_e (0x5ac410) with the argument true (generate_pa_pa of two ellipses)")
-        }
+        (2, 3) if alternative => return order(circle_ellipse_normal(a, b, globals), swapped),
         (2, 3) => return order(circle_ellipse(a, b, globals), swapped),
         _ => Vec::new(),
     };
@@ -394,6 +391,88 @@ fn line_ellipse(
         t += PI;
     }
     pairs
+}
+
+/// The largest count of pairs of `generate_pa_pa` (0x5aafd0, the `constprop` form of `generate_c_c` and `generate_c_e`
+/// with the count 4 and the normal turning point).
+const NORMAL_PAIRS: usize = 4;
+
+/// The temporary ellipse of a circle C in `generate_c_c` and `generate_c_e` with `true`: `DCM2_ellipse(null, c, (1,
+/// 0), r, r)` (0x43e0a0) with the centre c (slot 53 with `true`), the radius r (slot 54 with `true`) as the two radii,
+/// and the globals of C. The ellipse has no g node, thus no transform. O(1).
+fn circle_as_ellipse<'g>(circle: &BondGeometry, ctx: &ViewContext) -> BondGeometry<'g> {
+    use crate::model::geometry::GeometryValue;
+    let r = circle.radius(ctx);
+    BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        GeometryValue::Ellipse {
+            centre: circle.value(ctx),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: r,
+            minor_radius: r,
+        },
+    )
+}
+
+/// `generate_c_c(A, B, ha, hb, true)` (0x5abf30): the pairs of the normal of two circles A and B. O(k₁·k₂) in the
+/// steps of the walk, plus the solves.
+///
+/// Each circle becomes a temporary ellipse ([`circle_as_ellipse`]), and `generate_pa_pa` (0x5aafd0, the walk of two
+/// curves with the count 4 and `DCM2_gm_normal_tp`) gives the pairs of help parameters of the two ellipses. Each pair
+/// gives the help vector of A at the point of its first help parameter (slot 3 with `true`) and the help vector of B at
+/// the point of its second help parameter. The walk of `generate_pa_pa` in 0x5aca50 and the `constprop` form are the
+/// same code: refer to `parametric::generate_pa_pa`. The normal of two ellipses is `ellipse_ellipse_ntp`.
+///
+/// # Panics
+///
+/// For the panics of the walk and of the solves.
+fn circles_normal(a: &BondGeometry, b: &BondGeometry, globals: &BondGlobals) -> Vec<(GeneratedHelp, GeneratedHelp)> {
+    let ctx = &globals.view;
+    let (ea, eb) = (circle_as_ellipse(a, ctx), circle_as_ellipse(b, ctx));
+    let (ca, cb) = (
+        parametric::Curve { g: &ea, globals },
+        parametric::Curve { g: &eb, globals },
+    );
+    parametric::generate_pa_pa(&ca, &cb, NORMAL_PAIRS, true)
+        .into_iter()
+        .map(|(h1, h2)| {
+            (
+                vector_help(a.kind, ca.help_point(&h1)),
+                vector_help(b.kind, cb.help_point(&h2)),
+            )
+        })
+        .collect()
+}
+
+/// `generate_c_e(C, E, hc, he, true)` (0x5ac410): the pairs of the normal of a circle C and an ellipse E. O(k₁·k₂) in
+/// the steps of the walk, plus the solves.
+///
+/// C becomes a temporary ellipse ([`circle_as_ellipse`]), and `generate_pa_pa` (0x5aafd0) of that ellipse and E gives
+/// the pairs. Each pair gives the help vector of C at the point of its first help parameter (slot 3 with `true`) and
+/// the second help parameter, which is a help parameter of E.
+///
+/// # Panics
+///
+/// For the panics of the walk and of the solves.
+fn circle_ellipse_normal(
+    circle: &BondGeometry,
+    ellipse: &BondGeometry,
+    globals: &BondGlobals,
+) -> Vec<(GeneratedHelp, GeneratedHelp)> {
+    let temporary = circle_as_ellipse(circle, &globals.view);
+    let (cc, ce) = (
+        parametric::Curve { g: &temporary, globals },
+        parametric::Curve { g: ellipse, globals },
+    );
+    parametric::generate_pa_pa(&cc, &ce, NORMAL_PAIRS, true)
+        .into_iter()
+        .map(|(h1, h2)| {
+            (
+                vector_help(circle.kind, cc.help_point(&h1)),
+                GeneratedHelp::Parameter(h2),
+            )
+        })
+        .collect()
 }
 
 /// `generate_c_e(C, E, hc, he, false)` (0x5ac410): the pairs of a circle C and an ellipse E. O(k) in the iterations

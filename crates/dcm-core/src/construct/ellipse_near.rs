@@ -371,6 +371,23 @@ impl Nr2Interface for EllEllTurnPtData<'_> {
             accuracy: ParametricLimits::ELLIPSE.accuracy(self.globals.epsilon),
         })
     }
+
+    /// Slot 61 of `e1` (the variable 0) or `e2` (the variable 1) in `generate_zero_curvature_step` (0x74b1f0): P″ of
+    /// `DCM2_ellipse::parametric_evaluator` with the transform and the side `DCM_PN_DEFAULT`. O(1).
+    fn geometry_second_derivative(&self, i: usize, t: f64) -> Vec2 {
+        let e = if i == 0 { &self.e1 } else { &self.e2 };
+        super::spline_root::parametric_derivatives(e, t, super::spline_root::PN_DEFAULT, &self.globals).second
+    }
+
+    /// Slot 66 of an ellipse: the limits 0 and 2π with no limit flag. O(1).
+    fn geometry_limits(&self, _i: usize) -> ParametricLimits {
+        ParametricLimits::ELLIPSE
+    }
+
+    /// Slot 199 of an ellipse: the handler +456 is null. O(1).
+    fn geometry_bounds_handler(&self, _i: usize) -> Option<Nr1Limits> {
+        None
+    }
 }
 
 /// `ellipse_ellipse_tp(e1, e2, t1, t2, &o1, &o2, null)` (0x446720, static): the 2-D Newton solve of
@@ -385,7 +402,7 @@ impl Nr2Interface for EllEllTurnPtData<'_> {
 /// # Panics
 ///
 /// For the panics of [`Newton2d::run_solver`].
-fn ellipse_ellipse_tp(
+pub(crate) fn ellipse_ellipse_tp(
     e1: &BondGeometry,
     e2: &BondGeometry,
     t1: f64,
@@ -472,6 +489,21 @@ impl Nr2Interface for EllEllNtpData<'_> {
     fn v_geometry(&self) -> Option<Nr1Geometry> {
         self.0.v_geometry()
     }
+
+    /// Slot 61 of the ellipse of the variable `i`, as for [`EllEllTurnPtData`]. O(1).
+    fn geometry_second_derivative(&self, i: usize, t: f64) -> Vec2 {
+        self.0.geometry_second_derivative(i, t)
+    }
+
+    /// Slot 66 of an ellipse. O(1).
+    fn geometry_limits(&self, i: usize) -> ParametricLimits {
+        self.0.geometry_limits(i)
+    }
+
+    /// Slot 199 of an ellipse: none. O(1).
+    fn geometry_bounds_handler(&self, i: usize) -> Option<Nr1Limits> {
+        self.0.geometry_bounds_handler(i)
+    }
 }
 
 /// `ellipse_ellipse_ntp(e1, e2, t1, t2, &o1, &o2)` (0x4475e0, static): the 2-D Newton solve of [`EllEllNtpData`] from
@@ -490,6 +522,151 @@ pub fn ellipse_ellipse_ntp(
     globals: &BondGlobals,
 ) -> (bool, f64, f64) {
     let mut si = EllEllNtpData(EllEllTurnPtData::new(*e1, *e2, globals));
+    let mut solver = Newton2d::default();
+    match solver.run_solver(&mut si, [t1, t2], globals.angular, globals.epsilon) {
+        Some([o1, o2]) => (true, o1, o2),
+        None => (false, t1, t2),
+    }
+}
+
+/// The data of the normal turning points of a parametric curve and an ellipse: `DCM2_pa_ell_ntp_data` (constructor
+/// 0x777170, vtable 0xd97f98), the interface of the 2-D Newton solve of [`parametric_ellipse_normal_tp`]. u is the
+/// parameter of the curve, v the parameter of the ellipse. The solution has P − Q on the normal of the curve, and the
+/// tangent of the ellipse on that normal.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PaEllNtpData<'a> {
+    /// The curve (+48): a spline, a conic, or a parametric curve
+    pub curve: BondGeometry<'a>,
+    /// The ellipse (+56)
+    pub ellipse: BondGeometry<'a>,
+    /// A and B of `DCM2_ellipse_vector_a` and `DCM2_ellipse_vector_b` of the ellipse (+8, +24)
+    pub vectors: (Vec2, Vec2),
+    /// A·A − B·B (+40)
+    pub k: f64,
+    /// The globals of the curve: ε₁₀ (manager +104), A (manager +96), L (manager +88), and Lg (g2 +88)
+    pub globals: BondGlobals,
+}
+
+impl<'a> PaEllNtpData<'a> {
+    /// `DCM2_pa_ell_ntp_data(curve, ellipse)` (0x777170). The limit handler of v (+64) is a `DCM2_ellipse_limits`
+    /// (vtable 0xd8c938) with the curve limits ±10π on the ellipse. O(1).
+    #[must_use]
+    pub fn new(curve: BondGeometry<'a>, ellipse: BondGeometry<'a>, globals: &BondGlobals) -> Self {
+        let vectors = ellipse.ellipse_vectors(&globals.view);
+        let (a, b) = vectors;
+        Self {
+            curve,
+            ellipse,
+            vectors,
+            k: a.dot(a) - b.dot(b),
+            globals: *globals,
+        }
+    }
+}
+
+impl Nr2Interface for PaEllNtpData<'_> {
+    /// `DCM2_pa_ell_ntp_data::NR2_data(derivs, u, v)` (0x7777e0): `DCM2_curve_data(curve, u, true, DCM_PN_DEFAULT)`
+    /// and `get_data` (0x7773a0). O(p²) in the degree of the curve.
+    ///
+    /// `DCM2_parametric_derivatives` gives P, P′, T, and T′ of the curve at u. With (s, c) = `sincos(v)`: Q = (c₀ +
+    /// A·c) + B·s with the centre c₀ (slot 55 with `true`), the tangent Tv = ((−A)·s) + B·c, q = Tv·Tv, r = √q, the
+    /// unit tangent n = Tv/r, and n′ = ((r·(((−A)·c) − (B·s))) − (((n·k)·s)·c))/q. With w = Q − P: r1 = w·T, r2 = n·T,
+    /// ∂r1/∂u = (w·T′) + ((−P′)·T), ∂r1/∂v = Tv·T, ∂r2/∂u = n·T′, and ∂r2/∂v = n′·T. The result is `true`.
+    fn data(&mut self, derivs: &mut Nr2Derivs, u: f64, v: f64) -> bool {
+        let ctx = self.globals.view;
+        let (s, c) = d3u::maths::sincos(v);
+        let d =
+            super::spline_root::parametric_derivatives(&self.curve, u, super::spline_root::PN_DEFAULT, &self.globals);
+        let (a, b) = self.vectors;
+        let q_point = (self.ellipse.ellipse_centre(&ctx, true) + a * c) + b * s;
+        let tv = (-a) * s + b * c;
+        let q = tv.dot(tv);
+        let r = d3u::maths::sqrt(q);
+        let n = div(tv, r);
+        let curve = ((n * self.k) * s) * c;
+        let dn = div((((-a) * c) - (b * s)) * r - curve, q);
+        let w = q_point - d.point;
+        derivs.r1 = w.dot(d.tangent);
+        derivs.r2 = n.dot(d.tangent);
+        let minus = (-d.first).dot(d.tangent);
+        derivs.r1_u = w.dot(d.tangent_derivative) + minus;
+        derivs.r1_v = tv.dot(d.tangent);
+        derivs.r2_u = n.dot(d.tangent_derivative);
+        derivs.r2_v = dn.dot(d.tangent);
+        true
+    }
+
+    /// `NR2_solved(r1, r2)` (0x76d9e0): Lg > |r1| and ε₁₀ > |r2|.
+    fn solved(&self, r1: f64, r2: f64) -> bool {
+        self.globals.accuracy > r1.abs() && self.globals.epsilon > r2.abs()
+    }
+
+    /// `NR2_solved_low(r1, r2)` (0x76da20): L > |r1| and A > |r2|.
+    fn solved_low(&self, r1: f64, r2: f64) -> bool {
+        self.globals.linear > r1.abs() && self.globals.angular > r2.abs()
+    }
+
+    /// `NR2_bounds_u` (0x76da60): slot 199 (`bounds_handler`) of the curve.
+    fn bounds_u(&self) -> Option<Nr1Limits> {
+        Some(self.curve.nr1_curve_limits())
+    }
+
+    /// `NR2_bounds_v`: the `DCM2_ellipse_limits` at +64.
+    fn bounds_v(&self) -> Option<Nr1Limits> {
+        Some(Nr1Limits::Ellipse { unmapped: false })
+    }
+
+    /// `u_geom` (0x784c90): the curve.
+    fn u_geometry(&self) -> Option<Nr1Geometry> {
+        Some(super::points_lines::pp_lpa::curve_geometry(&self.curve, &self.globals))
+    }
+
+    /// `v_geom` (0x784ca0): the ellipse.
+    fn v_geometry(&self) -> Option<Nr1Geometry> {
+        Some(Nr1Geometry {
+            kind: self.ellipse.kind,
+            accuracy: ParametricLimits::ELLIPSE.accuracy(self.globals.epsilon),
+        })
+    }
+
+    /// Slot 61 of the curve (the variable 0) or of the ellipse (the variable 1): P″ with the transform and the side
+    /// `DCM_PN_DEFAULT`. O(p²) in the degree.
+    fn geometry_second_derivative(&self, i: usize, t: f64) -> Vec2 {
+        let g = if i == 0 { &self.curve } else { &self.ellipse };
+        super::spline_root::parametric_derivatives(g, t, super::spline_root::PN_DEFAULT, &self.globals).second
+    }
+
+    /// Slot 66 of the curve (its limits) or of the ellipse (0 and 2π with no limit flag). O(1).
+    fn geometry_limits(&self, i: usize) -> ParametricLimits {
+        if i == 0 {
+            self.curve.spline_limits()
+        } else {
+            ParametricLimits::ELLIPSE
+        }
+    }
+
+    /// Slot 199 of the curve, or none for the ellipse. O(1).
+    fn geometry_bounds_handler(&self, i: usize) -> Option<Nr1Limits> {
+        (i == 0).then(|| self.curve.nr1_curve_limits())
+    }
+}
+
+/// `ellipse_normal_tp(curve, ellipse, t1, t2, &o1, &o2)` (0x782540, static): the 2-D Newton solve of [`PaEllNtpData`]
+/// from (t1, t2) (`DCM2_newtraph_2D::run_solver` with the manager and g2 globals of the curve). A failed solve gives
+/// o1 = t1 and o2 = t2. The result is the success and (o1, o2). O(k) in the iterations of the solve, a maximum of 40.
+///
+/// # Panics
+///
+/// For the panics of [`Newton2d::run_solver`] and of the evaluator of the curve.
+#[must_use]
+pub fn parametric_ellipse_normal_tp(
+    curve: &BondGeometry,
+    ellipse: &BondGeometry,
+    t1: f64,
+    t2: f64,
+    globals: &BondGlobals,
+) -> (bool, f64, f64) {
+    let mut si = PaEllNtpData::new(*curve, *ellipse, globals);
     let mut solver = Newton2d::default();
     match solver.run_solver(&mut si, [t1, t2], globals.angular, globals.epsilon) {
         Some([o1, o2]) => (true, o1, o2),
@@ -768,5 +945,53 @@ mod tests {
         let p = e.ellipse_evaluator(&g.view, t, true).point;
         assert!((q - centre).normalised().cross(tangent).abs() < 1.0e-6, "{t} {q:?}");
         assert!((q - p).dot(tangent).abs() < 1.0e-6, "{t} {q:?} {p:?}");
+    }
+
+    /// `ellipse_ellipse_ntp` (0x4475e0) of the temporary ellipse of a unit circle and an ellipse, with the globals of the
+    /// auto-constrain (L = A = 0.1). `gdb` measured the inputs and the outputs of three calls in the API model of the
+    /// seed 205: the port gives the same bits.
+    #[test]
+    fn the_normal_of_a_circle_ellipse_and_an_ellipse_agrees_with_the_original() {
+        let bits = f64::from_bits;
+        let mut g = globals();
+        g.linear = bits(0x3FB9_9999_9999_999A);
+        g.angular = bits(0x3FB9_9999_9999_999A);
+        g.epsilon = bits(0x3CE4_0000_0000_0000);
+        g.accuracy = bits(0x3D79_4500_0000_0000);
+        g.view.angular = g.angular;
+        g.view.epsilon = g.epsilon;
+        let e1 = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(bits(0x405F_8000_0000_0000), bits(0x4024_0000_0000_0000)),
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 1.0,
+                minor_radius: 1.0,
+            },
+        );
+        let e2 = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(bits(0xBFE1_DB3F_00A0_C734), bits(0xBFE3_3333_3333_3336)),
+                direction: Vec2::new(bits(0xBFE5_4F57_8208_0DE1), bits(0x3FE7_DF4F_5A26_2BB1)),
+                major_radius: bits(0x3FF0_7AE1_47AE_147B),
+                minor_radius: bits(0x3FE3_3333_3333_3334),
+            },
+        );
+        let cases: [(u64, u64, u64, u64); 3] = [
+            (0, 0, 0x3FFA_8AA2_7E52_8E50, 0x3FE5_38FA_7288_57BC),
+            (0, 0x3FE4_1B2F_769C_F0E0, 0xBFF7_F9D6_0B10_556D, 0x3FE4_B77C_E143_C602),
+            (
+                0x3FE4_1B2F_769C_F0E0,
+                0x400E_28C7_31EB_6950,
+                0x3FFA_A65C_096D_1F0A,
+                0x400E_7E50_1975_A272,
+            ),
+        ];
+        for (t1, t2, o1, o2) in cases {
+            let (ok, r1, r2) = ellipse_ellipse_ntp(&e1, &e2, bits(t1), bits(t2), &g);
+            assert!(ok);
+            assert_eq!((r1.to_bits(), r2.to_bits()), (o1, o2), "{t1:#x} {t2:#x}");
+        }
     }
 }

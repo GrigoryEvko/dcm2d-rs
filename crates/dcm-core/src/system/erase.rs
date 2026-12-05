@@ -200,6 +200,8 @@ impl<F: Application> System<F> {
     ///    spline that links the node, that call erases the spline ([`Self::stop_at_spline_on_erase`]).
     /// 1. Each d node of the bond list (+168), from the head, gets slot 21 ([`Self::erase_d_node`]). Each erase removes
     ///    the bond at the head. Then the bond list goes.
+    ///    Then each offset of the offset list (+192), from the head (the newest offset), gets slot 21. An offset first
+    ///    leaves the list of its parent (`DCM2_offset_g_node_data::on_erase_g_node`, 0x76adb0).
     /// 2. Each r node of the list of the radius bonds (+176), from the head, gets slot 21 ([`Self::erase_r_node`]).
     ///    Then the list goes.
     /// 3. If `system(false)` (slot 55) is false and the part parent (slot 316) is the node itself, slot 43
@@ -209,7 +211,7 @@ impl<F: Application> System<F> {
     /// 4. The geometry (+208) goes, then the node leaves its list (`DCM2_node::erase`, 0x72ff80).
     ///
     /// The other objects of the original (the node data +120, the split data +112, the freedom +480, the list +400, the
-    /// depth +448, the set of the origins, the type nodes, the lists +192 and +432, the p list, the split children,
+    /// depth +448, the set of the origins, the type nodes, the p list, the split children,
     /// the drag data +328, and the rigidity analyser) are null or empty for an application node of the slice.
     ///
     /// # Panics
@@ -223,6 +225,7 @@ impl<F: Application> System<F> {
         // Slot 67 of the node data, the first call of `DCM2_g_node::erase`: `on_erase_g_node` of a spline.
         self.spline_on_erase_g_node(g);
         self.conic_on_erase_g_node(g);
+        self.offset_on_erase_g_node(g);
         // The origins step: `on_erase` (slot 44) of each g node of the application g list.
         self.stop_at_spline_on_erase(g);
         // `DCM2_pattern_node::erase` (slot 21, 0x79db80): the reference loses the pattern node (its slot 155).
@@ -256,6 +259,10 @@ impl<F: Application> System<F> {
             self.erase_d_node(self.bonds[h].d_node);
         }
         self.bond_lists.remove(bonds);
+        // The offset list +192: slot 21 of each offset, from the head (the newest offset).
+        while let Some(o) = self.newest_offset(g) {
+            self.erase_g_node(o);
+        }
         // The hx list +432: the d nodes with the node as their third geometry, newest first.
         let thirds: Vec<_> = self.g_nodes[g]
             .app_d_nodes

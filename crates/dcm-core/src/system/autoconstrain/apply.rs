@@ -185,10 +185,27 @@ impl<F: Application + Automatic> System<F> {
     /// The heap of `cc_heap_sort_fn` (0x295e80) in `apply_all_constraints`: each candidate from the top of the stack
     /// +3048 goes in with its position (0.0, 1.0, ...), then the heap gives them back. The result is the stack of the
     /// removals, from the bottom. O(c log c).
+    ///
+    /// The order function compares the measures of the candidates (+32, `DCM2_candidate_constraint::measure`), not
+    /// their weights, with the linear resolution L (manager globals +88, through the g node +64 of the first node):
+    /// `mb − L ≤ ma` and `ma ≤ L + mb` compares the positions (`pb ≤ pa`), `mb − L ≤ ma` alone gives `true`. `gdb`
+    /// measured the API model of the seed 2385: the three COINCIDENT candidates with help points have the measures
+    /// 0.0233, 0.0975, and 0.0586, and their weights are 0.0.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate whose measure has no port, at its first read.
     fn cc_heap_order(&self, run: &mut AutoconRun) -> Vec<Candidate> {
         let linear = self.globals.resolutions.linear;
+        // The measure (+32) is 0.0 from the constructor (0x298c90) if `measure` did not write it.
+        let measure = |c: &Candidate| {
+            if let Some(stop) = c.measure_stop {
+                not_ported(stop, 0x29_5e80);
+            }
+            c.measured.unwrap_or(0.0)
+        };
         let greater = |a: &Item<(Candidate, f64)>, b: &Item<(Candidate, f64)>| {
-            let (wa, wb) = (a.value.0.weight, b.value.0.weight);
+            let (wa, wb) = (measure(&a.value.0), measure(&b.value.0));
             if wb - linear <= wa {
                 if wa <= linear + wb {
                     return b.value.1 <= a.value.1;

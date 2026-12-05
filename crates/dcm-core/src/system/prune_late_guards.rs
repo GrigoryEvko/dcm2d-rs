@@ -809,7 +809,7 @@ impl<F: Application> System<F> {
                 &self.bond_geometry(reference()),
                 globals.linear,
                 globals.angular,
-                &view,
+                &globals,
             ) {
                 return true;
             }

@@ -62,13 +62,13 @@ impl<F: Application> System<F> {
     /// `DCM2_geometries_coincident(a, b, L, A)` (0x5c4ab0) with the resolutions of the manager globals. O(1).
     fn stacks_coincident(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let r = self.globals.resolutions;
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
         geometries_coincident(
             &self.stack_geometry(a),
             &self.stack_geometry(b),
             r.linear,
             r.angular,
-            &view,
+            &globals,
         )
     }
 

@@ -141,7 +141,7 @@ impl<F: Application> System<F> {
         if self.partitions[p].global_data.symmetric == 0 {
             return;
         }
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
         let r = self.globals.resolutions;
         for h in self.fo_stack(l, ConstraintKind::SYMMETRY) {
             let (partner, axis) = self.fo_star_partner_axis(h);
@@ -155,7 +155,7 @@ impl<F: Application> System<F> {
                 continue;
             };
             let (a, b) = (self.bond_geometry(fi), self.bond_geometry(fl));
-            if crate::system::effectively_fixed::geometries_coincident(&a, &b, r.linear, r.angular, &view) {
+            if crate::system::effectively_fixed::geometries_coincident(&a, &b, r.linear, r.angular, &globals) {
                 let Some(d) = self.coincident_d_node(partner, i) else {
                     not_ported(
                         "the fixed occ symmetry part with no COINCIDENT of the partner",

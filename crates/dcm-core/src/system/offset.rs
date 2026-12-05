@@ -245,6 +245,22 @@ impl<F: Application> System<F> {
         self.offset_root(a) == self.offset_root(b)
     }
 
+    /// Slot 67 of the node data of an offset node, the first step of its erase: `DCM2_offset_g_node_data::
+    /// on_erase_g_node` (0x76adb0). The offset leaves the offset list (+192) of its parent (+32 of the node data),
+    /// as `DCM2_g_node::remove_offset` (0x76ad40) does. Another node does nothing. O(k) in the offsets of the parent.
+    pub(crate) fn offset_on_erase_g_node(&mut self, g: Id<GNode>) {
+        if let Some(parent) = self.g_nodes[g].offset_parent {
+            super::erase::remove_first(&mut self.g_nodes[parent].offsets, &g);
+        }
+    }
+
+    /// The head of the offset list (+192) of `g`: the newest offset, because the list puts a new offset at its head
+    /// (refer to [`Self::offset_tree`]). O(1).
+    #[must_use]
+    pub(crate) fn newest_offset(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        self.g_nodes[g].offsets.last().copied()
+    }
+
     /// `DCM2_g_node::unresolved_offsets(null)` (0x76a510): `true` if an offset of the tree of `g` has an internal status
     /// other than 11 (`RESOLVED`). The port has no set, thus the test of the set of the offset does not occur. O(n) in
     /// the tree.
