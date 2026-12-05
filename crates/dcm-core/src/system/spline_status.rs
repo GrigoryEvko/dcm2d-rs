@@ -11,9 +11,9 @@
 
 use dcm_frustum::app::Application;
 
+use super::System;
 use super::nodes::GNode;
 use super::spline_interp::InterpCondition;
-use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
 
@@ -41,40 +41,24 @@ impl<F: Application> System<F> {
     /// node with a set type bit (0x4000380) also gives slot 56 to each member of slot 26. O(n + m) in the n nodes and
     /// the m conditions.
     ///
-    /// The member walk changes nothing if no node of the partition is a spline with conditions: slot 56 of each other
-    /// node data does nothing. The members of a resolved set stay in the unknown list of the port.
-    ///
-    /// # Panics
-    ///
-    /// For a set node in a partition with a spline with conditions: the port has no member list (task B.5).
-    pub fn set_ic_node_statuses(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>) {
+    /// The members of a set are not walked again: a member that is a set gives slot 56 only to itself.
+    pub fn set_ic_node_statuses(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            let geometry = self.geometry(g);
-            if geometry.spline.is_some() {
-                self.spline_set_ic_node_statuses(g);
+            self.node_set_ic_node_statuses(g);
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                for m in self.set_members(g) {
+                    self.node_set_ic_node_statuses(m);
+                }
             }
-            assert!(
-                self.geometry(g).type_bit & SET_TYPE_BITS == 0 || !self.has_conditions_in(p),
-                "set_ic_node_statuses (0x62d6b0) of the members of a set in a partition with a spline with \
-                 interpolation conditions comes with task B.5"
-            );
         }
     }
 
-    /// `true` if a g node in a list of the partition `p` is a spline with interpolation conditions. O(n) in the g
-    /// nodes.
-    fn has_conditions_in(&self, p: Id<Partition>) -> bool {
-        self.g_nodes.iter().any(|(_, node)| {
-            let in_p = node
-                .links
-                .list_field()
-                .and_then(|list| self.owner.get(&list))
-                .is_some_and(|&owner| owner == p);
-            in_p && self.geometries[node.geometry]
-                .spline
-                .as_ref()
-                .is_some_and(|s| !s.conditions.is_empty())
-        })
+    /// Slot 56 (`set_ic_node_statuses`) of the node data (+120) of `g`: [`Self::spline_set_ic_node_statuses`] for a
+    /// spline, else the base slot (0x3125e0), which does nothing. O(m) in the conditions.
+    fn node_set_ic_node_statuses(&mut self, g: Id<GNode>) {
+        if self.geometry(g).spline.is_some() {
+            self.spline_set_ic_node_statuses(g);
+        }
     }
 
     /// `DCM2_spline_g_node_data::set_ic_node_statuses()` (slot 56 of the node data, 0x622d40) of the spline `g`: the
