@@ -17,7 +17,6 @@ use std::collections::BTreeSet;
 use dcm_frustum::app::Application;
 
 use super::dependants::{LcFlags, LcStacks};
-use super::not_ported;
 use crate::model::arena::Id;
 use crate::numeric::subdiagram::VRecord;
 use crate::system::System;
@@ -58,20 +57,16 @@ impl<F: Application> System<F> {
     ///    renormalised d node from the top with the flag, that is not defining (slot 164, the byte +320), whose
     ///    partner (slot 162) has no flag, and that has no flag +18520, goes onto the new v stack. `add_internal_bonds`
     ///    gives the flag +18520 to no d node in the port.
-    ///
-    /// # Panics
-    ///
-    /// For the branches that no scenario measured (task N.6, part b): an internal equal parameter value in step 3
-    /// (0x67aa40, the test of its ends in `gsflag`), and a d node whose replacement has the flag A (0x67a875).
     pub(crate) fn lc_process(&self, input: &LcStacks, flags: &LcFlags) -> LcRecords {
         let mut out = LcRecords::default();
         out.g
             .extend(input.g.iter().rev().copied().filter(|&g| self.my_set(g).is_none()));
         out.fixed.extend(input.fixed.iter().rev().copied());
         let mut gflag: BTreeSet<Id<GNode>> = input.fixed.iter().chain(&input.g).copied().collect();
+        let gsflag: BTreeSet<Id<GNode>> = input.g.iter().copied().collect();
         for &v in input.v.iter().rev() {
             let keep = match v {
-                VRecord::V(VNode::D(d)) => self.lc_process_keeps(d, flags),
+                VRecord::V(VNode::D(d)) => self.lc_process_keeps(d, flags, &gsflag),
                 VRecord::V(VNode::R(r)) => self.lc_process_keeps_r(r, flags, &mut gflag),
                 // The slots 65 (`actual_d_node`) and 7 (`an_r_node`) of an e node give null and `false`, and its
                 // variable (`variable_g`, the cf node +128) is null. Thus the e node goes onto the stack.
@@ -99,11 +94,7 @@ impl<F: Application> System<F> {
 
     /// The tests of step 3 of [`Self::lc_process`] for the d node `d` of the v stack: `true` if `d` goes onto the new
     /// v stack. O(log n).
-    ///
-    /// # Panics
-    ///
-    /// Refer to [`Self::lc_process`].
-    fn lc_process_keeps(&self, d: Id<DNode>, flags: &LcFlags) -> bool {
+    fn lc_process_keeps(&self, d: Id<DNode>, flags: &LcFlags, gsflag: &BTreeSet<Id<GNode>>) -> bool {
         let node = &self.d_nodes[d];
         let [g0, g1] = node.bonds.map(|h| self.bonds[h].g_node);
         if !self.lc_defining_equal_size(d)
@@ -118,22 +109,14 @@ impl<F: Application> System<F> {
         {
             return false;
         }
-        if node.equal.is_some() && node.kind.0 == PARAMETER_VALUE {
-            not_ported(
-                "process of an internal equal parameter value",
-                0x67_aa40,
-                "N.6 (part b)",
-            );
+        // An internal equal parameter value (0x67aa40) with no end in `gsflag` (the g nodes of the stack of `build`)
+        // does not go onto the stack.
+        if node.equal.is_some() && node.kind.0 == PARAMETER_VALUE && !gsflag.contains(&g0) && !gsflag.contains(&g1) {
+            return false;
         }
+        // A d node whose replacement (`replaced_by`, 0x67a875) has the flag A does not go onto the stack.
         let replacement = self.lc_replaced_by(d);
-        if replacement != d && flags.a_d.contains(&replacement) {
-            not_ported(
-                "process of a d node whose replacement has the flag A",
-                0x67_a875,
-                "N.6 (part b)",
-            );
-        }
-        true
+        replacement == d || !flags.a_d.contains(&replacement)
     }
 
     /// The tests of step 3 of [`Self::lc_process`] for the r node `r` of the v stack: `true` if `r` goes onto the new
