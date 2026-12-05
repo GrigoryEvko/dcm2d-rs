@@ -52,6 +52,8 @@ const CONCENTRIC_TYPES: u32 = 0x0002_100D;
 const BETWEEN_FIXED: u32 = 2;
 /// The flag word bit of an identity d node (d +296 bit 0): `set_identity`.
 const IDENTITY: u32 = 1;
+/// The set type bits (0x4000380): the sets of the types 7 thru 10, and the relative transform node (the type 26).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The point count and the line count from which `add_coincidents` uses the k-d tree (0x25af90).
 const LARGE_MODEL: usize = 10_000;
 
@@ -229,42 +231,25 @@ impl<F: Application> System<F> {
     ///
     /// `add_symmetries` (0x25b6e0) returns at once if the byte +32 is 1, if the list has 1 node or less, if the
     /// count of the SYMMETRIC constraints (global data +52) is 0, or if the manager globals byte +19 ("use best
-    /// code", `cmp byte ptr [rax+13h], 0` at 0x25b731) is 0. The port requires that the byte +19 is 0, thus the
-    /// function adds no symmetry. With the byte +32 equal to 0, the loop of the sets (decompiled lines 207 to 225)
-    /// finds no set.
+    /// code", `cmp byte ptr [rax+13h], 0` at 0x25b731) is 0. With the byte +19, `add_simple_constraints(D)` calls
+    /// [`Self::add_between_all_fixed`] in place of `add_simple_constraints()`, thus the second function adds no
+    /// symmetry.
     ///
     /// # Panics
     ///
-    /// For `add_between_all_fixed` (0x262bc0, manager globals byte +19 "use best code" is set), and for a fixed
-    /// geometry that is not a point, a line, or a circle.
+    /// For the panics of [`Self::add_between_all_fixed`] (0x262bc0, the manager globals byte +19 "use best code" is
+    /// set), and for a fixed geometry that is not a point, a line, or a circle.
     pub(crate) fn add_simple_constraints(&mut self, b: BetweenFixed) {
         self.erase_d_list(b.list);
-        assert!(
-            !self.globals.use_best_code,
-            "add_between_all_fixed (0x262bc0) of the localised modes is not ported: task K.3"
-        );
+        if self.globals.use_best_code {
+            self.add_between_all_fixed(b);
+            return;
+        }
         let unknown = self.partitions[b.system].unknown;
         if self.g_lists[unknown].is_empty() {
             return;
         }
-        let (fixed, drag_fixed, temp) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
-        let t_nodes = self.use_t_nodes(b.system);
-        while let Some(g) = self.g_lists[unknown].head() {
-            // A set g node (the type bits 0x4000380) goes to "g_temp" also if it is fixed. A dragged node goes to
-            // "g_drag_fixed" only with the drag status 1 and +140 equal to 0.
-            let held = self.g_nodes[g].fixed == FixedState::FIXED && !self.is_app_set(g);
-            let drag = self.drag_status(g);
-            let target = if self.being_dragged_directly(g, true) {
-                if drag == 1 && held { drag_fixed } else { temp }
-            } else if t_nodes && matches!(drag, 7 | 8) {
-                temp
-            } else if held {
-                fixed
-            } else {
-                temp
-            };
-            self.ph(g, target);
-        }
+        let [fixed, drag_fixed, temp] = self.sort_fixed_nodes(b, false);
         self.bulk(temp, unknown);
         let g_fixed = nodes_of(&self.g_nodes, &self.g_lists, fixed);
         if g_fixed.len() >= 2 {
@@ -298,6 +283,173 @@ impl<F: Application> System<F> {
         self.drop_list(fixed);
         self.drop_list(drag_fixed);
         self.drop_list(temp);
+    }
+
+    /// The sort of the unknown list of `add_simple_constraints()` (0x263370) and of `add_between_all_fixed` (0x262bc0):
+    /// each node from the head of the unknown list goes to the head of "g_fixed", "g_drag_fixed", or "g_temp". The
+    /// result is the three lists. With `number`, each node first gets its position (1, 2, ...) in its integer +48
+    /// (`add_between_all_fixed`). O(n).
+    ///
+    /// A set g node (the type bits 0x4000380) goes to "g_temp" also if it is fixed. A dragged node goes to
+    /// "g_drag_fixed" only with the drag status 1 and +140 equal to 0.
+    fn sort_fixed_nodes(&mut self, b: BetweenFixed, number: bool) -> [Id<NodeList<GNode>>; 3] {
+        let unknown = self.partitions[b.system].unknown;
+        let (fixed, drag_fixed, temp) = (self.temporary_list(), self.temporary_list(), self.temporary_list());
+        let t_nodes = self.use_t_nodes(b.system);
+        let mut position = 0;
+        while let Some(g) = self.g_lists[unknown].head() {
+            if number {
+                position += 1;
+                self.g_nodes[g].number = position;
+            }
+            let held = self.g_nodes[g].fixed == FixedState::FIXED && self.geometry(g).type_bit & SET_TYPE_BITS == 0;
+            let drag = self.drag_status(g);
+            let target = if self.being_dragged_directly(g, true) {
+                if drag == 1 && held { drag_fixed } else { temp }
+            } else if t_nodes && matches!(drag, 7 | 8) {
+                temp
+            } else if held {
+                fixed
+            } else {
+                temp
+            };
+            self.ph(g, target);
+        }
+        [fixed, drag_fixed, temp]
+    }
+
+    /// `DCM2_between_fixed::add_between_all_fixed()` (0x262bc0): the between-fixed d nodes with the manager globals
+    /// byte +19 ("use best code") of the localised modes. O(n) nodes, plus O(f²) pairs of fixed geometries.
+    ///
+    /// 1. `reserve_ints`. The sort of the unknown list ([`Self::sort_fixed_nodes`]) also writes the position of each
+    ///    node into its integer +48. "g_temp" goes back into the unknown list.
+    /// 2. `move_fixed_in_sets_to_list(unknown, g_fixed, null)` ([`Self::move_fixed_in_sets_to_list`]): the fixed
+    ///    members of the sets go to "g_fixed".
+    /// 3. With two or more nodes in "g_fixed": `add_coincidents`, `add_coincident_line_to_centres`, `add_tangents`,
+    ///    `add_symmetries`, and `add_equal_radii`. Then "g_fixed" goes back into the unknown list.
+    /// 4. With two or more nodes in "g_drag_fixed": `add_coincidents` and `add_tangents`. Then "g_drag_fixed" goes back
+    ///    into the unknown list.
+    /// 5. `restore_set_members(unknown, unknown)` ([`Self::restore_set_members`]).
+    /// 6. With the byte +32 equal to 0: `add_set_coincidents` and `add_set_tangents` of the member list of each free
+    ///    set (+140 is not 0) of the unknown list, from the head.
+    /// 7. The fixed splines of the unknown list: `add_spline_spline_coincidents` and `add_fixed_spline_coincidents`.
+    /// 8. `reset_int` of the unknown list (also the members of the sets), and `release_ints`.
+    ///
+    /// # Panics
+    ///
+    /// For `add_coincident_line_to_centres` with the type classes, for `add_symmetries` with SYMMETRIC constraints,
+    /// for `add_equal_radii` with two or more fixed circles, for the fixed splines, for the panics of the steps of
+    /// `add_simple_constraints()`, and for a relative transform node (task K.3).
+    fn add_between_all_fixed(&mut self, b: BetweenFixed) {
+        let unknown = self.partitions[b.system].unknown;
+        if self.g_lists[unknown].is_empty() {
+            return;
+        }
+        let [fixed, drag_fixed, temp] = self.sort_fixed_nodes(b, true);
+        self.bulk(temp, unknown);
+        self.move_fixed_in_sets_to_list(unknown, fixed);
+        let g_fixed = nodes_of(&self.g_nodes, &self.g_lists, fixed);
+        if g_fixed.len() >= 2 {
+            self.assert_between_fixed_kinds(&g_fixed);
+            self.add_coincidents(b, &g_fixed);
+            // `add_coincident_line_to_centres` (0x25bfe0) returns at once with the byte +32, or with no type classes.
+            assert!(
+                b.in_partition || !self.use_type_classes(),
+                "add_coincident_line_to_centres (0x25bfe0) of DCM2_between_fixed with the type classes comes with \
+                 task K.3"
+            );
+            self.add_tangents(b, &g_fixed);
+            // `add_symmetries` (0x25b6e0) returns at once with the byte +32, with one node or less, or with no
+            // SYMMETRIC constraint (global data +52).
+            assert!(
+                b.in_partition || self.partitions[b.system].global_data.symmetric == 0,
+                "add_symmetries (0x25b6e0) of DCM2_between_fixed with use best code comes with task K.3"
+            );
+            let circles = g_fixed
+                .iter()
+                .filter(|&&g| matches!(self.geometry(g).kind.0, 2 | 12))
+                .count();
+            assert!(
+                circles < 2,
+                "add_equal_radii (0x25cb70) of two fixed circles in DCM2_between_fixed comes with task K.3"
+            );
+        }
+        self.bulk(fixed, unknown);
+        let g_drag_fixed = nodes_of(&self.g_nodes, &self.g_lists, drag_fixed);
+        if g_drag_fixed.len() >= 2 {
+            self.assert_between_fixed_kinds(&g_drag_fixed);
+            self.add_coincidents(b, &g_drag_fixed);
+            self.add_tangents(b, &g_drag_fixed);
+        }
+        self.bulk(drag_fixed, unknown);
+        // `restore_set_members(unknown, unknown)` (0x257760): the members that `move_fixed_in_sets_to_list` moved go
+        // back to their sets.
+        self.restore_set_members(unknown, unknown);
+        if !b.in_partition {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+                if self.geometry(g).type_bit & SET_TYPE_BITS != 0 && self.g_nodes[g].fixed != FixedState::FIXED {
+                    let members = self.set_glist(g);
+                    self.add_set_coincidents(b, members);
+                    let members = self.set_glist(g);
+                    self.add_set_tangents(members);
+                }
+            }
+        }
+        // `DCM2_g_node_iter` walks the unknown list, and also the members of the sets.
+        assert!(
+            !self.all_list_nodes(unknown).iter().any(|&g| {
+                self.geometry(g).kind == GeometryKind::SPLINE && self.g_nodes[g].fixed == FixedState::FIXED
+            }),
+            "add_fixed_spline_coincidents (0x2608c0) of DCM2_between_fixed with use best code comes with task K.3"
+        );
+        for g in self.all_list_nodes(unknown) {
+            self.g_nodes[g].number = 0;
+        }
+        self.drop_list(fixed);
+        self.drop_list(drag_fixed);
+        self.drop_list(temp);
+    }
+
+    /// Slot 26 (`glist`) of a set g node: its member list. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a relative transform node: the port keeps no member list of it (task K.3).
+    fn set_glist(&self, g: Id<GNode>) -> Id<NodeList<GNode>> {
+        assert!(
+            self.is_app_set(g),
+            "the member list of a relative transform node in add_between_all_fixed (0x262bc0) comes with task K.3"
+        );
+        self.set_members_list(g)
+    }
+
+    /// The nodes of `list` from its head, each set followed by the nodes of its member list (recursively): the walk of
+    /// `DCM2_g_node_list::reset_int` (0x725570). O(n).
+    fn all_list_nodes(&self, list: Id<NodeList<GNode>>) -> Vec<Id<GNode>> {
+        let mut out = Vec::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            out.push(g);
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                out.extend(self.all_list_nodes(self.set_glist(g)));
+            }
+        }
+        out
+    }
+
+    /// `DCM2_between_fixed::move_fixed_in_sets_to_list(list, fixed, null)` (0x2575b0). O(n + m) in the nodes and the
+    /// members.
+    ///
+    /// Each set of `list` (the type bits 0x4000380), from the head: each member, from the head of the member list,
+    /// goes to the head of a list. A fixed member (+140 is 0), and a free member of a fixed set that is not dragged
+    /// directly (`being_dragged_directly(false)`), gets the negative integer +48 of the set and goes to `fixed`. Each
+    /// other member goes to "gt". Then "gt" goes back into the member list (`DCM2_node_list::move_to_list`).
+    fn move_fixed_in_sets_to_list(&mut self, list: Id<NodeList<GNode>>, fixed: Id<NodeList<GNode>>) {
+        for set in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.geometry(set).type_bit & SET_TYPE_BITS != 0 {
+                let _ = self.set_glist(set);
+                self.take_fixed_set_members(set, fixed);
+            }
+        }
     }
 
     /// The first step of `add_set_coincidents` (0x25fb80) and `add_set_tangents` (0x25ea60) on the member list `list`

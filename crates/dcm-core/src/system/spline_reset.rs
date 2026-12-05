@@ -199,9 +199,16 @@ impl<F: Application> System<F> {
             if self.is_app_set(g) {
                 let members = self.set_members(g);
                 self.reset_splines_and_conics_of(&members, false);
+                // `DCM2_uni_scalable_set_g_node::update_scale_direction_from_set` (0x73a350) acts only on the first
+                // member, from the head, that is free (+140 is not 0) and a regenerated parametric.
                 assert!(
-                    self.app_set_data(g).kind != super::set_node::SetKind::UniScalable,
-                    "update_scale_direction_from_set of a uni-scalable set comes with task C.1gm"
+                    self.app_set_data(g).kind != super::set_node::SetKind::UniScalable
+                        || !members.iter().any(|&m| {
+                            self.g_nodes[m].fixed != crate::system::nodes::FixedState::FIXED
+                                && self.a_regenerated_parametric(m, false)
+                        }),
+                    "update_scale_direction_from_set (0x73a350) of a uni-scalable set with a free regenerated \
+                     parametric member comes with task C.1gm"
                 );
                 continue;
             }
