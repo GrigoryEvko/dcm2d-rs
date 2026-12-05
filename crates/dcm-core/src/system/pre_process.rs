@@ -176,17 +176,24 @@ impl<F: Application> System<F> {
     ///    of the stack (+240, the newest first) whose coefficient has no application pointer (+32) and the value 0.0
     ///    (`DCM2_cf_node::rigid_zero_coefficient`, 0x2d5720, with `==`, thus also −0.0) becomes passive
     ///    (`DCM2_ap_node::passify`, which moves it to the tail of the cf list of its variable).
-    /// 2. For each e node with no active cf node: a linear expression with the rigid bit (+232 bit 0) gets the status
-    ///    15 or 2 from slot 107 (`satisfied`). The port has no rigid e node (refer to `equations.rs`), thus this step
-    ///    changes nothing.
+    /// 2. For each e node with no active cf node: a linear expression with the rigid bit (+232 bit 0, thus
+    ///    `non_rigid_value`, slot 145, is false) gets the status 15 (`REDUNDANT`) or 2 (`NOT_RESOLVABLE`) from slot
+    ///    107 (`satisfied(0, 0, 0)`), with slot 29 (`set_status`). The manager of the port has the base
+    ///    `evaluation_exit_opportunity`, thus the status 2 has no other effect. The only rigid e node of the port is a
+    ///    linear equation with a fixed constant (the bit 0 of the flag word +20) and no term
+    ///    (`implicitly_rigid_linear_equation`, 0x459120): the other rigid e nodes stop before the solve (refer to
+    ///    `stop_at_equation_solve`).
     ///
     /// Measured with `gdb` in the API model of the seed 2704: `DCM_add_v_to_e_value(-0.0, e, v)` gives a term that
     /// this step makes passive before the resolve. Thus the variable has one active cf node, and it resolves alone.
+    /// Measured with `gdb` in the API model of the seed 1597: the e node with the fixed constant −1.5 and no term gets
+    /// the status 2 at each `prepare_for_resolve` (0x62d56a).
     fn process_degenerate_e_nodes(&mut self, p: Id<Partition>) {
         let Some(list) = self.partitions[p].equations else {
             return;
         };
-        for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+        let nodes = nodes_of(&self.e_nodes, &self.e_lists, list);
+        for &e in &nodes {
             if self.e_nodes[e].equation.kind == super::e_node::EType::NON_LINEAR {
                 continue;
             }
@@ -195,6 +202,16 @@ impl<F: Application> System<F> {
                 if term.app.is_null() && term.value == 0.0 {
                     self.set_term_cf_passive(e, index, true);
                 }
+            }
+        }
+        for e in nodes {
+            let node = &self.e_nodes[e];
+            let rigid = node.equation.kind == super::e_node::EType::LINEAR
+                && node.equation.flags & 1 != 0
+                && node.terms.is_empty();
+            if rigid {
+                let status = if self.e_node_satisfied(e) { 15 } else { 2 };
+                self.set_e_status(e, status);
             }
         }
     }

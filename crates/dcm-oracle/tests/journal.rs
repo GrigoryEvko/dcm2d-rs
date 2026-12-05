@@ -383,11 +383,9 @@ fn read_record(scenario: &Scenario, k: usize) -> String {
 /// agree with its record. When the port does all steps of a scenario, remove its row.
 ///
 /// The two variants of `j6_xmit_lines_circles` do all steps: the default of `tangent_alignment` takes its line number
-/// with no guess (task C.1jx).
-const OPEN: [(&str, &str); 2] = [
-    ("j5_xmit_points", "the dimension of xmit_dnodes (0x33dda0)"),
-    ("j5_xmit_points_with_queries", "the dimension of xmit_dnodes (0x33dda0)"),
-];
+/// with no guess (task C.1jx). The two variants of `j5_xmit_points` do all steps: the dimension blocks of
+/// `xmit_dnodes` have a port (task C.1kb). Thus no scenario is open.
+const OPEN: [(&str, &str); 0] = [];
 
 /// Return the row of [`OPEN`] of a scenario, if it has one.
 fn open_row(scenario: &Scenario) -> Option<&'static (&'static str, &'static str)> {
@@ -596,16 +594,59 @@ const EQUATION_MODELS: [&str; 2] = [
     "flush":1}]}"#,
 ];
 
+/// Three small models for the g node and d node writers of the debug transmit file (task C.1kb): a linear pattern
+/// with a PATTERNED d node, a pattern value, and a distance between two points; a circle with a radius and a
+/// distance to a point (a help point of the circle); and an ellipse with a distance to a point and a line.
+const NODE_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_linear_pattern","description":"A linear pattern of a line and a distance.","callbacks":
+    ["pattern_multiplier","pattern_value_update"],"geometry":[{"id":1,"point":[2.25,0.0]},{"id":2,"line":{"point":
+    [2.25,0.0],"direction":[0.15,-2.55]}},{"id":4,"point":[2.4,-2.55]},{"id":8,"point":[2.5,-3.4]}],"patterns":[{"id":7,
+    "type":"pattern","geometry":[2]}],"dimensions":[{"id":3,"type":"DCM_COINCIDENT","value":0.0,"geometry":[1,2]},
+    {"id":5,"type":"DCM_COINCIDENT","value":0.0,"geometry":[4,2]},{"id":6,"type":"DCM_DISTANCE","value":2.5,
+    "geometry":[1,4]},{"id":9,"type":"DCM_PATTERNED","value":0.0,"geometry":[4,8,7],"multipliers":[3]},{"id":10,
+    "type":"DCM_PATTERN_VALUE","value":0.3,"geometry":[7]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},
+    {"op":"add","id":3},{"op":"add","id":4},{"op":"add","id":5},{"op":"add","id":6},{"op":"add","id":7},{"op":"add",
+    "id":8},{"op":"add","id":9},{"op":"add","id":10},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_circle_help_point","description":"A distance between a point and a circle.","callbacks":[],
+    "geometry":[{"id":1,"circle":{"center":[0.5,0.25],"radius":1.25}},{"id":2,"point":[3.0,1.0]},{"id":4,"line":
+    {"point":[-2.0,0.0],"direction":[0.0,1.0]}}],"dimensions":[{"id":3,"type":"DCM_DISTANCE","value":1.5,"geometry":
+    [2,1]},{"id":5,"type":"DCM_RADIUS","value":1.25,"geometry":[1]},{"id":6,"type":"DCM_DISTANCE","value":1.0,
+    "geometry":[4,1]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":4},{"op":"add","id":3},
+    {"op":"add","id":5},{"op":"add","id":6},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_ellipse","description":"An ellipse and an angle between two lines.","callbacks":["ellipse_center",
+    "ellipse_direction","ellipse_major_radius","ellipse_minor_radius"],"geometry":[{"id":1,"ellipse":{"center":
+    [3.85,0.2],"direction":[0.684984599297387,-0.7285575466120697],"major_radius":0.85,"minor_radius":0.4}},{"id":2,
+    "line":{"point":[0.0,0.0],"direction":[1.0,0.0]}},{"id":3,"line":{"point":[0.0,1.0],"direction":[1.0,1.0]}}],
+    "dimensions":[{"id":4,"type":"DCM_ANGLE","value":0.5,"geometry":[2,3]}],"steps":[{"op":"add","id":1},{"op":"add",
+    "id":2},{"op":"add","id":3},{"op":"add","id":4},{"op":"evaluate"},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`NODE_MODELS`] as the original: the `CLASS LINEAR_PATTERN` and
+/// `CLASS PATTERN_NODE` blocks of `xmit_gnodes` (0x348be0), the `CLASS PATTERN_CONSTRAINT` of `write_constraint`
+/// (0x33bde0), the near points, the box of the model, and the lines of a dimension of `xmit_dnodes` (0x33dda0) and
+/// `write_dimension` (0x33d2c0), the help point of a circle (`xmit_help_point`, 0x33a550), and the ellipse
+/// (`write_ellipse`, 0x344ef0). The logs also agree.
+#[test]
+fn the_pattern_dimension_and_ellipse_writers_agree_with_the_original() {
+    compare_transmit_models(&NODE_MODELS);
+}
+
 /// The port writes the debug transmit files of [`EQUATION_MODELS`] as the original: the `CLASS VARIABLE` blocks
 /// (`write_variable`, 0x342b10), the `CLASS EXPRESSION` of a radius variable (`write_expression`, 0x33bbc0), and the
 /// `CLASS EQUATION` with its terms (`write_linear_equation`, 0x3423d0, and `get_expression`, 0x342060). The log
 /// also agrees, thus the callbacks of the writer come in the sequence of the original.
 #[test]
 fn the_variable_and_equation_writers_agree_with_the_original() {
+    compare_transmit_models(&EQUATION_MODELS);
+}
+
+/// Play each model of `models` on the original and on the port, and compare the normal forms of the one transmit
+/// file and the logs. O(n) in the models.
+fn compare_transmit_models(models: &[&str]) {
     let Some(oracle) = acquire().expect("open the original library") else {
         return;
     };
-    for text in EQUATION_MODELS {
+    for &text in models {
         let scenario = Scenario::from_json(text).expect("read the model");
         let (log, original) = Runner::original(&oracle)
             .run_journals(&scenario)
