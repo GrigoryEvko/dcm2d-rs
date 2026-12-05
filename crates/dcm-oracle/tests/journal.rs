@@ -382,15 +382,11 @@ fn read_record(scenario: &Scenario, k: usize) -> String {
 /// of the named panic of the stop of the port. The port must stop with this cause, and each file before the stop must
 /// agree with its record. When the port does all steps of a scenario, remove its row.
 ///
-/// The variant of `j6_xmit_lines_circles` with the query callbacks does all steps: its application registers
-/// `tangent_alignment`, thus the callback is in the log and makes no guess of the journal line numbers.
-const OPEN: [(&str, &str); 3] = [
+/// The two variants of `j6_xmit_lines_circles` do all steps: the default of `tangent_alignment` takes its line number
+/// with no guess (task C.1jx).
+const OPEN: [(&str, &str); 2] = [
     ("j5_xmit_points", "the dimension of xmit_dnodes (0x33dda0)"),
     ("j5_xmit_points_with_queries", "the dimension of xmit_dnodes (0x33dda0)"),
-    (
-        "j6_xmit_lines_circles",
-        "the call DCM_tangent_alignment took a line number before the debug transmit file",
-    ),
 ];
 
 /// Return the row of [`OPEN`] of a scenario, if it has one.
