@@ -204,21 +204,34 @@ impl<F: Application> System<F> {
     /// +280), then the rigid concatenation (+336) and its copy (+344) if they exist, become the identity
     /// (`set_identity`, which keeps the kind of the scale). O(1).
     ///
-    /// # Panics
-    ///
-    /// For the types 8 and 9 (`set_directed_identity`, task B.5).
+    /// For a uni- or a bi-scalable set (the types 8 and 9), each transform becomes the directed identity
+    /// (`set_directed_identity`, 0xb17d70) of the scale direction. The original reads the direction (slot 77 or 78
+    /// with `(false, true)`) again for each transform: with no cached direction, each read asks the application.
     pub(crate) fn zero_geometry_transforms(&mut self, g: Id<GNode>) {
-        assert!(
-            !matches!(self.geometry(g).kind.0, 8 | 9),
-            "the directed identity of a scalable set in DCM2_geometry::zero_transform(true) (0x5b5620) comes with task \
-             B.5"
-        );
-        let slots = &mut self.geometry_mut(g).slots;
-        for t in &mut slots.slots {
-            t.set_identity();
+        let n = self.geometry(g).slots.slots.len();
+        for i in 0..n {
+            self.zero_one_transform(g, |slots| Some(&mut slots.slots[i]));
         }
-        for t in [slots.rigid.as_mut(), slots.rigid_copy.as_mut()].into_iter().flatten() {
-            t.set_identity();
+        self.zero_one_transform(g, |slots| slots.rigid.as_mut());
+        self.zero_one_transform(g, |slots| slots.rigid_copy.as_mut());
+    }
+
+    /// One transform of `DCM2_geometry::zero_transform` (0x5b5620): the transform that `pick` gives (if it exists)
+    /// becomes the identity, or the directed identity of the scale direction for the types 8 and 9. The direction is
+    /// read only for a transform that exists. O(1).
+    pub(crate) fn zero_one_transform(
+        &mut self,
+        g: Id<GNode>,
+        pick: impl Fn(&mut crate::model::view::TransformSlots) -> Option<&mut crate::model::transform::Transform2d>,
+    ) {
+        if pick(&mut self.geometry_mut(g).slots).is_none() {
+            return;
+        }
+        let direction = matches!(self.geometry(g).kind.0, 8 | 9).then(|| self.aniso_set_direction(g, true));
+        let t = pick(&mut self.geometry_mut(g).slots).expect("the transform exists");
+        match direction {
+            Some(e) => t.set_directed_identity(e),
+            None => t.set_identity(),
         }
     }
 

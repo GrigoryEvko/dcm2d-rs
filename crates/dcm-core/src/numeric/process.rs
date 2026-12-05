@@ -910,9 +910,16 @@ impl<F: Application> System<F> {
     /// slot 95 (`solved_value`, [`Self::solved_value`]). A renormalised d node measures its value there, and a part
     /// child at an end records the reads of that measure (measured with `gdb` in the CAD model of the seed 722: after
     /// `set_anti_coi`, `DCM2_d_node::value` of a renormalised d node calls `DCM_line_direction` through
-    /// `DCM2_dm_measured_value`). The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). The loop of the e nodes adds
-    /// nothing, because no v record is an e node. An r node record does not count: slot 24 and slot 32 of an r node
-    /// are the base functions `DCM2_node::a_d_node` (0x277030) and `an_e_node`, which give false.
+    /// `DCM2_dm_measured_value`). The fold is `maxsd(|v|, sum)` from 0.0 (0xac98c3). An r node record does not
+    /// count: slot 24 and slot 32 of an r node are the base functions `DCM2_node::a_d_node` (0x277030) and
+    /// `an_e_node`, which give false.
+    ///
+    /// The second loop (0xac98fe thru 0xac99b5) walks the e records (slot 32, `an_e_node`): for the actual e node
+    /// (slot 69, `actual_e_node`) of a linear expression (slot 155, `linear_expression`), each term of the equation
+    /// (the cf array +1032 of the equation data +240, from the index 0) whose `required_value` (slot 94, 0x45b8f0)
+    /// succeeds adds `maxsd(|value|, sum)` (0xac99a0). The port keeps the e records in [`Subdiagram::equations`].
+    /// Measured with `gdb` in the API model of the seed 4746: the equation of the variable of a distance gives 4.44,
+    /// and the step limit of `derivatives` becomes 8.88.
     ///
     /// # Panics
     ///
@@ -928,6 +935,17 @@ impl<F: Application> System<F> {
                 continue;
             }
             largest = crate::system::prepare::maxsd(self.solved_value(id).abs(), largest);
+        }
+        for &e in &s.equations {
+            if self.e_nodes[e].equation.kind == crate::system::e_node::EType::NON_LINEAR {
+                continue;
+            }
+            let variables: Vec<_> = self.e_nodes[e].terms.iter().map(|term| term.variable).collect();
+            for v in variables {
+                if let Some(value) = self.linear_required_value(e, v) {
+                    largest = crate::system::prepare::maxsd(value.abs(), largest);
+                }
+            }
         }
         largest
     }

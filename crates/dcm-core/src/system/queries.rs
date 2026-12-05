@@ -502,17 +502,37 @@ impl<F: Application> System<F> {
         out
     }
 
+    /// Slot 156 of a set g node (`DCM2_set_g_node::get_g`, 0x288da0): the application members (+552, the count +560)
+    /// in their sequence. A member that is a system node (slot 55 with `false`), that has a type bit of 0xA703800,
+    /// or that has the flag gives nothing. Each other member gets the flag. The set walks no d node. O(m) in the
+    /// members, times the flagged nodes.
+    fn set_get_g(&self, members: &[Id<GNode>], flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
+        let mut out = Vec::new();
+        for &m in members {
+            if self.system_node(m) || self.geometry(m).type_bit & 0xA70_3800 != 0 || flagged.contains(&m) {
+                continue;
+            }
+            flagged.push(m);
+            out.push(m);
+        }
+        out
+    }
+
     /// Slot 156 of a g node (`get_g` with a flag and a stack) for `DCM2_g_node_data::get_g` (0x287f50): the g nodes
     /// of the lists +192 of the node and of its split children, then the origins (0x2798d0): the pattern nodes of the
-    /// application g list (+40), then [`Self::origins_g`]. O(k) in the d nodes of `g`.
+    /// application g list (+40), then [`Self::origins_g`]. A set g node of the application has its own override
+    /// ([`Self::set_get_g`]). O(k) in the d nodes of `g`.
     ///
     /// # Panics
     ///
     /// For a node with a split child, a pattern node in its application g list, or a class with a different
-    /// override of slot 156 (a set, a copy, a pattern node, or an offset curve): the port does not have these walks
-    /// (task X.1, part r).
+    /// override of slot 156 (a resolved set, a copy, a pattern node, or an offset curve): the port does not have these
+    /// walks (task X.1, part r).
     fn slot_156(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
         let node = &self.g_nodes[g];
+        if let Some(data) = node.app_set.as_deref() {
+            return self.set_get_g(&data.app_members, flagged);
+        }
         if self
             .split_nodes
             .children

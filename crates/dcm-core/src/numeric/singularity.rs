@@ -661,6 +661,12 @@ impl<F: Application> System<F> {
             let Some(r) = Self::numeric_record(s, g) else {
                 continue;
             };
+            // `more_non_zero_2nd_derivatives` (0x703950) reads the record of `use_numericg`: for a member of a
+            // numerical set, the record of the set, with the freedoms and the columns of the set.
+            assert!(
+                self.numerical_set_record(s, r).is_none(),
+                "more_non_zero_2nd_derivatives (0x703950) of a member of a numerical set comes with task N.3"
+            );
             for c in 0..self.subdiagram_n_freedoms(s, r.node) {
                 if r.fixed.get(c).copied() != Some(0) {
                     continue;
@@ -696,8 +702,8 @@ impl<F: Application> System<F> {
         let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
         for r in [r1, r2] {
             assert!(
-                !(7..=10).contains(&self.geometry(r.node).kind.0),
-                "convert_to_set_2nd_derivatives (0x704ce0) of an end in a numerical set is not in the slice"
+                self.numerical_set_record(s, r).is_none(),
+                "convert_to_set_2nd_derivatives (0x704ce0) of an end in a numerical set comes with task N.3"
             );
         }
         let mut blocks = [(); 3].map(|()| Matrix::zeros(DIMENSION_BLOCK, DIMENSION_BLOCK));
