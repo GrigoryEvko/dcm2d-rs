@@ -5,6 +5,7 @@
 use crate::branch::{jbe, maxsd, minsd};
 use crate::construct::bond::BondGlobals;
 use crate::construct::geometry::BondGeometry;
+use crate::construct::turning_bounds::parametric_accuracy;
 use crate::model::help_parameter::{ParametricLimits, map_to_period};
 use crate::model::kinds::GeometryKind;
 use crate::system::equal_derivative::derivatives;
@@ -92,10 +93,40 @@ pub fn curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals)
     }
 }
 
+/// The ellipse branch of `radius_of_curvature` (0x773bc0, 0x773dde thru 0x774133) with a·b ≤ Lg·Lg (`comisd` with
+/// `ja`, thus also a NaN a·b), for the parameter t′ in [0, 2π), the radii a and b, and the radius `line` of a line.
+/// O(1).
+///
+/// With p the parametric accuracy (slot 187, [`parametric_accuracy`]), and each test `p > |x|` a `comisd` with
+/// `jbe` (false for a NaN):
+///
+/// - a > Lg: Lg if p > |t′| or p > |t′ − π|, else `line`.
+/// - a ≤ Lg (or a NaN a): Lg if b ≤ Lg (or a NaN b). Else Lg if p > |t′ − π/2| or p > |t′ − 3π/2|, else `line`.
+fn small_ellipse_radius(b: &BondGeometry<'_>, t: f64, a: f64, r: f64, line: f64, globals: &BondGlobals) -> f64 {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let lg = globals.accuracy;
+    let near = |p: f64, x: f64| !jbe(p, (t - x).abs());
+    if !jbe(a, lg) {
+        let p = parametric_accuracy(b, globals);
+        return if near(p, 0.0) || near(p, PI) { lg } else { line };
+    }
+    if jbe(r, lg) {
+        return lg;
+    }
+    let p = parametric_accuracy(b, globals);
+    if near(p, FRAC_PI_2) || near(p, 3.0 * FRAC_PI_2) {
+        lg
+    } else {
+        line
+    }
+}
+
 /// `DCM2_geometry::radius_of_curvature(t, true, side)` (0x773bc0). O(p²) in the degree of a spline.
 ///
 /// - An ellipse (the type 3): t′, a, and b as in [`curvature`]. If a·b > Lg·Lg, the result is w·√w / (a·b) with w =
-///   (b·b)·(c·c) + (a·a)·(s·s) and (s, c) = `sincos(t′)`.
+///   (b·b)·(c·c) + (a·a)·(s·s) and (s, c) = `sincos(t′)`. Else, with p the parametric accuracy (slot 187): for
+///   a > Lg, Lg if p > |t′| or p > |t′ − π|; for a ≤ Lg, Lg if b ≤ Lg, or if p > |t′ − π/2| or p > |t′ − 3π/2|;
+///   each other case gives the radius of a line below.
 /// - A geometry whose `alias()` is 3: P′ and P″ of slot 61, l = |P′|², and x = P′ × P″. If |x| > Lg·Lg, the result is
 ///   l·√l / x. Else, if not Lg·Lg ≤ l (`jbe`, thus a NaN l goes on), the result is −Lg for x < 0 (`cmpltsd`) and Lg
 ///   else. Else (a regular point with a small curvature): with [lo, hi] and "limited" of slot 66, d =
@@ -107,8 +138,8 @@ pub fn curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals)
 ///
 /// # Panics
 ///
-/// For an ellipse with a·b ≤ Lg·Lg, and for a regular point with a small curvature on a parametric geometry that is
-/// not a spline (slot 66): task B.3. Also for the panics of the evaluators of slot 61.
+/// For a regular point with a small curvature on a parametric geometry that is not a spline (slot 66): task B.3.
+/// Also for the panics of the evaluators of slot 61.
 #[must_use]
 pub fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &BondGlobals) -> f64 {
     let (ctx, lg) = (&globals.view, globals.accuracy);
@@ -119,10 +150,9 @@ pub fn radius_of_curvature(b: &BondGeometry<'_>, t: f64, side: i32, globals: &Bo
         let a = b.ellipse_major_radius(ctx, true);
         let r = b.ellipse_minor_radius(ctx, true);
         let ab = a * r;
-        assert!(
-            ab > lg * lg || ab.is_nan(),
-            "DCM2_geometry::radius_of_curvature (0x773bc0) of an ellipse with a·b ≤ Lg·Lg comes with task B.3"
-        );
+        if jbe(ab, lg * lg) {
+            return small_ellipse_radius(b, t, a, r, line, globals);
+        }
         let (s, c) = d3u::maths::sincos(t);
         let w = (r * r) * (c * c) + (a * a) * (s * s);
         return (w * d3u::maths::sqrt(w)) / ab;

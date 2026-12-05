@@ -43,9 +43,6 @@ use crate::system::System;
 use crate::system::e_node::{CfOwner, ENode, EType};
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 
-/// The constraint type 46: `all_con_hn` reads the parameter node of such a d node in a set.
-const TYPE_46: i32 = 46;
-
 /// A node on the stack of the walk: a `DCM2_s_node`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum WalkNode {
@@ -184,8 +181,7 @@ impl<F: Application> System<F> {
     ///
     /// For each bond h of the list (+168) from the head, also the passive bonds, other than the caller bond:
     ///
-    /// 1. A d node with no variable (+128) and no equal handler (+288) that is internal to a set (slot 262,
-    ///    `internal_to_set`) gives nothing. `in_scalable_set` gives `false`: the port has no set list.
+    /// 1. A bond of [`Self::all_con_hn_skips`] (a d node internal to a set, slot 262) gives nothing.
     /// 2. `d_hit` ([`Self::search_d_hit`]). With `false`, h gives nothing.
     /// 3. The partner goes into `next` with the other bond of the d node as its caller bond. A d node with its two
     ///    ends on `g` gives no partner.
@@ -195,8 +191,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node internal to a set (task B.5), and for a d node of the type 25 with its two ends on `g` (task
-    /// B.3): the original reads its solve object.
+    /// For a d node of the type 25 with its two ends on `g` (task B.3): the original reads its solve object.
     fn search_all_con_hn(&self, g: Id<GNode>, caller: Option<Caller>, search: &mut Search, next: &mut NextNodes) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if caller == Some(Caller::Bond(h)) {
@@ -205,12 +200,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let variable = self.v_variable_g(VNode::D(d));
             let internal_equal = self.an_internal_equal_dimension(d);
-            if variable.is_none() && !internal_equal && self.internal_to_set(d) {
-                assert!(
-                    self.d_nodes[d].kind.0 != TYPE_46,
-                    "the parameter node of a d node of the type 46 in a set in all_con_hn (0x5df770) comes with task \
-                     B.5"
-                );
+            if self.all_con_hn_skips(g, d, variable.is_some()) {
                 continue;
             }
             if !self.search_d_hit(h, search) {

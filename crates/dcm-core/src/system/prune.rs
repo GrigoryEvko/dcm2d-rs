@@ -1285,8 +1285,10 @@ impl<F: Application> System<F> {
     /// In the second pass (`a2` false), a node with no class gets the mark a1 + 1, and
     /// `concentric_unbreakable_class(partner, mark)` runs for each unbreakable bond of its active bonds (decompiled
     /// lines 55 to 83, refer to [`Self::concentric_unbreakable`]). A node with the mark continues with no flood, and
-    /// a node with a different class stops. Then the node gets a1. A fixed or frozen node (+140 ≤ 1) then runs
-    /// [`Self::fixed_identities`] (lines 84 to 108). `my_set` is null in the slice.
+    /// a node with a different class stops. Then the node gets a1. A fixed or frozen node (+140 ≤ 1), or a member of
+    /// a set (`my_set(false)`, 0x48e0e8), then runs [`Self::fixed_identities`] (lines 84 to 108). Measured with `gdb`
+    /// in the wide model 10549 (the evaluate after `DCM_add_r(app#87)`): the point 4 of a set with the status 2 goes
+    /// through the identity to the point 16 before its CONCENTRIC to the point 11, thus that CONCENTRIC is redundant.
     ///
     /// Then the loop over the active bonds ([`Self::concentric_bonds`]). The first pass (`a2` true) reads only the
     /// between-fixed d nodes (bit 2 of +296): a between-fixed CONCENTRIC gives its class to the partner.
@@ -1316,7 +1318,7 @@ impl<F: Application> System<F> {
                 }
             }
             self.g_nodes[g].classes[1] = a1;
-            if (0..=1).contains(&self.g_nodes[g].fixed.0) {
+            if (0..=1).contains(&self.g_nodes[g].fixed.0) || self.my_set(g).is_some() {
                 self.fixed_identities(g, a1, mark);
             }
         }
@@ -2183,6 +2185,58 @@ mod tests {
                 .all(|&d| s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive))
         );
         assert_eq!([c, f, q].map(|g| s.g_nodes[g].bond_counts.0[0]), [1, 1, 2]);
+    }
+
+    /// The cycle of [`concentric_cycle`] with the IDENTICAL of F and q added first: the CONCENTRIC of C and F is at
+    /// the head of the bonds of F. Return the system, the nodes [C, F, q], and the d nodes [C–F, C–q, F–q].
+    fn concentric_cycle_concentric_first() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        app.dimensions.insert(10, (DType::Concentric, 0.0));
+        app.dimensions.insert(11, (DType::Concentric, 0.0));
+        app.dimensions.insert(12, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [c, f, q] = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        let fq = s.add_d(AppPtr::from_addr(12), f, q).expect("a d node");
+        let [cf, cq] = [(10, f), (11, q)].map(|(a, g)| s.add_d(AppPtr::from_addr(a), c, g).expect("a d node"));
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        (s, [c, f, q], [cf, cq, fq])
+    }
+
+    /// A free node that is not in a set goes through its bonds from the head: the CONCENTRIC to C first. At C, the
+    /// CONCENTRIC to q (q has the mark of the flood through the IDENTICAL) is redundant.
+    #[test]
+    fn a_free_node_walks_its_concentric_first() {
+        let (mut s, [c, f, _], [cf, cq, fq]) = concentric_cycle_concentric_first();
+        let head = s.bond_lists[s.g_nodes[f].bonds].head().expect("a bond");
+        assert_eq!(
+            s.bonds[head].d_node, cf,
+            "the CONCENTRIC is at the head of the bonds of F"
+        );
+        assert!(s.partition_concentrics(f, 17, false, None));
+        assert_eq!(s.d_status(cq), NodeStatus::Pruned as i32);
+        assert!([cf, fq].iter().all(|&d| s.d_status(d) != NodeStatus::Pruned as i32));
+        assert_eq!(s.g_nodes[c].classes[1], 17);
+    }
+
+    /// A member of a set (`my_set`, 0x48e0e8) first goes through its identities, as a fixed node does: F goes
+    /// through the IDENTICAL to q, q to C, and at C the CONCENTRIC to F is redundant (the wide model 10549).
+    #[test]
+    fn a_set_member_walks_its_identities_first() {
+        let (mut s, [c, f, _], [cf, cq, fq]) = concentric_cycle_concentric_first();
+        s.app.shapes.insert(4, Shape::Point([2.0, 0.0]));
+        let set = s.add_g(AppPtr::from_addr(4)).expect("a geometry");
+        let members = s.g_lists.insert(crate::model::list::NodeList::new());
+        s.set_lists.insert(members, set);
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, f, Some(members), None);
+        assert_eq!(s.my_set(f), Some(set));
+        assert!(s.partition_concentrics(f, 17, false, None));
+        assert_eq!(s.d_status(cf), NodeStatus::Pruned as i32);
+        assert!([cq, fq].iter().all(|&d| s.d_status(d) != NodeStatus::Pruned as i32));
+        assert_eq!(s.g_nodes[c].classes[1], 17);
     }
 
     /// The first pass reads the between-fixed d nodes. The redundant CONCENTRIC of C and F becomes passive with

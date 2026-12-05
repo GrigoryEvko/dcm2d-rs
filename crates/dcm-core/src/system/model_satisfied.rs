@@ -292,11 +292,20 @@ impl<F: Application> System<F> {
         if self.r_nodes[r].variable.is_some() {
             return false;
         }
+        !self.r_application_calls_my_set(r) || self.nodes_in_one_set(&[self.radius_bond_owner(r)], false)
+    }
+
+    /// Return `true` if slot 146 of the r node `r` ([`Self::r_application_between_rigid`], 0x6f9de0) gets to the
+    /// loop of `my_set`: an r node with no variable whose g node is not fixed, or is fixed by a lock. O(1).
+    #[must_use]
+    fn r_application_calls_my_set(&self, r: Id<RNode>) -> bool {
+        if self.r_nodes[r].variable.is_some() {
+            return false;
+        }
         // The g node of the list of the radius bond (`*(*(r +120) +8) +24`), not the geometry node +240.
         let g = self.radius_bond_owner(r);
         let fixed = self.g_nodes[g].fixed == FixedState::FIXED;
-        let set_walk = !fixed || self.fixing_by_lock(g);
-        !set_walk || self.nodes_in_one_set(&[g], false)
+        !fixed || self.fixing_by_lock(g)
     }
 
     /// `DCM2_d_node::model_satisfied()` (slot 259, 0x6fc570) of the base class: a `DCM_satisfied_status`. The caller
@@ -549,6 +558,12 @@ impl<F: Application> System<F> {
             // The local m of slot 107 keeps the measure of the last measured r node of the walk.
             let mut residue = super::satisfied::CURVE_LENGTH_MEASURE;
             for r in radii.unwrap_or_default() {
+                // The call of `my_set` (0x5f3c90) in slot 146 puts its return address 0x5f3ca5 of the library into the
+                // stack slot of the local m of the next slot 107. Measured with `gdb` in the wide model 3147 (the
+                // CURVE_LENGTH r nodes 65, 63, and 66 of `check_rl`): m is the pointer 0x7ffff53f3ca5 for each of them.
+                if !all && self.r_application_calls_my_set(r) {
+                    residue = super::satisfied::CURVE_LENGTH_MEASURE;
+                }
                 let status = if !all && self.r_application_between_rigid(r) {
                     SS_NOT_CHECKED
                 } else if self.r_node_satisfied_with_residue(r, &mut residue) {
