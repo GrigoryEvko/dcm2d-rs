@@ -84,10 +84,10 @@ pub(in crate::system) fn relaxed_hps(
     *h2 = dim_end_help_point(data, false, g2, globals);
     let second = data.vectors[1].is_some();
     if !first {
-        h1.new_vector(gm_projected_point(h2.vector(view.state, true), g1, view).0);
+        h1.new_vector(gm_projected_point(h2.vector(view.state, true), g1, globals).0);
     }
     if !second {
-        h2.new_vector(gm_projected_point(h1.vector(view.state, true), g2, view).0);
+        h2.new_vector(gm_projected_point(h1.vector(view.state, true), g2, globals).0);
     }
     let points = TurningPoints {
         h1,
@@ -217,7 +217,7 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
     parameter_end_help_point(data, ie == 0, &mut he, globals);
     let mut hg = dim_end_help_point(data, ig == 0, g, globals);
     if data.vectors[ig].is_none() {
-        hg.new_vector(gm_projected_point(help_parameter_point(e, &he, view), g, view).0);
+        hg.new_vector(gm_projected_point(help_parameter_point(e, &he, view), g, globals).0);
     }
     let mut he_out = HelpParameter::new(false);
     let mut hg_out = new_help_point(g);

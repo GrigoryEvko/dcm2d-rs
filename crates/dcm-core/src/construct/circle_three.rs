@@ -367,7 +367,7 @@ pub fn current_signed_distance(b: &BondData) -> f64 {
     let c = g.value(view);
     let mut q = f.value(view);
     if f.type_bit() & RADIUS_BITS == 0 {
-        q = gm_projected_point(c, f, view).0;
+        q = gm_projected_point(c, f, &b.globals).0;
     }
     let n = (c - q).length();
     let [s1, s2, s3] = CircleRoot(b.root_argument).signs();

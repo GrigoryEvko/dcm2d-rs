@@ -54,7 +54,7 @@ impl<F: Application> System<F> {
             "DCM2_parametric_projected_point (0x916223) of the centre test of resolve_level comes with task B.3"
         );
         // The flag of the projection is not read: a type with no projection gives q = (0, 0).
-        let (q, _) = gm_projected_point(c, &partner, view);
+        let (q, _) = gm_projected_point(c, &partner, &globals);
         let d = self.bonds[ho].d_node;
         let i = usize::from(self.d_nodes[d].bonds[0] != ho);
         let end = self.d_nodes[d].data.vectors[i].expect("the dimension end of ho has a help vector");

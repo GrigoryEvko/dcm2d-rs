@@ -487,8 +487,7 @@ impl<F: Application> System<F> {
 
     /// The projected point of the centre `p` onto the axis of a symmetry row: `DCM2_gm_projected_point` (0x5c4bb0).
     pub(super) fn symmetry_projected(&self, axis: Id<GNode>, p: Vec2) -> Vec2 {
-        let view = self.bond_globals().view;
-        gm_projected_point(p, &self.bond_geometry(axis), &view).0
+        gm_projected_point(p, &self.bond_geometry(axis), &self.bond_globals()).0
     }
 
     /// `DCM2_symmetry_row::write_residual(r)` (slot 304, 0x71a8c0): for each row k with a row number of 0 or more,

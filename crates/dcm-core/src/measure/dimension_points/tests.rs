@@ -15,6 +15,14 @@ fn view() -> ViewContext {
 /// L and A of the manager.
 const RESOLUTIONS: (f64, f64) = (1.0e-8, 1.0e-11);
 
+/// The globals of the tests of the bonds with the view `view`.
+fn globals_in(view: ViewContext) -> BondGlobals {
+    BondGlobals {
+        view,
+        ..crate::construct::bond::tests::globals()
+    }
+}
+
 fn point(x: f64, y: f64) -> BondGeometry<'static> {
     BondGeometry::new(
         GeometryKind::POINT,
@@ -87,14 +95,15 @@ fn only_the_circle_types_with_a_help_point_at_an_end_have_one() {
 #[test]
 fn a_point_projects_onto_a_circle_along_the_radius() {
     let c = circle(0.0, 0.0, 2.4);
-    let (q, failed) = gm_projected_point(Vec2::new(1.5, 2.0), &c, &view());
+    let g = globals_in(view());
+    let (q, failed) = gm_projected_point(Vec2::new(1.5, 2.0), &c, &g);
     // The bits of the near point of the measured compute of `c8_radius_drag` (state 4).
     assert_eq!(bits(q), (0x3FF7_0A3D_70A3_D70A, 0x3FFE_B851_EB85_1EB8));
     assert!(!failed);
-    let (p, failed) = gm_projected_point(Vec2::new(9.0, 9.0), &point(1.0, 2.0), &view());
+    let (p, failed) = gm_projected_point(Vec2::new(9.0, 9.0), &point(1.0, 2.0), &g);
     assert_eq!((p, failed), (Vec2::new(1.0, 2.0), false));
     let other = BondGeometry::new(GeometryKind(25), GeometryValue::Point { position: Vec2::ZERO });
-    assert_eq!(gm_projected_point(Vec2::ZERO, &other, &view()), (Vec2::ZERO, true));
+    assert_eq!(gm_projected_point(Vec2::ZERO, &other, &g), (Vec2::ZERO, true));
 }
 
 #[test]
@@ -379,7 +388,7 @@ fn the_help_point_of_an_end_is_the_projection_of_its_vector() {
         &view_11(),
         tolerances().accuracy
     ));
-    let (u, _) = gm_projected_point(Vec2::new(1.8, 1.2), &c, &view_11());
+    let (u, _) = gm_projected_point(Vec2::new(1.8, 1.2), &c, &globals_in(view_11()));
     assert_eq!(v2.base, u);
     // The flag 0x100000 stops the mirror, and the flag of end 0 has no effect on end 1.
     let (_, _, kept) = distance_47(0x14_0000 | 0x2_0000);
@@ -493,7 +502,7 @@ fn the_help_point_with_the_byte_applies_the_composed_transform_in_the_state_4() 
         tolerances().accuracy,
         false
     ));
-    assert_eq!(bits(hp.base), bits(gm_projected_point(out, &c, &view()).0));
+    assert_eq!(bits(hp.base), bits(gm_projected_point(out, &c, &globals_in(view())).0));
     // A translation only in slot 1: the byte gives `transform_from_start` (slot 0, the identity), thus no apply.
     c.slots.slots[0] = Transform2d::IDENTITY;
     c.slots.slots[1] = Transform2d {
@@ -509,7 +518,7 @@ fn the_help_point_with_the_byte_applies_the_composed_transform_in_the_state_4() 
         tolerances().accuracy,
         true
     ));
-    assert_eq!(bits(hp.base), bits(gm_projected_point(v, &c, &view()).0));
+    assert_eq!(bits(hp.base), bits(gm_projected_point(v, &c, &globals_in(view())).0));
     assert!(dm_help_point_with_byte(
         &c,
         &data,
@@ -520,7 +529,10 @@ fn the_help_point_with_the_byte_applies_the_composed_transform_in_the_state_4() 
         false
     ));
     let moved = Vec2::new(2.5, 1.6);
-    assert_eq!(bits(hp.base), bits(gm_projected_point(moved, &c, &view()).0));
+    assert_eq!(
+        bits(hp.base),
+        bits(gm_projected_point(moved, &c, &globals_in(view())).0)
+    );
     // The state 2 has no composition: slot 2 applies with or without the byte.
     let state_2 = ViewContext {
         state: ApplyState(2),
@@ -537,7 +549,10 @@ fn the_help_point_with_the_byte_applies_the_composed_transform_in_the_state_4() 
             tolerances().accuracy,
             byte
         ));
-        assert_eq!(bits(hp.base), bits(gm_projected_point(moved, &c, &state_2).0));
+        assert_eq!(
+            bits(hp.base),
+            bits(gm_projected_point(moved, &c, &globals_in(state_2)).0)
+        );
     }
 }
 

@@ -13,7 +13,9 @@ use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::plain_end_help_point;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::hp_ref_vector;
-use crate::measure::dimension_points::{HelpVector, circle_near_point, gm_near_point, gm_projected_point};
+use crate::measure::dimension_points::{
+    HelpVector, circle_near_point, gm_near_point, gm_near_point_with_globals, gm_projected_point,
+};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::help_vector::VectorEnd;
@@ -64,7 +66,7 @@ pub fn vector_end_help_point(end: &VectorEnd, g: &BondGeometry, globals: &BondGl
             v = t.apply_with_tolerance(v, globals.epsilon);
         }
     }
-    let (p, failed) = gm_projected_point(v, g, view);
+    let (p, failed) = gm_projected_point(v, g, globals);
     if !failed {
         v = p;
     }
@@ -370,15 +372,15 @@ pub fn measured_circle_root_with_help(
     };
     match (help1, help2) {
         (false, true) => {
-            p1 = gm_projected_point(p2, g1, view).0;
+            p1 = gm_projected_point(p2, g1, globals).0;
             h1.new_vector(p1);
         }
         (true, false) => {
-            p2 = gm_projected_point(p1, g2, view).0;
+            p2 = gm_projected_point(p1, g2, globals).0;
             h2.new_vector(p2);
         }
         (false, false) => {
-            let (on1, on2, _) = gm_near_point(g2, g1, view, globals.linear);
+            let (on1, on2, _) = gm_near_point_with_globals(g2, g1, globals.linear, globals);
             h1.new_vector(on1);
             h2.new_vector(on2);
         }

@@ -14,7 +14,7 @@ use d3u::geom::Vec2;
 
 use crate::branch::jbe;
 use crate::construct::bond::BondGlobals;
-use crate::construct::ellipse::help_point_available_at;
+use crate::construct::ellipse::{ellipse_projected_point_of, help_point_available_at, offset_ellipse_projected_point};
 use crate::construct::ellipse_near::gm_ellipse_near_point;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::{PointTolerances, correct_dimension_points, find_help_points};
@@ -129,18 +129,31 @@ pub fn help_point_available(data: &DimensionData, kind: GeometryKind) -> bool {
 }
 
 /// Project a point onto a geometry: `DCM2_gm_projected_point(p, g, &failed)` (0x5c4bb0). The result is the point and
-/// the flag `failed`. O(1).
+/// the flag `failed`. The view is the view of `globals`. O(1) for a point, a line, or a circle. O(k) in the iterations
+/// of the projection for an ellipse or an offset ellipse.
 ///
 /// - A point: its position (slot 169).
 /// - A line: `DCM2_ln_projected_point` (0x5c2d40).
 /// - A circle: `c + r·u`, with c the centre (slot 53), u = `D3U_normalise(p − c)`, and r the radius (slot 54).
+/// - An ellipse: `DCM2_ellipse_projected_point` (0x445500, [`ellipse_projected_point_of`]).
+/// - An offset ellipse: `DCM2_offset_ellipse_projected_point` (0x5da830, [`offset_ellipse_projected_point`]).
 /// - Other types: (0, 0) and the flag `true`.
 ///
 /// # Panics
 ///
-/// For the type 17 (task B.4), and for an ellipse or an offset ellipse (`DCM2_ellipse_projected_point`, task B.3).
+/// For the type 17 (task B.4), and for the panics of the two ellipse projections.
 #[must_use]
-pub fn gm_projected_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> (Vec2, bool) {
+pub fn gm_projected_point(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> (Vec2, bool) {
+    projected_point(p, g, &globals.view, Some(globals))
+}
+
+/// The body of [`gm_projected_point`]. `globals` is `None` for a caller with no globals of the ellipse functions,
+/// and then `view` is the view. With `Some`, `view` is the view of the globals. O(1), plus the ellipse projections.
+///
+/// # Panics
+///
+/// As [`gm_projected_point`], and for an ellipse or an offset ellipse with no globals.
+fn projected_point(p: Vec2, g: &BondGeometry, view: &ViewContext, globals: Option<&BondGlobals>) -> (Vec2, bool) {
     match g.kind {
         GeometryKind::POINT => (g.value(view), false),
         GeometryKind::LINE => (ln_projected_point(p, g, view), false),
@@ -151,7 +164,20 @@ pub fn gm_projected_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> (Vec
             (c + u * r, false)
         }
         GeometryKind(17) => not_ported("the type 17 of DCM2_gm_projected_point", 0x5c_4bb0, "B.4"),
-        GeometryKind(3 | 19) => not_ported("the ellipses of DCM2_gm_projected_point", 0x5c_4bb0, "B.3"),
+        GeometryKind(3 | 19) => {
+            let Some(globals) = globals else {
+                not_ported(
+                    "the ellipses of DCM2_gm_projected_point with no globals",
+                    0x5c_4bb0,
+                    "B.3",
+                );
+            };
+            if g.kind == GeometryKind::ELLIPSE {
+                ellipse_projected_point_of(p, g, globals)
+            } else {
+                offset_ellipse_projected_point(p, g, globals)
+            }
+        }
         _ => (Vec2::ZERO, true),
     }
 }
@@ -216,7 +242,7 @@ fn near_point(
     match other.kind {
         GeometryKind::POINT => {
             let p = other.value(view);
-            let (q, _) = gm_projected_point(p, g, view);
+            let (q, _) = projected_point(p, g, view, globals);
             (p, q, false)
         }
         GeometryKind::LINE => line_near(g, other, view, linear, globals),
@@ -523,9 +549,9 @@ pub fn get_dimension_points_with_tolerances(
     let help1 = dm_help_point_with_byte(g1, data, true, &mut v1, view, tol.accuracy, tol.prepare_undone);
     let help2 = dm_help_point_with_byte(g2, data, false, &mut v2, view, tol.accuracy, tol.prepare_undone);
     if help2 && !help1 {
-        v1.new_vector(gm_projected_point(v2.vector(view.state, true), g1, view).0);
+        v1.new_vector(projected_point(v2.vector(view.state, true), g1, view, None).0);
     } else if help1 && !help2 {
-        v2.new_vector(gm_projected_point(v1.vector(view.state, true), g2, view).0);
+        v2.new_vector(projected_point(v1.vector(view.state, true), g2, view, None).0);
     }
     help_turning_point(g1, &v1, g2, &v2, h1, h2, view, tol.linear, tol.circle_help_points);
     find_help_points(g1, g2, root, h1, h2, 0, view, tol)
@@ -659,7 +685,7 @@ fn end_help_point(
     if data.flags & mirror != 0 && data.flags & keep == 0 && circle {
         v = g.value(view) * 2.0 - v;
     }
-    let (p, failed) = gm_projected_point(v, g, view);
+    let (p, failed) = projected_point(v, g, view, None);
     if !failed {
         v = p;
     }

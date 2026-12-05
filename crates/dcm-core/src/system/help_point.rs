@@ -193,7 +193,7 @@ impl<F: Application> System<F> {
             && kind.class_alias() == GeometryKind::ELLIPSE
             && let Some(v) = self.dimension_vector(d, other, ends)
         {
-            let (point, _) = gm_projected_point(v, &self.bond_geometry(g), &globals.view);
+            let (point, _) = gm_projected_point(v, &self.bond_geometry(g), &globals);
             return Some(point);
         }
         let (on_first, q, failed) = gm_near_point(
