@@ -293,6 +293,11 @@ pub struct Globals {
     /// The random generator (+312): the constructor gives the seed 1, and `DCM2_seed_randomiser` (0x2adcb0) sets a
     /// different seed
     pub random: d3u::random::Ran,
+    /// The handle counter of the s nodes (the dword +40 of the manager globals that the constructor of
+    /// `DCM2_s_node`, 0x9d6c40, gives to `DCM2_io_handled`, 0x663950): each new g, d, r, e, or p node takes the value,
+    /// and the counter increases by 1. The first g node of a system gets 1, measured in a debug transmit file
+    /// (`NODE_HANDLE`). The debug transmit file is the only reader (refer to [`System::node_handles`]).
+    pub handle_counter: i32,
 }
 
 impl Globals {
@@ -330,6 +335,7 @@ impl Globals {
             spline_scale: [1.0, 1.0],
             singular_mode: false,
             backdoor: backdoors::BackdoorGlobals::default(),
+            handle_counter: 1,
             random: d3u::random::Ran::new(d3u::random::MANAGER_SEED),
         }
     }
@@ -868,6 +874,10 @@ pub struct System<F> {
     pub master_statuses: solve_statuses::SolveStatuses,
     /// The transformation achieved signature (manager +2408). Refer to [`solve_statuses::AchievedSignature`].
     pub signature: solve_statuses::AchievedSignature,
+    /// The handle of each s node (`DCM2_s_node` +52, from [`Globals::handle_counter`]): the line `NODE_HANDLE` of the
+    /// debug transmit file. The port keeps the handles here, thus the node structures have no field for them. The
+    /// handle of an erased node stays until a new node gets its id.
+    pub node_handles: std::collections::HashMap<dcm_types::handles::AnyNode, i32>,
 }
 
 impl<F: Application> System<F> {
@@ -960,6 +970,7 @@ impl<F: Application> System<F> {
             set_lists: std::collections::HashMap::new(),
             master_statuses: solve_statuses::SolveStatuses::default(),
             signature: solve_statuses::AchievedSignature::default(),
+            node_handles: std::collections::HashMap::new(),
         }
     }
 }
@@ -1024,7 +1035,17 @@ impl<F> System<F> {
     pub(crate) fn insert_g_node(&mut self, geometry: Geometry, bonds: Id<NodeList<Bond>>) -> Id<GNode> {
         let kind = geometry.kind;
         let id = self.geometries.insert(geometry);
-        self.g_nodes.insert(GNode::new(id, kind, bonds))
+        let g = self.g_nodes.insert(GNode::new(id, kind, bonds));
+        self.take_handle(delete::g_handle(g));
+        g
+    }
+
+    /// Give the new s node `node` the next handle: `DCM2_io_handled::DCM2_io_handled` (0x663950) in the constructor of
+    /// `DCM2_s_node` (0x9d6c40). Each constructor of a g, d, r, e, or p node calls it. O(1).
+    pub(crate) fn take_handle(&mut self, node: dcm_types::handles::AnyNode) {
+        let handle = self.globals.handle_counter;
+        self.globals.handle_counter = handle.wrapping_add(1);
+        self.node_handles.insert(node, handle);
     }
 }
 

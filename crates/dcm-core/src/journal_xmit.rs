@@ -5,8 +5,9 @@
 //! the r nodes, the e nodes, the preferences, and a footer. [`Lines`] gives the line forms, and `dcm_io::xmit` gives
 //! the grammar.
 //!
-//! The port has the line forms and the header. The display list and the nodes stop with a named panic (task B.7, part
-//! b).
+//! The port has the line forms, the header, the display list, and the node writers of the points, the lines, the
+//! circles, the constraints with no help point, and the radius dimensions (refer to the module `nodes`). The other
+//! parts stop with a named panic (task B.7, part b).
 
 use std::ffi::{CStr, OsStr};
 use std::io::{BufWriter, Write};
@@ -17,7 +18,12 @@ use d3u::journal::xmit_double_text;
 use dcm_frustum::app::Application;
 
 use crate::manager::Resolutions;
+use crate::model::arena::Id;
 use crate::system::System;
+use crate::system::nodes::{DNode, GNode, RNode};
+use crate::system::queries::{PartKind, Walked};
+
+mod nodes;
 
 /// The text of the copyright in the first line (`write_header`, 0x3376c0).
 const COPYRIGHT: &str = "2025 Siemens";
@@ -225,30 +231,229 @@ pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, query:
     }
 }
 
+/// The running integers of `DCM2_idimension_system::set_all_list_ints(&g, &d, &r, &e)` (0x2b2430) across the
+/// partitions.
+#[derive(Clone, Copy, Debug, Default)]
+struct ListInts {
+    /// The g nodes of the g lists
+    g: i32,
+    /// The d nodes
+    d: i32,
+    /// The r nodes
+    r: i32,
+    /// The e nodes
+    e: i32,
+}
+
+/// `DCM2_node_list::set_ints_as_order(start)` (0x730b00) on the nodes `nodes`: the nodes get `start + 1`, `start + 2`,
+/// and so on. The result is the last value. O(n).
+fn number_in_order(nodes: &[usize], start: i32, mut write: impl FnMut(usize, i32)) -> i32 {
+    let mut value = start;
+    for &node in nodes {
+        value = value.wrapping_add(1);
+        write(node, value);
+    }
+    value
+}
+
+impl<F: Application> System<F> {
+    /// The callbacks of `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on the g lists +56, +72, and +80 of the
+    /// partition `p`: each node that is not a system node (slot 55) boxes its geometry (`DCM2_gm_box(g, box, true)`,
+    /// 0x5bf330). The manager globals byte +146 is clear at this point, thus a geometry with a cache reads it, and only
+    /// a geometry with no cache (a part child, [`crate::system::nodes::Geometry::frustum_reads`]) asks the
+    /// application: the base point of a line (slot 51). The box itself has no reader in the parts of the writers with
+    /// a port. O(n) in the nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve, whose box evaluates the curve with the frustum, and for a geometry with no cache that
+    /// is not a line (task B.7, part b).
+    fn box_reads(&mut self, p: Id<crate::system::Partition>) {
+        use crate::model::list::nodes_of;
+        let partition = &self.partitions[p];
+        let lists = [partition.unknown, partition.resolved, partition.unresolved];
+        for list in lists {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                if self.system_node(g) {
+                    continue;
+                }
+                let geometry = self.geometry(g);
+                if geometry.kind.0 == 4 {
+                    panic!(
+                        "DCM2_gm_box (0x5bf330) of a parametric curve in box_geometry of debug_xmit_ostream has no port \
+                         (task B.7, part b)"
+                    );
+                }
+                if !geometry.frustum_reads {
+                    continue;
+                }
+                match geometry.kind.0 {
+                    1 => {
+                        let _ = self.app.line_point(geometry.app);
+                    }
+                    kind => panic!(
+                        "DCM2_gm_box (0x5bf330) of a geometry of the type {kind} with no cache in debug_xmit_ostream \
+                         has no port (task B.7, part b)"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::set_all_list_ints(&g, &d, &r, &e)` (0x2b2430) of the partition `p` with the running
+    /// integers `ints`, or [`Self::reset_all_list_ints`] (0x2b2110) with `reset`: the g lists (+56, +72, +80) continue
+    /// the integer g, the bond list (+168) and the radius bond list (+176) of each node start from 0, the dimension list
+    /// (+104) continues d, the radius list (+160) continues r, and the e node list (+184) continues e. The reset writes
+    /// 0 into each of these nodes. O(n) in the nodes and the bonds.
+    fn list_ints(&mut self, p: Id<crate::system::Partition>, ints: &mut ListInts, reset: bool) {
+        use crate::model::list::nodes_of;
+        let partition = &self.partitions[p];
+        let (g_lists, dimensions, radii, equations) = (
+            [partition.unknown, partition.resolved, partition.unresolved],
+            partition.dimensions,
+            partition.radii,
+            partition.equations,
+        );
+        let ordered = |start: i32, nodes: &[usize], write: &mut dyn FnMut(usize, i32)| {
+            if reset {
+                for &node in nodes {
+                    write(node, 0);
+                }
+                start
+            } else {
+                number_in_order(nodes, start, write)
+            }
+        };
+        for list in g_lists {
+            let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
+            let indices: Vec<usize> = (0..nodes.len()).collect();
+            ints.g = ordered(ints.g, &indices, &mut |i, v| self.g_nodes[nodes[i]].number = v);
+            for &g in &nodes {
+                if self.geometry(g).type_bit & 0x0400_0380 != 0 {
+                    panic!(
+                        "DCM2_idimension_system::set_all_list_ints (0x2b2430): the member lists of a set have no port \
+                         (task B.7, part b)"
+                    );
+                }
+                let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+                let indices: Vec<usize> = (0..bonds.len()).collect();
+                ordered(0, &indices, &mut |i, v| self.bonds[bonds[i]].number = v);
+                if let Some(list) = self.g_nodes[g].radius_bonds {
+                    let bonds = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
+                    let indices: Vec<usize> = (0..bonds.len()).collect();
+                    ordered(0, &indices, &mut |i, v| self.radius_bonds[bonds[i]].number = v);
+                }
+            }
+        }
+        let nodes = nodes_of(&self.d_nodes, &self.d_lists, dimensions);
+        let indices: Vec<usize> = (0..nodes.len()).collect();
+        ints.d = ordered(ints.d, &indices, &mut |i, v| self.d_nodes[nodes[i]].number = v);
+        if let Some(list) = radii {
+            let nodes = nodes_of(&self.r_nodes, &self.r_lists, list);
+            let indices: Vec<usize> = (0..nodes.len()).collect();
+            ints.r = ordered(ints.r, &indices, &mut |i, v| self.r_nodes[nodes[i]].number = v);
+        }
+        if let Some(list) = equations {
+            let nodes = nodes_of(&self.e_nodes, &self.e_lists, list);
+            let indices: Vec<usize> = (0..nodes.len()).collect();
+            ints.e = ordered(ints.e, &indices, &mut |i, v| self.e_nodes[nodes[i]].number = v);
+        }
+    }
+}
+
 /// `DCM2_idim_sys_manager::debug_xmit_ostream(out, n, query, flush, end_configure, not_configure_view)` (0x694160):
-/// write the model to `out`.
+/// write the model to `out`. The result is the result of the PGM list of the preferences (`xmit_pgm_list(0x400)`,
+/// 0x348aa0), which is 1 with no PGM interface.
 ///
-/// The port of the header is [`write_header`]. Its arguments are the last line number of the journaller (the line of
-/// the API call `DCM_debug_xmit` is in it) and the node count of the partition list (manager +24). The partition count
-/// has no port: the records give 1 before the first solve and 2 after it.
+/// 1. The header ([`write_header`]) with the last line number of the journaller (the line of the API call
+///    `DCM_debug_xmit` is in it) and the node count of the partition list (manager +24).
+/// 2. The display list (`xmit_dislis`, 0x33b4d0).
+/// 3. The arrays of the g, d, r, e, and v nodes of the list functions of each partition (`list_g_nodes` with the list
+///    type 1, which differs from the type 0 only for the nodes of the PGM), sorted by their creation numbers
+///    (`set_lists`, 0x34a010: an insertion sort for 35 nodes or less, else a quick sort; the creation numbers are
+///    different, thus the sequence is the sorted sequence).
+/// 4. For each partition from the head: its integer +48 gets its place from 1, and `set_all_list_ints` numbers the
+///    nodes and the bonds. `box_geometry` makes the box of the model for the dimensions.
+/// 5. The g nodes, the d nodes, the r nodes, and the e nodes, then `reset_all_list_ints` writes 0 into each integer.
+/// 6. The footer `# end of data` (the destructor, 0x337490).
 ///
 /// # Panics
 ///
-/// The partition count, the display list (`xmit_dislis`, 0x33b4d0), and the node writers have no port (task B.7, part
-/// b).
+/// If a call before the debug transmit file took a journal line number with no known rule (the number in the header
+/// can be incorrect), and for each part of the writers with no port (task B.7, part b).
 pub fn debug_xmit_ostream<F: Application>(
-    _s: &mut System<F>,
-    _out: &mut dyn Write,
-    _n: i32,
-    _query: bool,
-    _flush: bool,
+    s: &mut System<F>,
+    out: &mut dyn Write,
+    n: i32,
+    query: bool,
+    flush: bool,
     _end_configure: bool,
     _not_configure_view: bool,
 ) -> bool {
-    panic!(
-        "DCM2_idim_sys_manager::debug_xmit_ostream (0x694160): the partition count, xmit_dislis (0x33b4d0), and the \
-         node writers have no port (task B.7, part b)"
-    )
+    let _ = n;
+    assert!(
+        query,
+        "debug_xmit_ostream (0x694160) with no query (set_lists byte +172) has no port (task B.7, part b)"
+    );
+    let journaller = s.app.journaller().clone();
+    if let Some(call) = journaller.guessed() {
+        panic!(
+            "the line numbers of the journal are not known: the call {call} took a line number before the debug \
+             transmit file, and its rule has no port (task B.7, part a)"
+        );
+    }
+    let line = journaller.last_line();
+    let partitions = i32::try_from(s.partition_list.len()).unwrap_or(i32::MAX);
+    let mut lines = Lines::new(out, flush);
+    write_header(&mut lines, &s.globals.resolutions, line, partitions);
+    let mut g_nodes: Vec<Id<GNode>> = Vec::new();
+    let mut d_nodes: Vec<Id<DNode>> = Vec::new();
+    let mut r_nodes: Vec<Id<RNode>> = Vec::new();
+    for &p in &s.partition_list.clone() {
+        for (node, _) in s.partition_entries(p, PartKind::G) {
+            if let Walked::G(g) = node {
+                g_nodes.push(g);
+            }
+        }
+        for (node, _) in s.partition_entries(p, PartKind::D) {
+            if let Walked::D(d) = node {
+                d_nodes.push(d);
+            }
+        }
+        for (node, _) in s.partition_entries(p, PartKind::R) {
+            if let Walked::R(r) = node {
+                r_nodes.push(r);
+            }
+        }
+        assert!(
+            s.partition_entries(p, PartKind::E).is_empty(),
+            "DCM2_debug_xmit::xmit_enodes (0x3449d0) of the equations has no port (task B.7, part b)"
+        );
+        assert!(
+            s.partition_entries(p, PartKind::V).is_empty(),
+            "DCM2_debug_xmit::write_variable (0x342b10) of the variables has no port (task B.7, part b)"
+        );
+    }
+    g_nodes.sort_by_key(|&g| s.geometry(g).creation_number);
+    d_nodes.sort_by_key(|&d| s.d_nodes[d].creation_number);
+    r_nodes.sort_by_key(|&r| s.r_nodes[r].creation_number);
+    let mut ints = ListInts::default();
+    for p in s.partition_list.clone() {
+        s.list_ints(p, &mut ints, false);
+        s.box_reads(p);
+    }
+    {
+        let mut writer = nodes::Writer::new(s, &mut lines);
+        writer.display_list();
+        writer.g_nodes(&g_nodes);
+        writer.d_nodes(&d_nodes);
+        writer.r_nodes(&r_nodes);
+    }
+    for p in s.partition_list.clone() {
+        s.list_ints(p, &mut ints, true);
+    }
+    lines.footer();
+    true
 }
 
 #[cfg(test)]

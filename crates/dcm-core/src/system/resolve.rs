@@ -535,7 +535,10 @@ impl<F: Application> System<F> {
             return u;
         }
         // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
-        // equal dimension (d +288), then the radius nodes with a variable (none in the port). Measured in
+        // equal dimension (d +288), then the radius bonds (+176) from the head, as many as the count +16 of the list,
+        // whose r node has a cf node (+128). Measured with `gdb` in the first `DCM_dynamic_evaluateg` of the wide model
+        // of the seed 18762: the circle 33 with an EQUAL_RADIUS gets V = 1 from the r node with a variable of its
+        // radius bond, and `locally_numerical_resolvable(1)` gives 23. Measured in
         // `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
         // Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the original gives V = 1 to the ends of the
         // internal distances, and each such call of `locally_numerical_resolvable` gives 0. In the first `re_evaluate`
@@ -550,6 +553,7 @@ impl<F: Application> System<F> {
             self.dimension_has_variable(d) || self.an_internal_equal_dimension(d)
         });
         u.v = i32::try_from(variable_bonds.count()).expect("the bond count fits in an int");
+        u.v += self.radius_bonds_with_variable(g);
         // A variable g node (the type 13, for example the rho variable of a conic) is also not in the two masks and not
         // a line: the same return (decompiled lines 203 to 207).
         if kind.0 > 21 || matches!(kind.0, 13 | 16 | 17) {
@@ -615,6 +619,30 @@ impl<F: Application> System<F> {
             }
         }
         u
+    }
+
+    /// The second V loop of `count_active` (0x923070, decompiled lines 60 to 75): the count of the radius bonds of `g`
+    /// (the list +176) whose r node (`DCM2_hr_node::radius_node`) has a cf node (+128). The walk starts at the head and
+    /// stops after the count +16 of the list, thus it skips the passive bonds at the tail. O(k) in the radius bonds.
+    fn radius_bonds_with_variable(&self, g: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return 0;
+        };
+        let mut h = self.radius_bond_lists[list].head();
+        let (mut i, mut v) = (0, 0);
+        while i < node.radius_bond_counts.0[0] {
+            let Some(cur) = h else { break };
+            if self
+                .v_variable_g(super::nodes::VNode::R(self.radius_bonds[cur].r_node))
+                .is_some()
+            {
+                v += 1;
+            }
+            h = self.radius_bonds[cur].links.next();
+            i += 1;
+        }
+        v
     }
 
     /// The loop of `count_active` (0x923070, decompiled lines 80 to 201) for a curve: the types of the mask 0x3C0070

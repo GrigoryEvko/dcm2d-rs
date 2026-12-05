@@ -285,6 +285,7 @@ impl<F: Application> System<F> {
             walk: false,
         });
         move_to_list(&mut self.e_nodes, &mut self.e_lists, e, Some(list), None);
+        self.take_handle(super::delete::e_handle(e));
         e
     }
 

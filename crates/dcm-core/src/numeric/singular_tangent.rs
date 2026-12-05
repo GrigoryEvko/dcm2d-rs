@@ -463,7 +463,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let [g1, g2, g3] = data.g.map(|g| g.expect("collect_nodes gives the three g nodes"));
-        if !self.check_other_constraints(s, g1, g2, g3) || self.zero_curvature_line_tangent(tangent) {
+        if !self.check_other_constraints(s, g1, g2, g3) || self.zero_curvature_line_tangent(s, tangent) {
             return None;
         }
         Some(data)
@@ -504,12 +504,13 @@ impl<F: Application> System<F> {
     ///    the subdiagram.
     ///
     /// The port has no type classes. The model gives each geometry its own class: a line has the kind 1025 and a
-    /// circle the kind 514 (measured with `gdb` in `c8_fillet` and `o4_tangent_circles`), and an ellipse the kind
-    /// 519, which no pair of step 2 accepts.
+    /// circle the kind 514 (measured with `gdb` in `c8_fillet` and `o4_tangent_circles`), an ellipse the kind 519, and
+    /// a spline the kind 16385. No pair of step 2 accepts the last two.
     ///
     /// # Panics
     ///
-    /// For an end that is not a line, a circle, or an ellipse (the kind of its type class is not measured), and for
+    /// For an end that is not a line, a circle, an ellipse, or a spline (the kind of its type class is not measured),
+    /// and for
     /// the panics of the steps.
     pub fn collect_tangent_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
         let options = &self.globals.options;
@@ -522,6 +523,8 @@ impl<F: Application> System<F> {
             2 => 514,
             // Measured with `gdb` in `wide_19533_30`: the type class of an ellipse has the kind 519.
             3 => 519,
+            // Measured with `gdb` in `wide_6781_30`: the type class of a spline has the kind 16385.
+            5 => 16385,
             other => panic!(
                 "the type class of a geometry of the type {other} (collect_nodes, 0x9783b0) is not measured (task N.3, \
                  part s)"
@@ -1246,12 +1249,14 @@ impl<F: Application> System<F> {
     ///
     /// The steps 3 and 4 have no side effect, thus their order does not change the result.
     ///
+    /// 5. The dimension points, `find_common_coi` (0x456e20), and `end_tangent` (0x4576e0): refer to
+    ///    `end_tangent_tests` of the module `end_tangent`. A `true` result is a `DCM2_end_tangent_row` (0x6e0450)
+    ///    for a caller that asks for the row: [`Self::special_parametric_row`] stops there.
+    ///
     /// # Panics
     ///
     /// For an alias end that is not an ellipse or a spline (the panic of [`Self::help_parameter_limits`]), and for
-    /// the steps after the gates: `dm_parametric_dimension_point` (0x395140), `find_common_coi` (0x456e20),
-    /// `end_tangent` (0x4576e0), and the `DCM2_end_tangent_row` (0x6e0450) of a spline end with limits (task N.3,
-    /// part s).
+    /// the panics of step 5.
     #[must_use]
     pub fn possible_end_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
         if self.use_t_nodes(self.subdiagram_partition(s))
@@ -1279,37 +1284,67 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        not_ported(
-            "dm_parametric_dimension_point, find_common_coi, and end_tangent of possible_end_tangent_row of a spline \
-             end with limits",
-            0x45_7bb0,
-            "N.3 (part s)",
-        )
+        self.end_tangent_tests(d, ends, alias)
     }
 
-    /// `DCM2_subdiagram::zero_curvature_line_tangent(d)` (0xac5db0): `false` for a d node that is not a TANGENT, and
-    /// for a TANGENT that is not between a line and a parametric of the types 4 to 6. O(1).
+    /// `DCM2_subdiagram::zero_curvature_line_tangent(d)` (0xac5db0): `true` if the TANGENT `d` between a line L and a
+    /// parametric C of the types 4 to 6 has a zero curvature section of C between two points on L. O(b·n) in the bonds
+    /// of C and of the points.
+    ///
+    /// 1. A d node that is not a TANGENT gives `false`. The second end (the g node of the pair of the first bond) is L
+    ///    if it is a line. Else the first end must be a line, and the ends change places. C must have the type 4, 5, or
+    ///    6.
+    /// 2. The d nodes of the v records of the subdiagram (the count +64, the array +72) get a new flag.
+    /// 3. Each bond of C (the list +168 from the head, also the passive bonds) with a flagged COINCIDENT d node whose
+    ///    two bonds are not both passive, and whose other end P is a point: if the d node of `coincident_to(P, L)`
+    ///    (`coincident_d_node` of the chains) has the flag, the original reads slot 199 of the geometry of C, the help
+    ///    parameters of the two COINCIDENTs, and `DCM2_g_misc::zero_curvature_section`.
+    /// 4. Else the result is `false`.
     ///
     /// # Panics
     ///
-    /// For a TANGENT between a line and a parametric of the types 4 to 6 (task N.3, part s).
+    /// For the reads of step 3 (task N.3, part s).
     #[must_use]
-    pub fn zero_curvature_line_tangent(&self, d: Id<DNode>) -> bool {
+    pub fn zero_curvature_line_tangent(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
         if self.d_nodes[d].kind != ConstraintKind::TANGENT {
             return false;
         }
         let first = self.d_nodes[d].bonds[0];
-        let (a, b) = (
-            self.geometry(self.bonds[first].g_node).kind.0,
-            self.geometry(self.far_end(first)).kind.0,
-        );
-        let other = match (a, b) {
-            (_, 1) => a,
-            (1, _) => b,
-            _ => return false,
+        let (g1, g2) = (self.bonds[first].g_node, self.far_end(first));
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        let (curve, line_node) = if line(g2) {
+            (g1, g2)
+        } else if line(g1) {
+            (g2, g1)
+        } else {
+            return false;
         };
-        if (4..=6).contains(&other) {
-            not_ported("zero_curvature_line_tangent of a parametric", 0xac_5db0, "N.3 (part s)");
+        if !(4..=6).contains(&self.geometry(curve).kind.0) {
+            return false;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[curve].bonds) {
+            let c = self.bonds[h].d_node;
+            if self.d_nodes[c].kind != ConstraintKind::COINCIDENT || !contains_v(s, c) {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            if self.bonds[h].passive && self.bonds[pair].passive {
+                continue;
+            }
+            let point = self.bonds[pair].g_node;
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            if self
+                .coincident_d_node(point, line_node)
+                .is_some_and(|x| contains_v(s, x))
+            {
+                not_ported(
+                    "slot 199 of the parametric and DCM2_g_misc::zero_curvature_section of zero_curvature_line_tangent",
+                    0xac_5db0,
+                    "N.3 (part s)",
+                );
+            }
         }
         false
     }
@@ -1803,8 +1838,8 @@ mod tests {
             }
         );
         assert!(!s.possible_end_tangent_row(&sub, d[0]));
-        assert!(!s.zero_curvature_line_tangent(d[0]));
-        assert!(!s.zero_curvature_line_tangent(d[3]));
+        assert!(!s.zero_curvature_line_tangent(&sub, d[0]));
+        assert!(!s.zero_curvature_line_tangent(&sub, d[3]));
     }
 
     /// The subdiagram of the calls 1 and 2 of `process_for_resolve` in `c8_fillet` (step 56), as `gdb` measured it:
