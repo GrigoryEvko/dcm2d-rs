@@ -2386,7 +2386,7 @@ impl PortPlay {
             ),
             Step::EnquireCurve { geometry, conic: true } => self.enquire_curve_conic(*geometry),
             Step::EnquireCurve { geometry, conic: false } => self.enquire_curve_spline(*geometry),
-            Step::OtherSystem { .. } => Self::other_system(),
+            Step::OtherSystem { form } => self.other_system(*form),
             Step::Thread => self.thread(),
             Step::EnquireFrustum => self.enquire_frustum(),
             Step::MathsFrustum { empty } => self.maths_frustum(*empty),
