@@ -45,7 +45,9 @@ impl<F: Application> System<F> {
     ///    [`Self::ladder_level_of_line`] for a line). A circle (2 or 12) gives 0 for the code 11. If LY and LX have
     ///    the same alias (slot 3 of the geometry), a circle also gives 0 if LY has the ladder class of LX
     ///    ([`Self::ladder_class`]), or if GX is a circle with the equal radius class of GY and LY is parallel to LX.
-    /// 6. The end (`LABEL_22`): 2 if R(LY) or R(LX) is not 0 (slot 165), else 1.
+    /// 6. The end (`LABEL_22`): 2 if R(LY) or R(LX) is not 0 (slot 165 of the graph node, which is the set of a set
+    ///    member), else 1. Measured with `gdb` in the wide model of the seed 722 (the evaluate of the step 241): LY
+    ///    is a point of a rigid set whose own slot 165 gives 4, and the original gives the level 1.
     ///
     /// # Panics
     ///
@@ -98,7 +100,10 @@ impl<F: Application> System<F> {
             }
             _ => {}
         }
-        if self.resolvable_code(ly) != 0 || self.resolvable_code(lx) != 0 {
+        // LABEL_22 asks slot 165 of the graph node (`DCM2_g_node::graph_node`, the set of a set member) of LY, then
+        // of LX.
+        let (ny, nx) = (self.graph_node(ly), self.graph_node(lx));
+        if self.resolvable_code(ny) != 0 || self.resolvable_code(nx) != 0 {
             2
         } else {
             1

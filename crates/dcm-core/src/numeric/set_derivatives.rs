@@ -118,10 +118,12 @@ impl<F: Application> System<F> {
     ///
     /// - A point and a circle: (d0, d1), (d % !(P − C)) / L, with the centre of a circle.
     /// - A line: (−d0·u.y, d0·u.x), (((C − R) % u)·d0 + (−d1·L_m)) / L.
+    /// - A spline and the other parametrics (the types 4 thru 6 and 18 thru 21): (d0, d1), (d2·L_m) / L.
     ///
     /// # Panics
     ///
-    /// For the other member types: an ellipse in the types 7 and 10, and the parametrics (task C.1jn).
+    /// For the other member types: an ellipse in the types 7 and 10, and the parametrics of the types 7 thru 9 (task
+    /// C.1jn).
     pub(super) fn convert_to_set_derivatives(
         &self,
         member: &NumericG,
@@ -193,6 +195,15 @@ impl<F: Application> System<F> {
                     }
                     _ => {}
                 }
+            }
+            // The aliases 4 thru 6 and 18 thru 21 of `dm_set_derivatives` (LABEL_12): the translation, and the
+            // rotation (d2·L_m)/L. A spline has the alias 3 (refer to `alias_kind`), which goes to LABEL_12 with the
+            // byte +121 of the numeric geometry clear. Only the concentric derivatives of `dm_derivatives` (the d node
+            // types 2 and 78) set that byte, and a spline has no concentric constraint.
+            (10, _) if matches!(self.geometry(member.node).kind.0, 4..=6 | 18..=21) => {
+                v[0] = d.values[0];
+                v[1] = d.values[1];
+                v[2] = d.values[2] * ng.angle_scale / l;
             }
             (_, value) => panic!(
                 "convert_to_set_derivatives (0x708ab0) of a member {value:?} of a set of the type {kind} comes with \

@@ -46,13 +46,16 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 /// and the two ends.
 type DuplicateKey = (ConstraintKind, u32, [Id<GNode>; 2]);
 
-/// A record of a subdiagram: a member (+56) or a fixed neighbour (+88), with its index.
+/// A record of a subdiagram: a member (+56), a fixed neighbour (+88), or the record of a set member at an end
+/// ([`Subdiagram::set_members`]), with its index.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Record {
     /// The member with the index
     Member(usize),
     /// The fixed neighbour with the index
     Fixed(usize),
+    /// The record of a set member at an end with the index. Its index +64 is 0, thus no index gives it.
+    SetMember(usize),
 }
 
 /// The record of an index +64 that is not 0: `i + 1` gives the member `i`, and `!j` gives the fixed neighbour `j`.
@@ -99,6 +102,23 @@ impl<F: Application> System<F> {
         match s.record(record).children {
             0 => record,
             p => index_record(p),
+        }
+    }
+
+    /// The record of `DCM2_subdiagram::numeric_geom(g)` (0xab3640): the record at g node +296. A set member at an end
+    /// has its own record ([`Subdiagram::set_members`]), not the record of its set as in [`Self::use_numericg`]. Each
+    /// other node gives the record of `use_numericg`, which is the record of the parent for a child. O(n) in the
+    /// records.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::use_numericg`].
+    #[must_use]
+    pub fn numeric_geom_record(&self, s: &Subdiagram, g: Id<GNode>) -> Record {
+        let own = s.g.iter().chain(&s.fixed).any(|r| r.node == g);
+        match s.set_members.iter().position(|r| r.node == g) {
+            Some(k) if !own => Record::SetMember(k),
+            _ => self.use_numericg(s, g),
         }
     }
 
@@ -673,6 +693,22 @@ mod tests {
         assert_eq!(s.use_numericg(&sub, p3), Record::Fixed(j));
         assert_eq!(index_record(1), Record::Member(0));
         assert_eq!(index_record(!2), Record::Fixed(2));
+    }
+
+    /// `numeric_geom` (0xab3640) of a set member at an end is its own record. A member keeps the record of
+    /// `use_numericg`.
+    #[test]
+    fn numeric_geom_record_gives_the_own_record_of_a_set_member_at_an_end() {
+        let (s, mut sub, [_, l2, _, p4], _) = subdiagram();
+        let j = sub.fixed.iter().position(|r| r.node == p4).expect("the point 4");
+        let record = sub.fixed.remove(j);
+        sub.set_members.push(record);
+        assert_eq!(s.numeric_geom_record(&sub, p4), Record::SetMember(0));
+        assert_eq!(sub.record(Record::SetMember(0)).node, p4);
+        let Record::Member(i) = s.numeric_geom_record(&sub, l2) else {
+            panic!("the line 2 is a member")
+        };
+        assert_eq!(sub.g[i].node, l2);
     }
 
     #[test]
