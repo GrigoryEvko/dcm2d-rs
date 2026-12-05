@@ -1250,8 +1250,8 @@ impl<F: Application> System<F> {
         self.process_g_node_statuses(p);
         if a3 {
             let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
-            self.set_ic_node_statuses(p, unresolved);
-            self.set_ic_node_statuses(p, resolved);
+            self.set_ic_node_statuses(unresolved);
+            self.set_ic_node_statuses(resolved);
         }
         if angle_loops && (self.any_overdefined_d(dimensions) || self.any_overdefined_d(system_dimensions)) {
             self.process_overdefined_angle_loops(p);

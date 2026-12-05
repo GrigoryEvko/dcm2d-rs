@@ -31,29 +31,32 @@ impl<F: Application> System<F> {
     /// minus the relative tolerance E (manager globals +104). Thus the first of two equal angles stays. If the index
     /// is more than 1, the node pointers (+128) of the record 1 and the record of the index change places.
     ///
-    /// # Panics
-    ///
-    /// For a set member (the loop on the members of the set, slot 26 at 0xaa9600).
+    /// A set (the type bits 0x4000380) is not tested itself: each member of the set (slot 26, from the head) takes the
+    /// place of the member in this test, and the index becomes the record of the set (0xaa95f0 thru 0xaa96e0). O(m) in
+    /// the members of the sets.
     pub fn re_order_angular(&self, s: &mut Subdiagram) {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let mut best = r.linear / r.angular;
         let mut index = 1;
         for (i, record) in s.g.iter().enumerate() {
-            assert!(
-                self.geometry(record.node).type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in re_order_nodes (0xaa94b0) come with task N.3"
-            );
-            if !self.an_angular_geometry(record.node) {
-                continue;
+            let candidates = if self.geometry(record.node).type_bit & SET_TYPE_BITS != 0 {
+                self.set_members(record.node)
+            } else {
+                vec![record.node]
+            };
+            for g in candidates {
+                if !self.an_angular_geometry(g) {
+                    continue;
+                }
+                let d = self.bond_geometry(g).direction(&view);
+                let angle = maths::atan2(d.y, d.x).abs();
+                if branch::jbe(best, angle) {
+                    continue;
+                }
+                index = i;
+                best = angle - r.relative;
             }
-            let d = self.bond_geometry(record.node).direction(&view);
-            let angle = maths::atan2(d.y, d.x).abs();
-            if branch::jbe(best, angle) {
-                continue;
-            }
-            index = i;
-            best = angle - r.relative;
         }
         if index > 1 {
             swap_nodes(s, 1, index);

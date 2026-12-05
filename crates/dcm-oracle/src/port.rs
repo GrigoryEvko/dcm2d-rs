@@ -3280,8 +3280,12 @@ impl PortPlay {
     /// `DCM_evaluate(ds)`: the C wrapper (0x39ab90) gives no node list and `DCM_STANDARD_SOLVE`.
     fn evaluate(&mut self) -> StepOutcome {
         self.call("DCM_evaluate", Vec::new());
-        let result = self.guarded(|system| system.evaluate(SolvingMode::StandardSolve))?;
-        let code = ffi::DCM_evaluation_type::from(result).0;
+        let mode = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
+        let code = self.guarded(|system| {
+            journal::evaluate(system, 0, 0, mode, |s| {
+                ffi::DCM_evaluation_type::from(s.evaluate(SolvingMode::StandardSolve)).0
+            })
+        })?;
         self.finish_return("DCM_evaluate", Some(Value::Int(code.into())));
         Ok(())
     }

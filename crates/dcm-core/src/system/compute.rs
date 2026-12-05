@@ -2390,7 +2390,8 @@ impl<F: Application> System<F> {
     /// at the identity, and slot 0 keeps the transform of the last solve. In the states 5, 6, 8, 9, 12, and 13, the
     /// slot of the state becomes a copy of slot 0. Thus the jiggled pass starts from the solved transform.
     ///
-    /// A variable g node (a public variable or the variable of a chain) has its own slot 243. An equal size (slot
+    /// A variable g node (a public variable or the variable of a chain) has its own slot 243, and the winding angle g
+    /// node of an arc length adds a step to it ([`Self::arc_length_angle_reset_for_compute`]). An equal size (slot
     /// 243, 0x4800a0) resets the transforms of its scalar freedom
     /// ([`crate::model::scalar_freedom::reset_for_compute`]), then its t status becomes 2.
     ///
@@ -2399,6 +2400,7 @@ impl<F: Application> System<F> {
     pub(crate) fn reset_geometry_for_compute(&mut self, g: Id<GNode>) {
         if self.is_variable_g(g) {
             self.variable_g_reset_for_compute(g);
+            self.arc_length_angle_reset_for_compute(g);
             return;
         }
         let state = self.globals.apply_state;

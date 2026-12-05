@@ -836,16 +836,54 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_separated_spline_point(curve, point)` (0x9382c0): the identical of `point` (`stack_all_identicals`, from
-    /// the top) in the set of `curve` (`my_set`), or `None`. A curve with no set gives `None` at once. O(n) in the
-    /// identicals of `point`.
-    ///
-    /// # Panics
-    ///
-    /// For a curve with a set: the port has no set g nodes, thus no identical walk.
+    /// the top) in the set of `curve` (`my_set(false)`), or `None`. A curve with no set gives `None` at once. The
+    /// stack holds `point` and its identicals ([`Self::prg_stack_all_identicals`]), and the pops start at the last
+    /// push. O(k·b) in the identicals of `point` and their bonds.
     #[must_use]
     pub fn separated_spline_point(&self, curve: Id<GNode>, point: Id<GNode>) -> Option<Id<GNode>> {
-        let _set = self.my_set(curve)?;
-        let _ = point;
-        not_ported("the identicals of a set in DCM2_separated_spline_point", 0x93_82c0)
+        let set = self.my_set(curve)?;
+        self.prg_stack_all_identicals(point)
+            .into_iter()
+            .rev()
+            .find(|&x| self.my_set(x) == Some(set))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::GNode;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The points 1, 2, and 3, of which 1 and 2 are in one internal set, and 3 is in no set.
+    fn points_and_a_set() -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([2.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let points = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let unknown = s.partitions[s.main].unknown;
+        let set = s.new_internal_set(unknown);
+        s.add_to_set(points[0], set);
+        s.add_to_set(points[1], set);
+        (s, points)
+    }
+
+    #[test]
+    fn a_point_in_the_set_of_the_curve_is_its_own_separated_point() {
+        let (s, [a, b, _]) = points_and_a_set();
+        assert_eq!(s.separated_spline_point(a, b), Some(b));
+    }
+
+    #[test]
+    fn a_point_with_no_identical_in_the_set_has_no_separated_point() {
+        let (s, [a, _, c]) = points_and_a_set();
+        assert_eq!(s.separated_spline_point(a, c), None);
+        // A curve with no set gives no separated point, also for a point in a set.
+        assert_eq!(s.separated_spline_point(c, a), None);
     }
 }

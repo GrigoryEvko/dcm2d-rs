@@ -79,10 +79,11 @@ pub unsafe fn evaluate_listed(
     let work = |system: &mut System<CApp>| {
         // SAFETY: the caller guarantees `n` live g nodes at `gns`.
         let nodes = unsafe { listed(system, name, n, gns) };
-        system.evaluate_nodes(&nodes, solving_mode(name, mode)).into()
+        ffi::DCM_evaluation_type::from(system.evaluate_nodes(&nodes, solving_mode(name, mode))).0
     };
+    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::evaluate(s, n, gns.addr(), mode.0, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, name, ABORTED, work) }
+    unsafe { with_system(ds, name, ABORTED, journalled) }
 }
 
 /// `DCM_evaluate_mode(ds, n, gns, mode)` (0x39abb0): `dimension_system::evaluate(n, gns, mode)` (0x3a9350).

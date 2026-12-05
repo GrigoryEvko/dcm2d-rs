@@ -402,7 +402,7 @@ impl<F: Application> System<F> {
 
     /// The body of `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on one g list. O(n) in the nodes and the
     /// members.
-    fn box_g_list(&self, list: Id<NodeList<GNode>>, b: &mut Box2) {
+    pub(crate) fn box_g_list(&self, list: Id<NodeList<GNode>>, b: &mut Box2) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.system_node(g) {
                 continue;

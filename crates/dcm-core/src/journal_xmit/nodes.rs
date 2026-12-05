@@ -29,6 +29,7 @@ use crate::system::delete::{d_handle, g_handle, r_handle};
 use crate::system::e_node::{ENode, EType};
 use crate::system::edit::status_slot;
 use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
+use crate::system::prepare::Box2;
 use crate::system::queries::Walked;
 
 /// The type bits of the nodes that are not geometries (0xA703800): the variables and the internal nodes.
@@ -124,12 +125,20 @@ pub(super) struct Writer<'w, 'o, F> {
     /// The variables of `set_lists` (+152, the count at +144) in the sequence of their creation numbers: the name of
     /// a variable is `v` and its place from 1
     variables: Vec<Id<GNode>>,
+    /// The box of the model of `debug_xmit_ostream` (the box at g2 globals +16 during the writers): the `DISTANCE`
+    /// line of a dimension reads its maximum side
+    model_box: Box2,
 }
 
 impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// Make the writer of `initialise` (0x337830): the counters +20, +24, and +28 start at 1, and the row counter +48
-    /// at 0. `variables` is the array of the variables of `set_lists`.
-    pub(super) fn new(s: &'w mut System<F>, lines: &'w mut Lines<'o>, variables: Vec<Id<GNode>>) -> Self {
+    /// at 0. `variables` is the array of the variables of `set_lists`, and `model_box` the box of the model.
+    pub(super) fn new(
+        s: &'w mut System<F>,
+        lines: &'w mut Lines<'o>,
+        variables: Vec<Id<GNode>>,
+        model_box: Box2,
+    ) -> Self {
         Self {
             s,
             lines,
@@ -139,6 +148,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             tags: Vec::new(),
             row: 0,
             variables,
+            model_box,
         }
     }
 
@@ -333,11 +343,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// `value(true)` (slot 169): the position of a point, or the centre of a circle.
+    /// `value(true)` (slot 169): the position of a point, the base point of a line, or the centre of a circle.
     fn position_of(&self, g: Id<GNode>) -> Vec2 {
         match self.s.geometry(g).kind {
             GeometryKind::POINT => self.point(g),
-            GeometryKind::CIRCLE => self.centre(g),
+            GeometryKind::LINE => self.line_point(g),
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => self.centre(g),
+            // `DCM2_ellipse::value` (0x43eb00) is slot 55, `ellipse_centre(true)` (0x43ea70).
+            GeometryKind::ELLIPSE => self.ellipse_centre(g),
             kind => not_ported(&format!("the position (slot 169) of the geometry type {}", kind.0)),
         }
     }
@@ -352,22 +365,24 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         app
     }
 
-    /// The g nodes in the sequence of `xmit_gnodes` (0x348be0) for the sorted array `nodes` of `set_lists`. The
-    /// variables (`this` +152, +144) come after the plain nodes, then the members of the sets, then the splines, the
-    /// conics, and the sets and patterns at the end. The port has the plain nodes: each other kind stops.
+    /// The g nodes in the sequence of `xmit_gnodes` (0x348be0) for the sorted array `nodes` of `set_lists`.
+    ///
+    /// The original fills an array from the two ends. From the start: the plain nodes (not a set or a pattern, not a
+    /// member of a set, not a spline or a conic), the free variables (`this` +152, +144), and the members of the sets
+    /// that are not splines or conics. From the end, thus in the opposite sequence: the sets and the patterns (the
+    /// type bits 0x4000380, or the types 16, 17, and 25), the PGM loop parametrics (geometry slot 33, which is
+    /// `false` with no PGM), the splines, and the conics. Thus the conics come after the members, then the splines,
+    /// then the sets and the patterns, each group in the opposite sequence of the creation numbers. O(n).
     fn g_order(&self, nodes: &[Id<GNode>]) -> Vec<Id<GNode>> {
-        for &g in nodes {
-            let geometry = self.s.geometry(g);
-            if geometry.type_bit & SET_TYPES != 0 || matches!(geometry.kind.0, 16 | 17 | 25) {
-                not_ported("the sets and the patterns of xmit_gnodes (0x348be0)");
-            }
-            if matches!(geometry.kind.0, 5 | 6) {
-                not_ported("the splines and the conics of xmit_gnodes (0x348be0)");
-            }
-            if self.s.g_nodes[g].original_set.is_some() {
-                not_ported("the members of a set of xmit_gnodes (0x348be0)");
-            }
-        }
+        let geometry_kind = |g: Id<GNode>| self.s.geometry(g).kind.0;
+        let set_or_pattern =
+            |g: Id<GNode>| self.s.geometry(g).type_bit & SET_TYPES != 0 || matches!(geometry_kind(g), 16 | 17 | 25);
+        let member = |g: Id<GNode>| self.s.g_nodes[g].original_set.is_some();
+        let curve = |g: Id<GNode>| matches!(geometry_kind(g), 5 | 6);
+        let plain = nodes
+            .iter()
+            .copied()
+            .filter(|&g| !set_or_pattern(g) && !member(g) && !curve(g));
         // The variables (+152) with no dimension (+528) come after the plain nodes (the loop at LABEL_34). A
         // variable of an interpolation condition (+536) has no form in the port.
         let free = self
@@ -375,7 +390,20 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             .iter()
             .copied()
             .filter(|&v| self.s.is_public_variable(v) && self.s.public_variable(v).dimension.is_none());
-        nodes.iter().copied().chain(free).collect()
+        let members = nodes
+            .iter()
+            .copied()
+            .filter(|&g| !set_or_pattern(g) && member(g) && !curve(g));
+        let conics = nodes.iter().rev().copied().filter(|&g| geometry_kind(g) == 6);
+        let splines = nodes.iter().rev().copied().filter(|&g| geometry_kind(g) == 5);
+        let sets = nodes.iter().rev().copied().filter(|&g| set_or_pattern(g));
+        plain
+            .chain(free)
+            .chain(members)
+            .chain(conics)
+            .chain(splines)
+            .chain(sets)
+            .collect()
     }
 
     /// `xmit_gnodes(globals)` (0x348be0) for the g nodes of `set_lists` in the sequence of their creation numbers,
@@ -393,13 +421,23 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 continue;
             }
             let geometry = self.s.geometry(g);
-            if geometry.type_bit & NOT_GEOMETRY != 0 {
+            let kind = geometry.kind.0;
+            if geometry.type_bit & NOT_GEOMETRY != 0 && kind != 25 {
                 not_ported("a node that is not a geometry and not a variable of xmit_gnodes (0x348be0)");
             }
-            match geometry.kind.0 {
+            match kind {
                 0 => self.point_node(g),
                 1 => self.line_node(g),
                 2 | 12 => self.circle_node(g),
+                3 => {
+                    self.ellipse_node(g);
+                    self.offsets_and_copies(g);
+                }
+                16 => self.linear_pattern_node(g),
+                17 => self.circular_pattern_node(g),
+                25 => self.pattern_2d_node(g),
+                5 | 6 => not_ported("the splines and the conics of xmit_gnodes (0x348be0)"),
+                7..=10 => not_ported("the sets of xmit_gnodes (0x348be0)"),
                 kind => not_ported(&format!(
                     "the g node of the geometry type {kind} of xmit_gnodes (0x348be0)"
                 )),
@@ -475,6 +513,202 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_int("FCIRCLE TAG", self.tag - 2);
         self.write_common(g);
         self.lines.separator();
+    }
+
+    /// The ellipse of `xmit_gnodes` (case 3, `write_ellipse`, 0x344ef0, then `write_g_node_common`): `CLASS ELLIPSE`
+    /// with `FIS_PERIODIC 1`, the extensions (an ellipse of the port has none, thus `write_extensions` writes
+    /// nothing), the centre, the direction, and the two radii (slots 55 thru 58 with `true`), then the
+    /// `CLASS BOUNDED_ELLIPSE`.
+    ///
+    /// With the manager globals byte +146 set, a geometry of the application asks the frustum
+    /// (`DCM2_geometry::ellipse_centre` and the others): `ellipse_center`, `ellipse_direction` (then
+    /// `D3U_normalise`), `ellipse_major_radius`, and `ellipse_minor_radius`. Else the cached values, and the cached
+    /// direction after `D3U_normalise`.
+    fn ellipse_node(&mut self, g: Id<GNode>) {
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS ELLIPSE", tag);
+        self.lines.entry_int("FIS_PERIODIC", 1);
+        let centre = self.ellipse_centre(g);
+        let (direction, major, minor) = if self.reads_application(g) {
+            let app = self.s.geometry(g).app;
+            let [x, y] = self.s.app.ellipse_direction(app);
+            let direction = Vec2::new(x, y).normalised();
+            let major = self.s.app.ellipse_major_radius(app);
+            let minor = self.s.app.ellipse_minor_radius(app);
+            (direction, major, minor)
+        } else {
+            match self.cached(g) {
+                crate::model::geometry::GeometryValue::Ellipse {
+                    direction,
+                    major_radius,
+                    minor_radius,
+                    ..
+                } => (direction.normalised(), major_radius, minor_radius),
+                _ => not_ported("the values of an ellipse with no cached ellipse"),
+            }
+        };
+        self.lines.entry_vector("FCENTRE", [centre.x, centre.y]);
+        self.lines.entry_vector("FDIRECTION", [direction.x, direction.y]);
+        self.lines.entry_double("FMAJOR_RADIUS", major);
+        self.lines.entry_double("FMINOR_RADIUS", minor);
+        self.lines.separator();
+        self.set_tag(Tagged::G(g), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS BOUNDED_ELLIPSE", tag);
+        let position = self.next_position();
+        self.write_bgeom(g, position);
+        self.lines.entry_int("FELLIPSE TAG", self.tag - 2);
+        self.write_common(g);
+        self.lines.separator();
+    }
+
+    /// `ellipse_centre(true)` (slot 55, 0x43ea70) of an ellipse: with the manager globals byte +146 set, a geometry of
+    /// the application asks `ellipse_center`, else the cached centre.
+    fn ellipse_centre(&self, g: Id<GNode>) -> Vec2 {
+        if self.reads_application(g) {
+            let [x, y] = self.s.app.ellipse_center(self.s.geometry(g).app);
+            return Vec2::new(x, y);
+        }
+        match self.cached(g) {
+            crate::model::geometry::GeometryValue::Ellipse { centre, .. } => centre,
+            _ => not_ported("the centre of an ellipse with no cached ellipse"),
+        }
+    }
+
+    /// `write_offsets_and_copies(g, ...)` (0x345d90) of a curve (the types 3 thru 6) that is not a copy parametric:
+    /// `write_parametric_offset` of `g` and of each split child (`DCM2_g_node::child`), then `write_copy_parametrics`
+    /// if the node has copies. A node with no offset (+192) and no copy writes nothing. The port has no copy node.
+    ///
+    /// # Panics
+    ///
+    /// For a node or a split child with an offset: `write_parametric_offset` (0x345340) has no port (task B.7,
+    /// part b).
+    fn offsets_and_copies(&self, g: Id<GNode>) {
+        let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        if std::iter::once(g)
+            .chain(children)
+            .any(|node| !self.s.g_nodes[node].offsets.is_empty())
+        {
+            not_ported("the offsets of a curve (write_parametric_offset, 0x345340)");
+        }
+    }
+
+    /// The pattern data of the geometry of a linear or a circular pattern node.
+    fn pattern_data(&self, g: Id<GNode>) -> crate::system::patterns::PatternGeometry {
+        self.s
+            .geometry(g)
+            .pattern
+            .unwrap_or_else(|| not_ported("a pattern node with no pattern geometry"))
+    }
+
+    /// The `CLASS PATTERN_NODE` block of a pattern node, after the block of its geometry: the tag of the node, the
+    /// common lines of `write_bgeom`, the tag of the geometry block, the tag of the part parent of the reference
+    /// (`pattern_reference`, +528, then slot 316), and the lines of `write_g_node_common`.
+    fn pattern_node_block(&mut self, g: Id<GNode>, reference: Id<GNode>) {
+        self.set_tag(Tagged::G(g), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS PATTERN_NODE", tag);
+        let position = self.next_position();
+        self.write_bgeom(g, position);
+        self.lines.entry_int("FPATTERN TAG", self.tag - 2);
+        self.lines.entry_int("FPATREF TAG", self.g_tag(reference));
+        self.write_common(g);
+        self.lines.separator();
+    }
+
+    /// The reference of a pattern node (`pattern_reference`, slot 369, +528).
+    fn pattern_reference_of(&self, g: Id<GNode>) -> Id<GNode> {
+        self.s.g_nodes[g]
+            .pattern
+            .as_ref()
+            .map(|data| data.reference)
+            .unwrap_or_else(|| not_ported("a pattern node with no reference"))
+    }
+
+    /// The linear pattern of `xmit_gnodes` (case 16): `CLASS LINEAR_PATTERN` with the position of the reference
+    /// (slot 169 of its geometry, `value(true)`), the value (slot 86, `pattern_value(true)`), the flag
+    /// `app_supplies_value` (+400), and the direction (slot 94, `pattern_direction(true, true)`). The pattern
+    /// geometry has no frustum read: the writer runs in the state 0, thus the value and the axis are the cached
+    /// fields, and the direction is the axis after `D3U_normalise`.
+    fn linear_pattern_node(&mut self, g: Id<GNode>) {
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS LINEAR_PATTERN", tag);
+        let reference = self.pattern_reference_of(g);
+        let position = self.position_of(reference);
+        self.lines.entry_vector("FPOSITION", [position.x, position.y]);
+        let data = self.pattern_data(g);
+        self.lines.entry_double("FVALUE", data.value);
+        self.lines
+            .entry_int("FUSER_SUPPLIED_VALUE", i32::from(data.app_supplies));
+        let direction = data.axis.normalised();
+        self.lines.entry_vector("FDIRECTION", [direction.x, direction.y]);
+        self.lines.separator();
+        self.pattern_node_block(g, reference);
+    }
+
+    /// The circular pattern of `xmit_gnodes` (case 17): `CLASS CIRCULAR_PATTERN` with the centre (slot 95,
+    /// `pattern_centre(true)`, the axis +408 in the state 0), the value (slot 86), the flag `app_supplies_value` of
+    /// slot 99 (`circular_pattern`, the geometry itself), and the centre again as `FCENTRE`.
+    fn circular_pattern_node(&mut self, g: Id<GNode>) {
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS CIRCULAR_PATTERN", tag);
+        let data = self.pattern_data(g);
+        self.lines.entry_vector("FPOSITION", [data.axis.x, data.axis.y]);
+        self.lines.entry_double("FVALUE", data.value);
+        self.lines
+            .entry_int("FUSER_SUPPLIED_VALUE", i32::from(data.app_supplies));
+        self.lines.entry_vector("FCENTRE", [data.axis.x, data.axis.y]);
+        self.lines.separator();
+        let reference = self.pattern_reference_of(g);
+        self.pattern_node_block(g, reference);
+    }
+
+    /// The 2D pattern of `xmit_gnodes` (case 25): `CLASS PATT2D` with the two values (slot 87, `patt2d_values(true)`,
+    /// the cached values in the state 0), the flag `app_supplies_value` (+408), and the directions of the two
+    /// references (slot 172, `direction(true, true)`, of the geometries of +528 and +536). Then the
+    /// `CLASS PATT2D_NODE` with the tags of the two references and of the geometry block.
+    fn pattern_2d_node(&mut self, g: Id<GNode>) {
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS PATT2D", tag);
+        let data = self
+            .s
+            .geometry(g)
+            .pattern_2d
+            .unwrap_or_else(|| not_ported("a 2D pattern node with no 2D pattern geometry"));
+        self.lines.entry_double("FVAL1", data.values[0]);
+        self.lines.entry_double("FVAL2", data.values[1]);
+        self.lines
+            .entry_int("FUSER_SUPPLIED_VALUE", i32::from(data.app_supplies));
+        let references = self.s.g_nodes[g]
+            .pattern_2d
+            .as_ref()
+            .map(|node| node.references)
+            .unwrap_or_else(|| not_ported("a 2D pattern node with no references"));
+        let first = self.direction_of(references[0]);
+        let second = self.direction_of(references[1]);
+        self.lines.entry_vector("FDIR1", [first.x, first.y]);
+        self.lines.entry_vector("FDIR2", [second.x, second.y]);
+        self.lines.separator();
+        self.set_tag(Tagged::G(g), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS PATT2D_NODE", tag);
+        let position = self.next_position();
+        self.write_bgeom(g, position);
+        self.lines.entry_int("FREF1 TAG", self.g_tag(references[0]));
+        self.lines.entry_int("FREF2 TAG", self.g_tag(references[1]));
+        self.lines.entry_int("FPATT2D TAG", self.tag - 2);
+        self.write_common(g);
+        self.lines.separator();
+    }
+
+    /// `direction(true, true)` (slot 172) of the geometry of `g`: a line gives `line_direction(true, true)`, a linear
+    /// pattern its axis after `D3U_normalise`.
+    fn direction_of(&self, g: Id<GNode>) -> Vec2 {
+        match self.s.geometry(g).kind {
+            GeometryKind::LINE => self.line_direction(g),
+            GeometryKind::LINEAR_PATTERN => self.pattern_data(g).axis.normalised(),
+            kind => not_ported(&format!("the direction (slot 172) of the geometry type {}", kind.0)),
+        }
     }
 
     /// `write_variable(v, position, row)` (0x342b10) of a free variable: the `CLASS POINT` of its place in the picture,
@@ -645,25 +879,278 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             {
                 not_ported("the p nodes of a d node of xmit_dnodes (0x33dda0)");
             }
-            if node.data.help_points.iter().any(|&h| h) {
-                not_ported("the help points of a d node (xmit_help_point, 0x33a550)");
+            for (k, &help) in node.data.help_points.iter().enumerate() {
+                if help && node.data.vectors[k].is_none() {
+                    not_ported("the help parameter of a d node (xmit_help_point, 0x33a550)");
+                }
             }
-            if crate::numeric::cache::a_dimension(node.kind) {
-                not_ported(
-                    "the dimension of xmit_dnodes (0x33dda0): the near points (DCM2_gm_near_point) and the box of the \
-                     model",
-                );
+            for g in [g1, g2] {
+                if self.s.geometry(g).type_bit & 0x000D_0070 != 0 {
+                    not_ported(&format!(
+                        "the ends of a d node of the geometry type {} (xmit_dnodes, 0x33dda0)",
+                        self.s.geometry(g).kind.0
+                    ));
+                }
             }
             let number = node.number;
-            self.write_dimension(d, number);
+            let dimension = crate::numeric::cache::a_dimension(node.kind);
+            // The two ends (decompiled lines 297 thru 494): the end 1 (g1, the dimension end +32) and the end 2 (g2,
+            // the end +40). An end with a help point gives its help vector and writes it (`xmit_help_point`). Else a
+            // dimension gives the near point on the geometry of the end.
+            let mut tags = HelpPointTags::default();
+            if dimension {
+                self.near_point_checks(g1, g2);
+            }
+            let first = match self.help_end(d, 0, &mut tags) {
+                Some(vector) => vector,
+                None if dimension => self.near_point(g2, g1).0,
+                None => Vec2::ZERO,
+            };
+            let second = match self.help_end(d, 1, &mut tags) {
+                Some(vector) => vector,
+                None if dimension => self.near_point(g1, g2).0,
+                None => Vec2::ZERO,
+            };
+            let mut expression = 0;
+            if dimension {
+                // The expression of the variable, and the `CLASS POINT` at the middle of the two points.
+                expression = self.write_expression(self.s.dimension_variables.get(&d).copied());
+                let tag = self.next_tag();
+                self.lines.entry_int("CLASS POINT", tag);
+                let middle = (first + second) * 0.5;
+                self.lines.entry_vector("FVALUE", [middle.x, middle.y]);
+                self.lines.separator();
+            }
+            self.write_dimension(d, number, expression, &tags);
         }
     }
 
-    /// `write_dimension(d, &position, number, expression, globals, null, null)` (0x33d2c0) of a constraint (not
-    /// `a_dimension`): [`Self::write_constraint`], then the integers of the node and of its bonds.
-    fn write_dimension(&mut self, d: Id<DNode>, number: i32) {
+    /// The end `k` (0 for the end +32 of g1, 1 for the end +40 of g2) of the d node `d` with a help point: the
+    /// vector of its help vector (`DCM2_dimension_data::dimension_vector`, 0x3847b0, slot 3 of the help vector with
+    /// `true`), then `xmit_help_point(data, g, ...)` (0x33a550) with no p node. `None` for an end with no help point.
+    ///
+    /// `xmit_help_point` writes the `CLASS POINT` of the vector and the `CLASS HELP_POINT_DATA` with `IS PNODE 0`,
+    /// `TMP FIXED 0`, the tag of the point, and the next picking tag. The tags of the two classes go into `tags`.
+    ///
+    /// # Panics
+    ///
+    /// For a state of the g2 globals that is not 0 (the help vector of a transform slot).
+    fn help_end(&mut self, d: Id<DNode>, k: usize, tags: &mut HelpPointTags) -> Option<Vec2> {
+        let data = &self.s.d_nodes[d].data;
+        if !data.help_points[k] {
+            return None;
+        }
+        let end = data.vectors[k]?;
+        if self.s.globals.apply_state.0 != 0 {
+            not_ported("the help vector of a d node in a state that is not 0 (xmit_dnodes, 0x33dda0)");
+        }
+        let vector = end.help.vector(self.s.globals.apply_state, true);
+        let point = self.next_tag();
+        tags.points[k] = point;
+        self.lines.entry_int("CLASS POINT", point);
+        self.lines.entry_vector("FVALUE", [vector.x, vector.y]);
+        self.lines.separator();
+        let help = self.next_tag();
+        tags.data[k] = help;
+        self.lines.entry_int("CLASS HELP_POINT_DATA", help);
+        self.lines.entry_int("IS PNODE", 0);
+        self.lines.entry_int("TMP FIXED", 0);
+        self.lines.entry_int("FPOINT TAG", point);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        self.lines.separator();
+        Some(vector)
+    }
+
+    /// The checks of the near points of a dimension of `xmit_dnodes` (0x33dda0) between `g1` and `g2`: for each end,
+    /// the cases of a curve (the type bits 0xD0070), of an ellipse with an offset node, and of an offset node with an
+    /// alias parametric come before the near point. The near point on g1 is then
+    /// `DCM2_gm_near_point(&v87, &v80, geometry 2, geometry 1)`, and the near point on g2 the same with the
+    /// geometries in the opposite sequence.
+    ///
+    /// # Panics
+    ///
+    /// For a curve, an offset node, and an ellipse (task B.7, part b), and for a geometry that is not a geometry.
+    fn near_point_checks(&self, g1: Id<GNode>, g2: Id<GNode>) {
+        for g in [g1, g2] {
+            let geometry = self.s.geometry(g);
+            if geometry.type_bit & NOT_GEOMETRY != 0 {
+                not_ported("the near points of a dimension of a node that is not a geometry");
+            }
+            if geometry.type_bit & 0x000D_0070 != 0 || geometry.kind == GeometryKind::ELLIPSE {
+                not_ported(&format!(
+                    "the near points of a dimension of the geometry type {} (xmit_dnodes, 0x33dda0)",
+                    geometry.kind.0
+                ));
+            }
+            if self.s.g_nodes[g].offset_parent.is_some() {
+                not_ported("the near points of a dimension of an offset node (xmit_dnodes, 0x33dda0)");
+            }
+        }
+    }
+
+    /// `DCM2_gm_near_point(&q, a, b, null)` (0x5ccef0) with the reads of the writer (the frustum for a geometry of
+    /// the application): the result is the near point on `b` and the near point q on `a`.
+    ///
+    /// - A point `b`: its position, and the projection of the position onto `a` ([`Self::projected_point`]).
+    /// - A line `b`: `line_near_point` (0x5cdba0). A circle `b`: `circle_near_point` (0x5cdca0).
+    /// - Each other type: (1, 0), and q stays (0, 0).
+    fn near_point(&mut self, a: Id<GNode>, b: Id<GNode>) -> (Vec2, Vec2) {
+        match self.s.geometry(b).kind {
+            GeometryKind::POINT => {
+                let p = self.point(b);
+                (p, self.projected_point(p, a))
+            }
+            GeometryKind::LINE => self.line_near_point(a, b),
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => self.circle_near_point(a, b),
+            GeometryKind::CIRCULAR_PATTERN | GeometryKind::ELLIPSE | GeometryKind(18..=21) => not_ported(&format!(
+                "DCM2_gm_near_point (0x5ccef0) of the geometry type {}",
+                self.s.geometry(b).kind.0
+            )),
+            _ => (Vec2::new(1.0, 0.0), Vec2::ZERO),
+        }
+    }
+
+    /// `DCM2_gm_projected_point(p, g, null)` (0x5c4bb0) with the reads of the writer: the position of a point, the
+    /// projection onto a line, `c + r·D3U_normalise(p − c)` for a circle, and (0, 0) for each other type.
+    fn projected_point(&mut self, p: Vec2, g: Id<GNode>) -> Vec2 {
+        match self.s.geometry(g).kind {
+            GeometryKind::POINT => self.point(g),
+            GeometryKind::LINE => self.ln_projected_point(p, g),
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+                let c = self.centre(g);
+                let u = (p - c).normalised();
+                let r = self.radius(g);
+                c + u * r
+            }
+            GeometryKind::CIRCULAR_PATTERN | GeometryKind::ELLIPSE | GeometryKind(19) => not_ported(&format!(
+                "DCM2_gm_projected_point (0x5c4bb0) of the geometry type {}",
+                self.s.geometry(g).kind.0
+            )),
+            _ => Vec2::ZERO,
+        }
+    }
+
+    /// `DCM2_ln_projected_point(p, line)` (0x5c2d40) with the reads of the writer: the base point b (slot 51), the
+    /// direction d (slot 52), n = (d.y, −d.x), and `p − n·((p − b)·n)`.
+    fn ln_projected_point(&mut self, p: Vec2, line: Id<GNode>) -> Vec2 {
+        let b = self.line_point(line);
+        let d = self.line_direction(line);
+        let n = Vec2::new(d.y, -d.x);
+        let k = (p - b).dot(n);
+        p - n * k
+    }
+
+    /// `line_near_point(&q, a, line, null)` (0x5cdba0): a line `a` gives q = its base point (slot 51), a point `a` its
+    /// position. Then the point on the line is the projection of q. Each other type asks [`Self::near_point`] with
+    /// the two geometries in the opposite sequence.
+    fn line_near_point(&mut self, a: Id<GNode>, line: Id<GNode>) -> (Vec2, Vec2) {
+        let q = match self.s.geometry(a).kind {
+            GeometryKind::LINE => self.line_point(a),
+            GeometryKind::POINT => self.point(a),
+            GeometryKind::CIRCULAR_PATTERN => not_ported("line_near_point (0x5cdba0) of a circular pattern"),
+            _ => {
+                let (on_a, on_line) = self.near_point(line, a);
+                return (on_line, on_a);
+            }
+        };
+        (self.ln_projected_point(q, line), q)
+    }
+
+    /// `circle_near_point(&q, a, circle, null)` (0x5cdca0) with the reads of the writer in the sequence of the
+    /// original: the centre c of the circle first, then the case of the type of `a`. L is the linear resolution
+    /// (manager globals +88), and each compare with L is `comisd` with `jbe`.
+    fn circle_near_point(&mut self, a: Id<GNode>, circle: Id<GNode>) -> (Vec2, Vec2) {
+        use crate::branch::jbe;
+        let linear = self.s.globals.resolutions.linear;
+        let c0 = self.centre(circle);
+        match self.s.geometry(a).kind {
+            GeometryKind::POINT => {
+                let q = self.point(a);
+                let c = self.centre(circle);
+                let u = (q - c).normalised();
+                let r = self.radius(circle);
+                (c + u * r, q)
+            }
+            GeometryKind::LINE => {
+                let c = self.centre(circle);
+                let q = self.ln_projected_point(c, a);
+                if jbe(linear, (q - c0).length()) {
+                    let c = self.centre(circle);
+                    let u = (q - c).normalised();
+                    let r = self.radius(circle);
+                    return (c + u * r, q);
+                }
+                let r = self.radius(circle);
+                let d = self.line_direction(a);
+                (Vec2::new(d.y, -d.x) * r + c0, q)
+            }
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+                let s = self.centre(a);
+                let c = self.centre(circle);
+                let distance = (s - c).length();
+                let off_first = jbe(linear, (distance - self.radius(circle)).abs());
+                let off = off_first || {
+                    let c2 = self.centre(a);
+                    let distance = (c0 - c2).length();
+                    jbe(linear, (distance - self.radius(a)).abs())
+                };
+                if !off {
+                    return (s, c0);
+                }
+                let c = self.centre(circle);
+                let distance = (s - c).length();
+                let inner = jbe(linear, (distance - self.radius(circle)).abs()) && {
+                    let r = self.radius(circle);
+                    self.radius(a) <= r
+                };
+                if inner {
+                    let c = self.centre(circle);
+                    let u = (s - c).normalised();
+                    let r = self.radius(circle);
+                    let p = c + u * r;
+                    let c2 = self.centre(a);
+                    let u2 = (p - c2).normalised();
+                    let r2 = self.radius(a);
+                    (p, c2 + u2 * r2)
+                } else {
+                    let c2 = self.centre(a);
+                    let u = (c0 - c2).normalised();
+                    let r2 = self.radius(a);
+                    let q = c2 + u * r2;
+                    let c = self.centre(circle);
+                    let u = (q - c).normalised();
+                    let r = self.radius(circle);
+                    (c + u * r, q)
+                }
+            }
+            GeometryKind::CIRCULAR_PATTERN => not_ported("circle_near_point (0x5cdca0) of a circular pattern"),
+            _ => {
+                let (on_a, on_circle) = self.near_point(circle, a);
+                (on_circle, on_a)
+            }
+        }
+    }
+
+    /// `write_dimension(d, &position, number, expression, globals, help points, feet)` (0x33d2c0) with no help point:
+    /// [`Self::write_constraint`], then the integers of the node and of its bonds, and for a dimension
+    /// (`a_dimension`) the lines of the dimension: the tag of the centre point, the root, the distance of the text,
+    /// the ratio, the sector of an angle, the sense, the expression tag, the directed distance, the angle lines, the
+    /// variable, the half spaces, the dd alignment, and the resolving bias of the variable.
+    fn write_dimension(&mut self, d: Id<DNode>, number: i32, expression: i32, tags: &HelpPointTags) {
         let position = self.next_position();
         self.write_constraint(d, position);
+        // The tags of the help points (decompiled lines 58 thru 160): for each end with a tag, `HP_DATA%d TAG` with
+        // the tag of the `CLASS HELP_POINT_DATA`, then `FOOT%d TAG` with the tag of its `CLASS POINT`
+        // (`write_entry(name, int, int)`, 0x337b40: `snprintf` of the name with the end, then ` %d`).
+        for k in 0..2 {
+            if tags.data[k] != 0 {
+                self.lines.entry_int(&format!("HP_DATA{} TAG", k + 1), tags.data[k]);
+            }
+            if tags.points[k] != 0 {
+                self.lines.entry_int(&format!("FOOT{} TAG", k + 1), tags.points[k]);
+            }
+        }
         let node = &self.s.d_nodes[d];
         let (h1, h2) = (self.s.bonds[node.bonds[0]].number, self.s.bonds[node.bonds[1]].number);
         let partition = self.partition_number(self.s.partition_of_d(d));
@@ -671,7 +1158,123 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_int("FDEBUG_H_INT1", h1);
         self.lines.entry_int("FDEBUG_H_INT2", h2);
         self.lines.entry_int("FPARTITION", partition);
+        if crate::numeric::cache::a_dimension(self.s.d_nodes[d].kind) {
+            self.dimension_lines(d, expression);
+        }
         self.lines.separator();
+    }
+
+    /// The lines of a dimension in `write_dimension` (0x33d2c0, decompiled lines 169 thru 279).
+    ///
+    /// `DISTANCE` is 0.0 if one of the two g nodes is an offset node (node data slot 12, `offset_node`). Else it is
+    /// D = 0.025·L/A (L and A are the linear and the angular resolutions). With a model box that has a point, m is
+    /// 0.125 times its maximum side, and the distance is D if L ≥ m (`cmpgesd`, false for a NaN), else m.
+    ///
+    /// # Panics
+    ///
+    /// For a directed distance, the start angle of an angle variable, and the half spaces (task B.7, part b).
+    fn dimension_lines(&mut self, d: Id<DNode>, expression: i32) {
+        let node = &self.s.d_nodes[d];
+        let (data, kind, bonds) = (node.data, node.kind.0, node.bonds);
+        let g1 = self.s.initial_g_node(bonds[0]);
+        let g2 = self.s.initial_g_node(bonds[1]);
+        let variable = self.s.dimension_variables.get(&d).copied();
+        self.lines.entry_int("FCENTRE TAG", self.tag - 4);
+        self.lines.entry_int("N_ROOT", 0);
+        let offset = |g: Id<GNode>| self.s.g_nodes[g].offset_parent.is_some();
+        let distance = if offset(g1) || offset(g2) {
+            0.0
+        } else {
+            let r = self.s.globals.resolutions;
+            let text = 0.025 * r.linear / r.angular;
+            if self.model_box.set {
+                let m = 0.125 * self.model_box.max_side();
+                if r.linear >= m { text } else { m }
+            } else {
+                text
+            }
+        };
+        self.lines.entry_double("DISTANCE", distance);
+        self.lines.entry_double("RATIO", 0.5);
+        if data.kind.0 == 1 {
+            self.lines.entry_int("FSECTOR", 100);
+        }
+        self.lines.entry_int("FANTICLOCKWISE", 1);
+        if expression != 0 {
+            self.lines.entry_int("FEXPRESSION TAG", expression);
+        }
+        // `DCM2_d_node::directed_distance` (0x408630): a DISTANCE or a type 38 reads the dimension data
+        // (`DCM2_dimension_data::directed_distance`, 0x3845d0). With the byte +146 set, a dimension of the application
+        // asks the frustum (`directed_distance`) if its flag word has the bit 2, and a dimension with no application
+        // pointer reads its directed record. The type 0 and the type 1 give no line, thus the record does not change
+        // (`reset_dir_dist_data` comes only with a line).
+        if kind == 0 || kind == 38 {
+            if data.has_app && data.flags & flags::CURVE_DISTANCE != 0 {
+                let answer = self.s.app.directed_distance(self.s.d_nodes[d].app);
+                match answer.kind.0 {
+                    0 => {}
+                    1 => {
+                        self.lines.entry_vector("FDIRECTION", answer.direction);
+                        self.lines.entry_int("FDIRECTED", 1);
+                    }
+                    other => not_ported(&format!(
+                        "the directed distance of the type {other} of write_dimension (0x33d2c0)"
+                    )),
+                }
+            } else if !data.has_app && data.directed.is_some() {
+                not_ported("the directed record of a dimension with no application pointer in write_dimension");
+            }
+        }
+        if data.kind.0 == 1 {
+            self.lines.entry_int("FDCM_ANGLE", 1);
+            if kind == 1 && variable.is_some() {
+                not_ported("the start angle of an angle variable in write_dimension (0x33d2c0)");
+            }
+        }
+        if let Some(v) = variable {
+            self.lines.entry_int("FVAR_DEBUG_INT", self.s.g_nodes[v].number);
+        }
+        // Slot 321, `DCM2_d_node::get_half_space_for_xmt(out, 2)` (0x400b00): a DISTANCE or a d node of the types 13,
+        // 38, and 43 reads the cached half spaces (+92, +96). With the byte +146 set, a dimension of the application
+        // asks the frustum (`DCM2_frustum_wrapper::dimension_half_space`, 0x560f50, slot 116 of the frustum) with the
+        // two geometries of its bonds. Each other type gives 0 and 0. Then `half_space_set` (0x40e730) reads the
+        // cached half spaces.
+        let half_spaces = if matches!(kind, 0 | 13 | 38 | 43) {
+            if data.has_app {
+                let app = self.s.d_nodes[d].app;
+                let (g1_app, g2_app) = (self.s.geometry(g1).app, self.s.geometry(g2).app);
+                let (first, second) = self.s.app.dimension_half_space(app, g1_app, g2_app, (true, true));
+                [first.0, second.0]
+            } else {
+                data.half_spaces
+            }
+        } else {
+            [0, 0]
+        };
+        if data.half_spaces != [0, 0] {
+            for (name, value) in [("FHS_1", half_spaces[0]), ("FHS_2", half_spaces[1])] {
+                let text = text_or_stop(texts::DCM_half_space(value), "DCM_half_space", value);
+                self.lines.entry_text(name, text);
+            }
+        }
+        // `DCM2_d_node::dd_alignment` (0x40e8d0) reads +56: 1 gives `DCM_ALIGNMENT_ALIGN`, 2 gives
+        // `DCM_ALIGNMENT_ANTI_ALIGN`, and each other value `DCM_ALIGNMENT_NOT_SPECIFIED`.
+        let alignment = match data.dd_alignment_state {
+            1 => 2,
+            2 => 3,
+            _ => 0,
+        };
+        let text = text_or_stop(texts::DCM_alignment(alignment), "DCM_alignment", alignment);
+        self.lines.entry_text("FDD_ALIGNMENT_TYPE", text);
+        if let Some(v) = variable {
+            let (bias, weight) = self.resolving_bias(v);
+            if bias & !2 == 0 {
+                let value = if bias == 0 { 1 } else { 2 };
+                let text = text_or_stop(texts::DCM_transform_bias(value), "DCM_transform_bias", value);
+                self.lines.entry_text("TRANSFORM_BIAS", text);
+                self.lines.entry_double("TRANSFORM_BIAS_VALUE", weight);
+            }
+        }
     }
 
     /// The value of the dimension data `data` of a node with the application pointer `app`
@@ -710,25 +1313,57 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn write_constraint(&mut self, d: Id<DNode>, position: i32) {
         let node = &self.s.d_nodes[d];
         let (data, app, kind, bonds) = (node.data, node.app, node.kind.0, node.bonds);
+        // The third geometry of a PATTERNED d node (the pattern node) has no line of its own here. A SYMMETRIC and a
+        // MIDPOINT d node write their third geometry as `FMID_G TAG`. The star of these three types has no line.
+        let three = matches!(kind, 9 | 14 | 16);
         let plain = node.equal_derivative.is_none()
             && node.normal.is_none()
-            && node.star.is_none()
+            && (node.star.is_none() || three)
             && node.equal.is_none()
-            && node.extra == [None, None]
+            && (node.extra == [None, None] || (three && node.extra[1].is_none()))
             && node.internal.is_none()
-            && !matches!(kind, 9 | 13 | 14 | 16 | 26 | 30 | 31 | 38)
-            && self.s.patterned_d(d).is_none();
+            && !matches!(kind, 13 | 26 | 30 | 31 | 38)
+            && (kind == 16) == self.s.patterned_d(d).is_some();
         if !plain {
-            not_ported(&format!("write_constraint (0x33bde0) of the d node of the type {kind}"));
+            let parts = [
+                ("an equal derivative", node.equal_derivative.is_some()),
+                ("a normal", node.normal.is_some()),
+                ("a star", node.star.is_some() && !three),
+                ("an equal link", node.equal.is_some()),
+                (
+                    "more geometries",
+                    node.extra != [None, None] && !(three && node.extra[1].is_none()),
+                ),
+                ("an internal dimension", node.internal.is_some()),
+                ("no pattern data", kind == 16 && self.s.patterned_d(d).is_none()),
+            ];
+            let with: Vec<&str> = parts.iter().filter(|part| part.1).map(|part| part.0).collect();
+            not_ported(&format!(
+                "write_constraint (0x33bde0) of the d node of the type {kind} (with {})",
+                if with.is_empty() {
+                    "no other part".to_owned()
+                } else {
+                    with.join(", ")
+                }
+            ));
         }
         self.write_idimension(&data, app);
         self.set_tag(Tagged::D(d), self.tag);
         let g1 = self.s.initial_g_node(bonds[0]);
         let g2 = self.s.initial_g_node(bonds[1]);
         let g2_not_geometry = self.s.geometry(g2).type_bit & NOT_GEOMETRY != 0;
+        let dimension = crate::numeric::cache::a_dimension(self.s.d_nodes[d].kind);
         let tag = self.next_tag();
         self.lines.entry_int(
-            if g2_not_geometry {
+            if kind == 9 {
+                "CLASS SYMMETRY_CONSTRAINT"
+            } else if kind == 14 {
+                "CLASS CENTERED_CONSTRAINT"
+            } else if kind == 16 {
+                "CLASS PATTERN_CONSTRAINT"
+            } else if dimension {
+                "CLASS DIMENSION"
+            } else if g2_not_geometry {
                 "CLASS PARA_VAR_DEPENDENCE"
             } else {
                 "CLASS CONSTRAINT"
@@ -740,7 +1375,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.s.d_nodes[d].number = self.tag - 1;
         self.write_alignment(d, &data, app);
         self.lines.entry_int("POSITION", position);
-        self.lines.entry_int("VISIBLE", 0);
+        self.lines.entry_int("VISIBLE", if dimension { 2 } else { 0 });
         self.lines.entry_int("FVIS", 1);
         let picking = self.next_picking();
         self.lines.entry_int("PICKING_TAG", picking);
@@ -753,6 +1388,29 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
         self.lines.entry_int("FDIMENSION TAG", self.tag - 3);
         self.lines.entry_int("FDIMENSION_INFO TAG", self.tag - 2);
+        if matches!(kind, 9 | 14) {
+            // The axis of a SYMMETRIC (slot 287, `symmetry_axis`, +312) or the third geometry of a MIDPOINT (slot 175,
+            // +320): the tag of its part parent, or 0.
+            let third = self.s.d_nodes[d].extra[0];
+            let tag = third.map_or(0, |g| self.g_tag(g));
+            self.lines.entry_int("FMID_G TAG", tag);
+        }
+        if let Some(patterned) = self.s.patterned_d(d).copied() {
+            // Slot 290 (`pattern_node`) gives the pattern node, and slot 23 of the data
+            // (`DCM2_patterned_dimension_data::pattern_multiplier()`, 0x380370) the multiplier: with the manager
+            // globals byte +146 set, slot 27 of an internal dimension (+136), else frustum slot 35
+            // (`pattern_multiplier`) with the pointers of the d node and of its two geometries (+32, +40).
+            self.lines.entry_int("FPATTERN_NODE TAG", self.g_tag(patterned.pattern));
+            let multiplier = match patterned.internal_multiplier {
+                Some(multiplier) => multiplier,
+                None => {
+                    let g1_app = self.s.geometry(g1).app;
+                    let g2_app = self.s.geometry(g2).app;
+                    self.s.app.pattern_multiplier(app, g1_app, g2_app)
+                }
+            };
+            self.lines.entry_int("FMULTIPLIER", multiplier);
+        }
         self.lines.entry_pointer("USER_LABEL", app.addr());
         let label = self.label(d_handle(d));
         self.lines.entry_pointer("DCM_LABEL", label);
@@ -839,11 +1497,70 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         for &r in nodes {
             let node = &self.s.r_nodes[r];
             let kind = node.kind.0;
-            if kind > 31 {
-                not_ported(&format!("the r node of the type {kind} of xmit_rnodes (0x33ef30)"));
+            match kind {
+                ..=31 | 35.. if kind != 37 => self.radius_node(r),
+                32..=34 => self.r_constraint_node(r),
+                _ => not_ported(&format!("the r node of the type {kind} of xmit_rnodes (0x33ef30)")),
             }
-            self.radius_node(r);
         }
+    }
+
+    /// The r node of `xmit_rnodes` (0x33ef30, decompiled lines 385 thru 531) with a type from 32 to 34: the dimension
+    /// blocks with no `DIMENSION_IS_POSITIVE`, then a `CLASS SET_CONSTRAINT` for a set (the type bits 0x4000380 of
+    /// the geometry of its g node, +240) or a `CLASS CONSTRAINT`, with its status, its handle, the tag of the end
+    /// (`FEND_1 TAG`, or `FEND_SET TAG` after the partition for a set), its labels, and its integers.
+    fn r_constraint_node(&mut self, r: Id<RNode>) {
+        let node = &self.s.r_nodes[r];
+        let (number, g, data, app, kind) = (node.number, node.g_node, node.data, node.app, node.kind.0);
+        let (status, internal) = (node.status, node.s_status[status_slot(0)]);
+        let hr_number = self.s.radius_bonds[node.bond].number;
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS DCM_IDIMENSION", tag);
+        self.lines.entry_int("TYPE", kind);
+        let value = self.data_value(&data, app);
+        self.lines.entry_double("VALUE", value);
+        self.lines.separator();
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS DIMENSION_INFO", tag);
+        self.lines.entry_int("FDCM_IDIM TAG", self.tag - 2);
+        self.lines.separator();
+        let set = self.s.geometry(g).type_bit & SET_TYPES != 0;
+        self.set_tag(Tagged::R(r), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int(
+            if set {
+                "CLASS SET_CONSTRAINT"
+            } else {
+                "CLASS CONSTRAINT"
+            },
+            tag,
+        );
+        self.s.r_nodes[r].number = self.tag - 1;
+        let position = self.next_position();
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 0);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        self.write_v_status(status, internal);
+        let handle = self.handle(r_handle(r));
+        self.lines.entry_int("NODE_HANDLE", handle);
+        if !set {
+            self.lines.entry_int("FEND_1 TAG", self.g_tag(g));
+        }
+        self.lines.entry_int("FDIMENSION TAG", self.tag - 3);
+        self.lines.entry_int("FDIMENSION_INFO TAG", self.tag - 2);
+        self.lines.entry_pointer("USER_LABEL", app.addr());
+        let label = self.label(r_handle(r));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        self.lines.entry_int("FDEBUG_INT", number);
+        self.lines.entry_int("FDEBUG_HR_INT", hr_number);
+        let partition = self.partition_number(self.s.partition_of_r(r));
+        self.lines.entry_int("FPARTITION", partition);
+        if set {
+            self.lines.entry_int("FEND_SET TAG", self.g_tag(g));
+        }
+        self.lines.separator();
     }
 
     /// `write_expression(v)` (0x33bbc0): for a node with a variable (`variable_g`), the `CLASS EXPRESSION` with the
@@ -1096,6 +1813,16 @@ impl<F: Application> Writer<'_, '_, F> {
             None => self.g_tag(v),
         }
     }
+}
+
+/// The tags of the help points of the two ends of a d node in `xmit_dnodes` (0x33dda0, the arrays v77 and v78 of the
+/// decompiled text): 0 for an end with no help point.
+#[derive(Clone, Copy, Debug, Default)]
+struct HelpPointTags {
+    /// The tag of the `CLASS POINT` of each end (`FOOT%d TAG`)
+    points: [i32; 2],
+    /// The tag of the `CLASS HELP_POINT_DATA` of each end (`HP_DATA%d TAG`)
+    data: [i32; 2],
 }
 
 /// The result of `get_expression` (0x342060).

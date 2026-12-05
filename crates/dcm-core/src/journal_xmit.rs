@@ -258,46 +258,15 @@ fn number_in_order(nodes: &[usize], start: i32, mut write: impl FnMut(usize, i32
 }
 
 impl<F: Application> System<F> {
-    /// The callbacks of `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on the g lists +56, +72, and +80 of the
-    /// partition `p`: each node that is not a system node (slot 55) boxes its geometry (`DCM2_gm_box(g, box, true)`,
-    /// 0x5bf330). The manager globals byte +146 is clear at this point, thus a geometry with a cache reads it, and only
-    /// a geometry with no cache (a part child, [`crate::system::nodes::Geometry::frustum_reads`]) asks the
-    /// application: the base point of a line (slot 51). The box itself has no reader in the parts of the writers with
-    /// a port. O(n) in the nodes.
-    ///
-    /// # Panics
-    ///
-    /// For a parametric curve, whose box evaluates the curve with the frustum, and for a geometry with no cache that
-    /// is not a line (task B.7, part b).
-    fn box_reads(&mut self, p: Id<crate::system::Partition>) {
-        use crate::model::list::nodes_of;
+    /// `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on the g lists +56, +72, and +80 of the partition `p`
+    /// (the lists +64 and +88 have no nodes in the port): each node that is not a system node (slot 55) adds its
+    /// geometry to the model box `b` (slot 251, `DCM2_gm_box(g, box, true)`, 0x5bf330), and a set adds its members.
+    /// The manager globals byte +146 is clear at this point, thus a geometry with a cache reads it, and only a
+    /// geometry with no cache (a part child) asks the application. O(n) in the nodes.
+    fn box_model(&self, p: Id<crate::system::Partition>, b: &mut crate::system::prepare::Box2) {
         let partition = &self.partitions[p];
-        let lists = [partition.unknown, partition.resolved, partition.unresolved];
-        for list in lists {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                if self.system_node(g) {
-                    continue;
-                }
-                let geometry = self.geometry(g);
-                if geometry.kind.0 == 4 {
-                    panic!(
-                        "DCM2_gm_box (0x5bf330) of a parametric curve in box_geometry of debug_xmit_ostream has no port \
-                         (task B.7, part b)"
-                    );
-                }
-                if !geometry.frustum_reads {
-                    continue;
-                }
-                match geometry.kind.0 {
-                    1 => {
-                        let _ = self.app.line_point(geometry.app);
-                    }
-                    kind => panic!(
-                        "DCM2_gm_box (0x5bf330) of a geometry of the type {kind} with no cache in debug_xmit_ostream \
-                         has no port (task B.7, part b)"
-                    ),
-                }
-            }
+        for list in [partition.unknown, partition.resolved, partition.unresolved] {
+            self.box_g_list(list, b);
         }
     }
 
@@ -445,12 +414,13 @@ pub fn debug_xmit_ostream<F: Application>(
     e_nodes.sort_by_key(|&e| s.e_nodes[e].creation_number);
     variables.sort_by_key(|&v| s.geometry(v).creation_number);
     let mut ints = ListInts::default();
+    let mut model_box = crate::system::prepare::Box2::UNSET;
     for p in s.partition_list.clone() {
         s.list_ints(p, &mut ints, false);
-        s.box_reads(p);
+        s.box_model(p, &mut model_box);
     }
     {
-        let mut writer = nodes::Writer::new(s, &mut lines, variables);
+        let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box);
         writer.display_list();
         writer.g_nodes(&g_nodes);
         writer.d_nodes(&d_nodes);
