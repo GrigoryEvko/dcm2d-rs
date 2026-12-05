@@ -16,7 +16,7 @@
 use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, FixedState, GNode};
-use super::set_solve::{DEDUCED_CENTRE_CODE, SCALING_CENTRE_OPTION};
+use super::set_solve::SCALING_CENTRE_OPTION;
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
@@ -42,10 +42,12 @@ pub(crate) struct FixedSet {
 
 impl<F: Application> System<F> {
     /// `DCM2_non_rigid_set::centre_gnode()` (0x732ca0): the centre g node of the application (+672), else the deduced
-    /// centre (+680). O(m · b) for the deduction.
+    /// centre (+680) that `deduce_scaling_centre` wrote in the last pre-process (refer to
+    /// [`super::set_node::SetNodeData::deduced_centre`]). O(1).
     ///
-    /// The port deduces the centre of the code 1 (+688) when it reads it ([`Self::deduced_scaling_centre`]). Each
-    /// other code gives no centre.
+    /// Measured with `gdb` in the `wide` model of the seed 911: the translation drag of an empty bi-scalable set
+    /// makes the internal point of the drag after the pre-process, thus +680 stays null and the compute of the set
+    /// does not fix the point.
     ///
     /// # Panics
     ///
@@ -57,10 +59,7 @@ impl<F: Application> System<F> {
             "the centre geometry of the application (+672) of DCM2_non_rigid_set::centre_gnode (0x732ca0) comes with \
              task C.1jr"
         );
-        if data.scaling_centre != DEDUCED_CENTRE_CODE {
-            return None;
-        }
-        self.deduced_scaling_centre(set)
+        data.deduced_centre
     }
 
     /// `DCM2_ani_scalable_set_g_node::compute_set(normal, propagate)` (0x275d00) of a uni- or a bi-scalable set. The

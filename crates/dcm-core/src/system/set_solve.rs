@@ -355,6 +355,51 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_idimension_system::process_non_rigid_sets(list)` (0x63c990) on the unknown list (+56) of `p`, step 18 of
+    /// `pre_process_constraints` (0x644050). O(n + m · b) in the nodes of the list and the members of the sets.
+    ///
+    /// With the option 10210, each node of the list from the head that is a non-rigid set (slot 888,
+    /// `a_non_rigid_set`: a scalable, a uni-scalable, or a bi-scalable set) gets [`Self::deduce_scaling_centre`].
+    /// The caller tests the counts of the non-rigid sets (global data +104, +108, and +112). The port does not keep
+    /// these counts: a list with no non-rigid set gives no call, thus the test changes nothing.
+    pub(crate) fn process_non_rigid_sets(&mut self, p: Id<Partition>) {
+        if !self.globals.options.flag(SCALING_CENTRE_OPTION) {
+            return;
+        }
+        let unknown = self.partitions[p].unknown;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.is_app_set(g) && self.app_set_data(g).kind != SetKind::Rigid {
+                self.deduce_scaling_centre(g);
+            }
+        }
+    }
+
+    /// `DCM2_non_rigid_set::deduce_scaling_centre()` (0x734a70) of the set `set`. O(m · b) in the members and their
+    /// bonds.
+    ///
+    /// A set with no member does not change. A set with the scaling centre code (+688) other than 1 does not
+    /// change. Else the centre of [`Self::deduced_scaling_centre`], if one, goes into +680
+    /// ([`super::set_node::SetNodeData::deduced_centre`]). A result `None` keeps the last value.
+    ///
+    /// # Panics
+    ///
+    /// For a system set (slot 440): the search of a spline member and its centre data comes with task C.1jn.
+    fn deduce_scaling_centre(&mut self, set: Id<GNode>) {
+        if self.set_members(set).is_empty() {
+            return;
+        }
+        assert!(
+            !self.geometry_internal(set),
+            "the spline centre of deduce_scaling_centre (0x734a70) of a system set comes with task C.1jn"
+        );
+        if self.app_set_data(set).scaling_centre != DEDUCED_CENTRE_CODE {
+            return;
+        }
+        if let Some(centre) = self.deduced_scaling_centre(set) {
+            self.app_set_data_mut(set).deduced_centre = Some(centre);
+        }
+    }
+
     /// The centre that `DCM2_non_rigid_set::deduce_scaling_centre()` (0x734a70) writes into +680 of the set `set`
     /// with the scaling centre code 1 (+688). The result is `None` if the function writes nothing. O(m · b) in the
     /// members and their bonds.
@@ -373,15 +418,7 @@ impl<F: Application> System<F> {
     ///    most bonds 4) stay. With no class, all the points stay.
     /// 4. From the last point that stays, the point with the smallest x of the position (slot 50 with `true`) wins.
     ///    Within L of x, the larger y wins.
-    ///
-    /// # Panics
-    ///
-    /// For a system set (slot 55): the search of a spline member and its centre data comes with task C.1jn.
-    pub(super) fn deduced_scaling_centre(&self, set: Id<GNode>) -> Option<Id<GNode>> {
-        assert!(
-            !self.geometry_internal(set),
-            "the spline centre of deduce_scaling_centre (0x734a70) of a system set comes with task C.1jn"
-        );
+    fn deduced_scaling_centre(&self, set: Id<GNode>) -> Option<Id<GNode>> {
         let linear = self.globals.resolutions.linear;
         let points: Vec<Id<GNode>> = self
             .set_members(set)
@@ -641,5 +678,48 @@ impl<F: Application> System<F> {
             return limit > lambda.abs();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::{DType, GType};
+
+    use super::SCALING_CENTRE_OPTION;
+    use crate::system::System;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The pre-process deduction keeps its centre: a point that goes into the set after it does not change the centre,
+    /// an empty set gets no centre, and the clean up of the set clears the centre.
+    #[test]
+    fn the_deduced_centre_comes_from_the_pre_process_and_goes_with_the_clean_up() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::ScalableSet));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(4, Shape::Point([-1.0, 0.0]));
+        app.shapes.insert(5, Shape::Set(GType::ScalableSet));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        assert!(s.globals.options.flag(SCALING_CENTRE_OPTION));
+        let set = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        let p = [2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let empty = s.add_g(AppPtr::from_addr(5)).expect("a set");
+        s.add_d(AppPtr::from_addr(10), p[0], p[1]).expect("a dimension");
+        s.add_to_set(p[0], set);
+        s.add_to_set(p[1], set);
+        let main = s.main;
+        s.process_non_rigid_sets(main);
+        // The two points have one bond each, thus the point with the smallest x is the centre.
+        assert_eq!(s.app_set_data(set).deduced_centre, Some(p[1]));
+        assert_eq!(s.app_set_data(empty).deduced_centre, None);
+        // The point 4 has a smaller x, but it comes after the pre-process.
+        s.add_to_set(p[2], set);
+        assert_eq!(s.app_set_data(set).deduced_centre, Some(p[1]));
+        s.app_set_data_mut(set).scaling_centre = 0;
+        s.clean_up_set(set);
+        assert_eq!(s.app_set_data(set).deduced_centre, None);
+        assert_eq!(s.app_set_data(set).scaling_centre, 1);
     }
 }

@@ -92,6 +92,11 @@ pub struct SetNodeData {
     /// The pointer that the application gave with the code 2 (+672), else null. The original keeps it as a
     /// `DCM2_g_node *`.
     pub scaling_centre_geometry: AppPtr,
+    /// The deduced scaling centre (+680) of a `DCM2_non_rigid_set`: the constructor (0x732bd0) and
+    /// `DCM2_non_rigid_set::clean_up` (0x73ac70) write null, and only `deduce_scaling_centre` (0x734a70, from
+    /// `process_non_rigid_sets` in `pre_process_constraints`) writes a member. Thus a member that comes after the
+    /// pre-process, for example the internal point of a set drag, does not become the centre.
+    pub deduced_centre: Option<Id<GNode>>,
     /// The cached scale direction (+392 of the geometry) of a `DCM2_uni_scalable_set` (0x274140) or a
     /// `DCM2_bi_scalable_set`: the geometry of a uni- or a bi-scalable set when option 10000 is on. The constructors
     /// write (0, 1), and the cache refresh (slot 175) writes the answer of the application. `None` for each other set
@@ -161,6 +166,7 @@ impl<F: Application> System<F> {
             fixed_member: None,
             scaling_centre: 1,
             scaling_centre_geometry: AppPtr::NULL,
+            deduced_centre: None,
             direction: (caching && kind.anisotropic()).then_some(Vec2::new(0.0, 1.0)),
             app_members: Vec::new(),
         }));

@@ -127,7 +127,8 @@ impl<F: Application> System<F> {
     ///     (0x312420): refer to the module `conic_process`.
     /// 17. `process_conic_circular` (0x30a0e0): slot 154 (`conic_circular_r_node`, 0x287ab0) of a plain r node is
     ///     null.
-    /// 18. `process_non_rigid_sets`: only if the global data counts +104, +108, and +112 (the sets) are not all 0.
+    /// 18. `process_non_rigid_sets` (0x63c990): only if the global data counts +104, +108, and +112 (the sets) are
+    ///     not all 0. Refer to `System::process_non_rigid_sets` (module `set_solve`).
     /// 19. `process_curve_length_dimensions` (0x2f4bc0): it acts only on the active type 25.
     /// 20. `mark_unresolvable_equal_distances` (0x4653e0): refer to [`Self::mark_unresolvable_equal_distances`].
     /// 21. `mark_unresolvable_arc_length_dimensions` (0x284d10): it acts only on the arc length d nodes (slot 218,
@@ -162,6 +163,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.process_spline_g_nodes(p);
         self.process_conic_g_nodes(p);
+        self.process_non_rigid_sets(p);
         self.mark_unresolvable_equal_distances(p);
         self.mark_unresolvable_arc_length_dimensions(p);
         self.preprocess_pp_aligned(p);
