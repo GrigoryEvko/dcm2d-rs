@@ -1089,7 +1089,7 @@ pub fn parametric_line_turning_point(
 
 /// [`parametric_line_turning_point`] with the `nr_info` of the solve ([`NrSolveInfo`]) as the second value. O(k) in
 /// the iterations of the solve.
-fn line_turning_point_with_info(
+pub(crate) fn line_turning_point_with_info(
     curve: &BondGeometry,
     hg: &HelpParameter,
     line: &BondGeometry,

@@ -1134,9 +1134,10 @@ fn identical(a: &BondData, b: &BondData) -> bool {
 ///
 /// # Panics
 ///
-/// For a curve partner of D (alias 3, `DCM2_t_ll_lpa`, task G.7), for a curve that moves (task G.7), and for the
-/// curve constructions of the second path (task G.7).
-pub fn t_1d_1a(d: &BondData, a: &BondData, t: &mut Transform2d, centre: Option<Vec2>) -> TStatus {
+/// For a curve that moves (task G.7), for the curve constructions of the second path (task G.7), and for the panics of
+/// [`crate::construct::line_curve::t_ll_lpa`], which the first path calls for a curve partner of D (alias 3). That
+/// construction writes the help parameter of the partner into the dimension data of D.
+pub fn t_1d_1a(d: &mut BondData, a: &BondData, t: &mut Transform2d, centre: Option<Vec2>) -> TStatus {
     let g = d.globals;
     let line = GeometryKind::LINE;
     if d.moving_alias == line && centre.is_none() {
@@ -1152,7 +1153,7 @@ pub fn t_1d_1a(d: &BondData, a: &BondData, t: &mut Transform2d, centre: Option<V
                 t_l_l_a(a, t, Some(pf));
                 return TStatus::Exact;
             }
-            3 => not_ported("DCM2_t_ll_lpa", 0x78_da90, "G.7"),
+            3 => return crate::construct::line_curve::t_ll_lpa(a, d, t),
             _ => {}
         }
     }
@@ -1367,7 +1368,7 @@ mod tests {
         super::super::r_l_p(&mut d);
         let a = bond(l, line((5.0, 5.0), (0.0, 1.0)), ConstraintKind::ANGLE, 0.0);
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(t_1d_1a(&d, &a, &mut t, None), TStatus::Exact);
+        assert_eq!(t_1d_1a(&mut d, &a, &mut t, None), TStatus::Exact);
         let q0 = t.apply(Vec2::new(0.0, 1.0));
         let q1 = t.apply(Vec2::new(1.0, 1.0));
         let dir = q1 - q0;
@@ -1385,7 +1386,7 @@ mod tests {
         let a = bond(l2, line((5.0, 5.0), (0.0, 1.0)), ConstraintKind::ANGLE, 0.0);
         assert!(super::identical(&d, &a));
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(t_1d_1a(&d, &a, &mut t, None), TStatus::Exact);
+        assert_eq!(t_1d_1a(&mut d, &a, &mut t, None), TStatus::Exact);
         let dir = t.apply(Vec2::new(1.0, 1.0)) - t.apply(Vec2::new(0.0, 1.0));
         assert!(dir.x.abs() < 1.0e-15 && (dir.y.abs() - 1.0).abs() < 1.0e-15);
         // A parallel line at the distance 1 is not identical.
@@ -1405,7 +1406,7 @@ mod tests {
         crate::construct::points_lines::r_l_l_d(&mut d);
         let a = bond(l, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::ANGLE, 0.0);
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(t_1d_1a(&d, &a, &mut t, None), TStatus::Exact);
+        assert_eq!(t_1d_1a(&mut d, &a, &mut t, None), TStatus::Exact);
         // The line turns parallel to y = 0 and moves to the distance 2.
         let q0 = t.apply(Vec2::new(0.0, 3.0));
         let q1 = t.apply(Vec2::new(1.0, 4.0));

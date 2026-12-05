@@ -29,7 +29,7 @@ use crate::system::newton_1d::{ANGLE_MAX_STEP, Newton1d, Nr1Geometry, Nr1Interfa
 /// The limits of the 1-D solve of a curve: `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0), slot 199 of the curve. `gdb`
 /// measured a null handler at +456 of an ellipse (seed 2 of the profile `cad`), thus the default bounds. A spline
 /// gives its `DCM2_para_limits`.
-fn curve_limits(curve: &BondGeometry) -> Nr1Limits {
+pub(crate) fn curve_limits(curve: &BondGeometry) -> Nr1Limits {
     if curve.kind == GeometryKind::ELLIPSE {
         return Nr1Limits::Default;
     }
@@ -37,7 +37,7 @@ fn curve_limits(curve: &BondGeometry) -> Nr1Limits {
 }
 
 /// The geometry of the 1-D solve of a curve: `DCM2_parasolve_NR1D::geom` (0x2e1430).
-fn curve_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
+pub(crate) fn curve_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
     if curve.kind == GeometryKind::ELLIPSE {
         return ellipse_geometry(globals);
     }
@@ -48,7 +48,7 @@ fn curve_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
 }
 
 /// `DCM2_parasolve_NR1D::NR1_max_step` (0x76d3d0): π/2 only for the type 3.
-fn curve_max_step(curve: &BondGeometry) -> Option<f64> {
+pub(crate) fn curve_max_step(curve: &BondGeometry) -> Option<f64> {
     (curve.kind == GeometryKind::ELLIPSE).then_some(ANGLE_MAX_STEP)
 }
 
