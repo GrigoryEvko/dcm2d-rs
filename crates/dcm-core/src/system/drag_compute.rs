@@ -686,7 +686,8 @@ impl<F: Application> System<F> {
     ///    `update_rigid_splines_and_conics`
     ///    (0x636150, refer to `system::spline_reset`).
     /// 2. `reset_geometry_for_compute` and `reset_positioned` on the resolved and the unresolved list.
-    /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
+    /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, and on the member list of each set
+    ///    after the set, with b = `e_status` ≠ 0, the last
     ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
     ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a conic (0x5e5700,
     ///    0x5dff60). Slot 44 of a spline (0x999690) does not read b: it writes `rsi` at 0x9996b3 before a read. With b
@@ -736,8 +737,11 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         let b = matches!(q.last_command, 1 | 5 | 6) && matches!(state.0, 4 | 5 | 8 | 13) && q.e_status != 0;
         let update = !b || q.incremental_status == 0;
+        // `DCM2_g_node_list::re_initialise` (0x726190) also walks the member list of a set (slot 26), after the set.
+        // Measured with `gdb` in the drags of the wide model of the seed 11970: the second drag gives the locked
+        // spline, a member of its internal rigid set, the public status 0 there, thus the output sends its new status.
         for list in [resolved, unresolved, unknown] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 if update {
                     // `re_initialise(true)` gives the update in the state 0 (a `DCM2_apply_transforms` scope).
                     if b {

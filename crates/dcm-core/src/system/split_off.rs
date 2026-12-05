@@ -410,27 +410,29 @@ impl<F: Application> System<F> {
         }
         let r = self.globals.resolutions;
         let view = self.bond_globals().view;
-        let (x, y) = (self.bond_geometry(a), self.bond_geometry(b));
+        // The original reads the two geometries only in a test whose types apply. Thus a set (the type 10, with no
+        // cached value) next to a point or a line is not read.
+        let geometries = || (self.bond_geometry(a), self.bond_geometry(b));
         let class = self.g_nodes[a].identity_class;
-        if ga.kind == gb.kind
-            && (class <= 0 || class != self.g_nodes[b].identity_class)
-            && crate::construct::identical::identical(&x, &y, r.linear, r.angular, false, &view)
-        {
-            return false;
+        if ga.kind == gb.kind && (class <= 0 || class != self.g_nodes[b].identity_class) {
+            let (x, y) = geometries();
+            if crate::construct::identical::identical(&x, &y, r.linear, r.angular, false, &view) {
+                return false;
+            }
         }
         let line = GeometryKind::LINE;
-        if ga.kind == line
-            && gb.kind == line
-            && !self.g_parallel(a, b)
-            && super::failure::rig::geometries_parallel(&x, &y, r.angular, &view)
-        {
-            return false;
+        if ga.kind == line && gb.kind == line && !self.g_parallel(a, b) {
+            let (x, y) = geometries();
+            if super::failure::rig::geometries_parallel(&x, &y, r.angular, &view) {
+                return false;
+            }
         }
         let point = GeometryKind::POINT;
-        !(ga.kind.class_alias() == point
-            && gb.kind.class_alias() == point
-            && !self.concentric(a, b)
-            && super::failure::rig::geometries_concentric(&x, &y, r.linear, &view))
+        if ga.kind.class_alias() == point && gb.kind.class_alias() == point && !self.concentric(a, b) {
+            let (x, y) = geometries();
+            return !super::failure::rig::geometries_concentric(&x, &y, r.linear, &view);
+        }
+        true
     }
 
     /// `DCM2_g_node::fixed_direction(&dir)` (0x5ed5a0) of `g`: the direction that an angular chain to a fixed node

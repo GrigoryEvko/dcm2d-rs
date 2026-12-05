@@ -84,20 +84,27 @@ impl<F: Application> System<F> {
     /// `a2`, a changer with the byte +8 clear sets it and calls slot 134 of its spline with 0. Only
     /// `initialise_shape_changer` (0x997f70) makes a shape changer, and the port does not call it (task B.3): the
     /// node data +392 is null, and the function changes nothing. A node that is not a spline walks its member list
-    /// (slot 26) with the same `a2`.
+    /// (slot 26) with the same `a2`: a set walks its members, and the base slot 26 of each other node gives null.
     ///
     /// Measured with `gdb` in the CAD model of the seed 15411: the two calls of the `move_and_evaluate` (with `a2` 1
     /// and then 0) see one spline with the changer +392 null, and `initialise_shape_changer` has no hit.
     ///
     /// # Panics
     ///
-    /// For a set node: the port has no member list (task B.5).
+    /// For a relative transform node: the port keeps no member list of it (task B.5).
     fn apply_spline_shape_changes(&self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let geometry = self.geometry(g);
+            if geometry.kind == GeometryKind::SPLINE {
+                continue;
+            }
+            if self.is_app_set(g) {
+                self.apply_spline_shape_changes(self.set_members_list(g));
+                continue;
+            }
             assert!(
-                geometry.kind == GeometryKind::SPLINE || geometry.type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in apply_spline_shape_changes (0x9898f0) come with task B.5"
+                geometry.type_bit & SET_TYPE_BITS == 0,
+                "the members of a relative transform node in apply_spline_shape_changes (0x9898f0) come with task B.5"
             );
         }
     }

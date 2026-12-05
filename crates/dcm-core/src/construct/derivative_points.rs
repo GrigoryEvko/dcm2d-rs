@@ -11,6 +11,8 @@
 //! `DCM2_cur_der_points_data` (`DCM2_parametric_curvature_derivative_points`, 0x7831d0) those of the curvature
 //! derivative (0x76d6e0, 0x76d710, 0x775870).
 
+use d3u::geom::Vec2;
+
 use super::bond::BondGlobals;
 use super::direction_point::{RelaxKind, third_derivative};
 use super::geometry::BondGeometry;
@@ -241,6 +243,23 @@ impl Nr2Interface for CurvPointsData<'_> {
     fn v_geometry(&self) -> Option<Nr1Geometry> {
         Some(nr_geometry(&self.second, &self.globals))
     }
+
+    /// Slot 61 of the first (`i` = 0) or the second curve: P″ of the evaluator with the side `DCM_PN_DEFAULT`. O(p²)
+    /// in the degree of a spline.
+    fn geometry_second_derivative(&self, i: usize, t: f64) -> Vec2 {
+        let curve = if i == 0 { &self.first } else { &self.second };
+        parametric_derivatives(curve, t, PN_DEFAULT, &self.globals).second
+    }
+
+    /// Slot 66 of the first or the second curve (`curve_limits`). O(1).
+    fn geometry_limits(&self, i: usize) -> ParametricLimits {
+        curve_limits(if i == 0 { &self.first } else { &self.second }, &self.globals).0
+    }
+
+    /// Slot 199 of the first or the second curve (`curve_bounds`). O(1).
+    fn geometry_bounds_handler(&self, i: usize) -> Option<Nr1Limits> {
+        curve_bounds(if i == 0 { &self.first } else { &self.second })
+    }
 }
 
 /// Slot 199 (`bounds_handler`) of a curve: `None` for an ellipse (the handler +456 is null), the limits of a spline.
@@ -367,6 +386,71 @@ mod tests {
                 minor_radius: b,
             },
         )
+    }
+
+    /// The two cubic Bézier splines of the EQUAL_FIRST_DERIVATIVE app#22 of the wide model 285 (size 30), at the first
+    /// zero curvature step (`gdb` at 0x74b1f0): the control points of app#16, then of app#21. They share app#15.
+    fn wide_285_curve(second: bool) -> crate::model::spline::BsCurve {
+        let bits: [[u64; 2]; 4] = if second {
+            [
+                [0x4004_6666_6666_6667, 0x3FF4_CCCC_CCCC_CCCD],
+                [0x4003_9999_9999_999A, 0x3FFC_CCCC_CCCC_CCCD],
+                [0x4002_CCCC_CCCC_CCCD, 0x4002_6666_6666_6667],
+                [0x4004_6666_6666_6667, 0x4005_9999_9999_999A],
+            ]
+        } else {
+            [
+                [0x4008_6666_6666_6667, 0xBFA9_9999_9999_999A],
+                [0x4006_0000_0000_0000, 0x3FD0_0000_0000_0000],
+                [0x4005_3333_3333_3334, 0x3FE8_0000_0000_0000],
+                [0x4004_6666_6666_6667, 0x3FF4_CCCC_CCCC_CCCD],
+            ]
+        };
+        let points = bits.map(|[x, y]| [f64::from_bits(x), f64::from_bits(y), 1.0]).to_vec();
+        crate::model::spline::BsCurve::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], points)
+    }
+
+    #[test]
+    fn the_zero_curvature_step_of_wide_285_finds_no_direction() {
+        use crate::construct::spline_root::SplineRef;
+        let g = globals();
+        let unit = ParametricLimits {
+            limited: true,
+            lo: 0.0,
+            hi: 1.0,
+        };
+        let (c1, c2) = (wide_285_curve(false), wide_285_curve(true));
+        let spline = |curve| BondGeometry {
+            spline: Some(SplineRef::new(curve, unit)),
+            ..BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline)
+        };
+        let mut data = CurvPointsData {
+            kind: RelaxKind::FirstDerivative,
+            first: spline(&c1),
+            second: spline(&c2),
+            aligned: true,
+            globals: g,
+        };
+        // The derivatives at (1, 0), which the solver keeps at +216 (measured with `gdb`).
+        let mut d = Nr2Derivs::default();
+        assert!(data.data(&mut d, 1.0, 0.0));
+        let bits = [d.r1, d.r2, d.r1_u, d.r1_v, d.r2_u, d.r2_v].map(f64::to_bits);
+        assert_eq!(
+            bits,
+            [
+                0xBCD0_0000_0000_0000,
+                0x3FC3_3333_3333_3340,
+                0xBCF0_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x3FD3_3333_3333_3340,
+                0x8000_0000_0000_0000
+            ]
+        );
+        // The determinant is 0: P″ of the second spline at 0 is 0, thus `zero_derivative_dir` of v (0x746be0) gives
+        // 0, and the original gives the step (0, 0), `false` at 0x74b950, and the status 17.
+        let mut s = Newton2d::default();
+        assert_eq!(s.run_solver(&mut data, [1.0, 0.0], g.angular, g.epsilon), None);
+        assert_eq!((s.status, s.step, s.active), (17, [0.0; 2], [None; 2]));
     }
 
     #[test]

@@ -396,8 +396,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the reasons of `copy_geometry`, and for a geometry that is not a line or an ellipse with a value (slot 172
-    /// of a spline).
+    /// For the reasons of `copy_geometry`, for a geometry that is not a line, an ellipse, or a spline with a value,
+    /// and for the panics of `spline_direction`.
     pub(super) fn copy_direction(&self, class: Id<TypeClass>) -> Vec2 {
         let g = self.copy_geometry(class);
         match self.read_value(g) {
@@ -405,6 +405,17 @@ impl<F: Application> System<F> {
             // direction (+552) as the line does.
             Some(GeometryValue::Line { direction, .. } | GeometryValue::Ellipse { direction, .. }) => {
                 self.line_direction(g, direction).normalised()
+            }
+            // Slot 172 of the copy of a spline (`DCM2_copy_geometry::direction`, 0x5bcff0): slot 65 of the spline
+            // with (false, true), the rotation of the copy in the status 1, and `D3U_vec2::normalise`. The copy has
+            // the transform slots of the g node (`base_copy`, 0x5b1800).
+            Some(GeometryValue::Spline) => {
+                let copy = crate::construct::geometry::BondGeometry {
+                    copy: true,
+                    ..self.bond_geometry(g)
+                };
+                copy.spline_direction(&self.bond_globals().view, true, true)
+                    .normalised()
             }
             _ => panic!(
                 "slot 172 of the geometry type {} in DCM2_geo_2d::make_from (0x56b4c0) of a direction class is not \
@@ -936,17 +947,25 @@ impl<F: Application> System<F> {
                 );
             }
             // `DCM2_ellipse::direction` (slot 172, then slot 56 `ellipse_direction`) turns and normalises the major
-            // direction (+552) as the line does. An ellipse with a cache sends no callback.
-            let (Some(GeometryValue::Line { direction, .. }) | Some(GeometryValue::Ellipse { direction, .. })) =
-                self.read_value(g)
-            else {
-                return Err(format!(
-                    "slot 172 of the geometry type {} in DCM2_dir_type_class::satisfied (0xb30e40) (task B.5, part u)",
-                    self.geometry(g).kind.0
-                ));
+            // direction (+552) as the line does. An ellipse with a cache sends no callback. Slot 172 of a spline
+            // (`DCM2_parametric::direction`, 0x76d2e0) is slot 65 with (true, true).
+            let d = match self.read_value(g) {
+                Some(GeometryValue::Line { direction, .. } | GeometryValue::Ellipse { direction, .. }) => {
+                    self.record_line_reads(g, &[LineRead::Direction]);
+                    self.line_direction(g, direction)
+                }
+                Some(GeometryValue::Spline) => {
+                    self.bond_geometry(g)
+                        .spline_direction(&self.bond_globals().view, true, true)
+                }
+                _ => {
+                    return Err(format!(
+                        "slot 172 of the geometry type {} in DCM2_dir_type_class::satisfied (0xb30e40) (task B.5, part \
+                         u)",
+                        self.geometry(g).kind.0
+                    ));
+                }
             };
-            self.record_line_reads(g, &[LineRead::Direction]);
-            let d = self.line_direction(g, direction);
             match reference {
                 None => reference = Some(d),
                 Some(r) if !jbe(angular, r.cross(d).abs()) => {}

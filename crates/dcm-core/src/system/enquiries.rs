@@ -324,6 +324,11 @@ impl<F: Application> System<F> {
             let fast_quit = self.globals.options.flag(10_275);
             let mut data = ModelSatisfiedData::default();
             for p in self.partition_list.clone() {
+                // Each geometry of the original reads the g2 globals of its own partition (for example the linear
+                // accuracy Lg of `NR2_solved_low` in the relax of an equal derivative). In the wide model 18939, the
+                // relax of the check of the first of two partitions gives the status 3 in the original (`gdb` at
+                // 0x7832b5), and only the Lg of that partition gives this status.
+                self.use_g2(p);
                 self.check_model(p, true, linear, size, &mut data);
                 if fast_quit && data.has_failures() {
                     break;

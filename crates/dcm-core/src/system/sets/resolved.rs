@@ -1090,8 +1090,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `keep` false, for a node of the stack with its own slot 75: a variable (0xb7be10) or a set g node
-    /// (0x964820), task B.5. Also for the panics of `set_g_undo_for_dynamic` (the module `undo_dynamic`).
+    /// For `keep` false, for the panics of `set_g_undo_for_dynamic` (the module `undo_dynamic`).
     pub fn resolve_set_internal(&mut self, set: Id<GNode>, keep: bool) {
         let supports = self.set_data(set).supports.clone();
         if !keep {
@@ -1102,11 +1101,6 @@ impl<F: Application> System<F> {
             let mut stack = Vec::new();
             self.stack_equivalent(first, self.set_data(set).kind, None, &mut stack);
             for &g in stack.iter().rev() {
-                assert!(
-                    !self.is_variable_g(g) && self.geometry(g).type_bit & 0x0400_0380 == 0,
-                    "slot 75 (set_undo_for_dynamic) of a variable or a set g node in resolve_set_internal (0x912570) \
-                     comes with task B.5"
-                );
                 self.set_g_undo_for_dynamic(g, false);
             }
         }
