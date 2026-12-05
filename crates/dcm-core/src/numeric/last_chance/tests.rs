@@ -646,6 +646,7 @@ fn the_variable_of_an_r_node_stacks_its_r_node_and_its_circle() {
     let cf = LcCf {
         owner: Cf::Radius(r),
         passive: false,
+        term: None,
     };
     assert_eq!(s.lc_cf_list(v), [cf]);
     let mut lc = LastChance::new(v);
