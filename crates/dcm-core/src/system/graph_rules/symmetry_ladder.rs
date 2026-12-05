@@ -962,7 +962,7 @@ impl<F: Application> System<F> {
         };
         let class = &self.type_classes.classes[c];
         if class.state == FcState::Fixed
-            && let (Some(solved), Some(g)) = (class.solved, class.constrained_geometry)
+            && let (Some(solved), Some(g)) = (class.solved.clone(), class.constrained_geometry)
         {
             assert!(
                 !self.solved_copy_moved(solved, g),

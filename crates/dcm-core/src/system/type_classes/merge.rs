@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
             && matches!(merged, FcState::Defined | FcState::Fixed | FcState::Frozen);
         let (geometry, solved, value) = {
             let c = &self.type_classes.classes[a1];
-            (c.constrained_geometry, c.solved, c.scalar_value)
+            (c.constrained_geometry, c.solved.clone(), c.scalar_value)
         };
         let c = &mut self.type_classes.classes[this];
         c.state = merged;
@@ -278,8 +278,8 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// [`IDENTICAL_GEOMETRIES_MARK`] for a view or a compare that the port does not have (for example the spline of
-    /// 16385, or a part child). The make of the type classes marks the tables for it.
+    /// [`IDENTICAL_GEOMETRIES_MARK`] for a view or a compare that the port does not have (for example a rational
+    /// spline of 16385, or a part child). The make of the type classes marks the tables for it.
     ///
     /// # Panics
     ///
@@ -439,7 +439,8 @@ impl<F: Application> System<F> {
     /// 4. `common_set` (0xb3b510) is null: a set marks the tables in the make.
     /// 5. If `this` is fixed (the state 3), the walk of the active items of `a1` from the head (up to the first item
     ///    with +52 equal to 1, a passive item). An item of an ANGLE d node with slot 145 `true`
-    ///    ([`Self::non_rigid_value`]) whose partner (+80 → +8 → +24) is in a fixed class gives `false`. Then the same
+    ///    ([`Self::non_rigid_value`]) whose partner (+80 → +8 → +24) is in a fixed class gives `false`. An item of a
+    ///    rigid ANGLE (slot 145 `false`) and each other item do not stop the walk. Then the same
     ///    walk of the items of `this` if `a1` is fixed (0xb3c008 thru 0xb3c12c). The result is `true`.
     ///
     /// Measured with `gdb` in `cad_2088_30` and in the generated models of the seeds 19053 (the profile `cad`, four
@@ -450,9 +451,8 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For the errors of `DCM2_pos_type_class::can_be_merged` (0xb3c230) and of
-    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100, `scalar_can_be_merged`). For an ANGLE item of step 5 that is rigid
-    /// (slot 145 `false`), that goes to a fixed class (the result `false`), or that has no partner (the original
-    /// reads a null pointer): no measured model reaches these paths. For the errors of the steps.
+    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100, `scalar_can_be_merged`). For an ANGLE item of step 5 with
+    /// slot 145 `true` and no partner (the original reads a null pointer). For the errors of the steps.
     pub(crate) fn can_be_merged(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         if this == a1 {
             return Ok(true);
@@ -488,11 +488,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 if !self.non_rigid_value(d) {
-                    return Err(
-                        "step 5 of DCM2_dir_type_class::can_be_merged (0xb3bec0) with a rigid ANGLE is not measured \
-                         (task B.5, part u)"
-                            .to_owned(),
-                    );
+                    continue;
                 }
                 let Some(partner) = self.other_end_class(t) else {
                     return Err(
@@ -502,11 +498,7 @@ impl<F: Application> System<F> {
                     );
                 };
                 if classes[partner].state == FcState::Fixed {
-                    return Err(
-                        "step 5 of DCM2_dir_type_class::can_be_merged (0xb3bec0) with an ANGLE to a fixed class (the \
-                         result false) is not measured (task B.5, part u)"
-                            .to_owned(),
-                    );
+                    return Ok(false);
                 }
             }
         }
@@ -1570,9 +1562,10 @@ mod tests {
         assert!(s.non_rigid_value(d));
         assert_eq!(s.can_be_merged(c, a), Ok(true));
         assert_eq!(s.can_be_merged(a, c), Ok(true));
+        // Slot 145 of a rigid ANGLE is `false`, thus step 5 does not read its partner.
         s.d_nodes[d].rigid = true;
-        let error = s.can_be_merged(c, a).expect_err("a rigid ANGLE");
-        assert!(error.contains("step 5"), "{error}");
+        assert!(!s.non_rigid_value(d));
+        assert_eq!(s.can_be_merged(c, a), Ok(true), "a rigid ANGLE");
         s.d_nodes[d].rigid = false;
         // With B fixed, the walk of `between_fixed_consistent` (0xb32ac0) reads slot 144 of the ANGLE before step 5:
         // the ANGLE is exciting, thus A cannot go into C.

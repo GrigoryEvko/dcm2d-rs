@@ -116,6 +116,21 @@ impl<F: Application> System<F> {
         self.make_concentric_point_with_d(circle, list).0
     }
 
+    /// `DCM2_g_node::a_concentric_point(D, false, null)` (0x5ffdc0) of a circle or an ellipse `g`: the concentric
+    /// point of `g` (`concentric_point(false)`), or else a new internal point with its CONCENTRIC at the head of `D`.
+    /// O(b) in the bonds of the concentric nodes.
+    ///
+    /// The new point has the steps of [`Self::make_concentric_point`]: the d node constructor with no dimension,
+    /// `just_constructed`, the dd alignment +72 = 0, slot 51 (`initialise(0, 1, 0)`), then the concentric class (+152)
+    /// of `g` and the identity class +2508 + 1. Each caller of the port gives a null stack, thus the push of the new
+    /// d node onto the stack does not occur.
+    pub(crate) fn a_concentric_point(&mut self, g: Id<GNode>, list: Id<NodeList<DNode>>) -> Id<GNode> {
+        match self.concentric_point(g, false) {
+            Some(point) => point,
+            None => self.make_concentric_point(g, list),
+        }
+    }
+
     /// [`Self::make_concentric_point`] with the output `d` of `make_concentric_point(D, &d)` (0x5f16b0): the new point
     /// and the new CONCENTRIC. O(1).
     pub fn make_concentric_point_with_d(
