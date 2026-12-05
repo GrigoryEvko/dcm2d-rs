@@ -493,6 +493,10 @@ impl<F: Application> System<F> {
             "the control points of an interpolating spline with the dependence CP (0x99c9f0) come with task B.3"
         );
         spline.conditions = interp_conditions(data, &params);
+        // Each `DCM2_ic_node` is a `DCM2_io_handled`: its constructor (0x61fe70) takes the next handle (+52).
+        for _ in &spline.conditions {
+            self.skip_handle();
+        }
         let knots = interpolating_knots(&spline.conditions, order, tol);
         let n = knots.len() - order;
         spline.control_nodes.resize(n, None);
