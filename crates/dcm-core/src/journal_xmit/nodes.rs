@@ -32,6 +32,7 @@ use crate::system::delete::{d_handle, g_handle, r_handle};
 use crate::system::e_node::{ENode, EType};
 use crate::system::edit::status_slot;
 use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
+use crate::system::p_node::{ASKED, PNode};
 use crate::system::prepare::Box2;
 use crate::system::queries::Walked;
 
@@ -109,6 +110,18 @@ enum Tagged {
     R(Id<RNode>),
     /// An e node
     E(Id<ENode>),
+    /// A p node of the help point of a d node end (`xmit_help_point`, 0x33a550)
+    P(Id<PNode>),
+}
+
+/// The p node of an end of a d node in `xmit_dnodes` (0x33dda0): the p node of the bond of the end (h node +88), if
+/// the flag 8 (+184) is set.
+#[derive(Clone, Copy, Debug)]
+struct EndPNode {
+    /// The p node
+    p: Id<PNode>,
+    /// `TMP FIXED`: the fixed state of the p node (+248) is 0
+    fixed: bool,
 }
 
 /// The state of `DCM2_debug_xmit` that the node writers use: the output, the counters, and the tag list (+56).
@@ -469,12 +482,79 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 }
                 // The offset curves have no case: `write_parametric_offset` of their parent writes them.
                 18..=21 => {}
+                26 => self.relative_transform_node(g),
                 7..=10 => not_ported("the sets of xmit_gnodes (0x348be0)"),
                 kind => not_ported(&format!(
                     "the g node of the geometry type {kind} of xmit_gnodes (0x348be0)"
                 )),
             }
         }
+    }
+
+    /// `write_relative_transform_node(g)` (0x341b10), the case 26 of `xmit_gnodes`. O(b) in the bonds of `g`.
+    ///
+    /// 1. The transform of the geometry: `DCM2_geometry::relative_transform(true)` (0x94a6a0). In the state 0 of the
+    ///    writer it is the transform +392 with `normalise_rotation` (0xb14b70: (c, s) divided by its length).
+    /// 2. `CLASS RELATIVE_TRANSFORM_GEOMETRY`, then `FVALUE`: the mean of the positions (slot 169) of the gact node and
+    ///    the goth node of each star of the d nodes of the bonds of `g` (slot 279, `star_node`), or (0, 0) with no
+    ///    star. The sum is divided only for more than one position.
+    /// 3. `FTRANSFORM`: the list of m00, m01, m02, and m12 of `DCM2_transform_2d::output` (0xb16d80), and its first
+    ///    scale factor. Then the separator.
+    /// 4. The tag of `g` (if it has none), `CLASS RELATIVE_TRANSFORM`, `write_bgeom`, `FMY_GEOMETRY TAG`, the
+    ///    `FTRANSFORM TYPE` of the code of the geometry (slot 184, `relative_transform_type`, 0x94a180), the integer,
+    ///    the partition, the handle, and the separator.
+    fn relative_transform_node(&mut self, g: Id<GNode>) {
+        let geometry = self.s.geometry(g);
+        let data = geometry
+            .relative_transform
+            .unwrap_or_else(|| not_ported("a relative transform node with no relative transform geometry"));
+        let mut transform = data.transform;
+        let length = d3u::maths::sqrt(transform.c * transform.c + transform.s * transform.s);
+        transform.c /= length;
+        transform.s /= length;
+        let resolutions = self.s.globals.resolutions;
+        let (m, _, _, _, scale, _) = transform.output(resolutions.relative, self.s.globals.linear_accuracy);
+        let geometry_tag = self.next_tag();
+        self.lines.entry_int("CLASS RELATIVE_TRANSFORM_GEOMETRY", geometry_tag);
+        let mut sum = Vec2::ZERO;
+        let mut count = 0_i32;
+        let bonds = self.s.g_nodes[g].bonds;
+        for h in crate::model::list::nodes_of(&self.s.bonds, &self.s.bond_lists, bonds) {
+            let d = self.s.bonds[h].d_node;
+            if let Some(star) = self.s.star_of_d(d) {
+                let (gact, goth) = (self.s.gact_node(star), self.s.goth_node(star));
+                sum = sum + self.curve_value(gact);
+                sum = sum + self.curve_value(goth);
+                count += 2;
+            }
+        }
+        if count > 1 {
+            // `D3U_vec2::operator/=` (0xb5c9e0): each part divided by the count.
+            let n = f64::from(count);
+            sum = Vec2::new(sum.x / n, sum.y / n);
+        }
+        self.lines.entry_vector("FVALUE", [sum.x, sum.y]);
+        self.lines.list_head("FTRANSFORM");
+        for value in [m[0][0], m[0][1], m[0][2], m[1][2], scale] {
+            self.lines.list_double(value);
+        }
+        self.lines.list_end();
+        self.lines.separator();
+        self.set_tag(Tagged::G(g), self.tag);
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS RELATIVE_TRANSFORM", tag);
+        let position = self.next_position();
+        self.write_bgeom(g, position);
+        self.lines.entry_int("FMY_GEOMETRY TAG", geometry_tag);
+        let code = data.code;
+        let text = text_or_stop(
+            texts::DCM_relative_transform_transform_return(code),
+            "DCM_relative_transform_transform_return",
+            code,
+        );
+        self.lines.entry_text("FTRANSFORM TYPE", text);
+        self.write_common(g);
+        self.lines.separator();
     }
 
     /// The point of `xmit_gnodes` (case 0): `CLASS POINT`, its value, and the `CLASS VERTEX` of the node.
@@ -915,6 +995,24 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
+    /// `write_entry("STATUS", p, status)` (0x33a2d0, the overload of a `DCM2_p_node`) of the p node of a help point
+    /// (`xmit_help_point`, 0x33a550): the public status of the p node (+256) with the long text of
+    /// `DCM2_enum_to_string(g_node_status)` (0x652020, for example `G_FIXED`) and its internal status of the apply
+    /// state 0 with the short text. The statuses 6 to 8 with option 10060 at 0 give `STATUS G_NOT_CONSISTENT (` and
+    /// the internal status, then ` )` and a line end with no space. This overload writes no under-defined bits.
+    fn write_p_status(&mut self, p: Id<PNode>) {
+        let node = &self.s.p_nodes.nodes[p];
+        let (status, internal) = (node.status, node.s_status[status_slot(0)]);
+        let internal_text = text_or_stop(node_status_text(internal), "DCM2_node_status", internal);
+        if !(6..=8).contains(&status) || self.status_version() != 0 {
+            let public = text_or_stop(texts::g_node_status(status), "g_node_status", status);
+            self.lines.entry(&format!("STATUS {public} ({internal_text})"));
+        } else {
+            self.lines
+                .entry_with_end(&format!("STATUS G_NOT_CONSISTENT ({internal_text}"), " )\n");
+        }
+    }
+
     /// `write_bgeom(g, position)` (0x33b8b0): the position, the visibility, the picking tag, the statuses, the fixed
     /// state, the labels, and the resolving bias of a g node.
     fn write_bgeom(&mut self, g: Id<GNode>, position: i32) {
@@ -983,29 +1081,56 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     }
 
     /// `xmit_dnodes(globals)` (0x33dda0) for the d nodes of `set_lists` in the sequence of their creation numbers.
+    ///
+    /// The globals are the g2 globals of the main partition (`debug_xmit_ostream`, 0x694160: main partition +2400,
+    /// then +256). A `DCM2_apply_transforms(globals, flag, 0)` (0x5a6a40) gives them the state 0 during the walk if
+    /// the flag is set: option 1038200 is off and the manager globals byte +32 is 0 (always in the port). The
+    /// destructor gives the state back. The active g2 globals of the port go back to their partition at the end.
     pub(super) fn d_nodes(&mut self, nodes: &[Id<DNode>]) {
+        let owner = self.s.g2_owner;
+        let main = self.s.main;
+        self.s.use_g2(main);
+        let saved = self.s.globals.apply_state;
+        if !self.s.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
+            self.s.globals.apply_state = ApplyState(0);
+        }
+        self.d_nodes_walk(nodes);
+        self.s.globals.apply_state = saved;
+        if self.s.partitions.get(owner).is_some() {
+            self.s.use_g2(owner);
+        }
+    }
+
+    /// The walk of [`Self::d_nodes`] in the state of the g2 globals of the main partition.
+    ///
+    /// An EQUAL_PARAMETER (17) of a partition with no t node (`use_t_nodes`, 0x638b10) has no place in the first
+    /// walk. A second walk writes these d nodes after the others (the decompiled lines 571 thru 600):
+    /// `write_constraint` with the next position, the integer of the node before the write, the integers of its two
+    /// bonds, the partition, and the separator.
+    fn d_nodes_walk(&mut self, nodes: &[Id<DNode>]) {
+        let equal_parameter =
+            |s: &System<F>, d: Id<DNode>| s.d_nodes[d].kind.0 == 17 && !s.use_t_nodes(s.partition_of_d(d));
         for &d in nodes {
+            if equal_parameter(self.s, d) {
+                continue;
+            }
             let node = &self.s.d_nodes[d];
             if node.kind.0 == 17 {
-                not_ported("the EQUAL_PARAMETER d nodes (type 17) of xmit_dnodes (0x33dda0)");
+                not_ported("an EQUAL_PARAMETER d node of a partition with t nodes in xmit_dnodes (0x33dda0)");
             }
             let g1 = self.s.initial_g_node(node.bonds[0]);
             let g2 = self.s.initial_g_node(node.bonds[1]);
             if [g1, g2].iter().any(|&g| self.s.geometry(g).kind.0 == 13) {
                 not_ported("a d node of a variable of xmit_dnodes (0x33dda0)");
             }
-            if self.s.p_nodes.by_bond.contains_key(&node.bonds[0])
-                || self.s.p_nodes.by_bond.contains_key(&node.bonds[1])
-            {
-                not_ported("the p nodes of a d node of xmit_dnodes (0x33dda0)");
-            }
+            let p_nodes = node.bonds.map(|h| self.end_p_node(h));
             let number = node.number;
             let dimension = crate::numeric::cache::a_dimension(node.kind);
             // The two ends (decompiled lines 297 thru 494): the end 1 (g1, the dimension end +32) and the end 2 (g2,
             // the end +40). Refer to `end_vector`.
             let mut tags = HelpPointTags::default();
-            let first = self.end_vector(d, 0, [g1, g2], dimension, &mut tags);
-            let second = self.end_vector(d, 1, [g2, g1], dimension, &mut tags);
+            let first = self.end_vector(d, 0, [g1, g2], dimension, p_nodes[0], &mut tags);
+            let second = self.end_vector(d, 1, [g2, g1], dimension, p_nodes[1], &mut tags);
             let mut expression = 0;
             if dimension {
                 // The expression of the variable, and the `CLASS POINT` at the middle of the two points.
@@ -1018,6 +1143,36 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             }
             self.write_dimension(d, number, expression, &tags);
         }
+        for &d in nodes {
+            if !equal_parameter(self.s, d) {
+                continue;
+            }
+            let number = self.s.d_nodes[d].number;
+            let position = self.next_position();
+            self.write_constraint(d, position);
+            let node = &self.s.d_nodes[d];
+            let (h1, h2) = (self.s.bonds[node.bonds[0]].number, self.s.bonds[node.bonds[1]].number);
+            let partition = self.partition_number(self.s.partition_of_d(d));
+            self.lines.entry_int("FDEBUG_INT", number);
+            self.lines.entry_int("FDEBUG_H_INT1", h1);
+            self.lines.entry_int("FDEBUG_H_INT2", h2);
+            self.lines.entry_int("FPARTITION", partition);
+            self.lines.separator();
+        }
+    }
+
+    /// The p node of the bond `h` for `xmit_dnodes` (0x33dda0, the decompiled lines 178 thru 296): the p node of the h
+    /// node (+88) counts if its flag 8 (+184) is set, because slots 1440 and 1448 (`eq_para_pn1`, `eq_para_pn2`) of
+    /// a d node that is not an EQUAL_PARAMETER give null. `TMP FIXED` is then 1 if the p node is fixed (+248 is 0).
+    /// The port has no p node in the place of a g node of the d node (slot 2232) and no node at +80 of an h node,
+    /// thus the other branches of the original do not occur. O(1).
+    fn end_p_node(&self, h: Id<crate::system::nodes::Bond>) -> Option<EndPNode> {
+        let &p = self.s.p_nodes.by_bond.get(&h)?;
+        let node = &self.s.p_nodes.nodes[p];
+        (node.flags & ASKED != 0).then_some(EndPNode {
+            p,
+            fixed: node.fixed == FixedState::FIXED,
+        })
     }
 
     /// The vector of the end `k` of the d node `d` in `xmit_dnodes` (0x33dda0): `ends` is the g node of the end (g1
@@ -1043,6 +1198,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         k: usize,
         [end, other]: [Id<GNode>; 2],
         dimension: bool,
+        p_node: Option<EndPNode>,
         tags: &mut HelpPointTags,
     ) -> Vec2 {
         let curve = |g: Id<GNode>| self.s.geometry(g).type_bit & CURVE_TYPES != 0;
@@ -1051,7 +1207,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if kind == crate::model::kinds::ConstraintKind::ANGLE && end_curve {
             return self.curve_value(end);
         }
-        if let Some(vector) = self.help_end(d, k, end, tags) {
+        if let Some(vector) = self.help_end(d, k, end, p_node, tags) {
             return vector;
         }
         if other_curve {
@@ -1151,7 +1307,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// For a state of the g2 globals that is not 0 (a transform slot), for a help parameter on a geometry that is not
     /// a spline or a conic, and for an alias parametric that is not a curve (the types 20 and 21: `enquire_help_point`
     /// and slot 10 of the help object).
-    fn help_end(&mut self, d: Id<DNode>, k: usize, g: Id<GNode>, tags: &mut HelpPointTags) -> Option<Vec2> {
+    fn help_end(
+        &mut self,
+        d: Id<DNode>,
+        k: usize,
+        g: Id<GNode>,
+        p_node: Option<EndPNode>,
+        tags: &mut HelpPointTags,
+    ) -> Option<Vec2> {
         let data = &self.s.d_nodes[d].data;
         if !data.help_points[k] {
             return None;
@@ -1160,8 +1323,18 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if vectors.is_none() && parameters.is_none() {
             return None;
         }
-        if self.s.globals.apply_state.0 != 0 {
-            not_ported("the help point of a d node in a state that is not 0 (xmit_dnodes, 0x33dda0)");
+        // The help objects read the g2 globals of the partition of the d node. The port has only the active g2
+        // globals, those of the main partition here (refer to `d_nodes`).
+        let partition = self.s.partition_of(g);
+        let own = self.s.partitions[partition]
+            .g2
+            .as_ref()
+            .map_or(ApplyState(0), |g2| g2.apply_state);
+        if partition != self.s.main && own != self.s.globals.apply_state {
+            not_ported(
+                "the help point of a d node of a partition with an other state than the main partition (xmit_dnodes, \
+                 0x33dda0)",
+            );
         }
         let state = self.s.globals.apply_state;
         let (vector, parameter) = match (vectors, parameters) {
@@ -1184,8 +1357,21 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let help = self.next_tag();
         tags.data[k] = help;
         self.lines.entry_int("CLASS HELP_POINT_DATA", help);
-        self.lines.entry_int("IS PNODE", 0);
-        self.lines.entry_int("TMP FIXED", 0);
+        if let Some(end) = p_node {
+            // The p node gets the tag of the help point data in the tag list, if it has no tag (0x33a640 thru
+            // 0x33a6b0), then its status, `IS PNODE 1`, and its text label.
+            self.set_tag(Tagged::P(end.p), help);
+            self.write_p_status(end.p);
+            self.lines.entry_int("IS PNODE", 1);
+            if let Some(bytes) = self.s.p_labels.get(&end.p) {
+                let text = String::from_utf8_lossy(bytes).replace(' ', "@");
+                self.lines.entry_text("TEXT_LABEL", &text);
+            }
+        } else {
+            self.lines.entry_int("IS PNODE", 0);
+        }
+        self.lines
+            .entry_int("TMP FIXED", i32::from(p_node.is_some_and(|end| end.fixed)));
         self.lines.entry_int("FPOINT TAG", point);
         let picking = self.next_picking();
         self.lines.entry_int("PICKING_TAG", picking);
@@ -1654,14 +1840,22 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             )
             && node.extra.iter().all(Option::is_some)
             && node.internal.is_some();
+        // A PATTERNED_2D (26) keeps its 2D pattern node, and an EQUAL_RELATIVE_TRANSFORM (30) its relative transform
+        // node and its star, in the records of the port.
+        let special = match kind {
+            17 => self.s.p_nodes.equal_parameters.contains_key(&d),
+            26 => self.s.patterned_2d_d(d).is_some(),
+            30 => self.s.equal_relative_transform_d(d).is_some(),
+            _ => false,
+        };
         let plain = node.equal_derivative.is_none()
             && node.normal.is_none()
-            && (node.star.is_none() || matches!(kind, 9 | 14 | 16))
+            && (special || node.star.is_none() || matches!(kind, 9 | 14 | 16))
             && (node.equal.is_none() || equal_distance)
-            && (node.extra == [None, None] || (three && node.extra[1].is_none()) || equal_distance)
+            && (special || node.extra == [None, None] || (three && node.extra[1].is_none()) || equal_distance)
             && (node.internal.is_none() || equal_distance)
             && (kind != 13 || equal_distance)
-            && !matches!(kind, 26 | 30 | 38)
+            && (special || !matches!(kind, 26 | 30 | 38))
             && (kind == 16) == self.s.patterned_d(d).is_some();
         if !plain {
             let parts = [
@@ -1700,8 +1894,14 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 "CLASS CENTERED_CONSTRAINT"
             } else if kind == 13 {
                 "CLASS EQUAL_DIST_CONSTRAINT"
+            } else if kind == 17 {
+                "CLASS EQUAL_PARA_CONSTRAINT"
             } else if kind == 16 {
                 "CLASS PATTERN_CONSTRAINT"
+            } else if kind == 26 {
+                "CLASS PATT2D_CONSTRAINT"
+            } else if kind == 30 {
+                "CLASS EQUAL_RELATIVE_TRANSFORM"
             } else if kind == 31 {
                 "CLASS ARC_LENGTH_DIMENSION"
             } else if dimension {
@@ -1744,6 +1944,24 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if kind == 31 {
             self.arc_length_lines(d);
         }
+        if let Some(equal) = self.s.p_nodes.equal_parameters.get(&d).copied() {
+            // Slots 176 and 177 (`eq_dist_gn3`, `eq_dist_gn4`) give the geometries of the second p node, and slots
+            // 180 and 181 (`eq_para_pn1`, `eq_para_pn2`) the two p nodes: the tag of a p node is its tag in the tag
+            // list (the tag of its help point data), or 0.
+            self.lines.entry_int("FEND_3 TAG", self.g_tag(equal.geometries[0]));
+            self.lines.entry_int("FEND_4 TAG", self.g_tag(equal.geometries[1]));
+            self.lines
+                .entry_int("FPN_1 TAG", self.tag_of(Tagged::P(equal.p_nodes[0])));
+            self.lines
+                .entry_int("FPN_2 TAG", self.tag_of(Tagged::P(equal.p_nodes[1])));
+        }
+        if kind == 26 {
+            self.pattern_2d_lines(d, [g1, g2]);
+        }
+        if let Some(ert) = self.s.equal_relative_transform_d(d).copied() {
+            // Slot 295 (`relative_transform_node`, +312) of an EQUAL_RELATIVE_TRANSFORM.
+            self.lines.entry_int("FRELATIVE_TRANSFORM TAG", self.g_tag(ert.node));
+        }
         if let Some(patterned) = self.s.patterned_d(d).copied() {
             // Slot 290 (`pattern_node`) gives the pattern node, and slot 23 of the data
             // (`DCM2_patterned_dimension_data::pattern_multiplier()`, 0x380370) the multiplier: with the manager
@@ -1775,6 +1993,36 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if rigid_kind && !variable {
             self.write_rigid(&data, app, self.s.d_nodes[d].rigid);
         }
+    }
+
+    /// The lines of a PATTERNED_2D (26) in `write_constraint` (0x33bde0): the tag of its 2D pattern node (slot 214,
+    /// then slot 217 `patt2d_g_node`, +312), then `FMULT1` and `FMULT2` of
+    /// `DCM2_patt2d_dimension_data::patt2d_multipliers` (slot 26, 0x380950) with the geometries of the two bonds.
+    ///
+    /// With the manager globals byte +146 set, a dimension of the application asks frustum slot 36
+    /// (`pattern_2d_multipliers`) with the pointers of the d node and of the geometries of its two ends (+32, +40).
+    /// The geometries of the bonds are the two ends, thus the signs do not change.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with no application pointer: slot 28 of the internal dimension object (+136) is not measured
+    /// (task B.7, part b).
+    fn pattern_2d_lines(&mut self, d: Id<DNode>, [g1, g2]: [Id<GNode>; 2]) {
+        let pattern = self
+            .s
+            .patterned_2d_d(d)
+            .unwrap_or_else(|| not_ported("a PATTERNED_2D d node with no 2D pattern data"))
+            .pattern;
+        self.lines.entry_int("FPATT2D_G_NODE TAG", self.g_tag(pattern));
+        let node = &self.s.d_nodes[d];
+        if !node.data.has_app {
+            not_ported("the multipliers of the internal dimension of a PATTERNED_2D d node (slot 28 of +136)");
+        }
+        let app = node.app;
+        let (g1_app, g2_app) = (self.s.geometry(g1).app, self.s.geometry(g2).app);
+        let (m1, m2) = self.s.app.pattern_2d_multipliers(app, g1_app, g2_app);
+        self.lines.entry_int("FMULT1", m1);
+        self.lines.entry_int("FMULT2", m2);
     }
 
     /// The lines of an EQUAL_DISTANCE (13) in `write_constraint` (0x33bde0): the tags of g3 (slot 176,

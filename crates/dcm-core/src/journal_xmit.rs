@@ -94,6 +94,15 @@ impl<'a> Lines<'a> {
         self.end();
     }
 
+    /// Write `text` and the line end `end` of a writer that does not end its line with ` \n`, and flush if necessary.
+    pub fn entry_with_end(&mut self, text: &str, end: &str) {
+        self.raw(text);
+        self.raw(end);
+        if self.flush {
+            let _ = self.out.flush();
+        }
+    }
+
     /// `write_entry(name, int)` (0x338c40): the name, ` %d`, and the line end.
     pub fn entry_int(&mut self, name: &str, value: i32) {
         self.raw(name);

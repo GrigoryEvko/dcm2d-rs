@@ -768,6 +768,49 @@ fn the_variable_and_equation_writers_agree_with_the_original() {
     compare_transmit_models(&EQUATION_MODELS);
 }
 
+/// Three small models for the writers of task C.1kh: two points with an EQUAL_RELATIVE_TRANSFORM each to one relative
+/// transform node, a PATTERNED_2D between a fixed point and a free point, and two points on a fixed ellipse with two
+/// p nodes and an EQUAL_PARAMETER of the p nodes.
+const TRANSFORM_MODELS: [&str; 3] = [
+    r#"{"name":"xmit_relative_transform","description":"Two pairs of points with a relative transform.","callbacks":[
+    "relative_transform_transform"],"geometry":[{"id":15,"point":[99.0,21.0]},{"id":16,"point":[100.0,23.0]},{"id":17,
+    "point":[102.0,21.0]},{"id":18,"point":[103.0,23.0]}],"patterns":[{"id":14,"type":"relative_transform","matrix":[
+    [1.0,0.0,0.5],[0.0,1.0,1.5],[0.0,0.0,1.0]]}],"dimensions":[{"id":21,"type":"DCM_EQUAL_RELATIVE_TRANSFORM","value":
+    0.0,"geometry":[15,16,14]},{"id":22,"type":"DCM_EQUAL_RELATIVE_TRANSFORM","value":0.0,"geometry":[17,18,14]}],
+    "steps":[{"op":"add","id":15},{"op":"add","id":16},{"op":"add","id":17},{"op":"add","id":18},{"op":"fix","id":15},
+    {"op":"fix","id":16},{"op":"fix","id":17},{"op":"add","id":14},{"op":"add","id":21},{"op":"add","id":22},{"op":
+    "re_evaluate","flag":1},{"op":"debug_xmit","n":10,"flush":1}]}"#,
+    r#"{"name":"xmit_pattern_2d","description":"A 2D pattern of a fixed point.","callbacks":["pattern_2d_multipliers",
+    "pattern_2d_value_update"],"geometry":[{"id":8,"line":{"point":[106.0,2.0],"direction":[1.0,0.0]}},{"id":9,"line":{
+    "point":[106.0,2.0],"direction":[0.0,1.0]}},{"id":10,"point":[106.0,2.0]},{"id":11,"point":[108.25,3.75]}],
+    "patterns":[{"id":7,"type":"pattern_2d","geometry":[8,9]}],"dimensions":[{"id":12,"type":"DCM_PATTERNED_2D","value":
+    0.0,"geometry":[10,11,7],"multipliers":[1,2]},{"id":13,"type":"DCM_PATTERN_2D_VALUE_1","value":2.0,"geometry":[7]},
+    {"id":14,"type":"DCM_PATTERN_2D_VALUE_2","value":1.0,"geometry":[7]}],"steps":[{"op":"add","id":8},{"op":"add","id":
+    9},{"op":"add","id":10},{"op":"add","id":11},{"op":"fix","id":8},{"op":"fix","id":9},{"op":"fix","id":10},{"op":
+    "add","id":7},{"op":"add","id":12},{"op":"add","id":13},{"op":"add","id":14},{"op":"re_evaluate","flag":1},{"op":
+    "debug_xmit","n":0,"flush":1}]}"#,
+    r#"{"name":"xmit_equal_parameter","description":"Two points on a fixed ellipse with equal parameters.","callbacks":[
+    "ellipse_center","ellipse_direction","ellipse_major_radius","ellipse_minor_radius","dimension_parameter",
+    "dimension_parameter_update","ellipse_dimension_parameter"],"geometry":[{"id":1,"ellipse":{"center":[0.0,0.0],
+    "direction":[1.0,0.0],"major_radius":3.0,"minor_radius":2.0}},{"id":2,"point":[2.0,1.5]},{"id":3,"point":[-1.0,
+    1.9]}],"dimensions":[{"id":10,"type":"DCM_COINCIDENT","value":0.0,"geometry":[2,1],"help_parameters":{"1":0.5}},{
+    "id":11,"type":"DCM_COINCIDENT","value":0.0,"geometry":[3,1],"help_parameters":{"1":2.0}},{"id":12,"type":
+    "DCM_EQUAL_PARAMETER","value":0.0,"geometry":[20,21]}],"parameters":[{"id":20,"dimension":10,"geometry":1},{"id":21,
+    "dimension":11,"geometry":1}],"steps":[{"op":"add","id":1},{"op":"fix","id":1},{"op":"add","id":2},{"op":"add",
+    "id":3},{"op":"add","id":10},{"op":"add","id":11},{"op":"add","id":20},{"op":"add","id":21},{"op":"add","id":12},
+    {"op":"re_evaluate","flag":1},{"op":"debug_xmit","n":0,"flush":1}]}"#,
+];
+
+/// The port writes the debug transmit files of [`TRANSFORM_MODELS`] as the original: the `CLASS
+/// RELATIVE_TRANSFORM_GEOMETRY` and `CLASS RELATIVE_TRANSFORM` (`write_relative_transform_node`, 0x341b10), the
+/// `CLASS EQUAL_RELATIVE_TRANSFORM` and `CLASS PATT2D_CONSTRAINT` blocks of `write_constraint` (0x33bde0), and the p
+/// nodes of the help points of `xmit_dnodes` (0x33dda0) with the `CLASS EQUAL_PARA_CONSTRAINT` after the other d
+/// nodes.
+#[test]
+fn the_relative_transform_pattern_2d_and_p_node_writers_agree_with_the_original() {
+    compare_transmit_models(&TRANSFORM_MODELS);
+}
+
 /// Play each model of `models` on the original and on the port, and compare the normal forms of the one transmit
 /// file and the logs. O(n) in the models.
 fn compare_transmit_models(models: &[&str]) {
