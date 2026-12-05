@@ -73,6 +73,13 @@ pub fn xmit_double_text(value: f64) -> String {
     c_format(c"%.16g", value)
 }
 
+/// Return the C text `%+.16g` of a `double`: the constant of an equation in the expression of the debug transmit file
+/// (`DCM2_debug_xmit::get_expression`, 0x342060).
+#[must_use]
+pub fn xmit_signed_double_text(value: f64) -> String {
+    c_format(c"%+.16g", value)
+}
+
 /// Return the C text `%g` of a `double`, as the warning of `jou_init` (0x39b620) writes it.
 #[must_use]
 pub fn g_text(value: f64) -> String {
@@ -788,6 +795,10 @@ mod tests {
         assert_eq!(xmit_double_text(1e-8 / (1e-8 / 1000.0)), "999.9999999999999");
         assert_eq!(xmit_double_text(3.759_674_775_249_769), "3.759674775249769");
         assert_eq!(xmit_double_text(0.0), "0");
+        assert_eq!(xmit_signed_double_text(-0.71), "-0.71");
+        assert_eq!(xmit_signed_double_text(0.5), "+0.5");
+        assert_eq!(xmit_signed_double_text(0.0), "+0");
+        assert_eq!(xmit_signed_double_text(-0.0), "-0");
     }
 
     #[test]

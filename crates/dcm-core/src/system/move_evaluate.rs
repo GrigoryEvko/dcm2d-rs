@@ -171,6 +171,11 @@ impl<F: Application> System<F> {
         if !moves.is_empty() {
             self.depths_from_driving = false;
         }
+        // The solve of the e nodes starts here, as in `evaluate` and `re_evaluate`: an implicitly rigid e node has no
+        // port (task B.2). Measured with `gdb` in the api seed 888: an e node with no term and the constant 0 has the
+        // status `D_SOLVED` (11) in `post_solve_satisfied` (0x63b640) of the move in the original, and the port gave
+        // `D_OVER_DEFINED` (3), thus the outcome `DCM_M_AND_E_FAILED` in place of `DCM_M_AND_E_SOLVED_EXACTLY`.
+        self.stop_at_equation_solve();
         let mut outcome = MAndEOutcome::SolvedExactly;
         for (&p, data) in order.iter().zip(split) {
             let result = self.move_and_evaluate_partition(p, data, mode as i32);
