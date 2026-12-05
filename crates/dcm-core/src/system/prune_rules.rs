@@ -580,8 +580,9 @@ impl<F: Application> System<F> {
     /// - A point G: `prune(15)` of `d` (slot 58, [`Self::prune_symmetry_star_d_with`]). Then, if G is not symmetric
     ///   to itself about X (slot 261 with `false`, [`Self::self_symmetric_with`]) and
     ///   `allowed_implication(X, G)` is `true`, the COINCIDENT of X and G.
-    /// - A circle (the type 2 or 12): Q is `a_concentric_point(G, list, false, null)` (0x5ffdc0). `prune(15)` of `d`,
-    ///   then the COINCIDENT of X and Q if Q is not symmetric to itself about X.
+    /// - A circle (the type 2 or 12): Q is `a_concentric_point(G, list, false, null)` (0x5ffdc0,
+    ///   [`Self::a_concentric_point`]). `prune(15)` of `d`, then the COINCIDENT of X and Q if Q is not symmetric to
+    ///   itself about X.
     /// - An ellipse (the type 3): the COINCIDENT of X and the concentric point Q, if Q is not symmetric to itself about
     ///   X. The original does not prune `d`.
     /// - Each other type: no act.
@@ -591,19 +592,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circle or an ellipse with no concentric point (the new internal point of `a_concentric_point`), and for
-    /// the loop "prune_reflexive" of a circle with `collect_constraint_loops(2)`: task B.4.
+    /// For the loop "prune_reflexive" of a circle with `collect_constraint_loops(2)`: task B.4.
     fn prune_reflexive_symmetry(&mut self, p: Id<Partition>, d: Id<DNode>, first: Id<GNode>) {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
         let axis = self.star_third_node(star);
         let list = self.partitions[p].system_dimensions;
-        let concentric = |s: &Self| {
-            s.concentric_point(first, false).unwrap_or_else(|| {
-                panic!("the new concentric point of a_concentric_point (0x5ffdc0) in prune_reflexive (0xa297c0) comes with task B.4")
-            })
-        };
+        let concentric = |s: &mut Self| s.a_concentric_point(first, list);
         let target = match self.geometry(first).kind.0 {
             0 => {
                 self.prune_symmetry_star_d_with(d, NodeStatus::Redundant);
