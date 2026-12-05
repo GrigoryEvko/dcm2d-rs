@@ -145,6 +145,10 @@ impl<F: Application> System<F> {
     /// thus a split child has no walk. O(c) in the split children, plus the bonds of each one.
     #[must_use]
     pub fn regenerated_anywhere(&self, g: Id<GNode>) -> bool {
+        // `DCM2_copy_g_node::regenerated_anywhere` (0x31d470): slot 126 of the copy base (slot 303, the original).
+        if let Some(original) = self.g_nodes[g].copy_of {
+            return self.regenerated_anywhere(original);
+        }
         if !(4..=6).contains(&self.geometry(g).kind.0) {
             return false;
         }

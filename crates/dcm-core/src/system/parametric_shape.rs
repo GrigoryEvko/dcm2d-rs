@@ -56,14 +56,27 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set node (the walk of its member list, slot 26, task B.5), and for the stops of `regenerate_parametric`.
+    /// A node with the type bits of a set (0x4000380) does not get slot 297: the function runs on its member list
+    /// (slot 26) in its place, with a new flag.
+    ///
+    /// # Panics
+    ///
+    /// For a node with the type bits of a set and no member list (an internal set node, task B.5), and for the stops
+    /// of `regenerate_parametric`.
     pub fn regenerate_parametrics(&mut self, list: Id<NodeList<GNode>>, update_type: i32) {
         let mut flagged = Vec::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            assert!(
-                self.geometry(g).type_bit & SET_TYPE_BITS == 0,
-                "the members of a set in DCM2_g_node_list::regenerate_parametrics (0x72fc50) come with task B.5"
-            );
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                let members = self.g_nodes[g].app_set.as_ref().map(|set| set.members);
+                let members = members.unwrap_or_else(|| {
+                    panic!(
+                        "the members of an internal set in DCM2_g_node_list::regenerate_parametrics (0x72fc50) come \
+                         with task B.5"
+                    )
+                });
+                self.regenerate_parametrics(members, update_type);
+                continue;
+            }
             self.regenerate_parametric(g, update_type, &mut flagged);
         }
     }

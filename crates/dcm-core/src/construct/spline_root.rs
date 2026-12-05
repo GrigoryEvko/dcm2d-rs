@@ -123,6 +123,10 @@ impl<'a> BondGeometry<'a> {
     /// For the panics of [`Self::spline_curve`] for a geometry that is not a conic or a parametric curve.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
+        if self.copy_parametric.is_some() {
+            // `DCM2_copy_parametric::parametric_limits` (0x5d2150): slot 66 of the original.
+            return self.copy_original().spline_limits();
+        }
         if let Some(curve) = self.parametric {
             return curve.curve.limits();
         }

@@ -455,6 +455,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 16 => self.linear_pattern_node(g),
                 17 => self.circular_pattern_node(g),
                 25 => self.pattern_2d_node(g),
+                // A copy node (slot 304) writes only an entry here: `write_copy_parametrics` (0x345d40) of its original
+                // writes its blocks.
+                4 if self.s.g_nodes[g].copy_of.is_some() => {
+                    not_ported("the copy of a curve (write_copy_parametric, 0x3457b0) of xmit_gnodes (0x348be0)")
+                }
                 4 => {
                     self.parametric_node(g);
                     self.offsets_and_copies(g, (self.tag - 2, self.tag - 1));
@@ -613,6 +618,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// node). `tags` are the tags of the two blocks of the curve, and `ellipse` is `true` for the type 3. A node with no
     /// offset (+192) writes nothing.
     fn offsets_and_copies(&mut self, g: Id<GNode>, tags: (i32, i32)) {
+        if !self.s.g_nodes[g].copies.is_empty() {
+            not_ported("write_copy_parametrics (0x345d40) of the copies of a curve");
+        }
         let ellipse = self.s.geometry(g).kind == GeometryKind::ELLIPSE;
         let children = self.s.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for node in std::iter::once(g).chain(children) {

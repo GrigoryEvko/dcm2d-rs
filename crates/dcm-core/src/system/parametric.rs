@@ -206,6 +206,10 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn curve_limits(&self, g: Id<GNode>) -> ParametricLimits {
         let geometry = self.geometry(g);
+        if geometry.copy_parametric.is_some() {
+            // `DCM2_copy_parametric::parametric_limits` (0x5d2150): slot 66 of the original.
+            return self.copy_curve_limits(g).0;
+        }
         if let Some(curve) = geometry.parametric.as_deref() {
             return curve.limits();
         }
@@ -235,7 +239,7 @@ impl<F: Application> System<F> {
             curve.lower.is_none() && curve.upper.is_none(),
             "DCM2_gm_box (0x5bf330) of a parametric curve with an extension comes with task CB.P"
         );
-        let limits = curve.limits();
+        let limits = self.curve_limits(g);
         let hi = curve.discontinuities.mapped_parameter(limits.hi);
         let lo = limits.lo;
         let d = (hi - lo) * 0.25;

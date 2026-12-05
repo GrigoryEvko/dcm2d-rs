@@ -186,8 +186,9 @@ impl<F: Application> System<F> {
     /// parent. Without the flagged object, slot 45 of the node runs.
     fn update_listed_g_cache(&mut self, node: Id<GNode>, full: bool, opts: u32) {
         // `valid_type_for_update_cache` (0x5e3d60): slot 12 of the node data of an offset node (`offset_node`,
-        // 0x76af20) is true, thus the walk skips it. Its parent reads it ([`Self::update_offset_tree_cache`]).
-        if self.g_nodes[node].offset_parent.is_some() {
+        // 0x76af20) is true, thus the walk skips it. Its parent reads it ([`Self::update_offset_tree_cache`]). Slot 304
+        // (`a_copy_g_node`) of a copy node is true, thus the walk also skips a copy, which its original reads.
+        if self.g_nodes[node].offset_parent.is_some() || self.g_nodes[node].copy_of.is_some() {
             return;
         }
         let Some(flagged) = &mut self.flagged_parents else {

@@ -270,7 +270,7 @@ impl<F: Application> System<F> {
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
         }
-        if !self.g_nodes[node].offsets.is_empty() {
+        if !self.g_nodes[node].offsets.is_empty() || !self.g_nodes[node].copies.is_empty() {
             self.update_offset_tree_cache(node, all, opts);
         }
     }
@@ -341,6 +341,11 @@ impl<F: Application> System<F> {
         }
         if all && matches!(geometry.cached, Some(GeometryValue::Circle { .. })) {
             geometry.flags_372 &= 0xFFFF_FFF1;
+        }
+        if geometry.copy_parametric.is_some() {
+            // Slot 175 of the copy of a curve is its own function (0x5d39e0), also for an internal copy.
+            self.update_copy_cache(node, all);
+            return;
         }
         if geometry.internal {
             return;

@@ -216,6 +216,10 @@ impl<F: Application> System<F> {
     ///
     /// If a d node with three or four geometries has the node (its list +432 of hx nodes, or a bond): task B.4.
     pub(crate) fn erase_g_node(&mut self, g: Id<GNode>) {
+        // `DCM2_copy_g_node::erase` (slot 21, 0x31dba0): the copy leaves the list +200 of its original first.
+        if let Some(original) = self.g_nodes[g].copy_of {
+            remove_first(&mut self.g_nodes[original].copies, &g);
+        }
         // Slot 67 of the node data, the first call of `DCM2_g_node::erase`: `on_erase_g_node` of a spline.
         self.spline_on_erase_g_node(g);
         self.conic_on_erase_g_node(g);
@@ -242,6 +246,10 @@ impl<F: Application> System<F> {
                  an erased reference comes with task B.4"
             );
             remove_first(&mut self.g_nodes[i].app_g_nodes, &g);
+            // `DCM2_copy_g_node::on_erase` (0x31dc20): a copy of `g` (slot 302 gives `g`) gets slot 21.
+            if self.g_nodes[i].copy_of == Some(g) {
+                self.erase_g_node(i);
+            }
         }
         let bonds = self.g_nodes[g].bonds;
         while let Some(h) = self.bond_lists[bonds].head() {

@@ -109,6 +109,10 @@ pub struct Geometry {
     /// The data of a `DCM2_parametric` of the application (type 4). `None` for each other geometry. Refer to
     /// [`super::parametric`].
     pub parametric: Option<Box<super::parametric::ParametricGeometry>>,
+    /// The fields of a `DCM2_copy_parametric` (the type 4, the copy of a curve of `DCM_add_copy_g`) after its
+    /// `DCM2_parametric` part, which is in [`Self::parametric`]. `None` for each other geometry. Refer to
+    /// [`super::copy`].
+    pub copy_parametric: Option<Box<super::copy::CopyParametric>>,
 }
 
 impl Geometry {
@@ -161,6 +165,7 @@ impl Geometry {
             offset: None,
             conic: None,
             parametric: None,
+            copy_parametric: None,
         }
     }
 
@@ -199,6 +204,7 @@ impl Geometry {
             offset: None,
             conic: None,
             parametric: None,
+            copy_parametric: None,
         }
     }
 
@@ -244,6 +250,7 @@ impl Geometry {
             offset: None,
             conic: None,
             parametric: None,
+            copy_parametric: None,
         }
     }
 
@@ -519,6 +526,12 @@ pub struct GNode {
     /// origins (+240), which is also the field +24 of the node data (+120). `DCM2_g_node::move_to_set` (0x5fc060)
     /// writes it. The node stays a member also when a solve moves it out of the member list.
     pub original_set: Option<Id<GNode>>,
+    /// The original of a `DCM2_copy_g_node` (0x218 bytes, vtable 0xda8150): the field +528, which slot 302
+    /// (`copy_parent`, 0x31d2b0) gives. `None` for each other node. Refer to [`super::copy`].
+    pub copy_of: Option<Id<GNode>>,
+    /// The copies of an original: the `DCM2_copy_ref_node` objects of the list +200, in the order of their adds.
+    /// `DCM2_g_node::add_copy` (0x31d820) puts each new node at the head of the list. Empty for a node with no copy.
+    pub copies: Vec<Id<GNode>>,
 }
 
 impl GNode {
@@ -602,6 +615,8 @@ impl GNode {
             offsets: Vec::new(),
             app_set: None,
             original_set: None,
+            copy_of: None,
+            copies: Vec::new(),
         }
     }
 

@@ -733,6 +733,7 @@ fn line_computes(
                 offset: None,
                 conic: None,
                 parametric: None,
+                copy_parametric: None,
                 identity: None,
             };
             let read = TransformValue::from_core(&bond.transform(&view));
