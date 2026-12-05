@@ -204,8 +204,8 @@ fn projected_point(p: Vec2, g: &BondGeometry, view: &ViewContext, globals: Optio
 ///
 /// # Panics
 ///
-/// For the pattern type 17 (task B.4), an ellipse (the case 3 needs the globals), and the offset curves 18 to 21
-/// (task B.3). Also for the panics of [`gm_projected_point`].
+/// For the pattern type 17 (task B.4), an ellipse or an offset ellipse (the cases 3 and 19 need the globals), and the
+/// panics of [`gm_near_point_with_globals`].
 #[must_use]
 pub fn gm_near_point(g: &BondGeometry, other: &BondGeometry, view: &ViewContext, linear: f64) -> (Vec2, Vec2, bool) {
     near_point(g, other, view, linear, None)
@@ -220,10 +220,15 @@ pub fn gm_near_point(g: &BondGeometry, other: &BondGeometry, view: &ViewContext,
 /// the point (1, 0), q = (0, 1), and the flag `true`. Else q is `h_g.vector(true)` (slot 3, read first) and the point
 /// is `h_other.vector(true)`.
 ///
+/// The case 19 (an offset ellipse `other`) is the case 3 with the base ellipse, then the point moves by the offset
+/// vector (the private function `offset_ellipse_near`). The cases 18, 20, and 21 with a `g` of another type give the
+/// point (1, 0) and the flag `true`.
+///
 /// # Panics
 ///
-/// For the pattern type 17 (task B.4) and the offset curves 18 to 21 (`DCM2_offset_curve`, slot 114, task B.3). Also
-/// for the panics of [`gm_projected_point`] and [`gm_ellipse_near_point`].
+/// For the pattern type 17 (task B.4), for the cases 18, 20, and 21 with a `g` of the same type (the original compares
+/// the base curves, slot 114, task B.3), and for a failed near point of an offset ellipse. Also for the panics of
+/// [`gm_projected_point`] and [`gm_ellipse_near_point`].
 #[must_use]
 pub fn gm_near_point_with_globals(
     g: &BondGeometry,
@@ -265,9 +270,51 @@ fn near_point(
                 None => (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), true),
             }
         }
-        GeometryKind(18..=21) => not_ported("the offset curves of DCM2_gm_near_point", 0x5c_cef0, "B.3"),
+        GeometryKind::OFFSET_ELLIPSE => {
+            let Some(globals) = globals else {
+                not_ported(
+                    "the offset ellipse of DCM2_gm_near_point with no globals",
+                    0x5c_cef0,
+                    "B.3",
+                );
+            };
+            offset_ellipse_near(g, other, globals)
+        }
+        GeometryKind(18 | 20 | 21) if other.kind == g.kind => not_ported(
+            "the offset curves of DCM2_gm_near_point with the same type at the two ends",
+            0x5c_cef0,
+            "B.3",
+        ),
         _ => (Vec2::new(1.0, 0.0), Vec2::ZERO, true),
     }
+}
+
+/// The case 19 of `DCM2_gm_near_point(&q, g, offset, &failed)` (0x5ccef0): the near points of a geometry `g` and an
+/// offset ellipse. The result is the point on the offset, the point q on `g`, and the flag `failed`. O(k) in the
+/// iterations of the projections or of the solve.
+///
+/// 1. B is the base ellipse (slot 114). `DCM2_ellipse_near_point(&q, g, B, &r, null)` (0x446e40) makes the help points
+///    of B and of `g` (`DCM2_new_help_point`), and gives them to `DCM2_ellipse_near_point(B, g, hB, hg, null)`
+///    (0x446980, [`gm_ellipse_near_point`]). q is `hg.vector(true)`, then s is `hB.vector(true)`.
+/// 2. With r = 1: t is `DCM2_ellipse_parameter(B, s − c)` with c the centre of B (slot 55 with `true`), and the point
+///    is s + `offset_vector(t, true)` (slot 130, [`BondGeometry::offset_vector`]).
+///
+/// # Panics
+///
+/// For the result 0 of the near point (q is then the vector of a help point that the port does not keep, task B.3),
+/// and for the panics of [`gm_ellipse_near_point`].
+fn offset_ellipse_near(g: &BondGeometry, offset: &BondGeometry, globals: &BondGlobals) -> (Vec2, Vec2, bool) {
+    let ctx = &globals.view;
+    let base = offset.offset_base();
+    let Some((s, q)) = gm_ellipse_near_point(g, &base, globals) else {
+        not_ported(
+            "the failed DCM2_ellipse_near_point of an offset ellipse in DCM2_gm_near_point",
+            0x5c_cef0,
+            "B.3",
+        );
+    };
+    let t = crate::construct::ellipse::ellipse_parameter(&base, s - base.ellipse_centre(ctx, true), globals);
+    (s + offset.offset_vector(ctx, t, true), q, false)
 }
 
 /// The near points of a geometry `g` and a line: `line_near_point(&q, g, line, &failed)` (0x5cdba0). The result is

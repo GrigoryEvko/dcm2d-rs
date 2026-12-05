@@ -533,8 +533,8 @@ impl BondGeometry<'_> {
     /// The direction in the present view: slot 172, `direction(true, true)` (`DCM2_geometry::direction`, 0x5b0bd0).
     ///
     /// A line gives slot 52 with `(true, true)`, and a linear pattern slot 94 with `(true, true)`. An ellipse gives slot
-    /// 56 and a spline slot 65 ([`Self::spline_direction`]), each with `(true, true)`. A point and a circle give
-    /// (0.0, 0.0).
+    /// 56 and a spline slot 65 ([`Self::spline_direction`]), each with `(true, true)`. An offset ellipse gives the
+    /// direction of its base ellipse. A point and a circle give (0.0, 0.0).
     ///
     /// # Panics
     ///
@@ -575,6 +575,13 @@ impl BondGeometry<'_> {
                 };
                 d.normalised()
             }
+            // `DCM2_geometry::direction` (0x5b0bd0) of an offset curve is slot 65, `DCM2_offset_curve::
+            // parametric_direction` (0x5d6c40), which asks slot 65 of the base curve (+392) with the same arguments. Slot
+            // 65 of an ellipse is `DCM2_parametric::parametric_direction` (0x771b40): with the manager globals byte +146
+            // at 0, the direction +392, which `update_cached_value` (0x43f120) and `set_direction` (0x43e8a0) keep equal
+            // to the cached direction +552. Thus it is slot 56 of the base with `(true, true)`. Measured with `gdb` in
+            // the API seed 378 (`DCM2_geometries_parallel` of the deduce).
+            GeometryKind::OFFSET_ELLIPSE => self.offset_base().ellipse_direction(ctx, true, true),
             GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
             kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
         }
