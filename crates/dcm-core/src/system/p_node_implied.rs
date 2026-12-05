@@ -3,9 +3,8 @@
 //! parameter class of a p node: `DCM2_g_node::find_equal_para` (0x4693c0) and `DCM2_p_node::equal_para` (0x853e80).
 //!
 //! The class `DCM2_equal_para` (vtable 0xdc7e70, the equal size of two p nodes with the same parameter) has no port.
-//! Thus `find_equal_para` gives null for each p node of the port, and `add_implied_equal_para` stops at the calls that
-//! need the class or a large callee subtree: `DCM2_st_same_point_tangent` (0xa8c130) and
-//! `DCM2_p_node_util::make_equal_para` (0x858ef0).
+//! Thus `find_equal_para` gives null for each p node of the port. `DCM2_st_same_point_tangent` (0xa8c130) uses the
+//! turning bounds of [`crate::construct::turning_bounds`].
 //!
 //! `gdb` measured the sixth `re_evaluate` of `x2_comsol_spline` (step 376), with the results of the calls:
 //!
@@ -445,18 +444,28 @@ impl<F: Application> System<F> {
     ///    point gives `false`.
     /// 3. If L (manager globals +88) is more than |H1′ − H2′| (`vector(true)` of the two, `D3U_vec2::length`), the
     ///    result is `true`.
+    /// 4. With t1 and t2 the parameters of H1′ and H2′ and the limits of C (slot 66): t1 at the upper limit and t2 at
+    ///    the lower limit (`parameter_values_equal`, slot 85), or the opposite, gives `false`.
+    /// 5. (b0, b1) are the turning bounds of H1′ with P ([`parametric_turning_bounds`]). A locked H1′ (and a free H2′)
+    ///    gives (lo, hi) of the turning bounds of H2′ with L, widened to the parameter of H2. Else lo = t2 and hi =
+    ///    10a + t2, with a the parametric accuracy of C.
+    /// 6. For an ellipse, b0 and b1 increase by π if the dot product of the directions (slot 172) of the curve of the
+    ///    two bond data is negative. The two bond data have the same curve here, thus the product is not negative.
+    /// 7. [`overlapping_bounds`] of (b0, b1) and (lo, hi) must be `true`, else the result is `false`.
+    /// 8. If the turning bounds of H2′ with L succeed, with lo′ = lo − a and hi′ = a + hi: the parameter of H2 and t2
+    ///    strictly in (lo′, hi′), and t1 not in [lo′, hi′], give `false`.
+    /// 9. The alias of L (slot 3) is not 3, thus the result is `true`.
     ///
     /// The tests of the identical points and the parallel tangents of the original (`DCM2_vec_2d::identical`,
-    /// `tangent_direction`) give values that only the path of the turning bounds reads.
+    /// `tangent_direction`) give values that only a partner with the alias 3 reads in step 9.
     ///
     /// # Panics
     ///
-    /// For a locked H2 (the branches of `new_parameter` of the two help points), and for |H1′ − H2′| ≥ L: the path
-    /// needs `DCM2_parametric_turning_bounds` (0x780820), the evaluation branch of `DCM2_geometry::parameter_values_equal`
-    /// (0x76dee0), and the slots 66 and 72 of the geometry. The measured path of `x2_comsol_spline` (step 376) has
-    /// each of them (refer to the module documentation).
+    /// For a locked H2 (the branches of `new_parameter` of the two help points), and for the panics of the turning
+    /// points, the turning bounds, and `parameter_values_equal`.
     pub(crate) fn st_same_point_tangent(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         use crate::construct::spline_root::{help_parameter_point, parametric_line_turning_point};
+        use crate::construct::turning_bounds::{overlapping_bounds, parametric_accuracy, parametric_turning_bounds};
         use crate::model::help_parameter::HelpParameter;
         let globals = self.bond_globals();
         let ctx = globals.view;
@@ -482,7 +491,8 @@ impl<F: Application> System<F> {
             );
         }
         let h1_out = if locked {
-            h1
+            // The help point of the turning point gets `set_value(parameter(true))` of H1 and +28 = 1.
+            HelpParameter { dword_28: 1, ..h1 }
         } else if curve.kind == GeometryKind::ELLIPSE {
             let mut out = HelpParameter::new(false);
             let mut hp = crate::measure::dimension_points::HelpVector::default();
@@ -528,11 +538,56 @@ impl<F: Application> System<F> {
         if globals.linear > (a - b).length() {
             return true;
         }
-        not_ported(
-            "the turning bounds of DCM2_st_same_point_tangent (DCM2_parametric_turning_bounds and \
-             parameter_values_equal) of a COINCIDENT and a TANGENT in add_implied_equal_para",
-            0xa8_c130,
-        )
+        let t1 = h1_out.parameter(ctx.state, true);
+        let t2 = h2_out.parameter(ctx.state, true);
+        if limits.limited {
+            // The two points at the opposite limits (0xa8c6f5 thru 0xa8c798).
+            let equal = |x: f64, y: f64| self.parameter_values_equal(curve_node, x, y);
+            if equal(t1, limits.hi) && equal(t2, limits.lo) {
+                return false;
+            }
+            if equal(t1, limits.lo) && equal(t2, limits.hi) {
+                return false;
+            }
+        }
+        let (_, mut b0, mut b1) = parametric_turning_bounds(&curve, &h1_out, &point, None, &globals);
+        let (lo, hi) = if !h1_out.locked() || h2_out.locked() {
+            let accuracy = parametric_accuracy(&curve, &globals);
+            (t2, accuracy * 10.0 + t2)
+        } else {
+            let (_, mut lo, mut hi) = parametric_turning_bounds(&curve, &h2_out, &line, None, &globals);
+            let p = h2.parameter(ctx.state, true);
+            if lo > p {
+                lo = p;
+            }
+            if p > hi {
+                hi = p;
+            }
+            (lo, hi)
+        };
+        if curve.kind == GeometryKind::ELLIPSE {
+            // The directions (slot 172) of the curve of the two bond data, which are the same geometry here.
+            let d = curve.direction(&ctx);
+            if 0.0 > d.dot(d) {
+                b0 += core::f64::consts::PI;
+                b1 += core::f64::consts::PI;
+            }
+        }
+        if !overlapping_bounds(&curve, &globals, b0, b1, lo, hi) {
+            return false;
+        }
+        let (ok, lo, hi) = parametric_turning_bounds(&curve, &h2_out, &line, None, &globals);
+        if ok {
+            let accuracy = parametric_accuracy(&curve, &globals);
+            let p = h2.parameter(ctx.state, true);
+            let lo = lo - accuracy;
+            let hi = accuracy + hi;
+            if p > lo && hi > p && t2 > lo && hi > t2 && (lo > t1 || t1 > hi) {
+                return false;
+            }
+        }
+        // The alias (slot 3) of the line of the TANGENT is 1, not 3, thus the result is `true` (0xa8cb10).
+        true
     }
 
     /// `DCM2_g_misc::zero_curvature_section(geometry, a, b)` (0x5d5b10) of the curve `g`. O(1).
