@@ -208,12 +208,7 @@ impl<F: Application> System<F> {
     /// 4. Then each active COINCIDENT bond of P to a line M that is perpendicular to L (+148). The first active
     ///    COINCIDENT of M to a node that is concentric with C gives the pushes of [`Self::push_circle_on_line`], and
     ///    the walk goes to the next bond of the step 3. With no such COINCIDENT and with D, the original can make a
-    ///    COINCIDENT (`LABEL_49`).
-    ///
-    /// # Panics
-    ///
-    /// For the path `LABEL_49` with D (`a_concentric_point`, `allowed_implication`, and the make of 0x5f0ff0): task
-    /// B.5.
+    ///    COINCIDENT (`LABEL_49`, [`Self::circle_on_line_make`]).
     fn implied_circle_on_line_1(
         &mut self,
         p: Id<Partition>,
@@ -283,8 +278,9 @@ impl<F: Application> System<F> {
     /// to a node concentric with C. The result is `true` if the function makes the COINCIDENT, and then the rule
     /// returns `true`. O(b) in the bonds of the nodes.
     ///
-    /// 1. `DCM2_g_node::a_concentric_point(C, D, false, null)` (0x5ffdc0): the concentric point Q of C
-    ///    (`concentric_point(false)`).
+    /// 1. `DCM2_g_node::a_concentric_point(C, D, false, null)` (0x5ffdc0, [`Self::a_concentric_point`]): the
+    ///    concentric point Q of C (`concentric_point(false)`), or a new point with its CONCENTRIC at the head of D. The
+    ///    new point stays in the graph also if the tests that follow give no make.
     /// 2. If Q is concentric to C and `allowed_implication(Q, M)` is `true`: with no `ig_normal_line` at M +336 (slot
     ///    4 of the object, only for the line T of a NORMAL) and with C not tangent to M (`tangent_to`), the make occurs
     ///    if C, L, or P is not fixed (+140), or if the distance of Q from M (`DCM2_gm_distance_to_point`) is less than
@@ -304,11 +300,6 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the wide session of the seed 19711: after the construction of a NORMAL, the line of the
     /// NORMAL goes through the foot point P and is perpendicular to the tangent T, and the rule makes a COINCIDENT of
     /// the centre and the line of the NORMAL.
-    ///
-    /// # Panics
-    ///
-    /// For a circle with no concentric point (the new internal point and its CONCENTRIC of `a_concentric_point`): task
-    /// B.5.
     fn circle_on_line_make(
         &mut self,
         p: Id<Partition>,
@@ -318,12 +309,7 @@ impl<F: Application> System<F> {
         list: Id<NodeList<DNode>>,
     ) -> bool {
         let [line, point, m] = nodes;
-        let Some(centre) = self.concentric_point(c, false) else {
-            panic!(
-                "the new concentric point of a_concentric_point (0x5ffdc0) in implied_circle_on_line_1 (0x9e6900) \
-                 comes with task B.5"
-            )
-        };
+        let centre = self.a_concentric_point(c, list);
         if !self.concentric(centre, c) || !self.allowed_implication(centre, m) {
             return false;
         }

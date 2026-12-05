@@ -306,11 +306,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_find_implied_angle::match(h)` (0x26a120) for the d node `d` of the bond: slot 204 (`angle(false)`) is
-    /// `true`, and the d node is rigid (bit 0 of +232) or has no variable. O(n) in the g nodes.
+    /// `true`, and the d node is rigid (bit 0 of +232) or has no variable. A d node with a variable (+128) and no
+    /// rigid bit gives `true` if the variable g node (+8, then +24; slot 309, `DCM2_variable_g_node::variable_g`,
+    /// 0x287b90, gives the node itself) has more than one active cf node (the count +16 of the cf list +344,
+    /// [`Self::n_active_cf`]). O(n) in the g nodes.
     ///
     /// # Panics
     ///
-    /// For a d node with a variable and no rigid bit: the count of slot 309 of the g node of the variable.
+    /// For the variable of a chain (not a public variable): the cf list of such a variable is not measured.
     fn implied_angle_match(&self, d: Id<DNode>) -> bool {
         if !self.slot_204_angle(d) {
             return false;
@@ -318,13 +321,16 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].rigid {
             return true;
         }
-        if self.dimension_has_variable(d) {
+        let Some(v) = self.variable_of_dimension(d) else {
+            return true;
+        };
+        if !self.is_public_variable(v) {
             not_ported(
-                "slot 309 of the variable of an angle in DCM2_find_implied_angle::match",
+                "slot 309 of the chain variable of an angle in DCM2_find_implied_angle::match",
                 0x26_a120,
             );
         }
-        true
+        self.n_active_cf(v) > 1
     }
 
     /// `DCM2_total_rigid_angle_calculator::total_rigid_angle(&x)` (0x270570): `calculate(&x)` (0x2701c0) if the walk

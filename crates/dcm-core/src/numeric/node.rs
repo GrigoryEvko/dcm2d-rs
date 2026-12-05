@@ -11,7 +11,7 @@ use dcm_types::AppPtr;
 
 use super::subdiagram::{Subdiagram, VRecord};
 use crate::model::arena::Id;
-use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list};
 use crate::system::drag_compute::G_INCREMENTAL;
 use crate::system::e_node::EType;
@@ -27,9 +27,6 @@ const CACHEING: i32 = 10000;
 
 /// The status 13 (`UNDER_DEF`) that `restore_graph` (0x35e180) writes.
 const UNDER_DEF: i32 = 13;
-
-/// The d node type 46: `free_subgraph` (0x400cc0) reads its parameter node.
-const TYPE_46: ConstraintKind = ConstraintKind(46);
 
 impl<F: Application> System<F> {
     /// `DCM2_numerical_g_node::DCM2_numerical_g_node(subdiagram, resolved)` (0x360200) and the two writes of
@@ -277,19 +274,17 @@ impl<F: Application> System<F> {
     /// (slot 77): the hes node becomes passive and gets the plan sequence counter ([`Self::equal_d_resolved`]).
     ///
     /// Without an equal size (d +288), the d node gets the status 11 and the bit 0x8000 of +296. Only without a
-    /// variable (d +128 is null), `free_subgraph` (slot 61) runs. The base function (0x400cc0), without an equal size
-    /// and outside the type 46, passifies the cf node at +128 of a d node with the status 11, which is null on this
-    /// path. A renormalised d node has its own slot 61 ([`Self::renormalised_free_subgraph`], 0x3fe470): its byte +320
-    /// becomes 0, and the one other active member of its ring gets the prune (refer to [`Self::renormalised_v_record`]).
+    /// variable (d +128 is null), `free_subgraph` (slot 61) runs. The base function (0x400cc0), without an equal size,
+    /// passifies the cf node at +128 of a d node with the status 11, which is null on this path. For the type 46, the
+    /// function first reads `DCM2_g_node::parameter_node` of the first end, and a parameter node with +248 = 0 skips
+    /// the passify: thus the type 46 also gives no change. A renormalised d node has its own slot 61
+    /// ([`Self::renormalised_free_subgraph`], 0x3fe470): its byte +320 becomes 0, and the one other active member of
+    /// its ring gets the prune (refer to [`Self::renormalised_v_record`]).
     ///
     /// Measured with `gdb` in the generated COMSOL model of seed 10238 (step 972): `process_members` moves the two
     /// renormalised d nodes of the numeric subdiagram (20 v records) to the v array. In `DCM2_subdiagram::resolve`,
     /// their `move_dependent` puts the ends of their partners into `unknown_list` (the lines 85, 119, 1, and 8). The
     /// resolve of these nodes then follows, with no other `subdiagram_decomposition`.
-    ///
-    /// # Panics
-    ///
-    /// For the d node type 46: the parameter node of `free_subgraph` comes with task B.3.
     pub fn numerical_resolve(&mut self, d: Id<DNode>) {
         self.set_d_status(d, RESOLVED);
         if self.an_internal_equal_dimension(d) {
@@ -299,10 +294,6 @@ impl<F: Application> System<F> {
             return;
         }
         self.d_nodes[d].flags |= D_NUMERICALLY_RESOLVED;
-        assert!(
-            self.d_nodes[d].kind != TYPE_46,
-            "free_subgraph (0x400cc0) of the d node type 46 comes with task B.3"
-        );
         if self.renormalised_v_record(d) && self.v_variable_g(VNode::D(d)).is_none() {
             self.renormalised_free_subgraph(d);
         }

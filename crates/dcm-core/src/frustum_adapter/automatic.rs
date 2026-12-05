@@ -26,8 +26,64 @@ fn unregistered(name: &str) -> ! {
     )
 }
 
+/// The tokens of a proposed or a deduced constraint in the journal lines of its callback (for example
+/// `DCM2_application_frustum::deduced_constraint`, 0x54acd0): the `DCM_d_type`, the value if the callback has one,
+/// the library pointer of each g node (`NULL` for none), the application pointers, each help point with `vector2`
+/// (0xb6d990: `&( x y )`, or `NULL`), and the two values.
+struct ConstraintTokens<'a> {
+    /// The type of the constraint
+    d_type: DType,
+    /// The value of a dimension, or `None` for a callback with no value
+    value: Option<f64>,
+    /// The journal pointers of the g nodes, 0 for none
+    nodes: Vec<usize>,
+    /// The application pointers
+    apps: &'a [AppPtr],
+    /// The help points and the two values, or `None` for a callback with no help points
+    help: Option<([Vector; 2], [f64; 2])>,
+}
+
+impl ConstraintTokens<'_> {
+    /// Write the tokens. O(n) in the nodes.
+    fn write(&self, l: &mut d3u::journal::Line<'_>) {
+        let kind = ffi::DCM_d_type::from(self.d_type).0;
+        l.enumeration(dcm_types::texts::DCM_d_type(kind), kind);
+        if let Some(value) = self.value {
+            l.double(value);
+        }
+        for &pointer in &self.nodes {
+            l.pointer(pointer);
+        }
+        for app in self.apps {
+            l.pointer(app.addr());
+        }
+        if let Some((points, values)) = self.help {
+            for point in points {
+                match point {
+                    Some(point) => l.vector(&point),
+                    None => l.pointer(0),
+                };
+            }
+            l.double(values[0]).double(values[1]);
+        }
+    }
+}
+
 /// The journal wrappers of [`Automatic`]. The trait implementation of the adapter calls them.
 impl<F: Application + Automatic> AppFrustum<F> {
+    /// The journal pointers of the g nodes of a callback: 0 (`NULL`) for none. O(n).
+    fn g_pointers(&self, nodes: &[Option<GNode>]) -> Vec<usize> {
+        nodes
+            .iter()
+            .map(|g| g.map_or(0, |g| self.journal_node_pointer(dcm_types::handles::AnyNode::G(g))))
+            .collect()
+    }
+
+    /// Write the two equal lines of a constraint callback with no result around `run`.
+    fn constraint_lines(&self, name: &'static str, tokens: &ConstraintTokens<'_>, run: impl FnOnce()) {
+        self.same_lines(name, |l| tokens.write(l), run);
+    }
+
     pub(crate) fn autodim_weight(
         &self,
         d_type: DType,
@@ -65,10 +121,20 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) {
-        self.unported("DCM_automatic_dimension");
-        self.app
-            .automatic_dimension(d_type, value, nodes, apps, points, values)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_dimension"));
+        // `DCM2_application_frustum::automatic_dimension` (0x54c0f0): `( TYPE value %g1 %g2 %a1 %a2 p1 p2 v1 v2 )` in
+        // the two lines.
+        let tokens = ConstraintTokens {
+            d_type,
+            value: Some(value),
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: Some((points, values)),
+        };
+        self.constraint_lines("DCM_automatic_dimension", &tokens, || {
+            self.app
+                .automatic_dimension(d_type, value, nodes, apps, points, values)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_dimension"));
+        });
     }
 
     #[expect(clippy::too_many_arguments, reason = "the arguments of the C field")]
@@ -121,10 +187,20 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) {
-        self.unported("DCM_automatic_constraint");
-        self.app
-            .automatic_constraint(d_type, nodes, apps, points, values)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint"));
+        // `DCM2_application_frustum::automatic_constraint` (0x54bdf0): `( TYPE %g1 %g2 %a1 %a2 p1 p2 v1 v2 )` in the
+        // two lines.
+        let tokens = ConstraintTokens {
+            d_type,
+            value: None,
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: Some((points, values)),
+        };
+        self.constraint_lines("DCM_automatic_constraint", &tokens, || {
+            self.app
+                .automatic_constraint(d_type, nodes, apps, points, values)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint"));
+        });
     }
 
     pub(crate) fn automatic_constraint3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) {
@@ -149,17 +225,37 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) {
-        self.unported("DCM_deduced_constraint");
-        self.app
-            .deduced_constraint(d_type, nodes, apps, points, values)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_constraint"));
+        // `DCM2_application_frustum::deduced_constraint` (0x54acd0): `( TYPE %g1 %g2 %g3 %a1 %a2 %a3 p1 p2 v1 v2 )` in
+        // the two lines.
+        let tokens = ConstraintTokens {
+            d_type,
+            value: None,
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: Some((points, values)),
+        };
+        self.constraint_lines("DCM_deduced_constraint", &tokens, || {
+            self.app
+                .deduced_constraint(d_type, nodes, apps, points, values)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_constraint"));
+        });
     }
 
+    /// `DCM2_application_frustum::deduced_constraint4` (0x54af90): `( TYPE %g1 %g2 %g3 %g4 %a1 %a2 %a3 %a4 )` in the
+    /// two lines.
     pub(crate) fn deduced_constraint4(&self, d_type: DType, nodes: [Option<GNode>; 4], apps: [AppPtr; 4]) {
-        self.unported("DCM_deduced_constraint4");
-        self.app
-            .deduced_constraint4(d_type, nodes, apps)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_constraint4"));
+        let tokens = ConstraintTokens {
+            d_type,
+            value: None,
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: None,
+        };
+        self.constraint_lines("DCM_deduced_constraint4", &tokens, || {
+            self.app
+                .deduced_constraint4(d_type, nodes, apps)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_constraint4"));
+        });
     }
 }
 

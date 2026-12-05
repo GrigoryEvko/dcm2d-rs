@@ -345,6 +345,8 @@ impl<F: Application> System<F> {
     ///   circle, then `then_offset_1(a(b) − a(a))` and `then_offset_2(b(b) − b(a))` (slots 57 and 58, `b` first).
     /// - A parametric curve or a spline (4, 5, the label 19): `DCM2_gm_make_parallel(a, b, 1)` as for a line, then the
     ///   translation of the values (slot 169, `a` first) as for a point.
+    /// - A set (7 thru 10): `DCM2_gm_align(T, a, b, null, null, 1)` (0x5c7260, [`Self::gm_align`]) from the identity,
+    ///   then slot 38 of `a` (`apply_transform(T, false)`).
     ///
     /// # Panics
     ///
@@ -411,6 +413,10 @@ impl<F: Application> System<F> {
                 let q = self.bond_geometry(b).value(&view);
                 self.geometry_mut(a).slots.slots[slot].then_translate(q - p);
             }
+            7..=10 => {
+                let (t, _) = self.gm_align(a, b, None, true);
+                self.gm_transform(a, &t);
+            }
             kind => panic!(
                 "DCM2_gm_make_identical (0x5c75b0) of a child record of the type {kind} in align_children (0xaae6e0) \
                  comes with task N.6 (part b)"
@@ -450,19 +456,26 @@ impl<F: Application> System<F> {
     ///   58 with `true`, the parent first). `centre_only` has no effect.
     /// - A parametric curve, a spline, or a conic (4, 5, 6): `DCM2_t_make_parallel(child, parent, 1, T)`, then the
     ///   translation of the values (slot 169, the child first), as for a circle.
+    /// - A set of the type 10: `gm_aligner_wrapper::any_sets(T, child, parent, true)` (0xb20930), that is
+    ///   `calc_rigid_delta` (0xb2b210) with no offset ([`Self::gm_align_sets`]): the reads are the transforms of the
+    ///   two sets.
     ///
     /// # Panics
     ///
-    /// For the other types (the sets and the patterns).
+    /// For the other types (the sets of the types 7 thru 9 and the patterns).
     fn collapse_transform(&self, child: Id<GNode>, parent: Id<GNode>, centre_only: bool) -> Transform2d {
         let globals = self.bond_globals();
         let view = globals.view;
         let kind = self.geometry(child).kind.0;
         assert!(
-            matches!(kind, 0..=6 | 12),
+            matches!(kind, 0..=6 | 10 | 12),
             "DCM2_t_make_identical (0xb21190) of a child record of the type {kind} in remove_children (0xac7520) comes \
              with task N.6 (part b)"
         );
+        if kind == 10 {
+            let slots = |g: Id<GNode>| self.geometry(g).slots;
+            return self.gm_align_sets(GeometryKind(10), &slots(child), &slots(parent), true);
+        }
         let (a, b) = (self.bond_geometry(child), self.bond_geometry(parent));
         let mut t = Transform2d::IDENTITY;
         match kind {

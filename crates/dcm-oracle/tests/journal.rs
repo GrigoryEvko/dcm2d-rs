@@ -908,6 +908,63 @@ fn the_transmit_sections_of_the_journal_agree_with_the_original() {
     }
 }
 
+/// Small models for the journal lines of task C.1kn: `DCM_deduce_constraints0` thru `DCM_deduce_constraints2` with the
+/// callback `DCM_deduced_constraint`, `DCM_model_satisfied`, `DCM_satisfied_d`, `DCM_measured_value`, and
+/// `DCM_enquire_winding_angle` of a distance (the call writes no angle, thus the journal shows the value that the
+/// runner wrote before the call).
+const QUERY_MODELS: [&str; 2] = [
+    r#"{"name":"jou_deduce","description":"Two lines and points, with the deduce calls in a journal.",
+    "callbacks":["deduced_class","deduced_constraint","deduced_constraint4"],"geometry":[{"id":1,"line":{"point":[0.0,
+    0.0],"direction":[1.0,0.0]}},{"id":2,"line":{"point":[0.0,1.0],"direction":[0.0,1.0]}},{"id":3,"point":[0.0,0.0]},
+    {"id":4,"point":[2.0,0.0]}],"steps":[{"op":"add","id":1},{"op":"add","id":2},{"op":"add","id":3},{"op":"add",
+    "id":4},{"op":"evaluate"},{"op":"journal","options":1},{"op":"call","function":"DCM_deduce_constraints0","args":[
+    {"f64":0.01},{"f64":0.01},{"enum":"DCM_PERPENDICULAR"}]},{"op":"call","function":"DCM_deduce_constraints1","args":[
+    {"f64":0.1},{"f64":0.1},{"enum":"DCM_COINCIDENT"},{"node":3}]},{"op":"call","function":"DCM_deduce_constraints2",
+    "args":[{"f64":0.001},{"f64":0.001},{"enum":"DCM_PARALLEL"},{"node":1},{"node":2}]},{"op":"journal","options":0}]}"#,
+    r#"{"name":"jou_satisfied","description":"A distance of two points, with the queries in a journal.",
+    "callbacks":[],"geometry":[{"id":1,"point":[0.0,0.0]},{"id":2,"point":[3.0,4.0]}],"dimensions":[{"id":10,"type":
+    "DCM_DISTANCE","value":5.0,"geometry":[1,2]}],"steps":[{"op":"add","id":1},{"op":"fix","id":1},{"op":"add","id":2},
+    {"op":"add","id":10},{"op":"evaluate"},{"op":"journal","options":1},{"op":"satisfied","linear":1e-5,"size":100.0,
+    "all":true},{"op":"satisfied","id":10,"linear":1e-5,"size":100.0},{"op":"measured_value","id":10},{"op":
+    "measured_value","id":10,"winding":true},{"op":"journal","options":0}]}"#,
+];
+
+/// The port writes the journals of [`QUERY_MODELS`] as the original.
+#[test]
+fn the_deduce_and_query_lines_agree_with_the_original() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    for text in QUERY_MODELS {
+        let scenario = Scenario::from_json(text).expect("read the model");
+        let (log, original) = Runner::original(&oracle)
+            .run_journals(&scenario)
+            .expect("run the model on the original");
+        let run = PortRunner.run(&scenario).expect("run the model on the port");
+        assert!(
+            run.stop.is_none(),
+            "{}: the port stopped: {:?}",
+            scenario.name,
+            run.stop
+        );
+        assert_eq!(
+            original.len(),
+            run.journals.len(),
+            "{}: the journal files",
+            scenario.name
+        );
+        for (k, (port, original)) in run.journals.iter().zip(&original).enumerate() {
+            if let Some(first) = difference(&normal_form(original), &normal_form(port)) {
+                panic!("the journal {k} of {}: {first}", scenario.name);
+            }
+        }
+        let log = dcm_oracle::port::without_registration(&log);
+        if let Some(difference) = dcm_oracle::first_difference(&log, &run.log) {
+            panic!("the logs of {} differ: {difference:?}", scenario.name);
+        }
+    }
+}
+
 /// Play each model of `models` on the original and on the port, and compare the normal forms of the one transmit
 /// file and the logs. O(n) in the models.
 fn compare_transmit_models(models: &[&str]) {

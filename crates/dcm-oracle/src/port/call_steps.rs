@@ -392,6 +392,8 @@ fn result_int(output: &Output) -> i32 {
 /// - `DCM_autodimension`: `( )`, then `: DCM_autodim_status`. `DCM_autodimension2` adds the version and the block
 ///   option.
 /// - `DCM_autoconstrain`: `( L A mask list1 n1 ... list6 n6 )`, then `: DCM_autocon_result`.
+/// - `DCM_deduce_constraints0` thru `DCM_deduce_constraints4`: `( L A DCM_d_type %g1 ... )` with the g nodes of the
+///   call, then `: n` with the result as an int.
 /// - `DCM_change_chirality` and `DCM_change_chirality_ex`: `( %d %g1 %g2 )` (`NULL` for the second g node of
 ///   `DCM_change_chirality`), then `: DCM_chirality_status`.
 ///
@@ -575,6 +577,34 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     again(l);
                     l.returning();
                     enum_token(l, texts::DCM_autocon_result, result_int(output));
+                }),
+            }
+        }
+        "DCM_deduce_constraints0"
+        | "DCM_deduce_constraints1"
+        | "DCM_deduce_constraints2"
+        | "DCM_deduce_constraints3"
+        | "DCM_deduce_constraints4" => {
+            let (linear, angular) = (typed.double(0)?, typed.double(1)?);
+            let kind = typed.enumeration(2, "DCM_d_type")?;
+            let count = typed.args.len().saturating_sub(3);
+            let nodes = (0..count)
+                .map(|i| Ok(node_pointer(s, Walked::G(typed.node(3 + i)?))))
+                .collect::<Result<Vec<usize>, String>>()?;
+            let write = move |l: &mut d3u::journal::Line<'_>| {
+                l.double(linear).double(angular);
+                enum_token(l, texts::DCM_d_type, kind);
+                for &pointer in &nodes {
+                    l.pointer(pointer);
+                }
+            };
+            let write = std::rc::Rc::new(write);
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning().int(result_int(output));
                 }),
             }
         }
