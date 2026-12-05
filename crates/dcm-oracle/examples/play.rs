@@ -1,6 +1,9 @@
 //! Play a scenario file on the original library, and write the log.
 //!
-//! Usage: `cargo run -p dcm-oracle --example play -- SCENARIO.json [--json] [--queries] [--port | --cpp]`
+//! Usage: `cargo run -p dcm-oracle --example play -- SCENARIO.json [--json] [--queries] [--files] [--port | --cpp]`
+//!
+//! With `--files`, the program first writes the text of each journal file and transmit file of the run (not with
+//! `--cpp`).
 //!
 //! Without `--json`, the program writes one line for each entry. With `--json`, it writes the log as
 //! JSON, which [`dcm_oracle::Log::from_json`] reads. With `--queries`, the program also registers the query
@@ -21,6 +24,15 @@ use dcm_oracle::{DcmApi, Runner, Scenario, acquire};
 /// scenario as its only argument (for example the block tracer of task C.1eh).
 const CPP_VARIABLE: &str = "DCM_PLAY_CPP";
 
+/// Write the text of each journal file and transmit file of a run to the standard output stream, each after a line
+/// `=== file k ===`.
+fn print_files(texts: &[String]) {
+    for (k, text) in texts.iter().enumerate() {
+        println!("=== file {k} ===");
+        print!("{text}");
+    }
+}
+
 /// Read the arguments, play the scenario, and write the log to the standard output stream.
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -36,6 +48,7 @@ fn main() -> ExitCode {
         eprintln!("usage: play SCENARIO.json [--json] [--queries] [--port | --cpp]");
         return ExitCode::FAILURE;
     };
+    let files = arguments.iter().any(|argument| argument == "--files");
     let result = Scenario::read(&path).and_then(|scenario| {
         let scenario = if queries {
             scenario.with_callbacks("_with_queries", &QUERY_CALLBACKS)
@@ -47,6 +60,9 @@ fn main() -> ExitCode {
             if let Some(stop) = &run.stop {
                 eprintln!("the port stops: {stop:?}");
             }
+            if files {
+                print_files(&run.journals);
+            }
             return Ok(run.log);
         }
         let oracle = acquire()?.ok_or_else(|| dcm_oracle::Error::new("the original library is not available"))?;
@@ -57,6 +73,11 @@ fn main() -> ExitCode {
             return Runner::with_library(&api, oracle.label(), library)
                 .cpp_calls(library)
                 .run(&scenario);
+        }
+        if files {
+            let (log, texts) = Runner::original(&oracle).run_journals(&scenario)?;
+            print_files(&texts);
+            return Ok(log);
         }
         Runner::original(&oracle).run(&scenario)
     });

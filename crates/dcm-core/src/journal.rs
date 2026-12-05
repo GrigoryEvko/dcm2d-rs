@@ -196,6 +196,14 @@ pub fn backdoor<F, R>(
 /// Take the line number of the API call `name` if its lines have no port, and stop if the journal is open. Each C
 /// function calls it before its work. O(n) in the names of [`PORTED_API`].
 ///
+/// The rule of the line number is known for each API call: each C function `DCM_*` of the original calls exactly one
+/// method of `dimension_system` (`DCM_register_thread` and `DCM_unregister_thread` call none, and they do not come
+/// here), and each method takes exactly one number with `D3U_journaller::next_line` (0xb6aff0), with the exception of
+/// `dimension_system::journal` (0x3b2670, two numbers, refer to [`journal`]). A scan of the decompiled methods
+/// (0x39c6f0 thru 0x3b8000) found no other count, and no method calls a second method. Thus the call makes no guess:
+/// the numbers of the callbacks and of the maths frustum within the call are the numbers of the work, as for a call
+/// with a port of its lines.
+///
 /// # Panics
 ///
 /// If the lines of `name` have no port and the journal is open.
@@ -203,13 +211,26 @@ pub fn api_guard<F>(s: &System<F>, name: &str) {
     if ported(name) {
         return;
     }
+    api_line(s, name);
+}
+
+/// Take the one line number of the API call `name`, whose rule is known (one `D3U_journal` of its method of
+/// `dimension_system`, and no frustum call), but whose lines have no port. The call makes no guess.
+///
+/// Measured with the header of the debug transmit file: `DCM_register_maths_frustum_functions` (0x3b18f0) and
+/// `DCM_enquire_maths_frustum_functions` (0x3b1cc0) take one number each, also for an accepted table (the
+/// `get_version` of the internal maths frustum takes none).
+///
+/// # Panics
+///
+/// If the journal is open: the lines of the call have no port (task B.7, part a).
+pub fn api_line<F>(s: &System<F>, name: &str) {
     let journaller = s.app.journaller();
     journaller.next_line();
     assert!(
         !journaller.is_open(),
         "the journal lines of the API call {name} (dimension_system) have no port (task B.7, part a)"
     );
-    journaller.guess(name);
 }
 
 /// Run `work` as the API call `name`: the first line with the tokens of `first`, the work, and the second line with the
@@ -482,6 +503,11 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
             .pointer(app);
     };
     api(s, "DCM_dimension_system", write, |_| (), |l, ()| write(l));
+    // `jou_init` (0x39b620, decompiled lines 40 thru 61) writes five comment lines with the counts of the nodes of
+    // the lists of each partition for a model with nodes. A port of these lines was measured in the api profile
+    // (task C.1jw): the count of the e nodes of the original includes an e node that the port does not make (seed
+    // 3120), and the line numbers of the port are less than those of the original in a long session (seed 468: 2382
+    // against 2674). These two models went from a stop to a difference, thus the path stays a stop.
     assert!(
         s.g_nodes.is_empty() && s.d_nodes.is_empty() && s.r_nodes.is_empty() && s.e_nodes.is_empty(),
         "jou_init (0x39b620): the journal of a model with nodes has no port (task B.7, part a)"
@@ -1106,14 +1132,18 @@ mod tests {
         .expect("a stop for MATHS_FRU_ON");
         assert!(text.contains("maths frustum"), "{text}");
 
+        // An API call with no port of its lines takes one number with no guess. A frustum default with no port of its
+        // lines (refer to `AppFrustum::unported`) makes a guess, and the open stops.
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
         api_guard(&s, "DCM_evaluate");
-        assert_eq!(s.app.journaller().guessed().as_deref(), Some("DCM_evaluate"));
+        assert_eq!(s.app.journaller().last_line(), 0, "the call takes one number");
+        assert_eq!(s.app.journaller().guessed(), None);
+        s.app.journaller().guess("DCM_spline_status");
         let text = panic_text(|| {
             let _ = journal_by_name(&mut s, Some(name), 1, 0);
         })
         .expect("a stop for a guessed number");
-        assert!(text.contains("DCM_evaluate"), "{text}");
+        assert!(text.contains("DCM_spline_status"), "{text}");
 
         // The port keeps only the build version as the behaviour version, thus the stop of a different version has no
         // test.

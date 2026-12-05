@@ -277,6 +277,7 @@ impl<F: Application> System<F> {
             equal_derivative: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
+        self.take_handle(super::delete::d_handle(d));
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, Some(list), None);
         d
     }
