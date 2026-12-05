@@ -264,13 +264,25 @@ impl<F: Application> System<F> {
             if !hit {
                 continue;
             }
-            let bonds = self.dof_walk_bonds(n);
-            let mut next: Vec<_> = bonds
-                .into_iter()
-                .filter(|&h| Some(h) != caller)
-                .filter_map(|h| self.dof_bond_partner(n, h))
-                .collect();
+            // `DCM2_set_g_node::all_connected` (slot 36, 0x269640) of a set: slot 19 (`set_members_hit`, 0x269ae0)
+            // gives `true`, thus the members from the head, then the split children and the parent. The set gives
+            // no bond.
+            let mut next: Vec<_> = if self.is_app_set(n) {
+                self.set_members(n).into_iter().map(|m| (m, None)).collect()
+            } else {
+                self.dof_walk_bonds(n)
+                    .into_iter()
+                    .filter(|&h| Some(h) != caller)
+                    .filter_map(|h| self.dof_bond_partner(n, h))
+                    .collect()
+            };
             next.extend(self.dof_split_next(n).into_iter().map(|s| (s, None)));
+            // The set of a member (`my_set`): slot 9 (`set_hit`, 0x41fdf0) of the single finder gives `true`.
+            if !self.is_app_set(n)
+                && let Some(set) = self.my_set(n)
+            {
+                next.push((set, None));
+            }
             stack.extend(next.into_iter().rev());
         }
         (group, supports)
@@ -282,8 +294,9 @@ impl<F: Application> System<F> {
     ///
     /// The data slots 11 (`child_hit`) and 10 (`parent_hit`) of the single finder (vtable 0xdbd478) and of the two
     /// pairwise finders (0xdbd678 and 0xdbd750) are 0x269ae0, which gives `true` (measured in the relocations of the
-    /// vtables). Of the other steps of `all_connected`, slot 9 (`set_hit`) of the single finder gives `true`, but the
-    /// port has no set (`my_set` gives null). The slots 13, 14, and 15 give `false`, slot 12
+    /// vtables). Of the other steps of `all_connected`, slot 9 (`set_hit`) gives `true` for the single finder (the
+    /// walk goes to the set of a member) and `false` (0x269b00) for the pairwise finders. The slots 13, 14, and 15 give
+    /// `false`, slot 12
     /// (`renormalised_bond_hit`, 0x269b10) gives null, and the port has no offset list (+192, slot 18).
     ///
     /// Measured with `gdb` in the CAD seed 14664 (size 30): the walk of the single search goes from a split child of
@@ -303,23 +316,21 @@ impl<F: Application> System<F> {
 
     /// The partner of the bond `h` of `n` in `all_con_hn` (0x5df770) of a dof walk, after `d_hit` accepts the bond:
     /// the g node of the other bond of the d node, with that bond as the caller bond. A d node with its two ends on
-    /// `n` gives `None`. O(1).
-    ///
-    /// The test of the original before `d_hit` (`internal_to_set`, slot 262) is a guard here. A d node with a variable
-    /// (+128) does not get that test. After the partner, `all_con_hn` gives the cf node of the variable to slot 7
+    /// `n` gives `None`, and so does a bond of [`Self::all_con_hn_skips`] (the test of the original before `d_hit`,
+    /// `internal_to_set`, slot 262). After the partner, `all_con_hn` gives the cf node of the variable to slot 7
     /// (`variable_v_hit`) of the finder. Slot 7 of the four finders (the single finder and the three pairwise finders)
     /// is 0x269b00, which gives `false` (measured in the relocations of their vtables). Thus the variable gives no next
     /// node.
     ///
     /// # Panics
     ///
-    /// For a d node in a set with no variable (task B.5), and a curve length on one node (task B.3).
+    /// For a curve length on one node (task B.3).
     fn dof_bond_partner(&self, n: Id<GNode>, h: Id<Bond>) -> Option<(Id<GNode>, Option<Id<Bond>>)> {
         let d = self.bonds[h].d_node;
-        assert!(
-            self.v_variable_g(crate::system::nodes::VNode::D(d)).is_some() || !self.internal_to_set(d),
-            "DCM2_d_node::internal_to_set (0x404ad0) of a d node in a set in a dof walk comes with task B.5"
-        );
+        let variable = self.v_variable_g(crate::system::nodes::VNode::D(d)).is_some();
+        if self.all_con_hn_skips(n, d, variable) {
+            return None;
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         let pair = if h == h1 { h2 } else { h1 };
         let partner = self.bonds[pair].g_node;
@@ -534,6 +545,10 @@ impl<F: Application> System<F> {
         lists.group.push(n);
         for h in self.dof_walk_bonds(n) {
             if Some(h) == caller {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            if self.all_con_hn_skips(n, d, self.v_variable_g(crate::system::nodes::VNode::D(d)).is_some()) {
                 continue;
             }
             let partner = self.dof_bond_partner(n, h);
