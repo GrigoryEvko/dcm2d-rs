@@ -63,6 +63,30 @@ pub const PORTED: [&str; 28] = [
     "variable_dist_start_sign",
 ];
 
+/// The callbacks with no port of their lines whose default calls of the port have the count of the original: the
+/// call of a default takes one line number with no guess (refer to `AppFrustum::unported`).
+///
+/// Each method of `frus_app.cpp` for these fields calls `next_line` (0xb6aff0) one time before the default, for
+/// example `pattern_start_value` (0x549990) and `tangent_alignment` (0x5481b0). `spline_status` (0x54de00) calls
+/// nothing with option 1038200 (the caller tests it). Measured in the api profile (task C.1jx): of the 635 sessions
+/// whose first guess was one of these defaults, 632 give the line number of the original in the header of each debug
+/// transmit file and in the first line of each journal file that the port writes before its stop. The three others
+/// (the seeds 2112, 2479, and 3829) differ in the counts of the defaults `circle_allow_zero_radius` and `abort_dcm`,
+/// which make no guess, because the Newton steps of the port differ in the signs of steps near 0. After the fix of
+/// the rational flag of the spline update mask, the 60 sessions whose first guess was `spline_update` (0x545960) or
+/// `autodim_dir_weight` agree in the same way.
+const COUNTED_DEFAULTS: [&str; 9] = [
+    "spline_update",
+    "autodim_dir_weight",
+    "pattern_start_value",
+    "pattern_2d_start_value",
+    "tangent_alignment",
+    "spline_status",
+    "resolve_zero_diamond",
+    "autodim_weight",
+    "autocon_weight",
+];
+
 /// Return `true` if the library has a default function for the field `field`. O(n) in the 122 fields.
 fn has_default(field: &str) -> bool {
     FIELDS
@@ -191,7 +215,7 @@ impl<F: Application> AppFrustum<F> {
     /// `circle_allow_inversion`, 0x542560). A function that the application registered is in the log, thus the
     /// comparison of the log checks the count of its calls. A function with no registration runs its default, which
     /// is not in the log: the call keeps a guess (refer to `Journaller::guess`), because the count of the default
-    /// calls of the port is not checked.
+    /// calls of the port is not checked. The defaults of [`COUNTED_DEFAULTS`] make no guess.
     ///
     /// # Panics
     ///
@@ -203,7 +227,7 @@ impl<F: Application> AppFrustum<F> {
             "the journal lines of the callback {name} (frus_app.cpp) have no port (task B.7, part a)"
         );
         let field = name.strip_prefix("DCM_").unwrap_or(name);
-        if self.app.registered_function(field) == 0 {
+        if self.app.registered_function(field) == 0 && !COUNTED_DEFAULTS.contains(&field) {
             self.journal.guess(name);
         }
     }
@@ -1376,5 +1400,26 @@ mod tests {
             missing.is_empty(),
             "the adapter has no method or no forward for {missing:?}"
         );
+    }
+
+    /// A default of [`super::COUNTED_DEFAULTS`] takes its line number with no guess. A default outside the list keeps
+    /// the guess, and each counted name is a frustum field with a default.
+    #[test]
+    fn a_counted_default_makes_no_guess() {
+        use crate::system::test_app::TestApp;
+        let adapter = super::AppFrustum::new(TestApp::default());
+        adapter.unported("DCM_pattern_start_value");
+        adapter.unported("DCM_spline_update");
+        assert_eq!(
+            adapter.journaller().last_line(),
+            1,
+            "two numbers after the start value -1"
+        );
+        assert_eq!(adapter.journaller().guessed(), None);
+        adapter.unported("DCM_conic_changed");
+        assert_eq!(adapter.journaller().guessed().as_deref(), Some("DCM_conic_changed"));
+        for field in super::COUNTED_DEFAULTS {
+            assert!(super::has_default(field), "{field} has no default");
+        }
     }
 }
