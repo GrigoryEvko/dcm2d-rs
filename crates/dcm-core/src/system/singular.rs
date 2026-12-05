@@ -251,12 +251,13 @@ impl<F: Application> System<F> {
     ///
     /// - A spline that is its own original (slot 62): `DCM2_spline::set_from_previous` (0x5dd310), the copy of the
     ///   curve "previous" (+2816) into the curve (+520) with `DCM2_spl_2d::operator=`. The limits do not change.
-    /// - A conic that is its own original: `DCM2_conic::set_from_previous` (0x306b60).
+    /// - A conic that is its own original: `DCM2_conic::set_from_previous` (0x306b60), `DCM2_con_2d::operator=` of
+    ///   the cache "previous" (+1080) into the cache "app-con" (+544) ([`super::conic::Con2d::assign_from`]).
     /// - Each other node: the same walk on its member list (slot 26), if it has one.
     ///
     /// # Panics
     ///
-    /// For a conic (task B.3) and for a node with a member list (task B.5).
+    /// For a node with a member list (task B.5).
     pub(crate) fn splines_and_conics_set_from_previous(&mut self, p: Id<Partition>) {
         const SET_TYPE_BITS: u32 = 0x0400_0380;
         if !self.splines_or_conics(p) {
@@ -274,7 +275,10 @@ impl<F: Application> System<F> {
                         spline.curve = spline.previous.clone();
                     }
                     GeometryKind::CONIC if own => {
-                        panic!("DCM2_conic::set_from_previous (0x306b60) in autodim_evaluate comes with task B.3");
+                        // `DCM2_con_2d::operator=` of "previous" (+1080) into "app-con" (+544).
+                        let conic = self.conic_mut(g);
+                        let previous = conic.copies[super::conic::PREVIOUS].clone();
+                        conic.app.assign_from(&previous);
                     }
                     _ => assert!(
                         type_bit & SET_TYPE_BITS == 0,

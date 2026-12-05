@@ -729,8 +729,9 @@ impl<F: Application> System<F> {
     /// the increment `u` of the component 0. O(1).
     ///
     /// 1. Without the byte +552 of the node, u becomes u / L, with L the angle scale of the numeric geometry (+40).
-    /// 2. The step is u divided by the numeric geometry +48. The constructor of `DCM2_numeric_geometry` (0x74dca0)
-    ///    writes 1.0 there, and the port does not keep the field (refer to [`VARIABLE_RECORD_SCALE`]).
+    /// 2. The step is u divided by the parameter scale of the numeric geometry (+48). The constructor of
+    ///    `DCM2_numeric_geometry` (0x74dca0) writes 1.0 there, and `init_numeric_g` writes the scale of the curve for
+    ///    the variable of the terms of a p node (`set_parameter_scale`, 0xaad050).
     /// 3. Slot 369 (`set_value(value + step, false, false)`, [`Self::public_variable_set_value`]), with the value of
     ///    the present state (`DCM2_variable::value(true)`, 0xb7baa0).
     ///
@@ -754,15 +755,11 @@ impl<F: Application> System<F> {
         );
         let distance = self.variable_resolution_byte(v);
         let u = if distance { u } else { u / r.angle_scale };
-        let step = u / VARIABLE_RECORD_SCALE;
+        let step = u / r.parameter_scale;
         let value = self.public_variable(v).value_in(self.globals.apply_state);
         self.public_variable_set_value(v, value + step);
     }
 }
-
-/// The numeric geometry +48 of a variable record: the constructor of `DCM2_numeric_geometry` (0x74dca0) writes 1.0,
-/// and `gdb` measures 1.0 in `x2_comsol_params` (step 130). No step of the port writes this field.
-pub const VARIABLE_RECORD_SCALE: f64 = 1.0;
 
 #[cfg(test)]
 mod tests {

@@ -491,6 +491,16 @@ mod tests {
     }
 
     #[test]
+    fn the_parametric_of_a_p_node_stays_when_its_bond_moves_onto_a_different_g_node() {
+        let (mut s, p) = system_and_p_node();
+        let ellipse = s.parametric(p);
+        let h = s.p_nodes.nodes[p].bond;
+        let other = s.bonds[s.bonds[h].pair.expect("a pair")].g_node;
+        s.bonds[h].g_node = other;
+        assert_eq!(s.parametric(p), ellipse);
+    }
+
+    #[test]
     fn add_p_to_e_adds_a_term_and_the_erase_of_the_equation_removes_it() {
         let (mut s, p) = system_and_p_node();
         s.app.equations.insert(7, (1, 0.0));

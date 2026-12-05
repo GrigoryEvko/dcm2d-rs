@@ -149,6 +149,9 @@ pub struct PNode {
     pub links: Links<PNode>,
     /// The h node (+112): the bond of the d node on the g node of the p node
     pub bond: Id<Bond>,
+    /// The g node of the p node list (+8, then +16 of the list): the g node of the bond when the constructor runs.
+    /// A bond that moves onto a copy of the g node does not move the p node into a different list.
+    pub g_node: Id<GNode>,
     /// The internal statuses of the s node (+72, +76, +80). The constructor writes 16 (`UNKNOWN`). The apply state
     /// selects one of them.
     pub s_status: [i32; 3],
@@ -250,15 +253,21 @@ impl<F: Application> System<F> {
         self.d_nodes[d].bonds.map(|bond| self.bonds[bond].g_node)
     }
 
-    /// `DCM2_p_node::parametric()` (0x853040): the g node of the p node list of `p` (the list +8, its +16). It is the
-    /// g node of the bond of `p`. O(1).
+    /// `DCM2_p_node::parametric()` (0x853040): the g node of the p node list of `p` (the list +8, its +16). O(1).
+    ///
+    /// The constructor puts the p node into the list of the g node of its bond, and no function moves it into a
+    /// different list. Thus a bond that moves onto a copy of the g node (a split) does not change the result. Measured
+    /// in the generated `api` session of the seed 3837: `DCM2_equal_para::parametric(true)` (0x485880) compares this
+    /// g node with slot 62 (`original`) of the copy of an ellipse at the end of an internal d node (the type 46), and
+    /// the original selects the ellipse, not the point at the other end (no call of
+    /// `DCM2_parameter_row::write_residual`, 0x71c9c0, has a curve other than the ellipse).
     ///
     /// # Panics
     ///
     /// If `p` is stale.
     #[must_use]
     pub fn parametric(&self, p: Id<PNode>) -> Id<GNode> {
-        self.bonds[self.p_nodes.nodes[p].bond].g_node
+        self.p_nodes.nodes[p].g_node
     }
 
     /// Return the partition of the p node `p`: slot 28 (`idim_sys`) of its g node. O(1).
@@ -484,6 +493,7 @@ impl<F: Application> System<F> {
         let p = self.p_nodes.nodes.insert(PNode {
             links: Links::default(),
             bond: h,
+            g_node: g,
             s_status: [UNKNOWN; 3],
             stored_status: [UNKNOWN; 2],
             flags: 0,

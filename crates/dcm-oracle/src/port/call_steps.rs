@@ -15,7 +15,7 @@ use dcm_core::system::autodim::MaskRequest;
 use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
-use dcm_core::system::nodes::{DNode, GNode};
+use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::old_transform::OldTransformForm;
 use dcm_core::system::queries::Walked;
 use dcm_types::enums::{BsStatus, ConicStatus, EvaluationType, SolvingMode, UndoMode};
@@ -130,8 +130,8 @@ fn unwritten(count: usize) -> Value {
 enum Dimension {
     /// A dimension node from `add_d`
     D(Id<DNode>),
-    /// A radius node from `add_r`. The bindings of the port have no path for it
-    R,
+    /// A radius node from `add_r`. Most bindings of the port have no path for it
+    R(Id<RNode>),
 }
 
 /// The typed arguments of one call, in the sequence of the arguments of the step.
@@ -164,7 +164,7 @@ impl Args<'_> {
             Some(Arg::Null) => Ok(None),
             _ => match self.dimension(index)? {
                 Dimension::D(d) => Ok(Some(d)),
-                Dimension::R => Err(format!("{} of an r node has no port", self.function)),
+                Dimension::R(_) => Err(format!("{} of an r node has no port", self.function)),
             },
         }
     }
@@ -398,7 +398,7 @@ impl PortPlay {
                 .map(|arg| match arg {
                     Arg::Node(id) => match self.nodes.get(id) {
                         Some(PortNode::D(Some(d))) => Some(Dimension::D(*d)),
-                        Some(PortNode::R(Some(_))) => Some(Dimension::R),
+                        Some(PortNode::R(Some(r))) => Some(Dimension::R(*r)),
                         _ => None,
                     },
                     _ => None,
@@ -953,10 +953,16 @@ impl PortPlay {
                 })
             }
             "DCM_help_parameters" => {
-                let Dimension::D(d) = typed.dimension(0)? else {
-                    return Err("DCM_help_parameters of an r node has no port (task B.3)".to_owned());
+                let d = match typed.dimension(0)? {
+                    Dimension::D(d) => dcm_core::system::curves::HelpDimension::D(d),
+                    Dimension::R(r) => dcm_core::system::curves::HelpDimension::R(r),
                 };
-                Box::new(move |s| s.help_parameters(dcm_core::system::curves::HelpDimension::D(d)))
+                // The original writes the two values, also an unset stack value for an end with no help object, thus
+                // the log gives 1 for each of them (`Param::OutWritten`).
+                Box::new(move |s| {
+                    let (result, _) = s.help_parameters(d);
+                    Ok((vec![Value::doubles(&[1.0, 1.0])], Some(Value::Int(result.into()))))
+                })
             }
             "DCM_spline_parameter_limits" => {
                 let g = typed.node(0)?;
