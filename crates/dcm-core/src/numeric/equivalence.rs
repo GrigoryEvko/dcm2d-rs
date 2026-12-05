@@ -649,12 +649,13 @@ impl<F: Application> System<F> {
     ///
     /// The offset data (slot 96) of each node of the slice is the base, which gives `false`.
     ///
-    /// A fixed neighbour `j` that is not a geometry goes to `remove_fixed_no_geometry_equivalence_with` (0xabf240).
+    /// A fixed neighbour `j` that is not a geometry goes to `remove_fixed_no_geometry_equivalence_with` (0xabf240), and
+    /// a set `j` (the type bits 0x4000380) goes to [`Self::remove_fixed_set_equivalence_with`].
     ///
     /// # Panics
     ///
-    /// For a set at `j` (`remove_fixed_set_equivalence_with`, 0xab6d20), the walk of step 6 (the port keeps no member
-    /// list of a set), and an equal size of one identity class at `j` (`equal_equal_scalar`).
+    /// For the walk of step 6 (the port keeps no member list of a set here), and an equal size of one identity class
+    /// at `j` (`equal_equal_scalar`).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
@@ -662,11 +663,10 @@ impl<F: Application> System<F> {
             self.remove_fixed_no_geometry_equivalence_with(s, j, start);
             return;
         }
-        assert!(
-            bits & SET_TYPE_BITS == 0,
-            "remove_fixed_set_equivalence_with (0xab6d20) of remove_fixed_equivalence_with (0xabf460) needs the member \
-             list (slot 26) of a set"
-        );
+        if bits & SET_TYPE_BITS != 0 {
+            self.remove_fixed_set_equivalence_with(s, j, start);
+            return;
+        }
         let a_angle = self.subdiagram_angle_component(s, a);
         for k in start..s.fixed.len() {
             let b = s.fixed[k].node;
@@ -743,6 +743,53 @@ impl<F: Application> System<F> {
                     !comp_owned(&s.fixed[k], c),
                     "the member list (slot 26) of a set in remove_fixed_equivalence_with (0xabf460) is not in the port"
                 );
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::remove_fixed_set_equivalence_with(record, start)` (0xab6d20) of the set `a` of the fixed
+    /// neighbour `j`. O(m·f·n) in the members of `a`, the fixed neighbours from `start`, and the members of a set
+    /// neighbour.
+    ///
+    /// The owner O is `*ng_comp(j, c)` with c the angle component of `a` ([`Self::subdiagram_angle_component`], 2 for
+    /// a set). For each member M of `a` (the member list, slot 26, from the head) that is angular
+    /// (`an_angular_geometry(false)`), each fixed neighbour `k` from `start` with the node `b` and the angle component
+    /// e of `b` (−1 gives the component 0, as `ng_comp` does):
+    ///
+    /// - A set `b` (the type bits 0x4000380) that owns e: the first member N of `b` with active bonds (the count +16
+    ///   of the list +168) that is angular and parallel (`parallel(M, N)`, +148) or perpendicular
+    ///   (`perpendicular(M, N)`) to M gives the component e of `k` the owner O.
+    /// - Else, if `b` is angular, owns e, and `parallel(M, b)` or `perpendicular(b, M)`, the component e of `k` gets
+    ///   the owner O.
+    ///
+    /// The function does not test the type bits 0xA703800 of `b`, and it reads the owner O again for each change.
+    pub fn remove_fixed_set_equivalence_with(&self, s: &mut Subdiagram, j: usize, start: usize) {
+        let a = s.fixed[j].node;
+        let component = |c: i32| usize::try_from(c).unwrap_or(usize::MAX);
+        let c = component(self.subdiagram_angle_component(s, a));
+        for m in self.set_members(a) {
+            if !self.an_angular_geometry(m) {
+                continue;
+            }
+            for k in start..s.fixed.len() {
+                let b = s.fixed[k].node;
+                let e = component(self.subdiagram_angle_component(s, b));
+                let moves = if self.geometry(b).type_bit & SET_TYPE_BITS != 0 {
+                    comp_owned(&s.fixed[k], e)
+                        && self.set_members(b).into_iter().any(|n| {
+                            self.g_nodes[n].bond_counts.0[0] != 0
+                                && self.an_angular_geometry(n)
+                                && (self.same_parallel_class(m, n) || self.perpendicular_classes(m, n))
+                        })
+                } else {
+                    self.an_angular_geometry(b)
+                        && comp_owned(&s.fixed[k], e)
+                        && (self.same_parallel_class(m, b) || self.perpendicular_classes(b, m))
+                };
+                if moves {
+                    let owner = comp_owner(&s.fixed[j], c);
+                    set_comp_owner(s, Record::Fixed(k), e, owner);
+                }
             }
         }
     }
