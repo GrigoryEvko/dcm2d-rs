@@ -94,6 +94,7 @@ impl<F: Application> System<F> {
             fixed_member: None,
             scaling_centre: 1,
             scaling_centre_geometry: AppPtr::NULL,
+            deduced_centre: None,
             direction: None,
             app_members: Vec::new(),
         }));

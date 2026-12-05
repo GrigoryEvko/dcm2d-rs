@@ -178,21 +178,9 @@ impl<F: Application> System<F> {
     /// and the size of the application `a1`, the class merge, and the root of the new d node. O(n) in the nodes
     /// of the class walk.
     ///
-    /// # Panics
-    ///
-    /// For two sizes of the type `NUMBER`: slot 51 (`initialise`) of the new COINCIDENT activates it, and the root
-    /// of two scalar freedoms (`rigid_set_g_root`) reads a geometry cache that an equal size does not have in the
-    /// port (task B.4).
+    /// Slot 51 (`initialise`) of the new COINCIDENT activates it. Its slot 60 (`set_root_number`) calls no root
+    /// function, because the two ends are equal sizes (refer to [`Self::set_root_number`]).
     fn make_equal_external(&mut self, this: Id<GNode>, a1: Id<GNode>, relation: i32) -> Id<DNode> {
-        let number = |s: &Self, g: Id<GNode>| s.geometry(g).kind == crate::model::kinds::GeometryKind::NUMBER;
-        if number(self, this) && number(self, a1) {
-            not_in_slice(
-                "the IDENTICAL of two equal sizes in DCM2_equal_dist::make_equal (make_constraint, the root of two \
-                 scalar freedoms)",
-                0x5f_12d0,
-                "B.4",
-            );
-        }
         let p = self.partition_of(this);
         let list = self.partitions[p].system_dimensions;
         let d = self.make_identical(p, this, a1, list);
@@ -641,6 +629,20 @@ mod tests {
             [2, 2, 2, 10],
             "the walk goes along the COINCIDENT d nodes in the two directions, and not along a DISTANCE"
         );
+    }
+
+    /// The COINCIDENT of two equal sizes gets no root: slot 60 (`set_root_number`) returns before the root function,
+    /// which reads a geometry cache that an equal size does not have.
+    #[test]
+    fn the_coincident_of_two_equal_sizes_gets_no_root() {
+        let (mut s, _, _) = two_equal_distances();
+        let p = s.main;
+        let [a, b] = [5, 6].map(|class| s.new_equal_dist(p, class));
+        let list = s.partitions[p].system_dimensions;
+        let d = s.make_unpruned_constraint(a, b, ConstraintKind::COINCIDENT, list);
+        let roots = (s.d_nodes[d].data.root(0), s.d_nodes[d].data.root(1));
+        s.set_root_number(d);
+        assert_eq!((s.d_nodes[d].data.root(0), s.d_nodes[d].data.root(1)), roots);
     }
 
     #[test]
