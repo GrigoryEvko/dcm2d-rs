@@ -794,23 +794,6 @@ impl<F: Application> System<F> {
         outcome
     }
 
-    /// `dimension_system::old_transform_and_evaluate` (0x3a6460, 0x3a6910, 0x3a6e80): the drag of the previous
-    /// interface, with one transform for all listed geometries or one for each. The five C functions
-    /// `DCM_old_transform_and_evaluate`, `…2`, `…3`, `…_mode`, and `DCM_old_transform_and_eval2_mode` call it.
-    ///
-    /// # Panics
-    ///
-    /// Always: `DCM2_idim_sys_manager::old_transform_and_evaluate` (0x69c090, 0x69c5d0, 0x69cb20) has no port. Its
-    /// partition path (`DCM2_idimension_system::old_transform_and_evaluate`, 0x439160 and 0x439370, which gives the
-    /// dragging transformations to the drag) comes with task T.4.
-    pub fn old_transform_and_evaluate(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
-        panic!(
-            "DCM2_idim_sys_manager::old_transform_and_evaluate (0x69c5d0) for {} nodes in the mode {mode:?} comes with \
-             task T.4",
-            nodes.len()
-        )
-    }
-
     /// `DCM2_idimension_system::empty()` (0x63c270): `true` if each node list of the partition is empty. The port
     /// keeps the unknown, the resolved, the unresolved, the dimension, the system dimension, the radius, the system
     /// radius, and the e node list. The other lists (+64, +96, +200, +208) are empty in the port. O(1).

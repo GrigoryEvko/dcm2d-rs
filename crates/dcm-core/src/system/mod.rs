@@ -104,6 +104,7 @@ mod normal_help;
 mod normal_rules;
 pub mod offset;
 mod offset_rules;
+pub mod old_transform;
 pub mod order;
 pub mod output;
 pub mod p_node;
@@ -611,7 +612,8 @@ impl Partition {
             bias_propagated: false,
             unambiguous_watermark: false,
             eqd_resolution_issues: false,
-            jiggle_mode: false,
+            // The constructor (0x63ed40) writes the word 256 at +2785: +2785 is 0 and +2786 is 1.
+            jiggle_mode: true,
             radii: None,
             jiggler: jiggle::Jiggler::new(10),
             second_jiggler: None,

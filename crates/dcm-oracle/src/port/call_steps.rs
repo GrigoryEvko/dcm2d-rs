@@ -16,6 +16,7 @@ use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::{DNode, GNode};
+use dcm_core::system::old_transform::OldTransformForm;
 use dcm_core::system::queries::Walked;
 use dcm_types::enums::{BsStatus, ConicStatus, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
@@ -547,19 +548,50 @@ impl PortPlay {
             | "DCM_old_transform_and_eval2_mode"
             | "DCM_old_transform_and_evaluate3" => {
                 let nodes = typed.nodes(0)?;
-                let mode = match name {
-                    "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate2" => {
-                        SolvingMode::MinimumMoveSolve
-                    }
-                    "DCM_old_transform_and_evaluate3" => typed.mode(5)?,
-                    _ => typed.mode(4)?,
+                let one = matches!(
+                    name,
+                    "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate_mode"
+                );
+                let form = match name {
+                    _ if one => OldTransformForm::One,
+                    "DCM_old_transform_and_evaluate3" => OldTransformForm::EachWithTypes,
+                    _ => OldTransformForm::Each,
                 };
+                let matrices = if one {
+                    vec![typed.matrix(1)?; nodes.len()]
+                } else {
+                    typed.matrices(1)?.to_vec()
+                };
+                let values = typed.doubles(2)?;
+                let (transformations, option, mode) = match name {
+                    "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate2" => (
+                        Vec::new(),
+                        typed.enumeration(3, "DCM_dragging_option")?,
+                        SolvingMode::MinimumMoveSolve,
+                    ),
+                    "DCM_old_transform_and_evaluate3" => (
+                        typed.enumerations(3, "DCM_dragging_transformation")?,
+                        typed.enumeration(4, "DCM_dragging_option")?,
+                        typed.mode(5)?,
+                    ),
+                    _ => (Vec::new(), typed.enumeration(3, "DCM_dragging_option")?, typed.mode(4)?),
+                };
+                // The scenario gives each array in full, thus no entry is null.
+                let drags: Vec<Drag> = (0..nodes.len())
+                    .map(|i| Drag {
+                        node: nodes[i],
+                        matrix: matrices[i],
+                        value: values[i],
+                        transformation: transformations.get(i).copied().unwrap_or(0),
+                    })
+                    .collect();
                 Box::new(move |s| {
-                    let result = s.old_transform_and_evaluate(nodes, mode);
-                    // TODO(task T.4): the dragging result of the old transform, which the core does not give yet. The
-                    // core stops before this line.
-                    let failed = ffi::DCM_dragging_result::from(dcm_types::enums::DraggingResult::Failed).0;
-                    Ok((vec![Value::Int(failed.into())], evaluation(result)))
+                    let (all, outcome) = s.old_transform_and_evaluate(&drags, form, true, option, mode);
+                    let outcome = ffi::DCM_dragging_result::from(outcome).0;
+                    Ok((
+                        vec![Value::Int(outcome.into())],
+                        Some(Value::Int(i32::from(all).into())),
+                    ))
                 })
             }
             "DCM_enquire_transform"

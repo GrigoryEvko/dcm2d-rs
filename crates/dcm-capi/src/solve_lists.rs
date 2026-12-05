@@ -1,7 +1,8 @@
 //! The C functions that solve with a list of g nodes, a list of partitions, or the previous interface:
 //! `DCM_evaluate_mode`, `DCM_evaluate_sr`, `DCM_evaluate_partitions`, `DCM_re_evaluate_mode`, `DCM_re_evaluate_sr`,
 //! `DCM_re_evaluate_partitions`, the three `DCM_old_re_evaluate` forms, `DCM_next_re_evaluate_type_mode`,
-//! `DCM_undo_evaluation_partitions`, and `DCM_dynamic_evaluate_partitionsg`.
+//! `DCM_undo_evaluation_partitions`, `DCM_dynamic_evaluate_partitionsg`, and the five `DCM_old_transform_and_evaluate`
+//! forms.
 //!
 //! Each C function of the original is one call of a method of `dimension_system`, and the method calls the manager.
 //! The functions of this module convert the C arrays to the nodes of the core and call the methods of the core with
@@ -16,6 +17,7 @@ use dcm_core::system::System;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::GNode;
+use dcm_core::system::old_transform::OldTransformForm;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
@@ -422,26 +424,97 @@ pub unsafe extern "C" fn DCM_move_and_evaluate(
     unsafe { with_system(ds, NAME, ffi::DCM_m_and_e_outcome(0), work) }
 }
 
-/// `dimension_system::old_transform_and_evaluate` (0x3a6460, 0x3a6910, 0x3a6e80) for the C function `name`. Refer to
-/// `System::old_transform_and_evaluate` of the core, which stops with a named panic.
+/// The C arguments of an old transform call: the nodes, the transforms, the values, and the dragging
+/// transformations of the form [`OldTransformForm::EachWithTypes`].
+struct OldTransformArrays {
+    /// The count of the g nodes
+    n: c_int,
+    /// The g nodes
+    gns: *mut *mut ffi::g_node,
+    /// The one transform of [`OldTransformForm::One`], else null
+    mat: *mut [f64; 3],
+    /// The transform of each g node for the other forms, else null
+    mats: *mut *mut [f64; 3],
+    /// The value of each g node, or null
+    values: *mut f64,
+    /// The dragging transformation of each g node for [`OldTransformForm::EachWithTypes`], else null
+    transformations: *mut ffi::DCM_dragging_transformation,
+}
+
+/// `dimension_system::old_transform_and_evaluate` (0x3a6460, 0x3a6910, 0x3a6e80) for the C function `name`: the
+/// drags of the C arrays, then `System::old_transform_and_evaluate` of the core. The result is 1 if each counted
+/// partition used its plan again, else 0. The dragging result gets `DCM_DRAG_FAILED` first, thus a failed system gives
+/// that result.
+///
+/// A null value array gives the type 9 to each drag (0x439160). The port has no path for a null transform, thus it
+/// stops the process.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library. If `n` is more than 0, `gns` must point to `n` live g nodes of it.
+/// `ds` must be a live system of this library. If `arrays.n` is more than 0, `arrays.gns` must point to `n` live g
+/// nodes of it, the transforms of the form must have three rows of three values, and each other array that is not
+/// null must have `n` entries. A `dragging_result` that is not null must be writable.
 unsafe fn old_transform(
     ds: *mut ffi::dimension_system,
     name: &str,
-    n: c_int,
-    gns: *mut *mut ffi::g_node,
+    form: OldTransformForm,
+    arrays: &OldTransformArrays,
+    dragging_option: ffi::DCM_dragging_option,
+    dragging_result: *mut ffi::DCM_dragging_result,
     mode: ffi::DCM_solving_mode,
 ) -> c_int {
     let work = |system: &mut System<CApp>| {
         // SAFETY: the caller guarantees `n` live g nodes at `gns`.
-        let nodes = unsafe { listed(system, name, n, gns) };
-        ffi::DCM_evaluation_type::from(system.old_transform_and_evaluate(&nodes, solving_mode(name, mode))).0
+        let nodes = unsafe { listed(system, name, arrays.n, arrays.gns) };
+        let read = |matrix: *mut [f64; 3], i: usize| {
+            if matrix.is_null() {
+                fatal(
+                    name,
+                    &format!("the transform of the drag {i} is null, and the port has no path for it"),
+                );
+            }
+            // SAFETY: the caller guarantees three rows of three values at a transform that is not null.
+            unsafe { matrix.cast::<[[f64; 3]; 3]>().read_unaligned() }
+        };
+        let drags: Vec<Drag> = (0..nodes.len())
+            .map(|i| {
+                let matrix = if form == OldTransformForm::One {
+                    read(arrays.mat, i)
+                } else {
+                    // SAFETY: the caller guarantees `n` readable pointers at `mats`.
+                    read(unsafe { elements(name, "matrices", arrays.mats, arrays.n)[i] }, i)
+                };
+                // SAFETY: a value array that is not null has `n` readable values, as the caller guarantees.
+                let value = (!arrays.values.is_null()).then(|| unsafe { arrays.values.add(i).read_unaligned() });
+                let transformation = if form == OldTransformForm::EachWithTypes {
+                    // SAFETY: the caller guarantees `n` readable entries at `transformations`.
+                    unsafe { elements(name, "dragging transformations", arrays.transformations, arrays.n)[i].0 }
+                } else {
+                    0
+                };
+                Drag {
+                    node: nodes[i],
+                    matrix,
+                    value: value.unwrap_or(0.0),
+                    transformation,
+                }
+            })
+            .collect();
+        let values = !arrays.values.is_null();
+        let (all, outcome) =
+            system.old_transform_and_evaluate(&drags, form, values, dragging_option.0, solving_mode(name, mode));
+        // SAFETY: the caller guarantees that a pointer that is not null is writable.
+        if let Some(out) = unsafe { dragging_result.as_mut() } {
+            *out = outcome.into();
+        }
+        c_int::from(all)
     };
+    // SAFETY: the caller guarantees that a pointer that is not null is writable.
+    if let Some(out) = unsafe { dragging_result.as_mut() } {
+        *out = DraggingResult::Failed.into();
+    }
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, name, ABORTED.0, work) }
+    unsafe { with_system(ds, name, 0, work) }
 }
 
 /// `DCM_old_transform_and_evaluate(ds, n, gns, mat, values, option, &result)` (0x39ad20):
@@ -460,10 +533,28 @@ pub unsafe extern "C" fn DCM_old_transform_and_evaluate(
     dragging_option: ffi::DCM_dragging_option,
     dragging_result: *mut ffi::DCM_dragging_result,
 ) -> c_int {
-    let _ = (mat, values, dragging_option, dragging_result);
+    let arrays = OldTransformArrays {
+        n,
+        gns,
+        mat,
+        mats: core::ptr::null_mut(),
+        values,
+        transformations: core::ptr::null_mut(),
+    };
     let mode = ffi::DCM_solving_mode::from(SolvingMode::MinimumMoveSolve);
+    let name = "DCM_old_transform_and_evaluate";
     // SAFETY: the caller obeys the contract of the function.
-    unsafe { old_transform(ds, "DCM_old_transform_and_evaluate", n, gns, mode) }
+    unsafe {
+        old_transform(
+            ds,
+            name,
+            OldTransformForm::One,
+            &arrays,
+            dragging_option,
+            dragging_result,
+            mode,
+        )
+    }
 }
 
 /// `DCM_old_transform_and_evaluate_mode(ds, n, gns, mat, values, option, &result, mode)` (0x39ad40):
@@ -483,9 +574,27 @@ pub unsafe extern "C" fn DCM_old_transform_and_evaluate_mode(
     dragging_result: *mut ffi::DCM_dragging_result,
     solving_mode: ffi::DCM_solving_mode,
 ) -> c_int {
-    let _ = (mat, values, dragging_option, dragging_result);
+    let arrays = OldTransformArrays {
+        n,
+        gns,
+        mat,
+        mats: core::ptr::null_mut(),
+        values,
+        transformations: core::ptr::null_mut(),
+    };
+    let name = "DCM_old_transform_and_evaluate_mode";
     // SAFETY: the caller obeys the contract of the function.
-    unsafe { old_transform(ds, "DCM_old_transform_and_evaluate_mode", n, gns, solving_mode) }
+    unsafe {
+        old_transform(
+            ds,
+            name,
+            OldTransformForm::One,
+            &arrays,
+            dragging_option,
+            dragging_result,
+            solving_mode,
+        )
+    }
 }
 
 /// `DCM_old_transform_and_evaluate2(ds, n, gns, mats, values, option, &result)` (0x39ad50):
@@ -505,10 +614,28 @@ pub unsafe extern "C" fn DCM_old_transform_and_evaluate2(
     dragging_option: ffi::DCM_dragging_option,
     dragging_result: *mut ffi::DCM_dragging_result,
 ) -> c_int {
-    let _ = (mats, values, dragging_option, dragging_result);
+    let arrays = OldTransformArrays {
+        n,
+        gns,
+        mat: core::ptr::null_mut(),
+        mats,
+        values,
+        transformations: core::ptr::null_mut(),
+    };
     let mode = ffi::DCM_solving_mode::from(SolvingMode::MinimumMoveSolve);
+    let name = "DCM_old_transform_and_evaluate2";
     // SAFETY: the caller obeys the contract of the function.
-    unsafe { old_transform(ds, "DCM_old_transform_and_evaluate2", n, gns, mode) }
+    unsafe {
+        old_transform(
+            ds,
+            name,
+            OldTransformForm::Each,
+            &arrays,
+            dragging_option,
+            dragging_result,
+            mode,
+        )
+    }
 }
 
 /// `DCM_old_transform_and_eval2_mode(ds, n, gns, mats, values, option, &result, mode)` (0x39ad70):
@@ -528,9 +655,27 @@ pub unsafe extern "C" fn DCM_old_transform_and_eval2_mode(
     dragging_result: *mut ffi::DCM_dragging_result,
     solving_mode: ffi::DCM_solving_mode,
 ) -> c_int {
-    let _ = (mats, values, dragging_option, dragging_result);
+    let arrays = OldTransformArrays {
+        n,
+        gns,
+        mat: core::ptr::null_mut(),
+        mats,
+        values,
+        transformations: core::ptr::null_mut(),
+    };
+    let name = "DCM_old_transform_and_eval2_mode";
     // SAFETY: the caller obeys the contract of the function.
-    unsafe { old_transform(ds, "DCM_old_transform_and_eval2_mode", n, gns, solving_mode) }
+    unsafe {
+        old_transform(
+            ds,
+            name,
+            OldTransformForm::Each,
+            &arrays,
+            dragging_option,
+            dragging_result,
+            solving_mode,
+        )
+    }
 }
 
 /// `DCM_old_transform_and_evaluate3(ds, n, gns, mats, values, transformations, option, &result, mode)` (0x39ad80):
@@ -552,9 +697,17 @@ pub unsafe extern "C" fn DCM_old_transform_and_evaluate3(
     dragging_result: *mut ffi::DCM_dragging_result,
     solving_mode: ffi::DCM_solving_mode,
 ) -> c_int {
-    let _ = (mats, values, dragging_transformation, dragging_option, dragging_result);
+    let arrays = OldTransformArrays {
+        n,
+        gns,
+        mat: core::ptr::null_mut(),
+        mats,
+        values,
+        transformations: dragging_transformation,
+    };
+    let (name, form) = ("DCM_old_transform_and_evaluate3", OldTransformForm::EachWithTypes);
     // SAFETY: the caller obeys the contract of the function.
-    unsafe { old_transform(ds, "DCM_old_transform_and_evaluate3", n, gns, solving_mode) }
+    unsafe { old_transform(ds, name, form, &arrays, dragging_option, dragging_result, solving_mode) }
 }
 
 /// `DCM_dynamic_evaluate_partitionsg(ds, n1, partitions, n2, gns, mats, values, dragging_transformation,
