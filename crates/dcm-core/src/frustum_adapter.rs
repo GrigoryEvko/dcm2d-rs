@@ -719,9 +719,20 @@ impl<F: Application> AppFrustum<F> {
 
 /// The callbacks of [`HelpParameters`].
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::dimension_parameter` (0x545cc0): `( %d %g )`, then `( %d %g ) : t`.
     pub(crate) fn dimension_parameter(&self, d: AppPtr, g: AppPtr) -> f64 {
-        self.unported("DCM_dimension_parameter");
-        self.app.dimension_parameter(d, g)
+        let mut call = self.frustum("DCM_dimension_parameter");
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(d.addr()).pointer(g.addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "dimension_parameter");
+        let t = self.app.dimension_parameter(d, g);
+        call.line(|l| {
+            write(l);
+            l.returning().double(t);
+        });
+        t
     }
 
     pub(crate) fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
@@ -769,9 +780,10 @@ impl<F: Application> AppFrustum<F> {
         self.app.parametric_period(g)
     }
 
+    /// `DCM2_application_frustum::parametric_direction` (0x5442c0): `( %out %g )`, then `( &( x y ) %g )`, as
+    /// `DCM_point_point`.
     pub(crate) fn parametric_direction(&self, g: AppPtr) -> [f64; 2] {
-        self.unported("DCM_parametric_direction");
-        self.app.parametric_direction(g)
+        self.vector_out("DCM_parametric_direction", g, || self.app.parametric_direction(g))
     }
 
     pub(crate) fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
@@ -1026,9 +1038,16 @@ impl<F: Application> AppFrustum<F> {
 
 /// The callbacks of [`Equations`].
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::variable_start_value` (0x546490): `( %v )`, then `( %v ) : value`.
     pub(crate) fn variable_start_value(&self, v: AppPtr) -> f64 {
-        self.unported("DCM_variable_start_value");
-        self.app.variable_start_value(v)
+        self.one_pointer(
+            "DCM_variable_start_value",
+            v,
+            || self.app.variable_start_value(v),
+            |l, &value| {
+                l.double(value);
+            },
+        )
     }
 
     /// Measured in a COMSOL journal: `DCM_variable_dist_start_sign ( %v )`, the comment of the default, then

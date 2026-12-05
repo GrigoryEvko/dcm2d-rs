@@ -46,6 +46,7 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_add_spline_g", &[2]),
     ("DCM_spline_evaluator", &[4]),
     ("DCM_dynamic_evaluateg", &[5]),
+    ("DCM_parametric_direction", &[0]),
     ("DCM_measured_value", &[1]),
     ("DCM_enquire_winding_angle", &[1]),
 ];
