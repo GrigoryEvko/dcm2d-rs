@@ -722,8 +722,12 @@ impl<F: Application> System<F> {
             self.set_g_status(g, RESOLVED);
         }
         self.update_rigid_splines_and_conics(p);
+        // The two list walks (`DCM2_g_node_list::reset_geometry_for_compute`, 0x728670, and `reset_positioned`,
+        // 0x727e10) also walk the member list of a set, after the set (slot 26 of each node gives the list), as in
+        // `reset_for_compute`. Measured with `gdb` in the wide model 8557: each drag resets the members of a scalable
+        // set, and a split child in the set gets slot 1 = inverse(slot 0) in the state 4.
         for list in [resolved, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 self.reset_geometry_for_compute(g);
                 self.reset_positioned(g);
             }

@@ -13,11 +13,12 @@ use dcm_types::enums::{MAndEOutcome, SolvingMode};
 use super::manager::Move;
 use super::nodes::GNode;
 use super::{Partition, System};
+use crate::construct::geometry::ViewContext;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
-use crate::model::view::ApplyState;
+use crate::model::view::{ApplyState, TransformSlots};
 use crate::options::keys;
 use crate::system::refresh::ManagerCall;
 
@@ -682,16 +683,37 @@ impl<F: Application> System<F> {
         if view.state.0 == 0 {
             view.state = ApplyState(1);
         }
+        let r = &self.globals.resolutions;
+        if matches!(kind.0, 7..=10) {
+            // A set has no cached value: `identical` (0x5c35e0) of the types 7 to 10 is `same_transform(copy,
+            // geometry, L, A)` (0x5c1070).
+            let slots = self.geometry(g).slots;
+            let mut copy = slots;
+            copy.apply(view.state, t, false, view.angular, view.epsilon, view.renorm);
+            return self.same_transform(&copy, &slots, &view);
+        }
         let geometry = self.bond_geometry(g);
         let mut copy = geometry;
         copy.copy = true;
         copy.apply_transform(t, &view);
-        let r = &self.globals.resolutions;
         if comp.0 != 512 {
             return crate::construct::identical::identical(&copy, &geometry, r.linear, r.angular, false, &view);
         }
         let (p, q) = (copy.value(&view), geometry.value(&view));
         r.linear > (p - q).length()
+    }
+
+    /// `DCM2_geometry::same_transform(a, b, L, A)` (0x5c1070), the `identical` (0x5c35e0) of two sets (the types 7 to
+    /// 10), with the transform slots of the two geometries. O(1).
+    ///
+    /// T1 and T2 are the transforms of `a` and `b` in the state of `view`. T2 becomes `inverse(T2, E)`, then `T1 ∘ T2`
+    /// (`apply` with A and E). The result is `am_i_identity(T2, A, L)`.
+    fn same_transform(&self, a: &TransformSlots, b: &TransformSlots, view: &ViewContext) -> bool {
+        let r = &self.globals.resolutions;
+        let t1 = a.read(view.state, view.angular, view.epsilon);
+        let mut t2 = b.read(view.state, view.angular, view.epsilon).inverse(r.relative);
+        t1.compose_onto(&mut t2, r.angular, r.relative, false);
+        t2.am_i_identity(r.angular, r.linear)
     }
 
     /// `true` if `DCM2_temp_move_transforms::apply_to(g)` (0x6ff650) of a type class with the byte +2537 clear changes
@@ -976,11 +998,12 @@ impl<F: Application> System<F> {
     /// transform, and it must be identical to the geometry (`DCM2_geometry::identical(geometry, copy, L, A, false)`,
     /// [`crate::construct::identical::identical`]). A line, and a node whose offset base has the alias 3 (an
     /// ellipse), also need the same sense of the direction: `A > d · e` gives `false`. The first entry that is not
-    /// identical ends the walk with `false`.
+    /// identical ends the walk with `false`. A set (the types 7 to 10) has no cached value: its `identical` is
+    /// `same_transform` (0x5c1070) of the slots of the geometry and of the copy.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, a circle, or an ellipse (task B.3).
+    /// For a geometry that is not a point, a line, a circle, an ellipse, or a set (task B.3).
     pub fn solved_exactly(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         if q.move_inexact {
@@ -996,6 +1019,25 @@ impl<F: Application> System<F> {
                 continue;
             }
             let kind = self.geometry(g).kind;
+            if matches!(kind.0, 7..=10) {
+                // A set: `identical` (0x5c35e0) is `same_transform(geometry, copy, L, A)` (0x5c1070).
+                let slots = self.geometry(g).slots;
+                let inverse = slots.read(view.state, view.angular, view.epsilon).inverse(r.relative);
+                let mut copy = slots;
+                copy.apply(view.state, &inverse, false, view.angular, view.epsilon, view.renorm);
+                copy.apply(
+                    view.state,
+                    &changes.transforms[i],
+                    false,
+                    view.angular,
+                    view.epsilon,
+                    view.renorm,
+                );
+                if !self.same_transform(&slots, &copy, &view) {
+                    return false;
+                }
+                continue;
+            }
             if !matches!(kind.0, 0..=3 | 12) {
                 not_ported("DCM2_geometry::identical of solved_exactly", 0x70_0550, "B.3");
             }

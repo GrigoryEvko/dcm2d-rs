@@ -33,6 +33,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
+use crate::model::view::TransformSlots;
 use crate::system::System;
 use crate::system::compute::ln_projected_point;
 use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
@@ -543,6 +544,40 @@ impl<F: Application> System<F> {
             kind => panic!("DCM2_t_make_identical (0xb20bb0) of the type {kind} is not in the slice"),
         }
         t
+    }
+
+    /// `DCM2_t_make_identical(a, b, T, false)` (0xb20bb0) from the identity for a set `a` (the types 7 to 10), with
+    /// `b` the transform slots of the other geometry (for example a copy of a state cache). A set has no cached value,
+    /// thus only the transforms count. O(1).
+    ///
+    /// - The types 8 and 9: `gm_aligner_wrapper::uni_scalable_sets` (0xb20990): T is
+    ///   `DCM2_transform_generator::aniso_trf_to_equalise(Ta, Tb, A, E)` (0xb29f90), that is `Tb ∘ inverse(Ta, E)`
+    ///   (`apply` with A and E), with Ta and Tb the transforms of the present state.
+    /// - The type 10: `any_sets(T, a, b, true)` (0xb20930, `gm_align_sets` of the module `split_marker`).
+    ///
+    /// # Panics
+    ///
+    /// For a scalable set (the type 7): `DCM2_t_make_scale_equal` comes before `any_sets` (task B.5).
+    #[must_use]
+    pub fn t_make_identical_set(&self, a: Id<GNode>, b: &TransformSlots) -> Transform2d {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let kind = self.geometry(a).kind;
+        let slots = self.geometry(a).slots;
+        match kind.0 {
+            8 | 9 => {
+                let ta = slots.read(view.state, view.angular, view.epsilon);
+                let tb = b.read(view.state, view.angular, view.epsilon);
+                let mut t = ta.inverse(r.relative);
+                tb.compose_onto(&mut t, r.angular, r.relative, false);
+                t
+            }
+            10 => self.gm_align_sets(kind, &slots, b, true),
+            _ => panic!(
+                "DCM2_t_make_scale_equal of the type {} in DCM2_t_make_identical (0xb20bb0) comes with task B.5",
+                kind.0
+            ),
+        }
     }
 
     /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for two points or lines: `true` if the d node
