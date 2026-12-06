@@ -32,7 +32,7 @@
 //! direction. Their computes (`isotropic_compute` 0x83e800, `anisotropic_compute` 0x8409b0) solve the value of the
 //! loop dimension in one variable with `calculate_current_value` (0x838a20, for each edge
 //! `calculate_current_value_for_edge` 0x8373e0), which integrates along the edges (the line integrals of
-//! `DCM2_line_integral_computer`, one function for each edge kind). A rim with no such test goes into a subdiagram: the Newton loop has one
+//! `DCM2_line_integral_computer`, one function for each edge kind: refer to [`super::integrals`]). A rim with no such test goes into a subdiagram: the Newton loop has one
 //! `DCM2_pgm_loop_dimension_row` (constructor 0x6ddd20) for the hub, with `write_residual` (0x71e720) and
 //! `write_derivative` (0x718620). The status of the loop dimension goes to the application with slot 50 of the profile
 //! manager (`pgm.50`) before its `d_status`.

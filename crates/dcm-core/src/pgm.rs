@@ -32,6 +32,7 @@
 //!   list of the original is [`Pgm::order`].
 
 pub mod hub;
+pub mod integrals;
 pub mod interface;
 pub mod loops;
 pub mod manager;
