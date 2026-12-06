@@ -580,13 +580,15 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::just_angles()` (0xab8a00): `true` if each v record is a d node (slot 24, `a_d_node`) whose
     /// slot 204 (`angle(false)`, refer to `slot_204_angle`) is true or whose flag word +296 has bit 0. A subdiagram
     /// with no v record gives `true`. An r node record gives `false`, because its slot 24 is the base
-    /// `DCM2_node::a_d_node` (0x277030). O(m) in the v records.
+    /// `DCM2_node::a_d_node` (0x277030). An e record ([`Subdiagram::equations`]) also gives `false`: the v array of the
+    /// original (+64, +72) holds it with the d and r records. O(m) in the v records.
     #[must_use]
     pub fn just_angles(&self, s: &Subdiagram) -> bool {
-        s.v.iter().all(|r| match r.node {
-            VNode::D(d) => self.slot_204_angle(d) || self.d_nodes[d].flags & 1 != 0,
-            _ => false,
-        })
+        s.equations.is_empty()
+            && s.v.iter().all(|r| match r.node {
+                VNode::D(d) => self.slot_204_angle(d) || self.d_nodes[d].flags & 1 != 0,
+                _ => false,
+            })
     }
 
     /// `DCM2_subdiagram::calculate_if_internally_well_defined()` (0xaa8810): +361 becomes 1 if n plus the member

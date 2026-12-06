@@ -271,20 +271,52 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::never_splittable()` (0x9b30d0) in the slice. O(b) in the bonds of `g`.
     ///
-    /// 1. A bond with bit 0 of the v node word +228: only `DCM2_directed_d_node::initialise` (0x414ae0) sets the bit,
-    ///    and the slice has no directed d node. The radius bonds have the same test, and the port has no such bit.
+    /// 1. An active bond (the count +16 of the list +168, from the head) whose d node has the bit 0 of the v node word
+    ///    +228 (the d node depends on an inequality, `propagate_depends_on_inequality`, 0xb7f250) gives `true`. Then
+    ///    the same test on the r node of each active radius bond (the list +176, `DCM2_hr_node::radius_node`).
     /// 2. The offset trees (slot 26, slot 12 of the node data, `n_offsets`): the port has no offset geometry.
     /// 3. `split_pgm_loop_rim_node` of `g`.
     /// 4. `solving_for_foa` is false, thus a drag construction equivalence (`split_drag_construction_equivalence`)
     ///    gives `true`. Else a point with a constraint frame list (+344) can give `true`: the slice has no constraint
     ///    frame.
+    ///
+    /// Found in the session 180 of the profile `ineq`: the line of an angle with an inequality variable is never
+    /// splittable, thus `two_point_splittable` (0x9bf4f0) merges its component (measured with `gdb`: the original
+    /// calls `splittable_with` and then no other test).
     #[must_use]
     pub fn split_never_splittable(&self, g: Id<GNode>) -> bool {
+        let marked_bond = self
+            .split_active_bonds(g)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].depends_on_inequality);
+        if marked_bond || self.active_radius_bonds_depend_on_inequality(g) {
+            return true;
+        }
         if self.split_pgm_loop_rim_node(g) {
             return true;
         }
         let mut visited = vec![g];
         self.split_drag_construction_equivalence(g, &mut visited)
+    }
+
+    /// The radius test of `never_splittable` (0x9b30d0): an active radius bond of `g` (the count +16 of the list +176,
+    /// from the head) whose r node has the bit 0 of +228. O(k) in the radius bonds.
+    fn active_radius_bonds_depend_on_inequality(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return false;
+        };
+        let mut h = self.radius_bond_lists[list].head();
+        for _ in 0..node.radius_bond_counts.0[0] {
+            let Some(current) = h else {
+                break;
+            };
+            if self.r_nodes[self.radius_bonds[current].r_node].depends_on_inequality {
+                return true;
+            }
+            h = self.radius_bonds[current].links.next();
+        }
+        false
     }
 
     /// `get_splitting_equivalent(flag, stack)` (0x5ed990): `g` and each node that a chain of active splitting

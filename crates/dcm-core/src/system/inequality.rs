@@ -167,6 +167,83 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// `DCM2_variable_g_node::inequality_variable()` (0xb7e380): `true` if an active cf node of the cf list (+344) of
+    /// the public variable `v` belongs to an inequality e node (slot 160). O(t).
+    #[must_use]
+    pub fn inequality_variable(&self, v: Id<GNode>) -> bool {
+        self.is_public_variable(v)
+            && self
+                .active_cfs(v)
+                .into_iter()
+                .any(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[e].class.inequality()))
+    }
+
+    /// `DCM2_variable_g_node::simple_inequality_variable()` (0xb7ed30) of the public variable `v`. O(t).
+    ///
+    /// The cf list (+344) must have the count 2 (+16): one cf node of an inequality e node, and one other cf node (the
+    /// last of each kind in the walk from the head). Then by the owner of the other cf node:
+    ///
+    /// - A d node (slot 24): `true` if no end of the d node is an alias parametric.
+    /// - An e node (slot 32): `true` if each other term of the e node is a variable (slot 2472) that is not an
+    ///   inequality variable ([`Self::inequality_variable`]).
+    /// - An r node: `true`.
+    #[must_use]
+    pub fn simple_inequality_variable(&self, v: Id<GNode>) -> bool {
+        if !self.is_public_variable(v) {
+            return false;
+        }
+        let cfs = self.active_cfs(v);
+        if cfs.len() != 2 {
+            return false;
+        }
+        let mut inequality = None;
+        let mut other = None;
+        for cf in cfs {
+            match cf {
+                Cf::Equation(e) if self.e_nodes[e].class.inequality() => inequality = Some(cf),
+                _ => other = Some(cf),
+            }
+        }
+        let (Some(_), Some(other)) = (inequality, other) else {
+            return false;
+        };
+        match other {
+            Cf::Dimension(d) => {
+                let [h1, h2] = self.d_nodes[d].bonds;
+                !self.an_alias_parametric(self.bonds[h1].g_node) && !self.an_alias_parametric(self.bonds[h2].g_node)
+            }
+            Cf::Equation(e) => self.e_nodes[e]
+                .terms
+                .iter()
+                .filter(|term| term.variable != v)
+                .all(|term| self.is_public_variable(term.variable) && !self.inequality_variable(term.variable)),
+            Cf::Radius(_) => true,
+        }
+    }
+
+    /// Stop at the list +320 of `DCM2_subdiagram::list(v)` (0xaaa6c0): a variable of `variables` (the variable of the
+    /// cf node +128 of a d or r record, or the variables of the terms of an e record) that is a simple inequality
+    /// variable and a member of `s` (or the set of a member) gives the list +320, or no list in the diagnostic mode.
+    /// O(v·(t + g)).
+    ///
+    /// # Panics
+    ///
+    /// If a row goes to the list +320.
+    #[track_caller]
+    pub(crate) fn stop_at_simple_inequality_row_list(
+        &self,
+        s: &crate::numeric::subdiagram::Subdiagram,
+        variables: &[Id<GNode>],
+    ) {
+        let member = variables
+            .iter()
+            .any(|&v| self.simple_inequality_variable(v) && s.g.iter().any(|r| r.node == v));
+        assert!(
+            !member,
+            "the row list +320 of a simple inequality variable (DCM2_subdiagram::list, 0xaaa6c0) comes with task C.1lc"
+        );
+    }
+
     /// `DCM2_resolving_util::any_inequalities()` (0x923b50): `true` if the v node (+56) of a bond of the util has the
     /// bit 0 of +228. O(b) in the bonds of the util.
     #[must_use]
@@ -174,5 +251,64 @@ impl<F: Application> System<F> {
         u.bonds
             .iter()
             .any(|&h| self.d_nodes[self.bonds[h].d_node].depends_on_inequality)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+
+    use super::*;
+    use crate::numeric::subdiagram::Subdiagram;
+    use crate::options::keys;
+    use crate::system::e_node::EType;
+    use crate::system::test_app::TestApp;
+
+    /// Two free variables 2 and 3, the linear equation 4 (v2 − 2·v3), and the inequalities 8 and 9 (the type 2).
+    fn system() -> System<TestApp> {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().extend([(2, 1.0), (3, 5.0)]);
+        app.equations.insert(4, (0, 0.0));
+        app.equations.insert(8, (EType::INEQUALITY.0, 0.0));
+        app.equations.insert(9, (EType::INEQUALITY.0, 0.0));
+        app.coefficients.extend([(5, 1.0), (6, -2.0)]);
+        app.bounds.insert(8, (Some(0.0), None));
+        app.bounds.insert(9, (None, Some(4.0)));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let _ = s.globals.options.set_key(keys::BLOCK_OLD_INEQUALITIES, 0, || false);
+        s
+    }
+
+    /// `simple_inequality_variable` (0xb7ed30) needs two active cf nodes: one of an inequality, and one other. The
+    /// other variables of a linear equation must not be inequality variables.
+    #[test]
+    fn a_simple_inequality_variable_has_one_inequality_and_one_other_cf_node() {
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let v3 = s.add_free_variable(AppPtr::from_addr(3));
+        let e = s.add_equation(AppPtr::from_addr(4)).expect("a linear equation");
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e, v2), 1);
+        assert_eq!(s.add_term(AppPtr::from_addr(6), e, v3), 1);
+        assert!(!s.inequality_variable(v2) && !s.simple_inequality_variable(v2));
+        let a = s.add_equation(AppPtr::from_addr(8)).expect("an inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(10), a, v2), 1);
+        assert!(s.inequality_variable(v2) && s.simple_inequality_variable(v2));
+        // An inequality on v3 makes v3 an inequality variable, thus v2 is not simple.
+        let b = s.add_equation(AppPtr::from_addr(9)).expect("an inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(11), b, v3), 1);
+        assert!(!s.simple_inequality_variable(v2));
+    }
+
+    /// `just_angles` (0xab8a00) reads the e records of the v array: an e record is not a d node, thus the result is
+    /// `false` (found in the session 2447 of the profile `ineq`: a variable with two inequalities and no row).
+    #[test]
+    fn an_e_record_is_not_an_angle() {
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let a = s.add_equation(AppPtr::from_addr(8)).expect("an inequality");
+        let mut sub = Subdiagram::new(v2, false);
+        assert!(s.just_angles(&sub));
+        sub.equations.push(a);
+        assert!(!s.just_angles(&sub));
     }
 }

@@ -24,7 +24,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::params::SubResolvabilityParameters;
-use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
+use crate::numeric::subdiagram::{NO_EQUATION_ROW, NumericG, NumericV, Subdiagram};
 pub use query::LocalQuery;
 pub use walk::{LocalData, LocalV};
 
@@ -653,10 +653,14 @@ impl<F: Application> System<F> {
     /// 0xdf27a0, and a non-linear equation a `DCM2_nl_equation_row` (0x6da560). Each row has one active row
     /// (`n_active_rows`).
     ///
+    /// An inequality (slot 160, `inequality`) gets no row in the list +304: `process_for_resolve` makes no row for it,
+    /// and `process_for_compute` (0xac8e20) puts its row into the inequality list +328. Its row number is −1, and its
+    /// position is [`NO_EQUATION_ROW`].
+    ///
     /// # Panics
     ///
-    /// For an inequality or a rigid linear equation (slot 1280 gives no row): task B.2 (inequalities).
-    pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize) {
+    /// For a rigid linear equation: task B.2 (rigid equations). For the row of an inequality in `process_for_compute`.
+    pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize, compute: bool) {
         if *next == 0 {
             s.nl_rows.clear();
             s.equation_row_after.clear();
@@ -666,11 +670,26 @@ impl<F: Application> System<F> {
             if at > slot {
                 break;
             }
-            let kind = self.e_nodes[s.equations[*next]].equation.kind;
+            let e = s.equations[*next];
+            if self.e_nodes[e].class.inequality() {
+                assert!(
+                    !compute,
+                    "the inequality row of process_for_compute (0xac8e20) comes with task C.1lc"
+                );
+                s.nl_rows.push(-1);
+                s.equation_order.push(s.equation_row_after.len());
+                s.equation_row_after.push(NO_EQUATION_ROW);
+                *next += 1;
+                continue;
+            }
+            let kind = self.e_nodes[e].equation.kind;
             assert!(
                 matches!(kind, EType::LINEAR | EType::NON_LINEAR),
-                "the row of an inequality e record in process_for_resolve (0xac7e40) comes with task B.2 (inequalities)"
+                "the row of a rigid linear e record in process_for_resolve (0xac7e40) comes with task B.2 (rigid \
+                 equations)"
             );
+            let variables: Vec<Id<GNode>> = self.e_nodes[e].terms.iter().map(|t| t.variable).collect();
+            self.stop_at_simple_inequality_row_list(s, &variables);
             s.nl_rows.push(s.m);
             s.equation_order.push(s.equation_row_after.len());
             s.equation_row_after.push(s.rows.len());
