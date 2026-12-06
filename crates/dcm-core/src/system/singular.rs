@@ -23,6 +23,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
+use crate::numeric::subdiagram::VRecord;
 use crate::options::keys;
 
 /// The key of option 10240 (`FAUTODIM_V56`): `autodim_evaluate` calls `order_dcm` only if it is off.
@@ -356,12 +357,32 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the CAD seeds 6701 and 33437: the system node is a CONCENTRIC (`DCM2_copy_d_node`) with
     /// no helper.
     ///
+    /// An e node (`DCM2_e_node::system(false)`, 0x458210) is a system node if its list is not the `equation_list`
+    /// (+184) or the `dormant_equation_list` (+192) of its partition. The port has no dormant equation list, thus a
+    /// system e node is in the `system_equation_list` (+200). The partner of an e node is null
+    /// (`DCM2_v_node::application_partner`).
+    ///
     /// # Panics
     ///
     /// For an internal distance with an equal distance handler:
     /// `DCM2_equal_distance_handler::application_partner` (0x46f510) is not in the slice.
-    pub fn set_singular_vs(&mut self, list: &[VNode]) {
-        for &v in list {
+    pub fn set_singular_vs(&mut self, list: &[VRecord]) {
+        for &record in list {
+            let v = match record {
+                VRecord::V(v) => v,
+                VRecord::E(e) => {
+                    let p = self.partition_of_e(e);
+                    let partition = &mut self.partitions[p];
+                    if self.e_nodes[e].links.list() != partition.equations {
+                        continue;
+                    }
+                    if !partition.singular_vs.contains(&record) {
+                        partition.singular_vs.push(record);
+                    }
+                    partition.singular_set = true;
+                    continue;
+                }
+            };
             let system = match v {
                 VNode::D(d) => self.d_system(d),
                 VNode::R(r) => self.r_system(r),
@@ -396,8 +417,8 @@ impl<F: Application> System<F> {
                 }
             };
             let partition = &mut self.partitions[p];
-            if !partition.singular_vs.contains(&v) {
-                partition.singular_vs.push(v);
+            if !partition.singular_vs.contains(&record) {
+                partition.singular_vs.push(record);
             }
             partition.singular_set = true;
         }
@@ -448,14 +469,30 @@ mod tests {
         let system_list = s.partitions[main].system_dimensions;
         crate::model::list::move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(system_list), None);
         assert!(s.d_system(d));
-        s.set_singular_vs(&[VNode::D(d)]);
+        let v = VRecord::V(VNode::D(d));
+        s.set_singular_vs(&[v]);
         assert!(s.partitions[main].singular_vs.is_empty() && !s.partitions[main].singular_set);
         let dimensions = s.partitions[main].dimensions;
         crate::model::list::move_to_list(&mut s.d_nodes, &mut s.d_lists, d, Some(dimensions), None);
         assert!(!s.d_system(d));
-        s.set_singular_vs(&[VNode::D(d)]);
-        assert_eq!(s.partitions[main].singular_vs, [VNode::D(d)]);
+        s.set_singular_vs(&[v]);
+        assert_eq!(s.partitions[main].singular_vs, [v]);
         assert!(s.partitions[main].singular_set);
+    }
+
+    /// `set_singular_vs` (0x97cfb0) of an e node of the `equation_list` (+184): `DCM2_e_node::system(false)`
+    /// (0x458210) is false, thus the e node gets the bit and its partition the byte +3092.
+    #[test]
+    fn set_singular_vs_marks_an_application_e_node() {
+        let mut s = system();
+        s.app.equations.insert(9, (0, 1.0));
+        let e = s.add_e(AppPtr::from_addr(9)).expect("an equation");
+        let p = s.partition_of_e(e);
+        let v = VRecord::E(e);
+        assert_eq!(s.e_nodes[e].links.list(), s.partitions[p].equations);
+        s.set_singular_vs(&[v, v]);
+        assert_eq!(s.partitions[p].singular_vs, [v]);
+        assert!(s.partitions[p].singular_set);
     }
 
     #[test]

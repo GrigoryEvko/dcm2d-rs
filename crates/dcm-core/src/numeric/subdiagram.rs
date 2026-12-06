@@ -513,9 +513,9 @@ pub struct Subdiagram {
     /// `update_degree_of_singularity` (0x97d050) adds it to the degree of the partition.
     pub singular_count: i32,
     /// The singular list (+3640 thru +3664, a stack that grows at its front): `start_point_singularity_analysis`
-    /// pushes the dependent v nodes of the second-order diagnostics onto it. The vector holds the list from its
-    /// front. No function clears it.
-    pub singular_list: Vec<VNode>,
+    /// pushes the dependent v nodes (d, r, and e nodes) of the second-order diagnostics onto it. The vector holds the
+    /// list from its front. No function clears it.
+    pub singular_list: Vec<VRecord>,
     /// The drag mode of a last chance (`DCM2_last_chance_subdiag` +26056). Slot 8
     /// (`is_last_chance_with_created_min_dist`, 0x67d280) gives `true` for the mode 2, and `minimise` (0x6f3730)
     /// writes that result to the byte +359. The base slot 8 is not called, thus the field stays 0 for each other

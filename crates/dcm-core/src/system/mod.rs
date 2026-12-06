@@ -222,7 +222,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::list::NodeList;
 use crate::model::view::ApplyState;
 use crate::options::Options;
-use nodes::{Bond, DNode, GNode, Geometry, RNode, RadiusBond, VNode};
+use nodes::{Bond, DNode, GNode, Geometry, RNode, RadiusBond};
 
 /// The values of the manager globals (`DCM2_manager_globals`, 0x5a6ba0) and of the g2 globals that the slice
 /// reads. Each field gives its offset.
@@ -550,7 +550,7 @@ pub struct Partition {
     /// The v nodes of the partition with the bit 0x10 of their flag word +228 (the singular bit), in the order of
     /// the first set. Only `DCM2_subdiagram::set_singular_vs` (0x97cfb0) sets the bit. The port keeps the bit here,
     /// and no step of the port clears it.
-    pub singular_vs: Vec<VNode>,
+    pub singular_vs: Vec<crate::numeric::subdiagram::VRecord>,
     /// The byte +3092: `set_singular_vs` writes 1 for each singular v node of the partition
     pub singular_set: bool,
     /// The byte +156 of the global data (+2400): the constructor of each subdiagram (0xabd7d0) writes 1, and
