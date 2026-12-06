@@ -62,7 +62,14 @@
 //!   of `DCM2_midstar_preprocess`.
 //! - `midpoint_polygon`: `DCM2_imply_from_midpoint_polygon` (0x6ef400, decompiled line 1249) with
 //!   `is_midpoint_on_line_and_circle` (0x6e3ab0) and `stack_polygon` (0x6e3f10).
+//! - `align_imply`: `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0, decompiled line 691) with
+//!   `DCM2_pp_alignment_handler::add_one` (0x85d390).
+//! - `pin_identical`: `DCM2_pin_implies_identical` (0x84ffe0, decompiled line 867) with `id_from_equal_mult`
+//!   (0x84f9f0) and its pin loop. `DCM2_determine_closed_circular_patterns` (0x7d68a0) is open.
+//! - `pattern_angle`: `DCM2_pattern_implies_angle` (0x7e5ba0, decompiled line 873) with `pattern_implies_parallel`
+//!   (0x7d6a60), and the guard of its circular pattern branch.
 
+mod align_imply;
 mod allowed_merge;
 mod circle_case_9;
 mod circle_on_curve;
@@ -84,7 +91,9 @@ mod parallel_geometry_symmetry;
 mod parameter_bonds;
 mod part_pins;
 mod part_symmetries;
+mod pattern_angle;
 mod pattern_misc;
+mod pin_identical;
 mod pin_prune;
 mod pins;
 mod prune_identical;

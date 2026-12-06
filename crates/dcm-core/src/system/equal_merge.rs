@@ -539,6 +539,142 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `DCM2_merge_equal_distance(system, a2)` (0x8b6a80, decompiled lines 1368 and 1501 of `prune_overconstrained`)
+    /// of the partition `p`. The result is `true` if two equal sizes merge. O(n² · h²) for n nodes of the unknown list
+    /// and h hes nodes of an equal size.
+    ///
+    /// The rule returns `false` if the EQUAL_DISTANCE count (global data +60) is 1 or less, or if the head of the
+    /// unknown list (+56) has no type class (`DCM2_g_node::type_class`). Each node A of the unknown list, from the head
+    /// to the node before the last, with an equal size (slot 270, `equal_dist`) whose type class has no flag F1:
+    ///
+    /// 1. The type class of A gets F1, and a new flag F2 starts.
+    /// 2. Each node B after A, to the last, with an equal size whose type class has no flag F2, gives that class F2.
+    ///    If the identity class (+144) of A is 0 or less or not the class of B, and `should_merge(A, B, a2, stack)`
+    ///    ([`Self::should_merge`]) is `true`: slot 368 of A (`make_equal(B, null, null)`,
+    ///    [`Self::equal_dist_make_equal`]) merges B into A, and each d node of the stack, from the top, gets slot 58
+    ///    (`prune(14)`, [`Self::ed_prune`]). The result is `true`.
+    ///
+    /// The merge erases B, and the walk reads the next node before the call. The port walks a copy of the list and
+    /// skips the erased nodes.
+    ///
+    /// Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lz): the result of
+    /// the call of the line 1368 is `true` in 76 scenarios.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with no type class, and as [`Self::should_merge`], [`Self::equal_dist_make_equal`], and
+    /// [`Self::ed_prune`].
+    pub(crate) fn merge_equal_distance(&mut self, p: Id<super::Partition>, a2: bool) -> bool {
+        if self.partitions[p].global_data.equal_distances <= 1 {
+            return false;
+        }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        let Some(&head) = nodes.first() else {
+            return false;
+        };
+        if self.node_type_class(head).is_none() {
+            return false;
+        }
+        let class_of = |s: &Self, g: Id<GNode>| {
+            s.node_type_class(g)
+                .expect("DCM2_merge_equal_distance (0x8b6a80) reads the type class of an equal size")
+        };
+        let mut first_flag = std::collections::HashSet::new();
+        let mut result = false;
+        for (i, &a) in nodes.iter().enumerate().take(nodes.len().saturating_sub(1)) {
+            if !self.g_nodes.contains(a) || !self.is_equal_dist(a) || !first_flag.insert(class_of(self, a)) {
+                continue;
+            }
+            let mut second_flag = std::collections::HashSet::new();
+            for &b in &nodes[i + 1..] {
+                if !self.g_nodes.contains(b) || !self.is_equal_dist(b) || !second_flag.insert(class_of(self, b)) {
+                    continue;
+                }
+                let class = self.g_nodes[a].identity_class;
+                if class > 0 && class == self.g_nodes[b].identity_class {
+                    continue;
+                }
+                let mut stack = Vec::new();
+                if self.should_merge(a, b, a2, Some(&mut stack)) {
+                    let _ = self.equal_dist_make_equal(a, b, None, None);
+                    for &d in stack.iter().rev() {
+                        let _ = self.ed_prune(d);
+                    }
+                    result = true;
+                }
+            }
+        }
+        result
+    }
+
+    /// `DCM2_equal_dist::should_merge(a1, a2, stack)` (0x488440) of the equal size `this`. The result is `true` if
+    /// the two sizes measure the same pairs. O(h²) for h hes nodes of each size.
+    ///
+    /// 1. `false` for the same node, for the same class (+544), for `causes_tc_contradiction(this, a1, IDENTICAL)`,
+    ///    and for a type class of `this` or of `a1` with a contradiction (if `this` has a type class).
+    /// 2. If the two sizes are unmovable (slot 94), `false` if their sizes (slot 377) differ by more than the linear
+    ///    resolution.
+    /// 3. For each active hes node X of `a1` (`DCM2_equal_size_util::get_next_hes`, from the head) and each active hes
+    ///    node Y of `this`: `calculate_relative_measuring_definition(X, &state, a2, 0, null)` of the handler of Y
+    ///    ([`Self::calculate_relative_measuring_definition`]). The codes 1, 4, and 6 push X onto the stack (if there
+    ///    is one) and set the result `true`. The codes 2 and 5 go to the next pair. Each other code gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with identicals ([`Self::equal_size_util_counts`]), and as the callees.
+    pub(crate) fn should_merge(
+        &mut self,
+        this: Id<GNode>,
+        a1: Id<GNode>,
+        a2: bool,
+        mut stack: Option<&mut Vec<Id<DNode>>>,
+    ) -> bool {
+        if this == a1 || self.equal_size(this).class == self.equal_size(a1).class {
+            return false;
+        }
+        let tt = self.active_tt(self.partition_of(this));
+        if self.causes_identical_contradiction(this, a1, tt) {
+            return false;
+        }
+        if let Some(c) = self.node_type_class(this) {
+            let contradicted = |s: &Self, c: Option<Id<super::type_classes::TypeClass>>| {
+                c.is_some_and(|c| s.type_classes.class(c).includes_contradiction())
+            };
+            if contradicted(self, Some(c)) || contradicted(self, self.node_type_class(a1)) {
+                return false;
+            }
+        }
+        if self.unmovable(this)
+            && self.unmovable(a1)
+            && (self.equal_scalar_size(this) - self.equal_scalar_size(a1)).abs() > self.globals.resolutions.linear
+        {
+            return false;
+        }
+        let _ = (self.equal_size_util_counts(this), self.equal_size_util_counts(a1));
+        let active = |s: &Self, g: Id<GNode>| {
+            let es = s.equal_size(g);
+            es.hes.iter().take(es.active).copied().collect::<Vec<_>>()
+        };
+        let (own, other) = (active(self, this), active(self, a1));
+        let mut result = false;
+        for &x in &other {
+            for &y in &own {
+                let r = self.calculate_relative_measuring_definition(y, x, a2, 0, false);
+                match r.code {
+                    1 | 4 | 6 => {
+                        if let Some(stack) = stack.as_deref_mut() {
+                            stack.push(x);
+                        }
+                        result = true;
+                    }
+                    2 | 5 => {}
+                    _ => return false,
+                }
+            }
+        }
+        result
+    }
+
     /// The half spaces of the found d node `found` after the merge in `make_eqd_and_merge` (0x465f10, decompiled
     /// lines 119 to 150): a half space 0 of `found` takes the half space of the new d node `d` for the same end.
     /// The end of the first bond of `found` is `g1` or the other end. O(1).
@@ -699,6 +835,23 @@ mod tests {
         let [a, b] = [4, 4].map(|class| s.new_equal_dist(p, class));
         assert_eq!(s.equal_dist_make_equal(a, b, None, None), None);
         assert!(s.g_nodes.contains(b), "the same class keeps the argument");
+    }
+
+    /// `should_merge` gives `false` for one node, for one class, and for two sizes with no active hes node.
+    #[test]
+    fn should_merge_needs_two_classes_and_a_pair_of_hes_nodes() {
+        let (mut s, _, _) = two_equal_distances();
+        let p = s.main;
+        let [a, b, c] = [5, 6, 6].map(|class| s.new_equal_dist(p, class));
+        let mut stack = Vec::new();
+        assert!(!s.should_merge(a, a, false, Some(&mut stack)));
+        assert!(!s.should_merge(b, c, false, Some(&mut stack)));
+        assert!(!s.should_merge(a, b, false, Some(&mut stack)));
+        assert!(stack.is_empty());
+        assert!(
+            !s.merge_equal_distance(p, false),
+            "the EQUAL_DISTANCE count of a partition that is not prepared is 0"
+        );
     }
 
     #[test]
