@@ -135,6 +135,17 @@ impl RuleFlags {
         self.equivalents = true;
         self.late_rules = false;
     }
+
+    /// The writes of the flags before the jump to the start of the rules (0x6447d0) after
+    /// `DCM2_replace_midpoint_with_identities` (line 623) gives `true`. O(1).
+    ///
+    /// The call site (0x644b9c) writes the result into `[rbp−0x1AD0]` and jumps to 0x6447d0 at 0x644ba4. The bytes
+    /// `[rbp−0x1AC0]` and `[rbp−0x1AE4]`, the register r14, and `[rbp−0x1AE8]` keep their values. The rule comes
+    /// before the line 909, thus [`Self::late_rules`] is false.
+    pub(crate) fn start_again_after_midpoints(&mut self) {
+        self.simple_constraints = true;
+        self.late_rules = false;
+    }
 }
 
 /// The stop of one pass of the rules of `prune_overconstrained` (0x644410) before the end of the loop.
@@ -150,6 +161,9 @@ pub(crate) enum PassStop {
     /// `DCM2_imply_equal_radii_from_rigid_radii` (line 635) gave `true`: the rules start again at 0x6447d0, after
     /// [`RuleFlags::start_again_after_equal_radii`]
     AgainAfterEqualRadii,
+    /// `DCM2_replace_midpoint_with_identities` (line 623) gave `true`: the rules start again at 0x6447d0, after
+    /// [`RuleFlags::start_again_after_midpoints`]
+    AgainAfterMidpoints,
 }
 
 /// The result of a part of one pass of the rules.
@@ -319,6 +333,7 @@ impl<F: Application> System<F> {
                 Err(PassStop::Again) => flags.start_again(),
                 Err(PassStop::AgainAfterEqualDistances) => flags.start_again_after_equal_distances(),
                 Err(PassStop::AgainAfterEqualRadii) => flags.start_again_after_equal_radii(),
+                Err(PassStop::AgainAfterMidpoints) => flags.start_again_after_midpoints(),
             }
         };
         // The reset of the line 1562, the test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the
@@ -577,6 +592,11 @@ impl<F: Application> System<F> {
         self.prune_identical_parameter_equations(p);
         self.prune_identical(p, false);
         self.aborts(1)?;
+        // `DCM2_replace_midpoint_with_identities` (line 623, the module `graph_rules::midpoint_identities`): the
+        // result `true` starts the rules again.
+        if self.replace_midpoint_with_identities(p) {
+            return Err(PassStop::AgainAfterMidpoints);
+        }
         if !flags.equivalents {
             self.add_equivalents(fixed_eq);
             self.add_equivalents_to_sets(fixed_eq);

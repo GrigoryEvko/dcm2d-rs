@@ -58,6 +58,8 @@
 //!   `self_symmetry_triangles`.
 //! - `pseudo_fixed_lines`: `DCM2_imply_constraints_to_pseudo_fixed_lines` (0x9e3900, decompiled line 918) with
 //!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
+//! - `midpoint_identities`: `DCM2_replace_midpoint_with_identities` (0x6ee770, decompiled line 623) with the rules
+//!   of `DCM2_midstar_preprocess`.
 //! - `midpoint_polygon`: `DCM2_imply_from_midpoint_polygon` (0x6ef400, decompiled line 1249) with
 //!   `is_midpoint_on_line_and_circle` (0x6e3ab0) and `stack_polygon` (0x6e3f10).
 
@@ -76,6 +78,7 @@ mod implied_by_symmetry;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
+mod midpoint_identities;
 mod midpoint_polygon;
 mod parallel_geometry_symmetry;
 mod parameter_bonds;

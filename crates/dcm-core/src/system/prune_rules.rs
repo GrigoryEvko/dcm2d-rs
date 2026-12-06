@@ -28,7 +28,6 @@
 //!
 //! | Line | Rule | Entry test |
 //! |---|---|---|
-//! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 849 | `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
 //! | 834, 873, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
@@ -59,9 +58,9 @@
 //!
 //! The same measure compares the hits of the `jnz` after each call site in `prune_overconstrained` with the hits of
 //! the next instruction: a difference in a scenario is a result `true` (a start of the rules again). These rules of
-//! the table above have such results in the `matrix` scenarios, and the port has no port and no guard of them
-//! (open, task C.1lw): `DCM2_replace_midpoint_with_identities` (line 623) in 122 scenarios,
-//! `DCM2_align_imply::imply_parallels_from_symmetries` (line 691) in 33, `DCM2_pin_implies_identical` (line 867) in
+//! the table above have such results in the `matrix` scenarios. `DCM2_replace_midpoint_with_identities` (line 623,
+//! 122 scenarios) has a port (the module `graph_rules::midpoint_identities`). These have no port and no guard (open,
+//! task C.1lw): `DCM2_align_imply::imply_parallels_from_symmetries` (line 691) in 33, `DCM2_pin_implies_identical` (line 867) in
 //! 118, `DCM2_equivalent_and_patterned` (line 834) in 12, and `DCM2_pattern_implies_angle` (line 873) in 6. The rules
 //! of the lines 849, 879, 1011, 978, and 1169 give no `true` result there.
 //!
