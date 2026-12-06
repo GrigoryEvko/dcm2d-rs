@@ -553,12 +553,11 @@ impl<F: Application> System<F> {
     /// 2. With `with_value`, slot 156 (`effective_value`, 0x7bd870) gives the type 42, the value 0.0, and `true`.
     ///    Thus the bond is the same as without `with_value`.
     /// 3. If the g node of the first bond is a circular pattern node (slot 138) with +540 not 0, the bond +132 becomes
-    ///    0.
+    ///    0 ([`crate::construct::bond::BondData::open_pattern`] is `false`).
     ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a pattern star, and for the step 3: the bond of the port does not keep +132
-    /// (task B.4).
+    /// If `d` is not a star d node of a pattern star.
     #[must_use]
     pub fn load_pattern_star_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
         let _ = with_value;
@@ -616,11 +615,9 @@ impl<F: Application> System<F> {
         let end = if third == mine { second } else { third };
         b.ends_multiplier = self.signed_pattern_multiplier(origin, partner, end);
         let int_540 = self.g_nodes[mine].pattern.as_ref().map_or(0, |data| data.int_540);
-        assert!(
-            !(self.geometry(mine).kind == GeometryKind::CIRCULAR_PATTERN && int_540 != 0),
-            "the bond +132 of the loader of a pattern d node (0x682e60) for a circular pattern with +540 comes with \
-             task B.4"
-        );
+        if self.geometry(mine).kind == GeometryKind::CIRCULAR_PATTERN && int_540 != 0 {
+            b.open_pattern = false;
+        }
         (b, true)
     }
 
