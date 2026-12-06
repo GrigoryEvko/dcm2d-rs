@@ -139,15 +139,17 @@ impl<F: Application> System<F> {
     ///
     /// With no directed d node, `d` is the last d node of the chain at +272. With `use_t_nodes` false, slot 58
     /// (`DCM2_d_node::prune(11)`, 0x4145f0) runs. With no helper object (+288) and no t node at the bonds, that slot
-    /// is `prune_without_t_nodes(11)` (0x4144f0): the status 11 and two passive bonds. Then the dimension data (slot 40) gets
-    /// the readout bit 0x400000.
+    /// is `prune_without_t_nodes(11)` (0x4144f0): the status 11 and two passive bonds. With the equal distance handler
+    /// of an internal distance, it is slot 13 of the handler (`DCM2_equal_dimension_handler::prune(11)`, 0x46e940).
+    /// Then the dimension data (slot 40) gets the readout bit 0x400000.
     ///
     /// # Panics
     ///
     /// - For a directed d node at +272: `make_readout` of the last d node of the chain comes with task B.4 (part p).
     /// - With `use_t_nodes`: the passive bonds and the status `NOT_CONSISTENT_PENDING | NOT_RESOLVABLE` come with task
     ///   K.6c.
-    /// - For a helper object (+288): slot 13 of the helper in `DCM2_d_node::prune` comes with task B.4.
+    /// - For a helper object (+288) that is not an equal distance handler: slot 13 of the helper in
+    ///   `DCM2_d_node::prune` comes with task B.4.
     pub fn d_make_readout(&mut self, p: Id<Partition>, d: Id<DNode>) {
         assert!(
             self.directed_d_node_of(d).is_none(),
@@ -157,11 +159,19 @@ impl<F: Application> System<F> {
             !self.use_t_nodes(p),
             "the t node branch of make_readout (0x413620) comes with task K.6c"
         );
-        assert!(
-            self.d_nodes[d].equal.is_none(),
-            "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) in make_readout comes with task B.4"
-        );
-        self.prune_without_t_nodes(d, NodeStatus::Resolved);
+        match self.d_nodes[d].equal {
+            None => {
+                self.prune_without_t_nodes(d, NodeStatus::Resolved);
+            }
+            // Slot 13 of an equal distance handler: `DCM2_equal_dimension_handler::prune(11)` (0x46e940).
+            Some(super::equal_distance::EqualLink::Handler { .. }) => {
+                self.equal_handler_prune(d, NodeStatus::Resolved);
+            }
+            Some(_) => panic!(
+                "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) that is not an equal distance \
+                 handler in make_readout comes with task B.4"
+            ),
+        }
         self.d_nodes[d].data.flags |= READOUT;
     }
 

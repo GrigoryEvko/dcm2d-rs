@@ -14,6 +14,8 @@
 
 use dcm_frustum::app::Application;
 
+use std::collections::BTreeSet;
+
 use super::{LastChance, LcCf, not_ported};
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
@@ -51,8 +53,9 @@ impl<F: Application> System<F> {
     /// 3. The auto-reset flag `fl_subdiag_member` on the members. A circle member with a passive bond of the type 6 to
     ///    a point with the flag asks `circle_point_root_changed` ([`Self::lc_circle_point_root_changed`]). The first
     ///    `true` gives the flag +19600 to each g record, and stops the walk.
-    /// 4. `activate_passive`, `set_minimized` (0xaa9230), and `DCM2_lc_equal_para_unlocker` (0x677710). The port
-    ///    makes no `DCM2_equal_para` node, thus the unlocker has no p node.
+    /// 4. `activate_passive`, `set_minimized` (0xaa9230), and `DCM2_lc_equal_para_unlocker` (0x677710,
+    ///    [`Self::equal_para_unlock_help_objects`]). Its destructor (0x6763c0) locks the help objects again after each
+    ///    path of the steps 5 and 6 ([`Self::equal_para_relock_help_objects`]).
     /// 5. With `lc_not_resolvable`, `passify_active` and the result 1. Else the object `DCM2_removed_components`
     ///    (0x840 bytes, empty stacks) and `DCM2_subdiagram::compute(normal, prop, true, true)`. The increment of the
     ///    counter +2400 of the manager has no reader in the port. After the result 0, the loop of the removed
@@ -130,8 +133,40 @@ impl<F: Application> System<F> {
         }
         let activations = self.lc_activate_passive(lc);
         Self::lc_set_minimized(self, lc);
+        let members: Vec<Id<GNode>> = lc.sub.g.iter().map(|r| r.node).collect();
+        let v_records: BTreeSet<Id<DNode>> = lc
+            .v_stack
+            .iter()
+            .filter_map(|v| match v {
+                VRecord::V(VNode::D(d)) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        let unlocked = self.equal_para_unlock_help_objects(&members, &v_records);
+        let result = self.lc_compute_unlocked(p, lc, &activations, normal, propagate, incremental);
+        // The destructor of the unlocker (0x6763c0) at the label 63 of 0x678490, after each path.
+        self.equal_para_relock_help_objects(&unlocked);
+        result
+    }
+
+    /// The part of `compute` (0x678490) from `lc_not_resolvable` to the end, while the unlocker of
+    /// [`Self::lc_compute`] holds the help objects of the equal parameters open. O(n + m) and the cost of the numeric
+    /// solve.
+    ///
+    /// # Panics
+    ///
+    /// Refer to [`Self::lc_compute`].
+    fn lc_compute_unlocked(
+        &mut self,
+        p: Id<Partition>,
+        lc: &mut LastChance,
+        activations: &Activations,
+        normal: bool,
+        propagate: bool,
+        incremental: bool,
+    ) -> i32 {
         if self.lc_not_resolvable(lc) {
-            self.lc_passify_active(&activations);
+            self.lc_passify_active(activations);
             return 1;
         }
         let modify = super::modify::LcModify::of(lc);
@@ -150,7 +185,7 @@ impl<F: Application> System<F> {
             );
         }
         lc.sub.removed_components = None;
-        self.lc_passify_active(&activations);
+        self.lc_passify_active(activations);
         if result <= 1 {
             return 1;
         }

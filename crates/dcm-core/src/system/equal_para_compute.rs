@@ -254,15 +254,112 @@ impl<F: Application> System<F> {
     ///
     /// For an end with no help object.
     fn lock_help_object(&mut self, d: Id<DNode>, end: usize) {
+        self.set_help_object_dword_32(d, end, 1);
+    }
+
+    /// The constructor of `DCM2_lc_equal_para_unlocker(subdiagram, globals)` (0x677710) for the g records `members`
+    /// of a last chance subdiagram whose v records hold the d nodes `v_records`. The result is the stack of the p
+    /// nodes that the destructor ([`Self::equal_para_relock_help_objects`]) locks again. O(m·h) in the members and the
+    /// hes nodes.
+    ///
+    /// A flag goes onto the node of each v record. For each member, from the record 0, that is an equal parameter
+    /// (slot 272, `equal_para`), each hes node of the list +528 from the head whose d node has the flag gives the p node
+    /// q (`equal_para_pnode`). If q is not fixed (+248 is not 0) and its help object is locked (+28 or +32 is 1), +32
+    /// of the help object becomes 0 and q goes onto the stack. Thus the numeric solve of the last chance can write the
+    /// help parameters of the equal parameter (`DCM2_dim_end::set_help_parameter`, 0x3898a0, does not write a locked
+    /// help object).
+    pub(crate) fn equal_para_unlock_help_objects(
+        &mut self,
+        members: &[Id<GNode>],
+        v_records: &std::collections::BTreeSet<Id<DNode>>,
+    ) -> Vec<Id<PNode>> {
+        let mut unlocked = Vec::new();
+        for &g in members {
+            if !self.is_equal_para(g) {
+                continue;
+            }
+            for x in self.equal_size(g).hes.clone() {
+                if !v_records.contains(&x) {
+                    continue;
+                }
+                let q = self.hes_p_node(x);
+                if self.p_nodes.nodes[q].fixed == FixedState::FIXED {
+                    continue;
+                }
+                let (d, end) = self.p_node_end_index(q);
+                if self.help_object_locked(d, end) {
+                    self.set_help_object_dword_32(d, end, 0);
+                    unlocked.push(q);
+                }
+            }
+        }
+        unlocked
+    }
+
+    /// The destructor of `DCM2_lc_equal_para_unlocker` (0x6763c0): +32 of the help object of each p node of the stack
+    /// `unlocked` of [`Self::equal_para_unlock_help_objects`], from the top, becomes 1. O(n).
+    pub(crate) fn equal_para_relock_help_objects(&mut self, unlocked: &[Id<PNode>]) {
+        for &q in unlocked.iter().rev() {
+            let (d, end) = self.p_node_end_index(q);
+            self.set_help_object_dword_32(d, end, 1);
+        }
+    }
+
+    /// `DCM2_equal_para::synch_help_points(false)` (0x484a10) of the equal parameter `g`, from
+    /// `DCM2_subdiagram::compute_succeeded` (0x75e170). O(h) in the hes nodes.
+    ///
+    /// s is slot 377 of `g` (`DCM2_equal_scalar::size`, [`Self::equal_scalar_size`]). For each hes node of the list
+    /// +528 from the head whose p node q (`equal_para_pnode`) is not fixed (+248 is not 0): if the curve of q has
+    /// limits (slot 66, hi and lo) and s is outside them by more than the parametric accuracy a (slot 187: `lo − a >
+    /// s` or `s > a + hi`), the help object does not change. Else a CURVE_LENGTH d node of q gets
+    /// `DCM2_p_node::set_help_parameter(s)`, and each other d node gets slot 30 of the help object (`set_value`) with
+    /// s. Then +32 of the help object becomes 1.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::equal_scalar_size`] and of the limits of the curve.
+    pub(crate) fn equal_para_synch_help_points(&mut self, g: Id<GNode>) {
+        let s = self.equal_scalar_size(g);
+        for x in self.equal_size(g).hes.clone() {
+            let q = self.hes_p_node(x);
+            if self.p_nodes.nodes[q].fixed == FixedState::FIXED {
+                continue;
+            }
+            let curve = self.parametric(q);
+            let limits = self.help_parameter_limits(curve, "DCM2_equal_para::synch_help_points (0x484a10)");
+            let outside = limits.limited && {
+                let globals = self.bond_globals();
+                let accuracy =
+                    crate::construct::turning_bounds::parametric_accuracy(&self.bond_geometry(curve), &globals);
+                limits.lo - accuracy > s || s > accuracy + limits.hi
+            };
+            let (d, end) = self.p_node_end_index(q);
+            if !outside {
+                if self.d_nodes[d].kind == CURVE_LENGTH {
+                    self.p_node_set_help_parameter(q, s);
+                } else {
+                    self.help_object_set_value(d, end, s);
+                }
+            }
+            self.set_help_object_dword_32(d, end, 1);
+        }
+    }
+
+    /// The dword +32 of the help object of the end `end` of the data of `d` becomes `value`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an end with no help object.
+    fn set_help_object_dword_32(&mut self, d: Id<DNode>, end: usize, value: i32) {
         let data = &mut self.d_nodes[d].data;
         if let Some(e) = data.parameters[end].as_mut() {
-            e.help.dword_32 = 1;
+            e.help.dword_32 = value;
             return;
         }
         let Some(e) = data.vectors[end].as_mut() else {
             panic!("DCM2_p_node::enquire_help_point (0x853070) of a p node with no help object");
         };
-        e.dword_32 = 1;
+        e.dword_32 = value;
     }
 
     /// `DCM2_p_node::set_help_parameter(t)` (0x8530e0) of the p node `p`: `DCM2_dimension_data::set_help_parameter`
@@ -460,5 +557,104 @@ impl<F: Application> System<F> {
         let r = &self.globals.resolutions;
         let q = self.globals.linear_accuracy / (5.0 * r.relative);
         (r.linear + r.linear) / (q * q) > k.abs()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use dcm_types::AppPtr;
+    use dcm_types::enums::{DType, SolvingMode};
+
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// An ellipse 1 with the points 2 and 3 on it (the coincidents 10 and 11), the p nodes 20 and 21 of the two
+    /// coincidents, and the EQUAL_PARAMETER 13 of the two p nodes, after one evaluate. The result has the equal
+    /// parameter g node of the prune.
+    fn system() -> (System<TestApp>, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        app.shapes.insert(3, Shape::Point([-0.5, 2.1]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.dimensions.insert(11, (DType::Coincident, 0.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 0.2);
+        app.help_parameters.borrow_mut().insert((11, 1), 1.1);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a geometry"));
+        let d10 = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a coincident");
+        let d11 = s.add_d(AppPtr::from_addr(11), g[2], g[0]).expect("a coincident");
+        let p20 = s.parameter_node(AppPtr::from_addr(20), g[0], d10);
+        let p21 = s.parameter_node(AppPtr::from_addr(21), g[0], d11);
+        s.add_dp(AppPtr::from_addr(13), p20, p21).expect("an equal parameter");
+        s.evaluate(SolvingMode::StandardSolve);
+        let _ = s.app.take_log();
+        let para = s
+            .g_nodes
+            .iter()
+            .map(|(g, _)| g)
+            .find(|&g| s.is_equal_para(g))
+            .expect("the prune makes an equal parameter g node");
+        (s, para)
+    }
+
+    /// The dwords +32 of the help objects of the hes nodes of `g`, from the head of the list.
+    fn locks(s: &System<TestApp>, g: Id<GNode>) -> Vec<i32> {
+        s.equal_size(g)
+            .hes
+            .iter()
+            .map(|&x| {
+                let (d, end) = s.p_node_end_index(s.hes_p_node(x));
+                s.d_nodes[d].data.parameters[end]
+                    .expect("a help parameter")
+                    .help
+                    .dword_32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_unlocker_opens_only_the_locked_help_objects_of_the_v_records_and_its_end_locks_them_again() {
+        let (mut s, g) = system();
+        let hes = s.equal_size(g).hes.clone();
+        assert_eq!(hes.len(), 2);
+        for &x in &hes {
+            let (d, end) = s.p_node_end_index(s.hes_p_node(x));
+            s.lock_help_object(d, end);
+        }
+        // Only the first hes node is a v record.
+        let v_records: BTreeSet<Id<DNode>> = std::iter::once(hes[0]).collect();
+        let unlocked = s.equal_para_unlock_help_objects(&[g], &v_records);
+        assert_eq!(unlocked, vec![s.hes_p_node(hes[0])]);
+        assert_eq!(locks(&s, g), vec![0, 1]);
+        // A member that is not an equal parameter gives nothing.
+        let other = s.bonds[s.d_nodes[hes[0]].bonds[0]].g_node;
+        assert!(s.equal_para_unlock_help_objects(&[other], &v_records).is_empty());
+        s.equal_para_relock_help_objects(&unlocked);
+        assert_eq!(locks(&s, g), vec![1, 1]);
+    }
+
+    #[test]
+    fn the_synch_writes_the_size_into_each_help_parameter_and_locks_it() {
+        let (mut s, g) = system();
+        let hes = s.equal_size(g).hes.clone();
+        for &x in &hes {
+            let (d, end) = s.p_node_end_index(s.hes_p_node(x));
+            s.set_help_object_dword_32(d, end, 0);
+        }
+        // The state 4 of a compute: the state 0 reads only the base of a help parameter.
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        s.equal_size_mut(g).size = 0.75;
+        s.equal_para_synch_help_points(g);
+        for &x in &hes {
+            let q = s.hes_p_node(x);
+            assert_eq!(
+                (s.p_node_parameter_value(q), s.p_nodes.nodes[q].fixed),
+                (0.75, FixedState::FREE)
+            );
+        }
+        assert_eq!(locks(&s, g), vec![1, 1]);
     }
 }
