@@ -228,6 +228,11 @@ impl<F: Application> System<F> {
             }
         }
         for &e in &s.equations {
+            assert!(
+                !self.e_nodes[e].depends_on_inequality,
+                "an e node that depends on an inequality (the bit 0 of +228) in locate_subdiagram (0x6873a0) comes \
+                 with task C.1kz"
+            );
             match self.e_nodes[e].equation.kind {
                 EType::LINEAR => {
                     assert!(

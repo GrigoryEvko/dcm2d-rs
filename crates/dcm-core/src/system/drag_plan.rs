@@ -728,7 +728,7 @@ impl<F: Application> System<F> {
     /// (global data +104, +108, and +112) are 0 in the port. Then (measured in `c8_over_defined`):
     ///
     /// - A fixed point (+140 is 0): the point becomes free (`set_fixed_state(2, 0)`). A resolved point gives 0. Else
-    ///   the point goes to the head of `U` (slot 20), and each chain of +248 gets slot 202
+    ///   the graph node of the point (its set, for a member) goes to the head of `U` (slot 20), and each chain of +248 gets slot 202
     ///   ([`Self::move_to_unknown_list`]). With `last`, [`Self::add_minimum_constraint`] gives the point a point
     ///   partner and a minimum DISTANCE, and the result is 1. Else 2.
     /// - A point that is not fixed: [`Self::unfix_point_partner`].
@@ -745,7 +745,9 @@ impl<F: Application> System<F> {
         if (6..=15).contains(&self.s_status(g)) {
             return 0;
         }
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        // Slot 20 of the graph node (`DCM2_g_node::graph_node`): the set of a member goes to `U`.
+        let graph = self.graph_node(g);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, graph, Some(unknown), None);
         // Each chain of +248 (a list that ends at a null entry) gets slot 202 (`move_to_unknown_list(U, true)`,
         // 0x2d6930 for a chain g node). The bool argument has no effect.
         let p = self.partition_of(g);
@@ -770,7 +772,7 @@ impl<F: Application> System<F> {
     ///    the result 2.
     /// 2. Else the DISTANCE of the partner (the minimum d node of [`Self::add_minimum_constraint`]) that is not
     ///    renormalised (slot 82, `false` in the port) and not resolved goes (slot 21). Then slot 177
-    ///    ([`Self::move_now_resolvable_to_unknown_list`]) of the g node of its first bond, slot 20 of the partner (the
+    ///    ([`Self::move_now_resolvable_to_unknown_list`]) of the graph node of its first bond (the set of a member), slot 20 of the partner (the
     ///    head of `U`), `set_partner(null)`, and the result 2. Measured in `c8_over_defined`: the first bond is on the
     ///    dragged point, and slot 177 moves the point.
     /// 3. Else 0.
@@ -808,7 +810,9 @@ impl<F: Application> System<F> {
         if self.d_resolved(d) {
             return 0;
         }
-        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        // `DCM2_h_node::graph_node` of the first bond: the set of a member (measured with `gdb` in the drag of a
+        // member of an over-defined scalable set, the API seed 2509: slot 177 of the set moves nothing).
+        let first = self.graph_node(self.bonds[self.d_nodes[d].bonds[0]].g_node);
         self.erase_between_fixed(d);
         let p = self.partition_of(g);
         self.move_now_resolvable_to_unknown_list(p, first, unknown);

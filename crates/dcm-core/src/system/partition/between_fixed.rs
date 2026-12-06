@@ -40,7 +40,7 @@ use crate::model::list::{Links, NodeList, move_all, move_to_head, move_to_list, 
 use crate::system::failure::rig::{geometries_concentric, geometries_parallel, geometries_perpendicular};
 use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
-use crate::system::type_classes::GComp;
+use crate::system::type_classes::{GComp, TypeClass};
 use crate::system::{Partition, System};
 
 /// The tangent types (`tangent_type`, the bits of the immediate 0x3C107E at 0x5c15d7): the types 1 to 6, 12, and 18
@@ -337,7 +337,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `add_coincident_line_to_centres` with the type classes, for `add_symmetries` with SYMMETRIC constraints,
+    /// Where [`Self::add_coincident_line_to_centres`] panics, for `add_symmetries` with SYMMETRIC constraints,
     /// for `add_equal_radii` with two or more fixed circles, for the fixed splines, for the panics of the steps of
     /// `add_simple_constraints()`, and for a relative transform node (task K.3).
     fn add_between_all_fixed(&mut self, b: BetweenFixed) {
@@ -352,12 +352,7 @@ impl<F: Application> System<F> {
         if g_fixed.len() >= 2 {
             self.assert_between_fixed_kinds(&g_fixed);
             self.add_coincidents(b, &g_fixed);
-            // `add_coincident_line_to_centres` (0x25bfe0) returns at once with the byte +32, or with no type classes.
-            assert!(
-                b.in_partition || !self.use_type_classes(),
-                "add_coincident_line_to_centres (0x25bfe0) of DCM2_between_fixed with the type classes comes with \
-                 task K.3"
-            );
+            self.add_coincident_line_to_centres(b, fixed);
             self.add_tangents(b, &g_fixed);
             // `add_symmetries` (0x25b6e0) returns at once with the byte +32, with one node or less, or with no
             // SYMMETRIC constraint (global data +52).
@@ -408,6 +403,158 @@ impl<F: Application> System<F> {
         self.drop_list(fixed);
         self.drop_list(drag_fixed);
         self.drop_list(temp);
+    }
+
+    /// `DCM2_between_fixed::add_coincident_line_to_centres(L)` (0x25bfe0) on the list "g_fixed" `list`. O(n·c) in the
+    /// nodes of `list` and the members of their classes, plus O(k·(p + l)) for k circle classes, p points, and l line
+    /// classes.
+    ///
+    /// The function returns at once with the byte +32, or with no type classes (the manager globals byte +16, which
+    /// is 0 in the port, or [`Self::use_type_classes`]). Then each node g of `list`, from the head, with a type class
+    /// C (`DCM2_g_node::type_class`, 0xb39120) that has a fixed member (`DCM2_type_class::fixed_member(false, null,
+    /// NOT_GEOMETRY)`, 0xb33e10: the first member with the global fixed state 0):
+    ///
+    /// 1. If C has no bond item (the list +104), a point g goes on. For another type, the point class P of g
+    ///    (`DCM2_g_node::point_class`, 0xb37380) must have a bond item, or a member with a circular pattern class
+    ///    that has no fixed member and an active bond to a pattern star with an active angle or centre. Else g goes on.
+    /// 2. A point goes onto the stack of the points. The class C of a line goes onto the flagged line classes. The
+    ///    class C of a circle (the types 2, 3, 12, and 17) goes onto the flagged circle classes if its point class
+    ///    has no fixed member of the type 0. A flagged class goes onto its stack one time.
+    ///
+    /// Then each circle class from the top of its stack (`DCM2_flagged_nodes_base::pop`): the centre c of its fixed
+    /// member (slot 169, `value(true)`). A point of the stack, from the top, with |c − p| less than the linear
+    /// resolution (manager globals +88) stops the work for this class. Else each line class from the top: the ray of
+    /// its fixed member (`DCM2_ray_2d(geometry, true)`, 0x567000: slot 169, then slot 172 `direction(true, true)`)
+    /// goes through c if L > |(c − b) × d| (`DCM2_ray_2d::coincident_to_vec(c, 0.0)`, 0x5646c0). The first such line
+    /// gives the circle a fixed concentric point, and each such line gets a COINCIDENT to that point.
+    ///
+    /// # Panics
+    ///
+    /// For a circle that gets a fixed concentric point: `make_fixed_concentric_point` (0x5f17c0) with
+    /// `DCM2_g_node::fix` and `now_fixed` of the type classes comes with task K.3. For a member of the type 17 in the
+    /// point class of a node (`circular_pattern_class`, 0xb378e0, of the type classes of the circular patterns, task
+    /// K.3). If the types tables are not complete (refer to [`crate::system::type_classes::TypeClasses::type_class`]).
+    fn add_coincident_line_to_centres(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
+        if b.in_partition || !self.use_type_classes() {
+            return;
+        }
+        // The three stacks of the original, each with its top at the end.
+        let mut points: Vec<Id<GNode>> = Vec::new();
+        let mut circles: Vec<Id<TypeClass>> = Vec::new();
+        let mut lines: Vec<Id<TypeClass>> = Vec::new();
+        // The nodes are in a temporary list: the global data of the object (+8, the system +24) gives the active tt.
+        let tt = self.active_tt(b.system);
+        let type_class = |s: &Self, g: Id<GNode>| s.type_classes.type_class(g, GComp::of_kind(s.geometry(g).kind), tt);
+        let point_class = |s: &Self, g: Id<GNode>| s.type_classes.type_class(g, GComp::POSITION, tt);
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let Some(class) = type_class(self, g) else {
+                continue;
+            };
+            if self.class_fixed_member(class, None).is_none() {
+                continue;
+            }
+            let kind = self.geometry(g).kind.0;
+            if self.type_classes.class(class).items.is_empty() {
+                if kind == 0 {
+                    continue;
+                }
+                let Some(point_class) = point_class(self, g) else {
+                    continue;
+                };
+                if self.type_classes.class(point_class).items.is_empty() && !self.circular_pattern_centre(point_class) {
+                    continue;
+                }
+            }
+            match kind {
+                0 => points.push(g),
+                1 => {
+                    if !lines.contains(&class) {
+                        lines.push(class);
+                    }
+                }
+                2 | 3 | 12 | 17 => {
+                    let point_class = point_class(self, g)
+                        .expect("a circle in add_coincident_line_to_centres (0x25bfe0) has a point class");
+                    if self
+                        .class_fixed_member(point_class, Some(GeometryKind::POINT))
+                        .is_none()
+                        && !circles.contains(&class)
+                    {
+                        circles.push(class);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let at = |s: &Self, x: Id<GNode>| {
+            crate::construct::geometry::BondGeometry {
+                frustum: None,
+                ..s.bond_geometry(x)
+            }
+            .value(&view)
+        };
+        while let Some(class) = circles.pop() {
+            let circle = self
+                .class_fixed_member(class, None)
+                .expect("a flagged circle class has a fixed member");
+            let centre = at(self, circle);
+            if points.iter().rev().any(|&p| linear > (centre - at(self, p)).length()) {
+                continue;
+            }
+            for &line_class in lines.iter().rev() {
+                let line = self
+                    .class_fixed_member(line_class, None)
+                    .expect("a flagged line class has a fixed member");
+                let geometry = crate::construct::geometry::BondGeometry {
+                    frustum: None,
+                    ..self.bond_geometry(line)
+                };
+                let (base, direction) = (
+                    geometry.line_base_point(&view),
+                    geometry.line_direction(&view, true, true),
+                );
+                self.record_line_reads(line, &[LineRead::Point, LineRead::Direction]);
+                assert!(
+                    linear <= (centre - base).cross(direction).abs(),
+                    "make_fixed_concentric_point (0x5f17c0) of a fixed circle with a fixed line through its centre in \
+                     add_coincident_line_to_centres (0x25bfe0): DCM2_g_node::fix and now_fixed of the type classes \
+                     come with task K.3"
+                );
+            }
+        }
+    }
+
+    /// `DCM2_type_class::fixed_member(false, null, kind)` (0xb33e10): the first member of the class (the list +72,
+    /// from the head) with the global fixed state 0 ([`Self::global_fixed_state`]) and, for `Some(kind)`, the
+    /// geometry type `kind`. `None` gives the original `NOT_GEOMETRY`. O(m) in the members.
+    fn class_fixed_member(&self, class: Id<TypeClass>, kind: Option<GeometryKind>) -> Option<Id<GNode>> {
+        self.type_classes
+            .class(class)
+            .members
+            .iter()
+            .copied()
+            .find(|&m| self.global_fixed_state(m) == 0 && kind.is_none_or(|k| self.geometry(m).kind == k))
+    }
+
+    /// The walk of the point class `class` in `add_coincident_line_to_centres` (0x25bfe0, the decompiled lines after
+    /// LABEL_45): `true` if a member has a circular pattern class (`DCM2_g_node::circular_pattern_class`, 0xb378e0)
+    /// with no fixed member and an active bond to a pattern star with an active angle or centre. Only a circular
+    /// pattern node (the type 17) has a circular pattern class. O(m) in the members.
+    ///
+    /// # Panics
+    ///
+    /// For a member of the type 17: the type classes of the circular patterns come with task K.3.
+    fn circular_pattern_centre(&self, class: Id<TypeClass>) -> bool {
+        for &m in &self.type_classes.class(class).members {
+            assert!(
+                self.geometry(m).kind != GeometryKind::CIRCULAR_PATTERN,
+                "circular_pattern_class (0xb378e0) of a circular pattern in add_coincident_line_to_centres (0x25bfe0) \
+                 comes with task K.3"
+            );
+        }
+        false
     }
 
     /// Slot 26 (`glist`) of a set g node: its member list. O(1).
@@ -1697,6 +1844,7 @@ impl<F: Application> System<F> {
             circle_roots: [0, 0],
             changed: super::super::changes::NO_CHANGE,
             unusable: false,
+            depends_on_inequality: false,
             stored_status: [16; 2],
             no_status: false,
             extra: [None, None],

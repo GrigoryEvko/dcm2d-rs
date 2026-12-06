@@ -572,11 +572,13 @@ impl<F: Application> System<F> {
     ///    (0x5bca70). While each T so far is not the identity (`am_i_identity(10ε, Lg)`), the flag stays set. The
     ///    mean becomes `set_average(mean, T, L, A, 10ε, Lg)` (0xb180b0), from the identity.
     /// 3. If the mean is not the identity and the flag is set, +178 becomes 1, and each member with none of the type
-    ///    bits gets `transform_geometry(mean, false)` (slot 236).
+    ///    bits gets `transform_geometry(mean, false)` (slot 236). A member that is a set (the type bits 0x4000380)
+    ///    gets a copy of the mean with the two offsets 0 and the identity of its scale (scale slot 2, the kind
+    ///    stays).
     ///
     /// # Panics
     ///
-    /// For a member that is a set (the type bits 0x4000380), which gets a copy of the mean with a zero offset.
+    /// As [`Self::transform_geometry`].
     pub fn propagate_support_transforms(&mut self, s: &mut Subdiagram) {
         let Some(base) =
             s.g.iter()
@@ -611,10 +613,16 @@ impl<F: Application> System<F> {
             if type_bit & NOT_GEOMETRY_BITS != 0 {
                 continue;
             }
-            assert!(
-                type_bit & SET_TYPE_BITS == 0,
-                "the set of propagate_support_transforms (0x75ef90) is not in the slice"
-            );
+            if type_bit & SET_TYPE_BITS != 0 {
+                // A set (0x75f2f1 thru 0x75f319): a copy of the mean with the offsets 0 and slot 2 of its scale
+                // (`set_identity`, the kind stays), then slot 236 of the set.
+                let mut copy = mean;
+                copy.offset_1 = 0.0;
+                copy.offset_2 = 0.0;
+                copy.scale.set_identity();
+                self.transform_geometry(g, &copy);
+                continue;
+            }
             self.transform_geometry(g, &mean);
         }
     }

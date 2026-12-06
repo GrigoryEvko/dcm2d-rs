@@ -255,11 +255,6 @@ impl<F: Application> System<F> {
             return (true, value);
         }
         if effective_type(node.data.kind) == ConstraintKind::ANGLE {
-            // Only the internal angle d node of an arc length is measured: the public angle variables read the
-            // callback `variable_angle_value` after the measure (task K.6).
-            if !self.is_arc_length_angle_node(d) {
-                not_ported_measure("DCM2_dm_measured_angle", 0x38_d830);
-            }
             let [h1, h2] = node.bonds;
             return (
                 true,
