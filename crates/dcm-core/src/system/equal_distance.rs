@@ -1182,9 +1182,7 @@ impl<F: Application> System<F> {
                 "the third stack of DCM2_equal_size::mark_unresolvable (0x486c40) comes with task B.4"
             );
             if self.equal_solvability_state(d) <= 1 {
-                let ends = [g1, g2].map(|x| self.view_value(x));
-                let angular = self.globals.resolutions.angular;
-                if let Some(m) = dm_measured_value(node.kind, &ends[0], &ends[1], angular) {
+                if let Some(m) = self.measure_undirected_distance(d) {
                     match first {
                         None => {
                             first = Some(m);
@@ -1317,6 +1315,37 @@ impl<F: Application> System<F> {
         let linear = self.globals.resolutions.linear;
         // `comisd` with `setnbe`: a NaN gives `false`.
         linear > (m.abs() - t.abs()).abs()
+    }
+
+    /// Slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`, 0x415ac0) of a hes node of `mark_unresolvable`. `None` is the
+    /// result `false`. O(1).
+    ///
+    /// - The type 46 (`PARAMETER_VALUE`): bit 0 of the mask 0xCEDFF7DE7 over `type − 46` gives the result `false`.
+    /// - A DISTANCE with no direction: `DCM2_d_node::measure_undirected_distance(&m, false, false, false, null,
+    ///   null)` (0x40a310). First `DCM2_dm_distance(&m, g1, g2, data, circle_root(1), false, 0.0, null, null, null,
+    ///   false)` of the ends of the first bond and its pair, with the data of slot 170: the measure of slot 92
+    ///   ([`Self::d_measured_value_in_present_state`]). It reads the help points of the data, thus it measures an
+    ///   ellipse end. Then, if `DCM2_dm_factorisable_chirality(g1, g2)` (0x38d890) is false (two points) and the data
+    ///   has the bit 0 of the byte +122 (the flag 0x10000), m changes its sign.
+    ///
+    /// # Panics
+    ///
+    /// For the other types of slot 93, and as slot 92.
+    fn measure_undirected_distance(&self, d: Id<DNode>) -> Option<f64> {
+        if self.d_nodes[d].kind.0 == 46 {
+            return None;
+        }
+        assert!(
+            self.d_nodes[d].kind == ConstraintKind::DISTANCE && self.d_directed_distance(d).0 == 0,
+            "slot 93 (0x415ac0) of a d node of the type {} that is not a DISTANCE with no direction in \
+             DCM2_equal_size::mark_unresolvable comes with task B.4",
+            self.d_nodes[d].kind.0
+        );
+        let (ok, m) = self.d_measured_value_in_present_state(d);
+        let [g1, g2] = self.equal_ends(d);
+        let points = self.geometry(g1).kind.0 == 0 && self.geometry(g2).kind.0 == 0;
+        let negate = points && self.d_nodes[d].data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0;
+        ok.then_some(if negate { -m } else { m })
     }
 
     /// The tail of `DCM2_d_node::activate` (0x414b30, decompiled lines 38 thru 52) for an internal distance (a d node
