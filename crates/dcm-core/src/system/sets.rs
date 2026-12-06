@@ -699,11 +699,6 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::check_set_resolvable`], [`Self::variable_radius_set`], and
     /// [`Self::equivalent_support_pair`].
     pub(super) fn resolvable_within_set(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
-        assert!(
-            !self.util_any_inequalities(u),
-            "DCM2_resolving_util::any_inequalities (0x923b50) in DCM2_g_node::resolvable_within_set (0x9014c0) comes \
-             with task C.1kz"
-        );
         let alt = u.alt.is_some();
         let t = self.geometry(g).kind.0;
         let member = |s: &Self, kind: i32| alt || s.resolvable_as_set_member(g, kind);
@@ -746,12 +741,19 @@ impl<F: Application> System<F> {
         let Some((kind, set)) = found else { return 0 };
         // `equivalent_supports(u, 6, kind)` (0x924960) needs two bonds in the util. For the kinds 0 and 1, a variable
         // radius set of the g node of the util gives `false` before the common part (the decompiled lines 54 to 57).
-        // `any_inequalities` is false in the port.
         if with_stack
             && u.bonds.len() == 2
             && !(kind <= 1 && self.variable_radius_set(g, kind))
             && self.equivalent_support_pair(u)
         {
+            return 0;
+        }
+        // Decompiled lines 117 to 127: with a stack, a bond of the util after `check_set_resolvable` whose v node
+        // depends on an inequality (`DCM2_resolving_util::any_inequalities`, 0x923b50) gives 0, unless the manager
+        // globals byte +252 and option 10420 permit the analytical resolve of the linear inequalities. Measured with
+        // `gdb` in the ineq session 1474: the original resolves no set, and the DISTANCE of the inequality variable
+        // stays in the numeric subdiagram of the variable.
+        if with_stack && self.util_any_inequalities(u) && !self.linear_inequalities_analytical() {
             return 0;
         }
         // `a_minimum` (0x923b90): slot 122 of the d node of a bond of the util. The head of the set is not a point.

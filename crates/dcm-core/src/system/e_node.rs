@@ -162,10 +162,12 @@ pub struct ENode {
     /// nodes (0x65afb0, 0x65b030) and `propagate_depends_on_inequality` (0xb7f250) set it
     pub depends_on_inequality: bool,
     /// The threshold of an inequality e node (+296): the linear resolution (manager globals +88) or the angular
-    /// resolution (+96) for an angle, or the value that `mark_dependents` writes
-    pub threshold: f64,
-    /// The flag +304 of an inequality e node: the threshold has a value
-    pub threshold_set: bool,
+    /// resolution (+96) for an angle, or the value that `mark_dependents` writes. A cell, because the readers of the
+    /// threshold (`threshold`, 0x65ba10, and `satisfied`, 0x65b630) write it the first time
+    pub threshold: core::cell::Cell<f64>,
+    /// The flag +304 of an inequality e node: the threshold has a value. Only the constructor clears it, thus a value
+    /// that `mark_dependents` writes after the first read stays
+    pub threshold_set: core::cell::Cell<bool>,
 }
 
 impl ENode {
@@ -367,8 +369,8 @@ impl<F: Application> System<F> {
             number: 0,
             walk: false,
             depends_on_inequality: false,
-            threshold: 0.0,
-            threshold_set: false,
+            threshold: core::cell::Cell::new(0.0),
+            threshold_set: core::cell::Cell::new(false),
         });
         move_to_list(&mut self.e_nodes, &mut self.e_lists, e, Some(list), None);
         self.take_handle(super::delete::e_handle(e));

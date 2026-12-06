@@ -532,13 +532,18 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the ineq session 2155: the variable of an ANGLE between a fixed line with no cache and a
     /// line sends one `line_direction` here in each jiggle of the resolved list.
     ///
-    /// # Panics
-    ///
-    /// For an active cf node of a `DCM2_linear_inequality_e_node` with the equation object of the type 4:
-    /// `at_or_outside_bounds` (0x65bce0) and the inversion of the transforms of the ends of the v node
-    /// (`invert_transform`, 0x6656e0) come with task B.2 (inequalities).
+    /// With m, the walk of the active cf nodes stops at the first e node (slot 4) whose e node (slot 69) is a linear
+    /// expression (slot 155), an inequality (slot 160), and has the equation object of the type 4: its
+    /// `at_or_outside_bounds` (0x65bce0, [`Self::at_or_outside_bounds`]) gives the result. With the result `true`, the
+    /// geometries of the v node get `invert_transform` (0x6656e0, `invert_off_limit_transform`): for a d node
+    /// (slot 3, `a_d_node`) the g node of its first bond and then the g node of its second bond, for an r node the g
+    /// node of its radius bond.
     pub fn jiggle_off_inequality_limits(&mut self, list: Id<NodeList<GNode>>) {
+        let mut flagged = BTreeSet::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if !self.is_variable_g(g) || !flagged.insert(g) {
+                continue;
+            }
             if !self.inequality_variable(g) || self.g_nodes[g].rho_variable.is_some() {
                 continue;
             }
@@ -556,17 +561,42 @@ impl<F: Application> System<F> {
                 continue;
             };
             self.variable_g_set_value_with(g, m, false);
-            let linear = self.active_cfs(g).into_iter().any(|cf| {
+            let outside = self.active_cfs(g).into_iter().any(|cf| {
                 matches!(cf, Cf::Equation(e) if self.e_nodes[e].class == EClass::LinearInequality
-                    && self.e_nodes[e].equation.kind == EType::RIGID_LINEAR_INEQUALITY)
+                    && self.e_nodes[e].equation.kind == EType::RIGID_LINEAR_INEQUALITY
+                    && self.at_or_outside_bounds(e))
             });
-            assert!(
-                !linear,
-                "at_or_outside_bounds (0x65bce0) of a linear inequality in DCM2_jiggle_off_inequality_limits \
-                 (0x665780) comes with task B.2 (inequalities)"
-            );
             self.variable_g_set_value_with(g, value, false);
+            if !outside {
+                continue;
+            }
+            match self.variable_v(g) {
+                Some(VNode::D(d)) => {
+                    let [h1, h2] = self.d_nodes[d].bonds;
+                    let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+                    self.invert_off_limit_transform(a, &mut flagged);
+                    self.invert_off_limit_transform(b, &mut flagged);
+                }
+                Some(VNode::R(r)) => {
+                    let circle = self.radius_bond_owner(r);
+                    self.invert_off_limit_transform(circle, &mut flagged);
+                }
+                None => {}
+            }
         }
+    }
+
+    /// `invert_transform(g, flag)` (0x6656e0) of `DCM2_jiggle_off_inequality_limits`: the set of `g` (`my_set`), or
+    /// `g`, with no flag and a fixed state (+140) more than 1 gets the flag and slot 19 of its node data
+    /// (`DCM2_g_node_data::invert_transform`, 0x5de3c0): the inverse of the transform of the present state of its
+    /// geometry, if the geometry has no type bit of 0xA703800. The node data of a spline or a conic adds its own
+    /// steps. O(1) for a geometry, plus the spline or the conic.
+    fn invert_off_limit_transform(&mut self, g: Id<GNode>, flagged: &mut BTreeSet<Id<GNode>>) {
+        let node = self.my_set(g).unwrap_or(g);
+        if self.g_nodes[node].fixed.0 <= FixedState::FROZEN.0 || !flagged.insert(node) {
+            return;
+        }
+        self.invert_one_transform(node);
     }
 
     /// `DCM2_idimension_system::jiggled_geometries_compute()` (0x634b20): `true` if the apply state (the dword +0 of

@@ -198,21 +198,27 @@ impl<F: Application> System<F> {
     /// `DCM2_inequality_e_node::threshold()` (0x65ba10): the threshold +296. O(1).
     ///
     /// With the flag +304 clear, the function sets it and writes the angular resolution (manager globals +96) for an
-    /// angle equation (slot 153, [`Self::inequality_angle_equation`]), else the linear resolution (+88). The port
-    /// writes no flag: no reader of +296 skips the test of +304, and the value of the test does not change in a
-    /// solve. `mark_dependents` (0x65afb0) writes +296 with the flag clear, thus the first call replaces that value.
+    /// angle equation (slot 153, [`Self::inequality_angle_equation`]), else the linear resolution (+88). `satisfied`
+    /// (0x65b630) has the same code inline. Only the constructor clears the flag. Thus the first read replaces the
+    /// value of `mark_dependents` (0x65afb0, in `initialise_nodes`), but a value that `mark_dependents` writes in a
+    /// later evaluate stays: measured with `gdb` in the ineq session 2913, where the second evaluate reads the
+    /// relative tolerance 10ε (manager globals +104) for the RADIUS variable, and not the linear resolution.
     #[must_use]
     pub fn inequality_threshold(&self, e: Id<ENode>) -> f64 {
         let node = &self.e_nodes[e];
-        if node.threshold_set {
-            return node.threshold;
+        if node.threshold_set.get() {
+            return node.threshold.get();
         }
         let r = &self.globals.resolutions;
-        if self.inequality_angle_equation(e) {
+        let threshold = if self.inequality_angle_equation(e) {
             r.angular
         } else {
             r.linear
-        }
+        };
+        let node = &self.e_nodes[e];
+        node.threshold_set.set(true);
+        node.threshold.set(threshold);
+        threshold
     }
 
     /// `DCM2_inequality_row::active()` (0x6d3420, read in the disassembly). O(1).
