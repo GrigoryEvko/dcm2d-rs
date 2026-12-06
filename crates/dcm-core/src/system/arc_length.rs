@@ -426,12 +426,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `true` if `d` is the internal angle d node (+328) of an arc length d node: a
-    /// `DCM2_internal_arc_length_angle_d_node` (vtable 0xda0180). O(a) in the arc length d nodes.
-    pub(crate) fn is_arc_length_angle_node(&self, d: Id<DNode>) -> bool {
-        self.arc_lengths.values().any(|data| data.angle_node == Some(d))
-    }
-
     /// The arc length d node of `d`: slot 218 (`arc_length_d_node`) gives `d` for the class (0x287c00) and null for
     /// a plain d node (0x2876c0). O(1).
     pub(crate) fn is_arc_length(&self, d: Id<DNode>) -> bool {
@@ -840,6 +834,7 @@ impl<F: Application> System<F> {
                 offset: 0.0,
                 app: AppPtr::NULL,
                 constant: 0.0,
+                bounds: crate::system::e_node::Bounds::default(),
             },
         );
         for v in [Some(radius), Some(angle), length].into_iter().flatten() {

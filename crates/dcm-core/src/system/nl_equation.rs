@@ -137,6 +137,10 @@ impl<F: Application> System<F> {
         if node.equation.kind == EType::NON_LINEAR {
             return self.nl_residual(e);
         }
+        assert!(
+            !node.class.inequality(),
+            "the residual of an inequality e node (0x65ae40, 0x65b1a0) comes with task C.1kz"
+        );
         let state = self.globals.apply_state;
         let mut sum = 0.0;
         for term in &node.terms {
@@ -364,16 +368,22 @@ impl<F: Application> System<F> {
     /// resolution (+96) and the relative resolution (+104).
     #[must_use]
     pub fn cf_thresholds(&self, v: Id<GNode>) -> (f64, f64) {
-        let data = self.public_variable(v);
-        let distance = match data.dimension {
-            Some(VNode::D(d)) => data.kind == 0 && self.d_nodes[d].kind.0 != TYPE_25,
-            _ => false,
-        };
         let r = &self.globals.resolutions;
-        if distance {
+        if self.public_distance_variable(v) {
             (r.linear, self.globals.linear_accuracy)
         } else {
             (r.angular, r.relative)
+        }
+    }
+
+    /// `DCM2_variable_g_node::distance_variable()` (0xb7d6c0) of the public variable `v`, which `initialise` (0xb7f7f0)
+    /// also writes into the byte +552: a variable of a d node that is not an angle and not of the type 25. O(1).
+    #[must_use]
+    pub(crate) fn public_distance_variable(&self, v: Id<GNode>) -> bool {
+        let data = self.public_variable(v);
+        match data.dimension {
+            Some(VNode::D(d)) => data.kind == 0 && self.d_nodes[d].kind.0 != TYPE_25,
+            _ => false,
         }
     }
 

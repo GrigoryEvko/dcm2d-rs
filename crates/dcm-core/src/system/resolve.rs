@@ -1079,6 +1079,15 @@ impl<F: Application> System<F> {
             return (code, Vec::new(), g);
         }
         let mut u = self.resolving_util(g);
+        // `internally_resolvable` (0x8fee40) reads the bit 0 of +228 of the radius nodes of a circle or an ellipse.
+        assert!(
+            !self
+                .r_nodes
+                .iter()
+                .any(|(_, r)| r.g_node == g && r.depends_on_inequality),
+            "DCM2_g_node::internally_resolvable (0x8fee40) of a radius node that depends on an inequality comes with \
+             task C.1kz"
+        );
         u.alt = alt.then_some(g);
         u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
@@ -1127,7 +1136,20 @@ impl<F: Application> System<F> {
         }
         let ir = self.internally_resolvable(g, u);
         u.ic += u.er;
-        // `any_inequalities` is false for the slice. p2 and e2 are 0.
+        // Decompiled lines 268 thru 278: with a stack, a bond of a v node that depends on an inequality
+        // (`DCM2_resolving_util::any_inequalities`, 0x923b50) gives 0, unless the manager globals byte +252 and option
+        // 10420 permit the analytical resolve of the linear inequalities.
+        let analytical = self.globals.backdoor.linear_inequalities_analytical
+            && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        // The code 0 sends the node to the numeric resolve with the inequality rows. Ten sessions of the profile ineq
+        // (the seeds 180, 1022, 1237, 1701, 3408, 3507, 3536, 4498, 4930, and 4934) then read the geometry of a
+        // fixed line of an angle variable in a different sequence, thus the path stops here.
+        assert!(
+            !(with_stack && self.util_any_inequalities(u) && !analytical),
+            "the code 0 of DCM2_resolving_util::any_inequalities (0x923b50) in DCM2_g_node_data::resolvable \
+             (0x90a110) with option 10420 off or the byte +252 clear comes with task C.1kz (the numeric resolve \
+             of the inequalities reads a fixed line in a different sequence)"
+        );
         if u.p2 > u.e2 && u.e2 > 0 {
             return 0;
         }

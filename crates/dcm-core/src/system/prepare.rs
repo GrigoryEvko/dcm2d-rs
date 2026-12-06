@@ -52,6 +52,9 @@ pub struct GlobalData {
     pub circles: i32,
     /// The count of the nodes with a resolving bias that is not kind 1 (+160)
     pub biased: i32,
+    /// The count of the linear inequality e nodes (+208): `DCM2_linear_inequality_e_node::initialise` (0x65bd70) adds
+    /// 1, and its destructor (0x65b0c0) subtracts 1
+    pub linear_inequalities: i32,
     /// The index of the active types table (+216)
     pub types_table: i32,
     /// The alignment counters (+172 to +184): `set_alignment` (0x3ff6b0) adds to them, and `zero` clears them
@@ -630,6 +633,8 @@ impl<F: Application> System<F> {
         if iteration == 1 {
             node.previous_status = [node.status; 2];
         }
+        // `DCM2_v_node::initialise` (0xb85c00) clears the bits 0, 1, and 4 of +228.
+        node.depends_on_inequality = false;
         node.flags = if offset_offset { 4 } else { 0 };
         let class = |kind: GeometryKind| if kind.0 == 12 { 2 } else { kind.0 };
         match node.kind.0 {
@@ -781,6 +786,8 @@ impl<F: Application> System<F> {
         if iteration == 1 {
             node.previous_status = [node.status; 2];
         }
+        // `DCM2_v_node::initialise` (0xb85c00) clears the bits 0, 1, and 4 of +228.
+        node.depends_on_inequality = false;
     }
 
     /// `DCM2_idimension_system::initialise_nodes(a1)` (0x640540) for the slice. O(n) in the nodes.
@@ -800,7 +807,6 @@ impl<F: Application> System<F> {
     /// - `determine_resolution` (slot 265): the slot of `DCM2_g_node` is empty (0x5e8270). Slot 197 of
     ///   `DCM2_g_node` is also empty, but a pattern node has its own slot 197: refer to
     ///   `initialise_after_constraints`, which runs after `count_resolving_bias_data`.
-    /// - `mark_inequality_dependents` (0x72f430): the port has no inequality (the solve stops before it).
     /// - `impose_pre_snap_position`: the manager globals byte +28 is 0.
     ///
     /// The new level-1 heap (+224) and the empty hash table of its objects (+2832): decompiled lines 44 to 70. The
@@ -864,6 +870,7 @@ impl<F: Application> System<F> {
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
         self.initialise_after_constraints(p);
+        self.mark_inequality_dependents(p);
         let plan = &mut self.partitions[p].plan;
         plan.level_1_heap = crate::model::heap::Heap::new();
         plan.level_1_items = crate::model::arena::Arena::new();

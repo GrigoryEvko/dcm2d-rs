@@ -153,6 +153,7 @@ impl<F: Application> System<F> {
             directed: None,
             renormalise: None,
             variable: None,
+            depends_on_inequality: false,
             int_patt_val: None,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");

@@ -444,6 +444,7 @@ impl<F: Application> System<F> {
     /// equal dimension or with a variable (`coupled_constraints`).
     #[must_use]
     pub fn ladder_resolved_set_resolvable(&self, g: Id<GNode>, kind: i32, along: u32) -> i32 {
+        self.stop_at_marked_partition(g, "DCM2_g_node::ladder_resolved_set_resolvable", 0x91_fc90);
         if self.store_active_along(g, along, true).len() != 1 {
             return 0;
         }

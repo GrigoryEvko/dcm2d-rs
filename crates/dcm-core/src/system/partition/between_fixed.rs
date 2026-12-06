@@ -1697,6 +1697,7 @@ impl<F: Application> System<F> {
             circle_roots: [0, 0],
             changed: super::super::changes::NO_CHANGE,
             unusable: false,
+            depends_on_inequality: false,
             stored_status: [16; 2],
             no_status: false,
             extra: [None, None],
