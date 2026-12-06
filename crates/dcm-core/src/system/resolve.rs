@@ -3113,11 +3113,12 @@ impl<F: Application> System<F> {
     ///    g node of h1, else [`SolverGeometry::Other`]), and the byte +1656 becomes 0. For the code 6,
     ///    [`Self::variable_radius_set`] with the kind +292 is also necessary.
     /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 and not below
-    ///    sin 5 degrees can change with `disconnector_s_index` (task K.5).
+    ///    sin 5 degrees can change with [`Self::disconnector_s_index`].
     ///
     /// # Panics
     ///
-    /// For `map_set_resolve_bond` of the code 6 and for `disconnector_s_index` (task K.5), for an error of
+    /// For `map_set_resolve_bond` of the code 6 (task K.5), for the panics of [`Self::disconnector_s_index`], for an
+    /// error of
     /// [`Self::add_support_relationships`], and for the panics of [`Self::load_into_bond_of_node`] and
     /// [`GeometrySolver::s_index`].
     fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
@@ -3125,7 +3126,11 @@ impl<F: Application> System<F> {
         let node = &self.g_nodes[g];
         let correct = self.globals.correct_s_indices_required;
         // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
-        // (0x90f7b0) maps a bond whose partner has a position (the type bits 0xF047F) into the frame of the set.
+        // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
+        // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position. A port of the map
+        // (copies of the geometries, a half turn of a reversed line, and `DCM2_gm_align` of the copy onto the member
+        // of the other bond) moved 2 api models from this stop to a difference and none to "agree" (task C.1ll), thus
+        // it stays a stop.
         if correct && node.resolvable_type == 6 {
             let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
             if position(h2) || position(h1) {

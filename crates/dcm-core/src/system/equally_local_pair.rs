@@ -166,7 +166,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In a localised mode, for an active bond with a general equivalence: `collect_dangling` (0x905040) and slot 165
+    /// In a localised mode, for an active bond with a general equivalence: `collect_dangling` (0x905140) and slot 165
     /// with the loaded stack come with task K.5.
     pub(crate) fn resolvable_dangling_code(&self, g: Id<GNode>) -> i32 {
         if !matches!(self.partitions[self.partition_of(g)].mode, 4 | 5) {

@@ -38,15 +38,6 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
-/// Panic for the path of the byte "use best code" (manager globals +19), which reads
-/// `DCM2_bond_data::identical_geom` (0x2bdd60). That function compares the pointers of the two geometries.
-fn best_code_not_ported(function: &str) -> ! {
-    panic!(
-        "{function} with the byte \"use best code\" (manager globals +19, the localised modes 4 and 5) reads \
-         identical_geom (0x2bdd60): an open item of task G.5"
-    )
-}
-
 /// The index of the two-distance tables: `+144 + 4·gm_alias_f(A) + 16·gm_alias_f(B)`.
 fn two_distance_index(a: &BondData, b: &BondData) -> i32 {
     let first = a.moving_alias.0.wrapping_add(a.gm_alias_f().0.wrapping_mul(4));
@@ -627,11 +618,8 @@ fn circle_target(bond: &BondData, radius: Option<f64>, target: f64) -> f64 {
 ///    chirality test with the cross product of the two directions from the partners.
 ///
 /// The NaN branches follow the machine code: the concentric test and the h test are `comisd` with `jbe`, and the
-/// last test of the band is `comisd` with `jb`.
-///
-/// # Panics
-///
-/// With the byte "use best code" set (an open item: `identical_geom` compares pointers).
+/// last test of the band is `comisd` with `jb`. With the byte "use best code" (manager globals +19) and two bonds of
+/// the same geometry (`identical_geom`, 0x2bdd60), the partner of A does not move by the offset of the two positions.
 #[allow(clippy::too_many_lines)]
 pub fn t_pp_pp_translate(a: &BondData, b: &BondData, root: i32, t: &mut Transform2d, radius: Option<f64>) -> TStatus {
     let g = a.globals;
@@ -643,10 +631,10 @@ pub fn t_pp_pp_translate(a: &BondData, b: &BondData, root: i32, t: &mut Transfor
     let offset = pa - pb;
     let fixed_base = fa - fb;
     let (fa_initial, fb_initial) = (fa, fb);
-    if g.best_code {
-        best_code_not_ported("t_pp_pp_translate (0xb1bcf0)");
+    // With the byte "use best code", two bonds of the same geometry (`identical_geom`) keep the partner of A.
+    if !(g.best_code && a.identical_geom(b)) {
+        fa = fa - offset;
     }
-    fa = fa - offset;
     let bits = root.wrapping_sub(1) as u32;
     let mut r1 = a.value;
     let mut r2 = b.value;
@@ -851,15 +839,12 @@ pub fn t_pp_pl(p: &BondData, l: &BondData, root: i32, t: &mut Transform2d) -> TS
 /// 2. A negative r inverts bit 0 of `root − 1`. A negative v inverts the kept root of L. Then v gets the side of L
 ///    (as [`BondData::side_value`], with the inverted root).
 /// 3. With q the partner of P, d the direction of the line, and s a point of the line moved by the offset of the
-///    two positions: c = `v − (q − s) × d` and e = `|r| − |c|`.
+///    two positions: c = `v − (q − s) × d` and e = `|r| − |c|`. With the byte "use best code" (manager globals
+///    +19) and two bonds of the same geometry (`identical_geom`, 0x2bdd60), s is the point of the line.
 /// 4. The construction fails if `−L > e`. If `e > L`: h = `sqrt((r − c)·(r + c))` and the status is 2. Else h = 0,
 ///    and the status is 2 if `|e| <= Lg` (or NaN), else 1.
 /// 5. With n = (d.y, −d.x), the candidates are `(q ± h·d) + c·n − p`. If bit 1 of `root − 1` is set, the shorter
 ///    move wins when the two lengths differ by more than L. Else bit 0 selects the sign of h.
-///
-/// # Panics
-///
-/// With the byte "use best code" set (an open item: `identical_geom` compares pointers).
 pub fn t_pp_pl_translate(p: &BondData, l: &BondData, root: i32, t: &mut Transform2d) -> TStatus {
     let g = p.globals;
     let bits = root.wrapping_sub(1);
@@ -892,12 +877,14 @@ pub fn t_pp_pl_translate(p: &BondData, l: &BondData, root: i32, t: &mut Transfor
     let d = l.gm_direction_f();
     // The original reads the point of the line first for the identical geometries of the best code, and then again
     // for the sum. A line with no cache gives two reads.
-    let _ = l.gm_value_f();
-    if g.best_code {
-        best_code_not_ported("t_pp_pl_translate (0xb1dac0)");
-    }
-    let (lg, pg) = (l.gm_value(), p.gm_value());
-    let s = (l.gm_value_f() + pg) - lg;
+    let lf = l.gm_value_f();
+    // With the byte "use best code", two bonds of the same geometry (`identical_geom`) use the point of the line.
+    let s = if g.best_code && p.identical_geom(l) {
+        lf
+    } else {
+        let (lg, pg) = (l.gm_value(), p.gm_value());
+        (l.gm_value_f() + pg) - lg
+    };
     let c = v - (q - s).cross(d);
     let e = r.abs() - c.abs();
     if -g.linear > e {

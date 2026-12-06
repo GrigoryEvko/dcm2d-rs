@@ -100,8 +100,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with bit 24 of +488 (`stack_dangling`), and for the types 6 (the possibly resolvable sets), 8 and 9 (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30
-    /// (task K.5).
+    /// For a node with bit 24 of +488 (`stack_dangling`), and for the types 6 (the possibly resolvable sets), 8 and 9
+    /// (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30 (task K.5).
     #[must_use]
     pub fn resolving_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp)> {
         let node = &self.g_nodes[g];
@@ -126,6 +126,9 @@ impl<F: Application> System<F> {
                 }
                 components
             }
+            // The case 6 (decompiled lines 453 thru 623) gives the members of the possibly resolvable set, each with the
+            // centre component (the set bond types 0 and 2) or the component of the type (1 and 3). A port of it moved 1
+            // api model to a difference and none to "agree" (task C.1ll), thus it stays a stop.
             kind @ (6 | 8..=11 | 25..=27 | 30) => not_ported(
                 &format!("the resolvable type {kind} of stack_resolving_components"),
                 0x90_c520,
