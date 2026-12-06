@@ -935,8 +935,7 @@ impl<F: Application> System<F> {
     /// `set_alignment(null)` (slot 258, 0x3ff6b0): the alignment logicals of the dimension data and the alignment
     /// counters of the partition.
     ///
-    /// - The types 4, 5, and 9 (`directly_pp_aligned`, 0x417400) use `set_logicals_from_cached_pp_alignment`. For
-    ///   the type 9, the port has only the alignment 0, which writes the logicals and no counter.
+    /// - The types 4, 5, and 9 (`directly_pp_aligned`, 0x417400) use `set_logicals_from_cached_pp_alignment`.
     /// - The type 7 between two geometries that are not two lines, each with a type bit of 0xF047E
     ///   (`ok_for_fixed_al_tan`, 0x603920), and with an application pointer, uses the cached tangent alignment.
     /// - Other types change nothing.
@@ -945,8 +944,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 9 with an alignment that is not 0: task B.4. The circular patterns (dd slot 5) need a
-    /// patterned dimension data, which the slice does not have.
+    /// As [`Self::set_logicals_from_cached_pp_alignment`]. The circular patterns (dd slot 5) need a patterned
+    /// dimension data, which the slice does not have.
     ///
     /// The full refresh of a d node calls it. `DCM2_d_node::initialise(bool, bool, bool)` (0x414740) also calls it
     /// (slot 258 at 0x41480b), after `activate(true)`, and counts again after the `zero()` of the global data.
@@ -957,18 +956,8 @@ impl<F: Application> System<F> {
             return;
         }
         let t = self.d_nodes[d].kind.0;
-        if t == 9 {
-            // `directly_pp_aligned` (0x417400) is true for the type 9. With the alignment 0, the counters do not
-            // change, and slot 276 of the star d node (0x9cb1e0) has no side effect.
-            let a = self.d_nodes[d].data.pp_alignment();
-            assert!(
-                a == 0,
-                "the symmetry alignment and the counter +180 (0x85bd40) come with task B.4"
-            );
-            self.d_nodes[d].data.set_pp_alignment_logicals(a);
-            return;
-        }
-        if matches!(t, 4 | 5) || self.patterned_d(d).is_some_and(|data| data.circular) {
+        // `directly_pp_aligned` (0x417400) is true for the types 4, 5, and 9.
+        if matches!(t, 4 | 5 | 9) || self.patterned_d(d).is_some_and(|data| data.circular) {
             // `directly_pp_aligned` (0x417400) of the type 16 gives slot 5 of the dimension data. The port takes it as
             // `DCM2_patterned_dimension_data::is_circular_pattern` (0x388f20): an interpretation, the vtable is not read.
             self.set_logicals_from_cached_pp_alignment(d);
@@ -1001,7 +990,12 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::set_logicals_from_cached_pp_alignment()` (0x85bc20).
     ///
     /// The cached pp alignment writes the logicals. Then the pp counter (global data +172) increases if the
-    /// constraint solvability state is 2 or 4, the alignment is not 0, and bit 2 of d node +296 is clear.
+    /// constraint solvability state is 2 or 4, the alignment is not 0, and bit 2 of d node +296 is clear. For a
+    /// SYMMETRIC (the type 9), the symmetry counter (+180) also increases.
+    ///
+    /// # Panics
+    ///
+    /// For a circular pattern (the type 16) that counts: the counter +184 comes with task B.4.
     pub(crate) fn set_logicals_from_cached_pp_alignment(&mut self, d: Id<DNode>) {
         let a = self.d_nodes[d].data.pp_alignment();
         self.d_nodes[d].data.set_pp_alignment_logicals(a);
@@ -1011,7 +1005,9 @@ impl<F: Application> System<F> {
         if (state as u32) > 1 && state != 3 && a != 0 && self.d_nodes[d].flags & 4 == 0 {
             let p = self.partition_of_d(d);
             self.partitions[p].global_data.alignments.pp += 1;
-            // The type 9 (+180) does not get here: see `set_alignment`.
+            if self.d_nodes[d].kind.0 == 9 {
+                self.partitions[p].global_data.alignments.symmetry += 1;
+            }
             assert!(
                 self.d_nodes[d].kind.0 != 16,
                 "the counter +184 of a circular pattern with an alignment (0x85bc20) comes with task B.4"
