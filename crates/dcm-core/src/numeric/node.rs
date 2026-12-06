@@ -236,7 +236,7 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::a_regenerated_parametric`] and [`Self::move_regenerated_parametric`].
     pub fn resolve_numerically(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         self.set_g_status(g, RESOLVED);
-        self.g_nodes[g].root_number = -1;
+        self.set_root_number_all(g, -1);
         let kind = self.geometry(g).kind.0;
         if (4..=6).contains(&kind) && !self.a_regenerated_parametric(g, false) {
             let original = self.split_original(g);

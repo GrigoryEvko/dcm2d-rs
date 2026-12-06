@@ -2047,11 +2047,17 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::the_internal_compute_method(prop, null)` (0x8fdcb0): the `DCM2_computer` loop.
     ///
-    /// The computer takes the supports of slot 38 in their order. A support with no associated inequality is
-    /// active. The slice has no inequality, thus the loop calls `compute_root` one time, and
-    /// `activate_unsatisfied_inequalities` finds no inactive support.
+    /// The computer takes the supports of slot 38 in their order. A support with no associated inequality
+    /// ([`Self::bond_has_associated_inequality`]) is active. With no such support, the loop calls `compute_root` one
+    /// time, and `activate_unsatisfied_inequalities` finds no inactive support. Else [`Self::computer_loop`].
+    /// Measured with `gdb` in the ineq session 3161: the loop measures the DISTANCE variable at its minimum, and its
+    /// `update_value` (0x2fd9e0) writes the bound into the variable after the jiggled compute.
     pub fn the_internal_compute_method(&mut self, g: Id<GNode>, prop: bool) -> TStatus {
         let supports = self.support_h_nodes(g);
+        if supports.iter().any(|&h| self.bond_has_associated_inequality(h)) {
+            return self.computer_loop(g, &supports, prop);
+        }
+        self.roots_set_current(g, &supports);
         self.compute_root(g, &supports, prop)
     }
 

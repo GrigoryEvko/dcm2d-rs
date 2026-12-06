@@ -147,6 +147,7 @@ pub mod rigid_radii;
 pub mod rigid_star;
 pub mod rigid_star_rearrangement;
 pub mod rigidity;
+pub mod root_combinations;
 pub mod satisfied;
 mod scalable_prune;
 mod scalable_set_resolvable;

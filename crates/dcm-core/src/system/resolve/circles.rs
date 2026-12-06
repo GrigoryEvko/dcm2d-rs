@@ -536,9 +536,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::update_ambiguous_roots()` (0x5f62b0). O(n) in the bonds of the node, with the root function.
     ///
-    /// 1. If the roots (+128) exist and their byte +48 is 0, `calculate_roots` with the allowed roots 0. The byte
-    ///    +48 is 0 only after the path of the combinations of inequalities, which the slice does not have. Thus the
-    ///    port does not keep the byte.
+    /// 1. If the roots (+128) exist and their byte +48 is 0 (the node has root combinations of inequalities),
+    ///    `calculate_roots` with the allowed roots 0.
     /// 2. Else a circle (the types 2 and 12) with 3 active bonds (+168, its +16), `n_active_cf` 0, and a current
     ///    root more than 0 with the bit 0x200: `calculate_roots` with the allowed roots 2.
     ///
@@ -547,6 +546,10 @@ impl<F: Application> System<F> {
     /// The result of the original is not used by its two callers. The flag `keep` is null (`xor esi, esi` at
     /// 0x5f6323), thus the port gives no flag.
     pub fn update_ambiguous_roots(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].root_combinations.is_some() {
+            self.calculate_roots(g, 0);
+            return;
+        }
         let node = &self.g_nodes[g];
         let root = node.root_number;
         if is_circle(self.geometry(g).kind) && node.bond_counts.0[0] == 3 && root > 0 && root & AMBIGUOUS_ROOT != 0 {
