@@ -421,8 +421,8 @@ impl<F: Application> System<F> {
     ///    regenerated parametric, or if `o` does not have all its components fixed.
     /// 2. The satisfied result (2, or 5) if the set or `m` has all its components fixed.
     /// 3. 6 if the set has a component of 0x41 or none of 5, and also if `m` is not a point.
-    /// 4. Else the set moves with the point onto `o`: `DCM2_t_make_identical(m, o)` gives T, `transforming_set` does
-    ///    nothing (no "use best code" and no t nodes), and slot 236 of the set (`transform_geometry(T, false)`,
+    /// 4. Else the set moves with the point onto `o`: `DCM2_t_make_identical(m, o)` gives T, `transforming_set`
+    ///    ([`Self::ctf_transforming_set`]), and slot 236 of the set (`transform_geometry(T, false)`,
     ///    0x963590) moves each member and then the set. The set gets the component 0x40 and `m` the component 1. Then
     ///    [`Self::ctf_set_fixedness_from_point`], the used mark of the d node, and the used mark of each d node of the
     ///    identity path from `m` to a fixed node (`DCM2_g_node_util::identity_path_to_fixed`, 0x604e60). The result
@@ -446,6 +446,7 @@ impl<F: Application> System<F> {
         }
         let target = self.bond_geometry(o);
         let t = self.t_make_identical_to(m, &target);
+        self.ctf_transforming_set(set);
         self.ctf_set_transform_geometry(set, &t);
         self.g_nodes[set].number |= set_comp::POSITION;
         self.g_nodes[m].number |= 1;

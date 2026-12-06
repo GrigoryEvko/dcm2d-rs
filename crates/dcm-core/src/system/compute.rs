@@ -1734,13 +1734,13 @@ impl<F: Application> System<F> {
     ///
     /// The port does the writes of the two loaders first ([`Self::load_into_bond_writes`], measured with `gdb` at
     /// 0x2fae16 and 0x2fae3f: the internal equal distances of `x2_comsol_mirror` and `x2_comsol_polygon`), then the
-    /// two loads.
+    /// two loads. The geometries that move become copies (`rigid_copy`): with "use best code" (the manager
+    /// globals byte +19) the copies do not get the transforms of the geometries (`copy_transforms_from` of slot 114).
     ///
     /// # Panics
     ///
-    /// For "use best code" (the copy constructor with two arguments is not read), for a point with two circle
-    /// partners (task G.7), and if the first load fails after the writes of a second loader that writes: the original
-    /// does not load the second bond then (task B.4, part r).
+    /// For a point with two circle partners (task G.7), and if the first load fails after the writes of a second
+    /// loader that writes: the original does not load the second bond then (task B.4, part r).
     pub fn rigid_set_g_g_compute(
         &mut self,
         h1: Id<Bond>,
@@ -1767,13 +1767,9 @@ impl<F: Application> System<F> {
             return TStatus::Failed;
         }
         let st = TStatus::Exact.worse(TStatus::Exact);
-        assert!(
-            !self.globals.use_best_code,
-            "the copies of DCM2_rigid_set_g_g_compute (0x2fad50) with use best code are not ported"
-        );
         for b in [&mut b1, &mut b2] {
             let g = b.moving.expect("a loaded bond has the geometry of its node");
-            b.load_geom(BondGeometry { copy: true, ..g }, false);
+            b.load_geom(self.rigid_copy(g), false);
         }
         let (p1, p2) = (self.partner(h1), self.partner(h2));
         let pk = |n: Id<GNode>| self.geometry(n).kind;
