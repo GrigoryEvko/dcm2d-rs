@@ -189,7 +189,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the components 647, 4481, 8321, and 16513 (`equivalence_constraining`).
-    fn includes_equivalence(&self, d: Id<DNode>, comp: GComp, a2: bool) -> bool {
+    pub(crate) fn includes_equivalence(&self, d: Id<DNode>, comp: GComp, a2: bool) -> bool {
         let node = &self.d_nodes[d];
         let h1 = node.bonds[0];
         if self.applies_to(h1).0 & comp.0 != comp.0 {

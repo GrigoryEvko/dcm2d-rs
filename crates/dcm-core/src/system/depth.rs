@@ -53,24 +53,18 @@ impl<F: Application> System<F> {
     /// 2. With no drag and n > 0 in the mode 0: `list[i].set_depth(n + i + 1, list[i], null)`, each after an abort
     ///    test. Then the depth of `list[i]` becomes i + 1.
     /// 3. An abort test: an abort gives `false`.
-    /// 4. In the modes 4 and 5: `collect_depth_seeds`. Else, if k (n, or for the drag states 4 and 7 the seed count)
-    ///    is 0 and the manager byte +56 is set: [`Self::set_depth_numbers_from_driving`].
+    /// 4. In the modes 4 and 5: [`Self::collect_depth_seeds`]. Else, if k (n, or for the drag states 4 and 7 the seed
+    ///    count) is 0 and the manager byte +56 is set: [`Self::set_depth_numbers_from_driving`].
     /// 5. The result is the negation of a last abort test.
     ///
-    /// The port does not keep the seed list +2640. In the mode 0, only `unfix_and_resolve` (0xb42550) reads it,
-    /// through `any_constraint_seeds` (0x35c550), and only with an object at +3280, which the port does not have. The
-    /// seeds of this function are `DCM2_g_node_seed` objects, which `any_constraint_seeds` does not count.
-    ///
-    /// # Panics
-    ///
-    /// For the localised modes 4 and 5 (task K.5). The drag states 4 and 7 (a move) take the nodes of the model
-    /// changes (+2664) in place of the listed nodes.
+    /// The drag states 4 and 7 (a move) take the nodes of the model changes (+2664) in place of the listed nodes. In
+    /// the modes 4 and 5 no `set_depth` runs: the depths come from `set_depths_for_localised_solving` (refer to
+    /// [`super::depth_propagation`]). With the drag states 3 and 5 in these modes, the seed of a listed offset node
+    /// (slot 12 of its node data, `offset_node`) is its offset base (slot 13). The `DCM2_rigid_collection` of each
+    /// listed node only flags lines in these modes, thus the port does not make it.
     pub fn set_minimum_move_depths(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         let mode = self.partitions[p].mode;
-        assert!(
-            mode == 0,
-            "the depths of the localised modes 4 and 5 (set_depths, 0x63a110) come with task K.5"
-        );
+        let localised = matches!(mode, 4 | 5);
         let state = self.partitions[p].last_command;
         let mut k = list.len();
         if matches!(state, 4 | 7) {
@@ -88,7 +82,13 @@ impl<F: Application> System<F> {
                 if self.user_abort(false) {
                     break;
                 }
-                self.set_depth(x, i, Some(x), None, 0);
+                if !localised {
+                    self.set_depth(x, i, Some(x), None, 0);
+                }
+                self.add_depth_seed(p, super::depth_propagation::DepthSeed::Node(x));
+            }
+            if localised {
+                return self.end_of_set_depths(p, true, k);
             }
             let n = i32::try_from(nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown).len())
                 .expect("the node count fits in an int");
@@ -111,11 +111,17 @@ impl<F: Application> System<F> {
                 if self.user_abort(false) {
                     break;
                 }
-                let rc = self.rigid_collection(x);
-                self.set_depth(x, 1, Some(x), Some(&rc), 0);
+                let x = if localised {
+                    self.g_nodes[x].offset_parent.unwrap_or(x)
+                } else {
+                    let rc = self.rigid_collection(x);
+                    self.set_depth(x, 1, Some(x), Some(&rc), 0);
+                    x
+                };
+                self.add_depth_seed(p, super::depth_propagation::DepthSeed::Node(x));
             }
             self.globals.apply_state = old;
-        } else {
+        } else if !localised {
             let n = i32::try_from(k).expect("the count of the listed nodes is an int");
             for (i, &x) in (1..).zip(list) {
                 if self.user_abort(false) {
@@ -127,12 +133,21 @@ impl<F: Application> System<F> {
                 self.g_nodes[x].depth = i;
             }
         }
+        self.end_of_set_depths(p, localised, k)
+    }
+
+    /// The steps 3 thru 5 of [`Self::set_minimum_move_depths`]: an abort test, then `collect_depth_seeds` for a
+    /// localised mode or `set_depth_numbers_from_driving` for the count `k` 0, then the last abort test. O(n), plus
+    /// the calls.
+    fn end_of_set_depths(&mut self, p: Id<Partition>, localised: bool, k: usize) -> bool {
         if self.user_abort(false) {
             return false;
         }
         // The manager byte +56 ([`System::depths_from_driving`]) is 1 outside a solve with listed nodes (measured 1 in
         // the drags of `c8_point_line_distance`, `c8_rectangle`, `c8_polygon`, and `c8_angle_lines`).
-        if k == 0 && self.depths_from_driving {
+        if localised {
+            self.collect_depth_seeds(p);
+        } else if k == 0 && self.depths_from_driving {
             self.set_depth_numbers_from_driving(p);
         }
         !self.user_abort(false)
@@ -530,7 +545,7 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a point, a line, a circle, an ellipse, or a spline (task K.5), and for the panics of
     /// [`Self::ellipse_depth_distance`].
-    fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+    pub(crate) fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
         if [origin, g]
             .iter()
             .any(|&x| self.geometry(x).kind == GeometryKind::SPLINE)
@@ -734,14 +749,21 @@ impl<F: Application> System<F> {
     /// EQUAL_DIRECTION on a spline gives 0 in `DCM2_two_point_data::d_hit` (0x26a8b0), thus the walk of a split
     /// marker does not go to the line.
     ///
+    /// With the manager globals byte +19 ("use best code", the localised modes), the loop of
+    /// `correct_non_rigid_bond` (0x40b500) takes the place of these tests: an internal d node of an equal derivative
+    /// gives `DCM2_equal_derivative_handler::correct_non_rigid_bond` (0x470210), `true` for the types 51 and 52 of its
+    /// d node (the d node of its hes node, slot 65 `actual_d_node`). Else the types 12, 17, and the bits of
+    /// 0x10D040F7E3010001 from the type 20 (20, 36, 44, 45, 49 thru 54, 56 thru 59, 66, 72, 74, 75, and 80) give `true`.
+    /// A PARAMETER_VALUE (46) continues with the d node of the bond (+112) of the p node of its first bond
+    /// (`DCM2_g_node::parameter_node`). Each other type gives `false`.
+    ///
     /// # Panics
     ///
-    /// For the manager globals byte +19 (the localised modes, task K.5).
+    /// For a PARAMETER_VALUE with no p node on its first bond (the original reads null).
     pub(crate) fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
-        assert!(
-            !self.globals.use_best_code,
-            "non_rigid_bond (0x40b3b0) with the manager globals byte +19 comes with task K.5"
-        );
+        if self.globals.use_best_code {
+            return self.correct_non_rigid_bond(d);
+        }
         let node = &self.d_nodes[d];
         let kind = node.kind.0;
         if self.an_internal_equal_derivative(d) {
@@ -752,6 +774,35 @@ impl<F: Application> System<F> {
             };
         }
         (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
+    }
+
+    /// The loop of `DCM2_d_node::correct_non_rigid_bond()` (0x40b500, also inline in 0x40b3b0): refer to
+    /// [`Self::non_rigid_bond`]. O(k) in the chain of the PARAMETER_VALUE d nodes.
+    fn correct_non_rigid_bond(&self, d: Id<DNode>) -> bool {
+        let mut d = d;
+        loop {
+            let kind = self.d_nodes[d].kind.0;
+            if self.an_internal_equal_derivative(d) {
+                return matches!(kind, 51 | 52);
+            }
+            if !(0..=80).contains(&kind) {
+                return false;
+            }
+            if kind <= 19 {
+                return kind == 12 || kind == 17;
+            }
+            if (0x10D0_40F7_E301_0001_u64 >> (kind - 20)) & 1 != 0 {
+                return true;
+            }
+            if kind != 46 {
+                return false;
+            }
+            let h = self.d_nodes[d].bonds[0];
+            let p = self
+                .parameter_node_of_bond(self.bonds[h].g_node, h)
+                .expect("a PARAMETER_VALUE in correct_non_rigid_bond (0x40b500) has a p node on its first bond");
+            d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
+        }
     }
 
     /// `true` if the dimension list or the system dimension list of the partition has an EQUAL_DISTANCE (the count at
