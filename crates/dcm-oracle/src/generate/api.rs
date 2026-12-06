@@ -24,6 +24,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod ineq;
+
 use super::*;
 use crate::calls::Arg;
 use crate::parametric::{OffsetSpec, ParametricSpec};
